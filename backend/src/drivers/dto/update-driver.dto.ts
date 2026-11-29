@@ -54,6 +54,10 @@ export class UpdateDriverDto {
   strictHomeLocation?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  allowsOvernight?: boolean;
+
+  @IsOptional()
   @IsEnum(DriverStatus)
   status?: DriverStatus;
 

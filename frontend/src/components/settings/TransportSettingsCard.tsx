@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { App, Button, Card, Checkbox, Col, Form, Input, InputNumber, Modal, Popconfirm, Row, Segmented, Space, Table } from 'antd';
+import { App, Button, Card, Checkbox, Col, Form, Input, InputNumber, Modal, Popconfirm, Row, Space, Table } from 'antd';
 import { apiErrorMessage, transportSettingsApi } from '../../api/client';
 
-type ListKey = 'work-policies' | 'toll-corridors';
 type WorkPolicy = {
   id: string;
   code: string;
@@ -12,16 +11,6 @@ type WorkPolicy = {
   approvalReference?: string | null;
   limits: Record<string, number | boolean>;
 };
-type TollCorridor = {
-  id: string;
-  fromProvinceCode: string;
-  toProvinceCode: string;
-  highwayName?: string | null;
-  baseTollVnd: number;
-  distanceHintKm?: number | null;
-  active: boolean;
-};
-type TransportRecord = WorkPolicy | TollCorridor;
 
 const limitFields = [
   { name: 'maxContinuousDrivingSec', label: 'Lái liên tục tối đa (giây)', min: 1 },
@@ -35,13 +24,10 @@ const limitFields = [
 const required = [{ required: true, message: 'Vui lòng nhập giá trị' }];
 const codeRules = [...required, { pattern: /^[A-Za-z0-9_-]{1,32}$/, message: 'Tối đa 32 ký tự chữ, số, gạch ngang hoặc gạch dưới' }];
 
-function toForm(record: TransportRecord | null, kind: ListKey) {
+function toForm(record: WorkPolicy | null) {
   if (!record) {
-    return kind === 'work-policies'
-      ? { revision: 1, limits: { enabled: true, restAllowanceDuringService: true } }
-      : { active: true };
+    return { revision: 1, limits: { enabled: true, restAllowanceDuringService: true } };
   }
-  if (!('limits' in record)) return record;
   const limits = Object.fromEntries(Object.entries(record.limits).map(([key, value]) => [
     key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()), value,
   ]));
@@ -55,24 +41,22 @@ function toForm(record: TransportRecord | null, kind: ListKey) {
 
 export function TransportSettingsCard({ canManage }: { canManage: boolean }) {
   const { message } = App.useApp();
-  const [kind, setKind] = useState<ListKey>('work-policies');
-  const [records, setRecords] = useState<TransportRecord[]>([]);
-  const [editing, setEditing] = useState<TransportRecord | null | undefined>(undefined);
+  const [records, setRecords] = useState<WorkPolicy[]>([]);
+  const [editing, setEditing] = useState<WorkPolicy | null | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
-  const isPolicy = kind === 'work-policies';
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const response = await transportSettingsApi.list<TransportRecord>(kind, signal);
+      const response = await transportSettingsApi.list<WorkPolicy>('work-policies', signal);
       if (!signal?.aborted) setRecords(response.data);
     } catch (error) {
       if (!signal?.aborted) message.error(apiErrorMessage(error));
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [kind, message]);
+  }, [message]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -86,8 +70,8 @@ export function TransportSettingsCard({ canManage }: { canManage: boolean }) {
     if (!values) return;
     setSaving(true);
     try {
-      if (editing) await transportSettingsApi.update(kind, editing.id, values);
-      else await transportSettingsApi.create(kind, values);
+      if (editing) await transportSettingsApi.update('work-policies', editing.id, values);
+      else await transportSettingsApi.create('work-policies', values);
       setEditing(undefined);
       message.success('Đã lưu cấu hình vận tải');
       await load();
@@ -99,65 +83,48 @@ export function TransportSettingsCard({ canManage }: { canManage: boolean }) {
   };
   const remove = async (id: string) => {
     try {
-      await transportSettingsApi.remove(kind, id);
+      await transportSettingsApi.remove('work-policies', id);
       await load();
     } catch (error) {
       message.error(apiErrorMessage(error));
     }
   };
 
-  return <Card title="Chính sách vận tải liên tỉnh">
+  return <Card title="Chính sách giờ lái và nghỉ">
     <Space wrap style={{ marginBottom: 12 }}>
-      <Segmented<ListKey> value={kind} onChange={setKind} disabled={editing !== undefined || saving || loading} options={[
-        { value: 'work-policies', label: 'Giờ lái và nghỉ' },
-        { value: 'toll-corridors', label: 'Phí đường liên tỉnh' },
-      ]} />
       {canManage && <Button type="primary" onClick={() => setEditing(null)}>Thêm cấu hình</Button>}
     </Space>
-    <Table<TransportRecord> rowKey="id" loading={loading} dataSource={records} columns={[
-      { title: isPolicy ? 'Mã và phiên bản' : 'Hành lang', render: (_, row) => 'limits' in row
-        ? `${row.code} · v${row.revision}` : `${row.fromProvinceCode} → ${row.toProvinceCode}` },
-      { title: isPolicy ? 'Hiệu lực' : 'Phí đường', render: (_, row) => 'limits' in row
-        ? [row.effectiveFrom, row.effectiveTo].filter(Boolean).map(date => date?.slice(0, 10)).join(' → ')
-        : `${row.baseTollVnd.toLocaleString('vi-VN')} VNĐ${row.active ? '' : ' · Ngừng áp dụng'}` },
-      ...(canManage ? [{ title: 'Thao tác', render: (_: unknown, row: TransportRecord) => <Space>
+    <Table<WorkPolicy> rowKey="id" loading={loading} dataSource={records} columns={[
+      { title: 'Mã và phiên bản', render: (_, row) => `${row.code} · v${row.revision}` },
+      { title: 'Hiệu lực', render: (_, row) =>
+        [row.effectiveFrom, row.effectiveTo].filter(Boolean).map(date => date?.slice(0, 10)).join(' → ') },
+      ...(canManage ? [{ title: 'Thao tác', render: (_: unknown, row: WorkPolicy) => <Space>
         <Button size="small" onClick={() => setEditing(row)}>Sửa</Button>
         <Popconfirm title="Xóa cấu hình này?" onConfirm={() => remove(row.id)}>
           <Button size="small" danger>Xóa</Button>
         </Popconfirm>
       </Space> }] : []),
     ]} />
-    {editing !== undefined && <Modal title={isPolicy ? 'Chính sách giờ lái và nghỉ' : 'Biểu phí đường'}
+    {editing !== undefined && <Modal title="Chính sách giờ lái và nghỉ"
       open onCancel={() => setEditing(undefined)} onOk={() => void save()}
       okText="Lưu" cancelText="Hủy" confirmLoading={saving} width={680}
     >
-      <Form form={form} layout="vertical" initialValues={toForm(editing, kind)} preserve={false}>
-        {isPolicy ? <>
-          <Row gutter={12}>
-            <Col span={16}><Form.Item name="code" label="Mã chính sách" rules={codeRules}><Input /></Form.Item></Col>
-            <Col span={8}><Form.Item name="revision" label="Phiên bản" rules={required}><InputNumber min={1} precision={0} /></Form.Item></Col>
-            <Col span={12}><Form.Item name="effectiveFrom" label="Có hiệu lực từ" rules={required}><Input type="date" /></Form.Item></Col>
-            <Col span={12}><Form.Item name="effectiveTo" label="Có hiệu lực đến hết ngày"
-              normalize={(value: string) => value || null}><Input type="date" /></Form.Item></Col>
-          </Row>
-          <Form.Item name="approvalReference" label="Tham chiếu phê duyệt"><Input maxLength={255} /></Form.Item>
-          <Row gutter={12}>
-            {limitFields.map(field => <Col xs={24} sm={12} key={field.name}><Form.Item
-              name={['limits', field.name]} label={field.label} rules={required}
-            ><InputNumber min={field.min} precision={0} style={{ width: '100%' }} /></Form.Item></Col>)}
-          </Row>
-          <Form.Item name={['limits', 'enabled']} valuePropName="checked"><Checkbox>Áp dụng giới hạn giờ lái</Checkbox></Form.Item>
-          <Form.Item name={['limits', 'restAllowanceDuringService']} valuePropName="checked"><Checkbox>Tính thời gian phục vụ vào thời gian nghỉ nếu đủ điều kiện</Checkbox></Form.Item>
-        </> : <>
-          <Row gutter={12}>
-            <Col span={12}><Form.Item name="fromProvinceCode" label="Mã tỉnh đi" rules={codeRules}><Input /></Form.Item></Col>
-            <Col span={12}><Form.Item name="toProvinceCode" label="Mã tỉnh đến" rules={codeRules}><Input /></Form.Item></Col>
-          </Row>
-          <Form.Item name="highwayName" label="Tên tuyến đường"><Input maxLength={120} /></Form.Item>
-          <Form.Item name="baseTollVnd" label="Phí cơ sở (VNĐ)" rules={required}><InputNumber min={0} max={2147483647} precision={0} /></Form.Item>
-          <Form.Item name="distanceHintKm" label="Cự ly tham khảo (km)"><InputNumber min={0} max={10000} /></Form.Item>
-          <Form.Item name="active" valuePropName="checked"><Checkbox>Áp dụng biểu phí</Checkbox></Form.Item>
-        </>}
+      <Form form={form} layout="vertical" initialValues={toForm(editing)} preserve={false}>
+        <Row gutter={12}>
+          <Col span={16}><Form.Item name="code" label="Mã chính sách" rules={codeRules}><Input /></Form.Item></Col>
+          <Col span={8}><Form.Item name="revision" label="Phiên bản" rules={required}><InputNumber min={1} precision={0} /></Form.Item></Col>
+          <Col span={12}><Form.Item name="effectiveFrom" label="Có hiệu lực từ" rules={required}><Input type="date" /></Form.Item></Col>
+          <Col span={12}><Form.Item name="effectiveTo" label="Có hiệu lực đến hết ngày"
+            normalize={(value: string) => value || null}><Input type="date" /></Form.Item></Col>
+        </Row>
+        <Form.Item name="approvalReference" label="Tham chiếu phê duyệt"><Input maxLength={255} /></Form.Item>
+        <Row gutter={12}>
+          {limitFields.map(field => <Col xs={24} sm={12} key={field.name}><Form.Item
+            name={['limits', field.name]} label={field.label} rules={required}
+          ><InputNumber min={field.min} precision={0} style={{ width: '100%' }} /></Form.Item></Col>)}
+        </Row>
+        <Form.Item name={['limits', 'enabled']} valuePropName="checked"><Checkbox>Áp dụng giới hạn giờ lái</Checkbox></Form.Item>
+        <Form.Item name={['limits', 'restAllowanceDuringService']} valuePropName="checked"><Checkbox>Tính thời gian phục vụ vào thời gian nghỉ nếu đủ điều kiện</Checkbox></Form.Item>
       </Form>
     </Modal>}
   </Card>;

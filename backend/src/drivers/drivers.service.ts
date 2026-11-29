@@ -116,6 +116,9 @@ export class DriversService {
         ...(dto.strictHomeLocation !== undefined
           ? { strictHomeLocation: dto.strictHomeLocation }
           : {}),
+        ...(dto.allowsOvernight !== undefined
+          ? { allowsOvernight: dto.allowsOvernight }
+          : {}),
         ...(dto.fixedSalaryMonthly !== undefined
           ? { fixedSalaryMonthly: dto.fixedSalaryMonthly }
           : {}),

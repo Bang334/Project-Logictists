@@ -88,15 +88,14 @@ import {
   VEHICLE_HOME_DEPOT_SELECT,
 } from './vehicle-planning-start';
 import {
-  buildInterprovincialTollMatrix,
   expectedWarehouseStopServiceSec,
   extractLocationConstraintFields,
   findMatchingWarehouseLocation,
+  isDriverCompatibleWithVehicleSlot,
   LocationConstraintSource,
   resolveVietnamDrivingRestPolicy,
   startOfWeekInTimeZone,
   estimateAssignmentDrivingSeconds,
-  TollCorridorRecord,
   WorkPolicyRow,
 } from './interprovincial-policy';
 import { OptimizationProgressReporter } from './optimization-progress';
@@ -1845,7 +1844,7 @@ export class TripsService {
       batch: { branchId: branchScope }, OR: [{ status: 'CONFIRMED' }, { status: 'PENDING', expiresAt: { gt: new Date() } }],
     }, select: { orderId: true } });
 
-    const [branch, vehicles, drivers, candidateOrders, workPolicies, tollCorridors, activeWarehouses] = await Promise.all([
+    const [branch, vehicles, drivers, candidateOrders, workPolicies, activeWarehouses] = await Promise.all([
       anchor ?? this.prisma.branch.findFirst({ where: { id: branchId, active: true } }),
       this.prisma.vehicle.findMany({
         where: {
@@ -1920,12 +1919,6 @@ export class TripsService {
             orderBy: [{ effectiveFrom: 'desc' }, { revision: 'desc' }],
           })
         : Promise.resolve([] as WorkPolicyRow[]),
-      this.prisma.tollCorridor?.findMany
-        ? this.prisma.tollCorridor.findMany({
-            where: { active: true },
-            select: { fromProvinceCode: true, toProvinceCode: true, baseTollVnd: true, active: true },
-          })
-        : Promise.resolve([] as TollCorridorRecord[]),
       this.prisma.location?.findMany
         ? this.prisma.location.findMany({
             where: { active: true, type: LocationType.CENTRAL_WAREHOUSE },
@@ -2012,6 +2005,9 @@ export class TripsService {
     let planningEpoch: Date;
     let effectiveStartTime: Date | undefined;
 
+    const hasOvernightDrivers = drivers.some((driver) => Boolean(driver.allowsOvernight));
+    const allowOvernightCustomStart = Boolean(customStartTimeStr && hasOvernightDrivers);
+
     if (deliveryBatch) {
       const witness = deliveryBatch.proposal;
       assertOptimizationProposal(witness);
@@ -2028,14 +2024,8 @@ export class TripsService {
               ),
             )
           : new Date(witness.planningEpochIso);
-    } else if (scheduleMode === AutomaticDispatchScheduleMode.NEXT_DAY) {
-      planningEpoch = getNextDayPlanningEpoch(
-        orders.map(order => order.orderedAt),
-        branch.timezone,
-        now,
-      );
-    } else if (scheduleMode === AutomaticDispatchScheduleMode.CURRENT_TIME) {
-      const requestedStart = customStartTimeStr ? Date.parse(customStartTimeStr) : 0;
+    } else if (customStartTimeStr) {
+      const requestedStart = Date.parse(customStartTimeStr);
       if (!Number.isFinite(requestedStart)) {
         throw new BadRequestException('customStartTime không hợp lệ');
       }
@@ -2047,6 +2037,29 @@ export class TripsService {
       try {
         ({ planningEpoch, effectiveStartTime } = resolveCurrentDispatchStart(
           new Date(Math.max(requestedStart, earliest.getTime())),
+          branch.timezone,
+          effectiveWorkStartTime,
+          effectiveWorkEndTime,
+          allowOvernightCustomStart,
+        ));
+      } catch (error: any) {
+        throw new BadRequestException(error?.message || 'Không thể lập lịch trong ca');
+      }
+    } else if (scheduleMode === AutomaticDispatchScheduleMode.NEXT_DAY) {
+      planningEpoch = getNextDayPlanningEpoch(
+        orders.map(order => order.orderedAt),
+        branch.timezone,
+        now,
+      );
+    } else if (scheduleMode === AutomaticDispatchScheduleMode.CURRENT_TIME) {
+      const earliest = currentDispatchEarliest(
+        now,
+        preparationMinutes,
+        estimatedSolverSeconds + routingOverheadSeconds,
+      );
+      try {
+        ({ planningEpoch, effectiveStartTime } = resolveCurrentDispatchStart(
+          earliest,
           branch.timezone,
           effectiveWorkStartTime,
           effectiveWorkEndTime,
@@ -2193,6 +2206,7 @@ export class TripsService {
         ...(driver.homeLocationId ? { home_location_id: driver.homeLocationId } : {}),
         ...(homeProvince ? { home_province_code: homeProvince } : {}),
         ...(driver.strictHomeLocation ? { strict_home_location: true } : {}),
+        allows_overnight: Boolean(driver.allowsOvernight),
       };
     });
     const deliveryHolds = await this.prisma.deliveryCapacityHold.findMany({ where: {
@@ -2212,9 +2226,17 @@ export class TripsService {
       })),
     ];
     // A later slot would need a verified position after the existing booking.
-    const freePrefixEnd = (id: string, day: ServiceDayWindow, kind: 'vehicleId' | 'driverId') =>
+    const freePrefixEnd = (
+      id: string,
+      day: ServiceDayWindow,
+      kind: 'vehicleId' | 'driverId',
+      windowEndOverride?: Date,
+    ) =>
       availableBeforeBooking(
-        day, heldResources.filter(hold => hold[kind] === id), kind === 'driverId' ? restMs : 0,
+        day,
+        heldResources.filter(hold => hold[kind] === id),
+        kind === 'driverId' ? restMs : 0,
+        windowEndOverride,
       );
     const demoStacking = effectiveSettings
       ? toResolvedStackingPolicy(effectiveSettings.stacking)
@@ -2242,6 +2264,7 @@ export class TripsService {
           {
             scheduleMode: replanDuringShift ? AutomaticDispatchScheduleMode.CURRENT_TIME : scheduleMode,
             effectiveStartTime: replanDuringShift ? now : effectiveStartTime,
+            allowStartAfterWorkEnd: allowOvernightCustomStart,
           },
         );
       } catch (error: any) {
@@ -2249,6 +2272,7 @@ export class TripsService {
           error.message || 'Không thể tạo cửa sổ thời gian điều phối',
         );
       }
+      const horizonEndsAt = serviceDays[serviceDays.length - 1].endsAt;
       const horizonSeconds = Math.max(dayCount * 86400, serviceDays[serviceDays.length - 1].endSec);
       const windowConstraints = resolveDeliveryWindowConstraints({
         planningEpoch,
@@ -2277,7 +2301,13 @@ export class TripsService {
         const slotWeek = startOfWeekInTimeZone(day.startsAt, branch.timezone);
         const calendarWeekIndex = Math.round((slotWeek.getTime() - weekStart.getTime()) / (7 * 86_400_000));
         return baseDrivers.flatMap(driver => {
-          const availableEndSec = freePrefixEnd(driver.source_driver_id, day, 'driverId');
+          const driverWindowEnd = driver.allows_overnight ? horizonEndsAt : undefined;
+          const availableEndSec = freePrefixEnd(
+            driver.source_driver_id,
+            day,
+            'driverId',
+            driverWindowEnd,
+          );
           if (availableEndSec <= day.startSec) return [];
           return [{
             ...driver,
@@ -2291,24 +2321,31 @@ export class TripsService {
           }];
         });
       });
-      const latestDriverEndByDay = new Map<number, number>();
-      for (const slot of driverSlots) {
-        latestDriverEndByDay.set(slot.service_day_index, Math.max(
-          latestDriverEndByDay.get(slot.service_day_index) ?? 0, slot.available_end_sec,
-        ));
-      }
       const snapshot = {
-        vehicles: serviceDays.flatMap(day =>
-          baseVehicles.flatMap(vehicle => {
-            const vehicleEndSec = freePrefixEnd(vehicle.source_vehicle_id, day, 'vehicleId');
+        vehicles: serviceDays.flatMap(day => {
+          const dayDriverSlots = driverSlots.filter(
+            slot => slot.service_day_index === day.serviceDayIndex,
+          );
+          return baseVehicles.flatMap(vehicle => {
+            const vehicleDayEndSec = freePrefixEnd(vehicle.source_vehicle_id, day, 'vehicleId');
             const returnsToStart = vehicle.end_depot
               ? vehicle.end_depot.source_location_id === vehicle.depot.source_location_id
               : vehicle.return_to_depot;
             // Preserve the departure location assumed by the following booking.
-            if (vehicleEndSec < day.endSec && !returnsToStart) return [];
-            const availableEndSec = Math.min(
-              vehicleEndSec, latestDriverEndByDay.get(day.serviceDayIndex) ?? 0,
+            if (vehicleDayEndSec < day.endSec && !returnsToStart) return [];
+            const compatibleDrivers = dayDriverSlots.filter(driver =>
+              isDriverCompatibleWithVehicleSlot({ driver, vehicle }),
             );
+            const maxCompatibleDriverEndSec = compatibleDrivers.reduce(
+              (best, driver) => Math.max(best, driver.available_end_sec),
+              0,
+            );
+            const canExtendOvernight =
+              maxCompatibleDriverEndSec > day.endSec && vehicleDayEndSec >= day.endSec;
+            const vehicleMaxEndSec = canExtendOvernight
+              ? freePrefixEnd(vehicle.source_vehicle_id, day, 'vehicleId', horizonEndsAt)
+              : vehicleDayEndSec;
+            const availableEndSec = Math.min(vehicleMaxEndSec, maxCompatibleDriverEndSec);
             if (availableEndSec <= day.startSec) return [];
             return [{
               ...vehicle,
@@ -2317,11 +2354,11 @@ export class TripsService {
               available_start_sec: day.startSec,
               available_end_sec: availableEndSec,
             }];
-          }),
-        ),
+          });
+        }),
         drivers: driverSlots,
         calendar_work_minutes_by_day: Object.fromEntries(serviceDays.map(day => [
-          day.serviceDayIndex, (day.endSec - day.startSec) / 60,
+          day.serviceDayIndex, Math.max(0, (day.endSec - day.startSec) / 60),
         ])),
         orders: demoStacking ? optimizerOrders : splitOversizedOrdersAcrossFleet(optimizerOrders, baseVehicles),
         policy: {
@@ -2382,7 +2419,6 @@ export class TripsService {
       const depots: [number, number][] = [];
       const depotIndex = new Map<string, number>();
       const knownLocationKeys = new Set<string>();
-      const nodeProvinceCodes: Array<string | null> = [];
       const indexes = snapshot.vehicles.map(({ depot }) => {
         knownLocationKeys.add(depot.id);
         if (depot.source_location_id) knownLocationKeys.add(depot.source_location_id);
@@ -2391,7 +2427,6 @@ export class TripsService {
             String((depot as { warehouse_location_id?: string }).warehouse_location_id),
           );
         }
-        nodeProvinceCodes.push(depot.province_code ?? null);
         const key = JSON.stringify([depot.longitude, depot.latitude]);
         const existing = depotIndex.get(key);
         if (existing !== undefined) return existing;
@@ -2406,7 +2441,6 @@ export class TripsService {
           knownLocationKeys.add(point.id);
           if (point.source_location_id) knownLocationKeys.add(point.source_location_id);
           if (point.warehouse_location_id) knownLocationKeys.add(point.warehouse_location_id);
-          nodeProvinceCodes.push(point.province_code ?? null);
           indexes.push(coordinates.length);
           coordinates.push([point.longitude, point.latitude]);
         }
@@ -2432,7 +2466,6 @@ export class TripsService {
           extraEndKeys.add(endKey);
           knownLocationKeys.add(endKey);
           knownRoundedCoords.add(coordKey);
-          nodeProvinceCodes.push(endDepot.province_code ?? null);
           indexes.push(coordinates.length);
           coordinates.push([endDepot.longitude, endDepot.latitude]);
         }
@@ -2449,11 +2482,6 @@ export class TripsService {
       const expand = (values: number[][]) => indexes.map(i => indexes.map(j => values[i][j]));
       const fullDistances = expand(matrix.distancesMeters);
       const fullDurations = expand(matrix.durationsSeconds);
-      const tollMatrixVnd = buildInterprovincialTollMatrix(
-        nodeProvinceCodes,
-        fullDistances,
-        tollCorridors,
-      );
 
       const payload = {
         job_id: persistedJobId ?? `request-${randomUUID()}`,
@@ -2471,7 +2499,6 @@ export class TripsService {
           : {}),
         distance_matrix_meters: fullDistances,
         duration_matrix_seconds: fullDurations,
-        ...(tollMatrixVnd ? { toll_matrix_vnd: tollMatrixVnd } : {}),
       };
 
       if (persistedJobId) {
@@ -2537,7 +2564,6 @@ export class TripsService {
             ...payload,
             distance_matrix_meters: undefined,
             duration_matrix_seconds: undefined,
-            toll_matrix_vnd: undefined,
             matrixSummary: {
               uniqueCoordinateCount: matrix.distancesMeters.length,
               expandedNodeCount: fullDistances.length,

@@ -194,6 +194,7 @@ export const EditDriverModal: React.FC<EditDriverModalProps> = ({
         homeLocationId: driver.homeLocationId ?? undefined,
         homeProvinceCode: driver.homeProvinceCode ?? undefined,
         strictHomeLocation: driver.strictHomeLocation ?? false,
+        allowsOvernight: driver.allowsOvernight ?? false,
         status: driver.status,
         fixedSalaryMonthly: Number(driver.fixedSalaryMonthly) || 12000000,
         tripBasePay: Number(driver.tripBasePay) || 180000,
@@ -217,6 +218,7 @@ export const EditDriverModal: React.FC<EditDriverModalProps> = ({
         homeLocationId: values.homeLocationId ?? null,
         homeProvinceCode: values.homeProvinceCode?.trim() || null,
         strictHomeLocation: values.strictHomeLocation,
+        allowsOvernight: Boolean(values.allowsOvernight),
         status: values.status,
         fixedSalaryMonthly: values.fixedSalaryMonthly,
         tripBasePay: values.tripBasePay,
@@ -361,6 +363,14 @@ export const EditDriverModal: React.FC<EditDriverModalProps> = ({
         </Form.Item>
         <Form.Item name="strictHomeLocation" valuePropName="checked">
           <Checkbox>Chỉ ghép tài xế với xe theo điểm hoặc tỉnh đã chọn</Checkbox>
+        </Form.Item>
+        <Form.Item name="allowsOvernight" label="Loại ca chạy tuyến">
+          <Select
+            options={[
+              { value: false, label: 'Chạy trong ngày (kết thúc trong ca làm việc)' },
+              { value: true, label: 'Có thể chạy qua ngày (nhận tuyến dài & nghỉ qua đêm)' },
+            ]}
+          />
         </Form.Item>
 
         <SectionHeader icon={<IdcardOutlined />} title="Giấy Phép Lái Xe (GPLX)" />

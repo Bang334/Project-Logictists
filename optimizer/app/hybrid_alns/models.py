@@ -135,6 +135,7 @@ class DriverOption:
     strict_home_location: bool = False
     initial_weekly_driving_sec: int = 0
     available_end_sec: Optional[int] = None
+    allows_overnight: bool = False
     crew_branch_id: Optional[str] = None
 
 

@@ -1,0 +1,1 @@
+ALTER TABLE "drivers" ADD COLUMN IF NOT EXISTS "allowsOvernight" BOOLEAN NOT NULL DEFAULT false;

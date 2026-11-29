@@ -121,6 +121,7 @@ export interface Driver {
   homeLocationId?: string | null;
   homeProvinceCode?: string | null;
   strictHomeLocation?: boolean;
+  allowsOvernight?: boolean;
   status: 'AVAILABLE' | 'ON_DUTY' | 'ON_LEAVE' | 'RESTING';
   fixedSalaryMonthly?: string;
   tripBasePay?: string;

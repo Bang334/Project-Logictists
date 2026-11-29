@@ -392,7 +392,7 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
               }
             />
             <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-              Áp dụng cho chế độ Giờ hiện tại, cộng thêm thời gian xe và tài xế chuẩn bị sau khi chốt.
+              Cộng thêm thời gian xe và tài xế chuẩn bị nếu chọn giờ bắt đầu sát thời điểm hiện tại.
             </Text>
           </Col>
 

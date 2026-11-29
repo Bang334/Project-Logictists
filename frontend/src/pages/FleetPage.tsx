@@ -113,6 +113,21 @@ const FleetPage: React.FC = () => {
     }
   };
 
+  // Thao tác đổi nhanh loại ca (trong ngày / qua ngày)
+  const handleQuickDriverOvernightChange = async (driver: Driver, allowsOvernight: boolean) => {
+    try {
+      await driversApi.update(driver.id, { allowsOvernight });
+      message.success(
+        `Đã chuyển tài xế ${driver.fullName} sang nhóm ${allowsOvernight ? 'chạy qua ngày' : 'chạy trong ngày'}`,
+      );
+      setDrivers((prev) =>
+        prev.map((d) => (d.id === driver.id ? { ...d, allowsOvernight } : d)),
+      );
+    } catch (err: any) {
+      message.error(err.response?.data?.message || 'Không thể cập nhật loại ca tài xế');
+    }
+  };
+
   // Danh sách xe lọc theo search và status
   const filteredVehicles = useMemo(() => {
     return vehicles.filter((v) => {
@@ -315,6 +330,25 @@ const FleetPage: React.FC = () => {
             { value: 'ON_DUTY', label: <Tag color="processing">Đang chạy ca</Tag> },
             { value: 'RESTING', label: <Tag color="warning">Nghỉ ngơi theo ca</Tag> },
             { value: 'ON_LEAVE', label: <Tag color="default">Nghỉ phép</Tag> },
+          ]}
+        />
+      ),
+    },
+    {
+      title: 'Loại Ca Chạy Tuyến',
+      dataIndex: 'allowsOvernight',
+      key: 'allowsOvernight',
+      width: 190,
+      render: (allowsOvernight: boolean | undefined, r: Driver) => (
+        <Select
+          size="small"
+          value={Boolean(allowsOvernight)}
+          style={{ width: 175 }}
+          disabled={!can('drivers.manage')}
+          onChange={(val) => handleQuickDriverOvernightChange(r, val)}
+          options={[
+            { value: false, label: <Tag color="default">Chạy trong ngày</Tag> },
+            { value: true, label: <Tag color="purple">Có thể chạy qua ngày</Tag> },
           ]}
         />
       ),

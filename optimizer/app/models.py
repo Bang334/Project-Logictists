@@ -96,6 +96,7 @@ class DriverOption(StrictContractModel):
     initial_weekly_driving_sec: int = Field(default=0, ge=0)
     calendar_week_index: Optional[int] = Field(default=None, ge=0)
     available_end_sec: Optional[int] = Field(default=None, gt=0)
+    allows_overnight: bool = False
 
 
 def can_driver_drive_vehicle(

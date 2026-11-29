@@ -94,6 +94,14 @@ def is_driver_compatible_with_vehicle(
     return True
 
 
+def is_driver_eligible_for_route_end(driver: Any, route_end_sec: Optional[int]) -> bool:
+    """Ensure a driver cannot be assigned to a route exceeding their shift/horizon limit."""
+    avail_end = getattr(driver, "available_end_sec", None)
+    if avail_end is None or route_end_sec is None:
+        return True
+    return int(route_end_sec) <= int(avail_end)
+
+
 def _item_has_compat_rule(item: Any) -> bool:
     temp = getattr(item, "required_temperature", "ANY")
     return bool(

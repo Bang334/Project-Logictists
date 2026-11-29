@@ -494,10 +494,18 @@ class BaselineCostCalculator:
             compat_drivers_map: Dict[str, List[DriverOption]] = {}
             for _, v in day_vehicles:
                 compat = [
-                    d for d in day_drivers if self._is_driver_compatible(d, v)
+                    d
+                    for d in day_drivers
+                    if self._is_driver_compatible(d, v)
+                    and (d.available_end_sec is None or int(d.available_end_sec) > v.available_start_sec)
                 ]
+                day_cutoff = (day_idx + 1) * 86_400
+                v_is_overnight = v.available_end_sec > day_cutoff
                 compat.sort(
                     key=lambda d: (
+                        0
+                        if v_is_overnight == (d.available_end_sec is None or int(d.available_end_sec) > day_cutoff)
+                        else 1,
                         d.fixed_salary_monthly_vnd,
                         d.trip_base_pay_vnd,
                         d.per_km_pay_vnd,
@@ -542,7 +550,13 @@ class BaselineCostCalculator:
         for matrix_idx, vehicle, driver in sorted(paired_slots, key=lambda slot: slot[1].available_start_sec, reverse=True):
             vehicle_id = vehicle.source_vehicle_id or vehicle.id
             driver_id = driver.source_driver_id or driver.id
+            driver_end = (
+                int(driver.available_end_sec)
+                if driver.available_end_sec is not None
+                else vehicle.available_end_sec
+            )
             end = min(vehicle.available_end_sec,
+                      driver_end,
                       next_vehicle_start.get(vehicle_id, vehicle.available_end_sec),
                       next_driver_start.get(driver_id, vehicle.available_end_sec))
             if vehicle.available_start_sec < end:

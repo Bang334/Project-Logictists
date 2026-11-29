@@ -341,6 +341,7 @@ describe('TripsService automatic optimization search budget', () => {
           windowStart: null,
           windowEnd: null,
           serviceDurationMinutes: 15,
+          location: { id: 'loc-hcm', provinceCode: 'HCM' },
         },
         {
           id: 'd-snap',
@@ -353,6 +354,7 @@ describe('TripsService automatic optimization search budget', () => {
           windowStart: null,
           windowEnd: null,
           serviceDurationMinutes: 15,
+          location: { id: 'loc-hn', provinceCode: 'HN' },
         },
       ],
       items: [
@@ -380,6 +382,11 @@ describe('TripsService automatic optimization search budget', () => {
       deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
       resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
       driverAssignment: { findMany: jest.fn().mockResolvedValue([]) },
+      tollCorridor: {
+        findMany: jest.fn().mockResolvedValue([
+          { fromProvinceCode: 'HCM', toProvinceCode: 'HN', baseTollVnd: 250_000, active: true },
+        ]),
+      },
       branch: { findFirst: jest.fn().mockResolvedValue(branch), findMany: jest.fn().mockResolvedValue([branch]) },
       vehicle: { findMany: jest.fn().mockResolvedValue([vehicle]) },
       driver: { findMany: jest.fn().mockResolvedValue([driver]) },
@@ -388,7 +395,7 @@ describe('TripsService automatic optimization search budget', () => {
     };
     const mapbox = {
       getRoadMatrix: jest.fn(async (coords: [number, number][]) => ({
-        distancesMeters: coords.map((_, i) => coords.map((_, j) => Math.abs(i - j) * 1_000)),
+        distancesMeters: coords.map((_, i) => coords.map((_, j) => Math.abs(i - j) * 50_000)),
         durationsSeconds: coords.map((_, i) => coords.map((_, j) => Math.abs(i - j) * 60)),
       })),
     };
@@ -418,6 +425,8 @@ describe('TripsService automatic optimization search budget', () => {
     const httpPayload = axiosPost.mock.calls[0][1] as Record<string, unknown>;
     expect(Array.isArray(httpPayload.distance_matrix_meters)).toBe(true);
     expect(Array.isArray(httpPayload.duration_matrix_seconds)).toBe(true);
+    expect(httpPayload.toll_matrix_vnd).toBeUndefined();
+    expect(prisma.tollCorridor.findMany).not.toHaveBeenCalled();
   });
 
   it('replanWithFleet keeps confirmed 6-8h windows locked while applying 11-14h requested windows across all vehicles and other orders', async () => {
@@ -1154,6 +1163,38 @@ describe('TripsService automatic optimization search budget', () => {
       );
       const payload = axiosPost.mock.calls[0][1] as { vehicles: Array<{ available_start_sec: number }> };
       expect(payload.vehicles[0].available_start_sec).toBe(9 * 3600 + 22 * 60);
+
+      prisma.optimizationJob.update.mockClear();
+      axiosPost.mockClear();
+      axiosPost.mockRejectedValueOnce(new Error('stop after snapshot update'));
+      await expect(
+        service.executeAutomaticOptimization(
+          user,
+          {
+            idempotencyKey: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+            branchId,
+            scheduleMode: 'NEXT_DAY' as never,
+            customStartTime: '2026-12-05T03:30:00.000Z', // 05/12/2026 10:30 UTC+7
+            searchBudgetSeconds: 60,
+          },
+          'job-future-1',
+        ),
+      ).rejects.toThrow('stop after snapshot update');
+
+      expect(prisma.optimizationJob.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'job-future-1' },
+          data: expect.objectContaining({
+            requestSnapshot: expect.objectContaining({
+              planningEpochIso: '2026-12-04T17:00:00.000Z',
+              scheduleMode: 'NEXT_DAY',
+              earliestDepartureAt: '2026-12-05T03:30:00.000Z',
+            }),
+          }),
+        }),
+      );
+      const futurePayload = axiosPost.mock.calls[0][1] as { vehicles: Array<{ available_start_sec: number }> };
+      expect(futurePayload.vehicles[0].available_start_sec).toBe(10 * 3600 + 30 * 60);
     } finally {
       jest.useRealTimers();
     }
@@ -1526,5 +1567,184 @@ describe('TripsService automatic optimization search budget', () => {
     const sent = axiosPost.mock.calls[0][1] as Record<string, unknown>;
     expect(sent.max_time_seconds).toBe(240);
     expect(sent.search_time_seconds).toBeUndefined();
+  });
+
+  it('distinguishes day-only vs overnight drivers and supports evening departure for overnight crew', async () => {
+    const branch = {
+      id: branchId,
+      active: true,
+      timezone: 'Asia/Ho_Chi_Minh',
+      workStartTime: '08:00',
+      workEndTime: '17:00',
+      fuelPricePerLiter: 25_000,
+      monthlyWorkingMinutes: 10_560,
+      cargoHoldingCostVndPerTonHour: 0,
+      deliveryGraceDays: 3,
+      lateDeliveryPenaltyMode: 'NONE',
+      lateDeliveryPenaltyValue: 0,
+    };
+    const depot = {
+      id: 'depot-ov',
+      code: 'DEPOT-OV',
+      name: 'Kho Hà Nội',
+      type: LocationType.CENTRAL_WAREHOUSE,
+      managingBranchId: branchId,
+      latitude: 21.03,
+      longitude: 105.85,
+      active: true,
+    };
+    const vehicle = {
+      id: 'veh-ov',
+      plateNumber: '29H-88888',
+      model: 'Truck 8T',
+      homeBranchId: branchId,
+      homeDepotLocationId: depot.id,
+      homeDepotLocation: depot,
+      homeBranch: branch,
+      updatedAt: now,
+      lastLocationAt: null,
+      vehicleTypeRecord: {
+        name: 'Xe tải 8 tấn',
+        lengthCm: 700,
+        widthCm: 240,
+        heightCm: 240,
+        payloadCapacityKg: 8_000,
+        fuelConsumptionLitersPer100Km: 18,
+        loadFuelSurchargePercentAtFullPayload: 0,
+        fixedOperatingCostPerTrip: 200_000,
+        updatedAt: now,
+      },
+    };
+    const dayDriver = {
+      id: 'drv-day',
+      fullName: 'Tài xế trong ngày',
+      licenseClass: 'C',
+      allowsOvernight: false,
+      fixedSalaryMonthly: 12_000_000,
+      tripBasePay: 100_000,
+      perKmPay: 2_000,
+      updatedAt: now,
+    };
+    const nightDriver = {
+      id: 'drv-night',
+      fullName: 'Tài xế qua đêm',
+      licenseClass: 'C',
+      allowsOvernight: true,
+      fixedSalaryMonthly: 18_000_000,
+      tripBasePay: 300_000,
+      perKmPay: 3_000,
+      updatedAt: now,
+    };
+    const order = {
+      id: 'order-ov',
+      orderNumber: 'ORD-OV-1',
+      orderType: 'B2B_TRANSPORT',
+      status: OrderStatus.CONFIRMED,
+      packageDataStatus: 'COMPLETE',
+      orderedAt: new Date('2026-11-29T00:00:00.000Z'),
+      totalAmount: 1_000_000,
+      version: 1,
+      stops: [
+        {
+          id: 'p-ov',
+          type: StopType.PICKUP,
+          sequence: 1,
+          address: 'Hà Nội',
+          latitude: 21.03,
+          longitude: 105.85,
+          windowBasis: 'SERVICE_START',
+          windowStart: null,
+          windowEnd: null,
+          serviceDurationMinutes: 15,
+        },
+        {
+          id: 'd-ov',
+          type: StopType.DELIVERY,
+          sequence: 2,
+          address: 'Đà Nẵng',
+          latitude: 16.05,
+          longitude: 108.2,
+          windowBasis: 'SERVICE_START',
+          windowStart: null,
+          windowEnd: null,
+          serviceDurationMinutes: 15,
+        },
+      ],
+      items: [
+        {
+          id: 'item-ov',
+          orderId: 'order-ov',
+          description: 'Hàng liên tỉnh',
+          quantity: 1,
+          packages: [
+            {
+              id: 'pkg-ov',
+              orderItemId: 'item-ov',
+              status: PackageStatus.READY,
+              lengthMm: 1_000,
+              widthMm: 800,
+              heightMm: 800,
+              weightG: 500_000n,
+            },
+          ],
+        },
+      ],
+    };
+    const prisma = {
+      deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
+      deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
+      resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
+      driverAssignment: { findMany: jest.fn().mockResolvedValue([]) },
+      branch: { findFirst: jest.fn().mockResolvedValue(branch), findMany: jest.fn().mockResolvedValue([branch]) },
+      vehicle: { findMany: jest.fn().mockResolvedValue([vehicle]) },
+      driver: { findMany: jest.fn().mockResolvedValue([dayDriver, nightDriver]) },
+      order: { findMany: jest.fn().mockResolvedValue([order]) },
+    };
+    const mapbox = {
+      getRoadMatrix: jest.fn(async (coords: [number, number][]) => ({
+        distancesMeters: coords.map((_, i) => coords.map((_, j) => Math.abs(i - j) * 400_000)),
+        durationsSeconds: coords.map((_, i) => coords.map((_, j) => Math.abs(i - j) * 20_000)),
+      })),
+    };
+    const axiosPost = axios.post as jest.MockedFunction<typeof axios.post>;
+    axiosPost.mockRejectedValueOnce(new Error('stop after overnight check'));
+    const service = new TripsService(prisma as never, mapbox as never, {} as never, {} as never);
+
+    // Pick explicit evening start 29/11/2026 21:30 UTC+7 (= 14:30Z)
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-29T13:00:00.000Z'));
+    try {
+      await expect(
+        service.executeAutomaticOptimization(user, {
+          idempotencyKey: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+          branchId,
+          scheduleMode: 'CURRENT_TIME' as never,
+          customStartTime: '2026-11-29T14:30:00.000Z',
+          searchBudgetSeconds: 30,
+        }),
+      ).rejects.toThrow('stop after overnight check');
+    } finally {
+      jest.useRealTimers();
+    }
+
+    const sent = axiosPost.mock.calls[0][1] as {
+      vehicles: Array<{ service_day_index: number; available_start_sec: number; available_end_sec: number }>;
+      drivers: Array<{ source_driver_id: string; service_day_index: number; allows_overnight: boolean; available_end_sec: number }>;
+    };
+    // Day 0 starts at 21:30 tonight: dayDriver (ends 17:00) is excluded from Day 0 night slot,
+    // while nightDriver gets Day 0 multi-day horizon and Day 1 includes both driver types.
+    const day0Drivers = sent.drivers.filter(d => d.service_day_index === 0);
+    expect(day0Drivers.map(d => d.source_driver_id)).toEqual(['drv-night']);
+    expect(day0Drivers[0].allows_overnight).toBe(true);
+    expect(day0Drivers[0].available_end_sec).toBe((6 * 24 + 17) * 3600);
+
+    const day1DayDriver = sent.drivers.find(d => d.service_day_index === 1 && d.source_driver_id === 'drv-day')!;
+    const day1NightDriver = sent.drivers.find(d => d.service_day_index === 1 && d.source_driver_id === 'drv-night')!;
+    expect(day1DayDriver.allows_overnight).toBe(false);
+    expect(day1DayDriver.available_end_sec).toBe((24 + 17) * 3600);
+    expect(day1NightDriver.available_end_sec).toBe((6 * 24 + 17) * 3600);
+
+    const day0Veh = sent.vehicles.find(v => v.service_day_index === 0)!;
+    expect(day0Veh.available_start_sec).toBe(21 * 3600 + 30 * 60);
+    expect(day0Veh.available_end_sec).toBe((6 * 24 + 17) * 3600);
   });
 });

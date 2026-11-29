@@ -408,7 +408,6 @@ export const EditVehicleModal: React.FC<EditVehicleModalProps> = ({
             <Tag color="gold">1 cửa sau</Tag>
             {selectedVehicleType.hasTailLift && <Tag>Có bửng nâng</Tag>}
             {selectedVehicleType.temperatureMode === 'HAZMAT' && <Tag>Xe chở hàng nguy hiểm</Tag>}
-            {selectedVehicleType.tollFactor != null && <Tag>Hệ số phí đường {selectedVehicleType.tollFactor}</Tag>}
           </Space>
         )}
       </Form>

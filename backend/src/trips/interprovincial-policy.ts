@@ -483,3 +483,76 @@ export function startOfWeekInTimeZone(epoch: Date, timeZone = 'Asia/Ho_Chi_Minh'
     );
   }
 }
+
+export function canDriverDriveVehicle(
+  licenseClass: string,
+  payloadLimitKg: number,
+  vehicleType = '',
+): boolean {
+  const lic = (licenseClass || 'C').trim().toUpperCase();
+  const normalizedType = vehicleType.toLowerCase();
+  if (
+    ['container', 'đầu kéo', 'sơ mi', 'rơ moóc'].some((kw) =>
+      normalizedType.includes(kw),
+    )
+  ) {
+    return lic === 'FC' || lic === 'CE';
+  }
+  if (lic === 'FC' || lic === 'CE' || lic === 'C' || lic === 'D' || lic === 'E') {
+    return true;
+  }
+  return payloadLimitKg <= 3500;
+}
+
+export function isDriverCompatibleWithVehicleSlot(params: {
+  driver: {
+    crew_branch_id?: string | null;
+    license_class: string;
+    home_location_id?: string | null;
+    home_province_code?: string | null;
+    strict_home_location?: boolean;
+  };
+  vehicle: {
+    crew_branch_id?: string | null;
+    payload_limit_kg: number;
+    vehicle_type?: string | null;
+    model?: string | null;
+    depot: {
+      source_location_id?: string | null;
+      warehouse_location_id?: string | null;
+      id: string;
+      province_code?: string | null;
+    };
+  };
+}): boolean {
+  const { driver, vehicle } = params;
+  if (vehicle.crew_branch_id && vehicle.crew_branch_id !== driver.crew_branch_id) {
+    return false;
+  }
+  if (
+    !canDriverDriveVehicle(
+      driver.license_class,
+      vehicle.payload_limit_kg,
+      vehicle.vehicle_type || vehicle.model || '',
+    )
+  ) {
+    return false;
+  }
+  const vLocId =
+    vehicle.depot.warehouse_location_id ||
+    vehicle.depot.source_location_id ||
+    vehicle.depot.id;
+  const vProv = vehicle.depot.province_code;
+  const dLocId = driver.home_location_id;
+  const dProv = driver.home_province_code;
+  if (driver.strict_home_location && dLocId) {
+    return dLocId === vLocId;
+  }
+  if (dProv && vProv) {
+    return dProv === vProv;
+  }
+  if (dLocId && !dProv) {
+    return dLocId === vLocId;
+  }
+  return true;
+}

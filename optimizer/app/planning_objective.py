@@ -320,7 +320,14 @@ def apply_planning_objective(
 ) -> PlanningObjectiveBreakdown:
     allocate_order_late_penalties(request, plan)
     planning_span_days = (
-        max(route.service_day_index for route in plan.routes) + 1
+        max(
+            max(
+                route.service_day_index,
+                max(0, int(route.end_time_sec) - 1) // SECONDS_PER_DAY,
+            )
+            for route in plan.routes
+        )
+        + 1
         if plan.routes
         else 0
     )

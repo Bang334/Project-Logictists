@@ -145,19 +145,25 @@ export type BuildServiceDayWindowsOptions = {
   scheduleMode?: 'CURRENT_TIME' | 'NEXT_DAY' | string;
   effectiveStartTime?: Date;
   minRemainingMinutes?: number;
+  allowStartAfterWorkEnd?: boolean;
 };
 
 export function availableBeforeBooking(
   day: ServiceDayWindow,
   bookings: ReadonlyArray<{ startsAt: Date; endsAt: Date }>,
   paddingMs = 0,
+  windowEndOverride?: Date,
 ): number {
   const start = day.startsAt.getTime();
+  const effectiveWindowEnd =
+    windowEndOverride && windowEndOverride > day.endsAt ? windowEndOverride : day.endsAt;
+  const effectiveWindowEndSec =
+    day.endSec + Math.round((effectiveWindowEnd.getTime() - day.endsAt.getTime()) / 1000);
   const end = bookings.reduce((until, booking) => {
     if (booking.endsAt.getTime() + paddingMs <= start) return until;
     return Math.min(until, booking.startsAt.getTime() - paddingMs);
-  }, day.endsAt.getTime());
-  return day.endSec - Math.ceil((day.endsAt.getTime() - end) / 1000);
+  }, effectiveWindowEnd.getTime());
+  return effectiveWindowEndSec - Math.ceil((effectiveWindowEnd.getTime() - end) / 1000);
 }
 
 export function buildServiceDayWindows(
@@ -194,10 +200,10 @@ export function buildServiceDayWindows(
 
     if (
       serviceDayIndex === 0 &&
-      options?.scheduleMode === 'CURRENT_TIME' &&
-      options?.effectiveStartTime
+      options?.effectiveStartTime &&
+      (options.scheduleMode === 'CURRENT_TIME' || options.effectiveStartTime > startsAt)
     ) {
-      if (options.effectiveStartTime > startsAt) {
+      if (!options.allowStartAfterWorkEnd && options.effectiveStartTime > startsAt) {
         if (options.effectiveStartTime >= endsAt) {
           throw new Error(
             `Ca làm việc hôm nay đã kết thúc lúc ${workEndTime}. Vui lòng chọn tùy chọn 'Bắt đầu từ ngày tiếp theo'.`,
@@ -211,6 +217,8 @@ export function buildServiceDayWindows(
             `Thời gian còn lại trong ca hôm nay (${Math.round(remainingMinutes)} phút) không đủ tối thiểu ${minRemainingMinutes} phút để sắp xếp chuyến xe. Vui lòng chọn tùy chọn 'Bắt đầu từ ngày tiếp theo'.`,
           );
         }
+      }
+      if (options.effectiveStartTime > startsAt) {
         startsAt = options.effectiveStartTime;
       }
     }
@@ -230,11 +238,12 @@ export function resolveCurrentDispatchStart(
   timeZone: string,
   workStartTime: string,
   workEndTime: string,
+  allowAfterWorkEnd = false,
 ): { planningEpoch: Date; effectiveStartTime: Date } {
   let planningEpoch = getPlanningEpoch([], timeZone, earliest);
   let [day] = buildServiceDayWindows(planningEpoch, timeZone, workStartTime, workEndTime, 1);
   const usableStart = Math.max(day.startsAt.getTime(), earliest.getTime());
-  if (day.endsAt.getTime() - usableStart >= MIN_REMAINING_MINUTES * 60_000) {
+  if (allowAfterWorkEnd || day.endsAt.getTime() - usableStart >= MIN_REMAINING_MINUTES * 60_000) {
     return { planningEpoch, effectiveStartTime: new Date(usableStart) };
   }
   planningEpoch = getNextDayPlanningEpoch([], timeZone, earliest);

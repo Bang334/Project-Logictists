@@ -431,5 +431,6 @@ describe('BenchmarkCostComparisonCard', () => {
     expect(totalRow.cells[1]).toHaveTextContent(/^15\.000\.000/);
     expect(totalRow.cells[2]).toHaveTextContent(/^16\.000\.000/);
     expect(totalRow.cells[3]).toHaveTextContent('—');
+    expect(screen.queryByText('Phí đường liên tỉnh')).not.toBeInTheDocument();
   });
 });

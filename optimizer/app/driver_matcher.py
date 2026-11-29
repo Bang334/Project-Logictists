@@ -14,6 +14,7 @@ from scipy.optimize import linear_sum_assignment
 from .interprovincial import (
     driver_week_index,
     is_driver_compatible_with_vehicle,
+    is_driver_eligible_for_route_end,
     is_rest_policy_enabled,
     route_driving_seconds,
 )
@@ -97,6 +98,8 @@ class DriverMatcher:
                         if not is_driver_compatible_with_vehicle(driver, veh):
                             continue
                     elif not can_driver_drive_vehicle(driver.license_class, payload, veh_type):
+                        continue
+                    if not is_driver_eligible_for_route_end(driver, r_end):
                         continue
 
                     phys_drv = driver.source_driver_id or driver.id

@@ -392,5 +392,8 @@ describe('AutomaticDispatchPage reload restore', () => {
 
     const tags = await screen.findAllByText(/Xuất phát sớm nhất lúc/);
     expect(tags.length).toBeGreaterThan(0);
+    expect(screen.getByLabelText('Ngày, giờ bắt đầu tối ưu')).toBeInTheDocument();
+    expect(screen.queryByText('Giờ hiện tại (hôm nay)')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ngày tiếp theo (ca mai)')).not.toBeInTheDocument();
   });
 });

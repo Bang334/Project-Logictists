@@ -254,6 +254,7 @@ model Driver {
   homeLocation  Location? @relation("DriverHomeLocations", fields: [homeLocationId], references: [id], onDelete: Restrict)
   homeProvinceCode String?
   strictHomeLocation Boolean @default(false)
+  allowsOvernight    Boolean @default(false)
 
   status             DriverStatus          @default(AVAILABLE)
   fixedSalaryMonthly Decimal               @default(0) @db.Decimal(14, 2)

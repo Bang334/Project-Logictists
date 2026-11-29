@@ -11,6 +11,7 @@ from .interprovincial import (
     extract_province_hops,
     driver_week_index,
     is_driver_compatible_with_vehicle,
+    is_driver_eligible_for_route_end,
     is_order_compatible_with_vehicle_and_warehouses,
     is_rest_policy_enabled,
     location_identity,
@@ -2276,6 +2277,8 @@ class FleetRoutingSolver:
 
                 for d_idx, driver in enumerate(day_drivers):
                     if not is_driver_compatible_with_vehicle(driver, vehicle):
+                        continue
+                    if not is_driver_eligible_for_route_end(driver, r_end):
                         continue
                     phys_driver = driver.source_driver_id or driver.id
                     if any(

@@ -189,4 +189,39 @@ describe('current dispatch start', () => {
     expect(next.effectiveStartTime.toISOString()).toBe('2026-11-22T01:00:00.000Z');
     expect(next.planningEpoch.toISOString()).toBe('2026-11-21T17:00:00.000Z');
   });
+
+  it('extends overnight availability across days until the next booking when windowEndOverride is set', () => {
+    const epoch = new Date('2026-11-29T00:00:00.000Z');
+    const windows = buildServiceDayWindows(epoch, 'UTC', '08:00', '17:00', 3);
+    const horizonEnd = windows[2].endsAt; // Day 2 17:00 -> 65 * 3600s
+    expect(availableBeforeBooking(windows[0], [], 0, horizonEnd)).toBe((48 + 17) * 3600);
+    // Day 1 booking at 10:00 with 2h mandatory inter-trip rest caps Day 0 overnight slot at Day 1 08:00 (32h).
+    const day1Booking = [{
+      startsAt: new Date('2026-11-30T10:00:00.000Z'),
+      endsAt: new Date('2026-11-30T14:00:00.000Z'),
+    }];
+    expect(availableBeforeBooking(windows[0], day1Booking, 2 * 3_600_000, horizonEnd)).toBe(32 * 3600);
+  });
+
+  it('allows evening departure on day 0 when allowStartAfterWorkEnd is enabled', () => {
+    const evening = new Date('2026-11-29T14:30:00.000Z'); // 21:30 UTC+7
+    const resolved = resolveCurrentDispatchStart(evening, zone, '08:00', '17:00', true);
+    expect(resolved.planningEpoch.toISOString()).toBe('2026-11-29T17:00:00.000Z');
+    expect(resolved.effectiveStartTime.toISOString()).toBe(evening.toISOString());
+
+    const windows = buildServiceDayWindows(
+      resolved.planningEpoch,
+      zone,
+      '08:00',
+      '17:00',
+      2,
+      {
+        scheduleMode: 'CURRENT_TIME',
+        effectiveStartTime: resolved.effectiveStartTime,
+        allowStartAfterWorkEnd: true,
+      },
+    );
+    expect(windows[0].startSec).toBe(21 * 3600 + 30 * 60);
+    expect(windows[0].endSec).toBe(17 * 3600);
+  });
 });

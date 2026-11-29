@@ -9,6 +9,7 @@ import {
   Card,
   Col,
   Collapse,
+  DatePicker,
   Empty,
   Row,
   Select,
@@ -22,7 +23,6 @@ import {
   Segmented,
   Tabs,
   Popover,
-  TimePicker,
   Popconfirm,
 } from 'antd';
 import dayjs from 'dayjs';
@@ -160,9 +160,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   }, [activeStepIndex]);
   const [mapStopSelection, setMapStopSelection] = useState<{ route: OptimizedRouteUI; step: number }>();
   const [mapLayoutMode, setMapLayoutMode] = useState<'HALF' | 'FULL'>('HALF');
-  const [scheduleMode, setScheduleMode] = useState<AutomaticDispatchScheduleModeUI>('CURRENT_TIME');
-  const [customStartTime, setCustomStartTime] = useState<dayjs.Dayjs | null>(null);
-  const [useCustomTime, setUseCustomTime] = useState<boolean>(false);
+  const [customStartTime, setCustomStartTime] = useState<dayjs.Dayjs>(() => dayjs());
+  const scheduleMode: AutomaticDispatchScheduleModeUI =
+    customStartTime.startOf('day').isAfter(dayjs().startOf('day')) ? 'NEXT_DAY' : 'CURRENT_TIME';
 
   // Chế độ: Chi nhánh thực tế vs Demo Benchmark
   const [pageMode, setPageMode] = useState<'BRANCH' | 'DEMO'>('BRANCH');
@@ -231,21 +231,27 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
       if (dismissed && job.status !== 'CANCEL_REQUESTED') return false;
 
       const preferences = stored?.optimizationJobId === job.id ? stored : null;
-      const restoredScheduleMode = preferences?.scheduleMode ?? job.scheduleMode ?? 'CURRENT_TIME';
-      const restoredCustomStart = preferences?.customStartTimeStr ?? null;
-      const restoredUseCustomTime = preferences?.useCustomTime ?? false;
+      const restoredCustomStart =
+        preferences?.customStartTimeStr ??
+        job.earliestDepartureAt ??
+        (job.scheduleMode === 'NEXT_DAY'
+          ? dayjs().add(1, 'day').hour(8).minute(0).second(0).millisecond(0).toISOString()
+          : null);
+      const nextCustomStart = restoredCustomStart ? dayjs(restoredCustomStart) : dayjs();
+      const restoredScheduleMode: AutomaticDispatchScheduleModeUI =
+        nextCustomStart.startOf('day').isAfter(dayjs().startOf('day'))
+          ? 'NEXT_DAY'
+          : (preferences?.scheduleMode ?? job.scheduleMode ?? 'CURRENT_TIME');
       setOptimization(job);
       setAppliedTripCount(preferences?.appliedTripCount ?? null);
-      setScheduleMode(restoredScheduleMode);
-      setUseCustomTime(restoredUseCustomTime);
-      setCustomStartTime(restoredCustomStart ? dayjs(restoredCustomStart) : null);
+      setCustomStartTime(nextCustomStart);
       if (!dismissed) saveAutoDispatchState({
         branchId,
         optimizationJobId: job.id,
         appliedTripCount: preferences?.appliedTripCount ?? null,
         scheduleMode: restoredScheduleMode,
-        customStartTimeStr: restoredCustomStart,
-        useCustomTime: restoredUseCustomTime,
+        customStartTimeStr: nextCustomStart.toISOString(),
+        useCustomTime: true,
         selectedVehicleForMap: preferences?.selectedVehicleForMap,
         savedAt: new Date().toISOString(),
       });
@@ -526,15 +532,15 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     try {
       setSubmittingOptimization(true);
       setAppliedTripCount(null);
+      const selectedStart = customStartTime ?? dayjs();
+      const resolvedMode: AutomaticDispatchScheduleModeUI =
+        selectedStart.startOf('day').isAfter(dayjs().startOf('day')) ? 'NEXT_DAY' : 'CURRENT_TIME';
       const payload: RunAutomaticOptimizationPayloadUI = {
         idempotencyKey:
           optimizationIdempotencyKeyRef.current ?? crypto.randomUUID(),
         ...(companyWide ? { companyWide: true } : { branchId: selectedBranchId }),
-        scheduleMode,
-        customStartTime:
-          scheduleMode === 'CURRENT_TIME' && useCustomTime && customStartTime
-            ? customStartTime.toISOString()
-            : undefined,
+        scheduleMode: resolvedMode,
+        customStartTime: selectedStart.toISOString(),
       };
       optimizationIdempotencyKeyRef.current = payload.idempotencyKey;
       const response = await tripsApi.runAutomaticOptimization(payload);
@@ -546,12 +552,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         branchId: selectedBranchId,
         optimizationJobId: response.data.id,
         appliedTripCount: null,
-        scheduleMode,
-        customStartTimeStr:
-          scheduleMode === 'CURRENT_TIME' && useCustomTime && customStartTime
-            ? customStartTime.toISOString()
-            : null,
-        useCustomTime,
+        scheduleMode: resolvedMode,
+        customStartTimeStr: selectedStart.toISOString(),
+        useCustomTime: true,
         selectedVehicleForMap: 'ALL',
         savedAt: new Date().toISOString(),
       });
@@ -588,11 +591,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           optimizationJobId: optimization.id,
           appliedTripCount: tripCount,
           scheduleMode,
-          customStartTimeStr:
-            scheduleMode === 'CURRENT_TIME' && useCustomTime && customStartTime
-              ? customStartTime.toISOString()
-              : null,
-          useCustomTime,
+          customStartTimeStr: customStartTime.toISOString(),
+          useCustomTime: true,
           selectedVehicleForMap,
           savedAt: new Date().toISOString(),
         });
@@ -1748,13 +1748,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               <Space direction="vertical" size={4} style={{ marginTop: 8 }}>
                 {route.end_location?.name && <Text>Điểm kết thúc · {route.end_location.name}</Text>}
                 {!!route.province_hops?.length && <Text>Tỉnh đi qua · {route.province_hops.join(' → ')}</Text>}
-                {route.cost?.toll_cost_vnd != null && <Text>Phí đường · {currency.format(route.cost.toll_cost_vnd)}</Text>}
                 {route.cost?.overnight_allowance_vnd != null && <Text>Phụ cấp qua đêm · {currency.format(route.cost.overnight_allowance_vnd)}</Text>}
                 {route.cost?.weight_balance_penalty_vnd != null && <Text>Phạt lệch tải · {currency.format(route.cost.weight_balance_penalty_vnd)}</Text>}
                 {optimization?.planningEpochIso && route.rest_breaks?.map((rest) => {
                   const start = dayjs(optimization.planningEpochIso).add(rest.start_time_sec, 'second');
                   const end = dayjs(optimization.planningEpochIso).add(rest.end_time_sec, 'second');
-                  return <Text key={rest.start_time_sec}>Nghỉ theo ca lái · {start.format('DD/MM HH:mm')}–{end.format('DD/MM HH:mm')}</Text>;
+                  const label = rest.reason === 'DAILY_LIMIT' ? 'Nghỉ qua đêm' : 'Nghỉ giữa chặng';
+                  return <Text key={rest.start_time_sec}>{label} · {start.format('DD/MM HH:mm')}–{end.format('DD/MM HH:mm')}</Text>;
                 })}
               </Space>
             </div>
@@ -1810,6 +1810,16 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                     <b>{schedule.waitingDurationMinutes} phút</b>
                   </div>
                 </Col>
+                {schedule.restDurationMinutes > 0 && (
+                  <Col span={24}>
+                    <span style={{ color: '#64748b' }}>Nghỉ giữa chặng & qua đêm:</span>{' '}
+                    <b style={{ color: '#7c3aed' }}>
+                      {Math.floor(schedule.restDurationMinutes / 60) > 0
+                        ? `${Math.floor(schedule.restDurationMinutes / 60)}h ${Math.round(schedule.restDurationMinutes % 60)}p`
+                        : `${schedule.restDurationMinutes} phút`}
+                    </b>
+                  </Col>
+                )}
               </Row>
             </div>
           </div>
@@ -1852,16 +1862,20 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                         )}
                       </div>
                     ),
-                    color: item.type === 'WAIT'
-                      ? 'gold'
-                      : item.type === 'TRAVEL' || item.type === 'TRANSIT'
-                        ? 'blue'
-                        : item.type === 'DEPOT_START' || item.type === 'DEPOT_END'
+                    color: item.type === 'REST'
+                      ? 'purple'
+                      : item.type === 'WAIT'
+                        ? 'gold'
+                        : item.type === 'TRAVEL' || item.type === 'TRANSIT'
                           ? 'blue'
-                          : item.actionType === 'PICKUP'
-                            ? 'green'
-                            : 'orange',
-                    dot: item.type === 'WAIT' ? (
+                          : item.type === 'DEPOT_START' || item.type === 'DEPOT_END'
+                            ? 'blue'
+                            : item.actionType === 'PICKUP'
+                              ? 'green'
+                              : 'orange',
+                    dot: item.type === 'REST' ? (
+                      <ClockCircleOutlined style={{ fontSize: 15, color: '#7c3aed' }} />
+                    ) : item.type === 'WAIT' ? (
                       <ClockCircleOutlined style={{ fontSize: 15, color: '#d97706' }} />
                     ) : item.type === 'TRAVEL' ? (
                       <CarOutlined style={{ fontSize: 15, color: '#2563eb' }} />
@@ -1890,11 +1904,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                           border: isStopActive ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
                           backgroundColor: isStopActive
                             ? '#eff6ff'
-                            : item.type === 'WAIT'
-                              ? '#fefce8'
-                              : item.type === 'TRAVEL' || item.type === 'TRANSIT'
-                                ? '#f8fafc'
-                                : '#ffffff',
+                            : item.type === 'REST'
+                              ? '#f5f3ff'
+                              : item.type === 'WAIT'
+                                ? '#fefce8'
+                                : item.type === 'TRAVEL' || item.type === 'TRANSIT'
+                                  ? '#f8fafc'
+                                  : '#ffffff',
                           marginBottom: 6,
                           transition: 'all 0.15s ease',
                           boxShadow: isStopActive ? '0 0 0 2px rgba(37,99,235,0.15)' : undefined,
@@ -1914,16 +1930,20 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                               </Tag>
                             )}
                           </Space>
-                          <Tag color="default" style={{ margin: 0, fontSize: 11 }}>
+                          <Tag color={item.type === 'REST' ? 'purple' : 'default'} style={{ margin: 0, fontSize: 11 }}>
                             {item.durationMinutes === 0
                               ? 'Mốc thời gian'
-                              : item.type === 'TRAVEL'
-                                ? `Di chuyển ${item.durationMinutes}p`
-                                : item.type === 'WAIT'
-                                  ? `Chờ ${item.durationMinutes}p`
-                                  : item.type === 'TRANSIT'
-                                    ? `Di chuyển/chờ ${item.durationMinutes}p`
-                                    : `Thao tác ${item.durationMinutes}p`}
+                              : item.type === 'REST'
+                                ? item.durationMinutes >= 60
+                                  ? `Nghỉ ${(item.durationMinutes / 60).toFixed(1)}h`
+                                  : `Nghỉ ${item.durationMinutes}p`
+                                : item.type === 'TRAVEL'
+                                  ? `Di chuyển ${item.durationMinutes}p`
+                                  : item.type === 'WAIT'
+                                    ? `Chờ ${item.durationMinutes}p`
+                                    : item.type === 'TRANSIT'
+                                      ? `Di chuyển/chờ ${item.durationMinutes}p`
+                                      : `Thao tác ${item.durationMinutes}p`}
                           </Tag>
                         </div>
                         {item.address && (
@@ -2610,6 +2630,17 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                       render: (val) => `${currency.format(Number(val) || 0)}/km`,
                     },
                     {
+                      title: 'Loại ca',
+                      dataIndex: 'allowsOvernight',
+                      key: 'allowsOvernight',
+                      width: 155,
+                      render: (allowsOvernight: boolean | undefined) => (
+                        <Tag color={allowsOvernight ? 'purple' : 'default'}>
+                          {allowsOvernight ? 'Có thể chạy qua ngày' : 'Chạy trong ngày'}
+                        </Tag>
+                      ),
+                    },
+                    {
                       title: 'Trạng thái',
                       dataIndex: 'status',
                       key: 'status',
@@ -2734,79 +2765,44 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           <div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
               <Text type="secondary">
-                Thời điểm bắt đầu phân phối
+                Ngày, giờ bắt đầu tối ưu
               </Text>
-              {scheduleMode === 'CURRENT_TIME' && (
-                <Button
-                  type="link"
-                  size="small"
-                  style={{ padding: 0, height: 'auto', fontSize: 12, marginLeft: 8 }}
-                  onClick={() => {
-                    const next = !useCustomTime;
-                    setUseCustomTime(next);
-                    if (next && !customStartTime) setCustomStartTime(dayjs());
-                  }}
-                >
-                  {useCustomTime ? 'Dùng giờ hiện tại' : 'Chỉnh giờ cụ thể'}
-                </Button>
-              )}
             </div>
             <Space align="center" wrap>
-              <Segmented
-                aria-label="Chọn thời điểm bắt đầu phân phối"
-                value={scheduleMode}
-                onChange={(val) => {
-                  setScheduleMode(val as AutomaticDispatchScheduleModeUI);
-                  if (val === 'NEXT_DAY') setUseCustomTime(false);
-                }}
-                disabled={starting || applying}
-                options={[
+              <DatePicker
+                aria-label="Ngày, giờ bắt đầu tối ưu"
+                showTime={{ format: 'HH:mm', minuteStep: 5 }}
+                format="DD/MM/YYYY HH:mm"
+                allowClear={false}
+                showNow
+                value={customStartTime}
+                disabledDate={(current) => Boolean(current && current.isBefore(dayjs().startOf('day')))}
+                presets={[
+                  { label: 'Bây giờ', value: () => dayjs() },
                   {
-                    value: 'CURRENT_TIME',
-                    label: (
-                      <Tooltip title="Bắt đầu từ giờ hiện tại đến cuối ca hôm nay (dành cho ca đang chạy hoặc sau sự cố/kho phục hồi)">
-                        <Space size={6}>
-                          <ClockCircleOutlined />
-                          <span>Giờ hiện tại (hôm nay)</span>
-                        </Space>
-                      </Tooltip>
-                    ),
+                    label: '08:00 hôm nay',
+                    value: () => dayjs().hour(8).minute(0).second(0).millisecond(0),
                   },
                   {
-                    value: 'NEXT_DAY',
-                    label: (
-                      <Tooltip title="Bắt đầu từ đầu ca làm việc ngày mai (08:00 sáng mai)">
-                        <Space size={6}>
-                          <ScheduleOutlined />
-                          <span>Ngày tiếp theo (ca mai)</span>
-                        </Space>
-                      </Tooltip>
-                    ),
+                    label: '08:00 ngày mai',
+                    value: () => dayjs().add(1, 'day').hour(8).minute(0).second(0).millisecond(0),
                   },
                 ]}
+                onChange={(value) => {
+                  if (value) setCustomStartTime(value);
+                }}
+                style={{ width: 195 }}
+                disabled={starting || applying}
               />
-              {scheduleMode === 'CURRENT_TIME' &&
-                optimization?.scheduleMode === 'CURRENT_TIME' &&
-                optimization.earliestDepartureAt && (
-                  <Tag color="cyan">
-                    Xuất phát sớm nhất lúc{' '}
-                    {new Date(optimization.earliestDepartureAt).toLocaleString('vi-VN', {
-                      timeZone: 'Asia/Ho_Chi_Minh',
-                      dateStyle: 'short',
-                      timeStyle: 'short',
-                    })}
-                  </Tag>
-                )}
-              {scheduleMode === 'CURRENT_TIME' && useCustomTime && (
-                <TimePicker
-                  format="HH:mm"
-                  minuteStep={5}
-                  value={customStartTime || dayjs()}
-                  onChange={(time) => setCustomStartTime(time)}
-                  placeholder="Giờ bắt đầu"
-                  style={{ width: 110 }}
-                  disabled={starting || applying}
-                />
+              {optimization?.earliestDepartureAt && (
+                <Tag color="cyan" icon={<ClockCircleOutlined />}>
+                  Xuất phát sớm nhất lúc{' '}
+                  {new Date(optimization.earliestDepartureAt).toLocaleString('vi-VN', {
+                    timeZone: 'Asia/Ho_Chi_Minh',
+                    dateStyle: 'short',
+                    timeStyle: 'short',
+                  })}
+                </Tag>
               )}
             </Space>
           </div>
@@ -2868,7 +2864,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             onJob={async id => {
               const response = await tripsApi.getAutomaticOptimizationJob(id);
               setOptimization(response.data); setSelectedCandidateNumber(1); setSelectedCandidateResult(null); setAppliedTripCount(null);
-              saveAutoDispatchState({ branchId: selectedBranchId, optimizationJobId: id, appliedTripCount: null, scheduleMode, customStartTimeStr: customStartTime?.toISOString() ?? null, useCustomTime, savedAt: new Date().toISOString() });
+              saveAutoDispatchState({ branchId: selectedBranchId, optimizationJobId: id, appliedTripCount: null, scheduleMode, customStartTimeStr: customStartTime.toISOString(), useCustomTime: true, savedAt: new Date().toISOString() });
             }}
           />}
           {isApplied && (
@@ -3438,7 +3434,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                     <NodeIndexOutlined style={{ color: '#1677ff', fontSize: 16 }} />
                     <span>Bản đồ lộ trình</span>
                     {showingDirect && <Tag color="blue" style={{ margin: 0 }}>Chuyến đơn lẻ · Tuyến đường bộ</Tag>}
-                    {optimization?.scheduleMode === 'CURRENT_TIME' && optimization.earliestDepartureAt && (
+                    {optimization?.earliestDepartureAt && (
                       <Tag color="cyan" icon={<ClockCircleOutlined />} style={{ margin: 0 }}>
                         {`Xuất phát sớm nhất lúc ${new Date(
                           optimization.earliestDepartureAt,

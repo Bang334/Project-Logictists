@@ -1508,3 +1508,136 @@ def test_virtual_pruning_preserves_bipartite_driver_coverage() -> None:
     req_ok = req.model_copy(update={"drivers": [d_b2, d_ce_hn_only, d_ce_dn]})
     pruned_ok, removed_ok = prune_unserviceable_virtual_resources(req_ok)
     assert removed_ok == 1 and [v.id for v in pruned_ok.vehicles] == ["V-SMALL", "V-CONT"]
+
+
+def test_mixed_day_and_overnight_drivers_assign_long_haul_only_to_overnight() -> None:
+    """Only overnight drivers can operate routes exceeding single-day available_end_sec."""
+    wh_hn = _wh("WH-HN", "Kho HN", 21.03, 105.85, "VN-HN", "Hà Nội", role="HUB")
+    wh_hp = _wh("WH-HP", "Kho HP", 20.84, 106.68, "VN-HP", "Hải Phòng", role="HUB")
+    wh_dn = _wh("WH-DN", "Kho ĐN", 16.05, 108.20, "VN-DN", "Đà Nẵng", role="HUB")
+
+    v1 = FleetVehicle(
+        id="V1::day:0",
+        source_vehicle_id="V1",
+        service_day_index=0,
+        plate_number="29H-0001",
+        length_cm=600,
+        width_cm=230,
+        height_cm=200,
+        payload_limit_kg=10_000,
+        depot=wh_hn,
+        return_to_depot=False,
+        available_start_sec=8 * 3600,
+        available_end_sec=3 * 86_400,
+        fuel_consumption_liters_per_100_km=20,
+        fixed_operating_cost_vnd=1_000_000,
+    )
+    v2 = v1.model_copy(
+        update={
+            "id": "V2::day:0",
+            "source_vehicle_id": "V2",
+            "plate_number": "29H-0002",
+        }
+    )
+    # Day-only driver has much cheaper trip pay, so DriverMatcher must NOT pick D-DAY for the overnight route.
+    d_day = DriverOption(
+        id="D-DAY::day:0",
+        source_driver_id="D-DAY",
+        service_day_index=0,
+        full_name="Tài xế chạy trong ngày",
+        license_class="C",
+        fixed_salary_monthly_vnd=10_000_000,
+        trip_base_pay_vnd=100_000,
+        per_km_pay_vnd=500,
+        available_end_sec=17 * 3600,
+        allows_overnight=False,
+    )
+    d_overnight = DriverOption(
+        id="D-NIGHT::day:0",
+        source_driver_id="D-NIGHT",
+        service_day_index=0,
+        full_name="Tài xế chạy qua ngày",
+        license_class="C",
+        fixed_salary_monthly_vnd=18_000_000,
+        trip_base_pay_vnd=900_000,
+        per_km_pay_vnd=3_000,
+        available_end_sec=3 * 86_400,
+        allows_overnight=True,
+    )
+    o_short = OrderPair(
+        id="O-SHORT",
+        order_number="SHORT-01",
+        pickup_location=wh_hn,
+        delivery_location=wh_hp,
+        items=[_item("I-SHORT", "O-SHORT")],
+        pickup_window_start_sec=8 * 3600,
+        pickup_window_end_sec=15 * 3600,
+        delivery_window_start_sec=8 * 3600,
+        delivery_window_end_sec=17 * 3600,
+        pickup_service_time_sec=300,
+        delivery_service_time_sec=300,
+    )
+    o_long = OrderPair(
+        id="O-LONG",
+        order_number="LONG-01",
+        pickup_location=wh_hn,
+        delivery_location=wh_dn,
+        items=[_item("I-LONG", "O-LONG")],
+        pickup_window_start_sec=8 * 3600,
+        pickup_window_end_sec=20 * 3600,
+        delivery_window_start_sec=8 * 3600,
+        delivery_window_end_sec=3 * 86_400,
+        pickup_service_time_sec=300,
+        delivery_service_time_sec=300,
+    )
+    # Nodes: V1(0), V2(1), P_short(2), D_short(3), P_long(4), D_long(5)
+    # Short: HN->HP 2h; Long: HN->DN 13h driving (triggers CONTINUOUS_DRIVING + DAILY_LIMIT 8h rest -> finishes Day 1).
+    coords_dur = [0, 0, 0, 7200, 0, 46_800]
+    dur_m = [[0.0] * 6 for _ in range(6)]
+    dist_m = [[0.0] * 6 for _ in range(6)]
+    for i in range(6):
+        for j in range(6):
+            if i != j:
+                dur_m[i][j] = float(abs(coords_dur[i] - coords_dur[j]))
+                dist_m[i][j] = dur_m[i][j] * 16.0
+
+    rest_pol = DrivingRestPolicy(overnight_allowance_vnd=250_000)
+    req = FleetOptimizationRequest(
+        job_id="test-mixed-overnight",
+        vehicles=[v1, v2],
+        drivers=[d_day, d_overnight],
+        orders=[o_short, o_long],
+        policy=CostPolicy(
+            delivery_grace_days=3,
+            fuel_price_per_liter_vnd=24_000,
+            monthly_working_minutes=10_560,
+            cargo_holding_cost_vnd_per_ton_hour=0,
+            unassigned_order_penalty_vnd=10_000_000,
+            late_delivery_penalty_mode="NONE",
+            late_delivery_penalty_value=0,
+            driving_rest_policy=rest_pol,
+        ),
+        demo_stacking=None,
+        max_time_seconds=6,
+        search_time_seconds=4,
+        distance_matrix_meters=dist_m,
+        duration_matrix_seconds=dur_m,
+    )
+
+    resp = PackingAwareHybridALNSOptimizer(req).solve()
+    assert resp.status == "SUCCESS"
+    long_route = next(r for r in resp.routes if any(s.order_id == "O-LONG" for s in r.stops))
+    assert long_route.driver_id == "D-NIGHT"
+    assert long_route.end_time_sec > 17 * 3600
+    assert any(br.reason == "DAILY_LIMIT" for br in long_route.rest_breaks)
+    assert long_route.cost is not None and long_route.cost.overnight_allowance_vnd == 250_000
+    assert not check_cross_day_resource_conflicts(
+        resp.routes, {v.id: v for v in req.vehicles}, driver_by_id={d.id: d for d in req.drivers},
+    )
+    assert resp.planning_objective is not None and resp.planning_objective.planning_span_days >= 2
+
+    # DriverMatcher and OR-Tools solver must also strictly respect driver shift limits.
+    or_resp = FleetRoutingSolver(req).solve()
+    assert or_resp.status == "SUCCESS"
+    or_long = next(r for r in or_resp.routes if any(s.order_id == "O-LONG" for s in r.stops))
+    assert or_long.driver_id == "D-NIGHT"

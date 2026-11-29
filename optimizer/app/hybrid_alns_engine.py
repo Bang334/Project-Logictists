@@ -2345,6 +2345,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         """Build a maximum legal one-to-one resource matching for hybrid search."""
         candidates: Dict[int, List[int]] = {}
         for vehicle_index, vehicle in enumerate(self.vehicles):
+            day_cutoff = (vehicle.service_day_index + 1) * 86_400
+            vehicle_is_overnight = vehicle.available_end_sec > day_cutoff
             candidates[vehicle_index] = sorted(
                 (
                     driver_index
@@ -2354,8 +2356,24 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         vehicle,
                         license_checker=can_driver_drive_vehicle,
                     )
+                    and (
+                        driver.available_end_sec is None
+                        or int(driver.available_end_sec) > vehicle.available_start_sec
+                    )
                 ),
                 key=lambda driver_index: (
+                    0
+                    if (
+                        vehicle_is_overnight
+                        == bool(
+                            getattr(self.drivers[driver_index], "allows_overnight", False)
+                            or (
+                                self.drivers[driver_index].available_end_sec is not None
+                                and int(self.drivers[driver_index].available_end_sec) > day_cutoff
+                            )
+                        )
+                    )
+                    else 1,
                     self.drivers[driver_index].trip_base_pay_vnd,
                     self.drivers[driver_index].per_km_pay_vnd,
                     self.drivers[driver_index].fixed_salary_monthly_vnd,
@@ -4182,7 +4200,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     crew_branch_id=vehicle.crew_branch_id,
                     service_day_index=vehicle.service_day_index,
                     available_start_sec=vehicle.available_start_sec,
-                    available_end_sec=vehicle.available_end_sec,
+                    available_end_sec=(
+                        min(vehicle.available_end_sec, int(driver.available_end_sec))
+                        if driver.available_end_sec is not None
+                        else vehicle.available_end_sec
+                    ),
                     vehicle_type=vehicle.vehicle_type,
                     model=vehicle.model,
                     temperature_mode=getattr(vehicle, "temperature_mode", "DRY"),
@@ -4207,6 +4229,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     home_province_code=driver.home_province_code,
                     strict_home_location=bool(driver.strict_home_location),
                     available_end_sec=driver.available_end_sec,
+                    allows_overnight=bool(getattr(driver, "allows_overnight", False)),
                     crew_branch_id=driver.crew_branch_id,
                     initial_weekly_driving_sec=int(
                         getattr(driver, "initial_weekly_driving_sec", 0) or 0

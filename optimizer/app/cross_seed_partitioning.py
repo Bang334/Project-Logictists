@@ -12,6 +12,7 @@ from ortools.sat.python import cp_model
 from .driver_matcher import DriverMatcher
 from .interprovincial import (
     is_driver_compatible_with_vehicle,
+    is_driver_eligible_for_route_end,
     is_order_compatible_with_vehicle_and_warehouses,
 )
 from .models import (
@@ -460,6 +461,7 @@ def _ingest_pool_route(
                 if veh is not None
                 else can_driver_drive_vehicle(drv.license_class, payload_limit_kg, vehicle_type)
             )
+            and is_driver_eligible_for_route_end(drv, int(getattr(route, "end_time_sec", 0) or 0))
         ]
         if eligible_drivers:
             est_trip_pay = min(
@@ -673,6 +675,7 @@ def solve_cross_seed_set_partitioning(
                         pool_entries[i].vehicle_type,
                     )
                 )
+                and is_driver_eligible_for_route_end(drv, pool_entries[i].end_sec)
             )
             for i in indices
         }
@@ -681,7 +684,13 @@ def solve_cross_seed_set_partitioning(
             if len(allowed_mask) < len(constrained_routes):
                 model.Add(sum(x[i] for i in constrained_routes) <= len(allowed_mask))
 
-    max_span = max((entry.day_index + 1 for entry in pool_entries), default=1)
+    max_span = max(
+        (
+            max(entry.day_index, max(0, entry.end_sec - 1) // 86_400) + 1
+            for entry in pool_entries
+        ),
+        default=1,
+    )
     span_ge: Dict[int, cp_model.IntVar] = {}
     if has_daily_resource_slots and max_span >= 2:
         for s in range(2, max_span + 1):
@@ -689,7 +698,7 @@ def solve_cross_seed_set_partitioning(
             if s > 2:
                 model.Add(span_ge[s - 1] >= span_ge[s])
         for idx, entry in enumerate(pool_entries):
-            req_span = entry.day_index + 1
+            req_span = max(entry.day_index, max(0, entry.end_sec - 1) // 86_400) + 1
             if req_span >= 2:
                 model.Add(span_ge[req_span] >= x[idx])
 
