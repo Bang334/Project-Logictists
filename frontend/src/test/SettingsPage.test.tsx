@@ -348,3 +348,34 @@ it('kiểm tra quyền điều hướng tab settings cho tài khoản có settin
   expect(canOpenTab(mockUser, 'settings', (p) => p === 'settings.read')).toBe(true);
   expect(canOpenTab(mockUser, 'settings', () => false)).toBe(false);
 });
+
+it('cho phép Admin đặt ngân sách tìm kiếm mặc định = 0 (tự động theo quy mô)', async () => {
+  const saved = makeCompanyResponse({
+    version: 2,
+    optimization: {
+      ...makeCompanyResponse().company.optimization,
+      defaultSearchBudgetSeconds: 0,
+    },
+  });
+  vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
+
+  render(<App><SettingsPage /></App>);
+  await waitFor(() => expect(screen.getByLabelText('Ngân sách tìm kiếm mặc định')).toBeInTheDocument());
+
+  fireEvent.change(screen.getByLabelText('Ngân sách tìm kiếm mặc định'), {
+    target: { value: '0' },
+  });
+  await waitFor(() => expect(screen.getByText('Lưu thay đổi').closest('button')).not.toBeDisabled());
+  fireEvent.click(screen.getByText('Lưu thay đổi'));
+
+  await waitFor(() =>
+    expect(settingsApi.updateCompany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedVersion: 1,
+        optimization: expect.objectContaining({
+          defaultSearchBudgetSeconds: 0,
+        }),
+      }),
+    ),
+  );
+}, 15_000);

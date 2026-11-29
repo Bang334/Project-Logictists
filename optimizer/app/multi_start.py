@@ -923,6 +923,7 @@ class MultiStartFleetOptimizer:
         self.split_order_count = split_outcome.split_order_count
         self.unchecked_split_order_count = split_outcome.unchecked_order_count
         self.last_cross_seed_telemetry: Optional[Dict[str, Any]] = None
+        self._solve_ceiling_deadline: Optional[float] = None
         self.objective_request = (
             self.request if self.split_order_count else request
         )
@@ -963,6 +964,9 @@ class MultiStartFleetOptimizer:
         scaled_sec = max(floor_sec, order_count * 0.25)
         max_cap = max(60.0, min(90.0, float(self.objective_request.max_time_seconds or 120) * 0.38))
         budget = min(max_cap, scaled_sec)
+        if self._solve_ceiling_deadline is not None and order_count >= 50:
+            remaining_ceiling = max(2.0, self._solve_ceiling_deadline - time.perf_counter())
+            budget = min(budget, remaining_ceiling)
         calculator = BaselineCostCalculator(
             self.objective_request,
             nodes,
@@ -1216,8 +1220,25 @@ class MultiStartFleetOptimizer:
         if use_process_pool:
             objective_request_dict = self.objective_request.model_dump()
             remaining_parallel = max(1.0, job_deadline - time.perf_counter())
+            max_ceiling = job_started_at + float(self.request.max_time_seconds)
+            self._solve_ceiling_deadline = max_ceiling
+            spawn_audit_grace = 12.0 if len(self.request.orders) >= 50 else 8.0
+            planned_pool_deadline = (
+                job_deadline
+                if adaptive_search
+                else max(job_deadline, min(max_ceiling, job_deadline + spawn_audit_grace))
+            )
+            planned_pool_remaining = max(1.0, planned_pool_deadline - time.perf_counter())
+            # Reserve time inside pool_deadline for ProcessPool spawn, 3D audit grace, and IPC return
+            # when headroom is tight (e.g. Attempt 2 with search_time_seconds == max_time_seconds).
+            pool_return_reserve = (
+                min(22.0, max(12.0, len(self.request.orders) * 0.08), planned_pool_remaining * 0.25)
+                if len(self.request.orders) >= 50
+                else 0.0
+            )
             effective_run_budget = min(
                 remaining_parallel,
+                max(1.0, planned_pool_remaining - pool_return_reserve),
                 remaining_parallel * 0.9 if adaptive_search
                 else (
                     search_budget_seconds
@@ -1312,7 +1333,9 @@ class MultiStartFleetOptimizer:
                     max_ceiling = job_started_at + float(self.request.max_time_seconds)
                     ils_budget = min(
                         max(2.0, max_ceiling - time.perf_counter() - 1.0),
-                        search_budget_seconds + min(4.0, spawn_audit_grace * 0.4),
+                        max(1.0, planned_pool_remaining - pool_return_reserve)
+                        if pool_return_reserve > 0.0
+                        else search_budget_seconds + min(4.0, spawn_audit_grace * 0.4),
                     )
                     if total_waves > 1:
                         ils_budget = min(ils_budget, equal_seed_budget)

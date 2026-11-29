@@ -51,6 +51,7 @@ import { assertDemoStackSupports, matchesDemoStackingPolicy, readDemoStackingPol
 import { SettingsService } from '../settings/settings.service';
 import { COMPANY_SETTING_DEFAULTS } from '../settings/settings.types';
 import { toResolvedStackingPolicy } from '../settings/settings.helpers';
+import { resolveAutomaticOptimizationBudget } from './optimization-budget';
 import {
   assertFleetOptimizationBatchResult,
   extractCandidateCostBreakdown,
@@ -649,7 +650,7 @@ export class TripsService {
     TripsValidator.validatePickupBeforeDelivery(stopWithItemsList);
     TripsValidator.calculateAndValidateLoad(vehicle, stopWithItemsList);
 
-    // 6. Tích hợp Mapbox Directions API để tính cự ly, thời gian và lộ trình thực tế
+    // 6. Tính cự ly, thời gian và hình tuyến theo mạng đường
     // Điểm bắt đầu là kho đỗ của xe (quyết định lập lịch theo kho)
     const routeCoords: [number, number][] = [
       [planningStart.longitude, planningStart.latitude],
@@ -685,7 +686,7 @@ export class TripsService {
       plannedEnd.getTime()
     ) {
       throw new BadRequestException(
-        'Khung giờ chuyến không đủ cho thời gian chạy Mapbox và phục vụ tại các stop',
+        'Khung giờ chuyến không đủ cho thời gian chạy đường bộ và phục vụ tại các điểm dừng',
       );
     }
 
@@ -1982,21 +1983,29 @@ export class TripsService {
       searchBudgetSeconds ?? effectiveSettings?.optimization.defaultSearchBudgetSeconds;
     const effectiveMaxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 120;
     const earlyStopPatience = effectiveSettings?.optimization.earlyStopPatience ?? 0;
-    const largeBatchFloorSeconds = orders.length >= 150 ? 65 : orders.length >= 50 ? 48 : 0;
-    const boundedSearchBudgetSeconds =
-      resolvedSearchBudget !== undefined || largeBatchFloorSeconds > 0
-        ? Math.min(
-            effectiveMaxTimeSeconds,
-            Math.max(resolvedSearchBudget ?? largeBatchFloorSeconds, largeBatchFloorSeconds),
-          )
-        : undefined;
+    const totalItemCount = orders.reduce(
+      (sum, order) =>
+        sum +
+        order.items.reduce(
+          (itemSum, item) => itemSum + Math.max(1, item.packages?.length ?? item.quantity ?? 1),
+          0,
+        ),
+      0,
+    );
+    const budgetPlan = resolveAutomaticOptimizationBudget({
+      orderCount: orders.length,
+      itemCount: totalItemCount,
+      physicalVehicleCount: Math.max(1, Math.min(candidateVehicles.length, drivers.length)),
+      virtualVehicleCount: candidateVehicles.length * INITIAL_PLANNING_DAYS,
+      maxTimeSeconds: effectiveMaxTimeSeconds,
+      requestedSearchBudgetSeconds: resolvedSearchBudget,
+      earlyStopPatience,
+    });
+    const boundedSearchBudgetSeconds = budgetPlan.searchTimeSeconds;
     const preparationMinutes =
       effectiveSettings?.optimization.dispatchPreparationMinutes ??
       COMPANY_SETTING_DEFAULTS.optimization.dispatchPreparationMinutes;
-    const estimatedSolverSeconds =
-      earlyStopPatience > 0
-        ? effectiveMaxTimeSeconds
-        : (boundedSearchBudgetSeconds ?? effectiveMaxTimeSeconds);
+    const estimatedSolverSeconds = budgetPlan.estimatedSolverSeconds;
     const routingOverheadSeconds = 60;
 
     const now = new Date();
@@ -2497,8 +2506,7 @@ export class TripsService {
             lastGpsMeasuredAt: vehicle.lastLocationAt?.toISOString() ?? null,
           })),
           matrixProvenance: {
-            provider: 'MAPBOX',
-            profile: 'mapbox/driving',
+            ...this.mapboxService.routingSource,
             queriedAt: matrixQueriedAt.toISOString(),
             indexes: [
               ...snapshot.vehicles.map((vehicle, index) => ({
@@ -2565,7 +2573,7 @@ export class TripsService {
               120000,
               ((snapshot.early_stop_patience
                 ? snapshot.max_time_seconds
-                : snapshot.search_time_seconds ?? snapshot.max_time_seconds) +
+                : snapshot.search_time_seconds ?? budgetPlan.estimatedSolverSeconds) +
                 (orders.length >= 50 ? 150 : 90)) *
                 1000,
             ),
@@ -2627,10 +2635,11 @@ export class TripsService {
       const remainingSeconds = Math.floor(((searchDeadline ?? preparationDeadline) - Date.now()) / 1000);
       if (remainingSeconds < 2) throw new GatewayTimeoutException('Chưa tìm được lịch giao đủ toàn bộ đơn và kiện trong thời gian tìm kiếm.');
       // A solver timeout gives no evidence that more shifts would help.
-      // Give large company-wide batches one longer search on the same horizon.
-      if (companyWide && orders.length >= 150 && attempt?.timedOut &&
-          !retriedTimedOutHorizon && boundedSearchBudgetSeconds !== undefined &&
-          remainingSeconds > boundedSearchBudgetSeconds) {
+      // Give multi-resource batches one longer search on the same horizon if ceiling remains.
+      const retryBaselineSeconds = boundedSearchBudgetSeconds ?? budgetPlan.estimatedSolverSeconds;
+      if (companyWide && orders.length >= 50 && attempt?.timedOut &&
+          !retriedTimedOutHorizon && budgetPlan.canRetryOnRemainingBudget &&
+          remainingSeconds > retryBaselineSeconds) {
         retriedTimedOutHorizon = true;
         attempt = await runHorizon(dayCount, remainingSeconds, true);
       } else {
@@ -5001,12 +5010,15 @@ export class TripsService {
       effectiveSettings?.optimization.defaultSearchBudgetSeconds ??
       60;
     const earlyStopPatience = effectiveSettings?.optimization.earlyStopPatience ?? 0;
-    const timeBudgetSeconds = allowDemoOverride && dto.timeBudgetSeconds !== undefined
-      ? resolvedBudget
-      : Math.min(resolvedBudget, maxTimeSeconds);
+    const hasExplicitDemoBudget = resolvedBudget > 0;
+    const timeBudgetSeconds = hasExplicitDemoBudget
+      ? (allowDemoOverride && dto.timeBudgetSeconds !== undefined
+          ? resolvedBudget
+          : Math.min(resolvedBudget, maxTimeSeconds))
+      : maxTimeSeconds;
     const timeoutMs = Math.max(
       60000,
-      ((earlyStopPatience > 0 ? maxTimeSeconds : timeBudgetSeconds) + 90) * 1000,
+      ((earlyStopPatience > 0 || !hasExplicitDemoBudget ? maxTimeSeconds : timeBudgetSeconds) + 90) * 1000,
     );
     const policyOverrides = effectiveSettings
       ? {
@@ -5039,7 +5051,7 @@ export class TripsService {
           ...(effectiveSettings?.stacking.maxTopLoadPercent != null
             ? { demo_stacking_max_top_load_percent: effectiveSettings.stacking.maxTopLoadPercent }
             : {}),
-          time_budget_seconds: timeBudgetSeconds,
+          ...(hasExplicitDemoBudget ? { time_budget_seconds: timeBudgetSeconds } : {}),
           ...(effectiveSettings ? { max_time_seconds: maxTimeSeconds } : {}),
           ...(earlyStopPatience > 0 ? { early_stop_patience: earlyStopPatience } : {}),
           hybrid_seed_count: effectiveSettings?.optimization.hybridSeedCount ?? 0,
@@ -5051,7 +5063,7 @@ export class TripsService {
       const batch = res.data;
       assertFleetOptimizationBatchResult(batch);
 
-      // Thẩm định và sinh route_geometry thực tế (Mapbox Directions API) cho từng tuyến xe
+      // Thẩm định và sinh hình tuyến đường bộ thực tế cho từng tuyến xe
       const routeGeometryCache = new Map<string, any>();
       for (const candidate of batch.candidates || []) {
         if (!candidate.result?.routes) continue;
@@ -5090,7 +5102,7 @@ export class TripsService {
                 }
               } catch (mapErr: any) {
                 this.logger.warn(
-                  `Không lấy được Mapbox Directions cho demo (${dto.caseId || 'custom'}): ${mapErr?.message || mapErr}`,
+                  `Không lấy được hình tuyến cho demo (${dto.caseId || 'custom'}): ${mapErr?.message || mapErr}`,
                 );
               }
               if (!route.route_geometry) {
@@ -5156,7 +5168,7 @@ export class TripsService {
         schemaVersion: '1.0',
         planningEpochIso: new Date().toISOString(),
         scheduleMode: 'CURRENT_TIME',
-        searchBudgetSeconds: timeBudgetSeconds,
+        searchBudgetSeconds: hasExplicitDemoBudget ? timeBudgetSeconds : null,
         progress: null,
         result: bestCandidate,
         candidates,

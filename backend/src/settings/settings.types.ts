@@ -106,7 +106,7 @@ export const COMPANY_SETTING_DEFAULTS: {
     maxTopLoadPercent: 30,
   },
   optimization: {
-    defaultSearchBudgetSeconds: 60,
+    defaultSearchBudgetSeconds: 0,
     maxTimeSeconds: 240,
     hybridSeedCount: 0,
     earlyStopPatience: 0,

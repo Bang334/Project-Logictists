@@ -1101,4 +1101,120 @@ def test_audited_cycle_checkpoint_reserves_audit_budget_and_skips_duplicate_rout
     assert audit_calls == 1  # Identical constructed routes skipped duplicate expensive audit
 
 
+def test_large_batch_zero_headroom_reserves_pool_return_margin_and_direct_cap(monkeypatch):
+    from concurrent.futures import Future
+    import app.multi_start as module
+    from test_benchmark_contract import comparison_request
+
+    base = comparison_request()
+    order_tpl = base.orders[0]
+    large_orders = [
+        order_tpl.model_copy(
+            update={
+                "id": f"ord-{idx}",
+                "order_number": f"ORD-{idx}",
+                "source_order_id": f"ord-{idx}",
+                "split_group_id": None,
+                "items": [
+                    item.model_copy(update={"id": f"item-{idx}"})
+                    for item in order_tpl.items
+                ],
+            }
+        )
+        for idx in range(60)
+    ]
+    n_nodes = 1 + len(large_orders) * 2
+    request = base.model_copy(
+        update={
+            "orders": large_orders,
+            "hybrid_seed_count": 2,
+            "early_stop_patience": 0,
+            "search_time_seconds": 120,
+            "max_time_seconds": 120,
+            "distance_matrix_meters": [[0 if i == j else 1_000 for j in range(n_nodes)] for i in range(n_nodes)],
+            "duration_matrix_seconds": [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)],
+        }
+    )
+
+    observed_worker_budgets = []
+    plan = _mock_plan(
+        "large-batch",
+        "SUCCESS",
+        100_000,
+        [item.id for order in large_orders for item in order.items],
+    )
+
+    class ImmediatePool:
+        def __init__(self, max_workers=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def submit(self, worker, *args):
+            fut = Future()
+            fut.set_result(worker(*args))
+            return fut
+
+        def shutdown(self, **kwargs):
+            pass
+
+    def fake_worker(_req, _obj, seed, budget, warm_plan=None, parent_deadline_epoch=None):
+        observed_worker_budgets.append((seed, budget))
+        return seed, plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None
+
+    def fake_ils_worker(_req, _obj, seed, budget, parent_deadline_epoch=None):
+        observed_worker_budgets.append((f"ils-{seed}", budget))
+        return seed, plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None
+
+    monkeypatch.setattr(module.os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(module.concurrent.futures, "ProcessPoolExecutor", ImmediatePool)
+    monkeypatch.setattr(module, "_solve_hybrid_worker_bundle", fake_worker)
+    monkeypatch.setattr(module, "_solve_ils_worker_bundle", fake_ils_worker)
+    monkeypatch.setattr(module.MultiStartFleetOptimizer, "_search_direct_span", lambda *args: None)
+    monkeypatch.setattr(module, "is_fully_served", lambda p, *_a, **_k: p.status == "SUCCESS")
+    monkeypatch.setattr(
+        module,
+        "solve_cross_seed_set_partitioning",
+        lambda *_a, **_k: None,
+    )
+
+    optimizer = module.MultiStartFleetOptimizer(request)
+    # Simulate nearly exhausted max_time_seconds before _direct_benchmark runs.
+    monkeypatch.setattr(module.BaselineCostCalculator, "compute_direct_dedicated", lambda self: (
+        module.BenchmarkMetric(
+            method_name="Direct",
+            description="Chuyển đơn lẻ",
+            total_distance_km=10.0,
+            total_duration_minutes=20.0,
+            total_cost_vnd=150_000,
+            vehicles_used=1,
+            fuel_cost_vnd=50_000,
+            vehicle_fixed_cost_vnd=50_000,
+            driver_cost_vnd=50_000,
+            cargo_holding_cost_vnd=0,
+            late_delivery_penalty_vnd=0,
+            planning_span_days=1,
+            physical_vehicle_count=1,
+            is_feasible=False,
+            routes=[],
+        )
+    ))
+    batch = optimizer.solve(max_candidates=2)
+
+    assert batch.candidates
+    assert observed_worker_budgets
+    # For 60 orders with 120s/120s zero headroom, pool_return_reserve is 12.0s -> per-seed budget <= 108s.
+    assert max(b for _, b in observed_worker_budgets) <= 108.5
+    assert optimizer._solve_ceiling_deadline is not None
+    # Verify _direct_benchmark respects tight remaining ceiling when deadline is near.
+    optimizer._solve_ceiling_deadline = module.time.perf_counter() + 4.0
+    calc, _ = optimizer._direct_benchmark()
+    assert (calc.deadline - module.time.perf_counter()) <= 5.0
+
+
+
 

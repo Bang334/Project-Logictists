@@ -1158,4 +1158,373 @@ describe('TripsService automatic optimization search budget', () => {
       jest.useRealTimers();
     }
   });
+
+  it('gives 200+ order company batches at least 55% of maxTimeSeconds on Attempt 1 when maxTimeSeconds >= 180', async () => {
+    const branch = {
+      id: branchId,
+      active: true,
+      timezone: 'Asia/Ho_Chi_Minh',
+      workStartTime: '08:00',
+      workEndTime: '17:00',
+      fuelPricePerLiter: 25_000,
+      monthlyWorkingMinutes: 10_560,
+      cargoHoldingCostVndPerTonHour: 0,
+      deliveryGraceDays: 3,
+      lateDeliveryPenaltyMode: 'NONE',
+      lateDeliveryPenaltyValue: 0,
+    };
+    const depot = {
+      id: 'depot-200',
+      code: 'DEPOT-200',
+      name: 'Kho 200',
+      type: LocationType.CENTRAL_WAREHOUSE,
+      managingBranchId: branchId,
+      latitude: 10.75,
+      longitude: 106.67,
+      active: true,
+    };
+    const vehicle = {
+      id: 'veh-200',
+      plateNumber: '51A-20000',
+      model: 'Truck',
+      homeBranchId: branchId,
+      homeDepotLocationId: depot.id,
+      homeDepotLocation: depot,
+      homeBranch: branch,
+      updatedAt: now,
+      lastLocationAt: null,
+      vehicleTypeRecord: {
+        name: 'Xe tải',
+        lengthCm: 600,
+        widthCm: 240,
+        heightCm: 240,
+        payloadCapacityKg: 5_000,
+        fuelConsumptionLitersPer100Km: 12,
+        loadFuelSurchargePercentAtFullPayload: 0,
+        fixedOperatingCostPerTrip: 100_000,
+        updatedAt: now,
+      },
+    };
+    const driver = {
+      id: 'drv-200',
+      homeBranchId: branchId,
+      fullName: 'Tài xế 200',
+      licenseClass: 'C',
+      fixedSalaryMonthly: 10_000_000,
+      tripBasePay: 100_000,
+      perKmPay: 2_000,
+      updatedAt: now,
+    };
+    const orders = Array.from({ length: 210 }, (_, idx) => ({
+      id: `order-200-${idx}`,
+      orderNumber: `ORD-200-${idx}`,
+      orderType: 'B2B_TRANSPORT',
+      status: OrderStatus.CONFIRMED,
+      packageDataStatus: 'COMPLETE',
+      orderedAt: now,
+      totalAmount: 1_000_000,
+      version: 1,
+      stops: [
+        {
+          id: `p-200-${idx}`,
+          type: StopType.PICKUP,
+          sequence: 1,
+          address: 'Kho',
+          latitude: 10.75,
+          longitude: 106.67,
+          windowBasis: 'SERVICE_START',
+          windowStart: null,
+          windowEnd: null,
+          serviceDurationMinutes: 15,
+        },
+        {
+          id: `d-200-${idx}`,
+          type: StopType.DELIVERY,
+          sequence: 2,
+          address: 'Khách',
+          latitude: 10.8,
+          longitude: 106.7,
+          windowBasis: 'SERVICE_START',
+          windowStart: null,
+          windowEnd: null,
+          serviceDurationMinutes: 15,
+        },
+      ],
+      items: [
+        {
+          id: `item-200-${idx}`,
+          orderId: `order-200-${idx}`,
+          description: 'Hàng',
+          quantity: 1,
+          packages: [
+            {
+              id: `pkg-200-${idx}`,
+              orderItemId: `item-200-${idx}`,
+              status: PackageStatus.READY,
+              lengthMm: 1_000,
+              widthMm: 800,
+              heightMm: 800,
+              weightG: 100_000n,
+            },
+          ],
+        },
+      ],
+    }));
+    const prisma = {
+      deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
+      deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
+      resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
+      driverAssignment: { findMany: jest.fn().mockResolvedValue([]) },
+      branch: { findFirst: jest.fn().mockResolvedValue(branch), findMany: jest.fn().mockResolvedValue([branch]) },
+      vehicle: { findMany: jest.fn().mockResolvedValue([vehicle]) },
+      driver: { findMany: jest.fn().mockResolvedValue([driver]) },
+      order: { findMany: jest.fn().mockResolvedValue(orders) },
+    };
+    const mapbox = {
+      getRoadMatrix: jest.fn(async (coords: [number, number][]) => ({
+        distancesMeters: coords.map((_, i) => coords.map((_, j) => Math.abs(i - j) * 1_000)),
+        durationsSeconds: coords.map((_, i) => coords.map((_, j) => Math.abs(i - j) * 60)),
+      })),
+    };
+    const mockSettings = {
+      resolveEffectiveSettings: jest.fn().mockResolvedValue({
+        policyVersion: 'company:v9',
+        stacking: {
+          enabled: true,
+          ownerMode: 'ANY_CUSTOMER',
+          maxTiers: 10,
+          liftClearanceMm: 50,
+          maxTopLoadPercent: 30,
+        },
+        optimization: {
+          defaultSearchBudgetSeconds: 30,
+          maxTimeSeconds: 240,
+          hybridSeedCount: 0,
+          earlyStopPatience: 0,
+          dispatchPreparationMinutes: 20,
+          unassignedOrderPenaltyVnd: 1_000_000_000,
+          maxRoutesPerDay: null,
+          demoAllowOverride: true,
+        },
+        costPenalty: {
+          fuelPricePerLiter: 23_500,
+          monthlyWorkingMinutes: 10_560,
+          cargoHoldingCostVndPerTonHour: 0,
+          workStartTime: '08:00',
+          workEndTime: '17:00',
+          deliveryGraceDays: 3,
+          lateDeliveryPenaltyMode: 'NONE',
+          lateDeliveryPenaltyValue: 0,
+        },
+      }),
+    };
+    const axiosPost = axios.post as jest.MockedFunction<typeof axios.post>;
+    axiosPost.mockRejectedValueOnce(new Error('stop after payload check'));
+    const service = new TripsService(
+      prisma as never,
+      mapbox as never,
+      {} as never,
+      {} as never,
+      mockSettings as never,
+    );
+
+    await expect(
+      service.executeAutomaticOptimization(
+        {
+          ...user,
+          grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] }],
+        },
+        {
+          idempotencyKey: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          companyWide: true,
+        },
+      ),
+    ).rejects.toThrow('stop after payload check');
+
+    expect(axiosPost.mock.calls[0][1]).toMatchObject({
+      max_time_seconds: 240,
+      search_time_seconds: 132,
+    });
+  });
+
+  it('omits search_time_seconds in Auto mode (defaultSearchBudgetSeconds=0) so Optimizer scales dynamically for both small and large batches', async () => {
+    const branch = {
+      id: branchId,
+      active: true,
+      timezone: 'Asia/Ho_Chi_Minh',
+      workStartTime: '08:00',
+      workEndTime: '17:00',
+      fuelPricePerLiter: 25_000,
+      monthlyWorkingMinutes: 10_560,
+      cargoHoldingCostVndPerTonHour: 0,
+      deliveryGraceDays: 3,
+      lateDeliveryPenaltyMode: 'NONE',
+      lateDeliveryPenaltyValue: 0,
+    };
+    const depot = {
+      id: 'depot-auto',
+      code: 'DEPOT-AUTO',
+      name: 'Kho Auto',
+      type: LocationType.CENTRAL_WAREHOUSE,
+      managingBranchId: branchId,
+      latitude: 10.75,
+      longitude: 106.67,
+      active: true,
+    };
+    const vehicle = {
+      id: 'veh-auto',
+      plateNumber: '51A-00000',
+      model: 'Truck',
+      homeBranchId: branchId,
+      homeDepotLocationId: depot.id,
+      homeDepotLocation: depot,
+      homeBranch: branch,
+      updatedAt: now,
+      lastLocationAt: null,
+      vehicleTypeRecord: {
+        name: 'Xe tải',
+        lengthCm: 600,
+        widthCm: 240,
+        heightCm: 240,
+        payloadCapacityKg: 5_000,
+        fuelConsumptionLitersPer100Km: 12,
+        loadFuelSurchargePercentAtFullPayload: 0,
+        fixedOperatingCostPerTrip: 100_000,
+        updatedAt: now,
+      },
+    };
+    const driver = {
+      id: 'drv-auto',
+      homeBranchId: branchId,
+      fullName: 'Tài xế Auto',
+      licenseClass: 'C',
+      fixedSalaryMonthly: 10_000_000,
+      tripBasePay: 100_000,
+      perKmPay: 2_000,
+      updatedAt: now,
+    };
+    const order = {
+      id: 'order-auto-1',
+      orderNumber: 'ORD-AUTO-1',
+      orderType: 'B2B_TRANSPORT',
+      status: OrderStatus.CONFIRMED,
+      packageDataStatus: 'COMPLETE',
+      orderedAt: now,
+      totalAmount: 1_000_000,
+      version: 1,
+      stops: [
+        {
+          id: 'p-auto-1',
+          type: StopType.PICKUP,
+          sequence: 1,
+          address: 'Kho',
+          latitude: 10.75,
+          longitude: 106.67,
+          windowBasis: 'SERVICE_START',
+          windowStart: null,
+          windowEnd: null,
+          serviceDurationMinutes: 15,
+        },
+        {
+          id: 'd-auto-1',
+          type: StopType.DELIVERY,
+          sequence: 2,
+          address: 'Khách',
+          latitude: 10.8,
+          longitude: 106.7,
+          windowBasis: 'SERVICE_START',
+          windowStart: null,
+          windowEnd: null,
+          serviceDurationMinutes: 15,
+        },
+      ],
+      items: [
+        {
+          id: 'item-auto-1',
+          orderId: 'order-auto-1',
+          description: 'Hàng',
+          quantity: 1,
+          packages: [
+            {
+              id: 'pkg-auto-1',
+              orderItemId: 'item-auto-1',
+              status: PackageStatus.READY,
+              lengthMm: 1_000,
+              widthMm: 800,
+              heightMm: 800,
+              weightG: 100_000n,
+            },
+          ],
+        },
+      ],
+    };
+    const prisma = {
+      deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
+      deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
+      resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
+      driverAssignment: { findMany: jest.fn().mockResolvedValue([]) },
+      branch: { findFirst: jest.fn().mockResolvedValue(branch), findMany: jest.fn().mockResolvedValue([branch]) },
+      vehicle: { findMany: jest.fn().mockResolvedValue([vehicle]) },
+      driver: { findMany: jest.fn().mockResolvedValue([driver]) },
+      order: { findMany: jest.fn().mockResolvedValue([order]) },
+    };
+    const mapbox = {
+      getRoadMatrix: jest.fn(async (coords: [number, number][]) => ({
+        distancesMeters: coords.map((_, i) => coords.map((_, j) => Math.abs(i - j) * 1_000)),
+        durationsSeconds: coords.map((_, i) => coords.map((_, j) => Math.abs(i - j) * 60)),
+      })),
+    };
+    const mockSettings = {
+      resolveEffectiveSettings: jest.fn().mockResolvedValue({
+        policyVersion: 'company:v10',
+        stacking: {
+          enabled: true,
+          ownerMode: 'ANY_CUSTOMER',
+          maxTiers: 3,
+          liftClearanceMm: 50,
+          maxTopLoadPercent: 30,
+        },
+        optimization: {
+          defaultSearchBudgetSeconds: 0,
+          maxTimeSeconds: 240,
+          hybridSeedCount: 0,
+          earlyStopPatience: 0,
+          dispatchPreparationMinutes: 20,
+          unassignedOrderPenaltyVnd: 1_000_000_000,
+          maxRoutesPerDay: null,
+          demoAllowOverride: true,
+        },
+        costPenalty: {
+          fuelPricePerLiter: 23_500,
+          monthlyWorkingMinutes: 10_560,
+          cargoHoldingCostVndPerTonHour: 0,
+          workStartTime: '08:00',
+          workEndTime: '17:00',
+          deliveryGraceDays: 3,
+          lateDeliveryPenaltyMode: 'NONE',
+          lateDeliveryPenaltyValue: 0,
+        },
+      }),
+    };
+    const axiosPost = axios.post as jest.MockedFunction<typeof axios.post>;
+    axiosPost.mockRejectedValueOnce(new Error('stop after auto payload check'));
+    const service = new TripsService(
+      prisma as never,
+      mapbox as never,
+      {} as never,
+      {} as never,
+      mockSettings as never,
+    );
+
+    await expect(
+      service.executeAutomaticOptimization(user, {
+        idempotencyKey: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        branchId,
+      }),
+    ).rejects.toThrow('stop after auto payload check');
+
+    const sent = axiosPost.mock.calls[0][1] as Record<string, unknown>;
+    expect(sent.max_time_seconds).toBe(240);
+    expect(sent.search_time_seconds).toBeUndefined();
+  });
 });

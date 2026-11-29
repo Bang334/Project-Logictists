@@ -49,7 +49,7 @@ export class StackingSettingsInputDto {
 export class OptimizationSettingsInputDto {
   @IsOptional()
   @IsInt()
-  @Min(1)
+  @Min(0)
   @Max(1000)
   defaultSearchBudgetSeconds?: number;
 

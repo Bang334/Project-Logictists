@@ -21,6 +21,7 @@ if project_root not in sys.path:
 
 from ..interprovincial import is_order_compatible_with_vehicle_and_warehouses
 from ..models import advance_past_curfews
+from ..search_policy import resolve_auto_convergence_thresholds
 from .models import (
     CostPolicy,
     DriverOption,
@@ -3370,6 +3371,64 @@ class HybridALNSSolver:
         audited_key = None
         unchanged = 0
         audited_signatures = set()
+        auto_convergence = (
+            None
+            if self.early_stop_patience
+            else resolve_auto_convergence_thresholds(
+                order_count=len(self.orders),
+                item_count=sum(len(order.items) for order in self.orders),
+                time_limit_seconds=self.time_limit_sec,
+            )
+        )
+        last_best_improved_at = alns_started_at
+        reheat_cycles_without_improvement = 0
+        valid_auto_sigs: Set[Tuple] = set()
+        invalid_auto_sigs: Set[Tuple] = set()
+
+        def should_stop_on_convergence() -> bool:
+            nonlocal reheat_cycles_without_improvement
+            if (
+                auto_convergence is None
+                or best_unassigned
+                or reheat_cycles_without_improvement < auto_convergence.min_stagnation_cycles
+            ):
+                return False
+            now = time.perf_counter()
+            if (
+                now - alns_started_at < auto_convergence.min_explore_seconds
+                or now - last_best_improved_at < auto_convergence.idle_seconds
+            ):
+                return False
+            signature = tuple(self._route_key(route) for route in best_routes)
+            if signature in valid_auto_sigs:
+                return True
+            if signature in invalid_auto_sigs:
+                return False
+            remaining = alns_deadline - now
+            if remaining <= 0.15:
+                return False
+            solution = self._build_solution(
+                best_routes, [], "Hybrid ALNS (tự dừng khi hội tụ)"
+            )
+            audit = audit_solution(
+                solution,
+                self.vehicles,
+                self.drivers,
+                self.orders,
+                self.policy,
+                self.distance_matrix,
+                self.duration_matrix,
+                self.node_id_to_index,
+                spatial_time_limit_sec=min(self.final_spatial_time_limit_sec, remaining),
+            )
+            if not audit.is_valid or audit.served_order_count != len(self.orders):
+                invalid_auto_sigs.add(signature)
+                reheat_cycles_without_improvement = 0
+                return False
+            valid_auto_sigs.add(signature)
+            audited_signatures.add(signature)
+            elite_candidates.append((best_cost, copy.deepcopy(best_routes), []))
+            return True
 
         def observe_candidate(
             candidate_routes: List[List[ScheduledStop]],
@@ -3439,6 +3498,9 @@ class HybridALNSSolver:
             deep_stagnant_limit = max(24, min(48, assigned_count * 2))
             if stagnant_iters >= deep_stagnant_limit:
                 stagnant_iters = 0
+                reheat_cycles_without_improvement += 1
+                if should_stop_on_convergence():
+                    break
                 reheat_temp = max(reheat_temp, initial_temp * 0.45)
                 temperature = max(temperature, reheat_temp)
                 elite_choices = list(best_by_route_count.values())
@@ -3480,6 +3542,8 @@ class HybridALNSSolver:
                                 best_by_route_count[best_nonempty] = (econ, copy.deepcopy(best_routes), best_cost)
                         last_improved_iteration = iteration
                         stagnant_iters = 0
+                        last_best_improved_at = time.perf_counter()
+                        reheat_cycles_without_improvement = 0
                         if observe_candidate(best_routes, best_unassigned):
                             break
                         continue
@@ -3506,6 +3570,8 @@ class HybridALNSSolver:
                                 best_by_route_count[best_nonempty] = (econ, copy.deepcopy(best_routes), best_cost)
                         last_improved_iteration = iteration
                         stagnant_iters = 0
+                        last_best_improved_at = time.perf_counter()
+                        reheat_cycles_without_improvement = 0
                         if observe_candidate(best_routes, best_unassigned):
                             break
                         continue
@@ -3591,6 +3657,8 @@ class HybridALNSSolver:
                     score = max(score, 6.0)
                     last_improved_iteration = iteration
                     stagnant_iters = 0
+                    last_best_improved_at = time.perf_counter()
+                    reheat_cycles_without_improvement = 0
                     improved_best = True
                     if len(best_unassigned) == 0:
                         elite_candidates.append((best_cost, self._clone_routes(best_routes), list(best_unassigned)))
@@ -3600,7 +3668,7 @@ class HybridALNSSolver:
 
             self._update_weight(self.destroy_weights, destroy_name, score)
             self._update_weight(self.repair_weights, repair_name, score)
-            if observe_candidate(candidate_routes, candidate_unassigned):
+            if observe_candidate(candidate_routes, candidate_unassigned) or should_stop_on_convergence():
                 break
 
         # 1. CP-SAT Set Partitioning over Route Pool to recombine optimal routes

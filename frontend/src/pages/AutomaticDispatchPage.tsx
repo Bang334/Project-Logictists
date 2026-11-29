@@ -2947,7 +2947,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   : 'Xếp chồng: Tắt (chỉ xếp 1 lớp)'}
               </Tag>
               <Tag color="blue">
-                Khởi đầu: {effectiveSettings.optimization.defaultSearchBudgetSeconds}s · Trần: {effectiveSettings.optimization.maxTimeSeconds}s
+                Khởi đầu: {effectiveSettings.optimization.defaultSearchBudgetSeconds === 0 ? 'Tự động' : `${effectiveSettings.optimization.defaultSearchBudgetSeconds}s`} · Trần: {effectiveSettings.optimization.maxTimeSeconds}s
               </Tag>
               <Tag>Số seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
               {effectiveSettings.optimization.earlyStopPatience > 0 && (
@@ -3437,7 +3437,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   <Space wrap size={[6, 6]} style={{ paddingBlock: 2 }}>
                     <NodeIndexOutlined style={{ color: '#1677ff', fontSize: 16 }} />
                     <span>Bản đồ lộ trình</span>
-                    {showingDirect && <Tag color="blue" style={{ margin: 0 }}>Chuyến đơn lẻ · Tuyến đường Mapbox</Tag>}
+                    {showingDirect && <Tag color="blue" style={{ margin: 0 }}>Chuyến đơn lẻ · Tuyến đường bộ</Tag>}
                     {optimization?.scheduleMode === 'CURRENT_TIME' && optimization.earliestDepartureAt && (
                       <Tag color="cyan" icon={<ClockCircleOutlined />} style={{ margin: 0 }}>
                         {`Xuất phát sớm nhất lúc ${new Date(
@@ -3533,7 +3533,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
 
                 {!selectedRouteInfo && <Alert type="info" showIcon message="Chọn một tuyến xe để xem sơ đồ xếp dỡ và mô phỏng." />}
                 {showingDirect && currentDirectRoad?.coordinates === null && (
-                  <Alert type="error" showIcon message="Không tải được tuyến đường từ Mapbox."
+                  <Alert type="error" showIcon message="Không tải được tuyến đường."
                     action={<Button size="small" onClick={() => setDirectRoadAttempt(attempt => attempt + 1)}>Thử lại</Button>} />
                 )}
 

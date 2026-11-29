@@ -267,7 +267,7 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
             </Text>
             <InputNumber
               aria-label="Ngân sách tìm kiếm mặc định"
-              min={1}
+              min={0}
               max={1000}
               precision={0}
               addonAfter="giây"
@@ -279,11 +279,14 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
                   ...prev,
                   optimization: {
                     ...prev.optimization,
-                    defaultSearchBudgetSeconds: value ?? 60,
+                    defaultSearchBudgetSeconds: value ?? 0,
                   },
                 }))
               }
             />
+            <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
+              Nhập 0 để tự co giãn theo số đơn, số kiện và số xe (từ 3s đến Trần); nhập &gt; 0 làm mức cơ sở (vẫn tự dừng sớm khi đơn ít hội tụ).
+            </Text>
           </Col>
 
           <Col xs={24} md={8}>

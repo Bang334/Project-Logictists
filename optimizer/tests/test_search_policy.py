@@ -139,3 +139,47 @@ def test_progress_tracker_resets_stagnation_after_improvement():
 
     assert tracker.should_stop(0.8) is False
     assert tracker.should_stop(0.91) is True
+
+
+def test_large_adaptive_cap_preserves_headroom_and_auto_convergence_scales():
+    from app.search_policy import resolve_auto_convergence_thresholds
+    from app.multi_start import MultiStartFleetOptimizer
+    from pathlib import Path
+    from app.models import FleetOptimizationRequest
+    import time
+
+    large_240 = calculate_search_policy(
+        order_count=267,
+        item_count=1993,
+        physical_vehicle_count=48,
+        virtual_vehicle_count=336,
+        requested_max_time_seconds=240,
+    )
+    assert 156 <= large_240.time_budget_seconds <= 185
+
+    tiny_thresholds = resolve_auto_convergence_thresholds(
+        order_count=4, item_count=8, time_limit_seconds=30.0
+    )
+    large_thresholds = resolve_auto_convergence_thresholds(
+        order_count=200, item_count=600, time_limit_seconds=160.0
+    )
+    assert resolve_auto_convergence_thresholds(order_count=4, item_count=4, time_limit_seconds=1.0) is None
+    assert tiny_thresholds is not None and large_thresholds is not None
+    assert tiny_thresholds.idle_seconds < large_thresholds.idle_seconds
+    assert tiny_thresholds.min_explore_seconds < large_thresholds.min_explore_seconds
+
+    ds_path = (
+        Path(__file__).resolve().parents[1]
+        / "benchmarks"
+        / "datasets_10_20261123"
+        / "dataset_01_005_orders_03_fleet.json"
+    )
+    req = FleetOptimizationRequest.model_validate_json(ds_path.read_text(encoding="utf-8"))
+    # Even with an explicit 30s budget and early_stop_patience=0, 5 orders converge well before 30s.
+    req = req.model_copy(update={"search_time_seconds": 30, "max_time_seconds": 60, "early_stop_patience": 0})
+    started = time.perf_counter()
+    batch = MultiStartFleetOptimizer(req).solve(max_candidates=3)
+    elapsed = time.perf_counter() - started
+    assert batch.candidates
+    assert batch.candidates[0].result.status == "SUCCESS"
+    assert elapsed < 15.0

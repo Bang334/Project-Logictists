@@ -81,7 +81,11 @@ def calculate_search_policy(
             # local-search time than tiny routing graphs. Scale the shared score
             # while retaining the caller-provided and global time caps.
             desired_budget = math.ceil(5 + complexity_score * 1.30)
-        time_budget_seconds = min(caller_cap, max(1, desired_budget))
+        # Leave headroom inside large caps (>= 150s) for cross-seed partitioning and Direct benchmark.
+        effective_cap = caller_cap
+        if safe_order_count >= 50 and caller_cap >= 150:
+            effective_cap = max(int(caller_cap * 0.65), caller_cap - 55)
+        time_budget_seconds = min(effective_cap, max(1, desired_budget))
     if time_budget_seconds <= 3:
         strategy_count = 2
         desired_stagnation = 0.5
@@ -175,3 +179,61 @@ class SearchProgressTracker:
             and elapsed_seconds - self.last_improvement_seconds
             >= self.stagnation_seconds
         )
+
+
+@dataclass(frozen=True)
+class AutoConvergenceThresholds:
+    """Adaptive plateau-stopping thresholds scaled monotonically by order/item volume."""
+
+    min_explore_seconds: float
+    idle_seconds: float
+    min_stagnation_cycles: int
+
+
+def resolve_auto_convergence_thresholds(
+    *,
+    order_count: int,
+    item_count: int,
+    time_limit_seconds: float,
+) -> Optional[AutoConvergenceThresholds]:
+    """Return convergence stop criteria, or None for micro-budgets (< 2s)."""
+    if time_limit_seconds < 2.0 or order_count <= 0:
+        return None
+    if order_count <= 6 and item_count <= 40:
+        return AutoConvergenceThresholds(
+            min_explore_seconds=min(1.8, time_limit_seconds * 0.15),
+            idle_seconds=max(1.5, min(2.8, time_limit_seconds * 0.15)),
+            min_stagnation_cycles=1,
+        )
+    if order_count <= 15 and item_count <= 80:
+        return AutoConvergenceThresholds(
+            min_explore_seconds=min(4.0, time_limit_seconds * 0.22),
+            idle_seconds=max(2.8, min(5.5, time_limit_seconds * 0.20)),
+            min_stagnation_cycles=2,
+        )
+    return AutoConvergenceThresholds(
+        min_explore_seconds=time_limit_seconds * 0.55,
+        idle_seconds=max(18.0, time_limit_seconds * 0.35),
+        min_stagnation_cycles=3,
+    )
+
+
+def should_stop_perturbation_loop(
+    thresholds: Optional[AutoConvergenceThresholds],
+    *,
+    has_unassigned: bool,
+    perturbation: int,
+    order_count: int,
+    started_at: float,
+    last_improved_at: float,
+    now: float,
+) -> bool:
+    """Shared plateau-stop predicate for ILS-style perturbation loops."""
+    if thresholds is None or has_unassigned:
+        return False
+    min_perturb = max(4, thresholds.min_stagnation_cycles * 3 + order_count // 4)
+    return (
+        perturbation >= min_perturb
+        and now - started_at >= thresholds.min_explore_seconds
+        and now - last_improved_at >= thresholds.idle_seconds
+    )

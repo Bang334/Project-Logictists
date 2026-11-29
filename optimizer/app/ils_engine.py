@@ -14,6 +14,7 @@ from .alns_engine import ALNSFleetOptimizer
 from .baseline_calculator import BaselineCostCalculator
 from .models import FleetOptimizationRequest, FleetOptimizationResponse, ScheduledStop
 from .planning_objective import apply_planning_objective, plan_lexicographic_key
+from .search_policy import resolve_auto_convergence_thresholds, should_stop_perturbation_loop
 from .spatial_cache import scoped_spatial_cache
 
 
@@ -315,6 +316,12 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         initial_unassigned = list(current_unassigned)
         iteration = 0
         perturbation = 0
+        auto_convergence = resolve_auto_convergence_thresholds(
+            order_count=len(self.orders),
+            item_count=sum(len(order.items) for order in self.orders),
+            time_limit_seconds=self.time_limit_sec,
+        )
+        last_improved_at = started_at
 
         elite_candidates = [
             (best_key, copy.deepcopy(best_routes), list(best_unassigned))
@@ -337,6 +344,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     best_routes = copy.deepcopy(current_routes)
                     best_unassigned = list(current_unassigned)
                     perturbation = 0
+                    last_improved_at = time.perf_counter()
                     elite_candidates.append(
                         (best_key, copy.deepcopy(best_routes), list(best_unassigned))
                     )
@@ -354,6 +362,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     best_routes = copy.deepcopy(current_routes)
                     best_unassigned = list(current_unassigned)
                     perturbation = 0
+                    last_improved_at = time.perf_counter()
                     elite_candidates.append(
                         (best_key, copy.deepcopy(best_routes), list(best_unassigned))
                     )
@@ -371,6 +380,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     best_routes = copy.deepcopy(current_routes)
                     best_unassigned = list(current_unassigned)
                     perturbation = 0
+                    last_improved_at = time.perf_counter()
                     elite_candidates.append(
                         (best_key, copy.deepcopy(best_routes), list(best_unassigned))
                     )
@@ -388,6 +398,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     best_routes = copy.deepcopy(current_routes)
                     best_unassigned = list(current_unassigned)
                     perturbation = 0
+                    last_improved_at = time.perf_counter()
                     elite_candidates.append(
                         (best_key, copy.deepcopy(best_routes), list(best_unassigned))
                     )
@@ -398,6 +409,16 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                 break
 
             perturbation += 1
+            if should_stop_perturbation_loop(
+                auto_convergence,
+                has_unassigned=bool(best_unassigned),
+                perturbation=perturbation,
+                order_count=len(self.orders),
+                started_at=started_at,
+                last_improved_at=last_improved_at,
+                now=time.perf_counter(),
+            ):
+                break
             removal_ratio = min(0.4, 0.15 + 0.05 * perturbation)
             remove_count = min(
                 assigned_count,
@@ -423,6 +444,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                 best_routes = copy.deepcopy(current_routes)
                 best_unassigned = list(current_unassigned)
                 perturbation = 0
+                last_improved_at = time.perf_counter()
                 elite_candidates.append(
                     (best_key, copy.deepcopy(best_routes), list(best_unassigned))
                 )
