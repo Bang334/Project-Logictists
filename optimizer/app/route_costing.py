@@ -1,9 +1,14 @@
-from typing import Dict, List, Optional, Protocol, Sequence, Tuple
+from math import isfinite
+from statistics import median
+from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
 from .interprovincial import (
     calculate_route_overnight_allowance_vnd,
     calculate_route_toll_vnd,
+    estimate_driving_rest_lower_bound_sec,
+    is_rest_policy_enabled,
     resolve_vehicle_end_node_index,
+    stop_effective_service_seconds,
 )
 from .packing_rules import calculate_route_weight_balance_penalty_vnd
 from .models import (
@@ -32,6 +37,175 @@ class DeliveryPenaltyPolicy(Protocol):
     late_delivery_penalty_value: float
 
 
+def resolve_order_direct_distance_km(order: Any) -> float:
+    """Return pre-populated or matrix-derived direct pickup->delivery distance (km)."""
+    explicit = getattr(order, "direct_distance_km", None)
+    if explicit is not None and isfinite(float(explicit)) and float(explicit) > 0:
+        return float(explicit)
+    resolved = getattr(order, "_resolved_direct_distance_km", None)
+    if resolved is not None and isfinite(float(resolved)) and float(resolved) > 0:
+        return float(resolved)
+    return 0.0
+
+
+def resolve_policy_average_daily_distance_km(policy: Any) -> Optional[float]:
+    """Return configured or snapshot-derived average daily travel distance (km/day)."""
+    explicit = getattr(policy, "average_daily_distance_km", None)
+    if explicit is not None and isfinite(float(explicit)) and float(explicit) > 0:
+        return float(explicit)
+    resolved = getattr(policy, "_resolved_average_daily_distance_km", None)
+    if resolved is not None and isfinite(float(resolved)) and float(resolved) > 0:
+        return float(resolved)
+    return None
+
+
+def estimate_request_average_daily_distance_km(
+    request: FleetOptimizationRequest,
+) -> Optional[float]:
+    """Derive achievable km/day from the snapshot's real road matrix and daily shift limits."""
+    policy = request.policy
+    configured = getattr(policy, "average_daily_distance_km", None)
+    if configured is not None and isfinite(float(configured)) and float(configured) > 0:
+        return float(configured)
+
+    distances = request.distance_matrix_meters
+    durations = request.duration_matrix_seconds
+    if not distances or not durations:
+        return None
+
+    nv = len(request.vehicles)
+    total_dist_m = 0.0
+    total_dur_s = 0.0
+    for idx in range(len(request.orders)):
+        p_node = nv + 2 * idx
+        d_node = p_node + 1
+        if p_node < len(distances) and d_node < len(distances[p_node]) and p_node < len(durations) and d_node < len(durations[p_node]):
+            dist_m = float(distances[p_node][d_node])
+            dur_s = float(durations[p_node][d_node])
+            if dist_m > 0 and dur_s > 0 and isfinite(dist_m) and isfinite(dur_s):
+                total_dist_m += dist_m
+                total_dur_s += dur_s
+
+    if total_dist_m <= 0 or total_dur_s <= 0:
+        for i in range(min(len(distances), len(durations))):
+            row_d = distances[i]
+            row_t = durations[i]
+            for j in range(min(len(row_d), len(row_t))):
+                if i == j:
+                    continue
+                dist_m = float(row_d[j])
+                dur_s = float(row_t[j])
+                if dist_m > 0 and dur_s > 0 and isfinite(dist_m) and isfinite(dur_s):
+                    total_dist_m += dist_m
+                    total_dur_s += dur_s
+
+    if total_dist_m <= 0 or total_dur_s <= 0:
+        return None
+
+    avg_speed_kmh = (total_dist_m / 1000.0) / (total_dur_s / 3600.0)
+
+    single_day_shifts = [
+        float(v.available_end_sec - v.available_start_sec)
+        for v in request.vehicles
+        if 0 < (v.available_end_sec - v.available_start_sec) <= SECONDS_PER_DAY
+    ]
+    rest_policy = getattr(policy, "driving_rest_policy", None)
+    rest_enabled = is_rest_policy_enabled(rest_policy)
+    if single_day_shifts:
+        daily_shift_sec = float(median(single_day_shifts))
+    elif getattr(request, "calendar_work_minutes_by_day", None):
+        work_secs = [float(m) * 60.0 for m in request.calendar_work_minutes_by_day.values() if float(m) > 0]
+        daily_shift_sec = float(median(work_secs)) if work_secs else 8.0 * 3600.0
+    elif rest_enabled and getattr(rest_policy, "max_daily_driving_sec", 0) > 0:
+        daily_shift_sec = float(rest_policy.max_daily_driving_sec)
+    else:
+        # Derive daily shift hours from configured monthly working minutes (22 standard days/month).
+        monthly_mins = int(getattr(policy, "monthly_working_minutes", 0) or 0)
+        daily_shift_sec = max(3600.0, min(float(SECONDS_PER_DAY), (monthly_mins / 22.0) * 60.0)) if monthly_mins > 0 else 8.0 * 3600.0
+
+    if rest_enabled and getattr(rest_policy, "max_daily_driving_sec", 0) > 0:
+        daily_shift_sec = min(daily_shift_sec, float(rest_policy.max_daily_driving_sec))
+
+    service_overheads: List[float] = []
+    for order in request.orders:
+        p_svc, p_key = stop_effective_service_seconds(order, "PICKUP", None)
+        d_svc, _ = stop_effective_service_seconds(order, "DELIVERY", p_key)
+        service_overheads.append(float(p_svc + d_svc))
+    med_service_sec = min(daily_shift_sec * 0.25, float(median(service_overheads))) if service_overheads else 0.0
+    rest_lb_sec = float(estimate_driving_rest_lower_bound_sec(daily_shift_sec, rest_policy)) if rest_enabled else 0.0
+    effective_drive_sec = max(3600.0, daily_shift_sec - med_service_sec - min(daily_shift_sec * 0.25, rest_lb_sec))
+    return avg_speed_kmh * (effective_drive_sec / 3600.0)
+
+
+def bind_request_grace_context(request: FleetOptimizationRequest) -> Optional[float]:
+    """Attach road distance and daily travel speed context without mutating model_dump()."""
+    avg_daily_km = estimate_request_average_daily_distance_km(request)
+    if getattr(request.policy, "average_daily_distance_km", None) is None:
+        try:
+            object.__setattr__(request.policy, "_resolved_average_daily_distance_km", avg_daily_km)
+        except Exception:
+            pass
+
+    nv = len(request.vehicles)
+    distances = request.distance_matrix_meters
+    for idx, order in enumerate(request.orders):
+        if getattr(order, "direct_distance_km", None) is not None:
+            continue
+        p_node = nv + 2 * idx
+        d_node = p_node + 1
+        dist_km: Optional[float] = None
+        if distances and p_node < len(distances) and d_node < len(distances[p_node]):
+            raw_m = float(distances[p_node][d_node])
+            if isfinite(raw_m) and raw_m > 0:
+                dist_km = raw_m / 1000.0
+        try:
+            object.__setattr__(order, "_resolved_direct_distance_km", dist_km)
+        except Exception:
+            pass
+    return avg_daily_km
+
+
+def order_travel_grace_seconds(
+    order: Any,
+    policy: Any,
+    *,
+    direct_distance_km: Optional[float] = None,
+    average_daily_distance_km: Optional[float] = None,
+) -> int:
+    """Extra delivery allowance (sec) = distance_km / avg_daily_distance_km * 86400."""
+    dist_km = float(direct_distance_km) if direct_distance_km is not None else resolve_order_direct_distance_km(order)
+    if dist_km <= 0 or not isfinite(dist_km):
+        return 0
+    avg_km = (
+        float(average_daily_distance_km)
+        if average_daily_distance_km is not None
+        else resolve_policy_average_daily_distance_km(policy)
+    )
+    if avg_km is None or avg_km <= 0 or not isfinite(avg_km):
+        return 0
+    return round(dist_km / avg_km * SECONDS_PER_DAY)
+
+
+def resolve_order_grace_end_sec(
+    order: Any,
+    policy: Any,
+    *,
+    direct_distance_km: Optional[float] = None,
+    average_daily_distance_km: Optional[float] = None,
+) -> int:
+    """Compute deadline = ordered_at + base_grace_days*86400 + distance/avg_daily_distance."""
+    return (
+        int(order.ordered_at_sec)
+        + int(policy.delivery_grace_days) * SECONDS_PER_DAY
+        + order_travel_grace_seconds(
+            order,
+            policy,
+            direct_distance_km=direct_distance_km,
+            average_daily_distance_km=average_daily_distance_km,
+        )
+    )
+
+
 def late_delivery_daily_penalty(order: DeliveryPenaltyOrder, policy: DeliveryPenaltyPolicy) -> float:
     if policy.late_delivery_penalty_mode == "FIXED_PER_DAY":
         return policy.late_delivery_penalty_value
@@ -45,7 +219,7 @@ def calculate_late_delivery_penalty(
     delivery_time_sec: int,
     policy: DeliveryPenaltyPolicy,
 ) -> int:
-    grace_end_sec = order.ordered_at_sec + policy.delivery_grace_days * SECONDS_PER_DAY
+    grace_end_sec = resolve_order_grace_end_sec(order, policy)
     late_seconds = max(0, delivery_time_sec - grace_end_sec)
     return round(
         late_delivery_daily_penalty(order, policy)
@@ -58,6 +232,7 @@ def allocate_order_late_penalties(
     request: FleetOptimizationRequest, plan: FleetOptimizationResponse,
 ) -> None:
     """Charge each customer order once, on its final delivery, even across trips."""
+    bind_request_grace_context(request)
     orders = {order.id: order for order in request.orders}
     final_deliveries: Dict[str, Tuple[int, int, OrderPair]] = {}
     for route_index, route in enumerate(plan.routes):

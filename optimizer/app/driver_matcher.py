@@ -12,6 +12,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from .interprovincial import (
+    driver_week_index,
     is_driver_compatible_with_vehicle,
     is_rest_policy_enabled,
     route_driving_seconds,
@@ -57,8 +58,10 @@ class DriverMatcher:
             for drv in self.request.drivers:
                 phys_drv = drv.source_driver_id or drv.id
                 init_sec = int(getattr(drv, "initial_weekly_driving_sec", 0) or 0)
-                if init_sec > driver_weekly_driving_by_key.get((phys_drv, 0), 0):
-                    driver_weekly_driving_by_key[(phys_drv, 0)] = init_sec
+                key = (phys_drv, drv.calendar_week_index or 0)
+                driver_weekly_driving_by_key[key] = max(
+                    init_sec, driver_weekly_driving_by_key.get(key, 0)
+                )
 
         # Group routes and drivers by service_day_index
         day_indices = sorted({r.service_day_index for r in routes})
@@ -88,7 +91,6 @@ class DriverMatcher:
                 r_start = int(getattr(route, "start_time_sec", 0) or 0)
                 r_end = int(getattr(route, "end_time_sec", 0) or 0)
                 r_drive = route_driving_seconds(route)
-                week_idx = day // 7
 
                 for d_idx, driver in enumerate(day_drivers):
                     if veh is not None:
@@ -106,7 +108,7 @@ class DriverMatcher:
                     if has_cross_day_conflict:
                         continue
                     if max_weekly_driving is not None and (
-                        driver_weekly_driving_by_key.get((phys_drv, week_idx), 0) + r_drive
+                        driver_weekly_driving_by_key.get((phys_drv, driver_week_index(driver, day)), 0) + r_drive
                         > max_weekly_driving
                     ):
                         continue
@@ -141,7 +143,7 @@ class DriverMatcher:
                     )
                 )
                 if max_weekly_driving is not None:
-                    w_key = (phys_drv, day // 7)
+                    w_key = (phys_drv, driver_week_index(assigned_driver, day))
                     driver_weekly_driving_by_key[w_key] = (
                         driver_weekly_driving_by_key.get(w_key, 0)
                         + route_driving_seconds(route)

@@ -10,7 +10,11 @@ follows the confirmed lexicographic hierarchy:
 
 from collections import defaultdict
 from typing import Dict, Mapping, Optional, Sequence, Set, Tuple
-from .route_costing import allocate_order_late_penalties
+from .route_costing import (
+    allocate_order_late_penalties,
+    bind_request_grace_context,
+    resolve_order_grace_end_sec,
+)
 
 from .models import (
     FleetOptimizationRequest,
@@ -61,6 +65,7 @@ def _calendar_salary_vnd(
             available_minutes,
         )
 
+    service_minutes_by_day.update(request.calendar_work_minutes_by_day)
     salary_vnd = 0
     seen_driver_days = set()
     for driver in request.drivers:
@@ -121,14 +126,12 @@ def operational_late_penalty_for_stops(
                 stop.arrival_time_sec,
             )
 
+    bind_request_grace_context(request)
     daily_weight_vnd = operational_late_daily_weight_vnd(request)
     total = 0
     for source_order_id, delivered_at_sec in latest_delivery_by_source_order.items():
         order = orders_map[optimizer_order_by_source[source_order_id]]
-        grace_end_sec = (
-            order.ordered_at_sec
-            + request.policy.delivery_grace_days * SECONDS_PER_DAY
-        )
+        grace_end_sec = resolve_order_grace_end_sec(order, request.policy)
         late_seconds = max(0, delivered_at_sec - grace_end_sec)
         total += round(daily_weight_vnd * late_seconds / SECONDS_PER_DAY)
     return total

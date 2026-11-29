@@ -2,7 +2,7 @@ import { App } from 'antd';
 import { AxiosHeaders } from 'axios';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { branchesApi, settingsApi } from '../api/client';
+import { branchesApi, settingsApi, transportSettingsApi } from '../api/client';
 import SettingsPage from '../pages/SettingsPage';
 import { canOpenTab } from '../utils/navigationAccess';
 import type { ScopedSettingsResponse, SettingAuditLogsResponse } from '../types/settings';
@@ -36,6 +36,13 @@ vi.mock('../api/client', async (importOriginal) => {
       updateBranch: vi.fn(),
       resetBranchOverrides: vi.fn(),
       getAuditLogs: vi.fn(),
+    },
+    transportSettingsApi: {
+      ...original.transportSettingsApi,
+      list: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
     },
   };
 });
@@ -190,6 +197,10 @@ beforeEach(() => {
   vi.mocked(settingsApi.getAuditLogs).mockResolvedValue({
     ...axiosMeta,
     data: sampleAuditLogs,
+  });
+  vi.mocked(transportSettingsApi.list).mockResolvedValue({
+    ...axiosMeta,
+    data: [],
   });
 });
 

@@ -60,6 +60,12 @@ def is_driver_compatible_with_vehicle(
     """Check shift day, license class, and warehouse/province home scope."""
     if getattr(driver, "service_day_index", 0) != getattr(vehicle, "service_day_index", 0):
         return False
+    crew_branch_id = getattr(vehicle, "crew_branch_id", None)
+    if crew_branch_id and crew_branch_id != getattr(driver, "crew_branch_id", None):
+        return False
+    driver_end = getattr(driver, "available_end_sec", None)
+    if driver_end is not None and vehicle.available_end_sec > driver_end:
+        return False
     vehicle_type = getattr(vehicle, "vehicle_type", None) or getattr(vehicle, "model", None) or ""
     checker = can_driver_drive_vehicle if license_checker is None else license_checker
     if not checker(
@@ -761,6 +767,11 @@ def route_driving_seconds(route: Any) -> int:
     return max(0, stop_drive + ret_drive)
 
 
+def driver_week_index(driver: Any, service_day_index: int) -> int:
+    week_index = getattr(driver, "calendar_week_index", None)
+    return service_day_index // 7 if week_index is None else week_index
+
+
 def check_cross_day_resource_conflicts(
     routes: Sequence[Any],
     vehicle_by_id: Mapping[str, Any],
@@ -775,12 +786,17 @@ def check_cross_day_resource_conflicts(
     driver_intervals: Dict[str, List[Tuple[int, int, int]]] = {}
     driver_weekly_driving: Dict[Tuple[str, int], int] = {}
 
+    drivers_by_slot = {
+        (str(getattr(driver, "source_driver_id", None) or driver.id),
+         getattr(driver, "service_day_index", 0)): driver
+        for driver in (driver_by_id or {}).values()
+    }
     if driver_by_id and max_weekly_driving_sec is not None and max_weekly_driving_sec > 0:
         for drv in driver_by_id.values():
             phys_d = str(getattr(drv, "source_driver_id", None) or getattr(drv, "id", "") or "")
             init_sec = int(getattr(drv, "initial_weekly_driving_sec", 0) or 0)
             if phys_d and init_sec > 0:
-                key = (phys_d, 0)
+                key = (phys_d, getattr(drv, "calendar_week_index", None) or 0)
                 if init_sec > driver_weekly_driving.get(key, 0):
                     driver_weekly_driving[key] = init_sec
 
@@ -817,6 +833,12 @@ def check_cross_day_resource_conflicts(
                 or getattr(drv_obj, "id", None)
                 or driver_id
             )
+            slot_driver = drivers_by_slot.get((phys_driver, day_idx), drv_obj)
+            if getattr(veh, "crew_branch_id", None) and not is_driver_compatible_with_vehicle(slot_driver, veh):
+                return True
+            availability_end = getattr(slot_driver, "available_end_sec", None)
+            if availability_end is not None and end_s > availability_end:
+                return True
             if (day_idx, phys_driver) in day_drivers:
                 return True
             day_drivers.add((day_idx, phys_driver))
@@ -824,7 +846,7 @@ def check_cross_day_resource_conflicts(
                 (day_idx, start_s, end_s)
             )
             if max_weekly_driving_sec is not None and max_weekly_driving_sec > 0:
-                w_key = (phys_driver, day_idx // 7)
+                w_key = (phys_driver, driver_week_index(slot_driver, day_idx))
                 driver_weekly_driving[w_key] = (
                     driver_weekly_driving.get(w_key, 0) + route_driving_seconds(route)
                 )

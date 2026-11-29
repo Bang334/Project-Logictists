@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..interprovincial import location_identity, resolve_vehicle_end_node_index
 from ..models import OrderPair, ScheduledStop
+from ..route_costing import resolve_order_grace_end_sec
 from ..stacking import effective_floor_capacity_cm2
 
 
@@ -172,16 +173,19 @@ def build_savings_routes(
     fit_cache: Dict[Tuple[str, Tuple[Any, ...]], bool] = {}
     dist_m = engine.request.distance_matrix_meters
     dur_s = engine.request.duration_matrix_seconds
-    grace_sec = engine.policy.delivery_grace_days * 86_400
     order_areas = {
         o.id: sum(it.length_cm * it.width_cm for it in o.items)
         for o in engine.orders
     }
 
     total_budget = max(0.2, deadline - now)
-    fit_deadline = min(deadline, now + min(2.0, max(0.35, total_budget * 0.14)))
-    merge_deadline = min(deadline, now + min(2.4, max(0.55, total_budget * 0.24)))
-    assign_deadline = min(deadline, now + min(3.4, max(0.75, total_budget * 0.34)))
+    is_large_batch = len(engine.orders) >= 80 and total_budget >= 8.0
+    fit_ratio, fit_cap, fit_min = (0.18, 4.0, 0.35) if is_large_batch else (0.14, 2.0, 0.35)
+    merge_ratio, merge_cap, merge_min = (0.34, 6.5, 0.55) if is_large_batch else (0.24, 2.4, 0.55)
+    assign_ratio, assign_cap, assign_min = (0.55, 10.0, 0.75) if is_large_batch else (0.34, 3.4, 0.75)
+    fit_deadline = min(deadline, now + min(fit_cap, max(fit_min, total_budget * fit_ratio)))
+    merge_deadline = min(deadline, now + min(merge_cap, max(merge_min, total_budget * merge_ratio)))
+    assign_deadline = min(deadline, now + min(assign_cap, max(assign_min, total_budget * assign_ratio)))
 
     # 1. Seed each order onto its earliest feasible day & best capacity/cost prototype.
     chains: Dict[int, _Chain] = {}
@@ -191,7 +195,7 @@ def build_savings_routes(
         engine.orders,
         key=lambda o: (
             o.pickup_window_end_sec // 86_400,
-            min(o.delivery_window_end_sec, o.ordered_at_sec + grace_sec),
+            min(o.delivery_window_end_sec, resolve_order_grace_end_sec(o, engine.policy)),
             o.pickup_window_end_sec,
             o.id,
         ),

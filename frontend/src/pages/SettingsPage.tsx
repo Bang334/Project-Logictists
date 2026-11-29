@@ -192,7 +192,7 @@ const SettingsPage: React.FC = () => {
               phone: '',
               timezone: 'Asia/Ho_Chi_Minh',
               active: true,
-              deliveryGraceDays: 2,
+              deliveryGraceDays: 3,
               lateDeliveryPenaltyMode: 'NONE',
               lateDeliveryPenaltyValue: '0',
             })),

@@ -16,6 +16,7 @@ export type OptimizationResourceVersions = {
 
 export type OptimizationProposal = {
   branchId: string;
+  companyWide?: boolean;
   planningEpochIso: string;
   scheduleMode?: string;
   expiresAt: string;
@@ -64,6 +65,7 @@ export function assertOptimizationProposal(
   if (typeof value.branchId !== 'string' || value.branchId.length === 0) {
     throw new Error('Proposal thiếu branchId');
   }
+  if (value.companyWide !== undefined && typeof value.companyWide !== 'boolean') throw new Error('Invalid companyWide');
   if (!isValidDateString(value.planningEpochIso)) {
     throw new Error('Proposal thiếu planningEpochIso hợp lệ');
   }

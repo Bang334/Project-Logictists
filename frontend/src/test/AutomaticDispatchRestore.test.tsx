@@ -21,6 +21,7 @@ vi.mock('../api/client', async (importOriginal) => {
     ordersApi: { ...original.ordersApi, getAvailableForDispatch: vi.fn().mockResolvedValue({ data: [] }) },
     vehiclesApi: { ...original.vehiclesApi, getAvailable: vi.fn().mockResolvedValue({ data: [] }) },
     driversApi: { ...original.driversApi, getAvailable: vi.fn().mockResolvedValue({ data: [] }) },
+    zonesApi: { ...original.zonesApi, list: vi.fn().mockResolvedValue({ data: [] }) },
     settingsApi: { ...original.settingsApi, getEffective: vi.fn().mockRejectedValue(new Error('skip')) },
     tripsApi: {
       ...original.tripsApi,
@@ -32,10 +33,12 @@ vi.mock('../api/client', async (importOriginal) => {
   };
 });
 vi.mock('../api/realtime', () => ({ getRealtimeSocket: () => null }));
+const scope = vi.hoisted(() => ({ branchId: 'branch-dad' as string | undefined }));
 vi.mock('../context/AuthContext', () => ({
   useAuth: () => ({
-    user: { id: 'admin-1', username: 'admin', fullName: 'Admin', role: 'ADMIN', companyScope: true, branches: [], grants: [] },
-    branchId: 'branch-dad',
+    user: { id: 'admin-1', username: 'admin', fullName: 'Admin', role: 'ADMIN', companyScope: true, branches: [],
+      grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] }] },
+    branchId: scope.branchId,
     setBranchId: vi.fn(),
     scopeVersion: 1,
     can: () => true,
@@ -95,6 +98,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  scope.branchId = 'branch-dad';
   localStorage.clear();
   vi.clearAllMocks();
 });
@@ -178,6 +182,29 @@ function axiosResponse<T>(data: T) {
 }
 
 describe('AutomaticDispatchPage reload restore', () => {
+  it('filters a saved company optimization by managing branch without rerunning the job', async () => {
+    scope.branchId = undefined;
+    const job = makeJob({ branchId: 'ALL' });
+    const result = job.result!;
+    const route = result.routes[0];
+    result.routes = [
+      { ...route, managing_branch_id: 'branch-dad' },
+      { ...route, route_id: 'route-han', vehicle_id: 'veh-han',
+        managing_branch_id: 'branch-han', plate_number: '29H-987.65' },
+    ];
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    render(<App><AutomaticDispatchPage /></App>);
+    await waitFor(() => expect(screen.getAllByText(/29H-987\.65/).length).toBeGreaterThan(0));
+    expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('ALL');
+
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Lọc theo chi nhánh quản lý' }));
+    const option = await screen.findByText('Kho Vận Miền Trung - Chi nhánh Đà Nẵng', { selector: '.ant-select-item-option-content' });
+    fireEvent.click(option);
+    await waitFor(() => expect(screen.queryByText(/29H-987\.65/)).not.toBeInTheDocument());
+    expect(screen.getAllByText(/43C-123\.45/).length).toBeGreaterThan(0);
+    expect(tripsApi.runAutomaticOptimization).not.toHaveBeenCalled();
+  }, 20_000);
+
   it('keeps the job on failed cancellation and enables a new run only after cancellation completes', async () => {
     const running = makeJob({ status: 'RUNNING', result: null, candidates: [], completedAt: null });
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(running));

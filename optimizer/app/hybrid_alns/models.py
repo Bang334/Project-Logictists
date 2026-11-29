@@ -62,6 +62,7 @@ class OrderPair:
     delivery_window_end_sec: int = 86400
     order_value_vnd: int = 0
     ordered_at_sec: int = 0
+    direct_distance_km: Optional[float] = None
     allowed_source_vehicle_ids: List[str] = field(default_factory=list)
     source_order_id: Optional[str] = None
     split_group_id: Optional[str] = None
@@ -106,6 +107,7 @@ class FleetVehicle:
     fixed_operating_cost_vnd: int = 100000
     source_vehicle_id: Optional[str] = None
     service_day_index: int = 0
+    crew_branch_id: Optional[str] = None
     available_start_sec: int = 0
     available_end_sec: int = 30 * 86400
     return_to_depot: bool = True
@@ -132,11 +134,14 @@ class DriverOption:
     home_province_code: Optional[str] = None
     strict_home_location: bool = False
     initial_weekly_driving_sec: int = 0
+    available_end_sec: Optional[int] = None
+    crew_branch_id: Optional[str] = None
 
 
 @dataclass
 class CostPolicy:
-    delivery_grace_days: int = 2
+    delivery_grace_days: int = 3
+    average_daily_distance_km: Optional[float] = None
     fuel_price_per_liter_vnd: int = 23800
     monthly_working_minutes: int = 10560
     cargo_holding_cost_vnd_per_ton_hour: int = 15000

@@ -1,4 +1,5 @@
 import {
+  availableBeforeBooking,
   buildServiceDayWindows,
   currentDispatchEarliest,
   getFullServiceDayPlanningEpoch,
@@ -7,7 +8,35 @@ import {
   resolveCurrentDispatchStart,
 } from '../../src/trips/service-day';
 
+import { estimateAssignmentDrivingSeconds } from '../../src/trips/interprovincial-policy';
+
 describe('service day planning', () => {
+  it('excludes only confirmed stop dwell inside the counted assignment window', () => {
+    const hour = (value: number) => new Date(Date.UTC(2026, 10, 29, value));
+    const assignment = {
+      startTime: hour(1),
+      endTime: hour(9),
+      trip: { stops: [
+        { actualArrivalTime: hour(2), actualDepartureTime: hour(4) },
+        { actualArrivalTime: hour(3), actualDepartureTime: hour(5) },
+        { actualArrivalTime: hour(7), actualDepartureTime: null },
+      ] },
+    };
+    expect(estimateAssignmentDrivingSeconds(assignment, +hour(1), +hour(9))).toBe(5 * 3600);
+    expect(estimateAssignmentDrivingSeconds(assignment, +hour(3), +hour(7))).toBe(2 * 3600);
+    expect(estimateAssignmentDrivingSeconds({ ...assignment, trip: undefined }, +hour(1), +hour(9))).toBe(8 * 3600);
+  });
+  it('retains the time before a booking and reserves any required rest', () => {
+    const epoch = new Date('2026-11-29T00:00:00.000Z');
+    const [day] = buildServiceDayWindows(epoch, 'UTC', '08:00', '17:00', 1);
+    const atHour = (hour: number) => new Date(+epoch + hour * 3_600_000);
+    const booked = [{ startsAt: atHour(15), endsAt: atHour(16) }];
+    expect(availableBeforeBooking(day, booked)).toBe(15 * 3600);
+    expect(availableBeforeBooking(day, booked, 2 * 3_600_000)).toBe(13 * 3600);
+    expect(availableBeforeBooking(day, [{ startsAt: atHour(7), endsAt: atHour(8) }])).toBe(day.endSec);
+    expect(availableBeforeBooking(day, [{ startsAt: atHour(7), endsAt: atHour(9) }])).toBeLessThan(day.startSec);
+  });
+
   it('builds consecutive branch-local work windows relative to local midnight', () => {
     const planningEpoch = getPlanningEpoch(
       [new Date('2026-09-11T04:00:00.000Z')],

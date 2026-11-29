@@ -58,6 +58,17 @@ describe('BenchmarkCostComparisonCard', () => {
     expect(screen.queryByText(/Tiết kiệm 50/)).not.toBeInTheDocument();
   });
 
+  it('ẩn xếp hạng và tỷ lệ khi chuyến đơn lẻ hết thời gian', () => {
+    render(<BenchmarkCostComparisonCard benchmarks={{
+      ...benchmarks,
+      or_tools: { ...metric, is_feasible: true },
+      direct_dedicated: { ...metric, is_feasible: false, violations: ['TIMEOUT:Chưa tìm được lịch đơn lẻ.'] },
+    }} />);
+    expect(screen.getByText('Chưa tìm được lịch đơn lẻ.')).toBeInTheDocument();
+    expect(screen.queryByText(/Tỷ lệ chi phí tương đối/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Tốt nhất trong lần chạy này')).not.toBeInTheDocument();
+  });
+
   it('vẫn hiển thị không hợp lệ cho lỗi không phải PARTIAL', () => {
     render(
       <BenchmarkCostComparisonCard

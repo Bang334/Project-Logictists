@@ -1,5 +1,6 @@
-import { Principal, hasPermission } from '../auth/access';
+import { Principal, assertCompanyPermission, hasPermission } from '../auth/access';
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -100,9 +101,20 @@ export class OptimizationJobsService {
   ) {}
 
   async create(user: JobUser, dto: RunAutomaticOptimizationDto) {
-    const branchId = resolveBranchScope(user, dto.branchId);
+    const companyWide = dto.companyWide === true;
+    if (companyWide) {
+      assertCompanyPermission(user, 'trips.plan');
+      if (dto.branchId || dto.deliveryBatchId || dto.replanWithFleet) {
+        throw new BadRequestException('Lượt tối ưu toàn công ty cần phạm vi riêng');
+      }
+    }
+    const anchor = companyWide
+      ? await this.prisma.branch.findFirst({ where: { active: true }, orderBy: { id: 'asc' }, select: { id: true } })
+      : null;
+    if (companyWide && !anchor) throw new NotFoundException('Không có chi nhánh đang hoạt động');
+    const branchId = anchor?.id ?? resolveBranchScope(user, dto.branchId);
     const effectiveSettings = this.settingsService
-      ? await this.settingsService.resolveEffectiveSettings(branchId)
+      ? await this.settingsService.resolveEffectiveSettings(companyWide ? null : branchId)
       : null;
     const effectiveSearchBudget =
       dto.searchBudgetSeconds ??
@@ -111,13 +123,14 @@ export class OptimizationJobsService {
     const request = {
       ...(dto.deliveryBatchId ? { deliveryBatchId: dto.deliveryBatchId } : {}),
       ...(dto.replanWithFleet ? { replanWithFleet: true } : {}),
+      ...(companyWide ? { companyWide: true } : {}),
       branchId,
       scheduleMode: dto.scheduleMode ?? null,
       customStartTime: dto.customStartTime ?? null,
       searchBudgetSeconds: dto.searchBudgetSeconds ?? null,
     };
     const requestHash = createHash('sha256')
-      .update(JSON.stringify(request))
+      .update(JSON.stringify(companyWide ? { ...request, branchId: null } : request))
       .digest('hex');
 
     const existing = await this.prisma.optimizationJob.findUnique({
@@ -167,7 +180,7 @@ export class OptimizationJobsService {
             typeof tx.optimizationJob.findMany === 'function'
               ? ((await tx.optimizationJob.findMany({
                   where: {
-                    branchId,
+                    ...(companyWide ? { parameters: { path: ['companyWide'], equals: true } } : { branchId }),
                     status: { in: ['PENDING', 'RETRYING', 'RUNNING', 'CANCEL_REQUESTED'] },
                   },
                   select: { id: true, status: true, parameters: true },
@@ -178,7 +191,7 @@ export class OptimizationJobsService {
               row.parameters && typeof row.parameters === 'object' && !Array.isArray(row.parameters)
                 ? (row.parameters as Record<string, unknown>)
                 : {};
-            return typeof params.deliveryBatchId !== 'string';
+            return typeof params.deliveryBatchId !== 'string' && (params.companyWide === true) === companyWide;
           });
           supersededQueuedIds = branchWideStale
             .filter((row) => row.status === 'PENDING' || row.status === 'RETRYING')
@@ -277,7 +290,7 @@ export class OptimizationJobsService {
           await queuedJob.remove().catch(() => undefined);
         }
       }
-      this.events?.emitOptimizationJobUpdate(branchId, {
+      this.events?.emitOptimizationJobUpdate(companyWide ? 'ALL' : branchId, {
         jobId: oldId,
         status: 'CANCELLED',
       });
@@ -285,7 +298,7 @@ export class OptimizationJobsService {
     for (const runningId of supersededRunningIds) {
       this.jobControl?.abort(runningId);
       void this.jobControl?.notifyPythonCancel(runningId);
-      this.events?.emitOptimizationJobUpdate(branchId, {
+      this.events?.emitOptimizationJobUpdate(companyWide ? 'ALL' : branchId, {
         jobId: runningId,
         status: 'CANCEL_REQUESTED',
       });
@@ -295,9 +308,17 @@ export class OptimizationJobsService {
   }
 
   async list(user: JobUser, branchId?: string) {
-    const scopedBranchId = resolveBranchScope(user, branchId);
+    const companyWide = branchId === 'ALL';
+    if (companyWide) assertCompanyPermission(user, 'trips.plan');
+    const scope: Prisma.OptimizationJobWhereInput = companyWide
+      ? { parameters: { path: ['companyWide'], equals: true } }
+      : { branchId: resolveBranchScope(user, branchId),
+          OR: [
+            { parameters: { path: ['companyWide'], equals: Prisma.AnyNull } },
+            { parameters: { path: ['companyWide'], equals: false } },
+          ] };
     const jobs = await this.prisma.optimizationJob.findMany({
-      where: { branchId: scopedBranchId },
+      where: scope,
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
@@ -311,9 +332,13 @@ export class OptimizationJobsService {
   }
 
   async getLatestRestorable(user: JobUser, branchId?: string) {
-    const branch = resolveBranchScope(user, branchId);
+    const companyWide = branchId === 'ALL';
+    if (companyWide) assertCompanyPermission(user, 'trips.plan');
+    const scope = companyWide
+      ? Prisma.sql`j.parameters->'companyWide' = 'true'::jsonb`
+      : Prisma.sql`j."branchId" = ${resolveBranchScope(user, branchId)} AND j.parameters->'companyWide' IS DISTINCT FROM 'true'::jsonb`;
     return this.readPublicJob(user, Prisma.sql`
-      WHERE j."branchId" = ${branch}
+      WHERE ${scope}
         AND j.status IN ('PENDING','RUNNING','RETRYING','CANCEL_REQUESTED','SUCCEEDED','APPLIED')
       ORDER BY j."createdAt" DESC, j.id DESC LIMIT 1
     `);
@@ -347,6 +372,7 @@ export class OptimizationJobsService {
           FROM optimization_results r WHERE r."optimizationJobId" = j.id), '[]'::jsonb) AS summaries
       FROM optimization_jobs j ${filter}`;
     if (!job) return null;
+    if (this.isCompanyJob(job.parameters)) assertCompanyPermission(user, 'trips.plan');
     if (!hasPermission(user, 'trips.plan', job.branchId)) throw new ForbiddenException('Không có quyền truy cập job ngoài chi nhánh');
     return this.toPublicJob(job, job.summaries.map(result => this.toCandidateSummary(result)));
   }
@@ -418,7 +444,7 @@ export class OptimizationJobsService {
         void this.jobControl?.notifyPythonCancel(id);
       }
       const updated = await this.getAuthorizedJob(user, id);
-      this.events?.emitOptimizationJobUpdate(job.branchId, { jobId: id, status: updated.status });
+      this.events?.emitOptimizationJobUpdate(this.isCompanyJob(job.parameters) ? 'ALL' : job.branchId, { jobId: id, status: updated.status });
       return this.toPublicJob(updated);
     }
     throw new ConflictException('Trạng thái job vừa thay đổi. Vui lòng thử hủy lại.');
@@ -603,9 +629,15 @@ export class OptimizationJobsService {
     };
   }
 
+  private isCompanyJob(parameters: Prisma.JsonValue) {
+    return !!parameters && typeof parameters === 'object' && !Array.isArray(parameters)
+      && parameters.companyWide === true;
+  }
+
   private async getAuthorizedJob(user: JobUser, id: string) {
     const job = await this.prisma.optimizationJob.findUnique({ where: { id } });
     if (!job) throw new NotFoundException(`Không tìm thấy optimization job ${id}`);
+    if (this.isCompanyJob(job.parameters)) assertCompanyPermission(user, 'trips.plan');
     if (!hasPermission(user, 'trips.plan', job.branchId)) {
       throw new ForbiddenException('KhÃ´ng cÃ³ quyá»n truy cáº­p job ngoÃ i chi nhÃ¡nh');
     }
@@ -661,7 +693,7 @@ export class OptimizationJobsService {
       : 'QUEUED';
     return {
       id: job.id,
-      branchId: job.branchId,
+      branchId: this.isCompanyJob(job.parameters) ? 'ALL' : job.branchId,
       status: job.status,
       schemaVersion: job.schemaVersion,
       planningEpochIso:

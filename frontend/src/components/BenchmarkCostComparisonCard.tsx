@@ -195,7 +195,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
     </Tag>
   ) : metric.is_feasible ? (
     <Tag color={recommended ? 'success' : 'processing'} icon={<CheckCircleOutlined />}>
-      {recommended ? 'Tốt nhất trong lần chạy này' : 'Nghiệm hợp lệ'}
+      {recommended && canCompareSavings ? 'Tốt nhất trong lần chạy này' : 'Nghiệm hợp lệ'}
     </Tag>
   ) : (
     <Tooltip title={metric.violations.join('\n') || metric.description}>
@@ -218,7 +218,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
       description={partial
         ? `Optimizer còn ${unassignedOrderCount} đơn chưa xếp; chi phí hiện tại không đại diện cho toàn bộ tập đơn.`
         : metric.violations.slice(0, 2).map((violation) => (
-          <div key={violation}>{violation}</div>
+          <div key={violation}>{violation.replace(/^TIMEOUT:\s*/, '')}</div>
         ))}
     />
   );
@@ -588,9 +588,9 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
       {/* 2 Phương pháp so sánh */}
       <Row gutter={[16, 16]}>
         {/* CỘT 1: HYBRID ALNS METAHEURISTIC */}
-        <Col xs={24} md={12}>
+        <Col xs={24} md={direct_dedicated.is_feasible ? 12 : 24}>
           <Card
-            bordered={false}
+            variant="borderless"
             style={{
               height: '100%',
               borderRadius: 10,
@@ -601,7 +601,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
             }}
             styles={{ body: { padding: 18 } }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
               <Text strong style={{ color: '#047857', fontSize: 15 }}>
                 <ThunderboltOutlined style={{ marginRight: 6 }} />
                 {hasMultipleCandidates && activeCandidate
@@ -698,8 +698,8 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
                 <div style={{ fontWeight: 600, color: '#1e293b' }}>{formatDecimal(or_tools.total_distance_km)} km</div>
               </Col>
               <Col span={8}>
-                <Text type="secondary" style={{ fontSize: 11 }}>Thời gian</Text>
-                <div style={{ fontWeight: 600, color: '#1e293b' }}>{formatDecimal(or_tools.total_duration_minutes)} p</div>
+                <Text type="secondary" style={{ fontSize: 11 }}>Tổng thời gian các chuyến</Text>
+                <div style={{ fontWeight: 600, color: '#1e293b' }}>{formatDecimal(or_tools.total_duration_minutes)} phút</div>
               </Col>
               <Col span={8}>
                 <Text type="secondary" style={{ fontSize: 11 }}>Lượt chuyến</Text>
@@ -707,21 +707,21 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
               </Col>
             </Row>
 
-            <div style={{ marginTop: 12 }}>
+            {canCompareSavings && <div style={{ marginTop: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
                 <Text type="secondary">Tỷ lệ chi phí tương đối:</Text>
                 <Text strong style={{ color: '#059669' }}>{orToolsRatio}%</Text>
               </div>
               <Progress percent={orToolsRatio} strokeColor="#10b981" showInfo={false} size="small" />
-            </div>
+            </div>}
             {feasibilityAlert(or_tools, isPartialOrTools)}
           </Card>
         </Col>
 
         {/* CỘT 2: CHUYẾN ĐƠN LẺ (DIRECT DEDICATED) */}
-        <Col xs={24} md={12}>
+        <Col xs={24} md={direct_dedicated.is_feasible ? 12 : 24}>
           <Card
-            bordered={false}
+            variant="borderless"
             style={{
               height: '100%',
               borderRadius: 10,
@@ -730,7 +730,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
             }}
             styles={{ body: { padding: 18 } }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
               <Text strong style={{ color: '#64748b', fontSize: 15 }}>
                 <DashboardOutlined style={{ marginRight: 6 }} />
                 Chuyến Đơn Lẻ (Direct Dedicated)
@@ -824,8 +824,8 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
                 <div style={{ fontWeight: 600, color: '#1e293b' }}>{formatDecimal(direct_dedicated.total_distance_km)} km</div>
               </Col>
               <Col span={8}>
-                <Text type="secondary" style={{ fontSize: 11 }}>Thời gian</Text>
-                <div style={{ fontWeight: 600, color: '#1e293b' }}>{formatDecimal(direct_dedicated.total_duration_minutes)} p</div>
+                <Text type="secondary" style={{ fontSize: 11 }}>Tổng thời gian các chuyến</Text>
+                <div style={{ fontWeight: 600, color: '#1e293b' }}>{formatDecimal(direct_dedicated.total_duration_minutes)} phút</div>
               </Col>
               <Col span={8}>
                 <Text type="secondary" style={{ fontSize: 11 }}>Lượt chuyến</Text>
@@ -833,7 +833,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
               </Col>
             </Row>
 
-            <div style={{ marginTop: 12 }}>
+            {canCompareSavings && <div style={{ marginTop: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
                 <Text type="secondary">Tỷ lệ chi phí tương đối:</Text>
                 <Text strong style={{ color: '#64748b' }}>
@@ -841,7 +841,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
                 </Text>
               </div>
               <Progress percent={directRatio} strokeColor="#94a3b8" showInfo={false} size="small" />
-            </div>
+            </div>}
             </>}
             {feasibilityAlert(direct_dedicated)}
             {onSelectDirect ? (
@@ -899,7 +899,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
             <Text type="secondary" style={{ fontSize: 12 }}>
               {isPartialOrTools
                 ? 'Không so sánh chi phí khi còn đơn chưa xếp.'
-                : 'Chưa có baseline hợp lệ để tính mức tiết kiệm.'}
+                : 'Chưa đủ dữ liệu để tính mức tiết kiệm so với chuyến đơn lẻ.'}
             </Text>
           )}
         </Space>
@@ -948,7 +948,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
         onCancel={() => setShowAlgorithmModal(false)}
         footer={null}
         width={960}
-        destroyOnClose
+        destroyOnHidden
       >
         <Alert
           type="info"

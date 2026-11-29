@@ -36,7 +36,7 @@ from .models import (
 )
 from .packing_rules import resolve_can_rotate
 from .planning_objective import calendar_salary_for_span, operational_late_penalty_for_stops
-from .route_costing import build_route_cost_breakdown
+from .route_costing import bind_request_grace_context, build_route_cost_breakdown
 from .spatial_validator import SpatialValidator
 from .stacking import (
     effective_floor_capacity_cm2,
@@ -83,6 +83,7 @@ class BaselineCostCalculator:
         self.deadline = deadline
         self.cancel_event = cancel_event
         self.request = request
+        bind_request_grace_context(self.request)
         self.nodes = nodes
         self.vehicles = request.vehicles
         self.drivers = request.drivers
@@ -90,6 +91,7 @@ class BaselineCostCalculator:
         self.order_by_id = {order.id: order for order in request.orders}
         self.item_weight_by_id = {item.id: item.weight_kg for order in self.orders for item in order.items}
         self._spatial_cache: Dict[Tuple, SpatialValidationResult] = {}
+        self._spatial_cache_budget: Dict[Tuple, float] = {}
 
     def _remaining_seconds(self) -> Optional[float]:
         if self.cancel_event is not None and self.cancel_event.is_set():
@@ -337,10 +339,16 @@ class BaselineCostCalculator:
                 vehicle.door_width_cm,
                 vehicle.payload_limit_kg,
             )
-            if cache_key not in self._spatial_cache:
-                time_limit = remaining
-                if spatial_time_limit_seconds is not None:
-                    time_limit = min(time_limit, spatial_time_limit_seconds) if time_limit is not None else spatial_time_limit_seconds
+            cached = self._spatial_cache.get(cache_key)
+            time_limit = remaining
+            if spatial_time_limit_seconds is not None:
+                time_limit = min(time_limit, spatial_time_limit_seconds) if time_limit is not None else spatial_time_limit_seconds
+            needs_recheck = cached is None or (
+                not cached.is_valid
+                and cached.violation_code == "PLACEMENT_SEARCH_LIMIT_REACHED"
+                and (time_limit is None or time_limit > self._spatial_cache_budget.get(cache_key, 0.0) + 0.05)
+            )
+            if needs_recheck:
                 raw_spatial = validate_stop_actions(
                     self.request.demo_stacking,
                     vehicle,
@@ -353,6 +361,7 @@ class BaselineCostCalculator:
                     raw_spatial,
                     cost_policy=self.request.policy,
                 )
+                self._spatial_cache_budget[cache_key] = float(time_limit) if time_limit is not None else float("inf")
             spatial = self._spatial_cache[cache_key]
             if self.request.demo_stacking is not None:
                 scheduled = sync_route_stacking_unloads(scheduled, spatial)
@@ -567,6 +576,436 @@ class BaselineCostCalculator:
             for item in order.items
         )
 
+    def _evaluate_direct_slot_routes(
+        self,
+        paired_slots: List[Tuple[int, FleetVehicle, DriverOption]],
+        matrix_nodes: List[int],
+        slot_route_nodes: List[List[int]],
+        order_actions: List[List[StopAction]],
+        rejected_loads: Set[Tuple[str, Tuple]],
+        *,
+        spatial_time_limit_seconds: float = 2.0,
+    ) -> Tuple[Optional[List[OptimizedRoute]], bool]:
+        """Evaluate node sequences per slot using timeline and 3D audits."""
+        slot_count = len(paired_slots)
+        routes: List[OptimizedRoute] = []
+        has_invalid_load = False
+        for slot, (matrix_idx, vehicle, driver) in enumerate(paired_slots):
+            nodes_seq = slot_route_nodes[slot]
+            departure = vehicle.available_start_sec
+            start_point = vehicle.depot
+            start_node = matrix_idx
+            for pos in range(0, len(nodes_seq), 2):
+                pickup_node = nodes_seq[pos]
+                order_index = (pickup_node - slot_count) // 2
+                order = self.orders[order_index]
+                last_trip = pos + 2 >= len(nodes_seq)
+                should_return = last_trip and (
+                    getattr(vehicle, "return_to_depot", True)
+                    or vehicle.end_depot is not None
+                )
+                trip = self._evaluate_actions(
+                    vehicle,
+                    matrix_idx,
+                    order_actions[order_index],
+                    order_index=order_index,
+                    start_node_index=start_node,
+                    start_time_sec=departure,
+                    return_to_depot=should_return,
+                    spatial_time_limit_seconds=spatial_time_limit_seconds,
+                )
+                spatial = trip.spatial_validation
+                if trip.violations or spatial is None or not spatial.is_valid:
+                    if not trip.violations or not all(
+                        reason.startswith("SPATIAL:") for reason in trip.violations
+                    ):
+                        return None, has_invalid_load
+                    rejected_loads.add((order.id, self._floor_profile(vehicle)))
+                    has_invalid_load = True
+                    departure += round(trip.duration_seconds)
+                    start_point = order.delivery_location
+                    start_node = matrix_nodes[pickup_node + 1]
+                    continue
+                end_time = departure + round(trip.duration_seconds)
+                end_loc = (
+                    resolve_vehicle_end_location(vehicle, trip.stops, self.order_by_id)
+                    if last_trip
+                    else order.delivery_location
+                )
+                routes.append(
+                    OptimizedRoute(
+                        route_id=f"direct:{vehicle.id}:{order.id}",
+                        vehicle_id=vehicle.source_vehicle_id or vehicle.id,
+                        service_day_index=vehicle.service_day_index,
+                        start_time_sec=departure,
+                        end_time_sec=end_time,
+                        return_travel_time_sec=trip.return_travel_time_sec,
+                        return_waiting_time_sec=trip.return_waiting_time_sec,
+                        mandatory_rest_sec=trip.mandatory_rest_sec,
+                        total_driving_sec=trip.total_driving_sec,
+                        rest_breaks=trip.rest_breaks,
+                        province_hops=trip.province_hops,
+                        plate_number=vehicle.plate_number,
+                        vehicle_length_cm=vehicle.length_cm,
+                        vehicle_width_cm=vehicle.width_cm,
+                        vehicle_height_cm=vehicle.height_cm,
+                        driver_id=driver.source_driver_id or driver.id,
+                        driver_name=driver.full_name,
+                        driver_license_class=driver.license_class,
+                        total_distance_km=trip.distance_meters / 1000,
+                        total_duration_minutes=trip.duration_seconds / 60,
+                        depot=start_point,
+                        end_location=end_loc,
+                        stops=trip.stops,
+                        spatial_validation=spatial,
+                        cost=self._route_cost(trip, driver, start_node, should_return),
+                    )
+                )
+                departure = end_time
+                start_point = order.delivery_location
+                start_node = matrix_nodes[pickup_node + 1]
+        return (None if has_invalid_load else routes), has_invalid_load
+
+    def _build_direct_seed_schedule(
+        self,
+        paired_slots: List[Tuple[int, FleetVehicle, DriverOption]],
+        matrix_nodes: List[int],
+        service_seconds: List[int],
+        order_actions: List[List[StopAction]],
+        allowed_by_order: List[List[int]],
+        rejected_loads: Set[Tuple[str, Tuple]],
+    ) -> Optional[Tuple[List[List[int]], List[OptimizedRoute]]]:
+        """Construct and verify an exact cross-branch Direct seed with local repair."""
+        slot_count = len(paired_slots)
+        durations = self.request.duration_matrix_seconds
+        distances = self.request.distance_matrix_meters
+        rest_policy = getattr(self.request.policy, "driving_rest_policy", None)
+        rest_enabled = is_rest_policy_enabled(rest_policy)
+
+        order_meta: List[Tuple[int, int, int, int, int, int, int]] = []
+        for oi, order in enumerate(self.orders):
+            if not allowed_by_order[oi]:
+                return None
+            pn = slot_count + 2 * oi
+            mp, md = matrix_nodes[pn], matrix_nodes[pn + 1]
+            lt = round(durations[mp][md])
+            lr = estimate_driving_rest_lower_bound_sec(lt, rest_policy) if rest_enabled else 0
+            order_meta.append((pn, service_seconds[pn], service_seconds[pn + 1], mp, md, lt, lr))
+
+        end_node_by_slot = [
+            resolve_vehicle_end_node_index(self.vehicles, self.orders, mi, v)
+            for mi, v, _ in paired_slots
+        ]
+
+        forbidden_slots: Dict[int, Set[int]] = defaultdict(set)
+
+        def _surviving_slot_count(order_idx: int) -> int:
+            order_obj = self.orders[order_idx]
+            blocked = forbidden_slots[order_idx]
+            return sum(
+                1
+                for slot_idx in allowed_by_order[order_idx]
+                if slot_idx not in blocked
+                and (order_obj.id, self._floor_profile(paired_slots[slot_idx][1])) not in rejected_loads
+            )
+
+        def _timing_pass(sort_mode: int) -> Optional[List[List[int]]]:
+            slot_state = [
+                {"cur_node": mi, "cur_time": v.available_start_sec, "nodes": []}
+                for mi, v, _ in paired_slots
+            ]
+            indices = list(range(len(self.orders)))
+            if sort_mode == 0:
+                indices.sort(
+                    key=lambda i: (
+                        _surviving_slot_count(i),
+                        self.orders[i].delivery_window_end_sec,
+                        -order_meta[i][5],
+                        i,
+                    )
+                )
+            else:
+                indices.sort(
+                    key=lambda i: (
+                        self.orders[i].delivery_window_end_sec,
+                        _surviving_slot_count(i),
+                        -order_meta[i][5],
+                        i,
+                    )
+                )
+            for oi in indices:
+                order = self.orders[oi]
+                pn, ps, ds, mp, md, lt, lr = order_meta[oi]
+                blocked = forbidden_slots[oi]
+                best = None
+                for slot in allowed_by_order[oi]:
+                    if slot in blocked:
+                        continue
+                    _, v, driver = paired_slots[slot]
+                    if (order.id, self._floor_profile(v)) in rejected_loads:
+                        continue
+                    st = slot_state[slot]
+                    t_drive = round(durations[st["cur_node"]][mp])
+                    t_rest = (
+                        estimate_driving_rest_lower_bound_sec(t_drive, rest_policy)
+                        if rest_enabled
+                        else 0
+                    )
+                    arr_p = max(order.pickup_window_start_sec, st["cur_time"] + t_drive + t_rest)
+                    if arr_p > order.pickup_window_end_sec:
+                        continue
+                    arr_d = max(order.delivery_window_start_sec, arr_p + ps + lt + lr)
+                    if arr_d > order.delivery_window_end_sec:
+                        continue
+                    end_d = arr_d + ds
+                    emi = end_node_by_slot[slot]
+                    ret_t = 0
+                    if emi is not None:
+                        rd = round(durations[md][emi])
+                        ret_t = rd + (
+                            estimate_driving_rest_lower_bound_sec(rd, rest_policy)
+                            if rest_enabled
+                            else 0
+                        )
+                    if end_d + ret_t > v.available_end_sec:
+                        continue
+                    dist_m = distances[st["cur_node"]][mp] + distances[mp][md]
+                    rate = (
+                        v.fuel_consumption_liters_per_100_km
+                        * self.request.policy.fuel_price_per_liter_vnd
+                        / 100
+                        + driver.per_km_pay_vnd
+                    )
+                    score = (
+                        v.service_day_index,
+                        end_d - v.available_start_sec,
+                        dist_m * rate,
+                        v.payload_limit_kg,
+                    )
+                    if best is None or score < best[0]:
+                        best = (score, slot, end_d, md)
+                if best is None:
+                    return None
+                _, slot, end_d, md = best
+                st = slot_state[slot]
+                st["nodes"].extend([pn, pn + 1])
+                st["cur_node"] = md
+                st["cur_time"] = end_d
+            return [st["nodes"] for st in slot_state]
+
+        slot_route_nodes = _timing_pass(0)
+        if slot_route_nodes is None:
+            rem = self._remaining_seconds()
+            if rem is None or rem >= 3.0:
+                slot_route_nodes = _timing_pass(1)
+        if slot_route_nodes is None:
+            return None
+
+        def _probe_limit_for(order_obj: OrderPair) -> float:
+            if len(self.orders) < 40:
+                return 2.0
+            return max(0.35, min(2.0, 0.025 * len(order_obj.items)))
+
+        def _evaluate_seed_trip(
+            slot_idx: int,
+            order_idx: int,
+            start_node: int,
+            departure_sec: int,
+            should_return: bool,
+        ) -> Optional[_EvaluatedRoute]:
+            mi, veh, _ = paired_slots[slot_idx]
+            order_obj = self.orders[order_idx]
+            pf = self._floor_profile(veh)
+            limit = _probe_limit_for(order_obj)
+            trip = self._evaluate_actions(
+                veh,
+                mi,
+                order_actions[order_idx],
+                order_index=order_idx,
+                start_node_index=start_node,
+                start_time_sec=departure_sec,
+                return_to_depot=should_return,
+                spatial_time_limit_seconds=limit,
+            )
+            spatial = trip.spatial_validation
+            if (
+                spatial is not None
+                and not spatial.is_valid
+                and spatial.violation_code == "PLACEMENT_SEARCH_LIMIT_REACHED"
+                and limit < 2.0
+            ):
+                trip = self._evaluate_actions(
+                    veh,
+                    mi,
+                    order_actions[order_idx],
+                    order_index=order_idx,
+                    start_node_index=start_node,
+                    start_time_sec=departure_sec,
+                    return_to_depot=should_return,
+                    spatial_time_limit_seconds=2.0,
+                )
+                spatial = trip.spatial_validation
+            if trip.violations or spatial is None or not spatial.is_valid:
+                if trip.violations and all(r.startswith("SPATIAL:") for r in trip.violations):
+                    if spatial is None or spatial.violation_code != "PLACEMENT_SEARCH_LIMIT_REACHED":
+                        rejected_loads.add((order_obj.id, pf))
+                    else:
+                        forbidden_slots[order_idx].add(slot_idx)
+                else:
+                    forbidden_slots[order_idx].add(slot_idx)
+                return None
+            return trip
+
+        for _ in range(max(4, len(self.orders) // 8)):
+            self._remaining_seconds()
+            constraint_snapshot = len(rejected_loads) + sum(len(v) for v in forbidden_slots.values())
+            unplaced: List[int] = []
+            slot_end_state: List[Tuple[int, int]] = []
+            for slot, (mi, v, _) in enumerate(paired_slots):
+                nodes_seq = slot_route_nodes[slot]
+                kept_nodes: List[int] = []
+                dep = v.available_start_sec
+                sn = mi
+                drop_rest = False
+                for pos in range(0, len(nodes_seq), 2):
+                    pn = nodes_seq[pos]
+                    oi = (pn - slot_count) // 2
+                    if drop_rest:
+                        unplaced.append(oi)
+                        continue
+                    order = self.orders[oi]
+                    pf = self._floor_profile(v)
+                    if (order.id, pf) in rejected_loads or slot in forbidden_slots[oi]:
+                        unplaced.append(oi)
+                        drop_rest = True
+                        continue
+                    last_trip = pos + 2 >= len(nodes_seq)
+                    should_ret = last_trip and (
+                        getattr(v, "return_to_depot", True) or v.end_depot is not None
+                    )
+                    trip = _evaluate_seed_trip(slot, oi, sn, dep, should_ret)
+                    if trip is None:
+                        unplaced.append(oi)
+                        drop_rest = True
+                        continue
+                    kept_nodes.extend([pn, pn + 1])
+                    dep = (
+                        trip.stops[-1].departure_time_sec
+                        if trip.stops
+                        else (dep + round(trip.duration_seconds))
+                    )
+                    sn = matrix_nodes[pn + 1]
+                slot_route_nodes[slot] = kept_nodes
+                slot_end_state.append((sn, dep))
+
+            if not unplaced:
+                routes, _ = self._evaluate_direct_slot_routes(
+                    paired_slots,
+                    matrix_nodes,
+                    slot_route_nodes,
+                    order_actions,
+                    rejected_loads,
+                    spatial_time_limit_seconds=2.0,
+                )
+                if routes is not None:
+                    return slot_route_nodes, routes
+                continue
+
+            unplaced.sort(
+                key=lambda i: (
+                    _surviving_slot_count(i),
+                    self.orders[i].delivery_window_end_sec,
+                    -order_meta[i][5],
+                    i,
+                )
+            )
+            repaired_all = True
+            for oi in unplaced:
+                self._remaining_seconds()
+                order = self.orders[oi]
+                pn, ps, ds, mp, md, lt, lr = order_meta[oi]
+                candidates = []
+                for slot in allowed_by_order[oi]:
+                    if slot in forbidden_slots[oi]:
+                        continue
+                    mi, v, driver = paired_slots[slot]
+                    if (order.id, self._floor_profile(v)) in rejected_loads:
+                        continue
+                    sn, dep = slot_end_state[slot]
+                    t_drive = round(durations[sn][mp])
+                    t_rest = (
+                        estimate_driving_rest_lower_bound_sec(t_drive, rest_policy)
+                        if rest_enabled
+                        else 0
+                    )
+                    arr_p = max(order.pickup_window_start_sec, dep + t_drive + t_rest)
+                    if arr_p > order.pickup_window_end_sec:
+                        continue
+                    arr_d = max(order.delivery_window_start_sec, arr_p + ps + lt + lr)
+                    if arr_d > order.delivery_window_end_sec:
+                        continue
+                    end_d = arr_d + ds
+                    emi = end_node_by_slot[slot]
+                    ret_t = 0
+                    if emi is not None:
+                        rd = round(durations[md][emi])
+                        ret_t = rd + (
+                            estimate_driving_rest_lower_bound_sec(rd, rest_policy)
+                            if rest_enabled
+                            else 0
+                        )
+                    if end_d + ret_t > v.available_end_sec:
+                        continue
+                    dist_m = distances[sn][mp] + distances[mp][md]
+                    rate = (
+                        v.fuel_consumption_liters_per_100_km
+                        * self.request.policy.fuel_price_per_liter_vnd
+                        / 100
+                        + driver.per_km_pay_vnd
+                    )
+                    candidates.append(
+                        (
+                            (
+                                v.service_day_index,
+                                end_d - v.available_start_sec,
+                                dist_m * rate,
+                                v.payload_limit_kg,
+                            ),
+                            slot,
+                        )
+                    )
+                candidates.sort()
+                placed_slot = None
+                for _, slot in candidates:
+                    mi, v, _ = paired_slots[slot]
+                    pf = self._floor_profile(v)
+                    if (order.id, pf) in rejected_loads:
+                        continue
+                    sn, dep = slot_end_state[slot]
+                    should_ret = bool(
+                        getattr(v, "return_to_depot", True) or v.end_depot is not None
+                    )
+                    trip = _evaluate_seed_trip(slot, oi, sn, dep, should_ret)
+                    if trip is None:
+                        continue
+                    placed_slot = slot
+                    slot_route_nodes[slot].extend([pn, pn + 1])
+                    next_dep = trip.stops[-1].departure_time_sec if trip.stops else (dep + round(trip.duration_seconds))
+                    slot_end_state[slot] = (md, next_dep)
+                    break
+                if placed_slot is None:
+                    repaired_all = False
+                    break
+            if not repaired_all:
+                new_constraints = len(rejected_loads) + sum(len(v) for v in forbidden_slots.values())
+                if new_constraints > constraint_snapshot:
+                    rebuilt = _timing_pass(0) or _timing_pass(1)
+                    if rebuilt is not None:
+                        slot_route_nodes = rebuilt
+                        continue
+                return None
+        return None
+
     def _solve_direct_schedule(
         self,
         paired_slots: List[Tuple[int, FleetVehicle, DriverOption]],
@@ -688,6 +1127,7 @@ class BaselineCostCalculator:
             schedule.CumulVar(end).SetRange(vehicle.available_start_sec, vehicle.available_end_sec)
             routing.AddVariableMinimizedByFinalizer(schedule.CumulVar(end))
 
+        allowed_by_order: List[List[int]] = []
         for order_index, order in enumerate(self.orders):
             self._remaining_seconds()
             pickup_node = slot_count + order_index * 2
@@ -720,12 +1160,68 @@ class BaselineCostCalculator:
                     allowed.append(slot)
             if not allowed or order.pickup_window_start_sec > horizon or order.delivery_window_start_sec > horizon:
                 return None
+            allowed_by_order.append(allowed)
             schedule.CumulVar(pickup).SetRange(order.pickup_window_start_sec, min(horizon, order.pickup_window_end_sec))
             schedule.CumulVar(delivery).SetRange(order.delivery_window_start_sec, min(horizon, order.delivery_window_end_sec))
             routing.VehicleVar(pickup).SetValues(allowed)
             routing.VehicleVar(delivery).SetValues(allowed)
             routing.AddPickupAndDelivery(pickup, delivery)
             routing.solver().Add(routing.NextVar(pickup) == delivery)
+
+        def _extract_ortools_routes(sol) -> Optional[List[OptimizedRoute]]:
+            slot_nodes: List[List[int]] = []
+            for slot in range(slot_count):
+                nodes_seq: List[int] = []
+                index = sol.Value(routing.NextVar(routing.Start(slot)))
+                while not routing.IsEnd(index):
+                    p_node = manager.IndexToNode(index)
+                    d_index = sol.Value(routing.NextVar(index))
+                    nodes_seq.extend([p_node, manager.IndexToNode(d_index)])
+                    index = sol.Value(routing.NextVar(d_index))
+                slot_nodes.append(nodes_seq)
+            routes, _ = self._evaluate_direct_slot_routes(
+                paired_slots,
+                matrix_nodes,
+                slot_nodes,
+                order_actions,
+                rejected_loads,
+            )
+            return routes
+
+        if len(self.orders) >= 40:
+            seeded = self._build_direct_seed_schedule(
+                paired_slots,
+                matrix_nodes,
+                service_seconds,
+                order_actions,
+                allowed_by_order,
+                rejected_loads,
+            )
+            if seeded is None:
+                return None
+            seed_node_routes, seed_routes = seeded
+            remaining = self._remaining_seconds()
+            polish_ms = min(
+                routing_budget_ms,
+                max(1000, int((remaining if remaining is not None else 5.0) * 600)),
+            )
+            if polish_ms >= 1000:
+                init_params = pywrapcp.DefaultRoutingSearchParameters()
+                routing.CloseModelWithParameters(init_params)
+                assignment = routing.ReadAssignmentFromRoutes(seed_node_routes, True)
+                if assignment is not None:
+                    gls_params = pywrapcp.DefaultRoutingSearchParameters()
+                    gls_params.local_search_metaheuristic = (
+                        routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH
+                    )
+                    gls_params.solution_limit = 20
+                    gls_params.time_limit.FromMilliseconds(polish_ms)
+                    improved = routing.SolveFromAssignmentWithParameters(assignment, gls_params)
+                    if improved is not None:
+                        polished_routes = _extract_ortools_routes(improved)
+                        if polished_routes is not None:
+                            return polished_routes
+            return seed_routes
 
         params = pywrapcp.DefaultRoutingSearchParameters()
         params.first_solution_strategy = routing_enums_pb2.FirstSolutionStrategy.PARALLEL_CHEAPEST_INSERTION
@@ -738,75 +1234,7 @@ class BaselineCostCalculator:
             if routing.status() == routing_enums_pb2.RoutingSearchStatus.ROUTING_FAIL_TIMEOUT:
                 raise _DirectRoutingTimeout
             return None
-
-        routes: List[OptimizedRoute] = []
-        has_invalid_load = False
-        for slot, (matrix_idx, vehicle, driver) in enumerate(paired_slots):
-            index = solution.Value(routing.NextVar(routing.Start(slot)))
-            departure = vehicle.available_start_sec
-            start_point = vehicle.depot
-            start_node = matrix_idx
-            while not routing.IsEnd(index):
-                pickup_node = manager.IndexToNode(index)
-                order_index = (pickup_node - slot_count) // 2
-                order = self.orders[order_index]
-                delivery_index = solution.Value(routing.NextVar(index))
-                index = solution.Value(routing.NextVar(delivery_index))
-                last_trip = routing.IsEnd(index)
-                should_return = last_trip and (
-                    getattr(vehicle, "return_to_depot", True)
-                    or vehicle.end_depot is not None
-                )
-                trip = self._evaluate_actions(vehicle, matrix_idx, order_actions[order_index], order_index=order_index,
-                                              start_node_index=start_node, start_time_sec=departure,
-                                              return_to_depot=should_return, spatial_time_limit_seconds=1.5)
-                spatial = trip.spatial_validation
-                if trip.violations or spatial is None or not spatial.is_valid:
-                    if not trip.violations or not all(reason.startswith("SPATIAL:") for reason in trip.violations):
-                        return None
-                    rejected_loads.add((order.id, self._floor_profile(vehicle)))
-                    has_invalid_load = True
-                    departure += round(trip.duration_seconds)
-                    start_point = order.delivery_location
-                    start_node = matrix_nodes[pickup_node + 1]
-                    continue
-                end_time = departure + round(trip.duration_seconds)
-                end_loc = (
-                    resolve_vehicle_end_location(vehicle, trip.stops, self.order_by_id)
-                    if last_trip
-                    else order.delivery_location
-                )
-                routes.append(OptimizedRoute(
-                    route_id=f"direct:{vehicle.id}:{order.id}",
-                    vehicle_id=vehicle.source_vehicle_id or vehicle.id,
-                    service_day_index=vehicle.service_day_index,
-                    start_time_sec=departure,
-                    end_time_sec=end_time,
-                    return_travel_time_sec=trip.return_travel_time_sec,
-                    return_waiting_time_sec=trip.return_waiting_time_sec,
-                    mandatory_rest_sec=trip.mandatory_rest_sec,
-                    total_driving_sec=trip.total_driving_sec,
-                    rest_breaks=trip.rest_breaks,
-                    province_hops=trip.province_hops,
-                    plate_number=vehicle.plate_number,
-                    vehicle_length_cm=vehicle.length_cm,
-                    vehicle_width_cm=vehicle.width_cm,
-                    vehicle_height_cm=vehicle.height_cm,
-                    driver_id=driver.source_driver_id or driver.id,
-                    driver_name=driver.full_name,
-                    driver_license_class=driver.license_class,
-                    total_distance_km=trip.distance_meters / 1000,
-                    total_duration_minutes=trip.duration_seconds / 60,
-                    depot=start_point,
-                    end_location=end_loc,
-                    stops=trip.stops,
-                    spatial_validation=spatial,
-                    cost=self._route_cost(trip, driver, start_node, should_return),
-                ))
-                departure = end_time
-                start_point = order.delivery_location
-                start_node = matrix_nodes[pickup_node + 1]
-        return None if has_invalid_load else routes
+        return _extract_ortools_routes(solution)
 
     def compute_direct_dedicated(self) -> BenchmarkMetric:
         """Schedule sequential single-order trips in the available truck and driver shifts."""
@@ -863,7 +1291,7 @@ class BaselineCostCalculator:
                                 raise
                             retry_budget_ms = max(1, int(retry_remaining * 800))
                             routes = self._solve_direct_schedule(day_slots, rejected_loads, retry_budget_ms)
-                        if routes or len(rejected_loads) == prior_rejections:
+                        if routes or len(self.orders) >= 40 or len(rejected_loads) == prior_rejections:
                             break
                     self._remaining_seconds()
                 except _DirectRoutingTimeout:

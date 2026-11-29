@@ -256,7 +256,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     continue
                 if max_w > tgt_v.payload_limit_kg + 0.01:
                     continue
-                if not self._vehicle_has_compatible_driver(tgt_v) or any(
+                if not self._can_activate_vehicle(routes, tgt_i, vacated_v_indices={src_i}) or any(
                     not self._order_allows_vehicle(self.order_by_id[s.allocation_id or s.order_id], tgt_v)
                     for s in stops
                     if s.stop_type == "PICKUP" and (s.allocation_id or s.order_id) in self.order_by_id

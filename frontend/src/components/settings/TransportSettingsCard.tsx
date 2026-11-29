@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { App, Button, Card, Checkbox, Col, Form, Input, InputNumber, Modal, Popconfirm, Row, Segmented, Space, Table } from 'antd';
-import { apiClient, apiErrorMessage } from '../../api/client';
+import { apiErrorMessage, transportSettingsApi } from '../../api/client';
 
 type ListKey = 'work-policies' | 'toll-corridors';
 type WorkPolicy = {
@@ -61,19 +61,18 @@ export function TransportSettingsCard({ canManage }: { canManage: boolean }) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
-  const endpoint = `/settings/transport/${kind}`;
   const isPolicy = kind === 'work-policies';
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const response = await apiClient.get<TransportRecord[]>(endpoint, { signal });
+      const response = await transportSettingsApi.list<TransportRecord>(kind, signal);
       if (!signal?.aborted) setRecords(response.data);
     } catch (error) {
       if (!signal?.aborted) message.error(apiErrorMessage(error));
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [endpoint, message]);
+  }, [kind, message]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -87,8 +86,8 @@ export function TransportSettingsCard({ canManage }: { canManage: boolean }) {
     if (!values) return;
     setSaving(true);
     try {
-      if (editing) await apiClient.put(`${endpoint}/${editing.id}`, values);
-      else await apiClient.post(endpoint, values);
+      if (editing) await transportSettingsApi.update(kind, editing.id, values);
+      else await transportSettingsApi.create(kind, values);
       setEditing(undefined);
       message.success('Đã lưu cấu hình vận tải');
       await load();
@@ -100,7 +99,7 @@ export function TransportSettingsCard({ canManage }: { canManage: boolean }) {
   };
   const remove = async (id: string) => {
     try {
-      await apiClient.delete(`${endpoint}/${id}`);
+      await transportSettingsApi.remove(kind, id);
       await load();
     } catch (error) {
       message.error(apiErrorMessage(error));

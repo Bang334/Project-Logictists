@@ -406,6 +406,35 @@ export function findMatchingWarehouseLocation<T extends LocationConstraintSource
   return null;
 }
 
+export function estimateAssignmentDrivingSeconds(
+  assignment: {
+    startTime: Date;
+    endTime: Date;
+    trip?: { stops: Array<{ actualArrivalTime: Date | null; actualDepartureTime: Date | null }> };
+  },
+  fromMs: number,
+  toMs: number,
+): number {
+  const start = Math.max(fromMs, assignment.startTime.getTime());
+  const end = Math.min(toMs, assignment.endTime.getTime());
+  if (end <= start) return 0;
+
+  // Count unobserved time conservatively and remove only confirmed stop dwell.
+  const dwell = (assignment.trip?.stops ?? []).flatMap(stop => {
+    if (!stop.actualArrivalTime || !stop.actualDepartureTime) return [];
+    const arrived = Math.max(start, stop.actualArrivalTime.getTime());
+    const departed = Math.min(end, stop.actualDepartureTime.getTime());
+    return arrived < departed ? [{ arrived, departed }] : [];
+  }).sort((a, b) => a.arrived - b.arrived);
+  let drivingMs = end - start;
+  let coveredUntil = start;
+  for (const stop of dwell) {
+    drivingMs -= Math.max(0, stop.departed - Math.max(coveredUntil, stop.arrived));
+    coveredUntil = Math.max(coveredUntil, stop.departed);
+  }
+  return Math.ceil(drivingMs / 1000);
+}
+
 export function startOfWeekInTimeZone(epoch: Date, timeZone = 'Asia/Ho_Chi_Minh'): Date {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {

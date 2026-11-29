@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback, useLayoutEffect, useImperativeHandle } from 'react';
+import { Alert } from 'antd';
 import mapboxgl from 'mapbox-gl';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import {
@@ -185,6 +186,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 }) => {
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const mapContainer = useRef<HTMLDivElement>(null);
+  const [mapAccessError, setMapAccessError] = useState(false);
   const mapRef = useRef<mapboxgl.Map | null>(null);
   const markersRef = useRef<mapboxgl.Marker[]>([]);
   const zonePopupRef = useRef<mapboxgl.Popup | null>(null);
@@ -354,6 +356,12 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         .setDOMContent(popupEl)
         .addTo(map);
     };
+    const handleMapError = ({ error }: { error: Error & { status?: number } }) => {
+      if (error.status === 401 || error.status === 403 || /valid Mapbox access token/i.test(error.message)) {
+        setMapAccessError(true);
+      }
+    };
+    map.on('error', handleMapError);
     map.on('zoomstart', rememberManualZoom);
     map.on('mouseenter', 'restricted-zones-fill', handleZoneEnter);
     map.on('mouseleave', 'restricted-zones-fill', handleZoneLeave);
@@ -367,6 +375,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     }
 
     return () => {
+      map.off('error', handleMapError);
       map.off('zoomstart', rememberManualZoom);
       map.off('mouseenter', 'restricted-zones-fill', handleZoneEnter);
       map.off('mouseleave', 'restricted-zones-fill', handleZoneLeave);
@@ -1056,6 +1065,14 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     >
       <div ref={mapContainer} style={{ width: '100%', height: '100%', position: 'relative' }} />
 
+      {(mapAccessError || !import.meta.env.VITE_MAPBOX_TOKEN) && (
+        <Alert
+          type="error"
+          showIcon
+          message={mapAccessError ? 'Mapbox từ chối token của bản đồ.' : 'Chưa cấu hình token Mapbox.'}
+          style={{ position: 'absolute', top: 12, left: 12, right: 56 }}
+        />
+      )}
       {enableSimulation && showControls && routeProfile.totalDistanceKm > 0 && (
         <MapSimulationOverlay
           isPlaying={isPlaying}

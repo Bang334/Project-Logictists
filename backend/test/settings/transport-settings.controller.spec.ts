@@ -28,9 +28,11 @@ const policyInput = {
 describe('TransportSettingsController', () => {
   const createPolicy = jest.fn(async ({ data }) => data);
   const createToll = jest.fn(async ({ data }) => data);
+  const createAudit = jest.fn(async ({ data }) => data);
   const transport = new TransportSettingsController({
     workPolicy: { create: createPolicy },
     tollCorridor: { create: createToll },
+    auditLog: { create: createAudit },
   } as unknown as PrismaService);
 
   it('applies the work policy through the last calendar date in Vietnam', async () => {
@@ -39,23 +41,26 @@ describe('TransportSettingsController', () => {
       .toMatchObject({ policy_code: 'VN-TEST', min_inter_trip_rest_sec: 3600 });
     expect(resolveVietnamDrivingRestPolicy([policy], new Date('2026-11-28T17:00:00Z')).policy_code)
       .not.toBe('VN-TEST');
+    expect(createAudit).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ action: 'CREATE_WORK_POLICY' }),
+    }));
   });
 
-  it('rejects corrupted driving limits and inverted effective dates', () => {
-    expect(() => transport.createWorkPolicy(admin, {
+  it('rejects corrupted driving limits and inverted effective dates', async () => {
+    await expect(transport.createWorkPolicy(admin, {
       ...policyInput, limits: { ...policyInput.limits, maxDailyDrivingSec: 1000 },
-    })).toThrow(BadRequestException);
-    expect(() => transport.createWorkPolicy(admin, { ...policyInput, effectiveTo: '2026-11-26' }))
-      .toThrow(BadRequestException);
+    })).rejects.toThrow(BadRequestException);
+    await expect(transport.createWorkPolicy(admin, { ...policyInput, effectiveTo: '2026-11-26' }))
+      .rejects.toThrow(BadRequestException);
   });
 
   it('writes directional normalized tolls only for administrators', async () => {
     const corridor = { fromProvinceCode: '79', toProvinceCode: 'dn', active: true, baseTollVnd: 25000 };
-    expect(() => transport.createTollCorridor({ user: { grants: [] } } as unknown as AuthRequest, corridor))
-      .toThrow(ForbiddenException);
+    await expect(transport.createTollCorridor({ user: { grants: [] } } as unknown as AuthRequest, corridor))
+      .rejects.toThrow(ForbiddenException);
     await expect(transport.createTollCorridor(admin, corridor))
       .resolves.toMatchObject({ fromProvinceCode: '79', toProvinceCode: 'DN', baseTollVnd: 25000 });
-    expect(() => transport.createTollCorridor(admin, { ...corridor, fromProvinceCode: 'DN' }))
-      .toThrow(BadRequestException);
+    await expect(transport.createTollCorridor(admin, { ...corridor, fromProvinceCode: 'DN' }))
+      .rejects.toThrow(BadRequestException);
   });
 });

@@ -227,6 +227,17 @@ export const tripsApi = {
     apiClient.post<DemoOptimizationResponseUI>('/trips/demo/run', data),
 };
 
+export const transportSettingsApi = {
+  list: <T = unknown>(kind: 'work-policies' | 'toll-corridors', signal?: AbortSignal) =>
+    apiClient.get<T[]>(`/settings/transport/${kind}`, { signal }),
+  create: <T = unknown>(kind: 'work-policies' | 'toll-corridors', data: unknown) =>
+    apiClient.post<T>(`/settings/transport/${kind}`, data),
+  update: <T = unknown>(kind: 'work-policies' | 'toll-corridors', id: string, data: unknown) =>
+    apiClient.put<T>(`/settings/transport/${kind}/${id}`, data),
+  remove: (kind: 'work-policies' | 'toll-corridors', id: string) =>
+    apiClient.delete(`/settings/transport/${kind}/${id}`),
+};
+
 export const locationsApi = {
   getAll: () => apiClient.get<Location[]>('/locations'),
   getWarehouses: (branchId?: string) =>

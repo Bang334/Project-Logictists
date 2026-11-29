@@ -1,7 +1,7 @@
 import { assertDispatchableOrder } from '../orders/order-contract';
 import { isFloorRotationLocked } from '../orders/package-orientations';
 import { assertNoDeliveryOrderHold, assertNoDeliveryResourceHold, DeliveryWindowConstraint, resolveDeliveryWindowConstraints } from './delivery-planning.rules';
-import { Principal, tripFilter, requireBranch, assertPermission } from '../auth/access';
+import { Principal, tripFilter, requireBranch, assertCompanyPermission, assertPermission } from '../auth/access';
 import { ResourceAccess } from '../auth/resource-access.service';
 import { ZonesService } from '../zones/zones.service';
 import { expandZoneCurfewsRelativeToEpoch, ZoneCurfewRecord } from '../zones/geo.utils';
@@ -71,6 +71,7 @@ import {
 import { RunDemoOptimizationDto } from './dto/run-demo-optimization.dto';
 import {
   buildServiceDayWindows,
+  availableBeforeBooking,
   currentDispatchEarliest,
   getFullServiceDayPlanningEpoch,
   getNextDayPlanningEpoch,
@@ -93,6 +94,7 @@ import {
   LocationConstraintSource,
   resolveVietnamDrivingRestPolicy,
   startOfWeekInTimeZone,
+  estimateAssignmentDrivingSeconds,
   TollCorridorRecord,
   WorkPolicyRow,
 } from './interprovincial-policy';
@@ -156,6 +158,7 @@ type DispatchStopWithItems = {
 };
 
 type TripPlanningSnapshot = {
+  companyWide?: boolean;
   orders: Array<{ id: string; version: number }>;
   vehicle: { id: string; updatedAt: string; vehicleTypeUpdatedAt: string };
   driver: { id: string; updatedAt: string };
@@ -174,11 +177,7 @@ type PlannedAutomaticTrip = {
   spatialValidation: OptimizedRouteResult['spatial_validation'];
   orderIds: string[];
   cargoUnitIds: string[];
-  planningSnapshot: {
-    orders: Array<{ id: string; version: number }>;
-    vehicle: { id: string; updatedAt: string; vehicleTypeUpdatedAt: string };
-    driver: { id: string; updatedAt: string };
-  };
+  planningSnapshot: TripPlanningSnapshot;
   stops: Array<{
     optimizerStopId: string;
     orderId: string;
@@ -242,6 +241,35 @@ export class TripsService {
       liftClearanceMm: Math.round((policy?.lift_clearance_cm ?? 5) * 10),
       maxTopLoadPercent: policy?.max_top_load_percent ?? 30,
       policyVersion: 'env:fallback',
+    };
+  }
+
+  private async resolveManualStackingPolicy(
+    branchId?: string | null,
+    db?: Prisma.TransactionClient,
+  ) {
+    const stacking = await this.resolveBranchStackingPolicy(branchId, db);
+    if (!stacking.policy || !this.settingsService?.resolveEffectiveSettings) {
+      return stacking.policy;
+    }
+    const effective = await this.settingsService.resolveEffectiveSettings(branchId, db ?? this.prisma);
+    const opt = effective.optimization;
+    if (
+      !opt.enforceWeightBalance &&
+      opt.maxLateralImbalancePercent == null &&
+      opt.maxLongitudinalImbalancePercent == null
+    ) {
+      return stacking.policy;
+    }
+    return {
+      ...stacking.policy,
+      enforce_weight_balance: Boolean(opt.enforceWeightBalance),
+      ...(opt.maxLateralImbalancePercent != null
+        ? { max_lateral_imbalance_percent: opt.maxLateralImbalancePercent }
+        : {}),
+      ...(opt.maxLongitudinalImbalancePercent != null
+        ? { max_longitudinal_imbalance_percent: opt.maxLongitudinalImbalancePercent }
+        : {}),
     };
   }
 
@@ -1365,6 +1393,7 @@ export class TripsService {
         );
       }
       const planningSnapshot = this.parsePlanningSnapshot(trip.planningSnapshot);
+      if (planningSnapshot.companyWide) assertCompanyPermission(user, 'trips.publish');
       if (
         planningSnapshot.vehicle.id !== trip.vehicleId ||
         planningSnapshot.driver.id !== primaryAssignment.driverId
@@ -1475,7 +1504,7 @@ export class TripsService {
       if (loadPlan.validatorVersion === 'spatial-demo-stacking-v1') {
         const currentPolicy = (
           await this.resolveBranchStackingPolicy(
-            trip.managingBranchId ?? trip.vehicle.homeBranchId,
+            planningSnapshot.companyWide ? null : trip.managingBranchId ?? trip.vehicle.homeBranchId,
             tx,
           )
         ).policy;
@@ -1742,7 +1771,7 @@ export class TripsService {
         ...extractLocationConstraintFields(endDepot),
       } } : {}),
       ...(drivingRestPolicy ? { driving_rest_policy: drivingRestPolicy } : {}),
-      demo_stacking: (await this.resolveBranchStackingPolicy(branchId)).policy,
+      demo_stacking: await this.resolveManualStackingPolicy(branchId),
       max_time_seconds: 5,
       distance_matrix_meters: matrix.distancesMeters,
       duration_matrix_seconds: matrix.durationsSeconds,
@@ -1779,7 +1808,22 @@ export class TripsService {
       typeof dto === 'object' ? dto?.customStartTime : undefined;
     const searchBudgetSeconds =
       typeof dto === 'object' ? dto?.searchBudgetSeconds : undefined;
-    const branchId = resolveBranchScope(user, requestedBranchId);
+    const companyWide = typeof dto === 'object' && dto.companyWide === true;
+    if (companyWide) {
+      assertCompanyPermission(user, 'trips.plan');
+      if (dto.deliveryBatchId || dto.replanWithFleet) throw new BadRequestException('Phạm vi lập kế hoạch toàn công ty không hợp lệ');
+    }
+    const companyBranches = companyWide
+      ? await this.prisma.branch.findMany({ where: { active: true }, orderBy: { id: 'asc' } })
+      : [];
+    if (companyWide && companyBranches.length === 0) throw new NotFoundException('Không có chi nhánh đang hoạt động');
+    const anchor = companyBranches.find(item => item.id === requestedBranchId) ?? companyBranches[0];
+    const branchId = companyWide ? requestedBranchId ?? anchor.id : resolveBranchScope(user, requestedBranchId);
+    if (companyWide && companyBranches.some(item => item.timezone !== anchor.timezone)) {
+      throw new BadRequestException('Các chi nhánh cần cùng múi giờ để tối ưu chung trong một lịch.');
+    }
+    const branchScope = companyWide ? { in: companyBranches.map(item => item.id) } : branchId;
+    const zonesService = this.zonesService;
 
     const deliveryBatchId = typeof dto === 'object' ? dto.deliveryBatchId : undefined;
     const replanWithFleet = typeof dto === 'object' ? Boolean(dto.replanWithFleet) : false;
@@ -1797,14 +1841,14 @@ export class TripsService {
     const batchDeclinedIds = deliveryBatch?.appointments.filter(row => row.status === 'DECLINED').map(row => row.orderId) ?? [];
     const otherOrderHolds = await this.prisma.deliveryAppointment.findMany({ where: {
       ...(deliveryBatchId ? { batchId: { not: deliveryBatchId } } : {}),
-      batch: { branchId }, OR: [{ status: 'CONFIRMED' }, { status: 'PENDING', expiresAt: { gt: new Date() } }],
+      batch: { branchId: branchScope }, OR: [{ status: 'CONFIRMED' }, { status: 'PENDING', expiresAt: { gt: new Date() } }],
     }, select: { orderId: true } });
 
     const [branch, vehicles, drivers, candidateOrders, workPolicies, tollCorridors, activeWarehouses] = await Promise.all([
-      this.prisma.branch.findFirst({ where: { id: branchId, active: true } }),
+      anchor ?? this.prisma.branch.findFirst({ where: { id: branchId, active: true } }),
       this.prisma.vehicle.findMany({
         where: {
-          homeBranchId: branchId,
+          homeBranchId: branchScope,
           status: 'AVAILABLE',
           homeDepotLocationId: { not: null },
         },
@@ -1818,7 +1862,7 @@ export class TripsService {
       }),
       this.prisma.driver.findMany({
         where: {
-          homeBranchId: branchId,
+          homeBranchId: branchScope,
           status: 'AVAILABLE',
           licenseExpiry: { gt: new Date() },
         },
@@ -1838,7 +1882,7 @@ export class TripsService {
       }),
       this.prisma.order.findMany({
         where: {
-          branchId,
+          branchId: branchScope,
           orderType: 'B2B_TRANSPORT',
           status: OrderStatus.CONFIRMED,
           id: deliveryBatchId && (!replanWithFleet || recipientBatch)
@@ -1921,15 +1965,14 @@ export class TripsService {
 
     const effectiveSettings =
       typeof this.settingsService?.resolveEffectiveSettings === 'function'
-        ? await this.settingsService.resolveEffectiveSettings(branchId)
+        ? await this.settingsService.resolveEffectiveSettings(companyWide ? null : branchId)
         : null;
     const effectiveWorkStartTime =
       effectiveSettings?.costPenalty.workStartTime ?? branch.workStartTime;
     const effectiveWorkEndTime =
       effectiveSettings?.costPenalty.workEndTime ?? branch.workEndTime;
 
-    const candidateVehicles = vehicles
-      .slice(0, drivers.length)
+    const candidateVehicles = (companyWide ? vehicles : vehicles.slice(0, drivers.length))
       .map((vehicle) => ({
         ...vehicle,
         planningStart: resolveVehiclePlanningStart(vehicle),
@@ -1939,7 +1982,7 @@ export class TripsService {
       searchBudgetSeconds ?? effectiveSettings?.optimization.defaultSearchBudgetSeconds;
     const effectiveMaxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 120;
     const earlyStopPatience = effectiveSettings?.optimization.earlyStopPatience ?? 0;
-    const largeBatchFloorSeconds = orders.length >= 50 ? 48 : 0;
+    const largeBatchFloorSeconds = orders.length >= 150 ? 65 : orders.length >= 50 ? 48 : 0;
     const boundedSearchBudgetSeconds =
       resolvedSearchBudget !== undefined || largeBatchFloorSeconds > 0
         ? Math.min(
@@ -2034,13 +2077,18 @@ export class TripsService {
     }
 
     const weekStart = startOfWeekInTimeZone(planningEpoch, branch.timezone);
+    const historyCutoff = replanDuringShift ? now : effectiveStartTime ?? planningEpoch;
+    const drivingRestPolicy = resolveVietnamDrivingRestPolicy(workPolicies, planningEpoch);
+    const restMs = drivingRestPolicy?.enabled
+      ? drivingRestPolicy.min_inter_trip_rest_sec * 1000
+      : 0;
     const rawPriorDriverAssignments =
       drivers.length > 0 && this.prisma.driverAssignment?.findMany
         ? await this.prisma.driverAssignment.findMany({
             where: {
               driverId: { in: drivers.map((driver) => driver.id) },
-              startTime: { lt: planningEpoch },
-              endTime: { gt: weekStart },
+              startTime: { lt: historyCutoff },
+              endTime: { gt: new Date(Math.min(weekStart.getTime(), historyCutoff.getTime() - restMs)) },
               trip: {
                 status: {
                   in: [...ACTIVE_TRIP_STATUSES, TripStatus.COMPLETED],
@@ -2051,23 +2099,20 @@ export class TripsService {
               driverId: true,
               startTime: true,
               endTime: true,
+              trip: { select: { stops: { select: { actualArrivalTime: true, actualDepartureTime: true } } } },
             },
           })
         : [];
     const priorWeeklyDrivingSecByDriver = new Map<string, number>();
     if (Array.isArray(rawPriorDriverAssignments)) {
-      const epochMs = planningEpoch.getTime();
+      const epochMs = historyCutoff.getTime();
       const weekStartMs = weekStart.getTime();
       for (const row of rawPriorDriverAssignments) {
-        const clippedStart = Math.max(weekStartMs, row.startTime.getTime());
-        const clippedEnd = Math.min(epochMs, row.endTime.getTime());
-        if (clippedEnd > clippedStart) {
-          const addedSec = Math.round((clippedEnd - clippedStart) / 1000);
-          priorWeeklyDrivingSecByDriver.set(
-            row.driverId,
-            (priorWeeklyDrivingSecByDriver.get(row.driverId) ?? 0) + addedSec,
-          );
-        }
+        const addedSec = estimateAssignmentDrivingSeconds(row, weekStartMs, epochMs);
+        priorWeeklyDrivingSecByDriver.set(
+          row.driverId,
+          (priorWeeklyDrivingSecByDriver.get(row.driverId) ?? 0) + addedSec,
+        );
       }
     }
 
@@ -2080,6 +2125,7 @@ export class TripsService {
       return {
         id: vehicle.id,
         source_vehicle_id: vehicle.id,
+        ...(companyWide ? { crew_branch_id: vehicle.homeBranchId } : {}),
         plate_number: vehicle.plateNumber,
         model: vehicle.model,
         vehicle_type: vehicle.vehicleTypeRecord.name,
@@ -2127,9 +2173,9 @@ export class TripsService {
     const baseDrivers = drivers.map((driver) => {
       const homeProvince =
         driver.homeProvinceCode ?? driver.homeLocation?.provinceCode ?? null;
-      const initialWeeklyDrivingSec = priorWeeklyDrivingSecByDriver.get(driver.id) ?? 0;
       return {
         source_driver_id: driver.id,
+        ...(companyWide ? { crew_branch_id: driver.homeBranchId } : {}),
         full_name: driver.fullName,
         license_class: driver.licenseClass,
         fixed_salary_monthly_vnd: Number(driver.fixedSalaryMonthly),
@@ -2138,23 +2184,29 @@ export class TripsService {
         ...(driver.homeLocationId ? { home_location_id: driver.homeLocationId } : {}),
         ...(homeProvince ? { home_province_code: homeProvince } : {}),
         ...(driver.strictHomeLocation ? { strict_home_location: true } : {}),
-        ...(initialWeeklyDrivingSec > 0
-          ? { initial_weekly_driving_sec: initialWeeklyDrivingSec }
-          : {}),
       };
     });
-    const drivingRestPolicy = resolveVietnamDrivingRestPolicy(workPolicies, planningEpoch);
     const deliveryHolds = await this.prisma.deliveryCapacityHold.findMany({ where: {
       status: 'HELD', ...(deliveryBatchId ? { batchId: { not: deliveryBatchId } } : {}),
       OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      batch: { branchId },
+      batch: { branchId: branchScope },
     } });
     const existingReservations = await this.prisma.resourceReservation.findMany({ where: {
       status: { in: [ReservationStatus.HELD, ReservationStatus.ACTIVE, ReservationStatus.COMMITTED] },
-      OR: [{ vehicle: { homeBranchId: branchId } }, { driver: { homeBranchId: branchId } }],
+      OR: [{ vehicle: { homeBranchId: branchScope } }, { driver: { homeBranchId: branchScope } }],
     } });
-    const heldResources = [...deliveryHolds, ...existingReservations];
-    const freeInDay = (id: string, day: ServiceDayWindow, kind: 'vehicleId' | 'driverId') => !heldResources.some(hold => hold[kind] === id && hold.startsAt < day.endsAt && hold.endsAt > day.startsAt);
+    const heldResources = [
+      ...deliveryHolds,
+      ...existingReservations,
+      ...(Array.isArray(rawPriorDriverAssignments) ? rawPriorDriverAssignments : []).map(row => ({
+        vehicleId: null, driverId: row.driverId, startsAt: row.startTime, endsAt: row.endTime,
+      })),
+    ];
+    // A later slot would need a verified position after the existing booking.
+    const freePrefixEnd = (id: string, day: ServiceDayWindow, kind: 'vehicleId' | 'driverId') =>
+      availableBeforeBooking(
+        day, heldResources.filter(hold => hold[kind] === id), kind === 'driverId' ? restMs : 0,
+      );
     const demoStacking = effectiveSettings
       ? toResolvedStackingPolicy(effectiveSettings.stacking)
       : readDemoStackingPolicy(process.env);
@@ -2167,8 +2219,9 @@ export class TripsService {
           orderBy: [{ respondedAt: 'desc' }, { createdAt: 'desc' }],
         })
       : [];
+    let searchDeadline: number | undefined;
     let cachedMatrix: { key: string; matrix: RoadMatrixResult; queriedAt: Date } | undefined;
-    const runHorizon = async (dayCount: number, remainingSeconds: number) => {
+    const runHorizon = async (dayCount: number, remainingSeconds: number, useRemainingBudget = false) => {
       let serviceDays: ServiceDayWindow[];
       try {
         serviceDays = buildServiceDayWindows(
@@ -2197,8 +2250,10 @@ export class TripsService {
           ...latestChangeRequests.map((row) => ({ ...row, strict: false })),
         ],
       });
-      const activeZones = this.zonesService
-        ? await this.zonesService.findActiveByBranch(branchId)
+      const activeZones = zonesService
+        ? companyWide
+          ? (await Promise.all(companyBranches.map(item => zonesService.findActiveByBranch(item.id)))).flat()
+          : await zonesService.findActiveByBranch(branchId)
         : [];
       const optimizerOrders = this.buildOptimizerOrders(
         orders,
@@ -2209,26 +2264,56 @@ export class TripsService {
         branch.timezone,
         activeWarehouses,
       );
-      const snapshot = {
-        vehicles: serviceDays.flatMap((day) =>
-          baseVehicles.filter(vehicle =>
-            freeInDay(vehicle.source_vehicle_id, day, 'vehicleId') &&
-            baseDrivers.some(driver => freeInDay(driver.source_driver_id, day, 'driverId'))
-          ).map((vehicle) => ({
-            ...vehicle,
-            id: `${vehicle.source_vehicle_id}::day:${day.serviceDayIndex}`,
-            service_day_index: day.serviceDayIndex,
-            available_start_sec: day.startSec,
-            available_end_sec: day.endSec,
-          })),
-        ),
-        drivers: serviceDays.flatMap((day) =>
-          baseDrivers.filter(driver => freeInDay(driver.source_driver_id, day, 'driverId')).map((driver) => ({
+      const driverSlots = serviceDays.flatMap(day => {
+        const slotWeek = startOfWeekInTimeZone(day.startsAt, branch.timezone);
+        const calendarWeekIndex = Math.round((slotWeek.getTime() - weekStart.getTime()) / (7 * 86_400_000));
+        return baseDrivers.flatMap(driver => {
+          const availableEndSec = freePrefixEnd(driver.source_driver_id, day, 'driverId');
+          if (availableEndSec <= day.startSec) return [];
+          return [{
             ...driver,
             id: `${driver.source_driver_id}::day:${day.serviceDayIndex}`,
             service_day_index: day.serviceDayIndex,
-          })),
+            calendar_week_index: calendarWeekIndex,
+            available_end_sec: availableEndSec,
+            initial_weekly_driving_sec: calendarWeekIndex === 0
+              ? priorWeeklyDrivingSecByDriver.get(driver.source_driver_id) ?? 0
+              : 0,
+          }];
+        });
+      });
+      const latestDriverEndByDay = new Map<number, number>();
+      for (const slot of driverSlots) {
+        latestDriverEndByDay.set(slot.service_day_index, Math.max(
+          latestDriverEndByDay.get(slot.service_day_index) ?? 0, slot.available_end_sec,
+        ));
+      }
+      const snapshot = {
+        vehicles: serviceDays.flatMap(day =>
+          baseVehicles.flatMap(vehicle => {
+            const vehicleEndSec = freePrefixEnd(vehicle.source_vehicle_id, day, 'vehicleId');
+            const returnsToStart = vehicle.end_depot
+              ? vehicle.end_depot.source_location_id === vehicle.depot.source_location_id
+              : vehicle.return_to_depot;
+            // Preserve the departure location assumed by the following booking.
+            if (vehicleEndSec < day.endSec && !returnsToStart) return [];
+            const availableEndSec = Math.min(
+              vehicleEndSec, latestDriverEndByDay.get(day.serviceDayIndex) ?? 0,
+            );
+            if (availableEndSec <= day.startSec) return [];
+            return [{
+              ...vehicle,
+              id: `${vehicle.source_vehicle_id}::day:${day.serviceDayIndex}`,
+              service_day_index: day.serviceDayIndex,
+              available_start_sec: day.startSec,
+              available_end_sec: availableEndSec,
+            }];
+          }),
         ),
+        drivers: driverSlots,
+        calendar_work_minutes_by_day: Object.fromEntries(serviceDays.map(day => [
+          day.serviceDayIndex, (day.endSec - day.startSec) / 60,
+        ])),
         orders: demoStacking ? optimizerOrders : splitOversizedOrdersAcrossFleet(optimizerOrders, baseVehicles),
         policy: {
           fuel_price_per_liter_vnd:
@@ -2264,7 +2349,7 @@ export class TripsService {
           ? { hybrid_seed_count: effectiveSettings.optimization.hybridSeedCount }
           : {}),
         ...(boundedSearchBudgetSeconds !== undefined
-          ? { search_time_seconds: Math.min(remainingSeconds, boundedSearchBudgetSeconds) }
+          ? { search_time_seconds: useRemainingBudget ? remainingSeconds : Math.min(remainingSeconds, boundedSearchBudgetSeconds) }
           : {}),
       };
       if (!snapshot.vehicles.length || !snapshot.drivers.length) return null;
@@ -2365,6 +2450,7 @@ export class TripsService {
         job_id: persistedJobId ?? `request-${randomUUID()}`,
         vehicles: snapshot.vehicles,
         drivers: snapshot.drivers,
+        calendar_work_minutes_by_day: snapshot.calendar_work_minutes_by_day,
         orders: snapshot.orders,
         policy: snapshot.policy,
         demo_stacking: demoStacking,
@@ -2383,6 +2469,7 @@ export class TripsService {
         const requestSnapshot = {
           ...(deliveryBatchId ? { deliveryBatchId, confirmedAppointments: confirmations.map(row => ({ id: row.id, version: row.version, orderId: row.orderId, windowStart: row.windowStart.toISOString(), windowEnd: row.windowEnd.toISOString() })) } : {}),
           branchId,
+          ...(companyWide ? { companyWide: true } : {}),
           planningEpochIso: planningEpoch.toISOString(),
           scheduleMode: scheduleMode ?? null,
           ...(effectiveStartTime ? { earliestDepartureAt: effectiveStartTime.toISOString() } : {}),
@@ -2435,7 +2522,19 @@ export class TripsService {
               ]),
             ],
           },
-          optimizerPayload: payload,
+          // Strip redundant expanded NxN matrices (~20-40 MB on company-wide horizons)
+          // before persisting snapshot to Postgres so remote DB writes never burn
+          // search time or trigger HTTP timeouts.
+          optimizerPayload: {
+            ...payload,
+            distance_matrix_meters: undefined,
+            duration_matrix_seconds: undefined,
+            toll_matrix_vnd: undefined,
+            matrixSummary: {
+              uniqueCoordinateCount: matrix.distancesMeters.length,
+              expandedNodeCount: fullDistances.length,
+            },
+          },
         };
         await this.prisma.optimizationJob.update({
           where: { id: persistedJobId },
@@ -2456,6 +2555,7 @@ export class TripsService {
 
       throwIfOptimizationAborted(signal);
       let rankedResults;
+      searchDeadline ??= Date.now() + effectiveMaxTimeSeconds * 1000;
       try {
         const response = await axios.post(
           `${this.optimizerUrl}/optimize-fleet/candidates`,
@@ -2465,13 +2565,17 @@ export class TripsService {
               120000,
               ((snapshot.early_stop_patience
                 ? snapshot.max_time_seconds
-                : snapshot.search_time_seconds ?? snapshot.max_time_seconds) + 90) * 1000,
+                : snapshot.search_time_seconds ?? snapshot.max_time_seconds) +
+                (orders.length >= 50 ? 150 : 90)) *
+                1000,
             ),
             ...(signal ? { signal } : {}),
           },
         );
         assertFleetOptimizationBatchResult(response.data);
-        if (!response.data.candidates.length) return null;
+        if (!response.data.candidates.length) {
+          return { timedOut: response.data.no_plan_status === 'TIMEOUT' } as const;
+        }
         rankedResults = response.data.candidates;
         if (rankedResults.some(candidate => candidate.result.package_contract_version !== '1')) throw new Error('Optimizer chưa hỗ trợ hợp đồng Package v1');
       } catch (error: any) {
@@ -2479,6 +2583,13 @@ export class TripsService {
           throw new OptimizationCancelledError();
         }
         const detail = error.response?.data?.detail;
+        if (error.response?.status === 422 && Array.isArray(detail) &&
+          detail.some(issue => issue?.type === 'extra_forbidden' &&
+            Array.isArray(issue.loc) && issue.loc.at(-1) === 'crew_branch_id')) {
+          throw new ServiceUnavailableException(
+            'Optimizer đang chạy phiên bản cũ. Cập nhật Optimizer rồi chạy lại.',
+          );
+        }
         const detailMsg = Array.isArray(detail)
           ? detail.map((d: any) => `${d.loc?.join('.')}: ${d.msg}`).join('; ')
           : typeof detail === 'string'
@@ -2504,17 +2615,28 @@ export class TripsService {
     };
 
     // Grow the available shifts on the same orders and resource snapshot.
-    // The worker's time budget limits search effort, not the delivery date.
-    const searchDeadline = Date.now() + effectiveMaxTimeSeconds * 1000;
+    // Start the search clock at the first optimizer request. Bound attempts that
+    // have no eligible resource slots before a request is possible.
+    const preparationDeadline = Date.now() + effectiveMaxTimeSeconds * 1000;
     const latestAppointment = [...confirmations.map(row => row.windowEnd), ...batchChangeRequests.map(row => row.requestedEnd), ...latestChangeRequests.map(row => row.requestedEnd)]
       .reduce((latest, date) => Math.max(latest, date?.getTime() ?? 0), planningEpoch.getTime());
     let dayCount = Math.max(INITIAL_PLANNING_DAYS, Math.ceil((latestAppointment - planningEpoch.getTime()) / 86_400_000) + 1);
     let attempt = await runHorizon(dayCount, effectiveMaxTimeSeconds);
-    while (!attempt) {
-      const remainingSeconds = Math.floor((searchDeadline - Date.now()) / 1000);
+    let retriedTimedOutHorizon = false;
+    while (!attempt || 'timedOut' in attempt) {
+      const remainingSeconds = Math.floor(((searchDeadline ?? preparationDeadline) - Date.now()) / 1000);
       if (remainingSeconds < 2) throw new GatewayTimeoutException('Chưa tìm được lịch giao đủ toàn bộ đơn và kiện trong thời gian tìm kiếm.');
-      dayCount += INITIAL_PLANNING_DAYS;
-      attempt = await runHorizon(dayCount, remainingSeconds);
+      // A solver timeout gives no evidence that more shifts would help.
+      // Give large company-wide batches one longer search on the same horizon.
+      if (companyWide && orders.length >= 150 && attempt?.timedOut &&
+          !retriedTimedOutHorizon && boundedSearchBudgetSeconds !== undefined &&
+          remainingSeconds > boundedSearchBudgetSeconds) {
+        retriedTimedOutHorizon = true;
+        attempt = await runHorizon(dayCount, remainingSeconds, true);
+      } else {
+        dayCount += INITIAL_PLANNING_DAYS;
+        attempt = await runHorizon(dayCount, remainingSeconds);
+      }
     }
     const { rankedResults, snapshot, progressDetails } = attempt;
     await reportProgress?.({
@@ -2624,12 +2746,18 @@ export class TripsService {
               : []),
           ];
           const routeDetails = await getDeduplicatedRoute(routeCoordinates);
+          if (companyWide) {
+            const physicalVehicle = candidateVehicles.find(item => item.id === route.vehicle_id);
+            if (!physicalVehicle) throw new ServiceUnavailableException('Optimizer trả xe ngoài danh sách ứng viên');
+            route.managing_branch_id = physicalVehicle.homeBranchId;
+          }
           route.depot = vehicle.depot;
           route.route_geometry = routeDetails.geometry;
         }),
       );
       const proposal: OptimizationProposal = {
         branchId,
+        ...(companyWide ? { companyWide: true } : {}),
         planningEpochIso: planningEpoch.toISOString(),
         scheduleMode: scheduleMode ?? (replanWithFleet && deliveryBatch ? AutomaticDispatchScheduleMode.NEXT_DAY : undefined),
         expiresAt,
@@ -2671,6 +2799,9 @@ export class TripsService {
 
   async validateDeliveryPlanningCandidate(proposal: OptimizationProposal, signature: string, user: Principal, tx: Prisma.TransactionClient, ownDeliveryBatchId?: string) {
     if (Date.parse(proposal.expiresAt) <= Date.now() || !verifyOptimizationProposalSignature(proposal, signature, this.optimizationProposalSecret)) throw new ConflictException('Phương án hết hạn hoặc không có chữ ký hợp lệ; hãy chạy lại');
+    if (proposal.companyWide) {
+      throw new ConflictException('Phương án toàn công ty không thuộc đợt hẹn riêng chi nhánh.');
+    }
     await this.access.branch(user, 'trips.plan', proposal.branchId, tx);
     const orderIds = [...new Set(proposal.result.routes.flatMap(route => route.stops.map(stop => stop.order_id)))];
     const vehicleIds = [...new Set(proposal.result.routes.map(route => route.vehicle_id))];
@@ -2742,6 +2873,11 @@ export class TripsService {
       );
     }
     const proposal = dto.proposal;
+    const companyWide = proposal.companyWide === true;
+    if (companyWide) {
+      assertCompanyPermission(user, 'trips.plan');
+      if (!sourceJobId) throw new BadRequestException('Hãy áp dụng phương án toàn công ty từ job đã lưu');
+    }
     const branchId = resolveBranchScope(user, proposal.branchId);
     if (branchId !== proposal.branchId) {
       throw new ForbiddenException(
@@ -2806,7 +2942,7 @@ export class TripsService {
     const preparationMinutes =
       proposal.scheduleMode === AutomaticDispatchScheduleMode.CURRENT_TIME
         ? (typeof this.settingsService?.resolveEffectiveSettings === 'function'
-            ? (await this.settingsService.resolveEffectiveSettings(branchId))?.optimization
+            ? (await this.settingsService.resolveEffectiveSettings(companyWide ? null : branchId))?.optimization
                 .dispatchPreparationMinutes
             : undefined) ?? COMPANY_SETTING_DEFAULTS.optimization.dispatchPreparationMinutes
         : undefined;
@@ -2819,6 +2955,7 @@ export class TripsService {
               id: sourceJobId,
               branchId,
               status: 'SUCCEEDED',
+              ...(companyWide ? { parameters: { path: ['companyWide'], equals: true } } : {}),
             },
             data: { status: 'APPLYING' },
           });
@@ -2875,12 +3012,12 @@ export class TripsService {
             driverId: route.driver_id || undefined,
             orderIds: [...new Set(route.stops.map(stop => stop.order_id))],
             orderedStopIds: route.stops.map(stop => stop.order_stop_id),
-          }, tx);
+          }, tx, companyWide);
         }
 
         const [orders, vehicles, drivers, warehouses] = await Promise.all([
           tx.order.findMany({
-            where: { id: { in: orderIds }, branchId },
+            where: { id: { in: orderIds }, ...(companyWide ? {} : { branchId }) },
             include: {
               stops: { include: { location: true } },
               items: {
@@ -2905,11 +3042,11 @@ export class TripsService {
             },
           }),
           tx.vehicle.findMany({
-            where: { id: { in: vehicleIds }, homeBranchId: branchId },
+            where: { id: { in: vehicleIds }, ...(companyWide ? {} : { homeBranchId: branchId }) },
             include: { vehicleTypeRecord: true },
           }),
           tx.driver.findMany({
-            where: { id: { in: driverIds }, homeBranchId: branchId },
+            where: { id: { in: driverIds }, ...(companyWide ? {} : { homeBranchId: branchId }) },
           }),
           tx.location?.findMany
             ? tx.location.findMany({
@@ -2988,6 +3125,7 @@ export class TripsService {
 
         if (deliveryBatch) await tx.deliveryCapacityHold.updateMany({ where: { batchId: deliveryBatch.id, status: 'HELD' }, data: { status: 'RELEASED' } });
 
+        const managingBranchByVehicle = new Map(vehicles.map(vehicle => [vehicle.id, vehicle.homeBranchId]));
         const tripNumbers = await this.allocateTripNumbers(
           tx,
           plannedTrips.length,
@@ -3002,12 +3140,14 @@ export class TripsService {
           plannedEndTime: Date;
         }> = [];
         for (let index = 0; index < plannedTrips.length; index++) {
+          const managingBranchId = companyWide ? managingBranchByVehicle.get(plannedTrips[index].vehicleId) : branchId;
+          if (!managingBranchId) throw new ConflictException('Thiếu chi nhánh quản lý của chuyến');
           createdTrips.push(
             await this.persistAutomaticTrip(
               tx,
               plannedTrips[index],
               tripNumbers[index],
-              branchId,
+              managingBranchId,
               sourceJobId,
               sourceCandidateNumber,
               packageIdByCargoUnit,
@@ -3186,30 +3326,49 @@ export class TripsService {
     if (!policy?.enabled) return schedule;
     const startMs = start.getTime();
     const weekStartMs = startOfWeekInTimeZone(start, timezone).getTime();
+    const dayParts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(start);
+    const readPart = (type: string) => Number(dayParts.find((part) => part.type === type)?.value ?? 0);
+    const dayStartMs = startMs - (readPart('hour') * 3600 + readPart('minute') * 60 + readPart('second')) * 1000;
     const restMs = policy.min_inter_trip_rest_sec * 1000;
     const prior = await this.prisma.driverAssignment?.findMany?.({
       where: {
         driverId,
         startTime: { lt: start },
-        endTime: { gt: new Date(Math.min(weekStartMs, startMs - restMs)) },
+        endTime: { gt: new Date(Math.min(weekStartMs, dayStartMs, startMs - restMs)) },
         ...(excludeTripId ? { tripId: { not: excludeTripId } } : {}),
         trip: { status: { in: [...ACTIVE_TRIP_STATUSES, TripStatus.COMPLETED] } },
       },
-      select: { startTime: true, endTime: true },
+      select: {
+        startTime: true,
+        endTime: true,
+        trip: { select: { stops: { select: { actualArrivalTime: true, actualDepartureTime: true } } } },
+      },
     }) ?? [];
     if (restMs > 0 && prior.some(assignment => assignment.endTime.getTime() > startMs - restMs)) {
       throw new BadRequestException('Tài xế chưa đủ thời gian nghỉ giữa hai chuyến');
     }
-    const weeklySeconds = prior.reduce((seconds, assignment) => seconds + Math.max(
-      0, Math.round((Math.min(startMs, assignment.endTime.getTime()) -
-        Math.max(weekStartMs, assignment.startTime.getTime())) / 1000),
-    ), 0);
+    const dailySeconds = prior.reduce((seconds, assignment) =>
+      seconds + estimateAssignmentDrivingSeconds(assignment, dayStartMs, startMs), 0);
+    const weeklySeconds = prior.reduce((seconds, assignment) =>
+      seconds + estimateAssignmentDrivingSeconds(assignment, weekStartMs, startMs), 0);
     const travel = Array.from({ length: stops.length + 2 }, (_, index) => matrix[index][index + 1]);
     const totalDriving = travel.reduce((sum, seconds) => sum + Math.round(seconds), 0);
     if (policy.max_weekly_driving_sec != null && weeklySeconds + totalDriving > policy.max_weekly_driving_sec) {
       throw new BadRequestException('Lịch chuyến vượt giới hạn giờ lái trong tuần');
     }
-    if (totalDriving <= policy.max_continuous_driving_sec) return schedule;
+    if (
+      totalDriving <= policy.max_continuous_driving_sec &&
+      dailySeconds + totalDriving <= policy.max_daily_driving_sec
+    ) return schedule;
 
     try {
       const { data } = await axios.post<{ stops: { arrival_sec: number; departure_sec: number }[] }>(
@@ -3221,6 +3380,7 @@ export class TripsService {
             service_sec: orderStop.serviceDurationMinutes * 60,
           })),
           latest_end_sec: (end.getTime() - startMs) / 1000,
+          initial_daily_driving_sec: dailySeconds,
           initial_weekly_driving_sec: weeklySeconds,
           driving_rest_policy: policy,
         },
@@ -3296,6 +3456,7 @@ export class TripsService {
       throw new ConflictException('Planning snapshot thiếu dữ liệu tài nguyên');
     }
     return {
+      ...(candidate.companyWide === true ? { companyWide: true } : {}),
       orders: parsedOrders,
       vehicle: {
         id: vehicle.id,
@@ -3370,10 +3531,16 @@ export class TripsService {
         const departure = schedule[index].plannedDepartureTime;
         const [hours, minutes, seconds] = clock.format(arrival).split(':').map(Number);
         const openSecond = hours * 3600 + minutes * 60 + seconds;
-        const closeSecond = openSecond + (departure.getTime() - arrival.getTime()) / 1000;
-        if (!constraints.operating_windows.some(window =>
-          openSecond >= window.start_sec && openSecond < window.end_sec && closeSecond <= window.end_sec
-        )) {
+        const durationSeconds = Math.max(0, (departure.getTime() - arrival.getTime()) / 1000);
+        const closeSecond = openSecond + durationSeconds;
+        const fitsWindow = closeSecond <= 86_400
+          ? constraints.operating_windows.some(window =>
+              openSecond >= window.start_sec && openSecond < window.end_sec && closeSecond <= window.end_sec
+            )
+          : durationSeconds <= 86_400 &&
+            constraints.operating_windows.some(window => openSecond >= window.start_sec && window.end_sec === 86_400) &&
+            constraints.operating_windows.some(window => window.start_sec === 0 && (closeSecond - 86_400) <= window.end_sec);
+        if (!fitsWindow) {
           throw new BadRequestException(`Điểm dừng ${index + 1} nằm ngoài giờ hoạt động của kho`);
         }
       }
@@ -3403,7 +3570,7 @@ export class TripsService {
           },
           stops,
           locations_by_stop_id: locationsByStopId,
-          demo_stacking: (await this.resolveBranchStackingPolicy(vehicle.homeBranchId)).policy,
+          demo_stacking: await this.resolveManualStackingPolicy(vehicle.homeBranchId),
         },
         { timeout: 10_000 },
       );
@@ -3844,6 +4011,7 @@ export class TripsService {
         ),
         cargoUnitIds: Array.from(routeCargoUnitIds),
         planningSnapshot: {
+          ...(proposal.companyWide ? { companyWide: true } : {}),
           orders: Array.from(
             new Set(
               [...routeAllocationCounts.values()].map((item) => item.orderId),
@@ -4144,6 +4312,7 @@ export class TripsService {
       1,
       new Map([...packageIdByCargoUnit].filter(([id]) => plannedTrip.cargoUnitIds.includes(id))),
       orderStopIdByOptimizerStopId,
+      plannedTrip.planningSnapshot.companyWide,
     );
 
     await tx.driverAssignment.create({
@@ -4210,6 +4379,7 @@ export class TripsService {
     revision = 1,
     packageIdByCargoUnit?: Map<string, string>,
     orderStopIdByOptimizerStopId = new Map<string, string>(),
+    companyWide = false,
   ) {
     if (
       !spatialValidation.is_valid ||
@@ -4245,7 +4415,7 @@ export class TripsService {
     }));
     const customerByPackageId = new Map(orders.flatMap(order => order.items.flatMap(item => item.packages.map(pkg => [pkg.id, order.customerId] as const))));
     const hasStackedCargo = spatialValidation.step_states.some(state => state.placed_items.some(item => (item.z ?? 0) > 0));
-    const stackingPolicy = (await this.resolveBranchStackingPolicy(vehicle.homeBranchId, tx)).policy;
+    const stackingPolicy = (await this.resolveBranchStackingPolicy(companyWide ? null : vehicle.homeBranchId, tx)).policy;
     if (hasStackedCargo && !matchesDemoStackingPolicy(stackingPolicy, spatialValidation.demo_stacking)) {
       throw new ConflictException('Cấu hình nâng kiện đã đổi. Hãy chạy lại phương án xếp chồng');
     }

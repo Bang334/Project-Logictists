@@ -59,6 +59,29 @@ describePostgres('Optimization job concurrency (PostgreSQL)', () => {
       },
     });
 
+  it('keeps company jobs out of branch history and denies access by a known job ID', async () => {
+    const branchJob = await createJob(`branch-scope-${suffix}`);
+    const companyJob = await prisma.optimizationJob.create({ data: {
+      branchId, createdById: userId, idempotencyKey: `company-scope-${suffix}`,
+      requestHash: 'company', requestSnapshot: { companyWide: true },
+      parameters: { companyWide: true },
+    } });
+    const jobs = new OptimizationJobsService(prisma, {} as never, {} as never, {} as never);
+    const dispatcher: Parameters<OptimizationJobsService['get']>[0] = {
+      id: userId, username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session',
+      grants: [{ role: 'DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan'] }],
+    };
+    const admin: typeof dispatcher = { ...dispatcher, grants: [
+      { role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] },
+    ] };
+    await expect(jobs.get(dispatcher, companyJob.id)).rejects.toMatchObject({ status: 403 });
+    await expect(jobs.cancel(dispatcher, companyJob.id)).rejects.toMatchObject({ status: 403 });
+    await expect(jobs.getLatestRestorable(dispatcher, 'ALL')).rejects.toMatchObject({ status: 403 });
+    await expect(jobs.getLatestRestorable(dispatcher, branchId)).resolves.toMatchObject({ id: branchJob.id });
+    await expect(jobs.list(dispatcher, branchId)).resolves.toEqual([expect.objectContaining({ id: branchJob.id })]);
+    await expect(jobs.getLatestRestorable(admin, 'ALL')).resolves.toMatchObject({ id: companyJob.id, branchId: 'ALL' });
+  });
+
   it('allows only one concurrent job for the same actor and idempotency key', async () => {
     const key = `it-key-${suffix}`;
     const outcomes = await Promise.allSettled([createJob(key), createJob(key)]);

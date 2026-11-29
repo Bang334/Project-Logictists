@@ -18,6 +18,18 @@ Policy và ngân sách thực được ghi trong `diagnostics` của batch. Vớ
 
 ---
 
+### Phạm vi tối ưu toàn công ty
+
+- Người có quyền `trips.plan` toàn công ty có thể chạy một job chung cho các chi nhánh đang hoạt động cùng múi giờ. Job dùng cài đặt toàn công ty và xét vùng hạn chế đang hoạt động của các chi nhánh.
+- Xe có thể chở đơn thuộc chi nhánh khác. Tài xế ghép với xe cùng chi nhánh. Chuyến được lưu theo chi nhánh quản lý xe, và phát hành cần quyền `trips.publish` toàn công ty.
+- Bộ lọc chi nhánh trong kết quả áp dụng cho danh sách tuyến và bản đồ. Điểm chi phí và thao tác áp dụng vẫn theo toàn phương án.
+
+### Lịch tài xế và thứ hạng phương án
+
+- Cộng giờ lái theo tuần bắt đầu từ thứ Hai theo múi giờ chi nhánh. Giờ lái lịch sử là ước tính từ khoảng phân công sau khi trừ thời gian dừng có đủ mốc đến và rời thực tế. Khi thiếu mốc, giữ cách tính bảo thủ cho khoảng đó.
+- Solver dùng phần ca còn rảnh trước lượt đặt chỗ, có chừa giờ nghỉ bắt buộc của tài xế. Phần ca sau lượt đặt chỗ cần có điểm bắt đầu mới được xác minh. Lương lịch dựa trên ca kế hoạch trước khi cắt khung xe/tài xế theo đặt chỗ.
+- Sau khi kiểm định giao đủ, cả hai chế độ ưu tiên ít chuyến tách thêm theo đơn gốc. Cùng mức tách đơn, so trong một ngày ưu tiên ít chuyến, còn so nhiều ngày ưu tiên điểm chi phí toàn đội.
+
 ### Chia đơn nhiều kiện qua nhiều xe
 
 - Backend chỉ tách một Order khi Order có nhiều Package và toàn bộ hàng không vừa một xe; Package luôn bất khả phân.

@@ -84,6 +84,7 @@ class ManualScheduleRequest(StrictContractModel):
     travel_sec: List[float] = Field(min_length=2)
     stops: List[ManualScheduleStop]
     latest_end_sec: float = Field(gt=0)
+    initial_daily_driving_sec: int = Field(default=0, ge=0)
     initial_weekly_driving_sec: int = Field(default=0, ge=0)
     driving_rest_policy: DrivingRestPolicy
 
@@ -94,7 +95,10 @@ def schedule_manual(request: ManualScheduleRequest):
         not math.isfinite(seconds) or seconds < 0 for seconds in request.travel_sec
     ):
         raise HTTPException(422, "Thiếu thời gian di chuyển hợp lệ")
-    state = DriverRestState(total_driving_sec=request.initial_weekly_driving_sec)
+    state = DriverRestState(
+        daily_driving_sec=request.initial_daily_driving_sec,
+        total_driving_sec=request.initial_weekly_driving_sec,
+    )
     departure = 0.0
     stops = []
     policy = request.driving_rest_policy

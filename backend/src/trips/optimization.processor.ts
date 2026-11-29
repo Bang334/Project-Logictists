@@ -96,7 +96,8 @@ export class OptimizationProcessor extends WorkerHost {
       },
     });
     if (claimed.count !== 1) return;
-    this.emitStatus(optimizationJob.branchId, optimizationJob.id, 'RUNNING');
+    const eventScope = request.companyWide === true ? 'ALL' : optimizationJob.branchId;
+    this.emitStatus(eventScope, optimizationJob.id, 'RUNNING');
 
     const abortController =
       this.jobControl?.register(optimizationJob.id) ?? new AbortController();
@@ -141,7 +142,7 @@ export class OptimizationProcessor extends WorkerHost {
           },
         });
         if (changed.count === 1) {
-          this.emitStatus(optimizationJob.branchId, optimizationJob.id, 'RUNNING');
+          this.emitStatus(eventScope, optimizationJob.id, 'RUNNING');
         }
       } catch (error) {
         this.logger.warn(
@@ -155,6 +156,7 @@ export class OptimizationProcessor extends WorkerHost {
       ...(request.replanWithFleet === true ? { replanWithFleet: true } : {}),
       idempotencyKey: optimizationJob.id,
       branchId: optimizationJob.branchId,
+      ...(request.companyWide === true ? { companyWide: true } : {}),
       ...(typeof request.scheduleMode === 'string'
         ? { scheduleMode: request.scheduleMode as RunAutomaticOptimizationDto['scheduleMode'] }
         : {}),
@@ -182,7 +184,7 @@ export class OptimizationProcessor extends WorkerHost {
         select: { status: true },
       });
       if (latest?.status === 'CANCEL_REQUESTED') {
-        await this.finalizeCancellation(optimizationJob.id, optimizationJob.branchId);
+        await this.finalizeCancellation(optimizationJob.id, eventScope);
         return;
       }
 
@@ -291,7 +293,7 @@ export class OptimizationProcessor extends WorkerHost {
         SELECT EXISTS (SELECT 1 FROM finalized) AS stored
       `;
       if (!stored[0]?.stored) {
-        await this.finalizeCancellation(optimizationJob.id, optimizationJob.branchId);
+        await this.finalizeCancellation(optimizationJob.id, eventScope);
         return;
       }
       this.logger.log(
@@ -306,10 +308,10 @@ export class OptimizationProcessor extends WorkerHost {
           attempt: optimizationJob.attemptCount + 1,
         }),
       );
-      this.emitStatus(optimizationJob.branchId, optimizationJob.id, status);
+      this.emitStatus(eventScope, optimizationJob.id, status);
     } catch (error) {
       if (isOptimizationAbortError(error, abortController.signal) &&
-        await this.finalizeCancellation(optimizationJob.id, optimizationJob.branchId)) return;
+        await this.finalizeCancellation(optimizationJob.id, eventScope)) return;
       const isHttpTimeout = error instanceof GatewayTimeoutException;
       const isNonRetryable = isHttpTimeout || error instanceof BadRequestException
         || error instanceof MapboxMatrixRateLimitException;
@@ -335,7 +337,7 @@ export class OptimizationProcessor extends WorkerHost {
           leaseOwner: null,
         },
       });
-      this.emitStatus(optimizationJob.branchId, optimizationJob.id, status);
+      this.emitStatus(eventScope, optimizationJob.id, status);
       this.logger.error(`Optimization job ${optimizationJob.id} failed`, error);
       if (isNonRetryable) {
         throw new UnrecoverableError(this.errorMessage(error));

@@ -178,6 +178,7 @@ def _build_interchangeable_vehicle_groups(
             continue
         profile = (
             v.service_day_index,
+            getattr(v, "crew_branch_id", None),
             v.available_start_sec,
             v.available_end_sec,
             float(v.length_cm),

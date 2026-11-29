@@ -51,6 +51,7 @@ export interface Location {
   code: string;
   name: string;
   type: 'STORE' | 'CENTRAL_WAREHOUSE' | 'PICKUP_POINT';
+  active?: boolean;
   managingBranchId?: string | null;
   address: string;
   latitude: number;
@@ -444,6 +445,7 @@ export interface RouteCostBreakdownUI {
 }
 
 export interface OptimizedRouteUI {
+  managing_branch_id?: string;
   route_id: string;
   vehicle_id: string;
   service_day_index: number;
@@ -547,8 +549,9 @@ export interface FleetOptimizationResultUI {
 export type AutomaticDispatchScheduleModeUI = 'CURRENT_TIME' | 'NEXT_DAY';
 
 export interface RunAutomaticOptimizationPayloadUI {
+  companyWide?: boolean;
   idempotencyKey: string;
-  branchId: string;
+  branchId?: string;
   scheduleMode?: AutomaticDispatchScheduleModeUI;
   customStartTime?: string;
   searchBudgetSeconds?: number;

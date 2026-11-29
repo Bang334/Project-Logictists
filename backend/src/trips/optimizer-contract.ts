@@ -36,6 +36,7 @@ export type OptimizerWeightBalanceMetrics = {
 };
 
 export type OptimizedRouteResult = {
+  managing_branch_id?: string;
   route_id: string;
   vehicle_id: string;
   service_day_index: number;
@@ -885,10 +886,6 @@ export function assertFleetOptimizationBatchResult(
   for (let index = 1; index < value.candidates.length; index += 1) {
     const prev = value.candidates[index - 1];
     const curr = value.candidates[index];
-    if (value.rank_by_objective_first === true && prev.solver_objective !== curr.solver_objective) {
-      if (curr.solver_objective < prev.solver_objective) throw new Error('Thứ hạng chi phí toàn đội không hợp lệ');
-      continue;
-    }
     const prevObj = prev.result.planning_objective;
     const currObj = curr.result.planning_objective;
     const hasGroupingRanking =
@@ -905,10 +902,13 @@ export function assertFleetOptimizationBatchResult(
       );
       const outOfOrder =
         currExtra < prevExtra ||
-        (currExtra === prevExtra && currRoutes < prevRoutes) ||
-        (currExtra === prevExtra &&
-          currRoutes === prevRoutes &&
-          curr.solver_objective < prev.solver_objective);
+        (currExtra === prevExtra && (value.rank_by_objective_first === true
+          ? curr.solver_objective < prev.solver_objective ||
+            (curr.solver_objective === prev.solver_objective &&
+              (curr.result.total_cost_vnd < prev.result.total_cost_vnd ||
+                (curr.result.total_cost_vnd === prev.result.total_cost_vnd && currRoutes < prevRoutes)))
+          : currRoutes < prevRoutes ||
+            (currRoutes === prevRoutes && curr.solver_objective < prev.solver_objective)));
       if (outOfOrder) {
         throw new Error(
           'Danh sách phương án chưa được sắp xếp theo objective tăng dần',

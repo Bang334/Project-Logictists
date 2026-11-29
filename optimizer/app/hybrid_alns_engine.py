@@ -75,7 +75,14 @@ from .planning_objective import (
 from .packing_rules import resolve_can_rotate
 from .spatial_cache import scoped_spatial_cache
 from .stacking import effective_floor_capacity_cm2
-from .route_costing import calculate_late_delivery_penalty, calculate_route_economic_metrics
+from .route_costing import (
+    bind_request_grace_context,
+    calculate_late_delivery_penalty,
+    calculate_route_economic_metrics,
+    resolve_order_direct_distance_km,
+    resolve_order_grace_end_sec,
+    resolve_policy_average_daily_distance_km,
+)
 Insertion = Tuple[float, int, List[ScheduledStop]]
 SearchState = Tuple[int, List[List[ScheduledStop]], List[str]]
 LARGE_SEED_ORDER_COUNT = 50
@@ -440,6 +447,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     )
                     >= max_routes
                 ):
+                    continue
+                if not self._can_activate_vehicle(routes, vehicle_index):
                     continue
                 profile = (
                     vehicle.source_vehicle_id or vehicle.id,
@@ -1398,7 +1407,9 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 )
                 for target_index in (first, second):
                     vehicle = self.vehicles[target_index]
-                    if not self._vehicle_has_compatible_driver(vehicle) or any(
+                    if not self._can_activate_vehicle(
+                        current, target_index, vacated_v_indices={first, second}
+                    ) or any(
                         not self._order_allows_vehicle(
                             self.order_by_id[order_id], vehicle
                         )
@@ -2385,23 +2396,51 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             for day in {vehicle.service_day_index for vehicle in self.vehicles}
         ):
             compatible_orders = {
-                index: [
+                index: {
                     order.id
                     for order in self.request.orders
                     if is_order_compatible_with_vehicle_and_warehouses(order, vehicle)
-                ]
+                }
                 for index, vehicle in enumerate(self.vehicles)
                 if candidates[index]
             }
-            option_counts = Counter(
-                order_id for order_ids in compatible_orders.values() for order_id in order_ids
-            )
-            vehicle_order.sort(
-                key=lambda index: -sum(
-                    1 / option_counts[order_id]
-                    for order_id in compatible_orders.get(index, [])
+            prioritized_order: List[int] = []
+            for day in sorted({self.vehicles[idx].service_day_index for idx in candidates}):
+                day_indices = [
+                    idx
+                    for idx in vehicle_order
+                    if self.vehicles[idx].service_day_index == day and idx in compatible_orders
+                ]
+                if not day_indices:
+                    continue
+                day_option_counts = Counter(
+                    oid for idx in day_indices for oid in compatible_orders[idx]
                 )
-            )
+                uncovered = set(day_option_counts.keys())
+                remaining = list(day_indices)
+                while remaining:
+                    if not uncovered:
+                        prioritized_order.extend(remaining)
+                        break
+                    best_idx = min(
+                        remaining,
+                        key=lambda idx: (
+                            min(
+                                (day_option_counts[oid] for oid in compatible_orders[idx] & uncovered),
+                                default=len(day_indices) + 1,
+                            ),
+                            -len(compatible_orders[idx] & uncovered),
+                            len(candidates[idx]),
+                            idx,
+                        ),
+                    )
+                    prioritized_order.append(best_idx)
+                    uncovered -= compatible_orders[best_idx]
+                    remaining.remove(best_idx)
+            seen_prioritized = set(prioritized_order)
+            vehicle_order = prioritized_order + [
+                idx for idx in vehicle_order if idx not in seen_prioritized
+            ]
         for vehicle_index in vehicle_order:
             assign(vehicle_index, set())
 
@@ -2472,13 +2511,13 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
     def _ordered_seed_orders(self) -> List[OrderPair]:
         """Diversify initial construction order per seed while keeping operational urgency intact."""
         variant = abs(int(getattr(self, "random_seed", 0))) % 5
-        grace_sec = self.policy.delivery_grace_days * 86_400
+        bind_request_grace_context(self.request)
         if variant == 0:
             return sorted(
                 self.orders,
                 key=lambda o: (
                     o.pickup_window_end_sec // 86_400,
-                    min(o.delivery_window_end_sec, o.ordered_at_sec + grace_sec),
+                    min(o.delivery_window_end_sec, resolve_order_grace_end_sec(o, self.policy)),
                     o.pickup_window_end_sec,
                     o.delivery_window_end_sec,
                     o.ordered_at_sec,
@@ -2492,7 +2531,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         def _urgency_bucket(order: OrderPair) -> Tuple[int, int]:
             return (
                 order.pickup_window_end_sec // 86_400,
-                min(order.delivery_window_end_sec, order.ordered_at_sec + grace_sec) // 86_400,
+                min(order.delivery_window_end_sec, resolve_order_grace_end_sec(order, self.policy)) // 86_400,
             )
 
         if variant == 1:
@@ -3232,7 +3271,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     ):
                         # Nếu khác kích thước/tải thì vẫn cho phép nếu đơn vừa xe mới; kiểm tra compatibility bên dưới.
                         pass
-                    if not self._vehicle_has_compatible_driver(tgt_v):
+                    if not self._can_activate_vehicle(trial, tgt_idx):
                         continue
                     if any(not self._order_allows_vehicle(o, tgt_v) for o in src_orders):
                         continue
@@ -3496,7 +3535,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 )
                 effective_build_deadline = max(t_start + 0.2, hard_search_deadline - ortools_reserve)
                 build_total = max(0.2, effective_build_deadline - t_start)
-                savings_budget = min(12.0, build_total * 0.42) if build_total >= 4.0 else 0.0
+                if len(self.orders) >= 80 and build_total >= 10.0:
+                    savings_budget = min(22.0, build_total * 0.72)
+                else:
+                    savings_budget = min(12.0, build_total * 0.42) if build_total >= 4.0 else 0.0
                 savings_routes = None
                 savings_missing: List[str] = []
                 if savings_budget >= 1.0:
@@ -4111,6 +4153,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         vehicle.fixed_operating_cost_vnd
                     ),
                     source_vehicle_id=vehicle.source_vehicle_id,
+                    crew_branch_id=vehicle.crew_branch_id,
                     service_day_index=vehicle.service_day_index,
                     available_start_sec=vehicle.available_start_sec,
                     available_end_sec=vehicle.available_end_sec,
@@ -4137,6 +4180,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     home_location_id=driver.home_location_id,
                     home_province_code=driver.home_province_code,
                     strict_home_location=bool(driver.strict_home_location),
+                    available_end_sec=driver.available_end_sec,
+                    crew_branch_id=driver.crew_branch_id,
                     initial_weekly_driving_sec=int(
                         getattr(driver, "initial_weekly_driving_sec", 0) or 0
                     ),
@@ -4241,6 +4286,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     ),
                     order_value_vnd=int(order.order_value_vnd),
                     ordered_at_sec=int(order.ordered_at_sec),
+                    direct_distance_km=resolve_order_direct_distance_km(order),
                     allowed_source_vehicle_ids=list(
                         order.allowed_source_vehicle_ids
                     ),
@@ -4267,6 +4313,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
 
         policy = HybridPolicy(
             delivery_grace_days=self.policy.delivery_grace_days,
+            average_daily_distance_km=resolve_policy_average_daily_distance_km(self.policy),
             fuel_price_per_liter_vnd=int(
                 self.policy.fuel_price_per_liter_vnd
             ),
@@ -4300,7 +4347,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         self._hybrid_model_context = (orders, policy, node_id_to_index)
         construction_deadline = search_deadline
         available_search = max(0.0, search_deadline - time.perf_counter())
-        construction_share = 0.50 if available_search >= 45.0 else 0.60
+        if len(self.orders) >= 80 and available_search >= 20.0:
+            construction_share = 0.68
+        else:
+            construction_share = 0.50 if available_search >= 45.0 else 0.60
         if self.request.early_stop_patience and self.request.search_time_seconds:
             capped_adaptive = min(search_deadline, solve_started_at + self.request.search_time_seconds)
             if len(self.orders) >= 12 and available_search >= 8.0:
@@ -4563,13 +4613,16 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 (min(solve_deadline, time.perf_counter() + audit_budget), guarded_incumbent)
                 if guarded_incumbent is not None else None
             )
-            cand_resp = self._build_final_response(
-                c_routes_stops,
-                unassigned_ids,
-                include_benchmarks=False,
-                spatial_time_budget_seconds=audit_budget,
-                polish_checkpoint=checkpoint_guard,
-            )
+            try:
+                cand_resp = self._build_final_response(
+                    c_routes_stops,
+                    unassigned_ids,
+                    include_benchmarks=False,
+                    spatial_time_budget_seconds=audit_budget,
+                    polish_checkpoint=checkpoint_guard,
+                )
+            except ValueError:
+                continue
             if cand_resp is incumbent:
                 continue
             if cand_resp.status == "SUCCESS" and cand_resp.routes and not cand_resp.unassigned_orders:

@@ -10,8 +10,10 @@ from app.multi_start import (
     MultiStartFleetOptimizer,
     _run_hybrid_pool_worker,
     _run_hybrid_seed_worker,
+    _candidate_selection_key,
     _select_worker_best_plan,
 )
+from app.search_strategies import SEARCH_STRATEGIES
 from test_benchmark_contract import comparison_request
 from test_cross_seed_partitioning import _route_for_orders, _sample_problem
 from test_multi_start import _mock_plan
@@ -63,6 +65,14 @@ def test_select_worker_best_plan_prefers_lowest_objective_in_multiday(monkeypatc
         compact_costlier, req, expected, None, compare_horizons=False,
     )
     assert chosen_single is compact_costlier
+
+    def candidate_key(plan):
+        return _candidate_selection_key((SEARCH_STRATEGIES[0], plan, plan.planning_objective.selection_score_vnd), True)
+
+    assert candidate_key(cheaper_extra_trip) < candidate_key(compact_costlier)
+    cheaper_extra_trip.planning_objective.extra_order_trips = 1
+    assert candidate_key(compact_costlier) < candidate_key(cheaper_extra_trip)
+    assert _select_worker_best_plan(compact_costlier, req, expected, None, True)[0] is compact_costlier
 
 
 def test_inject_objective_audit_candidate_retains_best_score_in_tight_limit():

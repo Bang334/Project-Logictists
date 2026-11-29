@@ -716,3 +716,148 @@ def test_direct_dedicated_does_not_penalize_day_one_when_two_days_are_required()
     assert metric.is_feasible is True
     assert metric.planning_span_days == 2
     assert "phys-b" not in {route.vehicle_id for route in metric.routes}
+
+
+def test_direct_large_cross_branch_fleet_repairs_spatial_mismatch_and_uses_polish():
+    from app.models import DemoStackingPolicy
+
+    depot_a = LocationPoint(id="depot-a", name="Kho A", latitude=10.8, longitude=106.7)
+    depot_b = LocationPoint(id="depot-b", name="Kho B", latitude=16.0, longitude=108.2)
+    vehicles = []
+    drivers = []
+    # 40 small vehicles (300x180) belonging to Branch A/B + 10 wide heavy trucks (600x240)
+    # where non-stackable wide order exceeds small truck floor even under max_tiers=3.
+    for day in range(2):
+        for idx in range(4):
+            vid = f"small-{day}-{idx}"
+            br = "BR-A" if idx % 2 == 0 else "BR-B"
+            vehicles.append(
+                FleetVehicle(
+                    id=vid,
+                    source_vehicle_id=f"src-small-{idx}",
+                    service_day_index=day,
+                    crew_branch_id=br,
+                    plate_number=f"S-{idx}",
+                    length_cm=300,
+                    width_cm=180,
+                    height_cm=200,
+                    payload_limit_kg=5000,
+                    depot=depot_a if idx % 2 == 0 else depot_b,
+                    available_start_sec=day * 86_400 + 8 * 3600,
+                    available_end_sec=day * 86_400 + 17 * 3600,
+                    fixed_operating_cost_vnd=100_000,
+                    fuel_consumption_liters_per_100_km=12,
+                )
+            )
+            drivers.append(
+                DriverOption(
+                    id=f"drv-s-{day}-{idx}",
+                    source_driver_id=f"src-drv-s-{idx}",
+                    service_day_index=day,
+                    crew_branch_id=br,
+                    full_name=f"D-S-{idx}",
+                    fixed_salary_monthly_vnd=0,
+                    trip_base_pay_vnd=50_000,
+                    per_km_pay_vnd=1000,
+                )
+            )
+        for idx in range(2):
+            vid = f"big-{day}-{idx}"
+            vehicles.append(
+                FleetVehicle(
+                    id=vid,
+                    source_vehicle_id=f"src-big-{idx}",
+                    service_day_index=day,
+                    crew_branch_id="BR-A",
+                    plate_number=f"B-{idx}",
+                    length_cm=850,
+                    width_cm=240,
+                    height_cm=220,
+                    payload_limit_kg=12000,
+                    depot=depot_a,
+                    available_start_sec=day * 86_400 + 8 * 3600,
+                    available_end_sec=day * 86_400 + 17 * 3600,
+                    fixed_operating_cost_vnd=400_000,
+                    fuel_consumption_liters_per_100_km=20,
+                )
+            )
+            drivers.append(
+                DriverOption(
+                    id=f"drv-b-{day}-{idx}",
+                    source_driver_id=f"src-drv-b-{idx}",
+                    service_day_index=day,
+                    crew_branch_id="BR-A",
+                    full_name=f"D-B-{idx}",
+                    fixed_salary_monthly_vnd=0,
+                    trip_base_pay_vnd=80_000,
+                    per_km_pay_vnd=1200,
+                )
+            )
+
+    orders = []
+    for i in range(42):
+        # First 4 orders carry 4 non-stackable 200x160 pallets = 128,000 cm2 > small floor 54,000 cm2,
+        # passing max_tiers=3 area bound (162,000 cm2) yet impossible without big 600x240 truck.
+        if i < 4:
+            items = [
+                CargoItem(
+                    id=f"ns-item-{i}-{k}",
+                    order_id=f"ord-{i}",
+                    length_cm=200,
+                    width_cm=160,
+                    height_cm=100,
+                    weight_kg=500,
+                    can_rotate=False,
+                    allow_upper_tier=False,
+                    no_top_load_requested=True,
+                )
+                for k in range(4)
+            ]
+        else:
+            items = [
+                CargoItem(
+                    id=f"ok-item-{i}",
+                    order_id=f"ord-{i}",
+                    length_cm=80,
+                    width_cm=60,
+                    height_cm=60,
+                    weight_kg=100,
+                    can_rotate=True,
+                )
+            ]
+        # Alternate depot B locations too to confirm cross-branch BR-A big truck serves BR-B geography.
+        loc_base = depot_b if i % 2 == 1 else depot_a
+        orders.append(
+            OrderPair(
+                id=f"ord-{i}",
+                order_number=f"ORD-{i}",
+                pickup_location=loc_base.model_copy(update={"id": f"p-{i}"}),
+                delivery_location=loc_base.model_copy(update={"id": f"d-{i}"}),
+                items=items,
+                service_time_sec=60,
+                pickup_window_start_sec=0,
+                pickup_window_end_sec=2 * 86_400,
+                delivery_window_start_sec=0,
+                delivery_window_end_sec=2 * 86_400,
+            )
+        )
+
+    size = len(vehicles) + 2 * len(orders)
+    distances = [[0.0 if a == b else 1000.0 for b in range(size)] for a in range(size)]
+    durations = [[0.0 if a == b else 120.0 for b in range(size)] for a in range(size)]
+    req = FleetOptimizationRequest(
+        job_id="direct-seed-cross-branch",
+        vehicles=vehicles,
+        drivers=drivers,
+        orders=orders,
+        demo_stacking=DemoStackingPolicy(max_tiers=3, lift_clearance_cm=5.0, owner_mode="ANY_CUSTOMER"),
+        policy=CostPolicy(fuel_price_per_liter_vnd=23_500, monthly_working_minutes=10_560),
+        distance_matrix_meters=distances,
+        duration_matrix_seconds=durations,
+        max_time_seconds=30,
+    )
+    metric = BaselineCostCalculator(req, FleetRoutingSolver(req, should_split_orders=False).nodes).compute_direct_dedicated()
+    assert metric.is_feasible is True, metric.violations
+    assert len(metric.routes) == 42
+    ns_vehicles = {r.vehicle_id for r in metric.routes if any(r.route_id.endswith(f":ord-{i}") for i in range(4))}
+    assert ns_vehicles <= {"src-big-0", "src-big-1"}

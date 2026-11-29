@@ -1,7 +1,7 @@
 from math import isfinite
-from typing import Dict, List, Literal, Optional, Sequence
+from typing import Annotated, Dict, List, Literal, Optional, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_serializer, model_validator
 
 
 class StrictContractModel(BaseModel):
@@ -54,6 +54,7 @@ class VehicleFloor(StrictContractModel):
 
 
 class FleetVehicle(VehicleFloor):
+    crew_branch_id: Optional[str] = None
     source_vehicle_id: Optional[str] = None
     service_day_index: int = Field(default=0, ge=0)
     available_start_sec: int = Field(default=0, ge=0)
@@ -80,6 +81,7 @@ class FleetVehicle(VehicleFloor):
 
 
 class DriverOption(StrictContractModel):
+    crew_branch_id: Optional[str] = None
     source_driver_id: Optional[str] = None
     service_day_index: int = Field(default=0, ge=0)
     id: str
@@ -92,6 +94,8 @@ class DriverOption(StrictContractModel):
     home_province_code: Optional[str] = None
     strict_home_location: bool = False
     initial_weekly_driving_sec: int = Field(default=0, ge=0)
+    calendar_week_index: Optional[int] = Field(default=None, ge=0)
+    available_end_sec: Optional[int] = Field(default=None, gt=0)
 
 
 def can_driver_drive_vehicle(
@@ -166,7 +170,9 @@ class CostPolicy(StrictContractModel):
     monthly_working_minutes: int = Field(gt=0)
     cargo_holding_cost_vnd_per_ton_hour: int = Field(default=0, ge=0)
     unassigned_order_penalty_vnd: int = Field(default=1_000_000_000, gt=0)
-    delivery_grace_days: int = Field(default=2, ge=0, le=365)
+    delivery_grace_days: int = Field(default=3, ge=0, le=365)
+    average_daily_distance_km: Optional[float] = Field(default=None, gt=0)
+    _resolved_average_daily_distance_km: Optional[float] = PrivateAttr(default=None)
     late_delivery_penalty_mode: Literal[
         "NONE", "FIXED_PER_DAY", "PERCENT_ORDER_VALUE_PER_DAY"
     ] = "NONE"
@@ -387,6 +393,8 @@ def advance_past_curfews(
 class OrderPair(StrictContractModel):
     ordered_at_sec: int = 0
     order_value_vnd: int = Field(default=0, ge=0)
+    direct_distance_km: Optional[float] = Field(default=None, ge=0)
+    _resolved_direct_distance_km: Optional[float] = PrivateAttr(default=None)
     id: str
     source_order_id: Optional[str] = None
     source_order_number: Optional[str] = None
@@ -467,6 +475,7 @@ class FleetOptimizationRequest(StrictContractModel):
     )
     early_stop_patience: int = Field(default=0, ge=0, le=1000)
     hybrid_seed_count: int = Field(default=0, ge=0, le=20)
+    calendar_work_minutes_by_day: Dict[int, Annotated[float, Field(ge=0, le=1440)]] = Field(default_factory=dict)
     distance_matrix_meters: List[List[float]]
     duration_matrix_seconds: List[List[float]]
     toll_matrix_vnd: Optional[List[List[float]]] = None
@@ -541,6 +550,9 @@ class FleetOptimizationRequest(StrictContractModel):
         ):
             if len(identifiers) != len(set(identifiers)):
                 raise ValueError(f"{name} must have unique IDs")
+        from .route_costing import bind_request_grace_context
+
+        bind_request_grace_context(self)
         return self
 
 

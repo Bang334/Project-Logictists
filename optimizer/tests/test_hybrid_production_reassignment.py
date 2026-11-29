@@ -359,3 +359,214 @@ def test_solve_runs_vehicle_reassignment_even_after_search_deadline_expires(monk
     assert not response.unassigned_orders
     assert [route.vehicle_id for route in response.routes] == ["physical-1"]
 
+
+def test_matched_vehicle_driver_indices_prioritizes_scarce_specialized_vehicle_over_many_dry_orders():
+    base = comparison_request()
+    dry_vehicles = [
+        base.vehicles[0].model_copy(
+            update={
+                "id": f"dry-{i}",
+                "source_vehicle_id": f"dry-{i}",
+                "plate_number": f"51C-DRY{i}",
+                "temperature_mode": "DRY",
+            }
+        )
+        for i in range(5)
+    ]
+    chilled_vehicle = base.vehicles[0].model_copy(
+        update={
+            "id": "chilled-last",
+            "source_vehicle_id": "chilled-last",
+            "plate_number": "51C-COLD",
+            "temperature_mode": "CHILLED",
+        }
+    )
+    vehicles = [*dry_vehicles, chilled_vehicle]
+    drivers = [
+        base.drivers[0].model_copy(update={"id": f"drv-{i}", "source_driver_id": f"drv-{i}"})
+        for i in range(2)
+    ]
+    dry_orders = []
+    for i in range(20):
+        order = base.orders[0].model_copy(deep=True)
+        order.id = f"ord-dry-{i}"
+        order.source_order_id = order.id
+        order.order_number = f"DRY-{i}"
+        order.split_group_id = None
+        order.items[0].id = f"item-dry-{i}"
+        order.items[0].order_id = order.id
+        order.items[0].required_temperature = "DRY"
+        dry_orders.append(order)
+    chilled_order = base.orders[0].model_copy(deep=True)
+    chilled_order.id = "ord-chilled-only"
+    chilled_order.source_order_id = chilled_order.id
+    chilled_order.order_number = "COLD-1"
+    chilled_order.split_group_id = None
+    chilled_order.items[0].id = "item-chilled-only"
+    chilled_order.items[0].order_id = chilled_order.id
+    chilled_order.items[0].required_temperature = "CHILLED"
+
+    orders = [*dry_orders, chilled_order]
+    size = len(vehicles) + 2 * len(orders)
+    request = base.model_copy(
+        update={
+            "vehicles": vehicles,
+            "drivers": drivers,
+            "orders": orders,
+            "distance_matrix_meters": [[0] * size for _ in range(size)],
+            "duration_matrix_seconds": [[0] * size for _ in range(size)],
+        }
+    )
+    engine = PackingAwareHybridALNSOptimizer(
+        request,
+        time_budget_seconds=2,
+        include_benchmarks=False,
+    )
+    pairs = engine._matched_vehicle_driver_indices()
+    selected_vehicle_ids = {vehicles[v_idx].id for v_idx, _ in pairs}
+    assert len(pairs) == 2
+    assert "chilled-last" in selected_vehicle_ids
+
+
+def test_branch_driver_shortage_prevents_driver_matcher_overflow():
+    from app.alns_engine import ALNSFleetOptimizer
+    from app.ils_engine import PackingAwareILSOptimizer
+
+    base = comparison_request()
+    # 3 trucks in NTR with only 2 NTR drivers, plus 1 idle truck & driver in HAN.
+    vehicles = [
+        base.vehicles[0].model_copy(
+            update={
+                "id": f"ntr-{i}#d0",
+                "source_vehicle_id": f"ntr-{i}",
+                "plate_number": f"79C-00{i}",
+                "crew_branch_id": "BRANCH-NTR",
+                "length_cm": 300.0,
+                "width_cm": 180.0,
+                "height_cm": 180.0,
+                "payload_limit_kg": 1000.0,
+            }
+        )
+        for i in range(3)
+    ] + [
+        base.vehicles[0].model_copy(
+            update={
+                "id": "han-0#d0",
+                "source_vehicle_id": "han-0",
+                "plate_number": "29C-000",
+                "crew_branch_id": "BRANCH-HAN",
+            }
+        )
+    ]
+    drivers = [
+        base.drivers[0].model_copy(
+            update={
+                "id": f"ntr-drv-{i}#d0",
+                "source_driver_id": f"ntr-drv-{i}",
+                "crew_branch_id": "BRANCH-NTR",
+            }
+        )
+        for i in range(2)
+    ] + [
+        base.drivers[0].model_copy(
+            update={
+                "id": "han-drv-0#d0",
+                "source_driver_id": "han-drv-0",
+                "crew_branch_id": "BRANCH-HAN",
+            }
+        )
+    ]
+    orders = []
+    for i in range(3):
+        order = base.orders[0].model_copy(deep=True)
+        order.id = f"ord-ntr-{i}"
+        order.order_number = f"NTR-{i}"
+        order.source_order_id = order.id
+        order.split_group_id = None
+        order.allowed_source_vehicle_ids = [f"ntr-{j}" for j in range(3)]
+        order.pickup_window_start_sec = 28_800
+        order.pickup_window_end_sec = 30_600
+        order.delivery_window_start_sec = 28_800
+        order.delivery_window_end_sec = 32_400
+        order.items = [
+            order.items[0].model_copy(
+                update={
+                    "id": f"item-ntr-{i}",
+                    "order_id": order.id,
+                    "length_cm": 280.0,
+                    "width_cm": 160.0,
+                    "height_cm": 160.0,
+                    "weight_kg": 900.0,
+                }
+            )
+        ]
+        orders.append(order)
+
+    size = len(vehicles) + 2 * len(orders)
+    request = base.model_copy(
+        update={
+            "vehicles": vehicles,
+            "drivers": drivers,
+            "orders": orders,
+            "distance_matrix_meters": [[0 if a == b else 10_000 for b in range(size)] for a in range(size)],
+            "duration_matrix_seconds": [[0 if a == b else 1_800 for b in range(size)] for a in range(size)],
+        }
+    )
+
+    alns = ALNSFleetOptimizer(request, max_iterations=1, time_budget_seconds=2.0, should_split_orders=False)
+    assert alns._can_activate_vehicle([[], [], [], []], 0) is True
+    routes_2_ntr = [[], [], [], []]
+    for v_idx in (0, 1):
+        ok, stops = alns._can_insert_order(v_idx, [], alns.orders[v_idx], 0, 1)
+        assert ok
+        routes_2_ntr[v_idx] = stops
+    assert alns._can_activate_vehicle(routes_2_ntr, 2) is False
+
+    # Salvage must not force the 3rd NTR route and crash DriverMatcher.
+    salvaged_res = alns._build_final_response(routes_2_ntr, [orders[2].id], include_benchmarks=False)
+    assert salvaged_res.status == "PARTIAL"
+    assert len(salvaged_res.routes) == 2
+    assert [u.order_id for u in salvaged_res.unassigned_orders] == [orders[2].id]
+
+    for cls in (ALNSFleetOptimizer, PackingAwareILSOptimizer, PackingAwareHybridALNSOptimizer):
+        res = cls(request, time_budget_seconds=2.0, should_split_orders=False).solve() if cls is ALNSFleetOptimizer else cls(
+            request, time_budget_seconds=2.0, include_benchmarks=False, should_split_orders=False
+        ).solve()
+        assert res.status == "PARTIAL"
+        assert len(res.routes) == 2
+        assert len({r.driver_id for r in res.routes}) == 2
+        assert len(res.unassigned_orders) == 1
+
+
+def test_build_final_response_recovers_honestly_when_driver_matcher_rejects_route(monkeypatch):
+    from app.alns_engine import ALNSFleetOptimizer
+
+    base = comparison_request()
+    for o in base.orders:
+        o.source_order_id = o.id
+        o.split_group_id = None
+    vehicles = [
+        base.vehicles[0].model_copy(update={"id": f"v-{i}", "source_vehicle_id": f"v-{i}"})
+        for i in range(2)
+    ]
+    drivers = [
+        base.drivers[0].model_copy(update={"id": "drv-0", "source_driver_id": "drv-0"})
+    ]
+    size = len(vehicles) + 2 * len(base.orders)
+    req = base.model_copy(
+        update={
+            "vehicles": vehicles,
+            "drivers": drivers,
+            "distance_matrix_meters": [[0] * size for _ in range(size)],
+            "duration_matrix_seconds": [[0] * size for _ in range(size)],
+        }
+    )
+    engine = ALNSFleetOptimizer(req, time_budget_seconds=2.0, should_split_orders=False)
+    ok0, s0 = engine._can_insert_order(0, [], engine.orders[0], 0, 1)
+    ok1, s1 = engine._can_insert_order(1, [], engine.orders[1], 0, 1)
+    assert ok0 and ok1
+    # Directly pass 2 active routes to _build_final_response with only 1 driver in request.
+    res = engine._build_final_response([s0, s1], [], include_benchmarks=False)
+    assert res.status == "PARTIAL"
+    assert len(res.routes) == 1
+    assert len(res.unassigned_orders) == 1

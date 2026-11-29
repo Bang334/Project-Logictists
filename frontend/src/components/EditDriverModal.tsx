@@ -172,7 +172,9 @@ export const EditDriverModal: React.FC<EditDriverModalProps> = ({
     if (!open) return;
     let current = true;
     locationsApi.getAll().then(({ data }) => {
-      if (current) setHomeLocations(data);
+      if (current) {
+        setHomeLocations((data || []).filter((loc) => loc.active !== false && loc.type === 'CENTRAL_WAREHOUSE'));
+      }
     }).catch(() => {
       if (current) message.error('Không tải được danh sách địa điểm của tài xế');
     });
@@ -283,7 +285,7 @@ export const EditDriverModal: React.FC<EditDriverModalProps> = ({
         },
       }}
       width={720}
-      destroyOnClose
+      destroyOnHidden
     >
       <Form form={form} layout="vertical" onFinish={handleFinish} style={{ marginTop: 16 }}>
         <Row gutter={[16, 0]}>

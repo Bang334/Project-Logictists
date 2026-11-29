@@ -147,6 +147,19 @@ export type BuildServiceDayWindowsOptions = {
   minRemainingMinutes?: number;
 };
 
+export function availableBeforeBooking(
+  day: ServiceDayWindow,
+  bookings: ReadonlyArray<{ startsAt: Date; endsAt: Date }>,
+  paddingMs = 0,
+): number {
+  const start = day.startsAt.getTime();
+  const end = bookings.reduce((until, booking) => {
+    if (booking.endsAt.getTime() + paddingMs <= start) return until;
+    return Math.min(until, booking.startsAt.getTime() - paddingMs);
+  }, day.endsAt.getTime());
+  return day.endSec - Math.ceil((day.endsAt.getTime() - end) / 1000);
+}
+
 export function buildServiceDayWindows(
   planningEpoch: Date,
   timeZone: string,

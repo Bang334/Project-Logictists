@@ -39,6 +39,11 @@ from app.hybrid_alns.models import (
 )
 from app.hybrid_alns.route_evaluator import schedule_and_evaluate_route
 from app.planning_objective import apply_planning_objective
+from app.route_costing import (
+    bind_request_grace_context,
+    resolve_order_direct_distance_km,
+    resolve_policy_average_daily_distance_km,
+)
 
 
 @dataclass
@@ -73,6 +78,7 @@ def convert_request_to_hybrid(
     Dict[str, int],
 ]:
     """Convert production FleetOptimizationRequest into lightweight benchmark models."""
+    bind_request_grace_context(request)
     node_id_to_index: Dict[str, int] = {}
     vehicles: List[HybridVehicle] = []
     drivers: List[HybridDriver] = []
@@ -260,6 +266,7 @@ def convert_request_to_hybrid(
                 delivery_window_end_sec=int(order.delivery_window_end_sec),
                 ordered_at_sec=int(order.ordered_at_sec),
                 order_value_vnd=int(order.order_value_vnd),
+                direct_distance_km=resolve_order_direct_distance_km(order),
                 allowed_source_vehicle_ids=list(order.allowed_source_vehicle_ids),
                 source_order_id=order.source_order_id or order.id,
                 split_group_id=order.split_group_id,
@@ -272,6 +279,7 @@ def convert_request_to_hybrid(
 
     policy = HybridPolicy(
         delivery_grace_days=request.policy.delivery_grace_days,
+        average_daily_distance_km=resolve_policy_average_daily_distance_km(request.policy),
         fuel_price_per_liter_vnd=int(request.policy.fuel_price_per_liter_vnd),
         monthly_working_minutes=int(request.policy.monthly_working_minutes),
         cargo_holding_cost_vnd_per_ton_hour=int(

@@ -143,7 +143,7 @@ export const DemoScenarioControlCard: React.FC<DemoScenarioControlCardProps> = (
 
   return (
     <Card
-      bordered={false}
+      variant="borderless"
       style={{
         borderRadius: 14,
         background: 'linear-gradient(135deg, #fbfbfe 0%, #f5f3ff 100%)',

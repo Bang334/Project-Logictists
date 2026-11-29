@@ -30,9 +30,19 @@ describe('TripsService automatic optimization search budget', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(axios.post).mockReset();
   });
 
-  it('forwards the UI search budget to the FastAPI fleet candidate request', async () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it.each([
+    { companyWide: false, largeBatch: false },
+    { companyWide: true, largeBatch: false },
+    { companyWide: true, largeBatch: true },
+  ])('forwards the search budget and shift constraints ($companyWide, $largeBatch)', async ({ companyWide, largeBatch }) => {
+    jest.useFakeTimers({ now: new Date('2026-10-11T00:59:00.000Z') });
     const branch = {
       id: branchId,
       active: true,
@@ -56,6 +66,7 @@ describe('TripsService automatic optimization search budget', () => {
       longitude: 106.67,
       active: true,
     };
+    const otherBranch = { ...branch, id: 'branch-2' };
     const vehicle = {
       id: 'vehicle-1',
       plateNumber: '51A-00001',
@@ -80,6 +91,7 @@ describe('TripsService automatic optimization search budget', () => {
     };
     const driver = {
       id: 'driver-1',
+      homeBranchId: branchId,
       fullName: 'Tài xế',
       licenseClass: 'C',
       fixedSalaryMonthly: 10_000_000,
@@ -142,31 +154,67 @@ describe('TripsService automatic optimization search budget', () => {
         },
       ],
     };
+    const otherOrder = {
+      ...order, id: 'order-2', orderNumber: 'ORD-2', branchId: otherBranch.id,
+      stops: order.stops.map(stop => ({ ...stop, id: `other-${stop.id}` })),
+      items: order.items.map(item => ({ ...item, id: 'item-2', orderId: 'order-2',
+        packages: item.packages.map(pkg => ({ ...pkg, id: 'package-2', orderItemId: 'item-2' })),
+      })),
+    };
+    const orders = largeBatch
+      ? Array.from({ length: 150 }, (_, index) => ({
+          ...order, id: `order-${index + 1}`, orderNumber: `ORD-${index + 1}`,
+        }))
+      : companyWide ? [order, otherOrder] : [order];
     const prisma = {
       deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
       deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
-      resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
-      branch: { findFirst: jest.fn().mockResolvedValue(branch) },
+      resourceReservation: { findMany: jest.fn().mockResolvedValue([{
+        vehicleId: vehicle.id,
+        driverId: null,
+        startsAt: new Date('2026-10-11T08:00:00.000Z'),
+        endsAt: new Date('2026-10-11T09:00:00.000Z'),
+      }]) },
+      driverAssignment: { findMany: jest.fn().mockResolvedValue([{
+        driverId: driver.id,
+        startTime: new Date('2026-10-10T01:00:00.000Z'),
+        endTime: new Date('2026-10-10T09:00:00.000Z'),
+        trip: { stops: [{
+          actualArrivalTime: new Date('2026-10-10T02:00:00.000Z'),
+          actualDepartureTime: new Date('2026-10-10T05:00:00.000Z'),
+        }] },
+      }]) },
+      branch: {
+        findFirst: jest.fn().mockResolvedValue(branch),
+        findMany: jest.fn().mockResolvedValue([branch, otherBranch]),
+      },
       vehicle: { findMany: jest.fn().mockResolvedValue([vehicle]) },
       driver: { findMany: jest.fn().mockResolvedValue([driver]) },
-      order: { findMany: jest.fn().mockResolvedValue([order]) },
+      order: { findMany: jest.fn().mockResolvedValue(orders) },
     };
     const mapbox = {
-      getRoadMatrix: jest.fn().mockResolvedValue({
-        distancesMeters: [
-          [0, 1_000, 2_000],
-          [1_000, 0, 1_000],
-          [2_000, 1_000, 0],
-        ],
-        durationsSeconds: [
-          [0, 60, 120],
-          [60, 0, 60],
-          [120, 60, 0],
-        ],
-      }),
+      getRoadMatrix: jest.fn(async (coordinates: [number, number][]) => ({
+        distancesMeters: coordinates.map((_, i) => coordinates.map((_, j) => Math.abs(i - j) * 1_000)),
+        durationsSeconds: coordinates.map((_, i) => coordinates.map((_, j) => Math.abs(i - j) * 60)),
+      })),
     };
     const axiosPost = axios.post as jest.MockedFunction<typeof axios.post>;
-    axiosPost.mockRejectedValueOnce(new Error('stop after payload capture'));
+    if (largeBatch) {
+      axiosPost.mockImplementationOnce(async () => {
+        jest.setSystemTime(Date.now() + 40_000);
+        return { data: {
+          job_id: 'timed-out', solver_run_count: 3, fully_served_candidate_count: 0,
+          candidates: [], no_plan_status: 'TIMEOUT',
+        } };
+      });
+      axiosPost.mockRejectedValueOnce(new Error('stop after payload capture'));
+    } else if (companyWide) {
+      axiosPost.mockRejectedValueOnce({ response: { status: 422, data: {
+        detail: [{ type: 'extra_forbidden', loc: ['body', 'drivers', 0, 'crew_branch_id'] }],
+      } } });
+    } else {
+      axiosPost.mockRejectedValueOnce(new Error('stop after payload capture'));
+    }
     const service = new TripsService(
       prisma as never,
       mapbox as never,
@@ -175,18 +223,201 @@ describe('TripsService automatic optimization search budget', () => {
     );
 
     await expect(
-      service.executeAutomaticOptimization(user, {
+      service.executeAutomaticOptimization(companyWide ? {
+        ...user, grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] }],
+      } : user, {
         idempotencyKey: '5c65ab86-32fc-4289-88d7-26ce1057584f',
-        branchId,
+        ...(companyWide ? { companyWide: true } : { branchId }),
         searchBudgetSeconds: 30,
       }),
-    ).rejects.toThrow('stop after payload capture');
+    ).rejects.toThrow(companyWide && !largeBatch ? 'Optimizer đang chạy phiên bản cũ' : 'stop after payload capture');
 
-    expect(axiosPost).toHaveBeenCalledTimes(1);
+    expect(axiosPost).toHaveBeenCalledTimes(largeBatch ? 2 : 1);
+    if (largeBatch) {
+      const first = axiosPost.mock.calls[0][1] as { vehicles: unknown[] };
+      expect(axiosPost.mock.calls[1][1]).toMatchObject({
+        search_time_seconds: 80,
+        vehicles: first.vehicles,
+      });
+    }
     expect(axiosPost.mock.calls[0][1]).toMatchObject({
       max_time_seconds: 120,
-      search_time_seconds: 30,
+      search_time_seconds: largeBatch ? 65 : 30,
+      calendar_work_minutes_by_day: { 0: 9 * 60 },
+      vehicles: expect.arrayContaining([
+        expect.objectContaining({ service_day_index: 0, available_end_sec: 15 * 3600 }),
+      ]),
+      drivers: expect.arrayContaining([
+        expect.objectContaining({
+          service_day_index: 0, calendar_week_index: 0, initial_weekly_driving_sec: 5 * 3600,
+        }),
+        expect.objectContaining({
+          service_day_index: 1, calendar_week_index: 1, initial_weekly_driving_sec: 0,
+        }),
+      ]),
     });
+    expect(prisma.order.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ branchId: companyWide ? { in: [branchId, otherBranch.id] } : branchId }),
+    }));
+    const payload = axiosPost.mock.calls[0][1] as { orders: Array<{ id: string; source_order_id?: string }> };
+    expect(payload.orders.map(order => order.source_order_id ?? order.id).sort())
+      .toEqual(orders.map(order => order.id).sort());
+  });
+
+  it('omits redundant expanded NxN matrices when persisting requestSnapshot', async () => {
+    const branch = {
+      id: branchId,
+      active: true,
+      timezone: 'Asia/Ho_Chi_Minh',
+      workStartTime: '08:00',
+      workEndTime: '17:00',
+      fuelPricePerLiter: 25_000,
+      monthlyWorkingMinutes: 10_560,
+      cargoHoldingCostVndPerTonHour: 0,
+      deliveryGraceDays: 0,
+      lateDeliveryPenaltyMode: 'NONE',
+      lateDeliveryPenaltyValue: 0,
+    };
+    const depot = {
+      id: 'depot-snap',
+      code: 'DEPOT-SNAP',
+      name: 'Kho snapshot',
+      type: LocationType.CENTRAL_WAREHOUSE,
+      managingBranchId: branchId,
+      latitude: 10.75,
+      longitude: 106.67,
+      active: true,
+    };
+    const vehicle = {
+      id: 'veh-snap',
+      plateNumber: '51A-99999',
+      model: 'Truck',
+      homeBranchId: branchId,
+      homeDepotLocationId: depot.id,
+      homeDepotLocation: depot,
+      homeBranch: branch,
+      updatedAt: now,
+      lastLocationAt: null,
+      vehicleTypeRecord: {
+        name: 'Xe tải',
+        lengthCm: 600,
+        widthCm: 240,
+        heightCm: 240,
+        payloadCapacityKg: 5_000,
+        fuelConsumptionLitersPer100Km: 12,
+        loadFuelSurchargePercentAtFullPayload: 0,
+        fixedOperatingCostPerTrip: 100_000,
+        updatedAt: now,
+      },
+    };
+    const driver = {
+      id: 'drv-snap',
+      homeBranchId: branchId,
+      fullName: 'Tài xế snapshot',
+      licenseClass: 'C',
+      fixedSalaryMonthly: 10_000_000,
+      tripBasePay: 100_000,
+      perKmPay: 2_000,
+      updatedAt: now,
+    };
+    const order = {
+      id: 'order-snap',
+      orderNumber: 'ORD-SNAP',
+      orderType: 'B2B_TRANSPORT',
+      status: OrderStatus.CONFIRMED,
+      packageDataStatus: 'COMPLETE',
+      orderedAt: now,
+      totalAmount: 1_000_000,
+      version: 1,
+      stops: [
+        {
+          id: 'p-snap',
+          type: StopType.PICKUP,
+          sequence: 1,
+          address: 'Kho',
+          latitude: 10.75,
+          longitude: 106.67,
+          windowBasis: 'SERVICE_START',
+          windowStart: null,
+          windowEnd: null,
+          serviceDurationMinutes: 15,
+        },
+        {
+          id: 'd-snap',
+          type: StopType.DELIVERY,
+          sequence: 2,
+          address: 'Khách',
+          latitude: 10.8,
+          longitude: 106.7,
+          windowBasis: 'SERVICE_START',
+          windowStart: null,
+          windowEnd: null,
+          serviceDurationMinutes: 15,
+        },
+      ],
+      items: [
+        {
+          id: 'item-snap',
+          orderId: 'order-snap',
+          description: 'Hàng',
+          quantity: 1,
+          packages: [
+            {
+              id: 'pkg-snap',
+              orderItemId: 'item-snap',
+              status: PackageStatus.READY,
+              lengthMm: 1_000,
+              widthMm: 800,
+              heightMm: 800,
+              weightG: 100_000n,
+            },
+          ],
+        },
+      ],
+    };
+    const prisma = {
+      deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
+      deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
+      resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
+      driverAssignment: { findMany: jest.fn().mockResolvedValue([]) },
+      branch: { findFirst: jest.fn().mockResolvedValue(branch), findMany: jest.fn().mockResolvedValue([branch]) },
+      vehicle: { findMany: jest.fn().mockResolvedValue([vehicle]) },
+      driver: { findMany: jest.fn().mockResolvedValue([driver]) },
+      order: { findMany: jest.fn().mockResolvedValue([order]) },
+      optimizationJob: { update: jest.fn().mockResolvedValue({}) },
+    };
+    const mapbox = {
+      getRoadMatrix: jest.fn(async (coords: [number, number][]) => ({
+        distancesMeters: coords.map((_, i) => coords.map((_, j) => Math.abs(i - j) * 1_000)),
+        durationsSeconds: coords.map((_, i) => coords.map((_, j) => Math.abs(i - j) * 60)),
+      })),
+    };
+    const axiosPost = axios.post as jest.MockedFunction<typeof axios.post>;
+    axiosPost.mockRejectedValueOnce(new Error('stop after snapshot save'));
+    const service = new TripsService(prisma as never, mapbox as never, {} as never, {} as never);
+
+    await expect(
+      service.executeAutomaticOptimization(
+        user,
+        { idempotencyKey: 'snap-1', branchId, searchBudgetSeconds: 30 },
+        'job-snap-1',
+      ),
+    ).rejects.toThrow('stop after snapshot save');
+
+    const updateCall = prisma.optimizationJob.update.mock.calls[0][0] as {
+      data: { requestSnapshot: { optimizerPayload: Record<string, unknown> } };
+    };
+    const snapshotPayload = updateCall.data.requestSnapshot.optimizerPayload;
+    expect(snapshotPayload.distance_matrix_meters).toBeUndefined();
+    expect(snapshotPayload.duration_matrix_seconds).toBeUndefined();
+    expect(snapshotPayload.toll_matrix_vnd).toBeUndefined();
+    expect(snapshotPayload.matrixSummary).toEqual({
+      uniqueCoordinateCount: 3,
+      expandedNodeCount: 9,
+    });
+    const httpPayload = axiosPost.mock.calls[0][1] as Record<string, unknown>;
+    expect(Array.isArray(httpPayload.distance_matrix_meters)).toBe(true);
+    expect(Array.isArray(httpPayload.duration_matrix_seconds)).toBe(true);
   });
 
   it('replanWithFleet keeps confirmed 6-8h windows locked while applying 11-14h requested windows across all vehicles and other orders', async () => {
@@ -367,17 +598,24 @@ describe('TripsService automatic optimization search budget', () => {
       order: { findMany: jest.fn().mockResolvedValue(orders) },
     };
     const size = 1 + orders.length * 2;
+    jest.useFakeTimers({ now });
     const mapbox = {
-      getRoadMatrix: jest.fn().mockResolvedValue({
-        distancesMeters: Array.from({ length: size }, () => Array(size).fill(1_000)),
-        durationsSeconds: Array.from({ length: size }, () => Array(size).fill(60)),
+      getRoadMatrix: jest.fn(async () => {
+        jest.setSystemTime(new Date(+now + 150_000));
+        return {
+          distancesMeters: Array.from({ length: size }, () => Array(size).fill(1_000)),
+          durationsSeconds: Array.from({ length: size }, () => Array(size).fill(60)),
+        };
       }),
     };
     const axiosPost = axios.post as jest.MockedFunction<typeof axios.post>;
-    axiosPost.mockResolvedValueOnce({ data: {
-      job_id: 'first-attempt', solver_run_count: 1, fully_served_candidate_count: 0,
-      candidates: [], no_plan_status: 'NO_COMPLETE_PLAN',
-    } });
+    axiosPost.mockImplementationOnce(async () => {
+      jest.setSystemTime(new Date(+now + 170_000));
+      return { data: {
+        job_id: 'first-attempt', solver_run_count: 1, fully_served_candidate_count: 0,
+        candidates: [], no_plan_status: 'NO_COMPLETE_PLAN',
+      } };
+    });
     axiosPost.mockRejectedValueOnce(new Error('stop after payload capture'));
     const service = new TripsService(
       prisma as never,
@@ -396,9 +634,11 @@ describe('TripsService automatic optimization search budget', () => {
     ).rejects.toThrow('stop after payload capture');
 
     const extendedPayload = axiosPost.mock.calls[1][1] as {
+      max_time_seconds: number;
       vehicles: Array<{ service_day_index: number }>;
       orders: Array<{ id: string; delivery_window_end_sec: number }>;
     };
+    expect(extendedPayload.max_time_seconds).toBe(100);
     expect(Math.max(...extendedPayload.vehicles.map(vehicle => vehicle.service_day_index))).toBe(13);
     expect(extendedPayload.orders.find(order => order.id === 'order-other')?.delivery_window_end_sec).toBe(14 * 86400);
     expect(extendedPayload.orders.find(order => order.id === 'order-confirmed')?.delivery_window_end_sec).toBe(8 * 3600);

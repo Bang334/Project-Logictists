@@ -174,7 +174,7 @@ export const EditVehicleModal: React.FC<EditVehicleModalProps> = ({
       Promise.all([locationsApi.getAll(), vehiclesApi.getTypes()])
         .then(([locationsResponse, typesResponse]) => {
           setDepots((locationsResponse.data || []).filter(
-            (loc) => loc.type === 'CENTRAL_WAREHOUSE',
+            (loc) => loc.active !== false && loc.type === 'CENTRAL_WAREHOUSE',
           ));
           setVehicleTypes(typesResponse.data || []);
         })
@@ -276,7 +276,7 @@ export const EditVehicleModal: React.FC<EditVehicleModalProps> = ({
         },
       }}
       width={720}
-      destroyOnClose
+      destroyOnHidden
     >
       <Form form={form} layout="vertical" onFinish={handleFinish} style={{ marginTop: 16 }}>
         <Row gutter={[16, 0]}>

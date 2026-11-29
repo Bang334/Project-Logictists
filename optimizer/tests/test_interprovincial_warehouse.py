@@ -97,6 +97,17 @@ def test_manual_schedule_allocates_mandatory_break_before_service():
         {"arrival_sec": 5 * 3600 + 15 * 60, "departure_sec": 5 * 3600 + 16 * 60},
     ]
 
+    with pytest.raises(Exception):
+        schedule_manual(
+            ManualScheduleRequest(
+                travel_sec=[0, 2 * 3600, 0],
+                stops=[ManualScheduleStop(earliest_sec=0, service_sec=60)],
+                latest_end_sec=4 * 3600,
+                initial_daily_driving_sec=9 * 3600,
+                driving_rest_policy=DrivingRestPolicy(),
+            )
+        )
+
 
 def test_manual_validation_rejects_wrong_vehicle_and_unavailable_lift():
     vehicle = VehicleFloor(
@@ -557,6 +568,12 @@ def test_driver_home_province_and_warehouse_scoping() -> None:
     )
     assert is_driver_compatible_with_vehicle(drv_hn_strict, veh_dn) is False
     assert is_driver_compatible_with_vehicle(drv_dn_prov, veh_dn) is True
+    company_vehicle = veh_dn.model_copy(update={"crew_branch_id": "central"})
+    company_driver = drv_dn_prov.model_copy(update={"crew_branch_id": "central"})
+    assert is_driver_compatible_with_vehicle(company_driver, company_vehicle)
+    assert not is_driver_compatible_with_vehicle(
+        company_driver.model_copy(update={"crew_branch_id": "north"}), company_vehicle
+    )
 
     # Strict home location at WH-DN-2 does NOT drive vehicle stationed at WH-DN even in same province
     drv_dn_strict_other = drv_dn_prov.model_copy(update={"strict_home_location": True})
@@ -1244,6 +1261,24 @@ def test_cross_day_vehicle_and_driver_overlap_and_min_inter_trip_rest() -> None:
     assigned = DriverMatcher(req).assign_drivers_to_routes([r0, r1_rested])
     assert len(assigned) == 2
     assert check_cross_day_resource_conflicts(assigned, veh_map, min_inter_trip_rest_sec=28_800) is False
+
+    # A Sunday snapshot must drop the previous week's hours on Monday.
+    sunday = d_day0.model_copy(update={"calendar_week_index": 0, "initial_weekly_driving_sec": 47 * 3600})
+    monday = d_day1.model_copy(update={"calendar_week_index": 1})
+    weekly_request = req.model_copy(update={"drivers": [sunday, monday]})
+    monday_route = r1_rested.model_copy(update={"total_driving_sec": 2 * 3600})
+    sunday_route = r0.model_copy(update={"total_driving_sec": 2 * 3600})
+    assert DriverMatcher(weekly_request).assign_drivers_to_routes([monday_route])
+    with pytest.raises(ValueError):
+        DriverMatcher(weekly_request).assign_drivers_to_routes([sunday_route])
+    driver_slots = {driver.id: driver for driver in weekly_request.drivers}
+    assert not check_cross_day_resource_conflicts(
+        [monday_route], veh_map, max_weekly_driving_sec=48 * 3600, driver_by_id=driver_slots,
+    )
+    assert check_cross_day_resource_conflicts(
+        [sunday_route.model_copy(update={"driver_id": "D-PHYS"})],
+        veh_map, max_weekly_driving_sec=48 * 3600, driver_by_id=driver_slots,
+    )
 
     # Unrested same-driver routes rejected by check_cross_day_resource_conflicts & is_fully_served
     r0_d = r0.model_copy(update={"driver_id": "D-PHYS"})

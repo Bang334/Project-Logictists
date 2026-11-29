@@ -9,6 +9,7 @@ from .interprovincial import (
     ScheduledTimelineResult,
     estimate_driving_rest_lower_bound_sec,
     extract_province_hops,
+    driver_week_index,
     is_driver_compatible_with_vehicle,
     is_order_compatible_with_vehicle_and_warehouses,
     is_rest_policy_enabled,
@@ -49,10 +50,12 @@ from .stacking import (
 from .baseline_calculator import BaselineCostCalculator
 from .hybrid_alns_engine import PackingAwareHybridALNSOptimizer
 from .route_costing import (
+    bind_request_grace_context,
     build_route_cost_breakdown,
     calculate_driver_cost,
     calculate_route_economic_metrics,
     late_delivery_daily_penalty,
+    resolve_order_grace_end_sec,
 )
 from .planning_objective import (
     apply_planning_objective,
@@ -1016,6 +1019,7 @@ class FleetRoutingSolver:
             "Area",
         )
 
+        bind_request_grace_context(self.request)
         pair_penalty = (
             self.request.policy.unassigned_order_penalty_vnd * OBJECTIVE_COST_SCALE
         )
@@ -1085,8 +1089,7 @@ class FleetRoutingSolver:
             if late_penalty_per_second > 0:
                 grace_end_sec = max(
                     0,
-                    order.ordered_at_sec
-                    + self.request.policy.delivery_grace_days * 86_400,
+                    resolve_order_grace_end_sec(order, self.request.policy),
                 )
                 time_dimension.SetCumulVarSoftUpperBound(
                     delivery_index, grace_end_sec, late_penalty_per_second
@@ -2232,8 +2235,8 @@ class FleetRoutingSolver:
             for drv in drivers:
                 phys_d = drv.source_driver_id or drv.id
                 init_sec = int(getattr(drv, "initial_weekly_driving_sec", 0) or 0)
-                if init_sec > weekly_driving_by_key.get((phys_d, 0), 0):
-                    weekly_driving_by_key[(phys_d, 0)] = init_sec
+                key = (phys_d, drv.calendar_week_index or 0)
+                weekly_driving_by_key[key] = max(init_sec, weekly_driving_by_key.get(key, 0))
 
         def driver_cost(route: OptimizedRoute, driver: DriverOption) -> Tuple[int, int, int]:
             return calculate_driver_cost(
@@ -2270,7 +2273,6 @@ class FleetRoutingSolver:
                 r_start = int(route.start_time_sec)
                 r_end = int(route.end_time_sec)
                 r_drive = route_driving_seconds(route)
-                week_idx = service_day_index // 7
 
                 for d_idx, driver in enumerate(day_drivers):
                     if not is_driver_compatible_with_vehicle(driver, vehicle):
@@ -2282,7 +2284,7 @@ class FleetRoutingSolver:
                     ):
                         continue
                     if max_weekly_driving is not None and (
-                        weekly_driving_by_key.get((phys_driver, week_idx), 0) + r_drive
+                        weekly_driving_by_key.get((phys_driver, driver_week_index(driver, service_day_index)), 0) + r_drive
                         > max_weekly_driving
                     ):
                         continue
@@ -2305,7 +2307,7 @@ class FleetRoutingSolver:
                     (int(route.start_time_sec), int(route.end_time_sec))
                 )
                 if max_weekly_driving is not None:
-                    w_key = (phys_driver, service_day_index // 7)
+                    w_key = (phys_driver, driver_week_index(driver, service_day_index))
                     weekly_driving_by_key[w_key] = (
                         weekly_driving_by_key.get(w_key, 0) + route_driving_seconds(route)
                     )
@@ -2674,6 +2676,7 @@ class OrToolsRoutingSolver:
                 DriverOption(
                     id="manual-driver-placeholder",
                     full_name="Điều phối thủ công",
+                    license_class="FC",
                     fixed_salary_monthly_vnd=0,
                     trip_base_pay_vnd=0,
                     per_km_pay_vnd=0,

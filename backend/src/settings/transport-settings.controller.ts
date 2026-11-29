@@ -24,25 +24,31 @@ export class TransportSettingsController {
 
   @Post('work-policies')
   @RequirePermission('settings.manage')
-  createWorkPolicy(@Req() req: AuthRequest, @Body() dto: WorkPolicyInputDto) {
+  async createWorkPolicy(@Req() req: AuthRequest, @Body() dto: WorkPolicyInputDto) {
     assertPermission(req.user, 'settings.manage');
     const data = this.workPolicyData(dto);
-    return this.write(() => this.prisma.workPolicy.create({ data }));
+    const created = await this.write(() => this.prisma.workPolicy.create({ data }));
+    await this.recordAudit(req, 'CREATE_WORK_POLICY', created.id ?? `${data.code}:${data.revision}`, data);
+    return created;
   }
 
   @Put('work-policies/:id')
   @RequirePermission('settings.manage')
-  updateWorkPolicy(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: WorkPolicyInputDto) {
+  async updateWorkPolicy(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: WorkPolicyInputDto) {
     assertPermission(req.user, 'settings.manage');
     const data = this.workPolicyData(dto);
-    return this.write(() => this.prisma.workPolicy.update({ where: { id, jurisdiction: 'VN' }, data }));
+    const updated = await this.write(() => this.prisma.workPolicy.update({ where: { id, jurisdiction: 'VN' }, data }));
+    await this.recordAudit(req, 'UPDATE_WORK_POLICY', id, data);
+    return updated;
   }
 
   @Delete('work-policies/:id')
   @RequirePermission('settings.manage')
-  deleteWorkPolicy(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
+  async deleteWorkPolicy(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
     assertPermission(req.user, 'settings.manage');
-    return this.write(() => this.prisma.workPolicy.delete({ where: { id, jurisdiction: 'VN' } }));
+    const deleted = await this.write(() => this.prisma.workPolicy.delete({ where: { id, jurisdiction: 'VN' } }));
+    await this.recordAudit(req, 'DELETE_WORK_POLICY', id, { id });
+    return deleted;
   }
 
   @Get('toll-corridors')
@@ -54,25 +60,31 @@ export class TransportSettingsController {
 
   @Post('toll-corridors')
   @RequirePermission('settings.manage')
-  createTollCorridor(@Req() req: AuthRequest, @Body() dto: TollCorridorInputDto) {
+  async createTollCorridor(@Req() req: AuthRequest, @Body() dto: TollCorridorInputDto) {
     assertPermission(req.user, 'settings.manage');
     const data = this.tollCorridorData(dto);
-    return this.write(() => this.prisma.tollCorridor.create({ data }));
+    const created = await this.write(() => this.prisma.tollCorridor.create({ data }));
+    await this.recordAudit(req, 'CREATE_TOLL_CORRIDOR', created.id ?? `${data.fromProvinceCode}->${data.toProvinceCode}`, data);
+    return created;
   }
 
   @Put('toll-corridors/:id')
   @RequirePermission('settings.manage')
-  updateTollCorridor(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: TollCorridorInputDto) {
+  async updateTollCorridor(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: TollCorridorInputDto) {
     assertPermission(req.user, 'settings.manage');
     const data = this.tollCorridorData(dto);
-    return this.write(() => this.prisma.tollCorridor.update({ where: { id }, data }));
+    const updated = await this.write(() => this.prisma.tollCorridor.update({ where: { id }, data }));
+    await this.recordAudit(req, 'UPDATE_TOLL_CORRIDOR', id, data);
+    return updated;
   }
 
   @Delete('toll-corridors/:id')
   @RequirePermission('settings.manage')
-  deleteTollCorridor(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
+  async deleteTollCorridor(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
     assertPermission(req.user, 'settings.manage');
-    return this.write(() => this.prisma.tollCorridor.delete({ where: { id } }));
+    const deleted = await this.write(() => this.prisma.tollCorridor.delete({ where: { id } }));
+    await this.recordAudit(req, 'DELETE_TOLL_CORRIDOR', id, { id });
+    return deleted;
   }
 
   private workPolicyData(dto: WorkPolicyInputDto) {
@@ -112,5 +124,24 @@ export class TransportSettingsController {
       }
       throw error;
     }
+  }
+
+  private async recordAudit(
+    req: AuthRequest,
+    action: string,
+    entityId: string,
+    changeSummary: unknown,
+  ) {
+    if (typeof this.prisma.auditLog?.create !== 'function') return;
+    await this.prisma.auditLog.create({
+      data: {
+        entityType: 'TRANSPORT_SETTINGS',
+        entityId,
+        action,
+        performedBy: req.user?.username ?? 'system',
+        ...(req.user?.id ? { actorUserId: req.user.id } : {}),
+        changeSummary: changeSummary as Prisma.InputJsonValue,
+      },
+    });
   }
 }

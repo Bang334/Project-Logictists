@@ -429,6 +429,9 @@ describe('assertFleetOptimizationBatchResult', () => {
     };
 
     expect(() => assertFleetOptimizationBatchResult(batch)).not.toThrow();
+    expect(() => assertFleetOptimizationBatchResult({
+      ...batch, rank_by_objective_first: true,
+    })).not.toThrow();
   });
 
   it('validates Part A weight_balance, max_lateral_imbalance_percent, and placement handling fields', () => {

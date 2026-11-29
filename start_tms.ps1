@@ -12,7 +12,20 @@ Write-Host "====================================================================
 Write-Host ""
 
 $ROOT_DIR = if ($PSScriptRoot) { $PSScriptRoot } else { "e:\Projects\Coursework\Project-Logictists" }
-$PORTS = @(4000, 5173, 8000)
+$optimizerPort = 8000
+$optimizerUrl = $env:OPTIMIZER_URL
+$backendEnv = Join-Path $ROOT_DIR 'backend/.env'
+if (-not $optimizerUrl -and (Test-Path -LiteralPath $backendEnv)) {
+    $optimizerSetting = Select-String -LiteralPath $backendEnv -Pattern '^\s*OPTIMIZER_URL\s*=\s*(.*)$' | Select-Object -First 1
+    if ($optimizerSetting) {
+        $optimizerUrl = $optimizerSetting.Matches[0].Groups[1].Value.Trim().Trim('"', "'")
+    }
+}
+$optimizerEndpoint = $null
+if ($optimizerUrl -and [Uri]::TryCreate($optimizerUrl, [UriKind]::Absolute, [ref]$optimizerEndpoint) -and $optimizerEndpoint.IsLoopback) {
+    $optimizerPort = $optimizerEndpoint.Port
+}
+$PORTS = @(4000, 5173, $optimizerPort)
 
 function Start-TMSRedis {
     docker compose -f "$ROOT_DIR\compose.yaml" up -d redis
@@ -74,7 +87,7 @@ try {
     # ------------------------------------------------------------------------
     # BƯỚC 1: GIẢI PHÓNG CÁC CỔNG MẠNG VÀ TIẾN TRÌNH CŨ
     # ------------------------------------------------------------------------
-    Write-Host "[1/4] Đang kiểm tra và giải phóng các cổng mạng (4000, 5173, 8000)..." -ForegroundColor Cyan
+    Write-Host "[1/4] Đang kiểm tra và giải phóng các cổng mạng (4000, 5173, $optimizerPort)..." -ForegroundColor Cyan
     Stop-TMSPorts
     Start-Sleep -Seconds 1
     Start-TMSRedis
@@ -84,8 +97,8 @@ try {
     # ------------------------------------------------------------------------
     # BƯỚC 2: KHỞI ĐỘNG PYTHON OPTIMIZATION ENGINE (PORT 8000)
     # ------------------------------------------------------------------------
-    Write-Host "[2/4] Khởi động Python Optimization Engine (Port 8000)..." -ForegroundColor Cyan
-    Start-Process powershell.exe -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$optimizerScript`"" -WindowStyle Hidden
+    Write-Host "[2/4] Khởi động Python Optimization Engine (Port $optimizerPort)..." -ForegroundColor Cyan
+    Start-Process powershell.exe -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$optimizerScript`"", "-Port", $optimizerPort -WindowStyle Hidden
 
     # ------------------------------------------------------------------------
     # BƯỚC 3: KHỞI ĐỘNG BACKEND NESTJS (PORT 4000)
@@ -109,7 +122,7 @@ try {
 
     $services = @(
         @{ Name = "Redis Queue";      Port = 6379; Ready = $false },
-        @{ Name = "Python Optimizer"; Port = 8000; Ready = $false },
+        @{ Name = "Python Optimizer"; Port = $optimizerPort; Ready = $false },
         @{ Name = "Backend API";     Port = 4000; Ready = $false },
         @{ Name = "Frontend Web";    Port = 5173; Ready = $false }
     )
@@ -149,7 +162,7 @@ try {
     Write-Host "========================================================================" -ForegroundColor Green
     Write-Host "  - Frontend:   http://localhost:5173" -ForegroundColor White
     Write-Host "  - Backend:    http://localhost:4000" -ForegroundColor White
-    Write-Host "  - Optimizer:  http://localhost:8000" -ForegroundColor White
+    Write-Host "  - Optimizer:  http://localhost:${optimizerPort}" -ForegroundColor White
     Write-Host "========================================================================" -ForegroundColor Green
     Write-Host "Đang tự động mở trình duyệt..." -ForegroundColor Cyan
 

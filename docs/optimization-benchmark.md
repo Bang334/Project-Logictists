@@ -40,6 +40,10 @@ Ca 500 đơn hết thời gian ở cả hai lượt đo. Ca 100 và 200 đơn tr
 
 Đo chẩn đoán ca 500 đơn bằng `cProfile` quanh `benchmark.run_one(500, 20, "hybrid-first", queue)` cho thấy thời gian tích lũy ở tạo nghiệm đầu là 8,94 giây, dựng phản hồi cuối 8,04 giây, kiểm định không gian 7,42 giây và tính đối chứng giao riêng 5,06 giây. Các hàm có quan hệ gọi lồng nhau nên các mốc này có thể trùng. Lượt gắn profiler mất 33,08 giây và trả `NO_COMPLETE_PLAN`, có chi phí đo riêng. Các mốc chỉ dùng để chọn điểm kiểm tra tiếp theo. Cần xác nhận trên dữ liệu vận hành trước khi chọn phương án chia cụm.
 
+### Kiểm tra lại 500 đơn ngày 29/11/2026
+
+Chạy `benchmark.py --mode hybrid-first --sizes 500 --time-limit 48 --wall-timeout 95` với Python 3.12.3 và OR-Tools 9.15.6755 trên cùng bộ sinh ma trận tổng hợp. Lượt chạy mất 54,461 giây, trả `NO_COMPLETE_PLAN`. SHA-256 payload là `ecb477a47971f89f34d1f4cf37e4c959448073a8277d8a43c84df805af8082dc`. Kết quả chưa xác nhận năng lực điều phối 500 đơn trong ngân sách 48 giây.
+
 ## Baseline OR-Tools ngày 03/10/2026
 
 Lệnh đã chạy trên máy phát triển Windows/Python 3.8:

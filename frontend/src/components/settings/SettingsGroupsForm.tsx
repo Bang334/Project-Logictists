@@ -443,7 +443,7 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
               ] as const).map(([field, label]) => (
                 <InputNumber key={field} aria-label={label} placeholder={label} addonAfter="%"
                   min={0.01} max={100} precision={2} value={displayedOptimization[field] ?? null}
-                  disabled={!isOptimizationEditable || !displayedOptimization.enforceWeightBalance}
+                  disabled={!isOptimizationEditable || (!displayedOptimization.enforceWeightBalance && (displayedOptimization.weightBalancePenaltyVndPerPercent ?? 0) <= 0)}
                   onChange={(value) => onChangeDraft(prev => ({
                     ...prev, optimization: { ...prev.optimization, [field]: value },
                   }))}

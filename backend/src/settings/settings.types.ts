@@ -125,7 +125,7 @@ export const COMPANY_SETTING_DEFAULTS: {
     cargoHoldingCostVndPerTonHour: 0,
     workStartTime: '08:00',
     workEndTime: '17:00',
-    deliveryGraceDays: 2,
+    deliveryGraceDays: 3,
     lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.NONE,
     lateDeliveryPenaltyValue: 0,
   },

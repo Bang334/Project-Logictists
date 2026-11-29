@@ -12,7 +12,7 @@ import copy
 import math
 import random
 import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .baseline_calculator import BaselineCostCalculator
 from .driver_matcher import DriverMatcher
@@ -56,6 +56,7 @@ from .models import (
 from .planning_objective import calendar_salary_for_span, operational_late_penalty_for_stops
 from .packing_rules import calculate_route_weight_balance_penalty_vnd, resolve_can_rotate
 from .route_costing import (
+    bind_request_grace_context,
     calculate_driver_cost,
     calculate_late_delivery_penalty,
     calculate_route_economic_metrics,
@@ -213,6 +214,9 @@ class ALNSFleetOptimizer:
         if should_split_orders:
             request, _ = split_infeasible_orders_across_fleet(request)
         self.request = request
+        bind_request_grace_context(self.objective_request)
+        if self.request is not self.objective_request:
+            bind_request_grace_context(self.request)
         self.vehicles = request.vehicles
         self.drivers = request.drivers
         self.orders = request.orders
@@ -443,6 +447,87 @@ class ALNSFleetOptimizer:
             for driver in self.drivers
         )
 
+    def _compat_day_driver_data(self):
+        sig = (len(self.drivers), len(self.vehicles), id(is_driver_compatible_with_vehicle))
+        if getattr(self, "_driver_compat_cache_sig", None) == sig:
+            return self._day_drivers_count_map, self._compat_day_driver_pos_by_v_idx
+        drivers_by_day: Dict[int, List] = {}
+        for driver in self.drivers:
+            drivers_by_day.setdefault(getattr(driver, "service_day_index", 0), []).append(driver)
+        self._day_drivers_count_map = {day: len(ds) for day, ds in drivers_by_day.items()}
+        self._compat_day_driver_pos_by_v_idx = [
+            tuple(
+                d_idx
+                for d_idx, driver in enumerate(drivers_by_day.get(v.service_day_index, ()))
+                if is_driver_compatible_with_vehicle(driver, v)
+            )
+            for v in self.vehicles
+        ]
+        self._driver_compat_cache_sig = sig
+        return self._day_drivers_count_map, self._compat_day_driver_pos_by_v_idx
+
+    def _vehicle_indices_coverable_by_drivers(
+        self,
+        day_index: int,
+        vehicle_indices: Sequence[int],
+    ) -> bool:
+        """Verify 1-to-1 driver cover for all active routes on a service day."""
+        unique_v_indices = list(dict.fromkeys(vehicle_indices))
+        if not unique_v_indices:
+            return True
+        if len(unique_v_indices) == 1:
+            return self._vehicle_has_compatible_driver(self.vehicles[unique_v_indices[0]])
+        day_driver_counts, compat_by_v = self._compat_day_driver_data()
+        n_day_drivers = day_driver_counts.get(day_index, 0)
+        if n_day_drivers < len(unique_v_indices):
+            return False
+        adj: List[Tuple[int, ...]] = []
+        for v_idx in unique_v_indices:
+            compat = compat_by_v[v_idx]
+            if not compat:
+                return False
+            adj.append(compat)
+        if all(len(c) >= len(unique_v_indices) for c in adj):
+            return True
+        order = sorted(range(len(unique_v_indices)), key=lambda i: len(adj[i]))
+        driver_owner = [-1] * n_day_drivers
+
+        def augment(pos: int, visited: Set[int]) -> bool:
+            for d_idx in adj[pos]:
+                if d_idx in visited:
+                    continue
+                visited.add(d_idx)
+                prev = driver_owner[d_idx]
+                if prev == -1 or augment(prev, visited):
+                    driver_owner[d_idx] = pos
+                    return True
+            return False
+
+        return all(augment(pos, set()) for pos in order)
+
+    def _can_activate_vehicle(
+        self,
+        routes_stops: Sequence[Sequence[ScheduledStop]],
+        candidate_v_idx: int,
+        vacated_v_indices: Optional[Set[int]] = None,
+    ) -> bool:
+        """Check single-driver compatibility and same-day fleet driver cover."""
+        candidate_v = self.vehicles[candidate_v_idx]
+        if not self._vehicle_has_compatible_driver(candidate_v):
+            return False
+        day_index = candidate_v.service_day_index
+        vacated = vacated_v_indices or set()
+        day_active = [
+            idx
+            for idx, route in enumerate(routes_stops)
+            if route
+            and idx not in vacated
+            and self.vehicles[idx].service_day_index == day_index
+        ]
+        if candidate_v_idx not in day_active:
+            day_active.append(candidate_v_idx)
+        return self._vehicle_indices_coverable_by_drivers(day_index, day_active)
+
     def _can_insert_order(
         self,
         v_idx: int,
@@ -616,6 +701,8 @@ class ALNSFleetOptimizer:
                         )
                         >= max_routes
                     ):
+                        continue
+                    if not self._can_activate_vehicle(routes_stops, v_idx):
                         continue
                     v_type = (
                         v.payload_limit_kg,
@@ -1521,6 +1608,16 @@ class ALNSFleetOptimizer:
                     >= max_routes
                 ):
                     continue
+                if not self._vehicle_indices_coverable_by_drivers(
+                    v.service_day_index,
+                    [
+                        idx
+                        for idx in used_v_indices
+                        if self.vehicles[idx].service_day_index == v.service_day_index
+                    ]
+                    + [empty_v_idx],
+                ):
+                    continue
                 current_salvaged_stops: List[ScheduledStop] = []
                 validated_schedule = None
                 consecutive_failures = 0
@@ -1714,7 +1811,37 @@ class ALNSFleetOptimizer:
 
         # 4. Optimal Driver Assignment (Hungarian Algorithm < 1ms)
         driver_matcher = DriverMatcher(self.request)
-        optimized_routes = driver_matcher.assign_drivers_to_routes(optimized_routes)
+        try:
+            optimized_routes = driver_matcher.assign_drivers_to_routes(optimized_routes)
+        except ValueError as err:
+            diagnostics.append(f"Thu hồi tuyến vượt giới hạn tài xế hợp lệ: {err}")
+            remaining_routes = list(optimized_routes)
+            while remaining_routes:
+                drop_idx = min(
+                    range(len(remaining_routes)),
+                    key=lambda idx: (
+                        len({
+                            stop.allocation_id or stop.order_id
+                            for stop in remaining_routes[idx].stops
+                            if stop.stop_type == "PICKUP"
+                        }),
+                        -remaining_routes[idx].cost.total_cost_vnd,
+                    ),
+                )
+                dropped = remaining_routes.pop(drop_idx)
+                for st in dropped.stops:
+                    if st.stop_type == "PICKUP":
+                        oid = st.allocation_id or st.order_id
+                        if oid and oid not in final_unassigned_ids:
+                            final_unassigned_ids.append(oid)
+                try:
+                    remaining_routes = driver_matcher.assign_drivers_to_routes(remaining_routes)
+                    break
+                except ValueError:
+                    continue
+            optimized_routes = remaining_routes
+            total_dist_km = sum(r.total_distance_km for r in optimized_routes)
+            total_dur_min = sum(r.total_duration_minutes for r in optimized_routes)
 
         for r in optimized_routes:
             if r.cost:

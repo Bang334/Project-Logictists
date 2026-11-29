@@ -690,7 +690,10 @@ def _candidate_lexicographic_key(
 def _candidate_selection_key(
     item: Tuple[SearchStrategy, FleetOptimizationResponse, int], compare_horizons: bool,
 ) -> Tuple[int, ...]:
-    return ((item[2],) if compare_horizons else ()) + _candidate_lexicographic_key(item)
+    grouping, routes, objective, operating, vehicles = _candidate_lexicographic_key(item)
+    if compare_horizons:
+        return grouping, objective, operating, routes, vehicles
+    return grouping, routes, objective, operating, vehicles
 
 
 def is_fully_served(
@@ -955,7 +958,11 @@ class MultiStartFleetOptimizer:
 
     def _direct_benchmark(self) -> Tuple[BaselineCostCalculator, BenchmarkMetric]:
         nodes = FleetRoutingSolver(self.objective_request, should_split_orders=False).nodes
-        budget = min(60.0, max(DIRECT_BENCHMARK_BUDGET_SECONDS, len(self.objective_request.orders) * 0.4))
+        order_count = len(self.objective_request.orders)
+        floor_sec = DIRECT_BENCHMARK_BUDGET_SECONDS if order_count >= 50 else max(6.0, order_count * 0.4)
+        scaled_sec = max(floor_sec, order_count * 0.25)
+        max_cap = max(60.0, min(90.0, float(self.objective_request.max_time_seconds or 120) * 0.38))
+        budget = min(max_cap, scaled_sec)
         calculator = BaselineCostCalculator(
             self.objective_request,
             nodes,

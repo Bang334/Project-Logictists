@@ -5,7 +5,7 @@ import { isUUID } from 'class-validator';
 import { Server, Socket } from 'socket.io';
 import { AuthService } from '../auth/auth.service';
 import { ResourceAccess } from '../auth/resource-access.service';
-import { hasPermission, Principal } from '../auth/access';
+import { hasCompanyPermission, hasPermission, Principal } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 
@@ -131,9 +131,12 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
   async emitOptimizationJobUpdate(branchId: string, payload: { jobId: string; status: string }) {
     if (!this.server) return;
     for (const client of this.server.sockets.sockets.values()) {
-      if (!client.rooms.has(`branch:${branchId}`)) continue;
+      if (branchId !== 'ALL' && !client.rooms.has(`branch:${branchId}`)) continue;
       try { await this.emitAuthorized(client, async user => {
-        if (hasPermission(user, 'trips.plan', branchId)) client.emit('optimization:job-updated', { eventId: randomUUID(), occurredAt: new Date().toISOString(), ...payload });
+        const allowed = branchId === 'ALL'
+          ? hasCompanyPermission(user, 'trips.plan')
+          : hasPermission(user, 'trips.plan', branchId);
+        if (allowed) client.emit('optimization:job-updated', { eventId: randomUUID(), occurredAt: new Date().toISOString(), ...payload });
       }); } catch { client.disconnect(true); }
     }
   }

@@ -118,8 +118,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   const { message } = AntdApp.useApp();
   const { user, can, branchId, setBranchId, scopeVersion } = useAuth();
   const [branches, setBranches] = useState<Branch[]>([]);
-  const selectedBranchId = branchId;
-  const setSelectedBranchId = setBranchId;
+  const canOptimizeCompany = Boolean(user?.grants.some(grant =>
+    grant.role === 'ADMIN' && grant.scopeType === 'COMPANY' && grant.branchId === null
+    && grant.permissions.includes('trips.plan'),
+  ));
+  const selectedBranchId = branchId ?? (canOptimizeCompany ? 'ALL' : undefined);
+  const companyWide = selectedBranchId === 'ALL';
+  const [resultBranchId, setResultBranchId] = useState('ALL');
   const [loadingBranches, setLoadingBranches] = useState(true);
   const [counts, setCounts] = useState({ orders: 0, vehicles: 0, drivers: 0, packages: 0 });
   const [availableOrders, setAvailableOrders] = useState<Order[]>([]);
@@ -250,6 +255,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   );
 
   const loadCounts = useCallback(async (branchId: string, isCurrent: () => boolean) => {
+    const scope = branchId === 'ALL' ? undefined : branchId;
     const request = ++countRequest.current;
     const current = () => request === countRequest.current && isCurrent();
     setLoadingCounts({ orders: true, vehicles: true, drivers: true });
@@ -267,16 +273,16 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
       }
     }
     await Promise.all([
-      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId), rows => {
+      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(scope), rows => {
         setAvailableOrders(rows);
         setCounts(previous => ({ ...previous, orders: rows.length,
           packages: rows.reduce((sum, order) => sum + order.totalPackages, 0) }));
       }),
-      load('vehicles', 'danh sách xe', vehiclesApi.getAvailable(branchId), rows => {
+      load('vehicles', 'danh sách xe', vehiclesApi.getAvailable(scope), rows => {
         setAvailableVehicles(rows);
         setCounts(previous => ({ ...previous, vehicles: rows.length }));
       }),
-      load('drivers', 'danh sách tài xế', driversApi.getAvailable(branchId), rows => {
+      load('drivers', 'danh sách tài xế', driversApi.getAvailable(scope), rows => {
         setAvailableDrivers(rows);
         setCounts(previous => ({ ...previous, drivers: rows.length }));
       }),
@@ -309,7 +315,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     if (!settingsApi?.getEffective) return;
     let active = true;
     settingsApi
-      .getEffective(selectedBranchId)
+      .getEffective(companyWide ? undefined : selectedBranchId)
       .then((response) => {
         if (!active) return;
         setEffectiveSettings(response.data);
@@ -320,7 +326,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     return () => {
       active = false;
     };
-  }, [selectedBranchId, scopeVersion]);
+  }, [selectedBranchId, companyWide, scopeVersion]);
 
   useEffect(() => {
     if (!selectedBranchId || !zonesApi?.list) {
@@ -329,7 +335,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     }
     let active = true;
     zonesApi
-      .list(selectedBranchId)
+      .list(companyWide ? undefined : selectedBranchId)
       .then((res) => {
         if (active) setRestrictedZones((res.data || []).filter((z) => z.active));
       })
@@ -339,7 +345,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     return () => {
       active = false;
     };
-  }, [selectedBranchId, scopeVersion]);
+  }, [selectedBranchId, companyWide, scopeVersion]);
 
   useEffect(() => {
     if (!selectedBranchId) {
@@ -523,7 +529,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
       const payload: RunAutomaticOptimizationPayloadUI = {
         idempotencyKey:
           optimizationIdempotencyKeyRef.current ?? crypto.randomUUID(),
-        branchId: selectedBranchId,
+        ...(companyWide ? { companyWide: true } : { branchId: selectedBranchId }),
         scheduleMode,
         customStartTime:
           scheduleMode === 'CURRENT_TIME' && useCustomTime && customStartTime
@@ -651,7 +657,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     setAvailableDrivers([]);
 
     // Cập nhật chi nhánh (sẽ kích hoạt useEffect bên trên 1 lần duy nhất)
-    setSelectedBranchId(branchId);
+    setResultBranchId('ALL');
+    optimizationIdempotencyKeyRef.current = null;
+    setBranchId(branchId === 'ALL' ? undefined : branchId);
     saveLastSelectedBranch(branchId);
   };
 
@@ -900,14 +908,16 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
       .add(route.start_time_sec, 'second')
       .format('DD/MM/YYYY HH:mm');
 
-  // Lọc danh sách tuyến hiển thị trên bản đồ (xem tất cả hoặc xem riêng 1 xe)
-  const activeRoutesForMap = useMemo(() => {
-    if (!result) return [];
-    if (selectedVehicleForMap === 'ALL') {
-      return result.routes;
-    }
-    return result.routes.filter((route) => getRouteKey(route) === selectedVehicleForMap);
-  }, [result, selectedVehicleForMap]);
+  const visibleRoutes = useMemo(() => {
+    const routes = result?.routes ?? [];
+    return companyWide && pageMode === 'BRANCH' && !showingDirect && resultBranchId !== 'ALL'
+      ? routes.filter(route => route.managing_branch_id === resultBranchId)
+      : routes;
+  }, [result, companyWide, pageMode, showingDirect, resultBranchId]);
+  const activeRoutesForMap = useMemo(() => selectedVehicleForMap === 'ALL'
+    ? visibleRoutes
+    : visibleRoutes.filter(route => getRouteKey(route) === selectedVehicleForMap),
+  [visibleRoutes, selectedVehicleForMap]);
 
   const selectedRouteInfo = useMemo(() => {
     if (!result || selectedVehicleForMap === 'ALL') return null;
@@ -2659,7 +2669,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               label: (
                 <Space size={8} style={{ padding: '4px 8px' }}>
                   <BankOutlined style={{ fontSize: 16 }} />
-                  <span style={{ fontWeight: 600 }}>Vận hành thực tế (Theo chi nhánh)</span>
+                  <span style={{ fontWeight: 600 }}>Vận hành thực tế</span>
                 </Space>
               ),
             },
@@ -2703,22 +2713,22 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         <div className="dispatch-header-filters">
           <div>
             <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
-              Chi nhánh điều phối
+              Phạm vi tối ưu
             </Text>
             <Select
               aria-label="Chọn chi nhánh điều phối tự động"
               value={selectedBranchId}
               loading={loadingBranches}
               disabled={loadingBranches || starting || applying}
-              placeholder="Chọn chi nhánh"
+              placeholder="Chọn phạm vi tối ưu"
               showSearch
               optionFilterProp="label"
               style={{ minWidth: 300 }}
               onChange={changeBranch}
-              options={branches.map((branch) => ({
-                value: branch.id,
-                label: `${branch.code} · ${branch.name}`,
-              }))}
+              options={[
+                ...(canOptimizeCompany ? [{ value: 'ALL', label: 'Toàn công ty' }] : []),
+                ...branches.map(branch => ({ value: branch.id, label: `${branch.code} · ${branch.name}` })),
+              ]}
             />
           </div>
           <div>
@@ -2825,7 +2835,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               borderRadius: 8,
             }}
           >
-            {canceling ? 'Đang hủy lượt tối ưu…' : 'Tối ưu toàn bộ'}
+            {canceling ? 'Đang hủy lượt tối ưu…' : companyWide ? 'Tối ưu toàn công ty' : 'Tối ưu toàn bộ'}
           </Button>
           <Button
             size="large"
@@ -2849,7 +2859,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 ? (appliedTripCount !== null ? `Đã áp dụng ${appliedTripCount} chuyến` : 'Đã áp dụng phương án')
                 : `Áp dụng phương án #${selectedCandidateNumber}`}
           </Button>
-          {pageMode === 'BRANCH' && selectedBranchId && <DispatcherDeliveryPlanning
+          {pageMode === 'BRANCH' && selectedBranchId && !companyWide && <DispatcherDeliveryPlanning
             key={selectedBranchId}
             branchId={selectedBranchId}
             jobId={optimization?.id}
@@ -3011,7 +3021,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         <Col xs={12} sm={12} lg={6}>
           <Card
             loading={loadingCounts.orders}
-            bordered={false}
+            variant="borderless"
             style={{
               borderRadius: 12,
               background: 'linear-gradient(135deg, #ffffff 0%, #f0f7ff 100%)',
@@ -3062,7 +3072,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         <Col xs={12} sm={12} lg={6}>
           <Card
             loading={loadingCounts.orders}
-            bordered={false}
+            variant="borderless"
             style={{
               borderRadius: 12,
               background: 'linear-gradient(135deg, #ffffff 0%, #faf5ff 100%)',
@@ -3113,7 +3123,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         <Col xs={12} sm={12} lg={6}>
           <Card
             loading={loadingCounts.vehicles}
-            bordered={false}
+            variant="borderless"
             style={{
               borderRadius: 12,
               background: 'linear-gradient(135deg, #ffffff 0%, #f0fdf4 100%)',
@@ -3164,7 +3174,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         <Col xs={12} sm={12} lg={6}>
           <Card
             loading={loadingCounts.drivers}
-            bordered={false}
+            variant="borderless"
             style={{
               borderRadius: 12,
               background: 'linear-gradient(135deg, #ffffff 0%, #fffbeb 100%)',
@@ -3231,7 +3241,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           )}
           {optimization && (optimization.candidates.length > 0 || directCandidate) && (
             <Card
-              title="So sánh phương án điều phối"
+              title={optimization.candidates.length === 1 && !directCandidate ? 'Phương án điều phối' : 'So sánh phương án điều phối'}
               extra={
                 pageMode === 'BRANCH' && optimization.candidates.length > 0 && <Button
                   icon={<ExportOutlined />}
@@ -3243,7 +3253,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               }
               className="dispatch-candidate-card"
             >
-              {optimization.candidates.some((c) => c.unassignedOrderCount > 0) ? (
+              {optimization.candidates.length > 0 && optimization.candidates.every((c) => c.unassignedOrderCount > 0) ? (
                 <Alert
                   type="warning"
                   showIcon
@@ -3255,7 +3265,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 <Alert
                   type="success"
                   showIcon
-                  message={`Đủ 100% đơn · ${optimization.candidates.length} phương án`}
+                  message={`Đủ 100% đơn · ${optimization.candidates.filter(c => c.unassignedOrderCount === 0).length} phương án`}
+                  description={optimization.candidates.length === 1
+                    ? 'Lần chạy này tìm được một phương án giao đủ đơn. Bộ tối ưu trả về tối đa ba phương án có lộ trình khác nhau.'
+                    : undefined}
                   style={{ marginBottom: 12 }}
                 />
               )}
@@ -3283,7 +3296,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                     width: 96,
                     render: (value: number) =>
                       value === DIRECT_COMPARISON ? <Tag color="blue">Đối chuẩn</Tag>
-                        : value === 1 ? <Tag color="green">#1 tốt nhất</Tag> : `#${value}`,
+                        : value === 1 && optimization.candidates.length > 1 ? <Tag color="green">#1 tốt nhất</Tag> : `#${value}`,
                   },
                   {
                     title: 'Chiến lược tìm kiếm',
@@ -3327,6 +3340,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   },
                   {
                     title: 'Chênh với #1',
+                    hidden: optimization.candidates.length <= 1 && !directCandidate,
                     render: (_, candidate) => {
                       if (candidate.unassignedOrderCount > 0 || !optimization.candidates[0] || optimization.candidates[0].unassignedOrderCount > 0) {
                         return <Text type="secondary">—</Text>;
@@ -3360,7 +3374,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                             <Tag>Không ghép đơn</Tag>
                           ) : extraTrips === 0 ? (
                             <Tag color="cyan" style={{ margin: 0 }}>
-                              Gom 1 chuyến/đơn
+                              Mỗi đơn đi trọn một chuyến
                             </Tag>
                           ) : (
                             <Tooltip
@@ -3453,6 +3467,23 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 className="card-elevation"
               >
                 <div className="automatic-map-toolbar">
+                  {companyWide && pageMode === 'BRANCH' && !showingDirect && (
+                    <div className="automatic-map-filter">
+                      <Text strong>Chi nhánh</Text>
+                      <Select
+                        aria-label="Lọc theo chi nhánh quản lý"
+                        value={resultBranchId}
+                        onChange={value => {
+                          setResultBranchId(value);
+                          selectMapRoute('ALL');
+                        }}
+                        options={[
+                          { value: 'ALL', label: 'Mọi chi nhánh' },
+                          ...branches.map(branch => ({ value: branch.id, label: branch.name })),
+                        ]}
+                      />
+                    </div>
+                  )}
                   <div className="automatic-map-filter">
                     <Text strong>Tuyến xe</Text>
                     <Select
@@ -3464,16 +3495,16 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                       options={[
                         {
                           value: 'ALL',
-                          label: `Tất cả các xe (${result.routes.length})`,
+                          label: `Tất cả các xe (${visibleRoutes.length})`,
                         },
-                        ...result.routes.map((route, index) => ({
+                        ...visibleRoutes.map((route) => ({
                           value: getRouteKey(route),
                           label: (
                             <span>
                               <span
                                 className="route-color-dot"
                                 style={{
-                                  backgroundColor: MAP_ROUTE_COLORS[index % MAP_ROUTE_COLORS.length],
+                                  backgroundColor: MAP_ROUTE_COLORS[result.routes.indexOf(route) % MAP_ROUTE_COLORS.length],
                                 }}
                                 aria-hidden="true"
                               />
@@ -3619,7 +3650,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 key={JSON.stringify([activeOptimizationJobId, selectedCandidateNumber, showingDirect, currentActiveRoute.route_id])}
                 route={currentActiveRoute}
                 vehicle={availableVehicles.find(vehicle => vehicle.id === currentActiveRoute.vehicle_id)}
-                allRoutes={result.routes}
+                allRoutes={visibleRoutes}
                 onSelectRoute={(routeKey) => selectMapRoute(routeKey)}
                 vehicleDimensions={{
                   lengthCm: currentActiveRoute.vehicle_length_cm || 0,
@@ -3653,7 +3684,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             </Col>
           </Row>
 
-          {result.routes.length === 0 ? (
+          {visibleRoutes.length === 0 ? (
             <Card
               style={{
                 marginTop: 16,
@@ -3668,7 +3699,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   <div style={{ maxWidth: 680, margin: '0 auto', textAlign: 'left' }}>
                     <Title level={5} style={{ color: '#c2410c', textAlign: 'center', marginBottom: 12 }}>
                       <ClockCircleOutlined style={{ marginRight: 8 }} />
-                      0 tuyến đường · {result.unassigned_orders.length} đơn chưa thể xếp
+                      {resultBranchId !== 'ALL' && result.routes.length > 0
+                        ? 'Không có tuyến thuộc chi nhánh đang chọn'
+                        : `0 tuyến đường · ${result.unassigned_orders.length} đơn chưa thể xếp`}
                     </Title>
 
                     {result.diagnostics.length > 0 && (
@@ -3698,12 +3731,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             </Card>
           ) : (
             <Collapse
-              items={result.routes.map((route) => ({
+              items={visibleRoutes.map((route) => ({
                 key: getRouteKey(route),
                 label: `Ngày ${route.service_day_index + 1} · ${route.plate_number} · ${route.driver_name} (Hạng ${route.driver_license_class || 'C'}) · ${currency.format(route.cost?.total_cost_vnd || 0)}`,
                 children: <RouteDetails route={route} render={renderRoute} />,
               }))}
-              defaultActiveKey={result.routes[0] ? [getRouteKey(result.routes[0])] : []}
+              defaultActiveKey={visibleRoutes[0] ? [getRouteKey(visibleRoutes[0])] : []}
             />
           )}
 

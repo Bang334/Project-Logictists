@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mapboxMocks = vi.hoisted(() => {
-  const mapInstances: Array<{ removed: boolean }> = [];
+  const mapInstances: MockMap[] = [];
   const markerInstances: Array<{
     element?: HTMLElement;
     addedMap?: object;
@@ -27,11 +27,12 @@ const mapboxMocks = vi.hoisted(() => {
     sources = new globalThis.Map<string, { setData: ReturnType<typeof vi.fn> }>();
     layers = new Set<string>();
     layerListeners = new globalThis.Map<string, (event: unknown) => void>();
+    errorListener?: (event: { error?: Error }) => void;
     canvas = { style: { cursor: '' } };
     removed = false;
     zoom = 11;
     zooming = false;
-    zoomStart?: (event: { originalEvent?: Event }) => void;
+    zoomStart?: (event: { originalEvent?: Event; error?: Error }) => void;
     easeTo = vi.fn(({ zoom }: { zoom: number }) => { this.zoom = zoom; });
     jumpTo = vi.fn(({ zoom }: { center: [number, number]; zoom?: number }) => { this.zoom = zoom ?? this.zoom; });
 
@@ -47,18 +48,19 @@ const mapboxMocks = vi.hoisted(() => {
     getCanvas() { return this.canvas; }
     on(
       event: string,
-      layerOrCallback: string | ((event: { originalEvent?: Event }) => void),
+      layerOrCallback: string | ((event: { originalEvent?: Event; error?: Error }) => void),
       callback?: (event: unknown) => void,
     ) {
       if (typeof layerOrCallback === 'function') {
         if (event === 'zoomstart') this.zoomStart = layerOrCallback;
+        if (event === 'error') this.errorListener = layerOrCallback;
       } else if (typeof callback === 'function') {
         this.layerListeners.set(`${event}:${layerOrCallback}`, callback);
       }
     }
     off(
       event?: string,
-      layerOrCallback?: string | ((event: { originalEvent?: Event }) => void),
+      layerOrCallback?: string | ((event: { originalEvent?: Event; error?: Error }) => void),
     ) {
       if (event && typeof layerOrCallback === 'string') {
         this.layerListeners.delete(`${event}:${layerOrCallback}`);
@@ -212,6 +214,14 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
+  });
+
+  it('shows the token error when Mapbox rejects map access', () => {
+    const { getByRole } = render(<MapboxMap />);
+    const [map] = mapboxMocks.mapInstances;
+    const error = Object.assign(new Error('Unauthorized'), { status: 401 });
+    act(() => map.errorListener?.({ error }));
+    expect(getByRole('alert')).toHaveTextContent('Mapbox từ chối token của bản đồ.');
   });
 
   it('attaches a visible truck marker to the replacement map after changing route', () => {

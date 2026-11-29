@@ -88,7 +88,7 @@ export default function AccountsPage() {
           <Button danger disabled={!!locking} loading={locking === a.id}>Khóa</Button>
         </Popconfirm> },
       ]} />
-    <Modal title="Tạo tài khoản DISPATCHER" open={open} destroyOnClose maskClosable={!saving} closable={!saving} onCancel={() => { if (!saving) { setOpen(false); form.resetFields(); } }} footer={null}>
+    <Modal title="Tạo tài khoản DISPATCHER" open={open} destroyOnHidden maskClosable={!saving} closable={!saving} onCancel={() => { if (!saving) { setOpen(false); form.resetFields(); } }} footer={null}>
       {formError && <Alert type="error" showIcon message={formError} style={{ marginBottom: 16 }} />}
       <Form form={form} layout="vertical" onFinish={create} disabled={saving} requiredMark>
         <Form.Item name="username" label="Username" rules={[{ required: true, whitespace: true, message: 'Nhập username' }, { max: 100, message: 'Username tối đa 100 ký tự' }]}><Input autoComplete="off" /></Form.Item>

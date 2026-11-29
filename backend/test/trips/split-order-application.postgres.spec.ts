@@ -11,13 +11,15 @@ import { TripsService } from '../../src/trips/trips.service';
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const describePostgres = testDatabaseUrl ? describe : describe.skip;
 
-describePostgres('Split-order application concurrency (PostgreSQL)', () => {
+describePostgres.each([false, true])('Split-order application (company-wide: %s)', (companyWide) => {
   let prisma: PrismaService;
   let service: TripsService;
   const suffix = randomUUID();
   const secret = `integration-secret-${suffix}`;
   const ids = {
     branch: randomUUID(),
+    otherBranch: randomUUID(),
+    actor: randomUUID(),
     customer: randomUUID(),
     order: randomUUID(),
     item: randomUUID(),
@@ -54,6 +56,16 @@ describePostgres('Split-order application concurrency (PostgreSQL)', () => {
         longitude: 109,
       },
     });
+    if (companyWide) {
+      await prisma.branch.create({ data: {
+        id: ids.otherBranch, code: `IT-OTHER-${suffix}`, name: 'Second integration branch',
+        address: 'Integration test only', latitude: 13, longitude: 109,
+      } });
+      await prisma.user.create({ data: {
+        id: ids.actor, username: `it-admin-${suffix}`, password: 'test-only', fullName: 'Test admin',
+        branchId: ids.branch,
+      } });
+    }
     await prisma.customer.create({
       data: {
         id: ids.customer,
@@ -80,7 +92,7 @@ describePostgres('Split-order application concurrency (PostgreSQL)', () => {
         plateNumber: `IT-${suffix.slice(0, 6)}-${index + 1}`,
         model: 'Integration truck',
         vehicleTypeId: ids.vehicleType,
-        homeBranchId: ids.branch,
+        homeBranchId: companyWide && index === 1 ? ids.otherBranch : ids.branch,
       })),
     });
     await prisma.driver.createMany({
@@ -92,7 +104,7 @@ describePostgres('Split-order application concurrency (PostgreSQL)', () => {
         licenseNumber: `LIC-${suffix}-${index}`,
         licenseClass: 'C',
         licenseExpiry: new Date('2035-01-01T00:00:00.000Z'),
-        homeBranchId: ids.branch,
+        homeBranchId: companyWide && index === 1 ? ids.otherBranch : ids.branch,
       })),
     });
     await prisma.order.create({
@@ -100,7 +112,7 @@ describePostgres('Split-order application concurrency (PostgreSQL)', () => {
         id: ids.order,
         orderNumber: `ORD-${suffix}`,
         customerId: ids.customer,
-        branchId: ids.branch,
+        branchId: companyWide ? ids.otherBranch : ids.branch,
         status: 'CONFIRMED', packageDataStatus: 'COMPLETE',
         totalPackages: 2,
         totalWeightKg: 1200,
@@ -168,7 +180,7 @@ describePostgres('Split-order application concurrency (PostgreSQL)', () => {
   afterAll(async () => {
     if (!prisma) return;
     const trips = await prisma.trip.findMany({
-      where: { managingBranchId: ids.branch },
+      where: { managingBranchId: { in: [ids.branch, ids.otherBranch] } },
       select: { id: true },
     });
     const tripIds = trips.map((trip) => trip.id);
@@ -187,11 +199,13 @@ describePostgres('Split-order application concurrency (PostgreSQL)', () => {
     await prisma.trip.deleteMany({ where: { id: { in: tripIds } } });
     await prisma.package.deleteMany({ where: { orderId: ids.order } });
     await prisma.order.deleteMany({ where: { id: ids.order } });
-    await prisma.driver.deleteMany({ where: { homeBranchId: ids.branch } });
-    await prisma.vehicle.deleteMany({ where: { homeBranchId: ids.branch } });
+    await prisma.driver.deleteMany({ where: { homeBranchId: { in: [ids.branch, ids.otherBranch] } } });
+    await prisma.vehicle.deleteMany({ where: { homeBranchId: { in: [ids.branch, ids.otherBranch] } } });
     await prisma.vehicleType.deleteMany({ where: { id: ids.vehicleType } });
     await prisma.customer.deleteMany({ where: { id: ids.customer } });
-    await prisma.branch.deleteMany({ where: { id: ids.branch } });
+    await prisma.optimizationJob.deleteMany({ where: { createdById: ids.actor } });
+    await prisma.user.deleteMany({ where: { id: ids.actor } });
+    await prisma.branch.deleteMany({ where: { id: { in: [ids.branch, ids.otherBranch] } } });
     await prisma.$disconnect();
     delete process.env.OPTIMIZATION_PROPOSAL_SECRET;
   });
@@ -333,6 +347,7 @@ describePostgres('Split-order application concurrency (PostgreSQL)', () => {
     const routes = [route(0), route(1)];
     const proposal = {
       branchId: ids.branch,
+      ...(companyWide ? { companyWide: true } : {}),
       planningEpochIso: new Date(Date.now() + 60_000).toISOString(),
       expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
       resources: {
@@ -362,13 +377,26 @@ describePostgres('Split-order application concurrency (PostgreSQL)', () => {
       proposal,
       signature: signOptimizationProposal(proposal, secret),
     };
-    const user: Principal = { id: randomUUID(), role: Role.ADMIN, username: 'test', fullName: 'Test', sessionId: 'test', grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan', 'trips.read'] }] };
+    const user: Principal = { id: ids.actor, role: Role.ADMIN, username: 'test', fullName: 'Test', sessionId: 'test', grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan', 'trips.read'] }] };
+
+    const sourceJob = companyWide ? await prisma.optimizationJob.create({ data: {
+      branchId: ids.branch, createdById: ids.actor, idempotencyKey: suffix,
+      status: 'SUCCEEDED', parameters: { companyWide: true }, requestHash: suffix,
+      requestSnapshot: { companyWide: true },
+    } }) : undefined;
+    const apply = (input: typeof dto, actor = user) =>
+      service.applyAutomaticOptimization(input, actor, sourceJob?.id);
+    if (companyWide) {
+      const dispatcher: Principal = { ...user, role: Role.DISPATCHER,
+        grants: [{ role: 'DISPATCHER', scopeType: 'BRANCH', branchId: ids.branch, permissions: ['trips.plan'] }] };
+      await expect(apply(dto, dispatcher)).rejects.toMatchObject({ status: 403 });
+    }
 
     // Fail on the second trip after the first was inserted: the whole order must roll back.
     const corrupt = structuredClone(proposal);
     corrupt.result.routes[1].spatial_validation.step_states[0].placed_items[0].weight_kg = 601;
-    await expect(service.applyAutomaticOptimization({ proposal: corrupt, signature: signOptimizationProposal(corrupt, secret) }, user)).rejects.toThrow(/Package/);
-    expect(await prisma.trip.count({ where: { managingBranchId: ids.branch } })).toBe(0);
+    await expect(apply({ proposal: corrupt, signature: signOptimizationProposal(corrupt, secret) })).rejects.toThrow(/Package/);
+    expect(await prisma.trip.count({ where: { managingBranchId: { in: [ids.branch, ids.otherBranch] } } })).toBe(0);
     expect(await prisma.allocation.count({ where: { packageId: { in: packageIds } } })).toBe(0);
     expect(await prisma.package.count({ where: { id: { in: packageIds }, status: PackageStatus.READY } })).toBe(2);
     expect((await prisma.order.findUniqueOrThrow({ where: { id: ids.order } })).version).toBe(order.version);
@@ -377,14 +405,14 @@ describePostgres('Split-order application concurrency (PostgreSQL)', () => {
     const crossTrip = structuredClone(proposal);
     crossTrip.result.routes[1].spatial_validation.step_states[0].placed_items[0].item_id =
       proposal.result.routes[0].spatial_validation.step_states[0].placed_items[0].item_id;
-    await expect(service.applyAutomaticOptimization({ proposal: crossTrip, signature: signOptimizationProposal(crossTrip, secret) }, user)).rejects.toThrow(/Package/);
-    expect(await prisma.trip.count({ where: { managingBranchId: ids.branch } })).toBe(0);
+    await expect(apply({ proposal: crossTrip, signature: signOptimizationProposal(crossTrip, secret) })).rejects.toThrow(/Package/);
+    expect(await prisma.trip.count({ where: { managingBranchId: { in: [ids.branch, ids.otherBranch] } } })).toBe(0);
     expect(await prisma.allocation.count({ where: { packageId: { in: packageIds } } })).toBe(0);
     expect(await prisma.package.count({ where: { id: { in: packageIds }, status: PackageStatus.READY } })).toBe(2);
 
     const outcomes = await Promise.allSettled([
-      service.applyAutomaticOptimization(dto, user),
-      service.applyAutomaticOptimization(dto, user),
+      apply(dto),
+      apply(dto),
     ]);
     if (outcomes.every((outcome) => outcome.status === 'rejected')) {
       throw new Error(
@@ -400,7 +428,7 @@ describePostgres('Split-order application concurrency (PostgreSQL)', () => {
 
     expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1);
     expect(outcomes.filter((outcome) => outcome.status === 'rejected')).toHaveLength(1);
-    expect(await prisma.trip.count({ where: { managingBranchId: ids.branch } })).toBe(2);
+    expect(await prisma.trip.count({ where: { managingBranchId: { in: [ids.branch, ids.otherBranch] } } })).toBe(2);
     expect(
       await prisma.order.findUniqueOrThrow({ where: { id: ids.order } }),
     ).toMatchObject({ status: OrderStatus.ASSIGNED, version: order.version + 1 });
@@ -415,6 +443,12 @@ describePostgres('Split-order application concurrency (PostgreSQL)', () => {
       include: { tripStop: true },
     });
     expect(tasks).toHaveLength(4);
+    if (sourceJob) {
+      expect(await prisma.optimizationJob.findUnique({ where: { id: sourceJob.id } })).toMatchObject({ status: 'APPLIED' });
+      expect(new Set(tasks.map(task => task.tripStop.tripId)).size).toBe(2);
+      const trips = await prisma.trip.findMany({ where: { id: { in: tasks.map(task => task.tripStop.tripId) } } });
+      expect(trips.map(trip => trip.managingBranchId).sort()).toEqual([ids.branch, ids.otherBranch].sort());
+    }
     for (const packageId of packageIds) {
       expect(
         new Set(

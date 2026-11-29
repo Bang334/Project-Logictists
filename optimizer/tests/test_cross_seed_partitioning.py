@@ -643,3 +643,18 @@ def test_solve_cross_seed_ignores_stubs_without_route_auditor():
         )
         is None
     )
+
+
+def test_crew_branch_id_prevents_cross_branch_vehicle_substitution():
+    request, vehicles, _, _ = _sample_problem()
+    v_dad = vehicles[0].model_copy(update={"crew_branch_id": "BRANCH-DAD"})
+    v_ntr = vehicles[1].model_copy(
+        update={
+            "id": "v1#d0",
+            "source_vehicle_id": "v1",
+            "plate_number": "79C-001",
+            "crew_branch_id": "BRANCH-NTR",
+        }
+    )
+    request = request.model_copy(update={"vehicles": [v_dad, v_ntr]})
+    assert not _build_interchangeable_vehicle_groups(request)[0]
