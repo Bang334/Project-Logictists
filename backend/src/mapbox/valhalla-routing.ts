@@ -1,0 +1,146 @@
+import { BadGatewayException } from '@nestjs/common';
+import axios from 'axios';
+import type { DirectionsResult, RoadMatrixResult } from './mapbox.service';
+
+type Coordinate = [number, number];
+type Location = { lat: number; lon: number };
+const MATRIX_BLOCK_SIZE = 100;
+const MATRIX_CONCURRENCY = 4;
+const toLocation = ([lon, lat]: Coordinate): Location => ({ lat, lon });
+
+function decodeShape(shape: string): Coordinate[] {
+  let index = 0;
+  const readDelta = () => {
+    let value = 0;
+    for (let shift = 0; shift <= 30; shift += 5) {
+      const chunk = shape.charCodeAt(index++) - 63;
+      if (!Number.isInteger(chunk) || chunk < 0 || chunk > 63) break;
+      value |= (chunk & 31) << shift;
+      if (chunk < 32) return value & 1 ? ~(value >>> 1) : value >>> 1;
+    }
+    throw new BadGatewayException('Valhalla trả hình tuyến không hợp lệ.');
+  };
+  const coordinates: Coordinate[] = [];
+  let latitude = 0;
+  let longitude = 0;
+  while (index < shape.length) {
+    latitude += readDelta();
+    longitude += readDelta();
+    coordinates.push([longitude / 1e6, latitude / 1e6]);
+  }
+  return coordinates;
+}
+
+export class ValhallaRouting {
+  readonly profile = 'auto';
+  constructor(private readonly baseUrl: string) {}
+
+  private async post<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {
+    try {
+      const { data } = await axios.post<T>(new URL(path, this.baseUrl).toString(), {
+        ...body, costing: this.profile, units: 'kilometers',
+      }, { signal, timeout: path === '/sources_to_targets' ? 180_000 : 45_000 });
+      return data;
+    } catch (error) {
+      if (axios.isCancel(error) || signal?.aborted) throw error;
+      const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+      throw new BadGatewayException(status
+        ? `Valhalla không tính được đường cho các điểm yêu cầu (HTTP ${status}).`
+        : 'Không kết nối được Valhalla. Kiểm tra dịch vụ tính đường và dữ liệu Việt Nam.');
+    }
+  }
+
+  async route(points: Coordinate[], signal?: AbortSignal): Promise<DirectionsResult> {
+    const { trip } = await this.post<{
+      trip?: { legs?: Array<{ shape: string }>; summary?: { length: number; time: number } };
+    }>('/route', { locations: points.map(toLocation), shape_format: 'polyline6' }, signal);
+    if (trip?.legs?.length !== points.length - 1 || !trip.summary ||
+        !Number.isFinite(trip.summary.length) || !Number.isFinite(trip.summary.time)) {
+      throw new BadGatewayException('Valhalla trả kết quả tuyến thiếu chặng hoặc số liệu.');
+    }
+    const coordinates: Coordinate[] = [];
+    const waypointIndices = [0];
+    for (const leg of trip.legs) {
+      const path = typeof leg.shape === 'string' ? decodeShape(leg.shape) : [];
+      if (!path.length || path.some(([lon, lat]) => Math.abs(lon) > 180 || Math.abs(lat) > 90)) {
+        throw new BadGatewayException('Valhalla trả hình tuyến không hợp lệ.');
+      }
+      coordinates.push(...path.slice(coordinates.length && path.length > 1 ? 1 : 0));
+      waypointIndices.push(coordinates.length - 1);
+    }
+    return {
+      distanceKm: trip.summary.length,
+      durationMinutes: trip.summary.time / 60,
+      geometry: { type: 'LineString', coordinates, waypoint_indices: waypointIndices },
+      waypoints: waypointIndices.map(index => ({ location: coordinates[index], name: '' })),
+    };
+  }
+
+  async matrix(points: Coordinate[], signal?: AbortSignal): Promise<RoadMatrixResult> {
+    const locations = points.map(toLocation);
+    const distancesMeters: number[][] = locations.map(() => []);
+    const durationsSeconds: number[][] = locations.map(() => []);
+    const blocks: Array<[number, number]> = [];
+    for (let row = 0; row < locations.length; row += MATRIX_BLOCK_SIZE) {
+      for (let column = 0; column < locations.length; column += MATRIX_BLOCK_SIZE) {
+        blocks.push([row, column]);
+      }
+    }
+    const abort = new AbortController();
+    const blockSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
+    const fillBlock = async ([row, column]: [number, number]) => {
+      const sources = locations.slice(row, row + MATRIX_BLOCK_SIZE);
+      const targets = locations.slice(column, column + MATRIX_BLOCK_SIZE);
+      const result = await this.post<{
+        units?: string;
+        sources_to_targets?: {
+          distances?: Array<Array<number | null>>;
+          durations?: Array<Array<number | null>>;
+        };
+      }>('/sources_to_targets', { sources, targets, verbose: false }, blockSignal);
+      const { distances, durations } = result.sources_to_targets ?? {};
+      if (result.units !== 'kilometers') {
+        throw new BadGatewayException('Valhalla trả ma trận sai đơn vị khoảng cách.');
+      }
+      if (!Array.isArray(distances) || !Array.isArray(durations) ||
+          distances.length !== sources.length || durations.length !== sources.length ||
+          distances.some(values => !Array.isArray(values) || values.length !== targets.length) ||
+          durations.some(values => !Array.isArray(values) || values.length !== targets.length)) {
+        throw new BadGatewayException('Valhalla trả ma trận sai kích thước.');
+      }
+      for (let i = 0; i < sources.length; i++) {
+        for (let j = 0; j < targets.length; j++) {
+          let distance = distances[i][j];
+          let duration = durations[i][j];
+          if (distance === null || duration === null) {
+            // CostMatrix can miss a connection that the point-to-point router finds.
+            try {
+              const route = await this.route([points[row + i], points[column + j]], blockSignal);
+              distance = route.distanceKm;
+              duration = route.durationMinutes * 60;
+            } catch (error) {
+              if (axios.isCancel(error) || blockSignal.aborted) throw error;
+              throw new BadGatewayException(
+                `Valhalla không xác minh được tuyến đường cho cặp tọa độ ${row + i} → ${column + j}.`,
+              );
+            }
+          }
+          if (typeof distance !== 'number' || typeof duration !== 'number' ||
+              !Number.isFinite(distance) || !Number.isFinite(duration) || distance < 0 || duration < 0) {
+            throw new BadGatewayException(`Valhalla không có đường hợp lệ cho cặp tọa độ ${row + i} → ${column + j}.`);
+          }
+          distancesMeters[row + i][column + j] = Math.round(distance * 1000);
+          durationsSeconds[row + i][column + j] = Math.round(duration);
+        }
+      }
+    };
+    try {
+      for (let start = 0; start < blocks.length; start += MATRIX_CONCURRENCY) {
+        await Promise.all(blocks.slice(start, start + MATRIX_CONCURRENCY).map(fillBlock));
+      }
+    } finally {
+      abort.abort();
+    }
+    return { distancesMeters, durationsSeconds };
+  }
+}

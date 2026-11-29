@@ -353,3 +353,86 @@ export function getStepIndexForDistance(
 
   return activeStep;
 }
+
+const EARTH_CIRCUMFERENCE_KM = 40075.016686;
+const MAPLIBRE_TILE_SIZE_PX = 512;
+const DEFAULT_SIMULATION_LATITUDE_DEG = 16;
+const MIN_SIMULATION_ZOOM = 0;
+const MAX_SIMULATION_ZOOM = 22;
+const OVERVIEW_SPEED_ZOOM_THRESHOLD = 8;
+const CLOSEUP_SPEED_ZOOM_THRESHOLD = 18;
+// Keep screen-space travel crisp at map overview and smooth at close street inspection.
+const SIMULATION_OVERVIEW_PX_PER_SEC = 115;
+const SIMULATION_CLOSEUP_PX_PER_SEC = 38;
+// Prevent very short routes from finishing instantaneously when zoomed far out.
+const MIN_BASE_ROUTE_DURATION_SECONDS = 2;
+
+export interface ZoomAwareSpeedParams {
+  routeProfile: RouteProfile;
+  cameraZoom: number;
+  deltaSeconds: number;
+  speedMultiplier: number;
+  latitudeDeg?: number;
+}
+
+/**
+ * Compute normalized route progress increment from Web Mercator pixel scale so
+ * visual speed on screen stays consistent across zoom levels and route distances.
+ */
+export function computeZoomAwareProgressIncrement({
+  routeProfile,
+  cameraZoom,
+  deltaSeconds,
+  speedMultiplier,
+  latitudeDeg,
+}: ZoomAwareSpeedParams): number {
+  const totalDistanceKm = routeProfile.totalDistanceKm;
+  if (
+    !Number.isFinite(totalDistanceKm) ||
+    totalDistanceKm <= 0 ||
+    !Number.isFinite(deltaSeconds) ||
+    deltaSeconds <= 0 ||
+    !Number.isFinite(speedMultiplier) ||
+    speedMultiplier <= 0
+  ) {
+    return 0;
+  }
+
+  const coordinates = routeProfile.coordinates;
+  const midpointCoord =
+    coordinates.length > 0 ? coordinates[Math.floor(coordinates.length / 2)] : undefined;
+  const rawLat =
+    typeof latitudeDeg === 'number' && Number.isFinite(latitudeDeg)
+      ? latitudeDeg
+      : (midpointCoord?.[1] ?? DEFAULT_SIMULATION_LATITUDE_DEG);
+  const clampedLat = Math.max(-85, Math.min(85, rawLat));
+
+  const safeZoom = Number.isFinite(cameraZoom) ? cameraZoom : 14;
+  const clampedZoom = Math.max(MIN_SIMULATION_ZOOM, Math.min(MAX_SIMULATION_ZOOM, safeZoom));
+
+  const kmPerPixel = Math.max(
+    1e-9,
+    (EARTH_CIRCUMFERENCE_KM * Math.cos((clampedLat * Math.PI) / 180)) /
+      (MAPLIBRE_TILE_SIZE_PX * 2 ** clampedZoom),
+  );
+
+  const zoomRatio = Math.max(
+    0,
+    Math.min(
+      1,
+      (clampedZoom - OVERVIEW_SPEED_ZOOM_THRESHOLD) /
+        (CLOSEUP_SPEED_ZOOM_THRESHOLD - OVERVIEW_SPEED_ZOOM_THRESHOLD),
+    ),
+  );
+  const targetScreenPxPerSec =
+    SIMULATION_OVERVIEW_PX_PER_SEC +
+    zoomRatio * (SIMULATION_CLOSEUP_PX_PER_SEC - SIMULATION_OVERVIEW_PX_PER_SEC);
+
+  const groundKmPerSec = Math.min(
+    targetScreenPxPerSec * kmPerPixel,
+    totalDistanceKm / MIN_BASE_ROUTE_DURATION_SECONDS,
+  );
+
+  return (deltaSeconds * groundKmPerSec * speedMultiplier) / totalDistanceKm;
+}
+

@@ -21,8 +21,8 @@ import {
   InboxOutlined,
   AimOutlined,
 } from '@ant-design/icons';
-import mapboxgl from 'mapbox-gl';
-import 'mapbox-gl/dist/mapbox-gl.css';
+import * as maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import { Order, OrderItem } from '../types';
 import { cargoKindLabels } from '../types/orders';
 import { isFloorRotationLocked } from '../utils/weightBalance';
@@ -44,7 +44,7 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
   onEdit,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<mapboxgl.Map | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
   const [routeInfo, setRouteInfo] = useState<{ distanceKm: string; durationMin: number } | null>(null);
 
   const [mapError, setMapError] = useState('');
@@ -56,9 +56,6 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
     if (!open || !order || !pickupStop || !deliveryStop) return;
 
     setRouteInfo(null); setMapError('');
-    const token = import.meta.env.VITE_MAPBOX_TOKEN;
-    if (!token) { setMapError('Chưa cấu hình Mapbox để xem bản đồ. Thông tin điểm và kiện đã lưu vẫn hiển thị bên dưới.'); return; }
-    mapboxgl.accessToken = token;
 
     let isMounted = true;
 
@@ -80,15 +77,15 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
         ? [(pLng + dLng) / 2, (pLat + dLat) / 2]
         : [105.8542, 21.0285];
 
-      const map = new mapboxgl.Map({
+      const map = new maplibregl.Map({
         container: mapContainerRef.current,
-        style: 'mapbox://styles/mapbox/streets-v12',
+        style: 'https://tiles.openfreemap.org/styles/liberty',
         center,
         zoom: 12,
       });
 
       mapRef.current = map;
-      map.on('error', () => { if (isMounted) setMapError('Không tải được bản đồ Mapbox. Kiểm tra kết nối rồi mở lại chi tiết.'); });
+      map.on('error', () => { if (isMounted) setMapError('Không tải được bản đồ nền. Kiểm tra kết nối rồi mở lại chi tiết.'); });
       if (hasValidCoords) {
         // Marker Pickup (Xanh lá)
         const pickupEl = document.createElement('div');
@@ -97,7 +94,7 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
             <span>LẤY HÀNG</span>
           </div>
         `;
-        new mapboxgl.Marker({ element: pickupEl }).setLngLat([pLng, pLat]).addTo(map);
+        new maplibregl.Marker({ element: pickupEl }).setLngLat([pLng, pLat]).addTo(map);
 
         // Marker Delivery (Cam)
         const deliveryEl = document.createElement('div');
@@ -106,7 +103,7 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
             <span>GIAO HÀNG</span>
           </div>
         `;
-        new mapboxgl.Marker({ element: deliveryEl }).setLngLat([dLng, dLat]).addTo(map);
+        new maplibregl.Marker({ element: deliveryEl }).setLngLat([dLng, dLat]).addTo(map);
 
         // Lấy lộ trình đường bộ thực tế qua Mapbox Directions API (không dùng đường chim bay)
         const drivingResult = await mapboxApi.getDrivingRoute(pLng, pLat, dLng, dLat);
@@ -125,7 +122,7 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
           });
         } else {
           setRouteInfo(null);
-          setMapError('Chưa lấy được tuyến đường từ Mapbox; chỉ hiển thị các điểm đã lưu.');
+          setMapError('Chưa lấy được tuyến đường; chỉ hiển thị các điểm đã lưu.');
         }
 
         const renderRouteOnMap = () => {
@@ -159,7 +156,7 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
           }
 
           // Fit bounds theo toàn bộ lộ trình thực tế
-          const bounds = new mapboxgl.LngLatBounds();
+          const bounds = new maplibregl.LngLatBounds();
           routeCoordinates.forEach((c) => bounds.extend(c));
           map.fitBounds(bounds, { padding: 45, maxZoom: 14 });
         };
@@ -171,7 +168,7 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
         }
       }
 
-      map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), 'top-right');
+      map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
       mapRef.current = map;
     }, 250);
 

@@ -6,8 +6,8 @@ import {
   CheckOutlined,
   InfoCircleOutlined,
 } from '@ant-design/icons';
-import mapboxgl from 'mapbox-gl';
-import 'mapbox-gl/dist/mapbox-gl.css';
+import * as maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import { mapboxApi } from '../api/client';
 
 const { Text } = Typography;
@@ -34,8 +34,8 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
   manualAddress = false,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<mapboxgl.Map | null>(null);
-  const markerRef = useRef<mapboxgl.Marker | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const markerRef = useRef<maplibregl.Marker | null>(null);
 
   const [coords, setCoords] = useState<{ lat: number; lng: number }>({
     lat: initialLocation?.latitude ?? 21.0285,
@@ -83,12 +83,9 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
   useEffect(() => {
     if (!open) return;
 
-    const token = import.meta.env.VITE_MAPBOX_TOKEN;
     setMapError(''); setMapReady(false);
     setSelected(Number.isFinite(initialLocation?.latitude) && Number.isFinite(initialLocation?.longitude));
     setAddress(initialLocation?.address || '');
-    if (!token) { setMapError('Chưa cấu hình Mapbox. Đóng bản đồ và nhập tọa độ đã xác minh trên form.'); return; }
-    mapboxgl.accessToken = token;
 
     const startLng = initialLocation?.longitude ?? 105.8542;
     const startLat = initialLocation?.latitude ?? 21.0285;
@@ -105,15 +102,15 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
         mapRef.current.remove();
       }
 
-      const map = new mapboxgl.Map({
+      const map = new maplibregl.Map({
         container: mapContainerRef.current,
-        style: 'mapbox://styles/mapbox/streets-v12',
+        style: 'https://tiles.openfreemap.org/styles/liberty',
         center: [startLng, startLat],
         zoom: initialLocation?.latitude ? 14 : 11,
       });
 
       map.on('load', () => setMapReady(true));
-      map.on('error', () => setMapError('Không tải được Mapbox. Kiểm tra kết nối hoặc quyền của key rồi mở lại bản đồ.'));
+      map.on('error', () => setMapError('Không tải được bản đồ nền. Kiểm tra kết nối rồi mở lại bản đồ.'));
 
       // Tạo marker có thể kéo thả
       const el = document.createElement('div');
@@ -127,7 +124,7 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
         </div>
       `;
 
-      const marker = new mapboxgl.Marker({ element: el, draggable: true })
+      const marker = new maplibregl.Marker({ element: el, draggable: true })
         .setLngLat([startLng, startLat])
         .addTo(map);
 
@@ -142,7 +139,7 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
         setMarkerPosition(lng, lat, true);
       });
 
-      map.addControl(new mapboxgl.NavigationControl({ showCompass: true }), 'top-right');
+      map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right');
 
       mapRef.current = map;
       markerRef.current = marker;

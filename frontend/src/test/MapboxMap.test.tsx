@@ -126,20 +126,17 @@ const mapboxMocks = vi.hoisted(() => {
   return { mapInstances, markerInstances, popupInstances, MockBounds, MockMap, MockMarker, MockPopup };
 });
 
-vi.mock('mapbox-gl', () => ({
-  default: {
-    Map: mapboxMocks.MockMap,
-    Marker: mapboxMocks.MockMarker,
-    Popup: mapboxMocks.MockPopup,
-    LngLatBounds: mapboxMocks.MockBounds,
-    NavigationControl: class {},
-    FullscreenControl: class {},
-    accessToken: '',
-  },
+vi.mock('maplibre-gl', () => ({
+  Map: mapboxMocks.MockMap,
+  Marker: mapboxMocks.MockMarker,
+  Popup: mapboxMocks.MockPopup,
+  LngLatBounds: mapboxMocks.MockBounds,
+  NavigationControl: class {},
+  FullscreenControl: class {},
 }));
 
 import MapboxMap, { type MapMarker, type MapSimulationControls } from '../components/MapboxMap';
-import { buildRouteProfile } from '../utils/geoSimulation';
+import { buildRouteProfile, computeZoomAwareProgressIncrement } from '../utils/geoSimulation';
 
 const firstRoute = {
   type: 'LineString',
@@ -206,7 +203,6 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     mapboxMocks.mapInstances.length = 0;
     mapboxMocks.markerInstances.length = 0;
     mapboxMocks.popupInstances.length = 0;
-    vi.stubEnv('VITE_MAPBOX_TOKEN', 'test-token');
     vi.stubGlobal('ResizeObserver', class {
       observe() {}
       disconnect() {}
@@ -216,12 +212,12 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
   });
 
-  it('shows the token error when Mapbox rejects map access', () => {
+  it('shows an error when the basemap fails to load', () => {
     const { getByRole } = render(<MapboxMap />);
     const [map] = mapboxMocks.mapInstances;
     const error = Object.assign(new Error('Unauthorized'), { status: 401 });
     act(() => map.errorListener?.({ error }));
-    expect(getByRole('alert')).toHaveTextContent('Mapbox từ chối token của bản đồ.');
+    expect(getByRole('alert')).toHaveTextContent('Không tải được bản đồ nền.');
   });
 
   it('attaches a visible truck marker to the replacement map after changing route', () => {
@@ -395,27 +391,79 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
       act(() => nextFrame?.(timestamp));
       return onSimulationProgress.mock.lastCall![0] - before;
     };
-    const normalSpeed = advance(14);
-    expect(normalSpeed).toBeCloseTo(0.02 / 75, 8);
+    const regionalSpeed = advance(6);
     const overviewSpeed = advance(10);
-    const closeupSpeed = advance(20);
-    expect(overviewSpeed).toBeCloseTo(normalSpeed * 2, 8);
-    expect(closeupSpeed).toBeCloseTo(normalSpeed * 0.0025, 8);
-    expect(advance(6)).toBeCloseTo(overviewSpeed, 8);
-    expect(advance(22)).toBeCloseTo(closeupSpeed, 8);
-    expect(advance(12)).toBeCloseTo(normalSpeed * Math.SQRT2, 8);
+    const followSpeed = advance(12);
+    const normalSpeed = advance(14);
     const streetSpeed = advance(16);
     const buildingSpeed = advance(18);
-    expect(streetSpeed).toBeLessThan(normalSpeed);
-    expect(buildingSpeed).toBeLessThan(streetSpeed);
-    expect(buildingSpeed).toBeLessThan(normalSpeed * 0.02);
+    const closeupSpeed = advance(20);
+    const deepCloseupSpeed = advance(22);
+
+    expect(regionalSpeed).toBeGreaterThanOrEqual(overviewSpeed);
+    expect(overviewSpeed).toBeGreaterThan(followSpeed);
+    expect(followSpeed).toBeGreaterThan(normalSpeed);
+    expect(normalSpeed).toBeGreaterThan(streetSpeed);
+    expect(streetSpeed).toBeGreaterThan(buildingSpeed);
     expect(buildingSpeed).toBeGreaterThan(closeupSpeed);
+    expect(closeupSpeed).toBeGreaterThan(deepCloseupSpeed);
+
+    // Close-up zoom must scale down proportionally to Web Mercator resolution (~2^zoom).
+    expect(streetSpeed).toBeLessThan(normalSpeed * 0.25);
+    expect(closeupSpeed).toBeLessThan(normalSpeed / 50);
 
     const speedInput = getByRole('textbox', { name: 'Hệ số tốc độ mô phỏng' });
     fireEvent.change(speedInput, { target: { value: '0.5' } });
     fireEvent.keyDown(speedInput, { key: 'Enter' });
     expect(advance(10)).toBeCloseTo(overviewSpeed / 2, 8);
     expect(advance(20)).toBeCloseTo(closeupSpeed / 2, 8);
+  });
+
+  it('keeps close-up pixel speed consistent between short and long routes and speeds up overview zoom-out', () => {
+    const shortProfile = buildRouteProfile([[105.8, 21], [105.9, 21.1]]);
+    const longProfile = buildRouteProfile([[105.85, 21.02], [108.22, 16.05]]);
+
+    const shortDistInc14 = computeZoomAwareProgressIncrement({
+      routeProfile: shortProfile,
+      cameraZoom: 14,
+      deltaSeconds: 1,
+      speedMultiplier: 1,
+      latitudeDeg: 18.5,
+    });
+    const longDistInc14 = computeZoomAwareProgressIncrement({
+      routeProfile: longProfile,
+      cameraZoom: 14,
+      deltaSeconds: 1,
+      speedMultiplier: 1,
+      latitudeDeg: 18.5,
+    });
+
+    // At zoom 14, ground km/s stays invariant across route lengths so the truck never races on long routes.
+    const shortKmPerSec14 = shortDistInc14 * shortProfile.totalDistanceKm;
+    const longKmPerSec14 = longDistInc14 * longProfile.totalDistanceKm;
+    expect(longKmPerSec14).toBeCloseTo(shortKmPerSec14, 6);
+
+    // At far overview zooms on long routes, zooming out continues accelerating instead of clamping at zoom 10.
+    const longZoom10 = computeZoomAwareProgressIncrement({
+      routeProfile: longProfile,
+      cameraZoom: 10,
+      deltaSeconds: 1,
+      speedMultiplier: 1,
+    });
+    const longZoom8 = computeZoomAwareProgressIncrement({
+      routeProfile: longProfile,
+      cameraZoom: 8,
+      deltaSeconds: 1,
+      speedMultiplier: 1,
+    });
+    const longZoom6 = computeZoomAwareProgressIncrement({
+      routeProfile: longProfile,
+      cameraZoom: 6,
+      deltaSeconds: 1,
+      speedMultiplier: 1,
+    });
+    expect(longZoom8).toBeGreaterThan(longZoom10 * 4);
+    expect(longZoom6).toBeGreaterThan(longZoom8 * 3);
   });
 
   it('renders active restricted zones and shows zone details popup on click', () => {

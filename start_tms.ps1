@@ -27,10 +27,23 @@ if ($optimizerUrl -and [Uri]::TryCreate($optimizerUrl, [UriKind]::Absolute, [ref
 }
 $PORTS = @(4000, 5173, $optimizerPort)
 
-function Start-TMSRedis {
-    docker compose -f "$ROOT_DIR\compose.yaml" up -d redis
+function Start-TMSDependencies {
+    $services = @('redis')
+    $routingUrl = $env:VALHALLA_URL
+    if (-not $routingUrl -and (Test-Path -LiteralPath $backendEnv)) {
+        $routingSetting = Select-String -LiteralPath $backendEnv -Pattern '^\s*VALHALLA_URL\s*=\s*(.*)$' | Select-Object -First 1
+        if ($routingSetting) {
+            $routingUrl = $routingSetting.Matches[0].Groups[1].Value.Trim().Trim('"', "'")
+        }
+    }
+    $routingEndpoint = $null
+    if ($routingUrl -and [Uri]::TryCreate($routingUrl, [UriKind]::Absolute, [ref]$routingEndpoint) -and
+        $routingEndpoint.IsLoopback -and $routingEndpoint.Port -eq 8002) {
+        $services += 'valhalla'
+    }
+    docker compose -f "$ROOT_DIR\compose.yaml" up -d @services
     if ($LASTEXITCODE -ne 0) {
-        throw "Redis queue could not be started with Docker Compose."
+        throw "Không khởi động được dịch vụ TMS qua Docker Compose."
     }
 }
 
@@ -90,7 +103,7 @@ try {
     Write-Host "[1/4] Đang kiểm tra và giải phóng các cổng mạng (4000, 5173, $optimizerPort)..." -ForegroundColor Cyan
     Stop-TMSPorts
     Start-Sleep -Seconds 1
-    Start-TMSRedis
+    Start-TMSDependencies
     Write-Host "  [OK] Các cổng mạng đã sẵn sàng!" -ForegroundColor Green
     Write-Host ""
 

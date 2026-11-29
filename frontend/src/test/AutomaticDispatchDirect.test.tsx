@@ -110,7 +110,7 @@ it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc
 
   await act(async () => { fireEvent.click(screen.getByLabelText('So sánh Chuyến đơn lẻ')); });
   expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveTextContent('DIRECT-02 đang xem');
-  expect(screen.getByText('Không tải được tuyến đường từ Mapbox.')).toBeInTheDocument();
+  expect(screen.getByText('Không tải được tuyến đường.')).toBeInTheDocument();
   expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveAttribute('data-coordinates', '[]');
   expect(screen.getByText('Mô phỏng xe').closest('button')).toBeDisabled();
   expect(mapboxApi.getDrivingRouteThrough).toHaveBeenCalledWith(waypoints, expect.any(AbortSignal));

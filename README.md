@@ -28,8 +28,8 @@ Kịch bản **Xếp chồng cùng khách và khác khách** cho thấy kiện c
 
 Yêu cầu: Node.js 20+, Python 3.11+, PostgreSQL và Redis. `compose.yaml` hiện chỉ khởi tạo Redis; PostgreSQL phải được cung cấp qua `DATABASE_URL`.
 
-1. Sao chép `backend/.env.example` thành `backend/.env` và điền database test/cục bộ, JWT, Mapbox. Không commit giá trị thật.
-2. Sao chép `frontend/.env.example` thành `frontend/.env.local` và điền public Mapbox token.
+1. Sao chép `backend/.env.example` thành `backend/.env` và điền cấu hình database test/cục bộ, JWT, Redis và Valhalla.
+2. Sao chép `frontend/.env.example` thành `frontend/.env.local` và điền URL backend. Điền public Mapbox token nếu dùng tra địa chỉ.
 3. Backend: `cd backend`, `npm ci`, `npm run prisma:generate`. Đọc [hướng dẫn nâng cấp sau merge](MERGE_RECOVERY.md) và hoàn tất đối chiếu lịch sử migration trước khi chạy ứng dụng bằng `npm run start:dev`. Không chạy thẳng `prisma migrate deploy`: repo đang hợp nhất hai lịch sử schema; database theo baseline mới cần migration bổ sung và reconciliation được review.
 4. Optimizer trên Windows: từ root, tạo venv bằng `py -3.12 -m venv optimizer/.venv` và cài bằng `optimizer/.venv/Scripts/python.exe -m pip install -r optimizer/requirements.txt`. Chạy `powershell -NoProfile -ExecutionPolicy Bypass -File .\start_optimizer.ps1`. `start_tms.bat` cũng dùng Python trong venv này.
 5. Frontend: `cd frontend`, `npm ci`, `npm run dev`.
@@ -74,4 +74,8 @@ tính từ ngày đặt gốc.
 
 ## Biến môi trường quan trọng
 
-Backend cần `DATABASE_URL`, `JWT_SECRET`, `REDIS_URL`, `MAPBOX_ACCESS_TOKEN`; frontend cần `VITE_API_URL`, `VITE_SOCKET_URL`, `VITE_MAPBOX_TOKEN`. Xem các file `.env.example` để biết đầy đủ tên biến.
+Backend cần `DATABASE_URL`, `JWT_SECRET`, `REDIS_URL` và `VALHALLA_URL` để tính tuyến bằng Valhalla. Frontend cần `VITE_API_URL` và `VITE_SOCKET_URL`.
+
+Chạy `docker compose up -d valhalla` tại thư mục gốc. Lần đầu container tải dữ liệu OpenStreetMap Việt Nam của Geofabrik và dựng mạng đường trong volume Docker. Khi `http://127.0.0.1:8002/status` phản hồi, backend có thể dùng `VALHALLA_URL=http://127.0.0.1:8002`. Web hiển thị bản đồ nền OpenFreeMap qua MapLibre.
+
+Valhalla cung cấp hình tuyến, thời gian và quãng đường với hồ sơ `auto`, tương ứng hồ sơ driving cũ. TMS tiếp tục áp dụng dữ liệu cấm tải và chính sách chi phí cầu đường đã cấu hình. Tra địa chỉ là tích hợp riêng, hiện dùng `VITE_MAPBOX_TOKEN`. Môi trường còn dùng dịch vụ tính đường Mapbox có thể bỏ `VALHALLA_URL` và cấu hình `MAPBOX_ACCESS_TOKEN`.

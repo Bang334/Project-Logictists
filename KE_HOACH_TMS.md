@@ -1,6 +1,6 @@
 # KẾ HOẠCH XÂY DỰNG LOGISTICS / TRANSPORTATION MANAGEMENT SYSTEM
 
-Ngày lập: 09/09/2026 · Phiên bản: 0.3 · Trạng thái: Bản nháp để phản hồi; đã chốt Mapbox và quy tắc xếp/dỡ hàng động, không xếp chồng
+Ngày lập: 09/09/2026 · Phiên bản: 0.3 · Trạng thái: Bản nháp để phản hồi. Đã duyệt MapLibre, OpenFreeMap và Valhalla cho bản đồ và tính đường.
 
 **Cập nhật thiết kế ngày 23/09/2026:** người dùng yêu cầu chốt cấu trúc database chung. [THIET_KE_DATABASE.md v0.2](THIET_KE_DATABASE.md) là nguồn chuẩn cho bảng/quan hệ, nguồn dữ liệu nhân sự–lương–bảo dưỡng–thanh toán và ràng buộc Order–Package–TripPlan–Reservation. Các mô tả schema khái niệm cũ bên dưới được đọc theo bản này khi có khác biệt. Công thức, định mức, quyền nghiệp vụ chi tiết và các mục POL01–POL08 vẫn cần chốt; không suy việc chốt thiết kế là cho phép viết code/chạy migration.
 
@@ -52,7 +52,7 @@ Quy ước:
 4. Không mặc định điểm bắt đầu bằng điểm kết thúc hoặc xe phải chạy rỗng về chi nhánh gốc.
 5. Không tự thêm nghiệp vụ lớn ngoài phạm vi vận tải.
 6. Công nghệ cố định theo mục 3; lựa chọn NestJS/Express còn cần chốt.
-7. Người dùng đã chọn Mapbox vì có key. Chưa nhận hoặc kiểm tra token; quyền API và cấu hình tích hợp sẽ được kiểm chứng khi triển khai.
+7. Người dùng duyệt MapLibre + OpenFreeMap cho bản đồ hiển thị và Valhalla tự chạy cho ma trận/hình tuyến. Tra địa chỉ dùng tích hợp Mapbox riêng.
 8. Một xe được chở nhiều kiện/hàng cùng lúc, với điều kiện xếp và dỡ không bị vướng nhau. Không được xếp hàng chồng lên hàng khác.
 9. Sau khi dỡ, phần không gian vừa trống được tái sử dụng cho hàng lấy ở các điểm tiếp theo nếu bố trí và thao tác hợp lệ.
 10. Tối ưu chuyến phải tính đồng thời thứ tự lấy/giao, bố trí hàng không chồng, khả năng xếp/dỡ và tái sử dụng không gian theo từng bước. Không chỉ tối ưu route rồi bỏ qua khả năng thực hiện việc xếp/dỡ.
@@ -87,7 +87,7 @@ Theo phân công hiện hành và bản thiết kế database v0.2, Người 3 p
 | Lớp | Công nghệ đã chốt | Phương án cụ thể đề xuất |
 |---|---|---|
 | Web | React + TypeScript, Ant Design | SPA phục vụ quản trị và điều phối; bảng dữ liệu, bộ lọc, biểu mẫu, bản đồ |
-| Bản đồ | Mapbox — đã chốt | Dùng Mapbox cho bản đồ và các API địa lý phù hợp; lớp adapter cho geocoding, matrix và directions |
+| Bản đồ và tính đường | MapLibre + OpenFreeMap, Valhalla | Hiển thị nền, tính ma trận và dựng hình tuyến. Mapbox phục vụ tra địa chỉ |
 | Backend | Node.js + NestJS/Express | Chọn NestJS, có thể sử dụng Express adapter; không duy trì hai backend nghiệp vụ song song |
 | Database | PostgreSQL | Nguồn dữ liệu nghiệp vụ chính; transaction, khóa và ràng buộc dữ liệu |
 | Cache và tác vụ | Redis | Cache có thời hạn, điều phối tác vụ nền và phân phối sự kiện realtime |
@@ -110,7 +110,7 @@ flowchart LR
     API --> DB[(PostgreSQL)]
     API --> R[(Redis)]
     API --> F[Object storage - đề xuất]
-    API --> MAP[Mapbox]
+    API --> MAP[Valhalla]
     API --> O[FastAPI - Optimization jobs]
     O --> P[Python worker / OR-Tools]
     P --> O
@@ -525,13 +525,13 @@ Thông báo chẩn đoán đề xuất: không có xe đủ tải, không có t�
 
 Cho phép người dùng thu hẹp tập đơn, thêm tài nguyên, nới ràng buộc mềm hoặc điều phối thủ công có kiểm tra. Không tự nới ràng buộc an toàn.
 
-### 10.7. Mapbox — provider đã chốt, tích hợp cần kiểm chứng
+### 10.7. Bản đồ và tính đường
 
-- Mapbox đã được người dùng chọn; không còn bước so sánh để chọn provider. Kiểm chứng địa chỉ/tuyến thực tế, geocoding, matrix, traffic, quyền API, quota và chi phí theo khối lượng thử nghiệm.
+- MapLibre hiển thị bản đồ nền OpenFreeMap. Valhalla chạy bằng Docker với dữ liệu đường Việt Nam để tính ma trận và hình tuyến. Kiểm chứng tuyến liên tỉnh và lô toàn công ty bằng dữ liệu thực.
 - Hiển thị bản đồ, tính directions và tính matrix là các nhu cầu khác nhau; lựa chọn SDK hiển thị không tự bảo đảm đủ dữ liệu tối ưu.
 - Xác minh điều kiện lưu/cache và attribution của từng API Mapbox trước triển khai; chưa chốt chính sách cache.
 - Cấu hình token qua môi trường theo thành phần sử dụng; chỉ đưa token dành cho client với quyền phù hợp vào web/mobile, không đưa token bí mật của server vào bundle hoặc tài liệu. Không coi việc đã có key là bằng chứng mọi API đã sử dụng được.
-- Mapbox cung cấp dữ liệu bản đồ/hành trình; Python + FastAPI + Google OR-Tools vẫn là Optimization Engine đã chốt. Không tự thay bằng Mapbox Optimization API.
+- Valhalla cung cấp dữ liệu đường bộ. Python + FastAPI + Google OR-Tools lập phương án điều phối và kiểm chứng ràng buộc TMS.
 - Không mặc định tuyến ô tô là tuyến hợp lệ cho tải trọng, chiều cao hoặc giờ cấm xe tải. Thiếu dữ liệu phải có cảnh báo và quy trình xác nhận tuyến.
 - Matrix phải xử lý lỗi từng cặp điểm, không thay bằng quãng đường thẳng như một tuyến chắc chắn đi được.
 

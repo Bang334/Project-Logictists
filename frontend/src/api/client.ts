@@ -269,25 +269,21 @@ export const locationsApi = {
 };
 
 async function getDrivingRouteThrough(waypoints: [number, number][], signal?: AbortSignal) {
-  const token = import.meta.env.VITE_MAPBOX_TOKEN;
-  if (!token || waypoints.length < 2 || waypoints.length > 25) return null;
-  const path = waypoints.map(([longitude, latitude]) => `${longitude},${latitude}`).join(';');
+  if (waypoints.length < 2 || waypoints.length > 100) return null;
   try {
-    const response = await axios.get<{
-      routes?: { geometry?: { type?: string; coordinates?: unknown }; distance?: number; duration?: number }[];
-    }>(`https://api.mapbox.com/directions/v5/mapbox/driving/${path}`, {
-      params: { geometries: 'geojson', overview: 'full', access_token: token },
-      timeout: 10_000,
-      signal,
-    });
-    const route = response.data.routes?.[0];
+    const response = await apiClient.post<{
+      geometry?: { type?: string; coordinates?: unknown };
+      distanceKm?: number;
+      durationMinutes?: number;
+    }>('/routing/route', { coordinates: waypoints }, { timeout: 45_000, signal });
+    const route = response.data;
     const coordinates = route?.geometry?.coordinates;
     if (route?.geometry?.type !== 'LineString' || !Array.isArray(coordinates) || coordinates.length < 2
       || !coordinates.every((position): position is [number, number] => Array.isArray(position)
         && position.length === 2 && position.every(value => typeof value === 'number' && Number.isFinite(value)))
-      || typeof route.distance !== 'number' || !Number.isFinite(route.distance)
-      || typeof route.duration !== 'number' || !Number.isFinite(route.duration)) return null;
-    return { coordinates, distanceMeters: route.distance, durationSeconds: route.duration };
+      || typeof route.distanceKm !== 'number' || !Number.isFinite(route.distanceKm)
+      || typeof route.durationMinutes !== 'number' || !Number.isFinite(route.durationMinutes)) return null;
+    return { coordinates, distanceMeters: route.distanceKm * 1000, durationSeconds: route.durationMinutes * 60 };
   } catch {
     return null;
   }

@@ -34,7 +34,7 @@ import {
   PauseCircleOutlined,
   EnvironmentOutlined,
 } from '@ant-design/icons';
-import { apiErrorMessage, vehiclesApi, driversApi, ordersApi, tripsApi } from '../api/client';
+import { apiErrorMessage, vehiclesApi, driversApi, ordersApi, tripsApi, mapboxApi } from '../api/client';
 import {
   Vehicle,
   Driver,
@@ -290,7 +290,7 @@ const DispatchPage: React.FC = () => {
         endLocation,
         orderIds: selectedOrderIds,
         orderedStopIds,
-        notes: 'Chuyến ghép đơn điều phối thủ công qua Mapbox',
+        notes: 'Chuyến ghép đơn điều phối thủ công ',
       });
 
       message.success(`Đã tạo thành công chuyến đi ${res.data.tripNumber}!`);
@@ -485,7 +485,6 @@ const DispatchPage: React.FC = () => {
       return;
     }
 
-    const token = import.meta.env.VITE_MAPBOX_TOKEN;
     const stopById = new Map(
       chosenOrders.flatMap((order) =>
         order.stops.map((stop) => resolveEffectiveOrderStop(order, stop)),
@@ -517,44 +516,30 @@ const DispatchPage: React.FC = () => {
       return;
     }
 
-    let isMounted = true;
+    const controller = new AbortController();
 
     const fetchRoute = async () => {
-      if (!token) {
-        if (isMounted) {
-          setDraftRouteGeometry(null);
-          setDraftRouteStats(null);
-          setDraftRouteError('Thiếu Mapbox token; chưa thể kiểm chứng tuyến đường');
-        }
-        return;
-      }
-
       try {
-        const coordsString = coords.map((c) => `${c[0]},${c[1]}`).join(';');
-        const res = await fetch(
-          `https://api.mapbox.com/directions/v5/mapbox/driving/${coordsString}?geometries=geojson&overview=full&access_token=${token}`,
-        );
-        const data = await res.json();
-        if (isMounted) {
-          if (data.routes && data.routes.length > 0) {
-            const r = data.routes[0];
-            setDraftRouteGeometry(r.geometry);
+        const road = await mapboxApi.getDrivingRouteThrough(coords, controller.signal);
+        if (!controller.signal.aborted) {
+          if (road) {
+            setDraftRouteGeometry({ type: 'LineString', coordinates: road.coordinates });
             setDraftRouteStats({
-              distanceKm: Math.round((r.distance / 1000) * 10) / 10,
-              durationMinutes: Math.round(r.duration / 60),
+              distanceKm: Math.round((road.distanceMeters / 1000) * 10) / 10,
+              durationMinutes: Math.round(road.durationSeconds / 60),
             });
             setDraftRouteError(null);
           } else {
             setDraftRouteGeometry(null);
             setDraftRouteStats(null);
-            setDraftRouteError('Mapbox không trả tuyến khả dụng cho các điểm đã chọn');
+            setDraftRouteError('Dịch vụ tính đường không trả tuyến khả dụng cho các điểm đã chọn');
           }
         }
       } catch {
-        if (isMounted) {
+        if (!controller.signal.aborted) {
           setDraftRouteGeometry(null);
           setDraftRouteStats(null);
-          setDraftRouteError('Không thể tải tuyến Mapbox; vui lòng thử lại');
+          setDraftRouteError('Không thể tải tuyến đường bộ; vui lòng thử lại');
         }
       }
     };
@@ -562,7 +547,7 @@ const DispatchPage: React.FC = () => {
     fetchRoute();
 
     return () => {
-      isMounted = false;
+      controller.abort();
     };
   }, [
     chosenOrders,
@@ -722,7 +707,7 @@ const DispatchPage: React.FC = () => {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: '60vh', gap: '16px' }}>
         <Spin size="large" />
-        <Text type="secondary">Đang tải Bàn điều phối Mapbox...</Text>
+        <Text type="secondary">Đang tải bàn điều phối...</Text>
       </div>
     );
   }
@@ -1038,7 +1023,7 @@ const DispatchPage: React.FC = () => {
                     <strong>{t.assignments[0]?.driver.fullName}</strong>
                   </div>
                   <div style={{ display: 'flex', gap: '16px', fontSize: '12px', color: '#64748b', marginTop: '6px' }}>
-                    <span>Cự ly Mapbox: <strong>{formatDecimal(t.totalDistanceKm)} km</strong></span>
+                    <span>Cự ly đường bộ: <strong>{formatDecimal(t.totalDistanceKm)} km</strong></span>
                     <span>Thời gian: <strong>{formatDecimal(t.totalDurationMinutes)} phút</strong></span>
                     <span>Số chặng: <strong>{t.stops.length} điểm</strong></span>
                   </div>
@@ -1077,7 +1062,7 @@ const DispatchPage: React.FC = () => {
               ) : activeTrip ? (
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                   <span>
-                    Bản Đồ Lộ Trình Mapbox — Chuyến <strong>{activeTrip.tripNumber}</strong>
+                    Bản Đồ Lộ Trình — Chuyến <strong>{activeTrip.tripNumber}</strong>
                   </span>
                   <Space wrap>
                     <Tag color="blue">{formatDecimal(activeTrip.totalDistanceKm)} km</Tag>
@@ -1108,7 +1093,7 @@ const DispatchPage: React.FC = () => {
                     )}
                   </Space>
                 </div>
-              ) : 'Bản Đồ Lộ Trình Mapbox'
+              ) : 'Bản Đồ Lộ Trình'
             }
             variant="borderless"
             className="card-elevation"
