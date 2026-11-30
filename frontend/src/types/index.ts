@@ -195,6 +195,7 @@ export interface Order {
 }
 
 export interface TripStop {
+  deliveryAttempts?: { id: string; occurredAt: string; failureReason: string | null }[];
   id: string;
   sequence: number;
   stopType: 'DEPOT_START' | 'PICKUP' | 'DELIVERY' | 'DEPOT_END';
@@ -276,6 +277,7 @@ export interface PlacedItemUI {
   width_cm: number;
   height_cm: number;
   weight_kg: number;
+  max_top_load_g?: number | null;
   cargo_kind?: 'UNCLASSIFIED' | 'STANDARD' | 'FRAGILE' | null;
   no_top_load_requested?: boolean | null;
   floor_rotation_locked?: boolean | null;
@@ -306,6 +308,12 @@ export interface FloorStepStateUI {
 }
 
 export interface SpatialValidationUI {
+  demo_stacking?: {
+    max_tiers: number;
+    lift_clearance_cm: number;
+    owner_mode?: 'SAME_CUSTOMER' | 'ANY_CUSTOMER';
+    max_top_load_percent?: number;
+  } | null;
   is_valid: boolean;
   violation_code?: string;
   violation_scenario?: string;
@@ -408,6 +416,7 @@ export interface BenchmarkMetricUI {
   physical_vehicle_count?: number;
   driver_calendar_salary_vnd?: number;
   driver_idle_salary_allocation_vnd?: number;
+  operational_late_penalty_vnd?: number;
   selection_score_vnd?: number;
   is_feasible: boolean;
   violations: string[];
@@ -531,6 +540,14 @@ export interface AutomaticOptimizationResponseUI {
   updatedAt: string;
 }
 
+export interface CandidateCostBreakdownUI {
+  fuelCostVnd: number;
+  vehicleFixedCostVnd: number;
+  driverCostVnd: number;
+  cargoHoldingCostVnd: number;
+  lateDeliveryPenaltyVnd: number;
+}
+
 export interface OptimizationCandidateSummaryUI {
   candidateNumber: number;
   rank?: number;
@@ -555,6 +572,7 @@ export interface OptimizationCandidateSummaryUI {
   activeRouteCount?: number;
   physicalVehicleCount?: number;
   deliveryVisitCount?: number;
+  costBreakdown?: CandidateCostBreakdownUI;
 }
 
 export interface OptimizationCandidateDetailUI {

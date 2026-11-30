@@ -13,7 +13,8 @@ from typing import Dict, List, Optional, Set, Tuple
 from .alns_engine import ALNSFleetOptimizer
 from .baseline_calculator import BaselineCostCalculator
 from .models import FleetOptimizationRequest, FleetOptimizationResponse, ScheduledStop
-from .planning_objective import plan_lexicographic_key
+from .planning_objective import apply_planning_objective, plan_lexicographic_key
+from .spatial_cache import scoped_spatial_cache
 
 
 class PackingAwareILSOptimizer(ALNSFleetOptimizer):
@@ -97,7 +98,10 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                 break
             reduced = self._remove_order(routes, order_id)
             candidate_routes, failed = self._repair_greedy_insert(
-                copy.deepcopy(reduced), [order_id], start_time=started_at
+                copy.deepcopy(reduced),
+                [order_id],
+                start_time=started_at,
+                deadline=deadline,
             )
             candidate_unassigned = list(dict.fromkeys(unassigned + failed))
             candidate_key = self._candidate_key(
@@ -140,7 +144,11 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
             reduced = copy.deepcopy(routes)
             reduced[cand_v] = []
             rep_routes, failed = self._repair_greedy_insert(
-                reduced, cand_orders, start_time=started_at, randomize=False
+                reduced,
+                cand_orders,
+                start_time=started_at,
+                randomize=False,
+                deadline=deadline,
             )
             if not failed:
                 c_key = self._candidate_key(rep_routes, unassigned)
@@ -173,10 +181,20 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                             return None
                         red = self._remove_order(routes, o1)
                         red = self._remove_order(red, o2)
-                        red2, f1 = self._repair_greedy_insert(copy.deepcopy(red), [o1], start_time=started_at)
+                        red2, f1 = self._repair_greedy_insert(
+                            copy.deepcopy(red),
+                            [o1],
+                            start_time=started_at,
+                            deadline=deadline,
+                        )
                         if f1:
                             continue
-                        red3, f2 = self._repair_greedy_insert(red2, [o2], start_time=started_at)
+                        red3, f2 = self._repair_greedy_insert(
+                            red2,
+                            [o2],
+                            start_time=started_at,
+                            deadline=deadline,
+                        )
                         if f2:
                             continue
                         c_key = self._candidate_key(red3, unassigned)
@@ -199,6 +217,8 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         best_cand = None
         active_indices = [i for i, r in enumerate(routes) if r]
         empty_indices = [i for i, r in enumerate(routes) if not r]
+        if not active_indices or not empty_indices:
+            return None
 
         for src_i in active_indices:
             src_v = self.vehicles[src_i]
@@ -255,9 +275,23 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
             return (best_cand[1], best_cand[2], best_cand[3])
         return None
 
-    def solve(self) -> FleetOptimizationResponse:
+    def solve(self, hard_deadline: Optional[float] = None) -> FleetOptimizationResponse:
+        with scoped_spatial_cache():
+            return self._solve_with_cache(hard_deadline=hard_deadline)
+
+    def _solve_with_cache(
+        self, hard_deadline: Optional[float] = None
+    ) -> FleetOptimizationResponse:
         started_at = time.perf_counter()
         deadline = started_at + self.time_limit_sec
+        if hard_deadline is not None:
+            remaining_total = max(0.5, hard_deadline - started_at)
+            audit_reserve = (
+                min(5.0, max(1.0, remaining_total * 0.20))
+                if remaining_total >= 4.0
+                else remaining_total * 0.15
+            )
+            deadline = min(deadline, max(started_at + 0.25, hard_deadline - audit_reserve))
         current_routes: List[List[ScheduledStop]] = [
             [] for _ in self.vehicles
         ]
@@ -267,6 +301,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
             [order.id for order in self.orders],
             start_time=started_at,
             randomize=False,
+            deadline=deadline,
         )
         current_cost, _, _ = self._evaluate_plan_cost(
             current_routes, current_unassigned
@@ -341,7 +376,9 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     )
                 continue
 
-            reassigned = self._try_vehicle_reassignment(current_routes, current_unassigned)
+            reassigned = self._try_vehicle_reassignment(
+                current_routes, current_unassigned, deadline=deadline
+            )
             if reassigned is not None:
                 current_cost, current_routes, current_unassigned = reassigned
                 current_key = self._candidate_key(current_routes, current_unassigned)
@@ -373,6 +410,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                 perturbed,
                 list(dict.fromkeys(best_unassigned + removed)),
                 start_time=started_at,
+                deadline=deadline,
             )
             current_unassigned = failed
             current_cost, _, _ = self._evaluate_plan_cost(
@@ -389,7 +427,9 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     (best_key, copy.deepcopy(best_routes), list(best_unassigned))
                 )
 
-        reassigned = self._try_vehicle_reassignment(best_routes, best_unassigned)
+        reassigned = self._try_vehicle_reassignment(
+            best_routes, best_unassigned, deadline=deadline
+        )
         if reassigned is not None:
             best_cost, best_routes, best_unassigned = reassigned
             best_key = self._candidate_key(best_routes, best_unassigned)
@@ -407,18 +447,26 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
             if len(unique_elites) >= 3:
                 break
 
-        def _safe_build(c_routes, c_unassigned, *, include_benchmarks=True, spatial_budget=None):
+        def _safe_build(
+            c_routes, c_unassigned, *, include_benchmarks=True, spatial_budget=None
+        ):
             try:
                 return self._build_final_response(
                     c_routes,
                     c_unassigned,
                     include_benchmarks=include_benchmarks and getattr(self, "include_benchmarks", True),
                     spatial_time_budget_seconds=spatial_budget,
+                    absolute_spatial_deadline=hard_deadline,
                 )
             except TypeError:
                 return self._build_final_response(c_routes, c_unassigned)
 
-        spatial_budget = min(1.5, max(0.5, self.time_limit_sec * 0.35))
+        remaining_spatial = (
+            max(0.5, hard_deadline - time.perf_counter())
+            if hard_deadline is not None
+            else self.time_limit_sec * 0.35
+        )
+        spatial_budget = min(3.0, max(0.5, min(max(self.time_limit_sec * 0.35, 1.5), remaining_spatial)))
         valid_responses: List[FleetOptimizationResponse] = []
         for _key, cand_routes, cand_unassigned in unique_elites:
             resp = _safe_build(
@@ -435,6 +483,9 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         if not valid_responses:
             response = _safe_build(best_routes, best_unassigned)
         else:
+            if hasattr(self, "request") and getattr(self.request, "vehicles", None):
+                for candidate_resp in valid_responses:
+                    apply_planning_objective(self.request, candidate_resp)
             response = min(
                 valid_responses,
                 key=lambda r: (
@@ -442,6 +493,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     *plan_lexicographic_key(r),
                 ),
             )
+            setattr(response, "_audited_alternatives", [r for r in valid_responses if r is not response])
 
         if getattr(self, "include_benchmarks", True) and getattr(response, "benchmarks", None) is None and hasattr(self, "request") and getattr(self.request, "vehicles", None):
             try:

@@ -61,7 +61,12 @@ export type OptimizedRouteResult = {
   end_location?: OptimizedRouteResult['depot'] | null;
   stops: OptimizerStop[];
   spatial_validation: {
-    demo_stacking?: { max_tiers: number; lift_clearance_cm: number; owner_mode?: 'SAME_CUSTOMER' | 'ANY_CUSTOMER' } | null;
+    demo_stacking?: {
+      max_tiers: number;
+      lift_clearance_cm: number;
+      owner_mode?: 'SAME_CUSTOMER' | 'ANY_CUSTOMER';
+      max_top_load_percent?: number;
+    } | null;
     is_valid: boolean;
     violation_code?: string;
     violation_scenario?: string;
@@ -139,6 +144,7 @@ export type BenchmarkMetric = {
   physical_vehicle_count?: number;
   driver_calendar_salary_vnd?: number;
   driver_idle_salary_allocation_vnd?: number;
+  operational_late_penalty_vnd?: number;
   selection_score_vnd?: number;
   is_feasible: boolean;
   violations: string[];
@@ -150,6 +156,14 @@ export type BenchmarkComparison = {
   direct_dedicated: BenchmarkMetric;
   savings_vs_direct_vnd: number | null;
   savings_vs_direct_percent: number | null;
+};
+
+export type CandidateCostBreakdown = {
+  fuelCostVnd: number;
+  vehicleFixedCostVnd: number;
+  driverCostVnd: number;
+  cargoHoldingCostVnd: number;
+  lateDeliveryPenaltyVnd: number;
 };
 
 export type FleetOptimizationResult = {
@@ -199,6 +213,8 @@ export type FleetOptimizationBatchResult = {
   fully_served_candidate_count: number;
   candidates: FleetOptimizationCandidateResult[];
   diagnostics?: string[];
+  rank_by_objective_first?: boolean;
+  no_plan_status?: "TIMEOUT" | "NO_COMPLETE_PLAN" | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -207,6 +223,82 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
+ * Normalizes a persisted or SQL-projected cost breakdown object into camelCase fields.
+ * Requires the three core route cost components to distinguish unknown data from zero.
+ */
+export function parseCandidateCostBreakdown(
+  raw: unknown,
+): CandidateCostBreakdown | undefined {
+  if (!isRecord(raw)) return undefined;
+  const fuel = raw.fuelCostVnd ?? raw.fuel_cost_vnd;
+  const fixed = raw.vehicleFixedCostVnd ?? raw.vehicle_fixed_cost_vnd;
+  const driver = raw.driverCostVnd ?? raw.driver_cost_vnd;
+  if (!isFiniteNumber(fuel) || !isFiniteNumber(fixed) || !isFiniteNumber(driver)) {
+    return undefined;
+  }
+  const holding = raw.cargoHoldingCostVnd ?? raw.cargo_holding_cost_vnd;
+  const latePenalty = raw.lateDeliveryPenaltyVnd ?? raw.late_delivery_penalty_vnd;
+  return {
+    fuelCostVnd: fuel,
+    vehicleFixedCostVnd: fixed,
+    driverCostVnd: driver,
+    cargoHoldingCostVnd: isFiniteNumber(holding) ? holding : 0,
+    lateDeliveryPenaltyVnd: isFiniteNumber(latePenalty) ? latePenalty : 0,
+  };
+}
+
+/**
+ * Extracts route operating cost components from an optimization result,
+ * preferring the optimizer benchmark metric and falling back to route-level costs.
+ */
+export function extractCandidateCostBreakdown(
+  result: Pick<Partial<FleetOptimizationResult>, 'benchmarks' | 'routes'> | null | undefined,
+): CandidateCostBreakdown | undefined {
+  if (!result) return undefined;
+  const fromBenchmark = parseCandidateCostBreakdown(result.benchmarks?.or_tools);
+  if (fromBenchmark) {
+    return fromBenchmark;
+  }
+  if (!Array.isArray(result.routes) || result.routes.length === 0) {
+    return undefined;
+  }
+  let fuelCostVnd = 0;
+  let vehicleFixedCostVnd = 0;
+  let driverCostVnd = 0;
+  let cargoHoldingCostVnd = 0;
+  let lateDeliveryPenaltyVnd = 0;
+  let hasAnyRouteCost = false;
+  for (const route of result.routes) {
+    if (!route?.cost || typeof route.cost !== 'object') continue;
+    const {
+      fuel_cost_vnd: fuel,
+      vehicle_fixed_cost_vnd: fixed,
+      driver_fixed_salary_allocation_vnd: fixedSalary,
+      driver_trip_pay_vnd: tripPay,
+      cargo_holding_cost_vnd: holding,
+      late_delivery_penalty_vnd: latePenalty,
+    } = route.cost;
+    if (!isFiniteNumber(fuel) || !isFiniteNumber(fixed)) continue;
+    hasAnyRouteCost = true;
+    fuelCostVnd += fuel;
+    vehicleFixedCostVnd += fixed;
+    driverCostVnd +=
+      (isFiniteNumber(fixedSalary) ? fixedSalary : 0) +
+      (isFiniteNumber(tripPay) ? tripPay : 0);
+    cargoHoldingCostVnd += isFiniteNumber(holding) ? holding : 0;
+    lateDeliveryPenaltyVnd += isFiniteNumber(latePenalty) ? latePenalty : 0;
+  }
+  if (!hasAnyRouteCost) return undefined;
+  return {
+    fuelCostVnd,
+    vehicleFixedCostVnd,
+    driverCostVnd,
+    cargoHoldingCostVnd,
+    lateDeliveryPenaltyVnd,
+  };
 }
 
 const VALID_WEIGHT_BALANCE_STATUSES = new Set([
@@ -658,6 +750,8 @@ export function assertFleetOptimizationBatchResult(
   if (typeof value.job_id !== 'string' || !Array.isArray(value.candidates)) {
     throw new Error('Optimizer batch thiếu job_id/candidates hợp lệ');
   }
+  if (value.candidates.length === 0 && value.fully_served_candidate_count === 0 &&
+      (value.no_plan_status === 'TIMEOUT' || value.no_plan_status === 'NO_COMPLETE_PLAN')) return;
   if (value.candidates.length < 1 || value.candidates.length > 10) {
     throw new Error('Optimizer batch phải có từ 1 đến 10 nghiệm');
   }
@@ -707,17 +801,14 @@ export function assertFleetOptimizationBatchResult(
     throw new Error('Optimizer batch phải đặt đúng một nghiệm tốt nhất ở vị trí đầu (rank 1)');
   }
 
-  // Nếu có từ 2 phương án trở lên thì tất cả các phương án phải giao đủ 100% đơn
-  if (value.candidates.length >= 2) {
-    for (const candidate of value.candidates) {
-      if (
-        candidate.result.status !== 'SUCCESS' ||
-        candidate.result.unassigned_orders.length > 0
-      ) {
-        throw new Error(
-          `Phương án rank #${candidate.rank} không giao đủ 100% đơn (${candidate.result.unassigned_orders.length} đơn chưa xếp); không được xuất hiện trong danh sách so sánh`,
-        );
-      }
+  for (const candidate of value.candidates) {
+    if (
+      candidate.result.status !== 'SUCCESS' ||
+      candidate.result.unassigned_orders.length > 0
+    ) {
+      throw new Error(
+        `Phương án rank #${candidate.rank} không giao đủ 100% đơn (${candidate.result.unassigned_orders.length} đơn chưa xếp); không được xuất hiện trong danh sách so sánh`,
+      );
     }
   }
 
@@ -726,6 +817,10 @@ export function assertFleetOptimizationBatchResult(
   for (let index = 1; index < value.candidates.length; index += 1) {
     const prev = value.candidates[index - 1];
     const curr = value.candidates[index];
+    if (value.rank_by_objective_first === true && prev.solver_objective !== curr.solver_objective) {
+      if (curr.solver_objective < prev.solver_objective) throw new Error('Thứ hạng chi phí toàn đội không hợp lệ');
+      continue;
+    }
     const prevObj = prev.result.planning_objective;
     const currObj = curr.result.planning_objective;
     const hasGroupingRanking =

@@ -23,8 +23,10 @@ from app.multi_start import (
 from app.search_strategies import SEARCH_STRATEGIES, SearchStrategy
 
 
-@pytest.mark.parametrize("refinement_times_out", [False, True])
-def test_one_seed_ending_does_not_discard_its_checkpoint_or_another_seed(monkeypatch, refinement_times_out):
+@pytest.mark.parametrize("refinement_times_out, compare_horizons", [(False, False), (True, False), (False, True)])
+def test_one_seed_ending_does_not_discard_its_checkpoint_or_another_seed(
+    monkeypatch, refinement_times_out, compare_horizons,
+):
     from concurrent.futures import Future
     import app.multi_start as module
     from test_benchmark_contract import comparison_request
@@ -52,18 +54,31 @@ def test_one_seed_ending_does_not_discard_its_checkpoint_or_another_seed(monkeyp
         plan.routes[0].route_id = f"route-{seed}"
         if seed == 0 and warm_plan:
             plan.diagnostics = ["Seed 0 dừng sớm sau 1 phương án hợp lệ liên tiếp không cải thiện."]
-        return seed, plan.model_dump(), {"selection_score_vnd": cost}, None
+        score = cost - (20 if compare_horizons and seed == 1 and warm_plan else 0)
+        trips = 2 if compare_horizons and seed == 1 and warm_plan else 1
+        return seed, plan.model_dump(), {"selection_score_vnd": score, "active_route_count": trips}, None
 
+    # This test isolates the two workers; the independent direct seed is covered separately.
+    monkeypatch.setattr(MultiStartFleetOptimizer, "_search_direct_span", lambda *args: None)
     monkeypatch.setattr(module.concurrent.futures, "ProcessPoolExecutor", ImmediatePool)
     monkeypatch.setattr(module, "_run_hybrid_seed_worker", worker)
     monkeypatch.setattr(module, "is_fully_served", lambda plan, *_args, **_kwargs: plan.status == "SUCCESS")
-    monkeypatch.setattr(module, "_candidate_lexicographic_key", lambda candidate: (candidate[2],))
+
     request = comparison_request().model_copy(update={"early_stop_patience": 1, "hybrid_seed_count": 2})
+    if compare_horizons:
+        vehicle = request.vehicles[0]
+        request.vehicles.append(vehicle.model_copy(update={"id": "day-1", "service_day_index": 1}))
+        for field in ("distance_matrix_meters", "duration_matrix_seconds"):
+            matrix = getattr(request, field)
+            node_order = [0, 0, *range(1, len(matrix))]
+            setattr(request, field, [[matrix[i][j] for j in node_order] for i in node_order])
     batch = MultiStartFleetOptimizer(request).solve()
 
     assert seen == [(0, False), (1, False), (0, True), (1, True)]
     assert batch.solver_run_count == 2
     assert batch.candidates[0].search_strategy.endswith("(seed 1)")
+    if compare_horizons:
+        assert batch.candidates[0].result.planning_objective.selection_score_vnd == 65
     assert batch.candidates[1].result.total_cost_vnd == 100
     assert any("dừng sớm" in note for note in batch.candidates[1].result.diagnostics) is not refinement_times_out
 
@@ -270,10 +285,8 @@ def test_select_ranked_candidates_fallback_when_none_fully_served():
     )
 
     assert fully_served == 0
-    assert len(candidates) == 1
-    # Fallback picks plan_2 because it has only 1 unassigned order vs 2
-    assert candidates[0].result.total_cost_vnd == 400_000
-    assert any("Cảnh báo" in d for d in diagnostics)
+    assert candidates == []
+    assert diagnostics
 
 
 def test_multi_start_fleet_optimizer_runs_strategies_and_returns_batch():
@@ -497,11 +510,9 @@ def test_optimizer_respects_max_routes_per_day_cap():
     )
 
     batch = MultiStartFleetOptimizer(request).solve(max_candidates=2)
-    assert len(batch.candidates) >= 1
-    assert all(len([r for r in candidate.result.routes if r.service_day_index == 0]) <= 1 for candidate in batch.candidates)
-    result = batch.candidates[0].result
-    assert len([r for r in result.routes if r.service_day_index == 0]) <= 1
-    assert len(result.unassigned_orders) == 1
+    assert batch.candidates == []
+    assert batch.fully_served_candidate_count == 0
+
 
 def test_pickup_only_and_missing_requested_item_are_rejected():
     plan = _mock_plan("regression", "SUCCESS", 100, ["o1"])
@@ -511,7 +522,7 @@ def test_pickup_only_and_missing_requested_item_are_rejected():
     plan.routes[0].end_time_sec = plan.routes[0].stops[-1].departure_time_sec
     assert not is_fully_served(plan, {"o1"})
 
-def test_direct_span_prefers_two_days_before_truncating_valid_candidates():
+def test_compare_horizons_keeps_two_days_and_a_cheaper_three_day_option():
     late = _mock_plan("job", "SUCCESS", 10, ["a", "b"])
     late.routes[0].service_day_index = 2
     early = _mock_plan("job", "SUCCESS", 20, ["a"])
@@ -519,18 +530,24 @@ def test_direct_span_prefers_two_days_before_truncating_valid_candidates():
     second.service_day_index = 1
     early.routes.append(second)
     runs = [(SEARCH_STRATEGIES[0], late, 10), (SEARCH_STRATEGIES[1], early, 20)]
+    another_late = late.model_copy(deep=True)
+    another_late.routes[0].route_id = "other"
+    runs.append((SEARCH_STRATEGIES[0], another_late, 12))
     ranked, count, _ = select_ranked_candidates(
-        runs, {"a", "b"}, max_candidates=1, target_span_days=2,
+        runs, {"a", "b"}, max_candidates=2, compare_horizons=True,
     )
-    assert count == 2
-    assert ranked[0].result == early
+    assert count == 3
+    assert [candidate.result for candidate in ranked] == [late, early]
 
 
-def test_direct_horizon_seed_rebuilds_two_days_of_trips_as_valid_hybrid_routes():
+@pytest.mark.parametrize("can_share_vehicle", [True, False])
+def test_direct_horizon_groups_orders_only_when_they_fit(can_share_vehicle):
     from test_benchmark_contract import comparison_request
 
     request = comparison_request()
     truck, driver = request.vehicles[0], request.drivers[0]
+    if not can_share_vehicle:
+        truck.payload_limit_kg = 15
     for day, order in enumerate(request.orders):
         order.split_group_id = None
         order.source_order_id = order.id
@@ -540,6 +557,7 @@ def test_direct_horizon_seed_rebuilds_two_days_of_trips_as_valid_hybrid_routes()
     request.orders[0].delivery_window_end_sec = 3600
     extra = request.orders[0].model_copy(deep=True)
     extra.id = extra.source_order_id = "extra"
+    extra.delivery_location.id = "extra-delivery"
     extra.items[0].id = "extra-pkg"
     extra.items[0].order_id = extra.id
     request.orders.append(extra)
@@ -550,9 +568,9 @@ def test_direct_horizon_seed_rebuilds_two_days_of_trips_as_valid_hybrid_routes()
     request.drivers = [driver.model_copy(update={
         "id": f"driver-{day}", "source_driver_id": driver.id, "service_day_index": day,
     }) for day in range(3)]
-    size = len(request.vehicles) + 2 * len(request.orders)
-    request.distance_matrix_meters = [[0 if i == j else 100 for j in range(size)] for i in range(size)]
-    request.duration_matrix_seconds = [[0 if i == j else 10 for j in range(size)] for i in range(size)]
+    positions = [0, 0, 0, 0, 10, 0, 5, 0, 12]
+    request.distance_matrix_meters = [[abs(a - b) * 1000 for b in positions] for a in positions]
+    request.duration_matrix_seconds = [[abs(a - b) * 10 for b in positions] for a in positions]
     optimizer = MultiStartFleetOptimizer(request)
     _, direct = optimizer._direct_benchmark()
     assert direct.is_feasible and direct.planning_span_days == 2
@@ -562,3 +580,522 @@ def test_direct_horizon_seed_rebuilds_two_days_of_trips_as_valid_hybrid_routes()
                            expected_items={o.id: {i.id for i in o.items} for o in request.orders})
     assert sorted(route.service_day_index for route in plan.routes) == [0, 1]
     assert len(direct.routes) == 3
+    day_one = next(route for route in plan.routes if route.service_day_index == 0)
+    peak_onboard = max(
+        len({item.order_id for item in step.placed_items})
+        for step in day_one.spatial_validation.step_states
+    )
+    if can_share_vehicle:
+        assert peak_onboard == 2
+        assert plan.total_distance_km < direct.total_distance_km
+        assert plan.total_duration_minutes < direct.total_duration_minutes
+    else:
+        assert peak_onboard == 1
+        assert plan.total_distance_km == direct.total_distance_km
+
+
+def test_multi_item_fixture_returns_all_ten_orders_and_every_package():
+    from benchmark_hybrid_regression import load_request
+
+    request = load_request("scenario_1_multi_item.json")
+    batch = MultiStartFleetOptimizer(request).solve()
+    expected = {order.id: {item.id for item in order.items} for order in request.orders}
+    assert len(expected) == 10
+    assert batch.candidates
+    assert all(is_fully_served(candidate.result, set(expected), expected_items=expected)
+               for candidate in batch.candidates)
+
+
+def test_multi_start_excludes_direct_warm_start_and_keeps_post_solve_benchmark(monkeypatch):
+    from concurrent.futures import Future
+    import app.multi_start as module
+    from app.models import BenchmarkComparisonResponse
+    from test_benchmark_contract import comparison_request
+
+    request = comparison_request()
+    template = request.orders[0]
+    request.orders = [
+        template.model_copy(update={
+            "id": f"ord-{i}",
+            "order_number": f"ORD-{i}",
+            "source_order_id": f"ord-{i}",
+            "split_group_id": None,
+            "pickup_location": template.pickup_location.model_copy(update={"id": f"p-{i}"}),
+            "delivery_location": template.delivery_location.model_copy(update={"id": f"d-{i}"}),
+            "items": [template.items[0].model_copy(update={"id": f"pkg-{i}", "order_id": f"ord-{i}"})],
+        })
+        for i in range(50)
+    ]
+    n_nodes = len(request.vehicles) + 2 * len(request.orders)
+    request.distance_matrix_meters = [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)]
+    request.duration_matrix_seconds = [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)]
+    request = request.model_copy(update={"early_stop_patience": 0, "search_time_seconds": 12, "max_time_seconds": 14})
+
+    order_ids = [o.id for o in request.orders]
+    hybrid_plan = _mock_plan("contract", "SUCCESS", 180_000, list(reversed(order_ids)))
+    hybrid_plan.routes[0].route_id = "hybrid-route"
+
+    direct_stub = module.BenchmarkMetric(
+        method_name="Direct",
+        description="Direct",
+        total_cost_vnd=200_000,
+        total_distance_km=50.0,
+        total_duration_minutes=60.0,
+        vehicles_used=50,
+        fuel_cost_vnd=50_000,
+        vehicle_fixed_cost_vnd=50_000,
+        driver_cost_vnd=100_000,
+        cargo_holding_cost_vnd=0,
+        late_delivery_penalty_vnd=0,
+        planning_span_days=2,
+        physical_vehicle_count=1,
+        is_feasible=True,
+    )
+
+    class StubCalculator:
+        def build_comparison(
+            self,
+            _routes,
+            _total_cost,
+            _total_km,
+            _total_min,
+            *,
+            ortools_is_feasible,
+            direct_metric,
+        ):
+            return BenchmarkComparisonResponse(
+                or_tools=direct_metric,
+                direct_dedicated=direct_metric,
+                savings_vs_direct_vnd=20_000,
+                savings_vs_direct_percent=10.0,
+            )
+
+    direct_calls = []
+
+    def spy_direct_benchmark(_self):
+        direct_calls.append("called")
+        return StubCalculator(), direct_stub
+
+    class ImmediatePool:
+        def __init__(self, max_workers):
+            pass
+
+        def submit(self, worker, *args):
+            future = Future()
+            future.set_result(worker(*args))
+            return future
+
+        def shutdown(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(MultiStartFleetOptimizer, "_direct_benchmark", spy_direct_benchmark)
+    monkeypatch.setattr(
+        MultiStartFleetOptimizer,
+        "_search_direct_span",
+        lambda *_args: pytest.fail("Direct warm-start candidate search must stay disabled"),
+    )
+    monkeypatch.setattr(module.concurrent.futures, "ProcessPoolExecutor", ImmediatePool)
+    monkeypatch.setattr(
+        module,
+        "_run_hybrid_seed_worker",
+        lambda _req, _obj, seed, _budget, warm_plan=None: (
+            seed,
+            hybrid_plan.model_dump(),
+            {"selection_score_vnd": 180_000, "active_route_count": 1},
+            None,
+        ),
+    )
+    monkeypatch.setattr(module, "is_fully_served", lambda plan, *_args, **_kwargs: plan.status == "SUCCESS")
+
+    batch = MultiStartFleetOptimizer(request).solve(max_candidates=3)
+    assert batch.candidates
+    assert all("Direct warm-start" not in c.search_strategy for c in batch.candidates)
+    assert batch.candidates[0].search_strategy == "Packing-aware Hybrid ALNS (seed 0)"
+    assert direct_calls == ["called"]
+    assert batch.candidates[0].result.benchmarks is not None
+    assert batch.candidates[0].result.benchmarks.direct_dedicated.total_cost_vnd == 200_000
+
+    # Verify _run_direct_span_worker error message helper contract remains intact if called directly.
+    real_direct_worker = module._run_direct_span_worker
+    monkeypatch.setattr(
+        MultiStartFleetOptimizer,
+        "_search_direct_span",
+        lambda self, slots, direct, dl: None,
+    )
+    days, plan_out, _, err_msg = real_direct_worker(
+        request.model_dump(),
+        request.model_dump(),
+        direct_stub.model_dump(),
+        2,
+        1.0,
+    )
+    assert days == 2
+    assert plan_out is None
+    assert err_msg == "Packing-aware Hybrid ALNS (Direct warm-start) không trả về tuyến."
+
+
+def test_auto_multi_seed_runs_three_seeds_on_large_fleet_with_budget_and_multicore(monkeypatch):
+    from concurrent.futures import Future
+    import app.multi_start as module
+    from test_benchmark_contract import comparison_request
+
+    observed_seeds = []
+
+    class ImmediatePool:
+        def __init__(self, max_workers):
+            self.max_workers = max_workers
+
+        def submit(self, worker, *args):
+            future = Future()
+            future.set_result(worker(*args))
+            return future
+
+        def shutdown(self, **kwargs):
+            pass
+
+    request = comparison_request()
+    template = request.orders[0]
+    request.orders = [
+        template.model_copy(update={
+            "id": f"ord-{i}",
+            "order_number": f"ORD-{i}",
+            "source_order_id": f"ord-{i}",
+            "split_group_id": None,
+            "pickup_location": template.pickup_location.model_copy(update={"id": f"p-{i}"}),
+            "delivery_location": template.delivery_location.model_copy(update={"id": f"d-{i}"}),
+            "items": [template.items[0].model_copy(update={"id": f"pkg-{i}", "order_id": f"ord-{i}"})],
+        })
+        for i in range(90)
+    ]
+    n_nodes = len(request.vehicles) + 2 * len(request.orders)
+    request.distance_matrix_meters = [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)]
+    request.duration_matrix_seconds = [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)]
+    request = request.model_copy(update={
+        "hybrid_seed_count": 0,
+        "early_stop_patience": 0,
+        "search_time_seconds": 60,
+        "max_time_seconds": 240,
+    })
+
+    plan = _mock_plan("large-auto", "SUCCESS", 100_000, [o.id for o in request.orders])
+    monkeypatch.setattr(module.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(module.concurrent.futures, "ProcessPoolExecutor", ImmediatePool)
+    monkeypatch.setattr(MultiStartFleetOptimizer, "_direct_benchmark", lambda self: (None, None))
+    monkeypatch.setattr(
+        module,
+        "_run_hybrid_seed_worker",
+        lambda _req, _obj, seed, _budget, warm_plan=None: (
+            observed_seeds.append(seed) or seed,
+            plan.model_dump(),
+            {"selection_score_vnd": 100_000 + seed, "active_route_count": 1},
+            None,
+        ),
+    )
+    monkeypatch.setattr(module, "is_fully_served", lambda p, *_a, **_k: p.status == "SUCCESS")
+
+    batch = MultiStartFleetOptimizer(request).solve(max_candidates=3)
+    assert batch.candidates
+    assert set(observed_seeds) == {0, 1, 2}
+
+
+def test_extract_safe_ortools_seed_pool_combines_only_when_compatible():
+    from app.multi_start import _extract_safe_ortools_seed_pool
+    from test_benchmark_contract import comparison_request
+
+    req = comparison_request()
+    template = req.orders[0]
+    req.orders = [
+        template.model_copy(update={
+            "id": f"ord-{i}",
+            "order_number": f"ORD-{i}",
+            "source_order_id": f"ord-{i}",
+            "split_group_id": None,
+            "pickup_location": template.pickup_location.model_copy(update={"id": f"p-{i}"}),
+            "delivery_location": template.delivery_location.model_copy(update={"id": f"d-{i}"}),
+            "items": [template.items[0].model_copy(update={"id": f"pkg-{i}", "order_id": f"ord-{i}"})],
+        })
+        for i in range(4)
+    ]
+    n_nodes = len(req.vehicles) + 2 * len(req.orders)
+    req.distance_matrix_meters = [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)]
+    req.duration_matrix_seconds = [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)]
+
+    pool_even = _extract_safe_ortools_seed_pool(req, seed=0, available_budget=6.0)
+    assert pool_even is not None and any(pool_even[0])
+    assert _extract_safe_ortools_seed_pool(req, seed=1, available_budget=6.0) is None
+    assert _extract_safe_ortools_seed_pool(req, seed=0, available_budget=2.0) is None
+
+
+def test_multi_seed_gives_all_seeds_equal_budget_across_waves(monkeypatch):
+    from concurrent.futures import Future
+    import app.multi_start as module
+    from test_benchmark_contract import comparison_request
+
+    observed_budgets = {}
+
+    class ImmediatePool:
+        def __init__(self, max_workers):
+            self.max_workers = max_workers
+
+        def submit(self, worker, *args):
+            future = Future()
+            future.set_result(worker(*args))
+            return future
+
+        def shutdown(self, **kwargs):
+            pass
+
+    plan = _mock_plan("equal-budget", "SUCCESS", 100_000, ["part-0", "part-1"])
+
+    def worker(_req, _obj, seed, budget, warm_plan=None):
+        observed_budgets[seed] = budget
+        return seed, plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, None
+
+    monkeypatch.setattr(module.os, "cpu_count", lambda: 2)
+    monkeypatch.setattr(module.concurrent.futures, "ProcessPoolExecutor", ImmediatePool)
+    monkeypatch.setattr(module, "_run_hybrid_seed_worker", worker)
+    monkeypatch.setattr(module, "is_fully_served", lambda p, *_a, **_k: p.status == "SUCCESS")
+
+    request = comparison_request().model_copy(
+        update={
+            "early_stop_patience": 0,
+            "hybrid_seed_count": 4,
+            "search_time_seconds": 20,
+            "max_time_seconds": 30,
+        }
+    )
+    batch = MultiStartFleetOptimizer(request).solve(max_candidates=4)
+    assert batch.candidates
+    assert set(observed_budgets) == {0, 1, 2, 3}
+    assert all(
+        observed_budgets[s] == pytest.approx(observed_budgets[0], rel=1e-6)
+        for s in (1, 2, 3)
+    )
+
+
+def test_secondary_seed_narrows_to_warm_days_like_seed_zero(monkeypatch):
+    import app.multi_start as module
+    from test_benchmark_contract import comparison_request
+
+    request = comparison_request()
+    vehicle = request.vehicles[0]
+    request.vehicles = [
+        vehicle.model_copy(
+            update={
+                "id": f"veh-day-{day}",
+                "source_vehicle_id": "phys-0",
+                "service_day_index": day,
+                "available_start_sec": day * 86_400 + 28_800,
+                "available_end_sec": day * 86_400 + 64_800,
+            }
+        )
+        for day in range(3)
+    ]
+    request.drivers = [
+        request.drivers[0].model_copy(
+            update={"id": f"drv-day-{day}", "source_driver_id": "drv-0", "service_day_index": day}
+        )
+        for day in range(3)
+    ]
+    size = len(request.vehicles) + len(request.orders) * 2
+    request.distance_matrix_meters = [[0 if i == j else 100 for j in range(size)] for i in range(size)]
+    request.duration_matrix_seconds = [[0 if i == j else 10 for j in range(size)] for i in range(size)]
+
+    warm_plan = _mock_plan("warm-day-0", "SUCCESS", 100_000, [o.id for o in request.orders])
+    warm_plan.routes[0].service_day_index = 0
+    seen_vehicle_counts = []
+
+    class SpyHybrid:
+        def __init__(self, solver_req, **_kwargs):
+            seen_vehicle_counts.append(len(solver_req.vehicles))
+
+        def solve(self, hard_deadline=None):
+            return warm_plan
+
+    monkeypatch.setattr(module, "PackingAwareHybridALNSOptimizer", SpyHybrid)
+    monkeypatch.setattr(module, "is_fully_served", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        module,
+        "apply_planning_objective",
+        lambda _req, _plan: module.PlanningObjectiveBreakdown(selection_score_vnd=100_000),
+    )
+
+    seed, plan_out, _, err = module._run_hybrid_seed_worker(
+        request.model_dump(),
+        request.model_dump(),
+        1,
+        10.0,
+        warm_plan.model_dump(),
+    )
+    assert seed == 1
+    assert err is None and plan_out is not None
+    assert seen_vehicle_counts == [1]
+
+
+def test_multi_start_returns_cancelled_immediately_when_cancel_event_set():
+    import threading
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from test_benchmark_contract import comparison_request
+
+    req = comparison_request()
+    cancel_event = threading.Event()
+    cancel_event.set()
+    batch = MultiStartFleetOptimizer(req, cancel_event=cancel_event).solve(max_candidates=3)
+    assert batch.candidates == []
+    assert batch.no_plan_status == "NO_COMPLETE_PLAN"
+    assert any("hủy" in msg.lower() for msg in batch.diagnostics)
+
+    res = TestClient(app).post("/optimize-fleet/jobs/non-existent-job/cancel")
+    assert res.status_code == 200
+    assert res.json() == {"job_id": "non-existent-job", "cancelled": False}
+
+
+def test_salvage_route_jit_start_adjusts_first_stop_waiting_to_pass_is_fully_served(monkeypatch):
+    from app.hybrid_alns_engine import PackingAwareHybridALNSOptimizer
+    from test_benchmark_contract import comparison_request
+
+    base = comparison_request()
+    order = base.orders[0].model_copy(
+        update={
+            "split_group_id": None,
+            "source_order_id": base.orders[0].id,
+            "pickup_window_start_sec": 3600,
+        }
+    )
+    veh0 = base.vehicles[0]
+    veh1 = veh0.model_copy(update={"id": "v-salvage", "plate_number": "TEST-2"})
+    drv0 = base.drivers[0]
+    drv1 = drv0.model_copy(update={"id": "driver-2"})
+    req = base.model_copy(
+        update={
+            "demo_stacking": None,
+            "orders": [order],
+            "vehicles": [veh0, veh1],
+            "drivers": [drv0, drv1],
+            "distance_matrix_meters": [[0 if i == j else 1000 for j in range(4)] for i in range(4)],
+            "duration_matrix_seconds": [[0 if i == j else 1569 for j in range(4)] for i in range(4)],
+        }
+    )
+    optimizer = PackingAwareHybridALNSOptimizer(req, time_budget_seconds=10.0, should_split_orders=False)
+    scheduled_v0, _, _ = optimizer._schedule_stops(
+        0,
+        [
+            ScheduledStop(
+                sequence=1,
+                stop_type="PICKUP",
+                order_id=order.id,
+                location_id=order.pickup_location.id,
+                location_name=order.pickup_location.name,
+                latitude=order.pickup_location.latitude,
+                longitude=order.pickup_location.longitude,
+                arrival_time_sec=0,
+                departure_time_sec=0,
+                items_loaded=[order.items[0].id],
+                items_unloaded=[],
+            ),
+            ScheduledStop(
+                sequence=2,
+                stop_type="DELIVERY",
+                order_id=order.id,
+                location_id=order.delivery_location.id,
+                location_name=order.delivery_location.name,
+                latitude=order.delivery_location.latitude,
+                longitude=order.delivery_location.longitude,
+                arrival_time_sec=0,
+                departure_time_sec=0,
+                items_loaded=[],
+                items_unloaded=[order.items[0].id],
+            ),
+        ],
+    )
+    # Force primary route (v0) spatial check to fail so salvage constructs route on v-salvage (v1)
+    monkeypatch.setattr(
+        optimizer,
+        "_validate_spatial_actions",
+        lambda vehicle_index, _actions, max_time_seconds=None: SpatialValidationResult(
+            is_valid=(vehicle_index == 1),
+            violation_code=None if vehicle_index == 1 else "PLACEMENT_SEARCH_LIMIT_REACHED",
+        ),
+    )
+    res = optimizer._build_final_response(
+        [scheduled_v0, []],
+        [],
+        include_benchmarks=False,
+        spatial_time_budget_seconds=5.0,
+    )
+    assert res.status == "SUCCESS"
+    assert len(res.routes) == 1
+    assert res.routes[0].vehicle_id == "v-salvage"
+    assert res.routes[0].start_time_sec == 2031
+    assert res.routes[0].stops[0].waiting_time_sec == 0
+    assert is_fully_served(res, {order.id}, expected_items={order.id: {order.items[0].id}})
+
+
+def test_audited_cycle_checkpoint_reserves_audit_budget_and_skips_duplicate_routes(monkeypatch):
+    from app.hybrid_alns_engine import PackingAwareHybridALNSOptimizer
+    from test_benchmark_contract import comparison_request
+
+    base = comparison_request()
+    orders = [
+        order.model_copy(update={"split_group_id": None, "source_order_id": order.id})
+        for order in base.orders
+    ]
+    veh0 = base.vehicles[0]
+    veh1 = veh0.model_copy(update={"id": "v2", "plate_number": "TEST-2"})
+    req = base.model_copy(
+        update={
+            "orders": orders,
+            "vehicles": [veh0, veh1],
+            "drivers": [base.drivers[0], base.drivers[0].model_copy(update={"id": "driver2"})],
+            "distance_matrix_meters": [[0 if i == j else 100 for j in range(6)] for i in range(6)],
+            "duration_matrix_seconds": [[0 if i == j else 10 for j in range(6)] for i in range(6)],
+        }
+    )
+    optimizer = PackingAwareHybridALNSOptimizer(req, time_budget_seconds=5.0, should_split_orders=False)
+    sample_stop = ScheduledStop(
+        sequence=1,
+        stop_type="PICKUP",
+        order_id=orders[0].id,
+        location_id=orders[0].pickup_location.id,
+        location_name=orders[0].pickup_location.name,
+        latitude=orders[0].pickup_location.latitude,
+        longitude=orders[0].pickup_location.longitude,
+        arrival_time_sec=0,
+        departure_time_sec=0,
+        items_loaded=[orders[0].items[0].id],
+        items_unloaded=[],
+    )
+    construction_windows = []
+    audit_calls = 0
+
+    def spy_construct(_sequence, construction_deadline, _vehicle_indices, fit_cache=None):
+        construction_windows.append(construction_deadline - time.perf_counter())
+        return [[sample_stop], []], []
+
+    def spy_bfr(*_args, **_kwargs):
+        nonlocal audit_calls
+        audit_calls += 1
+        return FleetOptimizationResponse(
+            job_id="contract",
+            status="PARTIAL",
+            routes=[],
+            unassigned_orders=[
+                UnassignedOrder(
+                    order_id=orders[0].id,
+                    order_number=orders[0].order_number,
+                    reason_code="TEST",
+                    reason_message="failed",
+                )
+            ],
+        )
+
+    monkeypatch.setattr(optimizer, "_conservative_cycle_construction", spy_construct)
+    monkeypatch.setattr(optimizer, "_build_final_response", spy_bfr)
+
+    started = time.perf_counter()
+    res = optimizer._audited_cycle_checkpoint([0, 1], started + 4.0, max_attempts=3)
+    assert res is None
+    assert len(construction_windows) == 3
+    assert construction_windows[0] <= 2.0  # Reserved >= 55% of 4.0s for _build_final_response
+    assert audit_calls == 1  # Identical constructed routes skipped duplicate expensive audit

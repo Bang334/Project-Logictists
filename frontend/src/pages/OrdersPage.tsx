@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, Card, Checkbox, Col, Form, Input, InputNumber, Modal, Row, Select, Space, Table, Tag, Typography } from 'antd';
 import type { FormInstance } from 'antd';
 import axios from 'axios';
@@ -19,7 +19,7 @@ dayjs.extend(utc); dayjs.extend(timezone);
 const TZ = 'Asia/Ho_Chi_Minh';
 interface FormStop extends Omit<StopInput, 'windowStart' | 'windowEnd'> { windowStart?: Dayjs | null; windowEnd?: Dayjs | null }
 interface FormValues extends Omit<OrderInput, 'stops'> { stops: FormStop[] }
-const blankPackage = () => ({ lengthMm: undefined, widthMm: undefined, heightMm: undefined, weightG: undefined });
+const blankPackage = () => ({ lengthMm: undefined, widthMm: undefined, heightMm: undefined, weightG: undefined, cargoKind: 'STANDARD' as const, allowUpperTier: true, noTopLoadRequested: false });
 const required = [{ required: true, message: 'Vui lòng nhập trường này' }];
 // Preserve the stored instant when editing unrelated fields, including milliseconds.
 const dateValue = (value?: string | null) => value ? dayjs(dayjs(value).tz(TZ).format('YYYY-MM-DDTHH:mm:ss.SSS')) : null;
@@ -117,15 +117,19 @@ const OrdersPage: React.FC = () => {
     if (id) void ordersApi.getOne(id).then(o => { if (!disposed) setDetail(o); }).catch(e => { if (!disposed) setError(apiErrorMessage(e)); });
     return () => { disposed = true; };
   }, [branchId]);
-  const fetchRows = async () => {
+  const fetchRows = useCallback(async () => {
     const seq = ++request.current; setLoading(true); setError('');
     try {
       const data = await ordersApi.list({ branchId, page, pageSize, status, search: search || undefined });
       if (seq === request.current) { setRows(data.items); setTotal(data.total); }
     } catch (e) { if (seq === request.current && !axios.isCancel(e)) { setRows([]); setError(apiErrorMessage(e)); } }
     finally { if (seq === request.current) setLoading(false); }
-  };
-  useEffect(() => { void fetchRows(); return () => { request.current++; }; }, [branchId, page, pageSize, status, search]);
+  }, [branchId, page, pageSize, status, search]);
+  useEffect(() => {
+    const requestRef = request;
+    void fetchRows();
+    return () => { requestRef.current++; };
+  }, [fetchRows]);
   useEffect(() => {
     let live = true;
     void branchesApi.getAll().then(b => { if (live) setBranches(b.data); }).catch(e => { if (live && !axios.isCancel(e)) setError(apiErrorMessage(e)); });

@@ -1,5 +1,6 @@
 import dayjs, { Dayjs } from 'dayjs';
 import { useAuth } from '../context/AuthContext';
+import { getRealtimeSocket } from '../api/realtime';
 import React, { startTransition, useCallback, useMemo, useEffect, useRef, useState } from 'react';
 import {
   Row,
@@ -61,6 +62,7 @@ const DispatchPage: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [trips, setTrips] = useState<Trip[]>([]);
   const [loading, setLoading] = useState(false);
+  const dataRequest = useRef(0);
   const [loadError, setLoadError] = useState('');
   const [mapBranch, setMapBranch] = useState<Branch | null>(null);
   const [branchMapError, setBranchMapError] = useState('');
@@ -91,6 +93,8 @@ const DispatchPage: React.FC = () => {
   const [activeTrip, setActiveTrip] = useState<Trip | null>(null);
   const [editingTripId, setEditingTripId] = useState<string | null>(null);
   const [loadProfile, setLoadProfile] = useState<LoadProfileResult | null>(null);
+  const retainedStops = (trips.find((trip) => trip.id === activeTrip?.id) ?? activeTrip)
+    ?.stops.filter((stop) => stop.deliveryAttempts?.length) ?? [];
   const [loadProfileError, setLoadProfileError] = useState('');
   const [profileLoading, setProfileLoading] = useState(false);
   const profileRequest = useRef(0);
@@ -109,6 +113,7 @@ const DispatchPage: React.FC = () => {
   }, [optimizationInputKey]);
 
   const fetchData = async () => {
+    const request = ++dataRequest.current;
     try {
       setLoading(true);
       setLoadError('');
@@ -118,6 +123,7 @@ const DispatchPage: React.FC = () => {
         can('trips.plan') ? ordersApi.getAvailableForDispatch() : { data: [] },
         tripsApi.getAll(),
       ]);
+      if (request !== dataRequest.current) return;
       setVehicles(vRes.data);
       setDrivers(dRes.data);
       setOrders(oRes.data);
@@ -134,19 +140,28 @@ const DispatchPage: React.FC = () => {
       }
       const selected = visibleTrips.find(trip => trip.id === activeTrip?.id) ?? visibleTrips[0];
       setActiveTrip(selected ?? null);
-      if (selected && selected.id !== activeTrip?.id) {
+      if (selected) {
         fetchLoadProfile(selected.id);
+      } else {
+        profileRequest.current++;
+        setLoadProfile(null);
+        setLoadProfileError('');
+        setProfileLoading(false);
       }
     } catch (error) {
+      if (request !== dataRequest.current) return;
       setLoadError(apiErrorMessage(error));
       message.error('Lỗi khi tải dữ liệu điều phối');
     } finally {
-      setLoading(false);
+      if (request === dataRequest.current) setLoading(false);
     }
   };
 
   useEffect(() => {
+    const requests = dataRequest;
+    const profiles = profileRequest;
     fetchData();
+    return () => { requests.current++; profiles.current++; };
     // Initial load only; later refreshes are triggered explicitly after mutations.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -165,6 +180,20 @@ const DispatchPage: React.FC = () => {
     }).catch(error => { if (live) setBranchMapError(apiErrorMessage(error)); });
     return () => { live = false; };
   }, [branchId, branchMapRetry]);
+
+  const refreshDataRef = useRef(fetchData);
+  refreshDataRef.current = fetchData;
+  useEffect(() => {
+    const socket = getRealtimeSocket();
+    if (!socket) return;
+    const refreshTrips = () => { void refreshDataRef.current(); };
+    socket.on('trip:updated', refreshTrips);
+    socket.on('connect', refreshTrips);
+    return () => {
+      socket.off('trip:updated', refreshTrips);
+      socket.off('connect', refreshTrips);
+    };
+  }, [branchId]);
 
   const fetchLoadProfile = async (tripId: string) => {
     const request = ++profileRequest.current;
@@ -992,6 +1021,9 @@ const DispatchPage: React.FC = () => {
                     <strong style={{ color: '#1d4ed8', fontSize: '14px' }}>{t.tripNumber}</strong>
                     <Tag color={t.status === 'DISPATCHED' ? 'cyan' : 'gold'}>{t.status}</Tag>
                   </div>
+                  {t.stops.some((stop) => stop.deliveryAttempts?.length) && (
+                    <Tag color="volcano">Chờ điều phối · Có kiện giao chưa thành công còn trên xe</Tag>
+                  )}
                   <div style={{ fontSize: '12px', color: '#475569', marginTop: '4px' }}>
                     Xe: <strong>{t.vehicle.plateNumber}</strong> ({t.vehicle.model}) | Tài xế:{' '}
                     <strong>{t.assignments[0]?.driver.fullName}</strong>
@@ -1118,6 +1150,7 @@ const DispatchPage: React.FC = () => {
               <FloorPackingVisualizer
                 key={optimizationResult.job_id}
                 vehicle={selectedVehicle}
+                maxTopLoadPercent={optimizationResult.spatial_validation?.demo_stacking?.max_top_load_percent ?? 30}
                 selectedStepIndex={packingStep}
                 onStepChange={setPackingStep}
                 isSimulating={isSimulating && packingMilestonesKm.length > 0}
@@ -1134,8 +1167,20 @@ const DispatchPage: React.FC = () => {
 
           {/* BIỂU ĐỒ PHÂN TÍCH TẢI TRỌNG TỪNG CHẶNG (BR04 INVARIANT VERIFICATION) */}
           {profileLoading && <Spin tip="Đang tải dữ liệu tải trọng" />}
-          {loadProfileError && <Alert type="warning" showIcon message={loadProfileError} action={<Button onClick={() => activeTrip && void fetchLoadProfile(activeTrip.id)}>Thử lại</Button>} />}
-          {loadProfile && (
+          {retainedStops.length > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              message="Chờ điều phối"
+              description={retainedStops.map((stop) => (
+                <div key={stop.id}>
+                  {stop.address} · {stop.deliveryAttempts?.length} kiện còn trên xe
+                </div>
+              ))}
+            />
+          )}
+          {retainedStops.length === 0 && loadProfileError && <Alert type="warning" showIcon message={loadProfileError} action={<Button onClick={() => activeTrip && void fetchLoadProfile(activeTrip.id)}>Thử lại</Button>} />}
+          {retainedStops.length === 0 && loadProfile && (
             <Card
               title={
                 <Space>

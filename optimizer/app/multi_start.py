@@ -9,7 +9,7 @@ import concurrent.futures
 import math
 import os
 import time
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .models import (
     BenchmarkMetric,
@@ -17,8 +17,9 @@ from .models import (
     FleetOptimizationCandidate,
     FleetOptimizationRequest,
     FleetOptimizationResponse,
-    UnassignedOrder,
+    OptimizedRoute,
     PlanningObjectiveBreakdown,
+    ScheduledStop,
 )
 from .routing_solver import FleetRoutingSolver
 from .request_preprocessor import (
@@ -34,16 +35,349 @@ from .search_strategies import (
     find_search_strategy,
 )
 from .hybrid_alns_engine import PackingAwareHybridALNSOptimizer
+from .ils_engine import PackingAwareILSOptimizer
+from .cross_seed_partitioning import (
+    route_pool_signature,
+    solve_cross_seed_set_partitioning,
+)
 from .ortools_seed import extract_ortools_seed_pool
-from .planning_objective import apply_planning_objective, plan_lexicographic_key
+from .planning_objective import (
+    apply_planning_objective,
+    plan_lexicographic_key,
+    plan_objective_first_key,
+)
 from .baseline_calculator import BaselineCostCalculator
+from .spatial_cache import scoped_spatial_cache
 
 _REAL_HYBRID_OPTIMIZER = PackingAwareHybridALNSOptimizer
+_REAL_ILS_OPTIMIZER = PackingAwareILSOptimizer
 # Order splitting is a reduction, not the search itself; cap its share so
 # package-heavy batches still leave the solver most of the budget.
 ORDER_SPLIT_BUDGET_SHARE = 0.2
 DIRECT_BENCHMARK_BUDGET_SECONDS = 20.0
 MAX_PARALLEL_HYBRID_SEEDS = 3
+
+
+def _estimate_hybrid_lower_bound_days(request: FleetOptimizationRequest) -> int:
+    """Ước lượng cận dưới số ngày tối thiểu hoàn toàn dựa trên năng lực ca và thời gian đơn hàng."""
+    days = sorted({v.service_day_index for v in request.vehicles})
+    if len(days) <= 1 or not request.orders:
+        return len(days)
+    vehicles_by_day: Dict[int, List] = {}
+    for v in request.vehicles:
+        vehicles_by_day.setdefault(v.service_day_index, []).append(v)
+    route_limit = request.policy.max_routes_per_day
+    first_day = days[0]
+    first_day_vehicles = vehicles_by_day[first_day]
+    if route_limit is not None:
+        first_day_vehicles = sorted(
+            first_day_vehicles,
+            key=lambda v: v.available_end_sec - v.available_start_sec,
+            reverse=True,
+        )[:route_limit]
+    daily_capacity_sec = max(
+        1,
+        sum(max(0, v.available_end_sec - v.available_start_sec) for v in first_day_vehicles),
+    )
+    nv = len(request.vehicles)
+    dur = request.duration_matrix_seconds
+    min_work_sec = 0.0
+    earliest_span_needed = 1
+    for i, order in enumerate(request.orders):
+        p_idx = nv + 2 * i
+        d_idx = p_idx + 1
+        p_srv = order.pickup_service_time_sec if order.pickup_service_time_sec is not None else order.service_time_sec
+        d_srv = order.delivery_service_time_sec if order.delivery_service_time_sec is not None else order.service_time_sec
+        leg_sec = dur[p_idx][d_idx] if p_idx < len(dur) and d_idx < len(dur[p_idx]) else 0.0
+        min_work_sec += max(0.0, p_srv + d_srv + leg_sec)
+        for day in days:
+            d_vs = vehicles_by_day[day]
+            if any(
+                (t_p := max(v.available_start_sec, order.pickup_window_start_sec))
+                <= min(v.available_end_sec, order.pickup_window_end_sec)
+                and (t_d := max(t_p + p_srv + leg_sec, order.delivery_window_start_sec))
+                <= order.delivery_window_end_sec
+                and t_d + d_srv <= v.available_end_sec
+                for v in d_vs
+            ):
+                earliest_span_needed = max(earliest_span_needed, days.index(day) + 1)
+                break
+    work_lb = math.ceil(min_work_sec / daily_capacity_sec)
+    return max(1, min(len(days), max(work_lb, earliest_span_needed)))
+
+
+def _extract_safe_ortools_seed_pool(
+    request: FleetOptimizationRequest,
+    *,
+    seed: int,
+    available_budget: float,
+    min_budget: float = 3.0,
+) -> Optional[List[List[List[ScheduledStop]]]]:
+    """Extract a compact OR-Tools PDPTW warm-start pool when problem shape fits fast routing."""
+    max_items_per_order = max((len(o.items) for o in request.orders), default=0)
+    if (
+        seed % 2 != 0
+        or not (2 <= len(request.orders) <= 60)
+        or len(request.vehicles) > 32
+        or max_items_per_order >= 20
+        or available_budget < min_budget
+    ):
+        return None
+    ortools_budget = min(1.5, available_budget * 0.15)
+    extracted_pool, seed_meta = extract_ortools_seed_pool(
+        request,
+        routing_seconds=ortools_budget,
+        stagnation_seconds=0.22,
+        should_split_orders=False,
+    )
+    if extracted_pool and int(seed_meta.get("seed_served_orders") or 0) >= max(
+        2, len(request.orders) // 2
+    ):
+        return extracted_pool
+    return None
+
+
+def _alt_route_dedup_key(route: OptimizedRoute) -> Tuple:
+    cost_vnd = route.cost.total_cost_vnd if route.cost is not None else None
+    return (
+        route_pool_signature(route),
+        cost_vnd,
+        int(route.start_time_sec),
+        int(route.end_time_sec),
+    )
+
+
+def _extract_distinct_alternative_route_dicts(
+    chosen_plan: FleetOptimizationResponse,
+    extra_complete_plans: Sequence[FleetOptimizationResponse],
+) -> List[dict]:
+    """Return deduplicated valid alternative route dicts not already on chosen_plan."""
+    if not extra_complete_plans:
+        return []
+    seen_keys: Set[Tuple] = {
+        _alt_route_dedup_key(route) for route in getattr(chosen_plan, "routes", ())
+    }
+    alt_route_dicts: List[dict] = []
+    for alt_plan in extra_complete_plans:
+        for route in getattr(alt_plan, "routes", ()):
+            if not getattr(route, "stops", None):
+                continue
+            if route.cost is None or not (route.spatial_validation and route.spatial_validation.is_valid):
+                continue
+            r_key = _alt_route_dedup_key(route)
+            if r_key in seen_keys:
+                continue
+            seen_keys.add(r_key)
+            alt_route_dicts.append(route.model_dump())
+    return alt_route_dicts
+
+
+def _collect_worker_audited_plans(
+    primary_plan: FleetOptimizationResponse,
+    objective_request: FleetOptimizationRequest,
+    expected_items: Dict[str, Set[str]],
+    max_routes_per_day: Optional[int],
+    compare_horizons: bool,
+) -> Tuple[FleetOptimizationResponse, PlanningObjectiveBreakdown, List[FleetOptimizationResponse]]:
+    """Select the best already-audited candidate and keep other complete audited plans."""
+    alternatives = getattr(primary_plan, "_audited_alternatives", ())
+    if not alternatives:
+        obj = apply_planning_objective(objective_request, primary_plan)
+        return primary_plan, obj, []
+
+    pool: List[FleetOptimizationResponse] = []
+    seen_ids: Set[int] = set()
+    for candidate in (primary_plan, *alternatives):
+        if not getattr(candidate, "routes", None) or id(candidate) in seen_ids:
+            continue
+        seen_ids.add(id(candidate))
+        pool.append(candidate)
+    if not pool:
+        obj = apply_planning_objective(objective_request, primary_plan)
+        return primary_plan, obj, []
+
+    complete_pool = [
+        plan
+        for plan in pool
+        if is_fully_served(
+            plan,
+            set(expected_items),
+            max_routes_per_day=max_routes_per_day,
+            expected_items=expected_items,
+        )
+    ]
+    ranked_pool = complete_pool or pool
+    objs = {id(plan): apply_planning_objective(objective_request, plan) for plan in ranked_pool}
+    key_fn = plan_objective_first_key if compare_horizons else plan_lexicographic_key
+    winner = min(ranked_pool, key=key_fn)
+    extra_complete_plans = [plan for plan in complete_pool if plan is not winner]
+    return winner, objs[id(winner)], extra_complete_plans
+
+
+def _select_worker_best_plan(
+    primary_plan: FleetOptimizationResponse,
+    objective_request: FleetOptimizationRequest,
+    expected_items: Dict[str, Set[str]],
+    max_routes_per_day: Optional[int],
+    compare_horizons: bool,
+) -> Tuple[FleetOptimizationResponse, PlanningObjectiveBreakdown]:
+    """Select the best already-audited candidate produced by a worker."""
+    winner, obj, _ = _collect_worker_audited_plans(
+        primary_plan,
+        objective_request,
+        expected_items,
+        max_routes_per_day,
+        compare_horizons,
+    )
+    return winner, obj
+
+
+def _solve_hybrid_worker_bundle(
+    request_dict: dict,
+    objective_request_dict: dict,
+    seed: int,
+    time_budget: float,
+    warm_plan: Optional[dict] = None,
+) -> Tuple[int, Optional[dict], Optional[dict], List[dict], Optional[str]]:
+    """Run Hybrid ALNS worker and return winner plus distinct audited alternative routes."""
+    try:
+        request = FleetOptimizationRequest(**request_dict)
+        objective_request = FleetOptimizationRequest(**objective_request_dict)
+        worker_deadline = time.perf_counter() + max(0.5, float(time_budget))
+        expected_items = {order.id: {item.id for item in order.items} for order in request.orders}
+        initial_plan = FleetOptimizationResponse.model_validate(warm_plan) if warm_plan is not None else None
+        distinct_days = sorted({v.service_day_index for v in request.vehicles})
+        compare_horizons = len(distinct_days) > 1
+        compact_days_hint = (
+            _estimate_hybrid_lower_bound_days(request)
+            if seed == 0 and compare_horizons and 12 <= len(request.orders) < 80
+            else None
+        )
+
+        # Với seed 0 trên bài toán đa ngày khi chưa có warm_plan: tự dò từ cận dưới
+        # số ngày tối thiểu bằng chính Hybrid ALNS (tăng +1 nếu chưa đủ 100% đơn)
+        # thay vì cắt cứng theo Direct OR-Tools.
+        solver_request = request
+        compact_fallback_plan: Optional[FleetOptimizationResponse] = None
+        if compact_days_hint is not None and initial_plan is None and compact_days_hint < len(distinct_days):
+            probe_days = compact_days_hint
+            while probe_days < len(distinct_days):
+                rem = worker_deadline - time.perf_counter()
+                if rem < 2.0:
+                    break
+                allowed_day_set = set(distinct_days[:probe_days])
+                slots = [i for i, v in enumerate(request.vehicles) if v.service_day_index in allowed_day_set]
+                compact_req = request_with_vehicle_slots(request, slots)
+                if compact_req is None:
+                    probe_days += 1
+                    continue
+                probe_share = (
+                    0.35
+                    if probe_days == 1 and len(distinct_days) >= 3
+                    else (0.50 if probe_days < len(distinct_days) - 1 else 0.72)
+                )
+                probe_budget = min(rem, max(3.0, rem * probe_share))
+                probe_hybrid = PackingAwareHybridALNSOptimizer(
+                    compact_req,
+                    time_budget_seconds=probe_budget,
+                    random_seed=seed,
+                    should_split_orders=False,
+                    include_benchmarks=False,
+                )
+                probe_plan = probe_hybrid.solve(
+                    hard_deadline=min(worker_deadline, time.perf_counter() + probe_budget)
+                )
+                if is_fully_served(
+                    probe_plan,
+                    set(expected_items),
+                    request.policy.max_routes_per_day,
+                    expected_items,
+                ):
+                    chosen_probe, obj, extra_probe = _collect_worker_audited_plans(
+                        probe_plan,
+                        objective_request,
+                        expected_items,
+                        request.policy.max_routes_per_day,
+                        compare_horizons,
+                    )
+                    alt_dicts = _extract_distinct_alternative_route_dicts(chosen_probe, extra_probe)
+                    probe_stubs = getattr(probe_plan, "_alns_pool_route_dicts", None)
+                    if probe_stubs:
+                        alt_dicts.extend(probe_stubs)
+                    return seed, chosen_probe.model_dump(), obj.model_dump(), alt_dicts, None
+                if probe_plan.routes and compact_fallback_plan is None:
+                    compact_fallback_plan = probe_plan
+                probe_days += 1
+
+        # Nếu bất kỳ seed nào nhận được warm_plan đã hoàn tất trong K ngày (< tổng số ngày mở),
+        # giữ bước tinh chỉnh tập trung trên đúng K ngày đó để mọi seed tối ưu công bằng.
+        if (
+            initial_plan is not None
+            and initial_plan.routes
+            and len(distinct_days) > 1
+            and is_fully_served(initial_plan, set(expected_items), request.policy.max_routes_per_day, expected_items)
+        ):
+            warm_days = max(r.service_day_index + 1 for r in initial_plan.routes)
+            if 1 <= warm_days < len(distinct_days):
+                allowed_day_set = set(distinct_days[:warm_days])
+                slots = [i for i, v in enumerate(request.vehicles) if v.service_day_index in allowed_day_set]
+                narrowed = request_with_vehicle_slots(request, slots)
+                if narrowed is not None:
+                    solver_request = narrowed
+
+        rem_budget = max(0.5, worker_deadline - time.perf_counter())
+        ortools_seed_pool = (
+            _extract_safe_ortools_seed_pool(
+                solver_request,
+                seed=seed,
+                available_budget=rem_budget,
+                min_budget=5.0,
+            )
+            if initial_plan is None and len(solver_request.orders) >= 4
+            else None
+        )
+        if ortools_seed_pool is not None:
+            rem_budget = max(0.5, worker_deadline - time.perf_counter())
+
+        hybrid = PackingAwareHybridALNSOptimizer(
+            solver_request,
+            time_budget_seconds=rem_budget,
+            random_seed=seed,
+            initial_plan=initial_plan,
+            initial_plan_is_verified=initial_plan is not None and is_fully_served(
+                initial_plan, set(expected_items), solver_request.policy.max_routes_per_day, expected_items,
+            ),
+            ortools_seed_pool=ortools_seed_pool,
+            should_split_orders=False,
+            include_benchmarks=False,
+        )
+        headroom = max(0.0, float(request.max_time_seconds) - float(time_budget))
+        max_ceiling = time.perf_counter() + max(0.5, float(request.max_time_seconds)) - 1.0
+        audit_grace = (
+            min(10.0 if len(request.orders) >= 50 else 6.0, headroom * 0.5)
+            if warm_plan is None and not request.early_stop_patience and time_budget >= 40.0 and headroom >= 12.0
+            else 0.0
+        )
+        hybrid_hard_deadline = min(max_ceiling, worker_deadline + audit_grace)
+        plan = hybrid.solve(hard_deadline=hybrid_hard_deadline)
+        if not plan.routes and compact_fallback_plan is not None:
+            plan = compact_fallback_plan
+        if not plan.routes:
+            return seed, None, None, [], f"Packing-aware Hybrid ALNS (seed {seed}) không trả về tuyến."
+        chosen_plan, obj, extra_plans = _collect_worker_audited_plans(
+            plan,
+            objective_request,
+            expected_items,
+            request.policy.max_routes_per_day,
+            compare_horizons,
+        )
+        alt_dicts = _extract_distinct_alternative_route_dicts(chosen_plan, extra_plans)
+        pool_stubs = getattr(plan, "_alns_pool_route_dicts", None)
+        if pool_stubs:
+            alt_dicts.extend(pool_stubs)
+        return seed, chosen_plan.model_dump(), obj.model_dump(), alt_dicts, None
+    except Exception as exc:
+        return seed, None, None, [], str(exc)
 
 
 def _run_hybrid_seed_worker(
@@ -54,25 +388,141 @@ def _run_hybrid_seed_worker(
     warm_plan: Optional[dict] = None,
 ) -> Tuple[int, Optional[dict], Optional[dict], Optional[str]]:
     """Worker function for concurrent Hybrid ALNS seeds compatible with Windows spawn."""
+    seed_id, plan_dict, obj_dict, _alts, error = _solve_hybrid_worker_bundle(
+        request_dict,
+        objective_request_dict,
+        seed,
+        time_budget,
+        warm_plan,
+    )
+    return seed_id, plan_dict, obj_dict, error
+
+
+def _run_hybrid_pool_worker(
+    request_dict: dict,
+    objective_request_dict: dict,
+    seed: int,
+    time_budget: float,
+    warm_plan: Optional[dict] = None,
+) -> Tuple[int, Optional[dict], Optional[dict], List[dict], Optional[str]]:
+    """Pool worker wrapper carrying deduplicated audited alternative routes across IPC."""
+    return _solve_hybrid_worker_bundle(
+        request_dict,
+        objective_request_dict,
+        seed,
+        time_budget,
+        warm_plan,
+    )
+
+
+_REAL_HYBRID_WORKER = _run_hybrid_seed_worker
+
+
+def _solve_ils_worker_bundle(
+    request_dict: dict,
+    objective_request_dict: dict,
+    seed: int,
+    time_budget: float,
+) -> Tuple[int, Optional[dict], Optional[dict], List[dict], Optional[str]]:
+    """Run ILS worker and return winner plus distinct audited alternative routes."""
     try:
-        request = FleetOptimizationRequest(**request_dict)
-        objective_request = FleetOptimizationRequest(**objective_request_dict)
-        worker_deadline = time.perf_counter() + max(0.5, float(time_budget))
-        hybrid = PackingAwareHybridALNSOptimizer(
-            request,
-            time_budget_seconds=time_budget,
-            random_seed=seed,
-            initial_plan=FleetOptimizationResponse.model_validate(warm_plan) if warm_plan is not None else None,
-            should_split_orders=False,
-            include_benchmarks=False,
-        )
-        plan = hybrid.solve(hard_deadline=worker_deadline)
-        if not plan.routes:
-            return seed, None, None, f"Packing-aware Hybrid ALNS (seed {seed}) không trả về tuyến."
-        obj = apply_planning_objective(objective_request, plan)
-        return seed, plan.model_dump(), obj.model_dump(), None
+        with scoped_spatial_cache():
+            request = FleetOptimizationRequest(**request_dict)
+            objective_request = FleetOptimizationRequest(**objective_request_dict)
+            effective_budget = max(0.5, float(time_budget))
+            worker_deadline = time.perf_counter() + effective_budget
+            optimizer = PackingAwareILSOptimizer(
+                request,
+                max_iterations=400,
+                time_budget_seconds=effective_budget,
+                random_seed=seed,
+                include_benchmarks=False,
+                should_split_orders=False,
+            )
+            plan = optimizer.solve(hard_deadline=worker_deadline)
+            if not plan.routes:
+                return seed, None, None, [], f"Packing-aware ILS (seed {seed}) không trả về tuyến."
+            expected_items = {order.id: {item.id for item in order.items} for order in request.orders}
+            compare_horizons = len({v.service_day_index for v in request.vehicles}) > 1
+            chosen_plan, obj, extra_plans = _collect_worker_audited_plans(
+                plan,
+                objective_request,
+                expected_items,
+                request.policy.max_routes_per_day,
+                compare_horizons,
+            )
+            alt_dicts = _extract_distinct_alternative_route_dicts(chosen_plan, extra_plans)
+            return seed, chosen_plan.model_dump(), obj.model_dump(), alt_dicts, None
     except Exception as exc:
-        return seed, None, None, str(exc)
+        return seed, None, None, [], str(exc)
+
+
+def _run_ils_seed_worker(
+    request_dict: dict,
+    objective_request_dict: dict,
+    seed: int,
+    time_budget: float,
+) -> Tuple[int, Optional[dict], Optional[dict], Optional[str]]:
+    """Worker function for concurrent Packing-aware ILS compatible with Windows spawn."""
+    seed_id, plan_dict, obj_dict, _alts, error = _solve_ils_worker_bundle(
+        request_dict,
+        objective_request_dict,
+        seed,
+        time_budget,
+    )
+    return seed_id, plan_dict, obj_dict, error
+
+
+def _run_ils_pool_worker(
+    request_dict: dict,
+    objective_request_dict: dict,
+    seed: int,
+    time_budget: float,
+) -> Tuple[int, Optional[dict], Optional[dict], List[dict], Optional[str]]:
+    """Pool ILS worker wrapper carrying deduplicated audited alternative routes across IPC."""
+    return _solve_ils_worker_bundle(
+        request_dict,
+        objective_request_dict,
+        seed,
+        time_budget,
+    )
+
+
+_REAL_ILS_WORKER = _run_ils_seed_worker
+
+
+def _run_direct_span_worker(
+    request_dict: dict,
+    objective_request_dict: dict,
+    direct_dict: dict,
+    target_days: int,
+    time_budget: float,
+) -> Tuple[int, Optional[dict], Optional[dict], Optional[str]]:
+    """Refine a feasible direct-dedicated schedule within its target day span."""
+    try:
+        with scoped_spatial_cache():
+            request = FleetOptimizationRequest(**request_dict)
+            objective_request = FleetOptimizationRequest(**objective_request_dict)
+            direct_metric = BenchmarkMetric.model_validate(direct_dict)
+            slots = [
+                idx
+                for idx, vehicle in enumerate(request.vehicles)
+                if vehicle.service_day_index < target_days
+            ]
+            optimizer = MultiStartFleetOptimizer(request)
+            deadline = time.perf_counter() + max(0.5, float(time_budget))
+            plan = optimizer._search_direct_span(slots, direct_metric, deadline)
+            if plan is None or not plan.routes:
+                return (
+                    target_days,
+                    None,
+                    None,
+                    "Packing-aware Hybrid ALNS (Direct warm-start) không trả về tuyến.",
+                )
+            obj = apply_planning_objective(objective_request, plan)
+            return target_days, plan.model_dump(), obj.model_dump(), None
+    except Exception as exc:
+        return target_days, None, None, str(exc)
 
 
 def _run_search_worker(
@@ -112,6 +562,7 @@ def _plan_signature(plan: FleetOptimizationResponse) -> Tuple:
     return tuple(
         sorted(
             (
+                route.service_day_index,
                 route.route_id or route.vehicle_id,
                 tuple(
                     (
@@ -170,6 +621,12 @@ def _candidate_lexicographic_key(
         plan.total_cost_vnd,
         physical_vehicle_count,
     )
+
+
+def _candidate_selection_key(
+    item: Tuple[SearchStrategy, FleetOptimizationResponse, int], compare_horizons: bool,
+) -> Tuple[int, ...]:
+    return ((item[2],) if compare_horizons else ()) + _candidate_lexicographic_key(item)
 
 
 def is_fully_served(
@@ -277,9 +734,8 @@ def is_fully_served(
     return True
 
 
-def _span_over_target(plan: FleetOptimizationResponse, target_days: int) -> int:
-    last_day = max((route.service_day_index + 1 for route in plan.routes), default=0)
-    return max(0, last_day - target_days) if target_days else 0
+def _plan_days(plan: FleetOptimizationResponse) -> int:
+    return max((route.service_day_index + 1 for route in plan.routes), default=0)
 
 
 def select_ranked_candidates(
@@ -288,7 +744,7 @@ def select_ranked_candidates(
     max_candidates: int = 3,
     max_routes_per_day: Optional[int] = None,
     expected_items: Optional[Dict[str, Set[str]]] = None,
-    target_span_days: int = 0,
+    compare_horizons: bool = False,
 ) -> Tuple[List[FleetOptimizationCandidate], int, List[str]]:
     """Pure selection and ranking function to allow isolated unit testing.
 
@@ -304,9 +760,21 @@ def select_ranked_candidates(
     fully_served_count = len(fully_served_runs)
 
     if fully_served_runs:
-        fully_served_runs.sort(key=lambda item: (
-            _span_over_target(item[1], target_span_days), *_candidate_lexicographic_key(item),
-        ))
+        def rank(item):
+            return _candidate_selection_key(item, compare_horizons)
+
+        fully_served_runs.sort(key=rank)
+        if compare_horizons:
+            # Reserve a place for the best verified plan of each duration before
+            # filling unused places with other route arrangements.
+            representatives = {}
+            for item in fully_served_runs:
+                representatives.setdefault(_plan_days(item[1]), item)
+            first = fully_served_runs[0]
+            other_days = sorted((d for d in representatives if d != _plan_days(first[1])),
+                                key=lambda d: (abs(d - _plan_days(first[1])), d))
+            preferred = [first, *(representatives[d] for d in other_days[:max_candidates - 1])]
+            fully_served_runs = sorted(preferred, key=rank) + fully_served_runs
 
         distinct_candidates: List[Tuple[SearchStrategy, FleetOptimizationResponse, int]] = []
         seen_signatures: Set[Tuple] = set()
@@ -320,6 +788,7 @@ def select_ranked_candidates(
             if len(distinct_candidates) >= max_candidates:
                 break
 
+        distinct_candidates.sort(key=rank)
         if len(distinct_candidates) < max_candidates:
             diagnostics.append(
                 f"Đã tìm thấy {fully_served_count} lượt giao đủ 100% đơn, trong đó có "
@@ -338,26 +807,7 @@ def select_ranked_candidates(
         ]
         return candidates, fully_served_count, diagnostics
 
-    # Fallback when no search managed to deliver 100% of orders:
-    # Select exactly 1 best feasible/partial attempt with lowest unassigned orders
-    diagnostics.append(
-        "Cảnh báo: Không có lượt tìm kiếm nào giao đủ 100% đơn. "
-        "Hiển thị 1 phương án khả thi có tỷ lệ phục vụ cao nhất để hỗ trợ điều phối."
-    )
-    evaluated_runs.sort(
-        key=lambda item: (len(item[1].unassigned_orders),)
-        + _candidate_lexicographic_key(item)
-    )
-    fallback_strategy, fallback_plan, fallback_obj = evaluated_runs[0]
-    return [
-        FleetOptimizationCandidate(
-            rank=1,
-            search_strategy=fallback_strategy.label,
-            solver_objective=fallback_obj,
-            is_best_found=True,
-            result=fallback_plan,
-        )
-    ], 0, diagnostics
+    return [], 0, ["Chưa tìm được lịch giao đủ toàn bộ đơn và kiện trong ngân sách tìm kiếm."]
 
 
 class MultiStartFleetOptimizer:
@@ -367,8 +817,10 @@ class MultiStartFleetOptimizer:
         self,
         request: FleetOptimizationRequest,
         strategies: Optional[List[SearchStrategy]] = None,
+        cancel_event: Optional[Any] = None,
     ):
         self._created_at = time.perf_counter()
+        self.cancel_event = cancel_event
         pruned_request, self.pruned_virtual_vehicle_count = (
             prune_unserviceable_virtual_resources(request)
         )
@@ -382,6 +834,7 @@ class MultiStartFleetOptimizer:
         self.request = split_outcome.request
         self.split_order_count = split_outcome.split_order_count
         self.unchecked_split_order_count = split_outcome.unchecked_order_count
+        self.last_cross_seed_telemetry: Optional[Dict[str, Any]] = None
         self.objective_request = (
             self.request if self.split_order_count else request
         )
@@ -402,10 +855,28 @@ class MultiStartFleetOptimizer:
             else list(SEARCH_STRATEGIES[: self.policy.strategy_count])
         )
 
+    def _is_cancelled(self) -> bool:
+        return bool(self.cancel_event is not None and self.cancel_event.is_set())
+
+    def _cancelled_response(self, run_count: int = 1) -> FleetOptimizationBatchResponse:
+        return FleetOptimizationBatchResponse(
+            job_id=self.request.job_id,
+            solver_run_count=max(1, run_count),
+            fully_served_candidate_count=0,
+            candidates=[],
+            no_plan_status="NO_COMPLETE_PLAN",
+            diagnostics=["Job tối ưu đã bị hủy."],
+        )
+
     def _direct_benchmark(self) -> Tuple[BaselineCostCalculator, BenchmarkMetric]:
         nodes = FleetRoutingSolver(self.objective_request, should_split_orders=False).nodes
         budget = min(60.0, max(DIRECT_BENCHMARK_BUDGET_SECONDS, len(self.objective_request.orders) * 0.4))
-        calculator = BaselineCostCalculator(self.objective_request, nodes, deadline=time.perf_counter() + budget)
+        calculator = BaselineCostCalculator(
+            self.objective_request,
+            nodes,
+            deadline=time.perf_counter() + budget,
+            cancel_event=self.cancel_event,
+        )
         return calculator, calculator.compute_direct_dedicated()
 
     def _search_direct_span(
@@ -420,14 +891,18 @@ class MultiStartFleetOptimizer:
         for trip in direct.routes:
             trips_by_shift.setdefault((trip.vehicle_id, trip.service_day_index), []).append(trip)
         seed_routes = []
+        audited_trips = {}
+        routes_by_slot = []
         for vehicle in limited.vehicles:
             trips = trips_by_shift.get((vehicle.source_vehicle_id or vehicle.id, vehicle.service_day_index))
             if trips:
-                stops = [stop for trip in sorted(trips, key=lambda r: r.start_time_sec) for stop in trip.stops]
+                audited_trips[vehicle.id] = sorted(trips, key=lambda r: r.start_time_sec)
+                stops = [stop for trip in audited_trips[vehicle.id] for stop in trip.stops]
                 seed_routes.append(trips[0].model_copy(update={
                     "route_id": vehicle.id,
                     "stops": [stop.model_copy(update={"sequence": i}) for i, stop in enumerate(stops, 1)],
                 }))
+            routes_by_slot.append(seed_routes[-1].stops if trips else [])
         remaining = deadline - time.perf_counter()
         if remaining < 0.5:
             return None
@@ -436,6 +911,30 @@ class MultiStartFleetOptimizer:
             limited, time_budget_seconds=remaining, initial_plan=initial,
             should_split_orders=False, include_benchmarks=False,
         )
+        verified = engine._build_final_response(
+            routes_by_slot, [], include_benchmarks=False, audited_direct_trips=audited_trips,
+            spatial_time_budget_seconds=max(0.25, deadline - time.perf_counter()),
+            absolute_spatial_deadline=deadline,
+        )
+        expected_items = {o.id: {i.id for i in o.items} for o in limited.orders}
+        order_ids = set(expected_items)
+        max_routes_per_day = limited.policy.max_routes_per_day
+        if is_fully_served(verified, order_ids, max_routes_per_day, expected_items):
+            improved = engine.refine_direct_span(verified, audited_trips, deadline)
+            best_plan = (
+                improved
+                if improved is not verified
+                and is_fully_served(improved, order_ids, max_routes_per_day, expected_items)
+                else verified
+            )
+            if len(limited.orders) >= 10 and (deadline - time.perf_counter()) >= 1.2:
+                polished = engine._polish_audited_response(best_plan, deadline)
+                if (
+                    polished is not best_plan
+                    and is_fully_served(polished, order_ids, max_routes_per_day, expected_items)
+                ):
+                    return polished
+            return best_plan
         return engine.solve(hard_deadline=deadline)
 
     def _preprocessing_timeout_notes(self) -> List[str]:
@@ -448,6 +947,10 @@ class MultiStartFleetOptimizer:
         ]
 
     def solve(self, max_candidates: int = 3) -> FleetOptimizationBatchResponse:
+        with scoped_spatial_cache():
+            return self._solve_with_cache(max_candidates=max_candidates)
+
+    def _solve_with_cache(self, max_candidates: int = 3) -> FleetOptimizationBatchResponse:
         job_started_at = getattr(self, "_created_at", time.perf_counter())
         search_budget_seconds = float(self.policy.time_budget_seconds)
         adaptive_search = self.request.early_stop_patience > 0
@@ -520,150 +1023,252 @@ class MultiStartFleetOptimizer:
         request_dict = self.request.model_dump()
         all_order_ids = {order.id for order in self.request.orders}
         evaluated_runs: List[Tuple[SearchStrategy, FleetOptimizationResponse, int]] = []
+        pooled_alt_route_dicts: List[dict] = []
         search_errors: List[str] = []
         is_mocked = PackingAwareHybridALNSOptimizer is not _REAL_HYBRID_OPTIMIZER
         calculator = None
         direct_metric = None
+        short_plan = None
         target_days = 0
-        if len({v.service_day_index for v in self.request.vehicles}) > 1:
-            started = time.perf_counter()
-            calculator, direct_metric = self._direct_benchmark()
-            job_deadline += time.perf_counter() - started  # Direct has its own budget.
-            if direct_metric.is_feasible and direct_metric.planning_span_days:
-                target_days = direct_metric.planning_span_days
-                slots = [i for i, v in enumerate(self.request.vehicles) if v.service_day_index < target_days]
-                remaining = job_deadline - time.perf_counter()
-                if len(slots) < len(self.request.vehicles) and remaining * 0.30 >= 0.5:
-                    try:
-                        challenger = self._search_direct_span(
-                            slots, direct_metric, time.perf_counter() + remaining * 0.30,
-                        )
-                        if challenger is not None and challenger.routes:
-                            objective = apply_planning_objective(self.objective_request, challenger)
-                            strategy = SearchStrategy(
-                                "hybrid-direct-span", f"Hybrid ALNS trong {target_days} ngày",
-                                DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
-                                DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
-                            )
-                            evaluated_runs.append((strategy, challenger, objective.selection_score_vnd))
-                    except Exception as error:
-                        search_errors.append(f"Hybrid ALNS trong {target_days} ngày: {error}")
-        total_items = sum(len(o.items) for o in self.request.orders)
+        if self._is_cancelled():
+            return self._cancelled_response()
         cpu_count = os.cpu_count() or 1
-        use_single_seed_for_scale = (
-            not is_mocked
-            and (cpu_count <= 2 or len(self.request.orders) >= 80 or total_items >= 500)
-        )
         if self.request.hybrid_seed_count:
             hybrid_seeds = tuple(range(self.request.hybrid_seed_count))
-        elif not use_single_seed_for_scale and search_budget_seconds >= 48.0 and len(self.request.orders) >= 8:
+        elif not is_mocked and cpu_count >= 4 and search_budget_seconds >= 40.0 and len(self.request.orders) >= 8:
+            hybrid_seeds = (0, 1, 2)
+        elif (
+            cpu_count > 2
+            and len(self.request.orders) < 80
+            and sum(len(o.items) for o in self.request.orders) < 500
+            and search_budget_seconds >= 48.0
+            and len(self.request.orders) >= 8
+        ):
             hybrid_seeds = (0, 1)
         else:
             hybrid_seeds = (0,)
         hybrid_run_budget = search_budget_seconds / len(hybrid_seeds)
         seed_budget_detail = f"{hybrid_run_budget:g} giây/seed"
 
+        compare_horizons = len({v.service_day_index for v in self.request.vehicles}) > 1
         timed_out_seed_plan: Optional[FleetOptimizationResponse] = None
-        if (adaptive_search or len(hybrid_seeds) > 1) and not is_mocked:
+        budget_headroom = float(self.request.max_time_seconds) - search_budget_seconds
+        has_parallel_headroom = (
+            budget_headroom >= 6.0
+            or (
+                float(self.request.max_time_seconds) >= 28.0
+                and (job_deadline - time.perf_counter()) >= 24.0
+                and (cpu_count >= 4 or len(hybrid_seeds) == 1)
+            )
+        )
+        run_concurrent_ils = (
+            not is_mocked
+            and _run_hybrid_seed_worker is _REAL_HYBRID_WORKER
+            and PackingAwareILSOptimizer is _REAL_ILS_OPTIMIZER
+            and len(self.request.orders) >= 4
+            and cpu_count >= 2
+            and search_budget_seconds >= 8.0
+            and has_parallel_headroom
+        )
+        # Direct warm-start is disabled as a competing solver candidate so all
+        # returned plans are discovered purely by Hybrid ALNS / ILS seeds;
+        # compute_direct_dedicated() now runs strictly for post-solve benchmark comparison.
+        use_process_pool = (
+            adaptive_search
+            or len(hybrid_seeds) > 1
+            or run_concurrent_ils
+        ) and not is_mocked
+
+        expected_items = {order.id: {item.id for item in order.items} for order in self.request.orders}
+        if use_process_pool:
             objective_request_dict = self.objective_request.model_dump()
             remaining_parallel = max(1.0, job_deadline - time.perf_counter())
             effective_run_budget = min(
                 remaining_parallel,
                 remaining_parallel * 0.9 if adaptive_search
-                else max(hybrid_run_budget, search_budget_seconds * 0.85),
+                else (
+                    search_budget_seconds
+                    if len(hybrid_seeds) == 1
+                    else max(hybrid_run_budget, search_budget_seconds * 0.92)
+                ),
             )
-            parallel_workers = min(len(hybrid_seeds), MAX_PARALLEL_HYBRID_SEEDS)
-            secondary_seed_budget = effective_run_budget
-            seed_budget_detail = f"{effective_run_budget:g} giây/seed"
-            if len(hybrid_seeds) > parallel_workers:
-                # Keep one deeper search while the other workers test more seeds.
-                secondary_waves = math.ceil((len(hybrid_seeds) - 1) / (parallel_workers - 1))
-                secondary_seed_budget = effective_run_budget / secondary_waves
+            worker_slots_needed = (
+                len(hybrid_seeds)
+                + (1 if run_concurrent_ils else 0)
+            )
+            worker_cap = (
+                max(MAX_PARALLEL_HYBRID_SEEDS, min(8, max(4, cpu_count - 1)))
+                if cpu_count >= 5
+                else (
+                    max(MAX_PARALLEL_HYBRID_SEEDS, min(4, cpu_count))
+                    if run_concurrent_ils
+                    else MAX_PARALLEL_HYBRID_SEEDS
+                )
+            )
+            parallel_workers = min(worker_slots_needed, worker_cap)
+            total_waves = (
+                math.ceil(worker_slots_needed / max(1, parallel_workers))
+                if len(hybrid_seeds) >= 2 and worker_slots_needed > parallel_workers
+                else 1
+            )
+            equal_seed_budget = effective_run_budget / total_waves
+            seed_budget_detail = f"{equal_seed_budget:g} giây/seed"
+            if run_concurrent_ils:
+                seed_budget_detail = f"{equal_seed_budget:g} giây/luồng (+ Packing-aware ILS song song)"
+            if total_waves > 1:
                 seed_budget_detail = (
-                    f"seed 0: {effective_run_budget:g} giây, "
-                    f"các seed còn lại: {secondary_seed_budget:g} giây/seed, "
-                    f"tối đa {parallel_workers} seed đồng thời"
+                    f"{equal_seed_budget:g} giây/seed (ngang nhau cho cả {len(hybrid_seeds)} seed, "
+                    f"tối đa {parallel_workers} tiến trình đồng thời)"
                 )
             executor = concurrent.futures.ProcessPoolExecutor(max_workers=parallel_workers)
             best_by_seed = {}
-            expected_items = {order.id: {item.id for item in order.items} for order in self.request.orders}
+            hybrid_pool_callable = (
+                _run_hybrid_pool_worker
+                if _run_hybrid_seed_worker is _REAL_HYBRID_WORKER
+                else _run_hybrid_seed_worker
+            )
+            ils_pool_callable = (
+                _run_ils_pool_worker
+                if _run_ils_seed_worker is _REAL_ILS_WORKER
+                else _run_ils_seed_worker
+            )
             try:
                 futures = {}
                 for seed in hybrid_seeds:
-                    budget = effective_run_budget if seed == 0 else secondary_seed_budget
-                    bootstrap_budget = search_budget_seconds * 0.85
-                    if seed != 0 and len(hybrid_seeds) > parallel_workers:
-                        bootstrap_budget /= secondary_waves
-                    bootstrap_budget = min(budget, bootstrap_budget)
+                    initial = short_plan.model_dump() if seed == 0 and short_plan is not None else None
+                    budget = equal_seed_budget
+                    min_bootstrap = 12.0 if len(self.request.orders) >= 50 and budget >= 20.0 else 0.0
+                    bootstrap_budget = min(
+                        budget,
+                        max(min_bootstrap, min(search_budget_seconds, equal_seed_budget) * 0.85),
+                    )
                     refine_budget = budget - bootstrap_budget if adaptive_search else 0
                     # Return an audited checkpoint before a longer refinement can
                     # exhaust its time. The parent keeps it across worker timeouts.
                     if refine_budget >= 2:
                         future = executor.submit(
-                            _run_hybrid_seed_worker,
+                            hybrid_pool_callable,
                             {**request_dict, "early_stop_patience": 0},
-                            objective_request_dict, seed, bootstrap_budget,
+                            objective_request_dict, seed, bootstrap_budget, initial,
                         )
                     else:
                         refine_budget = 0
                         future = executor.submit(
-                            _run_hybrid_seed_worker, request_dict, objective_request_dict, seed, budget,
+                            hybrid_pool_callable, request_dict, objective_request_dict, seed, budget, initial,
                         )
-                    futures[future] = (seed, refine_budget)
+                    futures[future] = ("hybrid", seed, refine_budget)
 
-                pool_deadline = job_deadline + (0 if adaptive_search else 2.0)
+                if run_concurrent_ils:
+                    spawn_audit_grace = 12.0 if len(self.request.orders) >= 50 else 8.0
+                    max_ceiling = job_started_at + float(self.request.max_time_seconds)
+                    ils_budget = min(
+                        max(2.0, max_ceiling - time.perf_counter() - 1.0),
+                        search_budget_seconds + min(4.0, spawn_audit_grace * 0.4),
+                    )
+                    if total_waves > 1:
+                        ils_budget = min(ils_budget, equal_seed_budget)
+                    ils_future = executor.submit(
+                        ils_pool_callable, request_dict, objective_request_dict, 0, ils_budget,
+                    )
+                    futures[ils_future] = ("ils", 0, 0)
+
+                if adaptive_search:
+                    pool_deadline = job_deadline
+                else:
+                    spawn_audit_grace = 12.0 if len(self.request.orders) >= 50 else 8.0
+                    max_ceiling = job_started_at + float(self.request.max_time_seconds)
+                    pool_deadline = max(job_deadline, min(max_ceiling, job_deadline + spawn_audit_grace))
+                cancelled_run = False
                 while futures:
+                    if self._is_cancelled():
+                        cancelled_run = True
+                        break
+                    rem_wait = max(0.0, pool_deadline - time.perf_counter())
+                    if rem_wait <= 0.0:
+                        break
                     done, _ = concurrent.futures.wait(
-                        futures, timeout=max(0.0, pool_deadline - time.perf_counter()),
+                        futures, timeout=min(0.5, rem_wait),
                         return_when=concurrent.futures.FIRST_COMPLETED,
                     )
                     if not done:
-                        break
-                    for future in sorted(done, key=lambda item: futures[item][0]):
-                        seed, refine_budget = futures.pop(future)
+                        if self._is_cancelled():
+                            cancelled_run = True
+                            break
+                        if time.perf_counter() >= pool_deadline:
+                            break
+                        continue
+                    for future in sorted(
+                        done,
+                        key=lambda item: (0 if futures[item][0] == "hybrid" else 1, futures[item][1]),
+                    ):
+                        family, seed, refine_budget = futures.pop(future)
                         warm_plan = None
+                        if family == "hybrid":
+                            label_prefix = f"Packing-aware Hybrid ALNS (seed {seed})"
+                            key_prefix = f"packing-aware-hybrid-alns-seed-{seed}"
+                        elif family == "direct_span":
+                            label_prefix = "Packing-aware Hybrid ALNS (Direct warm-start)"
+                            key_prefix = "hybrid-direct-span"
+                        else:
+                            label_prefix = f"Packing-aware ILS (seed {seed})"
+                            key_prefix = f"packing-aware-ils-seed-{seed}"
                         try:
-                            _, plan_dict, obj_dict, error = future.result()
+                            raw_result = future.result()
+                            if len(raw_result) == 5:
+                                _, plan_dict, obj_dict, alt_route_dicts, error = raw_result
+                            else:
+                                _, plan_dict, obj_dict, error = raw_result
+                                alt_route_dicts = ()
                             if error or plan_dict is None or obj_dict is None:
                                 raise RuntimeError(error or "Không có phương án đã kiểm chứng")
-                            hybrid_plan = FleetOptimizationResponse.model_validate(plan_dict)
+                            solver_plan = FleetOptimizationResponse.model_validate(plan_dict)
                             planning_obj = PlanningObjectiveBreakdown.model_validate(obj_dict)
-                            hybrid_plan.planning_objective = planning_obj
-                            hybrid_strategy = SearchStrategy(
-                                f"packing-aware-hybrid-alns-seed-{seed}",
-                                f"Packing-aware Hybrid ALNS (seed {seed})",
+                            solver_plan.planning_objective = planning_obj
+                            if alt_route_dicts:
+                                pooled_alt_route_dicts.extend(alt_route_dicts)
+                            strategy = SearchStrategy(
+                                key_prefix,
+                                label_prefix,
                                 DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
                                 DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
                             )
-                            candidate = (hybrid_strategy, hybrid_plan, planning_obj.selection_score_vnd)
+                            candidate = (strategy, solver_plan, planning_obj.selection_score_vnd)
                             complete = is_fully_served(
-                                hybrid_plan, all_order_ids, self.request.policy.max_routes_per_day, expected_items,
+                                solver_plan, all_order_ids, self.request.policy.max_routes_per_day, expected_items,
                             )
-                            rank = (not complete, len(hybrid_plan.unassigned_orders), *_candidate_lexicographic_key(candidate))
-                            previous = best_by_seed.get(seed)
+                            rank = (
+                                not complete,
+                                len(solver_plan.unassigned_orders),
+                                *_candidate_selection_key(candidate, compare_horizons),
+                            )
+                            bucket = (family, seed, _plan_days(solver_plan))
+                            previous = best_by_seed.get(bucket)
                             if previous is None or rank <= previous[0]:
-                                best_by_seed[seed] = (rank, candidate)
+                                best_by_seed[bucket] = (rank, candidate)
                             else:
                                 previous[1][1].diagnostics.extend(
-                                    note for note in hybrid_plan.diagnostics if note.startswith(f"Seed {seed} dừng sớm")
+                                    note for note in solver_plan.diagnostics if note.startswith(f"Seed {seed} dừng sớm")
                                 )
-                            if complete:
+                            if complete and family == "hybrid":
                                 warm_plan = plan_dict
                         except Exception as error:
-                            search_errors.append(f"Packing-aware Hybrid ALNS (seed {seed}): {error}")
+                            if family == "hybrid" or not any(k[0] == "hybrid" for k in best_by_seed):
+                                search_errors.append(f"{label_prefix}: {error}")
 
-                        remaining_refine_budget = min(refine_budget, job_deadline - time.perf_counter())
-                        if remaining_refine_budget >= 2:
-                            refinement = executor.submit(
-                                _run_hybrid_seed_worker, request_dict, objective_request_dict,
-                                seed, remaining_refine_budget, warm_plan,
-                            )
-                            futures[refinement] = (seed, 0)
+                        if family == "hybrid":
+                            remaining_refine_budget = min(refine_budget, job_deadline - time.perf_counter())
+                            if remaining_refine_budget >= 2:
+                                refinement = executor.submit(
+                                    hybrid_pool_callable, request_dict, objective_request_dict,
+                                    seed, remaining_refine_budget, warm_plan,
+                                )
+                                futures[refinement] = ("hybrid", seed, 0)
 
-                for future, (seed, _) in futures.items():
+                for future, (family, seed, _) in futures.items():
                     future.cancel()
-                    search_errors.append(f"Packing-aware Hybrid ALNS (seed {seed}): vượt quá giới hạn thời gian.")
-                evaluated_runs.extend(best_by_seed[seed][1] for seed in sorted(best_by_seed))
+                    if family == "hybrid":
+                        search_errors.append(f"Packing-aware Hybrid ALNS (seed {seed}): vượt quá giới hạn thời gian.")
+                evaluated_runs.extend(best_by_seed[key][1] for key in sorted(best_by_seed))
             finally:
                 processes = getattr(executor, "_processes", None)
                 if processes:
@@ -672,29 +1277,33 @@ class MultiStartFleetOptimizer:
                             proc.terminate()
                 executor.shutdown(wait=False, cancel_futures=True)
         else:
-            for seed in hybrid_seeds:
+            for seed_index, seed in enumerate(hybrid_seeds):
+                if self._is_cancelled():
+                    break
                 remaining_for_seed = job_deadline - time.perf_counter()
                 if remaining_for_seed <= 0.5 and not is_mocked:
                     search_errors.append(
                         f"Hết ngân sách trước khi chạy Packing-aware Hybrid ALNS (seed {seed})."
                     )
                     break
+                remaining_seed_count = max(1, len(hybrid_seeds) - seed_index)
                 seed_budget = (
                     hybrid_run_budget
                     if is_mocked
-                    else min(hybrid_run_budget, max(0.5, remaining_for_seed))
+                    else min(hybrid_run_budget, max(0.5, remaining_for_seed / remaining_seed_count))
                 )
                 seed_deadline = time.perf_counter() + seed_budget
                 try:
-                    ortools_seed_pool = None
-                    max_items_per_order = max((len(o.items) for o in self.request.orders), default=0)
-                    if not is_mocked and len(self.request.orders) >= 2 and seed_budget >= 3.0 and max_items_per_order < 20:
-                        ortools_seed_pool, _ = extract_ortools_seed_pool(
+                    ortools_seed_pool = (
+                        _extract_safe_ortools_seed_pool(
                             self.request,
-                            routing_seconds=min(0.95, seed_budget * 0.19),
-                            stagnation_seconds=0.20,
-                            should_split_orders=False,
+                            seed=seed,
+                            available_budget=seed_budget,
+                            min_budget=3.0,
                         )
+                        if not is_mocked
+                        else None
+                    )
                     effective_budget = (
                         seed_budget
                         if is_mocked
@@ -704,7 +1313,7 @@ class MultiStartFleetOptimizer:
                         self.request,
                         time_budget_seconds=effective_budget,
                         random_seed=seed,
-                        initial_plan=None,
+                        initial_plan=short_plan if seed == 0 else None,
                         ortools_seed_pool=ortools_seed_pool,
                         should_split_orders=False,
                         include_benchmarks=False,
@@ -721,9 +1330,18 @@ class MultiStartFleetOptimizer:
                             f"Packing-aware Hybrid ALNS (seed {seed}) không trả về tuyến."
                         )
                         continue
-                    planning_objective = apply_planning_objective(
-                        self.objective_request, hybrid_plan
+                    chosen_hybrid, planning_objective, extra_complete_plans = _collect_worker_audited_plans(
+                        hybrid_plan,
+                        self.objective_request,
+                        expected_items,
+                        self.request.policy.max_routes_per_day,
+                        compare_horizons,
                     )
+                    if extra_complete_plans:
+                        setattr(chosen_hybrid, "_audited_alternatives", extra_complete_plans)
+                    seq_pool_stubs = getattr(hybrid_plan, "_alns_pool_route_dicts", None)
+                    if seq_pool_stubs:
+                        setattr(chosen_hybrid, "_alns_pool_route_dicts", seq_pool_stubs)
                     hybrid_strategy = SearchStrategy(
                         f"packing-aware-hybrid-alns-seed-{seed}",
                         f"Packing-aware Hybrid ALNS (seed {seed})",
@@ -733,7 +1351,7 @@ class MultiStartFleetOptimizer:
                     evaluated_runs.append(
                         (
                             hybrid_strategy,
-                            hybrid_plan,
+                            chosen_hybrid,
                             planning_objective.selection_score_vnd,
                         )
                     )
@@ -742,9 +1360,21 @@ class MultiStartFleetOptimizer:
                         f"Packing-aware Hybrid ALNS (seed {seed}): {exc}"
                     )
 
-        hybrid_success_count = sum(strategy.key != "hybrid-direct-span" for strategy, _, _ in evaluated_runs)
+        hybrid_success_count = len({
+            strategy.key
+            for strategy, _, _ in evaluated_runs
+            if strategy.key.startswith("packing-aware-hybrid-alns-seed-")
+        })
+        ils_success_count = len({
+            strategy.key
+            for strategy, _, _ in evaluated_runs
+            if strategy.key.startswith("packing-aware-ils-seed-")
+        })
+        if self._is_cancelled():
+            return self._cancelled_response(len(evaluated_runs))
         ortools_fallback_used = False
-        if not evaluated_runs:
+        if not any(is_fully_served(plan, all_order_ids, self.request.policy.max_routes_per_day, expected_items)
+                   for _, plan, _ in evaluated_runs):
             remaining_fallback = job_deadline - time.perf_counter()
             fallback_strategy = (
                 self.strategies[0]
@@ -765,43 +1395,12 @@ class MultiStartFleetOptimizer:
                 )
             if error is not None or plan_dict is None:
                 if timed_out_seed_plan is not None or remaining_fallback < 1.5:
-                    timeout_plan = timed_out_seed_plan or FleetOptimizationResponse(
-                        job_id=self.request.job_id,
-                        status="TIMEOUT",
-                        total_distance_km=0.0,
-                        total_duration_minutes=0.0,
-                        total_cost_vnd=0,
-                        routes=[],
-                        unassigned_orders=[
-                            UnassignedOrder(
-                                order_id=order.id,
-                                order_number=order.order_number or order.id,
-                                reason_code="TIMEOUT",
-                                reason_message=f"Hết ngân sách tối ưu {job_budget:g} giây trước khi kiểm chứng được phương án khả thi.",
-                            )
-                            for order in self.request.orders
-                        ],
-                        diagnostics=[
-                            f"Hết ngân sách tối ưu {job_budget:g} giây trước khi kiểm chứng được phương án khả thi.",
-                            *search_errors[:2],
-                            *self._preprocessing_timeout_notes(),
-                        ],
-                    )
-                    timeout_obj = apply_planning_objective(self.objective_request, timeout_plan)
-                    timeout_plan.planning_objective = timeout_obj
                     return FleetOptimizationBatchResponse(
                         job_id=self.request.job_id,
                         solver_run_count=len(hybrid_seeds),
                         fully_served_candidate_count=0,
-                        candidates=[
-                            FleetOptimizationCandidate(
-                                rank=1,
-                                search_strategy=fallback_strategy.label,
-                                solver_objective=timeout_obj.selection_score_vnd,
-                                is_best_found=True,
-                                result=timeout_plan,
-                            )
-                        ],
+                        candidates=[],
+                        no_plan_status="TIMEOUT",
                         diagnostics=[
                             f"Hết ngân sách tối ưu ({job_budget:g} giây): chưa kiểm chứng được phương án khả thi.",
                             *search_errors[:2],
@@ -826,13 +1425,192 @@ class MultiStartFleetOptimizer:
             )
             ortools_fallback_used = True
 
+        cross_seed_applied = False
+        cross_seed_telemetry: Optional[Dict[str, Any]] = None
+        if not is_mocked and not self._is_cancelled() and len(self.request.orders) >= 8:
+            complete_runs = [
+                run for run in evaluated_runs
+                if is_fully_served(
+                    run[1],
+                    all_order_ids,
+                    max_routes_per_day=self.request.policy.max_routes_per_day,
+                    expected_items=expected_items,
+                )
+            ]
+            extra_routes: List[OptimizedRoute] = []
+            seen_extra_keys: Set[Tuple] = set()
+            for _, run_plan, _ in complete_runs:
+                for alt_plan in getattr(run_plan, "_audited_alternatives", ()):
+                    for route in getattr(alt_plan, "routes", ()):
+                        r_key = _alt_route_dedup_key(route)
+                        if r_key not in seen_extra_keys:
+                            seen_extra_keys.add(r_key)
+                            extra_routes.append(route)
+            alns_pool_stubs: List[OptimizedRoute] = []
+            seen_stub_keys: Set[Tuple] = set(seen_extra_keys)
+            for _s, plan_obj, _sc in complete_runs:
+                for route_dict in getattr(plan_obj, "_alns_pool_route_dicts", ()):
+                    clean_dict = {k: v for k, v in route_dict.items() if k != "_pool_stub"}
+                    stub_route = OptimizedRoute.model_validate(clean_dict)
+                    r_key = _alt_route_dedup_key(stub_route)
+                    if r_key not in seen_stub_keys:
+                        seen_stub_keys.add(r_key)
+                        alns_pool_stubs.append(stub_route)
+            for route_dict in pooled_alt_route_dicts:
+                is_stub_dict = bool(route_dict.get("_pool_stub"))
+                clean_dict = {k: v for k, v in route_dict.items() if k != "_pool_stub"} if is_stub_dict else route_dict
+                route = OptimizedRoute.model_validate(clean_dict)
+                r_key = _alt_route_dedup_key(route)
+                if is_stub_dict:
+                    if r_key not in seen_stub_keys and r_key not in seen_extra_keys:
+                        seen_stub_keys.add(r_key)
+                        alns_pool_stubs.append(route)
+                else:
+                    if r_key not in seen_extra_keys:
+                        seen_extra_keys.add(r_key)
+                        extra_routes.append(route)
+
+            if complete_runs and (len(complete_runs) >= 2 or extra_routes or alns_pool_stubs):
+                best_pre_run = min(
+                    complete_runs,
+                    key=lambda run: _candidate_selection_key(run, compare_horizons),
+                )
+                pre_strategy, pre_plan, pre_score = best_pre_run
+                best_existing_key = _candidate_selection_key(best_pre_run, compare_horizons)
+                cross_started = time.perf_counter()
+
+                pass2a_result = None
+                if len(complete_runs) >= 2 or extra_routes:
+                    pass2a_result = solve_cross_seed_set_partitioning(
+                        self.objective_request,
+                        [run[1] for run in complete_runs],
+                        expected_items,
+                        compare_horizons=compare_horizons,
+                        extra_routes=extra_routes,
+                        time_limit_sec=1.5,
+                    )
+
+                pass2b_result = None
+                if alns_pool_stubs:
+                    from .alns_engine import ALNSFleetOptimizer
+                    from .spatial_cache import scoped_spatial_cache
+
+                    slot_idx_map = {v.id: i for i, v in enumerate(self.objective_request.vehicles)}
+                    auditor_holder: Dict[str, Any] = {"opt": None}
+
+                    def _route_auditor(cand_route: OptimizedRoute) -> Optional[OptimizedRoute]:
+                        slot_id = cand_route.route_id or cand_route.vehicle_id
+                        v_idx = slot_idx_map.get(slot_id)
+                        if v_idx is None:
+                            return None
+                        if auditor_holder["opt"] is None:
+                            auditor_holder["opt"] = ALNSFleetOptimizer(self.objective_request)
+                        return auditor_holder["opt"].audit_pool_route_stub(
+                            v_idx,
+                            list(cand_route.stops),
+                            max_time_seconds=0.8,
+                        )
+
+                    with scoped_spatial_cache():
+                        pass2b_result = solve_cross_seed_set_partitioning(
+                            self.objective_request,
+                            [run[1] for run in complete_runs],
+                            expected_items,
+                            compare_horizons=compare_horizons,
+                            extra_routes=extra_routes,
+                            alns_pool_stubs=alns_pool_stubs,
+                            route_auditor=_route_auditor,
+                            time_limit_sec=4.0,
+                            max_audit_retries=3,
+                        )
+
+                cross_elapsed = time.perf_counter() - cross_started
+                cross_seed_telemetry = {
+                    "pre_merge_strategy": pre_strategy.label,
+                    "pre_merge_score": int(pre_score),
+                    "pre_merge_operating_cost": int(pre_plan.total_cost_vnd),
+                    "pre_merge_routes": len(pre_plan.routes),
+                    "complete_seed_count": len(complete_runs),
+                    "extra_route_count": len(extra_routes),
+                    "pool_stub_count": len(alns_pool_stubs),
+                    "pass2a_score": None,
+                    "pass2b_score": None,
+                    "winning_pass": None,
+                    "post_merge_score": None,
+                    "post_merge_operating_cost": None,
+                    "post_merge_routes": None,
+                    "delta_score": None,
+                    "accepted": False,
+                    "elapsed_sec": round(cross_elapsed, 4),
+                }
+
+                valid_merges = []
+                for pass_name, strat_key, strat_label, res in (
+                    (
+                        "pass2a_audited",
+                        "packing-aware-cross-seed-cpsat",
+                        "Packing-aware Cross-Seed CP-SAT",
+                        pass2a_result,
+                    ),
+                    (
+                        "pass2b_alns_pool",
+                        "packing-aware-cross-seed-alns-pool-cpsat",
+                        "Packing-aware Cross-Seed ALNS-Pool CP-SAT",
+                        pass2b_result,
+                    ),
+                ):
+                    if res is None:
+                        continue
+                    c_plan, c_obj = res
+                    if not is_fully_served(
+                        c_plan,
+                        all_order_ids,
+                        max_routes_per_day=self.request.policy.max_routes_per_day,
+                        expected_items=expected_items,
+                    ):
+                        continue
+                    c_score = int(c_obj.selection_score_vnd)
+                    if pass_name == "pass2a_audited":
+                        cross_seed_telemetry["pass2a_score"] = c_score
+                    else:
+                        cross_seed_telemetry["pass2b_score"] = c_score
+                    c_cand = (
+                        SearchStrategy(
+                            strat_key,
+                            strat_label,
+                            DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
+                            DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
+                        ),
+                        c_plan,
+                        c_obj.selection_score_vnd,
+                    )
+                    valid_merges.append((pass_name, c_cand))
+
+                if valid_merges:
+                    best_pass_name, best_merge_cand = min(
+                        valid_merges,
+                        key=lambda item: _candidate_selection_key(item[1], compare_horizons),
+                    )
+                    best_merge_plan = best_merge_cand[1]
+                    post_score = int(best_merge_cand[2])
+                    cross_seed_telemetry["post_merge_score"] = post_score
+                    cross_seed_telemetry["post_merge_operating_cost"] = int(best_merge_plan.total_cost_vnd)
+                    cross_seed_telemetry["post_merge_routes"] = len(best_merge_plan.routes)
+                    cross_seed_telemetry["delta_score"] = post_score - int(pre_score)
+                    if _candidate_selection_key(best_merge_cand, compare_horizons) < best_existing_key:
+                        evaluated_runs.append(best_merge_cand)
+                        cross_seed_applied = True
+                        cross_seed_telemetry["accepted"] = True
+                        cross_seed_telemetry["winning_pass"] = best_pass_name
+        self.last_cross_seed_telemetry = cross_seed_telemetry
+
         candidates, fully_served_count, diagnostics = select_ranked_candidates(
             evaluated_runs,
             all_order_ids,
             max_candidates=max_candidates,
             max_routes_per_day=self.request.policy.max_routes_per_day,
-            target_span_days=target_days,
-            expected_items={o.id: {i.id for i in o.items} for o in self.request.orders},
+            compare_horizons=compare_horizons,
+            expected_items=expected_items,
         )
 
         if calculator is None and any(candidate.result.routes for candidate in candidates):
@@ -848,7 +1626,6 @@ class MultiStartFleetOptimizer:
                     ortools_is_feasible=plan.status == "SUCCESS",
                     direct_metric=direct_metric,
                 )
-
         batch_diagnostics = [
             (
                 "Hybrid-first: "
@@ -859,10 +1636,26 @@ class MultiStartFleetOptimizer:
                 f"{seed_budget_detail}."
             ),
         ]
-        if target_days and candidates and _span_over_target(candidates[0].result, target_days):
+        if ils_success_count:
             batch_diagnostics.append(
-                f"Direct giao đủ trong {target_days} ngày. Trong ngân sách lần chạy này, "
-                "Hybrid chưa tìm được lịch ghép giao đủ trong cùng số ngày."
+                "Đa họ thuật toán: đã đánh giá thêm Packing-aware ILS song song "
+                "và xếp hạng chung theo chuẩn tối ưu sản xuất."
+            )
+        if cross_seed_applied:
+            batch_diagnostics.append(
+                "Tổ hợp chéo đa seed: CP-SAT đã ghép các tuyến 3D hợp lệ từ nhiều seed để cải thiện nghiệm."
+            )
+        if cross_seed_telemetry is not None:
+            post_part = (
+                f"post_merge={cross_seed_telemetry['post_merge_score']} (r={cross_seed_telemetry['post_merge_routes']}), "
+                f"delta={cross_seed_telemetry['delta_score']:+d}"
+                if cross_seed_telemetry["post_merge_score"] is not None
+                else "post_merge=NONE"
+            )
+            batch_diagnostics.append(
+                "Cross-seed CP-SAT telemetry: "
+                f"pre_best={cross_seed_telemetry['pre_merge_score']} ({cross_seed_telemetry['pre_merge_strategy']}, r={cross_seed_telemetry['pre_merge_routes']}), "
+                f"{post_part}, accepted={cross_seed_telemetry['accepted']}, time={cross_seed_telemetry['elapsed_sec']:.4f}s."
             )
         if adaptive_search:
             batch_diagnostics.append(
@@ -871,7 +1664,7 @@ class MultiStartFleetOptimizer:
             )
         if ortools_fallback_used:
             batch_diagnostics.append(
-                "Hybrid không trả được tuyến; "
+                "Hybrid chưa giao đủ toàn bộ đơn; "
                 "đã chạy đúng 1 lượt OR-Tools fallback."
             )
         if exhaustive_fallback_diagnostic:
@@ -894,6 +1687,11 @@ class MultiStartFleetOptimizer:
             job_id=self.request.job_id,
             solver_run_count=len(evaluated_runs),
             fully_served_candidate_count=fully_served_count,
+            rank_by_objective_first=compare_horizons,
+            no_plan_status=None if candidates else "NO_COMPLETE_PLAN",
             candidates=candidates,
             diagnostics=batch_diagnostics,
         )
+
+
+_REAL_DIRECT_SPAN_METHOD = MultiStartFleetOptimizer._search_direct_span
