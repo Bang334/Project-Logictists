@@ -284,7 +284,13 @@ class DemoStacks:
             "items_to_unload": [item_id for item_id in stop.items_to_unload if item_id in envelopes],
         }) for stop in stops]
 
-    def validate_stops(self, validator: SpatialValidator, stops: list[StopAction]) -> SpatialValidationResult:
+    def validate_stops(
+        self,
+        validator: SpatialValidator,
+        stops: list[StopAction],
+        *,
+        skip_unequal_if_equal_valid: bool = False,
+    ) -> SpatialValidationResult:
         v_height = getattr(validator, "floor_height", None) or getattr(validator.vehicle, "height_cm", self.height_cm)
         v_payload = Decimal(str(getattr(validator.vehicle, "payload_limit_kg", self.payload_kg)))
         has_unequal = has_unequal_stack_potential(self.policy, validator.vehicle, stops)
@@ -364,6 +370,13 @@ class DemoStacks:
                     floor_length_cm=getattr(validator.vehicle, "length_cm", None),
                     floor_width_cm=getattr(validator.vehicle, "width_cm", None),
                 )
+
+        if (
+            skip_unequal_if_equal_valid
+            and equal_result is not None
+            and equal_result.is_valid
+        ):
+            return equal_result
 
         if has_unequal or equal_result is None or not equal_result.is_valid:
             should_try_unequal = (equal_result is None) or (not equal_result.is_valid) or (not self.members)
@@ -580,6 +593,7 @@ def _validate_single_stop_cycle(
     max_search_nodes: Optional[int],
     max_time_seconds: Optional[float],
     cache: Optional[SpatialValidationCache],
+    skip_unequal_if_equal_valid: bool = False,
 ) -> SpatialValidationResult:
     """Validate one independent stop cycle, using cache when enabled."""
     cache_key = None
@@ -602,7 +616,15 @@ def _validate_single_stop_cycle(
     if policy is None:
         result = validator.validate_plan(cycle)
     else:
-        result = DemoStacks(policy, [floor]).validate_stops(validator, cycle)
+        demo_stacks = DemoStacks(policy, [floor])
+        if skip_unequal_if_equal_valid:
+            result = demo_stacks.validate_stops(
+                validator,
+                cycle,
+                skip_unequal_if_equal_valid=True,
+            )
+        else:
+            result = demo_stacks.validate_stops(validator, cycle)
     if cache is not None and cache_key is not None:
         cache.put(
             cache_key,
@@ -653,6 +675,7 @@ def validate_stop_actions(
     max_search_nodes: Optional[int] = None,
     max_time_seconds: Optional[float] = None,
     cost_policy: Any = None,
+    skip_unequal_if_equal_valid: bool = False,
 ) -> SpatialValidationResult:
     """Validate StopAction sequence honoring optional demo_stacking and weight balance policy."""
     floor = vehicle if isinstance(vehicle, VehicleFloor) else VehicleFloor(
@@ -676,6 +699,7 @@ def validate_stop_actions(
                 max_search_nodes=max_search_nodes,
                 max_time_seconds=max_time_seconds,
                 cache=None,
+                skip_unequal_if_equal_valid=skip_unequal_if_equal_valid,
             ),
             cost_policy=cost_policy,
         )
@@ -691,6 +715,7 @@ def validate_stop_actions(
                 max_search_nodes=max_search_nodes,
                 max_time_seconds=max_time_seconds,
                 cache=cache,
+                skip_unequal_if_equal_valid=skip_unequal_if_equal_valid,
             ),
             cost_policy=cost_policy,
         )
@@ -730,6 +755,7 @@ def validate_stop_actions(
             max_search_nodes=max_search_nodes,
             max_time_seconds=cycle_time,
             cache=cache,
+            skip_unequal_if_equal_valid=skip_unequal_if_equal_valid,
         )
         adjusted_states = [
             state.model_copy(update={"step_index": state.step_index + step_offset})

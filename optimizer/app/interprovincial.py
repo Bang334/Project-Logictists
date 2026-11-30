@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .models import (
@@ -57,14 +57,14 @@ def is_driver_compatible_with_vehicle(
     *,
     license_checker: Any = None,
 ) -> bool:
-    """Check shift day, license class, and warehouse/province home scope."""
+    """Check overlapping availability, license, and crew scope before scheduling."""
     if getattr(driver, "service_day_index", 0) != getattr(vehicle, "service_day_index", 0):
         return False
     crew_branch_id = getattr(vehicle, "crew_branch_id", None)
     if crew_branch_id and crew_branch_id != getattr(driver, "crew_branch_id", None):
         return False
     driver_end = getattr(driver, "available_end_sec", None)
-    if driver_end is not None and vehicle.available_end_sec > driver_end:
+    if driver_end is not None and driver_end <= vehicle.available_start_sec:
         return False
     vehicle_type = getattr(vehicle, "vehicle_type", None) or getattr(vehicle, "model", None) or ""
     checker = can_driver_drive_vehicle if license_checker is None else license_checker
@@ -645,7 +645,7 @@ def simulate_driving_leg(
     return float(current_t), total_rest_sec, breaks, new_state, None
 
 
-def _apply_stop_rest_credit(
+def apply_driver_rest_credit(
     state: DriverRestState,
     stop_wait_sec: int,
     service_sec: int,
@@ -705,6 +705,8 @@ class ScheduledTimelineResult:
     rest_breaks: List[RestBreakRecord] = field(default_factory=list)
     total_distance_meters: float = 0.0
     province_hops: List[str] = field(default_factory=list)
+    last_stop_rest_state: Optional[DriverRestState] = None
+    end_rest_state: Optional[DriverRestState] = None
 
 
 def _stop_location_object(order: Any, stop_type: str) -> Any:
@@ -937,6 +939,7 @@ def schedule_route_timeline(
     rest_policy: Any = None,
     apply_jit_start: bool = True,
     initial_start_sec: Optional[int] = None,
+    initial_rest_state: Optional[DriverRestState] = None,
 ) -> ScheduledTimelineResult:
     """Schedule a stop sequence enforcing time windows, curfews, warehouse hours,
     dynamic handling + docking coalescing, open/custom end-depots, and driving rest breaks.
@@ -951,7 +954,8 @@ def schedule_route_timeline(
         previous_index = vehicle_index
         previous_loc_key: Optional[str] = None
         delivered_split_groups = set()
-        state = DriverRestState()
+        state = replace(initial_rest_state) if initial_rest_state is not None else DriverRestState()
+        prior_driving_sec = state.total_driving_sec
         scheduled: List[ScheduledStop] = []
         all_breaks: List[RestBreakRecord] = []
         total_mandatory_rest = 0
@@ -1055,7 +1059,7 @@ def schedule_route_timeline(
             waiting_seconds = max(0, leg_elapsed - travel_seconds)
 
             stop_wait_only = max(0, arrival - int(round(arr_after_drive)))
-            _apply_stop_rest_credit(state, stop_wait_only, service_duration, rest_policy)
+            apply_driver_rest_credit(state, stop_wait_only, service_duration, rest_policy)
 
             scheduled.append(
                 _copy_scheduled_stop_with_times(
@@ -1071,6 +1075,7 @@ def schedule_route_timeline(
             current_time = float(departure)
             previous_index = node_index
 
+        last_stop_rest_state = state
         if end_node_index is None:
             return_travel = 0
             return_waiting = 0
@@ -1108,10 +1113,12 @@ def schedule_route_timeline(
             return_travel_time_sec=return_travel,
             return_waiting_time_sec=return_waiting,
             mandatory_rest_sec=total_mandatory_rest,
-            total_driving_sec=state.total_driving_sec,
+            total_driving_sec=state.total_driving_sec - prior_driving_sec,
             rest_breaks=all_breaks,
             total_distance_meters=total_distance,
             province_hops=hops,
+            last_stop_rest_state=last_stop_rest_state,
+            end_rest_state=state,
         )
 
     base_start = float(vehicle.available_start_sec if initial_start_sec is None else initial_start_sec)
@@ -1158,8 +1165,6 @@ def _copy_scheduled_stop_with_times(
                 "service_time_sec": service_time_sec,
             }
         )
-    from dataclasses import replace
-
     return replace(
         stop,
         sequence=sequence,

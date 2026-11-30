@@ -597,6 +597,7 @@ class RouteCostBreakdown(StrictContractModel):
 class OptimizedRoute(StrictContractModel):
     route_id: Optional[str] = None
     vehicle_id: str
+    managing_branch_id: Optional[str] = None
     service_day_index: int = Field(default=0, ge=0)
     start_time_sec: int = Field(default=0, ge=0)
     end_time_sec: int = Field(default=0, ge=0)

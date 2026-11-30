@@ -16,7 +16,7 @@ from typing import Dict, List
 
 from .interprovincial import (
     DriverRestState,
-    _apply_stop_rest_credit,
+    apply_driver_rest_credit,
     is_item_hazmat,
     is_location_accessible_for_vehicle,
     is_temperature_compatible,
@@ -113,7 +113,7 @@ def schedule_manual(request: ManualScheduleRequest):
             stop = request.stops[index - 1]
             service_start = max(arrival, stop.earliest_sec)
             departure = service_start + stop.service_sec
-            _apply_stop_rest_credit(state, round(service_start - arrival), stop.service_sec, policy)
+            apply_driver_rest_credit(state, round(service_start - arrival), stop.service_sec, policy)
             stops.append({"arrival_sec": arrival, "departure_sec": departure})
     if departure > request.latest_end_sec:
         raise HTTPException(422, "Khung giờ chuyến không đủ sau khi tính thời gian nghỉ bắt buộc")

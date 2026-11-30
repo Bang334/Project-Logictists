@@ -847,7 +847,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     if (candidateNumber === DIRECT_COMPARISON) {
       if (!directRoutes?.length) return;
       setSelectedCandidateNumber(DIRECT_COMPARISON);
-      setSelectedVehicleForMap(getRouteKey(directRoutes[0]));
+      const firstDirectRoute = companyWide && pageMode === 'BRANCH' && resultBranchId !== 'ALL'
+        && directRoutes.some(route => route.managing_branch_id)
+        ? directRoutes.find(route => route.managing_branch_id === resultBranchId)
+        : directRoutes[0];
+      setSelectedVehicleForMap(firstDirectRoute ? getRouteKey(firstDirectRoute) : 'ALL');
       setActiveStepIndex(0);
       setEnableSim(false);
       return;
@@ -908,12 +912,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
       .add(route.start_time_sec, 'second')
       .format('DD/MM/YYYY HH:mm');
 
+  const canFilterRoutesByBranch = companyWide && pageMode === 'BRANCH' &&
+    (!showingDirect || Boolean(directRoutes?.some(route => route.managing_branch_id)));
   const visibleRoutes = useMemo(() => {
     const routes = result?.routes ?? [];
-    return companyWide && pageMode === 'BRANCH' && !showingDirect && resultBranchId !== 'ALL'
+    return canFilterRoutesByBranch && resultBranchId !== 'ALL'
       ? routes.filter(route => route.managing_branch_id === resultBranchId)
       : routes;
-  }, [result, companyWide, pageMode, showingDirect, resultBranchId]);
+  }, [result, canFilterRoutesByBranch, resultBranchId]);
   const activeRoutesForMap = useMemo(() => selectedVehicleForMap === 'ALL'
     ? visibleRoutes
     : visibleRoutes.filter(route => getRouteKey(route) === selectedVehicleForMap),
@@ -3263,10 +3269,15 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   showIcon
                   message={`Đủ 100% đơn · ${optimization.candidates.filter(c => c.unassignedOrderCount === 0).length} phương án`}
                   description={optimization.candidates.length === 1
-                    ? 'Lần chạy này tìm được một phương án giao đủ đơn. Bộ tối ưu trả về tối đa ba phương án có lộ trình khác nhau.'
+                    ? 'Lần chạy này tìm được một phương án giao đủ đơn đã qua kiểm tra.'
                     : undefined}
                   style={{ marginBottom: 12 }}
                 />
+              )}
+              {visibleRoutes.length > 0 && (
+                <Button href="#dispatch-route-details" style={{ marginBottom: 12 }}>
+                  Xem chi tiết {visibleRoutes.length} chuyến{canFilterRoutesByBranch && resultBranchId !== 'ALL' ? ' trong bộ lọc' : ''}
+                </Button>
               )}
               <Table
                 className="dispatch-candidate-table"
@@ -3463,7 +3474,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 className="card-elevation"
               >
                 <div className="automatic-map-toolbar">
-                  {companyWide && pageMode === 'BRANCH' && !showingDirect && (
+                  {canFilterRoutesByBranch && (
                     <div className="automatic-map-filter">
                       <Text strong>Chi nhánh</Text>
                       <Select
@@ -3726,14 +3737,20 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               />
             </Card>
           ) : (
-            <Collapse
-              items={visibleRoutes.map((route) => ({
-                key: getRouteKey(route),
-                label: `Ngày ${route.service_day_index + 1} · ${route.plate_number} · ${route.driver_name} (Hạng ${route.driver_license_class || 'C'}) · ${currency.format(route.cost?.total_cost_vnd || 0)}`,
-                children: <RouteDetails route={route} render={renderRoute} />,
-              }))}
-              defaultActiveKey={visibleRoutes[0] ? [getRouteKey(visibleRoutes[0])] : []}
-            />
+            <Card
+              id="dispatch-route-details"
+              title={`Chi tiết từng chuyến · ${visibleRoutes.length} chuyến`}
+              style={{ marginTop: 16, scrollMarginTop: 96 }}
+            >
+              <Collapse
+                items={visibleRoutes.map((route) => ({
+                  key: getRouteKey(route),
+                  label: `Ngày ${route.service_day_index + 1} · ${route.plate_number} · ${route.driver_name} (Hạng ${route.driver_license_class || 'C'}) · ${currency.format(route.cost?.total_cost_vnd || 0)}`,
+                  children: <RouteDetails route={route} render={renderRoute} />,
+                }))}
+                defaultActiveKey={visibleRoutes[0] ? [getRouteKey(visibleRoutes[0])] : []}
+              />
+            </Card>
           )}
 
           {result.unassigned_orders.length > 0 && (

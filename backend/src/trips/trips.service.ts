@@ -2659,13 +2659,14 @@ export class TripsService {
     let retriedTimedOutHorizon = false;
     while (!attempt || 'timedOut' in attempt) {
       const remainingSeconds = Math.floor(((searchDeadline ?? preparationDeadline) - Date.now()) / 1000);
-      if (remainingSeconds < 2) throw new GatewayTimeoutException('Chưa tìm được lịch giao đủ toàn bộ đơn và kiện trong thời gian tìm kiếm.');
-      // A solver timeout gives no evidence that more shifts would help.
-      // Give multi-resource batches one longer search on the same horizon if ceiling remains.
-      const retryBaselineSeconds = boundedSearchBudgetSeconds ?? budgetPlan.estimatedSolverSeconds;
-      if (companyWide && orders.length >= 50 && attempt?.timedOut &&
-          !retriedTimedOutHorizon && budgetPlan.canRetryOnRemainingBudget &&
-          remainingSeconds > retryBaselineSeconds) {
+      const timedOutCompanyBatch = companyWide && orders.length >= 50 && attempt?.timedOut === true;
+      if (remainingSeconds < 2 ||
+          (timedOutCompanyBatch && (retriedTimedOutHorizon || !budgetPlan.canRetryOnRemainingBudget))) {
+        throw new GatewayTimeoutException('Chưa tìm được lịch giao đủ toàn bộ đơn và kiện trong thời gian tìm kiếm.');
+      }
+      // A timeout gives no evidence that more shifts would help. Reuse the
+      // same horizon once, even if the remaining budget is shorter.
+      if (timedOutCompanyBatch) {
         retriedTimedOutHorizon = true;
         attempt = await runHorizon(dayCount, remainingSeconds, true);
       } else {

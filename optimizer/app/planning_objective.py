@@ -19,6 +19,7 @@ from .route_costing import (
 from .models import (
     FleetOptimizationRequest,
     FleetOptimizationResponse,
+    OptimizedRoute,
     OrderPair,
     PlanningObjectiveBreakdown,
     ScheduledStop,
@@ -314,23 +315,19 @@ def plan_objective_first_key(
     )
 
 
+def route_schedule_span_days(routes: Sequence[OptimizedRoute]) -> int:
+    return 1 + max(
+        (max(route.service_day_index, (route.end_time_sec - 1) // SECONDS_PER_DAY) for route in routes),
+        default=-1,
+    )
+
+
 def apply_planning_objective(
     request: FleetOptimizationRequest,
     plan: FleetOptimizationResponse,
 ) -> PlanningObjectiveBreakdown:
     allocate_order_late_penalties(request, plan)
-    planning_span_days = (
-        max(
-            max(
-                route.service_day_index,
-                max(0, int(route.end_time_sec) - 1) // SECONDS_PER_DAY,
-            )
-            for route in plan.routes
-        )
-        + 1
-        if plan.routes
-        else 0
-    )
+    planning_span_days = route_schedule_span_days(plan.routes)
     active_salary_vnd = sum(
         route.cost.driver_fixed_salary_allocation_vnd
         for route in plan.routes

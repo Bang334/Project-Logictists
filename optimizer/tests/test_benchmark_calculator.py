@@ -3,6 +3,7 @@ from app.models import (
     CargoItem,
     CostPolicy,
     DriverOption,
+    DrivingRestPolicy,
     FleetOptimizationRequest,
     FleetVehicle,
     LocationPoint,
@@ -10,6 +11,7 @@ from app.models import (
 )
 from app.routing_solver import FleetRoutingSolver
 from typing import List
+import pytest
 
 
 def _request(
@@ -145,13 +147,14 @@ def test_direct_dedicated_benchmark_uses_the_same_cargo_holding_cost_component()
 
 
 def test_direct_dedicated_runs_two_trips_in_one_shift_and_drives_directly_to_next_pickup():
-    vehicle = _vehicle(1).model_copy(update={"available_end_sec": 600})
+    vehicle = _vehicle(1).model_copy(update={"available_end_sec": 600, "crew_branch_id": "branch-1"})
     orders = [_order(1), _order(2)]
     # Matrix order is depot, pickup 1, delivery 1, pickup 2, delivery 2.
     matrix = [[0 if i == j else 60 for j in range(5)] for i in range(5)]
     matrix[2][3] = 10
     matrix[4][1] = 300
     request = _request(vehicles=[vehicle], orders=orders, distances=matrix, durations=matrix)
+    request.drivers[0] = request.drivers[0].model_copy(update={"crew_branch_id": "branch-1"})
     metric = BaselineCostCalculator(request, FleetRoutingSolver(request).nodes).compute_direct_dedicated()
 
     assert metric.is_feasible
@@ -160,6 +163,7 @@ def test_direct_dedicated_runs_two_trips_in_one_shift_and_drives_directly_to_nex
     first, second = metric.routes
     assert first.route_id != second.route_id
     assert first.driver_id == second.driver_id
+    assert first.managing_branch_id == second.managing_branch_id == "branch-1"
     assert [stop.allocation_id for stop in first.stops] == ['order-1', 'order-1']
     assert [stop.allocation_id for stop in second.stops] == ['order-2', 'order-2']
     assert first.end_time_sec == second.start_time_sec
@@ -170,6 +174,29 @@ def test_direct_dedicated_runs_two_trips_in_one_shift_and_drives_directly_to_nex
     assert first.end_location == second.depot == orders[0].delivery_location
     assert second.end_location == vehicle.depot
     assert metric.fuel_cost_vnd == 500
+
+
+@pytest.mark.parametrize("inter_trip_rest", [0, 40])
+def test_direct_dedicated_carries_driving_time_between_trips_in_the_same_shift(inter_trip_rest):
+    vehicle = _vehicle(1).model_copy(update={"available_end_sec": 600})
+    orders = [_order(1), _order(2)]
+    matrix = [[0 if i == j else 60 for j in range(5)] for i in range(5)]
+    request = _request(vehicles=[vehicle], orders=orders, distances=matrix, durations=matrix)
+    request.policy.driving_rest_policy = DrivingRestPolicy(
+        max_continuous_driving_sec=120,
+        short_rest_duration_sec=30,
+        min_inter_trip_rest_sec=inter_trip_rest,
+        rest_allowance_during_service=False,
+    )
+    metric = BaselineCostCalculator(request, FleetRoutingSolver(request).nodes).compute_direct_dedicated()
+
+    assert metric.is_feasible
+    first, second = metric.routes
+    assert first.total_driving_sec == 120 and not first.rest_breaks
+    assert second.total_driving_sec == 180
+    assert second.start_time_sec == first.end_time_sec + inter_trip_rest
+    assert second.rest_breaks[0].start_time_sec == second.start_time_sec + (120 if inter_trip_rest else 0)
+    assert second.rest_breaks[0].duration_sec == 30
 
 
 def test_direct_dedicated_uses_next_shift_when_two_trips_do_not_fit_in_one():
@@ -483,7 +510,8 @@ def test_direct_dedicated_caps_large_batch_budget_and_retries_if_first_pass_time
 
 
 def test_direct_dedicated_preserves_intermediate_horizon_budget(monkeypatch):
-    import time
+    from types import SimpleNamespace
+    from app import baseline_calculator
 
     vehicles = [
         _vehicle(1, length_cm=200, width_cm=200).model_copy(
@@ -506,22 +534,28 @@ def test_direct_dedicated_preserves_intermediate_horizon_budget(monkeypatch):
         for day, d in enumerate(request.drivers)
     ]
 
+    now = 0.0
+    monkeypatch.setattr(baseline_calculator, "time", SimpleNamespace(perf_counter=lambda: now))
     calculator = BaselineCostCalculator(
         request,
         FleetRoutingSolver(request).nodes,
-        deadline=time.perf_counter() + 45.0,
+        deadline=45.0,
     )
     observed = []
 
     def simulated_solve(slots, rejected_loads, routing_budget_ms):
-        observed.append((len({v.service_day_index for _, v, _ in slots}), routing_budget_ms))
+        nonlocal now
+        days = len({v.service_day_index for _, v, _ in slots})
+        observed.append((days, routing_budget_ms))
+        if days == 2:
+            now += 23
+            calculator._remaining_seconds()
         return None
 
     monkeypatch.setattr(calculator, "_solve_direct_schedule", simulated_solve)
     calculator.compute_direct_dedicated()
 
-    # horizons = [0, 1, 2]; intermediate 2-day horizon (index=1) retains ~remaining*800/2 (> 10s),
-    # while only the final 3-day horizon is capped at fast_cap_ms (<= 11s).
+    # A timed-out 2-day horizon still leaves budget for the 3-day horizon.
     assert len(observed) == 3
     assert observed[1][0] == 2 and observed[1][1] > 10_000
     assert observed[2][0] == 3 and observed[2][1] <= 11_000
@@ -861,3 +895,128 @@ def test_direct_large_cross_branch_fleet_repairs_spatial_mismatch_and_uses_polis
     assert len(metric.routes) == 42
     ns_vehicles = {r.vehicle_id for r in metric.routes if any(r.route_id.endswith(f":ord-{i}") for i in range(4))}
     assert ns_vehicles <= {"src-big-0", "src-big-1"}
+
+
+def test_direct_identical_100_box_order_packs_within_node_budget():
+    from app.models import DemoStackingPolicy
+
+    depot = LocationPoint(id="depot-100", name="Kho", latitude=10.8, longitude=106.7)
+    vehicle = _vehicle(1, length_cm=1200, width_cm=240).model_copy(
+        update={
+            "height_cm": 220,
+            "payload_limit_kg": 10_000,
+            "depot": depot,
+            "available_end_sec": 86_400,
+        }
+    )
+    order = OrderPair(
+        id="ord-100-boxes",
+        order_number="ORD-100",
+        pickup_location=depot.model_copy(update={"id": "p-100"}),
+        delivery_location=depot.model_copy(update={"id": "d-100"}),
+        items=[
+            CargoItem(
+                id=f"box-{i}",
+                order_id="ord-100-boxes",
+                length_cm=35,
+                width_cm=25,
+                height_cm=18,
+                weight_kg=12.5,
+                can_rotate=True,
+            )
+            for i in range(100)
+        ],
+        service_time_sec=60,
+    )
+    distances = [[0.0 if a == b else 1000.0 for b in range(3)] for a in range(3)]
+    durations = [[0.0 if a == b else 120.0 for b in range(3)] for a in range(3)]
+    req = _request(vehicles=[vehicle], orders=[order], distances=distances, durations=durations)
+    req.demo_stacking = DemoStackingPolicy(max_tiers=3, lift_clearance_cm=5.0, owner_mode="ANY_CUSTOMER")
+    req.max_time_seconds = 10
+
+    metric = BaselineCostCalculator(req, FleetRoutingSolver(req, should_split_orders=False).nodes).compute_direct_dedicated()
+
+    assert metric.is_feasible is True, metric.violations
+    assert len(metric.routes) == 1
+    spatial = metric.routes[0].spatial_validation
+    assert spatial is not None and spatial.is_valid is True
+    assert spatial.violation_code != "PLACEMENT_SEARCH_LIMIT_REACHED"
+
+
+def test_direct_seed_enforces_weekly_driving_limit_across_multi_day_horizon():
+    depot = LocationPoint(id="depot-w", name="Kho W", latitude=10.8, longitude=106.7)
+    vehicles = []
+    drivers = []
+    for day in range(3):
+        for idx, base_pay in ((0, 10_000), (1, 200_000)):
+            vehicles.append(
+                _vehicle(day * 2 + idx + 1, length_cm=600, width_cm=240).model_copy(
+                    update={
+                        "id": f"veh-{day}-{idx}",
+                        "source_vehicle_id": f"src-veh-{idx}",
+                        "service_day_index": day,
+                        "depot": depot,
+                        "available_start_sec": day * 86_400,
+                        "available_end_sec": day * 86_400 + 36_000,
+                        "fixed_operating_cost_vnd": 100_000 if idx == 0 else 500_000,
+                    }
+                )
+            )
+            drivers.append(
+                DriverOption(
+                    id=f"drv-{day}-{idx}",
+                    source_driver_id=f"src-drv-{idx}",
+                    service_day_index=day,
+                    full_name=f"Driver {idx}",
+                    license_class="C",
+                    fixed_salary_monthly_vnd=0,
+                    trip_base_pay_vnd=base_pay,
+                    per_km_pay_vnd=0,
+                )
+            )
+
+    orders = [
+        _order(i).model_copy(
+            update={
+                "pickup_window_start_sec": 0,
+                "pickup_window_end_sec": 3 * 86_400,
+                "delivery_window_start_sec": 0,
+                "delivery_window_end_sec": 3 * 86_400,
+            }
+        )
+        for i in range(4)
+    ]
+    size = len(vehicles) + 2 * len(orders)
+    distances = [[0.0 if a == b else 10_000.0 for b in range(size)] for a in range(size)]
+    durations = [[0.0 if a == b else 600.0 for b in range(size)] for a in range(size)]
+    req = FleetOptimizationRequest(
+        job_id="direct-weekly-limit",
+        vehicles=vehicles,
+        drivers=drivers,
+        orders=orders,
+        policy=CostPolicy(
+            fuel_price_per_liter_vnd=20_000,
+            monthly_working_minutes=10_560,
+            driving_rest_policy=DrivingRestPolicy(
+                enabled=True,
+                max_continuous_driving_sec=3600,
+                short_rest_duration_sec=0,
+                max_daily_driving_sec=3600,
+                daily_rest_duration_sec=0,
+                max_weekly_driving_sec=4000,
+                min_inter_trip_rest_sec=0,
+            ),
+        ),
+        max_time_seconds=15,
+        distance_matrix_meters=distances,
+        duration_matrix_seconds=durations,
+    )
+
+    metric = BaselineCostCalculator(req, FleetRoutingSolver(req, should_split_orders=False).nodes).compute_direct_dedicated()
+
+    assert metric.is_feasible is True, metric.violations
+    assert len(metric.routes) == 4
+    busy_driving = sum(r.total_driving_sec for r in metric.routes if r.driver_id == "src-drv-0")
+    assert busy_driving <= 4000
+    assert {r.driver_id for r in metric.routes} == {"src-drv-0", "src-drv-1"}
+

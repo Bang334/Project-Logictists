@@ -102,6 +102,7 @@ class FleetRoutingSolver:
         consolidation_budget_share: float = CONSOLIDATION_BUDGET_SHARE,
         enable_hybrid_fallback: bool = True,
         should_split_orders: bool = True,
+        include_benchmarks: bool = True,
     ):
         self.objective_request = request
         request, _ = (
@@ -133,6 +134,7 @@ class FleetRoutingSolver:
         self.validation_budget_share = float(validation_budget_share)
         self.consolidation_budget_share = float(consolidation_budget_share)
         self.enable_hybrid_fallback = enable_hybrid_fallback
+        self.include_benchmarks = include_benchmarks
         self.vehicle_count = len(request.vehicles)
         self.nodes = self._build_nodes()
         self.order_by_id = {order.id: order for order in request.orders}
@@ -587,17 +589,18 @@ class FleetRoutingSolver:
                 "Tầng ghép tuyến–xe chạm ngân sách thời gian trước khi duyệt hết."
             )
         benchmarks = None
-        try:
-            benchmarks = BaselineCostCalculator(self.request, self.nodes).build_comparison(
-                routes,
-                total_cost_vnd,
-                total_distance_km,
-                total_duration_minutes,
-                ortools_is_feasible=True,
-                ortools_violations=[],
-            )
-        except Exception as error:
-            diagnostics.append(f"Không tính được benchmark: {error}")
+        if self.include_benchmarks:
+            try:
+                benchmarks = BaselineCostCalculator(self.request, self.nodes).build_comparison(
+                    routes,
+                    total_cost_vnd,
+                    total_distance_km,
+                    total_duration_minutes,
+                    ortools_is_feasible=True,
+                    ortools_violations=[],
+                )
+            except Exception as error:
+                diagnostics.append(f"Không tính được benchmark: {error}")
 
         return FleetOptimizationResponse(
             job_id=self.request.job_id,
@@ -1591,24 +1594,25 @@ class FleetRoutingSolver:
 
         benchmarks = None
         benchmark_diagnostic = None
-        try:
-            baseline_calc = BaselineCostCalculator(self.request, self.nodes)
-            benchmarks = baseline_calc.build_comparison(
-                routes,
-                total_cost_vnd,
-                total_dist_km,
-                total_dur_min,
-                ortools_is_feasible=not unassigned and all(
-                    route.spatial_validation.is_valid for route in routes
-                ),
-                ortools_violations=[
-                    f"{order.order_number}: {order.reason_message}"
-                    for order in unassigned
-                ],
-            )
-        except Exception as error:
-            # Benchmark là dữ liệu phụ, nhưng lỗi phải hiện trong diagnostics thay vì bị nuốt.
-            benchmark_diagnostic = f"Không tính được benchmark: {error}"
+        if self.include_benchmarks:
+            try:
+                baseline_calc = BaselineCostCalculator(self.request, self.nodes)
+                benchmarks = baseline_calc.build_comparison(
+                    routes,
+                    total_cost_vnd,
+                    total_dist_km,
+                    total_dur_min,
+                    ortools_is_feasible=not unassigned and all(
+                        route.spatial_validation.is_valid for route in routes
+                    ),
+                    ortools_violations=[
+                        f"{order.order_number}: {order.reason_message}"
+                        for order in unassigned
+                    ],
+                )
+            except Exception as error:
+                # Benchmark là dữ liệu phụ, nhưng lỗi phải hiện trong diagnostics thay vì bị nuốt.
+                benchmark_diagnostic = f"Không tính được benchmark: {error}"
 
         return FleetOptimizationResponse(
             job_id=self.request.job_id,

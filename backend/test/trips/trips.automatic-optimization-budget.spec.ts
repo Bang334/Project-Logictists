@@ -38,10 +38,12 @@ describe('TripsService automatic optimization search budget', () => {
   });
 
   it.each([
-    { companyWide: false, largeBatch: false },
-    { companyWide: true, largeBatch: false },
-    { companyWide: true, largeBatch: true },
-  ])('forwards the search budget and shift constraints ($companyWide, $largeBatch)', async ({ companyWide, largeBatch }) => {
+    { companyWide: false, firstAttemptSeconds: null },
+    { companyWide: true, firstAttemptSeconds: null },
+    { companyWide: true, firstAttemptSeconds: 40 },
+    { companyWide: true, firstAttemptSeconds: 90 },
+  ])('forwards the search budget and shift constraints ($companyWide, $firstAttemptSeconds)', async ({ companyWide, firstAttemptSeconds }) => {
+    const largeBatch = firstAttemptSeconds !== null;
     jest.useFakeTimers({ now: new Date('2026-10-11T00:59:00.000Z') });
     const branch = {
       id: branchId,
@@ -199,9 +201,9 @@ describe('TripsService automatic optimization search budget', () => {
       })),
     };
     const axiosPost = axios.post as jest.MockedFunction<typeof axios.post>;
-    if (largeBatch) {
+    if (firstAttemptSeconds !== null) {
       axiosPost.mockImplementationOnce(async () => {
-        jest.setSystemTime(Date.now() + 40_000);
+        jest.setSystemTime(Date.now() + firstAttemptSeconds * 1000);
         return { data: {
           job_id: 'timed-out', solver_run_count: 3, fully_served_candidate_count: 0,
           candidates: [], no_plan_status: 'TIMEOUT',
@@ -233,10 +235,10 @@ describe('TripsService automatic optimization search budget', () => {
     ).rejects.toThrow(companyWide && !largeBatch ? 'Optimizer đang chạy phiên bản cũ' : 'stop after payload capture');
 
     expect(axiosPost).toHaveBeenCalledTimes(largeBatch ? 2 : 1);
-    if (largeBatch) {
+    if (firstAttemptSeconds !== null) {
       const first = axiosPost.mock.calls[0][1] as { vehicles: unknown[] };
       expect(axiosPost.mock.calls[1][1]).toMatchObject({
-        search_time_seconds: 80,
+        search_time_seconds: 120 - firstAttemptSeconds,
         vehicles: first.vehicles,
       });
     }

@@ -250,6 +250,37 @@ def _select_worker_best_plan(
     return winner, obj
 
 
+def _daytime_seed_request(request: FleetOptimizationRequest) -> FleetOptimizationRequest:
+    """Keep one search seed focused on ordinary shifts in a mixed fleet."""
+    if not any(driver.allows_overnight for driver in request.drivers):
+        return request
+    day_ends: Dict[Tuple[int, Optional[str]], int] = {}
+    for driver in request.drivers:
+        if not driver.allows_overnight and driver.available_end_sec is not None:
+            key = (driver.service_day_index, driver.crew_branch_id)
+            day_ends[key] = max(day_ends.get(key, 0), driver.available_end_sec)
+    if not day_ends:
+        return request
+
+    vehicles = []
+    for vehicle in request.vehicles:
+        end = day_ends.get((vehicle.service_day_index, vehicle.crew_branch_id))
+        if end is not None and vehicle.available_start_sec < end < vehicle.available_end_sec:
+            vehicle = vehicle.model_copy(update={"available_end_sec": end})
+        vehicles.append(vehicle)
+    drivers = []
+    for driver in request.drivers:
+        end = day_ends.get((driver.service_day_index, driver.crew_branch_id))
+        if driver.allows_overnight and end is not None:
+            driver = driver.model_copy(update={
+                "available_end_sec": min(end, driver.available_end_sec)
+                if driver.available_end_sec is not None else end,
+                "allows_overnight": False,
+            })
+        drivers.append(driver)
+    return request.model_copy(update={"vehicles": vehicles, "drivers": drivers})
+
+
 def _solve_hybrid_worker_bundle(
     request_dict: dict,
     objective_request_dict: dict,
@@ -370,6 +401,10 @@ def _solve_hybrid_worker_bundle(
                     solver_request = narrowed
 
         rem_budget = max(0.5, worker_deadline - time.perf_counter())
+        # Diversify the daytime search while seed 0 and ILS retain overnight slots.
+        daytime_seed = seed in (1, 2) and initial_plan is None and len(request.orders) >= 80
+        if daytime_seed:
+            solver_request = _daytime_seed_request(solver_request)
         ortools_seed_pool = (
             _extract_safe_ortools_seed_pool(
                 solver_request,
@@ -614,6 +649,7 @@ def _run_search_worker(
             # invoke Hybrid again after the Hybrid-first phase has already failed.
             enable_hybrid_fallback=False,
             should_split_orders=False,
+            include_benchmarks=False,
         )
         plan, objective = solver.solve_with_objective()
         return strategy.key, strategy.label, plan.model_dump(), objective, None

@@ -1141,10 +1141,12 @@ def test_toll_matrix_and_overnight_allowance_costing(solver_cls) -> None:
 
     # Direct BaselineCostCalculator must report matching toll & overnight allowance
     base_calc = BaselineCostCalculator(req, FleetRoutingSolver(req).nodes)
-    direct_routes = base_calc._solve_direct_schedule([(0, req.vehicles[0], req.drivers[0])], set(), 1500)
-    assert direct_routes and len(direct_routes) == 1
-    assert direct_routes[0].cost.toll_cost_vnd == 600_000
-    assert direct_routes[0].cost.overnight_allowance_vnd == 350_000
+    direct = base_calc.compute_direct_dedicated()
+    assert direct.is_feasible and len(direct.routes) == 1
+    assert direct.routes[0].cost.toll_cost_vnd == 600_000
+    assert direct.routes[0].cost.overnight_allowance_vnd == 350_000
+    assert direct.total_cost_vnd == direct.routes[0].cost.total_cost_vnd
+    assert direct.planning_span_days == (direct.routes[0].end_time_sec - 1) // 86_400 + 1
 
 
 def test_cross_day_vehicle_and_driver_overlap_and_min_inter_trip_rest() -> None:
@@ -1624,7 +1626,13 @@ def test_mixed_day_and_overnight_drivers_assign_long_haul_only_to_overnight() ->
         duration_matrix_seconds=dur_m,
     )
 
-    resp = PackingAwareHybridALNSOptimizer(req).solve()
+    hybrid = PackingAwareHybridALNSOptimizer(req)
+    assert is_driver_compatible_with_vehicle(d_day, v1)
+    assert not is_driver_compatible_with_vehicle(
+        d_day.model_copy(update={"available_end_sec": v1.available_start_sec}), v1
+    )
+    assert len(hybrid._matched_vehicle_driver_indices()) == 2
+    resp = hybrid.solve()
     assert resp.status == "SUCCESS"
     long_route = next(r for r in resp.routes if any(s.order_id == "O-LONG" for s in r.stops))
     assert long_route.driver_id == "D-NIGHT"

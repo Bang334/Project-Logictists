@@ -152,8 +152,8 @@ describe('buildDriverSchedule', () => {
         stop_type: 'DELIVERY',
         latitude: 16.05,
         longitude: 108.2,
-        arrival_time_sec: 29 * 3600,
-        departure_time_sec: 29 * 3600 + 900,
+        arrival_time_sec: 29 * 3600 + 900,
+        departure_time_sec: 29 * 3600 + 1800,
         travel_time_sec: 12 * 3600,
         waiting_time_sec: 8 * 3600 + 900 + 900,
         service_time_sec: 900,
@@ -162,7 +162,7 @@ describe('buildDriverSchedule', () => {
         current_weight_kg: 0,
       },
     ];
-    route.return_travel_time_sec = 2 * 3600 + 2700;
+    route.return_travel_time_sec = 2 * 3600 + 1800;
     route.return_waiting_time_sec = 0;
     route.rest_breaks = [
       {

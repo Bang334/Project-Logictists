@@ -100,6 +100,8 @@ it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc
   render(<App><AutomaticDispatchPage /></App>);
   fireEvent.click(screen.getByText(/Thử nghiệm Demo Kịch bản mẫu/));
   await act(async () => { fireEvent.click(screen.getByText('Chạy tối ưu Demo')); });
+  expect(screen.getByRole('link', { name: 'Xem chi tiết 1 chuyến' })).toHaveAttribute('href', '#dispatch-route-details');
+  expect(screen.getByText('Chi tiết từng chuyến · 1 chuyến').closest('#dispatch-route-details')).toHaveTextContent('HYBRID-01');
   expect(screen.getByText('Mô phỏng xe').closest('button')).toBeDisabled();
   fireEvent.click(screen.getByText('Xem trên bản đồ ↑'));
   fireEvent.click(screen.getByText('Mô phỏng xe'));
@@ -109,6 +111,7 @@ it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc
   expect(screen.getByText('Mô phỏng xe').closest('button')).toBeDisabled();
 
   await act(async () => { fireEvent.click(screen.getByLabelText('So sánh Chuyến đơn lẻ')); });
+  expect(screen.getByText('Chi tiết từng chuyến · 1 chuyến').closest('#dispatch-route-details')).toHaveTextContent('DIRECT-02');
   expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveTextContent('DIRECT-02 đang xem');
   expect(screen.getByText('Không tải được tuyến đường.')).toBeInTheDocument();
   expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveAttribute('data-coordinates', '[]');

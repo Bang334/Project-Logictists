@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from ..interprovincial import (
     _item_has_compat_rule,
     is_driver_compatible_with_vehicle,
+    is_driver_eligible_for_route_end,
     is_order_compatible_with_vehicle_and_warehouses,
     items_have_compatibility_conflict,
     resolve_vehicle_end_node_index,
@@ -304,6 +305,8 @@ def schedule_and_evaluate_route(
     )
     if not timeline.feasible:
         return RouteEvaluation(False, scheduled, timeline.reason)
+    if not is_driver_eligible_for_route_end(driver, timeline.route_end_sec):
+        return RouteEvaluation(False, scheduled, "Chuyến kết thúc sau giờ khả dụng của tài xế")
 
     scheduled = list(timeline.scheduled_stops)
     for st, weight in zip(scheduled, stop_weights):

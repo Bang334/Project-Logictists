@@ -14,12 +14,16 @@ from .models import (
     VehicleFloor,
 )
 from .packing_rules import (
+    build_floor_balance_context,
     build_weight_balance_metrics,
     is_floor_rotation_locked,
     resolve_can_rotate,
     score_candidate_balance_and_fragility,
+    score_candidate_balance_and_fragility_ctx,
 )
 from .spatial_cache import split_independent_stop_cycles
+
+_ORIGINAL_SCORE_BALANCE_FN = score_candidate_balance_and_fragility
 
 
 _GEOMETRY_TOLERANCE_CM = 0.01
@@ -1074,13 +1078,13 @@ class SpatialValidator:
             identical_predecessor_positions, default=None
         )
         for candidate in candidates:
-            if not context.consume_node():
-                return
             if (
                 minimum_symmetric_position is not None
                 and _symmetric_order_key(*candidate) < minimum_symmetric_position
             ):
                 continue
+            if not context.consume_node():
+                return
             placed_item = self._to_placed_item(item, candidate)
             path_clear, _ = self.is_path_to_door_clear(
                 placed_item, list(current_items.values())
@@ -1186,87 +1190,116 @@ class SpatialValidator:
                 prefer_door = True
 
         kind_map = cargo_kind_by_id or {}
+        placed_rects = [
+            (p.x, p.y, p.x + p.length_cm, p.y + p.width_cm)
+            for p in current_placed
+        ]
+        use_balance_ctx = score_candidate_balance_and_fragility is _ORIGINAL_SCORE_BALANCE_FN
+        balance_ctx = (
+            build_floor_balance_context(
+                [
+                    (
+                        float(p.x),
+                        float(p.y),
+                        float(p.length_cm),
+                        float(p.width_cm),
+                        float(getattr(p, "weight_kg", 0.0) or 0.0),
+                        kind_map.get(p.item_id, "UNCLASSIFIED"),
+                    )
+                    for p in current_placed
+                ],
+                self.floor_width,
+            )
+            if use_balance_ctx
+            else None
+        )
+        tol = _GEOMETRY_TOLERANCE_CM
+        floor_l = self.floor_length
+        floor_w = self.floor_width
 
         for orientation_index, (length, width) in enumerate(orientations):
             if (
-                length > self.floor_length + _GEOMETRY_TOLERANCE_CM
-                or width > self.floor_width + _GEOMETRY_TOLERANCE_CM
+                length > floor_l + tol
+                or width > floor_w + tol
             ):
                 continue
 
-            x_values = {0.0, self.floor_length - length}
+            x_values = {0.0, floor_l - length}
             y_values = {
                 0.0,
-                self.floor_width - width,
-                (self.floor_width - width) / 2.0,
+                floor_w - width,
+                (floor_w - width) / 2.0,
             }
-            for placed in current_placed:
-                x_values.update(
-                    {
-                        placed.x,
-                        placed.x + placed.length_cm,
-                        placed.x - length,
-                        placed.x + placed.length_cm - length,
-                    }
-                )
-                y_values.update(
-                    {
-                        placed.y,
-                        placed.y + placed.width_cm,
-                        placed.y - width,
-                        placed.y + placed.width_cm - width,
-                    }
-                )
+            for ox, oy, ox2, oy2 in placed_rects:
+                x_values.update((ox, ox2, ox - length, ox2 - length))
+                y_values.update((oy, oy2, oy - width, oy2 - width))
 
             tol = _GEOMETRY_TOLERANCE_CM
+            seen_x: Set[float] = set()
             for raw_x in x_values:
                 x = self._normalize_coordinate(raw_x)
-                if x < 0 or x + length > self.floor_length + tol:
+                if x < 0.0 or x + length > floor_l + tol or x in seen_x:
                     continue
+                seen_x.add(x)
+                x2 = x + length
+                x_band = [
+                    (oy, oy2)
+                    for ox, oy, ox2, oy2 in placed_rects
+                    if not (x2 <= ox + tol or ox2 <= x + tol)
+                ]
+                x_touch_band = [
+                    (oy, oy2)
+                    for ox, oy, ox2, oy2 in placed_rects
+                    if (x2 if x2 < ox2 else ox2) > (x if x > ox else ox) + tol
+                ]
+                bounding_x = max(current_max_x, x2)
                 for raw_y in y_values:
                     if has_time is not None and not has_time():
                         return []
                     y = self._normalize_coordinate(raw_y)
-                    if y < 0 or y + width > self.floor_width + tol:
+                    if y < 0.0 or y + width > floor_w + tol:
                         continue
+                    y2 = y + width
                     if any(
-                        not (
-                            x + length <= other.x + tol
-                            or other.x + other.length_cm <= x + tol
-                            or y + width <= other.y + tol
-                            or other.y + other.width_cm <= y + tol
-                        )
-                        for other in current_placed
+                        not (y2 <= oy + tol or oy2 <= y + tol)
+                        for oy, oy2 in x_band
                     ):
                         continue
                     candidate = (x, y, length, width)
-                    key = tuple(round(value, 6) for value in candidate)
+                    key = (round(x, 6), round(y, 6), round(length, 6), round(width, 6))
                     if key in seen:
                         continue
                     seen.add(key)
-                    lateral_imb, fragile_pen = score_candidate_balance_and_fragility(
-                        cand_x=x,
-                        cand_y=y,
-                        cand_l=length,
-                        cand_w=width,
-                        cand_weight_kg=item.weight_kg,
-                        cand_cargo_kind=item.cargo_kind,
-                        current_placed=current_placed,
-                        cargo_kind_by_id=kind_map,
-                        floor_length_cm=self.floor_length,
-                        floor_width_cm=self.floor_width,
-                    )
+                    if balance_ctx is not None:
+                        lateral_imb, fragile_pen = score_candidate_balance_and_fragility_ctx(
+                            balance_ctx,
+                            cand_x=x,
+                            cand_y=y,
+                            cand_l=length,
+                            cand_w=width,
+                            cand_weight_kg=item.weight_kg,
+                            cand_cargo_kind=item.cargo_kind,
+                            floor_width_cm=floor_w,
+                        )
+                    else:
+                        lateral_imb, fragile_pen = score_candidate_balance_and_fragility(
+                            cand_x=x,
+                            cand_y=y,
+                            cand_l=length,
+                            cand_w=width,
+                            cand_weight_kg=item.weight_kg,
+                            cand_cargo_kind=item.cargo_kind,
+                            current_placed=current_placed,
+                            cargo_kind_by_id=kind_map,
+                            floor_length_cm=floor_l,
+                            floor_width_cm=floor_w,
+                        )
                     touches_lateral = (
                         y <= tol
-                        or y + width >= self.floor_width - tol
+                        or y2 >= floor_w - tol
                         or any(
-                            min(x + length, other.x + other.length_cm)
-                            > max(x, other.x) + tol
-                            and (
-                                abs(y - (other.y + other.width_cm)) <= tol
-                                or abs((y + width) - other.y) <= tol
-                            )
-                            for other in current_placed
+                            abs(y - oy2) <= tol or abs(y2 - oy) <= tol
+                            for oy, oy2 in x_touch_band
                         )
                     )
                     corridor_fragment = (
@@ -1283,10 +1316,10 @@ class SpatialValidator:
                         corridor_fragment + effective_imb + fragile_pen * 0.75, 4
                     )
                     wall_dist = round(
-                        min(y, max(0.0, self.floor_width - width - y)), 4
+                        min(y, max(0.0, floor_w - width - y)), 4
                     )
                     if prefer_door:
-                        dist_to_door = self.floor_length - (x + length)
+                        dist_to_door = floor_l - x2
                         score = (
                             dist_to_door,
                             balance_fragile_cost,
@@ -1295,7 +1328,6 @@ class SpatialValidator:
                             float(orientation_index),
                         )
                     else:
-                        bounding_x = max(current_max_x, x + length)
                         score = (
                             bounding_x,
                             x,

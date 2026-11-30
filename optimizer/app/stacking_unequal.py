@@ -533,7 +533,7 @@ class _UnequalCycleSolver:
             for it in stop.items_to_load:
                 cargo_by_id[it.id] = it
         collected = _collect_intervals(self.stops)
-        if collected is not None and len(self.stops) > 2 and self.budget.has_time():
+        if collected is not None and (len(self.stops) > 2 or len(collected[0]) >= 4) and self.budget.has_time():
             pickup_stop, delivery_stop, _ = collected
             ok, _, greedy_res = _solve_cycle_greedy(
                 vehicle=self.vehicle,
@@ -728,11 +728,11 @@ class _UnequalCycleSolver:
 
         tried = 0
         for sup_id, sup_ancs, cx, cy, cz, cl, cw in options:
-            if not self.budget.consume():
-                return
             sym_key = (round(cz, 3), round(cx, 3), round(cy, 3), round(cl, 3), round(cw, 3))
             if min_sym is not None and sym_key < min_sym:
                 continue
+            if not self.budget.consume():
+                return
             placed_item = PlacedItem(
                 item_id=item.id,
                 order_id=item.order_id,

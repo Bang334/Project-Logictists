@@ -206,7 +206,7 @@ describe('current dispatch start', () => {
   it('allows evening departure on day 0 when allowStartAfterWorkEnd is enabled', () => {
     const evening = new Date('2026-11-29T14:30:00.000Z'); // 21:30 UTC+7
     const resolved = resolveCurrentDispatchStart(evening, zone, '08:00', '17:00', true);
-    expect(resolved.planningEpoch.toISOString()).toBe('2026-11-29T17:00:00.000Z');
+    expect(resolved.planningEpoch.toISOString()).toBe('2026-11-28T17:00:00.000Z'); // 00:00 ngày 29/11 UTC+7
     expect(resolved.effectiveStartTime.toISOString()).toBe(evening.toISOString());
 
     const windows = buildServiceDayWindows(

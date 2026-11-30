@@ -913,3 +913,4 @@ def test_multi_start_worker_does_not_duplicate_hybrid_fallback(monkeypatch) -> N
 
     assert result[-1] is None
     assert captured["enable_hybrid_fallback"] is False
+    assert captured["include_benchmarks"] is False
