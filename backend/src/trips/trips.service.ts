@@ -2597,10 +2597,11 @@ export class TripsService {
           {
             timeout: Math.max(
               120000,
-              ((snapshot.early_stop_patience
-                ? snapshot.max_time_seconds
-                : snapshot.search_time_seconds ?? budgetPlan.estimatedSolverSeconds) +
-                (orders.length >= 50 ? 150 : 90)) *
+              (Math.max(
+                snapshot.max_time_seconds,
+                snapshot.search_time_seconds ?? budgetPlan.estimatedSolverSeconds,
+              ) +
+                (orders.length >= 50 ? 180 : 90)) *
                 1000,
             ),
             ...(signal ? { signal } : {}),
@@ -5031,7 +5032,7 @@ export class TripsService {
     const demoStackingOwnerMode = allowDemoOverride
       ? (dto.demoStackingOwnerMode ?? effectiveSettings?.stacking.ownerMode)
       : effectiveSettings?.stacking.ownerMode;
-    const maxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 240;
+    const maxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 600;
     const resolvedBudget =
       dto.timeBudgetSeconds ??
       effectiveSettings?.optimization.defaultSearchBudgetSeconds ??

@@ -50,13 +50,13 @@ export class OptimizationSettingsInputDto {
   @IsOptional()
   @IsInt()
   @Min(0)
-  @Max(1000)
+  @Max(3600)
   defaultSearchBudgetSeconds?: number;
 
   @IsOptional()
   @IsInt()
   @Min(5)
-  @Max(1000)
+  @Max(3600)
   maxTimeSeconds?: number;
 
   @IsOptional()

@@ -1749,4 +1749,38 @@ describe('TripsService automatic optimization search budget', () => {
     expect(day0Veh.available_start_sec).toBe(21 * 3600 + 30 * 60);
     expect(day0Veh.available_end_sec).toBe((6 * 24 + 17) * 3600);
   });
+
+  it('supports 600s default cap, 3600s max ceiling, and fast <=7s budget for <=8 moderate-item orders', () => {
+    const {
+      MAX_SEARCH_BUDGET_SECONDS,
+      resolveAutomaticOptimizationBudget,
+    } = require('../../src/trips/optimization-budget') as typeof import('../../src/trips/optimization-budget');
+    const { COMPANY_SETTING_DEFAULTS } = require('../../src/settings/settings.types') as typeof import('../../src/settings/settings.types');
+
+    expect(COMPANY_SETTING_DEFAULTS.optimization.maxTimeSeconds).toBe(600);
+    expect(MAX_SEARCH_BUDGET_SECONDS).toBe(3600);
+
+    const small = resolveAutomaticOptimizationBudget({
+      orderCount: 5,
+      itemCount: 12,
+      physicalVehicleCount: 3,
+      virtualVehicleCount: 9,
+      maxTimeSeconds: 600,
+      requestedSearchBudgetSeconds: 0,
+    });
+    expect(small.adaptiveBudgetSeconds).toBeGreaterThanOrEqual(4);
+    expect(small.adaptiveBudgetSeconds).toBeLessThanOrEqual(7);
+    expect(small.searchTimeSeconds).toBeUndefined();
+
+    const large = resolveAutomaticOptimizationBudget({
+      orderCount: 267,
+      itemCount: 1993,
+      physicalVehicleCount: 48,
+      virtualVehicleCount: 336,
+      maxTimeSeconds: 3600,
+      requestedSearchBudgetSeconds: 0,
+    });
+    expect(large.adaptiveBudgetSeconds).toBe(866);
+    expect(large.canRetryOnRemainingBudget).toBe(true);
+  });
 });

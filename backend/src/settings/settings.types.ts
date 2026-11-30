@@ -107,7 +107,7 @@ export const COMPANY_SETTING_DEFAULTS: {
   },
   optimization: {
     defaultSearchBudgetSeconds: 0,
-    maxTimeSeconds: 240,
+    maxTimeSeconds: 600,
     hybridSeedCount: 0,
     earlyStopPatience: 0,
     dispatchPreparationMinutes: 20,

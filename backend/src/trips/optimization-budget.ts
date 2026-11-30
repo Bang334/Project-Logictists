@@ -1,4 +1,4 @@
-export const MAX_SEARCH_BUDGET_SECONDS = 1000;
+export const MAX_SEARCH_BUDGET_SECONDS = 3600;
 
 export interface OptimizationBudgetInput {
   orderCount: number;
@@ -41,6 +41,11 @@ export function estimateAdaptiveSearchBudgetSeconds(
     safeOrderCount <= 2 &&
     safeItemCount <= 4 &&
     safePhysicalVehicleCount <= 2;
+  const isSmallFast =
+    !isTiny &&
+    safeOrderCount >= 3 &&
+    safeOrderCount <= 8 &&
+    safeItemCount <= 40;
 
   const complexityScore =
     safeOrderCount * 1.1 +
@@ -48,7 +53,11 @@ export function estimateAdaptiveSearchBudgetSeconds(
     safePhysicalVehicleCount * 0.75 +
     safeVirtualVehicleCount * 0.1;
 
-  const desiredBudget = isTiny ? 3 : Math.ceil(5 + complexityScore * 1.3);
+  const desiredBudget = isTiny
+    ? 3
+    : isSmallFast
+      ? Math.min(7, Math.max(4, Math.ceil(2.5 + safeOrderCount * 0.45 + safeItemCount * 0.06)))
+      : Math.ceil(5 + complexityScore * 1.3);
   const adaptiveCap =
     safeOrderCount >= 50 && callerCap >= 150
       ? Math.max(Math.floor(callerCap * 0.65), callerCap - 55)

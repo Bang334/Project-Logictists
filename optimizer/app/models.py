@@ -464,11 +464,11 @@ class FleetOptimizationRequest(StrictContractModel):
     )
     policy: CostPolicy
     max_time_seconds: int = Field(
-        default=15, ge=1, le=1000,
+        default=15, ge=1, le=3600,
         description="Upper limit for the fleet solver budget used by search policy.",
     )
     search_time_seconds: Optional[int] = Field(
-        default=None, ge=1, le=1000,
+        default=None, ge=1, le=3600,
         description=(
             "Requested search budget. Time spent preparing input, computing a direct "
             "delivery baseline, and checking candidates can affect total response time."

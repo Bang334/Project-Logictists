@@ -183,3 +183,54 @@ def test_large_adaptive_cap_preserves_headroom_and_auto_convergence_scales():
     assert batch.candidates
     assert batch.candidates[0].result.status == "SUCCESS"
     assert elapsed < 15.0
+
+
+def test_search_policy_supports_3600s_ceiling_and_fast_in_process_small_batches():
+    from pathlib import Path
+    import time
+    from app.models import FleetOptimizationRequest
+    from app.multi_start import MultiStartFleetOptimizer
+
+    large_3600 = calculate_search_policy(
+        order_count=267,
+        item_count=1993,
+        physical_vehicle_count=48,
+        virtual_vehicle_count=336,
+        requested_max_time_seconds=3600,
+    )
+    assert large_3600.time_budget_seconds == 866
+
+    explicit_3600 = calculate_search_policy(
+        order_count=267,
+        item_count=1993,
+        physical_vehicle_count=48,
+        virtual_vehicle_count=336,
+        requested_max_time_seconds=3600,
+        requested_search_time_seconds=3600,
+    )
+    assert explicit_3600.time_budget_seconds == 3600
+
+    small_auto = calculate_search_policy(
+        order_count=5,
+        item_count=12,
+        physical_vehicle_count=3,
+        virtual_vehicle_count=9,
+        requested_max_time_seconds=600,
+    )
+    assert 4 <= small_auto.time_budget_seconds <= 7
+
+    ds_path = (
+        Path(__file__).resolve().parents[1]
+        / "benchmarks"
+        / "datasets_10_20261123"
+        / "dataset_01_005_orders_03_fleet.json"
+    )
+    req = FleetOptimizationRequest.model_validate_json(ds_path.read_text(encoding="utf-8"))
+    req = req.model_copy(update={"search_time_seconds": None, "max_time_seconds": 600, "early_stop_patience": 0})
+    started = time.perf_counter()
+    batch = MultiStartFleetOptimizer(req).solve(max_candidates=3)
+    elapsed = time.perf_counter() - started
+    assert batch.fully_served_candidate_count >= 1
+    assert batch.candidates[0].result.status == "SUCCESS"
+    assert not any("Đa họ thuật toán" in d for d in batch.diagnostics)
+    assert elapsed < 8.0

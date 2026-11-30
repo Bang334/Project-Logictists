@@ -3657,7 +3657,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 now = time.perf_counter()
                 remaining = effective_build_deadline - now
                 if self.request.demo_stacking is not None and not pending and remaining >= 1.5:
-                    audit_budget = min(2.0, remaining * 0.25)
+                    audit_budget = min(
+                        max(4.0, len(self.orders) * 0.05),
+                        max(2.0, remaining * 0.35),
+                    )
                     verified = self._build_final_response(
                         routes_a, [], include_benchmarks=False,
                         spatial_time_budget_seconds=audit_budget,
@@ -3709,7 +3712,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     max(0.05, (self.time_limit_sec or 2.0) * ils_share),
                 )
                 if not cur_unassigned:
-                    budget_p1 = min(budget_p1, 16.0)
+                    is_small_fast_batch = (
+                        len(self.orders) <= 8
+                        and sum(len(order.items) for order in self.orders) <= 40
+                    )
+                    budget_p1 = min(budget_p1, 4.0 if is_small_fast_batch else 16.0)
                 if cur_unassigned:
                     # Construction-limited instances spend the remaining search budget
                     # on completing/rebuilding the seed instead.
@@ -4079,8 +4086,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             else total_budget * 0.25
         )
         if len(self.orders) >= LARGE_SEED_ORDER_COUNT:
-            max_audit_reserve = 12.0 if len(self.orders) >= 80 else 8.0
-            audit_reserve_sec = min(max_audit_reserve, max(3.0, total_budget * 0.22))
+            max_audit_reserve = (
+                min(30.0, max(12.0, len(self.orders) * 0.10))
+                if len(self.orders) >= 80
+                else 8.0
+            )
+            audit_reserve_sec = min(max_audit_reserve, max(3.0, total_budget * 0.25))
             pipeline_deadline = solve_started_at + self.request.max_time_seconds
             if hard_deadline is not None:
                 pipeline_deadline = min(pipeline_deadline, hard_deadline)

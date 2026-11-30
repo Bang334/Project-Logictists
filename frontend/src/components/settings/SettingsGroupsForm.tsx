@@ -268,7 +268,7 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
             <InputNumber
               aria-label="Ngân sách tìm kiếm mặc định"
               min={0}
-              max={1000}
+              max={3600}
               precision={0}
               addonAfter="giây"
               style={{ width: '100%' }}
@@ -285,7 +285,7 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
               }
             />
             <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-              Nhập 0 để tự co giãn theo số đơn, số kiện và số xe (từ 3s đến Trần); nhập &gt; 0 làm mức cơ sở (vẫn tự dừng sớm khi đơn ít hội tụ).
+              Nhập 0 để tự co giãn theo số đơn, số kiện và số xe (đơn ít tự dừng nhanh; đơn nhiều dùng ngân sách lớn tới Trần); nhập &gt; 0 làm mức cơ sở.
             </Text>
           </Col>
 
@@ -296,7 +296,7 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
             <InputNumber
               aria-label="Trần thời gian tối ưu tối đa"
               min={5}
-              max={1000}
+              max={3600}
               precision={0}
               addonAfter="giây"
               style={{ width: '100%' }}
@@ -307,11 +307,14 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
                   ...prev,
                   optimization: {
                     ...prev.optimization,
-                    maxTimeSeconds: value ?? 240,
+                    maxTimeSeconds: value ?? 600,
                   },
                 }))
               }
             />
+            <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
+              Mặc định 600 giây (tối đa 3600 giây). Hệ thống ưu tiên chốt phương án khả thi trước khi hết trần để tránh timeout.
+            </Text>
           </Col>
 
           <Col xs={24} md={8}>
