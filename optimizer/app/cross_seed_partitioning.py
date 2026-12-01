@@ -16,6 +16,7 @@ from .interprovincial import (
     is_order_compatible_with_vehicle_and_warehouses,
 )
 from .models import (
+    materialize_road_matrix,
     DriverOption,
     FleetOptimizationRequest,
     FleetOptimizationResponse,
@@ -138,8 +139,8 @@ def _build_interchangeable_vehicle_groups(
     if nv < 2:
         return {}, {}
 
-    dist_m = request.distance_matrix_meters
-    dur_s = request.duration_matrix_seconds
+    dist_m = materialize_road_matrix(request.distance_matrix_meters)
+    dur_s = materialize_road_matrix(request.duration_matrix_seconds)
 
     phys_intervals: Dict[str, List[Tuple[int, int, int]]] = defaultdict(list)
     day_plate_counts: Dict[Tuple[int, str], int] = defaultdict(int)

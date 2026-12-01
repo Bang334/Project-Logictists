@@ -67,6 +67,9 @@ from .models import (
     SpatialValidationResult,
     StopAction,
     can_driver_drive_vehicle,
+    effective_grouping_source_id,
+    materialize_road_matrix,
+    orders_share_relay_chain,
 )
 from .planning_objective import (
     apply_planning_objective,
@@ -477,10 +480,15 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 if self.policy.late_delivery_penalty_mode == "NONE"
                 else 0
             )
-            source_order_id = order.source_order_id or order.id
-            shares_source_order = any(
-                (self.order_by_id[stop.allocation_id or stop.order_id].source_order_id
-                    or self.order_by_id[stop.allocation_id or stop.order_id].id) == source_order_id
+            if "__relay__" in order.id and any(
+                orders_share_relay_chain(stop.allocation_id or stop.order_id or "", order.id)
+                for stop in current_stops
+            ):
+                continue
+            source_order_id = effective_grouping_source_id(order)
+            shares_source_order = ("__relay__" not in order.id) and any(
+                effective_grouping_source_id(self.order_by_id[stop.allocation_id or stop.order_id])
+                == source_order_id
                 for stop in current_stops
                 if (stop.allocation_id or stop.order_id) in self.order_by_id
             )
@@ -701,13 +709,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         assigned = self._assigned_order_ids(routes)
         if not assigned:
             return routes, []
+        distances = materialize_road_matrix(self.request.distance_matrix_meters)
         seed = self.rng.choice(assigned)
         seed_pickup, _ = self.order_node_indices[seed]
         clustered = sorted(
             assigned,
-            key=lambda order_id: self.request.distance_matrix_meters[
-                seed_pickup
-            ][self.order_node_indices[order_id][0]],
+            key=lambda order_id: distances[seed_pickup][self.order_node_indices[order_id][0]],
         )
         removed = set(clustered[: min(remove_count, len(clustered))])
         return self._remove_orders(routes, removed), list(removed)
@@ -731,13 +738,14 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         return self._remove_orders(routes, removed), list(removed)
 
     def _relatedness(self, first_id: str, second_id: str) -> float:
+        distances = materialize_road_matrix(self.request.distance_matrix_meters)
         first = self.order_by_id[first_id]
         second = self.order_by_id[second_id]
         first_pickup, first_delivery = self.order_node_indices[first_id]
         second_pickup, second_delivery = self.order_node_indices[second_id]
         spatial = (
-            self.request.distance_matrix_meters[first_pickup][second_pickup]
-            + self.request.distance_matrix_meters[first_delivery][second_delivery]
+            distances[first_pickup][second_pickup]
+            + distances[first_delivery][second_delivery]
         )
         temporal = abs(
             first.pickup_window_start_sec - second.pickup_window_start_sec
@@ -1956,10 +1964,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 )
                 for idx in range(len(routes))
             ]
+            distances = materialize_road_matrix(self.request.distance_matrix_meters)
             short_sequences = []
             if try_short_sequences:
                 try_short_sequences = False
-                distances = self.request.distance_matrix_meters
                 segments = []
                 now = time.perf_counter()
                 sequence_deadline = now + min(0.25, max(0.0, (deadline - now) * 0.65))
@@ -2003,15 +2011,15 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 node_routes,
                 actions,
                 list(range(len(routes))), route_end_nodes,
-                self.request.distance_matrix_meters, now + generation_budget * 0.25,
+                distances, now + generation_budget * 0.25,
             )
             pair_moves = ranked_order_moves(
                 node_routes, actions, list(range(len(routes))), route_end_nodes,
-                self.request.distance_matrix_meters, now + generation_budget * 0.80,
+                distances, now + generation_budget * 0.80,
             )
             subtrip_moves = ranked_subtrip_moves(
                 node_routes, actions, list(range(len(routes))), route_end_nodes,
-                self.request.distance_matrix_meters, now + generation_budget,
+                distances, now + generation_budget,
             )
             # Prioritize removing trips, then short-route proposals and local moves.
             # All proposals still compete on the audited production objective.
@@ -2691,13 +2699,14 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 break
             pickup_index, _ = self.order_node_indices[order.id]
             use_overlap = allow_overlap and time.perf_counter() < overlap_deadline
+            durations = materialize_road_matrix(self.request.duration_matrix_seconds)
 
             def day_priority(index: int) -> Tuple:
                 route = routes[index]
                 origin = self.order_node_indices[route[-1].allocation_id][1] if route else index
                 vehicle = self.vehicles[index]
                 phys_id = vehicle.source_vehicle_id or vehicle.id
-                min_stop_dur = self.request.duration_matrix_seconds[origin][pickup_index]
+                min_stop_dur = durations[origin][pickup_index]
                 if use_overlap and route:
                     for st in route[-4:]:
                         oid = st.allocation_id or st.order_id
@@ -2706,7 +2715,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             node = p_node if st.stop_type == "PICKUP" else d_node
                             min_stop_dur = min(
                                 min_stop_dur,
-                                self.request.duration_matrix_seconds[node][pickup_index],
+                                durations[node][pickup_index],
                             )
                 empty_cost = (
                     vehicle.fixed_operating_cost_vnd
@@ -2935,7 +2944,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         d_pos: int,
     ) -> float:
         """Compute O(1) distance delta (km) for inserting ``order`` at (p_pos, d_pos)."""
-        dist_m = self.request.distance_matrix_meters
+        dist_m = materialize_road_matrix(self.request.distance_matrix_meters)
         p_node, d_node = self.order_node_indices[order.id]
         depot_node = vehicle_index
 
@@ -3110,7 +3119,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         """Move orders onto nearby corridor trucks to overlap loads and cut route count."""
         best = list(routes)
         best_rank = self._rank_candidate_for_audit(best, unassigned)
-        dist_m = self.request.distance_matrix_meters
+        dist_m = materialize_road_matrix(self.request.distance_matrix_meters)
 
         def _stop_node(stop: ScheduledStop) -> Optional[int]:
             oid = stop.allocation_id or stop.order_id
@@ -3352,7 +3361,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         break
                     order = self.order_by_id[oid]
                     p_node, d_node = self.order_node_indices[oid]
-                    dist_m = self.request.distance_matrix_meters
+                    dist_m = materialize_road_matrix(self.request.distance_matrix_meters)
                     moved = False
 
                     active_early = sorted(
@@ -4561,8 +4570,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             )
             solution = solve_hybrid_alns(
                 vehicles, drivers, orders, policy,
-                self.request.distance_matrix_meters,
-                self.request.duration_matrix_seconds, node_id_to_index,
+                materialize_road_matrix(self.request.distance_matrix_meters),
+                materialize_road_matrix(self.request.duration_matrix_seconds), node_id_to_index,
                 time_limit_sec=native_budget,
                 post_audit_reserve_sec=min(self._post_audit_budget_sec, max(0.02, native_budget * 0.14)),
                 max_iterations=effective_max_iterations, random_seed=self.random_seed,

@@ -25,6 +25,7 @@ from .interprovincial import (
     stop_effective_service_seconds,
 )
 from .models import (
+    materialize_road_matrix,
     CostPolicy,
     DriverOption,
     FleetOptimizationRequest,
@@ -804,15 +805,18 @@ class FleetRoutingSolver:
         manager = pywrapcp.RoutingIndexManager(routing_node_count, vehicle_count, starts, ends)
         routing = pywrapcp.RoutingModel(manager)
 
+        distances = materialize_road_matrix(self.request.distance_matrix_meters)
+        durations = materialize_road_matrix(self.request.duration_matrix_seconds)
+
         def matrix_dist(from_node: int, to_node: int) -> float:
             if dummy_end_node is not None and (from_node == dummy_end_node or to_node == dummy_end_node):
                 return 0.0
-            return self.request.distance_matrix_meters[from_node][to_node]
+            return distances[from_node][to_node]
 
         def matrix_dur(from_node: int, to_node: int) -> float:
             if dummy_end_node is not None and (from_node == dummy_end_node or to_node == dummy_end_node):
                 return 0.0
-            return self.request.duration_matrix_seconds[from_node][to_node]
+            return durations[from_node][to_node]
 
         def distance_callback(from_index: int, to_index: int) -> int:
             return int(round(matrix_dist(
@@ -1250,8 +1254,8 @@ class FleetRoutingSolver:
             vehicle_index=vehicle_index,
             stops=stops,
             order_by_id=self.order_by_id,
-            distance_matrix=self.request.distance_matrix_meters,
-            duration_matrix=self.request.duration_matrix_seconds,
+            distance_matrix=materialize_road_matrix(self.request.distance_matrix_meters),
+            duration_matrix=materialize_road_matrix(self.request.duration_matrix_seconds),
             stop_node_resolver=_stop_node,
             end_node_index=resolve_vehicle_end_node_index(
                 self.request.vehicles, self.request.orders, vehicle_index, vehicle
@@ -1271,6 +1275,8 @@ class FleetRoutingSolver:
         """Read routes and OR-Tools' own time schedule from the best assignment."""
         drafts: List[RouteDraft] = []
         dummy_end_node = getattr(self, "_dummy_end_node", None)
+        distances = materialize_road_matrix(self.request.distance_matrix_meters)
+        durations = materialize_road_matrix(self.request.duration_matrix_seconds)
         for vehicle_index in range(self.vehicle_count):
             index = routing.Start(vehicle_index)
             route_start_seconds = solution.Value(time_dimension.CumulVar(index))
@@ -1294,7 +1300,7 @@ class FleetRoutingSolver:
                 travel_time_sec = (
                     0
                     if is_dummy_end
-                    else int(round(self.request.duration_matrix_seconds[from_node][to_node]))
+                    else int(round(durations[from_node][to_node]))
                 )
                 service_from = (
                     self.nodes[from_node]["service_time_sec"]
@@ -1310,7 +1316,7 @@ class FleetRoutingSolver:
                     )
                 )
                 if not is_dummy_end:
-                    route_distance_meters += self.request.distance_matrix_meters[from_node][to_node]
+                    route_distance_meters += distances[from_node][to_node]
                 index = next_index
                 if routing.IsEnd(next_index):
                     ended_at_dummy = is_dummy_end
@@ -2611,8 +2617,8 @@ class FleetRoutingSolver:
             vehicle_index=vehicle_index,
             stops=placeholder_stops,
             order_by_id=self.order_by_id,
-            distance_matrix=self.request.distance_matrix_meters,
-            duration_matrix=self.request.duration_matrix_seconds,
+            distance_matrix=materialize_road_matrix(self.request.distance_matrix_meters),
+            duration_matrix=materialize_road_matrix(self.request.duration_matrix_seconds),
             stop_node_resolver=lambda s: self._order_stop_node_indices.get(
                 (s.allocation_id or s.order_id or "", s.stop_type)
             ),

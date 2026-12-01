@@ -20,7 +20,12 @@ if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
 from ..interprovincial import is_order_compatible_with_vehicle_and_warehouses
-from ..models import advance_past_curfews
+from ..models import (
+    advance_past_curfews,
+    effective_grouping_source_id,
+    materialize_road_matrix,
+    orders_share_relay_chain,
+)
 from ..search_policy import resolve_auto_convergence_thresholds
 from .models import (
     CostPolicy,
@@ -84,8 +89,8 @@ class HybridALNSSolver:
         self.order_by_id = {order.id: order for order in orders}
         self.cargo_by_id = {item.id: item for order in orders for item in order.items}
         self.policy = policy
-        self.distance_matrix = distance_matrix
-        self.duration_matrix = duration_matrix
+        self.distance_matrix = materialize_road_matrix(distance_matrix)
+        self.duration_matrix = materialize_road_matrix(duration_matrix)
         self.node_id_to_index = node_id_to_index
         self.time_limit_sec = time_limit_sec
         self.post_audit_reserve_sec = post_audit_reserve_sec
@@ -785,6 +790,10 @@ class HybridALNSSolver:
             default=0,
         )
         base_span_salary = self._calendar_salary_for_span(existing_span)
+        is_relay_order = "__relay__" in order.id
+        target_source_id = (
+            order.id if is_relay_order else (order.source_order_id or order.id)
+        )
         quick_candidates: List[Tuple[int, float, int, List[ScheduledStop]]] = []
         for vehicle_index in vehicle_indices:
             if time.perf_counter() >= deadline:
@@ -800,19 +809,21 @@ class HybridALNSSolver:
             ):
                 continue
             current = routes[vehicle_index]
+            if is_relay_order and any(
+                orders_share_relay_chain(s.order_id, order.id) for s in current
+            ):
+                continue
             prescreen_ctx = None
             if pickup_node_idx is not None and delivery_node_idx is not None:
                 prescreen_ctx = self._prepare_route_prescreen(vehicle, current)
             span = max(existing_span, vehicle.service_day_index + 1)
             calendar_extension = self._calendar_salary_for_span(span) - base_span_salary
-            target_source_id = order.source_order_id or order.id
-            shares_source_order = (
-                any(
-                    s.order_id in self.order_by_id
-                    and (self.order_by_id[s.order_id].source_order_id or s.order_id)
-                    == target_source_id
-                    for s in current
-                )
+            shares_source_order = (not is_relay_order) and any(
+                "__relay__" not in s.order_id
+                and s.order_id in self.order_by_id
+                and (self.order_by_id[s.order_id].source_order_id or s.order_id)
+                == target_source_id
+                for s in current
             )
             current_cost = self._route_cost(vehicle_index, current)
             for pickup_pos, delivery_pos in self._candidate_positions(len(current)):
@@ -885,11 +896,13 @@ class HybridALNSSolver:
             if not routes[vehicle_index]:
                 d_cost += self.vehicles[vehicle_index].service_day_index * self._day_guidance_vnd
             elif (
-                order.split_group_id is None
+                (not is_relay_order)
+                and order.split_group_id is None
                 and any(
-                    s.order_id in self.order_by_id
+                    "__relay__" not in s.order_id
+                    and s.order_id in self.order_by_id
                     and (self.order_by_id[s.order_id].source_order_id or s.order_id)
-                    == (order.source_order_id or order.id)
+                    == target_source_id
                     for s in routes[vehicle_index]
                 )
             ):
@@ -934,11 +947,13 @@ class HybridALNSSolver:
                 if not routes[v_idx]:
                     fb_cost += self.vehicles[v_idx].service_day_index * self._day_guidance_vnd
                 elif (
-                    order.split_group_id is None
+                    (not is_relay_order)
+                    and order.split_group_id is None
                     and any(
-                        s.order_id in self.order_by_id
+                        "__relay__" not in s.order_id
+                        and s.order_id in self.order_by_id
                         and (self.order_by_id[s.order_id].source_order_id or s.order_id)
-                        == (order.source_order_id or order.id)
+                        == target_source_id
                         for s in routes[v_idx]
                     )
                 ):
@@ -1378,7 +1393,7 @@ class HybridALNSSolver:
                 if stop.stop_type != "PICKUP" or not stop.order_id:
                     continue
                 order = self.order_by_id.get(stop.order_id)
-                source_id = (order.source_order_id or order.id) if order else stop.order_id
+                source_id = effective_grouping_source_id(order, stop.order_id) if order else stop.order_id
                 trips_by_source.setdefault(source_id, set()).add(v_idx)
         return sum(max(0, len(v_set) - 1) for v_set in trips_by_source.values())
 

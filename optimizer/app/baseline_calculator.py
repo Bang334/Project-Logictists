@@ -23,6 +23,7 @@ from .interprovincial import (
     stop_effective_service_seconds,
 )
 from .models import (
+    materialize_road_matrix,
     BenchmarkComparisonResponse,
     BenchmarkMetric,
     DriverOption,
@@ -767,8 +768,8 @@ class BaselineCostCalculator:
     ) -> Optional[Tuple[List[List[int]], List[OptimizedRoute]]]:
         """Construct and verify an exact cross-branch Direct seed with local repair."""
         slot_count = len(paired_slots)
-        durations = self.request.duration_matrix_seconds
-        distances = self.request.distance_matrix_meters
+        durations = materialize_road_matrix(self.request.duration_matrix_seconds)
+        distances = materialize_road_matrix(self.request.distance_matrix_meters)
         rest_policy = getattr(self.request.policy, "driving_rest_policy", None)
         rest_enabled = is_rest_policy_enabled(rest_policy)
         rest_gap, max_weekly = resolve_rest_policy_limits(rest_policy)
@@ -1287,8 +1288,8 @@ class BaselineCostCalculator:
 
         manager = pywrapcp.RoutingIndexManager(len(matrix_nodes), slot_count, start_nodes, end_nodes)
         routing = pywrapcp.RoutingModel(manager)
-        durations = self.request.duration_matrix_seconds
-        distances = self.request.distance_matrix_meters
+        durations = materialize_road_matrix(self.request.duration_matrix_seconds)
+        distances = materialize_road_matrix(self.request.distance_matrix_meters)
 
         def travel(from_index: int, to_index: int) -> int:
             origin, destination = manager.IndexToNode(from_index), manager.IndexToNode(to_index)

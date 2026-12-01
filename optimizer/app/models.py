@@ -493,8 +493,20 @@ class IndexedRoadMatrix(Sequence[Sequence[float]]):
 
     def __init__(self, coordinate_values: List[List[float]], indexes: tuple[int, ...]):
         self.coordinate_values = coordinate_values
+        self._indexes = indexes
         rows = [_IndexedRoadRow(values, indexes) for values in coordinate_values]
         self._rows = [rows[index] for index in indexes]
+        self._materialized: Optional[List[List[float]]] = None
+
+    def to_materialized_lists(self) -> List[List[float]]:
+        """Materialize row-shared native lists for fast C-level indexing inside solvers."""
+        if self._materialized is None:
+            reordered_unique_rows = [
+                [values[idx] for idx in self._indexes]
+                for values in self.coordinate_values
+            ]
+            self._materialized = [reordered_unique_rows[index] for index in self._indexes]
+        return self._materialized
 
     def __len__(self) -> int:
         return len(self._rows)
@@ -504,6 +516,32 @@ class IndexedRoadMatrix(Sequence[Sequence[float]]):
 
 
 RoadMatrix = List[List[float]] | InstanceOf[IndexedRoadMatrix]
+
+
+def materialize_road_matrix(matrix: RoadMatrix) -> List[List[float]]:
+    """Return native list-of-lists matrix, preserving shared coordinate rows when indexed."""
+    if isinstance(matrix, IndexedRoadMatrix):
+        return matrix.to_materialized_lists()
+    return matrix
+
+
+def effective_grouping_source_id(order_obj: object, fallback_id: str = "") -> str:
+    """Keep split-order grouping key while separating virtual relay legs."""
+    oid = str(getattr(order_obj, "id", None) or fallback_id or "")
+    if "__relay__" in oid:
+        return oid
+    return str(getattr(order_obj, "source_order_id", None) or oid)
+
+
+def orders_share_relay_chain(first_order_id: str, second_order_id: str) -> bool:
+    """Return True when two virtual relay leg IDs belong to different legs of one order."""
+    if (
+        "__relay__" not in first_order_id
+        or "__relay__" not in second_order_id
+        or first_order_id == second_order_id
+    ):
+        return False
+    return first_order_id.split("__relay__", 1)[0] == second_order_id.split("__relay__", 1)[0]
 
 
 class FleetOptimizationRequest(StrictContractModel):

@@ -31,6 +31,9 @@ from .interprovincial import (
     schedule_route_timeline,
 )
 from .models import (
+    effective_grouping_source_id,
+    materialize_road_matrix,
+    orders_share_relay_chain,
     BenchmarkComparisonResponse,
     BenchmarkMetric,
     CargoItem,
@@ -295,8 +298,8 @@ class ALNSFleetOptimizer:
             vehicle_index=v_idx,
             stops=stops,
             order_by_id=self.order_by_id,
-            distance_matrix=self.request.distance_matrix_meters,
-            duration_matrix=self.request.duration_matrix_seconds,
+            distance_matrix=materialize_road_matrix(self.request.distance_matrix_meters),
+            duration_matrix=materialize_road_matrix(self.request.duration_matrix_seconds),
             stop_node_resolver=self._stop_node_index,
             end_node_index=resolve_vehicle_end_node_index(
                 self.vehicles, self.orders, v_idx, vehicle
@@ -355,6 +358,7 @@ class ALNSFleetOptimizer:
     def _calc_route_distance_km(self, v_idx: int, stops: List[ScheduledStop]) -> float:
         if not stops:
             return 0.0
+        distances = materialize_road_matrix(self.request.distance_matrix_meters)
         v = self.vehicles[v_idx]
         depot_idx = v_idx
         total_meters = 0.0
@@ -363,12 +367,12 @@ class ALNSFleetOptimizer:
             cur = self._stop_node_index(st)
             if cur is None:
                 return float("inf")
-            if prev < len(self.request.distance_matrix_meters) and cur < len(self.request.distance_matrix_meters[prev]):
-                total_meters += self.request.distance_matrix_meters[prev][cur]
+            if prev < len(distances) and cur < len(distances[prev]):
+                total_meters += distances[prev][cur]
             prev = cur
         end_idx = resolve_vehicle_end_node_index(self.vehicles, self.orders, v_idx, v)
-        if end_idx is not None and prev < len(self.request.distance_matrix_meters) and end_idx < len(self.request.distance_matrix_meters[prev]):
-            total_meters += self.request.distance_matrix_meters[prev][end_idx]
+        if end_idx is not None and prev < len(distances) and end_idx < len(distances[prev]):
+            total_meters += distances[prev][end_idx]
         return total_meters / 1000.0
 
     def _evaluate_plan_cost(
@@ -730,10 +734,17 @@ class ALNSFleetOptimizer:
                     pos_set.add((0, n + 1))
                     positions = sorted(pos_set)
 
+                if "__relay__" in order.id and any(
+                    orders_share_relay_chain(st.allocation_id or st.order_id or "", order.id)
+                    for st in curr_stops
+                ):
+                    continue
                 base_dist = self._calc_route_distance_km(v_idx, curr_stops)
-                target_source = order.source_order_id or order.id
-                shares_source_order = any(
-                    (self.order_by_id[st.allocation_id or st.order_id].source_order_id or st.order_id) == target_source
+                target_source = effective_grouping_source_id(order)
+                shares_source_order = ("__relay__" not in order.id) and any(
+                    effective_grouping_source_id(
+                        self.order_by_id[st.allocation_id or st.order_id], st.order_id
+                    ) == target_source
                     for st in curr_stops
                     if (st.allocation_id or st.order_id) in self.order_by_id
                 )

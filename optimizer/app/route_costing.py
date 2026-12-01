@@ -20,6 +20,7 @@ from .models import (
     OrderPair,
     RouteCostBreakdown,
     ScheduledStop,
+    materialize_road_matrix,
 )
 
 
@@ -68,8 +69,8 @@ def estimate_request_average_daily_distance_km(
     if configured is not None and isfinite(float(configured)) and float(configured) > 0:
         return float(configured)
 
-    distances = request.distance_matrix_meters
-    durations = request.duration_matrix_seconds
+    distances = materialize_road_matrix(request.distance_matrix_meters)
+    durations = materialize_road_matrix(request.duration_matrix_seconds)
     if not distances or not durations:
         return None
 
@@ -147,7 +148,7 @@ def bind_request_grace_context(request: FleetOptimizationRequest) -> Optional[fl
             pass
 
     nv = len(request.vehicles)
-    distances = request.distance_matrix_meters
+    distances = materialize_road_matrix(request.distance_matrix_meters)
     for idx, order in enumerate(request.orders):
         if getattr(order, "direct_distance_km", None) is not None:
             continue
@@ -326,6 +327,7 @@ def calculate_route_economic_metrics(
     node_index_by_id, pickup_index_by_order, vehicle_index = _resolve_node_lookup_context(
         request, nodes, vehicle
     )
+    distances = materialize_road_matrix(request.distance_matrix_meters)
     previous_node = vehicle_index if start_node_index is None else start_node_index
     onboard_weight_kg = 0.0
     base_fuel_liters = 0.0
@@ -338,7 +340,7 @@ def calculate_route_economic_metrics(
             node_index = node_index_by_id[stop.location_id]
         else:
             node_index = pickup if stop.stop_type == "PICKUP" else pickup + 1
-        distance_meters = request.distance_matrix_meters[previous_node][node_index]
+        distance_meters = distances[previous_node][node_index]
         base_leg_liters = (
             distance_meters
             / 100_000
@@ -367,7 +369,7 @@ def calculate_route_economic_metrics(
             request.vehicles, request.orders, vehicle_index, vehicle
         )
     return_distance_meters = (
-        request.distance_matrix_meters[previous_node][resolved_end_node]
+        distances[previous_node][resolved_end_node]
         if resolved_end_node is not None
         else 0
     )

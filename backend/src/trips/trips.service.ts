@@ -1928,6 +1928,7 @@ export class TripsService {
             where: { active: true, type: LocationType.CENTRAL_WAREHOUSE },
             select: {
               id: true,
+              name: true,
               latitude: true,
               longitude: true,
               provinceCode: true,
@@ -1943,7 +1944,7 @@ export class TripsService {
               capabilities: true,
             },
           })
-        : Promise.resolve([] as Array<LocationConstraintSource & { latitude: number; longitude: number }>),
+        : Promise.resolve([] as Array<LocationConstraintSource & { latitude: number; longitude: number; name?: string | null }>),
     ]);
 
     const orders = candidateOrders.filter((order) =>
@@ -2527,7 +2528,7 @@ export class TripsService {
             }
             return {
               id: wh.id,
-              name: (wh as { name?: string }).name ?? wh.id,
+              name: (wh as { name?: string | null }).name ?? wh.id,
               latitude: wh.latitude,
               longitude: wh.longitude,
               matrix_index: matrixIdx,
@@ -2537,7 +2538,7 @@ export class TripsService {
               max_vehicle_payload_kg: wh.maxVehiclePayloadKg ?? null,
               max_vehicle_length_cm: wh.maxVehicleLengthCm ?? null,
               has_forklift: Boolean(wh.hasForklift),
-              operating_windows: [],
+              operating_windows: extractLocationConstraintFields(wh).operating_windows ?? [],
             };
           });
       })();
@@ -3272,7 +3273,7 @@ export class TripsService {
         }
         const allocatedPackages = await tx.package.updateMany({
           where: {
-            id: { in: packageIds },
+            id: { in: uniquePackageIds },
             status: PackageStatus.READY,
           },
           data: {
@@ -3280,7 +3281,7 @@ export class TripsService {
             version: { increment: 1 },
           },
         });
-        if (allocatedPackages.count !== packageIds.length) {
+        if (allocatedPackages.count !== uniquePackageIds.length) {
           throw new ConflictException(
             'Trạng thái kiện đã thay đổi hoặc kiện đã được phân công; toàn bộ thao tác được rollback',
           );
@@ -3830,6 +3831,8 @@ export class TripsService {
     const planningEpoch = new Date(proposal.planningEpochIso);
     const globallyAssignedAllocations = new Set<string>();
     const globallyAssignedCargo = new Set<string>();
+    const globallyAssignedRawCargo = new Set<string>();
+    const assignedCargoByOrderLeg = new Map<string, Set<string>>();
     const expectedCargoByOrder = new Map(
       orders.map((order) => [
         order.id,
@@ -4106,14 +4109,21 @@ export class TripsService {
           );
         }
         globallyAssignedAllocations.add(legAllocKey);
+        const legKey = legAllocKey.split('::leg:')[1] ?? '1';
+        const baseOrderIdForAlloc = allocationId.split('::split:')[0].split('::leg:')[0];
+        const orderLegKey = `${baseOrderIdForAlloc}::leg:${legKey}`;
+        const legCargoSet = assignedCargoByOrderLeg.get(orderLegKey) ?? new Set<string>();
+        assignedCargoByOrderLeg.set(orderLegKey, legCargoSet);
         for (const cargoUnitId of counts.pickupCargo) {
-          const cargoLegKey = `${cargoUnitId}::${allocationId.split('::leg:')[1] ?? '1'}`;
+          const cargoLegKey = `${cargoUnitId}::${legKey}`;
           if (globallyAssignedCargo.has(cargoLegKey)) {
             throw new BadRequestException(
               `Kiện [${cargoUnitId}] bị phân công vào nhiều tuyến`,
             );
           }
           globallyAssignedCargo.add(cargoLegKey);
+          globallyAssignedRawCargo.add(cargoUnitId);
+          legCargoSet.add(cargoUnitId);
           routeCargoUnitIds.add(cargoUnitId);
         }
       }
@@ -4188,12 +4198,22 @@ export class TripsService {
     }
     for (const orderId of assignedOrderIds) {
       const expected = expectedCargoByOrder.get(orderId);
+      const orderLegs = [...assignedCargoByOrderLeg.entries()]
+        .filter(([key]) => key.startsWith(`${orderId}::leg:`));
+      const allLegsComplete =
+        orderLegs.length > 0 &&
+        orderLegs.every(([, legSet]) =>
+          expected !== undefined &&
+          legSet.size === expected.size &&
+          [...expected].every((cargoId) => legSet.has(cargoId)),
+        );
       if (
         !expected ||
         expected.size === 0 ||
         expected.size !==
-          [...globallyAssignedCargo].filter((cargoId) => expected.has(cargoId))
-            .length
+          [...globallyAssignedRawCargo].filter((cargoId) => expected.has(cargoId))
+            .length ||
+        !allLegsComplete
       ) {
         throw new BadRequestException(
           `Đơn [${orderId}] chưa được phân công đủ mọi kiện; không áp dụng phương án một phần`,

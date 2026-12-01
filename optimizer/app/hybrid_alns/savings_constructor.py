@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..interprovincial import location_identity, resolve_vehicle_end_node_index
-from ..models import OrderPair, ScheduledStop
+from ..models import OrderPair, ScheduledStop, materialize_road_matrix
 from ..route_costing import resolve_order_grace_end_sec
 from ..stacking import effective_floor_capacity_cm2
 
@@ -32,7 +32,7 @@ def _order_depot_travel_score(
     depot_v_idx: int,
 ) -> Tuple[float, float, float]:
     p_node, d_node = engine.order_node_indices[order.id]
-    dist_m = engine.request.distance_matrix_meters
+    dist_m = materialize_road_matrix(engine.request.distance_matrix_meters)
     end_idx = resolve_vehicle_end_node_index(
         engine.vehicles,
         engine.orders,
@@ -171,8 +171,8 @@ def build_savings_routes(
         protos_by_day[d] = protos
 
     fit_cache: Dict[Tuple[str, Tuple[Any, ...]], bool] = {}
-    dist_m = engine.request.distance_matrix_meters
-    dur_s = engine.request.duration_matrix_seconds
+    dist_m = materialize_road_matrix(engine.request.distance_matrix_meters)
+    dur_s = materialize_road_matrix(engine.request.duration_matrix_seconds)
     order_areas = {
         o.id: sum(it.length_cm * it.width_cm for it in o.items)
         for o in engine.orders

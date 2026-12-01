@@ -12,7 +12,12 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from .alns_engine import ALNSFleetOptimizer
 from .baseline_calculator import BaselineCostCalculator
-from .models import FleetOptimizationRequest, FleetOptimizationResponse, ScheduledStop
+from .models import (
+    FleetOptimizationRequest,
+    FleetOptimizationResponse,
+    ScheduledStop,
+    effective_grouping_source_id,
+)
 from .planning_objective import apply_planning_objective, plan_lexicographic_key
 from .search_policy import resolve_auto_convergence_thresholds, should_stop_perturbation_loop
 from .spatial_cache import scoped_spatial_cache
@@ -74,7 +79,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     oid = getattr(st, "allocation_id", None) or getattr(st, "order_id", None)
                     order_by_id = getattr(self, "order_by_id", {})
                     if oid in order_by_id:
-                        parent_id = getattr(order_by_id[oid], "source_order_id", None) or oid
+                        parent_id = effective_grouping_source_id(order_by_id[oid], oid)
                         order_routes.setdefault(parent_id, set()).add(v_idx)
         extra_trips = sum(max(0, len(v_set) - 1) for v_set in order_routes.values())
         active_routes = sum(bool(r) for r in routes)

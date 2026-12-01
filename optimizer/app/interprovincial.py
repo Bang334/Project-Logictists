@@ -282,16 +282,24 @@ def is_order_compatible_with_vehicle_and_warehouses(
 def route_stops_have_cargo_conflict(
     stops: Sequence[Any], order_by_id: Mapping[str, Any]
 ) -> bool:
-    """Simulate onboard cargo across a stop sequence to detect co-loading conflicts."""
+    """Simulate onboard cargo across a stop sequence to detect co-loading or relay sibling conflicts."""
     if len(stops) <= 2:
         return False
+    seen_relay_legs: Dict[str, str] = {}
     has_any_rule = False
     for stop in stops:
         oid = getattr(stop, "allocation_id", None) or getattr(stop, "order_id", "") or ""
+        if "__relay__" in oid:
+            base_relay_id = oid.split("__relay__", 1)[0]
+            prev_leg_id = seen_relay_legs.get(base_relay_id)
+            if prev_leg_id is not None and prev_leg_id != oid:
+                return True
+            seen_relay_legs[base_relay_id] = oid
         order = order_by_id.get(oid)
-        if order is not None and any(_item_has_compat_rule(it) for it in (getattr(order, "items", None) or ())):
+        if not has_any_rule and order is not None and any(
+            _item_has_compat_rule(it) for it in (getattr(order, "items", None) or ())
+        ):
             has_any_rule = True
-            break
     if not has_any_rule:
         return False
     onboard_items: Dict[str, Any] = {}

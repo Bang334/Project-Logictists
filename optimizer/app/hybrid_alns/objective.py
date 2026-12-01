@@ -6,6 +6,7 @@ the business priorities even when using a cheaper extra trip would look good.
 from collections import defaultdict
 from typing import Dict, List, Set, Tuple
 
+from ..models import effective_grouping_source_id
 from .models import OptimizationSolution, OrderPair
 
 
@@ -18,7 +19,7 @@ def solution_key(
         for stop in route.stops:
             if stop.stop_type == "PICKUP" and stop.order_id in by_id:
                 order = by_id[stop.order_id]
-                trips[order.source_order_id or order.id].add(route_index)
+                trips[effective_grouping_source_id(order)].add(route_index)
     return (
         len(set(solution.unassigned_orders)),
         sum(max(0, len(indices)-1) for indices in trips.values()),
