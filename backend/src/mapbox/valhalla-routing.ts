@@ -8,6 +8,59 @@ const MATRIX_BLOCK_SIZE = 100;
 const MATRIX_CONCURRENCY = 4;
 const toLocation = ([lon, lat]: Coordinate): Location => ({ lat, lon });
 
+const ROUTE_GEOMETRY_SIMPLIFY_TOLERANCE_DEG = 0.00025;
+
+function perpendicularDistanceDeg(
+  point: Coordinate,
+  start: Coordinate,
+  end: Coordinate,
+): number {
+  const dx = end[0] - start[0];
+  const dy = end[1] - start[1];
+  if (dx === 0 && dy === 0) {
+    return Math.hypot(point[0] - start[0], point[1] - start[1]);
+  }
+  const t = ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / (dx * dx + dy * dy);
+  const clampedT = Math.max(0, Math.min(1, t));
+  return Math.hypot(point[0] - (start[0] + clampedT * dx), point[1] - (start[1] + clampedT * dy));
+}
+
+/**
+ * Ramer-Douglas-Peucker simplification per route leg (~25m tolerance) so
+ * long-haul Vietnam routes stay smooth on the map without bloating JSONB snapshots.
+ */
+export function simplifyLegCoordinates(
+  points: Coordinate[],
+  toleranceDeg = ROUTE_GEOMETRY_SIMPLIFY_TOLERANCE_DEG,
+): Coordinate[] {
+  if (points.length <= 2) return points;
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, points.length - 1]];
+  while (stack.length > 0) {
+    const [first, last] = stack.pop()!;
+    let maxDist = 0;
+    let maxIdx = -1;
+    for (let i = first + 1; i < last; i++) {
+      const dist = perpendicularDistanceDeg(points[i], points[first], points[last]);
+      if (dist > maxDist) {
+        maxDist = dist;
+        maxIdx = i;
+      }
+    }
+    if (maxDist > toleranceDeg && maxIdx > first && maxIdx < last) {
+      keep[maxIdx] = 1;
+      stack.push([first, maxIdx], [maxIdx, last]);
+    }
+  }
+  const simplified: Coordinate[] = [];
+  for (let i = 0; i < points.length; i++) {
+    if (keep[i]) simplified.push(points[i]);
+  }
+  return simplified;
+}
+
 function decodeShape(shape: string): Coordinate[] {
   let index = 0;
   const readDelta = () => {
@@ -61,10 +114,11 @@ export class ValhallaRouting {
     const coordinates: Coordinate[] = [];
     const waypointIndices = [0];
     for (const leg of trip.legs) {
-      const path = typeof leg.shape === 'string' ? decodeShape(leg.shape) : [];
-      if (!path.length || path.some(([lon, lat]) => Math.abs(lon) > 180 || Math.abs(lat) > 90)) {
+      const rawPath = typeof leg.shape === 'string' ? decodeShape(leg.shape) : [];
+      if (!rawPath.length || rawPath.some(([lon, lat]) => Math.abs(lon) > 180 || Math.abs(lat) > 90)) {
         throw new BadGatewayException('Valhalla trả hình tuyến không hợp lệ.');
       }
+      const path = simplifyLegCoordinates(rawPath);
       coordinates.push(...path.slice(coordinates.length && path.length > 1 ? 1 : 0));
       waypointIndices.push(coordinates.length - 1);
     }

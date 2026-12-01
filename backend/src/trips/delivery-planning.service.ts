@@ -1,5 +1,7 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnModuleDestroy, Optional } from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
 import { Prisma } from '@prisma/client';
+import { Queue } from 'bullmq';
 import { createHash } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { ResourceAccess } from '../auth/resource-access.service';
@@ -8,7 +10,8 @@ import { resolveBranchScope } from '../auth/branch-scope';
 import { normalizeRecipientPhone, recipientLink, verifyRecipientToken } from '../common/services/delivery-sms';
 import { OutboxService } from '../common/services/outbox.service';
 import { TripsService } from './trips.service';
-import { OptimizationJobsService } from './optimization-jobs.service';
+import { OPTIMIZATION_QUEUE, OptimizationJobsService } from './optimization-jobs.service';
+import { readCandidateSnapshot } from './optimization-result-store';
 import { assertOptimizationProposal } from './optimization-proposal';
 import { OptimizeDeliveryBatchDto, ProposeDeliveryBatchDto, RespondDeliveryAppointmentDto } from './dto/delivery-planning.dto';
 import { lockDeliveryResources, proposedDeliveryWindows, refreshBatchHolds } from './delivery-planning.rules';
@@ -30,7 +33,8 @@ export class DeliveryPlanningService implements OnApplicationBootstrap, OnModule
   private expirationRunning = false;
   private readonly logger = new Logger(DeliveryPlanningService.name);
   constructor(private readonly prisma: PrismaService, private readonly trips: TripsService,
-    private readonly jobs: OptimizationJobsService, private readonly access: ResourceAccess, private readonly outbox: OutboxService) {}
+    private readonly jobs: OptimizationJobsService, private readonly access: ResourceAccess, private readonly outbox: OutboxService,
+    @Optional() @InjectQueue(OPTIMIZATION_QUEUE) private readonly queue?: Queue) {}
 
   onApplicationBootstrap() {
     this.timer = setInterval(() => void this.scheduleExpiration(), 15_000);
@@ -84,7 +88,7 @@ export class DeliveryPlanningService implements OnApplicationBootstrap, OnModule
     const candidate = await this.prisma.optimizationResult.findUnique({ where: { optimizationJobId_candidateNumber: { optimizationJobId: dto.jobId, candidateNumber: dto.candidateNumber } }, include: { optimizationJob: true } });
     if (!candidate) throw new NotFoundException('Không tìm thấy phương án đã lưu');
     await this.access.branch(user, 'trips.plan', candidate.optimizationJob.branchId);
-    const stored: unknown = candidate.resultSnapshot;
+    const stored: unknown = await readCandidateSnapshot(this.queue, candidate.resultSnapshot);
     if (!stored || typeof stored !== 'object' || Array.isArray(stored) || !('proposal' in stored) || !('signature' in stored) || typeof stored.signature !== 'string') throw new ConflictException('Phương án không có chữ ký hợp lệ');
     const proposal = stored.proposal;
     const signature = stored.signature;

@@ -27,6 +27,7 @@ import {
   FleetOptimizationResult,
   parseCandidateCostBreakdown,
 } from './optimizer-contract';
+import { isRedisResultRef, readCandidateSnapshot } from './optimization-result-store';
 
 export const OPTIMIZATION_QUEUE = 'optimization';
 export const OPTIMIZATION_JOB_NAME = 'run-automatic-optimization';
@@ -374,6 +375,12 @@ export class OptimizationJobsService {
     if (!job) return null;
     if (this.isCompanyJob(job.parameters)) assertCompanyPermission(user, 'trips.plan');
     if (!hasPermission(user, 'trips.plan', job.branchId)) throw new ForbiddenException('Không có quyền truy cập job ngoài chi nhánh');
+    if (isRedisResultRef(job.result)) {
+      const hydrated = await readCandidateSnapshot<Prisma.JsonValue>(this.queue, job.result);
+      if (hydrated) {
+        job.result = hydrated;
+      }
+    }
     return this.toPublicJob(job, job.summaries.map(result => this.toCandidateSummary(result)));
   }
 
@@ -395,7 +402,10 @@ export class OptimizationJobsService {
         `Không tìm thấy phương án ${candidateNumber} của optimization job ${id}`,
       );
     }
-    const stored = candidate.resultSnapshot as unknown as StoredJobResult;
+    const stored = await readCandidateSnapshot<StoredJobResult>(
+      this.queue,
+      candidate.resultSnapshot,
+    );
     const proposal = stored?.proposal as { result?: unknown } | undefined;
     if (!proposal || !isCompleteStoredResult(proposal.result)) {
       throw new ConflictException(`Phương án ${candidateNumber} có dữ liệu không hợp lệ`);
@@ -467,7 +477,10 @@ export class OptimizationJobsService {
     if (!selected && candidateNumber !== 1) {
       throw new NotFoundException(`Không tìm thấy phương án ${candidateNumber} của job ${id}`);
     }
-    const stored = (selected?.resultSnapshot ?? job.result) as unknown as StoredJobResult | null;
+    const stored = await readCandidateSnapshot<StoredJobResult>(
+      this.queue,
+      selected?.resultSnapshot ?? job.result,
+    );
     if (!stored?.proposal || !stored.signature) {
       throw new ConflictException(`Job ${id} thiếu kết quả đã lưu`);
     }
@@ -494,8 +507,19 @@ export class OptimizationJobsService {
       throw new ConflictException(`Job ${id} chưa có phương án để xuất`);
     }
 
+    const hydratedByCandidate = new Map<number, StoredJobResult | null>();
+    await Promise.all(
+      candidates.map(async (row) => {
+        const stored = await readCandidateSnapshot<StoredJobResult>(
+          this.queue,
+          row.resultSnapshot,
+        );
+        hydratedByCandidate.set(row.candidateNumber, stored);
+      }),
+    );
+
     if (candidates.some(row => {
-      const stored = row.resultSnapshot as unknown as StoredJobResult | null;
+      const stored = hydratedByCandidate.get(row.candidateNumber);
       return !isCompleteStoredResult(stored?.proposal?.result);
     })) throw new ConflictException('Không thể xuất phương án chưa giao đủ.');
     const workbook = new ExcelJS.Workbook();
@@ -565,7 +589,7 @@ export class OptimizationJobsService {
       { header: 'Giờ nghỉ bắt buộc', key: 'rest', width: 54 },
     ];
     for (const candidate of candidates) {
-      const stored = candidate.resultSnapshot as unknown as StoredJobResult;
+      const stored = hydratedByCandidate.get(candidate.candidateNumber)!;
       const result = (stored.proposal as { result?: { routes?: ExportRoute[] } })
         ?.result;
       const epoch = typeof stored.proposal?.planningEpochIso === 'string'

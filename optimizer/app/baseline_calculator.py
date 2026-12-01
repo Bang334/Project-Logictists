@@ -581,10 +581,16 @@ class BaselineCostCalculator:
                     paired_slots.append((matrix_v_idx, v, chosen_driver))
 
         # A truck or driver with overlapping service slots cannot be assigned twice.
-        next_vehicle_start: Dict[str, int] = {}
-        next_driver_start: Dict[str, int] = {}
+        # Keep the earliest continuous slot (including overnight multi-day shifts)
+        # and skip later slots that overlap an already-kept window for the same
+        # physical vehicle or driver.
+        busy_until_vehicle: Dict[str, int] = {}
+        busy_until_driver: Dict[str, int] = {}
         non_overlapping = []
-        for matrix_idx, vehicle, driver in sorted(paired_slots, key=lambda slot: slot[1].available_start_sec, reverse=True):
+        for matrix_idx, vehicle, driver in sorted(
+            paired_slots,
+            key=lambda slot: (slot[1].available_start_sec, slot[1].service_day_index, slot[1].id),
+        ):
             vehicle_id = vehicle.source_vehicle_id or vehicle.id
             driver_id = driver.source_driver_id or driver.id
             driver_end = (
@@ -592,15 +598,17 @@ class BaselineCostCalculator:
                 if driver.available_end_sec is not None
                 else vehicle.available_end_sec
             )
-            end = min(vehicle.available_end_sec,
-                      driver_end,
-                      next_vehicle_start.get(vehicle_id, vehicle.available_end_sec),
-                      next_driver_start.get(driver_id, vehicle.available_end_sec))
-            if vehicle.available_start_sec < end:
-                non_overlapping.append((matrix_idx, vehicle.model_copy(update={"available_end_sec": end}), driver))
-                next_vehicle_start[vehicle_id] = vehicle.available_start_sec
-                next_driver_start[driver_id] = vehicle.available_start_sec
-        return list(reversed(non_overlapping))
+            end = min(vehicle.available_end_sec, driver_end)
+            if vehicle.available_start_sec >= end:
+                continue
+            if vehicle.available_start_sec < busy_until_vehicle.get(vehicle_id, vehicle.available_start_sec):
+                continue
+            if vehicle.available_start_sec < busy_until_driver.get(driver_id, vehicle.available_start_sec):
+                continue
+            non_overlapping.append((matrix_idx, vehicle.model_copy(update={"available_end_sec": end}), driver))
+            busy_until_vehicle[vehicle_id] = end
+            busy_until_driver[driver_id] = end
+        return non_overlapping
 
     @staticmethod
     def _floor_profile(vehicle: FleetVehicle) -> Tuple:

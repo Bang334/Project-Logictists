@@ -41,6 +41,11 @@ export function validateOrderInput(dto: CreateOrderDto, _confirmed: boolean) {
   if (dto.stops.length !== 2 || dto.stops.filter(s => s.type === 'PICKUP').length !== 1 || dto.stops.filter(s => s.type === 'DELIVERY').length !== 1) {
     orderFieldError('stops', 'Đơn MVP phải có đúng một điểm lấy và một điểm giao');
   }
+  const pickupStop = dto.stops.find(s => s.type === 'PICKUP');
+  const deliveryStop = dto.stops.find(s => s.type === 'DELIVERY');
+  if (pickupStop?.locationId && deliveryStop?.locationId && pickupStop.locationId === deliveryStop.locationId) {
+    orderFieldError('stops', 'Kho lấy và kho giao không được trùng nhau');
+  }
   dto.stops.forEach((stop, i) => {
     for (const field of ['address', 'contactName', 'contactPhone'] as const) if (!stop[field].trim()) orderFieldError(`stops.${i}.${field}`, 'Không được để trống');
     for (const field of ['windowStart', 'windowEnd'] as const) if (stop[field] && !Number.isFinite(Date.parse(stop[field]))) orderFieldError(`stops.${i}.${field}`, 'Ngày–giờ không hợp lệ');

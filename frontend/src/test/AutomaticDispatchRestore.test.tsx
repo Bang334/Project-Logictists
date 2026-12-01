@@ -381,7 +381,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(getAutoDispatchState('branch-dad')).toBeNull();
   });
 
-  it('displays earliestDepartureAt when a CURRENT_TIME job includes dispatch preparation time', async () => {
+  it('omits earliestDepartureAt tag when restoring a CURRENT_TIME job', async () => {
     const job = makeJob({
       scheduleMode: 'CURRENT_TIME',
       earliestDepartureAt: '2026-11-21T02:22:00.000Z',
@@ -390,9 +390,8 @@ describe('AutomaticDispatchPage reload restore', () => {
 
     render(<App><AutomaticDispatchPage /></App>);
 
-    const tags = await screen.findAllByText(/Xuất phát sớm nhất lúc/);
-    expect(tags.length).toBeGreaterThan(0);
-    expect(screen.getByLabelText('Ngày, giờ bắt đầu tối ưu')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Ngày, giờ bắt đầu tối ưu')).toBeInTheDocument();
+    expect(screen.queryByText(/Xuất phát sớm nhất lúc/)).not.toBeInTheDocument();
     expect(screen.queryByText('Giờ hiện tại (hôm nay)')).not.toBeInTheDocument();
     expect(screen.queryByText('Ngày tiếp theo (ca mai)')).not.toBeInTheDocument();
   });

@@ -14,7 +14,7 @@ export interface PackageHandling {
 export interface PackageInput extends PackageHandling { id?: string; lengthMm: number; widthMm: number; heightMm: number; weightG: string }
 export interface OrderLineInput { id?: string; description: string; packageType: string; sku?: string; packages: PackageInput[] }
 export interface StopInput {
-  id?: string; type: 'PICKUP' | 'DELIVERY'; address: string; latitude: number; longitude: number;
+  id?: string; locationId?: string | null; type: 'PICKUP' | 'DELIVERY'; address: string; latitude: number; longitude: number;
   contactName: string; contactPhone: string; windowStart?: string | null; windowEnd?: string | null; serviceDurationMinutes: number;
 }
 export interface OrderInput { branchId: string; customerId: string; notes?: string; stops: StopInput[]; items: OrderLineInput[] }

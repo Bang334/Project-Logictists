@@ -53,6 +53,9 @@ export interface Location {
   type: 'STORE' | 'CENTRAL_WAREHOUSE' | 'PICKUP_POINT';
   active?: boolean;
   managingBranchId?: string | null;
+  provinceCode?: string | null;
+  provinceName?: string | null;
+  warehouseRole?: string | null;
   address: string;
   latitude: number;
   longitude: number;
@@ -204,6 +207,7 @@ export interface OrderItem {
 export interface OrderStop {
   id: string;
   orderId: string;
+  locationId?: string | null;
   type: 'PICKUP' | 'DELIVERY';
   sequence: number;
   address: string;

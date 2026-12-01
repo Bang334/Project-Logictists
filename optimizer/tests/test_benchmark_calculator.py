@@ -1020,3 +1020,61 @@ def test_direct_seed_enforces_weekly_driving_limit_across_multi_day_horizon():
     assert busy_driving <= 4000
     assert {r.driver_id for r in metric.routes} == {"src-drv-0", "src-drv-1"}
 
+
+def test_direct_dedicated_supports_overnight_trip_longer_than_24_hours():
+    horizon_sec = 7 * 86_400
+    vehicles = [
+        _vehicle(1).model_copy(
+            update={
+                "id": f"veh-day-{day}",
+                "source_vehicle_id": "src-veh-1",
+                "service_day_index": day,
+                "available_start_sec": day * 86_400,
+                "available_end_sec": horizon_sec,
+            }
+        )
+        for day in range(7)
+    ]
+    drivers = [
+        DriverOption(
+            id=f"drv-day-{day}",
+            source_driver_id="src-drv-1",
+            service_day_index=day,
+            calendar_week_index=0,
+            available_end_sec=horizon_sec,
+            full_name="Overnight Driver",
+            license_class="C",
+            fixed_salary_monthly_vnd=0,
+            trip_base_pay_vnd=0,
+            per_km_pay_vnd=0,
+        )
+        for day in range(7)
+    ]
+    order = _order(1).model_copy(
+        update={
+            "pickup_window_start_sec": 0,
+            "pickup_window_end_sec": horizon_sec,
+            "delivery_window_start_sec": 0,
+            "delivery_window_end_sec": horizon_sec,
+        }
+    )
+    # 30-hour one-way transit (> 24h) requires preserving the continuous overnight slot.
+    size = len(vehicles) + 2
+    distances = [[0.0 if a == b else 1_800_000.0 for b in range(size)] for a in range(size)]
+    durations = [[0.0 if a == b else 108_000.0 for b in range(size)] for a in range(size)]
+    req = FleetOptimizationRequest(
+        job_id="direct-overnight-long-haul",
+        vehicles=vehicles,
+        drivers=drivers,
+        orders=[order],
+        policy=CostPolicy(fuel_price_per_liter_vnd=20_000, monthly_working_minutes=10_560),
+        max_time_seconds=15,
+        distance_matrix_meters=distances,
+        duration_matrix_seconds=durations,
+    )
+
+    metric = BaselineCostCalculator(req, FleetRoutingSolver(req, should_split_orders=False).nodes).compute_direct_dedicated()
+
+    assert metric.is_feasible is True, metric.violations
+    assert len(metric.routes) == 1
+    assert metric.routes[0].total_duration_minutes > 24 * 60

@@ -16,4 +16,10 @@ export class LocationsController {
   findMapLocations(@Req() req: { user: AuthenticatedUser }) {
     return this.locationsService.findMapLocations(req.user);
   }
+
+  @Get('network')
+  @Roles(Role.ADMIN, Role.STAFF, Role.DISPATCHER)
+  findWarehouseNetwork() {
+    return this.locationsService.findWarehouseNetwork();
+  }
 }

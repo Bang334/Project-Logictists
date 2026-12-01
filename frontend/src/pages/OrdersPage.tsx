@@ -2,13 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, Card, Checkbox, Col, Form, Input, InputNumber, Modal, Row, Select, Space, Table, Tag, Typography } from 'antd';
 import type { FormInstance } from 'antd';
 import axios from 'axios';
-import { apiErrorMessage, branchesApi, customersApi, ordersApi } from '../api/client';
+import { apiErrorMessage, branchesApi, customersApi, locationsApi, ordersApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
-import type { Branch, Order } from '../types';
+import type { Branch, Location, Order } from '../types';
 import type { OrderInput, OrderLineInput, PackageInput, StopInput } from '../types/orders';
 import { cargoKindLabels } from '../types/orders';
 import { isFloorRotationLocked } from '../utils/weightBalance';
-import { MapLocationPickerModal } from '../components/MapLocationPickerModal';
 import { OrderDetailDrawer } from '../components/OrderDetailDrawer';
 interface FormValues extends Omit<OrderInput, 'stops'> { stops: StopInput[] }
 const blankPackage = () => ({ lengthMm: undefined, widthMm: undefined, heightMm: undefined, weightG: undefined, cargoKind: 'STANDARD' as const, allowUpperTier: true, noTopLoadRequested: false });
@@ -108,8 +107,8 @@ const OrdersPage: React.FC = () => {
   const [loading, setLoading] = useState(false), [saving, setSaving] = useState(false);
   const [error, setError] = useState(''), [saveError, setSaveError] = useState('');
   const [branches, setBranches] = useState<Branch[]>([]), [customers, setCustomers] = useState<Array<{ id: string; code: string; name: string }>>([]);
+  const [warehouses, setWarehouses] = useState<Location[]>([]), [warehousesLoading, setWarehousesLoading] = useState(false);
   const [open, setOpen] = useState(false), [editing, setEditing] = useState<Order | null>(null), [detail, setDetail] = useState<Order | null>(null);
-  const [mapStop, setMapStop] = useState<number | null>(null);
   const [form] = Form.useForm<FormValues>();
   const formBranch = Form.useWatch('branchId', form);
   const [customersLoading, setCustomersLoading] = useState(false);
@@ -134,6 +133,14 @@ const OrdersPage: React.FC = () => {
     void branchesApi.getAll().then(b => { if (live) setBranches(b.data); }).catch(e => { if (live && !axios.isCancel(e)) setError(apiErrorMessage(e)); });
     return () => { live = false; };
   }, [branchId]);
+  useEffect(() => {
+    if (!open || warehouses.length > 0) return;
+    let live = true; setWarehousesLoading(true);
+    void locationsApi.getNetwork().then(res => { if (live) setWarehouses(res.data); })
+      .catch(e => { if (live && !axios.isCancel(e)) setSaveError(apiErrorMessage(e)); })
+      .finally(() => { if (live) setWarehousesLoading(false); });
+    return () => { live = false; };
+  }, [open, warehouses.length]);
   useEffect(() => {
     if (!open || !formBranch) { setCustomers([]); return; }
     let live = true; setCustomersLoading(true); setCustomers([]);
@@ -167,7 +174,7 @@ const OrdersPage: React.FC = () => {
     busy.current = true; setSaving(true); setSaveError('');
     const input: OrderInput = {
       branchId: values.branchId, customerId: values.customerId, notes: values.notes,
-      stops: values.stops.map(s => ({ id: s.id, type: s.type, address: s.address, latitude: s.latitude, longitude: s.longitude, contactName: s.contactName, contactPhone: s.contactPhone, serviceDurationMinutes: s.serviceDurationMinutes, windowStart: null, windowEnd: null })),
+      stops: values.stops.map(s => ({ id: s.id, locationId: s.locationId ?? null, type: s.type, address: s.address, latitude: s.latitude, longitude: s.longitude, contactName: s.contactName, contactPhone: s.contactPhone, serviceDurationMinutes: s.serviceDurationMinutes, windowStart: null, windowEnd: null })),
       items: values.items.map(i => ({ id: i.id, sku: i.sku, description: i.description, packageType: i.packageType, packages: i.packages.map(p => ({
         id: p.id, lengthMm: p.lengthMm, widthMm: p.widthMm, heightMm: p.heightMm, weightG: String(p.weightG), cargoKind: p.cargoKind,
         allowUpperTier: p.cargoKind === 'STANDARD' && !!p.allowUpperTier,
@@ -236,14 +243,48 @@ const OrdersPage: React.FC = () => {
       <Form<FormValues> form={form} layout="vertical" onFinish={values => void save(values)} disabled={saving} scrollToFirstError>
         <Row gutter={16}><Col xs={24} sm={12}><Form.Item name="branchId" label="Chi nhánh quản lý" rules={required}><Select disabled={!!editing} onChange={() => form.setFieldValue('customerId', undefined)} options={branches.map(b => ({ value: b.id, label: b.name }))} /></Form.Item></Col>
           <Col xs={24} sm={12}><Form.Item name="customerId" label="Khách hàng" rules={required}><Select loading={customersLoading} disabled={!formBranch || customersLoading} showSearch optionFilterProp="label" options={customers.map(c => ({ value: c.id, label: `${c.code} — ${c.name}` }))} /></Form.Item></Col></Row>
-        <Form.List name="stops">{fields => fields.map((field, i) => <Card key={field.key} title={i === 0 ? 'Điểm lấy hàng' : 'Điểm giao hàng'} style={{ marginBottom: 16 }}>
+        <Form.List name="stops">{fields => fields.map((field, i) => <Card key={field.key} title={i === 0 ? 'Kho lấy hàng' : 'Kho giao hàng'} style={{ marginBottom: 16 }}>
           <Form.Item name={[field.name, 'id']} hidden><Input /></Form.Item><Form.Item name={[field.name, 'type']} hidden><Input /></Form.Item>
-          <Form.Item name={[field.name, 'address']} label="Địa chỉ" rules={required}><Input /></Form.Item>
-          <Button onClick={() => setMapStop(field.name)}>Chọn {i === 0 ? 'điểm lấy' : 'điểm giao'} trên Mapbox</Button>
-          <Row gutter={16}><Col xs={12}><Form.Item name={[field.name, 'latitude']} label="Vĩ độ" rules={required}><InputNumber min={-90} max={90} style={{ width: '100%' }} /></Form.Item></Col><Col xs={12}><Form.Item name={[field.name, 'longitude']} label="Kinh độ" rules={required}><InputNumber min={-180} max={180} style={{ width: '100%' }} /></Form.Item></Col></Row>
-          <Row gutter={16}><Col xs={24} sm={12}><Form.Item name={[field.name, 'contactName']} label="Người liên hệ" rules={required}><Input /></Form.Item></Col><Col xs={24} sm={12}><Form.Item name={[field.name, 'contactPhone']} label="Điện thoại" rules={required}><Input /></Form.Item></Col></Row>
-          <Typography.Paragraph type="secondary">{i === 0 ? 'Điểm lấy hàng: Hàng sẵn sàng tại kho/cửa hàng. Giờ xe ghé lấy sẽ do hệ thống tự động tối ưu theo lộ trình.' : 'Không cần chọn hạn giao. Hệ thống cân đối chi phí vận chuyển và phạt trễ sau khoảng miễn phạt của chi nhánh.'}</Typography.Paragraph>
-          <Form.Item name={[field.name, 'serviceDurationMinutes']} label="Thời gian phục vụ (phút)" rules={required}><InputNumber min={0} precision={0} /></Form.Item>
+          <Form.Item
+            name={[field.name, 'locationId']}
+            label={i === 0 ? 'Chọn kho lấy hàng' : 'Chọn kho giao hàng'}
+            rules={[
+              ...required,
+              {
+                validator: async (_, val) => {
+                  const otherIdx = i === 0 ? 1 : 0;
+                  const otherId = form.getFieldValue(['stops', otherIdx, 'locationId']);
+                  if (val && otherId && val === otherId) {
+                    throw new Error('Kho lấy hàng và kho giao hàng không được trùng nhau');
+                  }
+                },
+              },
+            ]}
+          >
+            <Select
+              showSearch
+              optionFilterProp="label"
+              loading={warehousesLoading}
+              placeholder="Tìm theo mã kho, tên kho hoặc tỉnh/thành..."
+              options={warehouses.map(w => ({
+                value: w.id,
+                label: `${w.code} — ${w.name}${w.provinceName ? ` (${w.provinceName})` : ''}`,
+              }))}
+              onChange={(locId: string) => {
+                const wh = warehouses.find(w => w.id === locId);
+                if (wh) {
+                  form.setFieldValue(['stops', field.name, 'address'], wh.address);
+                  form.setFieldValue(['stops', field.name, 'latitude'], wh.latitude);
+                  form.setFieldValue(['stops', field.name, 'longitude'], wh.longitude);
+                }
+              }}
+            />
+          </Form.Item>
+          <Form.Item name={[field.name, 'address']} label="Địa chỉ kho" rules={required}><Input readOnly /></Form.Item>
+          <Row gutter={16}><Col xs={12}><Form.Item name={[field.name, 'latitude']} label="Vĩ độ" rules={required}><InputNumber min={-90} max={90} readOnly style={{ width: '100%' }} /></Form.Item></Col><Col xs={12}><Form.Item name={[field.name, 'longitude']} label="Kinh độ" rules={required}><InputNumber min={-180} max={180} readOnly style={{ width: '100%' }} /></Form.Item></Col></Row>
+          <Row gutter={16}><Col xs={24} sm={12}><Form.Item name={[field.name, 'contactName']} label="Người liên hệ kho" rules={required}><Input /></Form.Item></Col><Col xs={24} sm={12}><Form.Item name={[field.name, 'contactPhone']} label="Điện thoại" rules={required}><Input /></Form.Item></Col></Row>
+          <Typography.Paragraph type="secondary">{i === 0 ? 'Kho lấy hàng: Xe đến nhận hàng trong khung giờ mở cửa của kho nguồn.' : 'Kho giao hàng: Hệ thống tự kiểm tra giờ mở cửa kho, tải trọng/chiều dài xe vào kho và thứ tự dỡ 3D.'}</Typography.Paragraph>
+          <Form.Item name={[field.name, 'serviceDurationMinutes']} label="Thời gian phục vụ cơ bản (phút)" rules={required}><InputNumber min={0} precision={0} /></Form.Item>
         </Card>)}</Form.List>
         <Form.List name="items" rules={[{ validator: async (_, value: OrderLineInput[]) => { if (!value?.length) throw new Error('Cần ít nhất một dòng hàng'); } }]}>{(fields, { add, remove }, { errors }) => <>
           {fields.map((field, i) => <Card title={`Dòng hàng ${i + 1}`} key={field.key} style={{ marginBottom: 16 }} extra={<Button danger onClick={() => remove(field.name)}>Xóa dòng {i + 1}</Button>}>
@@ -258,7 +299,6 @@ const OrdersPage: React.FC = () => {
         <Space wrap><Button type="primary" htmlType="submit" loading={saving}>{editing ? 'Lưu thay đổi' : 'Lưu nháp'}</Button><Button disabled={saving} onClick={() => setOpen(false)}>Đóng</Button></Space>
       </Form>
     </Modal>
-    <MapLocationPickerModal manualAddress open={mapStop !== null} onCancel={() => setMapStop(null)} initialLocation={mapStop !== null ? form.getFieldValue(['stops', mapStop]) : undefined} onSelectLocation={location => { if (mapStop !== null) for (const key of ['address', 'latitude', 'longitude'] as const) form.setFieldValue(['stops', mapStop, key], location[key]); setMapStop(null); }} />
     <OrderDetailDrawer open={!!detail} order={detail} onClose={() => setDetail(null)} onEdit={detail && canEdit(detail) ? o => void beginEdit(o) : undefined} />
   </Space>;
 };

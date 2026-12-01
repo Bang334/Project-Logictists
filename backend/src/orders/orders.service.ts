@@ -213,11 +213,11 @@ export class OrdersService {
     const requestedLocationIds = [...new Set(dto.stops.map(s => s.locationId).filter((id): id is string => Boolean(id)))];
     if (requestedLocationIds.length > 0) {
       const validLocations = await tx.location.findMany({
-        where: { id: { in: requestedLocationIds }, active: true },
+        where: { id: { in: requestedLocationIds }, active: true, type: 'CENTRAL_WAREHOUSE' },
         select: { id: true },
       });
       if (validLocations.length !== requestedLocationIds.length) {
-        orderFieldError('stops', 'Kho/địa điểm tham chiếu không tồn tại hoặc đã ngừng hoạt động');
+        orderFieldError('stops', 'Kho tham chiếu không tồn tại, không phải kho trung tâm hoặc đã ngừng hoạt động');
       }
     }
     for (const stop of dto.stops) {

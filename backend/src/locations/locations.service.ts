@@ -40,6 +40,37 @@ export class LocationsService {
     });
   }
 
+  /**
+   * Trả về danh sách toàn bộ kho trung tâm đang hoạt động trên toàn quốc
+   * để phục vụ tạo đơn hàng Kho -> Kho liên chi nhánh / liên tỉnh.
+   */
+  async findWarehouseNetwork() {
+    return this.prisma.location.findMany({
+      where: { active: true, type: 'CENTRAL_WAREHOUSE' },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        type: true,
+        managingBranchId: true,
+        address: true,
+        latitude: true,
+        longitude: true,
+        provinceCode: true,
+        provinceName: true,
+        warehouseRole: true,
+        dockingTimeSec: true,
+        maxVehiclePayloadKg: true,
+        maxVehicleLengthCm: true,
+        hasForklift: true,
+        operatingWindows: true,
+        handlingSecPerTon: true,
+        handlingSecPerPackage: true,
+      },
+      orderBy: [{ provinceName: 'asc' }, { name: 'asc' }],
+    });
+  }
+
   private resolveScope(user: AuthenticatedUser): Prisma.LocationWhereInput {
     // Session principals carry live grants; a legacy branch column cannot widen TMS scope.
     if (user.grants && user.role !== Role.STAFF) {

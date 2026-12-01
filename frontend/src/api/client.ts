@@ -240,6 +240,7 @@ export const transportSettingsApi = {
 
 export const locationsApi = {
   getAll: () => apiClient.get<Location[]>('/locations'),
+  getNetwork: () => apiClient.get<Location[]>('/locations/network'),
   getWarehouses: (branchId?: string) =>
     apiClient.get<WarehouseSummary[]>('/locations/warehouses', {
       params: branchId ? { branchId } : undefined,
