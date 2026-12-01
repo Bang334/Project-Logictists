@@ -465,17 +465,29 @@ def resolve_vehicle_end_node_index(
 
     # Unmapped extra end depot appended after vehicles + 2 * orders
     extra_start = len(vehicles) + 2 * len(orders)
-    extra_keys: List[str] = []
+    base_locations = [candidate.depot for candidate in vehicles]
+    base_locations.extend(
+        loc for order in orders for loc in (order.pickup_location, order.delivery_location)
+    )
+    known_ids = {loc.id for loc in base_locations}
+    known_keys = {location_identity(loc) for loc in base_locations}
+    known_coords = {_coord_key(loc) for loc in base_locations}
+    extra_locations: List[Any] = []
     for cand_v in vehicles:
         cand_end = getattr(cand_v, "end_depot", None)
         if cand_end is None:
             continue
         key = location_identity(cand_end)
-        if key not in extra_keys:
-            extra_keys.append(key)
-    target_key = location_identity(end_depot)
-    if target_key in extra_keys:
-        return extra_start + extra_keys.index(target_key)
+        coord = _coord_key(cand_end)
+        if cand_end.id in known_ids or key in known_keys or coord in known_coords:
+            continue
+        known_ids.add(cand_end.id)
+        known_keys.add(key)
+        known_coords.add(coord)
+        extra_locations.append(cand_end)
+    for index, loc in enumerate(extra_locations):
+        if _locations_match(end_depot, loc):
+            return extra_start + index
     return vehicle_idx
 
 

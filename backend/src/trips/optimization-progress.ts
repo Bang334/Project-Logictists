@@ -18,6 +18,9 @@ export type OptimizationProgressDetails = {
   driverCount?: number;
   serviceSlotCount?: number;
   candidateCount?: number;
+  routingProvider?: 'VALHALLA' | 'MAPBOX';
+  searchBudgetSeconds?: number;
+  maxSolverSeconds?: number;
 };
 
 export type OptimizationProgressUpdate = {

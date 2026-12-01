@@ -434,7 +434,10 @@ def _ingest_pool_route(
     drivers_by_day: Optional[Dict[int, List[DriverOption]]] = None,
     pool_by_sig: Dict[Tuple, _PoolRouteEntry],
     allow_unaudited_stub: bool = False,
+    completion_cutoff: Optional[int] = None,
 ) -> None:
+    if completion_cutoff is not None and route.end_time_sec > completion_cutoff:
+        return
     served = _validate_and_extract_orders(
         route, expected_items, allow_unaudited_stub=allow_unaudited_stub
     )
@@ -515,6 +518,7 @@ def solve_cross_seed_set_partitioning(
     allow_vehicle_profile_reassignment: bool = True,
     time_limit_sec: float = 1.5,
     max_audit_retries: int = 3,
+    completion_days: Optional[int] = None,
 ) -> Optional[Tuple[FleetOptimizationResponse, PlanningObjectiveBreakdown]]:
     """Combine routes across seeds using CP-SAT, auditing any selected pool stubs on demand."""
     use_stubs = bool(alns_pool_stubs and route_auditor is not None)
@@ -539,6 +543,7 @@ def solve_cross_seed_set_partitioning(
     for driver in request.drivers:
         drivers_by_day[driver.service_day_index].append(driver)
 
+    cutoff = completion_days * 86_400 if completion_days is not None else None
     pool_by_sig: Dict[Tuple, _PoolRouteEntry] = {}
     for plan in complete_plans:
         for route in plan.routes:
@@ -551,6 +556,7 @@ def solve_cross_seed_set_partitioning(
                 has_daily_resource_slots=has_daily_resource_slots,
                 drivers_by_day=drivers_by_day,
                 pool_by_sig=pool_by_sig,
+                completion_cutoff=cutoff,
             )
     for route in extra_routes:
         _ingest_pool_route(
@@ -562,6 +568,7 @@ def solve_cross_seed_set_partitioning(
             has_daily_resource_slots=has_daily_resource_slots,
             drivers_by_day=drivers_by_day,
             pool_by_sig=pool_by_sig,
+            completion_cutoff=cutoff,
         )
     if use_stubs:
         for route in alns_pool_stubs:
@@ -575,6 +582,7 @@ def solve_cross_seed_set_partitioning(
                 drivers_by_day=drivers_by_day,
                 pool_by_sig=pool_by_sig,
                 allow_unaudited_stub=True,
+                completion_cutoff=cutoff,
             )
 
     pool_entries: List[_PoolRouteEntry] = list(pool_by_sig.values())
@@ -795,6 +803,9 @@ def solve_cross_seed_set_partitioning(
 
         if any(r.spatial_validation is None or not r.spatial_validation.is_valid for r in selected_routes):
             return None
+        if cutoff is not None and any(r.end_time_sec > cutoff for r in selected_routes):
+            model.Add(sum(x[idx] for idx in selected_pos) <= len(selected_pos) - 1)
+            continue
 
         if not _physical_vehicle_overlap_free(
             selected_routes,

@@ -103,7 +103,7 @@ export class MapboxService {
     ? new ValhallaRouting(process.env.VALHALLA_URL.trim())
     : undefined;
 
-  get routingSource() {
+  get routingSource(): { provider: 'VALHALLA' | 'MAPBOX'; profile: string } {
     return this.valhalla
       ? { provider: 'VALHALLA', profile: this.valhalla.profile }
       : { provider: 'MAPBOX', profile: 'mapbox/driving' };
@@ -699,6 +699,20 @@ export class MapboxService {
         `Mapbox Matrix không khả dụng: ${error.response?.data?.message || error.message}`,
       );
     }
+  }
+
+  async extendRoadMatrix(
+    baseCoordinates: [number, number][],
+    extraCoordinates: [number, number][],
+    base: RoadMatrixResult,
+    options?: MapboxRequestOptions,
+  ): Promise<RoadMatrixResult> {
+    if (options?.signal?.aborted) throw createAbortError();
+    if (!extraCoordinates.length) return base;
+    const coordinates = [...baseCoordinates, ...extraCoordinates];
+    if (!this.valhalla) return this.getRoadMatrix(coordinates, options);
+    this.assertCoordinates(extraCoordinates);
+    return this.valhalla.matrix(coordinates, options?.signal, base);
   }
 
   private assertCoordinates(coordinates: [number, number][]) {

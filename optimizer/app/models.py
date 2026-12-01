@@ -1,7 +1,10 @@
 from math import isfinite
 from typing import Annotated, Dict, List, Literal, Optional, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_serializer, model_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, InstanceOf, PrivateAttr, field_serializer,
+    model_serializer, model_validator,
+)
 
 
 class StrictContractModel(BaseModel):
@@ -184,6 +187,7 @@ class CostPolicy(StrictContractModel):
     enforce_weight_balance: bool = False
     max_lateral_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
     max_longitudinal_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
+    enable_relay_transfers: bool = True
 
     @model_validator(mode="after")
     def validate_late_delivery_penalty(self):
@@ -320,6 +324,7 @@ class DemoStackingPolicy(StrictContractModel):
     enforce_weight_balance: bool = False
     max_lateral_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
     max_longitudinal_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
+    enable_relay_transfers: bool = True
 
     @model_serializer(mode="wrap")
     def _serialize_preserving_legacy_shape(self, handler):
@@ -454,11 +459,59 @@ class OptimizationRequest(StrictContractModel):
     duration_matrix_seconds: List[List[float]]
 
 
+class RelayHubOption(StrictContractModel):
+    id: str
+    name: str
+    latitude: float
+    longitude: float
+    matrix_index: Optional[int] = Field(default=None, ge=0)
+    docking_time_sec: int = Field(default=0, ge=0)
+    handling_sec_per_ton: float = Field(default=0.0, ge=0)
+    handling_sec_per_package: float = Field(default=0.0, ge=0)
+    max_vehicle_payload_kg: Optional[float] = Field(default=None, gt=0)
+    max_vehicle_length_cm: Optional[float] = Field(default=None, gt=0)
+    has_forklift: bool = False
+    operating_windows: List[WarehouseOperatingWindow] = Field(default_factory=list)
+
+
+class _IndexedRoadRow(Sequence[float]):
+    def __init__(self, values: List[float], indexes: tuple[int, ...]):
+        self._values = values
+        self._indexes = indexes
+
+    def __len__(self) -> int:
+        return len(self._indexes)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self._values[i] for i in self._indexes[index]]
+        return self._values[self._indexes[index]]
+
+
+class IndexedRoadMatrix(Sequence[Sequence[float]]):
+    """Keep provider cells once while exposing the solver's logical node order."""
+
+    def __init__(self, coordinate_values: List[List[float]], indexes: tuple[int, ...]):
+        self.coordinate_values = coordinate_values
+        rows = [_IndexedRoadRow(values, indexes) for values in coordinate_values]
+        self._rows = [rows[index] for index in indexes]
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def __getitem__(self, index):
+        return self._rows[index]
+
+
+RoadMatrix = List[List[float]] | InstanceOf[IndexedRoadMatrix]
+
+
 class FleetOptimizationRequest(StrictContractModel):
     job_id: str
     vehicles: List[FleetVehicle] = Field(min_length=1)
     drivers: List[DriverOption] = Field(min_length=1)
     orders: List[OrderPair] = Field(min_length=1)
+    relay_hubs: List[RelayHubOption] = Field(default_factory=list)
     demo_stacking: Optional[DemoStackingPolicy] = Field(
         default_factory=default_stacking_policy
     )
@@ -477,9 +530,38 @@ class FleetOptimizationRequest(StrictContractModel):
     early_stop_patience: int = Field(default=0, ge=0, le=1000)
     hybrid_seed_count: int = Field(default=0, ge=0, le=20)
     calendar_work_minutes_by_day: Dict[int, Annotated[float, Field(ge=0, le=1440)]] = Field(default_factory=dict)
-    distance_matrix_meters: List[List[float]]
-    duration_matrix_seconds: List[List[float]]
-    toll_matrix_vnd: Optional[List[List[float]]] = None
+    distance_matrix_meters: RoadMatrix
+    duration_matrix_seconds: RoadMatrix
+    toll_matrix_vnd: Optional[RoadMatrix] = None
+    matrix_node_indexes: Optional[tuple[Annotated[int, Field(strict=True, ge=0)], ...]] = None
+
+    @field_serializer("distance_matrix_meters", "duration_matrix_seconds", "toll_matrix_vnd")
+    def _serialize_matrix(self, matrix: Optional[RoadMatrix]) -> Optional[List[List[float]]]:
+        return matrix.coordinate_values if isinstance(matrix, IndexedRoadMatrix) else matrix
+
+    def matrix_payload_for_nodes(self, nodes: Sequence[int]) -> Dict[str, object]:
+        """Select or repeat logical nodes, preserving compact storage when present."""
+        matrices = {
+            "distance_matrix_meters": self.distance_matrix_meters,
+            "duration_matrix_seconds": self.duration_matrix_seconds,
+            "toll_matrix_vnd": self.toll_matrix_vnd,
+        }
+        mapping = self.matrix_node_indexes
+        if mapping is None:
+            return {
+                name: [[matrix[r][c] for c in nodes] for r in nodes] if matrix is not None else None
+                for name, matrix in matrices.items()
+            }
+        coordinates = [mapping[node] for node in nodes]
+        index_by_coordinate = {coordinate: i for i, coordinate in enumerate(dict.fromkeys(coordinates))}
+        return {
+            "matrix_node_indexes": tuple(index_by_coordinate[coordinate] for coordinate in coordinates),
+            **{
+                name: [[values[r][c] for c in index_by_coordinate] for r in index_by_coordinate]
+                if (values := self._serialize_matrix(matrix)) is not None else None
+                for name, matrix in matrices.items()
+            },
+        }
 
     @model_validator(mode="after")
     def validate_matrix_shape(self):
@@ -522,27 +604,50 @@ class FleetOptimizationRequest(StrictContractModel):
                 extra_end_keys.append(key)
 
         expected_with_extra = expected + len(extra_end_keys)
-        allowed_sizes = {expected}
+        max_hub_index = max(
+            (hub.matrix_index for hub in self.relay_hubs if hub.matrix_index is not None),
+            default=-1,
+        )
+        min_matrix_for_hubs = max_hub_index + 1 if max_hub_index >= 0 else 0
+        allowed_sizes = {max(expected, min_matrix_for_hubs)}
         if extra_end_keys:
-            allowed_sizes = {expected_with_extra}
+            allowed_sizes = {max(expected_with_extra, min_matrix_for_hubs)}
         elif any(v.end_depot is not None for v in self.vehicles):
-            allowed_sizes = {expected, expected_with_extra}
+            allowed_sizes = {
+                max(expected, min_matrix_for_hubs),
+                max(expected_with_extra, min_matrix_for_hubs),
+            }
 
-        matrices_to_validate: List[tuple[str, List[List[float]]]] = [
+        matrices_to_validate: List[tuple[str, RoadMatrix]] = [
             ("distance_matrix_meters", self.distance_matrix_meters),
             ("duration_matrix_seconds", self.duration_matrix_seconds),
         ]
         if self.toll_matrix_vnd is not None:
             matrices_to_validate.append(("toll_matrix_vnd", self.toll_matrix_vnd))
 
+        mapping = self.matrix_node_indexes
+        coordinate_count = len(self._serialize_matrix(self.distance_matrix_meters) or [])
+        if mapping is not None and (
+            len(mapping) not in allowed_sizes or set(mapping) != set(range(coordinate_count))
+        ):
+            raise ValueError("matrix_node_indexes must map every logical node to a valid coordinate and cover the matrix")
         for name, matrix in matrices_to_validate:
-            if len(matrix) not in allowed_sizes or any(len(row) != len(matrix) for row in matrix):
+            values = self._serialize_matrix(matrix)
+            if values is None:
+                raise ValueError(f"{name} is missing")
+            if (mapping is None and len(values) not in allowed_sizes) or any(
+                len(row) != len(values) for row in values
+            ):
                 target_size = expected_with_extra if extra_end_keys else expected
-                raise ValueError(f"{name} must be a {target_size}x{target_size} matrix")
-            if self.distance_matrix_meters and len(matrix) != len(self.distance_matrix_meters):
+                if mapping is None:
+                    raise ValueError(f"{name} must be a {target_size}x{target_size} matrix")
+                raise ValueError(f"{name} must be a square coordinate matrix")
+            if len(values) != coordinate_count:
                 raise ValueError(f"{name} must match distance_matrix_meters shape")
-            if any(not isfinite(value) or value < 0 for row in matrix for value in row):
+            if any(not isfinite(value) or value < 0 for row in values for value in row):
                 raise ValueError(f"{name} must contain finite nonnegative values")
+            if mapping is not None:
+                setattr(self, name, IndexedRoadMatrix(values, mapping))
         for name, identifiers in (
             ("orders", [order.id for order in self.orders]),
             ("vehicles", [vehicle.id for vehicle in self.vehicles]),
@@ -575,6 +680,11 @@ class ScheduledStop(StrictContractModel):
     items_loaded: List[str] = Field(default_factory=list)
     items_unloaded: List[str] = Field(default_factory=list)
     current_weight_kg: float = 0.0
+    relay_order_id: Optional[str] = None
+    relay_leg_index: Optional[int] = Field(default=None, ge=1)
+    relay_total_legs: Optional[int] = Field(default=None, ge=1)
+    relay_hub_location_id: Optional[str] = None
+    relay_hub_name: Optional[str] = None
 
 
 class RouteCostBreakdown(StrictContractModel):
@@ -678,12 +788,28 @@ class PlanningObjectiveBreakdown(StrictContractModel):
     delivery_visit_count: int = Field(default=0, ge=0)
 
 
+class RelayTransferRecord(StrictContractModel):
+    order_id: str
+    hub_location_id: str
+    hub_name: str
+    leg_index: int = Field(ge=1)
+    total_legs: int = Field(ge=2)
+    inbound_route_id: str
+    inbound_stop_sequence: int = Field(ge=1)
+    outbound_route_id: str
+    outbound_stop_sequence: int = Field(ge=1)
+    inbound_arrival_sec: int = Field(ge=0)
+    handoff_ready_sec: int = Field(ge=0)
+    outbound_departure_sec: int = Field(ge=0)
+
+
 class FleetOptimizationResponse(StrictContractModel):
     package_contract_version: Literal["1"] = "1"
     job_id: str
     status: Literal["SUCCESS", "PARTIAL", "INFEASIBLE", "TIMEOUT", "ERROR"]
     routes: List[OptimizedRoute] = Field(default_factory=list)
     unassigned_orders: List[UnassignedOrder] = Field(default_factory=list)
+    relay_transfers: List[RelayTransferRecord] = Field(default_factory=list)
     total_distance_km: float = 0.0
     total_duration_minutes: float = 0.0
     total_cost_vnd: int = 0

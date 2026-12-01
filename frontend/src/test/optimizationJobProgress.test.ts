@@ -17,6 +17,8 @@ describe('optimization job progress view', () => {
           physicalVehicleCount: 3,
           driverCount: 4,
           serviceSlotCount: 21,
+          searchBudgetSeconds: 420,
+          maxSolverSeconds: 600,
         },
       },
     });
@@ -26,6 +28,15 @@ describe('optimization job progress view', () => {
     expect(view.message).toContain('16 đơn');
     expect(view.message).toContain('297 kiện');
     expect(view.message).toContain('21 khung xe-ngày');
+    expect(view.message).toContain('Tìm kiếm 420 giây, trần 600 giây');
+  });
+
+  it('uses the routing provider reported for a matrix job', () => {
+    const view = buildOptimizationProgressView({
+      status: 'RUNNING',
+      progress: { stage: 'BUILDING_MATRIX', updatedAt: null, details: { routingProvider: 'VALHALLA' } },
+    });
+    expect(view.message).toContain('Valhalla');
   });
 
   it('does not pretend a queued or retrying job is already solving', () => {

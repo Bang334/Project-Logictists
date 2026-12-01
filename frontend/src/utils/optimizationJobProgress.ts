@@ -63,24 +63,31 @@ export const buildOptimizationProgressView = ({
 
   const details = progress?.details ?? {};
   const metrics = metricSummary(details);
+  const provider = details.routingProvider === 'VALHALLA' ? 'Valhalla'
+    : details.routingProvider === 'MAPBOX' ? 'Mapbox' : 'dịch vụ tính đường';
+  const budget = details.maxSolverSeconds === undefined ? '' : (
+    details.searchBudgetSeconds === undefined
+      ? ` Ngân sách tự động, trần ${details.maxSolverSeconds} giây.`
+      : ` Tìm kiếm ${details.searchBudgetSeconds} giây, trần ${details.maxSolverSeconds} giây.`
+  );
   switch (progress?.stage) {
     case 'BUILDING_MATRIX':
       return {
         currentStep: 1,
         title: 'Đang dựng ma trận đường bộ',
-        message: `${metrics || 'Dữ liệu đầu vào đã sẵn sàng'} · đang lấy quãng đường và thời gian thực tế từ Mapbox.`,
+        message: `${metrics || 'Dữ liệu đầu vào đã sẵn sàng'} · đang lấy quãng đường và thời gian từ ${provider}.`,
       };
     case 'SEARCHING_SOLUTIONS':
       return {
         currentStep: 2,
         title: 'Đang tìm và so sánh phương án',
-        message: `${metrics || 'Snapshot đã được khóa'} · Hybrid ALNS đang đánh giá các cách ghép chuyến và thứ tự lấy–giao.`,
+        message: `${metrics || 'Snapshot đã được khóa'} · đang đánh giá cách chia ca, ghép chuyến và thứ tự lấy–giao.${budget}`,
       };
     case 'BUILDING_ROUTE_GEOMETRY':
       return {
         currentStep: 3,
         title: 'Đang hoàn thiện lộ trình ứng viên',
-        message: `${details.candidateCount ?? 0} phương án đã qua solver · đang dựng đường đi Mapbox cho từng tuyến.`,
+        message: `${details.candidateCount ?? 0} phương án đã qua solver · đang dựng đường đi từ ${provider} cho từng tuyến.`,
       };
     case 'SAVING_RESULTS':
       return {

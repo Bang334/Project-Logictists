@@ -25,6 +25,7 @@ import {
 import {
   isOptimizationAbortError,
   OptimizationJobControlService,
+  OptimizerCompatibilityException,
 } from './optimization-job-control.service';
 import { extractCandidateCostBreakdown } from './optimizer-contract';
 import { writeCandidateToRedis } from './optimization-result-store';
@@ -161,6 +162,7 @@ export class OptimizationProcessor extends WorkerHost {
       idempotencyKey: optimizationJob.id,
       branchId: optimizationJob.branchId,
       ...(request.companyWide === true ? { companyWide: true } : {}),
+      ...(request.enableRelayTransfers === false ? { enableRelayTransfers: false } : {}),
       ...(typeof request.scheduleMode === 'string'
         ? { scheduleMode: request.scheduleMode as RunAutomaticOptimizationDto['scheduleMode'] }
         : {}),
@@ -402,7 +404,8 @@ export class OptimizationProcessor extends WorkerHost {
         await this.finalizeCancellation(optimizationJob.id, eventScope)) return;
       const isHttpTimeout = error instanceof GatewayTimeoutException;
       const isNonRetryable = isHttpTimeout || error instanceof BadRequestException
-        || error instanceof MapboxMatrixRateLimitException;
+        || error instanceof MapboxMatrixRateLimitException
+        || error instanceof OptimizerCompatibilityException;
       const finalAttempt =
         isNonRetryable || job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
       const status = isHttpTimeout
@@ -465,6 +468,7 @@ export class OptimizationProcessor extends WorkerHost {
   }
 
   private errorCode(error: unknown) {
+    if (error instanceof OptimizerCompatibilityException) return 'OPTIMIZER_VERSION_MISMATCH';
     if (error instanceof Prisma.PrismaClientKnownRequestError) return error.code;
     if (error instanceof GatewayTimeoutException) {
       return 'OPTIMIZER_HTTP_TIMEOUT';

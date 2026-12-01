@@ -2819,3 +2819,16 @@ body {
   border-color: #e2e8f0 !important;
   color: #475569 !important;
 }
+
+/* Đảm bảo popup Select / Picker / Dropdown luôn có nền trắng đặc, không bị trong suốt đè chữ */
+.ant-select-dropdown,
+.ant-picker-dropdown .ant-picker-panel-container,
+.ant-dropdown .ant-dropdown-menu {
+  background-color: #ffffff !important;
+  opacity: 1 !important;
+}
+
+.ant-select-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  background-color: #eff6ff !important;
+  color: #1e40af !important;
+}

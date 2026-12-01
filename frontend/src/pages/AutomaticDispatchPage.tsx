@@ -98,6 +98,7 @@ import {
   saveLastSelectedBranch,
 } from '../utils/autoDispatchStorage';
 import { buildDriverSchedule } from '../utils/driverSchedule';
+import { summarizeDriverActivity } from '../utils/dispatchDriverActivity';
 import { formatDecimal } from '../utils/format';
 
 const { Text, Title, Paragraph } = Typography;
@@ -142,6 +143,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   const [applying, setApplying] = useState(false);
   const [appliedTripCount, setAppliedTripCount] = useState<number | null>(null);
   const [selectedVehicleForMap, setSelectedVehicleForMap] = useState<string | 'ALL'>('ALL');
+  const [expandedRouteKeys, setExpandedRouteKeys] = useState<string[]>([]);
+  const [timelineDayFilter, setTimelineDayFilter] = useState<Record<string, number | 'ALL'>>({});
+  const [enableRelayTransfers, setEnableRelayTransfers] = useState<boolean>(true);
   const [enableSim, setEnableSim] = useState<boolean>(false);
   const simulationControlsRef = useRef<MapSimulationControls>(null);
   const [mapPlaying, setMapPlaying] = useState(false);
@@ -532,6 +536,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         idempotencyKey:
           optimizationIdempotencyKeyRef.current ?? crypto.randomUUID(),
         ...(companyWide ? { companyWide: true } : { branchId: selectedBranchId }),
+        enableRelayTransfers,
         scheduleMode: 'CURRENT_TIME',
         customStartTime: effectiveStart.toISOString(),
       };
@@ -738,6 +743,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     total_duration_minutes: directMetric.total_duration_minutes,
     diagnostics: [],
   } : optimizerResult, [showingDirect, optimizerResult, directMetric, directRoutes]);
+  const driverActivity = useMemo(
+    () => summarizeDriverActivity(result?.routes ?? []),
+    [result],
+  );
   const directCandidate: OptimizationCandidateSummaryUI | undefined = directMetric && directRoutes?.length ? {
     candidateNumber: DIRECT_COMPARISON,
     searchStrategy: 'Chuyến đơn lẻ',
@@ -955,6 +964,25 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   }, [result]);
 
   const currentActiveRoute = selectedRouteInfo;
+
+  useEffect(() => {
+    const routes = result?.routes ?? [];
+    if (routes.length === 0) {
+      setExpandedRouteKeys([]);
+      return;
+    }
+    if (selectedVehicleForMap !== 'ALL') {
+      const matched = routes.find((route) => getRouteKey(route) === selectedVehicleForMap);
+      if (matched) {
+        setExpandedRouteKeys([getRouteKey(matched)]);
+        return;
+      }
+    }
+    setExpandedRouteKeys((prev) => {
+      const validPrev = prev.filter((key) => routes.some((route) => getRouteKey(route) === key));
+      return validPrev.length > 0 ? validPrev : [getRouteKey(routes[0])];
+    });
+  }, [result, selectedVehicleForMap]);
 
   const resolveDepot = useCallback((route: OptimizedRouteUI) => {
     if (route.depot) return route.depot;
@@ -1407,6 +1435,36 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     const isThisRouteActive = currentActiveRoute ? getRouteKey(currentActiveRoute) === routeKey : false;
     const schedule = buildDriverSchedule(route);
     const currentViewMode = routeViewMode[routeKey] || 'TIMELINE';
+    const baseEpoch = optimization?.planningEpochIso ? dayjs(optimization.planningEpochIso) : dayjs();
+    const epochDayStart = baseEpoch.startOf('day');
+    const getCalendarDayIndex = (sec: number) =>
+      Math.max(0, baseEpoch.add(sec, 'second').startOf('day').diff(epochDayStart, 'day'));
+    const formatEpochDate = (sec: number) => baseEpoch.add(sec, 'second').format('DD/MM');
+    const formatEpochDateFull = (sec: number) => baseEpoch.add(sec, 'second').format('DD/MM/YYYY');
+    const formatEpochClock = (sec: number) => baseEpoch.add(sec, 'second').format('HH:mm');
+
+    const dayBucketsMap = new Map<number, { dayIdx: number; dateLabel: string; fullDateLabel: string; stopCount: number }>();
+    for (const item of schedule.items) {
+      const dayIdx = getCalendarDayIndex(item.startTimeSec);
+      const existing = dayBucketsMap.get(dayIdx);
+      if (existing) {
+        if (item.stopIndex !== undefined) existing.stopCount += 1;
+      } else {
+        dayBucketsMap.set(dayIdx, {
+          dayIdx,
+          dateLabel: formatEpochDate(item.startTimeSec),
+          fullDateLabel: formatEpochDateFull(item.startTimeSec),
+          stopCount: item.stopIndex !== undefined ? 1 : 0,
+        });
+      }
+    }
+    const dayBuckets = Array.from(dayBucketsMap.values()).sort((a, b) => a.dayIdx - b.dayIdx);
+    const isMultiDay = dayBuckets.length > 1;
+    const activeDayFilter = timelineDayFilter[routeKey] ?? 'ALL';
+    const visibleScheduleItems =
+      activeDayFilter === 'ALL'
+        ? schedule.items
+        : schedule.items.filter((item) => getCalendarDayIndex(item.startTimeSec) === activeDayFilter);
 
     return (
       <Row gutter={[16, 16]}>
@@ -1589,8 +1647,15 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               >
                 <div style={{ fontSize: 11, color: '#64748b' }}>Thời gian</div>
                 <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a', marginTop: 2 }}>
-                  {formatDecimal(route.total_duration_minutes)} phút
+                  {route.total_duration_minutes >= 120
+                    ? `${(route.total_duration_minutes / 60).toFixed(1)} giờ`
+                    : `${formatDecimal(route.total_duration_minutes)} phút`}
                 </div>
+                {route.total_duration_minutes >= 120 && (
+                  <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                    {Math.round(route.total_duration_minutes).toLocaleString('vi-VN')} phút
+                  </div>
+                )}
               </div>
               <div
                 style={{
@@ -1683,7 +1748,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   <div>
                     <span style={{ color: '#475569' }}>Lương & thù lao tài xế:</span>
                     <div style={{ fontSize: 11, color: '#94a3b8' }}>
-                      Chuyến: {currency.format(route.cost?.driver_trip_pay_vnd || 0)} · Cố định: {currency.format(route.cost?.driver_fixed_salary_allocation_vnd || 0)}
+                      Lương phụ (chuyến/km): {currency.format(route.cost?.driver_trip_pay_vnd || 0)} · Lương cứng: {currency.format(route.cost?.driver_fixed_salary_allocation_vnd || 0)}
                     </div>
                   </div>
                   <strong style={{ color: '#1e293b' }}>
@@ -1693,6 +1758,30 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                     )}
                   </strong>
                 </div>
+
+                {(route.cost?.overnight_allowance_vnd || 0) > 0 && (
+                  <>
+                    <div style={{ height: 1, background: '#f1f5f9' }} />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ color: '#475569' }}>Phụ cấp qua đêm tài xế:</span>
+                      <strong style={{ color: '#b45309' }}>
+                        {currency.format(route.cost?.overnight_allowance_vnd || 0)}
+                      </strong>
+                    </div>
+                  </>
+                )}
+
+                {(route.cost?.toll_cost_vnd || 0) > 0 && (
+                  <>
+                    <div style={{ height: 1, background: '#f1f5f9' }} />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ color: '#475569' }}>Phí cầu đường / trạm BOT:</span>
+                      <strong style={{ color: '#1e293b' }}>
+                        {currency.format(route.cost?.toll_cost_vnd || 0)}
+                      </strong>
+                    </div>
+                  </>
+                )}
 
                 <div style={{ height: 1, background: '#f1f5f9' }} />
 
@@ -1772,7 +1861,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 <Col span={12}>
                   <span style={{ color: '#64748b' }}>Ca làm việc:</span>
                   <div>
-                    <b>{schedule.startTime} — {schedule.endTime}</b> ({schedule.totalWorkDuration})
+                    <b>
+                      {isMultiDay
+                        ? `${formatEpochDate(route.start_time_sec)} ${formatEpochClock(route.start_time_sec)} — ${formatEpochDate(route.end_time_sec)} ${formatEpochClock(route.end_time_sec)}`
+                        : `${schedule.startTime} — ${schedule.endTime}`}
+                    </b>{' '}
+                    ({schedule.totalWorkDuration})
                   </div>
                 </Col>
                 <Col span={12}>
@@ -1805,7 +1899,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 {currentViewMode === 'TIMELINE' ? 'Lịch Trình Chi Tiết Của Tài Xế (Timeline):' : `Lộ Trình Dừng Đỗ (${route.stops.length} điểm):`}
               </strong>
               <div style={{ fontSize: 11, color: '#64748b' }}>
-                Bấm vào bất kỳ mốc nào để đồng bộ ngay lên sơ đồ xe 2D & bản đồ phía trên
+                Bấm vào bất kỳ mốc nào để đồng bộ ngay lên sơ đồ xếp hàng 3D & bản đồ phía trên
               </div>
             </div>
             <Segmented
@@ -1819,108 +1913,196 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             />
           </div>
 
+          {currentViewMode === 'TIMELINE' && isMultiDay && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+              <Button
+                size="small"
+                type={activeDayFilter === 'ALL' ? 'primary' : 'default'}
+                onClick={() => setTimelineDayFilter((prev) => ({ ...prev, [routeKey]: 'ALL' }))}
+              >
+                Tất cả ({dayBuckets.length} ngày)
+              </Button>
+              {dayBuckets.map((bucket) => (
+                <Button
+                  key={bucket.dayIdx}
+                  size="small"
+                  type={activeDayFilter === bucket.dayIdx ? 'primary' : 'default'}
+                  onClick={() => setTimelineDayFilter((prev) => ({ ...prev, [routeKey]: bucket.dayIdx }))}
+                >
+                  Ngày {bucket.dayIdx + 1} · {bucket.dateLabel}
+                  {bucket.stopCount > 0 ? ` (${bucket.stopCount})` : ''}
+                </Button>
+              ))}
+            </div>
+          )}
+
           {currentViewMode === 'TIMELINE' ? (
-            <div style={{ maxHeight: 420, overflowY: 'auto', paddingTop: 14, paddingBottom: 10, paddingRight: 14, paddingLeft: 4 }}>
+            <div style={{ maxHeight: 560, overflowY: 'auto', paddingTop: 14, paddingBottom: 10, paddingRight: 14, paddingLeft: 4 }}>
               <Timeline
                 className="driver-schedule-timeline"
                 mode="left"
-                items={schedule.items.map((item) => {
-                  const isStopActive = isThisRouteActive && item.stopIndex !== undefined && activeStepIndex === item.stopIndex + 1;
-                  return {
-                    label: (
-                      <div style={{ fontSize: 12, fontWeight: 600, color: '#1e40af', textAlign: 'right' }}>
-                        {item.startTimeStr}
-                        {item.durationMinutes > 0 && (
-                          <div style={{ fontSize: 11, fontWeight: 400, color: '#64748b' }}>{item.endTimeStr}</div>
-                        )}
-                      </div>
-                    ),
-                    color: item.type === 'WAIT'
-                      ? 'gold'
-                      : item.type === 'TRAVEL' || item.type === 'TRANSIT'
-                        ? 'blue'
-                        : item.type === 'DEPOT_START' || item.type === 'DEPOT_END'
-                          ? 'blue'
-                          : item.actionType === 'PICKUP'
-                            ? 'green'
-                            : 'orange',
-                    dot: item.type === 'WAIT' ? (
-                      <ClockCircleOutlined style={{ fontSize: 15, color: '#d97706' }} />
-                    ) : item.type === 'TRAVEL' ? (
-                      <CarOutlined style={{ fontSize: 15, color: '#2563eb' }} />
-                    ) : item.type === 'TRANSIT' ? (
-                      <ArrowRightOutlined style={{ fontSize: 15, color: '#64748b' }} />
-                    ) : item.type === 'DEPOT_START' || item.type === 'DEPOT_END' ? (
-                      <BankOutlined style={{ fontSize: 15, color: '#2563eb' }} />
-                    ) : item.actionType === 'PICKUP' ? (
-                      <InboxOutlined style={{ fontSize: 15, color: '#16a34a' }} />
-                    ) : (
-                      <ExportOutlined style={{ fontSize: 15, color: '#ea580c' }} />
-                    ),
-                    children: (
-                      <div
-                        onClick={() => {
-                          if (item.stopIndex !== undefined) {
-                            selectMapRoute(routeKey, item.stopIndex + 1);
-                            const targetEl = document.getElementById('floor-visualizer-section') || document.getElementById('map-card-section');
-                            targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                          }
-                        }}
-                        style={{
-                          cursor: item.stopIndex !== undefined ? 'pointer' : 'default',
-                          padding: '8px 12px',
-                          borderRadius: 6,
-                          border: isStopActive ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
-                          backgroundColor: isStopActive
-                            ? '#eff6ff'
-                            : item.type === 'WAIT'
-                              ? '#fefce8'
-                              : item.type === 'TRAVEL' || item.type === 'TRANSIT'
-                                ? '#f8fafc'
-                                : '#ffffff',
-                          marginBottom: 6,
-                          transition: 'all 0.15s ease',
-                          boxShadow: isStopActive ? '0 0 0 2px rgba(37,99,235,0.15)' : undefined,
-                        }}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                          <Space size={6} wrap>
-                            <strong style={{ fontSize: 13, color: '#0f172a' }}>{item.title}</strong>
-                            {item.orderNumber && (
-                              <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
-                                {item.orderNumber}
-                              </Tag>
-                            )}
-                            {item.deltaPackages !== undefined && (
-                              <Tag color={item.deltaPackages > 0 ? 'success' : 'volcano'} style={{ margin: 0, fontSize: 11 }}>
-                                {item.deltaPackages > 0 ? `+${item.deltaPackages}` : item.deltaPackages} kiện
-                              </Tag>
-                            )}
-                          </Space>
-                          <Tag color="default" style={{ margin: 0, fontSize: 11 }}>
-                            {item.durationMinutes === 0
-                              ? 'Mốc thời gian'
-                              : item.type === 'TRAVEL'
-                                ? `Di chuyển ${item.durationMinutes}p`
-                                : item.type === 'WAIT'
-                                  ? `Chờ ${item.durationMinutes}p`
-                                  : item.type === 'TRANSIT'
-                                    ? `Di chuyển/chờ ${item.durationMinutes}p`
-                                    : `Thao tác ${item.durationMinutes}p`}
+                items={(() => {
+                  const timelineItems: any[] = [];
+                  let lastRenderedDayIdx: number | null = null;
+                  visibleScheduleItems.forEach((item) => {
+                    const itemDayIdx = getCalendarDayIndex(item.startTimeSec);
+                    if (isMultiDay && activeDayFilter === 'ALL' && itemDayIdx !== lastRenderedDayIdx) {
+                      lastRenderedDayIdx = itemDayIdx;
+                      timelineItems.push({
+                        key: `day-divider-${routeKey}-${itemDayIdx}`,
+                        color: 'blue',
+                        dot: <ScheduleOutlined style={{ fontSize: 14, color: '#1d4ed8' }} />,
+                        label: (
+                          <Tag color="blue" style={{ margin: 0, fontWeight: 700, fontSize: 11 }}>
+                            Ngày {itemDayIdx + 1}
                           </Tag>
-                        </div>
-                        {item.address && (
-                          <div style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>
-                            <EnvironmentOutlined /> {item.address}
+                        ),
+                        children: (
+                          <div
+                            style={{
+                              padding: '5px 10px',
+                              borderRadius: 6,
+                              background: '#eff6ff',
+                              border: '1px solid #bfdbfe',
+                              fontSize: 12,
+                              fontWeight: 700,
+                              color: '#1e40af',
+                              marginBottom: 4,
+                            }}
+                          >
+                            Lịch trình Ngày {itemDayIdx + 1} · {formatEpochDateFull(item.startTimeSec)}
                           </div>
-                        )}
-                        <div style={{ fontSize: 11, color: '#64748b', marginTop: 3 }}>
-                          {item.notes}
+                        ),
+                      });
+                    }
+                    const isStopActive = isThisRouteActive && item.stopIndex !== undefined && activeStepIndex === item.stopIndex + 1;
+                    const stopMeta = item.stopIndex !== undefined ? route.stops[item.stopIndex] : undefined;
+                    const isRelayStop = Boolean(stopMeta?.relay_total_legs && stopMeta.relay_total_legs > 1);
+                    const isLongRest = item.type === 'REST' || (item.type === 'WAIT' && item.durationMinutes >= 120);
+                    timelineItems.push({
+                      key: item.id,
+                      label: (
+                        <div style={{ fontSize: 12, fontWeight: 600, color: '#1e40af', textAlign: 'right' }}>
+                          {isMultiDay && (
+                            <div style={{ fontSize: 10, fontWeight: 600, color: '#64748b' }}>
+                              {formatEpochDate(item.startTimeSec)}
+                            </div>
+                          )}
+                          {formatEpochClock(item.startTimeSec)}
+                          {item.durationMinutes > 0 && (
+                            <div style={{ fontSize: 11, fontWeight: 400, color: '#64748b' }}>
+                              {isMultiDay && getCalendarDayIndex(item.endTimeSec) !== itemDayIdx
+                                ? `${formatEpochDate(item.endTimeSec)} ${formatEpochClock(item.endTimeSec)}`
+                                : formatEpochClock(item.endTimeSec)}
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    ),
-                  };
-                })}
+                      ),
+                      color: item.type === 'WAIT' || item.type === 'REST'
+                        ? 'gold'
+                        : item.type === 'TRAVEL' || item.type === 'TRANSIT'
+                          ? 'blue'
+                          : item.type === 'DEPOT_START' || item.type === 'DEPOT_END'
+                            ? 'blue'
+                            : item.actionType === 'PICKUP'
+                              ? 'green'
+                              : 'orange',
+                      dot: item.type === 'WAIT' || item.type === 'REST' ? (
+                        <ClockCircleOutlined style={{ fontSize: 15, color: '#d97706' }} />
+                      ) : item.type === 'TRAVEL' ? (
+                        <CarOutlined style={{ fontSize: 15, color: '#2563eb' }} />
+                      ) : item.type === 'TRANSIT' ? (
+                        <ArrowRightOutlined style={{ fontSize: 15, color: '#64748b' }} />
+                      ) : item.type === 'DEPOT_START' || item.type === 'DEPOT_END' ? (
+                        <BankOutlined style={{ fontSize: 15, color: '#2563eb' }} />
+                      ) : item.actionType === 'PICKUP' ? (
+                        <InboxOutlined style={{ fontSize: 15, color: '#16a34a' }} />
+                      ) : (
+                        <ExportOutlined style={{ fontSize: 15, color: '#ea580c' }} />
+                      ),
+                      children: (
+                        <div
+                          onClick={() => {
+                            if (item.stopIndex !== undefined) {
+                              selectMapRoute(routeKey, item.stopIndex + 1);
+                              const targetEl = document.getElementById('floor-visualizer-section') || document.getElementById('map-card-section');
+                              targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }
+                          }}
+                          style={{
+                            cursor: item.stopIndex !== undefined ? 'pointer' : 'default',
+                            padding: '8px 12px',
+                            borderRadius: 6,
+                            border: isStopActive
+                              ? '1.5px solid #2563eb'
+                              : isLongRest
+                                ? '1px solid #fcd34d'
+                                : '1px solid #e2e8f0',
+                            backgroundColor: isStopActive
+                              ? '#eff6ff'
+                              : item.type === 'WAIT' || item.type === 'REST'
+                                ? '#fefce8'
+                                : item.type === 'TRAVEL' || item.type === 'TRANSIT'
+                                  ? '#f8fafc'
+                                  : '#ffffff',
+                            marginBottom: 6,
+                            transition: 'all 0.15s ease',
+                            boxShadow: isStopActive ? '0 0 0 2px rgba(37,99,235,0.15)' : undefined,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                            <Space size={6} wrap>
+                              <strong style={{ fontSize: 13, color: '#0f172a' }}>{item.title}</strong>
+                              {isRelayStop && stopMeta && (
+                                <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>
+                                  Trung chuyển chặng {stopMeta.relay_leg_index}/{stopMeta.relay_total_legs}
+                                  {stopMeta.relay_hub_name ? ` · ${stopMeta.relay_hub_name}` : ''}
+                                </Tag>
+                              )}
+                              {isLongRest && (
+                                <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
+                                  Nghỉ dài / qua đêm
+                                </Tag>
+                              )}
+                              {item.orderNumber && (
+                                <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
+                                  {item.orderNumber}
+                                </Tag>
+                              )}
+                              {item.deltaPackages !== undefined && (
+                                <Tag color={item.deltaPackages > 0 ? 'success' : 'volcano'} style={{ margin: 0, fontSize: 11 }}>
+                                  {item.deltaPackages > 0 ? `+${item.deltaPackages}` : item.deltaPackages} kiện
+                                </Tag>
+                              )}
+                            </Space>
+                            <Tag color="default" style={{ margin: 0, fontSize: 11 }}>
+                              {item.durationMinutes === 0
+                                ? 'Mốc thời gian'
+                                : item.durationMinutes >= 120
+                                  ? `${item.type === 'TRAVEL' ? 'Di chuyển' : 'Nghỉ/chờ'} ${(item.durationMinutes / 60).toFixed(1)}h`
+                                  : item.type === 'TRAVEL'
+                                    ? `Di chuyển ${item.durationMinutes}p`
+                                    : item.type === 'WAIT' || item.type === 'REST'
+                                      ? `Nghỉ/chờ ${item.durationMinutes}p`
+                                      : item.type === 'TRANSIT'
+                                        ? `Di chuyển/chờ ${item.durationMinutes}p`
+                                        : `Thao tác ${item.durationMinutes}p`}
+                            </Tag>
+                          </div>
+                          {item.address && (
+                            <div style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>
+                              <EnvironmentOutlined /> {item.address}
+                            </div>
+                          )}
+                          <div style={{ fontSize: 11, color: '#64748b', marginTop: 3 }}>
+                            {item.notes}
+                          </div>
+                        </div>
+                      ),
+                    });
+                  });
+                  return timelineItems;
+                })()}
               />
             </div>
           ) : (
@@ -2897,6 +3079,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   ? `Tối đa ${effectiveSettings.optimization.maxRoutesPerDay} chuyến/ngày`
                   : 'Không giới hạn số chuyến/ngày'}
               </Tag>
+              <Tag
+                color={enableRelayTransfers ? 'cyan' : 'default'}
+                style={{ cursor: 'pointer', userSelect: 'none' }}
+                onClick={() => setEnableRelayTransfers((prev) => !prev)}
+              >
+                Trung chuyển kho: {enableRelayTransfers ? 'Bật (tránh qua đêm)' : 'Tắt'}
+              </Tag>
             </Space>
             {onNavigate && can('settings.read') && (
               <Button
@@ -3209,6 +3398,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   style={{ marginBottom: 12 }}
                 />
               )}
+              {driverActivity.length > 0 && (
+                <Space wrap style={{ marginBottom: 12 }}>
+                  <Text strong>Cao điểm tài xế có chuyến đồng thời</Text>
+                  {driverActivity.map(({ day, peak }) => (
+                    <Tag key={day}>Ngày {day} · {peak} tài xế</Tag>
+                  ))}
+                </Space>
+              )}
               <Table
                 className="dispatch-candidate-table"
                 size="small"
@@ -3376,15 +3573,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                     {showingDirect && <Tag color="blue" style={{ margin: 0 }}>Chuyến đơn lẻ · Tuyến đường Mapbox</Tag>}
                     {optimization?.scheduleMode === 'CURRENT_TIME' ? (
                       <Tag color="cyan" icon={<ClockCircleOutlined />} style={{ margin: 0 }}>
-                        {optimization.earliestDepartureAt
-                          ? `Xuất phát sớm nhất lúc ${new Date(
-                            optimization.earliestDepartureAt,
-                          ).toLocaleString('vi-VN', {
-                            timeZone: 'Asia/Ho_Chi_Minh',
-                            dateStyle: 'short',
-                            timeStyle: 'short',
-                          })}`
-                          : 'Khởi hành từ giờ hiện tại'}
+                        Khởi hành từ giờ hiện tại
                       </Tag>
                     ) : optimization?.scheduleMode === 'NEXT_DAY' ? (
                       <Tag color="purple" icon={<ScheduleOutlined />} style={{ margin: 0 }}>
@@ -3616,6 +3805,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             </Col>
           </Row>
 
+          {result.relay_transfers && result.relay_transfers.length > 0 && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={`Phương án đã dùng ${result.relay_transfers.length} lượt trung chuyển qua kho trung gian để đổi tài xế tránh qua đêm`}
+            />
+          )}
           {result.routes.length === 0 ? (
             <Card
               style={{
@@ -3681,12 +3878,43 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             </Card>
           ) : (
             <Collapse
-              items={result.routes.map((route) => ({
-                key: getRouteKey(route),
-                label: `Ngày ${route.service_day_index + 1} · ${route.plate_number} · ${route.driver_name} (Hạng ${route.driver_license_class || 'C'}) · ${currency.format(route.cost?.total_cost_vnd || 0)}`,
-                children: <RouteDetails route={route} render={renderRoute} />,
-              }))}
-              defaultActiveKey={result.routes[0] ? [getRouteKey(result.routes[0])] : []}
+              activeKey={expandedRouteKeys}
+              onChange={(keys) => setExpandedRouteKeys(Array.isArray(keys) ? keys : [keys])}
+              items={(() => {
+                const activeKey = currentActiveRoute ? getRouteKey(currentActiveRoute) : null;
+                const orderedRoutes = activeKey
+                  ? [
+                      ...result.routes.filter((route) => getRouteKey(route) === activeKey),
+                      ...result.routes.filter((route) => getRouteKey(route) !== activeKey),
+                    ]
+                  : result.routes;
+                return orderedRoutes.map((route) => {
+                  const key = getRouteKey(route);
+                  const isActive = activeKey === key;
+                  const startDate = dayjs(optimization?.planningEpochIso).add(route.start_time_sec, 'second');
+                  const endDate = dayjs(optimization?.planningEpochIso).add(route.end_time_sec, 'second');
+                  const spanDays = Math.max(1, endDate.startOf('day').diff(startDate.startOf('day'), 'day') + 1);
+                  return {
+                    key,
+                    label: (
+                      <Space wrap size={8}>
+                        {isActive && (
+                          <Tag color={isSimulating ? 'success' : 'processing'} style={{ margin: 0, fontWeight: 700 }}>
+                            {isSimulating ? 'Đang chạy demo' : 'Đang xem trên bản đồ'}
+                          </Tag>
+                        )}
+                        <span style={{ fontWeight: isActive ? 700 : 500 }}>
+                          {spanDays > 1
+                            ? `${startDate.format('DD/MM')} → ${endDate.format('DD/MM')} (${spanDays} ngày)`
+                            : `Ngày ${route.service_day_index + 1} (${startDate.format('DD/MM')})`}{' '}
+                          · {route.plate_number} · {route.driver_name} (Hạng {route.driver_license_class || 'C'}) · {currency.format(route.cost?.total_cost_vnd || 0)}
+                        </span>
+                      </Space>
+                    ),
+                    children: <RouteDetails route={route} render={renderRoute} />,
+                  };
+                });
+              })()}
             />
           )}
 

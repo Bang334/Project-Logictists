@@ -24,6 +24,7 @@ from .interprovincial import (
     calculate_route_overnight_allowance_vnd,
     calculate_route_toll_vnd,
     is_driver_compatible_with_vehicle,
+    is_driver_eligible_for_route_end,
     is_order_compatible_with_vehicle_and_warehouses,
     resolve_vehicle_end_location,
     resolve_vehicle_end_node_index,
@@ -2635,6 +2636,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         allow_overlap: bool = False,
         orders_override: Optional[Sequence[OrderPair]] = None,
         cross_day_economy: bool = False,
+        spread_load: bool = False,
     ) -> List[str]:
         """Construct a seed; prefer active vehicles before opening unused physical trucks."""
         missing = []
@@ -2665,6 +2667,23 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             for day, day_idxs in vehicles_by_day.items()
         }
         single_order_fit_cache: Dict[Tuple[str, Tuple[Any, ...]], bool] = {}
+        route_work: Dict[int, int] = {}
+        compatible_drivers = (
+            {
+                idx: [
+                    driver for driver in self.request.drivers
+                    if is_driver_compatible_with_vehicle(driver, self.vehicles[idx])
+                ]
+                for idx in vehicle_indices
+            }
+            if spread_load else {}
+        )
+        if spread_load:
+            for idx in vehicle_indices:
+                if routes[idx]:
+                    timeline = self._schedule_stops_detailed(idx, routes[idx], apply_jit_start=False)
+                    if timeline is not None:
+                        route_work[idx] = timeline.route_end_sec - timeline.route_start_sec
 
         for position, order in enumerate(orders):
             if time.perf_counter() >= deadline:
@@ -2698,6 +2717,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     )
                 )
                 return (
+                    route_work.get(index, 0) + min_stop_dur if spread_load else 0,
                     not route,
                     0 if (route or phys_id in used_physical_vehicles) else 1,
                     min_stop_dur if route else round(min_stop_dur / 120.0) * 120.0,
@@ -2739,12 +2759,23 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         route = routes[idx]
                         if not route and route_limit is not None and routes_by_day.get(day, 0) >= route_limit:
                             continue
+                        if spread_load and not route and not self._can_activate_vehicle(routes, idx):
+                            continue
                         ok, stops = self._can_insert_order(idx, route, order, len(route), len(route) + 1, check_packing=False)
                         if not ok:
                             continue
                         if self._single_order_fits_vehicle_floor(
                             idx, order.id, stops[-2:], deadline, spatially_checked, fit_cache=single_order_fit_cache,
                         ):
+                            if spread_load:
+                                timeline = self._schedule_stops_detailed(idx, stops, apply_jit_start=False)
+                                if timeline is None or not any(
+                                    is_driver_eligible_for_route_end(driver, timeline.route_end_sec)
+                                    for driver in compatible_drivers[idx]
+                                ):
+                                    continue
+                                route_work[idx] = timeline.route_end_sec - timeline.route_start_sec
+                                stops = timeline.scheduled_stops
                             if not route:
                                 routes_by_day[day] = routes_by_day.get(day, 0) + 1
                                 used_physical_vehicles.add(self.vehicles[idx].source_vehicle_id or self.vehicles[idx].id)
@@ -3408,6 +3439,52 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 break
             best = trial
         return best
+
+    def rebalance_for_completion(
+        self, checkpoint: FleetOptimizationResponse, deadline: float,
+    ) -> Optional[FleetOptimizationResponse]:
+        """Redistribute whole orders from trips outside this request's completion span."""
+        slots = {vehicle.id: idx for idx, vehicle in enumerate(self.vehicles)}
+        routes: List[List[ScheduledStop]] = [[] for _ in self.vehicles]
+        kept_orders: Set[str] = set()
+        for route in checkpoint.routes:
+            idx = slots.get(route.route_id or route.vehicle_id)
+            if idx is None or routes[idx]:
+                continue
+            vehicle = self.vehicles[idx]
+            if (
+                route.start_time_sec < vehicle.available_start_sec
+                or route.end_time_sec > vehicle.available_end_sec
+            ):
+                continue
+            stops = [stop.model_copy(update={"order_id": stop.allocation_id or stop.order_id})
+                     for stop in route.stops]
+            orders = {stop.order_id for stop in stops if stop.stop_type == "PICKUP" and stop.order_id}
+            if not orders or not orders.issubset(self.order_by_id) or orders & kept_orders:
+                continue
+            routes[idx] = stops
+            kept_orders.update(orders)
+
+        remaining = deadline - time.perf_counter()
+        if remaining < 0.5:
+            return None
+        candidates = [idx for idx, vehicle in enumerate(self.vehicles)
+                      if self._vehicle_has_compatible_driver(vehicle)]
+        pending = [order for order in self._ordered_seed_orders() if order.id not in kept_orders]
+        missing = self._append_delivery_cycles(
+            routes, candidates, time.perf_counter() + remaining * 0.65,
+            orders_override=pending, spread_load=True,
+        )
+        if missing or time.perf_counter() >= deadline:
+            return None
+        audited = self._build_final_response(
+            routes, [], include_benchmarks=False,
+            spatial_time_budget_seconds=max(0.0, deadline - time.perf_counter()),
+            absolute_spatial_deadline=deadline,
+        )
+        if audited.status != "SUCCESS" or audited.unassigned_orders:
+            return None
+        return audited
 
     def refine_direct_span(
         self,

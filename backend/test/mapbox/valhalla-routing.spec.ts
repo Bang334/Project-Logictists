@@ -49,6 +49,29 @@ describe('Valhalla road data', () => {
     await expect(routing.matrix([[106, 10], [105, 20]])).rejects.toThrow(/0 → 1/);
   });
 
+  it('extends a matrix using only cells to or from the new coordinates', async () => {
+    const base = {
+      distancesMeters: [[0, 101], [202, 0]],
+      durationsSeconds: [[0, 11], [22, 0]],
+    };
+    const requestedBlocks: Array<[number[], number[]]> = [];
+    post.mockImplementation(async (_url, body) => {
+      const { sources, targets } = body as { sources: { lon: number }[]; targets: { lon: number }[] };
+      requestedBlocks.push([sources.map(point => point.lon), targets.map(point => point.lon)]);
+      return { data: { units: 'kilometers', sources_to_targets: {
+        distances: sources.map(source => targets.map(target => (source.lon * 10 + target.lon) / 1000)),
+        durations: sources.map(source => targets.map(target => source.lon * 10 + target.lon)),
+      } } };
+    });
+
+    const result = await routing.matrix([[1, 0], [2, 0], [3, 0]], undefined, base);
+
+    expect(requestedBlocks).toEqual([[[1, 2], [3]], [[3], [1, 2]], [[3], [3]]]);
+    expect(result.distancesMeters).toEqual([[0, 101, 13], [202, 0, 23], [31, 32, 33]]);
+    expect(result.durationsSeconds).toEqual([[0, 11, 13], [22, 0, 23], [31, 32, 33]]);
+    expect(base.distancesMeters).toEqual([[0, 101], [202, 0]]);
+  });
+
   it('fills a missing directed connection only with a verified point-to-point route', async () => {
     post.mockResolvedValueOnce({ data: { units: 'kilometers', sources_to_targets: {
       distances: [[0, null], [1, 0]], durations: [[0, null], [60, 0]],

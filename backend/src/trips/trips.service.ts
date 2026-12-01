@@ -24,6 +24,7 @@ import {
   isOptimizationAbortError,
   OptimizationCancelledError,
   OptimizationJobControlService,
+  OptimizerCompatibilityException,
   throwIfOptimizationAborted,
 } from './optimization-job-control.service';
 import { CreateTripDto } from './dto/create-trip.dto';
@@ -112,6 +113,9 @@ const ACTIVE_TRIP_STATUSES = [
 ];
 const OPTIMIZATION_PROPOSAL_TTL_MS = 30 * 60 * 1000;
 const INITIAL_PLANNING_DAYS = 7;
+// Match the eligibility thresholds in optimizer/app/relay_planner.py.
+const MIN_RELAY_DIRECT_DURATION_SEC = 9 * 3600;
+const MIN_RELAY_DIRECT_DISTANCE_M = 450_000;
 const LOCK_NAMESPACE_VEHICLE = 4101;
 const LOCK_NAMESPACE_DRIVER = 4102;
 const LOCK_NAMESPACE_ORDER = 4103;
@@ -2251,7 +2255,8 @@ export class TripsService {
         })
       : [];
     let searchDeadline: number | undefined;
-    let cachedMatrix: { key: string; matrix: RoadMatrixResult; queriedAt: Date } | undefined;
+    let cachedCoreMatrix: { key: string; matrix: RoadMatrixResult; queriedAt: Date } | undefined;
+    let cachedRelayMatrix: { key: string; matrix: RoadMatrixResult; queriedAt: Date } | undefined;
     const runHorizon = async (dayCount: number, remainingSeconds: number, useRemainingBudget = false) => {
       let serviceDays: ServiceDayWindow[];
       try {
@@ -2386,6 +2391,7 @@ export class TripsService {
             effectiveSettings?.optimization.weightBalancePenaltyVndPerPercent ?? 0,
           max_lateral_imbalance_percent: effectiveSettings?.optimization.maxLateralImbalancePercent ?? null,
           max_longitudinal_imbalance_percent: effectiveSettings?.optimization.maxLongitudinalImbalancePercent ?? null,
+          enable_relay_transfers: typeof dto !== 'object' || dto.enableRelayTransfers !== false,
           ...(drivingRestPolicy ? { driving_rest_policy: drivingRestPolicy } : {}),
         },
         planning_epoch_iso: planningEpoch.toISOString(),
@@ -2401,6 +2407,7 @@ export class TripsService {
       if (!snapshot.vehicles.length || !snapshot.drivers.length) return null;
       const vehicleCount = snapshot.vehicles.length;
       const orderCount = orders.length;
+      const routingProvider = this.mapboxService.routingSource?.provider;
       const progressDetails = {
         orderCount,
         packageCount: snapshot.orders.reduce(
@@ -2410,14 +2417,25 @@ export class TripsService {
         physicalVehicleCount: candidateVehicles.length,
         driverCount: drivers.length,
         serviceSlotCount: vehicleCount,
+        ...(routingProvider ? { routingProvider } : {}),
+        ...(snapshot.search_time_seconds !== undefined ? { searchBudgetSeconds: snapshot.search_time_seconds } : {}),
+        maxSolverSeconds: snapshot.max_time_seconds,
       };
       await reportProgress?.({
         stage: 'BUILDING_MATRIX',
         details: progressDetails,
       });
-      // Day slots at the same depot share one matrix node, including on retries.
-      const depots: [number, number][] = [];
-      const depotIndex = new Map<string, number>();
+      const coordinates: [number, number][] = [];
+      const coordinateIndexes = new Map<string, number>();
+      const addCoordinate = (longitude: number, latitude: number): number => {
+        const key = JSON.stringify([longitude, latitude]);
+        const existing = coordinateIndexes.get(key);
+        if (existing !== undefined) return existing;
+        const index = coordinates.length;
+        coordinates.push([longitude, latitude]);
+        coordinateIndexes.set(key, index);
+        return index;
+      };
       const knownLocationKeys = new Set<string>();
       const indexes = snapshot.vehicles.map(({ depot }) => {
         knownLocationKeys.add(depot.id);
@@ -2427,22 +2445,14 @@ export class TripsService {
             String((depot as { warehouse_location_id?: string }).warehouse_location_id),
           );
         }
-        const key = JSON.stringify([depot.longitude, depot.latitude]);
-        const existing = depotIndex.get(key);
-        if (existing !== undefined) return existing;
-        const index = depots.length;
-        depots.push([depot.longitude, depot.latitude]);
-        depotIndex.set(key, index);
-        return index;
+        return addCoordinate(depot.longitude, depot.latitude);
       });
-      const coordinates = [...depots];
       for (const order of snapshot.orders) {
         for (const point of [order.pickup_location, order.delivery_location]) {
           knownLocationKeys.add(point.id);
           if (point.source_location_id) knownLocationKeys.add(point.source_location_id);
           if (point.warehouse_location_id) knownLocationKeys.add(point.warehouse_location_id);
-          indexes.push(coordinates.length);
-          coordinates.push([point.longitude, point.latitude]);
+          indexes.push(addCoordinate(point.longitude, point.latitude));
         }
       }
       const knownRoundedCoords = new Set(
@@ -2466,22 +2476,87 @@ export class TripsService {
           extraEndKeys.add(endKey);
           knownLocationKeys.add(endKey);
           knownRoundedCoords.add(coordKey);
-          indexes.push(coordinates.length);
-          coordinates.push([endDepot.longitude, endDepot.latitude]);
+          indexes.push(addCoordinate(endDepot.longitude, endDepot.latitude));
         }
       }
-      const key = JSON.stringify(coordinates);
-      if (cachedMatrix?.key !== key) {
+      const coreKey = JSON.stringify(coordinates);
+      const coreCoordinateCount = coordinates.length;
+      const matrixOptions = signal ? { signal } : undefined;
+      if (cachedCoreMatrix?.key !== coreKey) {
         throwIfOptimizationAborted(signal);
-        const matrix = signal
-          ? await this.mapboxService.getRoadMatrix(coordinates, { signal })
-          : await this.mapboxService.getRoadMatrix(coordinates);
-        cachedMatrix = { key, matrix, queriedAt: new Date() };
+        const matrix = await this.mapboxService.getRoadMatrix(coordinates.slice(), matrixOptions);
+        cachedCoreMatrix = { key: coreKey, matrix, queriedAt: new Date() };
       }
-      const { matrix, queriedAt: matrixQueriedAt } = cachedMatrix;
-      const expand = (values: number[][]) => indexes.map(i => indexes.map(j => values[i][j]));
-      const fullDistances = expand(matrix.distancesMeters);
-      const fullDurations = expand(matrix.durationsSeconds);
+      const coreMatrix = cachedCoreMatrix.matrix;
+      const needsRelayMatrix = snapshot.policy.enable_relay_transfers && activeWarehouses.length > 0 &&
+        snapshot.orders.some((_, orderIndex) => {
+          const pickup = indexes[vehicleCount + orderIndex * 2];
+          const delivery = indexes[vehicleCount + orderIndex * 2 + 1];
+          return coreMatrix.durationsSeconds[pickup][delivery] >= MIN_RELAY_DIRECT_DURATION_SEC ||
+            coreMatrix.distancesMeters[pickup][delivery] >= MIN_RELAY_DIRECT_DISTANCE_M;
+        });
+      const coordKeyToMatrixIndex = new Map<string, number>();
+      indexes.forEach((coordIdx, matrixIdx) => {
+        const pair = coordinates[coordIdx];
+        if (pair) {
+          coordKeyToMatrixIndex.set(`${pair[1].toFixed(6)}:${pair[0].toFixed(6)}`, matrixIdx);
+        }
+      });
+      const relayHubsPayload = (() => {
+        if (!needsRelayMatrix) return [];
+        const selectedByProvince = new Map<string, (typeof activeWarehouses)[number]>();
+        for (const wh of activeWarehouses) {
+          const coordKey = `${wh.latitude.toFixed(6)}:${wh.longitude.toFixed(6)}`;
+          const provKey = wh.provinceCode || coordKey;
+          // Prefer hubs already in the order/depot matrix, or one hub per province.
+          if (coordKeyToMatrixIndex.has(coordKey) || !selectedByProvince.has(provKey)) {
+            if (!selectedByProvince.has(provKey) || coordKeyToMatrixIndex.has(coordKey)) {
+              selectedByProvince.set(provKey, wh);
+            }
+          }
+        }
+        return Array.from(selectedByProvince.values())
+          .slice(0, 40)
+          .map((wh) => {
+            const coordKey = `${wh.latitude.toFixed(6)}:${wh.longitude.toFixed(6)}`;
+            let matrixIdx = coordKeyToMatrixIndex.get(coordKey);
+            if (matrixIdx === undefined) {
+              indexes.push(addCoordinate(wh.longitude, wh.latitude));
+              matrixIdx = indexes.length - 1;
+              coordKeyToMatrixIndex.set(coordKey, matrixIdx);
+            }
+            return {
+              id: wh.id,
+              name: (wh as { name?: string }).name ?? wh.id,
+              latitude: wh.latitude,
+              longitude: wh.longitude,
+              matrix_index: matrixIdx,
+              docking_time_sec: wh.dockingTimeSec ?? 0,
+              handling_sec_per_ton: wh.handlingSecPerTon ?? 0,
+              handling_sec_per_package: wh.handlingSecPerPackage ?? 0,
+              max_vehicle_payload_kg: wh.maxVehiclePayloadKg ?? null,
+              max_vehicle_length_cm: wh.maxVehicleLengthCm ?? null,
+              has_forklift: Boolean(wh.hasForklift),
+              operating_windows: [],
+            };
+          });
+      })();
+      let selectedMatrix = cachedCoreMatrix;
+      if (coordinates.length > coreCoordinateCount) {
+        throwIfOptimizationAborted(signal);
+        const key = JSON.stringify([coreCoordinateCount, coordinates]);
+        if (cachedRelayMatrix?.key !== key) {
+          const matrix = await this.mapboxService.extendRoadMatrix(
+            coordinates.slice(0, coreCoordinateCount),
+            coordinates.slice(coreCoordinateCount),
+            coreMatrix,
+            matrixOptions,
+          );
+          cachedRelayMatrix = { key, matrix, queriedAt: new Date() };
+        }
+        selectedMatrix = cachedRelayMatrix;
+      }
+      const { matrix, queriedAt: matrixQueriedAt } = selectedMatrix;
 
       const payload = {
         job_id: persistedJobId ?? `request-${randomUUID()}`,
@@ -2489,6 +2564,7 @@ export class TripsService {
         drivers: snapshot.drivers,
         calendar_work_minutes_by_day: snapshot.calendar_work_minutes_by_day,
         orders: snapshot.orders,
+        ...(relayHubsPayload.length > 0 ? { relay_hubs: relayHubsPayload } : {}),
         policy: snapshot.policy,
         demo_stacking: demoStacking,
         max_time_seconds: snapshot.max_time_seconds,
@@ -2497,8 +2573,9 @@ export class TripsService {
         ...(snapshot.search_time_seconds !== undefined
           ? { search_time_seconds: snapshot.search_time_seconds }
           : {}),
-        distance_matrix_meters: fullDistances,
-        duration_matrix_seconds: fullDurations,
+        distance_matrix_meters: matrix.distancesMeters,
+        duration_matrix_seconds: matrix.durationsSeconds,
+        ...(indexes.length === coordinates.length ? {} : { matrix_node_indexes: indexes }),
       };
 
       if (persistedJobId) {
@@ -2557,16 +2634,14 @@ export class TripsService {
               ]),
             ],
           },
-          // Strip redundant expanded NxN matrices (~20-40 MB on company-wide horizons)
-          // before persisting snapshot to Postgres so remote DB writes never burn
-          // search time or trigger HTTP timeouts.
+          // Keep matrix metadata in PostgreSQL without persisting the cell values.
           optimizerPayload: {
             ...payload,
             distance_matrix_meters: undefined,
             duration_matrix_seconds: undefined,
             matrixSummary: {
               uniqueCoordinateCount: matrix.distancesMeters.length,
-              expandedNodeCount: fullDistances.length,
+              expandedNodeCount: indexes.length,
             },
           },
         };
@@ -2601,7 +2676,7 @@ export class TripsService {
                 snapshot.max_time_seconds,
                 snapshot.search_time_seconds ?? budgetPlan.estimatedSolverSeconds,
               ) +
-                (orders.length >= 50 ? 180 : 90)) *
+                (orders.length >= 50 ? 240 : 120)) *
                 1000,
             ),
             ...(signal ? { signal } : {}),
@@ -2612,18 +2687,20 @@ export class TripsService {
           return { timedOut: response.data.no_plan_status === 'TIMEOUT' } as const;
         }
         rankedResults = response.data.candidates;
-        if (rankedResults.some(candidate => candidate.result.package_contract_version !== '1')) throw new Error('Optimizer chưa hỗ trợ hợp đồng Package v1');
+        if (rankedResults.some(candidate => candidate.result.package_contract_version !== '1')) {
+          throw new OptimizerCompatibilityException();
+        }
       } catch (error: any) {
         if (isOptimizationAbortError(error, signal)) {
           throw new OptimizationCancelledError();
         }
+        if (error instanceof OptimizerCompatibilityException) throw error;
         const detail = error.response?.data?.detail;
         if (error.response?.status === 422 && Array.isArray(detail) &&
           detail.some(issue => issue?.type === 'extra_forbidden' &&
-            Array.isArray(issue.loc) && issue.loc.at(-1) === 'crew_branch_id')) {
-          throw new ServiceUnavailableException(
-            'Optimizer đang chạy phiên bản cũ. Cập nhật Optimizer rồi chạy lại.',
-          );
+            Array.isArray(issue.loc) &&
+            ['crew_branch_id', 'matrix_node_indexes', 'relay_hubs', 'enable_relay_transfers'].includes(issue.loc.at(-1)))) {
+          throw new OptimizerCompatibilityException();
         }
         const detailMsg = Array.isArray(detail)
           ? detail.map((d: any) => `${d.loc?.join('.')}: ${d.msg}`).join('; ')
@@ -3135,13 +3212,15 @@ export class TripsService {
           }
           return packageId;
         });
-        if (new Set(packageIds).size !== packageIds.length) {
+        const hasRelayTransfers = (proposal.result.relay_transfers?.length ?? 0) > 0;
+        const uniquePackageIds = Array.from(new Set(packageIds));
+        if (!hasRelayTransfers && uniquePackageIds.length !== packageIds.length) {
           throw new ConflictException(
             'Một Package vật lý bị phân công vào nhiều phần của phương án',
           );
         }
 
-        await this.assertPackagesNotOnActiveTrip(tx, packageIds);
+        await this.assertPackagesNotOnActiveTrip(tx, uniquePackageIds);
         for (const trip of plannedTrips) {
           await this.assertNoResourceOverlap(tx, trip, deliveryBatch?.id);
         }
@@ -3831,21 +3910,32 @@ export class TripsService {
         }
         seenStopIds.add(stop.location_id);
 
-        const allocationId = stop.allocation_id;
+        const rawStop = stop as typeof stop & {
+          relay_leg_index?: number | null;
+          relay_total_legs?: number | null;
+          relay_hub_location_id?: string | null;
+          relay_hub_name?: string | null;
+        };
+        const relayLegIndex = rawStop.relay_leg_index ?? 1;
+        const allocationId = stop.allocation_id ?? stop.order_id;
         if (!allocationId) {
           throw new BadRequestException(
             `Điểm dừng [${stop.location_id}] thiếu allocation_id`,
           );
         }
+        const allocationLegKey = `${allocationId}::leg:${relayLegIndex}`;
         const order = orderById.get(stop.order_id);
         if (!order) {
           throw new ConflictException(
             `Không tìm thấy đơn [${stop.order_id}] trong chi nhánh`,
           );
         }
-        const orderStop = order.stops.find(
-          (item) => item.id === stop.order_stop_id,
-        );
+        const isRelayHubStop = Boolean(rawStop.relay_hub_location_id);
+        const orderStop =
+          order.stops.find((item) => item.id === stop.order_stop_id) ??
+          (isRelayHubStop
+            ? order.stops.find((item) => item.type === stop.stop_type)
+            : undefined);
         if (!orderStop || orderStop.type !== stop.stop_type) {
           throw new BadRequestException(
             `Điểm dừng [${stop.location_id}] không thuộc đúng đơn hoặc sai loại thao tác`,
@@ -3876,24 +3966,29 @@ export class TripsService {
         }
         const arrival = planningEpoch.getTime() + stop.arrival_time_sec * 1000;
         const isPickupStop = orderStop.type === StopType.PICKUP;
-        const custodyHub = isPickupStop
+        const relayHub = rawStop.relay_hub_location_id
+          ? warehouses.find((w) => w.id === rawStop.relay_hub_location_id) ?? null
+          : null;
+        const custodyHub = isPickupStop && !relayHub
           ? this.resolveOrderCustodyHubForCargo(order, cargoUnitIds)
           : null;
-        const stopLocation = custodyHub
-          ? (warehouses.find((w) => w.id === custodyHub.id) ??
-            findMatchingWarehouseLocation(
-              custodyHub.latitude,
-              custodyHub.longitude,
-              warehouses,
-            ))
-          : (orderStop.location ??
-            (warehouses.length > 0
-              ? findMatchingWarehouseLocation(
-                  orderStop.latitude,
-                  orderStop.longitude,
-                  warehouses,
-                )
-              : null));
+        const stopLocation = relayHub
+          ? relayHub
+          : custodyHub
+            ? (warehouses.find((w) => w.id === custodyHub.id) ??
+              findMatchingWarehouseLocation(
+                custodyHub.latitude,
+                custodyHub.longitude,
+                warehouses,
+              ))
+            : (orderStop.location ??
+              (warehouses.length > 0
+                ? findMatchingWarehouseLocation(
+                    orderStop.latitude,
+                    orderStop.longitude,
+                    warehouses,
+                  )
+                : null));
         const orderItemsCargo = packagesToCargoUnits(order.items, order.customerId);
         const stopCargo = orderItemsCargo.filter((unit) =>
           cargoUnitIds.includes(unit.id),
@@ -3914,7 +4009,8 @@ export class TripsService {
         const actualServiceSec = stop.departure_time_sec - stop.arrival_time_sec;
         if (
           arrival < order.orderedAt.getTime() ||
-          (actualServiceSec !== orderStop.serviceDurationMinutes * 60 &&
+          (!isRelayHubStop &&
+            actualServiceSec !== orderStop.serviceDurationMinutes * 60 &&
             actualServiceSec !== expectedSec) ||
           (stop.service_time_sec !== undefined &&
             stop.service_time_sec !== actualServiceSec)
@@ -3931,7 +4027,7 @@ export class TripsService {
           );
         }
 
-        const counts = routeAllocationCounts.get(allocationId) ?? {
+        const counts = routeAllocationCounts.get(allocationLegKey) ?? {
           orderId: order.id,
           pickup: 0,
           delivery: 0,
@@ -3952,7 +4048,7 @@ export class TripsService {
           counts.deliverySequence = stop.sequence;
           cargoUnitIds.forEach((id) => counts.deliveryCargo.add(id));
         }
-        routeAllocationCounts.set(allocationId, counts);
+        routeAllocationCounts.set(allocationLegKey, counts);
         plannedStops.push({
           optimizerStopId: stop.location_id,
           orderId: order.id,
@@ -3960,12 +4056,14 @@ export class TripsService {
           cargoUnitIds,
           sequence: stop.sequence,
           stopType: orderStop.type,
-          hubLocationId: custodyHub?.id ?? null,
-          address: custodyHub
-            ? `${custodyHub.name} — ${custodyHub.address}`
-            : orderStop.address,
-          latitude: custodyHub ? custodyHub.latitude : orderStop.latitude,
-          longitude: custodyHub ? custodyHub.longitude : orderStop.longitude,
+          hubLocationId: relayHub?.id ?? rawStop.relay_hub_location_id ?? custodyHub?.id ?? null,
+          address: relayHub
+            ? (rawStop.relay_hub_name ?? orderStop.address)
+            : custodyHub
+              ? `${custodyHub.name} — ${custodyHub.address}`
+              : orderStop.address,
+          latitude: relayHub ? relayHub.latitude : custodyHub ? custodyHub.latitude : orderStop.latitude,
+          longitude: relayHub ? relayHub.longitude : custodyHub ? custodyHub.longitude : orderStop.longitude,
           contactName: orderStop.contactName,
           contactPhone: orderStop.contactPhone,
           plannedArrivalTime: new Date(
@@ -4000,19 +4098,22 @@ export class TripsService {
             `Phần hàng [${allocationId}] lấy và giao không cùng tập kiện`,
           );
         }
-        if (globallyAssignedAllocations.has(allocationId)) {
+        const legSuffix = allocationId.includes('::leg:') ? '' : `::leg:${counts.pickup > 0 ? (sortedStops.find((s) => (s.allocation_id ?? s.order_id) === allocationId.split('::leg:')[0]) as { relay_leg_index?: number } | undefined)?.relay_leg_index ?? 1 : 1}`;
+        const legAllocKey = `${allocationId}${legSuffix}`;
+        if (globallyAssignedAllocations.has(legAllocKey)) {
           throw new BadRequestException(
             `Phần hàng [${allocationId}] xuất hiện trên nhiều tuyến`,
           );
         }
-        globallyAssignedAllocations.add(allocationId);
+        globallyAssignedAllocations.add(legAllocKey);
         for (const cargoUnitId of counts.pickupCargo) {
-          if (globallyAssignedCargo.has(cargoUnitId)) {
+          const cargoLegKey = `${cargoUnitId}::${allocationId.split('::leg:')[1] ?? '1'}`;
+          if (globallyAssignedCargo.has(cargoLegKey)) {
             throw new BadRequestException(
               `Kiện [${cargoUnitId}] bị phân công vào nhiều tuyến`,
             );
           }
-          globallyAssignedCargo.add(cargoUnitId);
+          globallyAssignedCargo.add(cargoLegKey);
           routeCargoUnitIds.add(cargoUnitId);
         }
       }

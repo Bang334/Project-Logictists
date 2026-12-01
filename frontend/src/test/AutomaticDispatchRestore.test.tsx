@@ -182,7 +182,7 @@ function axiosResponse<T>(data: T) {
 }
 
 describe('AutomaticDispatchPage reload restore', () => {
-  it('filters a saved company optimization by managing branch without rerunning the job', async () => {
+  it('restores a saved company optimization across branches without rerunning the job', async () => {
     scope.branchId = undefined;
     const job = makeJob({ branchId: 'ALL' });
     const result = job.result!;
@@ -196,11 +196,6 @@ describe('AutomaticDispatchPage reload restore', () => {
     render(<App><AutomaticDispatchPage /></App>);
     await waitFor(() => expect(screen.getAllByText(/29H-987\.65/).length).toBeGreaterThan(0));
     expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('ALL');
-
-    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Lọc theo chi nhánh quản lý' }));
-    const option = await screen.findByText('Kho Vận Miền Trung - Chi nhánh Đà Nẵng', { selector: '.ant-select-item-option-content' });
-    fireEvent.click(option);
-    await waitFor(() => expect(screen.queryByText(/29H-987\.65/)).not.toBeInTheDocument());
     expect(screen.getAllByText(/43C-123\.45/).length).toBeGreaterThan(0);
     expect(tripsApi.runAutomaticOptimization).not.toHaveBeenCalled();
   }, 20_000);

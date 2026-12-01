@@ -31,6 +31,7 @@ from .models import (
 from .routing_solver import FleetRoutingSolver
 from .request_preprocessor import (
     prune_unserviceable_virtual_resources,
+    request_with_completion_days,
     request_with_vehicle_slots,
     split_orders_within_deadline,
 )
@@ -227,7 +228,10 @@ def _collect_worker_audited_plans(
     ranked_pool = complete_pool or pool
     objs = {id(plan): apply_planning_objective(objective_request, plan) for plan in ranked_pool}
     key_fn = plan_objective_first_key if compare_horizons else plan_lexicographic_key
-    winner = min(ranked_pool, key=key_fn)
+    winner = min(
+        ranked_pool,
+        key=key_fn if complete_pool else lambda plan: (len(plan.unassigned_orders), key_fn(plan)),
+    )
     extra_complete_plans = [plan for plan in complete_pool if plan is not winner]
     return winner, objs[id(winner)], extra_complete_plans
 
@@ -624,6 +628,44 @@ def _run_direct_span_worker(
         return target_days, None, None, str(exc)
 
 
+def _run_coverage_checkpoint(request_dict: dict, deadline_epoch: float) -> Tuple[Optional[dict], dict]:
+    """Return a verified complete schedule early enough for the remaining search to polish it."""
+    with scoped_spatial_cache():
+        deadline = time.perf_counter() + max(0, deadline_epoch - time.time())
+        request = FleetOptimizationRequest.model_validate(request_dict)
+        now = time.perf_counter()
+        calculator = BaselineCostCalculator(
+            request,
+            FleetRoutingSolver(request, should_split_orders=False).nodes,
+            deadline=now + max(0, deadline - now) * 0.80,
+        )
+        direct = calculator.compute_direct_dedicated()
+        plan = (
+            MultiStartFleetOptimizer._materialize_direct_plan(request, direct, deadline, refine=False)
+            if direct.is_feasible and direct.routes
+            else None
+        )
+        return plan.model_dump() if plan is not None else None, direct.model_dump()
+
+
+def _run_shorter_completion(
+    request_dict: dict, checkpoint_dict: dict, days: int, deadline_epoch: float,
+) -> Optional[dict]:
+    with scoped_spatial_cache():
+        deadline = time.perf_counter() + max(0, deadline_epoch - time.time())
+        request = request_with_completion_days(FleetOptimizationRequest.model_validate(request_dict), days)
+        remaining = deadline - time.perf_counter()
+        if request is None or remaining < 0.5:
+            return None
+        engine = PackingAwareHybridALNSOptimizer(
+            request, time_budget_seconds=remaining, should_split_orders=False, include_benchmarks=False,
+        )
+        plan = engine.rebalance_for_completion(FleetOptimizationResponse.model_validate(checkpoint_dict), deadline)
+        if plan is None or _plan_days(plan) > days:
+            return None
+        return plan.model_dump()
+
+
 def _run_search_worker(
     payload_dict: dict,
     strategy_key: str,
@@ -755,7 +797,9 @@ def is_fully_served(
         return False
 
     served_order_ids: Set[str] = set()
-    global_loaded_items: Set[str] = set()
+    served_relay_legs: Dict[str, Set[int]] = {}
+    expected_relay_totals: Dict[str, int] = {}
+    global_loaded_items: Set[Tuple[str, int]] = set()
     for route in plan.routes:
         previous_departure_sec = route.start_time_sec
         route_loaded_items: Set[str] = set()
@@ -778,18 +822,23 @@ def is_fully_served(
                     return False
             previous_departure_sec = stop.departure_time_sec
             allocation_id = stop.allocation_id or stop.order_id
+            leg_idx = stop.relay_leg_index or 1
             if allocation_id and stop.stop_type == "DELIVERY":
                 served_order_ids.add(allocation_id)
+                if stop.relay_total_legs and stop.relay_total_legs > 1:
+                    served_relay_legs.setdefault(allocation_id, set()).add(leg_idx)
+                    expected_relay_totals[allocation_id] = stop.relay_total_legs
             if expected_items is not None:
                 permitted = expected_items.get(allocation_id, set())
                 if not set(stop.items_loaded + stop.items_unloaded).issubset(permitted):
                     return False
             if stop.stop_type == "PICKUP":
                 for item_id in stop.items_loaded:
-                    if item_id in global_loaded_items or item_id in route_loaded_items:
+                    item_key = (item_id, leg_idx)
+                    if item_key in global_loaded_items or item_id in route_loaded_items:
                         return False
                     route_loaded_items.add(item_id)
-                    global_loaded_items.add(item_id)
+                    global_loaded_items.add(item_key)
             elif stop.stop_type == "DELIVERY":
                 for item_id in stop.items_unloaded:
                     if item_id not in route_loaded_items or item_id in route_unloaded_items:
@@ -811,7 +860,14 @@ def is_fully_served(
             ):
                 return False
 
-    if expected_items is not None and global_loaded_items != set().union(*expected_items.values()):
+    if expected_items is not None and {item_id for item_id, _ in global_loaded_items} != set().union(*expected_items.values()):
+        return False
+    if any(
+        len(served_relay_legs.get(oid, set())) != tot
+        for oid, tot in expected_relay_totals.items()
+    ):
+        return False
+    if any(tr.outbound_departure_sec < tr.handoff_ready_sec for tr in plan.relay_transfers):
         return False
     if served_order_ids != all_order_ids:
         return False
@@ -1011,8 +1067,8 @@ class MultiStartFleetOptimizer:
         )
         return calculator, calculator.compute_direct_dedicated()
 
+    @staticmethod
     def _materialize_direct_plan(
-        self,
         target_request: FleetOptimizationRequest,
         direct: BenchmarkMetric,
         deadline: float,
@@ -1289,9 +1345,12 @@ class MultiStartFleetOptimizer:
             and search_budget_seconds >= 8.0
             and has_parallel_headroom
         )
-        # Direct warm-start is disabled as a competing solver candidate so all
-        # returned plans are discovered purely by Hybrid ALNS / ILS seeds;
-        # compute_direct_dedicated() now runs strictly for post-solve benchmark comparison.
+        # On larger multi-day workloads, use the extra search lane to secure a
+        # complete audited schedule and then try shortening it.
+        run_coverage_lane = (
+            run_concurrent_ils and compare_horizons and len(self.request.orders) >= 80
+            and search_budget_seconds >= 90.0 and cpu_count >= 4
+        )
         use_process_pool = (
             adaptive_search
             or len(hybrid_seeds) > 1
@@ -1353,7 +1412,9 @@ class MultiStartFleetOptimizer:
             )
             equal_seed_budget = effective_run_budget / total_waves
             seed_budget_detail = f"{equal_seed_budget:g} giây/seed"
-            if run_concurrent_ils:
+            if run_coverage_lane:
+                seed_budget_detail = f"{equal_seed_budget:g} giây/seed (+ dựng lịch giao đủ song song)"
+            elif run_concurrent_ils:
                 seed_budget_detail = f"{equal_seed_budget:g} giây/luồng (+ Packing-aware ILS song song)"
             if total_waves > 1:
                 seed_budget_detail = (
@@ -1414,7 +1475,15 @@ class MultiStartFleetOptimizer:
                         )
                     futures[future] = ("hybrid", seed, refine_budget)
 
-                if run_concurrent_ils:
+                if run_coverage_lane:
+                    coverage_budget = min(equal_seed_budget, max(55.0, min(150.0, effective_run_budget * 0.60)))
+                    coverage = executor.submit(
+                        _run_coverage_checkpoint,
+                        request_dict,
+                        min(pool_wall_deadline, time.time() + coverage_budget),
+                    )
+                    futures[coverage] = ("coverage", 0, 0)
+                elif run_concurrent_ils:
                     spawn_audit_grace = 12.0 if len(self.request.orders) >= 50 else 8.0
                     max_ceiling = job_started_at + float(self.request.max_time_seconds)
                     ils_budget = min(
@@ -1460,6 +1529,49 @@ class MultiStartFleetOptimizer:
                         key=lambda item: (0 if futures[item][0] == "hybrid" else 1, futures[item][1]),
                     ):
                         family, seed, refine_budget = futures.pop(future)
+                        if family in ("coverage", "horizon"):
+                            try:
+                                if family == "coverage":
+                                    plan_dict, direct_dict = future.result()
+                                    early_metric = BenchmarkMetric.model_validate(direct_dict)
+                                    if early_metric.is_feasible:
+                                        direct_metric = early_metric
+                                        calculator = BaselineCostCalculator(
+                                            self.objective_request,
+                                            FleetRoutingSolver(self.objective_request, should_split_orders=False).nodes,
+                                        )
+                                else:
+                                    plan_dict = future.result()
+                                if plan_dict is None:
+                                    continue
+                                checkpoint = FleetOptimizationResponse.model_validate(plan_dict)
+                                if not is_fully_served(
+                                    checkpoint, all_order_ids, self.request.policy.max_routes_per_day, expected_items,
+                                    vehicle_by_id=self_veh_map, min_inter_trip_rest_sec=self_rest_gap,
+                                    max_weekly_driving_sec=self_max_weekly, driver_by_id=self_drv_map,
+                                ):
+                                    continue
+                                days = _plan_days(checkpoint)
+                                checkpoint_obj = apply_planning_objective(self.objective_request, checkpoint)
+                                strategy = SearchStrategy(
+                                    "coverage-checkpoint" if family == "coverage" else "balanced-shorter-horizon",
+                                    "Lịch giao đủ tuần tự" if family == "coverage" else f"Chia tải theo ca ({days} ngày)",
+                                    DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
+                                    DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
+                                )
+                                checkpoint.diagnostics.append(strategy.label)
+                                evaluated_runs.append((strategy, checkpoint, checkpoint_obj.selection_score_vnd))
+                                remaining = pool_deadline - time.perf_counter()
+                                if days > 1 and remaining >= 8.0 and not self._is_cancelled():
+                                    allocation = min(90.0, remaining * 0.80)
+                                    shorter = executor.submit(
+                                        _run_shorter_completion, request_dict, plan_dict, days - 1,
+                                        min(pool_wall_deadline, time.time() + allocation),
+                                    )
+                                    futures[shorter] = ("horizon", days - 1, 0)
+                            except Exception as error:
+                                search_errors.append(f"Chia tải theo ca: {error}")
+                            continue
                         warm_plan = None
                         if family == "hybrid":
                             label_prefix = f"Packing-aware Hybrid ALNS (seed {seed})"
@@ -1703,7 +1815,8 @@ class MultiStartFleetOptimizer:
                 ceiling_deadline = self._solve_ceiling_deadline or job_deadline
                 remaining_ceiling = ceiling_deadline - time.perf_counter()
                 if remaining_ceiling >= 1.0:
-                    calculator, direct_metric = self._direct_benchmark(use_full_ceiling=True)
+                    if calculator is None or direct_metric is None:
+                        calculator, direct_metric = self._direct_benchmark(use_full_ceiling=True)
                     if direct_metric.is_feasible and direct_metric.routes:
                         safety_deadline = max(time.perf_counter() + 1.0, ceiling_deadline)
                         direct_plan = self._materialize_direct_plan(
@@ -1742,6 +1855,41 @@ class MultiStartFleetOptimizer:
                                     direct_obj.selection_score_vnd,
                                 )
                             )
+
+            remaining_for_relay = job_deadline - time.monotonic()
+            can_afford_relay = (
+                remaining_for_relay >= 25.0
+                if _has_complete_candidate()
+                else True
+            )
+            if (
+                self.request.policy.enable_relay_transfers
+                and self.request.relay_hubs
+                and can_afford_relay
+                and not self._is_cancelled()
+            ):
+                from .relay_planner import solve_relay_candidate
+
+                relay_budget = min(12.0, max(2.5, remaining_for_relay - 10.0))
+                relay_outcome = solve_relay_candidate(
+                    self.request,
+                    time_budget_seconds=relay_budget,
+                    cancel_event=self.cancel_event,
+                )
+                if relay_outcome is not None:
+                    relay_plan, relay_score = relay_outcome
+                    evaluated_runs.append(
+                        (
+                            SearchStrategy(
+                                "HYBRID_ALNS_RELAY",
+                                "Hybrid ALNS (Trung chuyển kho)",
+                                DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
+                                DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
+                            ),
+                            relay_plan,
+                            relay_score,
+                        )
+                    )
 
             if not _has_complete_candidate():
                 if (
@@ -1784,6 +1932,64 @@ class MultiStartFleetOptimizer:
                     + details
                 )
 
+        if run_coverage_lane and not self._is_cancelled():
+            # Keep the early checkpoint, then spend the reserved tail on
+            # consolidating it and completing the best partial search result.
+            remaining = self._solve_ceiling_deadline - time.perf_counter()
+            if direct_metric is not None and direct_metric.is_feasible and remaining >= 14.0:
+                refined = self._materialize_direct_plan(
+                    self.objective_request, direct_metric,
+                    time.perf_counter() + min(85.0, remaining * 0.52), refine=True,
+                )
+                if refined is not None:
+                    refined_obj = apply_planning_objective(self.objective_request, refined)
+                    refined.diagnostics.append("Đã thử giảm chuyến trên lịch giao đủ.")
+                    evaluated_runs.append((
+                        SearchStrategy(
+                            "refined-complete-checkpoint", "Tinh chỉnh lịch giao đủ",
+                            DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
+                            DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
+                        ),
+                        refined, refined_obj.selection_score_vnd,
+                    ))
+
+            partials = [run for run in evaluated_runs if run[1].status == "PARTIAL" and run[1].routes]
+            if partials and not self._is_cancelled() and _has_complete_candidate():
+                _, partial, _ = min(partials, key=lambda run: (len(run[1].unassigned_orders), run[2]))
+                days = min(_plan_days(run[1]) for run in evaluated_runs
+                           if run[1].status == "SUCCESS" and not run[1].unassigned_orders)
+                for target in dict.fromkeys((max(1, days - 1), days)):
+                    remaining = self._solve_ceiling_deadline - time.perf_counter()
+                    if remaining < 13.0 or self._is_cancelled():
+                        break
+                    limited = request_with_completion_days(self.request, target)
+                    if limited is None:
+                        continue
+                    budget = min(42.0, remaining * 0.40) if target < days else min(60.0, remaining - 10.0)
+                    deadline = time.perf_counter() + budget
+                    engine = PackingAwareHybridALNSOptimizer(
+                        limited, time_budget_seconds=budget, should_split_orders=False,
+                        include_benchmarks=False,
+                    )
+                    repaired = engine.rebalance_for_completion(partial, deadline)
+                    if repaired is None or _plan_days(repaired) > target or not is_fully_served(
+                        repaired, all_order_ids, self.request.policy.max_routes_per_day, expected_items,
+                        vehicle_by_id=self_veh_map, min_inter_trip_rest_sec=self_rest_gap,
+                        max_weekly_driving_sec=self_max_weekly, driver_by_id=self_drv_map,
+                    ):
+                        continue
+                    repaired.diagnostics.append(f"Đã phân lại các đơn còn thiếu của một nghiệm Hybrid trong {target} ngày.")
+                    repaired_obj = apply_planning_objective(self.objective_request, repaired)
+                    evaluated_runs.append((
+                        SearchStrategy(
+                            "rebalanced-hybrid-coverage", "Hoàn thiện tuyến ghép theo ca",
+                            DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
+                            DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
+                        ),
+                        repaired, repaired_obj.selection_score_vnd,
+                    ))
+                    break
+
         cross_seed_applied = False
         cross_seed_telemetry: Optional[Dict[str, Any]] = None
         if not is_mocked and not self._is_cancelled() and len(self.request.orders) >= 8:
@@ -1802,6 +2008,18 @@ class MultiStartFleetOptimizer:
             ]
             extra_routes: List[OptimizedRoute] = []
             seen_extra_keys: Set[Tuple] = set()
+            # A partial schedule can supply usable trips while the complete
+            # checkpoint guarantees there is a way to cover the missing orders.
+            for _, run_plan, _ in evaluated_runs:
+                if run_plan.status != "PARTIAL":
+                    continue
+                for route in run_plan.routes:
+                    if not (route.spatial_validation and route.spatial_validation.is_valid):
+                        continue
+                    r_key = _alt_route_dedup_key(route)
+                    if r_key not in seen_extra_keys:
+                        seen_extra_keys.add(r_key)
+                        extra_routes.append(route)
             for _, run_plan, _ in complete_runs:
                 for alt_plan in getattr(run_plan, "_audited_alternatives", ()):
                     for route in getattr(alt_plan, "routes", ()):
@@ -1850,7 +2068,10 @@ class MultiStartFleetOptimizer:
                         expected_items,
                         compare_horizons=compare_horizons,
                         extra_routes=extra_routes,
-                        time_limit_sec=1.5,
+                        time_limit_sec=(
+                            min(8.0, max(1.5, (self._solve_ceiling_deadline - time.perf_counter()) * 0.20))
+                            if run_coverage_lane else 1.5
+                        ),
                     )
 
                 pass2b_result = None
@@ -1969,6 +2190,33 @@ class MultiStartFleetOptimizer:
                         cross_seed_applied = True
                         cross_seed_telemetry["accepted"] = True
                         cross_seed_telemetry["winning_pass"] = best_pass_name
+                if run_coverage_lane and extra_routes and not self._is_cancelled():
+                    shortest = min(_plan_days(run[1]) for run in evaluated_runs
+                                   if run[1].status == "SUCCESS" and not run[1].unassigned_orders)
+                    for target in range(shortest - 1, max(0, shortest - 3), -1):
+                        remaining = self._solve_ceiling_deadline - time.perf_counter()
+                        if remaining < 3.0 or self._is_cancelled():
+                            break
+                        compact = solve_cross_seed_set_partitioning(
+                            self.objective_request, [run[1] for run in complete_runs], expected_items,
+                            compare_horizons=True, extra_routes=extra_routes,
+                            completion_days=target, time_limit_sec=min(8.0, remaining * 0.6),
+                        )
+                        if compact is None:
+                            break
+                        plan, objective = compact
+                        if _plan_days(plan) > target or not is_fully_served(
+                            plan, all_order_ids, self.request.policy.max_routes_per_day, expected_items,
+                            vehicle_by_id=self_veh_map, min_inter_trip_rest_sec=self_rest_gap,
+                            max_weekly_driving_sec=self_max_weekly, driver_by_id=self_drv_map,
+                        ):
+                            break
+                        strategy = SearchStrategy(
+                            "cross-seed-shorter-horizon", f"Ghép tuyến theo ca ({_plan_days(plan)} ngày)",
+                            DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
+                            DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
+                        )
+                        evaluated_runs.append((strategy, plan, objective.selection_score_vnd))
         self.last_cross_seed_telemetry = cross_seed_telemetry
 
         candidates, fully_served_count, diagnostics = select_ranked_candidates(

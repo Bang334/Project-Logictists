@@ -130,21 +130,34 @@ export class ValhallaRouting {
     };
   }
 
-  async matrix(points: Coordinate[], signal?: AbortSignal): Promise<RoadMatrixResult> {
+  async matrix(
+    points: Coordinate[],
+    signal?: AbortSignal,
+    base?: RoadMatrixResult,
+  ): Promise<RoadMatrixResult> {
     const locations = points.map(toLocation);
-    const distancesMeters: number[][] = locations.map(() => []);
-    const durationsSeconds: number[][] = locations.map(() => []);
-    const blocks: Array<[number, number]> = [];
-    for (let row = 0; row < locations.length; row += MATRIX_BLOCK_SIZE) {
-      for (let column = 0; column < locations.length; column += MATRIX_BLOCK_SIZE) {
-        blocks.push([row, column]);
+    const baseSize = base?.distancesMeters.length ?? 0;
+    const distancesMeters = locations.map((_, index) => base?.distancesMeters[index]?.slice() ?? []);
+    const durationsSeconds = locations.map((_, index) => base?.durationsSeconds[index]?.slice() ?? []);
+    const ranges: Array<[start: number, end: number]> = [];
+    for (const [start, end] of [[0, baseSize], [baseSize, locations.length]]) {
+      for (let offset = start; offset < end; offset += MATRIX_BLOCK_SIZE) {
+        ranges.push([offset, Math.min(offset + MATRIX_BLOCK_SIZE, end)]);
+      }
+    }
+    const blocks: Array<[number, number, number, number]> = [];
+    for (const [row, rowEnd] of ranges) {
+      for (const [column, columnEnd] of ranges) {
+        if (row >= baseSize || column >= baseSize) {
+          blocks.push([row, rowEnd, column, columnEnd]);
+        }
       }
     }
     const abort = new AbortController();
     const blockSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
-    const fillBlock = async ([row, column]: [number, number]) => {
-      const sources = locations.slice(row, row + MATRIX_BLOCK_SIZE);
-      const targets = locations.slice(column, column + MATRIX_BLOCK_SIZE);
+    const fillBlock = async ([row, rowEnd, column, columnEnd]: (typeof blocks)[number]) => {
+      const sources = locations.slice(row, rowEnd);
+      const targets = locations.slice(column, columnEnd);
       const result = await this.post<{
         units?: string;
         sources_to_targets?: {

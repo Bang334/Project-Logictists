@@ -26,7 +26,9 @@ Chi tiết luồng gọi nằm ở [backend lập kế hoạch](backend/src/trip
 
 - **Đơn và kiện.** Snapshot mang địa điểm lấy/giao, cửa sổ thời gian, thời gian phục vụ và thông tin hàng. Kích thước, khối lượng, đặc tính xếp chồng và yêu cầu tương thích ảnh hưởng xe nào có thể chở và thứ tự phục vụ nào khả thi.
 - **Xe và tài xế.** Tài nguyên được biểu diễn theo slot ngày phục vụ. Slot giữ ID vật lý để kiểm tra một xe hoặc tài xế xuyên nhiều ngày. Backend lấy các khoảng còn rảnh, xét lịch đã giữ chỗ, vị trí đầu/cuối và các giới hạn liên quan. Số slot vì vậy có thể lớn hơn số xe thực tế.
-- **Dữ liệu đường bộ.** Backend gom các tọa độ trùng khi gọi provider, rồi mở rộng ma trận theo thứ tự node của solver. Ma trận có hướng. `matrix[A][B]` có thể khác `matrix[B][A]`. Code chọn Valhalla nếu có `VALHALLA_URL`, dùng Mapbox ở nhánh còn lại. Hình tuyến để hiển thị được lấy sau khi solver đã có chuỗi stop. Cấu hình môi trường quyết định provider thực sự đang phục vụ job.
+- **Dữ liệu đường bộ.** Backend giữ một hàng và một cột cho mỗi tọa độ duy nhất. Khi nhiều node nghiệp vụ dùng chung một tọa độ, request đi kèm `matrix_node_indexes`. Ví dụ `[0, 0, 1]` nghĩa là node 0 và 1 tra cùng hàng/cột tọa độ 0, còn node 2 tra tọa độ 1. Python tra theo chỉ số node và giữ số liệu ở dạng gọn, kể cả khi gửi request sang worker. Request dạng cũ với một hàng/cột cho mỗi node vẫn được hỗ trợ. Ma trận có hướng, nên `matrix[A][B]` có thể khác `matrix[B][A]`.
+- **Kho trung chuyển.** Backend đọc khoảng cách và thời gian trực tiếp pickup → delivery trước. Khi relay được bật, có kho và ít nhất một đơn đạt ngưỡng 450 km hoặc 9 giờ, backend mới thêm node kho. Với Valhalla, nó giữ các ô đã tính, gọi thêm phần điểm chính → kho, kho → điểm chính và kho → kho. Khi cấu hình chỉ chạy Mapbox, backend dùng bộ lấy ma trận và cache Mapbox hiện có.
+- **Provider và hình tuyến.** Code chọn Valhalla nếu có `VALHALLA_URL`, dùng Mapbox ở nhánh còn lại. Hình tuyến để hiển thị được lấy sau khi solver đã có chuỗi stop. Backend dùng hợp đồng ma trận gọn cùng phiên bản Python hỗ trợ `matrix_node_indexes`.
 - **Loại slot chắc chắn không dùng được.** Nếu một slot không thể phục vụ bất kỳ đơn nào ngay cả khi giả sử thời gian chạy bằng 0, slot bị loại và các chỉ số ma trận được cập nhật đồng bộ. Thời gian 0 ở đây là cận dưới dùng để sàng lọc.
 - **Phân bổ kiện.** Tiền xử lý có thể thử chia đơn khó phục vụ nguyên khối thành các phần. Hệ thống giữ liên hệ về đơn gốc để kiểm tra đủ kiện và tính số chuyến phát sinh do chia đơn. Thử chia cũng có giới hạn thời gian.
 
@@ -69,6 +71,10 @@ Mã nguồn [dựng tuyến theo savings](optimizer/app/hybrid_alns/savings_cons
 Mã nguồn [chọn worker](optimizer/app/multi_start.py#L1254), [ILS](optimizer/app/ils_engine.py#L279) và [tái tổ hợp tuyến](optimizer/app/cross_seed_partitioning.py#L506).
 
 ### 4.4. Phương án dự phòng
+
+Với lô từ 80 đơn có nhiều ngày, đủ CPU và ít nhất 90 giây tìm kiếm, bộ điều phối có thể dùng một luồng để dựng lịch giao đủ đã kiểm chứng trong khi các seed Hybrid tiếp tục tìm. Luồng này dùng vị trí đã dành cho ILS song song. Sau khi có lịch giao đủ, optimizer thử mốc sớm hơn bằng cách giới hạn cả giờ kết thúc của xe/tài xế, gồm các chuyến xuất phát sớm nhưng có thể chạy qua đêm. Đơn trên tuyến không còn vừa trong mốc được thử chuyển nguyên cặp lấy–giao sang ca còn khả dụng. Đợt chèn lại xét thời lượng đang sử dụng và kiểm tra tài xế đủ ca trước khi audit 3D.
+
+CP-SAT có thể lấy tuyến đã qua kiểm tra 3D từ các nghiệm một phần, kết hợp với tuyến của một lịch giao đủ. Phương án tổ hợp phải qua lại kiểm tra kiện và tài nguyên. Hệ thống giữ ứng viên giao đủ theo các số ngày tìm được. Điểm toàn đội của mỗi ứng viên vẫn tính theo cùng công thức để điều phối viên thấy chênh lệch chi phí khi rút ngắn lịch.
 
 Nếu các lượt tìm chưa có ứng viên **giao đủ**, hệ thống có thể chạy một lượt **OR-Tools Routing**, với ngưỡng thực tế dưới 40 đơn và còn ít nhất 1,5 giây. Mô hình Routing dùng chiều thời gian, tải và sức chứa đại diện, cặp pickup–delivery, xe đủ điều kiện, điểm đầu/cuối và penalty cho cặp bỏ lại trong lúc tìm. Ứng viên vẫn chịu kiểm tra giao đủ và hình học trước khi trả.
 

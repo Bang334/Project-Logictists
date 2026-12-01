@@ -8,6 +8,7 @@ from .interprovincial import (
     align_arrival_with_warehouse_hours,
     is_driver_compatible_with_vehicle,
     is_order_compatible_with_vehicle_and_warehouses,
+    resolve_vehicle_end_node_index,
     stop_effective_service_seconds,
 )
 from .models import (
@@ -140,6 +141,7 @@ def prune_unserviceable_virtual_resources(
 
 def request_with_vehicle_slots(
     request: FleetOptimizationRequest, retained_vehicle_indices: List[int],
+    *, require_all_drivers: bool = True,
 ) -> Optional[FleetOptimizationRequest]:
     """Keep the matching shift days and the corresponding provider matrix nodes."""
     if not retained_vehicle_indices:
@@ -151,38 +153,76 @@ def request_with_vehicle_slots(
         for driver in request.drivers
         if driver.service_day_index in retained_days
     ]
-    if not _drivers_can_cover_vehicles(retained_vehicles, retained_drivers):
+    if not retained_drivers or (
+        require_all_drivers and not _drivers_can_cover_vehicles(retained_vehicles, retained_drivers)
+    ):
         # Avoid creating a sliced snapshot where compatible drivers are missing.
         return None
 
     old_vehicle_count = len(request.vehicles)
     base_expected = old_vehicle_count + 2 * len(request.orders)
-    extra_tail = list(range(base_expected, len(request.distance_matrix_meters)))
     retained_node_indices: List[int] = (
         retained_vehicle_indices
         + list(range(old_vehicle_count, base_expected))
-        + extra_tail
     )
-
-    def slice_matrix(matrix: List[List[float]]) -> List[List[float]]:
-        return [
-            [matrix[row_index][column_index] for column_index in retained_node_indices]
-            for row_index in retained_node_indices
-        ]
+    new_base = len(retained_node_indices)
+    end_nodes = {}
+    for new_index, (old_index, vehicle) in enumerate(zip(retained_vehicle_indices, retained_vehicles)):
+        if vehicle.end_depot is None:
+            continue
+        new_end = resolve_vehicle_end_node_index(retained_vehicles, request.orders, new_index, vehicle)
+        if new_end is not None and new_end >= new_base:
+            old_end = resolve_vehicle_end_node_index(request.vehicles, request.orders, old_index, vehicle)
+            if old_end is None or old_end >= len(request.distance_matrix_meters):
+                return None
+            end_nodes.setdefault(new_end, old_end)
+    retained_node_indices.extend(end_nodes[index] for index in sorted(end_nodes))
+    # A hub can share a removed start node. Retain its road data as a tail node.
+    node_positions = {old: new for new, old in enumerate(retained_node_indices)}
+    for hub in request.relay_hubs:
+        if hub.matrix_index is not None and hub.matrix_index not in node_positions:
+            node_positions[hub.matrix_index] = len(retained_node_indices)
+            retained_node_indices.append(hub.matrix_index)
 
     payload = request.model_dump()
     payload.update(
         vehicles=[vehicle.model_dump() for vehicle in retained_vehicles],
         drivers=[driver.model_dump() for driver in retained_drivers],
-        distance_matrix_meters=slice_matrix(request.distance_matrix_meters),
-        duration_matrix_seconds=slice_matrix(request.duration_matrix_seconds),
-        toll_matrix_vnd=(
-            slice_matrix(request.toll_matrix_vnd)
-            if request.toll_matrix_vnd is not None
-            else None
-        ),
+        relay_hubs=[
+            hub.model_copy(update={"matrix_index": node_positions[hub.matrix_index]})
+            if hub.matrix_index is not None else hub
+            for hub in request.relay_hubs
+        ],
+        **request.matrix_payload_for_nodes(retained_node_indices),
     )
     return FleetOptimizationRequest(**payload)
+
+
+def request_with_completion_days(
+    request: FleetOptimizationRequest, days: int,
+) -> Optional[FleetOptimizationRequest]:
+    """Search for a shorter plan including routes whose start predates the cutoff."""
+    cutoff = days * 86_400
+    restricted = request_with_vehicle_slots(
+        request,
+        [
+            index for index, vehicle in enumerate(request.vehicles)
+            if vehicle.service_day_index < days and vehicle.available_start_sec < cutoff
+        ],
+        require_all_drivers=False,
+    )
+    if restricted is None:
+        return None
+    return restricted.model_copy(update={
+        "vehicles": [
+            vehicle.model_copy(update={"available_end_sec": min(vehicle.available_end_sec, cutoff)})
+            for vehicle in restricted.vehicles
+        ],
+        "drivers": [
+            driver.model_copy(update={"available_end_sec": min(driver.available_end_sec or cutoff, cutoff)})
+            for driver in restricted.drivers
+        ],
+    })
 
 
 def _cargo_fits_vehicle(
@@ -614,22 +654,19 @@ def split_orders_within_deadline(
         expanded_node_indices.append(vehicle_count + 2 * origin_idx + 1)
     expanded_node_indices.extend(range(base_expected, len(request.distance_matrix_meters)))
 
-    def expand_matrix(matrix: List[List[float]]) -> List[List[float]]:
-        return [
-            [matrix[row_idx][col_idx] for col_idx in expanded_node_indices]
-            for row_idx in expanded_node_indices
-        ]
+    node_positions: Dict[int, int] = {}
+    for new_index, old_index in enumerate(expanded_node_indices):
+        node_positions.setdefault(old_index, new_index)
 
     payload = request.model_dump()
     payload.update(
         orders=[o.model_dump() for o in new_orders],
-        distance_matrix_meters=expand_matrix(request.distance_matrix_meters),
-        duration_matrix_seconds=expand_matrix(request.duration_matrix_seconds),
-        toll_matrix_vnd=(
-            expand_matrix(request.toll_matrix_vnd)
-            if request.toll_matrix_vnd is not None
-            else None
-        ),
+        relay_hubs=[
+            hub.model_copy(update={"matrix_index": node_positions[hub.matrix_index]})
+            if hub.matrix_index is not None else hub
+            for hub in request.relay_hubs
+        ],
+        **request.matrix_payload_for_nodes(expanded_node_indices),
     )
     return OrderSplitOutcome(
         FleetOptimizationRequest(**payload), split_count, unchecked_order_count
