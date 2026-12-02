@@ -570,3 +570,90 @@ def test_build_final_response_recovers_honestly_when_driver_matcher_rejects_rout
     assert res.status == "PARTIAL"
     assert len(res.routes) == 1
     assert len(res.unassigned_orders) == 1
+
+
+def test_matched_vehicle_driver_indices_prefers_heavier_truck_for_overnight_and_shortage():
+    base = comparison_request()
+    light_veh = base.vehicles[0].model_copy(
+        update={
+            "id": "v-light",
+            "source_vehicle_id": "v-light",
+            "plate_number": "79C-1700",
+            "payload_limit_kg": 1700.0,
+            "length_cm": 330.0,
+            "width_cm": 170.0,
+            "height_cm": 175.0,
+            "available_end_sec": 579600,
+        }
+    )
+    mid_veh = base.vehicles[0].model_copy(
+        update={
+            "id": "v-mid",
+            "source_vehicle_id": "v-mid",
+            "plate_number": "79C-4200",
+            "payload_limit_kg": 4200.0,
+            "length_cm": 510.0,
+            "width_cm": 208.0,
+            "height_cm": 220.0,
+            "available_end_sec": 579600,
+        }
+    )
+    heavy_veh = base.vehicles[0].model_copy(
+        update={
+            "id": "v-heavy",
+            "source_vehicle_id": "v-heavy",
+            "plate_number": "79C-15000",
+            "payload_limit_kg": 15000.0,
+            "length_cm": 1200.0,
+            "width_cm": 240.0,
+            "height_cm": 260.0,
+            "available_end_sec": 579600,
+        }
+    )
+    vehicles = [light_veh, mid_veh, heavy_veh]
+    drivers = [
+        base.drivers[0].model_copy(
+            update={
+                "id": "drv-day",
+                "source_driver_id": "drv-day",
+                "license_class": "C",
+                "allows_overnight": False,
+                "available_end_sec": 61200,
+                "trip_base_pay_vnd": 80000,
+            }
+        ),
+        base.drivers[0].model_copy(
+            update={
+                "id": "drv-ov",
+                "source_driver_id": "drv-ov",
+                "license_class": "C",
+                "allows_overnight": True,
+                "available_end_sec": 579600,
+                "trip_base_pay_vnd": 90000,
+            }
+        ),
+    ]
+    for o in base.orders:
+        o.source_order_id = o.id
+        o.split_group_id = None
+        for it in o.items:
+            it.order_id = o.id
+            it.weight_kg = min(it.weight_kg, 200.0)
+            it.length_cm = min(it.length_cm, 100.0)
+            it.width_cm = min(it.width_cm, 80.0)
+            it.height_cm = min(it.height_cm, 80.0)
+    size = len(vehicles) + 2 * len(base.orders)
+    req = base.model_copy(
+        update={
+            "vehicles": vehicles,
+            "drivers": drivers,
+            "distance_matrix_meters": [[0] * size for _ in range(size)],
+            "duration_matrix_seconds": [[0] * size for _ in range(size)],
+        }
+    )
+    engine = PackingAwareHybridALNSOptimizer(req, time_budget_seconds=2.0, include_benchmarks=False)
+    pairs = engine._matched_vehicle_driver_indices()
+    paired = {vehicles[vi].id: drivers[di].id for vi, di in pairs}
+    assert "v-light" not in paired
+    assert paired["v-heavy"] == "drv-ov"
+    assert paired["v-mid"] == "drv-day"

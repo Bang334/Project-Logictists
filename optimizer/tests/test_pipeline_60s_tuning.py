@@ -760,3 +760,383 @@ def test_representative_empty_vehicle_prefers_fresh_sibling_over_capped_driver()
     # Day 1 must select index 3 (fresh sd-1), never index 2 (capped sd-0).
     assert 3 in reps
     assert 2 not in reps
+
+
+def test_validate_stops_cached_splits_multi_cycle_route_beyond_24_stops(monkeypatch):
+    from app.alns_engine import ALNSFleetOptimizer
+    from app.models import CargoItem, OrderPair, ScheduledStop
+
+    base = comparison_request()
+    depot = base.vehicles[0].depot
+    orders = [
+        OrderPair(
+            id=f"c-{i}",
+            order_number=f"c-{i}",
+            pickup_location=depot.model_copy(update={"id": f"p-{i}"}),
+            delivery_location=depot.model_copy(update={"id": f"d-{i}"}),
+            pickup_service_time_sec=60,
+            delivery_service_time_sec=60,
+            items=[
+                CargoItem(
+                    id=f"box-{i}",
+                    order_id=f"c-{i}",
+                    length_cm=80,
+                    width_cm=50,
+                    height_cm=80,
+                    weight_kg=50,
+                    can_rotate=False,
+                )
+            ],
+        )
+        for i in range(14)
+    ]
+    n_nodes = 1 + 2 * len(orders)
+    req = base.model_copy(
+        update={
+            "orders": orders,
+            "distance_matrix_meters": [[0 if r == c else 1000 for c in range(n_nodes)] for r in range(n_nodes)],
+            "duration_matrix_seconds": [[0 if r == c else 120 for c in range(n_nodes)] for r in range(n_nodes)],
+        }
+    )
+    opt = ALNSFleetOptimizer(req, time_budget_seconds=1.0)
+    # Simulate FastPackingChecker failing long multi-cycle sequences while cycle-level fallback passes.
+    monkeypatch.setattr(
+        opt.checkers[0],
+        "validate_route_stops",
+        lambda stops, _cargo: (False, "cần spatial layout") if len(stops) > 2 else (True, None),
+    )
+
+    multi_cycle_28_stops = []
+    for i, order in enumerate(orders):
+        item_id = order.items[0].id
+        t0 = i * 600
+        multi_cycle_28_stops.append(
+            ScheduledStop(
+                sequence=2 * i + 1,
+                stop_type="PICKUP",
+                location_id=order.pickup_location.id,
+                location_name=order.pickup_location.id,
+                latitude=depot.latitude,
+                longitude=depot.longitude,
+                arrival_time_sec=t0,
+                departure_time_sec=t0 + 60,
+                order_id=order.id,
+                allocation_id=order.id,
+                items_loaded=[item_id],
+            )
+        )
+        multi_cycle_28_stops.append(
+            ScheduledStop(
+                sequence=2 * i + 2,
+                stop_type="DELIVERY",
+                location_id=order.delivery_location.id,
+                location_name=order.delivery_location.id,
+                latitude=depot.latitude,
+                longitude=depot.longitude,
+                arrival_time_sec=t0 + 180,
+                departure_time_sec=t0 + 240,
+                order_id=order.id,
+                allocation_id=order.id,
+                items_unloaded=[item_id],
+            )
+        )
+
+    assert len(multi_cycle_28_stops) == 28
+    assert opt._validate_stops_cached(0, multi_cycle_28_stops) is True
+
+    # Overlapping first two cycles (160cm > 100cm truck) keeps everything in one cycle and fails.
+    overlapping = [multi_cycle_28_stops[0], multi_cycle_28_stops[2], multi_cycle_28_stops[1], multi_cycle_28_stops[3]]
+    assert opt._validate_stops_cached(0, overlapping) is False
+
+
+def test_coalesce_small_routes_in_pool_merges_adjacent_singleton_routes():
+    import time
+    from dataclasses import replace
+    from app.hybrid_alns.models import DriverOption as ALNSDriverOption, ScheduledStop
+    from app.hybrid_alns.solver import HybridALNSSolver
+
+    vehicles, _, orders, policy, dmat, tmat, n2i = _build_hybrid_alns_test_fixture(n_orders=4)
+    base_v = vehicles[0]
+    day0_vehicles = [
+        replace(
+            base_v,
+            id="coal-v0",
+            source_vehicle_id="sv-0",
+            plate_number="51A-101",
+            service_day_index=0,
+            available_start_sec=28800,
+            available_end_sec=61200,
+        ),
+        replace(
+            base_v,
+            id="coal-v1",
+            source_vehicle_id="sv-1",
+            plate_number="51A-102",
+            service_day_index=0,
+            available_start_sec=28800,
+            available_end_sec=61200,
+        ),
+    ]
+    day0_drivers = [
+        ALNSDriverOption(
+            id="coal-d0",
+            source_driver_id="sd-0",
+            service_day_index=0,
+            full_name="D0",
+            license_class="C",
+            fixed_salary_monthly_vnd=10_000_000,
+            trip_base_pay_vnd=150_000,
+            per_km_pay_vnd=1000,
+            allows_overnight=False,
+        ),
+        ALNSDriverOption(
+            id="coal-d1",
+            source_driver_id="sd-1",
+            service_day_index=0,
+            full_name="D1",
+            license_class="C",
+            fixed_salary_monthly_vnd=10_000_000,
+            trip_base_pay_vnd=150_000,
+            per_km_pay_vnd=1000,
+            allows_overnight=False,
+        ),
+    ]
+    solver = HybridALNSSolver(
+        day0_vehicles,
+        day0_drivers,
+        orders[:2],
+        policy,
+        dmat,
+        tmat,
+        n2i,
+        time_limit_sec=2.0,
+    )
+    o0, o1 = orders[0], orders[1]
+    routes = [
+        [
+            ScheduledStop(
+                sequence=1,
+                stop_type="PICKUP",
+                location_id=o0.pickup_location.id,
+                location_name="P0",
+                order_id=o0.id,
+                items_loaded=[o0.items[0].id],
+            ),
+            ScheduledStop(
+                sequence=2,
+                stop_type="DELIVERY",
+                location_id=o0.delivery_location.id,
+                location_name="D0",
+                order_id=o0.id,
+                items_unloaded=[o0.items[0].id],
+            ),
+        ],
+        [
+            ScheduledStop(
+                sequence=1,
+                stop_type="PICKUP",
+                location_id=o1.pickup_location.id,
+                location_name="P1",
+                order_id=o1.id,
+                items_loaded=[o1.items[0].id],
+            ),
+            ScheduledStop(
+                sequence=2,
+                stop_type="DELIVERY",
+                location_id=o1.delivery_location.id,
+                location_name="D1",
+                order_id=o1.id,
+                items_unloaded=[o1.items[0].id],
+            ),
+        ],
+    ]
+    eval_by_idx = {}
+    win_by_idx = {}
+    late_by_idx = {}
+    for idx, rt in enumerate(routes):
+        ev = solver._evaluate_route(idx, rt)
+        assert ev.feasible and ev.cost is not None
+        win = solver._route_window_and_driving(idx, ev.stops, ev)
+        assert win is not None
+        routes[idx] = ev.stops
+        eval_by_idx[idx] = ev
+        win_by_idx[idx] = win
+        late_by_idx[idx] = solver._route_operational_late_vnd(ev.stops)
+
+    coal_moves = solver._coalesce_small_routes_in_pool(
+        routes,
+        eval_by_idx,
+        win_by_idx,
+        late_by_idx,
+        1,
+        time.perf_counter() + 2.0,
+    )
+    assert coal_moves == 1
+    active = [i for i, rt in enumerate(routes) if rt]
+    assert len(active) == 1
+    survivor = active[0]
+    served_orders = {st.order_id for st in routes[survivor] if st.stop_type == "PICKUP"}
+    assert served_orders == {o0.id, o1.id}
+    assert win_by_idx[survivor][1] <= 86_400
+
+
+def test_warm_start_preserves_verified_route_and_seeds_exact_spatial_cache(monkeypatch):
+    from app.models import OptimizedRoute, ScheduledStop, SpatialValidationResult
+
+    req = comparison_request()
+    o0 = req.orders[0]
+    req = req.model_copy(
+        update={
+            "orders": [o0],
+            "distance_matrix_meters": [[0, 1000, 1000], [1000, 0, 1000], [1000, 1000, 0]],
+            "duration_matrix_seconds": [[0, 120, 120], [120, 0, 120], [120, 120, 0]],
+        }
+    )
+    v = req.vehicles[0]
+    stops = [
+        ScheduledStop(
+            sequence=1,
+            stop_type="PICKUP",
+            location_id=o0.pickup_location.id,
+            location_name="P0",
+            latitude=o0.pickup_location.latitude,
+            longitude=o0.pickup_location.longitude,
+            arrival_time_sec=300,
+            departure_time_sec=360,
+            order_id=o0.id,
+            allocation_id=o0.id,
+            items_loaded=[o0.items[0].id],
+        ),
+        ScheduledStop(
+            sequence=2,
+            stop_type="DELIVERY",
+            location_id=o0.delivery_location.id,
+            location_name="D0",
+            latitude=o0.delivery_location.latitude,
+            longitude=o0.delivery_location.longitude,
+            arrival_time_sec=500,
+            departure_time_sec=560,
+            order_id=o0.id,
+            allocation_id=o0.id,
+            items_unloaded=[o0.items[0].id],
+        ),
+    ]
+    verified_plan = _mock_plan("verified-warm", "SUCCESS", 100_000, [o0.id])
+    verified_plan.routes = [
+        OptimizedRoute(
+            route_id=v.id,
+            vehicle_id=v.id,
+            plate_number=v.plate_number,
+            vehicle_length_cm=v.length_cm,
+            vehicle_width_cm=v.width_cm,
+            start_time_sec=0,
+            end_time_sec=700,
+            total_distance_km=3.0,
+            total_duration_minutes=12.0,
+            stops=stops,
+            spatial_validation=SpatialValidationResult(is_valid=True, max_weight_kg=10.0),
+        )
+    ]
+    opt = PackingAwareHybridALNSOptimizer(
+        req,
+        time_budget_seconds=1.0,
+        initial_plan=verified_plan,
+        initial_plan_is_verified=True,
+    )
+    monkeypatch.setattr(opt, "_validate_stops_cached", lambda *_a, **_k: False)
+    state = opt._warm_start_state()
+    assert state is not None
+    _, warm_routes, warm_unassigned = state
+    assert warm_unassigned == []
+    assert len(warm_routes[0]) == 2
+    assert len(opt._exact_spatial_cache) == 1
+
+
+def test_multistart_post_merge_polish_uses_valid_search_strategy(monkeypatch):
+    from concurrent.futures import Future
+    import app.multi_start as ms
+
+    base = comparison_request()
+    depot = base.vehicles[0].depot
+    orders = [
+        base.orders[0].model_copy(
+            update={
+                "id": f"ord-{i}",
+                "order_number": f"ord-{i}",
+                "source_order_id": f"ord-{i}",
+                "split_group_id": None,
+                "pickup_location": depot.model_copy(update={"id": f"p-{i}"}),
+                "delivery_location": depot.model_copy(update={"id": f"d-{i}"}),
+                "items": [
+                    base.orders[0].items[0].model_copy(
+                        update={"id": f"item-{i}", "order_id": f"ord-{i}"}
+                    )
+                ],
+            }
+        )
+        for i in range(40)
+    ]
+    n_nodes = 1 + 2 * len(orders)
+    req = base.model_copy(
+        update={
+            "orders": orders,
+            "hybrid_seed_count": 2,
+            "early_stop_patience": 0,
+            "search_time_seconds": 60,
+            "max_time_seconds": 120,
+            "distance_matrix_meters": [[0 if r == c else 500 for c in range(n_nodes)] for r in range(n_nodes)],
+            "duration_matrix_seconds": [[0 if r == c else 30 for c in range(n_nodes)] for r in range(n_nodes)],
+        }
+    )
+
+    class ImmediatePool:
+        def __init__(self, max_workers):
+            self.max_workers = max_workers
+
+        def submit(self, fn, *args):
+            fut = Future()
+            fut.set_result(fn(*args))
+            return fut
+
+        def shutdown(self, **kwargs):
+            pass
+
+    def fake_plan(cost: int):
+        p = _plan_with_objective(job_id="p", cost=cost, score=cost, route_count=1)
+        p.unassigned_orders = []
+        return p
+
+    pre_plan = fake_plan(2_000_000)
+    merged_plan = fake_plan(1_800_000)
+    polished_plan = fake_plan(1_600_000)
+
+    class FakePolishOpt:
+        def __init__(self, *_a, **kwargs):
+            self.kwargs = kwargs
+
+        def solve(self, **_k):
+            if self.kwargs.get("initial_plan") is not None:
+                assert self.kwargs["max_iterations"] == 0
+                assert self.kwargs["initial_plan_is_verified"] is True
+                return polished_plan
+            return pre_plan
+
+    monkeypatch.setattr(ms.concurrent.futures, "ProcessPoolExecutor", ImmediatePool)
+    monkeypatch.setattr(ms, "PackingAwareHybridALNSOptimizer", FakePolishOpt)
+    monkeypatch.setattr(ms, "_REAL_HYBRID_OPTIMIZER", FakePolishOpt)
+    monkeypatch.setattr(ms, "PackingAwareILSOptimizer", object())
+    monkeypatch.setattr(ms, "_extract_safe_ortools_seed_pool", lambda *_a, **_k: None)
+    monkeypatch.setattr(MultiStartFleetOptimizer, "_direct_benchmark", lambda self: (None, None))
+    monkeypatch.setattr(ms, "is_fully_served", lambda *_a, **_k: True)
+    monkeypatch.setattr(ms, "apply_planning_objective", lambda _req, p: p.planning_objective)
+    monkeypatch.setattr(ms, "solve_cross_seed_set_partitioning", lambda *_a, **_k: (merged_plan, merged_plan.planning_objective))
+    monkeypatch.setattr(ms, "_collect_worker_audited_plans", lambda p, *_a, **_k: (p, p.planning_objective, []))
+
+    opt = MultiStartFleetOptimizer(req)
+    batch = opt.solve(max_candidates=3)
+    assert opt.last_cross_seed_telemetry is not None
+    assert "post_merge_polish_error" not in opt.last_cross_seed_telemetry
+    assert opt.last_cross_seed_telemetry["post_merge_polish_score"] == 1_600_000
+    assert opt.last_cross_seed_telemetry["winning_pass"] == "post_merge_polish"
+    assert batch.candidates[0].search_strategy == "Packing-aware Post-Merge Hybrid Polish"
+    assert batch.candidates[0].solver_objective == 1_600_000

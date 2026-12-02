@@ -84,7 +84,9 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         active_routes = sum(bool(r) for r in routes)
         eval_res = self._evaluate_plan_cost(routes, unassigned)
         total_economic = eval_res[1] if len(eval_res) > 1 else eval_res[0]
-        is_multi_day = len({v.service_day_index for v in self.vehicles}) > 1
+        is_multi_day = (
+            len({getattr(v, "service_day_index", 0) for v in getattr(self, "vehicles", ())}) > 1
+        )
         if is_multi_day:
             return (len(unassigned), extra_trips, total_economic, active_routes)
         return (len(unassigned), extra_trips, active_routes, total_economic)
@@ -517,7 +519,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     apply_planning_objective(self.request, candidate_resp)
             key_fn = (
                 plan_objective_first_key
-                if (hasattr(self, "vehicles") and len({v.service_day_index for v in self.vehicles}) > 1)
+                if len({getattr(v, "service_day_index", 0) for v in getattr(self, "vehicles", ())}) > 1
                 else plan_lexicographic_key
             )
             response = min(

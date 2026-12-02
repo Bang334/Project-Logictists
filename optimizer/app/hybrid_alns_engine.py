@@ -77,8 +77,8 @@ from .planning_objective import (
     route_operational_late_penalty,
 )
 from .packing_rules import resolve_can_rotate
-from .spatial_cache import scoped_spatial_cache
-from .stacking import effective_floor_capacity_cm2
+from .spatial_cache import get_active_spatial_cache, scoped_spatial_cache
+from .stacking import effective_floor_capacity_cm2, split_independent_stop_cycles
 from .route_costing import (
     bind_request_grace_context,
     calculate_late_delivery_penalty,
@@ -309,6 +309,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 and len(route_deliveries) == len(set(route_deliveries))
                 and set(route_pickups) == set(route_deliveries)
             )
+            route_spatially_verified = (
+                self._initial_plan_is_verified
+                and route.spatial_validation is not None
+                and bool(route.spatial_validation.is_valid)
+            )
             if (
                 internal_stops
                 and is_complete_route
@@ -324,8 +329,80 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     for order_id in route_pickups
                 )
                 and self._schedule_stops(vehicle_index, internal_stops) is not None
-                and self._validate_stops_cached(vehicle_index, internal_stops)
+                and (
+                    route_spatially_verified
+                    or self._validate_stops_cached(vehicle_index, internal_stops)
+                )
             ):
+                if route_spatially_verified:
+                    v_box = self.vehicles[vehicle_index]
+                    box_sig = (
+                        v_box.length_cm,
+                        v_box.width_cm,
+                        v_box.height_cm,
+                        v_box.payload_limit_kg,
+                        v_box.door_position,
+                        v_box.door_width_cm,
+                    )
+                    stops_sig = tuple(
+                        (st.allocation_id or st.order_id or "", st.stop_type)
+                        for st in internal_stops
+                        if st.allocation_id or st.order_id
+                    )
+                    for als in (True, False):
+                        self._packing_cache[(als, box_sig, stops_sig)] = True
+                    # Reuse full 20,000-node spatial certificates for unchanged routes so
+                    # repair_and_audit_solution and _build_final_response only audit edits.
+                    stop_actions = [
+                        StopAction(
+                            stop_id=st.location_id,
+                            sequence=seq,
+                            stop_type=st.stop_type,
+                            address=st.location_name,
+                            latitude=st.latitude,
+                            longitude=st.longitude,
+                            items_to_load=[
+                                self.cargo_by_id[cid]
+                                for cid in st.items_loaded
+                                if cid in self.cargo_by_id
+                            ],
+                            items_to_unload=st.items_unloaded,
+                        )
+                        for seq, st in enumerate(internal_stops, start=1)
+                    ]
+                    exact_key = self._exact_spatial_cache_key(vehicle_index, stop_actions)
+                    self._exact_spatial_cache[exact_key] = route.spatial_validation.model_copy(
+                        deep=True
+                    )
+                    active_cache = get_active_spatial_cache()
+                    if active_cache is not None and len(
+                        route.spatial_validation.step_states
+                    ) == len(stop_actions):
+                        cycles = split_independent_stop_cycles(stop_actions)
+                        offset = 0
+                        for cyc in cycles:
+                            cyc_len = len(cyc)
+                            cyc_states = [
+                                state.model_copy(update={"step_index": idx})
+                                for idx, state in enumerate(
+                                    route.spatial_validation.step_states[offset : offset + cyc_len]
+                                )
+                            ]
+                            cyc_res = route.spatial_validation.model_copy(
+                                update={"step_states": cyc_states}
+                            )
+                            active_cache.put(
+                                active_cache.build_key(
+                                    self.request.demo_stacking,
+                                    self.vehicles[vehicle_index],
+                                    cyc,
+                                ),
+                                cyc_res,
+                                max_search_nodes=20_000,
+                                max_time_seconds=6.0,
+                                actions=cyc,
+                            )
+                            offset += cyc_len
                 routes[vehicle_index] = internal_stops
                 assigned.update(route_pickups)
         if not any(routes):
@@ -2232,14 +2309,13 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             max_time_seconds=max_time_seconds,
         ).is_valid
 
-    def _validate_spatial_actions(
+    def _exact_spatial_cache_key(
         self,
         vehicle_index: int,
-        actions: List[StopAction],
-        max_time_seconds: Optional[float] = None,
-    ) -> SpatialValidationResult:
+        actions: Sequence[StopAction],
+    ) -> Tuple:
         vehicle = self.vehicles[vehicle_index]
-        cache_key = (
+        return (
             (
                 vehicle.length_cm,
                 vehicle.width_cm,
@@ -2270,6 +2346,14 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 for action in actions
             ),
         )
+
+    def _validate_spatial_actions(
+        self,
+        vehicle_index: int,
+        actions: List[StopAction],
+        max_time_seconds: Optional[float] = None,
+    ) -> SpatialValidationResult:
+        cache_key = self._exact_spatial_cache_key(vehicle_index, actions)
         cached = self._exact_spatial_cache.get(cache_key)
         if cached is not None:
             return cached.model_copy(deep=True)
@@ -2470,7 +2554,16 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     return True
             return False
 
-        vehicle_order = sorted(candidates, key=lambda index: (len(candidates[index]), index))
+        def _veh_priority_key(idx: int) -> Tuple[int, float, float, int]:
+            veh = self.vehicles[idx]
+            return (
+                len(candidates[idx]),
+                -float(veh.payload_limit_kg),
+                -(float(veh.length_cm) * float(veh.width_cm) * float(veh.height_cm)),
+                idx,
+            )
+
+        vehicle_order = sorted(candidates, key=_veh_priority_key)
         if len(self.vehicles) > len(self.drivers) or any(
             sum(v.service_day_index == day for v in self.vehicles)
             > sum(d.service_day_index == day for d in self.drivers)
@@ -2501,7 +2594,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 remaining = list(day_indices)
                 while remaining:
                     if not uncovered:
-                        prioritized_order.extend(remaining)
+                        prioritized_order.extend(sorted(remaining, key=_veh_priority_key))
                         break
                     best_idx = min(
                         remaining,
@@ -2511,8 +2604,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                 default=len(day_indices) + 1,
                             ),
                             -len(compatible_orders[idx] & uncovered),
-                            len(candidates[idx]),
-                            idx,
+                            *_veh_priority_key(idx),
                         ),
                     )
                     prioritized_order.append(best_idx)
@@ -5207,23 +5299,39 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 if self.max_iterations < 800
                 else max(800, int(native_budget * 600))
             )
+            is_post_merge_polish = self.max_iterations == 0 and len(self.orders) >= 40
+            post_audit_reserve = (
+                min(3.2, max(1.8, native_budget * 0.28))
+                if is_post_merge_polish
+                else min(self._post_audit_budget_sec, max(0.02, native_budget * 0.14))
+            )
+            final_spatial_limit = (
+                max(2.2, min(3.5, native_budget * 0.25))
+                if is_post_merge_polish
+                else min(
+                    1.5 if (len(self.orders) >= LARGE_SEED_ORDER_COUNT and native_budget < 12.0) else 3.0,
+                    max(0.05, native_budget * 0.22),
+                )
+            )
+            final_repair_limit = (
+                max(1.5, min(2.5, native_budget * 0.20))
+                if is_post_merge_polish
+                else min(
+                    1.5 if (len(self.orders) >= LARGE_SEED_ORDER_COUNT and native_budget < 12.0) else 3.0,
+                    max(0.05, native_budget * 0.22),
+                )
+            )
             solution = solve_hybrid_alns(
                 vehicles, drivers, orders, policy,
                 materialize_road_matrix(self.request.distance_matrix_meters),
                 materialize_road_matrix(self.request.duration_matrix_seconds), node_id_to_index,
                 time_limit_sec=native_budget,
-                post_audit_reserve_sec=min(self._post_audit_budget_sec, max(0.02, native_budget * 0.14)),
+                post_audit_reserve_sec=post_audit_reserve,
                 max_iterations=effective_max_iterations, random_seed=self.random_seed,
                 initial_solution=initial_solution, operator_weights_out=operator_weights,
                 search_profile="historical_portfolio",
-                final_spatial_time_limit_sec=min(
-                    1.5 if (len(self.orders) >= LARGE_SEED_ORDER_COUNT and native_budget < 12.0) else 3.0,
-                    max(0.05, native_budget * 0.22),
-                ),
-                final_repair_time_limit_sec=min(
-                    1.5 if (len(self.orders) >= LARGE_SEED_ORDER_COUNT and native_budget < 12.0) else 3.0,
-                    max(0.05, native_budget * 0.22),
-                ),
+                final_spatial_time_limit_sec=final_spatial_limit,
+                final_repair_time_limit_sec=final_repair_limit,
                 early_stop_patience=self.request.early_stop_patience,
                 has_verified_plan=checkpoint is not None,
                 tail_span_guidance_vnd_per_hour=(
@@ -5231,7 +5339,9 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     if self.diversification_mode == "fleet_parallel"
                     else (200_000 if self.diversification_mode == "economic_diverse" else 0)
                 ),
-                skip_consolidation=False,
+                skip_consolidation=(
+                    self.max_iterations == 0 and self._initial_plan_is_verified
+                ),
             )
         if "destroy" in operator_weights:
             self.destroy_weights = operator_weights["destroy"]

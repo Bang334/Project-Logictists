@@ -371,7 +371,8 @@ class ALNSFleetOptimizer:
             return self._packing_cache[cache_key]
 
         valid, reason = self.checkers[v_idx].validate_route_stops(cand_stops, self.cargo_by_id)
-        if not valid and getattr(self, "_allow_layout_search", True):
+        allow_layout_search = getattr(self, "_allow_layout_search", True)
+        if not valid and (allow_layout_search or len(cand_stops) > 24):
             can_retry_spatial = True
             if reason and (
                 "tải trọng" in reason
@@ -406,13 +407,41 @@ class ALNSFleetOptimizer:
                                     - float(it.length_cm) * float(it.width_cm) * float(it.height_cm),
                                 )
             if can_retry_spatial:
-                valid = bounded_spatial_fallback(
-                    v,
-                    cand_stops,
-                    self.cargo_by_id,
-                    demo_stacking=self.request.demo_stacking,
-                    cost_policy=self.policy,
-                )
+                # Independent pickup-delivery cycles separated by an empty cargo bay
+                # share no onboard cargo, so validating per cycle keeps dynamic 3D
+                # constraints intact while sharing cycle cache entries and avoiding
+                # false >24-stop rejections even in fast screening mode.
+                cycles: List[List[ScheduledStop]] = []
+                current_cycle: List[ScheduledStop] = []
+                onboard_ids = set()
+                saw_cargo = False
+                for st in cand_stops:
+                    current_cycle.append(st)
+                    if st.stop_type == "PICKUP":
+                        for cid in st.items_loaded:
+                            onboard_ids.add(cid)
+                            saw_cargo = True
+                    elif st.stop_type == "DELIVERY":
+                        for cid in st.items_unloaded:
+                            onboard_ids.discard(cid)
+                            saw_cargo = True
+                    if saw_cargo and not onboard_ids:
+                        cycles.append(current_cycle)
+                        current_cycle = []
+                        saw_cargo = False
+                if current_cycle and saw_cargo:
+                    cycles.append(current_cycle)
+
+                if len(cycles) >= 2 and all(len(cyc) < len(cand_stops) for cyc in cycles):
+                    valid = all(self._validate_stops_cached(v_idx, cyc) for cyc in cycles)
+                elif allow_layout_search:
+                    valid = bounded_spatial_fallback(
+                        v,
+                        cand_stops,
+                        self.cargo_by_id,
+                        demo_stacking=self.request.demo_stacking,
+                        cost_policy=self.policy,
+                    )
         self._packing_cache[cache_key] = valid
         return valid
 
@@ -1321,11 +1350,9 @@ class ALNSFleetOptimizer:
         actions: List[StopAction],
         max_time_seconds: Optional[float] = None,
     ) -> SpatialValidationResult:
-        validator_kwargs = (
-            {"max_time_seconds": max_time_seconds}
-            if max_time_seconds is not None
-            else {}
-        )
+        validator_kwargs: Dict[str, Any] = {"max_search_nodes": 20_000}
+        if max_time_seconds is not None:
+            validator_kwargs["max_time_seconds"] = max_time_seconds
         res = validate_stop_actions(
             self.request.demo_stacking,
             self.vehicles[vehicle_index],
