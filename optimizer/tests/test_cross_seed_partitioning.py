@@ -262,28 +262,6 @@ def test_cross_seed_combines_single_plan_with_audited_extra_routes():
     assert combined.routes[0].driver_id != combined.routes[1].driver_id
 
 
-def test_shorter_route_pool_uses_audited_replacement_for_overnight_trip():
-    request, vehicles, orders, expected = _sample_problem()
-    vehicles[1].available_end_sec = 2 * 86_400
-    overnight = _route_for_orders(
-        vehicle=vehicles[1], orders=[orders[1]], cost_vnd=300_000, end_sec=86_401,
-    )
-    first = _route_for_orders(vehicle=vehicles[0], orders=[orders[0]], cost_vnd=300_000)
-    checkpoint = FleetOptimizationResponse(job_id=request.job_id, status="SUCCESS", routes=[first, overnight])
-    earlier = _route_for_orders(vehicle=vehicles[1], orders=[orders[1]], cost_vnd=400_000)
-
-    result = solve_cross_seed_set_partitioning(
-        request, [checkpoint], expected, compare_horizons=True,
-        completion_days=1, extra_routes=[earlier],
-    )
-
-    assert result is not None
-    plan, objective = result
-    assert objective.planning_span_days == 1
-    assert all(route.end_time_sec <= 86_400 for route in plan.routes)
-    assert {stop.order_id for route in plan.routes for stop in route.stops} == set(expected)
-
-
 def test_hazmat_permission_prevents_cross_seed_vehicle_substitution():
     request, vehicles, _, _ = _sample_problem()
     first = vehicles[0]

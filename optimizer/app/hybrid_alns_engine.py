@@ -67,14 +67,13 @@ from .models import (
     SpatialValidationResult,
     StopAction,
     can_driver_drive_vehicle,
-    effective_grouping_source_id,
     materialize_road_matrix,
-    orders_share_relay_chain,
 )
 from .planning_objective import (
     apply_planning_objective,
     calendar_salary_for_span,
     plan_lexicographic_key,
+    plan_objective_first_key,
     route_operational_late_penalty,
 )
 from .packing_rules import resolve_can_rotate
@@ -107,6 +106,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         ortools_seed_pool: Optional[Sequence[List[List[ScheduledStop]]]] = None,
         should_split_orders: bool = True,
         initial_plan_is_verified: bool = False,
+        diversification_mode: str = "standard",
     ) -> None:
         super().__init__(
             request,
@@ -118,6 +118,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         )
         self.initial_plan = initial_plan
         self._initial_plan_is_verified = initial_plan_is_verified
+        self.diversification_mode = str(diversification_mode or "standard")
         self._ortools_seed_pool: List[List[List[ScheduledStop]]] = list(ortools_seed_pool or ())
         self._use_ranked_repair = True
         self._native_search_budget_available = True
@@ -402,8 +403,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         penalized, economic, distance = super()._evaluate_plan_cost(
             routes_stops, unassigned_ids
         )
-        # Search-only guidance from the benchmarked solver. It encourages route
-        # consolidation but is never reported as a financial cost.
+        # Keep route consolidation guidance on single-day problems; in multi-day
+        # runs company objective prefers parallel drivers if span/lateness drops.
+        if len({v.service_day_index for v in self.vehicles}) > 1:
+            return penalized, economic, distance
         active_routes = sum(bool(route) for route in routes_stops)
         return penalized + active_routes * 1_000_000, economic, distance
 
@@ -419,7 +422,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         quick_candidates: List[Insertion] = []
         excluded = excluded_vehicle_indices or set()
         checked_empty_profiles: Set[Tuple[object, ...]] = set()
-        existing_span = max((self.vehicles[index].service_day_index+1
+        existing_span = max((self._route_span_day(index, route)
             for index, route in enumerate(routes) if route), default=0)
         calendar_by_span = {existing_span: calendar_salary_for_span(self.objective_request, existing_span)}
 
@@ -480,15 +483,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 if self.policy.late_delivery_penalty_mode == "NONE"
                 else 0
             )
-            if "__relay__" in order.id and any(
-                orders_share_relay_chain(stop.allocation_id or stop.order_id or "", order.id)
-                for stop in current_stops
-            ):
-                continue
-            source_order_id = effective_grouping_source_id(order)
-            shares_source_order = ("__relay__" not in order.id) and any(
-                effective_grouping_source_id(self.order_by_id[stop.allocation_id or stop.order_id])
-                == source_order_id
+            source_order_id = order.source_order_id or order.id
+            shares_source_order = any(
+                (self.order_by_id[stop.allocation_id or stop.order_id].source_order_id
+                    or self.order_by_id[stop.allocation_id or stop.order_id].id) == source_order_id
                 for stop in current_stops
                 if (stop.allocation_id or stop.order_id) in self.order_by_id
             )
@@ -510,6 +508,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 candidate_distance = self._calc_route_distance_km(
                     vehicle_index, candidate_stops
                 )
+                cand_span = max(existing_span, self._route_span_day(vehicle_index, candidate_stops))
+                if cand_span not in calendar_by_span:
+                    calendar_by_span[cand_span] = calendar_salary_for_span(self.objective_request, cand_span)
+                cand_calendar_ext = calendar_by_span[cand_span] - calendar_by_span[existing_span]
                 incremental_distance = candidate_distance - base_distance
                 op_late_delta = (
                     route_operational_late_penalty(
@@ -528,7 +530,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     + (150_000 if not current_stops else 0)
                     + round(1_200 * incremental_distance)
                     - (50_000 if shares_source_order else 0)
-                    + calendar_extension
+                    + cand_calendar_ext
                     + op_late_delta
                 )
                 quick_candidates.append(
@@ -542,6 +544,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             if time.perf_counter() >= deadline:
                 break
             if not self._validate_stops_cached(vehicle_index, candidate_stops):
+                continue
+            if not self._can_accept_vehicle_route_resources(
+                routes, vehicle_index, candidate_stops
+            ):
                 continue
             candidates.append(candidate)
             if len(candidates) >= limit:
@@ -1444,6 +1450,13 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             target_index, scheduled
                         ):
                             continue
+                        if not self._can_accept_vehicle_route_resources(
+                            current,
+                            target_index,
+                            scheduled,
+                            vacated_v_indices={first, second},
+                        ):
+                            continue
                         candidate_routes = copy.deepcopy(current)
                         candidate_routes[first] = []
                         candidate_routes[second] = []
@@ -1590,9 +1603,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 late = sum(calculate_late_delivery_penalty(
                     self.order_by_id[stop.allocation_id or stop.order_id], stop.arrival_time_sec, self.policy,
                 ) for stop in scheduled_stops if stop.stop_type == "DELIVERY")
-                end_node_idx = resolve_vehicle_end_node_index(
-                    self.vehicles, self.orders, index, vehicle
-                )
+                end_node_idx = self._end_node_index_by_vehicle[index]
                 toll_cost_vnd = calculate_route_toll_vnd(
                     getattr(self.request, "toll_matrix_vnd", None),
                     index,
@@ -1681,19 +1692,32 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         # Compute it for every repaired plan before selecting the winner.
         for response in responses:
             apply_planning_objective(self.objective_request, response)
+        key_fn = (
+            plan_objective_first_key
+            if len({v.service_day_index for v in self.vehicles}) > 1
+            else plan_lexicographic_key
+        )
         return min(responses, key=lambda response: (
             len({order.order_id for order in response.unassigned_orders}),
-            *plan_lexicographic_key(response),
+            *key_fn(response),
         ))
+
+    def _audit_compare_key(
+        self, rank: Tuple[int, int, int, int, int, int],
+    ) -> Tuple[int, int, int, int, int, int]:
+        """Compare pre-audit keys using company-objective-first ordering on multi-day horizons."""
+        if len({v.service_day_index for v in self.vehicles}) > 1:
+            return (rank[0], rank[1], rank[3], rank[4], rank[2], rank[5])
+        return rank
 
     def _production_vehicle_reassignment(
         self, routes: List[List[ScheduledStop]], unassigned: List[str], deadline: Optional[float] = None,
     ) -> Optional[SearchState]:
         """Retain the incumbent when an operating-cost move hurts company score."""
         reassigned = self._try_vehicle_reassignment(routes, unassigned, deadline)
-        if reassigned is not None and self._rank_candidate_for_audit(
-            reassigned[1], reassigned[2],
-        ) < self._rank_candidate_for_audit(routes, unassigned):
+        if reassigned is not None and self._audit_compare_key(
+            self._rank_candidate_for_audit(reassigned[1], reassigned[2])
+        ) < self._audit_compare_key(self._rank_candidate_for_audit(routes, unassigned)):
             return reassigned
         return None
 
@@ -1703,7 +1727,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         """Reassign idle vehicles and swap active vehicles when company score improves."""
         cur_routes = routes
         cur_unassigned = unassigned
-        cur_rank = self._rank_candidate_for_audit(cur_routes, cur_unassigned)
+        cur_rank = self._audit_compare_key(self._rank_candidate_for_audit(cur_routes, cur_unassigned))
         changed = False
         for _ in range(len(self.vehicles)):
             if deadline is not None and time.perf_counter() >= deadline:
@@ -1711,7 +1735,9 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             step_changed = False
             reassigned = self._try_vehicle_reassignment(cur_routes, cur_unassigned, deadline)
             if reassigned is not None:
-                cand_rank = self._rank_candidate_for_audit(reassigned[1], reassigned[2])
+                cand_rank = self._audit_compare_key(
+                    self._rank_candidate_for_audit(reassigned[1], reassigned[2])
+                )
                 if cand_rank < cur_rank:
                     cur_routes, cur_unassigned, cur_rank = reassigned[1], reassigned[2], cand_rank
                     changed = True
@@ -1807,10 +1833,20 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     sched_tgt = self._schedule_stops(tgt_i, stops)
                     if sched_tgt is None or not self._validate_stops_cached(tgt_i, sched_tgt[0]):
                         continue
+                    if not self._can_accept_vehicle_route_resources(
+                        cur_routes,
+                        tgt_i,
+                        sched_tgt[0],
+                        cand_end=sched_tgt[1],
+                        vacated_v_indices={src_i},
+                    ):
+                        continue
                     cand_routes = list(cur_routes)
                     cand_routes[src_i] = []
                     cand_routes[tgt_i] = sched_tgt[0]
-                    cand_rank = self._rank_candidate_for_audit(cand_routes, cur_unassigned)
+                    cand_rank = self._audit_compare_key(
+                        self._rank_candidate_for_audit(cand_routes, cur_unassigned)
+                    )
                     if cand_rank < cur_rank and (best_direct is None or cand_rank < best_direct[0]):
                         best_direct = (cand_rank, cand_routes)
                         break
@@ -1843,10 +1879,19 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         continue
                     if not self._validate_stops_cached(j, cur_routes[i]) or not self._validate_stops_cached(i, cur_routes[j]):
                         continue
+                    if not self._can_accept_vehicle_route_resources(
+                        cur_routes,
+                        i,
+                        cur_routes[j],
+                        additional_updates={j: cur_routes[i]},
+                    ):
+                        continue
                     swapped = list(cur_routes)
                     swapped[i] = cur_routes[j]
                     swapped[j] = cur_routes[i]
-                    cand_rank = self._rank_candidate_for_audit(swapped, cur_unassigned)
+                    cand_rank = self._audit_compare_key(
+                        self._rank_candidate_for_audit(swapped, cur_unassigned)
+                    )
                     if cand_rank < cur_rank:
                         cur_routes, cur_rank = swapped, cand_rank
                         changed = True
@@ -1959,9 +2004,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             actions = [[(stop.allocation_id or stop.order_id or "", stop.stop_type)
                 for stop in route] for route in routes]
             route_end_nodes = [
-                resolve_vehicle_end_node_index(
-                    self.vehicles, self.orders, idx, self.vehicles[idx]
-                )
+                self._end_node_index_by_vehicle[idx]
                 for idx in range(len(routes))
             ]
             distances = materialize_road_matrix(self.request.distance_matrix_meters)
@@ -2032,7 +2075,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 + [(trips, 1 if delta < 0 else 2, delta, 2, (source, start, end, target, pos))
                     for trips, delta, source, start, end, target, pos in subtrip_moves]
             )
-            incumbent_key = (0, *plan_lexicographic_key(best))
+            multi_day_objective = len({v.service_day_index for v in self.vehicles}) > 1
+            incumbent_key = (
+                0,
+                *(plan_objective_first_key(best) if multi_day_objective else plan_lexicographic_key(best)),
+            )
             improved = False
             for _, _, _, kind, positions in moves:
                 if time.perf_counter() >= deadline:
@@ -2117,7 +2164,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         continue
                 if time.perf_counter() >= deadline:
                     return best
-                if self._rank_candidate_for_audit(candidate, []) >= incumbent_key:
+                if self._audit_compare_key(self._rank_candidate_for_audit(candidate, [])) >= incumbent_key:
                     continue
                 audited = audit_improvement(candidate)
                 if audited is not best:
@@ -2131,15 +2178,21 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     reassigned = self._optimize_production_vehicles(ex_routes, [], deadline)
                     if reassigned is not None:
                         ex_routes = reassigned[1]
-                    if time.perf_counter() < deadline and self._rank_candidate_for_audit(ex_routes, []) < incumbent_key:
+                    if (
+                        time.perf_counter() < deadline
+                        and self._audit_compare_key(self._rank_candidate_for_audit(ex_routes, [])) < incumbent_key
+                    ):
                         audited = audit_improvement(ex_routes)
                         if audited is not best:
                             best = audited
                             improved = True
             if not improved and time.perf_counter() < deadline:
                 reassigned = self._optimize_production_vehicles(routes, [], deadline)
-                if (reassigned is not None and time.perf_counter() < deadline
-                        and self._rank_candidate_for_audit(reassigned[1], []) < incumbent_key):
+                if (
+                    reassigned is not None
+                    and time.perf_counter() < deadline
+                    and self._audit_compare_key(self._rank_candidate_for_audit(reassigned[1], [])) < incumbent_key
+                ):
                     audited = audit_improvement(reassigned[1])
                     if audited is not best:
                         best = audited
@@ -2644,7 +2697,6 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         allow_overlap: bool = False,
         orders_override: Optional[Sequence[OrderPair]] = None,
         cross_day_economy: bool = False,
-        spread_load: bool = False,
     ) -> List[str]:
         """Construct a seed; prefer active vehicles before opening unused physical trucks."""
         missing = []
@@ -2663,6 +2715,54 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         for idx in vehicle_indices:
             vehicles_by_day.setdefault(self.vehicles[idx].service_day_index, []).append(idx)
         sorted_days = sorted(vehicles_by_day)
+        day_shift_cutoff_by_day: Dict[int, int] = {}
+        for d in sorted_days:
+            tight_ends = [
+                int(drv.available_end_sec)
+                for drv in self.drivers
+                if getattr(drv, "service_day_index", 0) == d
+                and getattr(drv, "available_end_sec", None) is not None
+                and not getattr(drv, "allows_overnight", False)
+            ]
+            has_wide = any(
+                getattr(drv, "service_day_index", 0) == d
+                and (
+                    getattr(drv, "available_end_sec", None) is None
+                    or bool(getattr(drv, "allows_overnight", False))
+                )
+                for drv in self.drivers
+            )
+            if tight_ends and has_wide:
+                day_shift_cutoff_by_day[d] = max(tight_ends)
+        has_mixed_overnight = bool(day_shift_cutoff_by_day)
+        if has_mixed_overnight and orders_override is None and len(orders) > 1:
+            durations_m = materialize_road_matrix(self.request.duration_matrix_seconds)
+            first_d = sorted_days[0] if sorted_days else 0
+            first_cut = day_shift_cutoff_by_day.get(first_d)
+            first_vs = vehicles_by_day.get(first_d, [])
+            if first_cut is not None and first_vs:
+                min_dep_start = min(self.vehicles[i].available_start_sec for i in first_vs)
+                overnight_first: List[OrderPair] = []
+                day_after: List[OrderPair] = []
+                for o in orders:
+                    p_n, d_n = self.order_node_indices[o.id]
+                    leg_s = float(durations_m[p_n][d_n])
+                    min_dep_p = min(
+                        (
+                            float(durations_m[vi][p_n])
+                            + float(durations_m[d_n][self._end_node_index_by_vehicle[vi]])
+                            if self._end_node_index_by_vehicle[vi] is not None
+                            else float(durations_m[vi][p_n])
+                        )
+                        for vi in first_vs
+                        if self._order_allows_vehicle(o, self.vehicles[vi])
+                    ) if any(self._order_allows_vehicle(o, self.vehicles[vi]) for vi in first_vs) else 0.0
+                    est_end = max(self.vehicles[first_vs[0]].available_start_sec, o.pickup_window_start_sec) + min_dep_p + leg_s + o.service_seconds("PICKUP") + o.service_seconds("DELIVERY")
+                    if est_end > first_cut or min_dep_start + min_dep_p + leg_s > first_cut:
+                        overnight_first.append(o)
+                    else:
+                        day_after.append(o)
+                orders = overnight_first + day_after
         min_fleet_fuel = min(
             (self.vehicles[idx].fuel_consumption_liters_per_100_km for idx in vehicle_indices),
             default=0.0,
@@ -2675,23 +2775,18 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             for day, day_idxs in vehicles_by_day.items()
         }
         single_order_fit_cache: Dict[Tuple[str, Tuple[Any, ...]], bool] = {}
-        route_work: Dict[int, int] = {}
-        compatible_drivers = (
-            {
-                idx: [
-                    driver for driver in self.request.drivers
-                    if is_driver_compatible_with_vehicle(driver, self.vehicles[idx])
-                ]
-                for idx in vehicle_indices
-            }
-            if spread_load else {}
-        )
-        if spread_load:
-            for idx in vehicle_indices:
-                if routes[idx]:
-                    timeline = self._schedule_stops_detailed(idx, routes[idx], apply_jit_start=False)
-                    if timeline is not None:
-                        route_work[idx] = timeline.route_end_sec - timeline.route_start_sec
+
+        def _commit_if_valid(v_i: int, new_stops: List[ScheduledStop]) -> bool:
+            if not self._can_accept_vehicle_route_resources(routes, v_i, new_stops):
+                return False
+            if not routes[v_i]:
+                d_i = self.vehicles[v_i].service_day_index
+                routes_by_day[d_i] = routes_by_day.get(d_i, 0) + 1
+                used_physical_vehicles.add(
+                    self.vehicles[v_i].source_vehicle_id or self.vehicles[v_i].id
+                )
+            routes[v_i] = new_stops
+            return True
 
         for position, order in enumerate(orders):
             if time.perf_counter() >= deadline:
@@ -2726,7 +2821,6 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     )
                 )
                 return (
-                    route_work.get(index, 0) + min_stop_dur if spread_load else 0,
                     not route,
                     0 if (route or phys_id in used_physical_vehicles) else 1,
                     min_stop_dur if route else round(min_stop_dur / 120.0) * 120.0,
@@ -2768,7 +2862,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         route = routes[idx]
                         if not route and route_limit is not None and routes_by_day.get(day, 0) >= route_limit:
                             continue
-                        if spread_load and not route and not self._can_activate_vehicle(routes, idx):
+                        if not route and not self._can_activate_vehicle(routes, idx):
                             continue
                         ok, stops = self._can_insert_order(idx, route, order, len(route), len(route) + 1, check_packing=False)
                         if not ok:
@@ -2776,19 +2870,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         if self._single_order_fits_vehicle_floor(
                             idx, order.id, stops[-2:], deadline, spatially_checked, fit_cache=single_order_fit_cache,
                         ):
-                            if spread_load:
-                                timeline = self._schedule_stops_detailed(idx, stops, apply_jit_start=False)
-                                if timeline is None or not any(
-                                    is_driver_eligible_for_route_end(driver, timeline.route_end_sec)
-                                    for driver in compatible_drivers[idx]
-                                ):
-                                    continue
-                                route_work[idx] = timeline.route_end_sec - timeline.route_start_sec
-                                stops = timeline.scheduled_stops
-                            if not route:
-                                routes_by_day[day] = routes_by_day.get(day, 0) + 1
-                                used_physical_vehicles.add(self.vehicles[idx].source_vehicle_id or self.vehicles[idx].id)
-                            routes[idx] = stops
+                            if not _commit_if_valid(idx, stops):
+                                continue
                             assigned = True
                             break
                     continue
@@ -2801,7 +2884,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     route = routes[idx]
                     v = self.vehicles[idx]
                     if not route:
-                        if route_limit is None or routes_by_day.get(day, 0) < route_limit:
+                        if (
+                            (route_limit is None or routes_by_day.get(day, 0) < route_limit)
+                            and self._can_activate_vehicle(routes, idx)
+                        ):
                             empty_candidates.append(idx)
                         continue
                     if not self._order_allows_vehicle(order, v) or not self._vehicle_has_compatible_driver(v):
@@ -2852,12 +2938,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     if len(segment) <= 2:
                         if self._single_order_fits_vehicle_floor(
                             idx, order.id, segment, deadline, set(), fit_cache=single_order_fit_cache,
-                        ):
-                            routes[idx] = sched_stops
+                        ) and _commit_if_valid(idx, sched_stops):
                             assigned = True
                             break
-                    elif self._validate_stops_cached(idx, segment):
-                        routes[idx] = sched_stops
+                    elif self._validate_stops_cached(idx, segment) and _commit_if_valid(idx, sched_stops):
                         assigned = True
                         break
 
@@ -2874,8 +2958,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             continue
                         if self._single_order_fits_vehicle_floor(
                             idx, order.id, stops[-2:], deadline, seq_spatially_checked, fit_cache=single_order_fit_cache,
-                        ):
-                            routes[idx] = stops
+                        ) and _commit_if_valid(idx, stops):
                             assigned = True
                             break
 
@@ -2905,10 +2988,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             continue
                         if self._single_order_fits_vehicle_floor(
                             idx, order.id, stops[-2:], deadline, spatially_checked, fit_cache=single_order_fit_cache,
-                        ):
-                            routes_by_day[day] = routes_by_day.get(day, 0) + 1
-                            used_physical_vehicles.add(phys_emp)
-                            routes[idx] = stops
+                        ) and _commit_if_valid(idx, stops):
                             assigned = True
                             break
             if not assigned and deferred_empty_candidates:
@@ -2920,15 +3000,14 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     d_idx = self.vehicles[idx].service_day_index
                     if route_limit is not None and routes_by_day.get(d_idx, 0) >= route_limit:
                         continue
+                    if not self._can_activate_vehicle(routes, idx):
+                        continue
                     ok, stops = self._can_insert_order(idx, routes[idx], order, 0, 1, check_packing=False)
                     if not ok:
                         continue
                     if self._single_order_fits_vehicle_floor(
                         idx, order.id, stops[-2:], deadline, spatially_checked, fit_cache=single_order_fit_cache,
-                    ):
-                        routes_by_day[d_idx] = routes_by_day.get(d_idx, 0) + 1
-                        used_physical_vehicles.add(self.vehicles[idx].source_vehicle_id or self.vehicles[idx].id)
-                        routes[idx] = stops
+                    ) and _commit_if_valid(idx, stops):
                         assigned = True
                         break
             if not assigned:
@@ -3030,7 +3109,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
     ) -> List[List[ScheduledStop]]:
         """Move later pickups ahead of deliveries when the audited plan improves."""
         best = list(routes)
-        best_rank = self._rank_candidate_for_audit(best, unassigned)
+        best_rank = self._audit_compare_key(self._rank_candidate_for_audit(best, unassigned))
         pass_index = 0
         while time.perf_counter() < deadline:
             improved_any = False
@@ -3099,10 +3178,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                 valid_seg = self._validate_exact_route(
                                     index, segment, min(0.08, route_deadline - time.perf_counter())
                                 )
-                            if valid_seg:
+                            if valid_seg and self._can_accept_vehicle_route_resources(
+                                best, index, candidate, cand_end=scheduled[1]
+                            ):
                                 proposed = list(best)
                                 proposed[index] = candidate
-                                rank = self._rank_candidate_for_audit(proposed, unassigned)
+                                rank = self._audit_compare_key(self._rank_candidate_for_audit(proposed, unassigned))
                                 if rank < best_rank:
                                     best, best_rank, route = proposed, rank, candidate
                                     improved_any = True
@@ -3118,7 +3199,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
     ) -> List[List[ScheduledStop]]:
         """Move orders onto nearby corridor trucks to overlap loads and cut route count."""
         best = list(routes)
-        best_rank = self._rank_candidate_for_audit(best, unassigned)
+        best_rank = self._audit_compare_key(self._rank_candidate_for_audit(best, unassigned))
         dist_m = materialize_road_matrix(self.request.distance_matrix_meters)
 
         def _stop_node(stop: ScheduledStop) -> Optional[int]:
@@ -3253,10 +3334,19 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             segment = self._extract_active_cycle(cand_sched, p_pos)
                             if not self._segment_fits_floor_bound(tgt_idx, segment) or not self._validate_stops_cached(tgt_idx, segment):
                                 continue
+                            if not self._can_accept_vehicle_route_resources(
+                                best,
+                                tgt_idx,
+                                cand_sched,
+                                cand_end=sched_tgt[1],
+                                vacated_v_indices={src_idx} if empties_src else None,
+                                additional_updates={src_idx: reduced_src_sched} if not empties_src else None,
+                            ):
+                                continue
                             proposed = list(best)
                             proposed[src_idx] = reduced_src_sched
                             proposed[tgt_idx] = cand_sched
-                            rank = self._rank_candidate_for_audit(proposed, unassigned)
+                            rank = self._audit_compare_key(self._rank_candidate_for_audit(proposed, unassigned))
                             if rank < best_rank:
                                 best = proposed
                                 best_rank = rank
@@ -3268,6 +3358,367 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             if not improved_any:
                 break
         return best
+
+    def _rebalance_fleet_span(
+        self,
+        routes_stops: Sequence[Sequence[ScheduledStop]],
+        deadline: float,
+    ) -> Tuple[List[List[ScheduledStop]], bool, List[List[List[ScheduledStop]]]]:
+        """Tách đơn hoặc cụm chuyến khép kín khỏi tuyến kéo dài sang xe/tài xế rảnh hoặc xong sớm."""
+        routes = [list(rt) for rt in routes_stops]
+        active = [idx for idx, rt in enumerate(routes) if rt]
+        if not active or time.perf_counter() >= deadline:
+            return routes, False, []
+
+        span_ends: Dict[int, int] = {}
+        for idx in active:
+            win = self._route_span_and_drive(idx, routes[idx])
+            span_ends[idx] = (
+                int(win[1])
+                if win is not None
+                else int(getattr(routes[idx][-1], "departure_time_sec", 0) or 0)
+            )
+        cur_span = max(
+            (1 + (max(0, end - 1) // 86_400) for end in span_ends.values()),
+            default=1,
+        )
+        if cur_span <= 2:
+            return routes, False, []
+
+        def _split_closed_cycles(stops: Sequence[ScheduledStop]) -> List[List[ScheduledStop]]:
+            cycles: List[List[ScheduledStop]] = []
+            cur: List[ScheduledStop] = []
+            onboard = 0
+            for st in stops:
+                cur.append(st)
+                onboard += len(st.items_loaded) - len(st.items_unloaded)
+                if onboard == 0:
+                    cycles.append(cur)
+                    cur = []
+            if cur:
+                cycles.append(cur)
+            return cycles
+
+        def _cycle_sig(cyc: Sequence[ScheduledStop]) -> Tuple[Tuple[str, str], ...]:
+            return tuple((st.allocation_id or st.order_id or "", st.stop_type) for st in cyc)
+
+        matched_drv_map = getattr(self, "_matched_driver_index_by_vehicle", None) or {}
+        dist_m = materialize_road_matrix(self.request.distance_matrix_meters)
+        dur_m = materialize_road_matrix(self.request.duration_matrix_seconds)
+        bind_request_grace_context(self.request)
+        changed_any = False
+        snapshots: List[List[List[ScheduledStop]]] = []
+        verified_cycle_sigs: Dict[int, Set[Tuple[Tuple[str, str], ...]]] = {}
+
+        prev_layout_search = getattr(self, "_allow_layout_search", True)
+        self._allow_layout_search = True
+        try:
+            for idx in active:
+                verified_cycle_sigs[idx] = {_cycle_sig(cyc) for cyc in _split_closed_cycles(routes[idx])}
+
+            def _cycle_spatially_ok(vi: int, cyc: List[ScheduledStop]) -> bool:
+                if not cyc:
+                    return True
+                if self._validate_stops_cached(vi, cyc):
+                    return True
+                if len(cyc) <= 24 and time.perf_counter() + 0.05 < deadline:
+                    return self._validate_exact_route(vi, cyc, min(0.04, max(0.01, deadline - time.perf_counter())))
+                return False
+
+            def _route_cycles_ok(vi: int, scheduled: List[ScheduledStop]) -> bool:
+                known = verified_cycle_sigs.get(vi)
+                for cyc in _split_closed_cycles(scheduled):
+                    if known is not None and _cycle_sig(cyc) in known:
+                        continue
+                    if not _cycle_spatially_ok(vi, cyc):
+                        return False
+                return True
+
+            route_late_cache: Dict[Tuple[int, Tuple[Tuple[str, str, int], ...]], int] = {}
+
+            def _route_late_vnd(vi: int, stops: Sequence[ScheduledStop]) -> int:
+                if not stops:
+                    return 0
+                key = (
+                    vi,
+                    tuple(
+                        (st.allocation_id or st.order_id or "", st.stop_type, int(st.arrival_time_sec or 0))
+                        for st in stops
+                    ),
+                )
+                cached = route_late_cache.get(key)
+                if cached is not None:
+                    return cached
+                val = int(route_operational_late_penalty(self.request, stops, order_by_id=self.order_by_id))
+                route_late_cache[key] = val
+                return val
+
+            target_spans = [
+                s for s in range(cur_span - 1, max(1, cur_span - 3), -1) if s >= 2
+            ]
+            for goal_span in target_spans:
+                if time.perf_counter() >= deadline:
+                    break
+                goal_end = goal_span * 86_400
+                goal_changed = False
+                for _round in range(len(self.orders)):
+                    if time.perf_counter() >= deadline:
+                        break
+                    over_indices = sorted(
+                        (idx for idx, end in span_ends.items() if routes[idx] and end > goal_end),
+                        key=lambda idx: span_ends[idx],
+                        reverse=True,
+                    )
+                    if not over_indices:
+                        break
+
+                    used_phys_drv: Set[str] = set()
+                    for idx in active:
+                        if not routes[idx]:
+                            continue
+                        di = matched_drv_map.get(idx, idx if idx < len(self.drivers) else -1)
+                        if 0 <= di < len(self.drivers):
+                            drv = self.drivers[di]
+                            used_phys_drv.add(drv.source_driver_id or drv.id)
+
+                    target_slots: List[Tuple[int, int, int, int]] = []
+                    for v_idx, rt in enumerate(routes):
+                        v = self.vehicles[v_idx]
+                        if v.service_day_index >= goal_span:
+                            continue
+                        if not rt:
+                            if not self._can_activate_vehicle(routes, v_idx):
+                                continue
+                            di = matched_drv_map.get(v_idx, v_idx if v_idx < len(self.drivers) else -1)
+                            drv_idle = 1
+                            is_non_ov = False
+                            if 0 <= di < len(self.drivers):
+                                drv = self.drivers[di]
+                                p_did = drv.source_driver_id or drv.id
+                                drv_idle = 0 if p_did not in used_phys_drv else 1
+                                is_non_ov = not bool(getattr(drv, "allows_overnight", False))
+                            target_slots.append((drv_idle, 0 if is_non_ov else 1, v.service_day_index, v_idx))
+                        elif span_ends.get(v_idx, 0) <= goal_end - 21_600:
+                            target_slots.append((1, 2, v.service_day_index, v_idx))
+                    if not target_slots:
+                        break
+
+                    round_moved = False
+                    for src_idx in over_indices[:8]:
+                        if time.perf_counter() >= deadline:
+                            break
+                        src_rt = routes[src_idx]
+                        src_end = span_ends[src_idx]
+                        cycs = _split_closed_cycles(src_rt)
+                        if not cycs or len(src_rt) <= 2:
+                            continue
+                        src_late = _route_late_vnd(src_idx, src_rt)
+                        src_km = self._calc_route_distance_km(src_idx, src_rt)
+
+                        # Build fast-ranked removal candidates: whole closed cycles first, then single orders ranked by detour/tail impact.
+                        removals: List[Tuple[float, int, str, List[ScheduledStop], List[ScheduledStop]]] = []
+                        if len(cycs) >= 2:
+                            for ci, cyc in enumerate(cycs):
+                                cyc_km = 0.0
+                                for j in range(len(cyc) - 1):
+                                    n1 = self._stop_node_index(cyc[j])
+                                    n2 = self._stop_node_index(cyc[j + 1])
+                                    if n1 is not None and n2 is not None:
+                                        cyc_km += float(dist_m[n1][n2])
+                                red = [st for k, c in enumerate(cycs) if k != ci for st in c]
+                                removals.append((-ci * 50_000.0 - cyc_km, 0, "cycle", cyc, red))
+
+                        oid_positions: Dict[str, List[int]] = {}
+                        for pos_idx, st in enumerate(src_rt):
+                            oid = st.allocation_id or st.order_id
+                            if oid:
+                                oid_positions.setdefault(oid, []).append(pos_idx)
+                        end_node = self._end_node_index_by_vehicle[src_idx]
+                        for oid, idxs in oid_positions.items():
+                            detour_sec = 0.0
+                            for ip in idxs:
+                                ni = self._stop_node_index(src_rt[ip])
+                                prev_n = self._stop_node_index(src_rt[ip - 1]) if ip > 0 else src_idx
+                                next_n = self._stop_node_index(src_rt[ip + 1]) if ip + 1 < len(src_rt) else end_node
+                                if prev_n is not None and ni is not None and next_n is not None:
+                                    detour_sec += float(dur_m[prev_n][ni] + dur_m[ni][next_n] - dur_m[prev_n][next_n])
+                            moved = [src_rt[j] for j in idxs]
+                            red = [st for st in src_rt if (st.allocation_id or st.order_id) != oid]
+                            removals.append((-detour_sec, 1, "order", moved, red))
+                        removals.sort(key=lambda row: (row[1], row[0]))
+
+                        best_choice = None
+                        for _, _, rem_kind, moved_stops, reduced_src in removals[:12]:
+                            if time.perf_counter() >= deadline:
+                                break
+                            sched_src = self._schedule_stops(src_idx, reduced_src)
+                            if sched_src is None:
+                                continue
+                            new_src_end = int(sched_src[1])
+                            if new_src_end >= src_end - 600:
+                                continue
+                            if rem_kind != "cycle" and not _route_cycles_ok(src_idx, sched_src[0]):
+                                continue
+
+                            moved_oids = list(
+                                dict.fromkeys(
+                                    (st.allocation_id or st.order_id)
+                                    for st in moved_stops
+                                    if st.stop_type == "PICKUP" and (st.allocation_id or st.order_id)
+                                )
+                            )
+                            if not moved_oids:
+                                continue
+                            p_n = self.order_node_indices[moved_oids[0]][0]
+
+                            near_targets: List[Tuple[float, int, int, int, int]] = []
+                            for drv_idle, ov_prio, t_day, tgt_idx in target_slots:
+                                if tgt_idx == src_idx:
+                                    continue
+                                tgt_v = self.vehicles[tgt_idx]
+                                if any(
+                                    self.order_by_id[oid].total_weight_kg > tgt_v.payload_limit_kg + 0.01
+                                    or not self._order_allows_vehicle(self.order_by_id[oid], tgt_v)
+                                    for oid in moved_oids
+                                ):
+                                    continue
+                                if not routes[tgt_idx]:
+                                    approx_m = float(dist_m[tgt_idx][p_n])
+                                else:
+                                    approx_m = min(
+                                        float(
+                                            dist_m[
+                                                self.order_node_indices[s.allocation_id or s.order_id][
+                                                    0 if s.stop_type == "PICKUP" else 1
+                                                ]
+                                            ][p_n]
+                                        )
+                                        for s in routes[tgt_idx]
+                                        if (s.allocation_id or s.order_id) in self.order_node_indices
+                                    )
+                                near_targets.append((approx_m, drv_idle, ov_prio, t_day, tgt_idx))
+                            near_targets.sort()
+
+                            checked_empty_profiles: Set[Tuple[Any, ...]] = set()
+                            for approx_m, _, _, _, tgt_idx in near_targets[:18]:
+                                if time.perf_counter() >= deadline:
+                                    break
+                                if approx_m > 240_000.0:
+                                    break
+                                tgt_v = self.vehicles[tgt_idx]
+                                tgt_rt = routes[tgt_idx]
+                                empty_prof: Optional[Tuple[Any, ...]] = None
+                                if not tgt_rt:
+                                    drv_i = matched_drv_map.get(tgt_idx, tgt_idx if tgt_idx < len(self.drivers) else -1)
+                                    ov_flag = (
+                                        bool(getattr(self.drivers[drv_i], "allows_overnight", False))
+                                        if 0 <= drv_i < len(self.drivers)
+                                        else False
+                                    )
+                                    empty_prof = (
+                                        tgt_v.service_day_index,
+                                        tgt_v.crew_branch_id,
+                                        tgt_v.depot.id,
+                                        tgt_v.payload_limit_kg,
+                                        tgt_v.available_end_sec,
+                                        ov_flag,
+                                    )
+                                    if empty_prof in checked_empty_profiles:
+                                        continue
+
+                                candidate_insertions: List[List[ScheduledStop]] = []
+                                if not tgt_rt:
+                                    candidate_insertions.append(list(moved_stops))
+                                elif len(moved_oids) == 1:
+                                    order_obj = self.order_by_id[moved_oids[0]]
+                                    pos_cands = [(len(tgt_rt), len(tgt_rt) + 1)]
+                                    if len(tgt_rt) >= 2:
+                                        pos_cands.append((len(tgt_rt) - 2, len(tgt_rt) - 1))
+                                        pos_cands.append((0, 1))
+                                    for p_pos, d_pos in pos_cands:
+                                        ok, cs_tgt = self._can_insert_order(
+                                            tgt_idx, tgt_rt, order_obj, p_pos, d_pos, check_packing=False
+                                        )
+                                        if ok:
+                                            candidate_insertions.append(cs_tgt)
+                                else:
+                                    candidate_insertions.append(list(tgt_rt) + list(moved_stops))
+
+                                for cs_tgt in candidate_insertions:
+                                    sched_tgt = self._schedule_stops(tgt_idx, cs_tgt)
+                                    if sched_tgt is None:
+                                        continue
+                                    new_tgt_end = int(sched_tgt[1])
+                                    if new_tgt_end > goal_end and new_tgt_end >= src_end - 1800:
+                                        continue
+                                    if not self._can_accept_vehicle_route_resources(
+                                        routes,
+                                        tgt_idx,
+                                        sched_tgt[0],
+                                        cand_end=new_tgt_end,
+                                        additional_updates={src_idx: sched_src[0]},
+                                    ):
+                                        continue
+                                    if empty_prof is not None:
+                                        checked_empty_profiles.add(empty_prof)
+                                    new_src_km = self._calc_route_distance_km(src_idx, sched_src[0])
+                                    new_tgt_km = self._calc_route_distance_km(tgt_idx, sched_tgt[0])
+                                    old_tgt_km = self._calc_route_distance_km(tgt_idx, tgt_rt) if tgt_rt else 0.0
+                                    delta_km = (new_src_km + new_tgt_km) - (src_km + old_tgt_km)
+                                    if delta_km > 320.0:
+                                        continue
+                                    if not _route_cycles_ok(tgt_idx, sched_tgt[0]):
+                                        continue
+                                    delta_late = (
+                                        _route_late_vnd(src_idx, sched_src[0])
+                                        + _route_late_vnd(tgt_idx, sched_tgt[0])
+                                        - (src_late + (_route_late_vnd(tgt_idx, tgt_rt) if tgt_rt else 0))
+                                    )
+                                    vfix = tgt_v.fixed_operating_cost_vnd if not tgt_rt else 0
+                                    km_rate = (
+                                        tgt_v.fuel_consumption_liters_per_100_km / 100.0
+                                        * self.policy.fuel_price_per_liter_vnd
+                                        + 1_200.0
+                                    )
+                                    over_drop_h = (
+                                        max(0, src_end - goal_end) - max(0, new_src_end - goal_end)
+                                    ) / 3600.0
+                                    move_score = delta_km * km_rate + vfix + delta_late - over_drop_h * 1_200_000.0
+                                    if best_choice is None or move_score < best_choice[0]:
+                                        best_choice = (
+                                            move_score,
+                                            sched_src[0],
+                                            new_src_end,
+                                            tgt_idx,
+                                            sched_tgt[0],
+                                            new_tgt_end,
+                                        )
+                                if best_choice is not None and approx_m < 40_000.0:
+                                    break
+                            if best_choice is not None and best_choice[0] < -500_000.0:
+                                break
+
+                        if best_choice is not None:
+                            _, new_src_stops, new_src_end, tgt_idx, new_tgt_stops, new_tgt_end = best_choice
+                            routes[src_idx] = new_src_stops
+                            routes[tgt_idx] = new_tgt_stops
+                            verified_cycle_sigs[src_idx] = {_cycle_sig(c) for c in _split_closed_cycles(new_src_stops)}
+                            verified_cycle_sigs[tgt_idx] = {_cycle_sig(c) for c in _split_closed_cycles(new_tgt_stops)}
+                            span_ends[src_idx] = new_src_end
+                            span_ends[tgt_idx] = new_tgt_end
+                            if tgt_idx not in active:
+                                active.append(tgt_idx)
+                            round_moved = True
+                            changed_any = True
+                            goal_changed = True
+                            break
+                    if not round_moved:
+                        break
+                if goal_changed:
+                    snapshots.append(copy.deepcopy(routes))
+        finally:
+            self._allow_layout_search = prev_layout_search
+        return routes, changed_any, snapshots
 
     def _compress_service_days(
         self, routes: List[List[ScheduledStop]], unassigned: List[str], deadline: float,
@@ -3337,7 +3788,17 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     sched_whole = self._schedule_stops(tgt_idx, src_rt)
                     if sched_whole is None:
                         continue
-                    if self._segment_fits_floor_bound(tgt_idx, sched_whole[0]) and self._validate_stops_cached(tgt_idx, sched_whole[0]):
+                    if (
+                        self._segment_fits_floor_bound(tgt_idx, sched_whole[0])
+                        and self._validate_stops_cached(tgt_idx, sched_whole[0])
+                        and self._can_accept_vehicle_route_resources(
+                            trial,
+                            tgt_idx,
+                            sched_whole[0],
+                            cand_end=sched_whole[1],
+                            vacated_v_indices={src_idx},
+                        )
+                    ):
                         trial[tgt_idx] = sched_whole[0]
                         trial[src_idx] = []
                         routes_by_day[tgt_v.service_day_index] = routes_by_day.get(tgt_v.service_day_index, 0) + 1
@@ -3406,9 +3867,21 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             if sched is None:
                                 continue
                             seg = self._extract_active_cycle(sched[0], p_pos)
-                            if self._segment_fits_floor_bound(tgt_idx, seg) and self._validate_stops_cached(tgt_idx, seg):
+                            new_src_rt = [s for s in trial[src_idx] if (s.allocation_id or s.order_id) != oid]
+                            if (
+                                self._segment_fits_floor_bound(tgt_idx, seg)
+                                and self._validate_stops_cached(tgt_idx, seg)
+                                and self._can_accept_vehicle_route_resources(
+                                    trial,
+                                    tgt_idx,
+                                    sched[0],
+                                    cand_end=sched[1],
+                                    vacated_v_indices={src_idx} if not new_src_rt else None,
+                                    additional_updates={src_idx: new_src_rt} if new_src_rt else None,
+                                )
+                            ):
                                 trial[tgt_idx] = sched[0]
-                                trial[src_idx] = [s for s in trial[src_idx] if (s.allocation_id or s.order_id) != oid]
+                                trial[src_idx] = new_src_rt
                                 moved = True
                                 break
                         if moved:
@@ -3432,10 +3905,23 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             sched = self._schedule_stops(tgt_idx, cand)
                             if sched is None:
                                 continue
-                            if self._single_order_fits_vehicle_floor(tgt_idx, oid, sched[0], deadline, set()):
+                            if (
+                                self._can_activate_vehicle(trial, tgt_idx)
+                                and self._single_order_fits_vehicle_floor(tgt_idx, oid, sched[0], deadline, set())
+                            ):
+                                new_src_rt = [s for s in trial[src_idx] if (s.allocation_id or s.order_id) != oid]
+                                if not self._can_accept_vehicle_route_resources(
+                                    trial,
+                                    tgt_idx,
+                                    sched[0],
+                                    cand_end=sched[1],
+                                    vacated_v_indices={src_idx} if not new_src_rt else None,
+                                    additional_updates={src_idx: new_src_rt} if new_src_rt else None,
+                                ):
+                                    continue
                                 d = self.vehicles[tgt_idx].service_day_index
                                 trial[tgt_idx] = sched[0]
-                                trial[src_idx] = [s for s in trial[src_idx] if (s.allocation_id or s.order_id) != oid]
+                                trial[src_idx] = new_src_rt
                                 routes_by_day[d] = routes_by_day.get(d, 0) + 1
                                 moved = True
                                 break
@@ -3448,52 +3934,6 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 break
             best = trial
         return best
-
-    def rebalance_for_completion(
-        self, checkpoint: FleetOptimizationResponse, deadline: float,
-    ) -> Optional[FleetOptimizationResponse]:
-        """Redistribute whole orders from trips outside this request's completion span."""
-        slots = {vehicle.id: idx for idx, vehicle in enumerate(self.vehicles)}
-        routes: List[List[ScheduledStop]] = [[] for _ in self.vehicles]
-        kept_orders: Set[str] = set()
-        for route in checkpoint.routes:
-            idx = slots.get(route.route_id or route.vehicle_id)
-            if idx is None or routes[idx]:
-                continue
-            vehicle = self.vehicles[idx]
-            if (
-                route.start_time_sec < vehicle.available_start_sec
-                or route.end_time_sec > vehicle.available_end_sec
-            ):
-                continue
-            stops = [stop.model_copy(update={"order_id": stop.allocation_id or stop.order_id})
-                     for stop in route.stops]
-            orders = {stop.order_id for stop in stops if stop.stop_type == "PICKUP" and stop.order_id}
-            if not orders or not orders.issubset(self.order_by_id) or orders & kept_orders:
-                continue
-            routes[idx] = stops
-            kept_orders.update(orders)
-
-        remaining = deadline - time.perf_counter()
-        if remaining < 0.5:
-            return None
-        candidates = [idx for idx, vehicle in enumerate(self.vehicles)
-                      if self._vehicle_has_compatible_driver(vehicle)]
-        pending = [order for order in self._ordered_seed_orders() if order.id not in kept_orders]
-        missing = self._append_delivery_cycles(
-            routes, candidates, time.perf_counter() + remaining * 0.65,
-            orders_override=pending, spread_load=True,
-        )
-        if missing or time.perf_counter() >= deadline:
-            return None
-        audited = self._build_final_response(
-            routes, [], include_benchmarks=False,
-            spatial_time_budget_seconds=max(0.0, deadline - time.perf_counter()),
-            absolute_spatial_deadline=deadline,
-        )
-        if audited.status != "SUCCESS" or audited.unassigned_orders:
-            return None
-        return audited
 
     def refine_direct_span(
         self,
@@ -3595,6 +4035,231 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             return trial if best is trial else checkpoint
         return checkpoint
 
+    def _build_hybrid_vehicle_driver_models(
+        self,
+        resource_pairs: Sequence[Tuple[int, int]],
+    ) -> Tuple[List[HybridVehicle], List[HybridDriver], List[int], Dict[str, int]]:
+        """Convert (vehicle_idx, driver_idx) pairs into Hybrid search models and depot node indices."""
+        vehicles: List[HybridVehicle] = []
+        drivers: List[HybridDriver] = []
+        original_vehicle_indices: List[int] = []
+        node_updates: Dict[str, int] = {}
+
+        for original_vehicle_index, driver_index in resource_pairs:
+            vehicle = self.vehicles[original_vehicle_index]
+            driver = self.drivers[driver_index]
+            depot_key = f"depot_{vehicle.id}"
+            hybrid_end_depot = None
+            if vehicle.end_depot is not None:
+                end_depot_key = f"end_depot_{vehicle.id}"
+                end_idx = self._end_node_index_by_vehicle[original_vehicle_index]
+                if end_idx is not None:
+                    node_updates[end_depot_key] = end_idx
+                hybrid_end_depot = HybridLocation(
+                    id=end_depot_key,
+                    source_location_id=vehicle.end_depot.source_location_id,
+                    warehouse_location_id=getattr(vehicle.end_depot, "warehouse_location_id", None),
+                    name=vehicle.end_depot.name or "End Depot",
+                    latitude=float(vehicle.end_depot.latitude),
+                    longitude=float(vehicle.end_depot.longitude),
+                    province_code=vehicle.end_depot.province_code,
+                    province_name=vehicle.end_depot.province_name,
+                    warehouse_role=vehicle.end_depot.warehouse_role,
+                    docking_time_sec=int(vehicle.end_depot.docking_time_sec or 0),
+                    max_vehicle_payload_kg=vehicle.end_depot.max_vehicle_payload_kg,
+                    max_vehicle_length_cm=vehicle.end_depot.max_vehicle_length_cm,
+                    has_forklift=bool(vehicle.end_depot.has_forklift),
+                    allows_hazmat=getattr(vehicle.end_depot, "allows_hazmat", None),
+                    operating_windows=list(vehicle.end_depot.operating_windows),
+                    handling_sec_per_ton=int(vehicle.end_depot.handling_sec_per_ton or 0),
+                    handling_sec_per_package=int(vehicle.end_depot.handling_sec_per_package or 0),
+                )
+            vehicles.append(
+                HybridVehicle(
+                    id=vehicle.id,
+                    plate_number=vehicle.plate_number,
+                    length_cm=float(vehicle.length_cm),
+                    width_cm=float(vehicle.width_cm),
+                    height_cm=float(vehicle.height_cm),
+                    payload_limit_kg=float(vehicle.payload_limit_kg),
+                    depot=HybridLocation(
+                        id=depot_key,
+                        source_location_id=vehicle.depot.source_location_id,
+                        warehouse_location_id=getattr(vehicle.depot, "warehouse_location_id", None),
+                        name=vehicle.depot.name or "Depot",
+                        latitude=float(vehicle.depot.latitude),
+                        longitude=float(vehicle.depot.longitude),
+                        province_code=vehicle.depot.province_code,
+                        province_name=vehicle.depot.province_name,
+                        warehouse_role=vehicle.depot.warehouse_role,
+                        docking_time_sec=int(vehicle.depot.docking_time_sec or 0),
+                        max_vehicle_payload_kg=vehicle.depot.max_vehicle_payload_kg,
+                        max_vehicle_length_cm=vehicle.depot.max_vehicle_length_cm,
+                        has_forklift=bool(vehicle.depot.has_forklift),
+                        allows_hazmat=getattr(vehicle.depot, "allows_hazmat", None),
+                        operating_windows=list(vehicle.depot.operating_windows),
+                        handling_sec_per_ton=int(vehicle.depot.handling_sec_per_ton or 0),
+                        handling_sec_per_package=int(vehicle.depot.handling_sec_per_package or 0),
+                    ),
+                    end_depot=hybrid_end_depot,
+                    return_to_depot=bool(vehicle.return_to_depot),
+                    door_position=vehicle.door_position,
+                    door_width_cm=vehicle.door_width_cm,
+                    fuel_consumption_liters_per_100_km=float(
+                        vehicle.fuel_consumption_liters_per_100_km
+                    ),
+                    load_fuel_surcharge_percent_at_full_payload=float(
+                        vehicle.load_fuel_surcharge_percent_at_full_payload
+                    ),
+                    fixed_operating_cost_vnd=int(
+                        vehicle.fixed_operating_cost_vnd
+                    ),
+                    source_vehicle_id=vehicle.source_vehicle_id,
+                    crew_branch_id=vehicle.crew_branch_id,
+                    service_day_index=vehicle.service_day_index,
+                    available_start_sec=vehicle.available_start_sec,
+                    available_end_sec=(
+                        min(vehicle.available_end_sec, int(driver.available_end_sec))
+                        if driver.available_end_sec is not None
+                        else vehicle.available_end_sec
+                    ),
+                    vehicle_type=vehicle.vehicle_type,
+                    model=vehicle.model,
+                    temperature_mode=getattr(vehicle, "temperature_mode", "DRY"),
+                    allows_hazmat=bool(getattr(vehicle, "allows_hazmat", False)),
+                    has_tail_lift=bool(getattr(vehicle, "has_tail_lift", False)),
+                    toll_factor=float(getattr(vehicle, "toll_factor", 1.0)),
+                )
+            )
+            drivers.append(
+                HybridDriver(
+                    id=driver.id,
+                    full_name=driver.full_name,
+                    license_class=driver.license_class,
+                    fixed_salary_monthly_vnd=int(
+                        driver.fixed_salary_monthly_vnd
+                    ),
+                    trip_base_pay_vnd=int(driver.trip_base_pay_vnd),
+                    per_km_pay_vnd=int(driver.per_km_pay_vnd),
+                    source_driver_id=driver.source_driver_id,
+                    service_day_index=driver.service_day_index,
+                    home_location_id=driver.home_location_id,
+                    home_province_code=driver.home_province_code,
+                    strict_home_location=bool(driver.strict_home_location),
+                    available_end_sec=driver.available_end_sec,
+                    allows_overnight=bool(getattr(driver, "allows_overnight", False)),
+                    crew_branch_id=driver.crew_branch_id,
+                    initial_weekly_driving_sec=int(
+                        getattr(driver, "initial_weekly_driving_sec", 0) or 0
+                    ),
+                )
+            )
+            original_vehicle_indices.append(original_vehicle_index)
+            node_updates[depot_key] = original_vehicle_index
+
+        return vehicles, drivers, original_vehicle_indices, node_updates
+
+    def _align_hybrid_pairs_with_production_routes(
+        self,
+        production_routes: Sequence[Sequence[ScheduledStop]],
+        vehicles: Sequence[HybridVehicle],
+        drivers: Sequence[HybridDriver],
+        original_vehicle_indices: Sequence[int],
+    ) -> Optional[Tuple[List[HybridVehicle], List[HybridDriver], List[int], Dict[str, int]]]:
+        """Bind active production routes to their exact DriverMatcher pairs when available."""
+        if not self.drivers or not any(production_routes):
+            return None
+        sched_routes: List[OptimizedRoute] = []
+        v_idx_by_route_id: Dict[str, int] = {}
+        nodes = self._economic_nodes()
+        for v_idx, stops in enumerate(production_routes):
+            if not stops:
+                continue
+            wrapped, _, _ = self._prepare_scheduled_route_with_timeline(v_idx, list(stops))
+            if wrapped is None:
+                continue
+            prep, tl = wrapped
+            _v, f_stops, _act, r_s, r_e, r_d, r_du, r_ret = prep
+            opt_r = self._finalize_optimized_route(
+                _v,
+                f_stops,
+                r_s,
+                r_e,
+                r_d,
+                r_du,
+                r_ret,
+                SpatialValidationResult(is_valid=True),
+                nodes=nodes,
+                timeline=tl,
+            )
+            sched_routes.append(opt_r)
+            v_idx_by_route_id[opt_r.route_id or opt_r.vehicle_id] = v_idx
+        if not sched_routes:
+            return None
+        try:
+            matched_routes = DriverMatcher(self.request).assign_drivers_to_routes(sched_routes)
+        except ValueError:
+            return None
+
+        driver_idx_by_slot: Dict[Tuple[str, int], int] = {
+            (str(d.source_driver_id or d.id), int(d.service_day_index)): d_idx
+            for d_idx, d in enumerate(self.drivers)
+        }
+        used_v: Set[int] = set()
+        used_d: Set[int] = set()
+        pinned_pairs: List[Tuple[int, int]] = []
+        for route in matched_routes:
+            v_idx = v_idx_by_route_id.get(route.route_id or route.vehicle_id)
+            if v_idx is None or not route.driver_id:
+                continue
+            d_idx = driver_idx_by_slot.get((str(route.driver_id), int(route.service_day_index)))
+            if d_idx is None:
+                continue
+            pinned_pairs.append((v_idx, d_idx))
+            used_v.add(v_idx)
+            used_d.add(d_idx)
+        if not pinned_pairs:
+            return None
+
+        # Append non-overlapping leftover pairs from base _matched_vehicle_driver_indices.
+        base_v_to_d = {
+            orig_v: d_pos
+            for orig_v, h_drv in zip(original_vehicle_indices, drivers)
+            if (d_pos := next((idx for idx, d in enumerate(self.drivers) if d.id == h_drv.id), None)) is not None
+        }
+        remaining_v = [idx for idx in range(len(self.vehicles)) if idx not in used_v]
+        # Keep existing base pairing when neither side collides; fill freed drivers afterwards.
+        for v_idx in remaining_v:
+            d_idx = base_v_to_d.get(v_idx)
+            if d_idx is not None and d_idx not in used_d:
+                pinned_pairs.append((v_idx, d_idx))
+                used_v.add(v_idx)
+                used_d.add(d_idx)
+        free_d_by_day: Dict[int, List[int]] = {}
+        for d_idx, drv in enumerate(self.drivers):
+            if d_idx not in used_d:
+                free_d_by_day.setdefault(drv.service_day_index, []).append(d_idx)
+        for v_idx in remaining_v:
+            if v_idx in used_v:
+                continue
+            veh = self.vehicles[v_idx]
+            day_free = free_d_by_day.get(veh.service_day_index, ())
+            chosen_d = next(
+                (
+                    d_idx
+                    for d_idx in day_free
+                    if d_idx not in used_d
+                    and is_driver_compatible_with_vehicle(self.drivers[d_idx], veh, license_checker=can_driver_drive_vehicle)
+                ),
+                None,
+            )
+            if chosen_d is not None:
+                pinned_pairs.append((v_idx, chosen_d))
+                used_v.add(v_idx)
+                used_d.add(chosen_d)
+        pinned_pairs.sort(key=lambda pair: pair[0])
+        return self._build_hybrid_vehicle_driver_models(pinned_pairs)
+
     def _build_hybrid_initial_solution(
         self,
         vehicles: Sequence[HybridVehicle],
@@ -3647,12 +4312,22 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 savings_routes = None
                 savings_missing: List[str] = []
                 if savings_budget >= 1.0:
+                    use_nonov_savings = self.diversification_mode in (
+                        "fleet_parallel",
+                        "economic_diverse",
+                    )
                     savings_routes, savings_missing = build_savings_routes(
                         self,
                         original_vehicle_indices,
                         min(effective_build_deadline, t_start + savings_budget),
+                        preserve_day_chains=False,
+                        prioritize_non_overnight_day_assign=use_nonov_savings,
                     )
-                    if savings_routes is not None and any(savings_routes) and not savings_missing:
+                    if (
+                        savings_routes is not None
+                        and any(savings_routes)
+                        and not savings_missing
+                    ):
                         sav_cons_dl = min(effective_build_deadline, time.perf_counter() + min(2.0, build_total * 0.08))
                         savings_routes = self._consolidate_delivery_cycles(savings_routes, savings_missing, sav_cons_dl)
                         if time.perf_counter() + 0.15 < effective_build_deadline:
@@ -3668,6 +4343,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     or not any(savings_routes)
                     or bool(savings_missing)
                     or (sav_span > 1 and len(self.orders) <= 80)
+                    or self.diversification_mode == "economic_diverse"
                 )
                 if need_append_baseline:
                     append_now = time.perf_counter()
@@ -3679,7 +4355,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         savings_routes is not None
                         and any(savings_routes)
                         and not savings_missing
-                        and self.random_seed % 2 == 0
+                        and (self.random_seed % 2 == 0 or self.diversification_mode == "economic_diverse")
                     )
                     pending = self._append_delivery_cycles(
                         routes_a,
@@ -3718,19 +4394,48 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     time.perf_counter() + min(5.5, max(0.5, (effective_build_deadline - time.perf_counter()) * 0.35)),
                 )
                 routes_a = self._consolidate_across_routes(routes_a, unassigned_a, across_deadline)
-                compress_deadline = min(
-                    effective_build_deadline,
-                    time.perf_counter() + min(5.5, max(0.5, (effective_build_deadline - time.perf_counter()) * 0.40)),
-                )
-                before_days = len({self.vehicles[i].service_day_index for i, r in enumerate(routes_a) if r})
-                routes_a = self._compress_service_days(routes_a, unassigned_a, compress_deadline)
-                after_days = len({self.vehicles[i].service_day_index for i, r in enumerate(routes_a) if r})
-                if after_days < before_days and time.perf_counter() + 0.3 < effective_build_deadline:
-                    polish_across_deadline = min(
+                if self.diversification_mode != "fleet_parallel":
+                    compress_deadline = min(
                         effective_build_deadline,
-                        time.perf_counter() + min(3.5, max(0.3, (effective_build_deadline - time.perf_counter()) * 0.35)),
+                        time.perf_counter() + min(5.5, max(0.5, (effective_build_deadline - time.perf_counter()) * 0.40)),
                     )
-                    routes_a = self._consolidate_across_routes(routes_a, unassigned_a, polish_across_deadline)
+                    before_days = len({self.vehicles[i].service_day_index for i, r in enumerate(routes_a) if r})
+                    routes_a = self._compress_service_days(routes_a, unassigned_a, compress_deadline)
+                    after_days = len({self.vehicles[i].service_day_index for i, r in enumerate(routes_a) if r})
+                    if after_days < before_days and time.perf_counter() + 0.3 < effective_build_deadline:
+                        polish_across_deadline = min(
+                            effective_build_deadline,
+                            time.perf_counter() + min(3.5, max(0.3, (effective_build_deadline - time.perf_counter()) * 0.35)),
+                        )
+                        routes_a = self._consolidate_across_routes(routes_a, unassigned_a, polish_across_deadline)
+                if (
+                    self.diversification_mode in ("fleet_parallel", "economic_diverse")
+                    and not unassigned_a
+                    and time.perf_counter() + 0.5 < effective_build_deadline
+                ):
+                    reb_budget = min(
+                        10.0 if self.diversification_mode == "fleet_parallel" else 4.0,
+                        max(0.5, (effective_build_deadline - time.perf_counter()) * 0.45),
+                    )
+                    rebalanced_routes, reb_changed, reb_snapshots = self._rebalance_fleet_span(
+                        routes_a, time.perf_counter() + reb_budget
+                    )
+                    if reb_changed:
+                        for snap_routes in reb_snapshots:
+                            snap_key = self._candidate_key(snap_routes, unassigned_a)
+                            self._ils_elite_routes_pool.append(
+                                (snap_key, copy.deepcopy(snap_routes), list(unassigned_a))
+                            )
+                        if self.diversification_mode == "fleet_parallel":
+                            routes_a = rebalanced_routes
+                        else:
+                            reb_key = self._candidate_key(rebalanced_routes, unassigned_a)
+                            cur_a_key = self._candidate_key(routes_a, unassigned_a)
+                            if reb_key < cur_a_key:
+                                self._ils_elite_routes_pool.append(
+                                    (cur_a_key, copy.deepcopy(routes_a), list(unassigned_a))
+                                )
+                                routes_a = rebalanced_routes
                 if time.perf_counter() + 0.25 < effective_build_deadline:
                     phys_deadline = min(
                         effective_build_deadline,
@@ -3804,32 +4509,61 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     )
                     budget_p1 = min(budget_p1, 4.0 if is_small_fast_batch else 16.0)
                 if cur_unassigned:
-                    # Construction-limited instances spend the remaining search budget
-                    # on completing/rebuilding the seed instead.
-                    budget_p1 = remaining_search
-                    self._native_search_budget_available = False
+                    # Large savings-built seeds keep their consolidated base when mostly complete;
+                    # repair missing orders incrementally first before burning budget on empty rebuilds.
+                    if len(self.orders) >= LARGE_SEED_ORDER_COUNT:
+                        budget_p1 = min(remaining_search * 0.45, max(2.0, remaining_search - 2.0))
+                        self._native_search_budget_available = (
+                            hard_search_deadline - time.perf_counter() - budget_p1 >= 1.5
+                        )
+                    else:
+                        budget_p1 = remaining_search
+                        self._native_search_budget_available = False
                 deadline_p1 = min(hard_search_deadline, search_started_at + budget_p1)
             self._seed_search_deadline = deadline_p1
 
             # Construction may stop with missing orders. Spend the fresh phase
             # budget on coverage before moving already served orders for cost.
             if cur_unassigned:
-                # A partial greedy basin can remain fragmented even after
-                # filling its missing orders. Rebuild within this same phase
-                # using ranked probes, retaining the original as a fallback.
-                self._use_ranked_repair = not self._use_ranked_repair
-                cur_routes, cur_unassigned = self._repair_greedy_insert(
-                    [[] for _ in self.vehicles], [order.id for order in self.orders],
-                    start_time=search_started_at,
-                    deadline=min(deadline_p1, search_started_at+self.time_limit_sec), randomize=False,
-                )
-                if cur_unassigned and time.perf_counter() < deadline_p1:
-                    cur_routes, cur_unassigned = self._repair_greedy_insert(
-                        cur_routes, cur_unassigned, start_time=time.perf_counter(),
-                        deadline=deadline_p1, randomize=False,
+                if (
+                    len(self.orders) >= LARGE_SEED_ORDER_COUNT
+                    and any(cur_routes)
+                    and len(cur_unassigned) <= max(20, len(self.orders) // 2)
+                ):
+                    repaired_routes, repaired_unassigned = self._repair_greedy_insert(
+                        copy.deepcopy(cur_routes),
+                        list(cur_unassigned),
+                        start_time=search_started_at,
+                        deadline=deadline_p1,
+                        randomize=False,
                     )
-                cur_cost, _, _ = self._evaluate_plan_cost(cur_routes, cur_unassigned)
-                cur_key = self._candidate_key(cur_routes, cur_unassigned)
+                    rep_cost, _, _ = self._evaluate_plan_cost(repaired_routes, repaired_unassigned)
+                    rep_key = self._candidate_key(repaired_routes, repaired_unassigned)
+                    if rep_key < cur_key:
+                        cur_routes, cur_unassigned = repaired_routes, repaired_unassigned
+                        cur_cost, cur_key = rep_cost, rep_key
+                    if not cur_unassigned:
+                        self._native_search_budget_available = True
+                else:
+                    # A partial greedy basin can remain fragmented even after
+                    # filling its missing orders. Rebuild within this same phase
+                    # using ranked probes, retaining the original as a fallback.
+                    self._use_ranked_repair = not self._use_ranked_repair
+                    rebuilt_routes, rebuilt_unassigned = self._repair_greedy_insert(
+                        [[] for _ in self.vehicles], [order.id for order in self.orders],
+                        start_time=search_started_at,
+                        deadline=min(deadline_p1, search_started_at + self.time_limit_sec), randomize=False,
+                    )
+                    if rebuilt_unassigned and time.perf_counter() < deadline_p1:
+                        rebuilt_routes, rebuilt_unassigned = self._repair_greedy_insert(
+                            rebuilt_routes, rebuilt_unassigned, start_time=time.perf_counter(),
+                            deadline=deadline_p1, randomize=False,
+                        )
+                    reb_cost, _, _ = self._evaluate_plan_cost(rebuilt_routes, rebuilt_unassigned)
+                    reb_key = self._candidate_key(rebuilt_routes, rebuilt_unassigned)
+                    if reb_key < cur_key or not any(cur_routes):
+                        cur_routes, cur_unassigned = rebuilt_routes, rebuilt_unassigned
+                        cur_cost, cur_key = reb_cost, reb_key
                 if cur_key < best_key:
                     best_key, best_cost = cur_key, cur_cost
                     best_routes = copy.deepcopy(cur_routes)
@@ -3981,6 +4715,19 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             self._use_ranked_repair = old_ranked_repair
             self._seed_search_deadline = old_seed_deadline
             production_routes = best_routes
+        rebuilt_for_initial = self._align_hybrid_pairs_with_production_routes(
+            production_routes, vehicles, drivers, original_vehicle_indices
+        )
+        if rebuilt_for_initial is not None:
+            new_v, new_d, new_orig, new_nodes = rebuilt_for_initial
+            vehicles[:] = new_v
+            drivers[:] = new_d
+            original_vehicle_indices[:] = new_orig
+            if hasattr(self, "_hybrid_model_context") and self._hybrid_model_context is not None:
+                c_orders, c_policy, c_nodes = self._hybrid_model_context
+                c_nodes.update(new_nodes)
+                self._hybrid_model_context = (c_orders, c_policy, c_nodes)
+
         hybrid_position_by_original = {
             original_index: hybrid_index
             for hybrid_index, original_index in enumerate(original_vehicle_indices)
@@ -3988,8 +4735,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         routes: List[HybridOptimizedRoute] = []
         assigned: Set[str] = set()
         for original_index, production_stops in enumerate(production_routes):
+            if not production_stops:
+                continue
             hybrid_index = hybrid_position_by_original.get(original_index)
-            if hybrid_index is None or not production_stops:
+            if hybrid_index is None:
                 continue
             converted_stops: List[HybridScheduledStop] = []
             for sequence, stop in enumerate(production_stops, start=1):
@@ -4185,6 +4934,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         search_deadline = max(solve_started_at + 0.25, solve_deadline - audit_reserve_sec)
 
         resource_pairs = self._matched_vehicle_driver_indices()
+        self._matched_driver_index_by_vehicle: Dict[int, int] = dict(resource_pairs)
         if not resource_pairs:
             result = self._build_final_response(
                 [[] for _ in self.vehicles],
@@ -4196,7 +4946,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             )
             return result
 
-        vehicles: List[HybridVehicle] = []
+        vehicles, drivers, original_vehicle_indices, veh_node_updates = (
+            self._build_hybrid_vehicle_driver_models(resource_pairs)
+        )
+        node_id_to_index: Dict[str, int] = dict(veh_node_updates)
         cycle_checkpoint = None
         # Packing many pieces per order or dense interleaved stops can exhaust the
         # search budget before ALNS yields a valid audited plan. Reserve a quick
@@ -4218,123 +4971,6 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 min(search_deadline, solve_started_at + checkpoint_budget),
                 max_attempts=checkpoint_attempts,
             )
-        drivers: List[HybridDriver] = []
-        original_vehicle_indices: List[int] = []
-        node_id_to_index: Dict[str, int] = {}
-
-        for original_vehicle_index, driver_index in resource_pairs:
-            vehicle = self.vehicles[original_vehicle_index]
-            driver = self.drivers[driver_index]
-            depot_key = f"depot_{vehicle.id}"
-            hybrid_end_depot = None
-            if vehicle.end_depot is not None:
-                end_depot_key = f"end_depot_{vehicle.id}"
-                end_idx = resolve_vehicle_end_node_index(
-                    self.vehicles, self.orders, original_vehicle_index, vehicle
-                )
-                if end_idx is not None:
-                    node_id_to_index[end_depot_key] = end_idx
-                hybrid_end_depot = HybridLocation(
-                    id=end_depot_key,
-                    source_location_id=vehicle.end_depot.source_location_id,
-                    warehouse_location_id=getattr(vehicle.end_depot, "warehouse_location_id", None),
-                    name=vehicle.end_depot.name or "End Depot",
-                    latitude=float(vehicle.end_depot.latitude),
-                    longitude=float(vehicle.end_depot.longitude),
-                    province_code=vehicle.end_depot.province_code,
-                    province_name=vehicle.end_depot.province_name,
-                    warehouse_role=vehicle.end_depot.warehouse_role,
-                    docking_time_sec=int(vehicle.end_depot.docking_time_sec or 0),
-                    max_vehicle_payload_kg=vehicle.end_depot.max_vehicle_payload_kg,
-                    max_vehicle_length_cm=vehicle.end_depot.max_vehicle_length_cm,
-                    has_forklift=bool(vehicle.end_depot.has_forklift),
-                    allows_hazmat=getattr(vehicle.end_depot, "allows_hazmat", None),
-                    operating_windows=list(vehicle.end_depot.operating_windows),
-                    handling_sec_per_ton=int(vehicle.end_depot.handling_sec_per_ton or 0),
-                    handling_sec_per_package=int(vehicle.end_depot.handling_sec_per_package or 0),
-                )
-            vehicles.append(
-                HybridVehicle(
-                    id=vehicle.id,
-                    plate_number=vehicle.plate_number,
-                    length_cm=float(vehicle.length_cm),
-                    width_cm=float(vehicle.width_cm),
-                    height_cm=float(vehicle.height_cm),
-                    payload_limit_kg=float(vehicle.payload_limit_kg),
-                    depot=HybridLocation(
-                        id=depot_key,
-                        source_location_id=vehicle.depot.source_location_id,
-                        warehouse_location_id=getattr(vehicle.depot, "warehouse_location_id", None),
-                        name=vehicle.depot.name or "Depot",
-                        latitude=float(vehicle.depot.latitude),
-                        longitude=float(vehicle.depot.longitude),
-                        province_code=vehicle.depot.province_code,
-                        province_name=vehicle.depot.province_name,
-                        warehouse_role=vehicle.depot.warehouse_role,
-                        docking_time_sec=int(vehicle.depot.docking_time_sec or 0),
-                        max_vehicle_payload_kg=vehicle.depot.max_vehicle_payload_kg,
-                        max_vehicle_length_cm=vehicle.depot.max_vehicle_length_cm,
-                        has_forklift=bool(vehicle.depot.has_forklift),
-                        allows_hazmat=getattr(vehicle.depot, "allows_hazmat", None),
-                        operating_windows=list(vehicle.depot.operating_windows),
-                        handling_sec_per_ton=int(vehicle.depot.handling_sec_per_ton or 0),
-                        handling_sec_per_package=int(vehicle.depot.handling_sec_per_package or 0),
-                    ),
-                    end_depot=hybrid_end_depot,
-                    return_to_depot=bool(vehicle.return_to_depot),
-                    door_position=vehicle.door_position,
-                    door_width_cm=vehicle.door_width_cm,
-                    fuel_consumption_liters_per_100_km=float(
-                        vehicle.fuel_consumption_liters_per_100_km
-                    ),
-                    load_fuel_surcharge_percent_at_full_payload=float(
-                        vehicle.load_fuel_surcharge_percent_at_full_payload
-                    ),
-                    fixed_operating_cost_vnd=int(
-                        vehicle.fixed_operating_cost_vnd
-                    ),
-                    source_vehicle_id=vehicle.source_vehicle_id,
-                    crew_branch_id=vehicle.crew_branch_id,
-                    service_day_index=vehicle.service_day_index,
-                    available_start_sec=vehicle.available_start_sec,
-                    available_end_sec=(
-                        min(vehicle.available_end_sec, int(driver.available_end_sec))
-                        if driver.available_end_sec is not None
-                        else vehicle.available_end_sec
-                    ),
-                    vehicle_type=vehicle.vehicle_type,
-                    model=vehicle.model,
-                    temperature_mode=getattr(vehicle, "temperature_mode", "DRY"),
-                    allows_hazmat=bool(getattr(vehicle, "allows_hazmat", False)),
-                    has_tail_lift=bool(getattr(vehicle, "has_tail_lift", False)),
-                    toll_factor=float(getattr(vehicle, "toll_factor", 1.0)),
-                )
-            )
-            drivers.append(
-                HybridDriver(
-                    id=driver.id,
-                    full_name=driver.full_name,
-                    license_class=driver.license_class,
-                    fixed_salary_monthly_vnd=int(
-                        driver.fixed_salary_monthly_vnd
-                    ),
-                    trip_base_pay_vnd=int(driver.trip_base_pay_vnd),
-                    per_km_pay_vnd=int(driver.per_km_pay_vnd),
-                    source_driver_id=driver.source_driver_id,
-                    service_day_index=driver.service_day_index,
-                    home_location_id=driver.home_location_id,
-                    home_province_code=driver.home_province_code,
-                    strict_home_location=bool(driver.strict_home_location),
-                    available_end_sec=driver.available_end_sec,
-                    allows_overnight=bool(getattr(driver, "allows_overnight", False)),
-                    crew_branch_id=driver.crew_branch_id,
-                    initial_weekly_driving_sec=int(
-                        getattr(driver, "initial_weekly_driving_sec", 0) or 0
-                    ),
-                )
-            )
-            original_vehicle_indices.append(original_vehicle_index)
-            node_id_to_index[depot_key] = original_vehicle_index
 
         orders: List[HybridOrder] = []
         pickup_key_by_order: Dict[str, str] = {}
@@ -4489,6 +5125,9 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             max_longitudinal_imbalance_percent=getattr(
                 self.policy, "max_longitudinal_imbalance_percent", None
             ),
+            calendar_work_minutes_by_day=dict(
+                getattr(self.request, "calendar_work_minutes_by_day", {}) or {}
+            ),
         )
         self._hybrid_model_context = (orders, policy, node_id_to_index)
         construction_deadline = search_deadline
@@ -4587,6 +5226,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 ),
                 early_stop_patience=self.request.early_stop_patience,
                 has_verified_plan=checkpoint is not None,
+                tail_span_guidance_vnd_per_hour=(
+                    600_000
+                    if self.diversification_mode == "fleet_parallel"
+                    else (200_000 if self.diversification_mode == "economic_diverse" else 0)
+                ),
+                skip_consolidation=False,
             )
         if "destroy" in operator_weights:
             self.destroy_weights = operator_weights["destroy"]
@@ -4823,7 +5468,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         if full_valid:
             for r in full_valid:
                 apply_planning_objective(self.objective_request, r)
-            full_valid.sort(key=plan_lexicographic_key)
+            select_key_fn = (
+                plan_objective_first_key
+                if len({v.service_day_index for v in self.vehicles}) > 1
+                else plan_lexicographic_key
+            )
+            full_valid.sort(key=select_key_fn)
             best_so_far: Optional[FleetOptimizationResponse] = None
             polished_candidates: List[FleetOptimizationResponse] = []
             for idx, resp in enumerate(full_valid[:2]):
@@ -4861,6 +5511,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     original_index_by_vehicle_id,
                     all_candidate_plans,
                     [result, *alternatives],
+                    max_stubs=300,
                 ),
             )
         else:

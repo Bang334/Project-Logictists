@@ -145,7 +145,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   const [selectedVehicleForMap, setSelectedVehicleForMap] = useState<string | 'ALL'>('ALL');
   const [expandedRouteKeys, setExpandedRouteKeys] = useState<string[]>([]);
   const [timelineDayFilter, setTimelineDayFilter] = useState<Record<string, number | 'ALL'>>({});
-  const [enableRelayTransfers, setEnableRelayTransfers] = useState<boolean>(true);
   const [enableSim, setEnableSim] = useState<boolean>(false);
   const simulationControlsRef = useRef<MapSimulationControls>(null);
   const [mapPlaying, setMapPlaying] = useState(false);
@@ -536,7 +535,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         idempotencyKey:
           optimizationIdempotencyKeyRef.current ?? crypto.randomUUID(),
         ...(companyWide ? { companyWide: true } : { branchId: selectedBranchId }),
-        enableRelayTransfers,
         scheduleMode: 'CURRENT_TIME',
         customStartTime: effectiveStart.toISOString(),
       };
@@ -1976,8 +1974,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                       });
                     }
                     const isStopActive = isThisRouteActive && item.stopIndex !== undefined && activeStepIndex === item.stopIndex + 1;
-                    const stopMeta = item.stopIndex !== undefined ? route.stops[item.stopIndex] : undefined;
-                    const isRelayStop = Boolean(stopMeta?.relay_total_legs && stopMeta.relay_total_legs > 1);
                     const isLongRest = item.type === 'REST' || (item.type === 'WAIT' && item.durationMinutes >= 120);
                     timelineItems.push({
                       key: item.id,
@@ -2053,12 +2049,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                             <Space size={6} wrap>
                               <strong style={{ fontSize: 13, color: '#0f172a' }}>{item.title}</strong>
-                              {isRelayStop && stopMeta && (
-                                <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>
-                                  Trung chuyển chặng {stopMeta.relay_leg_index}/{stopMeta.relay_total_legs}
-                                  {stopMeta.relay_hub_name ? ` · ${stopMeta.relay_hub_name}` : ''}
-                                </Tag>
-                              )}
                               {isLongRest && (
                                 <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
                                   Nghỉ dài / qua đêm
@@ -3079,13 +3069,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   ? `Tối đa ${effectiveSettings.optimization.maxRoutesPerDay} chuyến/ngày`
                   : 'Không giới hạn số chuyến/ngày'}
               </Tag>
-              <Tag
-                color={enableRelayTransfers ? 'cyan' : 'default'}
-                style={{ cursor: 'pointer', userSelect: 'none' }}
-                onClick={() => setEnableRelayTransfers((prev) => !prev)}
-              >
-                Trung chuyển kho: {enableRelayTransfers ? 'Bật (tránh qua đêm)' : 'Tắt'}
-              </Tag>
             </Space>
             {onNavigate && can('settings.read') && (
               <Button
@@ -3805,14 +3788,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             </Col>
           </Row>
 
-          {result.relay_transfers && result.relay_transfers.length > 0 && (
-            <Alert
-              type="info"
-              showIcon
-              style={{ marginBottom: 12 }}
-              message={`Phương án đã dùng ${result.relay_transfers.length} lượt trung chuyển qua kho trung gian để đổi tài xế tránh qua đêm`}
-            />
-          )}
           {result.routes.length === 0 ? (
             <Card
               style={{

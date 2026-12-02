@@ -12,13 +12,12 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from .alns_engine import ALNSFleetOptimizer
 from .baseline_calculator import BaselineCostCalculator
-from .models import (
-    FleetOptimizationRequest,
-    FleetOptimizationResponse,
-    ScheduledStop,
-    effective_grouping_source_id,
+from .models import FleetOptimizationRequest, FleetOptimizationResponse, ScheduledStop
+from .planning_objective import (
+    apply_planning_objective,
+    plan_lexicographic_key,
+    plan_objective_first_key,
 )
-from .planning_objective import apply_planning_objective, plan_lexicographic_key
 from .search_policy import resolve_auto_convergence_thresholds, should_stop_perturbation_loop
 from .spatial_cache import scoped_spatial_cache
 
@@ -79,12 +78,15 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     oid = getattr(st, "allocation_id", None) or getattr(st, "order_id", None)
                     order_by_id = getattr(self, "order_by_id", {})
                     if oid in order_by_id:
-                        parent_id = effective_grouping_source_id(order_by_id[oid], oid)
+                        parent_id = getattr(order_by_id[oid], "source_order_id", None) or oid
                         order_routes.setdefault(parent_id, set()).add(v_idx)
         extra_trips = sum(max(0, len(v_set) - 1) for v_set in order_routes.values())
         active_routes = sum(bool(r) for r in routes)
         eval_res = self._evaluate_plan_cost(routes, unassigned)
         total_economic = eval_res[1] if len(eval_res) > 1 else eval_res[0]
+        is_multi_day = len({v.service_day_index for v in self.vehicles}) > 1
+        if is_multi_day:
+            return (len(unassigned), extra_trips, total_economic, active_routes)
         return (len(unassigned), extra_trips, active_routes, total_economic)
 
     def _best_relocation(
@@ -513,11 +515,16 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
             if hasattr(self, "request") and getattr(self.request, "vehicles", None):
                 for candidate_resp in valid_responses:
                     apply_planning_objective(self.request, candidate_resp)
+            key_fn = (
+                plan_objective_first_key
+                if (hasattr(self, "vehicles") and len({v.service_day_index for v in self.vehicles}) > 1)
+                else plan_lexicographic_key
+            )
             response = min(
                 valid_responses,
                 key=lambda r: (
                     len({getattr(o, "order_id", str(o)) for o in getattr(r, "unassigned_orders", [])}),
-                    *plan_lexicographic_key(r),
+                    *key_fn(r),
                 ),
             )
             setattr(response, "_audited_alternatives", [r for r in valid_responses if r is not response])

@@ -2,7 +2,6 @@ import pytest
 from pydantic import ValidationError
 
 from app.models import FleetOptimizationRequest
-from app.request_preprocessor import request_with_vehicle_slots
 
 
 def minimal_fleet_request() -> dict:
@@ -163,48 +162,3 @@ def test_compact_request_rejects_invalid_node_mapping(mapping):
     payload["matrix_node_indexes"] = mapping
     with pytest.raises(ValidationError, match="matrix_node_indexes"):
         FleetOptimizationRequest.model_validate(payload)
-
-
-def test_compact_slot_filter_preserves_hub_at_a_removed_depot():
-    payload = compact_fleet_payload()
-    removed_depot = {"id": "hub", "name": "Hub", "latitude": 21.1, "longitude": 105.9}
-    vehicle = payload["vehicles"][0]
-    payload["vehicles"].append({**vehicle, "id": "vehicle-2", "depot": removed_depot})
-    payload["relay_hubs"] = [{**removed_depot, "matrix_index": 1}]
-    payload["matrix_node_indexes"] = [0, 2, 0, 1]
-    payload["distance_matrix_meters"] = [[0, 9000, 2000], [11000, 0, 3000], [4000, 5000, 0]]
-    payload["duration_matrix_seconds"] = [[0, 300, 60], [420, 0, 70], [80, 90, 0]]
-    payload["toll_matrix_vnd"] = None
-
-    reduced = request_with_vehicle_slots(FleetOptimizationRequest.model_validate(payload), [0])
-
-    assert reduced is not None
-    assert reduced.relay_hubs[0].matrix_index == 3
-    assert reduced.matrix_node_indexes == (0, 0, 1, 2)
-    assert reduced.distance_matrix_meters[2][3] == 3000
-    assert reduced.distance_matrix_meters[3][2] == 5000
-
-
-def test_compact_relay_uses_hub_that_also_serves_as_end_depot():
-    from app.interprovincial import resolve_vehicle_end_node_index
-    from app.relay_planner import RelayChain, build_relay_request
-
-    payload = compact_fleet_payload()
-    hub_location = {"id": "hub", "name": "Hub", "latitude": 21.1, "longitude": 105.9}
-    payload["vehicles"][0]["end_depot"] = hub_location
-    payload["relay_hubs"] = [{**hub_location, "matrix_index": 3}]
-    payload["matrix_node_indexes"] = [0, 0, 1, 2]
-    payload["distance_matrix_meters"] = [[0, 9000, 2000], [11000, 0, 3000], [4000, 5000, 0]]
-    payload["duration_matrix_seconds"] = [[0, 300, 60], [420, 0, 70], [80, 90, 0]]
-    payload["toll_matrix_vnd"] = None
-    request = FleetOptimizationRequest.model_validate(payload)
-    order = request.orders[0]
-    chain = RelayChain(order, (request.relay_hubs[0],), (3,), (900,), (60, 90))
-
-    relay, _ = build_relay_request(request, {order.id: chain})
-    end_index = resolve_vehicle_end_node_index(relay.vehicles, relay.orders, 0, relay.vehicles[0])
-
-    assert end_index == 2
-    assert relay.matrix_node_indexes == (0, 0, 1, 1, 2)
-    assert relay.distance_matrix_meters[4][end_index] == 3000
-    assert relay.distance_matrix_meters[end_index][4] == 5000

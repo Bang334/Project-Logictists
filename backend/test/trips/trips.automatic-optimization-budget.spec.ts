@@ -266,14 +266,9 @@ describe('TripsService automatic optimization search budget', () => {
       .toEqual(orders.map(order => order.id).sort());
   });
 
-  it.each([
-    { distance: 50_000, duration: 60, relayEnabled: true, expectsRelay: false },
-    { distance: 450_000, duration: 60, relayEnabled: true, expectsRelay: true },
-    { distance: 50_000, duration: 32_400, relayEnabled: true, expectsRelay: true },
-    { distance: 450_000, duration: 32_400, relayEnabled: false, expectsRelay: false },
-  ])('sends compact road data and loads relay matrix only when eligible (%j)', async ({
-    distance, duration, relayEnabled, expectsRelay,
-  }) => {
+  it('omits redundant expanded NxN matrices when persisting requestSnapshot and sends compact road data', async () => {
+    const distance = 50_000;
+    const duration = 60;
     const branch = {
       id: branchId,
       active: true,
@@ -401,18 +396,11 @@ describe('TripsService automatic optimization search budget', () => {
       driver: { findMany: jest.fn().mockResolvedValue([driver]) },
       order: { findMany: jest.fn().mockResolvedValue([order]) },
       optimizationJob: { update: jest.fn().mockResolvedValue({}) },
-      location: { findMany: jest.fn().mockResolvedValue([{
-        id: 'relay-hub', latitude: 15, longitude: 108, provinceCode: 'QN',
-      }]) },
     };
     const mapbox = {
       getRoadMatrix: jest.fn().mockResolvedValue({
         distancesMeters: [[0, distance], [45_000, 0]],
         durationsSeconds: [[0, duration], [420, 0]],
-      }),
-      extendRoadMatrix: jest.fn().mockResolvedValue({
-        distancesMeters: [[0, distance, 70_000], [45_000, 0, 80_000], [72_000, 81_000, 0]],
-        durationsSeconds: [[0, duration, 600], [420, 0, 800], [620, 810, 0]],
       }),
     };
     const axiosPost = axios.post as jest.MockedFunction<typeof axios.post>;
@@ -422,7 +410,7 @@ describe('TripsService automatic optimization search budget', () => {
     await expect(
       service.executeAutomaticOptimization(
         user,
-        { idempotencyKey: 'snap-1', branchId, searchBudgetSeconds: 30, enableRelayTransfers: relayEnabled },
+        { idempotencyKey: 'snap-1', branchId, searchBudgetSeconds: 30 },
         'job-snap-1',
       ),
     ).rejects.toThrow('stop after snapshot save');
@@ -435,27 +423,13 @@ describe('TripsService automatic optimization search budget', () => {
     expect(snapshotPayload.duration_matrix_seconds).toBeUndefined();
     expect(snapshotPayload.toll_matrix_vnd).toBeUndefined();
     expect(snapshotPayload.matrixSummary).toEqual({
-      uniqueCoordinateCount: expectsRelay ? 3 : 2,
-      expandedNodeCount: expectsRelay ? 10 : 9,
+      uniqueCoordinateCount: 2,
+      expandedNodeCount: 9,
     });
     const httpPayload = axiosPost.mock.calls[0][1] as Record<string, unknown>;
     expect(mapbox.getRoadMatrix).toHaveBeenCalledWith([[106.67, 10.75], [106.7, 10.8]], undefined);
-    expect(httpPayload.matrix_node_indexes).toEqual([
-      ...Array(8).fill(0), 1, ...(expectsRelay ? [2] : []),
-    ]);
-    if (expectsRelay) {
-      expect(mapbox.extendRoadMatrix).toHaveBeenCalledWith(
-        [[106.67, 10.75], [106.7, 10.8]], [[108, 15]],
-        { distancesMeters: [[0, distance], [45_000, 0]], durationsSeconds: [[0, duration], [420, 0]] },
-        undefined,
-      );
-      expect(httpPayload.relay_hubs).toEqual([expect.objectContaining({ id: 'relay-hub', matrix_index: 9 })]);
-      expect(httpPayload.distance_matrix_meters).toEqual([[0, distance, 70_000], [45_000, 0, 80_000], [72_000, 81_000, 0]]);
-    } else {
-      expect(mapbox.extendRoadMatrix).not.toHaveBeenCalled();
-      expect(httpPayload.relay_hubs).toBeUndefined();
-      expect(httpPayload.distance_matrix_meters).toEqual([[0, distance], [45_000, 0]]);
-    }
+    expect(httpPayload.matrix_node_indexes).toEqual([...Array(8).fill(0), 1]);
+    expect(httpPayload.distance_matrix_meters).toEqual([[0, distance], [45_000, 0]]);
     expect(httpPayload.toll_matrix_vnd).toBeUndefined();
     expect(prisma.tollCorridor.findMany).not.toHaveBeenCalled();
   });

@@ -193,15 +193,10 @@ def compute_grouping_metrics(
                     allocation_or_order.split("::split:")[0] or raw_id
                 )
 
-            relay_leg = _resolve_stop_relay_leg(stop, allocation_or_order)
-            group_suffix = f"::relay:{relay_leg}" if relay_leg is not None else ""
-            source_group_key = f"{source_order_id}{group_suffix}"
-            request_group_key = f"{base_request_id}{group_suffix}"
-
-            trips_by_source_order[source_group_key].add(route_key)
-            trips_by_request[request_group_key].add(route_key)
+            trips_by_source_order[source_order_id].add(route_key)
+            trips_by_request[base_request_id].add(route_key)
             if stop.stop_type == "DELIVERY":
-                delivery_visits_by_source_order[source_group_key].add(route_key)
+                delivery_visits_by_source_order[source_order_id].add(route_key)
 
     extra_order_trips = sum(
         max(0, len(route_keys) - 1)
@@ -238,20 +233,6 @@ def compute_grouping_metrics(
     }
 
 
-def _resolve_stop_relay_leg(stop, fallback_marker: str = "") -> Optional[int]:
-    """Extract relay leg index for relayed stops; return None for normal or cargo-split stops."""
-    relay_total = getattr(stop, "relay_total_legs", None)
-    relay_leg = getattr(stop, "relay_leg_index", None)
-    if relay_total and int(relay_total) > 1 and relay_leg is not None:
-        return int(relay_leg)
-    relay_marker = getattr(stop, "relay_order_id", None) or fallback_marker
-    if "__relay__" in relay_marker:
-        leg_token = relay_marker.split("__relay__", 1)[1].split("__", 1)[0]
-        if leg_token.isdigit():
-            return int(leg_token)
-    return None
-
-
 def _plan_key_components(
     plan: FleetOptimizationResponse,
 ) -> Tuple[int, int, int, int, int]:
@@ -280,9 +261,7 @@ def _plan_key_components(
                     else ""
                 )
                 if oid:
-                    relay_leg = _resolve_stop_relay_leg(stop, stop.allocation_id or "")
-                    group_oid = f"{oid}::relay:{relay_leg}" if relay_leg is not None else oid
-                    trips_by_order[group_oid].add(r_key)
+                    trips_by_order[oid].add(r_key)
         extra_order_trips = sum(
             max(0, len(r_keys) - 1) for r_keys in trips_by_order.values()
         )

@@ -68,17 +68,15 @@ describe('OptimizationProcessor', () => {
     }));
   });
 
-  it('keeps relay disabled and stops retries when the optimizer version is incompatible', async () => {
+  it('stops retries when the optimizer version is incompatible', async () => {
     const job = persistedJob();
-    prisma.optimizationJob.findUnique.mockResolvedValue({
-      ...job, parameters: { ...job.parameters, enableRelayTransfers: false },
-    });
+    prisma.optimizationJob.findUnique.mockResolvedValue(job);
     prisma.optimizationJob.updateMany.mockResolvedValue({ count: 1 });
     trips.executeAutomaticOptimization.mockRejectedValue(new OptimizerCompatibilityException());
 
     await expect(processor.process(queueJob() as never)).rejects.toBeInstanceOf(UnrecoverableError);
     expect(trips.executeAutomaticOptimization).toHaveBeenCalledWith(
-      expect.anything(), expect.objectContaining({ enableRelayTransfers: false }),
+      expect.anything(), expect.anything(),
       job.id, expect.any(Function),
     );
     expect(prisma.optimizationJob.updateMany).toHaveBeenCalledWith(expect.objectContaining({

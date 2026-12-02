@@ -84,6 +84,7 @@ def clone_route_evaluation(evaluation: RouteEvaluation) -> RouteEvaluation:
         cost=replace(evaluation.cost) if evaluation.cost is not None else None,
         distance_km=evaluation.distance_km,
         duration_minutes=evaluation.duration_minutes,
+        total_driving_sec=evaluation.total_driving_sec,
     )
 
 

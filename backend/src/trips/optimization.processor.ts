@@ -162,7 +162,6 @@ export class OptimizationProcessor extends WorkerHost {
       idempotencyKey: optimizationJob.id,
       branchId: optimizationJob.branchId,
       ...(request.companyWide === true ? { companyWide: true } : {}),
-      ...(request.enableRelayTransfers === false ? { enableRelayTransfers: false } : {}),
       ...(typeof request.scheduleMode === 'string'
         ? { scheduleMode: request.scheduleMode as RunAutomaticOptimizationDto['scheduleMode'] }
         : {}),

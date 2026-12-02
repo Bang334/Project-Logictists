@@ -35,7 +35,7 @@ def bounded_spatial_fallback(
     The size limit controls search overhead, not vehicle or customer policy.
     """
     ids = {cid for stop in stops for cid in stop.items_loaded}
-    if not ids or len(ids) > 12 or len(stops) > 24 or not ids.issubset(cargo):
+    if not ids or len(ids) > 40 or len(stops) > 24 or not ids.issubset(cargo):
         return False
     actions = [StopAction(stop_id=f"{i}:{stop.location_id}", sequence=i+1,
         stop_type=stop.stop_type,

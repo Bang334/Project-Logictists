@@ -187,7 +187,6 @@ class CostPolicy(StrictContractModel):
     enforce_weight_balance: bool = False
     max_lateral_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
     max_longitudinal_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
-    enable_relay_transfers: bool = True
 
     @model_validator(mode="after")
     def validate_late_delivery_penalty(self):
@@ -324,7 +323,6 @@ class DemoStackingPolicy(StrictContractModel):
     enforce_weight_balance: bool = False
     max_lateral_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
     max_longitudinal_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
-    enable_relay_transfers: bool = True
 
     @model_serializer(mode="wrap")
     def _serialize_preserving_legacy_shape(self, handler):
@@ -459,21 +457,6 @@ class OptimizationRequest(StrictContractModel):
     duration_matrix_seconds: List[List[float]]
 
 
-class RelayHubOption(StrictContractModel):
-    id: str
-    name: str
-    latitude: float
-    longitude: float
-    matrix_index: Optional[int] = Field(default=None, ge=0)
-    docking_time_sec: int = Field(default=0, ge=0)
-    handling_sec_per_ton: float = Field(default=0.0, ge=0)
-    handling_sec_per_package: float = Field(default=0.0, ge=0)
-    max_vehicle_payload_kg: Optional[float] = Field(default=None, gt=0)
-    max_vehicle_length_cm: Optional[float] = Field(default=None, gt=0)
-    has_forklift: bool = False
-    operating_windows: List[WarehouseOperatingWindow] = Field(default_factory=list)
-
-
 class _IndexedRoadRow(Sequence[float]):
     def __init__(self, values: List[float], indexes: tuple[int, ...]):
         self._values = values
@@ -525,31 +508,11 @@ def materialize_road_matrix(matrix: RoadMatrix) -> List[List[float]]:
     return matrix
 
 
-def effective_grouping_source_id(order_obj: object, fallback_id: str = "") -> str:
-    """Keep split-order grouping key while separating virtual relay legs."""
-    oid = str(getattr(order_obj, "id", None) or fallback_id or "")
-    if "__relay__" in oid:
-        return oid
-    return str(getattr(order_obj, "source_order_id", None) or oid)
-
-
-def orders_share_relay_chain(first_order_id: str, second_order_id: str) -> bool:
-    """Return True when two virtual relay leg IDs belong to different legs of one order."""
-    if (
-        "__relay__" not in first_order_id
-        or "__relay__" not in second_order_id
-        or first_order_id == second_order_id
-    ):
-        return False
-    return first_order_id.split("__relay__", 1)[0] == second_order_id.split("__relay__", 1)[0]
-
-
 class FleetOptimizationRequest(StrictContractModel):
     job_id: str
     vehicles: List[FleetVehicle] = Field(min_length=1)
     drivers: List[DriverOption] = Field(min_length=1)
     orders: List[OrderPair] = Field(min_length=1)
-    relay_hubs: List[RelayHubOption] = Field(default_factory=list)
     demo_stacking: Optional[DemoStackingPolicy] = Field(
         default_factory=default_stacking_policy
     )
@@ -642,19 +605,11 @@ class FleetOptimizationRequest(StrictContractModel):
                 extra_end_keys.append(key)
 
         expected_with_extra = expected + len(extra_end_keys)
-        max_hub_index = max(
-            (hub.matrix_index for hub in self.relay_hubs if hub.matrix_index is not None),
-            default=-1,
-        )
-        min_matrix_for_hubs = max_hub_index + 1 if max_hub_index >= 0 else 0
-        allowed_sizes = {max(expected, min_matrix_for_hubs)}
+        allowed_sizes = {expected}
         if extra_end_keys:
-            allowed_sizes = {max(expected_with_extra, min_matrix_for_hubs)}
+            allowed_sizes = {expected_with_extra}
         elif any(v.end_depot is not None for v in self.vehicles):
-            allowed_sizes = {
-                max(expected, min_matrix_for_hubs),
-                max(expected_with_extra, min_matrix_for_hubs),
-            }
+            allowed_sizes = {expected, expected_with_extra}
 
         matrices_to_validate: List[tuple[str, RoadMatrix]] = [
             ("distance_matrix_meters", self.distance_matrix_meters),
@@ -718,11 +673,6 @@ class ScheduledStop(StrictContractModel):
     items_loaded: List[str] = Field(default_factory=list)
     items_unloaded: List[str] = Field(default_factory=list)
     current_weight_kg: float = 0.0
-    relay_order_id: Optional[str] = None
-    relay_leg_index: Optional[int] = Field(default=None, ge=1)
-    relay_total_legs: Optional[int] = Field(default=None, ge=1)
-    relay_hub_location_id: Optional[str] = None
-    relay_hub_name: Optional[str] = None
 
 
 class RouteCostBreakdown(StrictContractModel):
@@ -826,28 +776,12 @@ class PlanningObjectiveBreakdown(StrictContractModel):
     delivery_visit_count: int = Field(default=0, ge=0)
 
 
-class RelayTransferRecord(StrictContractModel):
-    order_id: str
-    hub_location_id: str
-    hub_name: str
-    leg_index: int = Field(ge=1)
-    total_legs: int = Field(ge=2)
-    inbound_route_id: str
-    inbound_stop_sequence: int = Field(ge=1)
-    outbound_route_id: str
-    outbound_stop_sequence: int = Field(ge=1)
-    inbound_arrival_sec: int = Field(ge=0)
-    handoff_ready_sec: int = Field(ge=0)
-    outbound_departure_sec: int = Field(ge=0)
-
-
 class FleetOptimizationResponse(StrictContractModel):
     package_contract_version: Literal["1"] = "1"
     job_id: str
     status: Literal["SUCCESS", "PARTIAL", "INFEASIBLE", "TIMEOUT", "ERROR"]
     routes: List[OptimizedRoute] = Field(default_factory=list)
     unassigned_orders: List[UnassignedOrder] = Field(default_factory=list)
-    relay_transfers: List[RelayTransferRecord] = Field(default_factory=list)
     total_distance_km: float = 0.0
     total_duration_minutes: float = 0.0
     total_cost_vnd: int = 0

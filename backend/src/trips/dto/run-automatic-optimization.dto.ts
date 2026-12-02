@@ -35,10 +35,6 @@ export class RunAutomaticOptimizationDto {
   companyWide?: boolean;
 
   @IsOptional()
-  @IsBoolean()
-  enableRelayTransfers?: boolean;
-
-  @IsOptional()
   @IsEnum(AutomaticDispatchScheduleMode)
   scheduleMode?: AutomaticDispatchScheduleMode;
 

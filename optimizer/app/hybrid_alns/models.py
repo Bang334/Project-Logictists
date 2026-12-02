@@ -156,6 +156,7 @@ class CostPolicy:
     enforce_weight_balance: bool = False
     max_lateral_imbalance_percent: Optional[float] = None
     max_longitudinal_imbalance_percent: Optional[float] = None
+    calendar_work_minutes_by_day: Dict[int, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -234,3 +235,4 @@ class OptimizationSolution:
     validation_notes: List[str] = field(default_factory=list)
     random_seed: Optional[int] = None
     solution_audited: bool = False
+    company_objective_vnd: Optional[int] = None

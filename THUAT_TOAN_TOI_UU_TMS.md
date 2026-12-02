@@ -139,4 +139,10 @@ Python kiểm tra độ phủ đơn/kiện, lịch và tài nguyên trước khi
 
 Nhãn `is_best_found` chỉ phương án đứng đầu trong tập kết quả tìm được và đã qua kiểm tra của job. Nhánh vét cạn hoàn tất có phạm vi chứng minh riêng. Các nhánh heuristic lớn có thể cho kết quả khác theo seed, ngân sách, cấu hình tài nguyên và dữ liệu đường bộ.
 
+### Kết quả kiểm tra chia tải theo ca
+
+- Ca hai ngày kiểm tra chuyển nguyên một đơn sang tài xế thứ hai. Lịch mới giao đủ trong ngày đầu, hai tuyến chạy đồng thời và kết thúc trong ca.
+- Lô 267 đơn và 1.993 kiện với ma trận Valhalla dựng lại từ snapshot, 420 giây tìm kiếm và 600 giây trần cho ba phương án giao đủ. Hạng nhất là 5 ngày, 95 chuyến, 126.815,65 km và 909.798.179 ₫ chi phí vận hành dự toán. Kết quả chưa vượt mốc trước đó là 5 ngày, 95 chuyến và khoảng 904,17 triệu ₫.
+- Benchmark tổng hợp 500 và 1.000 đơn với ngân sách 90 giây trả lịch giao đủ và không có tuyến bị đánh dấu sai kiểm tra hình học. Hai mẫu này dùng dữ liệu tổng hợp; giới hạn tải vận hành với 1.000 đơn và ma trận đường bộ vẫn cần đo.
+
 [README optimizer](optimizer/README.md) còn mô tả hành vi cũ ở số seed, profile đa depot và điều kiện fallback. Đường production hiện gọi `historical_portfolio`, rồi chuyển sang `evolved`. Profile legacy vẫn có thể gọi tường minh. Các ngưỡng và nhánh trong tài liệu này được đối chiếu theo mã nguồn. [Chọn profile](optimizer/app/hybrid_alns/solver.py#L4043) · [Kiểm tra giao đủ](optimizer/app/multi_start.py#L735) · [Đối soát ở backend](backend/src/trips/trips.service.ts#L2732)

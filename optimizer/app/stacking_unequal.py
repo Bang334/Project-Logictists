@@ -1640,7 +1640,7 @@ def _fast_validate_unequal_cycle_uncached(
             return False, "Thứ tự nhận/giao kiện không hợp lệ", []
 
     def _try_fallback_search() -> Optional[Tuple[bool, str, List[WeightBalanceMetrics]]]:
-        if not (allow_layout_search and validate_fallback is not None and len(pickup_stop) <= 12 and len(stops) <= 24):
+        if not (allow_layout_search and validate_fallback is not None and len(pickup_stop) <= 40 and len(stops) <= 24):
             return None
         actions = [
             StopAction(

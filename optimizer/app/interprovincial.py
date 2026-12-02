@@ -18,7 +18,7 @@ def location_identity(location: Any) -> str:
     """Return canonical warehouse/location key across split orders and stops."""
     if location is None:
         return ""
-    if isinstance(location, Mapping):
+    if isinstance(location, dict):
         return str(
             location.get("warehouse_location_id")
             or location.get("source_location_id")
@@ -26,22 +26,41 @@ def location_identity(location: Any) -> str:
             or ""
         )
     wh = getattr(location, "warehouse_location_id", None)
+    if wh:
+        return str(wh)
     src = getattr(location, "source_location_id", None)
-    return str(wh or src or getattr(location, "id", "") or "")
+    if src:
+        return str(src)
+    lid = getattr(location, "id", None)
+    if lid:
+        return str(lid)
+    if isinstance(location, Mapping):
+        return str(
+            location.get("warehouse_location_id")
+            or location.get("source_location_id")
+            or location.get("id")
+            or ""
+        )
+    return ""
 
 
 def _coord_key(location: Any) -> Tuple[float, float]:
-    return (
-        round(float(getattr(location, "latitude", 0.0)), 6),
-        round(float(getattr(location, "longitude", 0.0)), 6),
-    )
+    if isinstance(location, dict):
+        lat = location.get("latitude", 0.0)
+        lon = location.get("longitude", 0.0)
+    else:
+        lat = getattr(location, "latitude", 0.0)
+        lon = getattr(location, "longitude", 0.0)
+    return (round(float(lat), 6), round(float(lon), 6))
 
 
 def _locations_match(a: Any, b: Any) -> bool:
+    if a is b:
+        return True
     if a is None or b is None:
         return False
-    a_id = getattr(a, "id", None)
-    b_id = getattr(b, "id", None)
+    a_id = a.get("id") if isinstance(a, dict) else getattr(a, "id", None)
+    b_id = b.get("id") if isinstance(b, dict) else getattr(b, "id", None)
     if a_id and b_id and a_id == b_id:
         return True
     a_src = location_identity(a)
@@ -282,24 +301,16 @@ def is_order_compatible_with_vehicle_and_warehouses(
 def route_stops_have_cargo_conflict(
     stops: Sequence[Any], order_by_id: Mapping[str, Any]
 ) -> bool:
-    """Simulate onboard cargo across a stop sequence to detect co-loading or relay sibling conflicts."""
+    """Simulate onboard cargo across a stop sequence to detect co-loading conflicts."""
     if len(stops) <= 2:
         return False
-    seen_relay_legs: Dict[str, str] = {}
     has_any_rule = False
     for stop in stops:
         oid = getattr(stop, "allocation_id", None) or getattr(stop, "order_id", "") or ""
-        if "__relay__" in oid:
-            base_relay_id = oid.split("__relay__", 1)[0]
-            prev_leg_id = seen_relay_legs.get(base_relay_id)
-            if prev_leg_id is not None and prev_leg_id != oid:
-                return True
-            seen_relay_legs[base_relay_id] = oid
         order = order_by_id.get(oid)
-        if not has_any_rule and order is not None and any(
-            _item_has_compat_rule(it) for it in (getattr(order, "items", None) or ())
-        ):
+        if order is not None and any(_item_has_compat_rule(it) for it in (getattr(order, "items", None) or ())):
             has_any_rule = True
+            break
     if not has_any_rule:
         return False
     onboard_items: Dict[str, Any] = {}
@@ -497,6 +508,148 @@ def resolve_vehicle_end_node_index(
         if _locations_match(end_depot, loc):
             return extra_start + index
     return vehicle_idx
+
+
+def build_vehicle_end_node_indices(
+    vehicles: Sequence[Any],
+    orders: Sequence[Any],
+    node_id_to_index: Optional[Mapping[str, int]] = None,
+) -> List[Optional[int]]:
+    """Precompute end node index per vehicle in O(V + O + E) preserving exact precedence."""
+    if not vehicles:
+        return []
+
+    veh_by_id: Dict[str, int] = {}
+    veh_by_key: Dict[str, int] = {}
+    veh_by_coord: Dict[Tuple[float, float], int] = {}
+    known_ids: set[str] = set()
+    known_keys: set[str] = set()
+    known_coords: set[Tuple[float, float]] = set()
+
+    for v_i, cand_v in enumerate(vehicles):
+        loc = cand_v.depot
+        idx_val = node_id_to_index.get(loc.id, v_i) if node_id_to_index is not None else v_i
+        if loc.id:
+            known_ids.add(loc.id)
+            veh_by_id.setdefault(loc.id, idx_val)
+        key = location_identity(loc)
+        if key:
+            known_keys.add(key)
+            veh_by_key.setdefault(key, idx_val)
+        coord = _coord_key(loc)
+        known_coords.add(coord)
+        veh_by_coord.setdefault(coord, idx_val)
+
+    ord_by_id: Dict[str, int] = {}
+    ord_by_key: Dict[str, int] = {}
+    ord_by_coord: Dict[Tuple[float, float], int] = {}
+    base_offset = len(vehicles)
+    for o_i, order in enumerate(orders):
+        for offset, loc in enumerate((order.pickup_location, order.delivery_location)):
+            default_idx = base_offset + 2 * o_i + offset
+            idx_val = node_id_to_index.get(loc.id, default_idx) if node_id_to_index is not None else default_idx
+            if loc.id:
+                known_ids.add(loc.id)
+                ord_by_id.setdefault(loc.id, idx_val)
+            key = location_identity(loc)
+            if key:
+                known_keys.add(key)
+                ord_by_key.setdefault(key, idx_val)
+            coord = _coord_key(loc)
+            known_coords.add(coord)
+            ord_by_coord.setdefault(coord, idx_val)
+
+    extra_start = len(vehicles) + 2 * len(orders)
+    extra_by_id: Dict[str, int] = {}
+    extra_by_key: Dict[str, int] = {}
+    extra_by_coord: Dict[Tuple[float, float], int] = {}
+    extra_count = 0
+    for cand_v in vehicles:
+        cand_end = getattr(cand_v, "end_depot", None)
+        if cand_end is None:
+            continue
+        key = location_identity(cand_end)
+        coord = _coord_key(cand_end)
+        if cand_end.id in known_ids or key in known_keys or coord in known_coords:
+            continue
+        idx_val = extra_start + extra_count
+        extra_count += 1
+        known_ids.add(cand_end.id)
+        known_keys.add(key)
+        known_coords.add(coord)
+        if cand_end.id:
+            extra_by_id.setdefault(cand_end.id, idx_val)
+        if key:
+            extra_by_key.setdefault(key, idx_val)
+        extra_by_coord.setdefault(coord, idx_val)
+
+    result: List[Optional[int]] = []
+    for v_i, vehicle in enumerate(vehicles):
+        end_depot = getattr(vehicle, "end_depot", None)
+        if end_depot is None:
+            if not getattr(vehicle, "return_to_depot", True):
+                result.append(None)
+            elif node_id_to_index is not None:
+                result.append(node_id_to_index.get(vehicle.depot.id, v_i))
+            else:
+                result.append(v_i)
+            continue
+
+        if node_id_to_index is not None and end_depot.id in node_id_to_index:
+            result.append(node_id_to_index[end_depot.id])
+            continue
+
+        if _locations_match(end_depot, vehicle.depot):
+            if node_id_to_index is not None:
+                result.append(node_id_to_index.get(vehicle.depot.id, v_i))
+            else:
+                result.append(v_i)
+            continue
+
+        e_id = getattr(end_depot, "id", None) or ""
+        e_key = location_identity(end_depot)
+        e_coord = _coord_key(end_depot)
+
+        # Resolve vehicle depots before orders, preserving sequential first-match precedence.
+        v_hits = [
+            d[k]
+            for d, k in ((veh_by_id, e_id), (veh_by_key, e_key), (veh_by_coord, e_coord))
+            if k and k in d
+        ]
+        if v_hits:
+            result.append(min(v_hits) if node_id_to_index is None else (
+                next((
+                    node_id_to_index.get(cand_v.depot.id, vi)
+                    for vi, cand_v in enumerate(vehicles)
+                    if _locations_match(end_depot, cand_v.depot)
+                ), v_hits[0])
+            ))
+            continue
+
+        o_hits = [
+            d[k]
+            for d, k in ((ord_by_id, e_id), (ord_by_key, e_key), (ord_by_coord, e_coord))
+            if k and k in d
+        ]
+        if o_hits:
+            result.append(min(o_hits) if node_id_to_index is None else (
+                next((
+                    node_id_to_index.get(loc.id, base_offset + 2 * oi + off)
+                    for oi, ord_obj in enumerate(orders)
+                    for off, loc in enumerate((ord_obj.pickup_location, ord_obj.delivery_location))
+                    if _locations_match(end_depot, loc)
+                ), o_hits[0])
+            ))
+            continue
+
+        ex_hit = extra_by_id.get(e_id)
+        if ex_hit is None:
+            ex_hit = extra_by_key.get(e_key)
+        if ex_hit is None:
+            ex_hit = extra_by_coord.get(e_coord)
+        result.append(ex_hit if ex_hit is not None else v_i)
+
+    return result
 
 
 @dataclass

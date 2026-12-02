@@ -419,11 +419,6 @@ export interface OptimizedStopUI {
   items_loaded: string[];
   items_unloaded: string[];
   current_weight_kg: number;
-  relay_order_id?: string | null;
-  relay_leg_index?: number | null;
-  relay_total_legs?: number | null;
-  relay_hub_location_id?: string | null;
-  relay_hub_name?: string | null;
 }
 
 export interface OptimizationResultUI {
@@ -551,20 +546,6 @@ export interface FleetOptimizationResultUI {
   total_distance_km: number;
   total_duration_minutes: number;
   total_cost_vnd: number;
-  relay_transfers?: Array<{
-    order_id: string;
-    hub_location_id: string;
-    hub_name: string;
-    leg_index: number;
-    total_legs: number;
-    inbound_route_id: string;
-    inbound_stop_sequence: number;
-    outbound_route_id: string;
-    outbound_stop_sequence: number;
-    inbound_arrival_sec: number;
-    handoff_ready_sec: number;
-    outbound_departure_sec: number;
-  }>;
   planning_objective?: PlanningObjectiveBreakdownUI;
   benchmarks?: BenchmarkComparisonUI;
   diagnostics: string[];
@@ -574,7 +555,6 @@ export type AutomaticDispatchScheduleModeUI = 'CURRENT_TIME' | 'NEXT_DAY';
 
 export interface RunAutomaticOptimizationPayloadUI {
   companyWide?: boolean;
-  enableRelayTransfers?: boolean;
   idempotencyKey: string;
   branchId?: string;
   scheduleMode?: AutomaticDispatchScheduleModeUI;

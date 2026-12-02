@@ -4,7 +4,6 @@ import time
 from typing import Dict, List, Optional
 
 from ..interprovincial import is_driver_compatible_with_vehicle
-from ..models import effective_grouping_source_id, orders_share_relay_chain
 from .cost_evaluator import calculate_route_cost
 from .models import (
     CostPolicy,
@@ -107,17 +106,10 @@ def solve_greedy(
                     if base_eval.feasible and base_eval.cost is not None
                     else 0
                 )
-                is_relay_order = "__relay__" in order.id
-                if is_relay_order and any(
-                    orders_share_relay_chain(s.order_id, order.id)
-                    for s in current_stops
-                    if s.order_id
-                ):
-                    continue
-                target_source = effective_grouping_source_id(order)
-                shares_source_order = (not is_relay_order) and (
+                target_source = order.source_order_id or order.id
+                shares_source_order = (
                     any(
-                        effective_grouping_source_id(order_by_id[s.order_id]) == target_source
+                        (order_by_id[s.order_id].source_order_id or s.order_id) == target_source
                         for s in current_stops
                         if s.order_id and s.order_id in order_by_id
                     )

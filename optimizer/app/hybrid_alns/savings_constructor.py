@@ -6,7 +6,10 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from ..interprovincial import location_identity, resolve_vehicle_end_node_index
+from ..interprovincial import (
+    build_vehicle_end_node_indices,
+    location_identity,
+)
 from ..models import OrderPair, ScheduledStop, materialize_road_matrix
 from ..route_costing import resolve_order_grace_end_sec
 from ..stacking import effective_floor_capacity_cm2
@@ -30,16 +33,10 @@ def _order_depot_travel_score(
     engine: Any,
     order: OrderPair,
     depot_v_idx: int,
+    end_idx: Optional[int],
 ) -> Tuple[float, float, float]:
     p_node, d_node = engine.order_node_indices[order.id]
     dist_m = materialize_road_matrix(engine.request.distance_matrix_meters)
-    end_idx = resolve_vehicle_end_node_index(
-        engine.vehicles,
-        engine.orders,
-        depot_v_idx,
-        engine.vehicles[depot_v_idx],
-        getattr(engine, "_node_id_to_index", None),
-    )
     return (
         float(dist_m[depot_v_idx][p_node]),
         float(dist_m[p_node][d_node]),
@@ -108,6 +105,9 @@ def build_savings_routes(
     engine: Any,
     vehicle_indices: Sequence[int],
     deadline: float,
+    *,
+    preserve_day_chains: bool = False,
+    prioritize_non_overnight_day_assign: bool = False,
 ) -> Tuple[List[List[ScheduledStop]], List[str]]:
     """Construct routes via parallel Clarke-Wright savings with physical-fleet reuse.
 
@@ -169,6 +169,38 @@ def build_savings_routes(
                 seen_proto.add(pkey)
                 protos.append(idx)
         protos_by_day[d] = protos
+
+    end_node_by_vehicle: Optional[Sequence[Optional[int]]] = getattr(
+        engine, "_end_node_index_by_vehicle", None
+    )
+    if end_node_by_vehicle is None or len(end_node_by_vehicle) != len(engine.vehicles):
+        end_node_by_vehicle = build_vehicle_end_node_indices(
+            engine.vehicles,
+            engine.orders,
+            getattr(engine, "_node_id_to_index", None),
+        )
+
+    day_shift_cutoff_by_day: Dict[int, int] = {}
+    drivers = getattr(engine, "drivers", ()) or ()
+    for d in sorted_days:
+        day_tight_ends = [
+            int(drv.available_end_sec)
+            for drv in drivers
+            if getattr(drv, "service_day_index", 0) == d
+            and getattr(drv, "available_end_sec", None) is not None
+            and not getattr(drv, "allows_overnight", False)
+        ]
+        has_wide = any(
+            getattr(drv, "service_day_index", 0) == d
+            and (
+                getattr(drv, "available_end_sec", None) is None
+                or bool(getattr(drv, "allows_overnight", False))
+            )
+            for drv in drivers
+        )
+        if day_tight_ends and has_wide:
+            day_shift_cutoff_by_day[d] = max(day_tight_ends)
+    has_mixed_overnight = bool(day_shift_cutoff_by_day)
 
     fit_cache: Dict[Tuple[str, Tuple[Any, ...]], bool] = {}
     dist_m = materialize_road_matrix(engine.request.distance_matrix_meters)
@@ -246,6 +278,15 @@ def build_savings_routes(
         if not placed_chain:
             unassignable.append(order.id)
 
+    overnight_needed_orders: Set[str] = {
+        oid
+        for oid, cid in order_to_chain.items()
+        if (
+            chains[cid].day_index in day_shift_cutoff_by_day
+            and chains[cid].route_end_sec > day_shift_cutoff_by_day[chains[cid].day_index]
+        )
+    }
+
     # 2. Compute Clarke-Wright sequential and corridor-overlap edges per order separately.
     lambda_seq, lambda_ovl, prefer_overlap = _seed_lambdas(engine)
     edges: List[Tuple[float, str, str, str]] = []
@@ -255,21 +296,34 @@ def build_savings_routes(
 
     seq_k = 14
     ovl_k = 18
+    chain_travel_cache: Dict[int, Tuple[float, float, float]] = {}
+    for ch in chains.values():
+        oid_c = ch.order_ids[0]
+        dep_c = ch.proto_v_idx
+        chain_travel_cache[ch.chain_id] = _order_depot_travel_score(
+            engine, engine.order_by_id[oid_c], dep_c, end_node_by_vehicle[dep_c]
+        )
+
     for _day_idx, day_chains in chains_by_day.items():
         if len(day_chains) < 2:
             continue
+        if time.perf_counter() >= merge_deadline:
+            break
         for i_idx, ch_a in enumerate(day_chains):
+            if (i_idx & 15) == 0 and time.perf_counter() >= merge_deadline:
+                break
             oid_a = ch_a.order_ids[0]
             ord_a = engine.order_by_id[oid_a]
             dep_a = ch_a.proto_v_idx
             p_a, d_a = engine.order_node_indices[oid_a]
-            dep_to_pa, pa_to_da, da_to_dep = _order_depot_travel_score(engine, ord_a, dep_a)
+            dep_to_pa, pa_to_da, da_to_dep = chain_travel_cache[ch_a.chain_id]
             veh_a = engine.vehicles[dep_a]
             max_area_a = effective_floor_capacity_cm2(veh_a, engine.request.demo_stacking)
             earl_pa = max(ord_a.pickup_window_start_sec, veh_a.available_start_sec)
             finish_da = ch_a.route_end_sec
             w_a = ch_a.total_weight_kg
             area_a = order_areas[oid_a]
+            end_a = end_node_by_vehicle[dep_a]
 
             local_seq: List[Tuple[float, str, str, str]] = []
             local_ovl: List[Tuple[float, str, str, str]] = []
@@ -280,7 +334,7 @@ def build_savings_routes(
                 ord_b = engine.order_by_id[oid_b]
                 dep_b = ch_b.proto_v_idx
                 p_b, d_b = engine.order_node_indices[oid_b]
-                dep_to_pb, pb_to_db, _ = _order_depot_travel_score(engine, ord_b, dep_b)
+                dep_to_pb, pb_to_db, db_to_dep = chain_travel_cache[ch_b.chain_id]
                 veh_b = engine.vehicles[dep_b]
                 w_b = ch_b.total_weight_kg
 
@@ -297,14 +351,6 @@ def build_savings_routes(
                 ):
                     earl_pb = max(ord_b.pickup_window_start_sec, veh_b.available_start_sec)
                     if earl_pa <= ord_b.delivery_window_end_sec and earl_pb <= ord_a.delivery_window_end_sec:
-                        _, _, db_to_dep = _order_depot_travel_score(engine, ord_b, dep_b)
-                        end_a = resolve_vehicle_end_node_index(
-                            engine.vehicles,
-                            engine.orders,
-                            dep_a,
-                            veh_a,
-                            getattr(engine, "_node_id_to_index", None),
-                        )
                         sep_dist = dep_to_pa + pa_to_da + da_to_dep + dep_to_pb + pb_to_db + db_to_dep
                         ovl_dist = _overlap_distance_m(dist_m, dep_a, p_a, d_a, p_b, d_b, end_idx=end_a)
                         s_ovl = sep_dist - lambda_ovl * ovl_dist
@@ -360,6 +406,16 @@ def build_savings_routes(
             merged_stops = ch_a.stops + ch_b.stops
             sched = engine._schedule_stops(common_v, merged_stops)
             if sched is None:
+                continue
+            day_cut = day_shift_cutoff_by_day.get(ch_a.day_index)
+            if (
+                has_mixed_overnight
+                and day_cut is not None
+                and ch_a.route_end_sec <= day_cut
+                and ch_b.route_end_sec <= day_cut
+                and int(sched[1]) > day_cut
+            ):
+                # Preserve day-shift chains below the non-overnight cutoff so overnight slots stay free.
                 continue
             if common_v != ch_a.proto_v_idx or common_v != ch_b.proto_v_idx:
                 if not engine._validate_stops_cached(common_v, sched[0]):
@@ -429,6 +485,18 @@ def build_savings_routes(
             if not engine._segment_fits_floor_bound(common_v, seg):
                 continue
             sched = engine._schedule_stops(common_v, cur_stops)
+            day_cut = day_shift_cutoff_by_day.get(ch_a.day_index)
+            if (
+                sched is not None
+                and has_mixed_overnight
+                and day_cut is not None
+                and (
+                    (ch_a.route_end_sec <= day_cut and ch_b.route_end_sec <= day_cut)
+                    or (preserve_day_chains and min(ch_a.route_end_sec, ch_b.route_end_sec) <= day_cut)
+                )
+                and int(sched[1]) > day_cut
+            ):
+                continue
             if sched is not None and engine._validate_stops_cached(common_v, sched[0]):
                 ch_a.order_ids.extend(ch_b.order_ids)
                 ch_a.stops = sched[0]
@@ -449,6 +517,12 @@ def build_savings_routes(
     all_chains = sorted(
         chains.values(),
         key=lambda c: (
+            0
+            if (
+                has_mixed_overnight
+                and any(oid in overnight_needed_orders for oid in c.order_ids)
+            )
+            else 1,
             -len(c.order_ids),
             c.day_index,
             -c.total_weight_kg,
@@ -460,7 +534,19 @@ def build_savings_routes(
         first_day_cap = min(first_day_cap, route_limit)
     multi_day_forced = len(sorted_days) > 1 and len(all_chains) > first_day_cap
 
-    def _assign_chain(ch: _Chain) -> bool:
+    matched_drv_map = getattr(engine, "_matched_driver_index_by_vehicle", None) or {}
+    non_ov_slots_set = {
+        vi
+        for vi, di in matched_drv_map.items()
+        if di < len(drivers) and not bool(getattr(drivers[di], "allows_overnight", False))
+    }
+
+    def _assign_chain(
+        ch: _Chain,
+        *,
+        ch_must_overnight: bool = False,
+        non_ov_only: bool = False,
+    ) -> bool:
         ch_orders = [engine.order_by_id[oid] for oid in ch.order_ids]
         chain_weight = max(
             _chain_peak_weight_kg(engine, ch.stops),
@@ -474,13 +560,17 @@ def build_savings_routes(
         if not candidate_days:
             candidate_days = list(sorted_days)
 
-        depot_dist_cache: Dict[str, float] = {}
-        candidates: List[Tuple[int, float, int, float, int]] = []
+        depot_dist_cache: Dict[Any, float] = {}
+        candidates: List[Tuple[int, int, float, int, float, int]] = []
         for target_day in candidate_days:
             if route_limit is not None and routes_by_day.get(target_day, 0) >= route_limit:
                 continue
             for v_idx in vehicles_by_day.get(target_day, []):
                 if routes[v_idx]:
+                    continue
+                if non_ov_only and v_idx not in non_ov_slots_set:
+                    continue
+                if not engine._can_activate_vehicle(routes, v_idx):
                     continue
                 v = engine.vehicles[v_idx]
                 if chain_weight > v.payload_limit_kg + 0.01:
@@ -489,6 +579,15 @@ def build_savings_routes(
                     continue
                 phys_id = v.source_vehicle_id or v.id
                 reuse_priority = 0 if (phys_id in used_physical_vehicles or target_day == first_day) else 1
+                day_drv_pref = 0
+                if prioritize_non_overnight_day_assign and has_mixed_overnight and non_ov_slots_set:
+                    day_cut_t = day_shift_cutoff_by_day.get(target_day)
+                    if (
+                        not ch_must_overnight
+                        and day_cut_t is not None
+                        and ch.route_end_sec <= day_shift_cutoff_by_day.get(ch.day_index, day_cut_t)
+                    ):
+                        day_drv_pref = 0 if v_idx in non_ov_slots_set else 1
                 dist_key = (
                     v.depot.id,
                     getattr(v, "return_to_depot", True),
@@ -505,6 +604,7 @@ def build_savings_routes(
                 candidates.append(
                     (
                         0 if multi_day_forced else target_day,
+                        day_drv_pref,
                         est_cost + (0.0 if phys_id in used_physical_vehicles else 140_000.0),
                         reuse_priority,
                         -v.payload_limit_kg,
@@ -513,16 +613,30 @@ def build_savings_routes(
                 )
         candidates.sort()
         failed_profiles: Set[Tuple[object, ...]] = set()
-        for _, _, _, _, v_idx in candidates:
+        for _, _, _, _, _, v_idx in candidates:
             if time.perf_counter() >= assign_deadline:
                 return False
             v = engine.vehicles[v_idx]
-            profile = (v.service_day_index, v.depot.id, v.payload_limit_kg, v.length_cm, v.width_cm, v.height_cm, v.available_start_sec, v.available_end_sec)
+            profile = (
+                v.service_day_index,
+                v.depot.id,
+                v.payload_limit_kg,
+                v.length_cm,
+                v.width_cm,
+                v.height_cm,
+                v.available_start_sec,
+                v.available_end_sec,
+                v_idx in non_ov_slots_set,
+            )
             if profile in failed_profiles:
                 continue
             sched = engine._schedule_stops(v_idx, ch.stops)
             if sched is None or not engine._validate_stops_cached(v_idx, sched[0]):
                 failed_profiles.add(profile)
+                continue
+            if not engine._can_accept_vehicle_route_resources(
+                routes, v_idx, sched[0], cand_end=sched[1]
+            ):
                 continue
             routes[v_idx] = sched[0]
             target_day = v.service_day_index
@@ -531,17 +645,28 @@ def build_savings_routes(
             return True
         return False
 
-    total_day01_slots = sum(
-        min(len(vehicles_by_day[d]), route_limit) if route_limit is not None else len(vehicles_by_day[d])
-        for d in sorted_days[:2]
-    )
     assigned_routes_count = 0
     for ch in all_chains:
-        # Defer all singletons when consolidated multi-order chains exist so Stage 4 packs them into active routes first.
-        if len(ch.order_ids) == 1 and assigned_routes_count >= 1:
+        # Keep non-overnight singletons deferred so Stage 4 packs them into active routes first;
+        # overnight-mandatory singletons reserve overnight slots when mixed shifts exist.
+        ch_must_overnight = has_mixed_overnight and any(
+            oid in overnight_needed_orders for oid in ch.order_ids
+        )
+        has_idle_non_ov = (
+            prioritize_non_overnight_day_assign
+            and not ch_must_overnight
+            and any(
+                not routes[vi] and vi in non_ov_slots_set
+                for vi in vehicles_by_day.get(ch.day_index, ())
+            )
+        )
+        if len(ch.order_ids) == 1 and assigned_routes_count >= 1 and not ch_must_overnight and not has_idle_non_ov:
             leftover_orders.extend(ch.order_ids)
             continue
-        if time.perf_counter() >= assign_deadline or not _assign_chain(ch):
+        use_non_ov_only = bool(len(ch.order_ids) == 1 and has_idle_non_ov)
+        if time.perf_counter() >= assign_deadline or not _assign_chain(
+            ch, ch_must_overnight=ch_must_overnight, non_ov_only=use_non_ov_only
+        ):
             leftover_orders.extend(ch.order_ids)
         else:
             assigned_routes_count += 1
@@ -554,6 +679,10 @@ def build_savings_routes(
         for oid in leftover_orders:
             if oid not in seen_leftover:
                 ordered_leftover.append(engine.order_by_id[oid])
+        if has_mixed_overnight and overnight_needed_orders:
+            ordered_leftover.sort(
+                key=lambda o: 0 if o.id in overnight_needed_orders else 1
+            )
         missing = engine._append_delivery_cycles(
             routes,
             vehicle_indices,

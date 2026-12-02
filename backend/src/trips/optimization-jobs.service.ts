@@ -129,7 +129,6 @@ export class OptimizationJobsService {
       scheduleMode: dto.scheduleMode ?? null,
       customStartTime: dto.customStartTime ?? null,
       searchBudgetSeconds: dto.searchBudgetSeconds ?? null,
-      ...(dto.enableRelayTransfers === false ? { enableRelayTransfers: false } : {}),
     };
     const requestHash = createHash('sha256')
       .update(JSON.stringify(companyWide ? { ...request, branchId: null } : request))

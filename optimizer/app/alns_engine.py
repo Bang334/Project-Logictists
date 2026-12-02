@@ -18,10 +18,13 @@ from .baseline_calculator import BaselineCostCalculator
 from .driver_matcher import DriverMatcher
 from .interprovincial import (
     ScheduledTimelineResult,
+    build_vehicle_end_node_indices,
     calculate_route_overnight_allowance_vnd,
     calculate_route_toll_vnd,
     check_cross_day_resource_conflicts,
+    driver_week_index,
     is_driver_compatible_with_vehicle,
+    is_driver_eligible_for_route_end,
     is_order_compatible_with_vehicle_and_warehouses,
     location_identity,
     resolve_rest_policy_limits,
@@ -31,9 +34,7 @@ from .interprovincial import (
     schedule_route_timeline,
 )
 from .models import (
-    effective_grouping_source_id,
     materialize_road_matrix,
-    orders_share_relay_chain,
     BenchmarkComparisonResponse,
     BenchmarkMetric,
     CargoItem,
@@ -73,6 +74,9 @@ from .stacking import (
     sync_route_stacking_unloads,
     validate_stop_actions,
 )
+
+
+_CACHE_MISS = object()
 
 
 class FastLIFOPackingChecker:
@@ -245,6 +249,18 @@ class ALNSFleetOptimizer:
         self._packing_cache: Dict[
             Tuple[Tuple[object, ...], Tuple[Tuple[str, str], ...]], bool
         ] = {}
+        self._end_node_index_by_vehicle: List[Optional[int]] = build_vehicle_end_node_indices(
+            self.vehicles, self.orders
+        )
+        self._phys_vehicle_id_by_idx: List[str] = [
+            (v.source_vehicle_id or v.id) for v in self.vehicles
+        ]
+        self._phys_vehicle_slots: Dict[str, List[int]] = {}
+        for idx, pid in enumerate(self._phys_vehicle_id_by_idx):
+            self._phys_vehicle_slots.setdefault(pid, []).append(idx)
+        self._route_span_cache: Dict[
+            Tuple[int, Tuple[Tuple[str, str], ...]], Optional[Tuple[int, int, int]]
+        ] = {}
 
     def _stop_node_index(self, stop: ScheduledStop) -> Optional[int]:
         """Resolve a stop to its exact matrix node, even when locations repeat."""
@@ -301,13 +317,24 @@ class ALNSFleetOptimizer:
             distance_matrix=materialize_road_matrix(self.request.distance_matrix_meters),
             duration_matrix=materialize_road_matrix(self.request.duration_matrix_seconds),
             stop_node_resolver=self._stop_node_index,
-            end_node_index=resolve_vehicle_end_node_index(
-                self.vehicles, self.orders, v_idx, vehicle
-            ),
+            end_node_index=self._end_node_index_by_vehicle[v_idx],
             rest_policy=getattr(self.policy, "driving_rest_policy", None),
             apply_jit_start=apply_jit_start,
         )
-        return timeline if timeline.feasible else None
+        if not timeline.feasible:
+            return None
+        if apply_jit_start and timeline.scheduled_stops:
+            sig = tuple(
+                (st.allocation_id or st.order_id or "", st.stop_type)
+                for st in stops
+                if st.allocation_id or st.order_id
+            )
+            self._route_span_cache[(v_idx, sig)] = (
+                timeline.route_start_sec,
+                timeline.route_end_sec,
+                timeline.total_driving_sec,
+            )
+        return timeline
 
     def _schedule_stops(
         self, v_idx: int, stops: List[ScheduledStop]
@@ -343,15 +370,49 @@ class ALNSFleetOptimizer:
         if cache_key in self._packing_cache:
             return self._packing_cache[cache_key]
 
-        valid, _ = self.checkers[v_idx].validate_route_stops(cand_stops, self.cargo_by_id)
+        valid, reason = self.checkers[v_idx].validate_route_stops(cand_stops, self.cargo_by_id)
         if not valid and getattr(self, "_allow_layout_search", True):
-            valid = bounded_spatial_fallback(
-                v,
-                cand_stops,
-                self.cargo_by_id,
-                demo_stacking=self.request.demo_stacking,
-                cost_policy=self.policy,
-            )
+            can_retry_spatial = True
+            if reason and (
+                "tải trọng" in reason
+                or "chiều cao" in reason
+                or "kích thước hoặc khối lượng" in reason
+                or "bốc lên nhiều lần" in reason
+                or "chưa có trên xe" in reason
+                or "không tìm thấy" in reason.lower()
+            ):
+                can_retry_spatial = False
+            elif self.request.demo_stacking is not None:
+                box_vol = float(v.length_cm) * float(v.width_cm) * float(v.height_cm)
+                onboard_vol = 0.0
+                for st in cand_stops:
+                    if st.stop_type == "PICKUP":
+                        for cid in st.items_loaded:
+                            it = self.cargo_by_id.get(cid)
+                            if it is not None:
+                                onboard_vol += (
+                                    float(it.length_cm) * float(it.width_cm) * float(it.height_cm)
+                                )
+                        if onboard_vol > box_vol + 1e-3:
+                            can_retry_spatial = False
+                            break
+                    elif st.stop_type == "DELIVERY":
+                        for cid in st.items_unloaded:
+                            it = self.cargo_by_id.get(cid)
+                            if it is not None:
+                                onboard_vol = max(
+                                    0.0,
+                                    onboard_vol
+                                    - float(it.length_cm) * float(it.width_cm) * float(it.height_cm),
+                                )
+            if can_retry_spatial:
+                valid = bounded_spatial_fallback(
+                    v,
+                    cand_stops,
+                    self.cargo_by_id,
+                    demo_stacking=self.request.demo_stacking,
+                    cost_policy=self.policy,
+                )
         self._packing_cache[cache_key] = valid
         return valid
 
@@ -370,7 +431,7 @@ class ALNSFleetOptimizer:
             if prev < len(distances) and cur < len(distances[prev]):
                 total_meters += distances[prev][cur]
             prev = cur
-        end_idx = resolve_vehicle_end_node_index(self.vehicles, self.orders, v_idx, v)
+        end_idx = self._end_node_index_by_vehicle[v_idx]
         if end_idx is not None and prev < len(distances) and end_idx < len(distances[prev]):
             total_meters += distances[prev][end_idx]
         return total_meters / 1000.0
@@ -416,7 +477,7 @@ class ALNSFleetOptimizer:
         obj_req = getattr(self, "objective_request", getattr(self, "request", None))
         span = max(
             (
-                self.vehicles[v_idx].service_day_index + 1
+                self._route_span_day(v_idx, stops)
                 for v_idx, stops in enumerate(routes_stops)
                 if stops
             ),
@@ -458,7 +519,20 @@ class ALNSFleetOptimizer:
         drivers_by_day: Dict[int, List] = {}
         for driver in self.drivers:
             drivers_by_day.setdefault(getattr(driver, "service_day_index", 0), []).append(driver)
+        self._day_drivers_by_day = drivers_by_day
         self._day_drivers_count_map = {day: len(ds) for day, ds in drivers_by_day.items()}
+        self._day_driver_ends_map = {
+            day: tuple(getattr(d, "available_end_sec", None) for d in ds)
+            for day, ds in drivers_by_day.items()
+        }
+        self._day_driver_phys_map = {
+            day: tuple(str(getattr(d, "source_driver_id", None) or d.id) for d in ds)
+            for day, ds in drivers_by_day.items()
+        }
+        self._day_driver_week_map = {
+            day: tuple(driver_week_index(d, day) for d in ds)
+            for day, ds in drivers_by_day.items()
+        }
         self._compat_day_driver_pos_by_v_idx = [
             tuple(
                 d_idx
@@ -470,24 +544,115 @@ class ALNSFleetOptimizer:
         self._driver_compat_cache_sig = sig
         return self._day_drivers_count_map, self._compat_day_driver_pos_by_v_idx
 
+    def _route_span_and_drive(
+        self,
+        v_idx: int,
+        stops: Sequence[ScheduledStop],
+    ) -> Optional[Tuple[int, int, int]]:
+        """Return cached (jit_start_sec, route_end_sec, total_driving_sec) for stops on v_idx."""
+        if not stops:
+            return None
+        sig = tuple(
+            (st.allocation_id or st.order_id or "", st.stop_type)
+            for st in stops
+            if st.allocation_id or st.order_id
+        )
+        cache_key = (v_idx, sig)
+        cached = self._route_span_cache.get(cache_key, _CACHE_MISS)
+        if cached is not _CACHE_MISS:
+            return cached  # type: ignore[return-value]
+        timeline = self._schedule_stops_detailed(v_idx, list(stops), apply_jit_start=True)
+        if timeline is None:
+            self._route_span_cache[cache_key] = None
+            return None
+        return self._route_span_cache.get(cache_key)
+
+    def _route_span_day(
+        self,
+        v_idx: int,
+        stops: Sequence[ScheduledStop],
+    ) -> int:
+        """Return 1-based horizon day reached by stops on v_idx (including overnight/end depot)."""
+        if not stops:
+            return 0
+        day_span = self.vehicles[v_idx].service_day_index + 1
+        span = self._route_span_and_drive(v_idx, stops)
+        if span is not None:
+            return max(day_span, 1 + (max(0, int(span[1]) - 1) // 86_400))
+        last_dep = int(getattr(stops[-1], "departure_time_sec", 0) or 0)
+        return max(day_span, 1 + (max(0, last_dep - 1) // 86_400)) if last_dep > 0 else day_span
+
+    def _has_physical_vehicle_conflict(
+        self,
+        routes_stops: Sequence[Sequence[ScheduledStop]],
+        candidate_v_idx: int,
+        cand_start_sec: int,
+        cand_end_sec: int,
+        *,
+        vacated_v_indices: Optional[Set[int]] = None,
+        additional_updates: Optional[Dict[int, Sequence[ScheduledStop]]] = None,
+    ) -> bool:
+        """Check same-day slot reuse and cross-day time overlap on the same physical vehicle."""
+        cand_v = self.vehicles[candidate_v_idx]
+        cand_day = cand_v.service_day_index
+        phys_id = self._phys_vehicle_id_by_idx[candidate_v_idx]
+        vacated = vacated_v_indices or set()
+        for other_idx in self._phys_vehicle_slots.get(phys_id, ()):
+            if other_idx == candidate_v_idx or other_idx in vacated:
+                continue
+            other_stops = (
+                additional_updates[other_idx]
+                if additional_updates and other_idx in additional_updates
+                else routes_stops[other_idx]
+            )
+            if not other_stops:
+                continue
+            if self.vehicles[other_idx].service_day_index == cand_day:
+                return True
+            other_span = self._route_span_and_drive(other_idx, other_stops)
+            if other_span is None:
+                continue
+            other_start, other_end, _ = other_span
+            if cand_start_sec < other_end and other_start < cand_end_sec:
+                return True
+        return False
+
     def _vehicle_indices_coverable_by_drivers(
         self,
         day_index: int,
         vehicle_indices: Sequence[int],
+        *,
+        route_end_by_v_idx: Optional[Dict[int, int]] = None,
+        blocked_phys_drivers: Optional[Set[str]] = None,
     ) -> bool:
         """Verify 1-to-1 driver cover for all active routes on a service day."""
         unique_v_indices = list(dict.fromkeys(vehicle_indices))
         if not unique_v_indices:
             return True
-        if len(unique_v_indices) == 1:
+        if len(unique_v_indices) == 1 and route_end_by_v_idx is None and not blocked_phys_drivers:
             return self._vehicle_has_compatible_driver(self.vehicles[unique_v_indices[0]])
         day_driver_counts, compat_by_v = self._compat_day_driver_data()
         n_day_drivers = day_driver_counts.get(day_index, 0)
         if n_day_drivers < len(unique_v_indices):
             return False
+        day_ends = self._day_driver_ends_map.get(day_index, ())
+        day_phys = self._day_driver_phys_map.get(day_index, ())
         adj: List[Tuple[int, ...]] = []
         for v_idx in unique_v_indices:
             compat = compat_by_v[v_idx]
+            if route_end_by_v_idx is not None or blocked_phys_drivers:
+                r_end = route_end_by_v_idx.get(v_idx) if route_end_by_v_idx else None
+                filtered = tuple(
+                    d_idx
+                    for d_idx in compat
+                    if (
+                        r_end is None
+                        or day_ends[d_idx] is None
+                        or int(r_end) <= int(day_ends[d_idx])
+                    )
+                    and (not blocked_phys_drivers or day_phys[d_idx] not in blocked_phys_drivers)
+                )
+                compat = filtered
             if not compat:
                 return False
             adj.append(compat)
@@ -515,12 +680,27 @@ class ALNSFleetOptimizer:
         candidate_v_idx: int,
         vacated_v_indices: Optional[Set[int]] = None,
     ) -> bool:
-        """Check single-driver compatibility and same-day fleet driver cover."""
+        """Check single-driver compatibility, same-day fleet driver cover and physical truck overlap."""
         candidate_v = self.vehicles[candidate_v_idx]
         if not self._vehicle_has_compatible_driver(candidate_v):
             return False
         day_index = candidate_v.service_day_index
         vacated = vacated_v_indices or set()
+        phys_id = self._phys_vehicle_id_by_idx[candidate_v_idx]
+        for other_idx in self._phys_vehicle_slots.get(phys_id, ()):
+            if other_idx == candidate_v_idx or other_idx in vacated or not routes_stops[other_idx]:
+                continue
+            if self.vehicles[other_idx].service_day_index == day_index:
+                return False
+            other_span = self._route_span_and_drive(other_idx, routes_stops[other_idx])
+            if other_span is not None:
+                o_start, o_end, _ = other_span
+                if (
+                    candidate_v.available_start_sec < o_end
+                    and o_start < candidate_v.available_start_sec + 1
+                    and candidate_v.available_end_sec <= o_end
+                ):
+                    return False
         day_active = [
             idx
             for idx, route in enumerate(routes_stops)
@@ -531,6 +711,214 @@ class ALNSFleetOptimizer:
         if candidate_v_idx not in day_active:
             day_active.append(candidate_v_idx)
         return self._vehicle_indices_coverable_by_drivers(day_index, day_active)
+
+    def _check_multi_day_driver_matching(
+        self,
+        active_by_day: Dict[int, List[Tuple[int, int, int, int, float]]],
+        rest_gap: int,
+        max_weekly_driving: Optional[int],
+    ) -> bool:
+        """Verify day-by-day bipartite driver matching matching DriverMatcher constraints."""
+        if not self.drivers:
+            return True
+        import numpy as np
+        from scipy.optimize import linear_sum_assignment
+
+        INF_PENALTY = 10**15
+        self._compat_day_driver_data()
+        _, compat_by_v = self._compat_day_driver_data()
+        compat_sets = [set(c) for c in compat_by_v]
+        monthly_mins = max(1, int(getattr(self.policy, "monthly_working_minutes", 10560) or 10560))
+
+        driver_intervals: Dict[str, List[Tuple[int, int]]] = {}
+        driver_weekly_driving: Dict[Tuple[str, int], int] = {}
+        if max_weekly_driving is not None:
+            for drv in self.drivers:
+                phys_d = str(getattr(drv, "source_driver_id", None) or drv.id)
+                init_sec = int(getattr(drv, "initial_weekly_driving_sec", 0) or 0)
+                w_key = (phys_d, getattr(drv, "calendar_week_index", None) or 0)
+                if init_sec > driver_weekly_driving.get(w_key, 0):
+                    driver_weekly_driving[w_key] = init_sec
+
+        for day in sorted(active_by_day):
+            day_entries = active_by_day[day]
+            if not day_entries:
+                continue
+            day_drivers = self._day_drivers_by_day.get(day, ())
+            n_r = len(day_entries)
+            n_d = len(day_drivers)
+            if n_d < n_r:
+                return False
+            day_ends = self._day_driver_ends_map[day]
+            day_phys = self._day_driver_phys_map[day]
+            day_weeks = self._day_driver_week_map[day]
+
+            cost_matrix = np.full((n_r, n_d), INF_PENALTY, dtype=np.int64)
+            for r_pos, (v_idx, r_start, r_end, r_drive, dist_km) in enumerate(day_entries):
+                dur_min = round((r_end - r_start) / 60.0, 1)
+                v_compat = compat_sets[v_idx]
+                for d_pos in v_compat:
+                    d_end = day_ends[d_pos]
+                    if d_end is not None and r_end > d_end:
+                        continue
+                    phys_drv = day_phys[d_pos]
+                    ivs = driver_intervals.get(phys_drv)
+                    if ivs and any(r_start < p_e + rest_gap and p_s < r_end + rest_gap for p_s, p_e in ivs):
+                        continue
+                    if max_weekly_driving is not None:
+                        w_key = (phys_drv, day_weeks[d_pos])
+                        if driver_weekly_driving.get(w_key, 0) + r_drive > max_weekly_driving:
+                            continue
+                    drv = day_drivers[d_pos]
+                    fixed_alloc = round(drv.fixed_salary_monthly_vnd * dur_min / monthly_mins)
+                    trip_pay = drv.trip_base_pay_vnd + round(drv.per_km_pay_vnd * dist_km)
+                    cost_matrix[r_pos, d_pos] = fixed_alloc + trip_pay
+
+            row_ind, col_ind = linear_sum_assignment(cost_matrix)
+            if len(row_ind) != n_r or any(
+                cost_matrix[r_i, c_j] >= INF_PENALTY for r_i, c_j in zip(row_ind, col_ind)
+            ):
+                return False
+
+            if len(active_by_day) > 1 or max_weekly_driving is not None:
+                for r_i, c_j in zip(row_ind, col_ind):
+                    _v, r_start, r_end, r_drive, _km = day_entries[r_i]
+                    phys_drv = day_phys[c_j]
+                    driver_intervals.setdefault(phys_drv, []).append((r_start, r_end))
+                    if max_weekly_driving is not None:
+                        w_key = (phys_drv, day_weeks[c_j])
+                        driver_weekly_driving[w_key] = driver_weekly_driving.get(w_key, 0) + r_drive
+
+        return True
+
+    def _can_accept_vehicle_route_resources(
+        self,
+        routes_stops: Sequence[Sequence[ScheduledStop]],
+        candidate_v_idx: int,
+        cand_stops: Sequence[ScheduledStop],
+        *,
+        cand_start: Optional[int] = None,
+        cand_end: Optional[int] = None,
+        cand_drive: Optional[int] = None,
+        vacated_v_indices: Optional[Set[int]] = None,
+        additional_updates: Optional[Dict[int, Sequence[ScheduledStop]]] = None,
+    ) -> bool:
+        """Guard against physical truck cross-day overlap and DriverMatcher shift/license overflow."""
+        vacated = vacated_v_indices or set()
+        if cand_stops:
+            if cand_start is None or cand_end is None or cand_drive is None:
+                span = self._route_span_and_drive(candidate_v_idx, cand_stops)
+                if span is None:
+                    return False
+                cand_start, cand_end, cand_drive = span
+            if self._has_physical_vehicle_conflict(
+                routes_stops,
+                candidate_v_idx,
+                cand_start,
+                cand_end,
+                vacated_v_indices=vacated,
+                additional_updates=additional_updates,
+            ):
+                return False
+
+        if additional_updates:
+            for upd_idx, upd_stops in additional_updates.items():
+                if not upd_stops or upd_idx in vacated:
+                    continue
+                upd_span = self._route_span_and_drive(upd_idx, upd_stops)
+                if upd_span is None:
+                    return False
+                # Verify against candidate_v_idx and remaining routes.
+                combined_extra = dict(additional_updates)
+                if cand_stops:
+                    combined_extra[candidate_v_idx] = cand_stops
+                if self._has_physical_vehicle_conflict(
+                    routes_stops,
+                    upd_idx,
+                    upd_span[0],
+                    upd_span[1],
+                    vacated_v_indices=vacated,
+                    additional_updates=combined_extra,
+                ):
+                    return False
+
+        if not self.drivers:
+            return True
+
+        cand_day = self.vehicles[candidate_v_idx].service_day_index
+        rest_gap, max_weekly_driving = resolve_rest_policy_limits(
+            getattr(self.policy, "driving_rest_policy", None)
+        )
+
+        active_spans: List[Tuple[int, int, int, int, int, float]] = []
+        active_by_day: Dict[int, List[Tuple[int, int, int, int, float]]] = {}
+        day_end_map: Dict[int, int] = {}
+        has_cross_day_driver_overlap = max_weekly_driving is not None
+        day_bounds: Dict[int, List[int]] = {}
+
+        for v_idx in range(len(self.vehicles)):
+            if v_idx == candidate_v_idx:
+                stops = cand_stops
+                span = (cand_start, cand_end, cand_drive) if cand_stops else None
+            elif v_idx in vacated:
+                continue
+            elif additional_updates and v_idx in additional_updates:
+                stops = additional_updates[v_idx]
+                span = self._route_span_and_drive(v_idx, stops) if stops else None
+            else:
+                stops = routes_stops[v_idx]
+                span = self._route_span_and_drive(v_idx, stops) if stops else None
+            if not stops or span is None:
+                continue
+            s_sec, e_sec, d_sec = span
+            v_day = self.vehicles[v_idx].service_day_index
+            entry = (v_idx, s_sec, e_sec, d_sec, 0.0)
+            active_by_day.setdefault(v_day, []).append(entry)
+            active_spans.append((v_day, *entry))
+            if v_day == cand_day:
+                day_end_map[v_idx] = e_sec
+            b = day_bounds.get(v_day)
+            if b is None:
+                day_bounds[v_day] = [s_sec, e_sec]
+            else:
+                if s_sec < b[0]:
+                    b[0] = s_sec
+                if e_sec > b[1]:
+                    b[1] = e_sec
+
+        if cand_day in day_end_map:
+            if not self._vehicle_indices_coverable_by_drivers(
+                cand_day,
+                list(day_end_map.keys()),
+                route_end_by_v_idx=day_end_map,
+            ):
+                return False
+
+        if not has_cross_day_driver_overlap and len(day_bounds) > 1:
+            sorted_d = sorted(day_bounds)
+            for idx_d in range(len(sorted_d) - 1):
+                da = sorted_d[idx_d]
+                db = sorted_d[idx_d + 1]
+                if day_bounds[da][1] + rest_gap > day_bounds[db][0]:
+                    has_cross_day_driver_overlap = True
+                    break
+
+        if not has_cross_day_driver_overlap:
+            return True
+
+        # Recompute exact distances only when cross-day linear_sum_assignment needs exact tie-breaking.
+        exact_by_day: Dict[int, List[Tuple[int, int, int, int, float]]] = {}
+        for v_day, v_idx, s_sec, e_sec, d_sec, _ in active_spans:
+            stops = (
+                cand_stops
+                if v_idx == candidate_v_idx
+                else (additional_updates[v_idx] if additional_updates and v_idx in additional_updates else routes_stops[v_idx])
+            )
+            dist_km = round(self._calc_route_distance_km(v_idx, list(stops)), 2)
+            exact_by_day.setdefault(v_day, []).append((v_idx, s_sec, e_sec, d_sec, dist_km))
+        return self._check_multi_day_driver_matching(
+            exact_by_day, rest_gap, max_weekly_driving
+        )
 
     def _can_insert_order(
         self,
@@ -659,7 +1047,7 @@ class ALNSFleetOptimizer:
             obj_req = getattr(self, "objective_request", getattr(self, "request", None))
             existing_span = max(
                 (
-                    self.vehicles[idx].service_day_index + 1
+                    self._route_span_day(idx, r)
                     for idx, r in enumerate(routes_stops)
                     if r
                 ),
@@ -734,17 +1122,17 @@ class ALNSFleetOptimizer:
                     pos_set.add((0, n + 1))
                     positions = sorted(pos_set)
 
-                if "__relay__" in order.id and any(
-                    orders_share_relay_chain(st.allocation_id or st.order_id or "", order.id)
-                    for st in curr_stops
-                ):
-                    continue
                 base_dist = self._calc_route_distance_km(v_idx, curr_stops)
-                target_source = effective_grouping_source_id(order)
-                shares_source_order = ("__relay__" not in order.id) and any(
-                    effective_grouping_source_id(
-                        self.order_by_id[st.allocation_id or st.order_id], st.order_id
-                    ) == target_source
+                base_op_late = (
+                    operational_late_penalty_for_stops(
+                        obj_req, (curr_stops,), order_by_id=self.order_by_id
+                    )
+                    if obj_req is not None and self.policy.late_delivery_penalty_mode == "NONE"
+                    else 0
+                )
+                target_source = order.source_order_id or order.id
+                shares_source_order = any(
+                    (self.order_by_id[st.allocation_id or st.order_id].source_order_id or st.order_id) == target_source
                     for st in curr_stops
                     if (st.allocation_id or st.order_id) in self.order_by_id
                 )
@@ -760,19 +1148,39 @@ class ALNSFleetOptimizer:
                     )
                     if not feasible:
                         continue
+                    cand_span = max(existing_span, self._route_span_day(v_idx, cand_stops))
+                    if cand_span not in calendar_by_span:
+                        calendar_by_span[cand_span] = (
+                            calendar_salary_for_span(obj_req, cand_span)
+                            if obj_req is not None
+                            else 0
+                        )
+                    cand_cal_ext = calendar_by_span[cand_span] - calendar_by_span[existing_span]
+                    cand_op_late_delta = (
+                        operational_late_penalty_for_stops(
+                            obj_req, (cand_stops,), order_by_id=self.order_by_id
+                        )
+                        - base_op_late
+                        if obj_req is not None and self.policy.late_delivery_penalty_mode == "NONE"
+                        else 0
+                    )
                     cand_dist = self._calc_route_distance_km(v_idx, cand_stops)
                     inc_dist = cand_dist - base_dist
 
                     inc_fuel = (v.fuel_consumption_liters_per_100_km / 100.0) * inc_dist * self.policy.fuel_price_per_liter_vnd
                     inc_fixed = v.fixed_operating_cost_vnd if len(curr_stops) == 0 else 0
                     inc_driver = (150_000 if len(curr_stops) == 0 else 0) + round(1_200 * inc_dist)
-                    inc_cost = inc_fuel + inc_fixed + inc_driver + calendar_extension
+                    inc_cost = inc_fuel + inc_fixed + inc_driver + cand_cal_ext + cand_op_late_delta
                     if shares_source_order:
                         inc_cost -= 50_000
 
                     if inc_cost >= best_incremental_cost:
                         continue
                     if not self._validate_stops_cached(v_idx, cand_stops):
+                        continue
+                    if not self._can_accept_vehicle_route_resources(
+                        routes_stops, v_idx, cand_stops
+                    ):
                         continue
                     best_incremental_cost = inc_cost
                     best_v_idx = v_idx
@@ -1152,7 +1560,7 @@ class ALNSFleetOptimizer:
             None,
         )
         end_node_idx = (
-            resolve_vehicle_end_node_index(self.vehicles, self.orders, v_idx, v)
+            self._end_node_index_by_vehicle[v_idx]
             if v_idx is not None
             else None
         )
@@ -1631,6 +2039,7 @@ class ALNSFleetOptimizer:
                     continue
                 current_salvaged_stops: List[ScheduledStop] = []
                 validated_schedule = None
+                candidate_salvaged_oids: Set[str] = set()
                 consecutive_failures = 0
                 for oid in unassigned_candidates:
                     if spatial_deadline is not None and time.perf_counter() >= spatial_deadline:
@@ -1701,7 +2110,7 @@ class ALNSFleetOptimizer:
                     if sp_test.is_valid:
                         current_salvaged_stops = list(sched_test[0])
                         validated_schedule = (sched_test, sp_test)
-                        salvaged_order_ids.add(oid)
+                        candidate_salvaged_oids.add(oid)
                         consecutive_failures = 0
                     elif current_salvaged_stops:
                         consecutive_failures += 1
@@ -1725,7 +2134,6 @@ class ALNSFleetOptimizer:
                         r_dur,
                         r_ret,
                     ) = prepared_s
-                    used_v_indices.add(empty_v_idx)
                     sp_final = validated_schedule[1]
                     if self.request.demo_stacking is not None:
                         f_stops = sync_route_stacking_unloads(f_stops, sp_final)
@@ -1741,6 +2149,26 @@ class ALNSFleetOptimizer:
                         nodes=nodes,
                         timeline=timeline_s,
                     )
+                    rest_gap_s, max_weekly_s = resolve_rest_policy_limits(
+                        getattr(self.policy, "driving_rest_policy", None)
+                    )
+                    if check_cross_day_resource_conflicts(
+                        optimized_routes + [opt_r],
+                        {veh.id: veh for veh in self.vehicles},
+                        min_inter_trip_rest_sec=rest_gap_s,
+                        max_weekly_driving_sec=max_weekly_s,
+                        driver_by_id={d.id: d for d in self.request.drivers},
+                    ):
+                        continue
+                    if self.request.drivers:
+                        try:
+                            DriverMatcher(self.request).assign_drivers_to_routes(
+                                optimized_routes + [opt_r]
+                            )
+                        except ValueError:
+                            continue
+                    used_v_indices.add(empty_v_idx)
+                    salvaged_order_ids.update(candidate_salvaged_oids)
                     optimized_routes.append(opt_r)
                     total_dist_km += r_dist
                     total_dur_min += r_dur

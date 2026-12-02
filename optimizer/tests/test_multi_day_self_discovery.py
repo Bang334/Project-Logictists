@@ -6,7 +6,6 @@ import time
 from typing import List
 
 from app.alns_engine import ALNSFleetOptimizer
-from app.hybrid_alns_engine import PackingAwareHybridALNSOptimizer
 from app.models import (
     CargoItem,
     CostPolicy,
@@ -17,8 +16,7 @@ from app.models import (
     OrderPair,
     PlacedItem,
 )
-from app.multi_start import MultiStartFleetOptimizer, _estimate_hybrid_lower_bound_days, _run_shorter_completion, is_fully_served
-from app.request_preprocessor import request_with_completion_days
+from app.multi_start import MultiStartFleetOptimizer, _estimate_hybrid_lower_bound_days
 from app.packing_rules import (
     build_floor_balance_context,
     score_candidate_balance_and_fragility,
@@ -141,45 +139,6 @@ def test_estimate_hybrid_lower_bound_days_respects_workload_and_windows() -> Non
     # Window forces at least one delivery into day index 2 => span >= 3 days.
     req_day2_window = _build_multi_day_request(num_days=4, vehicles_per_day=2, num_orders=4, delivery_min_day=2)
     assert _estimate_hybrid_lower_bound_days(req_day2_window) >= 3
-
-
-def test_shorter_completion_moves_whole_order_to_second_driver_without_extending_shift():
-    request = _build_multi_day_request(num_days=2, vehicles_per_day=3, num_orders=2)
-    for vehicle in request.vehicles:
-        vehicle.available_end_sec = vehicle.available_start_sec + 3_500
-    request.drivers = [d for d in request.drivers if d.source_driver_id != "drv-2"]
-    engine = PackingAwareHybridALNSOptimizer(request, should_split_orders=False)
-    routes = [[] for _ in request.vehicles]
-    for slot, order in zip((0, 3), request.orders):
-        accepted, routes[slot] = engine._can_insert_order(slot, [], order, 0, 1)
-        assert accepted
-    checkpoint = engine._build_final_response(routes, [], include_benchmarks=False)
-    assert checkpoint.status == "SUCCESS"
-
-    from app.models import FleetOptimizationResponse
-    result = _run_shorter_completion(
-        request.model_dump(), checkpoint.model_dump(), 1, time.time() + 5.0,
-    )
-
-    assert result is not None
-    plan = FleetOptimizationResponse.model_validate(result)
-    expected = {o.id: {item.id for item in o.items} for o in request.orders}
-    assert is_fully_served(plan, set(expected), expected_items=expected)
-    assert len({r.driver_id for r in plan.routes}) == 2
-    assert max(r.start_time_sec for r in plan.routes) < min(r.end_time_sec for r in plan.routes)
-    assert all(r.end_time_sec <= 32_300 and r.service_day_index == 0 for r in plan.routes)
-
-
-def test_completion_cutoff_limits_routes_that_start_earlier_and_can_run_overnight():
-    request = _build_multi_day_request(num_days=2, vehicles_per_day=2, num_orders=2)
-    request.vehicles[0].available_end_sec = 2 * 86_400
-    request.drivers[0].allows_overnight = True
-    request.drivers[0].available_end_sec = 2 * 86_400
-    limits = request_with_completion_days(request, 1)
-    assert limits is not None
-    assert len(limits.vehicles) == len(limits.drivers) == 2
-    assert limits.vehicles[0].available_end_sec == limits.drivers[0].available_end_sec == 86_400
-    assert request.vehicles[0].available_end_sec == request.drivers[0].available_end_sec == 2 * 86_400
 
 
 def test_multi_day_solve_self_discovers_span_without_direct_seeding_label() -> None:

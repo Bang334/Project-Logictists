@@ -692,3 +692,71 @@ def test_multistart_pass2b_pool_stubs_win_with_real_alns_auditor(monkeypatch):
         r.spatial_validation is not None and r.spatial_validation.is_valid
         for r in batch.candidates[0].result.routes
     )
+
+
+def test_can_seed_run_daytime_only_gates_infeasible_long_orders():
+    from app.multi_start import _can_seed_run_daytime_only
+
+    request = comparison_request()
+    late_end = 3 * 86400
+    day_end = 17 * 3600
+    day_veh = request.vehicles[0].model_copy(update={"crew_branch_id": "mixed", "available_end_sec": late_end})
+    day_drv = request.drivers[0].model_copy(update={"crew_branch_id": "mixed", "available_end_sec": day_end, "allows_overnight": False})
+    night_drv = day_drv.model_copy(update={"id": "night", "available_end_sec": late_end, "allows_overnight": True})
+    short_req = request.model_copy(update={"vehicles": [day_veh], "drivers": [day_drv, night_drv]})
+    assert _can_seed_run_daytime_only(short_req) is True
+
+    # Make order 0 leg require 18h driving -> cannot fit daytime shift ending at 17:00.
+    nv = len(short_req.vehicles)
+    dur = [list(row) for row in short_req.duration_matrix_seconds]
+    dur[nv][nv + 1] = 64800
+    long_req = short_req.model_copy(update={"duration_matrix_seconds": dur})
+    assert _can_seed_run_daytime_only(long_req) is False
+
+
+def test_clone_route_evaluation_preserves_total_driving_sec():
+    from dataclasses import replace
+    from app.hybrid_alns.route_evaluator import RouteEvaluation, clone_route_evaluation
+
+    ev = RouteEvaluation(feasible=True, stops=[], distance_km=12.3, duration_minutes=45.0, total_driving_sec=2400)
+    cloned = clone_route_evaluation(replace(ev))
+    assert cloned.total_driving_sec == 2400
+
+
+def test_representative_empty_vehicle_prefers_fresh_sibling_over_capped_driver():
+    from dataclasses import replace
+    from app.hybrid_alns.models import DriverOption as ALNSDriverOption, ScheduledStop
+    from app.hybrid_alns.solver import HybridALNSSolver
+    from app.models import DrivingRestPolicy
+
+    vehicles, _, orders, policy, dmat, tmat, n2i = _build_hybrid_alns_test_fixture(n_orders=4)
+    # Build two identical trucks on day 0 and day 1 with identical cost profiles except driver 0 is near weekly cap.
+    rest_pol = DrivingRestPolicy(enabled=True, max_daily_driving_sec=36000, max_weekly_driving_sec=40000, daily_rest_duration_sec=28800, min_inter_trip_rest_sec=3600)
+    policy = replace(policy, driving_rest_policy=rest_pol)
+    base_v = vehicles[0]
+    test_vehicles = [
+        replace(base_v, id="v0-d0", source_vehicle_id="sv-0", plate_number="51A-001", service_day_index=0, available_start_sec=28800, available_end_sec=61200, depot=vehicles[0].depot),
+        replace(base_v, id="v1-d0", source_vehicle_id="sv-1", plate_number="51A-002", service_day_index=0, available_start_sec=28800, available_end_sec=61200, depot=vehicles[0].depot),
+        replace(base_v, id="v0-d1", source_vehicle_id="sv-0", plate_number="51A-001", service_day_index=1, available_start_sec=86400 + 28800, available_end_sec=86400 + 61200, depot=vehicles[0].depot),
+        replace(base_v, id="v1-d1", source_vehicle_id="sv-1", plate_number="51A-002", service_day_index=1, available_start_sec=86400 + 28800, available_end_sec=86400 + 61200, depot=vehicles[0].depot),
+    ]
+    test_drivers = [
+        ALNSDriverOption(id="d0-d0", source_driver_id="sd-0", service_day_index=0, full_name="D0", license_class="C", fixed_salary_monthly_vnd=10_000_000, trip_base_pay_vnd=100_000, per_km_pay_vnd=1000, initial_weekly_driving_sec=39000, allows_overnight=False),
+        ALNSDriverOption(id="d1-d0", source_driver_id="sd-1", service_day_index=0, full_name="D1", license_class="C", fixed_salary_monthly_vnd=10_000_000, trip_base_pay_vnd=100_000, per_km_pay_vnd=1000, initial_weekly_driving_sec=0, allows_overnight=False),
+        ALNSDriverOption(id="d0-d1", source_driver_id="sd-0", service_day_index=1, full_name="D0", license_class="C", fixed_salary_monthly_vnd=10_000_000, trip_base_pay_vnd=100_000, per_km_pay_vnd=1000, initial_weekly_driving_sec=39000, allows_overnight=False),
+        ALNSDriverOption(id="d1-d1", source_driver_id="sd-1", service_day_index=1, full_name="D1", license_class="C", fixed_salary_monthly_vnd=10_000_000, trip_base_pay_vnd=100_000, per_km_pay_vnd=1000, initial_weekly_driving_sec=0, allows_overnight=False),
+    ]
+    solver = HybridALNSSolver(test_vehicles, test_drivers, orders, policy, dmat, tmat, n2i, time_limit_sec=2.0)
+    # Activate d0 on day 0; its day 1 slot has >= 6000s + 1800 >= 7200s max_weekly so it must NOT hide sibling d1's day 1 slot.
+    o0 = orders[0]
+    routes = [
+        [
+            ScheduledStop(sequence=1, stop_type="PICKUP", location_id=o0.pickup_location.id, location_name="P", order_id=o0.id, items_loaded=[o0.items[0].id]),
+            ScheduledStop(sequence=2, stop_type="DELIVERY", location_id=o0.delivery_location.id, location_name="D", order_id=o0.id, items_unloaded=[o0.items[0].id]),
+        ],
+        [], [], [],
+    ]
+    reps = solver._representative_empty_vehicle_indices(routes)
+    # Day 1 must select index 3 (fresh sd-1), never index 2 (capped sd-0).
+    assert 3 in reps
+    assert 2 not in reps

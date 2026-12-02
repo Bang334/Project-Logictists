@@ -328,7 +328,14 @@ class DemoStacks:
             )
             if unequal_result.is_valid:
                 return unequal_result
-            rem_fallback = max(0.02, deadline - time.monotonic())
+            remaining_sec = deadline - time.monotonic()
+            if total_budget <= 0.1 and remaining_sec <= 0.002:
+                return unequal_result
+            rem_fallback = (
+                remaining_sec
+                if total_budget <= 0.1
+                else max(0.02, remaining_sec)
+            )
             eq_fallback = SpatialValidator(
                 validator.vehicle,
                 max_search_nodes=eq_nodes,
@@ -378,6 +385,7 @@ class DemoStacks:
         ):
             return equal_result
 
+        unequal_result: Optional[SpatialValidationResult] = None
         if has_unequal or equal_result is None or not equal_result.is_valid:
             should_try_unequal = (equal_result is None) or (not equal_result.is_valid) or (not self.members)
             if not should_try_unequal:
@@ -388,33 +396,46 @@ class DemoStacks:
                     for it in st.items_to_load
                 )
             if should_try_unequal:
-                rem_unequal = max(0.02, deadline - time.monotonic())
-                unequal_result = validate_unequal_stacked_stops(
-                    self.policy,
-                    validator.vehicle,
-                    stops,
-                    validator,
-                    max_search_nodes=(80 if not has_unequal else None),
-                    max_time_seconds=(min(0.05, rem_unequal) if not has_unequal else rem_unequal),
-                )
-                if unequal_result.is_valid and (
-                    equal_result is None
-                    or not equal_result.is_valid
-                    or unequal_result.max_area_cm2 < equal_result.max_area_cm2 - _EPS
-                    or (
-                        not self.members
-                        and unequal_result.max_area_cm2 <= equal_result.max_area_cm2 + _EPS
-                        and any(
-                            p.support_item_id is not None
-                            for state in unequal_result.step_states
-                            for p in state.placed_items
-                        )
+                remaining_sec = deadline - time.monotonic()
+                if not (total_budget <= 0.1 and remaining_sec <= 0.002):
+                    rem_unequal = (
+                        remaining_sec
+                        if total_budget <= 0.1
+                        else max(0.02, remaining_sec)
                     )
-                ):
-                    return unequal_result
+                    unequal_result = validate_unequal_stacked_stops(
+                        self.policy,
+                        validator.vehicle,
+                        stops,
+                        validator,
+                        max_search_nodes=(80 if not has_unequal else None),
+                        max_time_seconds=(min(0.05, rem_unequal) if not has_unequal else rem_unequal),
+                    )
+                    if unequal_result.is_valid and (
+                        equal_result is None
+                        or not equal_result.is_valid
+                        or unequal_result.max_area_cm2 < equal_result.max_area_cm2 - _EPS
+                        or (
+                            not self.members
+                            and unequal_result.max_area_cm2 <= equal_result.max_area_cm2 + _EPS
+                            and any(
+                                p.support_item_id is not None
+                                for state in unequal_result.step_states
+                                for p in state.placed_items
+                            )
+                        )
+                    ):
+                        return unequal_result
 
         if equal_result is None:
-            rem_eq = max(0.02, deadline - time.monotonic())
+            remaining_sec = deadline - time.monotonic()
+            if total_budget <= 0.1 and remaining_sec <= 0.002:
+                return unequal_result if unequal_result is not None else result
+            rem_eq = (
+                remaining_sec
+                if total_budget <= 0.1
+                else max(0.02, remaining_sec)
+            )
             equal_result = SpatialValidator(
                 validator.vehicle,
                 max_search_nodes=eq_validator.max_search_nodes,
