@@ -1013,7 +1013,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [enableSimulation, followSimulationVehicle, prefersReducedMotion, routeProfile.totalDistanceKm, updateTruckPosition]);
+  }, [enableSimulation, followSimulationVehicle, prefersReducedMotion, routeProfile, updateTruckPosition]);
 
   // Handlers
   const handleSeek = (val: number) => {

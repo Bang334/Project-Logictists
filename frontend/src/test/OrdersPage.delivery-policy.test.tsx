@@ -8,6 +8,14 @@ vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ can: () => true, br
 vi.mock('../api/client', () => ({
   branchesApi: { getAll: async () => ({ data: [{ id: 'branch-1', name: 'Chi nhánh thử' }] }) },
   customersApi: { getAll: async () => ({ data: [] }) },
+  locationsApi: {
+    getNetwork: async () => ({
+      data: [
+        { id: 'wh-1', code: 'KHO-1', name: 'Kho nguồn', address: '123 Đường A', latitude: 10.7, longitude: 106.6 },
+        { id: 'wh-2', code: 'KHO-2', name: 'Kho đích', address: '456 Đường B', latitude: 10.8, longitude: 106.7 },
+      ],
+    }),
+  },
   ordersApi: { list: async () => ({ items: [], total: 0 }) },
   apiErrorMessage: () => 'Lỗi thử',
 }));
@@ -26,13 +34,13 @@ afterEach(cleanup);
 it('form đơn không yêu cầu hạn giao và vẫn có thời lượng lấy/giao', async () => {
   render(<AntdApp><OrdersPage /></AntdApp>);
   fireEvent.click(await screen.findByText('Tạo đơn nháp'));
-  const explanation = await screen.findByText(/Không cần chọn hạn giao/);
+  const explanation = await screen.findByText(/Kho giao hàng: Hệ thống tự kiểm tra/);
   const modal = explanation.closest('.ant-modal-content');
   if (!modal) throw new Error('Thiếu form tạo đơn');
   const dialog = within(modal as HTMLElement);
-  expect(dialog.getByText(/Không cần chọn hạn giao/)).toBeInTheDocument();
+  expect(dialog.getByText(/Kho giao hàng: Hệ thống tự kiểm tra/)).toBeInTheDocument();
   expect(dialog.queryByLabelText(/khung giờ giao|khung giờ lấy/i)).not.toBeInTheDocument();
-  expect(dialog.getAllByLabelText('Thời gian phục vụ (phút)')).toHaveLength(2);
+  expect(dialog.getAllByLabelText('Thời gian phục vụ cơ bản (phút)')).toHaveLength(2);
   expect(dialog.getByText('Lưu nháp')).toBeInTheDocument();
   const cargoKind = dialog.getByLabelText('Loại hàng');
   expect(dialog.getByLabelText('Được đặt ở tầng trên')).toBeChecked();
@@ -48,7 +56,7 @@ it('form đơn không yêu cầu hạn giao và vẫn có thời lượng lấy/
 it('hiển thị checkbox khóa xoay 90° trên sàn cho mọi loại hàng và cho phép bật/tắt', async () => {
   render(<AntdApp><OrdersPage /></AntdApp>);
   fireEvent.click(await screen.findByText('Tạo đơn nháp'));
-  const explanation = await screen.findByText(/Không cần chọn hạn giao/);
+  const explanation = await screen.findByText(/Kho giao hàng: Hệ thống tự kiểm tra/);
   const modal = explanation.closest('.ant-modal-content');
   if (!modal) throw new Error('Thiếu form tạo đơn');
   const dialog = within(modal as HTMLElement);

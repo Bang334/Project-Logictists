@@ -349,7 +349,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     return () => {
       active = false;
     };
-  }, [selectedBranchId, scopeVersion]);
+  }, [selectedBranchId, companyWide, scopeVersion]);
 
   useEffect(() => {
     if (!selectedBranchId) {
