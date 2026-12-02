@@ -1,11 +1,12 @@
 """Shared candidate-ranking objective for every fleet search engine.
 
 The reported route cost remains an operating-cost estimate. Candidate ranking
-follows the confirmed lexicographic hierarchy:
+follows the confirmed lexicographic hierarchy across all planning horizons:
 1. Serve all required orders/packages under hard constraints.
 2. Minimize extra order trips: sum(max(0, distinct_trip_count(order) - 1)).
-3. Minimize active route count (trips), tracking physical vehicles separately.
-4. Minimize selection_score_vnd (operating cost + idle calendar salary + late penalty).
+3. Minimize selection_score_vnd (operating cost + idle calendar salary + late penalty),
+   then operating_cost_vnd.
+4. Minimize active route count (trips), then physical vehicle count.
 """
 
 from collections import defaultdict
@@ -283,22 +284,22 @@ def _plan_key_components(
 def plan_lexicographic_key(
     plan: FleetOptimizationResponse,
 ) -> Tuple[int, int, int, int, int]:
-    """Return the confirmed lexicographic comparison tuple for two plans.
+    """Return the confirmed cost-first lexicographic comparison tuple for two plans.
 
     Ordering:
     1. extra_order_trips: sum(max(0, distinct_trip_count(order) - 1))
-    2. active_route_count: total active trips
-    3. selection_score_vnd: financial + calendar + operational lateness score
-    4. total_cost_vnd: direct operating cost tie-breaker
+    2. selection_score_vnd: financial + calendar + operational lateness score
+    3. total_cost_vnd: direct operating cost tie-breaker
+    4. active_route_count: total active trips tie-breaker
     5. physical_vehicle_count: distinct physical vehicles tie-breaker
     """
-    return _plan_key_components(plan)
+    return plan_objective_first_key(plan)
 
 
 def plan_objective_first_key(
     plan: FleetOptimizationResponse,
 ) -> Tuple[int, int, int, int, int]:
-    """Rank multi-day candidates by company objective before route count."""
+    """Rank candidates by company objective before active route count."""
     (
         extra_order_trips,
         active_route_count,

@@ -714,11 +714,13 @@ def solve_cross_seed_set_partitioning(
     score_upper_bound = sum(entry.linear_score_vnd for entry in pool_entries) + (
         calendar_salary_for_span(request, max_span) if has_daily_resource_slots else 0
     )
-    if compare_horizons:
-        model.Minimize(sum(linear_terms) + sum(calendar_terms) + sum(x))
+    route_tie_scale = len(pool_entries) + 1
+    if score_upper_bound * route_tie_scale < 10**15:
+        model.Minimize(
+            route_tie_scale * (sum(linear_terms) + sum(calendar_terms)) + sum(x)
+        )
     else:
-        route_weight = max(1_000_000_000, score_upper_bound + 1)
-        model.Minimize(route_weight * sum(x) + sum(linear_terms) + sum(calendar_terms))
+        model.Minimize(sum(linear_terms) + sum(calendar_terms) + sum(x))
 
     solver = cp_model.CpSolver()
     solver.parameters.num_workers = 1

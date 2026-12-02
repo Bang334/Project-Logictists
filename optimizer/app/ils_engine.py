@@ -84,12 +84,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         active_routes = sum(bool(r) for r in routes)
         eval_res = self._evaluate_plan_cost(routes, unassigned)
         total_economic = eval_res[1] if len(eval_res) > 1 else eval_res[0]
-        is_multi_day = (
-            len({getattr(v, "service_day_index", 0) for v in getattr(self, "vehicles", ())}) > 1
-        )
-        if is_multi_day:
-            return (len(unassigned), extra_trips, total_economic, active_routes)
-        return (len(unassigned), extra_trips, active_routes, total_economic)
+        return (len(unassigned), extra_trips, total_economic, active_routes)
 
     def _best_relocation(
         self,
@@ -327,7 +322,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         perturbation = 0
         auto_convergence = resolve_auto_convergence_thresholds(
             order_count=len(self.orders),
-            item_count=sum(len(order.items) for order in self.orders),
+            item_count=sum(len(getattr(order, "items", ()) or ()) for order in self.orders),
             time_limit_seconds=self.time_limit_sec,
         )
         last_improved_at = started_at
@@ -517,16 +512,11 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
             if hasattr(self, "request") and getattr(self.request, "vehicles", None):
                 for candidate_resp in valid_responses:
                     apply_planning_objective(self.request, candidate_resp)
-            key_fn = (
-                plan_objective_first_key
-                if len({getattr(v, "service_day_index", 0) for v in getattr(self, "vehicles", ())}) > 1
-                else plan_lexicographic_key
-            )
             response = min(
                 valid_responses,
                 key=lambda r: (
                     len({getattr(o, "order_id", str(o)) for o in getattr(r, "unassigned_orders", [])}),
-                    *key_fn(r),
+                    *plan_objective_first_key(r),
                 ),
             )
             setattr(response, "_audited_alternatives", [r for r in valid_responses if r is not response])

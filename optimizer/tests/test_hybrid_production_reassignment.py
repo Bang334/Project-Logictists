@@ -33,7 +33,7 @@ def test_cheaper_operating_assignment_cannot_replace_better_company_plan():
     assert reassigned is not None
     original_key = engine._rank_candidate_for_audit(routes, [])
     changed_key = engine._rank_candidate_for_audit(reassigned[1], [])
-    assert changed_key[-2] < original_key[-2], "Operating cost really falls"
+    assert changed_key[3] < original_key[3], "Operating cost really falls"
     assert changed_key > original_key, "Calendar salary removes that apparent saving"
     assert engine._production_vehicle_reassignment(routes, []) is None
 
@@ -44,7 +44,7 @@ def test_company_improving_vehicle_change_is_retained(monkeypatch):
     assert not missing
     candidate = (1, routes, [])
     monkeypatch.setattr(engine, "_try_vehicle_reassignment", lambda *args: candidate)
-    ranks = iter([(0, 0, 1, 10, 10, 1), (0, 0, 1, 20, 20, 1)])
+    ranks = iter([(0, 0, 10, 10, 1, 1), (0, 0, 20, 20, 1, 1)])
     monkeypatch.setattr(engine, "_rank_candidate_for_audit", lambda *args: next(ranks))
     assert engine._production_vehicle_reassignment(routes, []) is candidate
 

@@ -787,7 +787,7 @@ def test_hybrid_first_splits_large_budget_across_two_seeds(monkeypatch) -> None:
                 ],
             }
         )
-        for index in range(8)
+        for index in range(9)
     ]
     node_count = len(request.vehicles) + 2 * len(orders)
     request = request.model_copy(
@@ -814,15 +814,15 @@ def test_hybrid_first_splits_large_budget_across_two_seeds(monkeypatch) -> None:
                 route_id="hybrid-route",
                 vehicle_id="vehicle-1",
                 start_time_sec=200,
-                end_time_sec=440,
+                end_time_sec=470,
                 plate_number="29H-001",
                 vehicle_length_cm=400,
                 vehicle_width_cm=200,
                 total_distance_km=8,
-                total_duration_minutes=4,
+                total_duration_minutes=4.5,
                 stops=[
                     stop
-                    for index in range(8)
+                    for index in range(9)
                     for stop in (
                         ScheduledStop(
                             sequence=2 * index + 1,

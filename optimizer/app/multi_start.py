@@ -228,7 +228,7 @@ def _collect_worker_audited_plans(
     ]
     ranked_pool = complete_pool or pool
     objs = {id(plan): apply_planning_objective(objective_request, plan) for plan in ranked_pool}
-    key_fn = plan_objective_first_key if compare_horizons else plan_lexicographic_key
+    key_fn = plan_objective_first_key
     winner = min(
         ranked_pool,
         key=key_fn if complete_pool else lambda plan: (len(plan.unassigned_orders), key_fn(plan)),
@@ -353,7 +353,7 @@ def _solve_hybrid_worker_bundle(
         objective_request = FleetOptimizationRequest(**objective_request_dict)
         worker_deadline = time.perf_counter() + max(0.5, float(time_budget))
         if parent_deadline_epoch is not None:
-            remaining_wall = max(0.5, float(parent_deadline_epoch) - time.time())
+            remaining_wall = max(0.25, float(parent_deadline_epoch) - time.time() - 0.45)
             worker_deadline = min(worker_deadline, time.perf_counter() + remaining_wall)
         expected_items = {order.id: {item.id for item in order.items} for order in request.orders}
         initial_plan = FleetOptimizationResponse.model_validate(warm_plan) if warm_plan is not None else None
@@ -520,6 +520,10 @@ def _solve_hybrid_worker_bundle(
         hybrid_hard_deadline = min(max_ceiling, worker_deadline + audit_grace)
         if parent_deadline_epoch is not None:
             hybrid_hard_deadline = min(hybrid_hard_deadline, worker_deadline)
+            rem_for_worker = max(0.25, worker_deadline - time.perf_counter())
+            hybrid_limit = getattr(hybrid, "time_limit_sec", None)
+            if hybrid_limit is not None and hybrid_limit > rem_for_worker:
+                hybrid.time_limit_sec = rem_for_worker
         plan = hybrid.solve(hard_deadline=hybrid_hard_deadline)
         if not plan.routes and compact_fallback_plan is not None:
             plan = compact_fallback_plan
@@ -596,7 +600,7 @@ def _solve_ils_worker_bundle(
             effective_budget = max(0.5, float(time_budget))
             if parent_deadline_epoch is not None:
                 effective_budget = min(
-                    effective_budget, max(0.5, float(parent_deadline_epoch) - time.time())
+                    effective_budget, max(0.25, float(parent_deadline_epoch) - time.time() - 0.45)
                 )
             worker_deadline = time.perf_counter() + effective_budget
             optimizer = PackingAwareILSOptimizer(
@@ -795,12 +799,10 @@ def _candidate_lexicographic_key(
 
 
 def _candidate_selection_key(
-    item: Tuple[SearchStrategy, FleetOptimizationResponse, int], compare_horizons: bool,
+    item: Tuple[SearchStrategy, FleetOptimizationResponse, int], compare_horizons: bool = True,
 ) -> Tuple[int, ...]:
     grouping, routes, objective, operating, vehicles = _candidate_lexicographic_key(item)
-    if compare_horizons:
-        return grouping, objective, operating, routes, vehicles
-    return grouping, routes, objective, operating, vehicles
+    return grouping, objective, operating, routes, vehicles
 
 
 def is_fully_served(
@@ -1065,15 +1067,35 @@ class MultiStartFleetOptimizer:
         )
 
     def _direct_benchmark(self, *, use_full_ceiling: bool = False) -> Tuple[BaselineCostCalculator, BenchmarkMetric]:
+        full_ceiling = bool(use_full_ceiling or getattr(self, "_direct_use_full_ceiling", False))
         nodes = FleetRoutingSolver(self.objective_request, should_split_orders=False).nodes
         order_count = len(self.objective_request.orders)
         floor_sec = DIRECT_BENCHMARK_BUDGET_SECONDS if order_count >= 50 else max(6.0, order_count * 0.4)
         scaled_sec = max(floor_sec, order_count * 0.25)
         max_cap = max(60.0, min(90.0, float(self.objective_request.max_time_seconds or 120) * 0.38))
         budget = min(max_cap, scaled_sec)
-        if self._solve_ceiling_deadline is not None and (order_count >= 50 or use_full_ceiling):
+        if self._solve_ceiling_deadline is not None and (order_count >= 50 or full_ceiling):
             remaining_ceiling = max(2.0, self._solve_ceiling_deadline - time.perf_counter())
-            budget = remaining_ceiling if use_full_ceiling else min(budget, remaining_ceiling)
+            budget = remaining_ceiling if full_ceiling else min(budget, remaining_ceiling)
+        elif self._solve_ceiling_deadline is not None:
+            remaining_ceiling = self._solve_ceiling_deadline - time.perf_counter()
+            if remaining_ceiling < 0.7:
+                return (
+                    BaselineCostCalculator(
+                        self.objective_request,
+                        nodes,
+                        deadline=time.perf_counter() + 0.05,
+                        cancel_event=self.cancel_event,
+                    ),
+                    BenchmarkMetric(
+                        method_name="Direct Dedicated (Đơn lẻ)",
+                        description="Mỗi chuyến chở một đơn. Xe và tài xế có thể chạy nhiều chuyến nối tiếp trong ca.",
+                        is_feasible=False,
+                        violations=["TIMEOUT: Không đủ thời gian còn lại để chạy phương án đối chuẩn đơn lẻ."],
+                    ),
+                )
+            cap_small = 1.5 if order_count <= 15 else budget
+            budget = min(budget, cap_small, max(0.5, remaining_ceiling - 0.1))
         calculator = BaselineCostCalculator(
             self.objective_request,
             nodes,
@@ -1269,7 +1291,7 @@ class MultiStartFleetOptimizer:
                     apply_planning_objective(self.objective_request, plan)
                 ranked_plans = sorted(
                     exhaustive.plans,
-                    key=plan_lexicographic_key,
+                    key=plan_objective_first_key,
                 )
                 candidates = [
                     FleetOptimizationCandidate(
@@ -1360,11 +1382,19 @@ class MultiStartFleetOptimizer:
             and search_budget_seconds >= 8.0
             and has_parallel_headroom
         )
+        pool_mocked = getattr(concurrent.futures.ProcessPoolExecutor, "__name__", "") != "ProcessPoolExecutor"
+        max_ceiling_rem = max(0.0, job_started_at + float(self.request.max_time_seconds) - time.perf_counter())
+        # Windows ProcessPoolExecutor spawn + OR-Tools import takes ~2.5-4s; stay in-process on tight short runs.
+        allow_windows_spawn = os.name != "nt" or pool_mocked or max_ceiling_rem >= 10.5 or run_concurrent_ils
         use_process_pool = (
-            adaptive_search
-            or len(hybrid_seeds) > 1
-            or run_concurrent_ils
-        ) and not is_mocked
+            (
+                adaptive_search
+                or len(hybrid_seeds) > 1
+                or run_concurrent_ils
+            )
+            and not is_mocked
+            and allow_windows_spawn
+        )
 
         expected_items = {order.id: {item.id for item in order.items} for order in self.request.orders}
         if use_process_pool:
@@ -1390,9 +1420,10 @@ class MultiStartFleetOptimizer:
                     else 0.0
                 )
             )
+            spawn_overhead = 2.5 if (os.name == "nt" and not pool_mocked and planned_pool_remaining > 6.5) else 0.0
             effective_run_budget = min(
                 remaining_parallel,
-                max(1.0, planned_pool_remaining - pool_return_reserve),
+                max(1.0, planned_pool_remaining - pool_return_reserve - spawn_overhead),
                 remaining_parallel * 0.9 if adaptive_search
                 else (
                     search_budget_seconds
@@ -1771,8 +1802,12 @@ class MultiStartFleetOptimizer:
                 ceiling_deadline = self._solve_ceiling_deadline or job_deadline
                 remaining_ceiling = ceiling_deadline - time.perf_counter()
                 if remaining_ceiling >= 1.0:
-                    calculator, direct_metric = self._direct_benchmark(use_full_ceiling=True)
-                    if direct_metric.is_feasible and direct_metric.routes:
+                    self._direct_use_full_ceiling = True
+                    try:
+                        calculator, direct_metric = self._direct_benchmark()
+                    finally:
+                        self._direct_use_full_ceiling = False
+                    if direct_metric is not None and direct_metric.is_feasible and direct_metric.routes:
                         safety_deadline = max(time.perf_counter() + 1.0, ceiling_deadline)
                         direct_plan = self._materialize_direct_plan(
                             self.objective_request,
@@ -2231,7 +2266,7 @@ class MultiStartFleetOptimizer:
             job_id=self.request.job_id,
             solver_run_count=len(evaluated_runs),
             fully_served_candidate_count=fully_served_count,
-            rank_by_objective_first=compare_horizons,
+            rank_by_objective_first=True,
             no_plan_status=None if candidates else "NO_COMPLETE_PLAN",
             candidates=candidates,
             diagnostics=batch_diagnostics,

@@ -465,43 +465,282 @@ class ALNSFleetOptimizer:
             total_meters += distances[prev][end_idx]
         return total_meters / 1000.0
 
+    def _driver_rate_floor_for_vehicle(
+        self, v_idx: int
+    ) -> Optional[Tuple[int, int, int, float]]:
+        """Return cheapest compatible (trip_base, per_km, monthly_fixed, overnight_rate) for v_idx."""
+        drivers = getattr(self, "drivers", None) or ()
+        vehicles = getattr(self, "vehicles", None) or ()
+        if not drivers or v_idx >= len(vehicles):
+            return None
+        sig = (len(drivers), len(vehicles))
+        cache = getattr(self, "_driver_rate_floor_cache", None)
+        if cache is None or getattr(self, "_driver_rate_floor_sig", None) != sig:
+            cache = {}
+            self._driver_rate_floor_cache = cache
+            self._driver_rate_floor_sig = sig
+        if v_idx in cache:
+            return cache[v_idx]
+
+        v = vehicles[v_idx]
+        day_drivers = [
+            d for d in drivers if getattr(d, "service_day_index", 0) == v.service_day_index
+        ]
+        pool = day_drivers or list(drivers)
+        compat = [d for d in pool if is_driver_compatible_with_vehicle(d, v)]
+        if not compat and day_drivers:
+            compat = [d for d in drivers if is_driver_compatible_with_vehicle(d, v)]
+        if not compat:
+            cache[v_idx] = None
+            return None
+
+        best = min(
+            compat,
+            key=lambda d: (
+                int(getattr(d, "trip_base_pay_vnd", 0) or 0),
+                int(getattr(d, "per_km_pay_vnd", 0) or 0),
+                int(getattr(d, "fixed_salary_monthly_vnd", 0) or 0),
+            ),
+        )
+        policy = getattr(self, "policy", None)
+        rest_policy = getattr(policy, "driving_rest_policy", None)
+        overnight_vnd = (
+            int(getattr(rest_policy, "overnight_allowance_vnd", 0) or 0)
+            if rest_policy is not None and bool(getattr(rest_policy, "enabled", False))
+            else 0
+        )
+        monthly_mins = max(1, int(getattr(policy, "monthly_working_minutes", 10_560) or 10_560))
+        rate = (
+            int(getattr(best, "trip_base_pay_vnd", 0) or 0),
+            int(getattr(best, "per_km_pay_vnd", 0) or 0),
+            overnight_vnd,
+            float(int(getattr(best, "fixed_salary_monthly_vnd", 0) or 0)) / monthly_mins,
+        )
+        cache[v_idx] = rate
+        return rate
+
     def _evaluate_plan_cost(
         self, routes_stops: List[List[ScheduledStop]], unassigned_ids: List[str]
     ) -> Tuple[int, int, float]:
         total_economic = 0
         total_km = 0.0
+        req = getattr(self, "request", None)
+        distances = (
+            materialize_road_matrix(req.distance_matrix_meters)
+            if req is not None and getattr(req, "distance_matrix_meters", None) is not None
+            else None
+        )
+        durations = (
+            materialize_road_matrix(req.duration_matrix_seconds)
+            if req is not None and getattr(req, "duration_matrix_seconds", None) is not None
+            else None
+        )
+        toll_matrix = getattr(req, "toll_matrix_vnd", None) if req is not None else None
+        end_indices = getattr(self, "_end_node_index_by_vehicle", None)
+        order_by_id = getattr(self, "order_by_id", {})
+        order_weights = getattr(self, "_order_weight_by_id", {})
+        holding_rate = getattr(self.policy, "cargo_holding_cost_vnd_per_ton_hour", 30_000)
+        fuel_price = self.policy.fuel_price_per_liter_vnd
+        late_mode = getattr(self.policy, "late_delivery_penalty_mode", "NONE")
+        can_walk_matrix = (
+            distances is not None
+            and durations is not None
+            and hasattr(self, "_stop_node_index")
+            and hasattr(self, "order_node_indices")
+        )
 
         for v_idx, stops in enumerate(routes_stops):
             if not stops:
                 continue
             v = self.vehicles[v_idx]
-            dist_km = self._calc_route_distance_km(v_idx, stops)
-            total_km += dist_km
-
-            liters = (v.fuel_consumption_liters_per_100_km / 100.0) * dist_km
-            fuel_cost = round(liters * self.policy.fuel_price_per_liter_vnd)
+            surcharge_pct = float(getattr(v, "load_fuel_surcharge_percent_at_full_payload", 0.0) or 0.0)
+            payload_cap = max(1.0, float(v.payload_limit_kg))
+            consumption_per_m = float(v.fuel_consumption_liters_per_100_km) / 100_000.0
             fixed_cost = v.fixed_operating_cost_vnd
-            driver_est = 150_000 + round(1_200 * dist_km)
 
+            if not can_walk_matrix:
+                dist_km = self._calc_route_distance_km(v_idx, stops)
+                total_km += dist_km
+                liters = (v.fuel_consumption_liters_per_100_km / 100.0) * dist_km
+                fuel_cost = round(liters * fuel_price)
+                onboard_weight = 0.0
+                holding_cost = 0
+                load_fuel_surcharge = 0
+                for st in stops:
+                    oid = getattr(st, "allocation_id", None) or getattr(st, "order_id", None)
+                    ord_pair = order_by_id.get(oid) if oid else None
+                    if ord_pair:
+                        if getattr(st, "stop_type", "") == "PICKUP":
+                            onboard_weight += ord_pair.total_weight_kg
+                        elif getattr(st, "stop_type", "") == "DELIVERY":
+                            onboard_weight = max(0.0, onboard_weight - ord_pair.total_weight_kg)
+                    load_ratio = min(1.0, max(0.0, onboard_weight / payload_cap))
+                    load_fuel_surcharge += round(
+                        fuel_cost * (surcharge_pct / 100.0) * load_ratio / max(1, len(stops))
+                    )
+                    holding_cost += round((onboard_weight / 1000.0) * (holding_rate / 3600.0) * 1800)
+                driver_est = 150_000 + round(1_200 * dist_km)
+                total_economic += (fuel_cost + load_fuel_surcharge + holding_cost + fixed_cost + driver_est)
+                continue
+
+            # Exact leg-by-leg distance, load-weighted fuel surcharge, holding & toll metrics.
+            prev_node = v_idx
+            route_dist_m = 0.0
+            route_dur_sec = 0.0
+            first_leg_dur = 0.0
+            return_dur = 0.0
+            base_fuel_liters = 0.0
+            surcharge_liters = 0.0
             onboard_weight = 0.0
-            holding_cost = 0
-            load_fuel_surcharge = 0
-            for st in stops:
-                oid = getattr(st, "allocation_id", None) or getattr(st, "order_id", None)
-                ord_pair = self.order_by_id.get(oid) if oid and hasattr(self, "order_by_id") else None
-                if ord_pair:
-                    if getattr(st, "stop_type", "") == "PICKUP":
-                        onboard_weight += ord_pair.total_weight_kg
-                    elif getattr(st, "stop_type", "") == "DELIVERY":
-                        onboard_weight = max(0.0, onboard_weight - ord_pair.total_weight_kg)
-                load_ratio = min(1.0, max(0.0, onboard_weight / max(1.0, v.payload_limit_kg)))
-                load_fuel_surcharge += round(
-                    fuel_cost * (v.load_fuel_surcharge_percent_at_full_payload / 100.0) * load_ratio / max(1, len(stops))
-                )
-                holding_rate = getattr(self.policy, "cargo_holding_cost_vnd_per_ton_hour", 30_000)
-                holding_cost += round((onboard_weight / 1000.0) * (holding_rate / 3600.0) * 1800)
+            fallback_holding_kg_sec = 0.0
+            raw_toll_vnd = 0.0
+            late_penalty = 0
+            pickup_dep: Dict[str, int] = {}
+            delivery_arr: Dict[str, int] = {}
+            has_scheduled_times = False
+            n_dist = len(distances)
+            n_dur = len(durations)
+            n_toll = len(toll_matrix) if toll_matrix is not None else 0
 
-            total_economic += (fuel_cost + load_fuel_surcharge + holding_cost + fixed_cost + driver_est)
+            for idx_st, st in enumerate(stops):
+                cur_node = self._stop_node_index(st)
+                if cur_node is None or prev_node >= n_dist or cur_node >= len(distances[prev_node]):
+                    route_dist_m = float("inf")
+                    break
+                leg_m = float(distances[prev_node][cur_node])
+                leg_s = (
+                    float(durations[prev_node][cur_node])
+                    if prev_node < n_dur and cur_node < len(durations[prev_node])
+                    else 0.0
+                )
+                if idx_st == 0:
+                    first_leg_dur = leg_s
+                route_dist_m += leg_m
+                route_dur_sec += leg_s
+                leg_liters = leg_m * consumption_per_m
+                base_fuel_liters += leg_liters
+                if surcharge_pct > 0.0 and onboard_weight > 0.0:
+                    load_ratio = min(1.0, max(0.0, onboard_weight / payload_cap))
+                    surcharge_liters += leg_liters * (surcharge_pct / 100.0) * load_ratio
+                if onboard_weight > 0.0 and leg_s > 0.0:
+                    fallback_holding_kg_sec += onboard_weight * leg_s
+                if toll_matrix is not None and prev_node < n_toll and cur_node < len(toll_matrix[prev_node]):
+                    raw_toll_vnd += float(toll_matrix[prev_node][cur_node])
+
+                oid = getattr(st, "allocation_id", None) or getattr(st, "order_id", None)
+                w = order_weights.get(oid) if oid else None
+                if w is None and oid and oid in order_by_id:
+                    w = order_by_id[oid].total_weight_kg
+                st_type = getattr(st, "stop_type", "")
+                arr_sec = int(getattr(st, "arrival_time_sec", 0) or 0)
+                dep_sec = int(getattr(st, "departure_time_sec", 0) or 0)
+                if arr_sec > 0 or dep_sec > 0:
+                    has_scheduled_times = True
+                if st_type == "PICKUP":
+                    if w:
+                        onboard_weight += w
+                    if oid:
+                        pickup_dep[oid] = dep_sec
+                elif st_type == "DELIVERY":
+                    if w:
+                        onboard_weight = max(0.0, onboard_weight - w)
+                    if oid:
+                        delivery_arr[oid] = arr_sec
+                        if late_mode != "NONE" and arr_sec > 0 and oid in order_by_id:
+                            late_penalty += calculate_late_delivery_penalty(
+                                order_by_id[oid], arr_sec, self.policy
+                            )
+                prev_node = cur_node
+
+            if route_dist_m == float("inf"):
+                total_km += float("inf")
+                total_economic += 10_000_000_000
+                continue
+
+            end_node = end_indices[v_idx] if end_indices is not None and v_idx < len(end_indices) else v_idx
+            if end_node is not None and prev_node < n_dist and end_node < len(distances[prev_node]):
+                ret_m = float(distances[prev_node][end_node])
+                return_dur = (
+                    float(durations[prev_node][end_node])
+                    if prev_node < n_dur and end_node < len(durations[prev_node])
+                    else 0.0
+                )
+                route_dist_m += ret_m
+                route_dur_sec += return_dur
+                ret_liters = ret_m * consumption_per_m
+                base_fuel_liters += ret_liters
+                if surcharge_pct > 0.0 and onboard_weight > 0.0:
+                    load_ratio = min(1.0, max(0.0, onboard_weight / payload_cap))
+                    surcharge_liters += ret_liters * (surcharge_pct / 100.0) * load_ratio
+                if toll_matrix is not None and prev_node < n_toll and end_node < len(toll_matrix[prev_node]):
+                    raw_toll_vnd += float(toll_matrix[prev_node][end_node])
+
+            dist_km = route_dist_m / 1000.0
+            total_km += dist_km
+            fuel_cost = round(base_fuel_liters * fuel_price)
+            load_fuel_surcharge = round(surcharge_liters * fuel_price)
+
+            if has_scheduled_times and pickup_dep:
+                cargo_kg_sec = 0.0
+                for oid, p_dep in pickup_dep.items():
+                    d_arr = delivery_arr.get(oid)
+                    w = order_weights.get(oid)
+                    if w is None and oid in order_by_id:
+                        w = order_by_id[oid].total_weight_kg
+                    if d_arr is not None and w:
+                        cargo_kg_sec += w * max(0, d_arr - p_dep)
+                holding_kg_sec = cargo_kg_sec
+            else:
+                holding_kg_sec = fallback_holding_kg_sec
+            holding_cost = round((holding_kg_sec / 3_600_000.0) * holding_rate)
+
+            toll_cost_vnd = (
+                max(0, round(raw_toll_vnd * float(getattr(v, "toll_factor", 1.0) or 1.0)))
+                if toll_matrix is not None
+                else 0
+            )
+
+            rate = self._driver_rate_floor_for_vehicle(v_idx)
+            if rate is not None:
+                trip_base, per_km, overnight_unit, fixed_per_min = rate
+                if has_scheduled_times:
+                    route_start_sec = max(
+                        float(v.available_start_sec),
+                        float(stops[0].arrival_time_sec) - first_leg_dur,
+                    )
+                    route_end_sec = max(
+                        route_start_sec,
+                        float(stops[-1].departure_time_sec) + return_dur,
+                    )
+                    dur_minutes = max(0.0, (route_end_sec - route_start_sec) / 60.0)
+                else:
+                    svc_est_sec = len(stops) * 900.0
+                    dur_minutes = (route_dur_sec + svc_est_sec) / 60.0
+                driver_est = (
+                    round(fixed_per_min * dur_minutes)
+                    + trip_base
+                    + round(per_km * round(dist_km, 2))
+                )
+                overnight_est = (
+                    max(0, self._route_span_day(v_idx, stops) - (v.service_day_index + 1))
+                    * overnight_unit
+                    if overnight_unit > 0
+                    else 0
+                )
+            else:
+                driver_est = 150_000 + round(1_200 * dist_km)
+                overnight_est = 0
+
+            total_economic += (
+                fuel_cost
+                + load_fuel_surcharge
+                + holding_cost
+                + fixed_cost
+                + driver_est
+                + toll_cost_vnd
+                + overnight_est
+                + late_penalty
+            )
 
         obj_req = getattr(self, "objective_request", getattr(self, "request", None))
         span = max(

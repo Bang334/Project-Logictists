@@ -62,6 +62,7 @@ from .route_costing import (
 from .planning_objective import (
     apply_planning_objective,
     operational_late_daily_weight_vnd,
+    plan_objective_first_key,
 )
 from .request_preprocessor import split_infeasible_orders_across_fleet
 from .route_draft import RouteDraft
@@ -508,22 +509,9 @@ class FleetRoutingSolver:
             and assignment_enumeration_completed
         )
 
-        ranked_route_sets = sorted(
-            distinct_assignments.values(),
-            key=lambda routes: (
-                self._extra_order_trips_for_routes(routes),
-                len(routes),
-                sum(
-                    route.cost.total_cost_vnd
-                    for route in routes
-                    if route.cost is not None
-                ),
-                sum(route.total_distance_km for route in routes),
-                sum(route.total_duration_minutes for route in routes),
-            ),
-        )
-        ranked = [
-            self._response_from_exhaustive_routes(
+        scored_plans: List[Tuple[Tuple[int, int, int, int, int, float, float], FleetOptimizationResponse]] = []
+        for routes in distinct_assignments.values():
+            plan = self._response_from_exhaustive_routes(
                 routes,
                 completed=completed,
                 routing_enumeration_completed=routing_enumeration_completed,
@@ -531,9 +519,31 @@ class FleetRoutingSolver:
                 assignment_enumeration_completed=assignment_enumeration_completed,
                 route_sequences_evaluated=route_sequences_evaluated,
                 complete_assignments_evaluated=complete_assignment_count,
+                compute_benchmarks=False,
             )
-            for routes in ranked_route_sets[:max_candidates]
-        ]
+            apply_planning_objective(self.request, plan)
+            rank_key = (
+                *plan_objective_first_key(plan),
+                float(plan.total_distance_km),
+                float(plan.total_duration_minutes),
+            )
+            scored_plans.append((rank_key, plan))
+
+        scored_plans.sort(key=lambda item: item[0])
+        ranked = [plan for _rank_key, plan in scored_plans[:max_candidates]]
+        if self.include_benchmarks:
+            for plan in ranked:
+                try:
+                    plan.benchmarks = BaselineCostCalculator(self.request, self.nodes).build_comparison(
+                        plan.routes,
+                        plan.total_cost_vnd,
+                        plan.total_distance_km,
+                        plan.total_duration_minutes,
+                        ortools_is_feasible=True,
+                        ortools_violations=[],
+                    )
+                except Exception as error:
+                    plan.diagnostics.append(f"Không tính được benchmark: {error}")
         return ExhaustiveSearchResult(
             plans=ranked[:max_candidates],
             completed=completed,
@@ -554,6 +564,7 @@ class FleetRoutingSolver:
         assignment_enumeration_completed: bool,
         route_sequences_evaluated: int,
         complete_assignments_evaluated: int,
+        compute_benchmarks: Optional[bool] = None,
     ) -> FleetOptimizationResponse:
         total_distance_km = round(sum(route.total_distance_km for route in routes), 2)
         total_duration_minutes = round(
@@ -590,7 +601,10 @@ class FleetRoutingSolver:
                 "Tầng ghép tuyến–xe chạm ngân sách thời gian trước khi duyệt hết."
             )
         benchmarks = None
-        if self.include_benchmarks:
+        should_build_benchmarks = (
+            self.include_benchmarks if compute_benchmarks is None else compute_benchmarks
+        )
+        if should_build_benchmarks:
             try:
                 benchmarks = BaselineCostCalculator(self.request, self.nodes).build_comparison(
                     routes,

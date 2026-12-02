@@ -8,11 +8,16 @@ from app.models import (
     LocationPoint,
     OptimizedRoute,
     OrderPair,
+    PlanningObjectiveBreakdown,
     RouteCostBreakdown,
     ScheduledStop,
     SpatialValidationResult,
 )
-from app.planning_objective import apply_planning_objective
+from app.planning_objective import (
+    apply_planning_objective,
+    plan_lexicographic_key,
+    plan_objective_first_key,
+)
 
 
 def _route_cost(active_salary_vnd: int, total_cost_vnd: int) -> RouteCostBreakdown:
@@ -175,3 +180,34 @@ def test_planning_objective_counts_idle_salary_and_operational_lateness():
         + expected_late_penalty
     )
     assert plan.planning_objective == objective
+
+
+def test_plan_ranking_prefers_lower_cost_before_fewer_routes_even_on_single_day():
+    def _plan(score: int, cost: int, routes: int, extra_trips: int = 0) -> FleetOptimizationResponse:
+        return FleetOptimizationResponse(
+            job_id="rank-test",
+            status="SUCCESS",
+            routes=[],
+            total_cost_vnd=cost,
+            planning_objective=PlanningObjectiveBreakdown(
+                planning_span_days=1,
+                operating_cost_vnd=cost,
+                driver_active_salary_allocation_vnd=0,
+                driver_calendar_salary_vnd=0,
+                driver_idle_salary_allocation_vnd=0,
+                operational_late_penalty_vnd=0,
+                selection_score_vnd=score,
+                extra_order_trips=extra_trips,
+                split_order_count=extra_trips,
+                active_route_count=routes,
+                physical_vehicle_count=routes,
+            ),
+        )
+
+    cheaper_two_routes = _plan(score=400_000, cost=400_000, routes=2)
+    costlier_one_route = _plan(score=500_000, cost=500_000, routes=1)
+    split_even_cheaper = _plan(score=300_000, cost=300_000, routes=2, extra_trips=1)
+
+    for key_fn in (plan_lexicographic_key, plan_objective_first_key):
+        assert key_fn(cheaper_two_routes) < key_fn(costlier_one_route)
+        assert key_fn(costlier_one_route) < key_fn(split_even_cheaper)

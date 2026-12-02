@@ -480,12 +480,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         penalized, economic, distance = super()._evaluate_plan_cost(
             routes_stops, unassigned_ids
         )
-        # Keep route consolidation guidance on single-day problems; in multi-day
-        # runs company objective prefers parallel drivers if span/lateness drops.
-        if len({v.service_day_index for v in self.vehicles}) > 1:
-            return penalized, economic, distance
-        active_routes = sum(bool(route) for route in routes_stops)
-        return penalized + active_routes * 1_000_000, economic, distance
+        return penalized, economic, distance
 
     def _candidate_insertions(
         self,
@@ -1610,14 +1605,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         limit: int,
         fallback: Optional[SearchState] = None,
     ) -> List[SearchState]:
-        """Ensure the best company-objective basin is audited in multi-day runs."""
+        """Ensure the lowest-cost basin is retained in the bounded audit shortlist."""
         if limit < 3 or not candidates:
             return selected
 
         def _objective_first_key(item: SearchState) -> Tuple[Any, ...]:
             key = item[0]
-            if isinstance(key, tuple) and len(key) >= 6:
-                return (key[0], key[1], key[3], key[4], key[2], *key[5:])
             return key if isinstance(key, tuple) else (0, key)
 
         best_objective = min(candidates, key=_objective_first_key)
@@ -1760,7 +1753,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             total_cost_vnd=sum(route.cost.total_cost_vnd for route in costed_routes if route.cost),
         )
         apply_planning_objective(self.objective_request, tentative)
-        return (len(set(unassigned)), *plan_lexicographic_key(tentative))
+        return (len(set(unassigned)), *plan_objective_first_key(tentative))
 
     def _best_audited_response(
         self, responses: Sequence[FleetOptimizationResponse],
@@ -1769,22 +1762,15 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         # Compute it for every repaired plan before selecting the winner.
         for response in responses:
             apply_planning_objective(self.objective_request, response)
-        key_fn = (
-            plan_objective_first_key
-            if len({v.service_day_index for v in self.vehicles}) > 1
-            else plan_lexicographic_key
-        )
         return min(responses, key=lambda response: (
             len({order.order_id for order in response.unassigned_orders}),
-            *key_fn(response),
+            *plan_objective_first_key(response),
         ))
 
     def _audit_compare_key(
         self, rank: Tuple[int, int, int, int, int, int],
     ) -> Tuple[int, int, int, int, int, int]:
-        """Compare pre-audit keys using company-objective-first ordering on multi-day horizons."""
-        if len({v.service_day_index for v in self.vehicles}) > 1:
-            return (rank[0], rank[1], rank[3], rank[4], rank[2], rank[5])
+        """Return the cost-first pre-audit comparison tuple."""
         return rank
 
     def _production_vehicle_reassignment(
@@ -2152,11 +2138,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 + [(trips, 1 if delta < 0 else 2, delta, 2, (source, start, end, target, pos))
                     for trips, delta, source, start, end, target, pos in subtrip_moves]
             )
-            multi_day_objective = len({v.service_day_index for v in self.vehicles}) > 1
-            incumbent_key = (
-                0,
-                *(plan_objective_first_key(best) if multi_day_objective else plan_lexicographic_key(best)),
-            )
+            incumbent_key = (0, *plan_objective_first_key(best))
             improved = False
             for _, _, _, kind, positions in moves:
                 if time.perf_counter() >= deadline:
@@ -2518,6 +2500,13 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                 and int(self.drivers[driver_index].available_end_sec) > day_cutoff
                             )
                         )
+                    )
+                    else 1,
+                    0
+                    if (
+                        self.drivers[driver_index].available_end_sec is None
+                        or int(self.drivers[driver_index].available_end_sec)
+                        >= int(vehicle.available_end_sec)
                     )
                     else 1,
                     self.drivers[driver_index].trip_base_pay_vnd,
@@ -4539,10 +4528,13 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         pending = unassigned_a
                 now = time.perf_counter()
                 remaining = effective_build_deadline - now
-                if self.request.demo_stacking is not None and not pending and remaining >= 1.5:
-                    audit_budget = min(
-                        max(4.0, len(self.orders) * 0.05),
-                        max(2.0, remaining * 0.35),
+                is_dense_cargo_init = sum(len(o.items) for o in self.orders) >= 10 * len(self.orders)
+                min_preaudit_rem = 1.5 if is_dense_cargo_init else 2.2
+                if self.request.demo_stacking is not None and not pending and remaining >= min_preaudit_rem:
+                    audit_budget = (
+                        min(max(4.0, len(self.orders) * 0.05), max(2.0, remaining * 0.35))
+                        if is_dense_cargo_init
+                        else min(1.5, max(0.5, remaining * 0.20))
                     )
                     verified = self._build_final_response(
                         routes_a, [], include_benchmarks=False,
@@ -5225,9 +5217,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         construction_deadline = search_deadline
         available_search = max(0.0, search_deadline - time.perf_counter())
         if len(self.orders) >= 80 and available_search >= 20.0:
-            construction_share = 0.68
+            construction_share = 0.65
+        elif is_dense_cargo:
+            construction_share = 0.50 if available_search >= 45.0 else 0.55
         else:
-            construction_share = 0.50 if available_search >= 45.0 else 0.60
+            construction_share = 0.48 if available_search >= 45.0 else 0.40
         if self.request.early_stop_patience and self.request.search_time_seconds:
             capped_adaptive = min(search_deadline, solve_started_at + self.request.search_time_seconds)
             if len(self.orders) >= 12 and available_search >= 8.0:
@@ -5433,13 +5427,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
 
         audit_limit = 3 if max_items_per_order >= 40 else 6
         audit_candidates = self._select_audit_candidates(unique_plans, limit=audit_limit, fallback=construction_fallback)
-        if len({vehicle.service_day_index for vehicle in self.vehicles}) > 1:
-            audit_candidates = self._inject_objective_audit_candidate(
-                audit_candidates,
-                unique_plans,
-                limit=audit_limit,
-                fallback=construction_fallback,
-            )
+        audit_candidates = self._inject_objective_audit_candidate(
+            audit_candidates,
+            unique_plans,
+            limit=audit_limit,
+            fallback=construction_fallback,
+        )
         valid_responses = [checkpoint] if checkpoint is not None else []
         incumbent = checkpoint
         failed_route_signatures: Set[Tuple[Any, ...]] = set()
@@ -5578,12 +5571,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         if full_valid:
             for r in full_valid:
                 apply_planning_objective(self.objective_request, r)
-            select_key_fn = (
-                plan_objective_first_key
-                if len({v.service_day_index for v in self.vehicles}) > 1
-                else plan_lexicographic_key
-            )
-            full_valid.sort(key=select_key_fn)
+            full_valid.sort(key=plan_objective_first_key)
             best_so_far: Optional[FleetOptimizationResponse] = None
             polished_candidates: List[FleetOptimizationResponse] = []
             for idx, resp in enumerate(full_valid[:2]):

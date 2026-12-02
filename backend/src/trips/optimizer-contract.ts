@@ -882,7 +882,8 @@ export function assertFleetOptimizationBatchResult(
   }
 
   // Sắp xếp theo thứ tự phân cấp (lexicographic):
-  // 1) extra_order_trips, 2) active_route_count, 3) solver_objective (selection_score_vnd).
+  // Mặc định (và mọi bài toán mới): 1) extra_order_trips, 2) solver_objective, 3) total_cost_vnd, 4) active_route_count.
+  // Chỉ giữ nhánh routes-first nếu rank_by_objective_first bị tắt tường minh (false).
   for (let index = 1; index < value.candidates.length; index += 1) {
     const prev = value.candidates[index - 1];
     const curr = value.candidates[index];
@@ -900,9 +901,10 @@ export function assertFleetOptimizationBatchResult(
       const currRoutes = Number(
         currObj.active_route_count ?? curr.result.routes.length,
       );
+      const objectiveFirst = value.rank_by_objective_first !== false;
       const outOfOrder =
         currExtra < prevExtra ||
-        (currExtra === prevExtra && (value.rank_by_objective_first === true
+        (currExtra === prevExtra && (objectiveFirst
           ? curr.solver_objective < prev.solver_objective ||
             (curr.solver_objective === prev.solver_objective &&
               (curr.result.total_cost_vnd < prev.result.total_cost_vnd ||

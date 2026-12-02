@@ -129,7 +129,7 @@ class HybridALNSSolver:
             Tuple[int, List[List[ScheduledStop]], List[str]]
         ] = []
         self._has_multi_day = len({getattr(vehicle, "service_day_index", 0) for vehicle in vehicles}) > 1
-        self._objective_first = self._has_multi_day if objective_first is None else bool(objective_first)
+        self._objective_first = True if objective_first is None else bool(objective_first)
         self._vehicle_guidance_vnd = 0 if self._objective_first else 1_000_000
         self._same_order_guidance_vnd = 2_000_000
         self._day_guidance_vnd = 15_000 if self._has_multi_day else 50_000
@@ -396,7 +396,7 @@ class HybridALNSSolver:
                 continue
             seen_sig.add(r_key)
             r_cost = int(ev.cost.total_cost_vnd)
-            late_pen = self._route_operational_late_vnd(ev.stops) if self._has_multi_day else 0
+            late_pen = self._route_operational_late_vnd(ev.stops)
             cost_per_order = (r_cost + late_pen) / max(1, len(orders_served))
             ranked.append((cost_per_order, -len(orders_served), r_cost, v_idx, orders_served, ev.stops))
 
@@ -1076,11 +1076,6 @@ class HybridALNSSolver:
             for pickup_pos, delivery_pos in self._candidate_positions(len(current)):
                 if time.perf_counter() >= deadline:
                     break
-                if pickup_pos > 0 and current[pickup_pos - 1].departure_time_sec > order.pickup_window_end_sec:
-                    continue
-                pred_deliv_idx = delivery_pos - 2
-                if 0 <= pred_deliv_idx < len(current) and current[pred_deliv_idx].departure_time_sec > order.delivery_window_end_sec:
-                    continue
                 if (
                     prescreen_ctx is not None
                     and not self._passes_insertion_prescreen(
@@ -3898,20 +3893,33 @@ class HybridALNSSolver:
                 vehicle.height_cm,
                 vehicle.payload_limit_kg,
                 vehicle.fixed_operating_cost_vnd,
-                getattr(vehicle, "temperature_mode", "AMBIENT"),
+                getattr(vehicle, "temperature_mode", "DRY"),
+                bool(getattr(vehicle, "allows_hazmat", False)),
                 bool(getattr(vehicle, "has_tail_lift", False)),
                 float(getattr(vehicle, "toll_factor", 1.0)),
             )
             for vehicle in self.vehicles
         }
         has_multi_depot = len(depot_profiles) > 1
-        init_budget_pct = 0.35 if has_multi_depot else 0.25
+        init_budget_pct = 0.32 if has_multi_depot else 0.25
         init_deadline = min(deadline, started_at + min(self.time_limit_sec * init_budget_pct, max(0.05, self.time_limit_sec - 0.2)))
-        elim_deadline = min(
-            # Consolidation must leave useful time for cost refinement. Merely
-            # reserving 50 ms let the first neighborhood exhaust short runs.
-            deadline - min(0.75, self.time_limit_sec * 0.30),
-            started_at + max(self.time_limit_sec * 0.45, self.time_limit_sec - 0.1),
+        refine_reserve_sec = (
+            min(max(0.8, self.time_limit_sec * 0.16), 20.0)
+            if self.time_limit_sec >= 5.0
+            else self.time_limit_sec * 0.16
+        )
+        alns_floor_reserve = (
+            max(refine_reserve_sec + 0.6, self.time_limit_sec * 0.42)
+            if self.time_limit_sec >= 2.0
+            else min(self.time_limit_sec * 0.55, refine_reserve_sec + self.time_limit_sec * 0.30)
+        )
+        elim_deadline = max(
+            started_at,
+            min(
+                # Consolidation must leave enough budget for main ALNS iterations and post-refine.
+                deadline - alns_floor_reserve,
+                started_at + self.time_limit_sec * 0.45,
+            ),
         )
         current_routes = self._polish_seed(
             current_routes, current_unassigned,
@@ -4231,7 +4239,7 @@ class HybridALNSSolver:
                 elim_deadline,
                 time.perf_counter()
                 + min(
-                    consolidation_cap,
+                    consolidation_cap * consolidation_fraction,
                     max(0.0, elim_deadline - time.perf_counter()),
                 ),
             )
@@ -4412,7 +4420,6 @@ class HybridALNSSolver:
         stagnant_iters = 0
         attempted_reloc_sigs: Set[Tuple] = set()
         attempted_elim_sigs: Set[Tuple] = set()
-        refine_reserve_sec = max(0.30, min(max(1.2, self.time_limit_sec * 0.16), 20.0))
         alns_deadline = max(time.perf_counter(), deadline - refine_reserve_sec)
         alns_started_at = time.perf_counter()
         alns_duration = max(0.05, alns_deadline - alns_started_at)
@@ -4437,10 +4444,15 @@ class HybridALNSSolver:
 
         def should_stop_on_convergence() -> bool:
             nonlocal reheat_cycles_without_improvement
+            if auto_convergence is None or best_unassigned:
+                return False
+            small_batch_stagnated = (
+                len(self.orders) <= 15
+                and stagnant_iters >= max(4, auto_convergence.min_stagnation_cycles * 4)
+            )
             if (
-                auto_convergence is None
-                or best_unassigned
-                or reheat_cycles_without_improvement < auto_convergence.min_stagnation_cycles
+                reheat_cycles_without_improvement < auto_convergence.min_stagnation_cycles
+                and not small_batch_stagnated
             ):
                 return False
             now = time.perf_counter()
@@ -5135,46 +5147,9 @@ def solve_hybrid_alns(
             deadline=greedy_deadline,
         )
 
-    objective_first_flag = len({getattr(v, "service_day_index", 0) for v in vehicles}) > 1
+    objective_first_flag = True
     if search_profile == "historical_portfolio":
-        depot_profiles = {
-            (
-                round(vehicle.depot.latitude, 6),
-                round(vehicle.depot.longitude, 6),
-                bool(getattr(vehicle, "return_to_depot", True)),
-                round(vehicle.end_depot.latitude, 6) if vehicle.end_depot is not None else None,
-                round(vehicle.end_depot.longitude, 6) if vehicle.end_depot is not None else None,
-            )
-            for vehicle in vehicles
-        }
-        vehicle_profiles = {
-            (
-                vehicle.length_cm,
-                vehicle.width_cm,
-                vehicle.height_cm,
-                vehicle.payload_limit_kg,
-                vehicle.fixed_operating_cost_vnd,
-                getattr(vehicle, "temperature_mode", "AMBIENT"),
-                bool(getattr(vehicle, "has_tail_lift", False)),
-                float(getattr(vehicle, "toll_factor", 1.0)),
-            )
-            for vehicle in vehicles
-        }
-        cargo_item_count = sum(len(order.items) for order in orders)
-        dense_cargo_seed = bool(
-            time_limit_sec >= 30.0
-            and orders
-            and cargo_item_count >= len(orders) * 10
-            and len(vehicle_profiles) == 1
-        )
-        compact_trap_seed = bool(
-            time_limit_sec >= 20.0
-            and len(depot_profiles) == 1
-            and len(vehicle_profiles) == 1
-            and 4 <= len(hybrid_initial.routes) <= 5
-        )
-        single_depot = len(depot_profiles) == 1
-        search_profile = "evolved" 
+        search_profile = "evolved"
 
     if search_profile == "algo_lab_legacy_v1":
         legacy_solver = LegacyHybridALNSSolver(
@@ -5228,6 +5203,10 @@ def solve_hybrid_alns(
             vehicle.height_cm,
             vehicle.payload_limit_kg,
             vehicle.fixed_operating_cost_vnd,
+            getattr(vehicle, "temperature_mode", "DRY"),
+            bool(getattr(vehicle, "allows_hazmat", False)),
+            bool(getattr(vehicle, "has_tail_lift", False)),
+            float(getattr(vehicle, "toll_factor", 1.0)),
         )
         for vehicle in vehicles
     }
@@ -5246,13 +5225,6 @@ def solve_hybrid_alns(
     )
     use_sa_seed = dense_cargo_seed or compact_trap_seed
     if use_sa_seed:
-        # Dense multi-item cargo and compact homogeneous starts can trap
-        # destroy/repair in spatially difficult basins. The historical
-        # specialist-30 profile gave dense cargo 30-40% of the budget, while
-        # specialist-95 gave compact route-consolidation one long deterministic
-        # SA stream. Use the diversified ``seed + 4`` stream from the original
-        # portfolio: splitting it into short restarts made the result depend
-        # heavily on packing/audit wall-clock overhead.
         from .advanced_metaheuristics import (
             solve_simulated_annealing,
         )

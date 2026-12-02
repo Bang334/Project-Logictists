@@ -1,7 +1,8 @@
 """Candidate ordering shared by the main search and its challengers.
 
 Search may use scalar guidance for exploration. An audited winner must retain
-the business priorities even when using a cheaper extra trip would look good.
+the confirmed business priorities: full fulfillment, avoiding split trips,
+then minimizing company objective cost before route count.
 """
 from collections import defaultdict
 from typing import Dict, List, Set, Tuple
@@ -13,7 +14,7 @@ def solution_key(
     solution: OptimizationSolution,
     orders: List[OrderPair],
     *,
-    objective_first: bool = False,
+    objective_first: bool = True,
 ) -> Tuple[int, int, int, int, float]:
     by_id = {order.id: order for order in orders}
     trips: Dict[str, Set[int]] = defaultdict(set)

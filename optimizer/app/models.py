@@ -802,7 +802,7 @@ class FleetOptimizationBatchResponse(StrictContractModel):
     job_id: str
     solver_run_count: int = Field(ge=1)
     fully_served_candidate_count: int = Field(ge=0, default=0)
-    rank_by_objective_first: bool = False
+    rank_by_objective_first: bool = True
     no_plan_status: Optional[Literal["TIMEOUT", "NO_COMPLETE_PLAN"]] = None
     candidates: List[FleetOptimizationCandidate]
     diagnostics: List[str] = Field(default_factory=list)

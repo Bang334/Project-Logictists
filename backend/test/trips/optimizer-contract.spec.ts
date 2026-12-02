@@ -434,6 +434,77 @@ describe('assertFleetOptimizationBatchResult', () => {
     })).not.toThrow();
   });
 
+  it('prefers lower cost over fewer routes by default even on single-day ties', () => {
+    const cheaperMoreRoutes = {
+      ...validResult(),
+      total_cost_vnd: 400_000,
+      planning_objective: {
+        planning_span_days: 1,
+        operating_cost_vnd: 400_000,
+        driver_active_salary_allocation_vnd: 50_000,
+        driver_calendar_salary_vnd: 50_000,
+        driver_idle_salary_allocation_vnd: 0,
+        operational_late_penalty_vnd: 0,
+        selection_score_vnd: 400_000,
+        extra_order_trips: 0,
+        split_order_count: 0,
+        active_route_count: 2,
+        physical_vehicle_count: 2,
+        delivery_visit_count: 2,
+      },
+    };
+    const costlierFewerRoutes = {
+      ...validResult(),
+      total_cost_vnd: 500_000,
+      planning_objective: {
+        planning_span_days: 1,
+        operating_cost_vnd: 500_000,
+        driver_active_salary_allocation_vnd: 50_000,
+        driver_calendar_salary_vnd: 50_000,
+        driver_idle_salary_allocation_vnd: 0,
+        operational_late_penalty_vnd: 0,
+        selection_score_vnd: 500_000,
+        extra_order_trips: 0,
+        split_order_count: 0,
+        active_route_count: 1,
+        physical_vehicle_count: 1,
+        delivery_visit_count: 1,
+      },
+    };
+    const costFirstBatch = {
+      job_id: 'job-1',
+      solver_run_count: 2,
+      fully_served_candidate_count: 2,
+      candidates: [
+        {
+          rank: 1,
+          search_strategy: 'Cheaper-2-Routes',
+          solver_objective: 400_000,
+          is_best_found: true,
+          result: cheaperMoreRoutes,
+        },
+        {
+          rank: 2,
+          search_strategy: 'Costlier-1-Route',
+          solver_objective: 500_000,
+          is_best_found: false,
+          result: costlierFewerRoutes,
+        },
+      ],
+    };
+
+    expect(() => assertFleetOptimizationBatchResult(costFirstBatch)).not.toThrow();
+    expect(() =>
+      assertFleetOptimizationBatchResult({
+        ...costFirstBatch,
+        candidates: [
+          { ...costFirstBatch.candidates[1], rank: 1, is_best_found: true },
+          { ...costFirstBatch.candidates[0], rank: 2, is_best_found: false },
+        ],
+      }),
+    ).toThrow('chưa được sắp xếp theo objective tăng dần');
+  });
+
   it('validates Part A weight_balance, max_lateral_imbalance_percent, and placement handling fields', () => {
     const result = validResult();
     const placed: Record<string, unknown> = {

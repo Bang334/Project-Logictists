@@ -193,11 +193,11 @@ def solve_greedy(
                     else float("inf")
                 )
                 if len(current_stops) == 0:
-                    day_weight = 250_000 if has_multi_day else 50_000
+                    day_weight = 250_000 if has_multi_day else 0
                     span_penalty = 0
                     if has_multi_day and (vehicle.service_day_index + 1) > current_span and current_span > 0:
                         span_penalty = (vehicle.service_day_index + 1 - current_span) * 1_500_000
-                    cand_cost += 1_000_000 + vehicle.service_day_index * day_weight + span_penalty
+                    cand_cost += vehicle.service_day_index * day_weight + span_penalty
                 elif shares_source_order:
                     cand_cost -= 2_000_000
 

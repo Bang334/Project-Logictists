@@ -6,6 +6,7 @@ from app.cross_seed_partitioning import (
     _build_interchangeable_vehicle_groups,
     solve_cross_seed_set_partitioning,
 )
+from app.planning_objective import apply_planning_objective
 from app.models import (
     CargoItem,
     CostPolicy,
@@ -658,3 +659,41 @@ def test_crew_branch_id_prevents_cross_branch_vehicle_substitution():
     )
     request = request.model_copy(update={"vehicles": [v_dad, v_ntr]})
     assert not _build_interchangeable_vehicle_groups(request)[0]
+
+
+def test_cross_seed_single_day_prefers_cheaper_two_routes_over_costlier_one_route():
+    req, vehicles, orders, expected = _sample_problem()
+    plan_one_route = FleetOptimizationResponse(
+        job_id="cross-seed-1d",
+        status="SUCCESS",
+        total_cost_vnd=1_000_000,
+        routes=[
+            _route_for_orders(
+                vehicle=vehicles[0],
+                orders=[orders[0], orders[1]],
+                cost_vnd=1_000_000,
+            ),
+        ],
+    )
+    plan_two_routes = FleetOptimizationResponse(
+        job_id="cross-seed-1d",
+        status="SUCCESS",
+        total_cost_vnd=650_000,
+        routes=[
+            _route_for_orders(vehicle=vehicles[0], orders=[orders[0]], cost_vnd=300_000),
+            _route_for_orders(vehicle=vehicles[1], orders=[orders[1]], cost_vnd=350_000),
+        ],
+    )
+
+    res = solve_cross_seed_set_partitioning(
+        req,
+        [plan_one_route, plan_two_routes],
+        expected,
+        compare_horizons=False,
+    )
+    assert res is not None
+    combined, objective = res
+    one_route_objective = apply_planning_objective(req, plan_one_route)
+    assert len(combined.routes) == 2
+    assert objective.operating_cost_vnd < 700_000
+    assert objective.selection_score_vnd < one_route_objective.selection_score_vnd

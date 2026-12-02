@@ -91,25 +91,27 @@ def test_select_worker_best_plan_prefers_lowest_objective_in_multiday(monkeypatc
     assert chosen_multi is cheaper_extra_trip
     assert obj_multi.selection_score_vnd == 19_500_000
 
-    chosen_single, _ = _select_worker_best_plan(
+    chosen_single, obj_single = _select_worker_best_plan(
         compact_costlier, req, expected, None, compare_horizons=False,
     )
-    assert chosen_single is compact_costlier
+    assert chosen_single is cheaper_extra_trip
+    assert obj_single.selection_score_vnd == 19_500_000
 
     def candidate_key(plan):
-        return _candidate_selection_key((SEARCH_STRATEGIES[0], plan, plan.planning_objective.selection_score_vnd), True)
+        return _candidate_selection_key((SEARCH_STRATEGIES[0], plan, plan.planning_objective.selection_score_vnd), False)
 
     assert candidate_key(cheaper_extra_trip) < candidate_key(compact_costlier)
     cheaper_extra_trip.planning_objective.extra_order_trips = 1
     assert candidate_key(compact_costlier) < candidate_key(cheaper_extra_trip)
+    assert _select_worker_best_plan(compact_costlier, req, expected, None, False)[0] is compact_costlier
     assert _select_worker_best_plan(compact_costlier, req, expected, None, True)[0] is compact_costlier
 
 
 def test_inject_objective_audit_candidate_retains_best_score_in_tight_limit():
-    compact_1 = ((0, 0, 8, 33_500_000, 33_500_000, 8), [["r1"]], [])
-    compact_2 = ((0, 0, 9, 33_000_000, 33_000_000, 9), [["r2"]], [])
-    compact_3 = ((0, 0, 10, 32_500_000, 32_500_000, 10), [["r3"]], [])
-    best_obj = ((0, 0, 12, 31_200_000, 31_200_000, 12), [["r4"]], [])
+    compact_1 = ((0, 0, 33_500_000, 33_500_000, 8, 8), [["r1"]], [])
+    compact_2 = ((0, 0, 33_000_000, 33_000_000, 9, 9), [["r2"]], [])
+    compact_3 = ((0, 0, 32_500_000, 32_500_000, 10, 10), [["r3"]], [])
+    best_obj = ((0, 0, 31_200_000, 31_200_000, 12, 12), [["r4"]], [])
     fallback = compact_3
 
     selected = PackingAwareHybridALNSOptimizer._select_audit_candidates(

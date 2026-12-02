@@ -97,12 +97,12 @@ def test_request_rejects_reversed_order_time_window():
 
 def test_request_accepts_only_bounded_explicit_search_time():
     payload = minimal_fleet_request()
-    for valid_value in (45, 121, 1000):
+    for valid_value in (45, 121, 1000, 3600):
         payload["search_time_seconds"] = valid_value
         request = FleetOptimizationRequest.model_validate(payload)
         assert request.search_time_seconds == valid_value
 
-    for invalid_value in (0, 1001):
+    for invalid_value in (0, 3601):
         payload["search_time_seconds"] = invalid_value
         with pytest.raises(ValidationError):
             FleetOptimizationRequest.model_validate(payload)
