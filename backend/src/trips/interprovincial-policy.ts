@@ -498,10 +498,13 @@ export function canDriverDriveVehicle(
   ) {
     return lic === 'FC' || lic === 'CE';
   }
-  if (lic === 'FC' || lic === 'CE' || lic === 'C' || lic === 'D' || lic === 'E') {
+  if (lic === 'FC' || lic === 'CE' || lic === 'C') {
     return true;
   }
-  return payloadLimitKg <= 3500;
+  if (lic === 'B2') {
+    return payloadLimitKg <= 3500;
+  }
+  return false;
 }
 
 export function isDriverCompatibleWithVehicleSlot(params: {

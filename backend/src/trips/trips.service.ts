@@ -89,6 +89,7 @@ import {
   VEHICLE_HOME_DEPOT_SELECT,
 } from './vehicle-planning-start';
 import {
+  canDriverDriveVehicle,
   expectedWarehouseStopServiceSec,
   extractLocationConstraintFields,
   findMatchingWarehouseLocation,
@@ -225,6 +226,31 @@ export class TripsService {
     @Optional() private jobControl?: OptimizationJobControlService,
     @Optional() private zonesService?: ZonesService,
   ) {}
+
+  private assertDriverCanOperateVehicle(
+    driver: { fullName?: string | null; licenseClass?: string | null },
+    vehicle: {
+      plateNumber?: string | null;
+      payloadCapacityKg?: unknown;
+      vehicleTypeRecord?: {
+        payloadCapacityKg?: unknown;
+        name?: string | null;
+      } | null;
+    },
+  ): void {
+    const licenseClass = driver.licenseClass ?? 'C';
+    const payloadKg = Number(
+      vehicle.vehicleTypeRecord?.payloadCapacityKg ??
+        vehicle.payloadCapacityKg ??
+        0,
+    );
+    const vehicleTypeName = vehicle.vehicleTypeRecord?.name ?? '';
+    if (!canDriverDriveVehicle(licenseClass, payloadKg, vehicleTypeName)) {
+      throw new BadRequestException(
+        `Tài xế ${driver.fullName ?? ''} (hạng ${licenseClass}) không đủ điều kiện điều khiển xe ${vehicle.plateNumber ?? ''}!`,
+      );
+    }
+  }
 
   private async resolveBranchStackingPolicy(
     branchId?: string | null,
@@ -510,6 +536,12 @@ export class TripsService {
         `Bằng lái của tài xế ${driver.fullName} đã hết hạn!`,
       );
     }
+    if (driver.licenseExpiry <= plannedEnd) {
+      throw new BadRequestException(
+        `Bằng lái của tài xế ${driver.fullName} hết hạn trước khi kết thúc chuyến!`,
+      );
+    }
+    this.assertDriverCanOperateVehicle(driver, vehicle);
 
     const driverOverlap = await this.prisma.driverAssignment.findFirst({
       where: {
@@ -746,7 +778,7 @@ export class TripsService {
               id: dto.driverId,
               homeBranchId: vehicle.homeBranchId,
               status: DriverStatus.AVAILABLE,
-              licenseExpiry: { gt: new Date() },
+              licenseExpiry: { gt: plannedEnd },
             },
           }),
           tx.order.findMany({
@@ -1066,6 +1098,7 @@ export class TripsService {
     if (!vehicle || !driver || fullOrders.length !== orderIds.length) {
       throw new ConflictException('Xe, tài xế hoặc đơn không còn hợp lệ để sửa kế hoạch');
     }
+    this.assertDriverCanOperateVehicle(driver, vehicle);
     // A split Trip owns a subset of the Order. Project its manifest for validation only;
     // never rewrite OrderItem.quantity or include packages assigned to another Trip.
     const packageIds = new Set(existing.stops.flatMap(stop => stop.tasks.flatMap(task => task.packageId ? [task.packageId] : [])));
@@ -1968,7 +2001,7 @@ export class TripsService {
     const effectiveWorkEndTime =
       effectiveSettings?.costPenalty.workEndTime ?? branch.workEndTime;
 
-    const candidateVehicles = (companyWide ? vehicles : vehicles.slice(0, drivers.length))
+    const candidateVehicles = vehicles
       .map((vehicle) => ({
         ...vehicle,
         planningStart: resolveVehiclePlanningStart(vehicle),
