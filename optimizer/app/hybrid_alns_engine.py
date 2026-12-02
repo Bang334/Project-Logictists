@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from .alns_engine import ALNSFleetOptimizer
 from .driver_matcher import DriverMatcher
 from .ils_engine import PackingAwareILSOptimizer
+from .search_policy import resolve_auto_convergence_thresholds, should_stop_perturbation_loop
 from .hybrid_alns.models import (
     CargoItem as HybridCargoItem,
     CostPolicy as HybridPolicy,
@@ -3704,6 +3705,16 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             # Chạy chu trình tìm kiếm ILS/ALNS khám phá & gom xe
             perturbation = 0
             iteration = 0
+            p1_convergence = (
+                None
+                if self.request.early_stop_patience
+                else resolve_auto_convergence_thresholds(
+                    order_count=len(self.orders),
+                    item_count=sum(len(order.items) for order in self.orders),
+                    time_limit_seconds=max(0.1, deadline_p1 - search_started_at),
+                )
+            )
+            p1_last_improved_at = search_started_at
             while iteration < 200 and time.perf_counter() < deadline_p1:
                 iteration += 1
                 reloc = super()._best_relocation(cur_routes, cur_unassigned, search_started_at, deadline_p1)
@@ -3716,6 +3727,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         best_unassigned = list(cur_unassigned)
                         self._ils_elite_routes_pool.append((best_key, copy.deepcopy(best_routes), list(best_unassigned)))
                         perturbation = 0
+                        p1_last_improved_at = time.perf_counter()
                     continue
 
                 elim = self._try_route_elimination(cur_routes, cur_unassigned, search_started_at, deadline_p1)
@@ -3728,6 +3740,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         best_unassigned = list(cur_unassigned)
                         self._ils_elite_routes_pool.append((best_key, copy.deepcopy(best_routes), list(best_unassigned)))
                         perturbation = 0
+                        p1_last_improved_at = time.perf_counter()
                     continue
 
                 swapped = self._try_order_swap_1_1(cur_routes, cur_unassigned, search_started_at, deadline_p1)
@@ -3740,6 +3753,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         best_unassigned = list(cur_unassigned)
                         self._ils_elite_routes_pool.append((best_key, copy.deepcopy(best_routes), list(best_unassigned)))
                         perturbation = 0
+                        p1_last_improved_at = time.perf_counter()
                     continue
 
                 reassigned = self._try_vehicle_reassignment(cur_routes, cur_unassigned, deadline_p1)
@@ -3752,12 +3766,23 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         best_unassigned = list(cur_unassigned)
                         self._ils_elite_routes_pool.append((best_key, copy.deepcopy(best_routes), list(best_unassigned)))
                         perturbation = 0
+                        p1_last_improved_at = time.perf_counter()
                     continue
 
                 assigned_count = len(self._assigned_order_ids(best_routes))
                 if assigned_count == 0 or time.perf_counter() >= deadline_p1:
                     break
                 perturbation += 1
+                if should_stop_perturbation_loop(
+                    p1_convergence,
+                    has_unassigned=bool(best_unassigned),
+                    perturbation=perturbation,
+                    order_count=len(self.orders),
+                    started_at=search_started_at,
+                    last_improved_at=p1_last_improved_at,
+                    now=time.perf_counter(),
+                ):
+                    break
                 removal_ratio = min(0.35, 0.15 + 0.05 * perturbation)
                 remove_count = min(assigned_count, max(2, round(assigned_count * removal_ratio)))
                 # This seed stream complements ALNS's route/cluster removal.
@@ -3778,6 +3803,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     best_unassigned = list(cur_unassigned)
                     self._ils_elite_routes_pool.append((best_key, copy.deepcopy(best_routes), list(best_unassigned)))
                     perturbation = 0
+                    p1_last_improved_at = time.perf_counter()
 
             reassigned = None
             if search_deadline is None or time.perf_counter() < search_deadline:

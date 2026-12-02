@@ -10,6 +10,7 @@ import math
 import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from ..search_policy import resolve_auto_convergence_thresholds
 from .greedy_insertion import solve_greedy
 from .objective import solution_key
 from .solver import HybridALNSSolver
@@ -1252,6 +1253,13 @@ class AdaptivePackingAwareSimulatedAnnealingSolver(
         positive_deltas: List[int] = []
         stagnant = 0
         iteration = 0
+        auto_convergence = resolve_auto_convergence_thresholds(
+            order_count=len(self.orders),
+            item_count=sum(len(order.items) for order in self.orders),
+            time_limit_seconds=search_duration,
+        )
+        last_best_improved_at = search_started_at
+        reheat_cycles = 0
 
         destroy_weights = {
             name: 1.0 for name in tuple(self.destroy_operators) + ("route",)
@@ -1332,9 +1340,22 @@ class AdaptivePackingAwareSimulatedAnnealingSolver(
                     )
                 )
                 stagnant = 0
+                last_best_improved_at = time.perf_counter()
+                reheat_cycles = 0
                 score = 6.0
             else:
                 stagnant += 1
+                reheat_interval = max(12, self.intensify_after // 2)
+                if stagnant % reheat_interval == 0:
+                    reheat_cycles += 1
+                    if auto_convergence is not None and not best_unassigned:
+                        now = time.perf_counter()
+                        if (
+                            reheat_cycles >= auto_convergence.min_stagnation_cycles
+                            and now - search_started_at >= auto_convergence.min_explore_seconds
+                            and now - last_best_improved_at >= auto_convergence.idle_seconds
+                        ):
+                            break
             self._update_weight(destroy_weights, destroy_name, score)
             self._update_weight(repair_weights, repair_name, score)
 
