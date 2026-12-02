@@ -71,18 +71,28 @@ function recoverUniqueCoordinates(payload) {
 }
 
 async function main() {
+  const argJobIdx = process.argv.indexOf('--job');
+  const explicitJobId = argJobIdx >= 0 ? process.argv[argJobIdx + 1] : null;
+  const outName = explicitJobId ? `deploy_${explicitJobId.slice(0, 8)}_orders.json` : 'deploy_267_orders.json';
   const outPath = path.resolve(
     __dirname,
-    '../../optimizer/benchmarks/cases/deploy_267_orders.json',
+    `../../optimizer/benchmarks/cases/${outName}`,
   );
 
   let payload;
-  let targetJobId = '541aeaff-68a6-481b-8659-2c74eb4e2faa';
+  let targetJobId = explicitJobId || '541aeaff-68a6-481b-8659-2c74eb4e2faa';
 
-  if (fs.existsSync(outPath)) {
+  if (fs.existsSync(outPath) && !explicitJobId) {
     console.log('1) Reading existing downloaded payload & fetching deployed comparison results...');
     payload = JSON.parse(fs.readFileSync(outPath, 'utf8'));
     if (payload.job_id) targetJobId = payload.job_id;
+  } else if (explicitJobId) {
+    console.log(`1) Downloading explicit job ${explicitJobId} from DB...`);
+    const job = await prisma.optimizationJob.findUnique({
+      where: { id: explicitJobId },
+      select: { id: true, requestSnapshot: true },
+    });
+    payload = job?.requestSnapshot?.optimizerPayload;
   } else {
     console.log('1) Querying latest 267-order job from DB...');
     const metaRows = await prisma.$queryRawUnsafe(`
@@ -144,9 +154,22 @@ async function main() {
   if (!Array.isArray(payload.distance_matrix_meters) || !Array.isArray(payload.duration_matrix_seconds)) {
     const coords = recoverUniqueCoordinates(payload);
     console.log(`3) Building real road matrix for ${coords.length} unique coordinates...`);
-    const mapbox = new MapboxService();
-    console.log('   Routing provider:', mapbox.routingSource);
-    const matrix = await mapbox.getRoadMatrix(coords);
+    let matrix;
+    try {
+      const mapbox = new MapboxService();
+      console.log('   Routing provider:', mapbox.routingSource);
+      matrix = await mapbox.getRoadMatrix(coords);
+    } catch (err) {
+      if (process.env.VALHALLA_URL && process.env.MAPBOX_ACCESS_TOKEN) {
+        console.log('   Valhalla unavailable, falling back to Mapbox Matrix API...');
+        delete process.env.VALHALLA_URL;
+        const mapboxFallback = new MapboxService();
+        console.log('   Routing provider:', mapboxFallback.routingSource);
+        matrix = await mapboxFallback.getRoadMatrix(coords);
+      } else {
+        throw err;
+      }
+    }
     payload.distance_matrix_meters = matrix.distancesMeters;
     payload.duration_matrix_seconds = matrix.durationsSeconds;
   }
