@@ -5299,7 +5299,9 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 if self.max_iterations < 800
                 else max(800, int(native_budget * 600))
             )
-            is_post_merge_polish = self.max_iterations == 0 and len(self.orders) >= 40
+            is_post_merge_polish = (
+                self._initial_plan_is_verified and len(self.orders) >= 40
+            )
             post_audit_reserve = (
                 min(3.2, max(1.8, native_budget * 0.28))
                 if is_post_merge_polish
@@ -5340,7 +5342,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     else (200_000 if self.diversification_mode == "economic_diverse" else 0)
                 ),
                 skip_consolidation=(
-                    self.max_iterations == 0 and self._initial_plan_is_verified
+                    self._initial_plan_is_verified
+                    and (self.max_iterations == 0 or len(self.orders) >= 80)
                 ),
             )
         if "destroy" in operator_weights:

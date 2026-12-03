@@ -1402,11 +1402,23 @@ class MultiStartFleetOptimizer:
             remaining_parallel = max(1.0, job_deadline - time.perf_counter())
             max_ceiling = job_started_at + float(self.request.max_time_seconds)
             self._solve_ceiling_deadline = max_ceiling
-            spawn_audit_grace = 12.0 if len(self.request.orders) >= 50 else 8.0
+            spawn_audit_grace = (
+                18.0
+                if len(self.request.orders) >= 150
+                else (12.0 if len(self.request.orders) >= 50 else 8.0)
+            )
             planned_pool_deadline = (
                 job_deadline
                 if adaptive_search
-                else max(job_deadline, min(max_ceiling, job_deadline + spawn_audit_grace))
+                else max(
+                    job_deadline,
+                    min(
+                        max(job_deadline, max_ceiling - 18.0)
+                        if len(self.request.orders) >= 150
+                        else max_ceiling,
+                        job_deadline + spawn_audit_grace,
+                    ),
+                )
             )
             planned_pool_remaining = max(1.0, planned_pool_deadline - time.perf_counter())
             # Reserve time inside pool_deadline for ProcessPool spawn, 3D audit grace, and IPC return
@@ -1474,9 +1486,21 @@ class MultiStartFleetOptimizer:
             if adaptive_search:
                 pool_deadline = job_deadline
             else:
-                spawn_audit_grace = 12.0 if len(self.request.orders) >= 50 else 8.0
+                spawn_audit_grace = (
+                    18.0
+                    if len(self.request.orders) >= 150
+                    else (12.0 if len(self.request.orders) >= 50 else 8.0)
+                )
                 max_ceiling = job_started_at + float(self.request.max_time_seconds)
-                pool_deadline = max(job_deadline, min(max_ceiling, job_deadline + spawn_audit_grace))
+                pool_deadline = max(
+                    job_deadline,
+                    min(
+                        max(job_deadline, max_ceiling - 18.0)
+                        if len(self.request.orders) >= 150
+                        else max_ceiling,
+                        job_deadline + spawn_audit_grace,
+                    ),
+                )
             pool_wall_deadline = (
                 time.time() + max(0.5, pool_deadline - time.perf_counter() - 0.45)
             )
@@ -2056,6 +2080,8 @@ class MultiStartFleetOptimizer:
                     )
                     valid_merges.append((pass_name, c_cand))
 
+                best_merge_cand = None
+                best_merge_plan = None
                 if valid_merges:
                     best_pass_name, best_merge_cand = min(
                         valid_merges,
@@ -2073,61 +2099,68 @@ class MultiStartFleetOptimizer:
                         cross_seed_telemetry["accepted"] = True
                         cross_seed_telemetry["winning_pass"] = best_pass_name
 
-                    if (
-                        len(self.objective_request.orders) >= 40
-                        and not self._is_cancelled()
-                    ):
-                        ceiling_dl = self._solve_ceiling_deadline or job_deadline
-                        rem_ceiling = ceiling_dl - time.perf_counter()
-                        polish_budget = min(15.0, max(0.0, rem_ceiling - 1.5))
-                        min_polish_budget = (
-                            6.0 if len(self.objective_request.orders) >= 150 else 2.5
+                if (
+                    len(self.objective_request.orders) >= 40
+                    and not self._is_cancelled()
+                ):
+                    ceiling_dl = self._solve_ceiling_deadline or job_deadline
+                    rem_ceiling = ceiling_dl - time.perf_counter()
+                    polish_cap = 20.0 if len(self.objective_request.orders) >= 100 else 15.0
+                    polish_budget = min(polish_cap, max(0.0, rem_ceiling - 1.5))
+                    min_polish_budget = (
+                        6.0 if len(self.objective_request.orders) >= 150 else 2.5
+                    )
+                    if polish_budget >= min_polish_budget:
+                        if (
+                            best_merge_cand is not None
+                            and best_merge_plan is not None
+                            and _candidate_selection_key(best_merge_cand, compare_horizons) < best_existing_key
+                        ):
+                            polish_source = best_merge_plan
+                            cur_best_key = _candidate_selection_key(best_merge_cand, compare_horizons)
+                        else:
+                            polish_source = pre_plan
+                            cur_best_key = best_existing_key
+                        distinct_polish_days = sorted({v.service_day_index for v in self.request.vehicles})
+                        merge_span = max(
+                            (
+                                max(
+                                    r.service_day_index + 1,
+                                    max(0, int(r.end_time_sec) - 1) // 86_400 + 1,
+                                )
+                                for r in polish_source.routes
+                            ),
+                            default=1,
                         )
-                        if polish_budget >= min_polish_budget:
-                            polish_source = (
-                                best_merge_plan
-                                if _candidate_selection_key(best_merge_cand, compare_horizons) < best_existing_key
-                                else pre_plan
-                            )
-                            cur_best_key = min(
-                                _candidate_selection_key(best_merge_cand, compare_horizons),
-                                best_existing_key,
-                            )
-                            distinct_polish_days = sorted({v.service_day_index for v in self.request.vehicles})
-                            merge_span = max(
-                                (
-                                    max(
-                                        r.service_day_index + 1,
-                                        max(0, int(r.end_time_sec) - 1) // 86_400 + 1,
-                                    )
-                                    for r in polish_source.routes
-                                ),
-                                default=1,
-                            )
-                            polish_request = self.request
-                            if 1 <= merge_span < len(distinct_polish_days):
-                                allowed_polish_days = set(distinct_polish_days[:merge_span])
-                                polish_slots = [
-                                    i
-                                    for i, v in enumerate(self.request.vehicles)
-                                    if v.service_day_index in allowed_polish_days
-                                ]
-                                narrowed_polish = request_with_vehicle_slots(self.request, polish_slots)
-                                if narrowed_polish is not None:
-                                    polish_request = narrowed_polish
-                            try:
+                        polish_request = self.request
+                        if 1 <= merge_span < len(distinct_polish_days):
+                            allowed_polish_days = set(distinct_polish_days[:merge_span])
+                            polish_slots = [
+                                i
+                                for i, v in enumerate(self.request.vehicles)
+                                if v.service_day_index in allowed_polish_days
+                            ]
+                            narrowed_polish = request_with_vehicle_slots(self.request, polish_slots)
+                            if narrowed_polish is not None:
+                                polish_request = narrowed_polish
+                        try:
+                            polish_stages = [("fleet_parallel", 91, polish_budget)]
+                            current_polish_source = polish_source
+                            for stage_idx, (stage_mode, stage_seed, stage_budget) in enumerate(polish_stages):
+                                if stage_budget < min_polish_budget or self._is_cancelled():
+                                    break
                                 polish_opt = PackingAwareHybridALNSOptimizer(
                                     polish_request,
                                     max_iterations=0,
-                                    time_budget_seconds=polish_budget,
-                                    random_seed=91,
-                                    initial_plan=polish_source,
+                                    time_budget_seconds=stage_budget,
+                                    random_seed=stage_seed,
+                                    initial_plan=current_polish_source,
                                     initial_plan_is_verified=True,
                                     include_benchmarks=False,
                                     should_split_orders=False,
-                                    diversification_mode="fleet_parallel",
+                                    diversification_mode=stage_mode,
                                 )
-                                polish_hard_dl = min(ceiling_dl - 0.3, time.perf_counter() + polish_budget + 0.8)
+                                polish_hard_dl = min(ceiling_dl - 0.3, time.perf_counter() + stage_budget + 0.8)
                                 polish_raw = polish_opt.solve(hard_deadline=polish_hard_dl)
                                 if polish_raw.routes and not self._is_cancelled():
                                     polish_chosen, polish_obj, _ = _collect_worker_audited_plans(
@@ -2147,10 +2180,20 @@ class MultiStartFleetOptimizer:
                                         max_weekly_driving_sec=self_max_weekly,
                                         driver_by_id=self_drv_map,
                                     ):
+                                        polish_key = (
+                                            "packing-aware-post-merge-economic-polish"
+                                            if stage_idx > 0
+                                            else "packing-aware-post-merge-polish"
+                                        )
+                                        polish_label = (
+                                            "Packing-aware Post-Merge Economic Polish"
+                                            if stage_idx > 0
+                                            else "Packing-aware Post-Merge Hybrid Polish"
+                                        )
                                         polish_cand = (
                                             SearchStrategy(
-                                                "packing-aware-post-merge-polish",
-                                                "Packing-aware Post-Merge Hybrid Polish",
+                                                polish_key,
+                                                polish_label,
                                                 DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
                                                 DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
                                             ),
@@ -2162,6 +2205,8 @@ class MultiStartFleetOptimizer:
                                         )
                                         if _candidate_selection_key(polish_cand, compare_horizons) < cur_best_key:
                                             evaluated_runs.append(polish_cand)
+                                            cur_best_key = _candidate_selection_key(polish_cand, compare_horizons)
+                                            current_polish_source = polish_chosen
                                             cross_seed_applied = True
                                             cross_seed_telemetry["accepted"] = True
                                             cross_seed_telemetry["winning_pass"] = "post_merge_polish"
@@ -2175,8 +2220,14 @@ class MultiStartFleetOptimizer:
                                             cross_seed_telemetry["delta_score"] = int(
                                                 polish_obj.selection_score_vnd
                                             ) - int(pre_score)
-                            except Exception as exc:
-                                cross_seed_telemetry["post_merge_polish_error"] = str(exc)
+                                # Stage 2: pure economic local search if spare ceiling budget remains.
+                                if stage_idx == 0 and len(self.objective_request.orders) >= 80:
+                                    rem_after_s1 = ceiling_dl - time.perf_counter()
+                                    s2_budget = min(16.0, max(0.0, rem_after_s1 - 2.0))
+                                    if s2_budget >= 8.0:
+                                        polish_stages.append(("standard", 97, s2_budget))
+                        except Exception as exc:
+                            cross_seed_telemetry["post_merge_polish_error"] = str(exc)
         self.last_cross_seed_telemetry = cross_seed_telemetry
 
         candidates, fully_served_count, diagnostics = select_ranked_candidates(

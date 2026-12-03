@@ -1385,7 +1385,12 @@ class HybridALNSSolver:
         self, routes: List[List[ScheduledStop]], remove_count: int
     ) -> Tuple[List[List[ScheduledStop]], List[str]]:
         savings = []
-        for vehicle_index, route in enumerate(routes):
+        active_indices = [idx for idx, route in enumerate(routes) if route]
+        if len(self.orders) > 120 and len(active_indices) > 16:
+            sample_size = min(len(active_indices), max(16, remove_count * 3))
+            active_indices = self.rng.sample(active_indices, sample_size)
+        for vehicle_index in active_indices:
+            route = routes[vehicle_index]
             current_cost = self._route_cost(vehicle_index, route)
             order_ids = {
                 stop.order_id for stop in route if stop.stop_type == "PICKUP" and stop.order_id
@@ -1394,7 +1399,12 @@ class HybridALNSSolver:
                 reduced = [stop for stop in route if stop.order_id != order_id]
                 savings.append((current_cost - self._route_cost(vehicle_index, reduced), order_id))
         savings.sort(reverse=True)
-        removed = [order_id for _, order_id in savings[:remove_count]]
+        removed: List[str] = []
+        remaining_savings = list(savings)
+        while remaining_savings and len(removed) < remove_count:
+            pick_idx = int(len(remaining_savings) * (self.rng.random() ** 4))
+            _, chosen_id = remaining_savings.pop(min(pick_idx, len(remaining_savings) - 1))
+            removed.append(chosen_id)
         return self._remove_orders(routes, set(removed)), removed
 
     def _relatedness(self, first_id: str, second_id: str) -> float:
@@ -3953,7 +3963,12 @@ class HybridALNSSolver:
         used_diversified_start = False
         should_skip_heavy_starts = bool(
             self.initial_solution is not None
-            and (self.time_limit_sec <= 4.0 or refine_warm_start or self.max_iterations == 0)
+            and (
+                self.time_limit_sec <= 4.0
+                or refine_warm_start
+                or self.max_iterations == 0
+                or (self.has_verified_plan and len(self.orders) >= 80)
+            )
             and not current_unassigned
         )
         if (
