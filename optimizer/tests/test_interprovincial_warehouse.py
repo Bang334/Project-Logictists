@@ -1649,3 +1649,48 @@ def test_mixed_day_and_overnight_drivers_assign_long_haul_only_to_overnight() ->
     assert or_resp.status == "SUCCESS"
     or_long = next(r for r in or_resp.routes if any(s.order_id == "O-LONG" for s in r.stops))
     assert or_long.driver_id == "D-NIGHT"
+
+
+def test_fixed_night_rest_window_22_to_06_prevents_midnight_driving():
+    from app.interprovincial import DriverRestState, simulate_driving_leg
+
+    policy = DrivingRestPolicy(
+        max_continuous_driving_sec=4 * 3600,
+        short_rest_duration_sec=15 * 60,
+        max_daily_driving_sec=10 * 3600,
+        daily_rest_duration_sec=8 * 3600,
+        night_rest_window_start_sec=22 * 3600,
+        night_rest_window_end_sec=6 * 3600,
+    )
+
+    # Case 1: Driver starts at 20:00 for a 5h drive -> sleeps 22:00-06:00, finishes at 09:00
+    arrival, rest_sec, breaks, state, err = simulate_driving_leg(
+        depart_sec=20 * 3600,
+        transit_sec=5 * 3600,
+        state=DriverRestState(),
+        rest_policy=policy,
+        leg_after_sequence=0,
+    )
+    assert err is None
+    assert rest_sec == 8 * 3600
+    assert arrival == 33 * 3600  # Next day 09:00
+    assert len(breaks) == 1
+    assert breaks[0].reason == "DAILY_LIMIT"
+    assert breaks[0].start_time_sec == 22 * 3600
+    assert breaks[0].end_time_sec == 30 * 3600  # Next day 06:00
+    assert state.daily_driving_sec == 3 * 3600
+
+    # Case 2: Driver hits 10h daily limit at 15:55 with 45m left -> rests through 06:00 (no 23:55-00:40 drive)
+    arrival2, _, breaks2, _, err2 = simulate_driving_leg(
+        depart_sec=15 * 3600 + 55 * 60,
+        transit_sec=45 * 60,
+        state=DriverRestState(daily_driving_sec=10 * 3600, continuous_driving_sec=2 * 3600),
+        rest_policy=policy,
+        leg_after_sequence=1,
+    )
+    assert err2 is None
+    assert len(breaks2) == 1
+    assert breaks2[0].start_time_sec == 15 * 3600 + 55 * 60
+    assert breaks2[0].end_time_sec == 30 * 3600  # Next day 06:00
+    assert arrival2 == 30 * 3600 + 45 * 60  # Next day 06:45
+

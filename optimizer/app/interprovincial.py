@@ -694,6 +694,39 @@ def estimate_driving_rest_lower_bound_sec(transit_sec: float, rest_policy: Any) 
     return daily_breaks * daily_rest + short_breaks * short_rest
 
 
+def _night_rest_window_bounds(rest_policy: Any) -> Optional[Tuple[int, int]]:
+    start_tod = getattr(rest_policy, "night_rest_window_start_sec", None)
+    end_tod = getattr(rest_policy, "night_rest_window_end_sec", None)
+    if start_tod is None or end_tod is None:
+        return None
+    start_i = int(start_tod) % 86400
+    end_i = int(end_tod) % 86400
+    if start_i == end_i:
+        return None
+    return start_i, end_i
+
+
+def _night_window_wake_or_until(
+    t_sec: int,
+    start_tod: int,
+    end_tod: int,
+) -> Tuple[Optional[int], int]:
+    """Return (wake_time_sec if inside night window else None, sec_until_next_window)."""
+    day_start = (t_sec // 86400) * 86400
+    tod = t_sec % 86400
+    if start_tod > end_tod:
+        if tod >= start_tod:
+            return day_start + 86400 + end_tod, 0
+        if tod < end_tod:
+            return day_start + end_tod, 0
+        return None, (day_start + start_tod) - t_sec
+    if start_tod <= tod < end_tod:
+        return day_start + end_tod, 0
+    if tod < start_tod:
+        return None, (day_start + start_tod) - t_sec
+    return None, (day_start + 86400 + start_tod) - t_sec
+
+
 def simulate_driving_leg(
     depart_sec: float,
     transit_sec: float,
@@ -735,28 +768,59 @@ def simulate_driving_leg(
     short_rest = int(rest_policy.short_rest_duration_sec)
     max_daily = int(rest_policy.max_daily_driving_sec)
     daily_rest = int(rest_policy.daily_rest_duration_sec)
+    night_bounds = _night_rest_window_bounds(rest_policy)
 
     current_t = int(round(depart_sec))
     remaining = drive_sec
     total_rest_sec = 0
     breaks: List[RestBreakRecord] = []
 
-    while remaining > 0:
-        if new_state.daily_driving_sec >= max_daily:
-            if daily_rest > 0:
-                breaks.append(
-                    RestBreakRecord(
-                        leg_after_sequence=leg_after_sequence,
-                        reason="DAILY_LIMIT",
-                        start_time_sec=current_t,
-                        end_time_sec=current_t + daily_rest,
-                        duration_sec=daily_rest,
-                    )
+    def _take_daily_rest(at_sec: int) -> int:
+        nonlocal total_rest_sec
+        wake_now = (
+            _night_window_wake_or_until(at_sec, night_bounds[0], night_bounds[1])[0]
+            if night_bounds is not None
+            else None
+        )
+        if wake_now is not None:
+            rest_end = wake_now
+        else:
+            rest_end = at_sec + daily_rest
+            if night_bounds is not None and rest_end > at_sec:
+                wake_after = _night_window_wake_or_until(
+                    rest_end, night_bounds[0], night_bounds[1]
+                )[0]
+                if wake_after is not None:
+                    rest_end = wake_after
+        if rest_end > at_sec:
+            breaks.append(
+                RestBreakRecord(
+                    leg_after_sequence=leg_after_sequence,
+                    reason="DAILY_LIMIT",
+                    start_time_sec=at_sec,
+                    end_time_sec=rest_end,
+                    duration_sec=rest_end - at_sec,
                 )
-                current_t += daily_rest
-                total_rest_sec += daily_rest
-            new_state.daily_driving_sec = 0
-            new_state.continuous_driving_sec = 0
+            )
+            total_rest_sec += rest_end - at_sec
+        new_state.daily_driving_sec = 0
+        new_state.continuous_driving_sec = 0
+        return rest_end
+
+    while remaining > 0:
+        if night_bounds is not None:
+            wake_now, until_night = _night_window_wake_or_until(
+                current_t, night_bounds[0], night_bounds[1]
+            )
+            if wake_now is not None:
+                current_t = _take_daily_rest(current_t)
+                continue
+        else:
+            until_night = remaining
+
+        if new_state.daily_driving_sec >= max_daily:
+            current_t = _take_daily_rest(current_t)
+            continue
 
         if new_state.continuous_driving_sec >= max_cont:
             if short_rest > 0:
@@ -772,10 +836,11 @@ def simulate_driving_leg(
                 current_t += short_rest
                 total_rest_sec += short_rest
             new_state.continuous_driving_sec = 0
+            continue
 
         avail_cont = max_cont - new_state.continuous_driving_sec
         avail_daily = max_daily - new_state.daily_driving_sec
-        step = min(remaining, avail_cont, avail_daily)
+        step = min(remaining, avail_cont, avail_daily, until_night)
         if step <= 0:
             break
         current_t += step
@@ -785,21 +850,16 @@ def simulate_driving_leg(
         new_state.total_driving_sec += step
 
         if remaining > 0:
-            if new_state.daily_driving_sec >= max_daily:
-                if daily_rest > 0:
-                    breaks.append(
-                        RestBreakRecord(
-                            leg_after_sequence=leg_after_sequence,
-                            reason="DAILY_LIMIT",
-                            start_time_sec=current_t,
-                            end_time_sec=current_t + daily_rest,
-                            duration_sec=daily_rest,
-                        )
-                    )
-                    current_t += daily_rest
-                    total_rest_sec += daily_rest
-                new_state.daily_driving_sec = 0
-                new_state.continuous_driving_sec = 0
+            if (
+                night_bounds is not None
+                and _night_window_wake_or_until(
+                    current_t, night_bounds[0], night_bounds[1]
+                )[0]
+                is not None
+            ):
+                current_t = _take_daily_rest(current_t)
+            elif new_state.daily_driving_sec >= max_daily:
+                current_t = _take_daily_rest(current_t)
             elif new_state.continuous_driving_sec >= max_cont:
                 if short_rest > 0:
                     breaks.append(

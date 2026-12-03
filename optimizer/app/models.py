@@ -148,6 +148,8 @@ class DrivingRestPolicy(StrictContractModel):
     min_inter_trip_rest_sec: int = Field(default=0, ge=0)
     overnight_allowance_vnd: int = Field(default=0, ge=0)
     rest_allowance_during_service: bool = True
+    night_rest_window_start_sec: Optional[int] = Field(default=None, ge=0, lt=86400)
+    night_rest_window_end_sec: Optional[int] = Field(default=None, ge=0, lt=86400)
 
     @model_validator(mode="after")
     def validate_rest_limits(self):
@@ -158,6 +160,19 @@ class DrivingRestPolicy(StrictContractModel):
             and self.max_weekly_driving_sec < self.max_daily_driving_sec
         ):
             raise ValueError("max_weekly_driving_sec must be >= max_daily_driving_sec")
+        if (self.night_rest_window_start_sec is None) != (
+            self.night_rest_window_end_sec is None
+        ):
+            raise ValueError(
+                "night_rest_window_start_sec and night_rest_window_end_sec must both be set or omitted"
+            )
+        if (
+            self.night_rest_window_start_sec is not None
+            and self.night_rest_window_start_sec == self.night_rest_window_end_sec
+        ):
+            raise ValueError(
+                "night_rest_window_start_sec must differ from night_rest_window_end_sec"
+            )
         return self
 
 

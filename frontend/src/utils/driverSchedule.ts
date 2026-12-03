@@ -178,17 +178,29 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
         totalWaitSec += preWait;
         pos = bStart;
       }
-      const isOvernight = br.reason === 'DAILY_LIMIT';
+      const isDailyRest = br.reason === 'DAILY_LIMIT';
       const breakSec = bEnd - bStart;
+      const startTod = ((bStart % 86400) + 86400) % 86400;
+      const endTod = ((bEnd % 86400) + 86400) % 86400;
+      const crossesMidnight = Math.floor(bStart / 86400) !== Math.floor(bEnd / 86400);
+      const isNightRest =
+        isDailyRest &&
+        (crossesMidnight || startTod >= 20 * 3600 || endTod <= 8 * 3600);
       items.push(makeTimedItem({
         id: `${params.legIdPrefix}-rest-${brIdx}`,
         type: 'REST',
         startTimeSec: bStart,
         endTimeSec: bEnd,
-        title: isOvernight ? 'Nghỉ qua đêm bắt buộc' : 'Nghỉ giữa chặng (lái liên tục)',
-        notes: isOvernight
-          ? 'Nghỉ qua đêm bắt buộc theo giới hạn lái xe trong ngày'
-          : 'Nghỉ bắt buộc giữa ca lái liên tục',
+        title: isNightRest
+          ? 'Nghỉ qua đêm bắt buộc'
+          : isDailyRest
+            ? 'Nghỉ hết hạn mức lái ngày'
+            : 'Nghỉ giữa chặng (lái liên tục)',
+        notes: isNightRest
+          ? 'Nghỉ qua đêm cố định (22:00–06:00) / đủ giới hạn lái ngày'
+          : isDailyRest
+            ? 'Nghỉ dài bắt buộc theo giới hạn lái xe tối đa trong ngày'
+            : 'Nghỉ bắt buộc giữa ca lái liên tục',
       }));
       totalRestSec += breakSec;
       pos = bEnd;

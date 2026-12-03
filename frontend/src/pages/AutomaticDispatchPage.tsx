@@ -1974,7 +1974,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                       });
                     }
                     const isStopActive = isThisRouteActive && item.stopIndex !== undefined && activeStepIndex === item.stopIndex + 1;
-                    const isLongRest = item.type === 'REST' || (item.type === 'WAIT' && item.durationMinutes >= 120);
+                    const isLongRest = item.type === 'REST' && item.durationMinutes >= 120;
+                    const isLongWait = item.type === 'WAIT' && item.durationMinutes >= 120;
                     timelineItems.push({
                       key: item.id,
                       label: (
@@ -2031,7 +2032,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                             borderRadius: 6,
                             border: isStopActive
                               ? '1.5px solid #2563eb'
-                              : isLongRest
+                              : isLongRest || isLongWait
                                 ? '1px solid #fcd34d'
                                 : '1px solid #e2e8f0',
                             backgroundColor: isStopActive
@@ -2052,6 +2053,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                               {isLongRest && (
                                 <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
                                   Nghỉ dài / qua đêm
+                                </Tag>
+                              )}
+                              {isLongWait && (
+                                <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>
+                                  Chờ khung giờ
                                 </Tag>
                               )}
                               {item.orderNumber && (

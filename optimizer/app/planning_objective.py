@@ -85,9 +85,9 @@ def _calendar_salary_vnd(
             / request.policy.monthly_working_minutes
         )
 
-    # Never make a plan look cheaper merely because its resource snapshot is
-    # incomplete. Active route salary is the conservative lower bound.
-    return max(active_salary_vnd, salary_vnd)
+    # When daily resource slots are present, calendar payroll is fixed by the
+    # schedule span (independent of how many route-minutes a plan consumes).
+    return salary_vnd
 
 
 def calendar_salary_for_span(request: FleetOptimizationRequest, planning_span_days: int) -> int:
@@ -343,8 +343,7 @@ def apply_planning_objective(
     operational_late_penalty_vnd = _operational_late_penalty_vnd(request, plan)
     selection_score_vnd = (
         plan.total_cost_vnd
-        - active_salary_vnd
-        + calendar_salary_vnd
+        + idle_salary_vnd
         + operational_late_penalty_vnd
     )
     grouping = compute_grouping_metrics(request, plan)

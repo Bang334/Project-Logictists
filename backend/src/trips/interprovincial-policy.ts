@@ -52,6 +52,8 @@ export interface DrivingRestPolicyPayload {
   min_inter_trip_rest_sec: number;
   overnight_allowance_vnd: number;
   rest_allowance_during_service: boolean;
+  night_rest_window_start_sec?: number | null;
+  night_rest_window_end_sec?: number | null;
 }
 
 export interface WorkPolicyRow {
@@ -83,6 +85,8 @@ export const DEFAULT_VN_2024_DRIVING_REST_POLICY: DrivingRestPolicyPayload = {
   min_inter_trip_rest_sec: 0,
   overnight_allowance_vnd: 0,
   rest_allowance_during_service: true,
+  night_rest_window_start_sec: 22 * 3600,
+  night_rest_window_end_sec: 6 * 3600,
 };
 
 const CLOCK_REGEX = /^(\d{2}):(\d{2})$/;
@@ -269,6 +273,28 @@ export function parseWorkPolicyToDrivingRest(
     'boolean'
       ? Boolean(raw.restAllowanceDuringService ?? raw.rest_allowance_during_service)
       : true;
+  const rawNightStart =
+    raw.nightRestWindowStartSec ?? raw.night_rest_window_start_sec;
+  const rawNightEnd =
+    raw.nightRestWindowEndSec ?? raw.night_rest_window_end_sec;
+  const disableNightWindow =
+    rawNightStart === null && rawNightEnd === null;
+  const nightWindowStart = disableNightWindow
+    ? null
+    : typeof rawNightStart === 'number' &&
+        Number.isInteger(rawNightStart) &&
+        rawNightStart >= 0 &&
+        rawNightStart < 86_400
+      ? rawNightStart
+      : 22 * 3600;
+  const nightWindowEnd = disableNightWindow
+    ? null
+    : typeof rawNightEnd === 'number' &&
+        Number.isInteger(rawNightEnd) &&
+        rawNightEnd >= 0 &&
+        rawNightEnd < 86_400
+      ? rawNightEnd
+      : 6 * 3600;
 
   if (maxDaily < maxContinuous) {
     throw new BadRequestException(
@@ -294,6 +320,8 @@ export function parseWorkPolicyToDrivingRest(
     min_inter_trip_rest_sec: minInterTripRest,
     overnight_allowance_vnd: overnightAllowance,
     rest_allowance_during_service: restDuringService,
+    night_rest_window_start_sec: nightWindowStart,
+    night_rest_window_end_sec: nightWindowEnd,
   };
 }
 

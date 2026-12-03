@@ -427,16 +427,6 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
             : null,
       }),
     },
-    {
-      key: 'late-delivery',
-      category: '⏱️ Phạt giao trễ dự kiến',
-      getCell: (col) => ({
-        amount:
-          col.hasData && col.costBreakdown
-            ? col.costBreakdown.lateDeliveryPenaltyVnd
-            : null,
-      }),
-    },
     ...([
       ['overnight_allowance_vnd', 'Phụ cấp qua đêm'],
       ['weight_balance_penalty_vnd', 'Phạt lệch tải'],
