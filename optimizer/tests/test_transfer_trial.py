@@ -1,0 +1,129 @@
+from time import perf_counter
+
+from app.alns_engine import ALNSFleetOptimizer
+from app.driver_matcher import DriverMatcher
+from app.models import (
+    CargoItem,
+    CostPolicy,
+    DriverOption,
+    FleetOptimizationRequest,
+    FleetOptimizationResponse,
+    FleetVehicle,
+    LocationPoint,
+    OrderPair,
+    WarehouseOperatingWindow,
+)
+from app.planning_objective import apply_planning_objective
+from app.transfer_trial import (
+    TrialWarehouse,
+    TransferMove,
+    _stop_for,
+    evaluate_transfer,
+    search_transfers,
+)
+
+
+def _case(receiver_starts_at_hub=True):
+    origin = LocationPoint(id="origin", name="Origin", latitude=10, longitude=106)
+    hub = LocationPoint(
+        id="hub", name="Hub", latitude=10, longitude=107,
+        operating_windows=[WarehouseOperatingWindow(start_sec=0, end_sec=86400)],
+    )
+    customer = LocationPoint(id="customer", name="Customer", latitude=10, longitude=108)
+    orders = [
+        OrderPair(
+            id=oid, order_number=oid, pickup_location=start, delivery_location=customer,
+            service_time_sec=120,
+            items=[CargoItem(
+                id=f"item-{oid}", order_id=oid, length_cm=100, width_cm=100,
+                height_cm=100, weight_kg=100,
+            )],
+        )
+        for oid, start in [("A", origin), ("B", hub)]
+    ]
+    vehicles = [
+        FleetVehicle(
+            id=f"V{day}", plate_number=f"V{day}", depot=depot, service_day_index=day,
+            available_start_sec=day * 86400, available_end_sec=(day + 1) * 86400,
+            length_cm=500, width_cm=220, height_cm=250, payload_limit_kg=1000,
+            fuel_consumption_liters_per_100_km=10, fixed_operating_cost_vnd=0,
+        )
+        for day, depot in enumerate((origin, hub if receiver_starts_at_hub else origin))
+    ]
+    drivers = [
+        DriverOption(
+            id=f"D{day}", full_name=f"D{day}", service_day_index=day,
+            fixed_salary_monthly_vnd=0, trip_base_pay_vnd=0, per_km_pay_vnd=0,
+        )
+        for day in range(2)
+    ]
+    km = [0, 5 if receiver_starts_at_hub else 0, 0, 50, 5, 50]
+    request = FleetOptimizationRequest(
+        job_id="trial", vehicles=vehicles, drivers=drivers, orders=orders,
+        policy=CostPolicy(fuel_price_per_liter_vnd=22000, monthly_working_minutes=10000),
+        distance_matrix_meters=[[abs(a - b) * 1000 for b in km] for a in km],
+        duration_matrix_seconds=[[abs(a - b) * 60 for b in km] for a in km],
+    )
+    engine = ALNSFleetOptimizer(request, should_split_orders=False)
+    routes = [
+        engine.audit_pool_route_stub(i, [_stop_for(o, "PICKUP"), _stop_for(o, "DELIVERY")])
+        for i, o in enumerate(orders)
+    ]
+    assert all(routes)
+    DriverMatcher(request).assign_drivers_to_routes(routes)
+    base = FleetOptimizationResponse(
+        job_id=request.job_id, status="SUCCESS", routes=routes,
+        total_cost_vnd=sum(route.cost.total_cost_vnd for route in routes),
+    )
+    apply_planning_objective(request, base)
+    warehouse = TrialWarehouse(
+        location=hub, unload_seconds=60, load_seconds=60, processing_seconds=300,
+        max_dwell_seconds=2 * 86400, fee_per_order_vnd=1500, curfews=(),
+    )
+    return request, base, warehouse
+
+
+def test_transfer_finds_cheaper_two_day_schedule_and_counts_only_customer_delivery():
+    request, base, warehouse = _case()
+    baseline = base.model_dump()
+
+    transfer, outcomes = search_transfers(request, base, [warehouse], perf_counter() + 3, 5)
+
+    assert transfer is not None, outcomes
+    assert transfer.plan.total_cost_vnd < base.total_cost_vnd
+    assert transfer.plan.total_cost_vnd == sum(route.cost.total_cost_vnd for route in transfer.plan.routes)
+    assert transfer.plan.planning_objective.extra_order_trips == 0
+    assert transfer.plan.planning_objective.delivery_visit_count == 2
+    assert transfer.transfer_fee_vnd == 1500
+    assert len(transfer.handoffs) == 1
+    handoff = transfer.handoffs[0]
+    assert handoff.package_ids == ("item-A",)
+    assert handoff.received_sec < handoff.ready_sec <= handoff.outbound_pickup_sec
+    assert handoff.received_sec < 86400 <= handoff.outbound_pickup_sec
+    assert base.model_dump() == baseline
+
+
+def test_transfer_can_pick_up_at_warehouse_already_on_outbound_route():
+    request, base, warehouse = _case(receiver_starts_at_hub=False)
+
+    transfer, outcomes = search_transfers(request, base, [warehouse], perf_counter() + 3, 5)
+
+    assert transfer is not None, outcomes
+    handoff = transfer.handoffs[0]
+    outbound = transfer.plan.routes[1]
+    assert outbound.depot.id == "origin"
+    assert outbound.stops[0].order_id == "B"
+    assert outbound.stops[1].allocation_id == handoff.outbound_allocation_id
+    assert outbound.stops[1].current_weight_kg == 200
+
+
+def test_transfer_keeps_control_if_storage_expires_or_transfer_is_more_expensive():
+    request, base, warehouse = _case()
+    for updates, expected in [
+        ({"max_dwell_seconds": 600}, "handoff_window"),
+        ({"fee_per_order_vnd": 5_000_000}, "no_improvement"),
+    ]:
+        move = TransferMove(0, 1, warehouse.model_copy(update=updates), ("A",))
+        result, reason = evaluate_transfer(request, base, move, perf_counter() + 3)
+        assert result is None
+        assert reason == expected

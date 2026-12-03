@@ -1,6 +1,6 @@
 import { App } from 'antd';
 import { AxiosHeaders } from 'axios';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { mapboxApi, tripsApi } from '../api/client';
 import AutomaticDispatchPage from '../pages/AutomaticDispatchPage';
@@ -11,16 +11,36 @@ vi.mock('../api/client', async (importOriginal) => {
   return {
     ...original,
     branchesApi: { ...original.branchesApi, getAll: vi.fn().mockResolvedValue({ data: [] }) },
+    ordersApi: { ...original.ordersApi, getAvailableForDispatch: vi.fn().mockResolvedValue({ data: [] }) },
+    vehiclesApi: { ...original.vehiclesApi, getAvailable: vi.fn().mockResolvedValue({ data: [] }) },
+    driversApi: { ...original.driversApi, getAvailable: vi.fn().mockResolvedValue({ data: [] }) },
+    zonesApi: { ...original.zonesApi, list: vi.fn().mockResolvedValue({ data: [] }) },
+    settingsApi: { ...original.settingsApi, getEffective: vi.fn().mockResolvedValue({ data: null }) },
     mapboxApi: { ...original.mapboxApi, getDrivingRouteThrough: vi.fn() },
-    tripsApi: { ...original.tripsApi, getDemoCases: vi.fn().mockResolvedValue({ data: [] }), runDemoOptimization: vi.fn() },
+    tripsApi: {
+      ...original.tripsApi,
+      getDemoCases: vi.fn().mockResolvedValue({ data: [] }),
+      getLatestAutomaticOptimizationJob: vi.fn().mockResolvedValue({ data: null }),
+      runDemoOptimization: vi.fn(),
+    },
   };
 });
 vi.mock('../api/realtime', () => ({ getRealtimeSocket: () => null }));
-vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ can: () => true }) }));
+const authScope = vi.hoisted(() => ({ branchId: undefined as string | undefined, companyScope: false }));
+vi.mock('../context/AuthContext', () => ({ useAuth: () => ({
+  branchId: authScope.branchId, user: authScope.companyScope ? { companyScope: true } : undefined,
+  can: () => true,
+}) }));
 vi.mock('../components/FloorPackingVisualizer', () => ({ default: () => null }));
 vi.mock('../components/BenchmarkCostComparisonCard', () => ({ BenchmarkCostComparisonCard: () => null }));
+vi.mock('../components/DeliveryAppointments', () => ({ DispatcherDeliveryPlanning: () => null }));
 vi.mock('../components/DemoScenarioControlCard', () => ({
-  DemoScenarioControlCard: ({ onRunDemo }: { onRunDemo: () => void }) => <button onClick={onRunDemo}>Chạy tối ưu Demo</button>,
+  DemoScenarioControlCard: ({ onRunDemo, onSelectCaseId }: { onRunDemo: () => void; onSelectCaseId: (id: string) => void }) => (
+    <>
+      <button onClick={() => onSelectCaseId('transfer_workshop_60')}>Chọn demo trung chuyển</button>
+      <button onClick={onRunDemo}>Chạy tối ưu Demo</button>
+    </>
+  ),
 }));
 vi.mock('../components/MapboxMap', () => ({
   MAP_ROUTE_COLORS: ['#1677ff'],
@@ -42,7 +62,29 @@ beforeAll(() => {
   }) });
   Element.prototype.scrollIntoView = vi.fn();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  authScope.branchId = undefined;
+  authScope.companyScope = false;
+});
+
+it.each([
+  ['toàn công ty', undefined],
+  ['một chi nhánh', 'ee01ca9a-24a1-4106-8c35-3383adb2e415'],
+])('gửi đúng phạm vi cấu hình khi chạy demo trung chuyển ở %s', async (_label, branchId) => {
+  authScope.branchId = branchId;
+  authScope.companyScope = true;
+  vi.mocked(tripsApi.runDemoOptimization).mockClear().mockRejectedValueOnce(new Error('Kết thúc mô phỏng request'));
+
+  render(<App><AutomaticDispatchPage /></App>);
+  fireEvent.click(screen.getByText(/Thử nghiệm Demo Kịch bản mẫu/));
+  fireEvent.click(screen.getByText('Chọn demo trung chuyển'));
+  await act(async () => { fireEvent.click(screen.getByText('Chạy tối ưu Demo')); });
+
+  const request = vi.mocked(tripsApi.runDemoOptimization).mock.calls[0]?.[0];
+  expect(request?.caseId).toBe('transfer_workshop_60');
+  expect(request?.branchId).toBe(branchId);
+}, 25_000);
 
 it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc đổi phương án', async () => {
   const hybridRoute: OptimizedRouteUI = {
@@ -101,6 +143,11 @@ it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc
   fireEvent.click(screen.getByText(/Thử nghiệm Demo Kịch bản mẫu/));
   await act(async () => { fireEvent.click(screen.getByText('Chạy tối ưu Demo')); });
   expect(screen.getAllByText(/HYBRID-01/).length).toBeGreaterThan(0);
+  const comparison = screen.getByRole('region', { name: 'So sánh phương án điều phối' });
+  fireEvent.click(within(comparison).getByRole('button', { name: /Tổng quan lịch tài xế/ }));
+  expect(screen.getByText('Tổng quan lịch tài xế · Phương án #1')).toBeInTheDocument();
+  expect(within(screen.getByLabelText('Sơ đồ lịch theo tài xế')).getByText('HYBRID-01')).toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText('Close', { selector: 'button' }));
   expect(screen.getByText('Mô phỏng xe').closest('button')).toBeDisabled();
   fireEvent.click(screen.getByText('Xem trên bản đồ ↑'));
   fireEvent.click(screen.getByText('Mô phỏng xe'));
@@ -111,6 +158,12 @@ it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc
 
   await act(async () => { fireEvent.click(screen.getByLabelText('So sánh Chuyến đơn lẻ')); });
   expect(screen.getAllByText(/DIRECT-02/).length).toBeGreaterThan(0);
+  fireEvent.click(within(comparison).getByRole('button', { name: /Tổng quan lịch tài xế/ }));
+  expect(screen.getByText('Tổng quan lịch tài xế · Chuyến đơn lẻ')).toBeInTheDocument();
+  const directOverview = within(screen.getByLabelText('Sơ đồ lịch theo tài xế'));
+  expect(directOverview.getByText('DIRECT-02')).toBeInTheDocument();
+  expect(directOverview.queryByText('HYBRID-01')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText('Close', { selector: 'button' }));
   expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveTextContent('DIRECT-02 đang xem');
   expect(screen.getByText('Không tải được tuyến đường từ Mapbox.')).toBeInTheDocument();
   expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveAttribute('data-coordinates', '[]');

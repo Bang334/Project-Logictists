@@ -25,6 +25,7 @@ export interface DriverScheduleItem {
   weightKg?: number;
   stopSequence?: number;
   stopIndex?: number;
+  legIndex?: number;
   notes?: string;
 }
 
@@ -103,6 +104,7 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
   const routeStartSec = Math.round(route.start_time_sec);
   const routeEndSec = Math.max(routeStartSec, Math.round(route.end_time_sec));
   const depotName = route.depot?.name || 'Chi nhánh / Kho xuất phát';
+  const endLocationName = route.end_location?.name || depotName;
 
   items.push(makeTimedItem({
     id: 'depot-start',
@@ -155,6 +157,7 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
         items.push(makeTimedItem({
           id: `${params.legIdPrefix}-travel-${brIdx}`,
           type: 'TRAVEL',
+          legIndex: params.legIndex,
           startTimeSec: pos,
           endTimeSec: pos + driveChunk,
           title: params.travelTitle,
@@ -211,6 +214,7 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
       items.push(makeTimedItem({
         id: `${params.legIdPrefix}-travel-tail`,
         type: 'TRAVEL',
+        legIndex: params.legIndex,
         startTimeSec: pos,
         endTimeSec: pos + tailTravel,
         title: params.travelTitle,
@@ -256,6 +260,7 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
       items.push(makeTimedItem({
         id: `transit-${stop.sequence}-${stop.location_id}`,
         type: 'TRANSIT',
+        legIndex: stopIndex,
         startTimeSec: cursorSec,
         endTimeSec: arrivalSec,
         title: `Di chuyển / chờ đến Điểm #${stop.sequence}`,
@@ -301,7 +306,7 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
         toSec: routeEndSec,
         travelLimitSec: Math.min(returnGapSec, Math.round(route.return_travel_time_sec)),
         travelTitle: 'Di chuyển về bến kết thúc tuyến',
-        travelNotes: `${previousLocationName} → ${depotName}`,
+        travelNotes: `${previousLocationName} → ${endLocationName}`,
         waitTitle: 'Chờ trước khi kết thúc tuyến',
         waitNotes: 'Thời gian chờ do lịch tối ưu; vị trí chờ chưa được xác định',
       });
@@ -309,10 +314,11 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
       items.push(makeTimedItem({
         id: 'transit-depot-end',
         type: 'TRANSIT',
+        legIndex: route.stops.length,
         startTimeSec: cursorSec,
         endTimeSec: routeEndSec,
         title: 'Di chuyển / chờ về bến',
-        notes: `${previousLocationName} → ${depotName} · Kết quả cũ chưa tách thời gian chạy và chờ`,
+        notes: `${previousLocationName} → ${endLocationName} · Kết quả cũ chưa tách thời gian chạy và chờ`,
       }));
       hasUnclassifiedTransit = true;
     }
@@ -323,7 +329,7 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
     type: 'DEPOT_END',
     startTimeSec: routeEndSec,
     endTimeSec: routeEndSec,
-    title: `Về bến: ${depotName}`,
+    title: `Về bến: ${endLocationName}`,
     notes: 'Mốc kết thúc theo lịch do bộ tối ưu trả về',
   }));
 

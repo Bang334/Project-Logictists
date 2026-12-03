@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { flushSync } from 'react-dom';
 import axios from 'axios';
 import { DispatcherDeliveryPlanning } from '../components/DeliveryAppointments';
+import { DriverScheduleOverview } from '../components/DriverScheduleOverview';
 import {
   Alert,
   Button,
@@ -452,7 +453,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           if (ACTIVE_OPTIMIZATION_STATUSES.has(response.data.status)) {
             timer = window.setTimeout(poll, 1500);
           } else {
-            if (response.data.status === 'SUCCEEDED' && !isAutoDispatchJobDismissed(selectedBranchId, response.data.createdAt)) {
+            if (response.data.status === 'SUCCEEDED' && response.data.result
+              && !isAutoDispatchJobDismissed(selectedBranchId, response.data.createdAt)) {
               message.success('Phương án tối ưu đã sẵn sàng để kiểm tra');
             } else if (response.data.error?.message) {
               message.error(response.data.error.message);
@@ -685,9 +687,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
       setEnableSim(false);
 
       const payload: RunDemoOptimizationPayloadUI = {
-        ...(selectedBranchId ? { branchId: selectedBranchId } : {}),
+        ...(selectedBranchId && !companyWide ? { branchId: selectedBranchId } : {}),
         caseId: isCustomDemoUpload ? undefined : selectedDemoCaseId,
-        customRequest: isCustomDemoUpload ? customDemoJson : selectedDemo?.request,
+        customRequest: isCustomDemoUpload ? customDemoJson
+          : selectedDemo?.useServerCatalog ? undefined : selectedDemo?.request,
       };
 
       const res = await tripsApi.runDemoOptimization(payload);
@@ -2807,6 +2810,16 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     );
   };
 
+  const hasCandidateComparison = Boolean(optimization && (optimization.candidates.length > 0 || directCandidate));
+  const driverScheduleOverview = result && !starting && !loadingCandidate && result.routes.length > 0 && (
+    <DriverScheduleOverview
+      key={`${optimization?.id}:${selectedCandidateNumber}`}
+      routes={result.routes}
+      planningEpochIso={optimization?.planningEpochIso}
+      planLabel={showingDirect ? 'Chuyến đơn lẻ' : `Phương án #${displayedCandidateNumber}`}
+    />
+  );
+
   return (
     <main className="dispatch-page" aria-labelledby="automatic-dispatch-title">
       {/* Mode Switcher: Vận hành thực tế vs Demo Kịch bản mẫu */}
@@ -2859,6 +2872,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           running={runningDemo}
           onRunDemo={startDemoOptimization}
           onClearDemo={clearDemoOptimization}
+          transferComparison={!isCustomDemoUpload && optimization?.id.startsWith(`demo-${selectedDemoCaseId}-`)
+            ? optimization.transferComparison : undefined}
           hasResult={Boolean(result)}
           isCustomUpload={isCustomDemoUpload}
           onToggleCustomUpload={setIsCustomDemoUpload}
@@ -3342,6 +3357,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
 
       {result ? (
         <>
+          {!hasCandidateComparison && driverScheduleOverview && (
+            <div style={{ marginBottom: 12 }}>{driverScheduleOverview}</div>
+          )}
           {optimizerResult?.benchmarks && (
             <BenchmarkCostComparisonCard
               benchmarks={optimizerResult.benchmarks}
@@ -3356,9 +3374,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               showingDirect={showingDirect}
             />
           )}
-          {optimization && (optimization.candidates.length > 0 || directCandidate) && (
+          {optimization && hasCandidateComparison && (
             <Card
               title="So sánh phương án điều phối"
+              role="region"
+              aria-label="So sánh phương án điều phối"
               extra={
                 pageMode === 'BRANCH' && optimization.candidates.length > 0 && <Button
                   icon={<ExportOutlined />}
@@ -3387,9 +3407,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   style={{ marginBottom: 12 }}
                 />
               )}
-              {driverActivity.length > 0 && (
+              {(driverScheduleOverview || driverActivity.length > 0) && (
                 <Space wrap style={{ marginBottom: 12 }}>
-                  <Text strong>Cao điểm tài xế có chuyến đồng thời</Text>
+                  {driverScheduleOverview}
+                  {driverActivity.length > 0 && <Text strong>Cao điểm tài xế có chuyến đồng thời</Text>}
                   {driverActivity.map(({ day, peak }) => (
                     <Tag key={day}>Ngày {day} · {peak} tài xế</Tag>
                   ))}

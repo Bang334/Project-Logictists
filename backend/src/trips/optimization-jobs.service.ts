@@ -27,7 +27,7 @@ import {
   FleetOptimizationResult,
   parseCandidateCostBreakdown,
 } from './optimizer-contract';
-import { isRedisResultRef, readCandidateSnapshot } from './optimization-result-store';
+import { readCandidateSnapshot } from './optimization-result-store';
 
 export const OPTIMIZATION_QUEUE = 'optimization';
 export const OPTIMIZATION_JOB_NAME = 'run-automatic-optimization';
@@ -148,7 +148,7 @@ export class OptimizationJobsService {
           'Cùng idempotency key nhưng nội dung yêu cầu tối ưu khác lần gửi trước',
         );
       }
-      return this.toPublicJob(existing);
+      return existing.status === 'SUCCEEDED' ? this.get(user, existing.id) : this.toPublicJob(existing);
     }
 
     let job;
@@ -276,7 +276,9 @@ export class OptimizationJobsService {
             },
           },
         });
-        if (concurrent?.requestHash === requestHash) return this.toPublicJob(concurrent);
+        if (concurrent?.requestHash === requestHash) {
+          return concurrent.status === 'SUCCEEDED' ? this.get(user, concurrent.id) : this.toPublicJob(concurrent);
+        }
         throw new ConflictException(
           'Cùng idempotency key nhưng nội dung yêu cầu tối ưu khác lần gửi trước',
         );
@@ -389,13 +391,18 @@ export class OptimizationJobsService {
     if (!job) return null;
     if (this.isCompanyJob(job.parameters)) assertCompanyPermission(user, 'trips.plan');
     if (!hasPermission(user, 'trips.plan', job.branchId)) throw new ForbiddenException('Không có quyền truy cập job ngoài chi nhánh');
-    if (isRedisResultRef(job.result)) {
-      const hydrated = await readCandidateSnapshot<Prisma.JsonValue>(this.queue, job.result);
-      if (hydrated) {
-        job.result = hydrated;
-      }
+    job.result = await readCandidateSnapshot<Prisma.JsonValue>(this.queue, job.result);
+    const snapshot = this.toPublicJob(job, job.summaries.map(result => this.toCandidateSummary(result)));
+    if (snapshot.status === 'SUCCEEDED' && !snapshot.result) {
+      return {
+        ...snapshot,
+        error: {
+          code: 'OPTIMIZATION_RESULT_UNAVAILABLE',
+          message: 'Không đọc được chi tiết phương án đã lưu của lượt này. Hãy tải lại trang hoặc chạy tối ưu mới.',
+        },
+      };
     }
-    return this.toPublicJob(job, job.summaries.map(result => this.toCandidateSummary(result)));
+    return snapshot;
   }
 
   async getCandidate(user: JobUser, id: string, candidateNumber: number) {

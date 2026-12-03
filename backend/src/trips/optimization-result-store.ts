@@ -1,6 +1,12 @@
 import type { Queue } from 'bullmq';
+import type { Prisma } from '@prisma/client';
+import { promisify } from 'node:util';
+import { gzip, gunzip } from 'node:zlib';
 
-export const OPTIMIZATION_RESULT_REDIS_TTL_SECONDS = 24 * 3600;
+const gzipSnapshot = promisify(gzip);
+const gunzipSnapshot = promisify(gunzip);
+const COMPRESSED_ENCODING = 'gzip-base64-v1';
+const COMPRESSION_THRESHOLD_BYTES = 128 * 1024;
 
 export type RedisCandidateRef = {
   storedInRedis: true;
@@ -8,11 +14,7 @@ export type RedisCandidateRef = {
   candidateNumber?: number;
 };
 
-export function candidateRedisKey(jobId: string, candidateNumber: number): string {
-  return `tms:opt-job:${jobId}:candidate:${candidateNumber}`;
-}
-
-export function isRedisResultRef(value: unknown): value is RedisCandidateRef {
+function isRedisResultRef(value: unknown): value is RedisCandidateRef {
   return Boolean(
     value &&
       typeof value === 'object' &&
@@ -22,34 +24,27 @@ export function isRedisResultRef(value: unknown): value is RedisCandidateRef {
   );
 }
 
-export async function writeCandidateToRedis(
-  queue: Queue | undefined,
-  jobId: string,
-  candidateNumber: number,
-  payload: unknown,
-): Promise<string | null> {
-  if (!queue) return null;
-  try {
-    const client = await queue.client;
-    if (!client || typeof client.set !== 'function') return null;
-    const key = candidateRedisKey(jobId, candidateNumber);
-    const serialized = JSON.stringify(payload);
-    await (client.set as unknown as (k: string, v: string, mode: string, ttl: number) => Promise<unknown>)(
-      key,
-      serialized,
-      'EX',
-      OPTIMIZATION_RESULT_REDIS_TTL_SECONDS,
-    );
-    return key;
-  } catch {
-    return null;
-  }
+export async function encodeCandidateSnapshot(payload: Prisma.InputJsonValue): Promise<Prisma.InputJsonValue> {
+  const serialized = JSON.stringify(payload);
+  if (Buffer.byteLength(serialized) < COMPRESSION_THRESHOLD_BYTES) return payload;
+  const compressed = await gzipSnapshot(serialized);
+  return { encoding: COMPRESSED_ENCODING, data: compressed.toString('base64') };
 }
 
 export async function readCandidateSnapshot<T = unknown>(
   queue: Queue | undefined,
   dbSnapshot: unknown,
 ): Promise<T | null> {
+  if (dbSnapshot && typeof dbSnapshot === 'object' && 'encoding' in dbSnapshot
+    && dbSnapshot.encoding === COMPRESSED_ENCODING) {
+    if (!('data' in dbSnapshot) || typeof dbSnapshot.data !== 'string') return null;
+    try {
+      const decoded = await gunzipSnapshot(Buffer.from(dbSnapshot.data, 'base64'));
+      return JSON.parse(decoded.toString('utf8')) as T;
+    } catch {
+      return null;
+    }
+  }
   if (!isRedisResultRef(dbSnapshot)) {
     return (dbSnapshot as T) ?? null;
   }

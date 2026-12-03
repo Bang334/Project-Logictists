@@ -1,7 +1,15 @@
 import catalog from '../../optimizer/benchmarks/demo/catalog.json';
+import transferWorkshop from '../../optimizer/benchmarks/cases/transfer_workshop_60.json';
 import type { DemoCaseSummaryUI } from './types';
 
-type Dataset = typeof import('../../optimizer/benchmarks/demo/demo_3d_danang_complex.json');
+type PackageSize = { weight_kg: number; length_cm: number; width_cm: number; height_cm: number };
+type Dataset = {
+  orders: { items: PackageSize[] }[];
+  vehicles: unknown[];
+  drivers: unknown[];
+  demo_stacking?: unknown;
+  max_time_seconds: number;
+};
 const datasets = import.meta.glob<Dataset>('../../optimizer/benchmarks/demo/*.json', {
   eager: true,
   import: 'default',
@@ -9,8 +17,10 @@ const datasets = import.meta.glob<Dataset>('../../optimizer/benchmarks/demo/*.js
 
 export const demoScenarios = Object.entries(catalog).map(([id, profile]) => {
   const filename = `${id}.json`;
-  const request = datasets[`../../optimizer/benchmarks/demo/${filename}`];
-  const packages = request.orders.flatMap((order) => order.items);
+  const request: Dataset = id === 'transfer_workshop_60'
+    ? transferWorkshop.request
+    : datasets[`../../optimizer/benchmarks/demo/${filename}`];
+  const packages = request.orders.flatMap<PackageSize>((order) => order.items);
   const summary: DemoCaseSummaryUI = {
     id,
     filename,
@@ -21,7 +31,7 @@ export const demoScenarios = Object.entries(catalog).map(([id, profile]) => {
     orders_count: request.orders.length,
     vehicles_count: request.vehicles.length,
     drivers_count: request.drivers.length,
-    supports_stacking: Boolean(request.demo_stacking),
+    supports_stacking: request.demo_stacking !== null,
     suggested_time_limit_sec: request.max_time_seconds,
     total_weight_kg: packages.reduce((sum, pkg) => sum + pkg.weight_kg, 0),
     total_volume_cbm: Number(
@@ -33,7 +43,7 @@ export const demoScenarios = Object.entries(catalog).map(([id, profile]) => {
       ).toFixed(3),
     ),
   };
-  return { summary, request };
+  return { summary, request, useServerCatalog: 'file' in profile };
 });
 
 export const demoCases = demoScenarios.map((demo) => demo.summary);

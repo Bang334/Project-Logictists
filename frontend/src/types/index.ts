@@ -614,7 +614,15 @@ export interface OptimizationJobProgressUI {
   };
 }
 
+export interface DemoTransferComparisonUI {
+  directCostVnd: number;
+  selectedCostVnd: number;
+  handoffCount: number;
+  transferredPackageCount: number;
+}
+
 export interface AutomaticOptimizationResponseUI {
+  transferComparison?: DemoTransferComparisonUI;
   id: string;
   branchId: string;
   status: OptimizationJobStatusUI;

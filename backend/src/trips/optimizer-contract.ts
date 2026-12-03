@@ -237,6 +237,12 @@ export type FleetOptimizationBatchResult = {
   diagnostics?: string[];
   rank_by_objective_first?: boolean;
   no_plan_status?: "TIMEOUT" | "NO_COMPLETE_PLAN" | null;
+  transfer_comparison?: {
+    direct_cost_vnd: number;
+    selected_cost_vnd: number;
+    handoff_count: number;
+    transferred_package_count: number;
+  } | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -842,6 +848,15 @@ export function assertFleetOptimizationBatchResult(
   }
   if (typeof value.job_id !== 'string' || !Array.isArray(value.candidates)) {
     throw new Error('Optimizer batch thiếu job_id/candidates hợp lệ');
+  }
+  const comparison = value.transfer_comparison;
+  if (comparison != null && (
+    !isRecord(comparison) ||
+    ['direct_cost_vnd', 'selected_cost_vnd', 'handoff_count', 'transferred_package_count'].some(
+      (key) => !Number.isSafeInteger(comparison[key]) || Number(comparison[key]) < 0,
+    )
+  )) {
+    throw new Error('Optimizer batch có kết quả so sánh trung chuyển không hợp lệ');
   }
   if (value.candidates.length === 0 && value.fully_served_candidate_count === 0 &&
       (value.no_plan_status === 'TIMEOUT' || value.no_plan_status === 'NO_COMPLETE_PLAN')) return;

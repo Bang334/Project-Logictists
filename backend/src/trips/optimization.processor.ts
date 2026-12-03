@@ -6,9 +6,9 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
-import { InjectQueue, Processor, WorkerHost } from '@nestjs/bullmq';
+import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Prisma } from '@prisma/client';
-import { Job, Queue, UnrecoverableError } from 'bullmq';
+import { Job, UnrecoverableError } from 'bullmq';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../events/events.gateway';
@@ -28,7 +28,7 @@ import {
   OptimizerCompatibilityException,
 } from './optimization-job-control.service';
 import { extractCandidateCostBreakdown } from './optimizer-contract';
-import { writeCandidateToRedis } from './optimization-result-store';
+import { encodeCandidateSnapshot } from './optimization-result-store';
 
 type QueuePayload = { jobId: string };
 const OPTIMIZATION_LEASE_DURATION_MS = 45_000;
@@ -45,7 +45,6 @@ export class OptimizationProcessor extends WorkerHost {
     private readonly tripsService: TripsService,
     private readonly events: EventsGateway,
     @Optional() private readonly jobControl?: OptimizationJobControlService,
-    @Optional() @InjectQueue(OPTIMIZATION_QUEUE) private readonly queue?: Queue,
   ) {
     super();
   }
@@ -202,15 +201,15 @@ export class OptimizationProcessor extends WorkerHost {
             ? 'FAILED'
             : solverStatus;
       const persistenceStarted = performance.now();
-      const candidateRows = candidateBatch.candidates.map(
-        (candidate, index): Omit<Prisma.OptimizationResultCreateManyInput, 'optimizationJobId'> => {
+      const candidateRows = await Promise.all(candidateBatch.candidates.map(
+        async (candidate, index): Promise<Omit<Prisma.OptimizationResultCreateManyInput, 'optimizationJobId'>> => {
           const result = candidate.proposal.result;
           const planningObjective = result.planning_objective;
           const costBreakdown = extractCandidateCostBreakdown(result);
           return {
             id: randomUUID(),
             candidateNumber: index + 1,
-            resultSnapshot: candidate as unknown as Prisma.InputJsonValue,
+            resultSnapshot: await encodeCandidateSnapshot(candidate as unknown as Prisma.InputJsonValue),
             feasibilityStatus: this.feasibilityStatus(result.status),
             objectiveBreakdown: {
               rank: candidate.rank ?? index + 1,
@@ -249,7 +248,7 @@ export class OptimizationProcessor extends WorkerHost {
             },
           };
         },
-      );
+      ));
       const bestIndex = candidateBatch.candidates.indexOf(storedResult);
       const bestCandidateNumber = bestIndex >= 0 ? bestIndex + 1 : 1;
       const bestSnapshot = storedResult === candidateBatch.candidates[0]
@@ -275,19 +274,6 @@ export class OptimizationProcessor extends WorkerHost {
             await this.finalizeCancellation(optimizationJob.id, eventScope);
             return;
           }
-          const redisKey = await writeCandidateToRedis(
-            this.queue,
-            optimizationJob.id,
-            row.candidateNumber,
-            row.resultSnapshot,
-          );
-          const dbSnapshot = redisKey
-            ? ({
-                storedInRedis: true,
-                redisKey,
-                candidateNumber: row.candidateNumber,
-              } satisfies Prisma.InputJsonValue)
-            : row.resultSnapshot;
           await this.prisma.optimizationResult.upsert({
             where: {
               optimizationJobId_candidateNumber: {
@@ -299,13 +285,13 @@ export class OptimizationProcessor extends WorkerHost {
               id: row.id,
               optimizationJobId: optimizationJob.id,
               candidateNumber: row.candidateNumber,
-              resultSnapshot: dbSnapshot,
+              resultSnapshot: row.resultSnapshot,
               feasibilityStatus: row.feasibilityStatus,
               objectiveBreakdown: row.objectiveBreakdown,
               diagnostics: row.diagnostics,
             },
             update: {
-              resultSnapshot: dbSnapshot,
+              resultSnapshot: row.resultSnapshot,
               feasibilityStatus: row.feasibilityStatus,
               objectiveBreakdown: row.objectiveBreakdown,
               diagnostics: row.diagnostics,

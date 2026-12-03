@@ -6,6 +6,7 @@ import { ResourceAccess } from '../auth/resource-access.service';
 import { ZonesService } from '../zones/zones.service';
 import { expandZoneCurfewsRelativeToEpoch, ZoneCurfewRecord } from '../zones/geo.utils';
 import {
+  BadGatewayException,
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -5129,6 +5130,7 @@ export class TripsService {
       assertFleetOptimizationBatchResult(batch);
 
       // Thẩm định và sinh hình tuyến đường bộ thực tế cho từng tuyến xe
+      const requireRoadGeometry = dto.caseId === 'transfer_workshop_60';
       const routeGeometryCache = new Map<string, any>();
       for (const candidate of batch.candidates || []) {
         if (!candidate.result?.routes) continue;
@@ -5152,7 +5154,7 @@ export class TripsService {
             if (waypoints.length >= 2) {
               const cacheKey = JSON.stringify(waypoints);
               try {
-                if (process.env.MAPBOX_ACCESS_TOKEN) {
+                if (requireRoadGeometry || process.env.MAPBOX_ACCESS_TOKEN) {
                   let geometry = routeGeometryCache.get(cacheKey);
                   if (!geometry) {
                     const routeDetails = await this.mapboxService.getRoute(waypoints);
@@ -5163,14 +5165,22 @@ export class TripsService {
                   }
                   if (geometry) {
                     route.route_geometry = geometry;
+                  } else if (requireRoadGeometry) {
+                    throw new BadGatewayException('Dịch vụ tính đường chưa trả hình tuyến.');
                   }
                 }
               } catch (mapErr: any) {
+                if (requireRoadGeometry) {
+                  throw new BadGatewayException('Không tải được tuyến đường bộ cho kịch bản trung chuyển.');
+                }
                 this.logger.warn(
                   `Không lấy được hình tuyến cho demo (${dto.caseId || 'custom'}): ${mapErr?.message || mapErr}`,
                 );
               }
               if (!route.route_geometry) {
+                if (requireRoadGeometry) {
+                  throw new BadGatewayException('Dịch vụ tính đường chưa trả hình tuyến cho kịch bản trung chuyển.');
+                }
                 route.route_geometry = {
                   type: 'LineString',
                   coordinates: waypoints,
@@ -5225,6 +5235,7 @@ export class TripsService {
 
       const demoJobId = `demo-${dto.caseId || 'custom'}-${Date.now()}`;
       const bestCandidate = batch.candidates?.[0]?.result ?? null;
+      const comparison = batch.transfer_comparison;
 
       return {
         id: demoJobId,
@@ -5245,6 +5256,12 @@ export class TripsService {
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         isDemo: true,
+        ...(comparison ? { transferComparison: {
+          directCostVnd: comparison.direct_cost_vnd,
+          selectedCostVnd: comparison.selected_cost_vnd,
+          handoffCount: comparison.handoff_count,
+          transferredPackageCount: comparison.transferred_package_count,
+        } } : {}),
       };
     } catch (err: any) {
       if (err instanceof BadRequestException) throw err;

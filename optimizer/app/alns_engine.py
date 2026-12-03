@@ -1963,11 +1963,32 @@ class ALNSFleetOptimizer:
         max_time_seconds: float = 0.8,
     ) -> Optional[OptimizedRoute]:
         """Run full production SpatialValidator audit on a single selected pool stub."""
+        route, _ = self.audit_route_with_reason(v_idx, stops, max_time_seconds=max_time_seconds)
+        return route
+
+    def audit_route_with_reason(
+        self,
+        v_idx: int,
+        stops: List[ScheduledStop],
+        *,
+        max_time_seconds: float,
+    ) -> Tuple[Optional[OptimizedRoute], str]:
+        """Audit a route and expose the failed phase for experiments."""
         if not stops or v_idx < 0 or v_idx >= len(self.vehicles):
-            return None
+            return None, "invalid_route"
+        if max_time_seconds <= 0:
+            return None, "deadline"
         wrapped, _unassigned, _diag = self._prepare_scheduled_route_with_timeline(v_idx, stops)
         if wrapped is None:
-            return None
+            if route_stops_have_cargo_conflict(stops, self.order_by_id):
+                return None, "cargo_conflict"
+            if any(
+                (order := self.order_by_id.get(stop.allocation_id or stop.order_id or "")) is not None
+                and not self._order_allows_vehicle(order, self.vehicles[v_idx])
+                for stop in stops if stop.stop_type == "PICKUP"
+            ):
+                return None, "vehicle_or_warehouse"
+            return None, "timeline"
         prepared, timeline = wrapped
         (
             v,
@@ -1985,7 +2006,7 @@ class ALNSFleetOptimizer:
         if self.request.demo_stacking is not None:
             formatted_stops = sync_route_stacking_unloads(formatted_stops, spatial_res)
         if not spatial_res.is_valid:
-            return None
+            return None, spatial_res.violation_code or "packing"
         return self._finalize_optimized_route(
             v,
             formatted_stops,
@@ -1996,7 +2017,7 @@ class ALNSFleetOptimizer:
             return_travel_sec,
             spatial_res,
             timeline=timeline,
-        )
+        ), "valid"
 
     def _build_final_response(
         self,

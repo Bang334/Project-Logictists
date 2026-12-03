@@ -15,8 +15,12 @@ describe('TripsService.runDemoOptimization road geometry', () => {
     }
   });
 
-  it('enriches demo routes (>25 waypoints included) with Mapbox road geometry and caches duplicate waypoints', async () => {
-    process.env.MAPBOX_ACCESS_TOKEN = 'test-mapbox-token';
+  it.each([
+    ['demo_3d_danang_complex', true],
+    ['transfer_workshop_60', false],
+  ])('builds road geometry for demo %s and reuses matching waypoints', async (caseId, hasToken) => {
+    if (hasToken) process.env.MAPBOX_ACCESS_TOKEN = 'test-mapbox-token';
+    else delete process.env.MAPBOX_ACCESS_TOKEN;
 
     const stops = Array.from({ length: 26 }, (_, idx) => {
       const orderNum = Math.floor(idx / 2) + 1;
@@ -142,7 +146,7 @@ describe('TripsService.runDemoOptimization road geometry', () => {
     );
 
     const response = await tripsService.runDemoOptimization({
-      caseId: 'demo_3d_danang_complex',
+      caseId,
       demoStackingEnabled: true,
     });
 

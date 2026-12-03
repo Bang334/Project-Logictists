@@ -1,43 +1,39 @@
 import type { Queue } from 'bullmq';
 import { simplifyLegCoordinates } from '../../src/mapbox/valhalla-routing';
 import {
-  candidateRedisKey,
-  isRedisResultRef,
-  OPTIMIZATION_RESULT_REDIS_TTL_SECONDS,
+  encodeCandidateSnapshot,
   readCandidateSnapshot,
-  writeCandidateToRedis,
 } from '../../src/trips/optimization-result-store';
 
 describe('OptimizationResultStore & Valhalla geometry simplification', () => {
-  it('stores candidate snapshot in Redis with TTL and hydrates it back', async () => {
-    const store = new Map<string, string>();
-    const fakeQueue = {
-      client: Promise.resolve({
-        set: jest.fn(async (key: string, val: string, mode: string, ttl: number) => {
-          expect(mode).toBe('EX');
-          expect(ttl).toBe(OPTIMIZATION_RESULT_REDIS_TTL_SECONDS);
-          store.set(key, val);
-          return 'OK';
-        }),
-        get: jest.fn(async (key: string) => store.get(key) ?? null),
-      }),
-    } as unknown as Queue;
-
+  it('still reads legacy Redis snapshots while the key exists', async () => {
     const payload = { rank: 1, proposal: { result: { routes: [{ id: 'r1' }] } } };
-    const redisKey = await writeCandidateToRedis(fakeQueue, 'job-123', 1, payload);
-    expect(redisKey).toBe(candidateRedisKey('job-123', 1));
+    const get = jest.fn().mockResolvedValue(JSON.stringify(payload));
+    const fakeQueue = {
+      client: Promise.resolve({ get }),
+    } as unknown as Queue;
+    const ref = { storedInRedis: true, redisKey: 'legacy-result' };
+    await expect(readCandidateSnapshot(fakeQueue, ref)).resolves.toEqual(payload);
+    get.mockResolvedValue(null);
+    await expect(readCandidateSnapshot(fakeQueue, ref)).resolves.toBeNull();
+  });
 
-    const ref = { storedInRedis: true as const, redisKey: redisKey! };
-    expect(isRedisResultRef(ref)).toBe(true);
-
-    const hydrated = await readCandidateSnapshot<typeof payload>(fakeQueue, ref);
-    expect(hydrated).toEqual(payload);
+  it('round-trips large signed proposals from their PostgreSQL JSON alone', async () => {
+    const payload = {
+      signature: 'signed',
+      proposal: { diagnostic: 'Dữ liệu hành trình '.repeat(20_000) },
+    };
+    const snapshot = await encodeCandidateSnapshot(payload);
+    expect(snapshot).toMatchObject({ encoding: 'gzip-base64-v1' });
+    expect(JSON.stringify(snapshot).length).toBeLessThan(JSON.stringify(payload).length);
+    await expect(readCandidateSnapshot(undefined, JSON.parse(JSON.stringify(snapshot)))).resolves.toEqual(payload);
   });
 
   it('falls back to inline DB snapshot when not stored in Redis', async () => {
     const inline = { rank: 1, proposal: { result: { routes: [] } } };
     const loaded = await readCandidateSnapshot<typeof inline>(undefined, inline);
     expect(loaded).toEqual(inline);
+    await expect(encodeCandidateSnapshot(inline)).resolves.toEqual(inline);
   });
 
   it('simplifies dense collinear points while preserving endpoints and curves', () => {

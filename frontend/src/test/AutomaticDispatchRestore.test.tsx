@@ -271,6 +271,22 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(screen.getByLabelText('Bước xếp dỡ')).toHaveTextContent('1');
   }, 20_000);
 
+  it('shows an actionable warning when a completed job has no result to display', async () => {
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(
+      axiosResponse(makeJob({
+        result: null,
+        error: { code: 'OPTIMIZATION_RESULT_UNAVAILABLE', message: 'Hãy tải lại trang hoặc chạy tối ưu mới.' },
+      })),
+    );
+
+    render(<App><AutomaticDispatchPage /></App>);
+
+    expect(await screen.findByText('Không tải được phương án tối ưu đã lưu')).toBeInTheDocument();
+    expect(screen.getByText('Hãy tải lại trang hoặc chạy tối ưu mới.')).toBeInTheDocument();
+    expect(screen.queryByText('Job tối ưu: SUCCEEDED')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Áp dụng phương án #1/ })).toBeDisabled();
+  }, 30_000);
+
   it('restores the latest branch job from the server when localStorage is empty', async () => {
     const job = makeJob();
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));

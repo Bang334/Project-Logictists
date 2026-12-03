@@ -99,6 +99,7 @@ describe('DemoScenarioControlCard', () => {
         onRunDemo={vi.fn()}
         onClearDemo={vi.fn()}
         hasResult={true}
+        transferComparison={{ directCostVnd: 51_000_000, selectedCostVnd: 46_000_000, handoffCount: 2, transferredPackageCount: 3 }}
         isCustomUpload={false}
         onToggleCustomUpload={vi.fn()}
         onCustomJsonLoaded={vi.fn()}
@@ -108,6 +109,8 @@ describe('DemoScenarioControlCard', () => {
     expect(
       screen.getByText('Đang hiển thị kết quả từ Chế độ Demo (Benchmark)'),
     ).toBeInTheDocument();
+    expect(screen.getByText('So sánh giao thẳng và trung chuyển')).toBeInTheDocument();
+    expect(screen.getByText(/2 đơn chuyển kho · 3 kiện/)).toBeInTheDocument();
   });
 
   it('hiển thị nút chạy và tên tệp khi tải JSON tùy chỉnh', () => {
@@ -135,14 +138,38 @@ describe('DemoScenarioControlCard', () => {
     expect(handleRun).toHaveBeenCalledTimes(1);
   }, 15000);
 
-  it('nạp đúng 1 kịch bản demo 3D phức tạp duy nhất từ optimizer/benchmarks/demo', () => {
-    expect(demoCases).toHaveLength(1);
-    const [scenario] = demoCases;
+  it('nạp kịch bản Đà Nẵng và cho phép chọn bộ trung chuyển 60 đơn', async () => {
+    expect(demoCases).toHaveLength(2);
+    const [scenario, transfer] = demoCases;
     expect(scenario.id).toBe('demo_3d_danang_complex');
     expect(scenario.supports_stacking).toBe(true);
     expect(scenario.vehicles_count).toBe(1);
     expect(scenario.drivers_count).toBe(1);
     expect(scenario.total_volume_cbm).toBeGreaterThan(28.8 * 0.8);
     expect(demoScenarios[0].request.demo_stacking).toBeTruthy();
+    expect(transfer).toMatchObject({
+      id: 'transfer_workshop_60', name: 'Trung chuyển nhiều ngày', orders_count: 60, vehicles_count: 12,
+    });
+    expect(demoScenarios[1].useServerCatalog).toBe(true);
+    const select = vi.fn();
+    render(
+      <DemoScenarioControlCard
+        cases={demoCases}
+        loadingCases={false}
+        selectedCaseId={scenario.id}
+        onSelectCaseId={select}
+        running={false}
+        onRunDemo={vi.fn()}
+        onClearDemo={vi.fn()}
+        hasResult={false}
+        isCustomUpload={false}
+        onToggleCustomUpload={vi.fn()}
+        onCustomJsonLoaded={vi.fn()}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Chọn kịch bản benchmark' }));
+    const option = await screen.findByTitle('Trung chuyển nhiều ngày (60 đơn · 12 xe)');
+    fireEvent.click(option);
+    expect(select).toHaveBeenCalledWith(transfer.id);
   });
 });

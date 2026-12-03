@@ -22,12 +22,23 @@ def archived_case(case_id):
 
 def test_list_demo_cases():
     cases = list_demo_cases()
-    assert [case.id for case in cases] == ["demo_3d_danang_complex"]
+    assert [case.id for case in cases] == ["demo_3d_danang_complex", "transfer_workshop_60"]
     case = cases[0]
     assert case.vehicles_count == 1 and case.drivers_count == 1
     assert case.orders_count == 8
     assert case.supports_stacking is True
     assert case.total_volume_cbm > 28.8 * 0.80
+    transfer = cases[1]
+    assert transfer.orders_count == 60 and transfer.vehicles_count == 12
+    assert transfer.supports_stacking
+    request = FleetOptimizationRequest.model_validate(get_demo_case_payload(transfer.id))
+    assert sum(len(order.items) for order in request.orders) == 90
+    points = [vehicle.depot for vehicle in request.vehicles] + [
+        point for order in request.orders for point in (order.pickup_location, order.delivery_location)
+    ]
+    assert all(18.5 < point.latitude < 23 and 103.5 < point.longitude < 107.5 for point in points)
+    assert request.matrix_node_indexes is not None
+    assert len(set(request.matrix_node_indexes)) == 25
     for obsolete in ("corridor_03_rotate", "scenario_1_multi_item"):
         with pytest.raises(HTTPException) as error:
             get_demo_case_payload(obsolete)
