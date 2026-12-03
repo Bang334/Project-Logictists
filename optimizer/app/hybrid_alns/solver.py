@@ -160,6 +160,7 @@ class HybridALNSSolver:
             "route": self._destroy_route,
             "small": self._destroy_small_routes,
             "late_day": self._destroy_late_days,
+            "late_detour": self._destroy_late_or_detour,
             "expensive_veh": self._destroy_expensive_vehicle,
             "cluster": self._destroy_cluster,
             "worst": self._destroy_worst,
@@ -173,8 +174,9 @@ class HybridALNSSolver:
             "route": 2.0,
             "small": 2.0,
             "late_day": 2.4 if self._has_multi_day else 0.5,
+            "late_detour": 2.8 if self._has_multi_day else 1.8,
             "expensive_veh": 2.6,
-            "cluster": 1.8,
+            "cluster": 2.0,
             "worst": 1.5,
             "related": 1.2,
             "heavy": 1.2,
@@ -182,9 +184,9 @@ class HybridALNSSolver:
             "random": 0.8,
         }
         self.repair_weights = {
-            "regret2": 1.5,
-            "regret3": 1.5,
-            "greedy": 0.8,
+            "regret2": 2.0,
+            "regret3": 1.2,
+            "greedy": 1.0,
         }
 
     @staticmethod
@@ -1385,7 +1387,12 @@ class HybridALNSSolver:
         self, routes: List[List[ScheduledStop]], remove_count: int
     ) -> Tuple[List[List[ScheduledStop]], List[str]]:
         savings = []
-        for vehicle_index, route in enumerate(routes):
+        active_indices = [idx for idx, route in enumerate(routes) if route]
+        if len(self.orders) > 120 and len(active_indices) > 16:
+            sample_size = min(len(active_indices), max(16, remove_count * 3))
+            active_indices = self.rng.sample(active_indices, sample_size)
+        for vehicle_index in active_indices:
+            route = routes[vehicle_index]
             current_cost = self._route_cost(vehicle_index, route)
             order_ids = {
                 stop.order_id for stop in route if stop.stop_type == "PICKUP" and stop.order_id
@@ -1394,7 +1401,12 @@ class HybridALNSSolver:
                 reduced = [stop for stop in route if stop.order_id != order_id]
                 savings.append((current_cost - self._route_cost(vehicle_index, reduced), order_id))
         savings.sort(reverse=True)
-        removed = [order_id for _, order_id in savings[:remove_count]]
+        removed: List[str] = []
+        pool = list(savings)
+        while pool and len(removed) < remove_count:
+            pick_idx = int(len(pool) * (self.rng.random() ** 4))
+            _, chosen_id = pool.pop(min(pick_idx, len(pool) - 1))
+            removed.append(chosen_id)
         return self._remove_orders(routes, set(removed)), removed
 
     def _relatedness(self, first_id: str, second_id: str) -> float:
@@ -1556,6 +1568,62 @@ class HybridALNSSolver:
             return self._destroy_route(routes, remove_count)
         return new_routes, removed_orders
 
+    def _destroy_late_or_detour(
+        self, routes: List[List[ScheduledStop]], remove_count: int
+    ) -> Tuple[List[List[ScheduledStop]], List[str]]:
+        """O(N) targeted destroy prioritizing orders with highest delivery lateness or onboard detour."""
+        scored: List[Tuple[float, str]] = []
+        daily_late_weight = float(self._operational_late_daily_weight_vnd or 1_000_000)
+        detour_fixed = float(getattr(self.policy, "cargo_detour_fixed_vnd_per_km", 0) or 0)
+        detour_rate = float(getattr(self.policy, "cargo_detour_value_rate_per_km", 0.0) or 0.0)
+        for v_idx, route in enumerate(routes):
+            if not route:
+                continue
+            prev_idx = self.node_id_to_index.get(self.vehicles[v_idx].depot.id, 0)
+            cum_m = 0.0
+            pickup_m: Dict[str, float] = {}
+            for st in route:
+                cur_idx = self.node_id_to_index.get(st.location_id, 0)
+                cum_m += float(self.distance_matrix[prev_idx][cur_idx])
+                prev_idx = cur_idx
+                oid = st.order_id
+                if not oid:
+                    continue
+                if st.stop_type == "PICKUP":
+                    pickup_m.setdefault(oid, cum_m)
+                elif st.stop_type == "DELIVERY":
+                    order = self.order_by_id.get(oid)
+                    if order is None:
+                        continue
+                    grace_end = self._grace_end_by_order_id.get(oid, int(order.delivery_window_end_sec))
+                    late_sec = max(0, int(st.arrival_time_sec) - grace_end)
+                    late_score = daily_late_weight * (late_sec / 86_400.0)
+                    p_m = pickup_m.get(oid, cum_m)
+                    onboard_km = max(0.0, (cum_m - p_m) / 1000.0)
+                    p_loc_idx = self.node_id_to_index.get(order.pickup_location.id, 0)
+                    d_loc_idx = self.node_id_to_index.get(order.delivery_location.id, 0)
+                    direct_km = (
+                        float(order.direct_distance_km)
+                        if getattr(order, "direct_distance_km", None) and float(order.direct_distance_km) > 0
+                        else float(self.distance_matrix[p_loc_idx][d_loc_idx]) / 1000.0
+                    )
+                    extra_km = max(0.0, onboard_km - direct_km)
+                    detour_unit = max(500.0, detour_fixed + detour_rate * float(getattr(order, "order_value_vnd", 0) or 0))
+                    detour_score = extra_km * detour_unit
+                    scored.append((late_score + detour_score, oid))
+        if not scored:
+            return self._destroy_random(routes, remove_count)
+        scored.sort(reverse=True)
+        if scored[0][0] <= 0.0:
+            return self._destroy_cluster(routes, remove_count)
+        removed: List[str] = []
+        pool = list(scored)
+        while pool and len(removed) < remove_count:
+            pick_idx = int(len(pool) * (self.rng.random() ** 3))
+            _, chosen_id = pool.pop(min(pick_idx, len(pool) - 1))
+            removed.append(chosen_id)
+        return self._remove_orders(routes, set(removed)), removed
+
     def _destroy_cluster(
         self, routes: List[List[ScheduledStop]], remove_count: int
     ) -> Tuple[List[List[ScheduledStop]], List[str]]:
@@ -1563,13 +1631,29 @@ class HybridALNSSolver:
         if not assigned:
             return routes, []
         seed = self.rng.choice(assigned)
-        seed_loc = self.node_id_to_index[self.order_by_id[seed].pickup_location.id]
-        cluster_sorted = sorted(
-            assigned,
-            key=lambda oid: self.distance_matrix[seed_loc][
-                self.node_id_to_index[self.order_by_id[oid].pickup_location.id]
-            ],
-        )
+        seed_ord = self.order_by_id[seed]
+        seed_p = self.node_id_to_index[seed_ord.pickup_location.id]
+        seed_d = self.node_id_to_index[seed_ord.delivery_location.id]
+        delivery_only = self.rng.random() < 0.5
+        if delivery_only:
+            cluster_sorted = sorted(
+                assigned,
+                key=lambda oid: self.distance_matrix[seed_d][
+                    self.node_id_to_index[self.order_by_id[oid].delivery_location.id]
+                ],
+            )
+        else:
+            cluster_sorted = sorted(
+                assigned,
+                key=lambda oid: (
+                    self.distance_matrix[seed_p][
+                        self.node_id_to_index[self.order_by_id[oid].pickup_location.id]
+                    ]
+                    + self.distance_matrix[seed_d][
+                        self.node_id_to_index[self.order_by_id[oid].delivery_location.id]
+                    ]
+                ),
+            )
         removed = cluster_sorted[:min(remove_count, len(cluster_sorted))]
         return self._remove_orders(routes, set(removed)), removed
 
@@ -1587,7 +1671,11 @@ class HybridALNSSolver:
             ),
             reverse=True,
         )
-        removed = heavy_sorted[:min(remove_count, len(heavy_sorted))]
+        removed: List[str] = []
+        pool = list(heavy_sorted)
+        while pool and len(removed) < remove_count:
+            pick_idx = int(len(pool) * (self.rng.random() ** 3))
+            removed.append(pool.pop(min(pick_idx, len(pool) - 1)))
         return self._remove_orders(routes, set(removed)), removed
 
     def _destroy_string(
@@ -4650,11 +4738,17 @@ class HybridALNSSolver:
             if best_nonempty <= 1:
                 max_rem = min(max(3, assigned_count // 3), max(1, int(assigned_count * 0.25)))
             elif stagnant_iters >= 12:
-                upper_rem = max(10, int(assigned_count * 0.22)) if self.time_limit_sec >= 20.0 else 10
-                max_rem = min(upper_rem, max(3, int(assigned_count * 0.45)))
+                if assigned_count >= 100:
+                    max_rem = min(26, max(8, int(assigned_count * 0.14)))
+                else:
+                    upper_rem = max(10, int(assigned_count * 0.22)) if self.time_limit_sec >= 20.0 else 10
+                    max_rem = min(upper_rem, max(3, int(assigned_count * 0.45)))
             else:
-                base_upper = max(6, int(assigned_count * 0.12)) if self.time_limit_sec >= 20.0 else 6
-                max_rem = min(base_upper, max(2, int(assigned_count * 0.35)))
+                if assigned_count >= 100:
+                    max_rem = min(16, max(4, int(assigned_count * 0.08)))
+                else:
+                    base_upper = max(6, int(assigned_count * 0.12)) if self.time_limit_sec >= 20.0 else 6
+                    max_rem = min(base_upper, max(2, int(assigned_count * 0.35)))
             remove_count = self.rng.randint(1, max(1, max_rem))
             if (
                 (self.has_verified_plan or audited_incumbent is not None)
