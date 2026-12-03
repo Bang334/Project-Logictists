@@ -368,7 +368,21 @@ export class OptimizationJobsService {
             'vehicleFixedCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'vehicle_fixed_cost_vnd',
             'driverCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'driver_cost_vnd',
             'cargoHoldingCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'cargo_holding_cost_vnd',
-            'lateDeliveryPenaltyVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'late_delivery_penalty_vnd'
+            'lateDeliveryPenaltyVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'late_delivery_penalty_vnd',
+            'overnightAllowanceVnd', CASE
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN (
+                SELECT COALESCE(SUM(COALESCE((rt->'cost'->>'overnight_allowance_vnd')::bigint, 0)), 0)
+                FROM jsonb_array_elements(r."resultSnapshot"->'proposal'->'result'->'routes') rt
+              )
+              ELSE NULL
+            END,
+            'weightBalancePenaltyVnd', CASE
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN (
+                SELECT COALESCE(SUM(COALESCE((rt->'cost'->>'weight_balance_penalty_vnd')::bigint, 0)), 0)
+                FROM jsonb_array_elements(r."resultSnapshot"->'proposal'->'result'->'routes') rt
+              )
+              ELSE NULL
+            END
           )) ORDER BY r."candidateNumber")
           FROM optimization_results r WHERE r."optimizationJobId" = j.id), '[]'::jsonb) AS summaries
       FROM optimization_jobs j ${filter}`;

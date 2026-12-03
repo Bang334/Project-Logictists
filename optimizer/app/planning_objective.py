@@ -339,18 +339,20 @@ def apply_planning_objective(
         planning_span_days,
         active_salary_vnd,
     )
-    idle_salary_vnd = max(0, calendar_salary_vnd - active_salary_vnd)
+    effective_active_salary_vnd = min(active_salary_vnd, calendar_salary_vnd)
+    idle_salary_vnd = max(0, calendar_salary_vnd - effective_active_salary_vnd)
     operational_late_penalty_vnd = _operational_late_penalty_vnd(request, plan)
     selection_score_vnd = (
         plan.total_cost_vnd
-        + idle_salary_vnd
+        - effective_active_salary_vnd
+        + calendar_salary_vnd
         + operational_late_penalty_vnd
     )
     grouping = compute_grouping_metrics(request, plan)
     breakdown = PlanningObjectiveBreakdown(
         planning_span_days=planning_span_days,
         operating_cost_vnd=plan.total_cost_vnd,
-        driver_active_salary_allocation_vnd=active_salary_vnd,
+        driver_active_salary_allocation_vnd=effective_active_salary_vnd,
         driver_calendar_salary_vnd=calendar_salary_vnd,
         driver_idle_salary_allocation_vnd=idle_salary_vnd,
         operational_late_penalty_vnd=operational_late_penalty_vnd,

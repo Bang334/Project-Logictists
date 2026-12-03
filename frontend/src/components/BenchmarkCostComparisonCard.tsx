@@ -411,10 +411,12 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
     },
     {
       key: 'driver',
-      category: '👨‍✈️ Lương & thù lao tài xế (trên chuyến chạy)',
+      category: '👨‍✈️ Lương chạy chuyến',
       getCell: (col) => ({
         amount:
-          col.hasData && col.costBreakdown ? col.costBreakdown.driverCostVnd : null,
+          col.hasData && col.costBreakdown
+            ? Math.max(0, col.costBreakdown.driverCostVnd - col.activeFixedSalaryVnd)
+            : null,
       }),
     },
     {
@@ -428,9 +430,9 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
       }),
     },
     ...([
-      ['overnight_allowance_vnd', 'Phụ cấp qua đêm'],
-      ['weight_balance_penalty_vnd', 'Phạt lệch tải'],
-    ] as const).map(([field, category]): BreakdownRow => ({
+      ['overnight_allowance_vnd', 'overnightAllowanceVnd', 'Phụ cấp qua đêm'],
+      ['weight_balance_penalty_vnd', 'weightBalancePenaltyVnd', 'Phạt lệch tải'],
+    ] as const).map(([field, summaryField, category]): BreakdownRow => ({
       key: field,
       category,
       getCell: (column) => {
@@ -441,7 +443,11 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
           const value = cost?.[field];
           return typeof value === 'number' ? [value] : [];
         }) ?? [];
-        return { amount: amounts.length ? amounts.reduce((total, value) => total + value, 0) : null };
+        if (amounts.length) {
+          return { amount: amounts.reduce((total, value) => total + value, 0) };
+        }
+        const summaryAmount = column.hasData ? column.costBreakdown?.[summaryField] : undefined;
+        return { amount: typeof summaryAmount === 'number' && Number.isFinite(summaryAmount) ? summaryAmount : null };
       },
     })),
     ...(breakdownModel.hasCompanyObjective
@@ -451,18 +457,18 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
             category: '🛣️ Tổng chi phí vận hành trực tiếp các chuyến',
             isSummary: true,
             getCell: (col: BenchmarkBreakdownPlanColumn) => ({
-              amount: col.hasData ? col.routeSubtotalVnd : null,
+              amount: col.hasData ? col.nonFixedRouteSubtotalVnd : null,
             }),
           },
           {
             key: 'idle-driver-salary',
             category: isMultiPlanBreakdown
-              ? '🗓️ Lương cứng tài xế chờ lịch'
+              ? '🗓️ Lương cứng'
               : directSpanDays > 0
-                ? `🗓️ Lương cứng tài xế chờ lịch (${orToolsSpanDays} ngày so với ${directSpanDays} ngày)`
-                : `🗓️ Lương cứng tài xế chờ lịch (${orToolsSpanDays} ngày)`,
+                ? `🗓️ Lương cứng (${orToolsSpanDays} ngày so với ${directSpanDays} ngày)`
+                : `🗓️ Lương cứng (${orToolsSpanDays} ngày)`,
             getCell: (col: BenchmarkBreakdownPlanColumn) => ({
-              amount: col.hasData ? col.idleSalaryVnd : null,
+              amount: col.hasData ? col.calendarSalaryVnd : null,
               suffix:
                 isMultiPlanBreakdown && col.hasData && col.planningSpanDays > 0
                   ? `${col.planningSpanDays} ngày`
@@ -693,7 +699,6 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
                     Hoàn tất trong {orToolsSpanDays} ngày ({or_tools.vehicles_used} chuyến /{' '}
                     {orToolsPhysVehicles} xe)
                   </span>
-                  <span>Tổng lương lịch: {formatCurrency(orToolsCalendarSalaryVnd)}</span>
                 </div>
               </div>
             )}
@@ -822,9 +827,6 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
                     Hoàn tất trong {directSpanDays} ngày ({direct_dedicated.vehicles_used} chuyến /{' '}
                     {directPhysVehicles} xe)
                   </span>
-                  {hasCompanyObjective && directHasCompanyObjective && (
-                    <span>Tổng lương lịch: {formatCurrency(directCalendarSalaryVnd)}</span>
-                  )}
                 </div>
               </div>
             )}

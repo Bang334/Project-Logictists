@@ -188,6 +188,8 @@ class CostPolicy(StrictContractModel):
     fuel_price_per_liter_vnd: int = Field(gt=0)
     monthly_working_minutes: int = Field(gt=0)
     cargo_holding_cost_vnd_per_ton_hour: int = Field(default=0, ge=0)
+    cargo_detour_fixed_vnd_per_km: int = Field(default=0, ge=0)
+    cargo_detour_value_rate_per_km: float = Field(default=0.0, ge=0.0)
     unassigned_order_penalty_vnd: int = Field(default=1_000_000_000, gt=0)
     delivery_grace_days: int = Field(default=3, ge=0, le=365)
     average_daily_distance_km: Optional[float] = Field(default=None, gt=0)

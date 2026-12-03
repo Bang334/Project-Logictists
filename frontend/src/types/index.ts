@@ -640,6 +640,8 @@ export interface CandidateCostBreakdownUI {
   driverCostVnd: number;
   cargoHoldingCostVnd: number;
   lateDeliveryPenaltyVnd: number;
+  overnightAllowanceVnd?: number;
+  weightBalancePenaltyVnd?: number;
 }
 
 export interface OptimizationCandidateSummaryUI {

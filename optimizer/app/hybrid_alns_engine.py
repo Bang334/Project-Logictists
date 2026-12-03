@@ -5187,6 +5187,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             cargo_holding_cost_vnd_per_ton_hour=int(
                 self.policy.cargo_holding_cost_vnd_per_ton_hour
             ),
+            cargo_detour_fixed_vnd_per_km=int(
+                getattr(self.policy, "cargo_detour_fixed_vnd_per_km", 0) or 0
+            ),
+            cargo_detour_value_rate_per_km=float(
+                getattr(self.policy, "cargo_detour_value_rate_per_km", 0.0) or 0.0
+            ),
             unassigned_order_penalty_vnd=int(
                 self.policy.unassigned_order_penalty_vnd
             ),

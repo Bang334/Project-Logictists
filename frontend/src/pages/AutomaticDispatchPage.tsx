@@ -3070,11 +3070,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               {effectiveSettings.optimization.earlyStopPatience > 0 && (
                 <Tag>Dừng sớm: {effectiveSettings.optimization.earlyStopPatience} phương án/seed</Tag>
               )}
-              <Tag color="purple">
-                {effectiveSettings.optimization.maxRoutesPerDay !== null
-                  ? `Tối đa ${effectiveSettings.optimization.maxRoutesPerDay} chuyến/ngày`
-                  : 'Không giới hạn số chuyến/ngày'}
-              </Tag>
+              {effectiveSettings.optimization.maxRoutesPerDay !== null && (
+                <Tag color="purple">
+                  Tối đa {effectiveSettings.optimization.maxRoutesPerDay} chuyến/ngày
+                </Tag>
+              )}
             </Space>
             {onNavigate && can('settings.read') && (
               <Button

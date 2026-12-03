@@ -146,6 +146,8 @@ class CostPolicy:
     fuel_price_per_liter_vnd: int = 23800
     monthly_working_minutes: int = 10560
     cargo_holding_cost_vnd_per_ton_hour: int = 15000
+    cargo_detour_fixed_vnd_per_km: int = 0
+    cargo_detour_value_rate_per_km: float = 0.0
     unassigned_order_penalty_vnd: int = 10_000_000  # 10 tr VND / đơn bị bỏ rơi
     late_delivery_penalty_mode: str = "FIXED_PER_DAY"
     late_delivery_penalty_value: float = 500000.0

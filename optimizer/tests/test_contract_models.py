@@ -162,3 +162,17 @@ def test_compact_request_rejects_invalid_node_mapping(mapping):
     payload["matrix_node_indexes"] = mapping
     with pytest.raises(ValidationError, match="matrix_node_indexes"):
         FleetOptimizationRequest.model_validate(payload)
+
+
+def test_detour_cargo_holding_penalty_calibration():
+    from app.route_costing import compute_order_detour_holding_cost_vnd
+
+    # Direct trip (0 km detour) -> 0 penalty
+    assert compute_order_detour_holding_cost_vnd(100.0, 100.0, 50_000_000, 500, 0.00001) == 0
+    # 50km detour, 10M order -> 50 * (500 + 100) = 30,000 VND
+    assert compute_order_detour_holding_cost_vnd(150.0, 100.0, 10_000_000, 500, 0.00001) == 30_000
+    # 50km detour, 100M order -> 50 * (500 + 1000) = 75,000 VND
+    assert compute_order_detour_holding_cost_vnd(150.0, 100.0, 100_000_000, 500, 0.00001) == 75_000
+    # 100km detour, 1B order -> 100 * (500 + 10,000) = 1,050,000 VND (no cap)
+    assert compute_order_detour_holding_cost_vnd(200.0, 100.0, 1_000_000_000, 500, 0.00001) == 1_050_000
+

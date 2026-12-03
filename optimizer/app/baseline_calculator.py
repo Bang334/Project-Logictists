@@ -494,10 +494,8 @@ class BaselineCostCalculator:
         )
         existing_span = existing_max_day + 1
         if planning_span_days <= existing_span:
-            return max(
-                active_salary_vnd,
-                calendar_salary_for_span(self.request, planning_span_days),
-            )
+            cal = calendar_salary_for_span(self.request, planning_span_days)
+            return cal if cal > 0 else active_salary_vnd
         base_cal = calendar_salary_for_span(self.request, existing_span)
         if base_cal <= 0:
             return active_salary_vnd
@@ -508,7 +506,7 @@ class BaselineCostCalculator:
         )
         daily_rate = max(0, base_cal - prev_cal) or round(base_cal / existing_span)
         extra_days = planning_span_days - existing_span
-        return max(active_salary_vnd, base_cal + extra_days * daily_rate)
+        return base_cal + extra_days * daily_rate
 
     def _pair_vehicles_with_drivers_by_day(
         self,

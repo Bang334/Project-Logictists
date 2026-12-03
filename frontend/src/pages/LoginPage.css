@@ -1,0 +1,216 @@
+.login-scene {
+  --login-ink: #113d36;
+  --login-accent: #116153;
+  --login-line: #d7e2da;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: clamp(18px, 5vh, 52px) 16px;
+  background-color: #e9eee6;
+  color: var(--login-ink);
+}
+
+.login-scene::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: url('./login-atlas.svg') center / cover no-repeat;
+  opacity: .53;
+  pointer-events: none;
+}
+
+.login-card-wrap {
+  width: min(100%, 462px);
+  min-width: 0;
+  background: #fffefa;
+  border: 1px solid #f8fcf4;
+  border-radius: 22px;
+  box-shadow: 0 30px 86px -26px #1a3a345c, 0 4px 16px #2c49301a;
+}
+
+.login-cover {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  justify-content: end;
+  height: 147px;
+  padding: 24px clamp(22px, 6vw, 36px);
+  overflow: hidden;
+  border-radius: 21px 21px 0 0;
+  background: #133f38;
+  color: #fffef5;
+}
+
+.login-cover::before {
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  content: '';
+  background: url('./login-atlas.svg') 72% 32% / 145% auto;
+  mix-blend-mode: luminosity;
+  opacity: .34;
+  mask-image: linear-gradient(100deg, #0001 12%, #000 88%);
+}
+
+.login-cover-route {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke-linecap: round;
+  mask-image: linear-gradient(90deg, transparent 40%, #000 72%);
+}
+
+.login-route-base { stroke: #d5ed94; stroke-width: 3; }
+.login-route-trace {
+  stroke: #fffff1;
+  stroke-width: 3;
+  stroke-dasharray: 14 600;
+  animation: login-route-travel 4.5s ease-out 1 both;
+}
+.login-cover-route circle { fill: #173c32; stroke: #ddf2a5; stroke-width: 2.6; }
+.login-cover-route .login-route-halo { fill: #d5ed9436; stroke-width: 1; }
+
+.login-cover-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.login-mark {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: #d9ed9f;
+  color: #143e33;
+}
+
+.login-cover h1 {
+  margin: 0;
+  color: inherit;
+  font-size: clamp(25px, 5vw, 30px);
+  line-height: 1.15;
+  letter-spacing: -.055em;
+  font-weight: 800;
+}
+
+.login-cover h1 span { font-weight: 500; }
+.login-cover p { margin: 12px 0 0; color: #e2eee1; font-size: 13px; }
+
+.login-card-body { padding: 28px clamp(22px, 6vw, 36px) 20px; }
+.login-card-body h2 {
+  margin: 0;
+  color: #163b32;
+  font-size: 30px;
+  font-weight: 750;
+  line-height: 1.3;
+  letter-spacing: -.05em;
+}
+.login-subheading {
+  margin: 5px 0 24px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #53675e;
+}
+.login-alert.ant-alert { margin-bottom: 18px; border-radius: 10px; }
+.login-form .ant-form-item { margin: 0 0 17px; }
+.login-form .ant-form-item-label { padding-bottom: 6px; }
+.login-form .ant-form-item-label > label { color: #244237; font-size: 13px; font-weight: 600; }
+.login-form .ant-input-affix-wrapper {
+  min-height: 46px;
+  padding-inline: 13px;
+  border-color: #c7d5cb;
+  background: #fff;
+  border-radius: 9px;
+}
+.login-form .ant-input-prefix { color: #667e71; margin-inline-end: 10px; }
+.login-form input.ant-input::placeholder { color: #6a776f; }
+.login-form .ant-input-affix-wrapper:not(.ant-input-status-error):is(:hover, :focus-within) {
+  border-color: var(--login-accent);
+}
+.login-form .ant-input-affix-wrapper:not(.ant-input-status-error):focus-within {
+  box-shadow: 0 0 0 3px #28725b20;
+}
+
+.login-submit-btn.ant-btn {
+  height: 46px;
+  border: 0;
+  border-radius: 9px;
+  color: #fff;
+  background: var(--login-accent);
+  box-shadow: 0 4px 9px #18594924;
+}
+.login-submit-btn.ant-btn:not(:disabled):hover { color: #fff; background: #0c4c41; }
+.login-submit-btn .ant-btn-icon { transition: transform 180ms ease; }
+.login-submit-btn:hover .ant-btn-icon { transform: translateX(3px); }
+
+.login-quick-section { margin-top: 23px; border-top: 1px solid var(--login-line); }
+.login-quick-section button { font-family: inherit; cursor: pointer; }
+.login-quick-section button:focus-visible,
+.login-submit-btn.ant-btn:focus-visible { outline: 3px solid #387d68; outline-offset: 3px; }
+.login-quick-toggle {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 0;
+  margin-top: 6px;
+  border: 0;
+  background: transparent;
+  color: #244b3e;
+  font-size: 13px;
+  font-weight: 650;
+  text-align: left;
+}
+.login-demo-caption { margin-inline-start: auto; color: #5c6e63; font-size: 11px; font-weight: 500; }
+.login-quick-toggle .anticon { font-size: 11px; transition: transform 180ms ease; }
+.login-quick-toggle[aria-expanded='true'] .anticon { transform: rotate(180deg); }
+.login-quick-list:not([hidden]) { display: grid; gap: 6px; margin-top: 4px; }
+.login-quick-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--login-line);
+  border-radius: 9px;
+  background: #f5f8f1;
+  color: var(--login-ink);
+  text-align: start;
+}
+.login-quick-btn:enabled:hover, .login-quick-btn--active { background: #eaf2df; border-color: #a1b99f; }
+.login-quick-btn:disabled { cursor: wait; }
+.login-quick-icon { display: inline-flex; color: var(--login-accent); }
+.login-quick-label { font-size: 13px; font-weight: 600; }
+.login-quick-hub {
+  margin-inline-start: auto;
+  font: 11px/1.4 ui-monospace, Consolas, monospace;
+  color: #4f6658;
+}
+
+@keyframes login-route-travel {
+  from { stroke-dashoffset: 14; }
+  to { stroke-dashoffset: -450; }
+}
+@media (max-width: 520px) {
+  .login-scene { padding: 16px 12px; }
+  .login-cover { height: 120px; }
+  .login-card-body { padding-top: 23px; }
+  .login-form input.ant-input { font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .login-route-trace { animation: none; opacity: 0; }
+  .login-submit-btn .ant-btn-icon, .login-quick-toggle .anticon { transition: none; }
+  .login-submit-btn:hover .ant-btn-icon { transform: none; }
+}

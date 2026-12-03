@@ -2404,6 +2404,8 @@ export class TripsService {
           cargo_holding_cost_vnd_per_ton_hour:
             effectiveSettings?.costPenalty.cargoHoldingCostVndPerTonHour ??
             Number(branch.cargoHoldingCostVndPerTonHour),
+          cargo_detour_fixed_vnd_per_km: 500,
+          cargo_detour_value_rate_per_km: 0.00001,
           unassigned_order_penalty_vnd:
             effectiveSettings?.optimization.unassignedOrderPenaltyVnd ?? 1_000_000_000,
           delivery_grace_days:

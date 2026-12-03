@@ -184,6 +184,8 @@ export type CandidateCostBreakdown = {
   driverCostVnd: number;
   cargoHoldingCostVnd: number;
   lateDeliveryPenaltyVnd: number;
+  overnightAllowanceVnd?: number;
+  weightBalancePenaltyVnd?: number;
 };
 
 export type FleetOptimizationResult = {
@@ -261,12 +263,16 @@ export function parseCandidateCostBreakdown(
   }
   const holding = raw.cargoHoldingCostVnd ?? raw.cargo_holding_cost_vnd;
   const latePenalty = raw.lateDeliveryPenaltyVnd ?? raw.late_delivery_penalty_vnd;
+  const overnight = raw.overnightAllowanceVnd ?? raw.overnight_allowance_vnd;
+  const weightBalance = raw.weightBalancePenaltyVnd ?? raw.weight_balance_penalty_vnd;
   return {
     fuelCostVnd: fuel,
     vehicleFixedCostVnd: fixed,
     driverCostVnd: driver,
     cargoHoldingCostVnd: isFiniteNumber(holding) ? holding : 0,
     lateDeliveryPenaltyVnd: isFiniteNumber(latePenalty) ? latePenalty : 0,
+    ...(isFiniteNumber(overnight) ? { overnightAllowanceVnd: overnight } : {}),
+    ...(isFiniteNumber(weightBalance) ? { weightBalancePenaltyVnd: weightBalance } : {}),
   };
 }
 
@@ -280,6 +286,24 @@ export function extractCandidateCostBreakdown(
   if (!result) return undefined;
   const fromBenchmark = parseCandidateCostBreakdown(result.benchmarks?.or_tools);
   if (fromBenchmark) {
+    if (Array.isArray(result.routes) && result.routes.length > 0) {
+      let overnightAllowanceVnd = 0;
+      let weightBalancePenaltyVnd = 0;
+      let hasRouteCost = false;
+      for (const route of result.routes) {
+        if (!route?.cost || typeof route.cost !== 'object') continue;
+        hasRouteCost = true;
+        overnightAllowanceVnd += Number(route.cost.overnight_allowance_vnd ?? 0);
+        weightBalancePenaltyVnd += Number(route.cost.weight_balance_penalty_vnd ?? 0);
+      }
+      if (hasRouteCost) {
+        return {
+          ...fromBenchmark,
+          overnightAllowanceVnd: fromBenchmark.overnightAllowanceVnd ?? overnightAllowanceVnd,
+          weightBalancePenaltyVnd: fromBenchmark.weightBalancePenaltyVnd ?? weightBalancePenaltyVnd,
+        };
+      }
+    }
     return fromBenchmark;
   }
   if (!Array.isArray(result.routes) || result.routes.length === 0) {

@@ -312,6 +312,25 @@ def _resolve_stop_node_index(
     return pickup if stop.stop_type == "PICKUP" else pickup + 1
 
 
+def compute_order_detour_holding_cost_vnd(
+    onboard_km: float,
+    direct_km: float,
+    order_value_vnd: float,
+    fixed_vnd_per_km: int,
+    value_rate_per_km: float,
+) -> int:
+    """Compute detour holding penalty based on extra onboard km and order value."""
+    if fixed_vnd_per_km <= 0 and value_rate_per_km <= 0.0:
+        return 0
+    detour_km = max(0.0, onboard_km - max(0.0, direct_km))
+    if detour_km <= 0.0:
+        return 0
+    raw_penalty = detour_km * (
+        max(0, int(fixed_vnd_per_km)) + max(0.0, float(value_rate_per_km)) * max(0.0, float(order_value_vnd))
+    )
+    return round(raw_penalty)
+
+
 def calculate_route_economic_metrics(
     request: FleetOptimizationRequest,
     nodes: List[dict],
@@ -333,6 +352,11 @@ def calculate_route_economic_metrics(
     base_fuel_liters = 0.0
     load_fuel_surcharge_liters = 0.0
     cargo_distance_kg_m = 0.0
+    cum_distance_m = 0.0
+    pickup_dist_by_order: Dict[str, float] = {}
+    delivery_dist_by_order: Dict[str, float] = {}
+    pickup_node_by_order: Dict[str, int] = {}
+    delivery_node_by_order: Dict[str, int] = {}
 
     for stop in stops:
         pickup = pickup_index_by_order.get(stop.allocation_id or stop.order_id)
@@ -341,6 +365,15 @@ def calculate_route_economic_metrics(
         else:
             node_index = pickup if stop.stop_type == "PICKUP" else pickup + 1
         distance_meters = distances[previous_node][node_index]
+        cum_distance_m += distance_meters
+        oid = stop.allocation_id or stop.order_id
+        if oid:
+            if stop.stop_type == "PICKUP":
+                pickup_dist_by_order.setdefault(oid, cum_distance_m)
+                pickup_node_by_order.setdefault(oid, node_index)
+            elif stop.stop_type == "DELIVERY":
+                delivery_dist_by_order[oid] = cum_distance_m
+                delivery_node_by_order[oid] = node_index
         base_leg_liters = (
             distance_meters
             / 100_000
@@ -401,6 +434,9 @@ def calculate_route_economic_metrics(
         if (stop.allocation_id or stop.order_id) and stop.stop_type == "DELIVERY"
     }
     cargo_time_kg_seconds = 0.0
+    detour_holding_cost = 0
+    detour_fixed = int(getattr(request.policy, "cargo_detour_fixed_vnd_per_km", 0) or 0)
+    detour_rate = float(getattr(request.policy, "cargo_detour_value_rate_per_km", 0.0) or 0.0)
     for order_id, pickup in pickup_by_order.items():
         delivery = delivery_by_order.get(order_id)
         order = order_by_id.get(order_id)
@@ -411,14 +447,41 @@ def calculate_route_economic_metrics(
             0, delivery.arrival_time_sec - pickup.departure_time_sec
         )
         cargo_time_kg_seconds += order_weight_kg * onboard_seconds
+        if (detour_fixed > 0 or detour_rate > 0.0) and order_id in delivery_dist_by_order:
+            onboard_km = max(
+                0.0,
+                (delivery_dist_by_order[order_id] - pickup_dist_by_order.get(order_id, 0.0))
+                / 1000.0,
+            )
+            p_node = pickup_node_by_order.get(order_id)
+            d_node = delivery_node_by_order.get(order_id)
+            direct_km = (
+                float(order.direct_distance_km)
+                if getattr(order, "direct_distance_km", None) and float(order.direct_distance_km) > 0
+                else (
+                    distances[p_node][d_node] / 1000.0
+                    if p_node is not None and d_node is not None
+                    else 0.0
+                )
+            )
+            detour_holding_cost += compute_order_detour_holding_cost_vnd(
+                onboard_km=onboard_km,
+                direct_km=direct_km,
+                order_value_vnd=float(getattr(order, "order_value_vnd", 0) or 0),
+                fixed_vnd_per_km=detour_fixed,
+                value_rate_per_km=detour_rate,
+            )
 
     fuel_price = request.policy.fuel_price_per_liter_vnd
     base_fuel_cost = round(base_fuel_liters * fuel_price)
     load_fuel_surcharge = round(load_fuel_surcharge_liters * fuel_price)
     cargo_time_ton_hours = cargo_time_kg_seconds / (1000 * 3600)
-    cargo_holding_cost = round(
-        cargo_time_ton_hours
-        * request.policy.cargo_holding_cost_vnd_per_ton_hour
+    cargo_holding_cost = (
+        round(
+            cargo_time_ton_hours
+            * request.policy.cargo_holding_cost_vnd_per_ton_hour
+        )
+        + detour_holding_cost
     )
     return (
         base_fuel_cost,

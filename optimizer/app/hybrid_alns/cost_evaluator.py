@@ -6,7 +6,10 @@ from ..interprovincial import (
     calculate_route_toll_vnd,
     resolve_vehicle_end_node_index,
 )
-from ..route_costing import calculate_late_delivery_penalty
+from ..route_costing import (
+    calculate_late_delivery_penalty,
+    compute_order_detour_holding_cost_vnd,
+)
 from .models import (
     CostPolicy,
     DriverOption,
@@ -48,6 +51,11 @@ def calculate_route_cost(
     prev_node_idx = depot_node_idx
     onboard_weight_kg = 0.0
 
+    pickup_dist_by_order: Dict[str, float] = {}
+    delivery_dist_by_order: Dict[str, float] = {}
+    pickup_node_by_order: Dict[str, int] = {}
+    delivery_node_by_order: Dict[str, int] = {}
+
     for stop in stops:
         curr_node_idx = node_id_to_index.get(stop.location_id, 0)
         leg_dist = distance_matrix[prev_node_idx][curr_node_idx]
@@ -55,6 +63,13 @@ def calculate_route_cost(
 
         total_distance_meters += leg_dist
         total_travel_seconds += leg_dur
+        if stop.order_id:
+            if stop.stop_type == "PICKUP":
+                pickup_dist_by_order.setdefault(stop.order_id, total_distance_meters)
+                pickup_node_by_order.setdefault(stop.order_id, curr_node_idx)
+            elif stop.stop_type == "DELIVERY":
+                delivery_dist_by_order[stop.order_id] = total_distance_meters
+                delivery_node_by_order[stop.order_id] = curr_node_idx
 
         base_leg_liters = (
             (leg_dist / 100_000.0) * vehicle.fuel_consumption_liters_per_100_km
@@ -135,6 +150,9 @@ def calculate_route_cost(
     pickup_stops = {s.order_id: s for s in stops if s.stop_type == "PICKUP" and s.order_id}
     delivery_stops = {s.order_id: s for s in stops if s.stop_type == "DELIVERY" and s.order_id}
     cargo_time_kg_sec = 0.0
+    detour_holding_cost = 0
+    detour_fixed = int(getattr(policy, "cargo_detour_fixed_vnd_per_km", 0) or 0)
+    detour_rate = float(getattr(policy, "cargo_detour_value_rate_per_km", 0.0) or 0.0)
 
     for order_id, pickup_s in pickup_stops.items():
         delivery_s = delivery_stops.get(order_id)
@@ -143,10 +161,37 @@ def calculate_route_cost(
             order_weight = order.total_weight_kg
             onboard_sec = max(0, delivery_s.arrival_time_sec - pickup_s.departure_time_sec)
             cargo_time_kg_sec += order_weight * onboard_sec
+            if (detour_fixed > 0 or detour_rate > 0.0) and order_id in delivery_dist_by_order:
+                onboard_km = max(
+                    0.0,
+                    (delivery_dist_by_order[order_id] - pickup_dist_by_order.get(order_id, 0.0))
+                    / 1000.0,
+                )
+                p_node = pickup_node_by_order.get(order_id)
+                d_node = delivery_node_by_order.get(order_id)
+                direct_km = (
+                    float(order.direct_distance_km)
+                    if getattr(order, "direct_distance_km", None) and float(order.direct_distance_km) > 0
+                    else (
+                        distance_matrix[p_node][d_node] / 1000.0
+                        if p_node is not None and d_node is not None
+                        else 0.0
+                    )
+                )
+                detour_holding_cost += compute_order_detour_holding_cost_vnd(
+                    onboard_km=onboard_km,
+                    direct_km=direct_km,
+                    order_value_vnd=float(getattr(order, "order_value_vnd", 0) or 0),
+                    fixed_vnd_per_km=detour_fixed,
+                    value_rate_per_km=detour_rate,
+                )
 
     cargo_ton_hours = cargo_time_kg_sec / (1000.0 * 3600.0)
-    cargo_holding_cost = round(
-        cargo_ton_hours * policy.cargo_holding_cost_vnd_per_ton_hour
+    cargo_holding_cost = (
+        round(
+            cargo_ton_hours * policy.cargo_holding_cost_vnd_per_ton_hour
+        )
+        + detour_holding_cost
     )
 
     late_penalty = 0
