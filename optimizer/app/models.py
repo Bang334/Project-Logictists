@@ -545,6 +545,8 @@ class FleetOptimizationRequest(StrictContractModel):
             "delivery baseline, and checking candidates can affect total response time."
         ),
     )
+    rolling_next_dispatch_sec: Optional[int] = Field(default=None, ge=1)
+    rolling_required_order_ids: List[str] = Field(default_factory=list, max_length=500)
     early_stop_patience: int = Field(default=0, ge=0, le=1000)
     hybrid_seed_count: int = Field(default=0, ge=0, le=20)
     calendar_work_minutes_by_day: Dict[int, Annotated[float, Field(ge=0, le=1440)]] = Field(default_factory=dict)
@@ -804,6 +806,7 @@ class FleetOptimizationResponse(StrictContractModel):
     total_cost_vnd: int = 0
     planning_objective: Optional[PlanningObjectiveBreakdown] = None
     benchmarks: Optional[BenchmarkComparisonResponse] = None
+    deferred_late_penalty_estimate_vnd: Optional[int] = Field(default=None, ge=0)
     diagnostics: List[str] = Field(default_factory=list)
 
 

@@ -46,6 +46,7 @@ export const listSchema = z.object({
 });
 export const detailSchema = assignment.extend({
   trip: trip.extend({
+    activeStopId: z.string().nullable().optional(),
     stops: z.array(
       z.object({
         id: z.string(),
@@ -115,6 +116,11 @@ export const responseSchema = z.object({
   tripId: z.string(),
   tripVersion: z.number(),
   respondedAt: z.string().datetime(),
+});
+
+export const startStopResponseSchema = z.object({
+  stopId: z.string(),
+  tripVersion: z.number().int(),
 });
 
 export const taskConfirmResponseSchema = z.object({

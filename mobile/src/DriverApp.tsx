@@ -64,6 +64,9 @@ export function DriverApp({
     }
   }), [store]);
   const detail = state.detail;
+  const nextStop = detail?.trip.stops.find(stop =>
+    ["PICKUP", "DELIVERY"].includes(stop.stopType) && ["PENDING", "ARRIVED"].includes(stop.status ?? ""),
+  );
   return (
     <KeyboardAvoidingView
       style={s.root}
@@ -184,6 +187,12 @@ export function DriverApp({
                           {stop.latitude}, {stop.longitude}
                         </Text>
                         <Text>Dự kiến: {time(stop.plannedArrivalTime)}</Text>
+                        {detail.trip.activeStopId === stop.id ? (
+                          <Text style={s.badge}>Đang đi tới hoặc phục vụ điểm này</Text>
+                        ) : !detail.trip.activeStopId && nextStop?.id === stop.id &&
+                          detail.role === "PRIMARY" && detail.status === "ACCEPTED" && ["DISPATCHED", "IN_PROGRESS"].includes(detail.trip.status) ? (
+                          <Button title="Đi đến điểm này" disabled={state.busy} onPress={() => void store.startStop(stop.id)} />
+                        ) : null}
                         <Text>
                           Liên hệ: {stop.contactName ?? "Chưa có"} ·{" "}
                           {stop.contactPhone ?? "Chưa có"}
@@ -230,6 +239,7 @@ export function DriverApp({
                                   : "Đã giao hàng thành công"}
                               </Text>
                             ) : detail.status === "ACCEPTED" &&
+                              (!detail.trip.activeStopId || detail.trip.activeStopId === stop.id) &&
                               ["DISPATCHED", "IN_PROGRESS"].includes(
                                 detail.trip.status,
                               ) ? (
@@ -265,7 +275,7 @@ export function DriverApp({
                                         }
                                       />
                                       {failureDraft?.taskId === task.id && (
-                                        <View style={s.box}>
+                                        <View style={s.card}>
                                           <Text style={s.subtitle}>
                                             Báo giao thất bại ({failureDraft.packageCode})
                                           </Text>
@@ -351,6 +361,7 @@ export function DriverApp({
                         ))}
                         {stop.stopType === "DEPOT_END" &&
                           detail.status === "ACCEPTED" &&
+                          !detail.trip.activeStopId &&
                           ["DISPATCHED", "IN_PROGRESS"].includes(
                             detail.trip.status,
                           ) &&

@@ -11,6 +11,7 @@ import {
   profileSchema,
   responseSchema,
   returnToHubResponseSchema,
+  startStopResponseSchema,
   taskConfirmResponseSchema,
 } from "./contracts";
 export interface TokenStorage {
@@ -254,6 +255,16 @@ export class DriverStore {
     ++this.detailRequest;
     this.set({ detail: null, loadingDetail: false, error: null });
   }
+  async startStop(stopId: string) {
+    return this.executeTaskCommand(
+      "start-stop",
+      stopId,
+      (assignmentId) => `/driver/assignments/${assignmentId}/stops/${stopId}/start`,
+      startStopResponseSchema,
+      "Đã cập nhật điểm đang đi tới.",
+    );
+  }
+
   async confirmPickup(taskId: string) {
     return this.executeTaskCommand(
       "pickup-confirm",

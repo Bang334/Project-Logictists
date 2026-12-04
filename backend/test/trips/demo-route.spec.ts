@@ -75,11 +75,40 @@ describe('TripsService.runDemoOptimization road geometry', () => {
       },
     });
 
+    const [pickup, delivery] = stops;
+    const transferComparison = caseId === 'transfer_workshop_60' ? {
+      direct_cost_vnd: 2000000, selected_cost_vnd: 1800000,
+      handoff_count: 1, transferred_package_count: 1,
+      schedule: {
+        plan: {
+          job_id: caseId, package_contract_version: '1', status: 'SUCCESS',
+          total_distance_km: 100, total_duration_minutes: 300, total_cost_vnd: 1800000,
+          unassigned_orders: [], diagnostics: [],
+          routes: [
+            { ...buildRoute(), stops: [
+              { ...pickup, allocation_id: 'in' },
+              { ...delivery, allocation_id: 'in', location_id: 'hub' },
+            ] },
+            { ...buildRoute(), route_id: 'onward', vehicle_id: 'onward', stops: [
+              { ...pickup, allocation_id: 'out', location_id: 'hub', arrival_time_sec: 900, departure_time_sec: 960 },
+              { ...delivery, allocation_id: 'out', arrival_time_sec: 1200, departure_time_sec: 1260 },
+            ] },
+          ],
+        },
+        handoffs: [{
+          order_id: pickup.order_id, package_ids: ['K1'], warehouse_id: 'hub',
+          inbound_allocation_id: 'in', outbound_allocation_id: 'out',
+          received_sec: delivery.departure_time_sec, ready_sec: 800, outbound_pickup_sec: 900,
+        }],
+      },
+    } : undefined;
+
     (axios.post as jest.Mock).mockResolvedValue({
       data: {
         job_id: 'demo_3d_danang_complex',
         solver_run_count: 1,
         fully_served_candidate_count: 1,
+        transfer_comparison: transferComparison,
         candidates: [
           {
             rank: 1,
@@ -154,6 +183,13 @@ describe('TripsService.runDemoOptimization road geometry', () => {
     expect(mockMapbox.getRoute.mock.calls[0][0]).toHaveLength(28);
     expect(response.result.routes[0].route_geometry).toEqual(realRoadGeometry);
     expect(response.candidateResults[2].routes[0].route_geometry).toEqual(realRoadGeometry);
+    if (transferComparison) {
+      expect(response.transferComparison?.schedule).toEqual(transferComparison.schedule);
+      expect(response.result.routes).toHaveLength(1);
+
+      transferComparison.schedule.handoffs[0].warehouse_id = 'wrong-warehouse';
+      await expect(tripsService.runDemoOptimization({ caseId })).rejects.toThrow('Lịch xe không khớp');
+    }
   });
 
   it('forwards full effectiveSettings (budget, stacking, policy) like production dispatch when demo overrides are omitted', async () => {

@@ -14,6 +14,7 @@ const OrdersPage = lazy(() => import('./pages/OrdersPage'));
 const FleetPage = lazy(() => import('./pages/FleetPage'));
 const DispatchPage = lazy(() => import('./pages/DispatchPage'));
 const AutomaticDispatchPage = lazy(() => import('./pages/AutomaticDispatchPage'));
+const DriverScheduleDemoPage = lazy(() => import('./pages/DriverScheduleDemoPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
 const CustomerDeliveryInbox = lazy(() => import('./components/DeliveryAppointments').then(module => ({ default: module.CustomerDeliveryInbox })));
@@ -71,6 +72,8 @@ const MainLayout: React.FC = () => {
       case 'dispatch-auto':
       case 'tracking-demo':
         return <AutomaticDispatchPage onNavigate={setCurrentTab} />;
+      case 'demo-lich-tai-xe':
+        return <DriverScheduleDemoPage userId={user.id} />;
       case 'settings':
         return <SettingsPage />;
       default:

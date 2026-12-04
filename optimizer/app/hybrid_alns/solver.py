@@ -732,10 +732,17 @@ class HybridALNSSolver:
         routes: List[List[ScheduledStop]],
         deadline: float,
         limit: int = 5,
+        *,
+        distinct_vehicles: bool = False,
     ) -> List[_Insertion]:
         active_indices = [idx for idx, r in enumerate(routes) if r]
         options = self._insertions_on_vehicles(
-            order_id, routes, active_indices, deadline, limit
+            order_id,
+            routes,
+            active_indices,
+            deadline,
+            limit,
+            distinct_vehicles=distinct_vehicles,
         )
 
         empty_options: List[_Insertion] = []
@@ -758,6 +765,7 @@ class HybridALNSSolver:
                 empty_indices,
                 deadline,
                 empty_limit,
+                distinct_vehicles=distinct_vehicles,
             )
             options.extend(empty_options)
 
@@ -1019,6 +1027,7 @@ class HybridALNSSolver:
         limit: int,
         *,
         min_full_best_delta: Optional[int] = None,
+        distinct_vehicles: bool = False,
     ) -> List[_Insertion]:
         """Return cheapest packing-feasible insertions on explicit vehicles.
 
@@ -1046,6 +1055,7 @@ class HybridALNSSolver:
         base_span_salary = self._calendar_salary_for_span(existing_span)
         target_source_id = order.source_order_id or order.id
         quick_candidates: List[Tuple[int, float, int, List[ScheduledStop]]] = []
+        base_metrics_by_v: Dict[int, Tuple[int, int, int, bool]] = {}
         for vehicle_index in vehicle_indices:
             if time.perf_counter() >= deadline:
                 break
@@ -1072,6 +1082,12 @@ class HybridALNSSolver:
             current_cost = self._route_cost(vehicle_index, current)
             base_op_late = self._route_operational_late_vnd(current)
             base_tail_guidance = self._tail_span_guidance_vnd(vehicle_index, current)
+            base_metrics_by_v[vehicle_index] = (
+                current_cost,
+                base_op_late,
+                base_tail_guidance,
+                shares_source_order,
+            )
             empty_open_guidance = self._vehicle_guidance_vnd if not current else 0
             for pickup_pos, delivery_pos in self._candidate_positions(len(current)):
                 if time.perf_counter() >= deadline:
@@ -1135,11 +1151,15 @@ class HybridALNSSolver:
         quick_candidates.sort(key=lambda row: (row[0], row[1]))
         options: List[_Insertion] = []
         rejected_for_fallback: List[Tuple[float, int, List[ScheduledStop]]] = []
+        seen_tier1_vehicles: Set[int] = set()
+        target_limit = min(limit, len(vehicle_indices)) if distinct_vehicles else limit
 
         # Tier 1: Fast packing filter with allow_layout_search=False
         for _delta, _distance, vehicle_index, candidate in quick_candidates:
             if time.perf_counter() >= deadline:
                 break
+            if distinct_vehicles and vehicle_index in seen_tier1_vehicles:
+                continue
             evaluation = self._evaluate_route(
                 vehicle_index, candidate, allow_layout_search=False
             )
@@ -1147,9 +1167,7 @@ class HybridALNSSolver:
                 if len(rejected_for_fallback) < 6:
                     rejected_for_fallback.append((_delta, vehicle_index, candidate))
                 continue
-            current_cost = self._route_cost(vehicle_index, routes[vehicle_index])
-            base_op_late = self._route_operational_late_vnd(routes[vehicle_index])
-            base_tail_guidance = self._tail_span_guidance_vnd(vehicle_index, routes[vehicle_index])
+            current_cost, base_op_late, base_tail_guidance, shares_source = base_metrics_by_v[vehicle_index]
             span = max(existing_span, self._route_span_day(vehicle_index, evaluation.stops, evaluation))
             calendar_extension = self._calendar_salary_for_span(span) - base_span_salary
             op_late_delta = self._route_operational_late_vnd(evaluation.stops) - base_op_late
@@ -1165,15 +1183,7 @@ class HybridALNSSolver:
             )
             if not routes[vehicle_index]:
                 d_cost += self.vehicles[vehicle_index].service_day_index * self._day_guidance_vnd
-            elif (
-                order.split_group_id is None
-                and any(
-                    s.order_id in self.order_by_id
-                    and (self.order_by_id[s.order_id].source_order_id or s.order_id)
-                    == target_source_id
-                    for s in routes[vehicle_index]
-                )
-            ):
+            elif order.split_group_id is None and shares_source:
                 d_cost -= self._same_order_guidance_vnd
             options.append(
                 _Insertion(
@@ -1184,7 +1194,9 @@ class HybridALNSSolver:
                     delta_cost=d_cost,
                 )
             )
-            if len(options) >= limit:
+            if distinct_vehicles:
+                seen_tier1_vehicles.add(vehicle_index)
+            if len(options) >= target_limit:
                 break
 
         # Tier 2: Bounded spatial fallback on at most 2 top rejected candidates if needed
@@ -1195,7 +1207,7 @@ class HybridALNSSolver:
                 if effective_best_delta is None
                 else min(effective_best_delta, min_full_best_delta)
             )
-        has_enough_options = len(options) >= limit or min_full_best_delta is not None
+        has_enough_options = len(options) >= target_limit or min_full_best_delta is not None
         need_fallback = (not has_enough_options) or (
             effective_best_delta is not None
             and bool(rejected_for_fallback)
@@ -1210,9 +1222,7 @@ class HybridALNSSolver:
                 )
                 if not eval_fb.feasible or eval_fb.cost is None:
                     continue
-                c_cost = self._route_cost(v_idx, routes[v_idx])
-                base_op_late = self._route_operational_late_vnd(routes[v_idx])
-                base_tail_g = self._tail_span_guidance_vnd(v_idx, routes[v_idx])
+                c_cost, base_op_late, base_tail_g, shares_source = base_metrics_by_v[v_idx]
                 fb_span = max(existing_span, self._route_span_day(v_idx, eval_fb.stops, eval_fb))
                 fb_cal_ext = self._calendar_salary_for_span(fb_span) - base_span_salary
                 fb_cost = (
@@ -1225,15 +1235,7 @@ class HybridALNSSolver:
                 )
                 if not routes[v_idx]:
                     fb_cost += self.vehicles[v_idx].service_day_index * self._day_guidance_vnd
-                elif (
-                    order.split_group_id is None
-                    and any(
-                        s.order_id in self.order_by_id
-                        and (self.order_by_id[s.order_id].source_order_id or s.order_id)
-                        == target_source_id
-                        for s in routes[v_idx]
-                    )
-                ):
+                elif order.split_group_id is None and shares_source:
                     fb_cost -= self._same_order_guidance_vnd
                 options.append(
                     _Insertion(
@@ -1246,6 +1248,17 @@ class HybridALNSSolver:
                 )
 
         options.sort(key=lambda opt: (opt.delta_cost, opt.evaluation.distance_km))
+        if distinct_vehicles:
+            deduped: List[_Insertion] = []
+            seen_final: Set[int] = set()
+            for opt in options:
+                if opt.vehicle_index in seen_final:
+                    continue
+                seen_final.add(opt.vehicle_index)
+                deduped.append(opt)
+                if len(deduped) >= limit:
+                    break
+            return deduped
         return options[:limit]
 
     def _repair(
@@ -1275,6 +1288,7 @@ class HybridALNSSolver:
             if self._compete_with_empty_vehicles and cached_empty_set is None:
                 cached_empty_set = set(self._representative_empty_vehicle_indices(routes))
 
+            use_distinct = len(self.orders) <= 150
             choices = []
             impossible = []
             for order_id in pending:
@@ -1300,8 +1314,9 @@ class HybridALNSSolver:
                             routes,
                             [last_changed_v],
                             deadline,
-                            regret_k,
+                            1 if use_distinct else regret_k,
                             min_full_best_delta=prev_opts[0].delta_cost,
+                            distinct_vehicles=use_distinct,
                         )
                         if not new_opts:
                             options = prev_opts
@@ -1318,7 +1333,9 @@ class HybridALNSSolver:
                                 key=lambda option: (option.delta_cost, option.evaluation.distance_km),
                             )[:regret_k]
                 if options is None:
-                    options = self._insertions_for_order(order_id, routes, deadline, regret_k)
+                    options = self._insertions_for_order(
+                        order_id, routes, deadline, regret_k, distinct_vehicles=use_distinct
+                    )
                 cached_options[order_id] = options
                 if not options:
                     impossible.append(order_id)
@@ -1442,7 +1459,7 @@ class HybridALNSSolver:
         target_idx = candidates[0][2]
         target_route = routes[target_idx]
         order_ids = list(dict.fromkeys(s.order_id for s in target_route if s.order_id))
-        new_routes = [copy.deepcopy(r) for r in routes]
+        new_routes = self._clone_routes(routes)
         new_routes[target_idx] = []
         return new_routes, order_ids
 
@@ -1458,7 +1475,7 @@ class HybridALNSSolver:
         ]
         if not small_vehicles:
             return self._destroy_route(routes, remove_count)
-        new_routes = [copy.deepcopy(r) for r in routes]
+        new_routes = self._clone_routes(routes)
         removed_orders: List[str] = []
         for idx in small_vehicles[:2]:
             for s in new_routes[idx]:
@@ -1490,7 +1507,7 @@ class HybridALNSSolver:
             route_penalty = (v.fixed_operating_cost_vnd + fuel_excess + singleton_bonus) / n_orders
             scored.append((route_penalty + fuel_excess * 2.0, idx))
         scored.sort(reverse=True)
-        new_routes = [copy.deepcopy(r) for r in routes]
+        new_routes = self._clone_routes(routes)
         removed_orders: List[str] = []
         target_budget = max(1, remove_count)
         for _, idx in scored:
@@ -1531,7 +1548,7 @@ class HybridALNSSolver:
         late_indices.sort(
             key=lambda idx: len({s.order_id for s in routes[idx] if s.order_id}),
         )
-        new_routes = [copy.deepcopy(r) for r in routes]
+        new_routes = self._clone_routes(routes)
         removed_orders: List[str] = []
         target_budget = max(1, remove_count)
         for idx in late_indices:
@@ -4668,7 +4685,7 @@ class HybridALNSSolver:
                 remove_count = min(18, round(assigned_count * 0.30))
             repair_name = self._weighted_choice(self.repair_weights)
             destroyed, removed = self.destroy_operators[destroy_name](
-                copy.deepcopy(current_routes), remove_count
+                self._clone_routes(current_routes), remove_count
             )
             pool = list(dict.fromkeys(current_unassigned + removed))
             candidate_routes, candidate_unassigned = self._repair(

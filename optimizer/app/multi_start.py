@@ -27,6 +27,7 @@ from .models import (
     OptimizedRoute,
     PlanningObjectiveBreakdown,
     ScheduledStop,
+    UnassignedOrder,
     materialize_road_matrix,
 )
 from .routing_solver import FleetRoutingSolver
@@ -57,6 +58,7 @@ from .planning_objective import (
 )
 from .baseline_calculator import BaselineCostCalculator
 from .spatial_cache import scoped_spatial_cache
+from .route_costing import bind_request_grace_context, calculate_late_delivery_penalty
 
 _REAL_HYBRID_OPTIMIZER = PackingAwareHybridALNSOptimizer
 _REAL_ILS_OPTIMIZER = PackingAwareILSOptimizer
@@ -212,6 +214,17 @@ def _collect_worker_audited_plans(
     rest_gap, max_weekly_driving = resolve_rest_policy_limits(rest_policy)
     veh_map = {v.id: v for v in objective_request.vehicles}
     drv_map = {d.id: d for d in objective_request.drivers}
+    if objective_request.rolling_next_dispatch_sec is not None:
+        ranked = sorted(
+            (valid for plan in pool if (valid := _rolling_plan(objective_request, plan)) is not None),
+            key=_rolling_key,
+        )
+        if ranked:
+            distinct = {}
+            for plan in ranked:
+                distinct.setdefault(_plan_signature(plan), plan)
+            winner, *others = list(distinct.values())[:3]
+            return winner, apply_planning_objective(objective_request, winner), others
     complete_pool = [
         plan
         for plan in pool
@@ -536,10 +549,13 @@ def _solve_hybrid_worker_bundle(
             request.policy.max_routes_per_day,
             compare_horizons,
         )
-        alt_dicts = _extract_distinct_alternative_route_dicts(chosen_plan, extra_plans)
-        pool_stubs = getattr(plan, "_alns_pool_route_dicts", None)
-        if pool_stubs:
-            alt_dicts.extend(pool_stubs)
+        if objective_request.rolling_next_dispatch_sec is not None:
+            alt_dicts = [extra.model_dump() for extra in extra_plans]
+        else:
+            alt_dicts = _extract_distinct_alternative_route_dicts(chosen_plan, extra_plans)
+            pool_stubs = getattr(plan, "_alns_pool_route_dicts", None)
+            if pool_stubs:
+                alt_dicts.extend(pool_stubs)
         return seed, chosen_plan.model_dump(), obj.model_dump(), alt_dicts, None
     except Exception as exc:
         return seed, None, None, [], str(exc)
@@ -623,7 +639,11 @@ def _solve_ils_worker_bundle(
                 request.policy.max_routes_per_day,
                 compare_horizons,
             )
-            alt_dicts = _extract_distinct_alternative_route_dicts(chosen_plan, extra_plans)
+            alt_dicts = (
+                [extra.model_dump() for extra in extra_plans]
+                if objective_request.rolling_next_dispatch_sec is not None
+                else _extract_distinct_alternative_route_dicts(chosen_plan, extra_plans)
+            )
             return seed, chosen_plan.model_dump(), obj.model_dump(), alt_dicts, None
     except Exception as exc:
         return seed, None, None, [], str(exc)
@@ -917,6 +937,67 @@ def is_fully_served(
     return True
 
 
+def _rolling_plan(
+    request: FleetOptimizationRequest, plan: FleetOptimizationResponse,
+) -> Optional[FleetOptimizationResponse]:
+    if not plan.routes or plan.status not in ("SUCCESS", "PARTIAL"):
+        return None
+    if any(route.service_day_index != 0 for route in plan.routes):
+        return None
+    served = {stop.allocation_id or stop.order_id
+              for route in plan.routes for stop in route.stops if stop.stop_type == "DELIVERY"}
+    orders = {order.id: order for order in request.orders}
+    if not served or not served.issubset(orders):
+        return None
+    served_sources = {orders[oid].source_order_id or oid for oid in served}
+    if not set(request.rolling_required_order_ids).issubset(served_sources):
+        return None
+    if any((order.source_order_id or order.id) in served_sources and order.id not in served
+           for order in request.orders):
+        return None
+    expected = {oid: {item.id for item in orders[oid].items} for oid in served}
+    rest, weekly = resolve_rest_policy_limits(request.policy.driving_rest_policy)
+    checked = plan.model_copy(update={"status": "SUCCESS", "unassigned_orders": []})
+    if not is_fully_served(
+        checked, set(expected), request.policy.max_routes_per_day, expected,
+        vehicle_by_id={vehicle.id: vehicle for vehicle in request.vehicles},
+        min_inter_trip_rest_sec=rest, max_weekly_driving_sec=weekly,
+        driver_by_id={driver.id: driver for driver in request.drivers},
+    ):
+        return None
+    bind_request_grace_context(request)
+    deferred: Dict[str, UnassignedOrder] = {}
+    fees: Dict[str, int] = {}
+    for index, order in enumerate(request.orders):
+        if order.id in served:
+            continue
+        source = order.source_order_id or order.id
+        deferred[source] = UnassignedOrder(
+            order_id=source, order_number=order.source_order_number or order.order_number,
+            reason_code="DEFERRED_ROLLING_DISPATCH",
+            reason_message="Chờ đợt điều phối tiếp theo.",
+        )
+        pickup_node = len(request.vehicles) + index * 2
+        seconds = request.duration_matrix_seconds[pickup_node][pickup_node + 1]
+        if request.rolling_next_dispatch_sec is not None and math.isfinite(seconds) and seconds >= 0:
+            fee = calculate_late_delivery_penalty(
+                order, int(request.rolling_next_dispatch_sec + seconds), request.policy,
+            )
+            fees[source] = max(fee, fees.get(source, 0))
+    checked.status = "PARTIAL" if deferred else "SUCCESS"
+    checked.unassigned_orders = list(deferred.values())
+    checked.benchmarks = None
+    checked.deferred_late_penalty_estimate_vnd = sum(fees.values())
+    apply_planning_objective(request, checked)
+    return checked
+
+
+def _rolling_key(plan: FleetOptimizationResponse) -> Tuple[int, ...]:
+    _, objective, operating, routes, vehicles = plan_objective_first_key(plan)
+    return (len(plan.unassigned_orders), objective + (plan.deferred_late_penalty_estimate_vnd or 0),
+            operating, routes, vehicles)
+
+
 def _plan_days(plan: FleetOptimizationResponse) -> int:
     return route_schedule_span_days(plan.routes)
 
@@ -1043,6 +1124,7 @@ class MultiStartFleetOptimizer:
         }
         self.use_exhaustive_search = (
             strategies is None
+            and request.rolling_next_dispatch_sec is None
             and request.hybrid_seed_count == 0
             and 1 <= len(self.request.orders) <= 3
             and len(physical_vehicle_ids) <= 2
@@ -1581,7 +1663,7 @@ class MultiStartFleetOptimizer:
                             solver_plan = FleetOptimizationResponse.model_validate(plan_dict)
                             planning_obj = PlanningObjectiveBreakdown.model_validate(obj_dict)
                             solver_plan.planning_objective = planning_obj
-                            if alt_route_dicts:
+                            if alt_route_dicts and self.request.rolling_next_dispatch_sec is None:
                                 pooled_alt_route_dicts.extend(alt_route_dicts)
                             strategy = SearchStrategy(
                                 key_prefix,
@@ -1590,6 +1672,11 @@ class MultiStartFleetOptimizer:
                                 DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
                             )
                             candidate = (strategy, solver_plan, planning_obj.selection_score_vnd)
+                            if self.request.rolling_next_dispatch_sec is not None:
+                                setattr(solver_plan, "_audited_alternatives", [
+                                    FleetOptimizationResponse.model_validate(alt) for alt in alt_route_dicts
+                                ])
+                                evaluated_runs.append(candidate)
                             complete = is_fully_served(
                                 solver_plan,
                                 all_order_ids,
@@ -1638,7 +1725,8 @@ class MultiStartFleetOptimizer:
                     future.cancel()
                     if family == "hybrid":
                         search_errors.append(f"Packing-aware Hybrid ALNS (seed {seed}): vượt quá giới hạn thời gian.")
-                evaluated_runs.extend(best_by_seed[key][1] for key in sorted(best_by_seed))
+                if self.request.rolling_next_dispatch_sec is None:
+                    evaluated_runs.extend(best_by_seed[key][1] for key in sorted(best_by_seed))
             finally:
                 processes = getattr(executor, "_processes", None)
                 if processes:
@@ -1748,6 +1836,39 @@ class MultiStartFleetOptimizer:
         })
         if self._is_cancelled():
             return self._cancelled_response(len(evaluated_runs))
+        if self.request.rolling_next_dispatch_sec is not None:
+            checked_plans = sorted(
+                (
+                    (strategy, valid)
+                    for strategy, primary, _ in evaluated_runs
+                    for plan in (primary, *getattr(primary, "_audited_alternatives", ()))
+                    if (valid := _rolling_plan(self.request, plan)) is not None
+                ),
+                key=lambda entry: _rolling_key(entry[1]),
+            )
+            if not checked_plans:
+                return FleetOptimizationBatchResponse(
+                    job_id=self.request.job_id, solver_run_count=max(1, len(hybrid_seeds)),
+                    fully_served_candidate_count=0, candidates=[],
+                    no_plan_status="TIMEOUT" if time.perf_counter() >= job_deadline else "NO_COMPLETE_PLAN",
+                    diagnostics=search_errors[:3],
+                )
+            distinct = {}
+            for strategy, plan in checked_plans:
+                distinct.setdefault(_plan_signature(plan), (strategy, plan))
+            candidates = []
+            for rank, (strategy, plan) in enumerate(list(distinct.values())[:max_candidates], start=1):
+                objective = apply_planning_objective(self.request, plan)
+                candidates.append(FleetOptimizationCandidate(
+                    rank=rank, search_strategy=strategy.label, is_best_found=rank == 1,
+                    solver_objective=objective.selection_score_vnd, result=plan,
+                ))
+            return FleetOptimizationBatchResponse(
+                job_id=self.request.job_id, solver_run_count=max(1, len(evaluated_runs)),
+                fully_served_candidate_count=sum(plan.status == "SUCCESS" for _, plan in distinct.values()),
+                candidates=candidates,
+            )
+
         ortools_fallback_used = False
 
         def _has_complete_candidate() -> bool:

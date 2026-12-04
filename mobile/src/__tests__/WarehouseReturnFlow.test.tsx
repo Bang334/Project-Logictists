@@ -5,6 +5,15 @@ import { detail, harness, reply } from "./fixtures";
 
 test("driver mobile supports pickup-confirm, delivery-confirm, busy failure category, and warehouse return", async () => {
   const h = harness("token-a");
+  const pickup = { ...detail.trip.stops[0], status: "PENDING" };
+  const delivery = {
+    ...pickup,
+    id: "s2",
+    sequence: 2,
+    stopType: "DELIVERY",
+    address: "Điểm giao",
+    tasks: [{ ...pickup.tasks[0], id: "task-delivery", action: "UNLOAD" }],
+  };
 
   const multiStopDetail = {
     ...detail,
@@ -14,8 +23,8 @@ test("driver mobile supports pickup-confirm, delivery-confirm, busy failure cate
       status: "IN_PROGRESS" as const,
       version: 2,
       stops: [
-        detail.trip.stops[0],
-        detail.trip.stops[1],
+        pickup,
+        delivery,
         {
           id: "stop-hub-end",
           sequence: 3,
@@ -47,6 +56,17 @@ test("driver mobile supports pickup-confirm, delivery-confirm, busy failure cate
   h.fetcher.mockResolvedValueOnce(reply(multiStopDetail));
   fireEvent.press(screen.getByRole("button", { name: "Xem TRIP-A" }));
 
+  const enRoute = { ...multiStopDetail, trip: { ...multiStopDetail.trip, activeStopId: pickup.id, version: 3 } };
+  const pickedUp = { ...multiStopDetail, trip: { ...multiStopDetail.trip, activeStopId: null, version: 4,
+    stops: [{ ...pickup, status: "COMPLETED", tasks: [{ ...pickup.tasks[0], actualQuantity: 1 }] }, delivery, multiStopDetail.trip.stops[2]],
+  } };
+  const startStop = await screen.findByRole("button", { name: "Đi đến điểm này" });
+  h.fetcher.mockResolvedValueOnce(reply({ stopId: pickup.id, tripVersion: 3 })).mockResolvedValueOnce(reply(enRoute));
+  fireEvent.press(startStop);
+  await screen.findByText("Đang đi tới hoặc phục vụ điểm này");
+  expect(h.fetcher.mock.calls.some(([url]) => String(url).endsWith("/stops/s1/start"))).toBe(true);
+  expect(screen.queryByRole("button", { name: "Khách bận / Không thể nhận hàng" })).toBeNull();
+
   await screen.findByRole("button", { name: "Xác nhận đã lấy hàng" });
   h.fetcher
     .mockResolvedValueOnce(
@@ -56,11 +76,11 @@ test("driver mobile supports pickup-confirm, delivery-confirm, busy failure cate
         packageStatus: "LOADED",
         tripId: "tr1",
         tripStatus: "IN_PROGRESS",
-        tripVersion: 3,
+        tripVersion: 4,
         assignmentVersion: 1,
       }),
     )
-    .mockResolvedValueOnce(reply(multiStopDetail));
+    .mockResolvedValueOnce(reply(pickedUp));
   fireEvent.press(screen.getByRole("button", { name: "Xác nhận đã lấy hàng" }));
   await waitFor(() =>
     expect(h.fetcher.mock.calls.some((c) => String(c[0]).includes("/pickup-confirm"))).toBe(true),
@@ -75,7 +95,7 @@ test("driver mobile supports pickup-confirm, delivery-confirm, busy failure cate
     .mockResolvedValueOnce(
       reply({
         attemptId: "att-1",
-        tripVersion: 4,
+        tripVersion: 5,
         failureCategory: "CUSTOMER_BUSY",
         continuation: {
           returnWarehouseId: "wh-1",
@@ -87,7 +107,7 @@ test("driver mobile supports pickup-confirm, delivery-confirm, busy failure cate
         },
       }),
     )
-    .mockResolvedValueOnce(reply(multiStopDetail));
+    .mockResolvedValueOnce(reply(pickedUp));
 
   fireEvent.press(
     screen.getByRole("button", { name: "Gửi báo cáo & Tính lộ trình về kho" }),
@@ -115,7 +135,7 @@ test("driver mobile supports pickup-confirm, delivery-confirm, busy failure cate
         returnedPackageCount: 1,
         tripId: "tr1",
         tripStatus: "COMPLETED",
-        tripVersion: 5,
+        tripVersion: 6,
         tripCompleted: true,
       }),
     )

@@ -188,6 +188,16 @@ export type CandidateCostBreakdown = {
   weightBalancePenaltyVnd?: number;
 };
 
+export type RollingDispatchSummary = {
+  readyOrderCount: number;
+  estimatedOrderCount: number;
+  candidateOrderCount: number;
+  scheduledOrderCount: number;
+  deferredOrders: FleetOptimizationResult['unassigned_orders'];
+  outsideCandidateCount: number;
+  deferredLatePenaltyEstimateVnd: number;
+};
+
 export type FleetOptimizationResult = {
   job_id: string;
   status: 'SUCCESS' | 'PARTIAL' | 'INFEASIBLE' | 'TIMEOUT' | 'ERROR';
@@ -201,6 +211,18 @@ export type FleetOptimizationResult = {
   total_distance_km: number;
   total_duration_minutes: number;
   total_cost_vnd: number;
+  rolling_dispatch?: RollingDispatchSummary;
+  active_trip_suffixes?: {
+    plans: Array<{ tripNumber: string; anchorAddress: string; deliveryStopCount: number; savedDistanceKm: number }>;
+    unavailableCount: number;
+  };
+  remaining_replan?: {
+    replacedTripCount: number;
+    replannedOrderCount: number;
+    newOrderCount: number;
+    previousDistanceKm: number;
+  };
+  deferred_late_penalty_estimate_vnd?: number | null;
   planning_objective?: {
     planning_span_days: number;
     operating_cost_vnd: number;
@@ -229,6 +251,22 @@ export type FleetOptimizationCandidateResult = {
   result: FleetOptimizationResult;
 };
 
+type DemoTransferHandoff = {
+  order_id: string;
+  package_ids: string[];
+  warehouse_id: string;
+  inbound_allocation_id: string;
+  outbound_allocation_id: string;
+  received_sec: number;
+  ready_sec: number;
+  outbound_pickup_sec: number;
+};
+
+type DemoTransferSchedule = {
+  plan: FleetOptimizationResult;
+  handoffs: DemoTransferHandoff[];
+};
+
 export type FleetOptimizationBatchResult = {
   job_id: string;
   solver_run_count: number;
@@ -242,6 +280,7 @@ export type FleetOptimizationBatchResult = {
     selected_cost_vnd: number;
     handoff_count: number;
     transferred_package_count: number;
+    schedule?: DemoTransferSchedule | null;
   } | null;
 };
 
@@ -830,8 +869,60 @@ export function assertFleetOptimizationResult(
   }
 }
 
+function assertDemoTransferSchedule(value: unknown, expectedCount: number, expectedPackages: number) {
+  if (!isRecord(value) || !Array.isArray(value.handoffs) || value.handoffs.length !== expectedCount || expectedCount === 0) {
+    throw new Error('Optimizer batch thiếu chuỗi bàn giao của lịch trung chuyển');
+  }
+  const plan = value.plan;
+  assertFleetOptimizationResult(plan);
+  if (plan.status !== 'SUCCESS' || plan.unassigned_orders.length > 0) {
+    throw new Error('Lịch trung chuyển demo phải giao đủ đơn');
+  }
+
+  const seenAllocations = new Set<string>();
+  let packageCount = 0;
+  for (const entry of value.handoffs) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.order_id !== 'string' || !entry.order_id.trim() ||
+      typeof entry.warehouse_id !== 'string' || !entry.warehouse_id.trim() ||
+      typeof entry.inbound_allocation_id !== 'string' || !entry.inbound_allocation_id.trim() ||
+      typeof entry.outbound_allocation_id !== 'string' || !entry.outbound_allocation_id.trim() ||
+      !Array.isArray(entry.package_ids) || !entry.package_ids.length ||
+      !entry.package_ids.every((id: unknown) => typeof id === 'string' && id.trim()) ||
+      new Set(entry.package_ids).size !== entry.package_ids.length ||
+      !isFiniteNumber(entry.received_sec) || !isFiniteNumber(entry.ready_sec) || !isFiniteNumber(entry.outbound_pickup_sec) ||
+      entry.received_sec > entry.ready_sec || entry.ready_sec > entry.outbound_pickup_sec
+    ) {
+      throw new Error('Optimizer batch có sự kiện bàn giao không hợp lệ');
+    }
+
+    const { inbound_allocation_id: inbound, outbound_allocation_id: outbound } = entry;
+    if (inbound === outbound || seenAllocations.has(inbound) || seenAllocations.has(outbound)) {
+      throw new Error('Optimizer batch có chặng bàn giao bị trùng');
+    }
+    seenAllocations.add(inbound);
+    seenAllocations.add(outbound);
+
+    const sender = plan.routes.find((route) => route.stops.some((stop) =>
+      stop.order_id === entry.order_id && stop.allocation_id === inbound &&
+      stop.location_id === entry.warehouse_id && stop.stop_type === 'DELIVERY' && stop.departure_time_sec === entry.received_sec));
+    const receiver = plan.routes.find((route) => route.stops.some((stop) =>
+      stop.order_id === entry.order_id && stop.allocation_id === outbound &&
+      stop.location_id === entry.warehouse_id && stop.stop_type === 'PICKUP' && stop.arrival_time_sec === entry.outbound_pickup_sec));
+    if (!sender || !receiver || sender.vehicle_id === receiver.vehicle_id) {
+      throw new Error('Lịch xe không khớp với chuỗi bàn giao của đơn');
+    }
+    packageCount += entry.package_ids.length;
+  }
+  if (packageCount !== expectedPackages) {
+    throw new Error('Số kiện trung chuyển không khớp với chuỗi bàn giao');
+  }
+}
+
 export function assertFleetOptimizationBatchResult(
   value: unknown,
+  rollingDispatch = false,
 ): asserts value is FleetOptimizationBatchResult {
   if (
     !isRecord(value) ||
@@ -857,6 +948,9 @@ export function assertFleetOptimizationBatchResult(
     )
   )) {
     throw new Error('Optimizer batch có kết quả so sánh trung chuyển không hợp lệ');
+  }
+  if (isRecord(comparison) && comparison.schedule != null) {
+    assertDemoTransferSchedule(comparison.schedule, Number(comparison.handoff_count), Number(comparison.transferred_package_count));
   }
   if (value.candidates.length === 0 && value.fully_served_candidate_count === 0 &&
       (value.no_plan_status === 'TIMEOUT' || value.no_plan_status === 'NO_COMPLETE_PLAN')) return;
@@ -910,6 +1004,10 @@ export function assertFleetOptimizationBatchResult(
   }
 
   for (const candidate of value.candidates) {
+    if (rollingDispatch && candidate.result.status === 'PARTIAL' &&
+        candidate.result.routes.length > 0 && candidate.result.unassigned_orders.length > 0 &&
+        Number.isSafeInteger(candidate.result.deferred_late_penalty_estimate_vnd) &&
+        Number(candidate.result.deferred_late_penalty_estimate_vnd) >= 0) continue;
     if (
       candidate.result.status !== 'SUCCESS' ||
       candidate.result.unassigned_orders.length > 0
@@ -926,6 +1024,21 @@ export function assertFleetOptimizationBatchResult(
   for (let index = 1; index < value.candidates.length; index += 1) {
     const prev = value.candidates[index - 1];
     const curr = value.candidates[index];
+    if (rollingDispatch) {
+      const prevPending = prev.result.unassigned_orders.length;
+      const currPending = curr.result.unassigned_orders.length;
+      const prevScore = prev.solver_objective + (prev.result.deferred_late_penalty_estimate_vnd ?? 0);
+      const currScore = curr.solver_objective + (curr.result.deferred_late_penalty_estimate_vnd ?? 0);
+      if (currPending < prevPending || (currPending === prevPending && (
+        currScore < prevScore || (currScore === prevScore && (
+          curr.result.total_cost_vnd < prev.result.total_cost_vnd ||
+          (curr.result.total_cost_vnd === prev.result.total_cost_vnd && curr.result.routes.length < prev.result.routes.length)
+        ))
+      ))) {
+        throw new Error('Danh sách phương án cuốn chiếu chưa được sắp theo số đơn chờ và điểm tối ưu');
+      }
+      continue;
+    }
     const prevObj = prev.result.planning_objective;
     const currObj = curr.result.planning_objective;
     const hasGroupingRanking =

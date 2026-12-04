@@ -675,7 +675,8 @@ describe('TripsService automatic optimization search budget', () => {
     ]);
   });
 
-  it('deduplicates identical Mapbox route geometry requests across candidates in the same batch', async () => {
+  it('deduplicates geometry and signs only the orders fully routed in rolling dispatch', async () => {
+    jest.useFakeTimers({ now });
     const branch = {
       id: branchId,
       active: true,
@@ -961,6 +962,169 @@ describe('TripsService automatic optimization search budget', () => {
     geom1.waypoint_indices[0] = 99;
     expect(geom2.coordinates[0][0]).toBe(106.67);
     expect(geom2.waypoint_indices).toEqual([0, 1, 2]);
+
+    const otherOrder = {
+      ...order, id: 'order-2', orderNumber: 'ORD-2',
+      stops: order.stops.map(stop => ({ ...stop, id: `${stop.id}-other` })),
+      items: order.items.map(item => ({
+        ...item, id: 'item-2', orderId: 'order-2',
+        packages: item.packages.map(pkg => ({ ...pkg, id: 'package-2', orderItemId: 'item-2' })),
+      })),
+    };
+    prisma.order.findMany.mockResolvedValue([order, otherOrder]);
+    const rollingPrisma = {
+      ...prisma,
+      location: { findMany: jest.fn().mockResolvedValue([
+        depot, { ...depot, id: 'receiving-hub', latitude: 10.8, longitude: 106.7 },
+      ]) },
+    };
+    const deferred = {
+      order_id: 'order-1', order_number: 'ORD-1',
+      reason_code: 'DEFERRED_ROLLING_DISPATCH', reason_message: 'Chờ đợt sau.',
+    };
+    const subset = makeRouteResult(260_000);
+    const subsetStops = subset.routes[0].stops.map(stop => ({
+      ...stop, order_id: otherOrder.id, allocation_id: otherOrder.id,
+      order_stop_id: `${stop.order_stop_id}-other`,
+      items_loaded: stop.items_loaded.length ? ['package-2'] : [],
+      items_unloaded: stop.items_unloaded.length ? ['package-2'] : [],
+    }));
+    const rollingCandidate = {
+      job_id: subset.job_id, solver_run_count: 2, fully_served_candidate_count: 0,
+      candidates: [{
+        rank: 1, search_strategy: 'Hybrid ALNS', is_best_found: true, solver_objective: 260_000,
+        result: { ...subset, routes: [{ ...subset.routes[0], stops: subsetStops }],
+          status: 'PARTIAL', unassigned_orders: [deferred], deferred_late_penalty_estimate_vnd: 42_000 },
+      }, {
+        rank: 2, search_strategy: 'Hybrid ALNS', is_best_found: false, solver_objective: 250_000,
+        result: { ...makeRouteResult(250_000), status: 'PARTIAL',
+          unassigned_orders: [{ ...deferred, order_id: otherOrder.id, order_number: otherOrder.orderNumber }],
+          deferred_late_penalty_estimate_vnd: 60_000 },
+      }],
+    };
+    axiosPost.mockResolvedValueOnce({ data: rollingCandidate });
+    const rollingService = new TripsService(rollingPrisma as never, mapbox as never, {} as never, {} as never);
+    const dto = { idempotencyKey: 'rolling', branchId, rollingDispatch: true, searchBudgetSeconds: 30 };
+    const rolling = await rollingService.executeAutomaticOptimization(user, dto);
+    const payload = axiosPost.mock.calls.at(-1)?.[1] as { vehicles: { service_day_index: number }[]; orders: { id: string }[] };
+    expect(payload.vehicles.map(vehicle => vehicle.service_day_index)).toEqual([0]);
+    expect(payload.orders.map(candidate => candidate.id)).toEqual(['order-1', 'order-2']);
+    expect(rolling.best.proposal.resources.orders).toEqual([{ id: 'order-2', version: 1 }]);
+    expect(rolling.best.proposal.result.rolling_dispatch).toMatchObject({
+      scheduledOrderCount: 1, candidateOrderCount: 2, deferredOrders: [deferred],
+      deferredLatePenaltyEstimateVnd: 42_000,
+    });
+    expect(rolling.candidates.map(candidate => candidate.proposal.resources.orders)).toEqual([
+      [{ id: 'order-2', version: 1 }], [{ id: 'order-1', version: 1 }],
+    ]);
+    expect(rolling.candidates[1].proposal.result.rolling_dispatch?.deferredOrders[0].order_id).toBe('order-2');
+
+    rollingCandidate.candidates[1].result.deferred_late_penalty_estimate_vnd = 0;
+    axiosPost.mockResolvedValueOnce({ data: rollingCandidate });
+    await expect(rollingService.executeAutomaticOptimization(user, dto)).rejects.toThrow(/chưa được sắp/);
+    rollingCandidate.candidates[1].result.deferred_late_penalty_estimate_vnd = 60_000;
+
+    rollingCandidate.candidates[0].result.unassigned_orders = [{ ...deferred, order_id: 'not-a-candidate' }];
+    axiosPost.mockResolvedValueOnce({ data: rollingCandidate });
+    await expect(rollingService.executeAutomaticOptimization(user, dto)).rejects.toThrow(/không khớp/);
+
+    const allocation = { id: 'old-allocation', tripId: 'old-trip', packageId: 'package-2',
+      orderItem: { orderId: otherOrder.id } };
+    const assigned = {
+      ...otherOrder, status: OrderStatus.ASSIGNED,
+      items: otherOrder.items.map(item => ({ ...item, packages: item.packages.map(pkg => ({
+        ...pkg, status: PackageStatus.ALLOCATED, allocations: [allocation],
+      })) })),
+    };
+    prisma.order.findMany.mockResolvedValue([order, assigned]);
+    const oldTrip = {
+      id: 'old-trip', version: 2, totalDistanceKm: 10, plannedStartTime: new Date('2026-10-12T03:00:00Z'),
+      allocations: [allocation], assignments: [{ driverId: 'driver-1' }],
+    };
+    const replanPrisma = {
+      ...rollingPrisma,
+      trip: { findMany: jest.fn().mockResolvedValueOnce([oldTrip]).mockResolvedValueOnce([]) },
+    };
+    const single = makeRouteResult(260_000);
+    const combined = {
+      ...single,
+      routes: single.routes.map(route => ({
+        ...route,
+        end_time_sec: 540,
+        stops: [...route.stops, ...subsetStops.map(stop => ({
+          ...stop, sequence: stop.sequence + 2,
+          arrival_time_sec: stop.arrival_time_sec + 240,
+          departure_time_sec: stop.departure_time_sec + 240,
+        }))],
+      })),
+    };
+    axiosPost.mockResolvedValueOnce({ data: {
+      job_id: combined.job_id, solver_run_count: 1, fully_served_candidate_count: 1,
+      candidates: [{ rank: 1, search_strategy: 'Hybrid ALNS', is_best_found: true,
+        solver_objective: 260_000, result: combined }],
+    } });
+    const replanService = new TripsService(replanPrisma as never, mapbox as never, {} as never, {} as never);
+    const replan = await replanService.executeAutomaticOptimization(user, {
+      branchId, idempotencyKey: 'replan', reoptimizeRemaining: true,
+    });
+    expect(replan.best.proposal.replacementTrips).toEqual([{ id: 'old-trip', version: 2 }]);
+    expect(replan.best.proposal.result.remaining_replan).toEqual({
+      replacedTripCount: 1, replannedOrderCount: 1, newOrderCount: 1, previousDistanceKm: 10,
+    });
+    expect(axiosPost.mock.calls.at(-1)?.[1]).toMatchObject({
+      orders: expect.arrayContaining([expect.objectContaining({
+        id: otherOrder.id, items: [expect.objectContaining({ id: 'package-2' })],
+      })]),
+    });
+
+    replanPrisma.trip.findMany.mockResolvedValueOnce([oldTrip]).mockResolvedValueOnce([]);
+    const rollingReplan = structuredClone(rollingCandidate);
+    rollingReplan.candidates = rollingReplan.candidates.slice(0, 1);
+    rollingReplan.candidates[0].result.unassigned_orders = [deferred];
+    axiosPost.mockResolvedValueOnce({ data: rollingReplan });
+    const replannedBatch = await replanService.executeAutomaticOptimization(user, {
+      ...dto, reoptimizeRemaining: true,
+    });
+    expect(axiosPost.mock.calls.at(-1)?.[1]).toMatchObject({ rolling_required_order_ids: [otherOrder.id] });
+    expect(replannedBatch.best.proposal.replacementTrips).toEqual([{ id: 'old-trip', version: 2 }]);
+    expect(replannedBatch.best.proposal.resources.orders).toEqual([{ id: otherOrder.id, version: 1 }]);
+    expect(replannedBatch.best.proposal.result.rolling_dispatch?.deferredOrders).toEqual([deferred]);
+
+    replanPrisma.trip.findMany.mockResolvedValueOnce([oldTrip]).mockResolvedValueOnce([]);
+    const omitted = structuredClone(rollingCandidate);
+    omitted.candidates = [{ ...omitted.candidates[1], rank: 1, is_best_found: true }];
+    axiosPost.mockResolvedValueOnce({ data: omitted });
+    await expect(replanService.executeAutomaticOptimization(user, {
+      ...dto, reoptimizeRemaining: true,
+    })).rejects.toThrow(/chưa bố trí đủ đơn/);
+
+    replanPrisma.trip.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    prisma.order.findMany.mockResolvedValue([order]);
+    axiosPost.mockResolvedValueOnce({ data: {
+      job_id: single.job_id, solver_run_count: 1, fully_served_candidate_count: 1,
+      candidates: [{ rank: 1, search_strategy: 'Hybrid ALNS', is_best_found: true,
+        solver_objective: 260_000, result: single }],
+    } });
+    const regular = await replanService.executeAutomaticOptimization(user, {
+      ...dto, reoptimizeRemaining: true,
+    });
+    expect(regular.best.proposal).not.toHaveProperty('replacementTrips');
+    expect(axiosPost.mock.calls.at(-1)?.[1]).not.toHaveProperty('rolling_required_order_ids');
+
+    prisma.order.findMany.mockResolvedValue([order, assigned]);
+    replanPrisma.trip.findMany.mockResolvedValueOnce([{
+      ...oldTrip, plannedStartTime: new Date('2026-10-13T03:00:00Z'),
+    }]).mockResolvedValueOnce([]);
+    axiosPost.mockResolvedValueOnce({ data: {
+      job_id: single.job_id, solver_run_count: 1, fully_served_candidate_count: 1,
+      candidates: [{ rank: 1, search_strategy: 'Hybrid ALNS', is_best_found: true,
+        solver_objective: 260_000, result: single }],
+    } });
+    const outsideShift = await replanService.executeAutomaticOptimization(user, {
+      ...dto, reoptimizeRemaining: true,
+    });
+    expect(outsideShift.best.proposal).not.toHaveProperty('replacementTrips');
+    expect(axiosPost.mock.calls.at(-1)?.[1]).toMatchObject({ orders: [expect.objectContaining({ id: order.id })] });
   });
 
   it('reserves dispatchPreparationMinutes and solver overhead for CURRENT_TIME and records earliestDepartureAt', async () => {

@@ -5623,6 +5623,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             if time.perf_counter() + 0.05 < polish_deadline:
                 result = self._polish_audited_response(result, polish_deadline)
 
+        if self.request.rolling_next_dispatch_sec is not None:
+            setattr(result, "_audited_alternatives", [
+                plan for plan in (*getattr(result, "_audited_alternatives", ()), *valid_responses)
+                if plan is not result and plan.routes
+            ])
+
         if (
             self.include_benchmarks
             and getattr(result, "benchmarks", None) is None

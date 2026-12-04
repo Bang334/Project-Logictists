@@ -1,0 +1,862 @@
+.order-schedule-modal .ant-modal-header {
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.order-schedule-modal .ant-modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.order-schedule-modal .ant-modal-body {
+  padding-top: 4px;
+}
+
+.order-schedule-board {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Top KPI summary cards */
+.order-schedule-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.order-schedule-kpi {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #0f172a;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+
+.order-schedule-kpi:hover:not(:disabled) {
+  border-color: #94a3b8;
+  box-shadow: 0 2px 8px -2px rgb(15 23 42 / 8%);
+}
+
+.order-schedule-kpi:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+
+.order-schedule-kpi.is-active {
+  box-shadow: 0 0 0 2px rgb(37 99 235 / 18%);
+  border-color: #2563eb;
+}
+
+.order-schedule-kpi.is-blue {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+.order-schedule-kpi.is-blue.is-active {
+  border-color: #2563eb;
+}
+
+.order-schedule-kpi.is-green {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+
+.order-schedule-kpi.is-red {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.order-schedule-kpi.is-red.is-active {
+  border-color: #dc2626;
+  box-shadow: 0 0 0 2px rgb(220 38 38 / 16%);
+}
+
+.order-schedule-kpi.is-amber {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.order-schedule-kpi.is-amber.is-active {
+  border-color: #d97706;
+  box-shadow: 0 0 0 2px rgb(217 119 6 / 16%);
+}
+
+.order-schedule-kpi-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: #475569;
+  line-height: 1.3;
+}
+
+.order-schedule-kpi-value {
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  color: #0f172a;
+}
+
+.order-schedule-kpi.is-blue .order-schedule-kpi-value {
+  color: #1d4ed8;
+}
+
+.order-schedule-kpi.is-green .order-schedule-kpi-value {
+  color: #047857;
+}
+
+.order-schedule-kpi.is-red .order-schedule-kpi-value {
+  color: #dc2626;
+}
+
+.order-schedule-kpi.is-amber .order-schedule-kpi-value {
+  color: #b45309;
+}
+
+/* Filter + Legend bar */
+.order-schedule-controls-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.order-schedule-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.order-schedule-count-pill {
+  margin-left: auto;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.order-schedule-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 0;
+  padding: 6px 0 0;
+  border-top: 1px solid #e2e8f0;
+  list-style: none;
+  font-size: 12px;
+  color: #475569;
+}
+
+.order-schedule-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.order-schedule-legend-swatch {
+  width: 12px;
+  height: 10px;
+  border-radius: 3px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.order-schedule-legend-swatch.is-overdue {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgb(239 68 68 / 22%),
+    rgb(239 68 68 / 22%) 4px,
+    rgb(239 68 68 / 8%) 4px,
+    rgb(239 68 68 / 8%) 8px
+  );
+  border-bottom: 2px solid #dc2626;
+}
+
+.order-schedule-legend-swatch.is-dashed {
+  background: #fef3c7;
+  border: 1px dashed #d97706;
+}
+
+.order-schedule-legend-swatch.is-pin {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #0284c7;
+}
+
+.order-schedule-legend-swatch.is-deadline {
+  width: 2px;
+  height: 12px;
+  border-radius: 1px;
+  background: #dc2626;
+}
+
+/* Main Gantt chart container */
+.order-schedule-chart {
+  position: relative;
+}
+
+.order-schedule-scroll {
+  max-height: 58vh;
+  overflow: auto;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 5%);
+}
+
+.order-schedule-grid {
+  --order-schedule-name-width: clamp(256px, 27vw, 312px);
+}
+
+.order-schedule-row-wrap {
+  border-bottom: 1px solid #e2e8f0;
+  transition: background-color 0.12s ease;
+}
+
+.order-schedule-row-wrap:last-child {
+  border-bottom: 0;
+}
+
+.order-schedule-row {
+  display: grid;
+  grid-template-columns: var(--order-schedule-name-width) minmax(0, 1fr);
+}
+
+.order-schedule-header {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: #f1f5f9;
+  color: #334155;
+  font-weight: 600;
+  border-bottom: 1px solid #cbd5e1;
+  box-shadow: 0 2px 6px -2px rgb(15 23 42 / 10%);
+}
+
+.order-schedule-name {
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  padding: 10px 12px;
+  border-right: 1px solid #cbd5e1;
+  box-shadow: 2px 0 6px -3px rgb(15 23 42 / 8%);
+  background: #fff;
+  color: #0f172a;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.order-schedule-header .order-schedule-name {
+  z-index: 8;
+  background: #f1f5f9;
+  font-size: 13px;
+  font-weight: 700;
+  color: #1e293b;
+  padding: 8px 12px;
+}
+
+.order-schedule-row-wrap.is-late .order-schedule-name {
+  background: #fff8f8;
+}
+
+.order-schedule-row-wrap.is-unassigned .order-schedule-name {
+  background: #fffdf4;
+}
+
+.order-schedule-row-wrap:hover .order-schedule-name {
+  background: #f8fafc;
+}
+
+.order-schedule-row-wrap.is-late:hover .order-schedule-name {
+  background: #fef2f2;
+}
+
+.order-schedule-row-wrap.is-unassigned:hover .order-schedule-name {
+  background: #fef9e7;
+}
+
+.order-schedule-name-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.order-schedule-number {
+  font-weight: 700;
+  font-size: 13px;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.order-schedule-kind-tag {
+  margin: 0 !important;
+  flex-shrink: 0;
+  font-size: 11px !important;
+  line-height: 18px !important;
+  padding-inline: 6px !important;
+  border-radius: 5px !important;
+}
+
+.order-schedule-meta-line {
+  font-size: 11.5px;
+  color: #475569;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.order-schedule-name-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 1px;
+}
+
+.order-schedule-detail-btn {
+  padding: 2px 7px !important;
+  height: auto !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  border-radius: 6px !important;
+  flex-shrink: 0;
+}
+
+.order-schedule-detail-btn:hover {
+  background: #eff6ff !important;
+}
+
+/* Axis */
+.order-schedule-axis,
+.order-schedule-tracks,
+.order-schedule-track {
+  position: relative;
+}
+
+.order-schedule-days,
+.order-schedule-hours {
+  position: relative;
+  height: 28px;
+}
+
+.order-schedule-days {
+  border-bottom: 1px solid #cbd5e1;
+  background: #e8eef6;
+}
+
+.order-schedule-day,
+.order-schedule-hours span {
+  position: absolute;
+  inset-block: 0;
+  display: flex;
+  align-items: center;
+  padding-inline: 8px;
+  white-space: nowrap;
+}
+
+.order-schedule-day {
+  display: block;
+  line-height: 27px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.order-schedule-day span {
+  position: sticky;
+  left: calc(var(--order-schedule-name-width) + 8px);
+}
+
+.order-schedule-hours span {
+  border-left: 1px solid #cbd5e1;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tracks area with clean top lane for markers so badges never clash with bars */
+.order-schedule-tracks {
+  display: grid;
+  align-content: center;
+  min-height: 78px;
+  padding: 24px 0 12px;
+  background: #f8fafc;
+}
+
+.order-schedule-row-wrap.is-late .order-schedule-tracks {
+  background: #fff7f7;
+}
+
+.order-schedule-row-wrap.is-unassigned .order-schedule-tracks {
+  background: #fffdf7;
+}
+
+.order-schedule-gridline {
+  position: absolute;
+  inset-block: 0;
+  border-left: 1px solid #e2e8f0;
+  pointer-events: none;
+}
+
+.order-schedule-axis .is-midnight,
+.order-schedule-gridline.is-midnight {
+  border-left: 1.5px solid #94a3b8;
+}
+
+.order-schedule-track {
+  height: 28px;
+  z-index: 2;
+}
+
+/* Timeline segments sit cleanly ABOVE overdue zone */
+.order-schedule-segment {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  min-width: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 45%), 0 1px 2px rgb(15 23 42 / 14%);
+  cursor: pointer;
+  z-index: 3;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease;
+}
+
+.order-schedule-segment.is-transfer-wait {
+  background: repeating-linear-gradient(
+    -45deg,
+    #f59e0b,
+    #f59e0b 5px,
+    #fde68a 5px,
+    #fde68a 10px
+  );
+}
+
+.order-schedule-segment:hover,
+.order-schedule-segment:focus-visible,
+.order-schedule-segment[aria-pressed='true'] {
+  z-index: 5;
+  filter: brightness(1.06);
+  box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px #1d4ed8, 0 3px 8px rgb(15 23 42 / 18%);
+  outline: none;
+}
+
+/* Overdue zone sits BEHIND the colored segments with a crisp crimson bottom accent */
+.order-schedule-overdue-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgb(239 68 68 / 18%),
+    rgb(239 68 68 / 18%) 6px,
+    rgb(239 68 68 / 6%) 6px,
+    rgb(239 68 68 / 6%) 12px
+  );
+  border-bottom: 3px solid #dc2626;
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.order-schedule-late-pill {
+  position: absolute;
+  top: 4px;
+  transform: translateX(8px);
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 1px 3px rgb(185 28 28 / 28%);
+  z-index: 4;
+}
+
+.order-schedule-late-pill.is-left {
+  transform: translateX(calc(-100% - 8px));
+}
+
+/* Vertical markers (ordered date & deadline) stay cleanly in top lane + behind content */
+.order-schedule-marker-line {
+  position: absolute;
+  inset-block: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.order-schedule-marker-line.is-ordered {
+  border-left: 1.5px dotted #0284c7;
+}
+
+.order-schedule-marker-line.is-deadline {
+  border-left: 1.5px dashed #ef4444;
+}
+
+.order-schedule-marker-tag {
+  position: absolute;
+  top: 4px;
+  transform: translateX(4px);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  line-height: 14px;
+}
+
+.order-schedule-marker-tag.is-ordered {
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+}
+
+.order-schedule-marker-tag.is-deadline {
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.order-schedule-edge-badges {
+  position: absolute;
+  top: 4px;
+  left: 10px;
+  display: flex;
+  gap: 6px;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.order-schedule-edge-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.order-schedule-edge-badge.is-ordered {
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+}
+
+.order-schedule-edge-badge.is-deadline {
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+/* Unassigned / deferred pill sits cleanly ABOVE vertical deadline lines */
+.order-schedule-unassigned-bar {
+  position: relative;
+  margin: 2px 14px 2px 14px;
+  padding: 6px 12px;
+  border: 1px dashed #d97706;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.35;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: fit-content;
+  max-width: calc(100% - 28px);
+  text-align: left;
+  cursor: pointer;
+  z-index: 3;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.order-schedule-unassigned-bar:hover {
+  background: #fef3c7;
+}
+
+.order-schedule-unassigned-bar.is-overdue {
+  border-color: #f87171;
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.order-schedule-unassigned-bar.is-overdue:hover {
+  background: #fee2e2;
+}
+
+/* Expanded details drawer */
+.order-schedule-detail-drawer {
+  position: sticky;
+  left: 0;
+  width: min(1240px, calc(100vw - 88px));
+  padding: 16px 18px;
+  background: #f8fafc;
+  border-top: 1px solid #cbd5e1;
+}
+
+.order-schedule-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 1.15fr) minmax(300px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 820px) {
+  .order-schedule-detail-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.order-schedule-detail-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px 14px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.order-schedule-detail-fact-label {
+  display: block;
+  font-size: 11px;
+  color: #64748b;
+  margin-bottom: 2px;
+}
+
+.order-schedule-detail-fact-value {
+  font-size: 13px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.order-schedule-detail-fact-value.is-late {
+  color: #dc2626;
+}
+
+.order-schedule-detail-fact-value.is-ontime {
+  color: #059669;
+}
+
+.order-schedule-map-box {
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #e2e8f0;
+}
+
+.order-schedule-map-caption {
+  margin-top: 5px;
+  font-size: 11px;
+  color: #475569;
+}
+
+.order-schedule-map-empty {
+  padding: 16px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 10px;
+  background: #fff;
+  color: #64748b;
+  font-size: 12px;
+  text-align: center;
+}
+
+/* Hover / Pinned Popover — compact 2-column card with non-blocking hover to prevent flicker */
+.order-schedule-preview-anchor {
+  position: absolute;
+  width: 1px;
+  pointer-events: none;
+}
+
+.order-schedule-popover-hover {
+  pointer-events: none !important;
+  max-width: min(640px, calc(100vw - 24px)) !important;
+}
+
+.order-schedule-popover-pinned {
+  pointer-events: auto;
+  max-width: min(660px, calc(100vw - 24px)) !important;
+}
+
+.order-schedule-popover-hover .ant-popover-inner,
+.order-schedule-popover-pinned .ant-popover-inner {
+  padding: 0 !important;
+  border-radius: 12px !important;
+  overflow: hidden;
+  box-shadow: 0 12px 32px -4px rgb(15 23 42 / 20%), 0 4px 12px -2px rgb(15 23 42 / 10%) !important;
+}
+
+.order-schedule-preview {
+  width: min(380px, calc(100vw - 32px));
+}
+
+.order-schedule-preview.has-map {
+  width: min(620px, calc(100vw - 32px));
+}
+
+.order-schedule-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.order-schedule-preview-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.order-schedule-preview-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  flex-shrink: 0;
+}
+
+.order-schedule-preview-order {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.order-schedule-preview-body {
+  padding: 12px 14px;
+}
+
+.order-schedule-preview.has-map .order-schedule-preview-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(240px, 0.95fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 640px) {
+  .order-schedule-preview.has-map .order-schedule-preview-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.order-schedule-preview-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 10px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.order-schedule-preview-details dt {
+  color: #64748b;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.order-schedule-preview-details dd {
+  margin: 0;
+  color: #0f172a;
+  overflow-wrap: anywhere;
+}
+
+.order-schedule-preview-route-path {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.order-schedule-preview-route-stop {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.order-schedule-preview-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  margin-top: 4px;
+  flex-shrink: 0;
+}
+
+.order-schedule-preview-dot.is-from {
+  background: #0f766e;
+}
+
+.order-schedule-preview-dot.is-to {
+  background: #7c3aed;
+}
+
+.order-schedule-preview-map-col {
+  min-width: 0;
+}
+
+.order-schedule-preview-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.order-schedule-footer-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+  color: #475569;
+  font-size: 12px;
+}

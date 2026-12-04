@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { flushSync } from 'react-dom';
 import axios from 'axios';
 import { DispatcherDeliveryPlanning } from '../components/DeliveryAppointments';
-import { DriverScheduleOverview } from '../components/DriverScheduleOverview';
+import { DispatchScheduleControls } from '../components/DispatchScheduleControls';
 import {
   Alert,
   Button,
@@ -99,12 +99,14 @@ import {
   saveLastSelectedBranch,
 } from '../utils/autoDispatchStorage';
 import { buildDriverSchedule } from '../utils/driverSchedule';
+import { buildRouteStopLabels } from '../utils/routeStopLabels';
 import { summarizeDriverActivity } from '../utils/dispatchDriverActivity';
 import { formatDecimal } from '../utils/format';
 
 const { Text, Title, Paragraph } = Typography;
 const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
 const getRouteKey = (route: OptimizedRouteUI) => route.route_id;
+const getStopAction = (stop: OptimizedRouteUI['stops'][number]) => stop.stop_type === 'PICKUP' ? 'Nhận hàng' : 'Trả hàng';
 const DIRECT_COMPARISON = 0;
 const ACTIVE_OPTIMIZATION_STATUSES = new Set(['PENDING', 'RUNNING', 'RETRYING', 'CANCEL_REQUESTED']);
 
@@ -139,7 +141,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   const [loadedCandidateResults, setLoadedCandidateResults] = useState<Record<number, FleetOptimizationResultUI>>({});
   const [loadingCandidate, setLoadingCandidate] = useState(false);
   const [exportingCandidates, setExportingCandidates] = useState(false);
-  const [submittingOptimization, setSubmittingOptimization] = useState(false);
+  const [submittingOptimization, setSubmittingOptimization] = useState<'BATCH' | 'ALL' | null>(null);
   const [requestingCancellation, setRequestingCancellation] = useState(false);
   const [applying, setApplying] = useState(false);
   const [appliedTripCount, setAppliedTripCount] = useState<number | null>(null);
@@ -195,7 +197,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   );
 
   const restoreRequestIdRef = useRef<number>(0);
-  const optimizationIdempotencyKeyRef = useRef<string | null>(null);
+  const optimizationRequestRef = useRef<{
+    payload: RunAutomaticOptimizationPayloadUI;
+    selectedStartTime?: string;
+  } | null>(null);
 
   const restoreStateForBranch = useCallback(
     async (branchId: string, reqId: number): Promise<boolean> => {
@@ -381,11 +386,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   const activeOptimizationJobId = optimization?.id;
   const activeOptimizationStatus = optimization?.status;
   const activeOptimizationBranchId = optimization?.branchId;
-  const starting = submittingOptimization || (
+  const starting = submittingOptimization !== null || runningDemo || (
     activeOptimizationBranchId === selectedBranchId &&
     ACTIVE_OPTIMIZATION_STATUSES.has(activeOptimizationStatus ?? '')
   );
   const canceling = requestingCancellation || activeOptimizationStatus === 'CANCEL_REQUESTED';
+  const optimizationDisabled =
+    !selectedBranchId || loadingCounts.orders || loadingCounts.vehicles || loadingCounts.drivers ||
+    applying || starting || canceling;
 
   const updateOptimizationSnapshot = useCallback((snapshot: AutomaticOptimizationResponseUI) => {
     setOptimization(current => {
@@ -399,7 +407,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
 
   const resetOptimizationView = useCallback(() => {
     restoreRequestIdRef.current += 1;
-    optimizationIdempotencyKeyRef.current = null;
+    optimizationRequestRef.current = null;
     setOptimization(null);
     setSelectedCandidateNumber(1);
     setLastNonDirectCandidateNumber(1);
@@ -524,25 +532,31 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     };
   }, [activeOptimizationJobId, activeOptimizationStatus, selectedBranchId, updateOptimizationSnapshot]);
 
-  const startOptimization = async () => {
-    if (!selectedBranchId) {
-      message.warning('Hãy chọn chi nhánh trước khi tối ưu');
-      return;
-    }
+  const startOptimization = async (mode: 'BATCH' | 'ALL') => {
+    if (optimizationDisabled || !selectedBranchId) return;
     try {
-      setSubmittingOptimization(true);
+      setSubmittingOptimization(mode);
       setAppliedTripCount(null);
-      const effectiveStart = customStartTime ?? dayjs();
-      const payload: RunAutomaticOptimizationPayloadUI = {
-        idempotencyKey:
-          optimizationIdempotencyKeyRef.current ?? crypto.randomUUID(),
-        ...(companyWide ? { companyWide: true } : { branchId: selectedBranchId }),
-        scheduleMode: 'CURRENT_TIME',
-        customStartTime: effectiveStart.toISOString(),
-      };
-      optimizationIdempotencyKeyRef.current = payload.idempotencyKey;
+      const selectedStartTime = customStartTime?.toISOString();
+      const branchId = companyWide ? undefined : selectedBranchId;
+      const rollingDispatch = mode === 'BATCH' ? true : undefined;
+      const previous = optimizationRequestRef.current;
+      const payload: RunAutomaticOptimizationPayloadUI =
+        previous && previous.payload.branchId === branchId &&
+        previous.payload.rollingDispatch === rollingDispatch &&
+        previous.selectedStartTime === selectedStartTime
+          ? previous.payload
+          : {
+              idempotencyKey: crypto.randomUUID(),
+              ...(companyWide ? { companyWide: true } : { branchId }),
+              ...(rollingDispatch ? { rollingDispatch } : {}),
+              reoptimizeRemaining: true,
+              scheduleMode: 'CURRENT_TIME',
+              customStartTime: selectedStartTime ?? dayjs().toISOString(),
+            };
+      optimizationRequestRef.current = { payload, selectedStartTime };
       const response = await tripsApi.runAutomaticOptimization(payload);
-      optimizationIdempotencyKeyRef.current = null;
+      optimizationRequestRef.current = null;
       restoreRequestIdRef.current += 1;
       setOptimization(response.data);
 
@@ -564,7 +578,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     } catch (error: any) {
       message.error(error.response?.data?.message || 'Không thể bắt đầu tối ưu tự động');
     } finally {
-      setSubmittingOptimization(false);
+      setSubmittingOptimization(null);
     }
   };
 
@@ -602,9 +616,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         });
       }
 
-      message.success(
-        `Đã tạo ${tripCount} chuyến và phân công tài xế. Bạn có thể sang Bàn Điều Phối để kiểm tra và Phát hành chuyến.`,
-      );
+      const pending = response.data.pendingActiveTripCount ?? 0;
+      message.success([
+        tripCount ? `Đã tạo ${tripCount} chuyến và phân công tài xế.` : '',
+        pending ? `Đã duyệt ${pending} thay đổi cho chuyến đang chạy. Hệ thống kiểm tra lại khi tài xế xác nhận xong điểm hiện tại.` : '',
+      ].filter(Boolean).join(' '));
+      if (response.data.skippedActiveTripCount) {
+        message.warning(`${response.data.skippedActiveTripCount} chuyến đang chạy đã đổi tiến độ. Hãy chạy lại nếu cần sắp tuyến cho các chuyến đó.`);
+      }
       if (selectedBranchId) {
         const currentReqId = restoreRequestIdRef.current;
         await loadCounts(selectedBranchId, () => restoreRequestIdRef.current === currentReqId);
@@ -677,7 +696,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     }
     try {
       setRunningDemo(true);
-      setSubmittingOptimization(true);
       setSelectedCandidateResult(null);
       setLoadedCandidateResults({});
       setSelectedCandidateNumber(1);
@@ -706,7 +724,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
       message.error(err.response?.data?.message || err.message || 'Không thể chạy tối ưu demo');
     } finally {
       setRunningDemo(false);
-      setSubmittingOptimization(false);
     }
   };
 
@@ -1093,6 +1110,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     if (route && step !== undefined) selectMapRoute(getRouteKey(route), step);
   }, [currentActiveRoute, result, selectMapRoute]);
 
+  const selectedStopLabels = useMemo(
+    () => currentActiveRoute ? buildRouteStopLabels(currentActiveRoute.stops) : [],
+    [currentActiveRoute],
+  );
+
   const mapMarkers = useMemo(() => {
     const depotMarkers = new Map<string, MapMarker>();
     const stopMarkers: MapMarker[] = [];
@@ -1134,6 +1156,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           // For the selected route, the pin and the cargo change use the same road waypoint.
           const roadCoordinate = route === currentActiveRoute ? stopCoordinatesOnRoute[index] : undefined;
           const [longitude, latitude] = roadCoordinate ?? [stop.longitude, stop.latitude];
+          const stopLabel = route === currentActiveRoute ? selectedStopLabels[index] : undefined;
           const offsetMetres = roadCoordinate
             ? Math.round(calculateDistanceKm(stop.latitude, stop.longitude, latitude, longitude) * 1000)
             : 0;
@@ -1141,12 +1164,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             id: `${getRouteKey(route)}-${stop.sequence}-${stop.location_id}`,
             latitude,
             longitude,
-            title: `${route.plate_number} (${route.driver_name}) · ${stop.stop_type === 'PICKUP' ? 'Nhận' : 'Giao'} hàng`,
+            title: `${route.plate_number} (${route.driver_name}) · ${getStopAction(stop)}${stopLabel ? ` ${stopLabel}` : ''}`,
             subtitle: offsetMetres > 15
               ? `${stop.location_name} · Điểm dừng trên tuyến cách địa chỉ ${formatDecimal(offsetMetres, 0)} m`
               : stop.location_name,
             type: stop.stop_type,
             sequence: stop.sequence,
+            stopLabel,
             routeIndex: originalIndex,
             color: routeColor,
             plateNumber: route.plate_number,
@@ -1157,7 +1181,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     });
 
     return [...depotMarkers.values(), ...stopMarkers];
-  }, [activeRoutesForMap, currentActiveRoute, result, resolveDepot, showingDirect, stopCoordinatesOnRoute]);
+  }, [activeRoutesForMap, currentActiveRoute, result, resolveDepot, selectedStopLabels, showingDirect, stopCoordinatesOnRoute]);
 
   const routeGeometry = useMemo(
     () => ({
@@ -2811,11 +2835,22 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   };
 
   const hasCandidateComparison = Boolean(optimization && (optimization.candidates.length > 0 || directCandidate));
-  const driverScheduleOverview = result && !starting && !loadingCandidate && result.routes.length > 0 && (
-    <DriverScheduleOverview
+  const isTransferDemoResult = optimization?.id.startsWith('demo-transfer_workshop_60-');
+  const transferSchedule = pageMode === 'DEMO' && !showingDirect && selectedCandidateNumber === 1
+    ? optimization?.transferComparison?.schedule
+    : undefined;
+  const scheduleControls = result && !starting && !loadingCandidate && (
+    <DispatchScheduleControls
       key={`${optimization?.id}:${selectedCandidateNumber}`}
-      routes={result.routes}
-      planningEpochIso={optimization?.planningEpochIso}
+      result={result}
+      orders={pageMode === 'BRANCH' ? availableOrders : []}
+      planningEpochIso={isTransferDemoResult ? null : optimization?.planningEpochIso}
+      deliveryGraceDays={
+        pageMode === 'BRANCH'
+          ? (effectiveSettings?.costPenalty.deliveryGraceDays ?? selectedBranch?.deliveryGraceDays ?? null)
+          : null
+      }
+      transferSchedule={transferSchedule}
       planLabel={showingDirect ? 'Chuyến đơn lẻ' : `Phương án #${displayedCandidateNumber}`}
     />
   );
@@ -2945,18 +2980,20 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           </div>
           <div className="dispatch-header-actions">
             <Button
+              size="large"
+              loading={submittingOptimization === 'BATCH'}
+              disabled={optimizationDisabled}
+              onClick={() => void startOptimization('BATCH')}
+            >
+              Tối ưu theo đợt
+            </Button>
+            <Button
               type="primary"
               size="large"
-              icon={<ThunderboltOutlined style={{ fontSize: 18, color: '#fbbf24' }} />}
-              loading={starting && !canceling}
-              disabled={
-                !selectedBranchId
-                || loadingCounts.orders || loadingCounts.vehicles || loadingCounts.drivers
-                || counts.orders === 0
-                || applying
-                || starting || canceling
-              }
-              onClick={startOptimization}
+              icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 18, color: '#fbbf24' }} />}
+              loading={submittingOptimization === 'ALL'}
+              disabled={optimizationDisabled}
+              onClick={() => void startOptimization('ALL')}
               style={{
                 background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
                 boxShadow: '0 4px 14px rgba(37, 99, 235, 0.35)',
@@ -2967,7 +3004,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 borderRadius: 8,
               }}
             >
-              {canceling ? 'Đang hủy lượt tối ưu…' : companyWide ? 'Tối ưu toàn công ty' : 'Tối ưu toàn bộ'}
+              {canceling ? 'Đang hủy lượt tối ưu…' : 'Tối ưu tất cả'}
             </Button>
             <Button
               size="large"
@@ -2978,7 +3015,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 !isOptimizationValid ||
                 !optimization ||
                 !result ||
-                result.routes.length === 0 ||
+                (result.routes.length === 0 && !result.active_trip_suffixes?.plans.length) ||
                 optimization.status !== 'SUCCEEDED' ||
                 isApplied ||
                 starting
@@ -2988,8 +3025,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               {showingDirect
                 ? 'Chuyến đơn lẻ · Chỉ xem'
                 : isApplied
-                  ? (appliedTripCount !== null ? `Đã áp dụng ${appliedTripCount} chuyến` : 'Đã áp dụng phương án')
-                  : `Áp dụng phương án #${selectedCandidateNumber}`}
+                  ? (result?.active_trip_suffixes?.plans.length && !result.routes.length
+                    ? 'Đã duyệt phương án sau điểm hiện tại'
+                    : appliedTripCount !== null ? `Đã áp dụng ${appliedTripCount} chuyến` : 'Đã áp dụng phương án')
+                  : result?.remaining_replan
+                    ? `Thay lịch chưa phát hành · #${selectedCandidateNumber}`
+                    : `Áp dụng phương án #${selectedCandidateNumber}`}
             </Button>
             {pageMode === 'BRANCH' && selectedBranchId && !companyWide && <DispatcherDeliveryPlanning
               key={selectedBranchId}
@@ -3005,7 +3046,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             />}
             {isApplied && (
               <>
-                <Button
+                {Boolean(result?.routes.length) && <Button
                   type="primary"
                   size="large"
                   icon={<ArrowRightOutlined />}
@@ -3015,7 +3056,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   }}
                 >
                   Mở Bàn điều phối để Phát hành
-                </Button>
+                </Button>}
                 <Button
                   size="large"
                   icon={<ReloadOutlined />}
@@ -3119,7 +3160,29 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         <OptimizationJobProgressCard job={optimization} />
       )}
 
-      {isOptimizationValid && result && (['INFEASIBLE', 'TIMEOUT'].includes(optimization?.status ?? '') || result.routes.length === 0) && (
+      {isOptimizationValid && result?.active_trip_suffixes && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="Tái tối ưu sau điểm đang phục vụ"
+          description={<div>
+            {result.active_trip_suffixes.plans.map(plan => (
+              <div key={plan.tripNumber}>
+                {plan.tripNumber} · sau {plan.anchorAddress} · {plan.deliveryStopCount} điểm giao · giảm dự kiến {formatDecimal(plan.savedDistanceKm)} km
+              </div>
+            ))}
+            {result.active_trip_suffixes.plans.length > 0 && (
+              <div>Tuyến mới có hiệu lực sau khi tài xế xác nhận xong điểm hiện tại và hệ thống đối chiếu lại lịch cùng các kiện trên xe.</div>
+            )}
+            {result.active_trip_suffixes.unavailableCount > 0 && (
+              <div>{result.active_trip_suffixes.unavailableCount} chuyến gặp lỗi khi kiểm tra tuyến hoặc bố trí hàng.</div>
+            )}
+            {!result.routes.length && result.diagnostics.map(detail => <div key={detail}>{detail}</div>)}
+          </div>}
+        />
+      )}
+      {isOptimizationValid && result && (['INFEASIBLE', 'TIMEOUT'].includes(optimization?.status ?? '') || (result.routes.length === 0 && !result.active_trip_suffixes?.plans.length)) && (
         <Alert
           type={result.routes.length === 0 ? 'warning' : 'info'}
           showIcon
@@ -3355,10 +3418,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         </Row>
       )}
 
-      {result ? (
+      {result && (result.routes.length > 0 || !result.active_trip_suffixes?.plans.length) ? (
         <>
-          {!hasCandidateComparison && driverScheduleOverview && (
-            <div style={{ marginBottom: 12 }}>{driverScheduleOverview}</div>
+          {!hasCandidateComparison && scheduleControls && (
+            <div style={{ marginBottom: 12 }}>{scheduleControls}</div>
           )}
           {optimizerResult?.benchmarks && (
             <BenchmarkCostComparisonCard
@@ -3390,7 +3453,31 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               }
               className="dispatch-candidate-card"
             >
-              {optimization.candidates.some((c) => c.unassignedOrderCount > 0) ? (
+              {result.remaining_replan && (
+                <Alert
+                  type="info"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message={`Lịch cũ ${result.remaining_replan.replacedTripCount} chuyến · ${formatDecimal(result.remaining_replan.previousDistanceKm)} km. Phương án mới ${result.routes.length} chuyến · ${formatDecimal(result.total_distance_km)} km.`}
+                  description={`Phương án mới gồm ${result.remaining_replan.replannedOrderCount} đơn đã có lịch và ${result.remaining_replan.newOrderCount} đơn chờ.`}
+                />
+              )}
+              {result.rolling_dispatch ? (
+                <Alert
+                  type="info"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message={`Đã xếp ${result.rolling_dispatch.scheduledOrderCount}/${result.rolling_dispatch.candidateOrderCount} đơn ứng viên`}
+                  description={[
+                    `${result.rolling_dispatch.deferredOrders.length} ứng viên chờ đợt sau`,
+                    `${result.rolling_dispatch.outsideCandidateCount} đơn ngoài đợt xét`,
+                    `${result.rolling_dispatch.readyOrderCount} đơn sẵn sàng`,
+                    result.rolling_dispatch.deferredLatePenaltyEstimateVnd > 0
+                      ? `Phạt trễ ước tính của ứng viên chờ: ${result.rolling_dispatch.deferredLatePenaltyEstimateVnd.toLocaleString('vi-VN')} đ`
+                      : '',
+                  ].filter(Boolean).join(' · ')}
+                />
+              ) : optimization.candidates.some((c) => c.unassignedOrderCount > 0) ? (
                 <Alert
                   type="warning"
                   showIcon
@@ -3407,9 +3494,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   style={{ marginBottom: 12 }}
                 />
               )}
-              {(driverScheduleOverview || driverActivity.length > 0) && (
+              {(scheduleControls || driverActivity.length > 0) && (
                 <Space wrap style={{ marginBottom: 12 }}>
-                  {driverScheduleOverview}
+                  {scheduleControls}
                   {driverActivity.length > 0 && <Text strong>Cao điểm tài xế có chuyến đồng thời</Text>}
                   {driverActivity.map(({ day, peak }) => (
                     <Tag key={day}>Ngày {day} · {peak} tài xế</Tag>
@@ -3485,7 +3572,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   {
                     title: 'Chênh với #1',
                     render: (_, candidate) => {
-                      if (candidate.unassignedOrderCount > 0 || !optimization.candidates[0] || optimization.candidates[0].unassignedOrderCount > 0) {
+                      const bestCandidate = optimization.candidates[0];
+                      if (candidate.unassignedOrderCount > 0 || !bestCandidate || bestCandidate.unassignedOrderCount > 0 ||
+                          (result.rolling_dispatch && candidate.deferredOrderCount !== bestCandidate.deferredOrderCount)) {
                         return <Text type="secondary">—</Text>;
                       }
                       const best = optimization.candidates[0]?.solverObjective ?? candidate.solverObjective;
@@ -3541,14 +3630,20 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                     },
                   },
                   {
-                    title: 'Đơn chưa xếp',
+                    title: result.rolling_dispatch ? 'Đơn chờ đợt sau' : 'Đơn chưa xếp',
                     dataIndex: 'unassignedOrderCount',
-                    render: (value: number) =>
-                      value === 0 ? (
+                    render: (value: number, candidate) => {
+                      if (result.rolling_dispatch) {
+                        const deferred = candidate.deferredOrderCount ??
+                          (candidate.candidateNumber === selectedCandidateNumber ? result.rolling_dispatch.deferredOrders.length : undefined);
+                        return deferred === undefined ? '—' : <Tag color={deferred ? 'warning' : 'success'}>{deferred} đơn</Tag>;
+                      }
+                      return value === 0 ? (
                         <Tag color="success">0 (Đủ 100%)</Tag>
                       ) : (
                         <Tag color="error">{value} đơn</Tag>
-                      ),
+                      );
+                    },
                   },
                   {
                     title: 'Xem',
@@ -3719,17 +3814,18 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                           <span>{showingDirect ? 'Xuất phát' : 'Công ty'}</span>
                         </button>
                       </Tooltip>
-                      {selectedRouteInfo.stops.map((stop) => (
+                      {selectedRouteInfo.stops.map((stop, index) => (
                         <React.Fragment key={`${getRouteKey(selectedRouteInfo)}-${stop.sequence}-${stop.location_id}`}>
                           <ArrowRightOutlined className={journeyArrowClass(stop.sequence)} aria-hidden="true" />
-                          <Tooltip title={`${stop.stop_type === 'PICKUP' ? 'Nhận' : 'Giao'} · ${stop.location_name}`}>
+                          <Tooltip title={`${getStopAction(stop)} ${selectedStopLabels[index]} · ${stop.location_name}`}>
                             <button
                               type="button"
+                              aria-label={`${getStopAction(stop)} ${selectedStopLabels[index]} tại ${stop.location_name}, điểm dừng ${stop.sequence}`}
                               aria-current={activeStepIndex === stop.sequence ? 'step' : undefined}
                               className={`journey-node ${stop.stop_type === 'PICKUP' ? 'journey-node-pickup' : 'journey-node-delivery'} ${activeStepIndex === stop.sequence ? 'journey-node-active' : ''}`}
                               onClick={() => selectMapRoute(getRouteKey(selectedRouteInfo), stop.sequence)}
                             >
-                              {stop.sequence}
+                              {selectedStopLabels[index]}
                             </button>
                           </Tooltip>
                         </React.Fragment>
@@ -3920,6 +4016,20 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             />
           )}
 
+          {result.rolling_dispatch && result.rolling_dispatch.deferredOrders.length > 0 && (
+            <Card title="Ứng viên chờ đợt sau" style={{ marginBottom: 16 }}>
+              <Table
+                size="small"
+                rowKey="order_id"
+                dataSource={result.rolling_dispatch.deferredOrders}
+                pagination={{ pageSize: 10, hideOnSinglePage: true }}
+                columns={[
+                  { title: 'Mã đơn', dataIndex: 'order_number' },
+                  { title: 'Trạng thái', dataIndex: 'reason_message' },
+                ]}
+              />
+            </Card>
+          )}
           {result.unassigned_orders.length > 0 && (
             <Alert
               type="warning"

@@ -21,6 +21,7 @@ import {
   ConfirmTaskDto,
   EnhancedFailedDeliveryDto,
   ReturnToHubDto,
+  StartStopDto,
 } from "./driver-execution.dto";
 import { DriverMobileService } from "./driver-mobile.service";
 
@@ -30,6 +31,18 @@ export class DriverMobileController {
     private readonly service: DriverMobileService,
     private readonly continuation: DriverContinuationService,
   ) {}
+  @Post("assignments/:id/stops/:stopId/start")
+  @HttpCode(200)
+  @RequirePermission("driver.assignments.respond")
+  startStop(
+    @Req() req: AuthRequest,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Param("stopId", ParseUUIDPipe) stopId: string,
+    @Headers("idempotency-key") key: string | undefined,
+    @Body() dto: StartStopDto,
+  ) {
+    return this.continuation.startStop(req.user, id, stopId, key, dto);
+  }
   @Post("assignments/:id/tasks/:taskId/pickup-confirm")
   @HttpCode(200)
   @RequirePermission("driver.assignments.respond")

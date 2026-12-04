@@ -25,6 +25,8 @@ import { AuthService } from '../auth/auth.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { ResolvedStackingPolicy } from '../settings/settings.types';
+import { findActiveTripStop, STOP_EN_ROUTE } from '../trips/active-trip-stop';
+import { activateApprovedTripSuffix } from '../trips/active-trip-suffix';
 import {
   isFloorRotationLocked,
   normalizeAllowedOrientations,
@@ -34,6 +36,7 @@ import {
   DeliveryFailureCategory,
   EnhancedFailedDeliveryDto,
   ReturnToHubDto,
+  StartStopDto,
 } from './driver-execution.dto';
 
 type DbClient = PrismaService | Prisma.TransactionClient;
@@ -146,6 +149,7 @@ export class DriverContinuationService {
       driverId: string;
       tripId: string;
       status: string;
+      role: string;
       version: number;
       startStopId: string | null;
       endStopId: string | null;
@@ -172,6 +176,7 @@ export class DriverContinuationService {
         driverId: true,
         tripId: true,
         status: true,
+        role: true,
         version: true,
         startStopId: true,
         endStopId: true,
@@ -651,6 +656,52 @@ export class DriverContinuationService {
     }
   }
 
+  async startStop(user: Principal, assignmentId: string, stopId: string, key: string | undefined, dto: StartStopDto) {
+    const commandId = this.commandHash(user.id, 'start-stop', this.assertKey(key));
+    const requestHash = createHash('sha256')
+      .update(JSON.stringify([assignmentId, stopId, dto.expectedVersion, dto.expectedTripVersion]))
+      .digest('hex');
+
+    return this.prisma.$transaction(async (tx) => {
+      const driver = await this.verifyDriver(user, 'driver.assignments.respond', tx);
+      const { assignment, trip, replayResponse } = await this.lockAssignmentAndTrip(
+        tx, driver.id, assignmentId, dto.expectedVersion, dto.expectedTripVersion, commandId, requestHash,
+      );
+      if (replayResponse) return replayResponse;
+      if (assignment.role !== 'PRIMARY') throw new ConflictException('Chỉ tài xế chính được xác nhận điểm đang đi tới');
+      const active = await findActiveTripStop(tx, trip.id);
+      if (active) throw new ConflictException('Hãy phục vụ xong điểm hiện tại trước khi đi đến điểm khác');
+
+      const next = await tx.tripStop.findFirst({
+        where: { tripId: trip.id, stopType: { in: [StopType.PICKUP, StopType.DELIVERY] }, status: { in: ['PENDING', 'ARRIVED'] } },
+        orderBy: { sequence: 'asc' },
+        select: { id: true, sequence: true },
+      });
+      if (next?.id !== stopId) throw new ConflictException('Chỉ có thể bắt đầu đi đến điểm phục vụ kế tiếp');
+      await this.assertBoundaryStop(tx, assignment, next.sequence);
+
+      const occurredAt = new Date();
+      const updatedTrip = await tx.trip.update({
+        where: { id: trip.id },
+        data: { version: { increment: 1 } },
+        select: { version: true },
+      });
+      const response = { stopId, tripVersion: updatedTrip.version };
+      await tx.executionEvent.create({
+        data: { tripId: trip.id, tripStopId: stopId, eventType: STOP_EN_ROUTE, occurredAt, actorUserId: user.id, commandId, payload: { requestHash, response } },
+      });
+      await tx.outboxEvent.create({
+        data: { eventId: randomUUID(), aggregateType: 'Trip', aggregateId: trip.id, aggregateVersion: updatedTrip.version, eventType: 'TRIP_PLAN_UPDATED', payload: { tripId: trip.id, activeStopId: stopId } },
+      });
+      return response;
+    });
+  }
+
+  private async assertActiveStop(tx: Prisma.TransactionClient, tripId: string, stopId: string) {
+    const active = await findActiveTripStop(tx, tripId);
+    if (active && active.id !== stopId) throw new ConflictException('Hãy hoàn tất điểm đang phục vụ trước');
+  }
+
   async confirmPickupTask(
     user: Principal,
     assignmentId: string,
@@ -711,6 +762,7 @@ export class DriverContinuationService {
       });
       if (!task) throw new NotFoundException('Không tìm thấy tác vụ lấy hàng');
       await this.assertBoundaryStop(tx, assignment, task.tripStop.sequence);
+      await this.assertActiveStop(tx, trip.id, task.tripStopId);
 
       if (task.tripStop.status === 'SKIPPED') {
         throw new ConflictException({
@@ -773,6 +825,7 @@ export class DriverContinuationService {
             actualDepartureTime: occurredAt,
           },
         });
+        await activateApprovedTripSuffix(tx, trip.id, task.tripStopId, trip.version + 1, occurredAt, user.id);
       }
 
       const orderId = task.orderId ?? task.allocation?.orderItem.orderId ?? null;
@@ -915,6 +968,7 @@ export class DriverContinuationService {
       });
       if (!task) throw new NotFoundException('Không tìm thấy tác vụ giao hàng');
       await this.assertBoundaryStop(tx, assignment, task.tripStop.sequence);
+      await this.assertActiveStop(tx, trip.id, task.tripStopId);
 
       if (task.tripStop.status === 'SKIPPED') {
         throw new ConflictException({
@@ -1026,6 +1080,9 @@ export class DriverContinuationService {
             actualDepartureTime: occurredAt,
           },
         });
+        if (!anyRetained) {
+          await activateApprovedTripSuffix(tx, trip.id, task.tripStopId, trip.version + 1, occurredAt, user.id);
+        }
       }
 
       const orderId = task.orderId ?? task.allocation?.orderItem.orderId;
@@ -1172,6 +1229,7 @@ export class DriverContinuationService {
           throw new NotFoundException('Không tìm thấy tác vụ giao hàng');
         }
         await this.assertBoundaryStop(tx, assignment, task.tripStop.sequence);
+        await this.assertActiveStop(tx, trip.id, task.tripStopId);
 
         if (
           (task.packageId && task.packageId !== task.allocation.packageId) ||
@@ -1949,6 +2007,7 @@ export class DriverContinuationService {
         throw new NotFoundException('Không tìm thấy điểm trả hàng về kho');
       }
       await this.assertBoundaryStop(tx, assignment, hubStop.sequence);
+      await this.assertActiveStop(tx, trip.id, hubStop.id);
 
       const pendingDeliveries = await tx.tripStop.count({
         where: {

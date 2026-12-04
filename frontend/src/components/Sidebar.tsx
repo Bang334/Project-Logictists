@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Button, Layout, Menu, Tooltip } from 'antd';
 import {
   CarOutlined,
+  CalendarOutlined,
   CompassOutlined,
   DashboardOutlined,
   InboxOutlined,
@@ -71,6 +72,7 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => {
       icon: <ThunderboltOutlined style={{ fontSize: '16px' }} />,
       label: 'Điều Phối Tự Động',
     },
+    { key: 'demo-lich-tai-xe', icon: <CalendarOutlined aria-hidden="true" />, label: 'Demo lịch tài xế' },
     {
       key: 'fleet',
       icon: <CarOutlined style={{ fontSize: '16px' }} />,

@@ -12,6 +12,7 @@ Implements A1/A2 warehouse-return guarantees:
 from __future__ import annotations
 
 from decimal import Decimal
+from time import monotonic
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .models import (
@@ -110,6 +111,7 @@ def _try_unload_stop_items(
     validator: SpatialValidator,
     onboard: Mapping[str, _PlacedNode],
     unload_ids: Sequence[str],
+    deadline: Optional[float] = None,
 ) -> Tuple[bool, List[str], List[str]]:
     """Verify stop items can leave the truck without unloading any unrelated cargo."""
     unique_ids = list(dict.fromkeys(unload_ids))
@@ -117,9 +119,13 @@ def _try_unload_stop_items(
     if missing:
         return False, [], missing
 
+    failed_orders: Set[Tuple[str, ...]] = set()
+
     def search(cur: Dict[str, _PlacedNode], remaining: Tuple[str, ...]) -> Optional[List[str]]:
         if not remaining:
             return []
+        if deadline is not None and (monotonic() >= deadline or remaining in failed_orders):
+            return None
         children_count, _ = _compute_children_and_above(cur)
         candidates = sorted(
             (iid for iid in remaining if children_count.get(iid, 0) == 0),
@@ -137,6 +143,8 @@ def _try_unload_stop_items(
             suffix = search(nxt, tuple(x for x in remaining if x != iid))
             if suffix is not None:
                 return [iid] + suffix
+        if deadline is not None:
+            failed_orders.add(remaining)
         return None
 
     sequence = search(dict(onboard), tuple(unique_ids))

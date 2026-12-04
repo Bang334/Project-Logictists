@@ -1,0 +1,5434 @@
+{
+  "description": "Bộ demo 60 đơn chuyển kho. Xét đồng thời ba hành lang GOM, DEM và GHE với đội xe và ma trận đường gốc.",
+  "matrix_source": "Valhalla auto trên mạng đường OpenStreetMap tại Việt Nam. Tọa độ dùng các điểm tham chiếu khu công nghiệp và kho trong dữ liệu địa điểm của dự án. Chưa đưa mức phí cầu đường vào kịch bản.",
+  "benchmark": {
+    "orders": 60,
+    "packages": 90,
+    "planning_days": 2,
+    "warehouse_profiles": 3,
+    "all_packages_must_be_delivered": true,
+    "command": "python -m benchmarks.transfer_multi_hub_demo.run benchmarks/transfer_multi_hub_demo/case.json benchmarks/transfer_multi_hub_demo/result.json",
+    "minimum_independent_handoffs": 3
+  },
+  "scenarios": [
+    {
+      "code": "GOM",
+      "description": "Gom từ hai kho vệ tinh",
+      "warehouse_id": "GOM-H",
+      "feeder_orders": [
+        "GOM-A01",
+        "GOM-A02"
+      ],
+      "existing_linehaul_orders": [
+        "GOM-B01",
+        "GOM-B02"
+      ],
+      "local_orders": [
+        "GOM-L01",
+        "GOM-L02",
+        "GOM-L03",
+        "GOM-L04",
+        "GOM-L05",
+        "GOM-L06"
+      ],
+      "expected_feeder_mode": "transfer",
+      "corridor": "Hà Nội → Bình Xuyên → Văn Phú và Tuyên Quang"
+    },
+    {
+      "code": "DEM",
+      "description": "Đổi xe qua đêm",
+      "warehouse_id": "DEM-H",
+      "feeder_orders": [
+        "DEM-A01",
+        "DEM-A02"
+      ],
+      "existing_linehaul_orders": [
+        "DEM-B01",
+        "DEM-B02"
+      ],
+      "local_orders": [
+        "DEM-L01",
+        "DEM-L02",
+        "DEM-L03",
+        "DEM-L04",
+        "DEM-L05",
+        "DEM-L06"
+      ],
+      "expected_feeder_mode": "transfer",
+      "corridor": "Hà Nội → Văn Phú → Bắc Duyên Hải, Lào Cai"
+    },
+    {
+      "code": "GHE",
+      "description": "Xe nhận ghé kho dọc đường",
+      "warehouse_id": "GHE-H",
+      "feeder_orders": [
+        "GHE-A01",
+        "GHE-A02"
+      ],
+      "existing_linehaul_orders": [
+        "GHE-B01",
+        "GHE-B02"
+      ],
+      "local_orders": [
+        "GHE-L01",
+        "GHE-L02",
+        "GHE-L03",
+        "GHE-L04",
+        "GHE-L05",
+        "GHE-L06"
+      ],
+      "expected_feeder_mode": "transfer",
+      "corridor": "Hưng Yên → Hải Dương → Hải Phòng và Hạ Long"
+    },
+    {
+      "code": "PHI",
+      "description": "Phí kho làm giao thẳng rẻ hơn",
+      "warehouse_id": "PHI-H",
+      "feeder_orders": [
+        "PHI-A01",
+        "PHI-A02"
+      ],
+      "existing_linehaul_orders": [
+        "PHI-B01",
+        "PHI-B02"
+      ],
+      "local_orders": [
+        "PHI-L01",
+        "PHI-L02",
+        "PHI-L03",
+        "PHI-L04",
+        "PHI-L05",
+        "PHI-L06"
+      ],
+      "expected_feeder_mode": "direct",
+      "corridor": "Bắc Ninh → Quang Châu → Đồng Đăng"
+    },
+    {
+      "code": "LUU",
+      "description": "Hết thời gian lưu trước ca xe nối",
+      "warehouse_id": "LUU-H",
+      "feeder_orders": [
+        "LUU-A01",
+        "LUU-A02"
+      ],
+      "existing_linehaul_orders": [
+        "LUU-B01",
+        "LUU-B02"
+      ],
+      "local_orders": [
+        "LUU-L01",
+        "LUU-L02",
+        "LUU-L03",
+        "LUU-L04",
+        "LUU-L05",
+        "LUU-L06"
+      ],
+      "expected_feeder_mode": "direct",
+      "corridor": "Hà Nội → Lễ Môn → Hoàng Mai và Vinh"
+    },
+    {
+      "code": "LANH",
+      "description": "Kho thử không nhận hàng lạnh",
+      "warehouse_id": "LANH-H",
+      "feeder_orders": [
+        "LANH-A01",
+        "LANH-A02"
+      ],
+      "existing_linehaul_orders": [
+        "LANH-B01",
+        "LANH-B02"
+      ],
+      "local_orders": [
+        "LANH-L01",
+        "LANH-L02",
+        "LANH-L03",
+        "LANH-L04",
+        "LANH-L05",
+        "LANH-L06"
+      ],
+      "expected_feeder_mode": "direct",
+      "corridor": "Hải Dương → Tràng Duệ → Đình Vũ và Thủy Nguyên"
+    }
+  ],
+  "warehouses": [
+    {
+      "location": {
+        "id": "GOM-H",
+        "name": "KCN Bá Thiện II, Bình Xuyên, Vĩnh Phúc",
+        "latitude": 21.2985,
+        "longitude": 105.6785,
+        "warehouse_location_id": "GOM-H",
+        "warehouse_role": "HUB",
+        "has_forklift": true,
+        "operating_windows": [
+          {
+            "start_sec": 21600,
+            "end_sec": 79200
+          }
+        ]
+      },
+      "unload_seconds": 300,
+      "load_seconds": 300,
+      "processing_seconds": 1200,
+      "max_dwell_seconds": 64800,
+      "fee_per_order_vnd": 50000,
+      "curfews": []
+    },
+    {
+      "location": {
+        "id": "DEM-H",
+        "name": "KCN Phía Nam, Văn Phú, TP. Yên Bái",
+        "latitude": 21.6825,
+        "longitude": 104.9185,
+        "warehouse_location_id": "DEM-H",
+        "warehouse_role": "HUB",
+        "has_forklift": true,
+        "operating_windows": [
+          {
+            "start_sec": 21600,
+            "end_sec": 79200
+          }
+        ]
+      },
+      "unload_seconds": 300,
+      "load_seconds": 300,
+      "processing_seconds": 1200,
+      "max_dwell_seconds": 64800,
+      "fee_per_order_vnd": 50000,
+      "curfews": []
+    },
+    {
+      "location": {
+        "id": "GHE-H",
+        "name": "KCN Đại An, TP. Hải Dương, Hải Dương",
+        "latitude": 20.9425,
+        "longitude": 106.2712,
+        "warehouse_location_id": "GHE-H",
+        "warehouse_role": "HUB",
+        "has_forklift": true,
+        "operating_windows": [
+          {
+            "start_sec": 21600,
+            "end_sec": 79200
+          }
+        ]
+      },
+      "unload_seconds": 300,
+      "load_seconds": 300,
+      "processing_seconds": 1200,
+      "max_dwell_seconds": 64800,
+      "fee_per_order_vnd": 45000,
+      "curfews": []
+    }
+  ],
+  "request": {
+    "job_id": "transfer-workshop-60",
+    "vehicles": [
+      {
+        "id": "GOM-G",
+        "source_vehicle_id": "GOM-G",
+        "plate_number": "GOM-G",
+        "depot": {
+          "id": "GOM-S1",
+          "name": "KCN Quang Minh, Mê Linh, Hà Nội",
+          "latitude": 21.1965,
+          "longitude": 105.7812
+        },
+        "crew_branch_id": "GOM",
+        "service_day_index": 0,
+        "available_start_sec": 21600,
+        "available_end_sec": 57600,
+        "length_cm": 620,
+        "width_cm": 235,
+        "height_cm": 230,
+        "payload_limit_kg": 4500,
+        "door_position": "REAR",
+        "fuel_consumption_liters_per_100_km": 18,
+        "fixed_operating_cost_vnd": 160000,
+        "load_fuel_surcharge_percent_at_full_payload": 15,
+        "temperature_mode": "DRY",
+        "return_to_depot": true
+      },
+      {
+        "id": "GOM-T",
+        "source_vehicle_id": "GOM-T",
+        "plate_number": "GOM-T",
+        "depot": {
+          "id": "GOM-H",
+          "name": "KCN Bá Thiện II, Bình Xuyên, Vĩnh Phúc",
+          "latitude": 21.2985,
+          "longitude": 105.6785,
+          "warehouse_location_id": "GOM-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "crew_branch_id": "GOM",
+        "service_day_index": 0,
+        "available_start_sec": 43200,
+        "available_end_sec": 79200,
+        "length_cm": 620,
+        "width_cm": 235,
+        "height_cm": 230,
+        "payload_limit_kg": 4500,
+        "door_position": "REAR",
+        "fuel_consumption_liters_per_100_km": 20,
+        "fixed_operating_cost_vnd": 160000,
+        "load_fuel_surcharge_percent_at_full_payload": 15,
+        "temperature_mode": "DRY",
+        "return_to_depot": true
+      },
+      {
+        "id": "DEM-G",
+        "source_vehicle_id": "DEM-G",
+        "plate_number": "DEM-G",
+        "depot": {
+          "id": "DEM-S1",
+          "name": "KCN Quang Minh, Mê Linh, Hà Nội",
+          "latitude": 21.1965,
+          "longitude": 105.7812
+        },
+        "crew_branch_id": "DEM",
+        "service_day_index": 0,
+        "available_start_sec": 21600,
+        "available_end_sec": 172800,
+        "length_cm": 620,
+        "width_cm": 235,
+        "height_cm": 230,
+        "payload_limit_kg": 4500,
+        "door_position": "REAR",
+        "fuel_consumption_liters_per_100_km": 18,
+        "fixed_operating_cost_vnd": 160000,
+        "load_fuel_surcharge_percent_at_full_payload": 15,
+        "temperature_mode": "DRY",
+        "return_to_depot": true
+      },
+      {
+        "id": "DEM-T",
+        "source_vehicle_id": "DEM-T",
+        "plate_number": "DEM-T",
+        "depot": {
+          "id": "DEM-H",
+          "name": "KCN Phía Nam, Văn Phú, TP. Yên Bái",
+          "latitude": 21.6825,
+          "longitude": 104.9185,
+          "warehouse_location_id": "DEM-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "crew_branch_id": "DEM",
+        "service_day_index": 1,
+        "available_start_sec": 111600,
+        "available_end_sec": 158400,
+        "length_cm": 620,
+        "width_cm": 235,
+        "height_cm": 230,
+        "payload_limit_kg": 4500,
+        "door_position": "REAR",
+        "fuel_consumption_liters_per_100_km": 20,
+        "fixed_operating_cost_vnd": 160000,
+        "load_fuel_surcharge_percent_at_full_payload": 15,
+        "temperature_mode": "DRY",
+        "return_to_depot": true
+      },
+      {
+        "id": "GHE-G",
+        "source_vehicle_id": "GHE-G",
+        "plate_number": "GHE-G",
+        "depot": {
+          "id": "GHE-S1",
+          "name": "KCN Phố Nối A, Văn Lâm, Hưng Yên",
+          "latitude": 20.9462,
+          "longitude": 106.0485
+        },
+        "crew_branch_id": "GHE",
+        "service_day_index": 0,
+        "available_start_sec": 21600,
+        "available_end_sec": 57600,
+        "length_cm": 620,
+        "width_cm": 235,
+        "height_cm": 230,
+        "payload_limit_kg": 4500,
+        "door_position": "REAR",
+        "fuel_consumption_liters_per_100_km": 18,
+        "fixed_operating_cost_vnd": 160000,
+        "load_fuel_surcharge_percent_at_full_payload": 15,
+        "temperature_mode": "DRY",
+        "return_to_depot": true
+      },
+      {
+        "id": "GHE-T",
+        "source_vehicle_id": "GHE-T",
+        "plate_number": "GHE-T",
+        "depot": {
+          "id": "GHE-T",
+          "name": "KCN Phúc Điền, Cẩm Giàng, Hải Dương",
+          "latitude": 20.9405,
+          "longitude": 106.2085
+        },
+        "crew_branch_id": "GHE",
+        "service_day_index": 0,
+        "available_start_sec": 43200,
+        "available_end_sec": 79200,
+        "length_cm": 620,
+        "width_cm": 235,
+        "height_cm": 230,
+        "payload_limit_kg": 4500,
+        "door_position": "REAR",
+        "fuel_consumption_liters_per_100_km": 20,
+        "fixed_operating_cost_vnd": 160000,
+        "load_fuel_surcharge_percent_at_full_payload": 15,
+        "temperature_mode": "DRY",
+        "return_to_depot": true
+      },
+      {
+        "id": "PHI-G",
+        "source_vehicle_id": "PHI-G",
+        "plate_number": "PHI-G",
+        "depot": {
+          "id": "PHI-S1",
+          "name": "KCN Yên Phong, Yên Phong, Bắc Ninh",
+          "latitude": 21.1781,
+          "longitude": 106.071
+        },
+        "crew_branch_id": "PHI",
+        "service_day_index": 0,
+        "available_start_sec": 21600,
+        "available_end_sec": 57600,
+        "length_cm": 620,
+        "width_cm": 235,
+        "height_cm": 230,
+        "payload_limit_kg": 4500,
+        "door_position": "REAR",
+        "fuel_consumption_liters_per_100_km": 18,
+        "fixed_operating_cost_vnd": 160000,
+        "load_fuel_surcharge_percent_at_full_payload": 15,
+        "temperature_mode": "DRY",
+        "return_to_depot": true
+      },
+      {
+        "id": "PHI-T",
+        "source_vehicle_id": "PHI-T",
+        "plate_number": "PHI-T",
+        "depot": {
+          "id": "PHI-H",
+          "name": "KCN Quang Châu, Việt Yên, Bắc Giang",
+          "latitude": 21.2365,
+          "longitude": 106.1324,
+          "warehouse_location_id": "PHI-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "crew_branch_id": "PHI",
+        "service_day_index": 0,
+        "available_start_sec": 43200,
+        "available_end_sec": 79200,
+        "length_cm": 620,
+        "width_cm": 235,
+        "height_cm": 230,
+        "payload_limit_kg": 4500,
+        "door_position": "REAR",
+        "fuel_consumption_liters_per_100_km": 20,
+        "fixed_operating_cost_vnd": 160000,
+        "load_fuel_surcharge_percent_at_full_payload": 15,
+        "temperature_mode": "DRY",
+        "return_to_depot": true
+      },
+      {
+        "id": "LUU-G",
+        "source_vehicle_id": "LUU-G",
+        "plate_number": "LUU-G",
+        "depot": {
+          "id": "LUU-S1",
+          "name": "Cụm CN Quất Động, Thường Tín, Hà Nội",
+          "latitude": 20.8425,
+          "longitude": 105.8712
+        },
+        "crew_branch_id": "LUU",
+        "service_day_index": 0,
+        "available_start_sec": 21600,
+        "available_end_sec": 172800,
+        "length_cm": 620,
+        "width_cm": 235,
+        "height_cm": 230,
+        "payload_limit_kg": 4500,
+        "door_position": "REAR",
+        "fuel_consumption_liters_per_100_km": 18,
+        "fixed_operating_cost_vnd": 160000,
+        "load_fuel_surcharge_percent_at_full_payload": 15,
+        "temperature_mode": "DRY",
+        "return_to_depot": true
+      },
+      {
+        "id": "LUU-T",
+        "source_vehicle_id": "LUU-T",
+        "plate_number": "LUU-T",
+        "depot": {
+          "id": "LUU-H",
+          "name": "KCN Lễ Môn, TP. Thanh Hóa, Thanh Hóa",
+          "latitude": 19.7975,
+          "longitude": 105.8152,
+          "warehouse_location_id": "LUU-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "crew_branch_id": "LUU",
+        "service_day_index": 1,
+        "available_start_sec": 111600,
+        "available_end_sec": 158400,
+        "length_cm": 620,
+        "width_cm": 235,
+        "height_cm": 230,
+        "payload_limit_kg": 4500,
+        "door_position": "REAR",
+        "fuel_consumption_liters_per_100_km": 20,
+        "fixed_operating_cost_vnd": 160000,
+        "load_fuel_surcharge_percent_at_full_payload": 15,
+        "temperature_mode": "DRY",
+        "return_to_depot": true
+      },
+      {
+        "id": "LANH-G",
+        "source_vehicle_id": "LANH-G",
+        "plate_number": "LANH-G",
+        "depot": {
+          "id": "LANH-S1",
+          "name": "KCN Đại An, TP. Hải Dương, Hải Dương",
+          "latitude": 20.9425,
+          "longitude": 106.2712
+        },
+        "crew_branch_id": "LANH",
+        "service_day_index": 0,
+        "available_start_sec": 21600,
+        "available_end_sec": 57600,
+        "length_cm": 620,
+        "width_cm": 235,
+        "height_cm": 230,
+        "payload_limit_kg": 4500,
+        "door_position": "REAR",
+        "fuel_consumption_liters_per_100_km": 18,
+        "fixed_operating_cost_vnd": 160000,
+        "load_fuel_surcharge_percent_at_full_payload": 15,
+        "temperature_mode": "CHILLED",
+        "return_to_depot": true
+      },
+      {
+        "id": "LANH-T",
+        "source_vehicle_id": "LANH-T",
+        "plate_number": "LANH-T",
+        "depot": {
+          "id": "LANH-H",
+          "name": "KCN Tràng Duệ, An Dương, Hải Phòng",
+          "latitude": 20.8245,
+          "longitude": 106.5642,
+          "warehouse_location_id": "LANH-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "crew_branch_id": "LANH",
+        "service_day_index": 0,
+        "available_start_sec": 43200,
+        "available_end_sec": 79200,
+        "length_cm": 620,
+        "width_cm": 235,
+        "height_cm": 230,
+        "payload_limit_kg": 4500,
+        "door_position": "REAR",
+        "fuel_consumption_liters_per_100_km": 20,
+        "fixed_operating_cost_vnd": 160000,
+        "load_fuel_surcharge_percent_at_full_payload": 15,
+        "temperature_mode": "CHILLED",
+        "return_to_depot": true
+      }
+    ],
+    "drivers": [
+      {
+        "id": "LX-GOM-G",
+        "source_driver_id": "LX-GOM-G",
+        "full_name": "Tài xế GOM-G",
+        "service_day_index": 0,
+        "crew_branch_id": "GOM",
+        "fixed_salary_monthly_vnd": 12000000,
+        "trip_base_pay_vnd": 90000,
+        "per_km_pay_vnd": 1900,
+        "license_class": "C",
+        "home_location_id": "GOM-S1",
+        "strict_home_location": true,
+        "available_end_sec": 57600,
+        "allows_overnight": false
+      },
+      {
+        "id": "LX-GOM-T",
+        "source_driver_id": "LX-GOM-T",
+        "full_name": "Tài xế GOM-T",
+        "service_day_index": 0,
+        "crew_branch_id": "GOM",
+        "fixed_salary_monthly_vnd": 12000000,
+        "trip_base_pay_vnd": 90000,
+        "per_km_pay_vnd": 1900,
+        "license_class": "C",
+        "home_location_id": "GOM-H",
+        "strict_home_location": true,
+        "available_end_sec": 79200,
+        "allows_overnight": false
+      },
+      {
+        "id": "LX-DEM-G",
+        "source_driver_id": "LX-DEM-G",
+        "full_name": "Tài xế DEM-G",
+        "service_day_index": 0,
+        "crew_branch_id": "DEM",
+        "fixed_salary_monthly_vnd": 12000000,
+        "trip_base_pay_vnd": 90000,
+        "per_km_pay_vnd": 1900,
+        "license_class": "C",
+        "home_location_id": "DEM-S1",
+        "strict_home_location": true,
+        "available_end_sec": 172800,
+        "allows_overnight": true
+      },
+      {
+        "id": "LX-DEM-T",
+        "source_driver_id": "LX-DEM-T",
+        "full_name": "Tài xế DEM-T",
+        "service_day_index": 1,
+        "crew_branch_id": "DEM",
+        "fixed_salary_monthly_vnd": 12000000,
+        "trip_base_pay_vnd": 90000,
+        "per_km_pay_vnd": 1900,
+        "license_class": "C",
+        "home_location_id": "DEM-H",
+        "strict_home_location": true,
+        "available_end_sec": 158400,
+        "allows_overnight": false
+      },
+      {
+        "id": "LX-GHE-G",
+        "source_driver_id": "LX-GHE-G",
+        "full_name": "Tài xế GHE-G",
+        "service_day_index": 0,
+        "crew_branch_id": "GHE",
+        "fixed_salary_monthly_vnd": 12000000,
+        "trip_base_pay_vnd": 90000,
+        "per_km_pay_vnd": 1900,
+        "license_class": "C",
+        "home_location_id": "GHE-S1",
+        "strict_home_location": true,
+        "available_end_sec": 57600,
+        "allows_overnight": false
+      },
+      {
+        "id": "LX-GHE-T",
+        "source_driver_id": "LX-GHE-T",
+        "full_name": "Tài xế GHE-T",
+        "service_day_index": 0,
+        "crew_branch_id": "GHE",
+        "fixed_salary_monthly_vnd": 12000000,
+        "trip_base_pay_vnd": 90000,
+        "per_km_pay_vnd": 1900,
+        "license_class": "C",
+        "home_location_id": "GHE-T",
+        "strict_home_location": true,
+        "available_end_sec": 79200,
+        "allows_overnight": false
+      },
+      {
+        "id": "LX-PHI-G",
+        "source_driver_id": "LX-PHI-G",
+        "full_name": "Tài xế PHI-G",
+        "service_day_index": 0,
+        "crew_branch_id": "PHI",
+        "fixed_salary_monthly_vnd": 12000000,
+        "trip_base_pay_vnd": 90000,
+        "per_km_pay_vnd": 1900,
+        "license_class": "C",
+        "home_location_id": "PHI-S1",
+        "strict_home_location": true,
+        "available_end_sec": 57600,
+        "allows_overnight": false
+      },
+      {
+        "id": "LX-PHI-T",
+        "source_driver_id": "LX-PHI-T",
+        "full_name": "Tài xế PHI-T",
+        "service_day_index": 0,
+        "crew_branch_id": "PHI",
+        "fixed_salary_monthly_vnd": 12000000,
+        "trip_base_pay_vnd": 90000,
+        "per_km_pay_vnd": 1900,
+        "license_class": "C",
+        "home_location_id": "PHI-H",
+        "strict_home_location": true,
+        "available_end_sec": 79200,
+        "allows_overnight": false
+      },
+      {
+        "id": "LX-LUU-G",
+        "source_driver_id": "LX-LUU-G",
+        "full_name": "Tài xế LUU-G",
+        "service_day_index": 0,
+        "crew_branch_id": "LUU",
+        "fixed_salary_monthly_vnd": 12000000,
+        "trip_base_pay_vnd": 90000,
+        "per_km_pay_vnd": 1900,
+        "license_class": "C",
+        "home_location_id": "LUU-S1",
+        "strict_home_location": true,
+        "available_end_sec": 172800,
+        "allows_overnight": true
+      },
+      {
+        "id": "LX-LUU-T",
+        "source_driver_id": "LX-LUU-T",
+        "full_name": "Tài xế LUU-T",
+        "service_day_index": 1,
+        "crew_branch_id": "LUU",
+        "fixed_salary_monthly_vnd": 12000000,
+        "trip_base_pay_vnd": 90000,
+        "per_km_pay_vnd": 1900,
+        "license_class": "C",
+        "home_location_id": "LUU-H",
+        "strict_home_location": true,
+        "available_end_sec": 158400,
+        "allows_overnight": false
+      },
+      {
+        "id": "LX-LANH-G",
+        "source_driver_id": "LX-LANH-G",
+        "full_name": "Tài xế LANH-G",
+        "service_day_index": 0,
+        "crew_branch_id": "LANH",
+        "fixed_salary_monthly_vnd": 12000000,
+        "trip_base_pay_vnd": 90000,
+        "per_km_pay_vnd": 1900,
+        "license_class": "C",
+        "home_location_id": "LANH-S1",
+        "strict_home_location": true,
+        "available_end_sec": 57600,
+        "allows_overnight": false
+      },
+      {
+        "id": "LX-LANH-T",
+        "source_driver_id": "LX-LANH-T",
+        "full_name": "Tài xế LANH-T",
+        "service_day_index": 0,
+        "crew_branch_id": "LANH",
+        "fixed_salary_monthly_vnd": 12000000,
+        "trip_base_pay_vnd": 90000,
+        "per_km_pay_vnd": 1900,
+        "license_class": "C",
+        "home_location_id": "LANH-H",
+        "strict_home_location": true,
+        "available_end_sec": 79200,
+        "allows_overnight": false
+      }
+    ],
+    "orders": [
+      {
+        "id": "GOM-A01",
+        "order_number": "GOM-A01 · Hàng kho vệ tinh đi xa",
+        "pickup_location": {
+          "id": "GOM-S1",
+          "name": "KCN Quang Minh, Mê Linh, Hà Nội",
+          "latitude": 21.1965,
+          "longitude": 105.7812
+        },
+        "delivery_location": {
+          "id": "GOM-B1",
+          "name": "KCN Phía Nam, Văn Phú, TP. Yên Bái",
+          "latitude": 21.6825,
+          "longitude": 104.9185
+        },
+        "items": [
+          {
+            "id": "GOM-A01-K1",
+            "order_id": "GOM-A01",
+            "customer_id": "KH-GOM-A01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 25200,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GOM-G",
+          "GOM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "GOM-B01",
+        "order_number": "GOM-B01 · Hàng đi xa đã có chuyến tại H",
+        "pickup_location": {
+          "id": "GOM-H",
+          "name": "KCN Bá Thiện II, Bình Xuyên, Vĩnh Phúc",
+          "latitude": 21.2985,
+          "longitude": 105.6785,
+          "warehouse_location_id": "GOM-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "GOM-B1",
+          "name": "KCN Phía Nam, Văn Phú, TP. Yên Bái",
+          "latitude": 21.6825,
+          "longitude": 104.9185
+        },
+        "items": [
+          {
+            "id": "GOM-B01-K1",
+            "order_id": "GOM-B01",
+            "customer_id": "KH-GOM-B01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 54000,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GOM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "GOM-A02",
+        "order_number": "GOM-A02 · Hàng kho vệ tinh đi xa",
+        "pickup_location": {
+          "id": "GOM-S2",
+          "name": "KCN Bắc Thăng Long, Đông Anh, Hà Nội",
+          "latitude": 21.1275,
+          "longitude": 105.7745
+        },
+        "delivery_location": {
+          "id": "GOM-B2",
+          "name": "KCN Long Bình An, TP. Tuyên Quang",
+          "latitude": 21.7485,
+          "longitude": 105.2285
+        },
+        "items": [
+          {
+            "id": "GOM-A02-K1",
+            "order_id": "GOM-A02",
+            "customer_id": "KH-GOM-A02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "GOM-A02-K2",
+            "order_id": "GOM-A02",
+            "customer_id": "KH-GOM-A02",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 25200,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GOM-G",
+          "GOM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "GOM-B02",
+        "order_number": "GOM-B02 · Hàng đi xa đã có chuyến tại H",
+        "pickup_location": {
+          "id": "GOM-H",
+          "name": "KCN Bá Thiện II, Bình Xuyên, Vĩnh Phúc",
+          "latitude": 21.2985,
+          "longitude": 105.6785,
+          "warehouse_location_id": "GOM-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "GOM-B2",
+          "name": "KCN Long Bình An, TP. Tuyên Quang",
+          "latitude": 21.7485,
+          "longitude": 105.2285
+        },
+        "items": [
+          {
+            "id": "GOM-B02-K1",
+            "order_id": "GOM-B02",
+            "customer_id": "KH-GOM-B02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "GOM-B02-K2",
+            "order_id": "GOM-B02",
+            "customer_id": "KH-GOM-B02",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 54000,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GOM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "GOM-L01",
+        "order_number": "GOM-L01 · Giao địa phương",
+        "pickup_location": {
+          "id": "GOM-S1",
+          "name": "KCN Quang Minh, Mê Linh, Hà Nội",
+          "latitude": 21.1965,
+          "longitude": 105.7812
+        },
+        "delivery_location": {
+          "id": "GOM-LS",
+          "name": "KCN Bắc Thăng Long, Đông Anh, Hà Nội",
+          "latitude": 21.1275,
+          "longitude": 105.7745
+        },
+        "items": [
+          {
+            "id": "GOM-L01-K1",
+            "order_id": "GOM-L01",
+            "customer_id": "KH-GOM-L01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "GOM-L01-K2",
+            "order_id": "GOM-L01",
+            "customer_id": "KH-GOM-L01",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 39600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GOM-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "GOM-L02",
+        "order_number": "GOM-L02 · Giao địa phương",
+        "pickup_location": {
+          "id": "GOM-S2",
+          "name": "KCN Bắc Thăng Long, Đông Anh, Hà Nội",
+          "latitude": 21.1275,
+          "longitude": 105.7745
+        },
+        "delivery_location": {
+          "id": "GOM-LS",
+          "name": "KCN Bắc Thăng Long, Đông Anh, Hà Nội",
+          "latitude": 21.1275,
+          "longitude": 105.7745
+        },
+        "items": [
+          {
+            "id": "GOM-L02-K1",
+            "order_id": "GOM-L02",
+            "customer_id": "KH-GOM-L02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 39600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GOM-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "GOM-L03",
+        "order_number": "GOM-L03 · Giao địa phương",
+        "pickup_location": {
+          "id": "GOM-S1",
+          "name": "KCN Quang Minh, Mê Linh, Hà Nội",
+          "latitude": 21.1965,
+          "longitude": 105.7812
+        },
+        "delivery_location": {
+          "id": "GOM-LS",
+          "name": "KCN Bắc Thăng Long, Đông Anh, Hà Nội",
+          "latitude": 21.1275,
+          "longitude": 105.7745
+        },
+        "items": [
+          {
+            "id": "GOM-L03-K1",
+            "order_id": "GOM-L03",
+            "customer_id": "KH-GOM-L03",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "GOM-L03-K2",
+            "order_id": "GOM-L03",
+            "customer_id": "KH-GOM-L03",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 39600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GOM-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "GOM-L04",
+        "order_number": "GOM-L04 · Giao địa phương",
+        "pickup_location": {
+          "id": "GOM-H",
+          "name": "KCN Bá Thiện II, Bình Xuyên, Vĩnh Phúc",
+          "latitude": 21.2985,
+          "longitude": 105.6785,
+          "warehouse_location_id": "GOM-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "GOM-LH",
+          "name": "KCN Khai Quang, TP. Vĩnh Yên, Vĩnh Phúc",
+          "latitude": 21.3012,
+          "longitude": 105.6125
+        },
+        "items": [
+          {
+            "id": "GOM-L04-K1",
+            "order_id": "GOM-L04",
+            "customer_id": "KH-GOM-L04",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 50400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GOM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "GOM-L05",
+        "order_number": "GOM-L05 · Giao địa phương",
+        "pickup_location": {
+          "id": "GOM-H",
+          "name": "KCN Bá Thiện II, Bình Xuyên, Vĩnh Phúc",
+          "latitude": 21.2985,
+          "longitude": 105.6785,
+          "warehouse_location_id": "GOM-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "GOM-LH",
+          "name": "KCN Khai Quang, TP. Vĩnh Yên, Vĩnh Phúc",
+          "latitude": 21.3012,
+          "longitude": 105.6125
+        },
+        "items": [
+          {
+            "id": "GOM-L05-K1",
+            "order_id": "GOM-L05",
+            "customer_id": "KH-GOM-L05",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "GOM-L05-K2",
+            "order_id": "GOM-L05",
+            "customer_id": "KH-GOM-L05",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 50400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GOM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "GOM-L06",
+        "order_number": "GOM-L06 · Giao địa phương",
+        "pickup_location": {
+          "id": "GOM-H",
+          "name": "KCN Bá Thiện II, Bình Xuyên, Vĩnh Phúc",
+          "latitude": 21.2985,
+          "longitude": 105.6785,
+          "warehouse_location_id": "GOM-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "GOM-LH",
+          "name": "KCN Khai Quang, TP. Vĩnh Yên, Vĩnh Phúc",
+          "latitude": 21.3012,
+          "longitude": 105.6125
+        },
+        "items": [
+          {
+            "id": "GOM-L06-K1",
+            "order_id": "GOM-L06",
+            "customer_id": "KH-GOM-L06",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 50400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GOM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "DEM-A01",
+        "order_number": "DEM-A01 · Hàng kho vệ tinh đi xa",
+        "pickup_location": {
+          "id": "DEM-S1",
+          "name": "KCN Quang Minh, Mê Linh, Hà Nội",
+          "latitude": 21.1965,
+          "longitude": 105.7812
+        },
+        "delivery_location": {
+          "id": "DEM-B1",
+          "name": "KCN Bắc Duyên Hải, TP. Lào Cai",
+          "latitude": 22.4912,
+          "longitude": 103.9685
+        },
+        "items": [
+          {
+            "id": "DEM-A01-K1",
+            "order_id": "DEM-A01",
+            "customer_id": "KH-DEM-A01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 61200,
+        "pickup_window_end_sec": 64800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "DEM-G",
+          "DEM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "DEM-B01",
+        "order_number": "DEM-B01 · Hàng đi xa đã có chuyến tại H",
+        "pickup_location": {
+          "id": "DEM-H",
+          "name": "KCN Phía Nam, Văn Phú, TP. Yên Bái",
+          "latitude": 21.6825,
+          "longitude": 104.9185,
+          "warehouse_location_id": "DEM-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "DEM-B1",
+          "name": "KCN Bắc Duyên Hải, TP. Lào Cai",
+          "latitude": 22.4912,
+          "longitude": 103.9685
+        },
+        "items": [
+          {
+            "id": "DEM-B01-K1",
+            "order_id": "DEM-B01",
+            "customer_id": "KH-DEM-B01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 111600,
+        "pickup_window_end_sec": 122400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "DEM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "DEM-A02",
+        "order_number": "DEM-A02 · Hàng kho vệ tinh đi xa",
+        "pickup_location": {
+          "id": "DEM-S2",
+          "name": "KCN Bắc Thăng Long, Đông Anh, Hà Nội",
+          "latitude": 21.1275,
+          "longitude": 105.7745
+        },
+        "delivery_location": {
+          "id": "DEM-B2",
+          "name": "KCN Bắc Duyên Hải, TP. Lào Cai",
+          "latitude": 22.4912,
+          "longitude": 103.9685
+        },
+        "items": [
+          {
+            "id": "DEM-A02-K1",
+            "order_id": "DEM-A02",
+            "customer_id": "KH-DEM-A02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "DEM-A02-K2",
+            "order_id": "DEM-A02",
+            "customer_id": "KH-DEM-A02",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 61200,
+        "pickup_window_end_sec": 64800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "DEM-G",
+          "DEM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "DEM-B02",
+        "order_number": "DEM-B02 · Hàng đi xa đã có chuyến tại H",
+        "pickup_location": {
+          "id": "DEM-H",
+          "name": "KCN Phía Nam, Văn Phú, TP. Yên Bái",
+          "latitude": 21.6825,
+          "longitude": 104.9185,
+          "warehouse_location_id": "DEM-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "DEM-B2",
+          "name": "KCN Bắc Duyên Hải, TP. Lào Cai",
+          "latitude": 22.4912,
+          "longitude": 103.9685
+        },
+        "items": [
+          {
+            "id": "DEM-B02-K1",
+            "order_id": "DEM-B02",
+            "customer_id": "KH-DEM-B02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "DEM-B02-K2",
+            "order_id": "DEM-B02",
+            "customer_id": "KH-DEM-B02",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 111600,
+        "pickup_window_end_sec": 122400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "DEM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "DEM-L01",
+        "order_number": "DEM-L01 · Giao địa phương",
+        "pickup_location": {
+          "id": "DEM-S1",
+          "name": "KCN Quang Minh, Mê Linh, Hà Nội",
+          "latitude": 21.1965,
+          "longitude": 105.7812
+        },
+        "delivery_location": {
+          "id": "DEM-LS",
+          "name": "KCN Bắc Thăng Long, Đông Anh, Hà Nội",
+          "latitude": 21.1275,
+          "longitude": 105.7745
+        },
+        "items": [
+          {
+            "id": "DEM-L01-K1",
+            "order_id": "DEM-L01",
+            "customer_id": "KH-DEM-L01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "DEM-L01-K2",
+            "order_id": "DEM-L01",
+            "customer_id": "KH-DEM-L01",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 64800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 75600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "DEM-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "DEM-L02",
+        "order_number": "DEM-L02 · Giao địa phương",
+        "pickup_location": {
+          "id": "DEM-S2",
+          "name": "KCN Bắc Thăng Long, Đông Anh, Hà Nội",
+          "latitude": 21.1275,
+          "longitude": 105.7745
+        },
+        "delivery_location": {
+          "id": "DEM-LS",
+          "name": "KCN Bắc Thăng Long, Đông Anh, Hà Nội",
+          "latitude": 21.1275,
+          "longitude": 105.7745
+        },
+        "items": [
+          {
+            "id": "DEM-L02-K1",
+            "order_id": "DEM-L02",
+            "customer_id": "KH-DEM-L02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 64800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 75600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "DEM-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "DEM-L03",
+        "order_number": "DEM-L03 · Giao địa phương",
+        "pickup_location": {
+          "id": "DEM-S1",
+          "name": "KCN Quang Minh, Mê Linh, Hà Nội",
+          "latitude": 21.1965,
+          "longitude": 105.7812
+        },
+        "delivery_location": {
+          "id": "DEM-LS",
+          "name": "KCN Bắc Thăng Long, Đông Anh, Hà Nội",
+          "latitude": 21.1275,
+          "longitude": 105.7745
+        },
+        "items": [
+          {
+            "id": "DEM-L03-K1",
+            "order_id": "DEM-L03",
+            "customer_id": "KH-DEM-L03",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "DEM-L03-K2",
+            "order_id": "DEM-L03",
+            "customer_id": "KH-DEM-L03",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 64800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 75600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "DEM-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "DEM-L04",
+        "order_number": "DEM-L04 · Giao địa phương",
+        "pickup_location": {
+          "id": "DEM-H",
+          "name": "KCN Phía Nam, Văn Phú, TP. Yên Bái",
+          "latitude": 21.6825,
+          "longitude": 104.9185,
+          "warehouse_location_id": "DEM-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "DEM-LH",
+          "name": "KCN Phía Nam, Văn Phú, TP. Yên Bái",
+          "latitude": 21.6825,
+          "longitude": 104.9185
+        },
+        "items": [
+          {
+            "id": "DEM-L04-K1",
+            "order_id": "DEM-L04",
+            "customer_id": "KH-DEM-L04",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 111600,
+        "pickup_window_end_sec": 118800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "DEM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "DEM-L05",
+        "order_number": "DEM-L05 · Giao địa phương",
+        "pickup_location": {
+          "id": "DEM-H",
+          "name": "KCN Phía Nam, Văn Phú, TP. Yên Bái",
+          "latitude": 21.6825,
+          "longitude": 104.9185,
+          "warehouse_location_id": "DEM-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "DEM-LH",
+          "name": "KCN Phía Nam, Văn Phú, TP. Yên Bái",
+          "latitude": 21.6825,
+          "longitude": 104.9185
+        },
+        "items": [
+          {
+            "id": "DEM-L05-K1",
+            "order_id": "DEM-L05",
+            "customer_id": "KH-DEM-L05",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "DEM-L05-K2",
+            "order_id": "DEM-L05",
+            "customer_id": "KH-DEM-L05",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 111600,
+        "pickup_window_end_sec": 118800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "DEM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "DEM-L06",
+        "order_number": "DEM-L06 · Giao địa phương",
+        "pickup_location": {
+          "id": "DEM-H",
+          "name": "KCN Phía Nam, Văn Phú, TP. Yên Bái",
+          "latitude": 21.6825,
+          "longitude": 104.9185,
+          "warehouse_location_id": "DEM-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "DEM-LH",
+          "name": "KCN Phía Nam, Văn Phú, TP. Yên Bái",
+          "latitude": 21.6825,
+          "longitude": 104.9185
+        },
+        "items": [
+          {
+            "id": "DEM-L06-K1",
+            "order_id": "DEM-L06",
+            "customer_id": "KH-DEM-L06",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 111600,
+        "pickup_window_end_sec": 118800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "DEM-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "GHE-A01",
+        "order_number": "GHE-A01 · Hàng kho vệ tinh đi xa",
+        "pickup_location": {
+          "id": "GHE-S1",
+          "name": "KCN Phố Nối A, Văn Lâm, Hưng Yên",
+          "latitude": 20.9462,
+          "longitude": 106.0485
+        },
+        "delivery_location": {
+          "id": "GHE-B1",
+          "name": "KCN Cái Lân, Bãi Cháy, Hạ Long, Quảng Ninh",
+          "latitude": 20.9685,
+          "longitude": 107.0185
+        },
+        "items": [
+          {
+            "id": "GHE-A01-K1",
+            "order_id": "GHE-A01",
+            "customer_id": "KH-GHE-A01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 25200,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GHE-G",
+          "GHE-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "GHE-B01",
+        "order_number": "GHE-B01 · Hàng đi xa đã có chuyến tại H",
+        "pickup_location": {
+          "id": "GHE-H",
+          "name": "KCN Đại An, TP. Hải Dương, Hải Dương",
+          "latitude": 20.9425,
+          "longitude": 106.2712,
+          "warehouse_location_id": "GHE-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "GHE-B1",
+          "name": "KCN Cái Lân, Bãi Cháy, Hạ Long, Quảng Ninh",
+          "latitude": 20.9685,
+          "longitude": 107.0185
+        },
+        "items": [
+          {
+            "id": "GHE-B01-K1",
+            "order_id": "GHE-B01",
+            "customer_id": "KH-GHE-B01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 54000,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GHE-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "GHE-A02",
+        "order_number": "GHE-A02 · Hàng kho vệ tinh đi xa",
+        "pickup_location": {
+          "id": "GHE-S2",
+          "name": "KCN Thăng Long II, Yên Mỹ, Hưng Yên",
+          "latitude": 20.8965,
+          "longitude": 106.0542
+        },
+        "delivery_location": {
+          "id": "GHE-B2",
+          "name": "KCN Đình Vũ, Hải An, Hải Phòng",
+          "latitude": 20.8449,
+          "longitude": 106.7235
+        },
+        "items": [
+          {
+            "id": "GHE-A02-K1",
+            "order_id": "GHE-A02",
+            "customer_id": "KH-GHE-A02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "GHE-A02-K2",
+            "order_id": "GHE-A02",
+            "customer_id": "KH-GHE-A02",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 25200,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GHE-G",
+          "GHE-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "GHE-B02",
+        "order_number": "GHE-B02 · Hàng đi xa đã có chuyến tại H",
+        "pickup_location": {
+          "id": "GHE-H",
+          "name": "KCN Đại An, TP. Hải Dương, Hải Dương",
+          "latitude": 20.9425,
+          "longitude": 106.2712,
+          "warehouse_location_id": "GHE-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "GHE-B2",
+          "name": "KCN Đình Vũ, Hải An, Hải Phòng",
+          "latitude": 20.8449,
+          "longitude": 106.7235
+        },
+        "items": [
+          {
+            "id": "GHE-B02-K1",
+            "order_id": "GHE-B02",
+            "customer_id": "KH-GHE-B02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "GHE-B02-K2",
+            "order_id": "GHE-B02",
+            "customer_id": "KH-GHE-B02",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 54000,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GHE-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "GHE-L01",
+        "order_number": "GHE-L01 · Giao địa phương",
+        "pickup_location": {
+          "id": "GHE-S1",
+          "name": "KCN Phố Nối A, Văn Lâm, Hưng Yên",
+          "latitude": 20.9462,
+          "longitude": 106.0485
+        },
+        "delivery_location": {
+          "id": "GHE-LS",
+          "name": "KCN Phúc Điền, Cẩm Giàng, Hải Dương",
+          "latitude": 20.9405,
+          "longitude": 106.2085
+        },
+        "items": [
+          {
+            "id": "GHE-L01-K1",
+            "order_id": "GHE-L01",
+            "customer_id": "KH-GHE-L01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "GHE-L01-K2",
+            "order_id": "GHE-L01",
+            "customer_id": "KH-GHE-L01",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 39600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GHE-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "GHE-L02",
+        "order_number": "GHE-L02 · Giao địa phương",
+        "pickup_location": {
+          "id": "GHE-S2",
+          "name": "KCN Thăng Long II, Yên Mỹ, Hưng Yên",
+          "latitude": 20.8965,
+          "longitude": 106.0542
+        },
+        "delivery_location": {
+          "id": "GHE-LS",
+          "name": "KCN Phúc Điền, Cẩm Giàng, Hải Dương",
+          "latitude": 20.9405,
+          "longitude": 106.2085
+        },
+        "items": [
+          {
+            "id": "GHE-L02-K1",
+            "order_id": "GHE-L02",
+            "customer_id": "KH-GHE-L02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 39600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GHE-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "GHE-L03",
+        "order_number": "GHE-L03 · Giao địa phương",
+        "pickup_location": {
+          "id": "GHE-S1",
+          "name": "KCN Phố Nối A, Văn Lâm, Hưng Yên",
+          "latitude": 20.9462,
+          "longitude": 106.0485
+        },
+        "delivery_location": {
+          "id": "GHE-LS",
+          "name": "KCN Phúc Điền, Cẩm Giàng, Hải Dương",
+          "latitude": 20.9405,
+          "longitude": 106.2085
+        },
+        "items": [
+          {
+            "id": "GHE-L03-K1",
+            "order_id": "GHE-L03",
+            "customer_id": "KH-GHE-L03",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "GHE-L03-K2",
+            "order_id": "GHE-L03",
+            "customer_id": "KH-GHE-L03",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 39600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GHE-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "GHE-L04",
+        "order_number": "GHE-L04 · Giao địa phương",
+        "pickup_location": {
+          "id": "GHE-H",
+          "name": "KCN Đại An, TP. Hải Dương, Hải Dương",
+          "latitude": 20.9425,
+          "longitude": 106.2712,
+          "warehouse_location_id": "GHE-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "GHE-LH",
+          "name": "KCN Phúc Điền, Cẩm Giàng, Hải Dương",
+          "latitude": 20.9405,
+          "longitude": 106.2085
+        },
+        "items": [
+          {
+            "id": "GHE-L04-K1",
+            "order_id": "GHE-L04",
+            "customer_id": "KH-GHE-L04",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 50400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GHE-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "GHE-L05",
+        "order_number": "GHE-L05 · Giao địa phương",
+        "pickup_location": {
+          "id": "GHE-H",
+          "name": "KCN Đại An, TP. Hải Dương, Hải Dương",
+          "latitude": 20.9425,
+          "longitude": 106.2712,
+          "warehouse_location_id": "GHE-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "GHE-LH",
+          "name": "KCN Phúc Điền, Cẩm Giàng, Hải Dương",
+          "latitude": 20.9405,
+          "longitude": 106.2085
+        },
+        "items": [
+          {
+            "id": "GHE-L05-K1",
+            "order_id": "GHE-L05",
+            "customer_id": "KH-GHE-L05",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "GHE-L05-K2",
+            "order_id": "GHE-L05",
+            "customer_id": "KH-GHE-L05",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 50400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GHE-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "GHE-L06",
+        "order_number": "GHE-L06 · Giao địa phương",
+        "pickup_location": {
+          "id": "GHE-H",
+          "name": "KCN Đại An, TP. Hải Dương, Hải Dương",
+          "latitude": 20.9425,
+          "longitude": 106.2712,
+          "warehouse_location_id": "GHE-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "GHE-LH",
+          "name": "KCN Phúc Điền, Cẩm Giàng, Hải Dương",
+          "latitude": 20.9405,
+          "longitude": 106.2085
+        },
+        "items": [
+          {
+            "id": "GHE-L06-K1",
+            "order_id": "GHE-L06",
+            "customer_id": "KH-GHE-L06",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 50400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "GHE-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "PHI-A01",
+        "order_number": "PHI-A01 · Hàng kho vệ tinh đi xa",
+        "pickup_location": {
+          "id": "PHI-S1",
+          "name": "KCN Yên Phong, Yên Phong, Bắc Ninh",
+          "latitude": 21.1781,
+          "longitude": 106.071
+        },
+        "delivery_location": {
+          "id": "PHI-B1",
+          "name": "Khu kinh tế cửa khẩu Đồng Đăng, Cao Lộc, Lạng Sơn",
+          "latitude": 21.9465,
+          "longitude": 106.6985
+        },
+        "items": [
+          {
+            "id": "PHI-A01-K1",
+            "order_id": "PHI-A01",
+            "customer_id": "KH-PHI-A01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 25200,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "PHI-G",
+          "PHI-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "PHI-B01",
+        "order_number": "PHI-B01 · Hàng đi xa đã có chuyến tại H",
+        "pickup_location": {
+          "id": "PHI-H",
+          "name": "KCN Quang Châu, Việt Yên, Bắc Giang",
+          "latitude": 21.2365,
+          "longitude": 106.1324,
+          "warehouse_location_id": "PHI-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "PHI-B1",
+          "name": "Khu kinh tế cửa khẩu Đồng Đăng, Cao Lộc, Lạng Sơn",
+          "latitude": 21.9465,
+          "longitude": 106.6985
+        },
+        "items": [
+          {
+            "id": "PHI-B01-K1",
+            "order_id": "PHI-B01",
+            "customer_id": "KH-PHI-B01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 54000,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "PHI-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "PHI-A02",
+        "order_number": "PHI-A02 · Hàng kho vệ tinh đi xa",
+        "pickup_location": {
+          "id": "PHI-S2",
+          "name": "KCN Tiên Sơn, Từ Sơn, Bắc Ninh",
+          "latitude": 21.1145,
+          "longitude": 106.0085
+        },
+        "delivery_location": {
+          "id": "PHI-B2",
+          "name": "Khu kinh tế cửa khẩu Đồng Đăng, Cao Lộc, Lạng Sơn",
+          "latitude": 21.9465,
+          "longitude": 106.6985
+        },
+        "items": [
+          {
+            "id": "PHI-A02-K1",
+            "order_id": "PHI-A02",
+            "customer_id": "KH-PHI-A02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "PHI-A02-K2",
+            "order_id": "PHI-A02",
+            "customer_id": "KH-PHI-A02",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 25200,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "PHI-G",
+          "PHI-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "PHI-B02",
+        "order_number": "PHI-B02 · Hàng đi xa đã có chuyến tại H",
+        "pickup_location": {
+          "id": "PHI-H",
+          "name": "KCN Quang Châu, Việt Yên, Bắc Giang",
+          "latitude": 21.2365,
+          "longitude": 106.1324,
+          "warehouse_location_id": "PHI-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "PHI-B2",
+          "name": "Khu kinh tế cửa khẩu Đồng Đăng, Cao Lộc, Lạng Sơn",
+          "latitude": 21.9465,
+          "longitude": 106.6985
+        },
+        "items": [
+          {
+            "id": "PHI-B02-K1",
+            "order_id": "PHI-B02",
+            "customer_id": "KH-PHI-B02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "PHI-B02-K2",
+            "order_id": "PHI-B02",
+            "customer_id": "KH-PHI-B02",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 54000,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "PHI-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "PHI-L01",
+        "order_number": "PHI-L01 · Giao địa phương",
+        "pickup_location": {
+          "id": "PHI-S1",
+          "name": "KCN Yên Phong, Yên Phong, Bắc Ninh",
+          "latitude": 21.1781,
+          "longitude": 106.071
+        },
+        "delivery_location": {
+          "id": "PHI-LS",
+          "name": "KCN Tiên Sơn, Từ Sơn, Bắc Ninh",
+          "latitude": 21.1145,
+          "longitude": 106.0085
+        },
+        "items": [
+          {
+            "id": "PHI-L01-K1",
+            "order_id": "PHI-L01",
+            "customer_id": "KH-PHI-L01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "PHI-L01-K2",
+            "order_id": "PHI-L01",
+            "customer_id": "KH-PHI-L01",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 39600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "PHI-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "PHI-L02",
+        "order_number": "PHI-L02 · Giao địa phương",
+        "pickup_location": {
+          "id": "PHI-S2",
+          "name": "KCN Tiên Sơn, Từ Sơn, Bắc Ninh",
+          "latitude": 21.1145,
+          "longitude": 106.0085
+        },
+        "delivery_location": {
+          "id": "PHI-LS",
+          "name": "KCN Tiên Sơn, Từ Sơn, Bắc Ninh",
+          "latitude": 21.1145,
+          "longitude": 106.0085
+        },
+        "items": [
+          {
+            "id": "PHI-L02-K1",
+            "order_id": "PHI-L02",
+            "customer_id": "KH-PHI-L02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 39600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "PHI-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "PHI-L03",
+        "order_number": "PHI-L03 · Giao địa phương",
+        "pickup_location": {
+          "id": "PHI-S1",
+          "name": "KCN Yên Phong, Yên Phong, Bắc Ninh",
+          "latitude": 21.1781,
+          "longitude": 106.071
+        },
+        "delivery_location": {
+          "id": "PHI-LS",
+          "name": "KCN Tiên Sơn, Từ Sơn, Bắc Ninh",
+          "latitude": 21.1145,
+          "longitude": 106.0085
+        },
+        "items": [
+          {
+            "id": "PHI-L03-K1",
+            "order_id": "PHI-L03",
+            "customer_id": "KH-PHI-L03",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "PHI-L03-K2",
+            "order_id": "PHI-L03",
+            "customer_id": "KH-PHI-L03",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 39600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "PHI-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "PHI-L04",
+        "order_number": "PHI-L04 · Giao địa phương",
+        "pickup_location": {
+          "id": "PHI-H",
+          "name": "KCN Quang Châu, Việt Yên, Bắc Giang",
+          "latitude": 21.2365,
+          "longitude": 106.1324,
+          "warehouse_location_id": "PHI-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "PHI-LH",
+          "name": "KCN Song Khê - Nội Hoàng, TP. Bắc Giang",
+          "latitude": 21.2642,
+          "longitude": 106.1785
+        },
+        "items": [
+          {
+            "id": "PHI-L04-K1",
+            "order_id": "PHI-L04",
+            "customer_id": "KH-PHI-L04",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 50400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "PHI-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "PHI-L05",
+        "order_number": "PHI-L05 · Giao địa phương",
+        "pickup_location": {
+          "id": "PHI-H",
+          "name": "KCN Quang Châu, Việt Yên, Bắc Giang",
+          "latitude": 21.2365,
+          "longitude": 106.1324,
+          "warehouse_location_id": "PHI-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "PHI-LH",
+          "name": "KCN Song Khê - Nội Hoàng, TP. Bắc Giang",
+          "latitude": 21.2642,
+          "longitude": 106.1785
+        },
+        "items": [
+          {
+            "id": "PHI-L05-K1",
+            "order_id": "PHI-L05",
+            "customer_id": "KH-PHI-L05",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "PHI-L05-K2",
+            "order_id": "PHI-L05",
+            "customer_id": "KH-PHI-L05",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 50400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "PHI-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "PHI-L06",
+        "order_number": "PHI-L06 · Giao địa phương",
+        "pickup_location": {
+          "id": "PHI-H",
+          "name": "KCN Quang Châu, Việt Yên, Bắc Giang",
+          "latitude": 21.2365,
+          "longitude": 106.1324,
+          "warehouse_location_id": "PHI-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "PHI-LH",
+          "name": "KCN Song Khê - Nội Hoàng, TP. Bắc Giang",
+          "latitude": 21.2642,
+          "longitude": 106.1785
+        },
+        "items": [
+          {
+            "id": "PHI-L06-K1",
+            "order_id": "PHI-L06",
+            "customer_id": "KH-PHI-L06",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 50400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "PHI-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "LUU-A01",
+        "order_number": "LUU-A01 · Hàng kho vệ tinh đi xa",
+        "pickup_location": {
+          "id": "LUU-S1",
+          "name": "Cụm CN Quất Động, Thường Tín, Hà Nội",
+          "latitude": 20.8425,
+          "longitude": 105.8712
+        },
+        "delivery_location": {
+          "id": "LUU-B1",
+          "name": "KCN VSIP, Hưng Nguyên, Nghệ An",
+          "latitude": 18.6982,
+          "longitude": 105.6231
+        },
+        "items": [
+          {
+            "id": "LUU-A01-K1",
+            "order_id": "LUU-A01",
+            "customer_id": "KH-LUU-A01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 61200,
+        "pickup_window_end_sec": 64800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LUU-G",
+          "LUU-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "LUU-B01",
+        "order_number": "LUU-B01 · Hàng đi xa đã có chuyến tại H",
+        "pickup_location": {
+          "id": "LUU-H",
+          "name": "KCN Lễ Môn, TP. Thanh Hóa, Thanh Hóa",
+          "latitude": 19.7975,
+          "longitude": 105.8152,
+          "warehouse_location_id": "LUU-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "LUU-B1",
+          "name": "KCN VSIP, Hưng Nguyên, Nghệ An",
+          "latitude": 18.6982,
+          "longitude": 105.6231
+        },
+        "items": [
+          {
+            "id": "LUU-B01-K1",
+            "order_id": "LUU-B01",
+            "customer_id": "KH-LUU-B01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 111600,
+        "pickup_window_end_sec": 122400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LUU-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "LUU-A02",
+        "order_number": "LUU-A02 · Hàng kho vệ tinh đi xa",
+        "pickup_location": {
+          "id": "LUU-S2",
+          "name": "Đường Lê Quang Đạo, Nam Từ Liêm, Hà Nội",
+          "latitude": 21.0124,
+          "longitude": 105.7642
+        },
+        "delivery_location": {
+          "id": "LUU-B2",
+          "name": "KCN Hoàng Mai I, TX. Hoàng Mai, Nghệ An",
+          "latitude": 19.2452,
+          "longitude": 105.7025
+        },
+        "items": [
+          {
+            "id": "LUU-A02-K1",
+            "order_id": "LUU-A02",
+            "customer_id": "KH-LUU-A02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "LUU-A02-K2",
+            "order_id": "LUU-A02",
+            "customer_id": "KH-LUU-A02",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 61200,
+        "pickup_window_end_sec": 64800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LUU-G",
+          "LUU-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "LUU-B02",
+        "order_number": "LUU-B02 · Hàng đi xa đã có chuyến tại H",
+        "pickup_location": {
+          "id": "LUU-H",
+          "name": "KCN Lễ Môn, TP. Thanh Hóa, Thanh Hóa",
+          "latitude": 19.7975,
+          "longitude": 105.8152,
+          "warehouse_location_id": "LUU-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "LUU-B2",
+          "name": "KCN Hoàng Mai I, TX. Hoàng Mai, Nghệ An",
+          "latitude": 19.2452,
+          "longitude": 105.7025
+        },
+        "items": [
+          {
+            "id": "LUU-B02-K1",
+            "order_id": "LUU-B02",
+            "customer_id": "KH-LUU-B02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "LUU-B02-K2",
+            "order_id": "LUU-B02",
+            "customer_id": "KH-LUU-B02",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 111600,
+        "pickup_window_end_sec": 122400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LUU-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "LUU-L01",
+        "order_number": "LUU-L01 · Giao địa phương",
+        "pickup_location": {
+          "id": "LUU-S1",
+          "name": "Cụm CN Quất Động, Thường Tín, Hà Nội",
+          "latitude": 20.8425,
+          "longitude": 105.8712
+        },
+        "delivery_location": {
+          "id": "LUU-LS",
+          "name": "Cụm CN Quất Động, Thường Tín, Hà Nội",
+          "latitude": 20.8425,
+          "longitude": 105.8712
+        },
+        "items": [
+          {
+            "id": "LUU-L01-K1",
+            "order_id": "LUU-L01",
+            "customer_id": "KH-LUU-L01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "LUU-L01-K2",
+            "order_id": "LUU-L01",
+            "customer_id": "KH-LUU-L01",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 64800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 75600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LUU-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "LUU-L02",
+        "order_number": "LUU-L02 · Giao địa phương",
+        "pickup_location": {
+          "id": "LUU-S2",
+          "name": "Đường Lê Quang Đạo, Nam Từ Liêm, Hà Nội",
+          "latitude": 21.0124,
+          "longitude": 105.7642
+        },
+        "delivery_location": {
+          "id": "LUU-LS",
+          "name": "Cụm CN Quất Động, Thường Tín, Hà Nội",
+          "latitude": 20.8425,
+          "longitude": 105.8712
+        },
+        "items": [
+          {
+            "id": "LUU-L02-K1",
+            "order_id": "LUU-L02",
+            "customer_id": "KH-LUU-L02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 64800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 75600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LUU-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "LUU-L03",
+        "order_number": "LUU-L03 · Giao địa phương",
+        "pickup_location": {
+          "id": "LUU-S1",
+          "name": "Cụm CN Quất Động, Thường Tín, Hà Nội",
+          "latitude": 20.8425,
+          "longitude": 105.8712
+        },
+        "delivery_location": {
+          "id": "LUU-LS",
+          "name": "Cụm CN Quất Động, Thường Tín, Hà Nội",
+          "latitude": 20.8425,
+          "longitude": 105.8712
+        },
+        "items": [
+          {
+            "id": "LUU-L03-K1",
+            "order_id": "LUU-L03",
+            "customer_id": "KH-LUU-L03",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "LUU-L03-K2",
+            "order_id": "LUU-L03",
+            "customer_id": "KH-LUU-L03",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 64800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 75600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LUU-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "LUU-L04",
+        "order_number": "LUU-L04 · Giao địa phương",
+        "pickup_location": {
+          "id": "LUU-H",
+          "name": "KCN Lễ Môn, TP. Thanh Hóa, Thanh Hóa",
+          "latitude": 19.7975,
+          "longitude": 105.8152,
+          "warehouse_location_id": "LUU-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "LUU-LH",
+          "name": "KCN Lễ Môn, TP. Thanh Hóa, Thanh Hóa",
+          "latitude": 19.7975,
+          "longitude": 105.8152
+        },
+        "items": [
+          {
+            "id": "LUU-L04-K1",
+            "order_id": "LUU-L04",
+            "customer_id": "KH-LUU-L04",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 111600,
+        "pickup_window_end_sec": 118800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LUU-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "LUU-L05",
+        "order_number": "LUU-L05 · Giao địa phương",
+        "pickup_location": {
+          "id": "LUU-H",
+          "name": "KCN Lễ Môn, TP. Thanh Hóa, Thanh Hóa",
+          "latitude": 19.7975,
+          "longitude": 105.8152,
+          "warehouse_location_id": "LUU-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "LUU-LH",
+          "name": "KCN Lễ Môn, TP. Thanh Hóa, Thanh Hóa",
+          "latitude": 19.7975,
+          "longitude": 105.8152
+        },
+        "items": [
+          {
+            "id": "LUU-L05-K1",
+            "order_id": "LUU-L05",
+            "customer_id": "KH-LUU-L05",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "LUU-L05-K2",
+            "order_id": "LUU-L05",
+            "customer_id": "KH-LUU-L05",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "DRY",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 111600,
+        "pickup_window_end_sec": 118800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LUU-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "LUU-L06",
+        "order_number": "LUU-L06 · Giao địa phương",
+        "pickup_location": {
+          "id": "LUU-H",
+          "name": "KCN Lễ Môn, TP. Thanh Hóa, Thanh Hóa",
+          "latitude": 19.7975,
+          "longitude": 105.8152,
+          "warehouse_location_id": "LUU-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "LUU-LH",
+          "name": "KCN Lễ Môn, TP. Thanh Hóa, Thanh Hóa",
+          "latitude": 19.7975,
+          "longitude": 105.8152
+        },
+        "items": [
+          {
+            "id": "LUU-L06-K1",
+            "order_id": "LUU-L06",
+            "customer_id": "KH-LUU-L06",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "DRY",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 111600,
+        "pickup_window_end_sec": 118800,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 154800,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LUU-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "LANH-A01",
+        "order_number": "LANH-A01 · Hàng kho vệ tinh đi xa",
+        "pickup_location": {
+          "id": "LANH-S1",
+          "name": "KCN Đại An, TP. Hải Dương, Hải Dương",
+          "latitude": 20.9425,
+          "longitude": 106.2712
+        },
+        "delivery_location": {
+          "id": "LANH-B1",
+          "name": "KCN Đình Vũ, Hải An, Hải Phòng",
+          "latitude": 20.8449,
+          "longitude": 106.7235
+        },
+        "items": [
+          {
+            "id": "LANH-A01-K1",
+            "order_id": "LANH-A01",
+            "customer_id": "KH-LANH-A01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 25200,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LANH-G",
+          "LANH-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "LANH-B01",
+        "order_number": "LANH-B01 · Hàng đi xa đã có chuyến tại H",
+        "pickup_location": {
+          "id": "LANH-H",
+          "name": "KCN Tràng Duệ, An Dương, Hải Phòng",
+          "latitude": 20.8245,
+          "longitude": 106.5642,
+          "warehouse_location_id": "LANH-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "LANH-B1",
+          "name": "KCN Đình Vũ, Hải An, Hải Phòng",
+          "latitude": 20.8449,
+          "longitude": 106.7235
+        },
+        "items": [
+          {
+            "id": "LANH-B01-K1",
+            "order_id": "LANH-B01",
+            "customer_id": "KH-LANH-B01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 54000,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LANH-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "LANH-A02",
+        "order_number": "LANH-A02 · Hàng kho vệ tinh đi xa",
+        "pickup_location": {
+          "id": "LANH-S2",
+          "name": "KCN Phúc Điền, Cẩm Giàng, Hải Dương",
+          "latitude": 20.9405,
+          "longitude": 106.2085
+        },
+        "delivery_location": {
+          "id": "LANH-B2",
+          "name": "KCN VSIP, Thủy Nguyên, Hải Phòng",
+          "latitude": 20.9035,
+          "longitude": 106.6642
+        },
+        "items": [
+          {
+            "id": "LANH-A02-K1",
+            "order_id": "LANH-A02",
+            "customer_id": "KH-LANH-A02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "LANH-A02-K2",
+            "order_id": "LANH-A02",
+            "customer_id": "KH-LANH-A02",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 25200,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LANH-G",
+          "LANH-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "LANH-B02",
+        "order_number": "LANH-B02 · Hàng đi xa đã có chuyến tại H",
+        "pickup_location": {
+          "id": "LANH-H",
+          "name": "KCN Tràng Duệ, An Dương, Hải Phòng",
+          "latitude": 20.8245,
+          "longitude": 106.5642,
+          "warehouse_location_id": "LANH-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "LANH-B2",
+          "name": "KCN VSIP, Thủy Nguyên, Hải Phòng",
+          "latitude": 20.9035,
+          "longitude": 106.6642
+        },
+        "items": [
+          {
+            "id": "LANH-B02-K1",
+            "order_id": "LANH-B02",
+            "customer_id": "KH-LANH-B02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "LANH-B02-K2",
+            "order_id": "LANH-B02",
+            "customer_id": "KH-LANH-B02",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 54000,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LANH-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "LANH-L01",
+        "order_number": "LANH-L01 · Giao địa phương",
+        "pickup_location": {
+          "id": "LANH-S1",
+          "name": "KCN Đại An, TP. Hải Dương, Hải Dương",
+          "latitude": 20.9425,
+          "longitude": 106.2712
+        },
+        "delivery_location": {
+          "id": "LANH-LS",
+          "name": "KCN Phúc Điền, Cẩm Giàng, Hải Dương",
+          "latitude": 20.9405,
+          "longitude": 106.2085
+        },
+        "items": [
+          {
+            "id": "LANH-L01-K1",
+            "order_id": "LANH-L01",
+            "customer_id": "KH-LANH-L01",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "LANH-L01-K2",
+            "order_id": "LANH-L01",
+            "customer_id": "KH-LANH-L01",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 39600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LANH-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "LANH-L02",
+        "order_number": "LANH-L02 · Giao địa phương",
+        "pickup_location": {
+          "id": "LANH-S2",
+          "name": "KCN Phúc Điền, Cẩm Giàng, Hải Dương",
+          "latitude": 20.9405,
+          "longitude": 106.2085
+        },
+        "delivery_location": {
+          "id": "LANH-LS",
+          "name": "KCN Phúc Điền, Cẩm Giàng, Hải Dương",
+          "latitude": 20.9405,
+          "longitude": 106.2085
+        },
+        "items": [
+          {
+            "id": "LANH-L02-K1",
+            "order_id": "LANH-L02",
+            "customer_id": "KH-LANH-L02",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 39600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LANH-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "LANH-L03",
+        "order_number": "LANH-L03 · Giao địa phương",
+        "pickup_location": {
+          "id": "LANH-S1",
+          "name": "KCN Đại An, TP. Hải Dương, Hải Dương",
+          "latitude": 20.9425,
+          "longitude": 106.2712
+        },
+        "delivery_location": {
+          "id": "LANH-LS",
+          "name": "KCN Phúc Điền, Cẩm Giàng, Hải Dương",
+          "latitude": 20.9405,
+          "longitude": 106.2085
+        },
+        "items": [
+          {
+            "id": "LANH-L03-K1",
+            "order_id": "LANH-L03",
+            "customer_id": "KH-LANH-L03",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "LANH-L03-K2",
+            "order_id": "LANH-L03",
+            "customer_id": "KH-LANH-L03",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 21600,
+        "pickup_window_end_sec": 32400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 39600,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LANH-G"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "LANH-L04",
+        "order_number": "LANH-L04 · Giao địa phương",
+        "pickup_location": {
+          "id": "LANH-H",
+          "name": "KCN Tràng Duệ, An Dương, Hải Phòng",
+          "latitude": 20.8245,
+          "longitude": 106.5642,
+          "warehouse_location_id": "LANH-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "LANH-LH",
+          "name": "KCN Tràng Duệ, An Dương, Hải Phòng",
+          "latitude": 20.8245,
+          "longitude": 106.5642
+        },
+        "items": [
+          {
+            "id": "LANH-L04-K1",
+            "order_id": "LANH-L04",
+            "customer_id": "KH-LANH-L04",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 50400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LANH-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      },
+      {
+        "id": "LANH-L05",
+        "order_number": "LANH-L05 · Giao địa phương",
+        "pickup_location": {
+          "id": "LANH-H",
+          "name": "KCN Tràng Duệ, An Dương, Hải Phòng",
+          "latitude": 20.8245,
+          "longitude": 106.5642,
+          "warehouse_location_id": "LANH-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "LANH-LH",
+          "name": "KCN Tràng Duệ, An Dương, Hải Phòng",
+          "latitude": 20.8245,
+          "longitude": 106.5642
+        },
+        "items": [
+          {
+            "id": "LANH-L05-K1",
+            "order_id": "LANH-L05",
+            "customer_id": "KH-LANH-L05",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          },
+          {
+            "id": "LANH-L05-K2",
+            "order_id": "LANH-L05",
+            "customer_id": "KH-LANH-L05",
+            "length_cm": 70,
+            "width_cm": 60,
+            "height_cm": 50,
+            "weight_kg": 125,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": false,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 50400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LANH-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 6075000
+      },
+      {
+        "id": "LANH-L06",
+        "order_number": "LANH-L06 · Giao địa phương",
+        "pickup_location": {
+          "id": "LANH-H",
+          "name": "KCN Tràng Duệ, An Dương, Hải Phòng",
+          "latitude": 20.8245,
+          "longitude": 106.5642,
+          "warehouse_location_id": "LANH-H",
+          "warehouse_role": "HUB",
+          "has_forklift": true,
+          "operating_windows": [
+            {
+              "start_sec": 21600,
+              "end_sec": 79200
+            }
+          ]
+        },
+        "delivery_location": {
+          "id": "LANH-LH",
+          "name": "KCN Tràng Duệ, An Dương, Hải Phòng",
+          "latitude": 20.8245,
+          "longitude": 106.5642
+        },
+        "items": [
+          {
+            "id": "LANH-L06-K1",
+            "order_id": "LANH-L06",
+            "customer_id": "KH-LANH-L06",
+            "length_cm": 60,
+            "width_cm": 50,
+            "height_cm": 45,
+            "weight_kg": 100,
+            "required_temperature": "CHILLED",
+            "allow_upper_tier": true,
+            "cargo_kind": "STANDARD"
+          }
+        ],
+        "pickup_window_start_sec": 43200,
+        "pickup_window_end_sec": 50400,
+        "delivery_window_start_sec": 0,
+        "delivery_window_end_sec": 72000,
+        "pickup_service_time_sec": 240,
+        "delivery_service_time_sec": 240,
+        "package_contract_version": "1",
+        "allowed_source_vehicle_ids": [
+          "LANH-T"
+        ],
+        "ordered_at_sec": 21600,
+        "order_value_vnd": 2700000
+      }
+    ],
+    "max_time_seconds": 120,
+    "search_time_seconds": 55,
+    "hybrid_seed_count": 2,
+    "policy": {
+      "fuel_price_per_liter_vnd": 22000,
+      "monthly_working_minutes": 10560,
+      "late_delivery_penalty_mode": "FIXED_PER_DAY",
+      "late_delivery_penalty_value": 50000,
+      "cargo_holding_cost_vnd_per_ton_hour": 650,
+      "cargo_detour_fixed_vnd_per_km": 500,
+      "driving_rest_policy": {
+        "enabled": true,
+        "max_continuous_driving_sec": 14400,
+        "short_rest_duration_sec": 900,
+        "max_daily_driving_sec": 36000,
+        "daily_rest_duration_sec": 28800,
+        "min_inter_trip_rest_sec": 3600,
+        "overnight_allowance_vnd": 350000,
+        "night_rest_window_start_sec": 79200,
+        "night_rest_window_end_sec": 21600
+      }
+    },
+    "calendar_work_minutes_by_day": {
+      "0": 480,
+      "1": 480
+    },
+    "matrix_node_indexes": [
+      0,
+      1,
+      0,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      0,
+      2,
+      1,
+      2,
+      11,
+      12,
+      1,
+      12,
+      0,
+      11,
+      11,
+      11,
+      0,
+      11,
+      1,
+      13,
+      1,
+      13,
+      1,
+      13,
+      0,
+      14,
+      2,
+      14,
+      11,
+      14,
+      2,
+      14,
+      0,
+      11,
+      11,
+      11,
+      0,
+      11,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      3,
+      15,
+      9,
+      15,
+      16,
+      17,
+      9,
+      17,
+      3,
+      4,
+      16,
+      4,
+      3,
+      4,
+      9,
+      4,
+      9,
+      4,
+      9,
+      4,
+      5,
+      18,
+      6,
+      18,
+      19,
+      18,
+      6,
+      18,
+      5,
+      19,
+      19,
+      19,
+      5,
+      19,
+      6,
+      20,
+      6,
+      20,
+      6,
+      20,
+      7,
+      21,
+      8,
+      21,
+      22,
+      23,
+      8,
+      23,
+      7,
+      7,
+      22,
+      7,
+      7,
+      7,
+      8,
+      8,
+      8,
+      8,
+      8,
+      8,
+      9,
+      17,
+      10,
+      17,
+      4,
+      24,
+      10,
+      24,
+      9,
+      4,
+      4,
+      4,
+      9,
+      4,
+      10,
+      10,
+      10,
+      10,
+      10,
+      10
+    ],
+    "distance_matrix_meters": [
+      [
+        0,
+        23779,
+        125575,
+        61829,
+        74350,
+        38416,
+        48714,
+        46143,
+        190196,
+        80193,
+        129287,
+        8387,
+        116359,
+        25842,
+        263574,
+        185290,
+        76396,
+        155606,
+        169341,
+        42646,
+        55752,
+        312638,
+        26212,
+        248430,
+        149224
+      ],
+      [
+        23515,
+        0,
+        111607,
+        80664,
+        93185,
+        57251,
+        67549,
+        68659,
+        212712,
+        99028,
+        148122,
+        30903,
+        102391,
+        10641,
+        249609,
+        204126,
+        95230,
+        174441,
+        188176,
+        61481,
+        74587,
+        335154,
+        48728,
+        270946,
+        168059
+      ],
+      [
+        125078,
+        110591,
+        0,
+        182228,
+        216141,
+        158817,
+        169116,
+        170221,
+        314273,
+        221984,
+        249688,
+        132466,
+        60104,
+        104213,
+        150259,
+        305691,
+        196794,
+        276004,
+        289743,
+        163047,
+        176154,
+        436715,
+        150290,
+        372507,
+        269625
+      ],
+      [
+        62229,
+        80461,
+        182256,
+        0,
+        20557,
+        41678,
+        51975,
+        45492,
+        171955,
+        26398,
+        67743,
+        52037,
+        173040,
+        88562,
+        320259,
+        123748,
+        7416,
+        94062,
+        172604,
+        31338,
+        59015,
+        294397,
+        40839,
+        230189,
+        87679
+      ],
+      [
+        68715,
+        86045,
+        188741,
+        20800,
+        0,
+        34908,
+        45767,
+        75940,
+        180265,
+        7853,
+        52300,
+        82485,
+        179525,
+        95047,
+        326743,
+        108305,
+        21567,
+        78619,
+        166393,
+        33849,
+        52805,
+        302709,
+        71287,
+        238499,
+        61302
+      ],
+      [
+        40022,
+        58254,
+        160048,
+        43922,
+        41879,
+        0,
+        13433,
+        54297,
+        198350,
+        47719,
+        111379,
+        48868,
+        150834,
+        66354,
+        298048,
+        167382,
+        58488,
+        137695,
+        134060,
+        14968,
+        20471,
+        320792,
+        49644,
+        256584,
+        93935
+      ],
+      [
+        49623,
+        67855,
+        169651,
+        53525,
+        53806,
+        13535,
+        0,
+        63898,
+        207950,
+        55281,
+        120982,
+        58469,
+        160435,
+        75957,
+        307651,
+        176985,
+        68091,
+        147301,
+        122979,
+        24569,
+        9390,
+        330392,
+        59246,
+        266184,
+        102075
+      ],
+      [
+        47885,
+        70714,
+        172495,
+        45695,
+        76372,
+        53935,
+        64233,
+        0,
+        147254,
+        82211,
+        109915,
+        40811,
+        163275,
+        70137,
+        310495,
+        165920,
+        28644,
+        136235,
+        184860,
+        43597,
+        71271,
+        269696,
+        29614,
+        205488,
+        129854
+      ],
+      [
+        189282,
+        212110,
+        313890,
+        170362,
+        178187,
+        195331,
+        205630,
+        145724,
+        0,
+        184031,
+        202037,
+        182208,
+        304672,
+        211532,
+        451890,
+        258040,
+        164912,
+        228353,
+        326259,
+        184993,
+        212670,
+        143551,
+        171010,
+        79342,
+        221969
+      ],
+      [
+        72730,
+        90964,
+        193659,
+        26639,
+        7823,
+        39826,
+        50684,
+        81778,
+        186106,
+        0,
+        46935,
+        88323,
+        184443,
+        99966,
+        331660,
+        102938,
+        27406,
+        73252,
+        171312,
+        38766,
+        57723,
+        308548,
+        77126,
+        244340,
+        55939
+      ],
+      [
+        130532,
+        148764,
+        250560,
+        70987,
+        52788,
+        109980,
+        120279,
+        109999,
+        204687,
+        46748,
+        0,
+        116543,
+        241344,
+        156866,
+        388562,
+        73192,
+        65531,
+        19708,
+        240906,
+        99640,
+        127317,
+        327129,
+        105346,
+        262921,
+        24402
+      ],
+      [
+        8718,
+        31546,
+        133342,
+        51208,
+        81881,
+        46265,
+        56562,
+        38972,
+        183025,
+        87722,
+        115426,
+        0,
+        124126,
+        30340,
+        272060,
+        171429,
+        62534,
+        141741,
+        177190,
+        50494,
+        63601,
+        305467,
+        19041,
+        241259,
+        135363
+      ],
+      [
+        116624,
+        102137,
+        60117,
+        173775,
+        207688,
+        150359,
+        160657,
+        161765,
+        305817,
+        213529,
+        241232,
+        124012,
+        0,
+        95759,
+        204104,
+        297236,
+        188341,
+        267548,
+        281286,
+        154590,
+        167695,
+        428259,
+        141833,
+        364051,
+        261169
+      ],
+      [
+        31919,
+        11242,
+        105734,
+        89071,
+        122984,
+        65656,
+        75954,
+        69196,
+        213248,
+        128820,
+        156529,
+        31439,
+        96518,
+        0,
+        243735,
+        212530,
+        103637,
+        182844,
+        196582,
+        69887,
+        82993,
+        335690,
+        49265,
+        271482,
+        176464
+      ],
+      [
+        263702,
+        249217,
+        151225,
+        320854,
+        354767,
+        297441,
+        307740,
+        308845,
+        452897,
+        360608,
+        388312,
+        271949,
+        238160,
+        242838,
+        0,
+        444315,
+        335420,
+        414630,
+        428366,
+        301672,
+        314778,
+        575339,
+        288914,
+        511131,
+        408249
+      ],
+      [
+        186883,
+        205118,
+        306913,
+        127343,
+        109143,
+        166331,
+        176629,
+        166350,
+        261038,
+        103102,
+        74403,
+        172894,
+        297695,
+        213218,
+        444913,
+        0,
+        121887,
+        39086,
+        182059,
+        155991,
+        183668,
+        383480,
+        161697,
+        319272,
+        50527
+      ],
+      [
+        77875,
+        96107,
+        197902,
+        7487,
+        21191,
+        57324,
+        67623,
+        28683,
+        166627,
+        27032,
+        70377,
+        63888,
+        188686,
+        104208,
+        335905,
+        126382,
+        0,
+        96696,
+        188250,
+        46984,
+        74661,
+        289070,
+        52690,
+        224860,
+        90315
+      ],
+      [
+        156251,
+        174487,
+        276283,
+        96713,
+        78513,
+        135699,
+        145996,
+        135721,
+        230410,
+        72471,
+        43772,
+        142263,
+        267065,
+        182588,
+        414283,
+        39145,
+        91257,
+        0,
+        266627,
+        125361,
+        153038,
+        352852,
+        131067,
+        288644,
+        14305
+      ],
+      [
+        169334,
+        187566,
+        289362,
+        173236,
+        173517,
+        133246,
+        123277,
+        183609,
+        327662,
+        179357,
+        240693,
+        178180,
+        280145,
+        195668,
+        427363,
+        182300,
+        187802,
+        267009,
+        0,
+        144280,
+        117377,
+        450104,
+        178956,
+        385896,
+        196465
+      ],
+      [
+        43802,
+        62034,
+        163830,
+        27857,
+        40649,
+        13244,
+        23542,
+        42903,
+        186955,
+        46489,
+        99986,
+        52648,
+        154612,
+        70136,
+        301830,
+        155989,
+        47095,
+        126302,
+        144169,
+        0,
+        30580,
+        309397,
+        38250,
+        245189,
+        119923
+      ],
+      [
+        54966,
+        73198,
+        174994,
+        58868,
+        59149,
+        18878,
+        8909,
+        69241,
+        213293,
+        55816,
+        126325,
+        63812,
+        165778,
+        81300,
+        312994,
+        182328,
+        73434,
+        152641,
+        117163,
+        29912,
+        0,
+        335735,
+        64588,
+        271527,
+        102609
+      ],
+      [
+        314152,
+        336980,
+        438761,
+        295233,
+        303061,
+        320202,
+        330501,
+        270600,
+        144850,
+        308902,
+        326909,
+        307077,
+        429543,
+        336403,
+        576761,
+        382911,
+        289786,
+        353224,
+        451130,
+        309864,
+        337541,
+        0,
+        295881,
+        79621,
+        346840
+      ],
+      [
+        26719,
+        49548,
+        151329,
+        40189,
+        70862,
+        48429,
+        58727,
+        27954,
+        172006,
+        76703,
+        104407,
+        19645,
+        142114,
+        48971,
+        289329,
+        160410,
+        51515,
+        130723,
+        179355,
+        38091,
+        65765,
+        294448,
+        0,
+        230240,
+        124344
+      ],
+      [
+        248662,
+        271490,
+        373271,
+        229743,
+        237567,
+        254712,
+        265010,
+        205110,
+        79357,
+        243412,
+        261417,
+        241588,
+        364053,
+        270913,
+        511271,
+        317421,
+        224292,
+        287734,
+        385640,
+        244374,
+        272050,
+        79194,
+        230391,
+        0,
+        281350
+      ],
+      [
+        150527,
+        168759,
+        270555,
+        90986,
+        61294,
+        95554,
+        103764,
+        129994,
+        224680,
+        55253,
+        24755,
+        136538,
+        261339,
+        176862,
+        408557,
+        50589,
+        85530,
+        13090,
+        196501,
+        119635,
+        104142,
+        347122,
+        125341,
+        282914,
+        0
+      ]
+    ],
+    "duration_matrix_seconds": [
+      [
+        0,
+        1703,
+        5340,
+        3674,
+        4428,
+        1956,
+        2372,
+        2844,
+        8991,
+        4970,
+        5728,
+        917,
+        4839,
+        2250,
+        10402,
+        7749,
+        3898,
+        6575,
+        7284,
+        2253,
+        2690,
+        12591,
+        2152,
+        10516,
+        7643
+      ],
+      [
+        1602,
+        0,
+        5070,
+        4655,
+        5409,
+        2936,
+        3353,
+        4222,
+        10369,
+        5950,
+        6708,
+        2295,
+        4569,
+        1344,
+        10130,
+        8728,
+        4878,
+        7552,
+        8264,
+        3234,
+        3671,
+        13969,
+        3530,
+        11894,
+        8623
+      ],
+      [
+        5350,
+        5041,
+        0,
+        8400,
+        9365,
+        6683,
+        7100,
+        7972,
+        14119,
+        9909,
+        10456,
+        6044,
+        3486,
+        5065,
+        6189,
+        12477,
+        8623,
+        11304,
+        12012,
+        6981,
+        7419,
+        17718,
+        7280,
+        15643,
+        12371
+      ],
+      [
+        3715,
+        4707,
+        8347,
+        0,
+        1682,
+        2884,
+        3301,
+        3162,
+        9397,
+        2223,
+        4101,
+        3503,
+        7844,
+        5388,
+        13407,
+        6119,
+        987,
+        4946,
+        8213,
+        2449,
+        3620,
+        12997,
+        3152,
+        10922,
+        6015
+      ],
+      [
+        4261,
+        5281,
+        8893,
+        1691,
+        0,
+        2844,
+        3362,
+        4057,
+        9510,
+        879,
+        3339,
+        4398,
+        8391,
+        5935,
+        13954,
+        5357,
+        1751,
+        4184,
+        8274,
+        2902,
+        3680,
+        13112,
+        4047,
+        11035,
+        5206
+      ],
+      [
+        2026,
+        3017,
+        6655,
+        2973,
+        3145,
+        0,
+        1000,
+        2771,
+        8918,
+        3686,
+        5027,
+        2568,
+        6155,
+        3697,
+        11717,
+        7048,
+        3197,
+        5875,
+        5911,
+        1177,
+        1318,
+        12518,
+        2761,
+        10443,
+        7050
+      ],
+      [
+        2563,
+        3554,
+        7193,
+        3512,
+        3772,
+        1127,
+        0,
+        3309,
+        9456,
+        4529,
+        5565,
+        3106,
+        6691,
+        4235,
+        12256,
+        7586,
+        3735,
+        6412,
+        5545,
+        1715,
+        952,
+        13055,
+        3299,
+        10980,
+        7594
+      ],
+      [
+        2960,
+        4444,
+        8081,
+        3218,
+        4022,
+        2815,
+        3232,
+        0,
+        7100,
+        4563,
+        5110,
+        2458,
+        7583,
+        4887,
+        13143,
+        7131,
+        3326,
+        5956,
+        8143,
+        2380,
+        3550,
+        10702,
+        2107,
+        8627,
+        7025
+      ],
+      [
+        8922,
+        10406,
+        14044,
+        9238,
+        9351,
+        8778,
+        9194,
+        6990,
+        0,
+        9894,
+        10634,
+        8421,
+        13545,
+        10849,
+        19106,
+        12655,
+        8767,
+        11482,
+        14106,
+        8343,
+        9513,
+        6839,
+        8070,
+        4762,
+        12551
+      ],
+      [
+        4833,
+        5824,
+        9438,
+        2234,
+        883,
+        3388,
+        3905,
+        4600,
+        10056,
+        0,
+        3031,
+        4941,
+        8935,
+        6477,
+        14497,
+        5052,
+        2295,
+        3879,
+        8817,
+        3446,
+        4224,
+        13655,
+        4590,
+        11580,
+        4899
+      ],
+      [
+        5866,
+        6857,
+        10495,
+        4160,
+        3424,
+        5035,
+        5452,
+        5135,
+        10916,
+        3074,
+        0,
+        5476,
+        9994,
+        7539,
+        15557,
+        3608,
+        3693,
+        2120,
+        10364,
+        4600,
+        5770,
+        14515,
+        5125,
+        12440,
+        2407
+      ],
+      [
+        904,
+        2387,
+        6025,
+        3471,
+        4275,
+        2511,
+        2928,
+        2329,
+        8475,
+        4816,
+        5363,
+        0,
+        5523,
+        2713,
+        11130,
+        7384,
+        3533,
+        6211,
+        7839,
+        2809,
+        3246,
+        12075,
+        1637,
+        10000,
+        7278
+      ],
+      [
+        4993,
+        4684,
+        3449,
+        8041,
+        9006,
+        6325,
+        6740,
+        7610,
+        13759,
+        9548,
+        10094,
+        5687,
+        0,
+        4707,
+        9290,
+        12116,
+        8265,
+        10944,
+        11650,
+        6623,
+        7058,
+        17361,
+        6923,
+        15283,
+        12010
+      ],
+      [
+        2318,
+        1410,
+        5184,
+        5370,
+        6336,
+        3652,
+        4069,
+        4628,
+        10775,
+        6878,
+        7424,
+        2701,
+        4683,
+        0,
+        10244,
+        9446,
+        5594,
+        8271,
+        8981,
+        3950,
+        4388,
+        14375,
+        3936,
+        12300,
+        9340
+      ],
+      [
+        10388,
+        10081,
+        6198,
+        13439,
+        14405,
+        11720,
+        12138,
+        13009,
+        19156,
+        14946,
+        15493,
+        11087,
+        9304,
+        10104,
+        0,
+        17514,
+        13663,
+        16339,
+        17049,
+        12018,
+        12456,
+        22755,
+        12317,
+        20680,
+        17408
+      ],
+      [
+        7875,
+        8870,
+        12505,
+        6168,
+        5431,
+        7044,
+        7462,
+        7144,
+        12925,
+        5081,
+        3690,
+        7485,
+        12006,
+        9550,
+        17567,
+        0,
+        5701,
+        2153,
+        10284,
+        6609,
+        7780,
+        16525,
+        7134,
+        14450,
+        3723
+      ],
+      [
+        4147,
+        5139,
+        8779,
+        982,
+        1697,
+        3316,
+        3734,
+        3317,
+        8906,
+        2238,
+        3768,
+        3757,
+        8276,
+        5820,
+        13839,
+        5786,
+        0,
+        4613,
+        8645,
+        2881,
+        4052,
+        12508,
+        3406,
+        10430,
+        5683
+      ],
+      [
+        6646,
+        7638,
+        11275,
+        4936,
+        4200,
+        5813,
+        6231,
+        5912,
+        11691,
+        3849,
+        2458,
+        6253,
+        10774,
+        8318,
+        16337,
+        2182,
+        4469,
+        0,
+        11141,
+        5377,
+        6548,
+        15291,
+        5903,
+        13216,
+        2015
+      ],
+      [
+        7322,
+        8313,
+        11952,
+        8270,
+        8530,
+        5886,
+        5470,
+        8067,
+        14214,
+        9072,
+        10324,
+        7864,
+        11450,
+        8994,
+        17017,
+        10268,
+        8494,
+        11172,
+        0,
+        6473,
+        5225,
+        17814,
+        8057,
+        15739,
+        11435
+      ],
+      [
+        2182,
+        3173,
+        6813,
+        2806,
+        3173,
+        984,
+        1400,
+        2489,
+        8636,
+        3714,
+        4745,
+        2725,
+        6311,
+        3855,
+        11875,
+        6767,
+        2915,
+        5593,
+        6312,
+        0,
+        1719,
+        12235,
+        2479,
+        10160,
+        6660
+      ],
+      [
+        2679,
+        3671,
+        7310,
+        3628,
+        3888,
+        1243,
+        827,
+        3425,
+        9572,
+        4398,
+        5681,
+        3222,
+        6807,
+        4352,
+        12372,
+        7703,
+        3852,
+        6529,
+        5387,
+        1831,
+        0,
+        13171,
+        3415,
+        11096,
+        7464
+      ],
+      [
+        12739,
+        14223,
+        17860,
+        13054,
+        13169,
+        12594,
+        13011,
+        10810,
+        6978,
+        13710,
+        14452,
+        12237,
+        17359,
+        14666,
+        22922,
+        16471,
+        12586,
+        15298,
+        17923,
+        12159,
+        13330,
+        0,
+        11886,
+        3685,
+        16368
+      ],
+      [
+        2222,
+        3705,
+        7343,
+        3125,
+        3930,
+        2723,
+        3140,
+        1983,
+        8130,
+        4471,
+        5018,
+        1720,
+        6842,
+        4149,
+        12405,
+        7039,
+        3187,
+        5866,
+        8051,
+        2287,
+        3457,
+        11729,
+        0,
+        9654,
+        6933
+      ],
+      [
+        10501,
+        11984,
+        15622,
+        10816,
+        10929,
+        10356,
+        10773,
+        8571,
+        4736,
+        11472,
+        12212,
+        9999,
+        15120,
+        12427,
+        20684,
+        14233,
+        10345,
+        13060,
+        15685,
+        9921,
+        11091,
+        3601,
+        9648,
+        0,
+        14130
+      ],
+      [
+        7774,
+        8766,
+        12403,
+        6066,
+        5260,
+        7020,
+        7377,
+        7043,
+        12823,
+        4907,
+        2447,
+        7384,
+        11905,
+        9447,
+        17466,
+        3716,
+        5600,
+        1903,
+        11443,
+        6508,
+        7419,
+        16422,
+        7033,
+        14347,
+        0
+      ]
+    ]
+  }
+}

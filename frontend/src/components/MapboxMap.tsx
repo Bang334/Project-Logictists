@@ -22,6 +22,7 @@ export interface MapMarker {
   type: 'DEPOT' | 'WAREHOUSE' | 'PICKUP_POINT' | 'STORE' | 'PICKUP' | 'DELIVERY' | 'VEHICLE';
   subtitle?: string;
   sequence?: number;
+  stopLabel?: string;
   routeIndex?: number;
   color?: string;
   plateNumber?: string;
@@ -151,7 +152,8 @@ const EMPTY_MILESTONES: readonly number[] = [];
 function updateSharedStopPin(pin: HTMLElement, visits: MapMarker[], completed: number) {
   const next = visits.find(visit => (visit.sequence ?? 0) > completed);
   const visit = next ?? visits[visits.length - 1];
-  pin.textContent = String(visit.sequence);
+  pin.textContent = visit.stopLabel ?? String(visit.sequence);
+  pin.classList.toggle('marker-wide-stop-label', (visit.stopLabel?.length ?? 0) > 2);
   pin.dataset.stopType = visit.type;
   pin.dataset.complete = String(!next);
 }
@@ -480,11 +482,10 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       } else if (marker.type === 'STORE') {
         pin.innerHTML = STORE_SVG_HTML;
       } else {
-        pin.textContent = marker.sequence
+        pin.classList.toggle('marker-wide-stop-label', (marker.stopLabel?.length ?? 0) > 2);
+        pin.textContent = marker.stopLabel ?? (marker.sequence
           ? String(marker.sequence)
-          : marker.type === 'PICKUP'
-            ? 'N'
-            : 'G';
+          : marker.type === 'PICKUP' ? 'N' : 'G');
       }
 
       el.appendChild(pin);
@@ -502,8 +503,10 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
           const button = document.createElement('button');
           button.type = 'button';
           button.dataset.stopType = visit.type;
-          button.textContent = String(visit.sequence);
-          button.title = `${visit.type === 'PICKUP' ? 'Nhận hàng' : 'Giao hàng'}${visit.subtitle ? ` · ${visit.subtitle}` : ''}`;
+          button.textContent = visit.stopLabel ?? String(visit.sequence);
+          button.title = visit.stopLabel === undefined
+            ? `${visit.type === 'PICKUP' ? 'Nhận hàng' : 'Giao hàng'}${visit.subtitle ? ` · ${visit.subtitle}` : ''}`
+            : [visit.title, visit.subtitle].filter(Boolean).join(' · ');
           button.setAttribute('aria-label', `Điểm ${visit.sequence} · ${button.title}`);
           button.addEventListener('click', event => {
             event.stopPropagation();

@@ -3,6 +3,8 @@ import {
   assertFleetOptimizationResult,
   FleetOptimizationResult,
 } from './optimizer-contract';
+import type { RemainingTripVersion } from './remaining-trip-plans';
+import type { ActiveTripSuffix } from './active-trip-suffix';
 
 export type OptimizationResourceVersions = {
   orders: Array<{ id: string; version: number }>;
@@ -21,6 +23,8 @@ export type OptimizationProposal = {
   scheduleMode?: string;
   expiresAt: string;
   resources: OptimizationResourceVersions;
+  replacementTrips?: RemainingTripVersion[];
+  activeTripSuffixes?: ActiveTripSuffix[];
   result: FleetOptimizationResult;
 };
 
@@ -84,6 +88,14 @@ export function assertOptimizationProposal(
   assertVersionRows(value.resources.orders, 'orders');
   assertVersionRows(value.resources.vehicles, 'vehicles');
   assertVersionRows(value.resources.drivers, 'drivers');
+  if (value.replacementTrips !== undefined) {
+    assertVersionRows(value.replacementTrips, 'orders');
+  }
+  if (value.activeTripSuffixes !== undefined && (!Array.isArray(value.activeTripSuffixes) ||
+    value.activeTripSuffixes.some(plan => !isRecord(plan) || typeof plan.tripId !== 'string' ||
+      typeof plan.anchorId !== 'string' || !Number.isInteger(plan.version) || !Array.isArray(plan.steps)))) {
+    throw new Error('Proposal có phương án chuyến đang chạy không hợp lệ');
+  }
   assertFleetOptimizationResult(value.result);
 }
 

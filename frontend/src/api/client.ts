@@ -1,6 +1,7 @@
 import { OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../types/orders';
 import axios, { CanceledError, InternalAxiosRequestConfig } from 'axios';
 import { AccountQuery, CreateAccount, parseAccount, parseAccountList } from '../types/accounts';
+import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, type ScheduleDemoStep } from '../types/scheduleDemo';
 import {
   EffectiveSettings,
   ResetBranchOverridesPayload,
@@ -225,6 +226,20 @@ export const tripsApi = {
   getDemoCasePayload: (caseId: string) => apiClient.get<any>(`/trips/demo/cases/${caseId}`),
   runDemoOptimization: (data: RunDemoOptimizationPayloadUI) =>
     apiClient.post<DemoOptimizationResponseUI>('/trips/demo/run', data),
+  getDriverScheduleDemo: async (signal?: AbortSignal) =>
+    parseScheduleDemoInput((await apiClient.get<unknown>('/trips/demo/driver-schedule', { signal })).data),
+  startDriverScheduleDemo: async (requestId: string) =>
+    parseScheduleDemoJob((await apiClient.post<unknown>('/trips/demo/driver-schedule/jobs', { requestId })).data),
+  getDriverScheduleDemoJob: async (jobId: string, signal?: AbortSignal) =>
+    parseScheduleDemoJob((await apiClient.get<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}`, { signal })).data),
+  cancelDriverScheduleDemo: async (jobId: string) =>
+    parseScheduleDemoJob((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/cancel`)).data),
+  applyDriverScheduleDemo: async (jobId: string, candidateNumber: number) =>
+    parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/apply`, { candidateNumber })).data),
+  replanDriverScheduleDemo: async (step: ScheduleDemoStep) =>
+    parseScheduleDemo((await apiClient.post<unknown>('/trips/demo/driver-schedule/replan', step)).data),
+  applyDriverScheduleDemoDay: async (snapshotId: string) =>
+    parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/snapshots/${snapshotId}/apply`)).data),
 };
 
 export const transportSettingsApi = {

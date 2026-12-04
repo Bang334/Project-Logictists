@@ -10,6 +10,7 @@ import { createHash, randomUUID } from "crypto";
 import { AuthService } from "../auth/auth.service";
 import { assertPermission, PermissionCode, Principal } from "../auth/access";
 import { PrismaService } from "../prisma/prisma.service";
+import { findActiveTripStop } from "../trips/active-trip-stop";
 import { AssignmentQuery, AssignmentResponseDto, FailedDeliveryDto } from "./driver-mobile.dto";
 
 const visibleStatuses: TripStatus[] = [
@@ -241,6 +242,7 @@ export class DriverMobileService {
         });
         if (!assignment)
           throw new NotFoundException("Không tìm thấy phân công");
+        const activeStop = await findActiveTripStop(tx, assignment.trip.id);
         const plan = await tx.loadPlan.findFirst({
           where: { tripId: assignment.trip.id },
           orderBy: { revision: 'desc' },
@@ -269,6 +271,7 @@ export class DriverMobileService {
           ...assignment,
           trip: {
             ...assignment.trip,
+            activeStopId: activeStop?.id ?? null,
             stops: assignment.trip.stops.map((stop) => ({
               ...stop,
               tasks: [...stop.tasks].sort((a, b) => (handlingOrder.get(a.id) ?? 0) - (handlingOrder.get(b.id) ?? 0)).map((task) => {

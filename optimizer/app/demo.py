@@ -19,8 +19,10 @@ from .models import (
     DemoStackingPolicy,
     FleetOptimizationBatchResponse,
     FleetOptimizationRequest,
+    FleetOptimizationResponse,
 )
 from .multi_start import MultiStartFleetOptimizer
+from .transfer_trial import Handoff, TrialWarehouse, search_transfers
 
 router = APIRouter(prefix="/demo", tags=["Demo Benchmarks"])
 
@@ -28,11 +30,17 @@ CASES_DIR = Path(__file__).resolve().parent.parent / "benchmarks" / "demo"
 INTERPROVINCIAL_CASES_DIR = CASES_DIR / "interprovincial"
 
 
+class DemoTransferSchedule(BaseModel):
+    plan: FleetOptimizationResponse
+    handoffs: tuple[Handoff, ...]
+
+
 class DemoTransferComparison(BaseModel):
     direct_cost_vnd: int
     selected_cost_vnd: int
     handoff_count: int
     transferred_package_count: int
+    schedule: DemoTransferSchedule | None = None
 
 
 class DemoBatchResponse(FleetOptimizationBatchResponse):
@@ -227,8 +235,6 @@ def run_demo_case(payload: DemoRunRequest) -> DemoBatchResponse:
     batch = optimizer.solve(max_candidates=3)
     comparison = None
     if warehouse_profiles is not None and batch.candidates:
-        from .transfer_trial import TrialWarehouse, search_transfers
-
         control = batch.candidates[0].result
         if control.status == "SUCCESS":
             warehouses = TypeAdapter(list[TrialWarehouse]).validate_python(warehouse_profiles)
@@ -239,6 +245,7 @@ def run_demo_case(payload: DemoRunRequest) -> DemoBatchResponse:
                 selected_cost_vnd=trial.plan.total_cost_vnd if trial else control.total_cost_vnd,
                 handoff_count=len(trial.handoffs) if trial else 0,
                 transferred_package_count=sum(len(handoff.package_ids) for handoff in trial.handoffs) if trial else 0,
+                schedule=DemoTransferSchedule(plan=trial.plan, handoffs=trial.handoffs) if trial else None,
             )
 
     # Đính kèm thông tin depot, end_location và baseline route_geometry cho từng route

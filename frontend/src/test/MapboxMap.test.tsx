@@ -152,7 +152,7 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
   it('updates a shared pin to the next visit and reveals every colored stop on hover', () => {
     const stops: MapMarker[] = [
       { id: '4', type: 'PICKUP', title: 'Nhận hàng', sequence: 4, longitude: 108.2, latitude: 16.05 },
-      { id: '8', type: 'DELIVERY', title: 'Giao hàng', sequence: 8, longitude: 108.20000000001, latitude: 16.05 },
+      { id: '8', type: 'DELIVERY', title: 'Trả hàng 4', sequence: 8, stopLabel: '4', longitude: 108.20000000001, latitude: 16.05 },
       { id: '10', type: 'PICKUP', title: 'Nhận hàng', sequence: 10, longitude: 108.2, latitude: 16.05 },
       { id: '12', type: 'DELIVERY', title: 'Giao hàng', sequence: 12, longitude: 108.2, latitude: 16.05 },
       { id: '9', type: 'DELIVERY', title: 'Điểm kế tiếp', sequence: 9, longitude: 108.201, latitude: 16.05 },
@@ -170,7 +170,7 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     expect(list).toHaveAttribute('hidden');
     rerender(<MapboxMap markers={stops} groupCoincidentStops completedStopSequence={5} onMarkerClick={onMarkerClick} />);
     expect(mapboxMocks.markerInstances).toHaveLength(2);
-    expect(pin).toHaveTextContent('8');
+    expect(pin).toHaveTextContent('4');
     expect(pin).toHaveAttribute('data-stop-type', 'DELIVERY');
     fireEvent.mouseEnter(shared.element);
     expect(list).not.toHaveAttribute('hidden');
@@ -181,7 +181,7 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     expect(list).not.toHaveAttribute('hidden');
     const choices = list.querySelectorAll('button');
     expect(Array.from(choices, choice => [choice.textContent, choice.dataset.stopType])).toEqual([
-      ['4', 'PICKUP'], ['8', 'DELIVERY'], ['10', 'PICKUP'], ['12', 'DELIVERY'],
+      ['4', 'PICKUP'], ['4', 'DELIVERY'], ['10', 'PICKUP'], ['12', 'DELIVERY'],
     ]);
     fireEvent.click(choices[1]);
     expect(onMarkerClick).toHaveBeenLastCalledWith(stops[1]);

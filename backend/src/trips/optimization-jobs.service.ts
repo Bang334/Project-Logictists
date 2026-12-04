@@ -61,6 +61,7 @@ type CandidateSummary = {
   totalDurationMinutes: number;
   routeCount: number;
   unassignedOrderCount: number;
+  deferredOrderCount?: number;
   extraOrderTrips: number;
   splitOrderCount: number;
   maxTripsPerOrder: number;
@@ -109,6 +110,12 @@ export class OptimizationJobsService {
         throw new BadRequestException('Lượt tối ưu toàn công ty cần phạm vi riêng');
       }
     }
+    if (dto.rollingDispatch && (dto.deliveryBatchId || dto.replanWithFleet)) {
+      throw new BadRequestException('Điều phối cuốn chiếu áp dụng cho luồng chuyển kho thông thường.');
+    }
+    if (dto.reoptimizeRemaining && (dto.deliveryBatchId || dto.replanWithFleet)) {
+      throw new BadRequestException('Tái tối ưu phần còn lại không áp dụng cho luồng chốt hẹn giao.');
+    }
     const anchor = companyWide
       ? await this.prisma.branch.findFirst({ where: { active: true }, orderBy: { id: 'asc' }, select: { id: true } })
       : null;
@@ -124,6 +131,8 @@ export class OptimizationJobsService {
     const request = {
       ...(dto.deliveryBatchId ? { deliveryBatchId: dto.deliveryBatchId } : {}),
       ...(dto.replanWithFleet ? { replanWithFleet: true } : {}),
+      ...(dto.rollingDispatch ? { rollingDispatch: true } : {}),
+      ...(dto.reoptimizeRemaining ? { reoptimizeRemaining: true } : {}),
       ...(companyWide ? { companyWide: true } : {}),
       branchId,
       scheduleMode: dto.scheduleMode ?? null,
@@ -812,6 +821,9 @@ export class OptimizationJobsService {
       totalDurationMinutes: Number(objective.totalDurationMinutes ?? 0),
       routeCount: Number(objective.routeCount ?? 0),
       unassignedOrderCount: Number(objective.unassignedOrderCount ?? 0),
+      ...(typeof objective.deferredOrderCount === 'number'
+        ? { deferredOrderCount: objective.deferredOrderCount }
+        : {}),
       extraOrderTrips: Number(objective.extraOrderTrips ?? 0),
       splitOrderCount: Number(objective.splitOrderCount ?? 0),
       maxTripsPerOrder: Number(objective.maxTripsPerOrder ?? 0),

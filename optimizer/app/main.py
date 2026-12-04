@@ -46,8 +46,10 @@ from .spatial_validator import SpatialValidator
 from .routing_solver import OrToolsRoutingSolver
 from .multi_start import MultiStartFleetOptimizer
 from .demo import router as demo_router
+from .schedule_demo import router as schedule_demo_router
 from .stacking import DemoStacks
 from .inprogress_evaluator import evaluate_inprogress_trip
+from .active_trip_suffix import ActiveSuffixRequest, ActiveSuffixResult, optimize_active_suffix
 
 app = FastAPI(
     title="TMS Optimization & Spatial Packing Engine",
@@ -64,6 +66,7 @@ app.add_middleware(
 )
 
 app.include_router(demo_router)
+app.include_router(schedule_demo_router)
 
 
 class ValidatePlanRequest(StrictContractModel):
@@ -186,6 +189,11 @@ def evaluate_inprogress(request: InProgressEvaluationRequest):
     - Kiểm tra các đơn chưa lấy xem còn đủ tải/thể tích 3D/giờ hay phải tách cho xe rảnh.
     """
     return evaluate_inprogress_trip(request)
+
+@app.post("/optimize-active-suffix", response_model=ActiveSuffixResult)
+def optimize_active_trip_suffix(request: ActiveSuffixRequest):
+    return optimize_active_suffix(request)
+
 
 @app.post("/optimize", response_model=OptimizationResponse)
 def optimize(request: OptimizationRequest):

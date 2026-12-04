@@ -35,6 +35,14 @@ export class RunAutomaticOptimizationDto {
   companyWide?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  rollingDispatch?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  reoptimizeRemaining?: boolean;
+
+  @IsOptional()
   @IsEnum(AutomaticDispatchScheduleMode)
   scheduleMode?: AutomaticDispatchScheduleMode;
 

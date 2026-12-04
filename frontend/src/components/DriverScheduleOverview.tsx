@@ -1,9 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState, type MouseEvent, type FocusEvent } from 'react';
 import { Button, Empty, Modal, Popover } from 'antd';
 import { ScheduleOutlined } from '@ant-design/icons';
-import type { OptimizedRouteUI } from '../types';
+import type { DemoTransferHandoffUI, OptimizedRouteUI } from '../types';
 import { buildDriverSchedule, type DriverScheduleItem } from '../utils/driverSchedule';
 import { DriverScheduleLegMap, getScheduledLeg } from './DriverScheduleLegMap';
+import { deliveryActions, getTransferStop, indexTransferStops } from '../utils/orderDeliverySchedule';
 import './DriverScheduleOverview.css';
 
 const HOUR = 3600;
@@ -25,6 +26,7 @@ const ACTIVITIES = {
   TRAVEL: { label: 'Lái xe', color: '#2563eb' },
   PICKUP: { label: 'Lấy hàng', color: '#0f766e' },
   DELIVERY: { label: 'Giao hàng', color: '#7c3aed' },
+  TRANSFER: { label: 'Trung chuyển', color: '#b45309' },
   WAIT: { label: 'Chờ', color: '#a16207' },
   REST: { label: 'Nghỉ', color: '#be185d' },
   TRANSIT: { label: 'Di chuyển / chờ chưa tách', color: '#64748b' },
@@ -51,7 +53,8 @@ type DriverRow = {
   tracks: { end: number; items: TimelineItem[] }[];
 };
 
-function makeDriverRows(routes: OptimizedRouteUI[]) {
+function makeDriverRows(routes: OptimizedRouteUI[], handoffs: readonly DemoTransferHandoffUI[]) {
+  const transferStops = indexTransferStops(handoffs);
   const rows = new Map<string, DriverRow>();
   for (const route of [...routes].sort((a, b) => a.start_time_sec - b.start_time_sec)) {
     if (!Number.isFinite(route.start_time_sec) || !Number.isFinite(route.end_time_sec)) continue;
@@ -67,8 +70,18 @@ function makeDriverRows(routes: OptimizedRouteUI[]) {
     for (const item of schedule.items) {
       if (item.type === 'DEPOT_START' || item.type === 'DEPOT_END') continue;
       if (!Number.isFinite(item.startTimeSec) || !Number.isFinite(item.endTimeSec)) continue;
-      const activity = item.type === 'STOP' ? ACTIVITIES[item.actionType ?? 'DELIVERY'] : ACTIVITIES[item.type];
-      items.push({ key: `${route.route_id}:${item.id}`, item, route, activity });
+      const stop = item.stopIndex === undefined ? undefined : route.stops[item.stopIndex];
+      const event = stop ? getTransferStop(stop, transferStops) : undefined;
+      const activity = event
+        ? ACTIVITIES.TRANSFER
+        : item.type === 'STOP' ? ACTIVITIES[item.actionType ?? 'DELIVERY'] : ACTIVITIES[item.type];
+      const scheduledItem = event ? {
+        ...item,
+        title: `Trung chuyển · ${deliveryActions[event.action]}`,
+        orderNumber: event.handoff.order_id,
+        notes: `${event.handoff.package_ids.length} kiện`,
+      } : item;
+      items.push({ key: `${route.route_id}:${item.id}`, item: scheduledItem, route, activity });
     }
 
     // Separate overlapping routes within a driver's row so both remain visible.
@@ -152,13 +165,15 @@ function ActivityDetails({ preview, formatTime }: { preview: ActivityPreview; fo
   );
 }
 
-function ScheduleChart({ routes, planningEpochIso }: Pick<OverviewProps, 'routes' | 'planningEpochIso'>) {
+const noHandoffs: readonly DemoTransferHandoffUI[] = [];
+
+function ScheduleChart({ routes, planningEpochIso, handoffs = noHandoffs }: Omit<OverviewProps, 'planLabel'>) {
   const [preview, setPreview] = useState<ActivityPreview | null>(null);
   const [pinned, setPinned] = useState(false);
   const chart = useRef<HTMLDivElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const detailId = useId();
-  const rows = useMemo(() => makeDriverRows(routes), [routes]);
+  const rows = useMemo(() => makeDriverRows(routes, handoffs), [routes, handoffs]);
   useEffect(() => () => clearTimeout(timer.current), []);
   const epoch = Date.parse(planningEpochIso ?? '') / 1000;
   const axis = makeTimeAxis(routes, epoch);
@@ -200,7 +215,7 @@ function ScheduleChart({ routes, planningEpochIso }: Pick<OverviewProps, 'routes
   return (
     <>
       <ul className="driver-overview-legend" aria-label="Chú giải lịch tài xế">
-        {Object.values(ACTIVITIES).map(({ label, color }) => (
+        {Object.values(ACTIVITIES).filter(activity => handoffs.length > 0 || activity !== ACTIVITIES.TRANSFER).map(({ label, color }) => (
           <li key={label}><span aria-hidden="true" style={{ background: color }} />{label}</li>
         ))}
       </ul>
@@ -306,9 +321,10 @@ interface OverviewProps {
   routes: OptimizedRouteUI[];
   planningEpochIso?: string | null;
   planLabel: string;
+  handoffs?: readonly DemoTransferHandoffUI[];
 }
 
-export function DriverScheduleOverview({ routes, planningEpochIso, planLabel }: OverviewProps) {
+export function DriverScheduleOverview({ routes, planningEpochIso, planLabel, handoffs }: OverviewProps) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -323,7 +339,7 @@ export function DriverScheduleOverview({ routes, planningEpochIso, planLabel }: 
         width={1200}
         destroyOnHidden
       >
-        <ScheduleChart routes={routes} planningEpochIso={planningEpochIso} />
+        <ScheduleChart routes={routes} planningEpochIso={planningEpochIso} handoffs={handoffs} />
       </Modal>
     </>
   );

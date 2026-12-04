@@ -158,6 +158,8 @@ export class OptimizationProcessor extends WorkerHost {
     const dto: RunAutomaticOptimizationDto = {
       ...(typeof request.deliveryBatchId === 'string' ? { deliveryBatchId: request.deliveryBatchId } : {}),
       ...(request.replanWithFleet === true ? { replanWithFleet: true } : {}),
+      ...(request.rollingDispatch === true ? { rollingDispatch: true } : {}),
+      ...(request.reoptimizeRemaining === true ? { reoptimizeRemaining: true } : {}),
       idempotencyKey: optimizationJob.id,
       branchId: optimizationJob.branchId,
       ...(request.companyWide === true ? { companyWide: true } : {}),
@@ -229,6 +231,9 @@ export class OptimizationProcessor extends WorkerHost {
               totalDurationMinutes: result.total_duration_minutes,
               routeCount: result.routes.length,
               unassignedOrderCount: result.unassigned_orders.length,
+              ...(result.rolling_dispatch ? {
+                deferredOrderCount: result.rolling_dispatch.deferredOrders.length,
+              } : {}),
               extraOrderTrips: planningObjective?.extra_order_trips ?? 0,
               splitOrderCount: planningObjective?.split_order_count ?? 0,
               maxTripsPerOrder: planningObjective?.max_trips_per_order ?? 0,

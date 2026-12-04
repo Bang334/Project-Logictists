@@ -49,6 +49,9 @@ import {
 } from "@prisma/client";
 import { OptimizeTripDto } from "./dto/optimize-trip.dto";
 import { packagesToCargoUnits, splitOversizedOrdersAcrossFleet } from "./optimizer-payload";
+import { findReplaceableTripPlans, retainCompleteTripReplacements } from './remaining-trip-plans';
+import { findActiveTripStop } from './active-trip-stop';
+import { approveActiveTripSuffix, prepareActiveTripSuffixes } from './active-trip-suffix';
 import { assertDemoStackSupports, matchesDemoStackingPolicy, readDemoStackingPolicy } from './demo-stacking';
 import { SettingsService } from '../settings/settings.service';
 import { COMPANY_SETTING_DEFAULTS } from '../settings/settings.types';
@@ -101,6 +104,7 @@ import {
   estimateAssignmentDrivingSeconds,
   WorkPolicyRow,
 } from './interprovincial-policy';
+import { MAX_ROLLING_CANDIDATES, sizeRollingDispatch } from './rolling-dispatch';
 import { OptimizationProgressReporter } from './optimization-progress';
 import {
   flattenVehicleType,
@@ -1862,6 +1866,44 @@ export class TripsService {
 
     const deliveryBatchId = typeof dto === 'object' ? dto.deliveryBatchId : undefined;
     const replanWithFleet = typeof dto === 'object' ? Boolean(dto.replanWithFleet) : false;
+    const rollingDispatch = typeof dto === 'object' && dto.rollingDispatch === true;
+    const reoptimizeRemaining = typeof dto === 'object' && dto.reoptimizeRemaining === true;
+    if (rollingDispatch && (deliveryBatchId || replanWithFleet)) {
+      throw new BadRequestException('Điều phối cuốn chiếu áp dụng cho luồng chuyển kho thông thường.');
+    }
+    if (reoptimizeRemaining && (deliveryBatchId || replanWithFleet)) {
+      throw new BadRequestException('Tái tối ưu phần còn lại không áp dụng cho luồng chốt hẹn giao.');
+    }
+    const replacementFrom = new Date(Math.max(Date.now(), Date.parse(customStartTimeStr ?? '') || 0));
+    const activeSuffixes = reoptimizeRemaining && persistedJobId
+      ? await prepareActiveTripSuffixes(this.prisma, branchScope, user, replacementFrom, this.mapboxService, this.optimizerUrl, signal)
+      : { plans: [], unavailableCount: 0 };
+    const activeSuffixSummary = {
+      plans: activeSuffixes.plans.map(plan => ({ tripNumber: plan.tripNumber, anchorAddress: plan.anchorAddress,
+        deliveryStopCount: plan.steps.length, savedDistanceKm: plan.savedDistanceKm })),
+      unavailableCount: activeSuffixes.unavailableCount,
+    };
+    const activeProposalFields = activeSuffixes.plans.length ? { activeTripSuffixes: activeSuffixes.plans } : {};
+    const activeResultFields = activeSuffixes.plans.length || activeSuffixes.unavailableCount
+      ? { active_trip_suffixes: activeSuffixSummary } : {};
+    const activeOnly = (diagnostics: string[] = []) => {
+      const proposal: OptimizationProposal = {
+        branchId, ...(companyWide ? { companyWide: true } : {}), ...activeProposalFields,
+        planningEpochIso: replacementFrom.toISOString(), expiresAt: new Date(Date.now() + OPTIMIZATION_PROPOSAL_TTL_MS).toISOString(),
+        resources: { orders: [], vehicles: [], drivers: [] },
+        result: { job_id: persistedJobId ?? randomUUID(), status: 'SUCCESS', routes: [], unassigned_orders: [],
+          total_distance_km: 0, total_duration_minutes: 0, total_cost_vnd: 0, diagnostics, ...activeResultFields },
+      };
+      const candidate = { proposal, signature: signOptimizationProposal(proposal, this.optimizationProposalSecret),
+        rank: 1, improvementSequence: 1, searchStrategy: 'Sắp lại điểm giao sau điểm đang phục vụ', solverObjective: 0, isBestFound: true };
+      return { best: candidate, candidates: [candidate] } satisfies StoredOptimizationCandidateBatch;
+    };
+    let replacementTrips = reoptimizeRemaining
+      ? await findReplaceableTripPlans(this.prisma, branchScope, replacementFrom)
+      : [];
+    const replacementOrderIds = new Set(replacementTrips.flatMap(trip =>
+      trip.allocations.map(allocation => allocation.orderItem.orderId),
+    ));
     const deliveryBatch = deliveryBatchId ? await this.prisma.deliveryPlanningBatch.findUnique({
       where: { id: deliveryBatchId }, include: { appointments: true },
     }) : null;
@@ -1879,7 +1921,7 @@ export class TripsService {
       batch: { branchId: branchScope }, OR: [{ status: 'CONFIRMED' }, { status: 'PENDING', expiresAt: { gt: new Date() } }],
     }, select: { orderId: true } });
 
-    const [branch, vehicles, drivers, candidateOrders, workPolicies, activeWarehouses] = await Promise.all([
+    const [branch, availableVehicles, availableDrivers, candidateOrders, workPolicies, activeWarehouses] = await Promise.all([
       anchor ?? this.prisma.branch.findFirst({ where: { id: branchId, active: true } }),
       this.prisma.vehicle.findMany({
         where: {
@@ -1919,7 +1961,12 @@ export class TripsService {
         where: {
           branchId: branchScope,
           orderType: 'B2B_TRANSPORT',
-          status: OrderStatus.CONFIRMED,
+          ...(reoptimizeRemaining ? {
+            OR: [
+              { status: OrderStatus.CONFIRMED },
+              { status: OrderStatus.ASSIGNED, id: { in: [...replacementOrderIds] } },
+            ],
+          } : { status: OrderStatus.CONFIRMED }),
           id: deliveryBatchId && (!replanWithFleet || recipientBatch)
             ? { in: acknowledgedIds }
             : { notIn: [...new Set([...otherOrderHolds.map(row => row.orderId), ...batchDeclinedIds])] },
@@ -1946,7 +1993,7 @@ export class TripsService {
           },
           packages: true,
         },
-        orderBy: { orderedAt: "asc" },
+        orderBy: [{ orderedAt: 'asc' }, { id: 'asc' }],
       }),
       this.prisma.workPolicy?.findMany
         ? this.prisma.workPolicy.findMany({
@@ -1978,12 +2025,66 @@ export class TripsService {
         : Promise.resolve([] as Array<LocationConstraintSource & { latitude: number; longitude: number; name?: string | null }>),
     ]);
 
-    const orders = candidateOrders.filter((order) =>
-      this.isOrderEligibleForAutomaticOptimization(order),
-    );
+    const lockedTrips = replacementTrips.length ? await this.prisma.trip.findMany({
+      where: {
+        status: { in: [TripStatus.DISPATCHED, TripStatus.IN_PROGRESS] },
+        OR: [
+          { vehicleId: { in: availableVehicles.map(vehicle => vehicle.id) } },
+          { assignments: { some: { driverId: { in: availableDrivers.map(driver => driver.id) } } } },
+        ],
+      },
+      select: { vehicleId: true, assignments: { select: { driverId: true } } },
+    }) : [];
+    const lockedVehicles = new Set(lockedTrips.map(trip => trip.vehicleId));
+    const lockedDrivers = new Set(lockedTrips.flatMap(trip => trip.assignments.map(assignment => assignment.driverId)));
+    const vehicles = availableVehicles.filter(vehicle => !lockedVehicles.has(vehicle.id));
+    const drivers = availableDrivers.filter(driver => !lockedDrivers.has(driver.id));
+    const warehouseIds = new Set(activeWarehouses.map(warehouse => warehouse.id));
+    let readyOrders = candidateOrders.map(order => {
+      if (!replacementOrderIds.has(order.id)) return order;
+      return {
+        ...order, status: OrderStatus.CONFIRMED,
+        items: order.items.map(item => ({
+          ...item,
+          packages: item.packages.map(pkg => pkg.status === PackageStatus.ALLOCATED
+            ? { ...pkg, status: PackageStatus.READY }
+            : pkg),
+        })),
+      };
+    }).filter(order => {
+      if (!this.isOrderEligibleForAutomaticOptimization(order)) return false;
+      if (!rollingDispatch) return true;
+      const pickup = order.stops.find(stop => stop.type === StopType.PICKUP);
+      const delivery = order.stops.find(stop => stop.type === StopType.DELIVERY);
+      const isWarehouse = (stop: typeof pickup) => !!stop &&
+        ((stop.locationId !== null && warehouseIds.has(stop.locationId)) ||
+          (!stop.locationId && !!findMatchingWarehouseLocation(stop.latitude, stop.longitude, activeWarehouses)));
+      return isWarehouse(pickup) && isWarehouse(delivery);
+    });
+    if (!rollingDispatch && readyOrders.filter(order => replacementOrderIds.has(order.id)).length !== replacementOrderIds.size) {
+      throw new ConflictException('Đơn của chuyến cần tái tối ưu đã thay đổi. Hãy chạy lại.');
+    }
+    let orders = readyOrders;
+    type RollingPool = { readyOrderCount: number; estimatedOrderCount: number; candidates: Array<{ id: string; version: number }> };
+    const savedRollingJob = rollingDispatch && persistedJobId
+      ? await this.prisma.optimizationJob.findUnique({ where: { id: persistedJobId }, select: { requestSnapshot: true } })
+      : null;
+    const savedSnapshot = savedRollingJob?.requestSnapshot;
+    let rollingPool: RollingPool | undefined;
+    let savedRollingCandidates: unknown[] | undefined;
+    if (savedSnapshot && typeof savedSnapshot === 'object' && !Array.isArray(savedSnapshot) &&
+        savedSnapshot.rollingPool && typeof savedSnapshot.rollingPool === 'object' && !Array.isArray(savedSnapshot.rollingPool)) {
+      const { readyOrderCount, estimatedOrderCount, candidates } = savedSnapshot.rollingPool;
+      if (typeof readyOrderCount !== 'number' || typeof estimatedOrderCount !== 'number' || !Array.isArray(candidates)) {
+        throw new ConflictException('Snapshot ứng viên cuốn chiếu không hợp lệ.');
+      }
+      savedRollingCandidates = candidates;
+      rollingPool = { readyOrderCount, estimatedOrderCount, candidates: [] };
+    }
 
     if (!branch)
       throw new NotFoundException('Không tìm thấy chi nhánh đang hoạt động');
+    if (activeSuffixes.plans.length && (!vehicles.length || !drivers.length || !orders.length)) return activeOnly();
     if (vehicles.length === 0)
       throw new BadRequestException(
         'Không có xe khả dụng đã được gán kho đỗ trong chi nhánh',
@@ -1991,7 +2092,7 @@ export class TripsService {
     if (drivers.length === 0)
       throw new BadRequestException('Không có tài xế khả dụng trong chi nhánh');
     if (orders.length === 0)
-      throw new BadRequestException('Không có đơn CONFIRMED để tối ưu');
+      throw new BadRequestException(rollingDispatch ? 'Không có đơn chuyển giữa hai kho đã sẵn sàng.' : 'Không có đơn CONFIRMED để tối ưu');
 
     const effectiveSettings =
       typeof this.settingsService?.resolveEffectiveSettings === 'function'
@@ -2012,7 +2113,9 @@ export class TripsService {
       searchBudgetSeconds ?? effectiveSettings?.optimization.defaultSearchBudgetSeconds;
     const effectiveMaxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 120;
     const earlyStopPatience = effectiveSettings?.optimization.earlyStopPatience ?? 0;
-    const totalItemCount = orders.reduce(
+    // Use a bounded estimate for departure preparation; cap the solver budget again once sized.
+    const planningOrders = rollingDispatch ? orders.slice(0, MAX_ROLLING_CANDIDATES) : orders;
+    const totalItemCount = planningOrders.reduce(
       (sum, order) =>
         sum +
         order.items.reduce(
@@ -2022,7 +2125,7 @@ export class TripsService {
       0,
     );
     const budgetPlan = resolveAutomaticOptimizationBudget({
-      orderCount: orders.length,
+      orderCount: planningOrders.length,
       itemCount: totalItemCount,
       physicalVehicleCount: Math.max(1, Math.min(candidateVehicles.length, drivers.length)),
       virtualVehicleCount: candidateVehicles.length * INITIAL_PLANNING_DAYS,
@@ -2133,6 +2236,44 @@ export class TripsService {
         );
       }
     }
+
+    if (rollingDispatch && replacementTrips.length) {
+      const [first] = buildServiceDayWindows(
+        planningEpoch, branch.timezone, effectiveWorkStartTime, effectiveWorkEndTime, 1,
+        { scheduleMode, effectiveStartTime, allowStartAfterWorkEnd: allowOvernightCustomStart },
+      );
+      const eligibleOrders = new Set(readyOrders.map(order => order.id));
+      const initiallyAssigned = new Set(replacementOrderIds);
+      replacementTrips = retainCompleteTripReplacements(replacementTrips, trip =>
+        trip.plannedStartTime >= first.startsAt && trip.plannedStartTime < first.endsAt &&
+        trip.allocations.every(allocation => eligibleOrders.has(allocation.orderItem.orderId)),
+      );
+      replacementOrderIds.clear();
+      for (const trip of replacementTrips) {
+        for (const allocation of trip.allocations) replacementOrderIds.add(allocation.orderItem.orderId);
+      }
+      readyOrders = readyOrders.filter(order => !initiallyAssigned.has(order.id) || replacementOrderIds.has(order.id));
+      orders = readyOrders;
+    }
+    const replacementTripIds = replacementTrips.map(trip => trip.id);
+    if (rollingPool && savedRollingCandidates && savedSnapshot && typeof savedSnapshot === 'object' && !Array.isArray(savedSnapshot)) {
+      const savedTrips = savedSnapshot.replacementTrips ?? [];
+      const versions = new Map(replacementTrips.map(({ id, version }) => [id, version]));
+      if (!Array.isArray(savedTrips) || savedTrips.length !== versions.size || savedTrips.some(trip =>
+        !trip || typeof trip !== 'object' || Array.isArray(trip) ||
+        typeof trip.id !== 'string' || !versions.has(trip.id) || versions.get(trip.id) !== trip.version)) {
+        throw new ConflictException('Lịch cần tái tối ưu đã thay đổi. Hãy chạy đợt mới.');
+      }
+      const byId = new Map(readyOrders.map(order => [order.id, order]));
+      orders = savedRollingCandidates.map(row => {
+        const entry = row && typeof row === 'object' && !Array.isArray(row) && 'id' in row && 'version' in row ? row : null;
+        const order = typeof entry?.id === 'string' ? byId.get(entry.id) : undefined;
+        if (!order || order.version !== entry?.version) throw new ConflictException('Danh sách ứng viên đã thay đổi. Hãy chạy đợt mới.');
+        return order;
+      });
+      rollingPool.candidates = orders.map(({ id, version }) => ({ id, version }));
+    }
+    if (!orders.length) throw new ConflictException('Ca đã chọn không có đơn chuyển kho đủ điều kiện.');
 
     const weekStart = startOfWeekInTimeZone(planningEpoch, branch.timezone);
     const historyCutoff = replanDuringShift ? now : effectiveStartTime ?? planningEpoch;
@@ -2252,6 +2393,7 @@ export class TripsService {
     } });
     const existingReservations = await this.prisma.resourceReservation.findMany({ where: {
       status: { in: [ReservationStatus.HELD, ReservationStatus.ACTIVE, ReservationStatus.COMMITTED] },
+      ...(reoptimizeRemaining ? { tripId: { notIn: replacementTripIds } } : {}),
       OR: [{ vehicle: { homeBranchId: branchScope } }, { driver: { homeBranchId: branchScope } }],
     } });
     const heldResources = [
@@ -2277,7 +2419,7 @@ export class TripsService {
     const demoStacking = effectiveSettings
       ? toResolvedStackingPolicy(effectiveSettings.stacking)
       : readDemoStackingPolicy(process.env);
-    const latestChangeRequests = (!deliveryBatchId || replanWithFleet) && orders.length > 0 && this.prisma.deliveryAppointment?.findMany
+    const latestChangeRequests = !rollingDispatch && (!deliveryBatchId || replanWithFleet) && orders.length > 0 && this.prisma.deliveryAppointment?.findMany
       ? await this.prisma.deliveryAppointment.findMany({
           where: {
             orderId: { in: orders.map((order) => order.id) },
@@ -2333,7 +2475,8 @@ export class TripsService {
         branch.timezone,
         activeWarehouses,
       );
-      const driverSlots = serviceDays.flatMap(day => {
+      const departureDays = rollingDispatch ? serviceDays.slice(0, 1) : serviceDays;
+      const driverSlots = departureDays.flatMap(day => {
         const slotWeek = startOfWeekInTimeZone(day.startsAt, branch.timezone);
         const calendarWeekIndex = Math.round((slotWeek.getTime() - weekStart.getTime()) / (7 * 86_400_000));
         return baseDrivers.flatMap(driver => {
@@ -2358,7 +2501,7 @@ export class TripsService {
         });
       });
       const snapshot = {
-        vehicles: serviceDays.flatMap(day => {
+        vehicles: departureDays.flatMap(day => {
           const dayDriverSlots = driverSlots.filter(
             slot => slot.service_day_index === day.serviceDayIndex,
           );
@@ -2396,7 +2539,7 @@ export class TripsService {
         calendar_work_minutes_by_day: Object.fromEntries(serviceDays.map(day => [
           day.serviceDayIndex, Math.max(0, (day.endSec - day.startSec) / 60),
         ])),
-        orders: demoStacking ? optimizerOrders : splitOversizedOrdersAcrossFleet(optimizerOrders, baseVehicles),
+        orders: optimizerOrders,
         policy: {
           fuel_price_per_liter_vnd:
             effectiveSettings?.costPenalty.fuelPricePerLiter ?? Number(branch.fuelPricePerLiter),
@@ -2437,6 +2580,53 @@ export class TripsService {
           : {}),
       };
       if (!snapshot.vehicles.length || !snapshot.drivers.length) return null;
+      if (rollingDispatch) {
+        const firstDayEnd = departureDays[0].endSec;
+        if (!rollingPool) {
+          const sizing = sizeRollingDispatch(optimizerOrders, snapshot.vehicles.map(vehicle => ({
+            ...vehicle, available_end_sec: Math.min(vehicle.available_end_sec, firstDayEnd),
+          })), snapshot.drivers, replacementOrderIds);
+          const selected = new Set(sizing.orderIds);
+          if ([...replacementOrderIds].some(id => !selected.has(id))) {
+            throw new ConflictException('Ca hoặc giới hạn dữ liệu không đủ để xếp lại toàn bộ đơn đã có lịch. Lịch hiện hành vẫn có hiệu lực.');
+          }
+          orders = orders.filter(order => selected.has(order.id));
+          if (!orders.length) {
+            throw new ConflictException(sizing.estimatedOrderCount === 0
+              ? 'Ca đã chọn không có cặp xe và tài xế tương thích còn giờ làm việc.'
+              : 'Đơn đầu vượt giới hạn dữ liệu của một đợt cuốn chiếu. Hãy kiểm tra số kiện và điểm đường.');
+          }
+          rollingPool = {
+            readyOrderCount: readyOrders.length,
+            estimatedOrderCount: sizing.estimatedOrderCount,
+            candidates: orders.map(({ id, version }) => ({ id, version })),
+          };
+          if (persistedJobId) {
+            await this.prisma.optimizationJob.update({ where: { id: persistedJobId }, data: {
+              requestSnapshot: {
+                rollingPool,
+                planningEpochIso: planningEpoch.toISOString(),
+                replacementTrips: replacementTrips.map(({ id, version }) => ({ id, version })),
+              },
+            } });
+          }
+        }
+        const selection = new Set(orders.map(order => order.id));
+        snapshot.orders = snapshot.orders.filter(order => selection.has(order.source_order_id ?? order.id))
+          .map(order => ({ ...order, pickup_window_end_sec: Math.min(order.pickup_window_end_sec, firstDayEnd) }));
+      }
+      if (!demoStacking) snapshot.orders = splitOversizedOrdersAcrossFleet(snapshot.orders, baseVehicles);
+      if (rollingDispatch) {
+        snapshot.search_time_seconds = resolveAutomaticOptimizationBudget({
+          orderCount: orders.length,
+          itemCount: snapshot.orders.reduce((sum, order) => sum + order.items.length, 0),
+          physicalVehicleCount: Math.min(snapshot.vehicles.length, snapshot.drivers.length),
+          virtualVehicleCount: snapshot.vehicles.length,
+          maxTimeSeconds: effectiveMaxTimeSeconds,
+          requestedSearchBudgetSeconds: resolvedSearchBudget,
+          earlyStopPatience,
+        }).searchTimeSeconds;
+      }
       const vehicleCount = snapshot.vehicles.length;
       const orderCount = orders.length;
       const routingProvider = this.mapboxService.routingSource?.provider;
@@ -2528,6 +2718,10 @@ export class TripsService {
         orders: snapshot.orders,
         policy: snapshot.policy,
         demo_stacking: demoStacking,
+        ...(rollingDispatch ? { rolling_next_dispatch_sec: serviceDays[1].startSec } : {}),
+        ...(rollingDispatch && replacementOrderIds.size
+          ? { rolling_required_order_ids: [...replacementOrderIds] }
+          : {}),
         max_time_seconds: snapshot.max_time_seconds,
         ...(snapshot.early_stop_patience !== undefined ? { early_stop_patience: snapshot.early_stop_patience } : {}),
         ...(snapshot.hybrid_seed_count !== undefined ? { hybrid_seed_count: snapshot.hybrid_seed_count } : {}),
@@ -2541,6 +2735,10 @@ export class TripsService {
 
       if (persistedJobId) {
         const requestSnapshot = {
+          ...(reoptimizeRemaining ? {
+            replacementTrips: replacementTrips.map(({ id, version }) => ({ id, version })),
+          } : {}),
+          ...(rollingPool ? { rollingPool } : {}),
           ...(deliveryBatchId ? { deliveryBatchId, confirmedAppointments: confirmations.map(row => ({ id: row.id, version: row.version, orderId: row.orderId, windowStart: row.windowStart.toISOString(), windowEnd: row.windowEnd.toISOString() })) } : {}),
           branchId,
           ...(companyWide ? { companyWide: true } : {}),
@@ -2611,9 +2809,7 @@ export class TripsService {
           data: {
             policyVersion: effectiveSettings?.policyVersion ?? null,
             requestSnapshot: requestSnapshot as unknown as Prisma.InputJsonValue,
-            requestHash: createHash('sha256')
-              .update(JSON.stringify(requestSnapshot))
-              .digest('hex'),
+            ...(!rollingDispatch ? { requestHash: createHash('sha256').update(JSON.stringify(requestSnapshot)).digest('hex') } : {}),
           },
         });
       }
@@ -2643,7 +2839,7 @@ export class TripsService {
             ...(signal ? { signal } : {}),
           },
         );
-        assertFleetOptimizationBatchResult(response.data);
+        assertFleetOptimizationBatchResult(response.data, rollingDispatch);
         if (!response.data.candidates.length) {
           return { timedOut: response.data.no_plan_status === 'TIMEOUT' } as const;
         }
@@ -2660,7 +2856,7 @@ export class TripsService {
         if (error.response?.status === 422 && Array.isArray(detail) &&
           detail.some(issue => issue?.type === 'extra_forbidden' &&
             Array.isArray(issue.loc) &&
-            ['crew_branch_id', 'matrix_node_indexes'].includes(issue.loc.at(-1)))) {
+            ['crew_branch_id', 'matrix_node_indexes', 'rolling_next_dispatch_sec', 'rolling_required_order_ids'].includes(issue.loc.at(-1)))) {
           throw new OptimizerCompatibilityException();
         }
         const detailMsg = Array.isArray(detail)
@@ -2695,12 +2891,21 @@ export class TripsService {
       .reduce((latest, date) => Math.max(latest, date?.getTime() ?? 0), planningEpoch.getTime());
     let dayCount = Math.max(INITIAL_PLANNING_DAYS, Math.ceil((latestAppointment - planningEpoch.getTime()) / 86_400_000) + 1);
     let attempt = await runHorizon(dayCount, effectiveMaxTimeSeconds);
+    if (rollingDispatch && (!attempt || 'timedOut' in attempt)) {
+      if (activeSuffixes.plans.length) return activeOnly(['Chưa tìm được phương án giao đủ cho các đơn chuyển kho trong ca đã chọn.']);
+      if (attempt?.timedOut) throw new GatewayTimeoutException('Hết thời gian kiểm chứng phương án trong ca đã chọn.');
+      if (replacementOrderIds.size) {
+        throw new ConflictException('Chưa tìm được lịch đủ đơn đã có lịch trong ca đã chọn. Lịch hiện hành vẫn có hiệu lực.');
+      }
+      throw new ConflictException('Chưa tìm được lịch khả thi cho các đơn chuyển kho trong ca đã chọn.');
+    }
     let retriedTimedOutHorizon = false;
     while (!attempt || 'timedOut' in attempt) {
       const remainingSeconds = Math.floor(((searchDeadline ?? preparationDeadline) - Date.now()) / 1000);
       const timedOutCompanyBatch = companyWide && orders.length >= 50 && attempt?.timedOut === true;
       if (remainingSeconds < 2 ||
           (timedOutCompanyBatch && (retriedTimedOutHorizon || !budgetPlan.canRetryOnRemainingBudget))) {
+        if (activeSuffixes.plans.length) return activeOnly(['Chưa tìm được phương án giao đủ cho các đơn chờ trong thời gian tìm kiếm.']);
         throw new GatewayTimeoutException('Chưa tìm được lịch giao đủ toàn bộ đơn và kiện trong thời gian tìm kiếm.');
       }
       // A timeout gives no evidence that more shifts would help. Reuse the
@@ -2777,12 +2982,26 @@ export class TripsService {
     };
     const candidates: StoredOptimizationCandidate[] = [];
     for (const candidate of rankedResults) {
-      const { result } = candidate;
-      const pendingPickup = new Map(orders.flatMap(order => order.items.flatMap(item =>
-        item.packages.map(pkg => [pkg.id, order.id] as const))));
+      const result = { ...candidate.result };
+      const deferred = new Set(result.unassigned_orders.map(order => order.order_id));
+      const scheduledOrders = rollingPool ? orders.filter(order => !deferred.has(order.id)) : orders;
+      const scheduledIds = new Set(scheduledOrders.map(order => order.id));
+      if ([...replacementOrderIds].some(id => !scheduledIds.has(id))) {
+        throw new ServiceUnavailableException('Optimizer chưa bố trí đủ đơn của các chuyến cần thay.');
+      }
+      if (rollingPool && (deferred.size !== result.unassigned_orders.length ||
+          scheduledOrders.length + deferred.size !== orders.length || !scheduledOrders.length)) {
+        throw new ServiceUnavailableException('Optimizer trả danh sách đơn chờ không khớp với tập ứng viên.');
+      }
+      const pendingPickup = new Map(scheduledOrders.flatMap(order => order.items.flatMap(item =>
+        item.packages.filter(pkg => !rollingPool || pkg.status === PackageStatus.READY)
+          .map(pkg => [pkg.id, order.id] as const))));
       const pendingDelivery = new Map(pendingPickup);
       for (const route of result.routes) {
         for (const stop of route.stops) {
+          if (rollingPool && (!scheduledIds.has(stop.order_id) || route.service_day_index !== 0)) {
+            throw new ServiceUnavailableException('Optimizer trả đơn hoặc ca nằm ngoài phương án chuyển kho.');
+          }
           const pickup = stop.stop_type === 'PICKUP';
           const pending = pickup ? pendingPickup : pendingDelivery;
           for (const id of pickup ? stop.items_loaded : stop.items_unloaded) {
@@ -2792,6 +3011,27 @@ export class TripsService {
         }
       }
       if (pendingPickup.size || pendingDelivery.size) throw new ServiceUnavailableException('Optimizer trả phương án chưa đủ kiện.');
+      if (rollingPool) {
+        result.rolling_dispatch = {
+          readyOrderCount: rollingPool.readyOrderCount,
+          estimatedOrderCount: rollingPool.estimatedOrderCount,
+          candidateOrderCount: orders.length,
+          scheduledOrderCount: scheduledOrders.length,
+          deferredOrders: result.unassigned_orders,
+          outsideCandidateCount: rollingPool.readyOrderCount - orders.length,
+          deferredLatePenaltyEstimateVnd: result.deferred_late_penalty_estimate_vnd ?? 0,
+        };
+        result.status = 'SUCCESS';
+        result.unassigned_orders = [];
+      }
+      if (replacementTrips.length) {
+        result.remaining_replan = {
+          replacedTripCount: replacementTrips.length,
+          replannedOrderCount: replacementOrderIds.size,
+          newOrderCount: scheduledOrders.length - replacementOrderIds.size,
+          previousDistanceKm: replacementTrips.reduce((total, trip) => total + trip.totalDistanceKm, 0),
+        };
+      }
       await Promise.all(
         result.routes.map(async (route) => {
           const vehicle = snapshot.vehicles.find(
@@ -2833,11 +3073,14 @@ export class TripsService {
       const proposal: OptimizationProposal = {
         branchId,
         ...(companyWide ? { companyWide: true } : {}),
+        ...(replacementTrips.length ? {
+          replacementTrips: replacementTrips.map(({ id, version }) => ({ id, version })),
+        } : {}),
         planningEpochIso: planningEpoch.toISOString(),
         scheduleMode: scheduleMode ?? (replanWithFleet && deliveryBatch ? AutomaticDispatchScheduleMode.NEXT_DAY : undefined),
         expiresAt,
         resources: {
-          orders: orders.map((order) => ({
+          orders: scheduledOrders.map((order) => ({
             id: order.id,
             version: order.version,
           })),
@@ -2851,7 +3094,8 @@ export class TripsService {
             updatedAt: driver.updatedAt.toISOString(),
           })),
         },
-        result: JSON.parse(JSON.stringify(result)),
+        ...activeProposalFields,
+        result: JSON.parse(JSON.stringify({ ...result, ...activeResultFields })),
       };
       candidates.push({
         proposal,
@@ -2948,6 +3192,9 @@ export class TripsService {
       );
     }
     const proposal = dto.proposal;
+    if ((proposal.replacementTrips?.length || proposal.activeTripSuffixes?.length) && !sourceJobId) {
+      throw new BadRequestException('Hãy áp dụng phương án tái tối ưu từ job đã lưu.');
+    }
     const companyWide = proposal.companyWide === true;
     if (companyWide) {
       assertCompanyPermission(user, 'trips.plan');
@@ -2980,7 +3227,7 @@ export class TripsService {
         `Không thể áp dụng kết quả ở trạng thái [${proposal.result.status}]`,
       );
     }
-    if (proposal.result.routes.length === 0) {
+    if (!proposal.result.routes.length && !proposal.activeTripSuffixes?.length) {
       throw new BadRequestException(
         'Kết quả tối ưu không có tuyến nào để áp dụng',
       );
@@ -3003,12 +3250,12 @@ export class TripsService {
           .filter(Boolean) as string[],
       ),
     );
-    if (
+    if (proposal.result.routes.length && (
       orderIds.length === 0 ||
       driverIds.length === 0 ||
       vehicleIds.length === 0 ||
       proposal.result.routes.some((route) => !route.driver_id)
-    ) {
+    )) {
       throw new BadRequestException(
         'Mỗi tuyến phải có xe, tài xế và ít nhất một đơn hàng',
       );
@@ -3069,7 +3316,33 @@ export class TripsService {
             throw new ConflictException('Phương án phải giao đủ và chỉ gồm các đơn đã xác nhận của đợt này');
           }
         }
-        await this.acquireApplicationLocks(tx, vehicleIds, driverIds, orderIds, deliveryBatch?.id);
+        if (proposal.replacementTrips?.length) {
+          const replacementScope = companyWide
+            ? { in: (await tx.branch.findMany({ where: { active: true }, select: { id: true } })).map(branch => branch.id) }
+            : branchId;
+          await this.releaseReplacedTripPlans(
+            tx, proposal, replacementScope, orderIds, vehicleIds, driverIds, user, sourceJobId,
+          );
+        } else {
+          await this.acquireApplicationLocks(tx, vehicleIds, driverIds, orderIds, deliveryBatch?.id);
+        }
+        let pendingActiveTripCount = 0;
+        let skippedActiveTripCount = 0;
+        if (sourceJobId && proposal.activeTripSuffixes?.length) {
+          const activeScope = companyWide
+            ? { in: (await tx.branch.findMany({ where: { active: true }, select: { id: true } })).map(branch => branch.id) }
+            : branchId;
+          for (const plan of proposal.activeTripSuffixes ?? []) {
+            if (await approveActiveTripSuffix(tx, plan, activeScope, user, sourceJobId)) {
+              pendingActiveTripCount++;
+            } else {
+              skippedActiveTripCount++;
+            }
+          }
+          if (!pendingActiveTripCount && !proposal.result.routes.length) {
+            throw new ConflictException('Điểm đang phục vụ đã thay đổi. Hãy chạy tối ưu lại.');
+          }
+        }
         await this.assertConfirmedDeliveryVisits(
           tx,
           proposal.result.routes.flatMap(route =>
@@ -3080,7 +3353,9 @@ export class TripsService {
           ),
           deliveryBatch?.id,
         );
-        await tx.$queryRaw(Prisma.sql`SELECT id FROM orders WHERE id IN (${Prisma.join(orderIds)}) ORDER BY id FOR UPDATE`);
+        if (orderIds.length) {
+          await tx.$queryRaw(Prisma.sql`SELECT id FROM orders WHERE id IN (${Prisma.join(orderIds)}) ORDER BY id FOR UPDATE`);
+        }
         for (const route of proposal.result.routes) {
           await this.access.tripInputs(user, branchId, {
             vehicleId: route.vehicle_id,
@@ -3325,15 +3600,106 @@ export class TripsService {
             );
           }
         }
-        return createdTrips;
+        return { trips: createdTrips, pendingActiveTripCount, skippedActiveTripCount };
       },
       { maxWait: 5000, timeout: 20000 },
     );
 
     return {
       appliedAt: new Date().toISOString(),
-      trips: applied,
+      trips: applied.trips,
+      ...(applied.pendingActiveTripCount ? { pendingActiveTripCount: applied.pendingActiveTripCount } : {}),
+      ...(applied.skippedActiveTripCount ? { skippedActiveTripCount: applied.skippedActiveTripCount } : {}),
     };
+  }
+
+  private async releaseReplacedTripPlans(
+    tx: Prisma.TransactionClient,
+    proposal: OptimizationProposal,
+    scope: string | { in: string[] },
+    scheduledOrderIds: string[],
+    vehicleIds: string[],
+    driverIds: string[],
+    user: Principal,
+    sourceJobId?: string,
+  ) {
+    const refs = proposal.replacementTrips ?? [];
+    const refsById = new Map(refs.map(trip => [trip.id, trip.version]));
+    const tripIds = [...refsById.keys()];
+    const initial = await findReplaceableTripPlans(tx, scope, new Date(), tripIds);
+    await this.acquireApplicationLocks(
+      tx,
+      [...new Set([...vehicleIds, ...initial.map(trip => trip.vehicleId)])],
+      [...new Set([...driverIds, ...initial.flatMap(trip => trip.assignments.map(assignment => assignment.driverId))])],
+      scheduledOrderIds,
+    );
+    await tx.$queryRaw(Prisma.sql`SELECT id FROM trips WHERE id IN (${Prisma.join(tripIds)}) ORDER BY id FOR UPDATE`);
+    const trips = await findReplaceableTripPlans(tx, scope, new Date(), tripIds);
+    if (initial.length !== refs.length || trips.length !== refs.length ||
+        trips.some(trip => refsById.get(trip.id) !== trip.version ||
+          initial.find(row => row.id === trip.id)?.version !== trip.version)) {
+      throw new ConflictException('Một chuyến đã đổi phiên bản, đến giờ chạy hoặc đã phát hành. Hãy tái tối ưu lại.');
+    }
+    const newlyCommitted = await tx.trip.findFirst({
+      where: {
+        status: { in: [TripStatus.DISPATCHED, TripStatus.IN_PROGRESS] },
+        OR: [
+          { vehicleId: { in: vehicleIds } },
+          { assignments: { some: { driverId: { in: driverIds } } } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (newlyCommitted) {
+      throw new ConflictException('Xe hoặc tài xế đã có chuyến phát hành. Hãy tái tối ưu lại.');
+    }
+    const scheduled = new Set(scheduledOrderIds);
+    const allocations = trips.flatMap(trip => trip.allocations);
+    const orderIds = [...new Set(allocations.map(allocation => allocation.orderItem.orderId))];
+    if (orderIds.some(id => !scheduled.has(id))) {
+      throw new ConflictException('Phương án phải bố trí lại đủ đơn của các chuyến được thay thế.');
+    }
+    const packageIds = allocations.flatMap(allocation => allocation.packageId ? [allocation.packageId] : []);
+    if (packageIds.length !== allocations.length || new Set(packageIds).size !== packageIds.length) {
+      throw new ConflictException('Kiện của chuyến cần tái tối ưu chưa được đối soát.');
+    }
+    for (const trip of trips) {
+      if (!trip.managingBranchId) throw new ConflictException('Chuyến thiếu chi nhánh quản lý.');
+      for (const assignment of trip.assignments) {
+        await this.access.tripInputs(user, trip.managingBranchId, {
+          vehicleId: trip.vehicleId, driverId: assignment.driverId,
+          orderIds: [...new Set(trip.allocations.map(allocation => allocation.orderItem.orderId))],
+        }, tx, proposal.companyWide);
+      }
+      const changed = await tx.trip.updateMany({
+        where: { id: trip.id, version: trip.version, status: { in: [TripStatus.DRAFT, TripStatus.PLANNED] } },
+        data: { status: TripStatus.CANCELLED, version: { increment: 1 } },
+      });
+      if (changed.count !== 1) throw new ConflictException('Chuyến đã thay đổi trong lúc tái tối ưu.');
+      await this.outbox.enqueue({
+        aggregateType: 'Trip', aggregateId: trip.id, aggregateVersion: trip.version + 1,
+        eventType: 'TRIP_PLAN_UPDATED', payload: { tripId: trip.id, optimizationJobId: sourceJobId ?? null },
+      }, tx);
+    }
+    await tx.resourceReservation.updateMany({
+      where: { tripId: { in: tripIds }, status: ReservationStatus.HELD },
+      data: { status: ReservationStatus.RELEASED },
+    });
+    const released = await tx.allocation.updateMany({
+      where: { id: { in: allocations.map(allocation => allocation.id) }, releasedAt: null },
+      data: { status: 'RELEASED', releasedAt: new Date() },
+    });
+    const resetPackages = await tx.package.updateMany({
+      where: { id: { in: packageIds }, status: PackageStatus.ALLOCATED },
+      data: { status: PackageStatus.READY },
+    });
+    const resetOrders = await tx.order.updateMany({
+      where: { id: { in: orderIds }, status: OrderStatus.ASSIGNED },
+      data: { status: OrderStatus.CONFIRMED },
+    });
+    if (released.count !== allocations.length || resetPackages.count !== packageIds.length || resetOrders.count !== orderIds.length) {
+      throw new ConflictException('Đơn hoặc kiện đã thay đổi trong lúc tái tối ưu.');
+    }
   }
 
   private serviceSchedule(stops: DispatchStopWithItems[], durations: number[][], start: Date, end: Date) {
@@ -4730,6 +5096,11 @@ export class TripsService {
       }
 
       const allocIds = targetAllocs.map((a) => a.id);
+      const active = await findActiveTripStop(tx, tripId);
+      const lockedStop = active ? trip.stops.find(stop => stop.id === active.id) : undefined;
+      if (lockedStop?.tasks.some(task => task.allocationId && allocIds.includes(task.allocationId))) {
+        throw new ConflictException('Không thể tách đơn khỏi điểm tài xế đang đi tới hoặc đang phục vụ');
+      }
       const packageIds = targetAllocs
         .map((a) => a.packageId)
         .filter((pid): pid is string => Boolean(pid));
@@ -5034,6 +5405,29 @@ export class TripsService {
     });
   }
 
+  async requestDriverScheduleDemo(path = '', body?: Record<string, unknown>, params?: Record<string, string>) {
+    const url = `${this.optimizerUrl}/demo/driver-schedule${path}`;
+    try {
+      const response = body ? await axios.post(url, body, { timeout: 25_000 })
+        : await axios.get(url, { params, timeout: 25_000 });
+      return response.data;
+    } catch (error) {
+      if (axios.isAxiosError(error)) {
+        const status = error.response?.status;
+        if (status === 404) throw new NotFoundException('Lượt tối ưu demo không còn. Bạn có thể bắt đầu lại.');
+        if (status === 409) {
+          const detail: unknown = error.response?.data?.detail;
+          throw new ConflictException(typeof detail === 'string' ? detail : 'Chưa tìm được lịch giao đủ cho bộ đơn mẫu này.');
+        }
+        if (status === 429) throw new ServiceUnavailableException('Bộ tối ưu demo đang bận. Hãy thử lại.');
+        if (status === 504 || error.code === 'ECONNABORTED') {
+          throw new GatewayTimeoutException('Hết thời gian tính lịch demo. Hãy thử lại.');
+        }
+      }
+      throw new ServiceUnavailableException('Chưa kết nối được bộ tối ưu lịch demo.');
+    }
+  }
+
   async getDemoCases() {
     try {
       const res = await axios.get(`${this.optimizerUrl}/demo/cases`, { timeout: 10000 });
@@ -5261,6 +5655,7 @@ export class TripsService {
           selectedCostVnd: comparison.selected_cost_vnd,
           handoffCount: comparison.handoff_count,
           transferredPackageCount: comparison.transferred_package_count,
+          ...(comparison.schedule ? { schedule: comparison.schedule } : {}),
         } } : {}),
       };
     } catch (err: any) {

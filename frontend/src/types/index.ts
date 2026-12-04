@@ -534,6 +534,25 @@ export interface PlanningObjectiveBreakdownUI {
 }
 
 export interface FleetOptimizationResultUI {
+  active_trip_suffixes?: {
+    plans: Array<{ tripNumber: string; anchorAddress: string; deliveryStopCount: number; savedDistanceKm: number }>;
+    unavailableCount: number;
+  };
+  remaining_replan?: {
+    replacedTripCount: number;
+    replannedOrderCount: number;
+    newOrderCount: number;
+    previousDistanceKm: number;
+  };
+  rolling_dispatch?: {
+    readyOrderCount: number;
+    estimatedOrderCount: number;
+    candidateOrderCount: number;
+    scheduledOrderCount: number;
+    deferredOrders: FleetOptimizationResultUI['unassigned_orders'];
+    outsideCandidateCount: number;
+    deferredLatePenaltyEstimateVnd: number;
+  };
   job_id: string;
   status: 'SUCCESS' | 'PARTIAL' | 'INFEASIBLE' | 'TIMEOUT' | 'ERROR';
   routes: OptimizedRouteUI[];
@@ -554,6 +573,8 @@ export interface FleetOptimizationResultUI {
 export type AutomaticDispatchScheduleModeUI = 'CURRENT_TIME' | 'NEXT_DAY';
 
 export interface RunAutomaticOptimizationPayloadUI {
+  rollingDispatch?: boolean;
+  reoptimizeRemaining?: boolean;
   companyWide?: boolean;
   idempotencyKey: string;
   branchId?: string;
@@ -614,11 +635,28 @@ export interface OptimizationJobProgressUI {
   };
 }
 
+export interface DemoTransferHandoffUI {
+  order_id: string;
+  package_ids: string[];
+  warehouse_id: string;
+  inbound_allocation_id: string;
+  outbound_allocation_id: string;
+  received_sec: number;
+  ready_sec: number;
+  outbound_pickup_sec: number;
+}
+
+export interface DemoTransferScheduleUI {
+  plan: FleetOptimizationResultUI;
+  handoffs: DemoTransferHandoffUI[];
+}
+
 export interface DemoTransferComparisonUI {
   directCostVnd: number;
   selectedCostVnd: number;
   handoffCount: number;
   transferredPackageCount: number;
+  schedule?: DemoTransferScheduleUI;
 }
 
 export interface AutomaticOptimizationResponseUI {
@@ -669,6 +707,7 @@ export interface OptimizationCandidateSummaryUI {
   totalDurationMinutes: number;
   routeCount: number;
   unassignedOrderCount: number;
+  deferredOrderCount?: number;
   extraOrderTrips?: number;
   splitOrderCount?: number;
   maxTripsPerOrder?: number;
@@ -689,6 +728,8 @@ export interface ApplyOptimizationResponseUI {
   jobId: string;
   status: 'APPLIED';
   appliedAt: string;
+  pendingActiveTripCount?: number;
+  skippedActiveTripCount?: number;
   trips: Array<{
     id: string;
     tripNumber: string;

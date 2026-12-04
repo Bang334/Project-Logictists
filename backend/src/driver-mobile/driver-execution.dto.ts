@@ -31,7 +31,7 @@ export class EnhancedFailedDeliveryDto extends FailedDeliveryDto {
   requestedRedeliveryAt?: string;
 }
 
-export class ConfirmTaskDto {
+export class StartStopDto {
   @IsInt()
   @Min(1)
   expectedVersion!: number;
@@ -39,7 +39,9 @@ export class ConfirmTaskDto {
   @IsInt()
   @Min(1)
   expectedTripVersion!: number;
+}
 
+export class ConfirmTaskDto extends StartStopDto {
   @IsOptional()
   @IsDateString()
   occurredAt?: string;

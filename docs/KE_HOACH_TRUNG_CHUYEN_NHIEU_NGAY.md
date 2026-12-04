@@ -79,6 +79,8 @@ Cả hai lượt dùng cùng snapshot 267 đơn, 1.993 kiện và ma trận Valh
 
 Mỗi lượt nhận một lần bàn giao, giữ nguyên số chuyến, kỳ kế hoạch 5 ngày và điểm phạt trễ vận hành của lịch tương ứng. Lượt 1 giảm 700.000 đồng phụ cấp nghỉ đêm. Phụ cấp ở lượt 2 giữ nguyên. Chênh lệch giữa hai lịch gốc phát sinh khi chạy lại bộ giải tiêu chuẩn, trước khi thử trung chuyển. 57 trong 128 lượt thử chạm giới hạn tìm bố trí 3D. Đây là nhóm chưa xác định được khả thi trong thời gian cấp cho mỗi tuyến.
 
+Trong Điều phối tự động, chạy demo **Trung chuyển nhiều ngày** rồi mở **Lịch giao theo đơn**. Chế độ **Demo có trung chuyển** dùng lịch sau bước thử, gồm cả các đơn giao thẳng. Tìm theo mã đơn hoặc lọc theo cách giao để xem giờ dự kiến, xe và tài xế từng chặng. Bước giao vào kho và bước xe sau nhận được đánh dấu trong **Tổng quan lịch tài xế**. Hai chế độ xem lịch dùng chung lựa chọn phương án. Lịch trung chuyển ở đây dùng để kiểm tra phương án demo.
+
 Chạy sau khi đã chuẩn bị snapshot và danh sách kho theo hợp đồng `TrialWarehouse`. Thêm `--run-control` để tạo lịch đối chứng bằng bộ giải hiện tại. Khi dùng lịch đã lưu, công cụ kiểm tra SHA-256 trước khi chạy.
 
 ```powershell
