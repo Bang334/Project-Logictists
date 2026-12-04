@@ -5408,7 +5408,7 @@ export class TripsService {
   async requestDriverScheduleDemo(path = '', body?: Record<string, unknown>, params?: Record<string, string>) {
     const url = `${this.optimizerUrl}/demo/driver-schedule${path}`;
     try {
-      const response = body ? await axios.post(url, body, { timeout: 25_000 })
+      const response = body ? await axios.post(url, body, { timeout: 90_000 })
         : await axios.get(url, { params, timeout: 25_000 });
       return response.data;
     } catch (error) {

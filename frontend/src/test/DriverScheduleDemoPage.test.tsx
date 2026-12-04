@@ -206,19 +206,28 @@ it('renders multi-day pickup/transit/delivery itinerary without empty days and s
   expect(within(detail).getByText(/Di chuyển đường dài/)).toBeInTheDocument();
   expect(within(detail).getByText('Kho Yên Bái')).toBeInTheDocument();
 
-  // Close Day 1 and run Day 2 -> proposal preview immediately displays 2 comparison parts
+  // Close Day 1 and run Day 2 -> proposal preview shows 1 locked Day-1 block + 2 comparison parts from Day 2 onward
   fireEvent.click(screen.getByRole('button', { name: /Chốt kết quả ngày 1/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Thêm MOI-01' }));
   fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 2/ }));
   expect(await screen.findByRole('button', { name: /Áp dụng lịch ngày 2/ })).toBeInTheDocument();
+  expect(within(detail).getByText('Lịch sử đã chốt (Ngày 1) — cố định')).toBeInTheDocument();
   expect(within(detail).getByText('Phần 1 · Lịch ngày 1')).toBeInTheDocument();
   expect(within(detail).getByText('Phần 2 · Đề xuất ngày 2')).toBeInTheDocument();
 
-  // Apply Day 2 -> both tracks & 2 detail sections remain for multi-day driver comparison
+  // Apply Day 2 -> closed past shows single "Đã chốt" lane, future splits into N1 · Trước / N2 · Sau
   fireEvent.click(screen.getByRole('button', { name: /Áp dụng lịch ngày 2/ }));
   expect(await within(detail).findByText('Phần 2 · Lịch ngày 2')).toBeInTheDocument();
+  expect(within(timeline).getAllByText('Đã chốt').length).toBeGreaterThanOrEqual(1);
   expect(within(timeline).getAllByText('N1 · Trước').length).toBeGreaterThanOrEqual(1);
   expect(within(timeline).getAllByText('N2 · Sau').length).toBeGreaterThanOrEqual(1);
+
+  // Hovering an individual stop block shows ONLY that stop's order details (not other orders)
+  const stopMarkers = timeline.querySelectorAll('.demo-tl-stop-marker');
+  expect(stopMarkers.length).toBeGreaterThan(0);
+  fireEvent.mouseEnter(stopMarkers[0]);
+  expect(await screen.findByText('DH-SHORT-1')).toBeInTheDocument();
+  fireEvent.mouseLeave(stopMarkers[0]);
 
   // Filter to multi-day drivers only
   const filterGroup = screen.getByRole('group', { name: 'Lọc tài xế' });

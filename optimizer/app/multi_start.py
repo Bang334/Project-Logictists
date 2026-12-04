@@ -1172,6 +1172,13 @@ class MultiStartFleetOptimizer:
                     BenchmarkMetric(
                         method_name="Direct Dedicated (Đơn lẻ)",
                         description="Mỗi chuyến chở một đơn. Xe và tài xế có thể chạy nhiều chuyến nối tiếp trong ca.",
+                        total_cost_vnd=0,
+                        total_distance_km=0.0,
+                        total_duration_minutes=0.0,
+                        vehicles_used=0,
+                        fuel_cost_vnd=0,
+                        vehicle_fixed_cost_vnd=0,
+                        driver_cost_vnd=0,
                         is_feasible=False,
                         violations=["TIMEOUT: Không đủ thời gian còn lại để chạy phương án đối chuẩn đơn lẻ."],
                     ),

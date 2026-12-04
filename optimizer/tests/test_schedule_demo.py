@@ -107,20 +107,26 @@ def test_demo_accumulates_days_and_resets_to_the_same_267_orders(tmp_path, monke
         assert all(after[order_id] == count for order_id, count in before.items())
         assert {order['id']: order['package_count'] for order in comparison['orders']} == after
         after_by_id = {shift['id']: shift for shift in comparison['plan']['shifts']}
+        checkpoint = (day - 1) * DAY
         for shift in previous['plan']['shifts']:
-            if shift['start_sec'] < (day - 1) * DAY:
-                assert after_by_id[shift['id']]['deliveries'] == shift['deliveries']
+            if shift['end_sec'] <= checkpoint:
+                assert after_by_id[shift['id']]['stops'] == shift['stops']
                 assert after_by_id[shift['id']]['end_sec'] == shift['end_sec']
+            elif shift['start_sec'] < checkpoint < shift['end_sec']:
+                updated_shift = after_by_id[shift['id']]
+                past_stops = [stop for stop in shift['stops'] if stop['finished_sec'] <= checkpoint]
+                future_stops = [stop for stop in shift['stops'] if stop['finished_sec'] > checkpoint]
+                locked_prefix = past_stops + (future_stops[:1] if future_stops else [])
+                assert updated_shift['stops'][:len(locked_prefix)] == locked_prefix
         assert len({visit['order_id'] for shift in comparison['plan']['shifts'] for visit in shift['deliveries']
                     if visit['order_id'] in expected_additions and visit['at_sec'] >= (day - 1) * DAY + 8 * 3600}) == len(codes)
         assert set(previous['completed_order_ids']) <= set(comparison['completed_order_ids'])
         saved = read_snapshot(UUID(comparison['snapshot_id']), 'demo-test', load_replay())
-        fixed = set(route.route_id for route in previous_routes if route.start_time_sec < (day - 1) * DAY)
         assert saved is not None
-        for updated in (route for route in saved.routes if route not in previous_routes):
-            for earlier in (route for route in previous_routes if route.route_id in fixed):
-                overlaps = updated.start_time_sec < earlier.end_time_sec and earlier.start_time_sec < updated.end_time_sec
-                assert not overlaps or (updated.vehicle_id != earlier.vehicle_id and updated.driver_id != earlier.driver_id)
+        for idx_a, route_a in enumerate(saved.routes):
+            for route_b in saved.routes[idx_a + 1:]:
+                overlaps = route_a.start_time_sec < route_b.end_time_sec and route_b.start_time_sec < route_a.end_time_sec
+                assert not overlaps or (route_a.vehicle_id != route_b.vehicle_id and route_a.driver_id != route_b.driver_id)
         assert advance(client, previous, codes[::-1]).json() == draft
         if day == 2:
             assert any(shift['locked'] and shift['onboard_count'] > 0 for shift in comparison['plan']['shifts'])
@@ -142,3 +148,52 @@ def test_demo_can_advance_without_adding_and_rejects_missing_days(tmp_path, monk
     assert advance(client, {**second, 'day': 3}, []).status_code == 409
     for codes in [['not-a-demo-order'], ['MOI-01', 'MOI-01']]:
         assert advance(client, first, codes).status_code == 422
+
+
+def test_frozen_onboard_3d_rejects_blocking_and_preserves_coordinates():
+    from app.inprogress_evaluator import _build_placed_nodes
+    from app.models import CargoItem, PlacedOnboardItem, VehicleFloor
+    from app.schedule_demo import _validate_suffix_with_frozen_onboard
+
+    # Truck bed: L=400cm, W=200cm, H=200cm, rear door at x=400.
+    vehicle = VehicleFloor(id='v1', plate_number='43C-001', length_cm=400, width_cm=200, height_cm=200, door_width_cm=200, payload_limit_kg=5000)
+    # Cargo A & B already onboard and fixed at x=0..150 and x=150..300 covering full width (W=180cm)
+    item_a = CargoItem(id='pkg-a', order_id='ord-a', length_cm=150, width_cm=180, height_cm=100, weight_kg=400)
+    item_b = CargoItem(id='pkg-b', order_id='ord-b', length_cm=150, width_cm=180, height_cm=100, weight_kg=400)
+    item_d = CargoItem(id='pkg-d', order_id='ord-d', length_cm=90, width_cm=180, height_cm=100, weight_kg=300)
+    items_by_id = {'pkg-a': item_a, 'pkg-b': item_b, 'pkg-d': item_d}
+
+    frozen = _build_placed_nodes([
+        PlacedOnboardItem(item=item_a, x=0.0, y=0.0, z=0.0, placed_length_cm=150.0, placed_width_cm=180.0, placed_height_cm=100.0),
+        PlacedOnboardItem(item=item_b, x=150.0, y=0.0, z=0.0, placed_length_cm=150.0, placed_width_cm=180.0, placed_height_cm=100.0),
+    ])
+
+    # Case 1: Pick up D near the rear door (x=300..390), then try to unload B BEFORE D -> D blocks B! Must REJECT (no shifting!).
+    blocked_ok, _ = _validate_suffix_with_frozen_onboard(
+        vehicle, None, frozen,
+        [
+            ('PICKUP', 'ord-d', ['pkg-d'], []),
+            ('DELIVERY', 'ord-b', [], ['pkg-b']),
+            ('DELIVERY', 'ord-d', [], ['pkg-d']),
+            ('DELIVERY', 'ord-a', [], ['pkg-a']),
+        ],
+        items_by_id,
+    )
+    assert blocked_ok is False
+
+    # Case 2: Pick up D near the rear door (x=300..390), unload D FIRST, then unload B, then A -> VALID and A,B never move!
+    clear_ok, placements = _validate_suffix_with_frozen_onboard(
+        vehicle, None, frozen,
+        [
+            ('PICKUP', 'ord-d', ['pkg-d'], []),
+            ('DELIVERY', 'ord-d', [], ['pkg-d']),
+            ('DELIVERY', 'ord-b', [], ['pkg-b']),
+            ('DELIVERY', 'ord-a', [], ['pkg-a']),
+        ],
+        items_by_id,
+    )
+    assert clear_ok is True
+    by_id_step0 = {p.item_id: p for p in placements[0]}
+    assert (by_id_step0['pkg-a'].x, by_id_step0['pkg-a'].y, by_id_step0['pkg-a'].z) == (0.0, 0.0, 0.0)
+    assert (by_id_step0['pkg-b'].x, by_id_step0['pkg-b'].y, by_id_step0['pkg-b'].z) == (150.0, 0.0, 0.0)
+    assert by_id_step0['pkg-d'].x >= 300.0
