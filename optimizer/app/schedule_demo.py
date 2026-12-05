@@ -132,6 +132,19 @@ class DemoDelivery(StrictContractModel):
     package_count: int
 
 
+class DemoCandidateCost(StrictContractModel):
+    base_fuel_cost_vnd: int
+    load_fuel_surcharge_vnd: int
+    vehicle_fixed_cost_vnd: int
+    driver_fixed_salary_allocation_vnd: int
+    driver_trip_pay_vnd: int
+    toll_cost_vnd: int
+    overnight_allowance_vnd: int
+    cargo_holding_cost_vnd: int
+    late_delivery_penalty_vnd: int
+    weight_balance_penalty_vnd: int
+
+
 class DemoStop(StrictContractModel):
     stop_type: Literal['PICKUP', 'DELIVERY']
     order_id: str
@@ -139,6 +152,8 @@ class DemoStop(StrictContractModel):
     at_sec: int
     finished_sec: int
     package_count: int
+    latitude: float | None = None
+    longitude: float | None = None
 
 
 class DemoShift(StrictContractModel):
@@ -147,6 +162,13 @@ class DemoShift(StrictContractModel):
     start_sec: int
     end_sec: int
     total_driving_sec: int = 0
+    total_distance_meters: int | None = None
+    cost_vnd: int | None = None
+    cost_breakdown: DemoCandidateCost | None = None
+    vehicle_plate: str | None = None
+    depot_name: str | None = None
+    depot_latitude: float | None = None
+    depot_longitude: float | None = None
     stops: list[DemoStop] = Field(default_factory=list)
     deliveries: list[DemoDelivery]
     locked: bool
@@ -2098,31 +2120,125 @@ def replan(replay: Replay, previous: DemoSnapshot, day: int, additions: tuple[De
     return previous.model_copy(update={**updated_snapshot, 'routes': final_routes, 'replan_candidate_count': replan_count})
 
 
-def to_schedule(routes: tuple[ReplayRoute, ...], checkpoint: int) -> DemoSchedulePlan:
+def to_schedule(
+    routes: tuple[ReplayRoute, ...],
+    checkpoint: int,
+    replay: Replay | None = None,
+    additions: tuple[DemoAddition, ...] = (),
+) -> DemoSchedulePlan:
+    order_by_id: dict[str, OrderPair] = {}
+    indexes: dict[str, int] = {}
+    vehicles_by_id: dict[str, tuple[int, FleetVehicle]] = {}
+    drivers_by_slot: dict[tuple[str, int], DriverOption] = {}
+    if replay is not None:
+        base = replay.request
+        catalog = base.orders + added_orders(replay, additions)
+        order_by_id = {order.id: order for order in catalog}
+        index_list = list(range(len(base.orders))) + [replay.template_indexes[item.code] for item in additions]
+        indexes = {o.id: len(base.vehicles) + 2 * i for o, i in zip(catalog, index_list)}
+        vehicles_by_id = {vehicle.id: (i, vehicle) for i, vehicle in enumerate(base.vehicles)}
+        drivers_by_slot = {(d.source_driver_id or d.id, d.service_day_index): d for d in base.drivers}
+        bind_request_grace_context(base)
+
     shifts = []
     for route in routes:
         completed_stops = [stop for stop in route.stops if stop.departure_time_sec <= checkpoint]
         loaded = {package for stop in completed_stops for package in stop.items_loaded}
         loaded.difference_update(package for stop in completed_stops for package in stop.items_unloaded)
-        stops = [
-            DemoStop(
+        stops = []
+        for stop in route.stops:
+            if not (stop.items_loaded or stop.items_unloaded):
+                continue
+            lat: float | None = None
+            lng: float | None = None
+            order = order_by_id.get(stop.order_id)
+            if order is not None:
+                loc = order.pickup_location if stop.stop_type == 'PICKUP' else order.delivery_location
+                lat, lng = loc.latitude, loc.longitude
+            stops.append(DemoStop(
                 stop_type=stop.stop_type,
                 order_id=stop.order_id,
                 location_name=stop.location_name,
                 at_sec=stop.arrival_time_sec,
                 finished_sec=stop.departure_time_sec,
                 package_count=len(stop.items_loaded) if stop.stop_type == 'PICKUP' else len(stop.items_unloaded),
-            )
-            for stop in route.stops
-            if stop.items_loaded or stop.items_unloaded
-        ]
+                latitude=lat,
+                longitude=lng,
+            ))
         deliveries = [DemoDelivery(order_id=stop.order_id, at_sec=stop.arrival_time_sec, finished_sec=stop.departure_time_sec,
                                    package_count=len(stop.items_unloaded)) for stop in route.stops if stop.items_unloaded]
         locked = route.start_time_sec < checkpoint < route.end_time_sec
-        shifts.append(DemoShift(id=f'{route.route_id}-{route.start_time_sec}-{route.driver_id}', driver_id=route.driver_id,
-                                start_sec=route.start_time_sec, end_sec=route.end_time_sec,
-                                total_driving_sec=route.total_driving_sec, stops=stops, deliveries=deliveries,
-                                locked=locked, onboard_count=len(loaded) if locked else 0))
+
+        vehicle_plate: str | None = None
+        depot_name: str | None = None
+        depot_lat: float | None = None
+        depot_lng: float | None = None
+        total_distance_meters: int | None = None
+        cost_vnd: int | None = None
+        cost_breakdown: DemoCandidateCost | None = None
+        if replay is not None:
+            slot = vehicles_by_id.get(route.route_id)
+            driver = drivers_by_slot.get((route.driver_id, route.service_day_index))
+            if slot is not None:
+                v_idx, vehicle = slot
+                vehicle_plate = vehicle.plate_number
+                depot_name = vehicle.depot.name
+                depot_lat = vehicle.depot.latitude
+                depot_lng = vehicle.depot.longitude
+                if driver is not None and route.stops:
+                    base = replay.request
+                    anchor = _read_route_anchor(base, route, route.stops, v_idx, indexes)
+                    if anchor is not None:
+                        specs = [(s.stop_type, s.order_id, list(s.items_loaded), list(s.items_unloaded)) for s in route.stops]
+                        sim = _simulate_full_route(
+                            base, vehicle, v_idx, specs, order_by_id, indexes, route.start_time_sec, anchor=anchor,
+                        )
+                        if sim.feasible:
+                            total_distance_meters = int(round(sim.total_distance_meters))
+                            end_node = resolve_vehicle_end_node_index(base.vehicles, base.orders, v_idx, vehicle)
+                            balances = [
+                                build_weight_balance_metrics(s.placed_items, vehicle.length_cm, vehicle.width_cm)
+                                for s in route.stops if s.placed_items
+                            ]
+                            breakdown = build_route_cost_breakdown(
+                                base, [], order_by_id, vehicle, driver, sim.scheduled_stops,
+                                sim.total_distance_meters / 1000, (sim.route_end_sec - sim.route_start_sec) / 60,
+                                return_to_depot=end_node is not None, end_node_index=end_node,
+                                rest_breaks=sim.rest_breaks, step_balances=balances,
+                                node_lookup=({}, indexes, v_idx),
+                            )
+                            cost_vnd = breakdown.total_cost_vnd
+                            cost_breakdown = DemoCandidateCost(
+                                base_fuel_cost_vnd=breakdown.base_fuel_cost_vnd,
+                                load_fuel_surcharge_vnd=breakdown.load_fuel_surcharge_vnd,
+                                vehicle_fixed_cost_vnd=breakdown.vehicle_fixed_cost_vnd,
+                                driver_fixed_salary_allocation_vnd=breakdown.driver_fixed_salary_allocation_vnd,
+                                driver_trip_pay_vnd=breakdown.driver_trip_pay_vnd,
+                                toll_cost_vnd=breakdown.toll_cost_vnd,
+                                overnight_allowance_vnd=breakdown.overnight_allowance_vnd,
+                                cargo_holding_cost_vnd=breakdown.cargo_holding_cost_vnd,
+                                late_delivery_penalty_vnd=breakdown.late_delivery_penalty_vnd,
+                                weight_balance_penalty_vnd=breakdown.weight_balance_penalty_vnd,
+                            )
+
+        shifts.append(DemoShift(
+            id=f'{route.route_id}-{route.start_time_sec}-{route.driver_id}',
+            driver_id=route.driver_id,
+            start_sec=route.start_time_sec,
+            end_sec=route.end_time_sec,
+            total_driving_sec=route.total_driving_sec,
+            total_distance_meters=total_distance_meters,
+            cost_vnd=cost_vnd,
+            cost_breakdown=cost_breakdown,
+            vehicle_plate=vehicle_plate,
+            depot_name=depot_name,
+            depot_latitude=depot_lat,
+            depot_longitude=depot_lng,
+            stops=stops,
+            deliveries=deliveries,
+            locked=locked,
+            onboard_count=len(loaded) if locked else 0,
+        ))
     return DemoSchedulePlan(shifts=sorted(shifts, key=lambda shift: (shift.start_sec, shift.driver_id)))
 
 
@@ -2165,7 +2281,7 @@ def save_snapshot(snapshot_id: UUID, snapshot: DemoSnapshot) -> None:
 
 def build_demo(replay: Replay, snapshot: DemoSnapshot, snapshot_id: UUID | None = None) -> DemoScheduleResult:
     request = replay.request
-    plan = to_schedule(snapshot.routes, (snapshot.day - 1) * DAY)
+    plan = to_schedule(snapshot.routes, (snapshot.day - 1) * DAY, replay=replay, additions=snapshot.additions)
     completion_by_order = defaultdict(int)
     for shift in plan.shifts:
         for visit in shift.deliveries:
@@ -2313,19 +2429,6 @@ def apply_driver_schedule_demo_day(snapshot_id: UUID, request: DemoJobCommand):
     applied_id = uuid5(snapshot_id, 'applied')
     save_snapshot(applied_id, proposal.model_copy(update={'applied': True}))
     return build_demo(replay, proposal, applied_id)
-
-
-class DemoCandidateCost(StrictContractModel):
-    base_fuel_cost_vnd: int
-    load_fuel_surcharge_vnd: int
-    vehicle_fixed_cost_vnd: int
-    driver_fixed_salary_allocation_vnd: int
-    driver_trip_pay_vnd: int
-    toll_cost_vnd: int
-    overnight_allowance_vnd: int
-    cargo_holding_cost_vnd: int
-    late_delivery_penalty_vnd: int
-    weight_balance_penalty_vnd: int
 
 
 class DemoCandidate(StrictContractModel):

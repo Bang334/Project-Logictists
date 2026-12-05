@@ -15,6 +15,8 @@ export interface ScheduleDemoStop {
   at_sec: number;
   finished_sec: number;
   package_count: number;
+  latitude?: number;
+  longitude?: number;
 }
 
 export interface ScheduleDemoShift {
@@ -23,6 +25,13 @@ export interface ScheduleDemoShift {
   start_sec: number;
   end_sec: number;
   total_driving_sec?: number;
+  total_distance_meters?: number;
+  cost_vnd?: number;
+  cost_breakdown?: DemoCost;
+  vehicle_plate?: string;
+  depot_name?: string;
+  depot_latitude?: number;
+  depot_longitude?: number;
   stops?: ScheduleDemoStop[];
   deliveries: { order_id: string; at_sec: number; finished_sec: number; package_count: number }[];
   locked: boolean;
@@ -85,7 +94,7 @@ export const demoCostLabels = {
   weight_balance_penalty_vnd: 'Điểm phạt mất cân bằng tải quy đổi',
 };
 
-type DemoCost = Partial<Record<keyof typeof demoCostLabels, number>>;
+export type DemoCost = Partial<Record<keyof typeof demoCostLabels, number>>;
 type DemoObjective = { driver_idle_salary_allocation_vnd: number; operational_late_penalty_vnd: number; selection_score_vnd: number };
 
 function parseDemoCost(value: unknown): DemoCost | undefined {
@@ -170,6 +179,11 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
 
   const orderMap = new Map(orders.map(item => [item.id, item]));
 
+  const finiteCoord = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const optionalNumber = (v: unknown) => v === undefined || v === null || finiteCoord(v);
+  const optionalSeconds = (v: unknown) => v === undefined || v === null || seconds(v);
+  const optionalString = (v: unknown) => v === undefined || v === null || typeof v === 'string';
+
   function readPlan(plan: unknown): plan is ScheduleDemoPlan {
     if (!isRecord(plan) || !Array.isArray(plan.shifts)) return false;
     const listed = new Set<string>();
@@ -178,6 +192,9 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
           typeof shift.locked !== 'boolean' || !seconds(shift.onboard_count) || listed.has(shift.id) ||
           !seconds(shift.start_sec) || !seconds(shift.end_sec) || !Array.isArray(shift.deliveries)) return false;
       if (shift.total_driving_sec !== undefined && !seconds(shift.total_driving_sec)) return false;
+      if (!optionalSeconds(shift.total_distance_meters) || !optionalSeconds(shift.cost_vnd)) return false;
+      if (!optionalString(shift.vehicle_plate) || !optionalString(shift.depot_name)) return false;
+      if (!optionalNumber(shift.depot_latitude) || !optionalNumber(shift.depot_longitude)) return false;
       listed.add(shift.id);
       const start = shift.start_sec;
       const end = shift.end_sec;
@@ -195,6 +212,7 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
           if (!isRecord(stop) || (stop.stop_type !== 'PICKUP' && stop.stop_type !== 'DELIVERY') ||
               !nonempty(stop.order_id) || !orderIds.has(stop.order_id) || !nonempty(stop.location_name) ||
               !seconds(stop.at_sec) || !seconds(stop.finished_sec) || !seconds(stop.package_count) ||
+              !optionalNumber(stop.latitude) || !optionalNumber(stop.longitude) ||
               stop.at_sec < start || stop.finished_sec < stop.at_sec || stop.finished_sec > end) return false;
           return true;
         });
@@ -209,14 +227,27 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
   const normalizedShifts: ScheduleDemoShift[] = value.plan.shifts.map(shift => ({
     ...shift,
     total_driving_sec: shift.total_driving_sec ?? 0,
-    stops: shift.stops ?? shift.deliveries.map(delivery => ({
-      stop_type: 'DELIVERY' as const,
-      order_id: delivery.order_id,
-      location_name: orderMap.get(delivery.order_id)?.destination ?? delivery.order_id,
-      at_sec: delivery.at_sec,
-      finished_sec: delivery.finished_sec,
-      package_count: delivery.package_count,
-    })),
+    total_distance_meters: typeof shift.total_distance_meters === 'number' ? shift.total_distance_meters : undefined,
+    cost_vnd: typeof shift.cost_vnd === 'number' ? shift.cost_vnd : undefined,
+    cost_breakdown: parseDemoCost(shift.cost_breakdown),
+    vehicle_plate: typeof shift.vehicle_plate === 'string' && shift.vehicle_plate ? shift.vehicle_plate : undefined,
+    depot_name: typeof shift.depot_name === 'string' && shift.depot_name ? shift.depot_name : undefined,
+    depot_latitude: finiteCoord(shift.depot_latitude) ? shift.depot_latitude : undefined,
+    depot_longitude: finiteCoord(shift.depot_longitude) ? shift.depot_longitude : undefined,
+    stops: shift.stops
+      ? shift.stops.map(stop => ({
+        ...stop,
+        latitude: finiteCoord(stop.latitude) ? stop.latitude : undefined,
+        longitude: finiteCoord(stop.longitude) ? stop.longitude : undefined,
+      }))
+      : shift.deliveries.map(delivery => ({
+        stop_type: 'DELIVERY' as const,
+        order_id: delivery.order_id,
+        location_name: orderMap.get(delivery.order_id)?.destination ?? delivery.order_id,
+        at_sec: delivery.at_sec,
+        finished_sec: delivery.finished_sec,
+        package_count: delivery.package_count,
+      })),
   }));
   return { day: value.day, snapshot_id: value.snapshot_id,
     dataset_name: value.dataset_name, package_count: value.package_count,

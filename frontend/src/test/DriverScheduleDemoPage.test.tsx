@@ -4,10 +4,20 @@ import { tripsApi } from '../api/client';
 import DriverScheduleDemoPage from '../pages/DriverScheduleDemoPage';
 import { demoCostLabels, parseScheduleDemoJob, type ScheduleDemoJob, type ScheduleDemoResult } from '../types/scheduleDemo';
 
-vi.mock('../api/client', () => ({ tripsApi: {
-  getDriverScheduleDemo: vi.fn(), startDriverScheduleDemo: vi.fn(), getDriverScheduleDemoJob: vi.fn(),
-  applyDriverScheduleDemo: vi.fn(), replanDriverScheduleDemo: vi.fn(), applyDriverScheduleDemoDay: vi.fn(),
-} }));
+vi.mock('../api/client', () => ({
+  tripsApi: {
+    getDriverScheduleDemo: vi.fn(), startDriverScheduleDemo: vi.fn(), getDriverScheduleDemoJob: vi.fn(),
+    applyDriverScheduleDemo: vi.fn(), replanDriverScheduleDemo: vi.fn(), applyDriverScheduleDemoDay: vi.fn(),
+  },
+  mapboxApi: {
+    getDrivingRouteThrough: vi.fn().mockResolvedValue(null),
+  },
+}));
+vi.mock('../components/MapboxMap', () => ({
+  default: ({ markers, routeGeometry }: { markers?: unknown[]; routeGeometry?: unknown }) => (
+    <div data-testid="mock-mapbox-map" data-markers={markers?.length ?? 0} data-has-route={Boolean(routeGeometry)} />
+  ),
+}));
 
 const daySeconds = 86_400;
 const first: ScheduleDemoResult = {
@@ -308,6 +318,19 @@ it('compares an insertion into a planned trip and keeps a separate new trip on t
   fireEvent.mouseEnter(namMarker);
   expect(await screen.findByText('DH-SHORT-1')).toBeInTheDocument();
   fireEvent.mouseLeave(namMarker);
+
+  // Clicking a changed trip bar opens the comparison modal with real KPIs & stop diff
+  const tuanChangedBar = tuanRow?.querySelector<HTMLButtonElement>('[data-start-day="3"] .demo-tl-bar.is-changed');
+  expect(tuanChangedBar).not.toBeNull();
+  if (tuanChangedBar) {
+    fireEvent.click(tuanChangedBar);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/So sánh lộ trình · Hoàng Quốc Tuấn/)).toBeInTheDocument();
+    expect(within(dialog).getByText('Chi phí chuyến')).toBeInTheDocument();
+    expect(within(dialog).getByText('Quãng đường thực tế')).toBeInTheDocument();
+    expect(within(dialog).getByText('+1 thêm vào')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+  }
 
   const filterGroup = screen.getByRole('group', { name: 'Lọc tài xế' });
   fireEvent.click(within(filterGroup).getByRole('button', { name: /Có thay đổi \(1\)/ }));

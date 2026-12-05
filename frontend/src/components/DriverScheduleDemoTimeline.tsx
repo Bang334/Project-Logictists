@@ -11,6 +11,7 @@ import {
   SwapOutlined,
 } from '@ant-design/icons';
 import type { ScheduleDemoOrder, ScheduleDemoPlan, ScheduleDemoShift, ScheduleDemoStop } from '../types/scheduleDemo';
+import DriverScheduleCompareModal from './DriverScheduleCompareModal';
 import './DriverScheduleDemoTimeline.css';
 
 const unchangedOrderIds = new Set<string>();
@@ -127,7 +128,9 @@ function getShiftStops(shift: ScheduleDemoShift, orders: Map<string, ScheduleDem
 }
 
 function shiftSignature(shift: ScheduleDemoShift, orders: Map<string, ScheduleDemoOrder>, start: number, end: number): string {
-  const stops = getShiftStops(shift, orders).filter(stop => stop.at_sec < end && stop.finished_sec >= start);
+  const stops = getShiftStops(shift, orders)
+    .filter(stop => stop.at_sec < end && stop.finished_sec >= start)
+    .map(stop => [stop.stop_type, stop.order_id, stop.at_sec, stop.finished_sec, stop.package_count]);
   return JSON.stringify([Math.max(shift.start_sec, start), Math.min(shift.end_sec, end), stops]);
 }
 
@@ -288,7 +291,7 @@ function ShiftHoverContent({
         )}
       </div>
       <div className="demo-tl-popover__tip">
-        Rê chuột trực tiếp vào từng ô màu (Lấy/Giao) để xem riêng từng đơn, hoặc bấm để mở lịch chi tiết.
+        Rê chuột vào từng ô màu (Lấy/Giao) để xem riêng từng đơn · Bấm vào thanh này để mở bản đồ &amp; đối chiếu chi phí.
       </div>
     </div>
   );
@@ -305,7 +308,7 @@ function TimelineTrack({
   variant,
   versionLabel,
   emphasizedOrderIds,
-  onSelectDriver,
+  onSelectShift,
   onHoverBar,
   onHoverStop,
   onLeaveHover,
@@ -320,7 +323,7 @@ function TimelineTrack({
   variant: 'single' | 'past' | 'before' | 'after';
   versionLabel: string;
   emphasizedOrderIds: Set<string>;
-  onSelectDriver: () => void;
+  onSelectShift: (shift: ScheduleDemoShift, variant: 'single' | 'past' | 'before' | 'after') => void;
   onHoverBar: (event: MouseEvent<HTMLButtonElement>, shift: ScheduleDemoShift, versionLabel: string, diffBadge?: string) => void;
   onHoverStop: (event: MouseEvent<HTMLSpanElement>, stop: NormalizedStop, shift: ScheduleDemoShift, versionLabel: string, statusBadge?: string) => void;
   onLeaveHover: () => void;
@@ -422,7 +425,7 @@ function TimelineTrack({
               clippedRight ? 'is-clipped-right' : '',
             ].filter(Boolean).join(' ')}
             style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-            onClick={onSelectDriver}
+            onClick={() => onSelectShift(shift, variant)}
             onMouseEnter={event => onHoverBar(event, shift, tripLabel, diffBadge)}
             onMouseLeave={onLeaveHover}
             aria-label={`${tripLabel} · ${formatSpanText(shift.start_sec, shift.end_sec)} · ${pickups} lấy, ${deliveries} giao`}
@@ -466,7 +469,17 @@ function TimelineTrack({
                     }}
                     onMouseLeave={event => {
                       event.stopPropagation();
-                      onLeaveHover();
+                      const barButton = event.currentTarget.closest('button');
+                      if (barButton && barButton.matches(':hover')) {
+                        onHoverBar(
+                          { ...event, currentTarget: barButton } as unknown as MouseEvent<HTMLButtonElement>,
+                          shift,
+                          tripLabel,
+                          diffBadge,
+                        );
+                      } else {
+                        onLeaveHover();
+                      }
                     }}
                   />
                 );
@@ -623,7 +636,73 @@ export default function DriverScheduleDemoTimeline({
   const [limit, setLimit] = useState(PAGE_STEP);
   const [expandedDriverIds, setExpandedDriverIds] = useState<Set<string>>(() => new Set());
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
+  const [compareModal, setCompareModal] = useState<{
+    driverName: string;
+    beforeShift?: ScheduleDemoShift;
+    afterShift?: ScheduleDemoShift;
+  } | null>(null);
+  const fallbackCoords = useMemo(() => {
+    const byOrderStop = new Map<string, [number, number]>();
+    const byLocationName = new Map<string, [number, number]>();
+    for (const shift of [...primaryPlan.shifts, ...(comparePlan?.shifts ?? [])]) {
+      if (shift.depot_name && shift.depot_longitude !== undefined && shift.depot_latitude !== undefined) {
+        byLocationName.set(shift.depot_name, [shift.depot_longitude, shift.depot_latitude]);
+      }
+      for (const stop of shift.stops ?? []) {
+        if (stop.longitude !== undefined && stop.latitude !== undefined) {
+          byOrderStop.set(`${stop.order_id}:${stop.stop_type}`, [stop.longitude, stop.latitude]);
+          byLocationName.set(stop.location_name, [stop.longitude, stop.latitude]);
+        }
+      }
+    }
+    return { byOrderStop, byLocationName };
+  }, [primaryPlan, comparePlan]);
+
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const findPeerShift = (shift: ScheduleDemoShift, peers: ScheduleDemoShift[]): ScheduleDemoShift | undefined => {
+    const exact = peers.find(candidate => candidate.id === shift.id);
+    if (exact) return exact;
+    const shiftOrderIds = new Set(getShiftStops(shift, orders).map(stop => stop.order_id));
+    const overlapping = peers.filter(candidate => candidate.start_sec < shift.end_sec && candidate.end_sec > shift.start_sec);
+    const sharedOrder = overlapping.find(candidate =>
+      getShiftStops(candidate, orders).some(stop => shiftOrderIds.has(stop.order_id)),
+    );
+    return sharedOrder ?? overlapping[0];
+  };
+
+  const openShiftComparison = (
+    driver: { name: string; primary: ScheduleDemoShift[]; secondary: ScheduleDemoShift[] },
+    clickedShift: ScheduleDemoShift,
+    variant: 'single' | 'past' | 'before' | 'after',
+  ) => {
+    setHoverPreview(null);
+    if (!compareMode) {
+      setCompareModal({ driverName: driver.name, afterShift: clickedShift });
+      return;
+    }
+    if (variant === 'before') {
+      setCompareModal({
+        driverName: driver.name,
+        beforeShift: clickedShift,
+        afterShift: findPeerShift(clickedShift, driver.secondary),
+      });
+    } else if (variant === 'after') {
+      setCompareModal({
+        driverName: driver.name,
+        beforeShift: findPeerShift(clickedShift, driver.primary),
+        afterShift: clickedShift,
+      });
+    } else {
+      const fromPrimary = driver.primary.find(s => s.id === clickedShift.id) ?? findPeerShift(clickedShift, driver.primary);
+      const fromSecondary = driver.secondary.find(s => s.id === clickedShift.id) ?? findPeerShift(clickedShift, driver.secondary);
+      setCompareModal({
+        driverName: driver.name,
+        beforeShift: fromPrimary,
+        afterShift: fromSecondary ?? clickedShift,
+      });
+    }
+  };
 
   const handleHoverBar = (
     event: MouseEvent<HTMLButtonElement>,
@@ -894,7 +973,7 @@ export default function DriverScheduleDemoTimeline({
         <li><span className="demo-tl-swatch is-delivery" />Giao hàng</li>
         <li><span className="demo-tl-swatch is-carryover" />Chuyển tiếp / Đã chốt</li>
         {compareMode && <li><span className="demo-tl-swatch is-changed" />Mới / Tối ưu lại</li>}
-        <li className="demo-tl-legend__hint">Rê chuột vào từng ô màu trên thanh để xem đúng đơn đó · Bấm dòng tài xế để xem chi tiết</li>
+        <li className="demo-tl-legend__hint">Rê chuột vào ô màu để xem đơn · Bấm thanh chuyến để mở bản đồ so sánh · Bấm tên tài xế để xổ chi tiết</li>
       </ul>
 
       {filteredDrivers.length === 0 ? (
@@ -1078,7 +1157,7 @@ export default function DriverScheduleDemoTimeline({
                                           variant={variant}
                                           versionLabel={label}
                                           emphasizedOrderIds={emphasizedOrderIds}
-                                          onSelectDriver={() => toggleExpand(driver.id)}
+                                          onSelectShift={(clickedShift, clickedVariant) => openShiftComparison(driver, clickedShift, clickedVariant)}
                                           onHoverBar={handleHoverBar}
                                           onHoverStop={handleHoverStop}
                                           onLeaveHover={clearHover}
@@ -1173,6 +1252,11 @@ export default function DriverScheduleDemoTimeline({
 
       {hoverPreview && (
         <Popover
+          key={
+            hoverPreview.kind === 'stop'
+              ? `stop-${hoverPreview.stop.order_id}-${hoverPreview.stop.stop_type}-${hoverPreview.stop.at_sec}`
+              : `shift-${hoverPreview.shift.id}-${hoverPreview.versionLabel}`
+          }
           open
           trigger={[]}
           placement="top"
@@ -1203,6 +1287,19 @@ export default function DriverScheduleDemoTimeline({
           />
         </Popover>
       )}
+
+      <DriverScheduleCompareModal
+        open={compareModal !== null}
+        onClose={() => setCompareModal(null)}
+        driverName={compareModal?.driverName ?? ''}
+        beforeShift={compareModal?.beforeShift}
+        afterShift={compareModal?.afterShift}
+        beforeLabel={primaryLabel}
+        afterLabel={compareLabel ?? (compareDay ? (isPreview ? `Đề xuất ngày ${compareDay}` : `Lịch ngày ${compareDay}`) : primaryLabel)}
+        orders={orders}
+        checkpointSec={checkpointSec}
+        fallbackCoords={fallbackCoords}
+      />
     </div>
   );
 }
