@@ -17,6 +17,20 @@ export class OutboxEventPublisher {
   ) {}
 
   async publish(event: PublishableOutboxEvent): Promise<void> {
+    if (event.eventType === 'HUB_ORDER_UPDATED') {
+      await this.eventsGateway.emitHubOrderUpdate(event.aggregateId, event.aggregateVersion);
+      return;
+    }
+    if (event.eventType === 'WAREHOUSE_UPDATED') {
+      const payload = this.asObject(event.payload);
+      if (!Array.isArray(payload.locationIds) || payload.locationIds.some(id => typeof id !== 'string')) throw new Error('Warehouse event thiếu scope');
+      await this.eventsGateway.emitToLocations(payload.locationIds.filter((id): id is string => typeof id === 'string'), 'warehouse:updated', { id: event.aggregateId, version: event.aggregateVersion });
+      return;
+    }
+    if (event.eventType === 'HUB_TRIP_UPDATED') {
+      await this.eventsGateway.emitTripUpdate({ id: event.aggregateId });
+      return;
+    }
     if (event.eventType === 'DELIVERY_APPOINTMENT_UPDATED') {
       const payload = this.asObject(event.payload);
       if (typeof payload.customerId !== 'string' || typeof payload.appointmentId !== 'string') throw new Error('Delivery event thiếu scope');

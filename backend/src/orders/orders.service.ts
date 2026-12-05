@@ -9,6 +9,7 @@ import { CreateOrderDto } from './dto/create-order.dto';
 import { ConfirmOrderDto, UpdateOrderDto } from './dto/update-order.dto';
 import { assertDispatchableOrder, assertPackageManifest, newDispatchOrderWhere, packageHistory, orderFieldError, orderInclude, OrderRecord, serializeOrder, validateOrderInput } from './order-contract';
 import { packageTotals } from './package-measurements';
+import { hubReadyOrderSelect, serializeHubReadyOrder } from './hub-ready-order';
 import { CancelOrderDto } from './dto/cancel-order.dto';
 import {
   normalizeAllowedOrientations,
@@ -43,14 +44,31 @@ export class OrdersService {
     if (!order) throw new NotFoundException('Đơn không tồn tại hoặc ngoài phạm vi');
     return { ...serializeOrder(order), cancellationAllowed: hasPermission(user, 'orders.write', order.branchId) && !(await this.cancellationBlocker(this.prisma, order)) };
   }
-  async getAvailableForDispatch(user: Principal, branchId?: string) {
-    const rows = await this.prisma.order.findMany({
-      where: { ...newDispatchOrderWhere, branchId: branchFilter(user, 'orders.read', branchId) },
-      include: orderInclude, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 501,
+  async getAvailableForDispatch(user: Principal, branchId?: string, transportMode?: 'HUB_TO_HUB') {
+    const orderBranch = branchFilter(user, 'orders.read', branchId);
+    const orderBy: Prisma.OrderOrderByWithRelationInput[] = [{ createdAt: 'asc' }, { id: 'asc' }];
+    const hubOrders = this.prisma.order.findMany({
+      where: { AND: [newDispatchOrderWhere, { transportMode: 'HUB_TO_HUB',
+        ...(hasPermission(user, 'trips.plan', branchId) ? {} : { branchId: orderBranch }) }] },
+      select: hubReadyOrderSelect, orderBy, take: 501,
     });
-    if (rows.length > 500) throw new BadRequestException({ code: 'DISPATCH_SELECTION_TOO_LARGE', message: 'Có hơn 500 đơn chờ; hãy thu hẹp chi nhánh trước khi lập kế hoạch' });
-    rows.forEach(assertDispatchableOrder);
-    return rows.map(serializeOrder);
+    const [hubRows, legacyRows] = transportMode ? [await hubOrders, []] : await this.prisma.$transaction([
+      hubOrders,
+      this.prisma.order.findMany({
+        where: { AND: [newDispatchOrderWhere, { transportMode: null, branchId: orderBranch }] },
+        include: orderInclude, orderBy, take: 501,
+      }),
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    if (hubRows.length + legacyRows.length > 500) throw new BadRequestException({ code: 'DISPATCH_SELECTION_TOO_LARGE', message: 'Có hơn 500 đơn chờ; hãy thu hẹp chi nhánh trước khi lập kế hoạch' });
+    if (transportMode) return hubRows.map(serializeHubReadyOrder);
+    return [
+      ...hubRows.map(row => ({ row, data: serializeHubReadyOrder(row) })),
+      ...legacyRows.map(row => {
+        assertDispatchableOrder(row);
+        return { row, data: serializeOrder(row) };
+      }),
+    ].sort((a, b) => a.row.createdAt.getTime() - b.row.createdAt.getTime() || a.row.id.localeCompare(b.row.id))
+      .map(entry => entry.data);
   }
   private async command(user: Principal, kind: string, key: string | undefined, payload: unknown, write: (tx: Prisma.TransactionClient, commandId: string) => Promise<string>) {
     if (!key || !/^[a-zA-Z0-9_-]{16,100}$/.test(key)) throw new BadRequestException({ code: 'IDEMPOTENCY_KEY_REQUIRED', message: 'Cần Idempotency-Key từ 16 đến 100 ký tự' });
@@ -112,6 +130,7 @@ export class OrdersService {
   async update(id: string, dto: UpdateOrderDto, user: Principal, key?: string) {
     return this.command(user, 'ORDER_UPDATE', key, { id, ...dto }, async (tx, commandId) => {
       const old = await this.lockedOrder(tx, id, user, dto.version);
+      if (old.transportMode === 'HUB_TO_HUB') throw new ConflictException({ code: 'HUB_ORDER_ENDPOINT_REQUIRED', message: 'Sử dụng API /hub/orders để sửa yêu cầu liên kho.' });
       if (dto.branchId !== old.branchId) orderFieldError('branchId', 'Không chuyển chi nhánh quản lý qua thao tác sửa đơn');
       await this.access.branch(user, 'orders.write', old.branchId, tx);
       await this.access.customer(user, dto.customerId, old.branchId, tx);
@@ -152,6 +171,7 @@ export class OrdersService {
   async confirm(id: string, dto: ConfirmOrderDto, user: Principal, key?: string) {
     return this.command(user, 'ORDER_CONFIRM', key, { id, ...dto }, async (tx, commandId) => {
       const order = await this.lockedOrder(tx, id, user, dto.version);
+      if (order.transportMode === 'HUB_TO_HUB') throw new ConflictException({ code: 'HUB_ORDER_ENDPOINT_REQUIRED', message: 'Yêu cầu liên kho cần được duyệt và xác nhận dịch vụ qua API /hub/orders.' });
       if (order.status !== 'DRAFT') throw new ConflictException({ code: 'ORDER_NOT_DRAFT', message: 'Chỉ xác nhận đơn nháp' });
       assertPackageManifest(order);
       validateOrderInput({ ...order, notes: order.notes ?? undefined, stops: order.stops.map(s => ({ ...s, type: s.type === 'PICKUP' ? 'PICKUP' : 'DELIVERY', windowStart: s.windowStart?.toISOString(), windowEnd: s.windowEnd?.toISOString() })), items: order.items.map(i => ({ ...i, sku: i.sku ?? undefined, packages: i.packages.map(p => ({ ...p, weightG: p.weightG.toString(), allowedOrientations: normalizeAllowedOrientations(p.allowedOrientations) })) })) }, true);
@@ -188,12 +208,13 @@ export class OrdersService {
     });
   }
   private async cancellationBlocker(tx: Prisma.TransactionClient, order: OrderRecord): Promise<{ code: string; message: string } | null> {
+    if (order.transportMode === 'HUB_TO_HUB') return { code: 'HUB_ENDPOINT_REQUIRED', message: 'Dùng /hub/orders/:id/cancel để hủy yêu cầu liên kho.' };
     if (!['DRAFT', 'CONFIRMED'].includes(order.status)) return { code: 'ORDER_CANCEL_STATE', message: 'Trạng thái đơn không cho phép hủy trước phân công' };
     const id = order.id;
     const packages: Prisma.PackageWhereInput = { OR: [{ orderItem: { orderId: id } }, { orderId: id }] };
     const tasks: Prisma.StopTaskWhereInput = { OR: [{ orderId: id }, { orderStop: { orderId: id } }, { package: packages }, { allocation: { orderItem: { orderId: id } } }] };
     const [execution, assignment, task, history, inconsistent, orderHistory, legacyItems, deliveryHold] = await Promise.all([
-      tx.package.findFirst({ where: { AND: [packages, { OR: [{ pickupResults: { some: {} } }, { deliveryResults: { some: {} } }, { arrivedAtPickupPointAt: { not: null } }, { releasedAt: { not: null } }] }] }, select: { id: true } }),
+      tx.package.findFirst({ where: { AND: [packages, { OR: [{ deliveryResults: { some: {} } }, { arrivedAtPickupPointAt: { not: null } }, { releasedAt: { not: null } }] }] }, select: { id: true } }),
       tx.allocation.findFirst({ where: { OR: [{ orderItem: { orderId: id } }, { package: packages }] }, select: { id: true } }),
       tx.stopTask.findFirst({ where: tasks, select: { id: true, actualQuantity: true, _count: { select: { executionEvents: true, deliveryResults: true } } } }),
       tx.package.findFirst({ where: { AND: [packages, packageHistory] }, select: { id: true } }),
@@ -212,7 +233,7 @@ export class OrdersService {
     }
     return null;
   }
-  private async saveDraftProtectionFee(tx: Prisma.TransactionClient, orderId: string, dto: CreateOrderDto, currentId?: string) {
+  async saveDraftProtectionFee(tx: Prisma.TransactionClient, orderId: string, dto: CreateOrderDto, currentId?: string) {
     const rate = readTopLoadProtectionFee(process.env);
     const amount = hasOptionalTopLoadProtection(dto.items) ? rate : undefined;
     if (currentId) {
@@ -222,7 +243,7 @@ export class OrdersService {
       await tx.orderCharge.create({ data: { orderId, chargeType: TOP_LOAD_PROTECTION_CHARGE, amount, sourceReference: 'CUSTOMER_NO_TOP_LOAD' } });
     }
   }
-  private validateOwnedIds(old: OrderRecord, dto: CreateOrderDto) {
+  validateOwnedIds(old: OrderRecord, dto: CreateOrderDto) {
     dto.stops.forEach((s, i) => { if (!s.id || !old.stops.some(o => o.id === s.id && o.type === s.type)) orderFieldError(`stops.${i}.id`, 'Phải giữ ID và loại điểm của đơn này'); });
     dto.items.forEach((item, i) => {
       if (item.id && !old.items.some(o => o.id === item.id)) orderFieldError(`items.${i}.id`, 'Dòng hàng không thuộc đơn');
@@ -230,7 +251,7 @@ export class OrdersService {
     });
     if (old.packageDataStatus !== 'COMPLETE' && old.items.some(i => !dto.items.some(n => n.id === i.id))) orderFieldError('items', 'Đối soát phải giữ các dòng hàng cũ để lưu căn cứ');
   }
-  private async writeContents(tx: Prisma.TransactionClient, orderId: string, dto: CreateOrderDto, status: PackageStatus, old?: OrderRecord) {
+  async writeContents(tx: Prisma.TransactionClient, orderId: string, dto: CreateOrderDto, status: PackageStatus, old?: OrderRecord, hub = false) {
     for (const stop of dto.stops) {
       const { id, ...input } = stop;
       const data = { ...input, orderId, sequence: stop.type === 'PICKUP' ? 1 : 2, windowBasis: 'SERVICE_START', windowStart: stop.windowStart ? new Date(stop.windowStart) : null, windowEnd: stop.windowEnd ? new Date(stop.windowEnd) : null };
@@ -255,6 +276,7 @@ export class OrdersService {
             ? (p.allowUpperTier ?? true)
             : false;
         const data = {
+          ...(hub ? { orderId, declaredLengthMm: p.lengthMm, declaredWidthMm: p.widthMm, declaredHeightMm: p.heightMm, declaredWeightG: BigInt(p.weightG) } : {}),
           lengthMm: p.lengthMm, widthMm: p.widthMm, heightMm: p.heightMm, weightG: BigInt(p.weightG),
           cargoKind, allowUpperTier,
           noTopLoadRequested, maxTopLoadG: p.maxTopLoadG ?? null,

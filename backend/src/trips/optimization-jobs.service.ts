@@ -121,6 +121,7 @@ export class OptimizationJobsService {
       effectiveSettings?.optimization.defaultSearchBudgetSeconds ??
       null;
     const request = {
+      ...(dto.transportMode ? { transportMode: dto.transportMode } : {}),
       ...(dto.deliveryBatchId ? { deliveryBatchId: dto.deliveryBatchId } : {}),
       ...(dto.replanWithFleet ? { replanWithFleet: true } : {}),
       ...(dto.rollingDispatch ? { rollingDispatch: true } : {}),
@@ -327,10 +328,11 @@ export class OptimizationJobsService {
     return job;
   }
 
-  async getLatestRestorable(user: JobUser, branchId?: string) {
+  async getLatestRestorable(user: JobUser, branchId?: string, transportMode?: 'HUB_TO_HUB') {
     const branch = resolveBranchScope(user, branchId);
     return this.readPublicJob(user, Prisma.sql`
       WHERE j."branchId" = ${branch}
+        ${transportMode ? Prisma.sql`AND COALESCE(j."requestSnapshot"->>'transportMode', j.parameters->>'transportMode') = ${transportMode}` : Prisma.empty}
         AND j.status IN ('PENDING','RUNNING','RETRYING','CANCEL_REQUESTED','SUCCEEDED','APPLIED')
       ORDER BY j."createdAt" DESC, j.id DESC LIMIT 1
     `);
@@ -346,6 +348,7 @@ export class OptimizationJobsService {
         j."errorCode", j."errorMessage", j."attemptCount", j."startedAt", j."completedAt",
         j."createdAt", j."updatedAt",
         jsonb_build_object(
+          'transportMode', j."requestSnapshot"->'transportMode',
           'planningEpochIso', j."requestSnapshot"->'planningEpochIso',
           'scheduleMode', j."requestSnapshot"->'scheduleMode',
           'searchBudgetSeconds', j."requestSnapshot"->'searchBudgetSeconds'
@@ -647,6 +650,7 @@ export class OptimizationJobsService {
     const stored = job.result as unknown as StoredJobResult | null;
     const proposal = stored?.proposal as { result?: unknown } | undefined;
     const snapshot = job.requestSnapshot as {
+      transportMode?: unknown;
       planningEpochIso?: unknown;
       scheduleMode?: unknown;
       searchBudgetSeconds?: unknown;
@@ -676,6 +680,7 @@ export class OptimizationJobsService {
       : 'QUEUED';
     return {
       id: job.id,
+      transportMode: snapshot.transportMode === 'HUB_TO_HUB' || parameters.transportMode === 'HUB_TO_HUB' ? 'HUB_TO_HUB' : null,
       branchId: job.branchId,
       status: job.status,
       schemaVersion: job.schemaVersion,

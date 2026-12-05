@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsISO8601, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsISO8601, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import { CargoKind } from '@prisma/client';
 
 export class PackageInputDto {
@@ -23,6 +23,8 @@ export class CreateOrderItemDto {
   packages: PackageInputDto[];
 }
 export class CreateOrderStopDto {
+  @IsOptional() @IsUUID() locationId?: string | null;
+  @IsOptional() @IsEmail() @MaxLength(254) contactEmail?: string | null;
   @IsOptional() @IsUUID() id?: string;
   @IsIn(['PICKUP', 'DELIVERY']) type: 'PICKUP' | 'DELIVERY';
   @IsString() @IsNotEmpty() @MaxLength(1000) address: string;

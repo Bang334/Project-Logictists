@@ -12,6 +12,7 @@ import {
 import { Type } from 'class-transformer';
 
 export class TripEndpointDto {
+  @IsOptional() @IsUUID() locationId?: string;
   @IsString()
   @IsNotEmpty()
   address: string;

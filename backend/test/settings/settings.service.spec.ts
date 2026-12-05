@@ -58,7 +58,7 @@ function makeDispatcher(branchId: string): Principal {
     branchId,
     grants: [
       {
-        role: 'BRANCH_DISPATCH_LEAD',
+        role: 'TRANSPORT_DISPATCHER',
         scopeType: 'BRANCH',
         branchId,
         // Even if .manage accidentally appeared in a raw grant row, access.ts blocks .manage for DISPATCHER

@@ -1,10 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { PodFile, Prisma } from '@prisma/client';
 import { Principal } from '../auth/access';
 import { monitoringScope } from './monitoring-scope';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../common/services/storage.service';
 import { MonitoringPageQuery, MonitoringQuery } from './monitoring.dto';
+import { hubDeliveredPackages, hubMonitoringDetail, isHubTrip } from './hub-monitoring';
 
 const headerSelect = {
   id: true, tripNumber: true, status: true, version: true, updatedAt: true,
@@ -55,16 +56,20 @@ export class MonitoringService {
       const total = await db.trip.count({ where });
       const trips = await db.trip.findMany({ where, select: headerSelect, orderBy: [{ plannedStartTime: 'desc' }, { id: 'desc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize });
       const ids = trips.map(t => t.id);
-      const stops = await db.tripStop.findMany({ where: { tripId: { in: ids } }, select: { tripId: true, status: true, tasks: { select: { packageId: true, allocation: { select: { packageId: true } } } } } });
+      const stops = await db.tripStop.findMany({ where: { tripId: { in: ids } }, select: { tripId: true, status: true, tasks: { select: { packageId: true, order: { select: { transportMode: true } }, allocation: { select: { packageId: true } } } } } });
+      const hubIds = ids.filter(id => stops.some(s => s.tripId === id && s.tasks.some(t => t.order?.transportMode === 'HUB_TO_HUB')));
+      if (stops.some(s => hubIds.includes(s.tripId) && s.tasks.some(t => t.order?.transportMode !== 'HUB_TO_HUB'))) throw new ConflictException({ code: 'MONITORING_LINK_CONFLICT', message: 'Chuyến trộn nhiệm vụ liên kho và nhiệm vụ cũ.' });
+      const legacyIds = ids.filter(id => !hubIds.includes(id));
+      const received = await hubDeliveredPackages(db, hubIds);
       // Only aggregate identifiers, never event payloads or POD bytes for the list.
-      const delivered = await db.deliveryResult.findMany({ where: { result: 'DELIVERED', stopTask: { tripStop: { tripId: { in: ids } } } }, select: { packageId: true, stopTask: { select: { packageId: true, allocation: { select: { packageId: true } }, tripStop: { select: { tripId: true, id: true } } } }, deliveryAttempt: { select: { tripStopId: true } } } });
+      const delivered = legacyIds.length ? await db.deliveryResult.findMany({ where: { result: 'DELIVERED', stopTask: { tripStop: { tripId: { in: legacyIds } } } }, select: { packageId: true, stopTask: { select: { packageId: true, allocation: { select: { packageId: true } }, tripStop: { select: { tripId: true, id: true } } } }, deliveryAttempt: { select: { tripStopId: true } } } }) : [];
       if (delivered.some(r => r.deliveryAttempt.tripStopId !== r.stopTask.tripStop.id || r.packageId !== (r.stopTask.packageId || r.stopTask.allocation?.packageId))) {
         throw new ConflictException('Kết quả giao tham chiếu sai điểm/kiện; cần đối soát trước khi thống kê');
       }
       return { items: trips.map(t => {
         const own = stops.filter(s => s.tripId === t.id);
         const packages = new Set(own.flatMap(s => s.tasks.flatMap(task => task.packageId || task.allocation?.packageId ? [task.packageId || task.allocation?.packageId] : [])));
-        const deliveredCount = new Set(delivered.filter(r => r.stopTask.tripStop.tripId === t.id && r.deliveryAttempt.tripStopId === r.stopTask.tripStop.id && r.packageId === (r.stopTask.packageId || r.stopTask.allocation?.packageId)).map(r => r.packageId)).size;
+        const deliveredCount = hubIds.includes(t.id) ? new Set(received.filter(r => r.tripId === t.id).map(r => r.packageId)).size : new Set(delivered.filter(r => r.stopTask.tripStop.tripId === t.id && r.deliveryAttempt.tripStopId === r.stopTask.tripStop.id && r.packageId === (r.stopTask.packageId || r.stopTask.allocation?.packageId)).map(r => r.packageId)).size;
         return { ...t, stopCount: own.length, completedStopCount: own.filter(s => s.status === 'COMPLETED').length, packageCount: packages.size, deliveredCount };
       }), total, page: q.page, pageSize: q.pageSize, fetchedAt: new Date() };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
@@ -73,6 +78,7 @@ export class MonitoringService {
   async detail(user: Principal, id: string) {
     return this.prisma.$transaction(async db => {
       const trip = await this.trip(db, user, id);
+      if (await isHubTrip(db, id)) return { ...trip, ...await hubMonitoringDetail(db, id), fetchedAt: new Date() };
       const stops = await db.tripStop.findMany({ where: { tripId: id }, orderBy: { sequence: 'asc' }, select: {
         id: true, sequence: true, stopType: true, address: true, status: true,
         plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
@@ -128,8 +134,24 @@ export class MonitoringService {
       return { items, total, page: q.page, pageSize: q.pageSize, version: trip.version };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
+  async packageEvents(user: Principal, id: string, q: MonitoringPageQuery) {
+    return this.prisma.$transaction(async db => {
+      const trip = await this.trip(db, user, id);
+      const where = { tripId: id };
+      const total = await db.packageEvent.count({ where });
+      const items = await db.packageEvent.findMany({ where, select: { id: true, packageId: true, eventType: true, locationId: true, warehouseReceiptItemId: true, occurredAt: true },
+        orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize });
+      return { items, total, page: q.page, pageSize: q.pageSize, version: trip.version };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
   async pod(user: Principal, id: string, podId: string) {
     await this.trip(this.prisma, user, id);
+    if (await isHubTrip(this.prisma, id)) {
+      const pod = await this.prisma.podFile.findFirst({ where: { id: podId, warehouseReceipt: { receiptType: 'FROM_TRIP', status: 'CONFIRMED', tripStop: { tripId: id } } },
+        include: { warehouseReceipt: { select: { tripStopId: true } }, assignment: { select: { tripId: true } } } });
+      if (!pod?.warehouseReceipt || pod.sourceSnapshotId || (pod.tripStopId && pod.tripStopId !== pod.warehouseReceipt.tripStopId) || (pod.assignment && pod.assignment.tripId !== id)) throw new NotFoundException('POD không thuộc phiếu nhận của chuyến được phép.');
+      return this.downloadPod(user, pod);
+    }
     const pod = await this.prisma.podFile.findFirst({
       where: { id: podId, deliveryAttempt: { tripStop: { tripId: id } } },
       include: {
@@ -144,6 +166,9 @@ export class MonitoringService {
       (pod.tripStopId && pod.tripStopId !== pod.deliveryAttempt.tripStopId) ||
       (pod.assignment && pod.assignment.tripId !== id) || (pod.sourceSnapshot && pod.sourceSnapshot.tripId !== id) ||
       pod.deliveryAttempt.results.some(r => r.stopTask.tripStopId !== pod.deliveryAttempt?.tripStopId || r.packageId !== (r.stopTask.packageId || r.stopTask.allocation?.packageId))) throw new NotFoundException('POD không thuộc chuyến/lần giao được phép');
+    return this.downloadPod(user, pod);
+  }
+  private async downloadPod(user: Principal, pod: Pick<PodFile, 'id' | 'uploadStatus' | 'discardedAt' | 'mediaType' | 'storageKey' | 'checksum' | 'sizeBytes'>) {
     if (pod.uploadStatus !== 'UPLOADED' || pod.discardedAt) throw new ConflictException('POD chưa xác minh hoặc không còn khả dụng');
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(pod.mediaType) || !pod.storageKey.startsWith('pod/')) throw new ConflictException('Định dạng POD không được hỗ trợ');
     const signed = new URL(await this.storage.getSignedDownloadUrl(pod.storageKey, user.id, 60), 'http://internal');

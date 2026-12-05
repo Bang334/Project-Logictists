@@ -15,10 +15,6 @@ export class UsersController {
   @RequirePermission('users.create')
   create(@Body() dto: CreateUserDto, @Req() req: AuthRequest, @Headers('idempotency-key') key = '') { return this.users.create(dto, req.user.id, key); }
 
-  @Get('available-drivers')
-  @RequirePermission('users.create')
-  availableDrivers(@Query() query: ListUsersDto) { return this.users.availableDrivers(query); }
-
   @Get(':id')
   @RequirePermission('users.read')
   detail(@Param('id', ParseUUIDPipe) id: string) { return this.users.detail(id); }

@@ -2,6 +2,7 @@ import { LocationType, OrderStatus, PackageStatus, Role, StopType } from '@prism
 import axios from 'axios';
 import { Principal } from '../../src/auth/access';
 import { TripsService } from '../../src/trips/trips.service';
+import * as calendar from '../../src/fleet/calendar-snapshot';
 
 jest.mock('axios', () => ({
   __esModule: true,
@@ -20,7 +21,7 @@ describe('TripsService automatic optimization search budget', () => {
     branchId,
     grants: [
       {
-        role: Role.DISPATCHER,
+        role: 'TRANSPORT_DISPATCHER',
         scopeType: 'BRANCH',
         branchId,
         permissions: ['trips.plan'],
@@ -30,8 +31,11 @@ describe('TripsService automatic optimization search budget', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.spyOn(calendar, 'calendarSnapshot').mockResolvedValue({ contractVersion: 'fleet.calendar.v1', startsAt: now, endsAt: now,
+      interval: '[)', timezone: 'Asia/Ho_Chi_Minh', drivers: [], vehicles: [], shifts: [], leave: [], vehicleBlocks: [], reservations: [], unchecked: [] });
     jest.mocked(axios.post).mockReset();
   });
+  afterEach(() => jest.restoreAllMocks());
 
   afterEach(() => {
     jest.useRealTimers();
@@ -169,6 +173,7 @@ describe('TripsService automatic optimization search budget', () => {
         }))
       : companyWide ? [order, otherOrder] : [order];
     const prisma = {
+      optimizationJob: { update: jest.fn() },
       deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
       deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
       resourceReservation: { findMany: jest.fn().mockResolvedValue([{
@@ -223,6 +228,8 @@ describe('TripsService automatic optimization search budget', () => {
       {} as never,
       {} as never,
     );
+    jest.spyOn(calendar, 'calendarSnapshot').mockResolvedValue({ contractVersion: 'fleet.calendar.v1', startsAt: now, endsAt: now,
+      interval: '[)', timezone: 'Asia/Ho_Chi_Minh', drivers: [], vehicles: [], shifts: [], leave: [], vehicleBlocks: [], reservations: [], unchecked: [] });
 
     await expect(
       service.executeAutomaticOptimization(companyWide ? {

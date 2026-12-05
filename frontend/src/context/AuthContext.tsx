@@ -3,12 +3,14 @@ import { disconnectRealtimeSocket } from '../api/realtime';
 import { User, parseUser } from '../types';
 import { authApi, resetRequests, setApiSession, apiErrorMessage } from '../api/client';
 
+type ResourceScope = { branchId?: string | null; locationId?: string };
+
 interface AuthContextType {
   user: User | null; token: string | null; loading: boolean; error: string | null;
   login: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>; retry: () => Promise<void>;
   branchId?: string; setBranchId: (id?: string) => void;
-  can: (permission: string) => boolean; scopeVersion: number;
+  can: (permission: string, scope?: ResourceScope) => boolean; scopeVersion: number;
 }
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 const BRANCH_STORAGE_KEY = 'tms_branch_id';
@@ -106,14 +108,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try { await pending; } catch { if (seq === operation.current) setError('Đã xóa phiên trên trình duyệt; chưa xác nhận thu hồi tại server do lỗi kết nối. Token còn hiệu lực tới khi hết hạn.'); }
   };
   const setBranchId = (id?: string) => {
-    if (id && !userRef.current?.branches.some(b => b.id === id)) return;
+    const profile = userRef.current;
+    if (!profile || (id && !profile.branches.some(b => b.id === id))) return;
+    if (!id && !profile.companyScope && profile.branches.length === 1) id = profile.branches[0].id;
+    if (id === branchRef.current) return;
     invalidate(); branchRef.current = id; setBranch(id);
     if (id) sessionStorage.setItem(BRANCH_STORAGE_KEY, id);
     else sessionStorage.removeItem(BRANCH_STORAGE_KEY);
-    if (userRef.current) sessionStorage.setItem(`tms_branch:${userRef.current.id}`, id || 'ALL');
+    sessionStorage.setItem(`tms_branch:${profile.id}`, id || 'ALL');
     setApiSession(sessionStorage.getItem('tms_token'), id);
   };
-  const can = (permission: string) => !!user?.grants.some(g => g.permissions.includes(permission) && (g.scopeType === 'COMPANY' || !branchId || g.branchId === branchId));
+  const can = (permission: string, scope?: ResourceScope) => {
+    if (branchId && scope?.branchId && branchId !== scope.branchId) return false;
+    const targetBranch = scope?.branchId || branchId;
+    return !!user?.grants.some(grant => {
+      if (!grant.permissions.includes(permission)) return false;
+      if (grant.scopeType === 'COMPANY') return true;
+      if (targetBranch && grant.branchId !== targetBranch) return false;
+      return grant.scopeType !== 'LOCATION' || !scope?.locationId || grant.locationId === scope.locationId;
+    });
+  };
   return <AuthContext.Provider value={{ user, token, login, logout, loading, error, retry, branchId, setBranchId, can, scopeVersion }}>{children}</AuthContext.Provider>;
 };
 export const useAuth = () => {

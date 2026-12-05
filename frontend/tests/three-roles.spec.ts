@@ -1,95 +1,164 @@
-import { test, expect, type Page } from '@playwright/test';
-const password = 'Roles-test-only-2026!';
-async function login(page: Page, role: string) {
-  await page.getByLabel('Tên đăng nhập').fill('roles_test_' + role);
-  await page.getByLabel('Mật khẩu', { exact: true }).fill(password);
-  await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Đăng xuất' })).toBeVisible();
+import { expect, test, type Page } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+
+const api = 'http://127.0.0.1:4022';
+const roles = [
+  { label: 'Quản trị viên', code: 'ADMIN', scope: 'COMPANY', heading: 'Dashboard vận hành vận tải' },
+  { label: 'Trưởng chi nhánh', code: 'BRANCH_DISPATCH_LEAD', scope: 'BRANCH', heading: 'Duyệt kế hoạch liên kho' },
+  { label: 'Điều phối viên vận tải', code: 'TRANSPORT_DISPATCHER', scope: 'BRANCH', heading: 'Yêu cầu vận chuyển liên kho' },
+  { label: 'Nhân viên kho', code: 'WAREHOUSE_OPERATOR', scope: 'LOCATION', heading: 'Kho & giao nhận kiện' },
+] as const;
+
+function quickLogin(page: Page, label: string) {
+  return page.getByRole('button', { name: `Đăng nhập nhanh ${label}`, exact: true }).click();
 }
-test('lead opens planning, reads orders without write controls, and cannot open account administration', async ({ page }) => {
-  await page.goto('/'); await login(page, 'lead');
-  await expect(page.getByRole('heading', { name: 'Lập và duyệt kế hoạch' })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: 'Điều Phối Tự Động' })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: 'Quản lý tài khoản' })).toHaveCount(0);
-  await page.getByRole('menuitem', { name: 'Đơn hàng', exact: true }).click();
-  await expect(page.getByText('ROLE-ORDER-0', { exact: true })).toBeVisible();
-  await expect(page.getByText('ROLE-ORDER-1', { exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Tạo đơn nháp' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Sửa', exact: true })).toHaveCount(0);
-  await page.reload(); await expect(page.getByText('ROLE-ORDER-0', { exact: true })).toBeVisible();
-  await page.screenshot({ animations: 'disabled', path: 'test-results/three-roles/lead-orders.png' });
-  await page.goto('/accounts'); await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn')).toBeVisible();
-});
-test('resource manager opens fleet and real schedules; direct orders URL is blocked', async ({ page }) => {
-  await page.goto('/'); await login(page, 'resource');
-  await expect(page.getByRole('heading', { name: 'Xe, tài xế và lịch khả dụng' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Tạo xe', exact: true })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: 'Đơn hàng', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('menuitem', { name: 'Điều Phối Tự Động' })).toHaveCount(0);
-  await page.getByRole('tab', { name: 'Tài xế', exact: true }).click();
-  await page.getByRole('button', { name: 'Chi tiết / lịch', exact: true }).first().click();
-  await expect(page.getByRole('button', { name: 'Thêm lịch', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Thêm lịch', exact: true }).click();
-  const schedule = page.getByRole('dialog', { name: 'Thêm lịch', exact: true });
-  const interval = schedule.locator('.ant-picker-range input');
-  const tomorrow = new Date(Date.now() + 7 * 3600000 + 86400000).toISOString().slice(0, 10);
-  const [year, month, day] = tomorrow.split('-'); const localDate = `${day}/${month}/${year}`;
-  await interval.nth(0).fill(localDate + ' 07:30'); await interval.nth(0).press('Tab');
-  await interval.nth(1).fill(localDate + ' 17:00'); await interval.nth(1).press('Tab');
-  const ready = schedule.getByLabel('Sẵn sàng từ — giờ Việt Nam');
-  await ready.fill(localDate + ' 07:30'); await ready.press('Enter');
-  await schedule.getByLabel('Điểm tài xế sẵn sàng', { exact: true }).fill('Role test ready location');
-  await schedule.getByLabel('Vĩ độ', { exact: true }).fill('10');
-  await schedule.getByLabel('Kinh độ', { exact: true }).fill('106');
-  await schedule.getByLabel('Lý do', { exact: true }).fill('Role browser shift');
-  const saved = page.waitForResponse(response => response.request().method() === 'POST' && /\/fleet\/drivers\/[^/]+\/schedules$/.test(response.url()));
-  await schedule.getByRole('button', { name: 'Lưu lịch', exact: true }).click();
-  const response = await saved; expect(response.status()).toBe(201);
-  const driverId = new URL(response.url()).pathname.split('/')[3];
-  await expect(schedule).toBeHidden();
-  await page.goto('/fleet?kind=drivers&resource=' + driverId);
-  await expect(page.getByRole('cell', { name: 'Role browser shift', exact: true })).toBeVisible();
-  await page.screenshot({ animations: 'disabled', path: 'test-results/three-roles/resource-schedules.png' });
-  await page.goto('/orders'); await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn')).toBeVisible();
-});
-test('transport opens orders and publishing, isolates branch data after reload and account switch', async ({ page }) => {
-  await page.goto('/'); await login(page, 'transport');
-  await expect(page.getByRole('heading', { name: 'Quản lý đơn hàng' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Tạo đơn nháp' })).toBeVisible();
-  await expect(page.getByText('ROLE-ORDER-0', { exact: true })).toBeVisible();
-  await page.reload(); await expect(page.getByText('ROLE-ORDER-0', { exact: true })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: 'Điều Phối Tự Động' })).toHaveCount(0);
-  await page.getByRole('menuitem', { name: 'Phát hành chuyến', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Phát hành chuyến' })).toBeVisible();
-  await expect(page.getByText('1. Thiết Lập Chuyến Đi Mới')).toHaveCount(0);
-  await page.goto('/dispatch-auto'); await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn')).toBeVisible();
-  await page.getByRole('button', { name: 'Đăng xuất' }).click(); await expect(page.getByLabel('Tên đăng nhập')).toBeVisible();
-  await page.goto('/'); await login(page, 'other');
-  await expect(page.getByText('ROLE-ORDER-1', { exact: true })).toBeVisible();
-  await expect(page.getByText('ROLE-ORDER-0', { exact: true })).toHaveCount(0);
+
+async function bearer(page: Page) {
+  const token = await page.evaluate(() => sessionStorage.getItem('tms_token'));
+  expect(token).toBeTruthy();
+  return { Authorization: 'Bearer ' + token };
+}
+
+async function provideReviewQueue(page: Page) {
+  await page.route(api + '/trips?status=PLANNED', async route => {
+    const actual = await page.request.get(api + '/trips', { headers: route.request().headers() });
+    expect(actual.ok()).toBeTruthy();
+    const [trip] = await actual.json();
+    expect(trip).toBeTruthy();
+    // Keep the real scoped response shape; set states to exercise render-only approval and publish controls.
+    await route.fulfill({ json: [
+      { ...trip, status: 'PLANNED', approvedPlanVersion: null, tripNumber: 'UI-PLAN-PENDING' },
+      { ...trip, id: randomUUID(), status: 'PLANNED', approvedPlanVersion: trip.version, tripNumber: 'UI-PLAN-APPROVED' },
+    ] });
+  });
+}
+
+for (const role of roles) {
+  test(`${role.label} opens the correct workspace and retains its scope on reload`, async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('button', { name: /^Đăng nhập nhanh/ })).toHaveCount(4);
+    await quickLogin(page, role.label);
+    await expect(page.getByRole('heading', { name: role.heading })).toBeVisible();
+    const response = await page.request.get(api + '/auth/profile', { headers: await bearer(page) });
+    expect(response.ok()).toBeTruthy();
+    const user = await response.json();
+    expect(user.grants).toHaveLength(1);
+    expect(user.grants[0]).toMatchObject({ role: role.code, scopeType: role.scope });
+    if (role.scope === 'COMPANY') {
+      expect(user.grants[0].branchId).toBeNull();
+      await expect(page.getByRole('menuitem', { name: 'Quản lý tài khoản' })).toBeVisible();
+      await expect(page.getByRole('menuitem', { name: 'Nhật ký thao tác' })).toBeVisible();
+      await expect(page.getByRole('menuitem', { name: 'Phát hành chuyến' })).toHaveCount(0);
+    } else {
+      expect(user.branches).toHaveLength(1);
+      expect(user.grants[0].branchId).toBe(user.branches[0].id);
+      await expect(page.getByRole('menuitem', { name: 'Quản lý tài khoản' })).toHaveCount(0);
+      if (role.scope === 'LOCATION') expect(user.warehouseIds).toEqual([user.grants[0].locationId]);
+    }
+    await page.reload();
+    await expect(page.getByRole('heading', { name: role.heading })).toBeVisible();
+    if (role.scope !== 'COMPANY') {
+      await page.goto('/accounts');
+      await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn')).toBeVisible();
+    }
+  });
+}
+
+test('fill button enables regular login in the mobile-width form', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.screenshot({ animations: 'disabled', path: 'test-results/three-roles/transport-mobile.png' });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Điền tài khoản Nhân viên kho' }).click();
+  await expect(page.getByLabel('Tên đăng nhập')).toHaveValue('demo_warehouse');
+  await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Kho & giao nhận kiện' })).toBeVisible();
 });
-test('ADMIN sees three assignable branch roles; changing a role invalidates the open session', async ({ page, browser }) => {
-  await page.goto('/accounts'); await login(page, 'admin');
+
+test('lead sees only approval work and views branch data without mutation controls', async ({ page }) => {
+  await provideReviewQueue(page);
+  await page.goto('/');
+  await quickLogin(page, 'Trưởng chi nhánh');
+  await expect(page.getByText('Kế hoạch chờ duyệt', { exact: true })).toBeVisible();
+  await expect(page.getByText('UI-PLAN-PENDING', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('UI-PLAN-APPROVED', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Duyệt kế hoạch', exact: true })).toBeVisible();
+  await expect(page.getByText('1. Thiết Lập Chuyến Đi Mới', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: 'Điều phối tự động' })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: 'Phát hành chuyến' })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Yêu cầu liên kho' }).click();
+  await expect(page.getByRole('heading', { name: 'Yêu cầu vận chuyển liên kho' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Tạo yêu cầu liên kho' })).toHaveCount(0);
+  await expect(page.getByLabel('Phạm vi yêu cầu')).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Cấu hình áp dụng' }).click();
+  await expect(page.getByRole('heading', { name: 'Cấu hình áp dụng' })).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'Bạn đang ở chế độ chỉ xem' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Lưu thay đổi' })).toHaveCount(0);
+  await expect(page.getByLabel('Chọn phạm vi cấu hình')).toHaveCount(0);
+  await page.goto('/dispatch-publish');
+  await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn')).toBeVisible();
+});
+
+test('dispatcher can create orders, see the READY queue and open a separate publishing desk', async ({ page }) => {
+  await provideReviewQueue(page);
+  await page.goto('/');
+  await quickLogin(page, 'Điều phối viên vận tải');
+  await expect(page.getByRole('button', { name: 'Tạo yêu cầu liên kho' })).toBeVisible();
+  await page.getByText('Yêu cầu thuộc chi nhánh', { exact: true }).click();
+  await page.getByText('READY toàn mạng để ghép chuyến', { exact: true }).last().click();
+  await expect(page.getByRole('button', { name: 'Tạo yêu cầu liên kho' })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Lập kế hoạch', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Lập kế hoạch liên kho' })).toBeVisible();
+  await expect(page.getByText('1. Thiết Lập Chuyến Đi Mới', { exact: true })).toBeVisible();
+  await page.getByRole('menuitem', { name: 'Phát hành chuyến' }).click();
+  await expect(page.getByRole('heading', { name: 'Phát hành chuyến' })).toBeVisible();
+  await expect(page.getByText('Kế hoạch chờ phát hành', { exact: true })).toBeVisible();
+  await expect(page.getByText('UI-PLAN-APPROVED', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('UI-PLAN-PENDING', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Phát Hành Chuyến \(Publish\)/i })).toBeEnabled();
+  await expect(page.getByText('1. Thiết Lập Chuyến Đi Mới', { exact: true })).toHaveCount(0);
+});
+
+test('warehouse operator goes straight to the assigned warehouse and retains mobile navigation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await quickLogin(page, 'Nhân viên kho');
+  await expect(page.getByText(/ROLE-LOCATION-0.*Kho demo TP.HCM/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Mở kho', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'Tuyến phục vụ toàn mạng' })).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'Phiếu kiểm đếm' })).toBeVisible();
+  await page.getByRole('button', { name: 'Mở danh mục chức năng' }).click();
+  await expect(page.getByRole('menuitem')).toHaveCount(1);
+  await page.getByRole('menuitem', { name: 'Kho & giao nhận kiện' }).click();
+  await expect(page.getByRole('dialog', { name: 'Danh mục chức năng' })).toBeHidden();
+});
+
+test('admin has three assignable roles and an edited account must sign in again', async ({ page }) => {
+  await page.goto('/accounts');
+  await quickLogin(page, 'Quản trị viên');
   await expect(page.getByRole('heading', { name: 'Quản lý tài khoản' })).toBeVisible();
   await page.getByRole('button', { name: 'Tạo tài khoản', exact: true }).click();
   await page.getByLabel('Vai trò', { exact: true }).click();
-  for (const name of ['Trưởng chi nhánh (Trưởng điều phối)', 'Nhân viên quản lý tài nguyên', 'Điều phối viên vận tải', 'Tài xế (mobile)']) await expect(page.getByRole('option', { name, exact: true })).toBeVisible();
-  await expect(page.getByRole('option', { name: /Xử lý đơn|xử lý đơn/ })).toHaveCount(0);
-  await page.keyboard.press('Escape'); await page.getByRole('button', { name: 'Close', exact: true }).click();
-  const context = await browser.newContext(); const staff = await context.newPage();
-  await staff.goto('http://127.0.0.1:5182/'); await login(staff, 'resource');
-  const profile = await staff.evaluate(async () => (await fetch('http://127.0.0.1:4022/auth/profile', { headers: { Authorization: 'Bearer ' + sessionStorage.getItem('tms_token') } })).json());
-  const adminToken = await page.evaluate(() => sessionStorage.getItem('tms_token'));
-  const headers = { Authorization: 'Bearer ' + adminToken };
-  const detail = await (await page.request.get('http://127.0.0.1:4022/users/' + profile.id, { headers })).json();
-  const changed = await page.request.patch('http://127.0.0.1:4022/users/' + profile.id, { headers, data: { fullName: detail.fullName, expectedUpdatedAt: detail.updatedAt, roleCode: 'TRANSPORT_DISPATCHER', branchIds: [profile.branches[0].id] } });
-  expect(changed.status()).toBe(200);
-  await staff.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(staff.getByLabel('Tên đăng nhập')).toBeVisible();
-  await login(staff, 'resource');
-  await expect(staff.getByRole('heading', { name: 'Quản lý đơn hàng' })).toBeVisible();
-  await expect(staff.getByRole('menuitem', { name: 'Đội Xe & Tài Xế' })).toHaveCount(0);
-  await context.close();
+  await expect(page.getByRole('option')).toHaveCount(3);
+  for (const role of roles.slice(1)) await expect(page.getByRole('option', { name: role.label, exact: true })).toBeVisible();
+
+  const headers = await bearer(page);
+  const admin = await (await page.request.get(api + '/auth/profile', { headers })).json();
+  const branchIds = [admin.branches[0].id];
+  const username = 'role_browser_' + randomUUID();
+  const password = 'Browser-role-test-only-2026!';
+  const create = await page.request.post(api + '/users', {
+    headers: { ...headers, 'Idempotency-Key': randomUUID() },
+    data: { username, password, fullName: 'Kiểm thử vai trò', branchIds, roleCode: 'BRANCH_DISPATCH_LEAD' },
+  });
+  expect(create.status()).toBe(201);
+  const account = await create.json();
+  const session = await page.request.post(api + '/auth/login', { data: { username, password } });
+  expect(session.ok()).toBeTruthy();
+  const oldToken = (await session.json()).accessToken;
+  const change = await page.request.patch(api + '/users/' + account.id, {
+    headers, data: { expectedUpdatedAt: account.updatedAt, fullName: account.fullName, branchIds, roleCode: 'TRANSPORT_DISPATCHER' },
+  });
+  expect(change.status()).toBe(200);
+  expect((await page.request.get(api + '/auth/profile', { headers: { Authorization: 'Bearer ' + oldToken } })).status()).toBe(401);
+  const relogin = await page.request.post(api + '/auth/login', { data: { username, password } });
+  expect((await relogin.json()).user.grants[0].role).toBe('TRANSPORT_DISPATCHER');
 });

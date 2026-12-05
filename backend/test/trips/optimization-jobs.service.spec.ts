@@ -70,7 +70,7 @@ describe('OptimizationJobsService', () => {
     const user = {
       id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1',
       role: Role.DISPATCHER,
-      grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.plan'] }],
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.plan'] }],
     } as Parameters<OptimizationJobsService['cancel']>[0];
     prisma.optimizationJob.findUnique.mockResolvedValue(job({ status: 'CANCEL_REQUESTED' }));
 
@@ -84,7 +84,7 @@ describe('OptimizationJobsService', () => {
     const user = {
       id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1',
       role: Role.DISPATCHER,
-      grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.plan'] }],
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.plan'] }],
     } as Parameters<OptimizationJobsService['cancel']>[0];
     prisma.optimizationJob.findUnique
       .mockResolvedValueOnce(job())
@@ -109,7 +109,7 @@ describe('OptimizationJobsService', () => {
     outbox.enqueue.mockResolvedValue(undefined);
 
     const result = await service.create(
-      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
       { idempotencyKey: 'idem-1' },
     );
 
@@ -151,7 +151,7 @@ describe('OptimizationJobsService', () => {
     outbox.enqueue.mockResolvedValue(undefined);
 
     const result = await service.create(
-      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
       { idempotencyKey: 'idem-budget', searchBudgetSeconds: 90 },
     );
 
@@ -181,7 +181,7 @@ describe('OptimizationJobsService', () => {
     prisma.optimizationJob.findUnique.mockResolvedValue({ ...existing, requestHash });
 
     const result = await service.create(
-      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
       { idempotencyKey: 'idem-1' },
     );
 
@@ -196,7 +196,7 @@ describe('OptimizationJobsService', () => {
 
     await expect(
       service.create(
-        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
         { idempotencyKey: 'idem-1', scheduleMode: 'NEXT_DAY' as never },
       ),
     ).rejects.toBeInstanceOf(ConflictException);
@@ -207,7 +207,7 @@ describe('OptimizationJobsService', () => {
 
     await expect(
       service.get(
-        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
         'job-1',
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
@@ -226,7 +226,7 @@ describe('OptimizationJobsService', () => {
 
     await expect(
       service.apply(
-        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
         'job-1',
       ),
     ).rejects.toBeInstanceOf(ConflictException);
@@ -249,7 +249,7 @@ describe('OptimizationJobsService', () => {
     trips.applyAutomaticOptimization.mockResolvedValue({ trips: [{ id: 'trip-1' }] });
 
     const result = await service.apply(
-      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
       'job-1',
     );
 
@@ -281,7 +281,7 @@ describe('OptimizationJobsService', () => {
     trips.applyAutomaticOptimization.mockResolvedValue({ trips: [{ id: 'trip-3' }] });
 
     await service.apply(
-      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
       'job-1',
       3,
     );
@@ -309,7 +309,7 @@ describe('OptimizationJobsService', () => {
 
   it('hides a historical partial result and refuses to apply it', async () => {
     const user = { id: 'dispatcher', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 's',
-      branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH' as const,
+      branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH' as const,
         branchId: 'branch-1', permissions: ['trips.read', 'trips.plan'] }] };
     const partial = job({ status: 'PARTIAL', result: { proposal: { result: {
       status: 'PARTIAL', unassigned_orders: [{ order_id: 'missing' }],
@@ -360,7 +360,7 @@ describe('OptimizationJobsService', () => {
     ]);
 
     const exported = await service.exportCandidates(
-      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
       'job-1',
     );
     const workbook = new ExcelJS.Workbook();
@@ -380,7 +380,7 @@ describe('OptimizationJobsService', () => {
       sessionId: 'session',
       branchId: 'branch-1',
       role: Role.DISPATCHER,
-      grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }],
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }],
     };
     prisma.$queryRaw.mockResolvedValue([job({
       id: 'job-latest', status: 'SUCCEEDED', result: { proposal: { result: { status: 'SUCCESS', unassigned_orders: [], total_cost_vnd: 123 } } },
@@ -400,6 +400,14 @@ describe('OptimizationJobsService', () => {
       candidates: [expect.objectContaining({ candidateNumber: 1, totalCostVnd: 123 })],
     });
 
+    prisma.$queryRaw.mockClear();
+    prisma.$queryRaw.mockResolvedValue([job({ requestSnapshot: { transportMode: 'HUB_TO_HUB' }, summaries: [] })]);
+    const hub = await service.getLatestRestorable(user, undefined, 'HUB_TO_HUB');
+    const hubFilter = prisma.$queryRaw.mock.calls[0][1];
+    expect(hubFilter.values).toEqual(['branch-1', 'HUB_TO_HUB']);
+    expect(hubFilter.sql).toContain('COALESCE(j."requestSnapshot"->>\'transportMode\', j.parameters->>\'transportMode\')');
+    expect(hub).toMatchObject({ transportMode: 'HUB_TO_HUB' });
+
     prisma.$queryRaw.mockResolvedValue([]);
     await expect(service.getLatestRestorable(user, undefined)).resolves.toBeNull();
   });
@@ -408,7 +416,7 @@ describe('OptimizationJobsService', () => {
     const user = {
       id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1',
       role: Role.DISPATCHER,
-      grants: [{ role: 'DISPATCHER', scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.plan'] }],
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.plan'] }],
     };
     prisma.$queryRaw.mockResolvedValue([job({
       id: 'job-latest', status: 'SUCCEEDED',
@@ -432,7 +440,7 @@ describe('OptimizationJobsService', () => {
           sessionId: 'session',
           branchId: 'branch-1',
           role: Role.DISPATCHER,
-          grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan'] }],
+          grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan'] }],
         },
         'branch-2',
       ),
@@ -467,7 +475,7 @@ describe('OptimizationJobsService', () => {
     outbox.enqueue.mockResolvedValue(undefined);
 
     await svc.create(
-      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan'] }] },
+      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan'] }] },
       { idempotencyKey: 'idem-new' },
     );
 
@@ -486,7 +494,7 @@ describe('OptimizationJobsService', () => {
       sessionId: 'session',
       branchId: 'branch-1',
       role: Role.DISPATCHER,
-      grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.read', 'trips.plan'] }],
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.read', 'trips.plan'] }],
     };
     prisma.$queryRaw.mockResolvedValueOnce([
       job({

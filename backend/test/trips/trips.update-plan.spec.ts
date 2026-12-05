@@ -47,7 +47,7 @@ describe('TripsService.updatePlan', () => {
           endLocation: { address: 'End', latitude: 10.8, longitude: 106.7 },
           orderedStopIds: [],
         },
-        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.approve'] }] },
+        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.approve'] }] },
       ),
     ).rejects.toThrow(ConflictException);
 

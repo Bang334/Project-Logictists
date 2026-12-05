@@ -1,14 +1,15 @@
 import { canOpenTab } from '../utils/navigationAccess';
 
 import React from 'react';
-import { Layout, Menu } from 'antd';
+import { Drawer, Grid, Layout, Menu } from 'antd';
 import {
   CarOutlined,
-  CalendarOutlined,
+  CheckCircleOutlined,
   CompassOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   InboxOutlined,
+  SendOutlined,
   SettingOutlined,
   ThunderboltOutlined,
   UserOutlined,
@@ -20,53 +21,51 @@ const { Sider } = Layout;
 interface SidebarProps {
   currentTab: string;
   onSelectTab: (key: string) => void;
+  mobileOpen: boolean;
+  onCloseMenu: () => void;
 }
 
-const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => {
+const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, onCloseMenu }) => {
   const { can, user, branchId } = useAuth();
-  const menuItems = [
-    { key: 'audit-logs', icon: <DatabaseOutlined />, label: 'Nhật ký thao tác' },
-    { key: 'trips', icon: <CarOutlined />, label: 'Chuyến vận tải' },
-    { key: 'customers', icon: <UserOutlined aria-hidden="true" />, label: 'Khách hàng vận tải' },
-    {
-      key: 'dashboard',
-      icon: <DashboardOutlined style={{ fontSize: '16px' }} />,
-      label: 'Tổng quan Vận hành',
-    },
-    {
-      key: 'orders',
-      icon: <InboxOutlined style={{ fontSize: '16px' }} />,
-      label: 'Đơn hàng',
-    },
-    {
-      key: 'dispatch-manual',
-      icon: <CompassOutlined style={{ fontSize: '16px' }} />,
-      label: can('trips.publish') && !can('trips.plan') ? 'Phát hành chuyến' : 'Lập và duyệt kế hoạch',
-    },
-    {
-      key: 'dispatch-auto',
-      icon: <ThunderboltOutlined style={{ fontSize: '16px' }} />,
-      label: 'Điều Phối Tự Động',
-    },
-    { key: 'demo-lich-tai-xe', icon: <CalendarOutlined aria-hidden="true" />, label: 'Demo lịch tài xế' },
-    {
-      key: 'fleet',
-      icon: <CarOutlined style={{ fontSize: '16px' }} />,
-      label: 'Đội Xe & Tài Xế',
-    },
-    { key: 'delivery-appointments', icon: <InboxOutlined />, label: 'Lịch hẹn giao hàng' },
-    { key: 'settings', icon: <SettingOutlined aria-hidden="true" />, label: 'Cấu hình chung' },
-    { key: 'accounts', icon: <UserOutlined aria-hidden="true" />, label: 'Quản lý tài khoản' },
+  const screens = Grid.useBreakpoint();
+  const approvalDesk = can('trips.approve') && !can('trips.plan');
+  const warehouseOperations = can('warehouses.receive') || can('warehouses.release');
+  const groups = [
+    { label: 'Vận hành', items: [
+      { key: 'dashboard', icon: <DashboardOutlined />, label: 'Tổng quan vận hành' },
+      { key: 'hub-orders', icon: <InboxOutlined />, label: 'Yêu cầu liên kho' },
+      { key: 'dispatch-manual', icon: approvalDesk ? <CheckCircleOutlined /> : <CompassOutlined />, label: approvalDesk ? 'Duyệt kế hoạch' : 'Lập kế hoạch' },
+      { key: 'dispatch-auto', icon: <ThunderboltOutlined />, label: 'Điều phối tự động' },
+      { key: 'dispatch-publish', icon: <SendOutlined />, label: 'Phát hành chuyến' },
+      { key: 'trips', icon: <CarOutlined />, label: 'Giám sát chuyến' },
+      { key: 'warehouses', icon: <DatabaseOutlined />, label: warehouseOperations ? 'Kho & giao nhận kiện' : 'Tra cứu kho' },
+    ] },
+    { label: 'Tra cứu', items: [
+      { key: 'fleet', icon: <CarOutlined />, label: can('vehicles.manage') || can('drivers.manage') ? 'Quản lý xe và tài xế' : 'Tra cứu xe và tài xế' },
+      { key: 'customers', icon: <UserOutlined />, label: 'Khách hàng vận tải' },
+      { key: 'orders', icon: <InboxOutlined />, label: 'Đơn vận chuyển hiện có' },
+      ...(!can('settings.manage') ? [{ key: 'settings', icon: <SettingOutlined />, label: 'Cấu hình áp dụng' }] : []),
+    ] },
+    { label: 'Quản trị', items: [
+      { key: 'accounts', icon: <UserOutlined />, label: 'Quản lý tài khoản' },
+      { key: 'audit-logs', icon: <DatabaseOutlined />, label: 'Nhật ký thao tác' },
+      ...(can('settings.manage') ? [{ key: 'settings', icon: <SettingOutlined />, label: 'Cấu hình hệ thống' }] : []),
+    ] },
   ];
 
-
-
+  const menuItems = groups.flatMap(group => {
+    const children = group.items.filter(item => canOpenTab(user, item.key, can, branchId))
+      .map(item => ({ ...item, icon: <span aria-hidden="true">{item.icon}</span> }));
+    return children.length ? [{ type: 'group' as const, key: group.label, label: group.label, children }] : [];
+  });
+  const menu = <Menu aria-label="Danh mục chức năng" className="tms-sidebar-menu" mode="inline"
+    selectedKeys={[currentTab]} onClick={({ key }) => onSelectTab(key)} items={menuItems} />;
+  if (!screens.lg) return <Drawer title="Danh mục chức năng" placement="left" width={288} open={mobileOpen}
+    onClose={onCloseMenu} destroyOnHidden styles={{ body: { padding: 8 } }}>{menu}</Drawer>;
   return (
     <Sider
       className="tms-sidebar"
       width={240}
-      breakpoint="lg"
-      collapsedWidth={0}
       style={{
         background: '#ffffff',
         borderRight: '1px solid #e2e8f0',
@@ -75,26 +74,7 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => {
     >
       <div className="tms-sidebar-inner">
         <div className="tms-sidebar-label">Danh mục chức năng</div>
-        <Menu
-          className="tms-sidebar-menu"
-          mode="inline"
-          selectedKeys={[currentTab]}
-          onClick={({ key }) => onSelectTab(key)}
-          items={menuItems.filter((item) => canOpenTab(user, item.key, can, branchId)).map(item => ({ ...item, icon: <span aria-hidden="true">{item.icon}</span> }))}
-        />
-        <div className="tms-sidebar-footer">
-          <span
-            style={{
-              display: 'inline-block',
-              width: 8,
-              height: 8,
-              borderRadius: '50%',
-              background: '#22c55e',
-              boxShadow: '0 0 6px rgba(34, 197, 94, 0.6)',
-            }}
-          />
-          <span style={{ fontWeight: 500, color: '#475569' }}>Hệ thống trực tuyến</span>
-        </div>
+        {menu}
       </div>
     </Sider>
   );

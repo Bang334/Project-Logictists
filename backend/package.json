@@ -6,6 +6,8 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
+    "test:hub-database": "node scripts/test-hub-foundation.cjs",
+    "test:hub-backend:postgres": "node scripts/run-hub-backend-postgres.cjs",
     "test:dashboard": "node scripts/with-dashboard-test-env.cjs --test tests/dashboard.integration.cjs",
     "test:dashboard:prepare": "node scripts/with-dashboard-test-env.cjs scripts/prepare-dashboard-test.cjs",
     "test:monitoring": "node scripts/with-monitor-test-env.cjs --test tests/monitoring.integration.cjs",

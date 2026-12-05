@@ -15,7 +15,7 @@ import { FleetSchedulePanel, pickerUtc } from '../components/FleetSchedulePanel'
 const reasons: Record<string, string> = { EMPLOYEE_LINK_MISSING: 'Chưa liên kết Employee', EMPLOYEE_BRANCH_MISMATCH: 'Chi nhánh Employee chưa khớp', PROFILE_NOT_ACTIVE: 'Hồ sơ chưa sẵn sàng', VEHICLE_PROFILE_INCOMPLETE: 'Thiếu cấu hình/điểm xuất phát', DOOR_AND_OBSTACLE_DATA_UNVERIFIED: 'Cửa/vật cản chưa được kiểm chứng', SHIFT_NOT_COVERING_INTERVAL: 'Ca chưa phủ toàn khoảng', EMPLOYEE_LEAVE: 'Có lịch nghỉ', VEHICLE_UNAVAILABILITY: 'Có lịch xe không khả dụng', RESERVED_OR_ASSIGNED: 'Đã giữ lịch/phân công', LICENSE_EXPIRES_BEFORE_WORK_END: 'Bằng hết hạn trước khi kết thúc' };
 const label = (r: FleetProfile) => r.plateNumber ?? r.fullName ?? r.id;
 export default function FleetPage() {
-  const { can, branchId, setBranchId } = useAuth();
+  const { can, user, branchId, setBranchId } = useAuth();
   const [kind, setKind] = useState<FleetKind>(() => new URLSearchParams(window.location.search).get('kind') === 'drivers' ? 'drivers' : 'vehicles'), [tab, setTab] = useState<string>(() => new URLSearchParams(window.location.search).get('kind') === 'drivers' ? 'drivers' : 'vehicles');
   const [branches, setBranches] = useState<Branch[]>([]), [rows, setRows] = useState<FleetProfile[]>([]), [total, setTotal] = useState(0);
   const [page, setPage] = useState(1), [search, setSearch] = useState(''), [status, setStatus] = useState<string>();
@@ -45,7 +45,7 @@ export default function FleetPage() {
   const changed = async () => { await fetchRows(); if (selected) { try { setSelected(profile(await fleetApi.detail(kind, selected.id))); } catch (e) { setSelected(null); setError(apiErrorMessage(e)); } } };
   return <div className="tms-page"><Typography.Title level={3}>Xe, tài xế và lịch khả dụng</Typography.Title>
     <Space wrap style={{ marginBottom: 16 }}>
-      <Select aria-label="Chi nhánh quản lý" value={branchId ?? 'ALL'} style={{ width: 240 }} onChange={v => { setBranchId(v === 'ALL' ? undefined : v); setPage(1); }} options={[{ value: 'ALL', label: 'Tất cả chi nhánh được cấp' }, ...branches.map(b => ({ value: b.id, label: b.name }))]} />
+      {(user?.companyScope || (user?.branches.length ?? 0) > 1) && <Select aria-label="Chi nhánh quản lý" value={branchId ?? 'ALL'} style={{ width: 240 }} onChange={v => { setBranchId(v === 'ALL' ? undefined : v); setPage(1); }} options={[{ value: 'ALL', label: 'Tất cả chi nhánh được cấp' }, ...(user?.branches ?? []).map(b => ({ value: b.id, label: b.name }))]} />}
       <Button onClick={() => void fetchRows()} loading={loading}>Làm mới</Button>
       {tab !== 'branches' && can(`${kind}.manage`) && <Button type="primary" onClick={() => setCreating(true)}>Tạo {kind === 'vehicles' ? 'xe' : 'tài xế'}</Button>}
     </Space>

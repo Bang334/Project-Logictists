@@ -1,7 +1,7 @@
 ﻿import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { assertCompanyPermission, assertPermission, PermissionCode, Principal, tripFilter } from './access';
+import { assertCompanyPermission, assertPermission, PermissionCode, Principal, tripFilter, planningOrderScope } from './access';
 import { customerFilter } from './customer-access';
 
 @Injectable()
@@ -35,7 +35,7 @@ export class ResourceAccess {
     const [vehicle, driver, orders] = await Promise.all([
       db.vehicle.findFirst({ where: { id: input.vehicleId, homeBranchId: branchId } }),
       input.driverId ? db.driver.findFirst({ where: { id: input.driverId, homeBranchId: branchId } }) : Promise.resolve(true),
-      db.order.findMany({ where: { id: { in: input.orderIds }, ...(companyWide ? {} : { branchId }) }, select: { id: true, stops: { select: { id: true } } } }),
+      db.order.findMany({ where: { id: { in: input.orderIds }, ...(companyWide ? {} : planningOrderScope(branchId)) }, select: { id: true, stops: { select: { id: true } } } }),
     ]);
     if (!vehicle || !driver || orders.length !== new Set(input.orderIds).size) throw new ForbiddenException('Xe, tài xế hoặc đơn hàng ngoài phạm vi được cấp');
     const stopIds = new Set(orders.flatMap(o => o.stops.map(s => s.id)));

@@ -1,52 +1,44 @@
-import { useRef, useState } from 'react';
-import { Alert, Button, Form, Input } from 'antd';
+import React, { useRef, useState } from 'react';
+import { Alert, Button, Card, Form, Input, Space, Tag, Typography } from 'antd';
 import {
-  ArrowRightOutlined,
-  DownOutlined,
+  CarOutlined,
+  CheckCircleFilled,
+  CompassOutlined,
+  DeploymentUnitOutlined,
   EnvironmentOutlined,
-  LoadingOutlined,
   LockOutlined,
   SafetyCertificateOutlined,
+  ThunderboltOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { Route, Truck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiErrorMessage } from '../api/client';
-import './LoginPage.css';
+import { roleLabel } from '../types/accounts';
 
-interface QuickAccount {
-  id: string;
-  label: string;
-  hubCode: string;
-  username: string;
-  password: string;
-  kind: 'admin' | 'hub';
-}
+const DEMO_ACCOUNTS = [
+  { role: 'ADMIN', username: 'demo_admin', scope: 'Toàn công ty', color: 'blue' },
+  { role: 'BRANCH_DISPATCH_LEAD', username: 'demo_branch_lead', scope: 'Chi nhánh miền Nam', color: 'purple' },
+  { role: 'TRANSPORT_DISPATCHER', username: 'demo_dispatcher', scope: 'Chi nhánh miền Nam', color: 'cyan' },
+  { role: 'WAREHOUSE_OPERATOR', username: 'demo_warehouse', scope: 'Kho demo TP.HCM', color: 'green' },
+] as const;
+const DEMO_ORIGIN = 'http://127.0.0.1:5182';
+const DEMO_API_URL = 'http://127.0.0.1:4022';
 
-const QUICK_ACCOUNTS: QuickAccount[] = [
+const FEATURE_HIGHLIGHTS = [
   {
-    id: 'admin',
-    label: 'Quản trị',
-    hubCode: 'HQ-ALL',
-    username: 'admin',
-    password: 'admin123',
-    kind: 'admin',
+    icon: <CompassOutlined />,
+    title: 'Định tuyến Động OR-Tools',
+    subtitle: 'Tối ưu lộ trình đa điểm, khung giờ nhận – giao & ca lái',
   },
   {
-    id: 'dispatcher_hn',
-    label: 'Điều phối HN',
-    hubCode: 'HUB-HAN',
-    username: 'dispatcher_hn',
-    password: 'dispatcher123',
-    kind: 'hub',
+    icon: <DeploymentUnitOutlined />,
+    title: 'Xếp dỡ 3D & Tải trọng',
+    subtitle: 'Kiểm soát kích thước kiện, thứ tự LIFO & tải từng chặng',
   },
   {
-    id: 'dispatcher_sgn',
-    label: 'Điều phối HCM',
-    hubCode: 'HUB-SGN',
-    username: 'dispatcher_sgn',
-    password: 'dispatcher123',
-    kind: 'hub',
+    icon: <EnvironmentOutlined />,
+    title: 'Giám sát Hành trình Live',
+    subtitle: 'Bản đồ Mapbox thời gian thực, cảnh báo ETA & chứng từ POD',
   },
 ];
 
@@ -54,10 +46,14 @@ export default function LoginPage() {
   const { login, error: sessionError } = useAuth();
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
-  const [quickOpen, setQuickOpen] = useState(false);
-  const [activeQuickId, setActiveQuickId] = useState<string | null>(null);
   const [error, setError] = useState<string>();
+  const [selectedDemoUser, setSelectedDemoUser] = useState<string>();
   const submitting = useRef(false);
+  // Only the isolated local demo receives a fixture password at dev-server startup.
+  const demoPassword = import.meta.env.DEV && window.location.origin === DEMO_ORIGIN &&
+    import.meta.env.VITE_API_URL === DEMO_API_URL ? import.meta.env.VITE_TMS_DEMO_PASSWORD : undefined;
+  const showDemoLink = !demoPassword && ['localhost', '127.0.0.1'].includes(window.location.hostname) &&
+    window.location.port === '5173';
 
   const submit = async (values: { username: string; password: string }) => {
     if (submitting.current) return;
@@ -71,40 +67,146 @@ export default function LoginPage() {
     } finally {
       submitting.current = false;
       setLoading(false);
-      setActiveQuickId(null);
     }
   };
 
-  const handleQuickLogin = async (acc: QuickAccount) => {
-    if (submitting.current) return;
-    setActiveQuickId(acc.id);
-    form.setFieldsValue({ username: acc.username, password: acc.password });
-    await submit({ username: acc.username, password: acc.password });
+  const handleQuickFill = (username: string, password: string) => {
+    form.setFieldsValue({ username, password });
+    setSelectedDemoUser(username);
+    setError(undefined);
+  };
+
+  const handleQuickLogin = async (username: string, password: string) => {
+    form.setFieldsValue({ username, password });
+    setSelectedDemoUser(username);
+    await submit({ username, password });
   };
 
   return (
-    <main className="login-scene">
-      <section className="login-card-wrap" aria-labelledby="login-title">
-        <header className="login-cover">
-          <svg className="login-cover-route" viewBox="0 0 480 154" preserveAspectRatio="xMaxYMid slice" aria-hidden="true" focusable="false">
-            <defs>
-              <path id="login-itinerary" d="M184 169 241 122q5-4 12-4h22q7 0 12-5l48-48q5-5 12-5h40q7 0 12-6l49-53 32-19" />
-            </defs>
-            <use href="#login-itinerary" className="login-route-base" />
-            <use href="#login-itinerary" className="login-route-trace" />
-            <circle cx="254" cy="118" r="4" />
-            <circle cx="371" cy="60" r="15" className="login-route-halo" />
-            <circle cx="371" cy="60" r="6" />
-          </svg>
-          <div className="login-cover-brand">
-            <span className="login-mark" aria-hidden="true"><Truck size={25} strokeWidth={2} /></span>
-            <h1>TMS <span>Logistics</span></h1>
+    <main className="login-shell">
+      <section className="login-intro" aria-label="Giới thiệu hệ thống điều hành vận tải TMS">
+        <div className="login-brand-bar">
+          <div className="login-brand">
+            <span className="login-brand-mark" aria-hidden="true">
+              <CarOutlined />
+            </span>
+            <span className="login-brand-text">
+              <strong>TMS LOGISTICS</strong>
+              <small>Fleet &amp; Cargo Control Tower</small>
+            </span>
           </div>
-          <p>Hệ thống điều phối vận tải</p>
-        </header>
-        <div className="login-card-body">
-          <h2 id="login-title">Đăng nhập</h2>
-          <p className="login-subheading">Sử dụng tài khoản được cấp để truy cập hệ thống.</p>
+          <span className="login-live-pill">
+            <span className="login-live-dot" aria-hidden="true" />
+            Mạng lưới Bắc – Nam trực tuyến
+          </span>
+        </div>
+
+        <div className="login-intro-content">
+          <span className="login-eyebrow">
+            <CompassOutlined /> HỆ THỐNG QUẢN LÝ &amp; ĐIỀU PHỐI VẬN TẢI
+          </span>
+          <Typography.Title level={1} className="login-intro-title">
+            Điều phối đội xe, tối ưu xếp dỡ &amp; giám sát lộ trình thời gian thực
+          </Typography.Title>
+          <Typography.Text className="login-intro-desc">
+            Nền tảng điều hành hợp nhất cho trung tâm khai thác vận tải: kết nối phân bổ đơn hàng,
+            kiểm tra hình học thùng xe 3D không chồng kiện và theo dõi tiến độ giao nhận xuyên suốt.
+          </Typography.Text>
+
+          <div className="login-route-card" aria-label="Trục vận hành liên vùng">
+            <div className="login-route-header">
+              <span className="login-route-title">
+                <CarOutlined /> Trục điều vận liên chi nhánh
+              </span>
+              <div className="login-route-badges">
+                <span className="login-route-badge">OR-Tools + Hybrid ALNS</span>
+                <span className="login-route-badge">3D LIFO Packing</span>
+                <span className="login-route-badge login-route-badge--accent">Mapbox GPS</span>
+              </div>
+            </div>
+
+            <div className="login-route-corridor">
+              <div className="login-hub-node">
+                <span className="login-hub-code">HUB-HAN</span>
+                <span className="login-hub-name">Hà Nội</span>
+                <span className="login-hub-meta">Khai thác Miền Bắc</span>
+              </div>
+
+              <div className="login-route-leg" aria-hidden="true">
+                <span className="login-route-leg-label">Luồng tuyến trục</span>
+                <span className="login-route-line" />
+              </div>
+
+              <div className="login-hub-node login-hub-node--mid">
+                <span className="login-hub-code">CONTROL</span>
+                <span className="login-hub-name">Điều phối &amp; Xếp tải</span>
+                <span className="login-hub-meta">Kiểm soát tải từng chặng</span>
+              </div>
+
+              <div className="login-route-leg" aria-hidden="true">
+                <span className="login-route-leg-label">Theo dõi ETA</span>
+                <span className="login-route-line" />
+              </div>
+
+              <div className="login-hub-node login-hub-node--end">
+                <span className="login-hub-code">HUB-SGN</span>
+                <span className="login-hub-name">TP. Hồ Chí Minh</span>
+                <span className="login-hub-meta">Khai thác Miền Nam</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="login-feature-list">
+            {FEATURE_HIGHLIGHTS.map((item) => (
+              <div key={item.title} className="login-feature-card">
+                <span className="login-feature-icon" aria-hidden="true">
+                  {item.icon}
+                </span>
+                <span className="login-feature-copy">
+                  <strong>{item.title}</strong>
+                  <small>{item.subtitle}</small>
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="login-system-status">
+          <span className="login-system-status-left">
+            <CheckCircleFilled /> Cổng điều hành sẵn sàng tiếp nhận ca trực
+          </span>
+          <span className="login-system-status-right">
+            Phân quyền theo Chi nhánh &amp; Vai trò (RBAC)
+          </span>
+        </div>
+      </section>
+
+      <section className="login-form-panel" aria-labelledby="login-title">
+        <Card className="login-card">
+          <div className="login-mobile-brand">
+            <span className="login-mobile-mark" aria-hidden="true">
+              <CarOutlined />
+            </span>
+            <div className="login-mobile-brand-copy">
+              <strong>TMS LOGISTICS</strong>
+              <small>Hệ thống Điều phối &amp; Quản lý Vận tải</small>
+            </div>
+          </div>
+
+          <div className="login-card-heading">
+            <div className="login-card-top-row">
+              <span className="login-eyebrow">CỔNG ĐIỀU VẬN • DISPATCH PORTAL</span>
+              <span className="login-security-badge">
+                <SafetyCertificateOutlined /> Bảo mật phiên
+              </span>
+            </div>
+            <Typography.Title id="login-title" level={3} className="login-card-title">
+              Đăng nhập TMS
+            </Typography.Title>
+            <Typography.Paragraph className="login-card-subtitle">
+              Sử dụng tài khoản được quản trị viên cấp để vào ca điều phối.
+            </Typography.Paragraph>
+          </div>
 
           {(error || sessionError) && (
             <Alert
@@ -112,17 +214,11 @@ export default function LoginPage() {
               type="error"
               showIcon
               message={error || sessionError}
-              className="login-alert"
+              className="login-error-alert"
             />
           )}
 
-          <Form
-            form={form}
-            layout="vertical"
-            onFinish={submit}
-            disabled={loading}
-            className="login-form"
-          >
+          <Form form={form} layout="vertical" onFinish={submit} disabled={loading}>
             <Form.Item
               name="username"
               label="Tên đăng nhập"
@@ -135,10 +231,9 @@ export default function LoginPage() {
                 prefix={<UserOutlined />}
                 autoComplete="username"
                 maxLength={100}
-                placeholder="Nhập tên đăng nhập"
+                placeholder="Nhập mã nhân sự hoặc tên đăng nhập"
               />
             </Form.Item>
-
             <Form.Item
               name="password"
               label="Mật khẩu"
@@ -151,65 +246,87 @@ export default function LoginPage() {
                 prefix={<LockOutlined />}
                 autoComplete="current-password"
                 maxLength={72}
-                placeholder="Nhập mật khẩu"
+                placeholder="Nhập mật khẩu ca trực"
               />
             </Form.Item>
-
             <Button
               type="primary"
               htmlType="submit"
               block
-              loading={loading && activeQuickId === null}
-              icon={<ArrowRightOutlined aria-hidden="true" />}
-              iconPosition="end"
-              className="login-submit-btn"
+              loading={loading}
+              className="login-submit"
             >
               Đăng nhập
             </Button>
           </Form>
 
-          <div className="login-quick-section">
-            <button
-              type="button"
-              className="login-quick-toggle"
-              aria-expanded={quickOpen}
-              aria-controls="login-demo-accounts"
-              onClick={() => setQuickOpen(open => !open)}
-            >
-              <Route aria-hidden="true" size={17} />
-              Đăng nhập nhanh
-              <span className="login-demo-caption">Tài khoản demo</span>
-              <DownOutlined aria-hidden="true" />
-            </button>
-            <div id="login-demo-accounts" className="login-quick-list" hidden={!quickOpen}>
-              {QUICK_ACCOUNTS.map((acc) => {
-                const isBusy = loading && activeQuickId === acc.id;
+          {showDemoLink && (
+            <div className="login-demo-section">
+              <Button type="link" href={DEMO_ORIGIN} icon={<ThunderboltOutlined />}>
+                Mở trang đăng nhập demo với 4 vai trò
+              </Button>
+            </div>
+          )}
+          {demoPassword && <div className="login-demo-section">
+            <div className="login-demo-header">
+              <Typography.Text strong className="login-demo-title">
+                <ThunderboltOutlined className="login-demo-title-icon" />
+                Tài khoản demo
+              </Typography.Text>
+            </div>
+
+            <div className="login-demo-list">
+              {DEMO_ACCOUNTS.map((acc) => {
+                const isSelected = selectedDemoUser === acc.username;
                 return (
-                  <button
-                    key={acc.id}
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleQuickLogin(acc)}
-                    className={`login-quick-btn${isBusy ? ' login-quick-btn--active' : ''}`}
-                    title={`Đăng nhập ngay: ${acc.username}`}
+                  <div
+                    key={acc.username}
+                    className={`login-demo-item${isSelected ? ' login-demo-item--active' : ''}`}
                   >
-                    <span className="login-quick-icon" aria-hidden="true">
-                      {isBusy ? (
-                        <LoadingOutlined />
-                      ) : acc.kind === 'admin' ? (
-                        <SafetyCertificateOutlined />
-                      ) : (
-                        <EnvironmentOutlined />
-                      )}
-                    </span>
-                    <span className="login-quick-label">{acc.label}</span>
-                    <span className="login-quick-hub">{acc.hubCode}</span>
-                  </button>
+                    <div className="login-demo-info">
+                      <div className="login-demo-role-row">
+                        <Tag color={acc.color} className="login-demo-role-tag">
+                          {roleLabel(acc.role)}
+                        </Tag>
+                        <Typography.Text code className="login-demo-username">
+                          {acc.username}
+                        </Typography.Text>
+                      </div>
+                      <Typography.Text type="secondary" className="login-demo-meta">
+                        {acc.scope}
+                      </Typography.Text>
+                    </div>
+
+                    <Space size={6}>
+                      <Button
+                        size="small"
+                        onClick={() => handleQuickFill(acc.username, demoPassword)}
+                        aria-label={`Điền tài khoản ${roleLabel(acc.role)}`}
+                        disabled={loading}
+                        className="login-demo-btn"
+                      >
+                        Điền
+                      </Button>
+                      <Button
+                        size="small"
+                        type="primary"
+                        ghost
+                        icon={<ThunderboltOutlined />}
+                        aria-label={`Đăng nhập nhanh ${roleLabel(acc.role)}`}
+                        loading={loading && isSelected}
+                        disabled={loading}
+                        onClick={() => handleQuickLogin(acc.username, demoPassword)}
+                        className="login-demo-btn"
+                      >
+                        Đăng nhập nhanh
+                      </Button>
+                    </Space>
+                  </div>
                 );
               })}
             </div>
-          </div>
-        </div>
+          </div>}
+        </Card>
       </section>
     </main>
   );

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   App,
@@ -20,9 +20,8 @@ import {
   SaveOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { apiErrorMessage, branchesApi, settingsApi } from '../api/client';
+import { apiErrorMessage, settingsApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
-import { Branch } from '../types';
 import {
   ScopedSettingsResponse,
   SettingAuditLogItem,
@@ -87,11 +86,17 @@ function validateDraft(
 
 const SettingsPage: React.FC = () => {
   const { message } = App.useApp();
-  const { user, can } = useAuth();
+  const { user, can, branchId } = useAuth();
   const canManage = can('settings.manage');
-
-  const [branches, setBranches] = useState<Branch[]>([]);
-  const [selectedScope, setSelectedScope] = useState<string>('COMPANY');
+  const branches = user?.branches.filter(branch =>
+    (!branchId || branch.id === branchId) && can('settings.read', { branchId: branch.id })) ?? [];
+  const scopeOptions = [
+    ...(user?.companyScope ? [{ value: 'COMPANY', label: 'Mặc định toàn công ty' }] : []),
+    ...branches.map(branch => ({ value: branch.id, label: `${branch.code} — ${branch.name}` })),
+  ];
+  const [requestedScope, setRequestedScope] = useState<string>();
+  const selectedScope = scopeOptions.find(option => option.value === requestedScope)?.value
+    ?? (branchId && branches.some(branch => branch.id === branchId) ? branchId : scopeOptions[0]?.value);
   const [scopedData, setScopedData] = useState<ScopedSettingsResponse | null>(null);
   const [draft, setDraft] = useState<SettingsDraftState | null>(null);
   const [baselineJson, setBaselineJson] = useState<string>('');
@@ -107,6 +112,8 @@ const SettingsPage: React.FC = () => {
   const [auditPage, setAuditPage] = useState<number>(1);
   const [auditPageSize] = useState<number>(10);
   const [loadingAudit, setLoadingAudit] = useState<boolean>(false);
+  const settingsRequest = useRef(0);
+  const auditRequest = useRef(0);
 
   const scopeType: 'COMPANY' | 'BRANCH' =
     selectedScope === 'COMPANY' ? 'COMPANY' : 'BRANCH';
@@ -119,7 +126,11 @@ const SettingsPage: React.FC = () => {
 
   const loadSettings = useCallback(
     async (scope: string) => {
+      const request = ++settingsRequest.current;
       setLoading(true);
+      setScopedData(null);
+      setDraft(null);
+      setBaselineJson('');
       setLoadError(null);
       setConflictError(null);
       setValidationError(null);
@@ -128,14 +139,15 @@ const SettingsPage: React.FC = () => {
           scope === 'COMPANY'
             ? await settingsApi.getCompany()
             : await settingsApi.getBranch(scope);
+        if (request !== settingsRequest.current) return;
         const nextDraft = buildDraftFromResponse(res.data);
         setScopedData(res.data);
         setDraft(nextDraft);
         setBaselineJson(JSON.stringify(nextDraft));
       } catch (err) {
-        setLoadError(apiErrorMessage(err));
+        if (request === settingsRequest.current) setLoadError(apiErrorMessage(err));
       } finally {
-        setLoading(false);
+        if (request === settingsRequest.current) setLoading(false);
       }
     },
     [],
@@ -143,6 +155,7 @@ const SettingsPage: React.FC = () => {
 
   const loadAuditLogs = useCallback(
     async (branchId: string | undefined, page: number) => {
+      const request = ++auditRequest.current;
       setLoadingAudit(true);
       try {
         const res = await settingsApi.getAuditLogs({
@@ -150,57 +163,27 @@ const SettingsPage: React.FC = () => {
           page,
           pageSize: auditPageSize,
         });
+        if (request !== auditRequest.current) return;
         setAuditItems(res.data.items);
         setAuditTotal(res.data.total);
       } catch {
         // Non-blocking audit fetch failure
       } finally {
-        setLoadingAudit(false);
+        if (request === auditRequest.current) setLoadingAudit(false);
       }
     },
     [auditPageSize],
   );
 
   useEffect(() => {
-    let active = true;
-    branchesApi
-      .getAll()
-      .then((res) => {
-        if (!active) return;
-        const allowed = user?.companyScope
-          ? res.data
-          : res.data.filter((b) => user?.branches.some((ub) => ub.id === b.id));
-        setBranches(allowed);
-      })
-      .catch(() => {
-        if (active && user?.branches) {
-          setBranches(
-            user.branches.map((b) => ({
-              id: b.id,
-              code: b.code,
-              name: b.name,
-              address: '',
-              latitude: 0,
-              longitude: 0,
-              phone: '',
-              timezone: 'Asia/Ho_Chi_Minh',
-              active: true,
-              deliveryGraceDays: 2,
-              lateDeliveryPenaltyMode: 'NONE',
-              lateDeliveryPenaltyValue: '0',
-            })),
-          );
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [user]);
-
-  useEffect(() => {
+    if (!selectedScope) return;
+    const settingsSequence = settingsRequest, auditSequence = auditRequest;
+    setAuditItems([]);
+    setAuditTotal(0);
     void loadSettings(selectedScope);
     setAuditPage(1);
     void loadAuditLogs(selectedBranchId, 1);
+    return () => { settingsSequence.current++; auditSequence.current++; };
   }, [selectedScope, selectedBranchId, loadSettings, loadAuditLogs]);
 
   const handleToggleOverride = (group: SettingsGroupKey, checked: boolean) => {
@@ -343,6 +326,8 @@ const SettingsPage: React.FC = () => {
         draft?.overrides.costPenalty),
   );
 
+  if (!selectedScope) return <Alert type="warning" message="Chưa có phạm vi cấu hình được cấp." />;
+
   return (
     <Space direction="vertical" size={16} style={{ width: '100%', paddingBottom: 32 }}>
       <Card>
@@ -353,12 +338,12 @@ const SettingsPage: React.FC = () => {
               <div>
                 <Space wrap align="center">
                   <Title level={3} style={{ margin: 0 }}>
-                    Cấu hình chung hệ thống
+                    {canManage ? 'Cấu hình hệ thống' : 'Cấu hình áp dụng'}
                   </Title>
                   {canManage ? (
                     <Tag color="green">Quyền chỉnh sửa (Admin)</Tag>
                   ) : (
-                    <Tag color="default">Chỉ xem (Điều phối viên)</Tag>
+                    <Tag>Chỉ xem</Tag>
                   )}
                   {isDirty && <Tag color="orange">Có thay đổi chưa lưu</Tag>}
                 </Space>
@@ -371,20 +356,14 @@ const SettingsPage: React.FC = () => {
 
           <Col xs={24} lg={10} style={{ textAlign: 'right' }}>
             <Space wrap>
-              <Select
+              {scopeOptions.length === 1 ? <Tag>{scopeOptions[0].label}</Tag> : <Select
                 aria-label="Chọn phạm vi cấu hình"
                 value={selectedScope}
                 style={{ minWidth: 260, textAlign: 'left' }}
                 disabled={saving}
-                onChange={(val) => setSelectedScope(val)}
-                options={[
-                  { value: 'COMPANY', label: '🌐 Mặc định toàn công ty' },
-                  ...branches.map((branch) => ({
-                    value: branch.id,
-                    label: `🏢 Chi nhánh: ${branch.code} — ${branch.name}`,
-                  })),
-                ]}
-              />
+                onChange={setRequestedScope}
+                options={scopeOptions}
+              />}
 
               <Button
                 icon={<ReloadOutlined />}
@@ -433,7 +412,7 @@ const SettingsPage: React.FC = () => {
           type="info"
           showIcon
           message="Bạn đang ở chế độ chỉ xem"
-          description="Chỉ Quản trị viên (Admin) mới có quyền chỉnh sửa cấu hình toàn công ty hoặc chi nhánh. Điều phối viên có thể xem cấu hình hiệu lực đang áp dụng cho chi nhánh của mình."
+          description="Các thông số hiển thị đang áp dụng cho chi nhánh được cấp."
         />
       )}
 

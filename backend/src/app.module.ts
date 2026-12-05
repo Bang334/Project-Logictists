@@ -19,6 +19,7 @@ import { UsersModule } from './users/users.module';
 import { CommonModule } from './common/common.module';
 import { LocationsModule } from './locations/locations.module';
 import { SettingsModule } from './settings/settings.module';
+import { HubModule } from './hub/hub.module';
 
 @Module({
   imports: [
@@ -91,6 +92,7 @@ import { SettingsModule } from './settings/settings.module';
     DriversModule,
     CustomersModule,
     OrdersModule,
+    HubModule,
     TripsModule,
     MonitoringModule,
     DashboardModule,

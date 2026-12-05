@@ -17,15 +17,28 @@ export const orderInclude = {
 export type OrderRecord = Prisma.OrderGetPayload<{ include: typeof orderInclude }>;
 
 // Keep profile editing and all new-dispatch consumers on the same history boundary.
+// A legacy PickupResult requires an allocation and a stop task, and its consistency
+// trigger ties them to the same package. Those retained relations cover pickup
+// history without querying the removed mobile-only pickup_results table.
 export const packageHistory: Prisma.PackageWhereInput = { OR: [
+  { warehouseReceiptItems: { some: {} } },
   { allocations: { some: {} } }, { StopTask: { some: {} } },
-  { events: { some: {} } }, { pickupResults: { some: {} } }, { deliveryResults: { some: {} } },
+  { events: { some: {} } }, { deliveryResults: { some: {} } },
   { loadPlacements: { some: {} } }, { loadPlanSteps: { some: {} } }, { transferShipment: { isNot: null } },
 ] };
 export const newDispatchOrderWhere: Prisma.OrderWhereInput = {
   orderType: 'B2B_TRANSPORT', status: 'CONFIRMED', packageDataStatus: 'COMPLETE',
   StopTask: { none: {} }, stops: { none: { tasks: { some: {} } } },
-  items: { none: { OR: [{ allocations: { some: {} } }, { packages: { some: packageHistory } }] } },
+  OR: [
+    { transportMode: null, items: { none: { OR: [{ allocations: { some: {} } }, { packages: { some: packageHistory } }] } } },
+    { transportMode: 'HUB_TO_HUB', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
+      items: { none: { OR: [{ allocations: { some: {} } }, { packages: { some: { OR: [
+        { status: { not: 'READY' } }, { currentLocationId: null }, { currentTripId: { not: null } },
+        { warehouseReceiptItems: { none: { result: 'RECEIVED', condition: 'GOOD', receipt: { status: 'CONFIRMED', receiptType: 'FROM_SHIPPER' } } } },
+        { events: { some: { eventType: { notIn: ['WAREHOUSE_RECEIVED', 'WAREHOUSE_DISCREPANCY'] } } } },
+        { deliveryResults: { some: {} } },
+      ] } } }] } } },
+  ],
 };
 
 export function orderFieldError(field: string, message: string): never {
@@ -88,14 +101,23 @@ export function assertPackageManifest(order: { packageDataStatus: string; items:
 /** Dispatch never repairs an incomplete/advanced manifest implicitly. */
 export function assertDispatchableOrder(order: {
   orderType?: string;
+  transportMode?: string | null; reviewStatus?: string | null; serviceConfirmedAt?: Date | null;
   status: string; packageDataStatus: string;
-  stops: Array<{ type: string; windowBasis: string | null; windowStart: Date | null; windowEnd: Date | null; serviceDurationMinutes: number }>;
-  items: Array<{ quantity: number; packages: Array<{ cargoKind?: string; status: string; lengthMm: number; widthMm: number; heightMm: number; weightG: bigint }> }>;
+  stops: Array<{ type: string; locationId?: string | null; windowBasis: string | null; windowStart: Date | null; windowEnd: Date | null; serviceDurationMinutes: number }>;
+  items: Array<{ quantity: number; packages: Array<{ currentLocationId?: string | null; currentTripId?: string | null; cargoKind?: string; status: string; lengthMm: number; widthMm: number; heightMm: number; weightG: bigint }> }>;
 }) {
   if (order.orderType && order.orderType !== 'B2B_TRANSPORT') {
     throw new ConflictException({ code: 'ORDER_NOT_DISPATCHABLE', message: 'Chỉ điều phối đơn vận chuyển' });
   }
   assertPackageManifest(order);
+  if (order.transportMode === 'HUB_TO_HUB') {
+    const source = order.stops.find(s => s.type === 'PICKUP')?.locationId;
+    const destination = order.stops.find(s => s.type === 'DELIVERY')?.locationId;
+    if (order.reviewStatus !== 'APPROVED' || !order.serviceConfirmedAt || !source || !destination || source === destination
+      || order.items.some(i => i.packages.some(p => p.currentLocationId !== source || p.currentTripId))) {
+      throw new ConflictException({ code: 'HUB_NOT_READY_FOR_DISPATCH', message: 'Yêu cầu phải được duyệt, chốt dịch vụ và mọi kiện đã thực nhận tại kho nguồn.' });
+    }
+  }
   if (order.items.some(item => item.packages.some(pkg => pkg.cargoKind === 'FROZEN'))) {
     throw new ConflictException({ code: 'REFRIGERATED_VEHICLE_REQUIRED', message: 'Chưa có cấu hình xe đông lạnh để lập chuyến cho đơn này' });
   }

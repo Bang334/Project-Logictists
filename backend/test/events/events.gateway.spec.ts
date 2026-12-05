@@ -15,7 +15,7 @@ describe('EventsGateway session and scope authorization', () => {
   const socket = () => ({ id: 'socket-1', connected: true, handshake: { auth: { token: 'test' } }, rooms: new Set<string>(), join: jest.fn(), leave: jest.fn(), emit: jest.fn(), disconnect: jest.fn() }) as unknown as Socket;
   beforeEach(() => {
     jest.clearAllMocks();
-    auth.authenticateToken.mockResolvedValue({ id: 'user-1', role: 'STAFF', locationId: location, grants: [] });
+    auth.authenticateToken.mockResolvedValue({ id: 'user-1', role: 'STAFF', locationId: location, grants: [{ role: 'WAREHOUSE_OPERATOR', scopeType: 'LOCATION', branchId: branch, locationId: location, permissions: ['warehouses.read'] }] });
   });
   it('chỉ tài khoản khách sở hữu đề xuất mới nhận thông báo; kiểm tra lại quyền mỗi lần phát', async () => {
     const client = socket();
@@ -45,6 +45,12 @@ describe('EventsGateway session and scope authorization', () => {
     await gateway.handleConnection(client);
     expect(client.disconnect).toHaveBeenCalledWith(true);
   });
+  it('does not infer warehouse authority from the raw STAFF location field', async () => {
+    auth.authenticateToken.mockResolvedValue({ id: 'user-1', role: 'STAFF', locationId: location, grants: [] });
+    const client = socket();
+    await gateway.handleConnection(client);
+    expect(client.join).not.toHaveBeenCalledWith(`location:${location}`);
+  });
   it('rejects another location even when the socket claims a different role', async () => {
     const client = socket();
     expect(await gateway.handleJoinLocation(client, branch)).toEqual({ ok: false, code: 'PERMISSION_DENIED' });
@@ -53,7 +59,7 @@ describe('EventsGateway session and scope authorization', () => {
   it('rechecks current grants before sending job invalidations with event identity', async () => {
     const client = socket();
     client.rooms.add(`branch:${branch}`);
-    auth.authenticateToken.mockResolvedValue({ id: 'user-1', grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: branch, permissions: ['trips.plan', 'trips.read'] }] });
+    auth.authenticateToken.mockResolvedValue({ id: 'user-1', grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: branch, permissions: ['trips.plan', 'trips.read'] }] });
     await gateway.handleConnection(client);
     gateway.server = { sockets: { sockets: new Map([[client.id, client]]) } } as unknown as Server;
     await gateway.emitOptimizationJobUpdate(branch, { jobId: 'job-1', status: 'RUNNING' });

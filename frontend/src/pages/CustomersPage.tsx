@@ -85,7 +85,7 @@ export default function CustomersPage() {
       {can('customers.write') && <Button type="primary" onClick={() => void begin()}>Tạo khách hàng</Button>}
       <Button loading={loading} onClick={() => setReload(n => n + 1)}>Tải lại</Button>
       <Input.Search aria-label="Tìm khách hàng" placeholder="Mã, tên, điện thoại, email" allowClear onSearch={s => { setSearch(s); setPage(1); }} style={{ width: 260, maxWidth: '100%' }} />
-      <Select aria-label="Chi nhánh khách hàng" placeholder="Chi nhánh" allowClear value={branchId} style={{ minWidth: 180 }} onChange={id => { setBranchId(id); setPage(1); }} options={user?.branches.map(b => ({ value: b.id, label: b.name }))} />
+      {(user?.companyScope || (user?.branches.length ?? 0) > 1) && <Select aria-label="Chi nhánh khách hàng" placeholder="Chi nhánh" allowClear value={branchId} style={{ minWidth: 180 }} onChange={id => { setBranchId(id); setPage(1); }} options={user?.branches.map(b => ({ value: b.id, label: b.name }))} />}
     </Space>
     {error && <Alert showIcon type="error" message={error} action={<Button onClick={() => setReload(n => n + 1)}>Thử lại</Button>} />}
     <Table<Customer> rowKey="id" dataSource={rows} loading={loading} scroll={{ x: 900 }} locale={{ emptyText: 'Chưa có khách hàng phù hợp' }}

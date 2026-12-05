@@ -12,7 +12,7 @@ export interface Account {
   active: boolean;
   createdAt: string;
   updatedAt: string;
-  roleScopes: Array<{ scopeType: 'BRANCH' | 'COMPANY' | 'LOCATION'; role: { code: string; name: string }; branch: { id: string; code: string; name: string } | null }>;
+  roleScopes: Array<{ scopeType: 'BRANCH' | 'COMPANY' | 'LOCATION'; locationId?: string | null; location?: { id: string; code: string; name: string } | null; role: { code: string; name: string }; branch: { id: string; code: string; name: string } | null }>;
 }
 export interface AccountList { items: Account[]; total: number; page: number; pageSize: number }
 export interface AccountDetail extends Account { scopeHistory: Array<Account['roleScopes'][number] & { active: boolean; role: { code: string; name: string; active: boolean }; branch: { id: string; code: string; name: string; active: boolean } | null }> }
@@ -29,29 +29,26 @@ export function parseAccountDetail(value: unknown): AccountDetail {
       if (!record(source) || typeof source.active !== 'boolean' || typeof source.id !== 'string' || typeof source.code !== 'string' || typeof source.name !== 'string') throw new Error('Chi tiết chi nhánh không hợp lệ');
       branch = { id: source.id, code: source.code, name: source.name, active: source.active };
     }
-    return { scopeType: scope.scopeType, active: scope.active, role: { code: scope.role.code, name: scope.role.name, active: scope.role.active }, branch };
+    const location = record(scope.location) && typeof scope.location.id === 'string' && typeof scope.location.code === 'string' && typeof scope.location.name === 'string'
+      ? { id: scope.location.id, code: scope.location.code, name: scope.location.name } : null;
+    return { scopeType: scope.scopeType, active: scope.active, role: { code: scope.role.code, name: scope.role.name, active: scope.role.active }, branch, locationId: typeof scope.locationId === 'string' ? scope.locationId : null, location };
   });
   return { ...account, scopeHistory };
 }
 export interface AccountQuery { page: number; pageSize: number; search?: string; status?: 'active' | 'locked'; branchId?: string }
 export const branchRoleLabels = {
-  BRANCH_DISPATCH_LEAD: 'Trưởng chi nhánh (Trưởng điều phối)',
-  RESOURCE_MANAGER: 'Nhân viên quản lý tài nguyên',
+  BRANCH_DISPATCH_LEAD: 'Trưởng chi nhánh',
   TRANSPORT_DISPATCHER: 'Điều phối viên vận tải',
+  WAREHOUSE_OPERATOR: 'Nhân viên kho',
 };
+export function isBranchAccountRole(code: string): code is keyof typeof branchRoleLabels {
+  return Object.prototype.hasOwnProperty.call(branchRoleLabels, code);
+}
 export function roleLabel(code: string): string {
-  const labels: Record<string, string> = { ...branchRoleLabels, ADMIN: 'Quản trị hệ thống', DRIVER: 'Tài xế', CUSTOMER: 'Khách hàng', ORDER_SCHEDULER: 'Xử lý đơn (vai trò cũ — cần chuyển)' };
+  const labels: Record<string, string> = { ...branchRoleLabels, ADMIN: 'Quản trị viên', RESOURCE_MANAGER: 'Nhân viên quản lý tài nguyên', DRIVER: 'Tài xế', CUSTOMER: 'Khách hàng', ORDER_SCHEDULER: 'Xử lý đơn' };
   return labels[code] ?? code;
 }
-export interface CreateAccount { username: string; fullName: string; password: string; roleCode: keyof typeof branchRoleLabels | 'DRIVER'; branchIds: string[]; driverId?: string }
-export interface AvailableDriver { id: string; fullName: string; homeBranchId: string }
-export function parseAvailableDrivers(value: unknown): AvailableDriver[] {
-  if (!record(value) || !Array.isArray(value.items)) throw new Error('Phản hồi tài xế không hợp lệ');
-  return value.items.map(item => {
-    if (!record(item) || typeof item.id !== 'string' || typeof item.fullName !== 'string' || typeof item.homeBranchId !== 'string') throw new Error('Hồ sơ tài xế không hợp lệ');
-    return { id: item.id, fullName: item.fullName, homeBranchId: item.homeBranchId };
-  });
-}
+export interface CreateAccount { username: string; fullName: string; password: string; roleCode: keyof typeof branchRoleLabels; branchIds: string[]; locationId?: string }
 
 function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object'; }
 export function parseAccount(value: unknown): Account {

@@ -1,5 +1,24 @@
 # Docker cục bộ — bản chính
 
+## Cập nhật chạy lại ngày 01/12/2026
+
+Code frontend mới nhập JSON từ `optimizer/benchmarks/demo`. Compose bổ sung
+`additional_contexts.demo_assets` để copy đúng thư mục này vào đường dẫn tương
+ứng khi build frontend; optimizer cũng đóng gói catalog và dữ liệu demo cùng
+ứng dụng. Không cần mở build context thành toàn bộ repo hoặc copy `.env` vào
+image. Cơ chế named context theo [tài liệu Docker](https://docs.docker.com/reference/compose-file/build/#additional_contexts).
+
+Trong lượt khởi động này, ổ C gần đầy khiến vùng dữ liệu Docker bị chuyển sang
+chỉ đọc và WSL không phản hồi. Đã dọn cache npm có thể tải lại, dừng Docker và
+khởi động lại WSL; không xóa image, volume hay file đĩa ảo Docker. Sau khôi phục,
+backend được build trước rồi launcher build hoàn chỉnh và chạy thành công.
+Nếu gặp lại lỗi `EROFS` hoặc `No space left on device`, kiểm tra dung lượng ổ
+chứa dữ liệu Docker trước khi build lại; không xóa `docker_data.vhdx` để dọn chỗ.
+
+Kiểm chứng cuối: `start_tms.ps1 -NoBrowser` hoàn tất với exit code 0, cả bốn dịch
+vụ healthy. Web 5173, backend `/health/ready`, optimizer `/health` và `/demo/cases`
+đều trả HTTP 200; catalog hiện có một kịch bản. Không chạy migration hoặc seed.
+
 Ngày gom cấu hình: 22/11/2026. Người dùng chọn **bản chính dùng backend/.env**, không chọn bản test ba vai trò.
 
 ## Chạy hằng ngày

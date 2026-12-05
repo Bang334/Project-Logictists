@@ -1,0 +1,61 @@
+import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Query, Req } from '@nestjs/common';
+import { AuthRequest, RequirePermission } from '../auth/access';
+import { HubOrdersService } from './hub-orders.service';
+import { WarehousesService } from './warehouses.service';
+import { HubExecutionService } from './hub-execution.service';
+import { ConfirmHubServiceDto, ConfirmWarehouseReceiptDto, CreateHubOrderDto, CreateServiceRouteDto, CreateWarehouseDto,
+  CreateWarehouseReceiptDto, HubCancelDto, HubOrderQueryDto, HubPageDto, HubRouteQueryDto, HubVehicleDoorDto, HubVersionDto, LoadWarehouseStopDto, ReviewHubOrderDto, UpdateHubOrderDto, UpdateServiceRouteDto, UpdateWarehouseReceiptDto, VehicleCheckInDto } from './hub.dto';
+
+@Controller('hub/orders')
+export class HubOrdersController {
+  constructor(private readonly service: HubOrdersService) {}
+  @Get() @RequirePermission('authenticated') list(@Req() req: AuthRequest, @Query() query: HubOrderQueryDto) { return this.service.list(req.user, query); }
+  @Get('ready') @RequirePermission('trips.plan') ready(@Req() req: AuthRequest, @Query() query: HubOrderQueryDto) { return this.service.readyQueue(req.user, query); }
+  @Post() @RequirePermission('authenticated') create(@Req() req: AuthRequest, @Body() dto: CreateHubOrderDto, @Headers('idempotency-key') key?: string) { return this.service.create(req.user, dto, key); }
+  @Get(':id') @RequirePermission('authenticated') detail(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.get(req.user, id); }
+  @Post(':id/cancel') @RequirePermission('authenticated') cancel(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: HubCancelDto, @Headers('idempotency-key') key?: string) { return this.service.cancel(req.user, id, dto, key); }
+  @Get(':id/tracking') @RequirePermission('authenticated') tracking(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.tracking(req.user, id); }
+  @Patch(':id') @RequirePermission('authenticated') update(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateHubOrderDto, @Headers('idempotency-key') key?: string) { return this.service.update(req.user, id, dto, key); }
+  @Post(':id/submit') @RequirePermission('authenticated') submit(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: HubVersionDto, @Headers('idempotency-key') key?: string) { return this.service.submit(req.user, id, dto.version, key); }
+  @Post(':id/review') @RequirePermission('orders.write') review(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ReviewHubOrderDto, @Headers('idempotency-key') key?: string) { return this.service.review(req.user, id, dto, key); }
+  @Post(':id/confirm-service') @RequirePermission('authenticated') confirm(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ConfirmHubServiceDto, @Headers('idempotency-key') key?: string) { return this.service.confirm(req.user, id, dto, key); }
+}
+
+@Controller('warehouses')
+export class WarehousesController {
+  constructor(private readonly service: WarehousesService, private readonly execution: HubExecutionService) {}
+  @Get() @RequirePermission('warehouses.read') list(@Req() req: AuthRequest, @Query() query: HubPageDto) { return this.service.list(req.user, query); }
+  @Get('network') @RequirePermission('authenticated') network(@Req() req: AuthRequest, @Query() query: HubPageDto) { return this.service.network(req.user, query); }
+  @Get('service-routes') @RequirePermission('authenticated') routes(@Req() req: AuthRequest, @Query() query: HubRouteQueryDto) { return this.service.routes(req.user, query); }
+  @Post() @RequirePermission('warehouses.manage') create(@Req() req: AuthRequest, @Body() dto: CreateWarehouseDto, @Headers('idempotency-key') key?: string) { return this.service.create(req.user, dto, key); }
+  @Post('service-routes') @RequirePermission('warehouses.manage') route(@Req() req: AuthRequest, @Body() dto: CreateServiceRouteDto, @Headers('idempotency-key') key?: string) { return this.service.createRoute(req.user, dto, key); }
+  @Patch('service-routes/:routeId') @RequirePermission('warehouses.manage') updateRoute(@Req() req: AuthRequest, @Param('routeId', ParseUUIDPipe) routeId: string, @Body() dto: UpdateServiceRouteDto, @Headers('idempotency-key') key?: string) { return this.service.updateRoute(req.user, routeId, dto, key); }
+  @Get(':id/packages') @RequirePermission('warehouses.read') inventory(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) { return this.service.inventory(req.user, id, query); }
+  @Get(':id/inbound-orders') @RequirePermission('warehouses.read') inbound(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) { return this.service.inbound(req.user, id, query); }
+  @Get(':id/vehicles') @RequirePermission('warehouses.read') vehicles(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) { return this.service.vehicles(req.user, id, query); }
+  @Get(':id/stops') @RequirePermission('warehouses.read') stops(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) { return this.service.stops(req.user, id, query); }
+  @Get(':id/receipts') @RequirePermission('warehouses.read') receipts(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) { return this.service.receipts(req.user, id, query); }
+  @Get(':id/receipts/:receiptId') @RequirePermission('warehouses.read') receipt(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('receiptId', ParseUUIDPipe) receiptId: string) { return this.service.receipt(req.user, id, receiptId); }
+  @Post(':id/receipts') @RequirePermission('warehouses.receive') createReceipt(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CreateWarehouseReceiptDto, @Headers('idempotency-key') key?: string) { return this.service.createReceipt(req.user, id, dto, key); }
+  @Post(':id/receipts/:receiptId/confirm') @RequirePermission('warehouses.receive') confirmReceipt(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('receiptId', ParseUUIDPipe) receiptId: string, @Body() dto: ConfirmWarehouseReceiptDto, @Headers('idempotency-key') key?: string) { return this.service.confirmReceipt(req.user, id, receiptId, dto.version, key); }
+  @Patch(':id/receipts/:receiptId') @RequirePermission('warehouses.receive') updateReceipt(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('receiptId', ParseUUIDPipe) receiptId: string, @Body() dto: UpdateWarehouseReceiptDto, @Headers('idempotency-key') key?: string) { return this.service.updateReceipt(req.user, id, receiptId, dto, key); }
+  @Post(':id/receipts/:receiptId/cancel') @RequirePermission('warehouses.receive') cancelReceipt(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('receiptId', ParseUUIDPipe) receiptId: string, @Body() dto: HubCancelDto, @Headers('idempotency-key') key?: string) { return this.service.cancelReceipt(req.user, id, receiptId, dto, key); }
+  @Post(':id/vehicles/:vehicleId/check-in') @RequirePermission('warehouses.release') checkIn(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('vehicleId', ParseUUIDPipe) vehicleId: string, @Body() dto: VehicleCheckInDto, @Headers('idempotency-key') key?: string) { return this.service.checkInVehicle(req.user, id, vehicleId, dto, key); }
+  @Post(':id/stops/:stopId/load') @RequirePermission('warehouses.release') load(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('stopId', ParseUUIDPipe) stopId: string, @Body() dto: LoadWarehouseStopDto, @Headers('idempotency-key') key?: string) { return this.execution.load(req.user, id, stopId, dto.expectedTripVersion, key); }
+}
+
+@Controller('hub/trips')
+export class HubExecutionController {
+  constructor(private readonly service: HubExecutionService) {}
+  @Get() @RequirePermission('driver.assignments.read') list(@Req() req: AuthRequest, @Query() query: HubPageDto) { return this.service.list(req.user, query); }
+  @Get(':id') @RequirePermission('driver.trips.execute') detail(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.detail(req.user, id); }
+  @Post(':id/stops/:stopId/arrive') @RequirePermission('driver.trips.execute') arrive(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('stopId', ParseUUIDPipe) stopId: string, @Body() dto: HubVersionDto, @Headers('idempotency-key') key?: string) { return this.service.arrive(req.user, id, stopId, dto.version, key); }
+  @Post(':id/stops/:stopId/depart') @RequirePermission('driver.trips.execute') depart(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('stopId', ParseUUIDPipe) stopId: string, @Body() dto: HubVersionDto, @Headers('idempotency-key') key?: string) { return this.service.depart(req.user, id, stopId, dto.version, key); }
+  @Post(':id/finish') @RequirePermission('driver.trips.execute') finish(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: HubVersionDto, @Headers('idempotency-key') key?: string) { return this.service.finish(req.user, id, dto.version, key); }
+}
+
+@Controller('hub/vehicle-types')
+export class HubVehicleTypesController {
+  constructor(private readonly service: WarehousesService) {}
+  @Patch(':id/door') @RequirePermission('warehouses.manage') setDoor(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: HubVehicleDoorDto, @Headers('idempotency-key') key?: string) { return this.service.setVehicleDoor(req.user, id, dto, key); }
+}

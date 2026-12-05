@@ -1,5 +1,5 @@
 ﻿import { Body, Controller, Get, Param, Patch, Post, Query, Req, Headers, ParseEnumPipe, ParseUUIDPipe, DefaultValuePipe, ParseIntPipe, BadRequestException } from '@nestjs/common';
-import { OrderStatus } from '@prisma/client';
+import { OrderStatus, TransportMode } from '@prisma/client';
 import { OrdersService } from './orders.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto, ConfirmOrderDto } from './dto/update-order.dto';
@@ -16,7 +16,7 @@ export class OrdersController {
   }
   @RequirePermission('orders.read')
   @Get('available-for-dispatch')
-  available(@Req() req: AuthRequest, @Query('branchId') branchId?: string) { return this.service.getAvailableForDispatch(req.user, branchId); }
+  available(@Req() req: AuthRequest, @Query('branchId') branchId?: string, @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode) { return this.service.getAvailableForDispatch(req.user, branchId, transportMode); }
   @RequirePermission('orders.read')
   @Get(':id')
   findOne(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.findOne(id, req.user); }

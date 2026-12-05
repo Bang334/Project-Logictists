@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { apiErrorMessage } from '../api/client';
 import { getRealtimeSocket } from '../api/realtime';
 import { monitoringApi, MonitoringDetail, MonitoringEvents, MonitoringPage, MonitoringPod, MonitoringRow } from '../api/monitoring';
+import HubMonitoringEvidence from '../components/HubMonitoringEvidence';
 import MapboxMap from '../components/MapboxMap';
 import axios from 'axios';
 
@@ -173,7 +174,7 @@ export default function TripMonitoringPage() {
         <Descriptions column={{ xs: 1, md: 2 }} items={[
           { key: 'state', label: 'Trạng thái', children: status(detail.status) }, { key: 'branch', label: 'Chi nhánh', children: detail.managingBranch?.name || 'Chưa có' },
           { key: 'vehicle', label: 'Xe', children: <Button type="link" onClick={() => { navigate('vehicleId', detail.vehicle.id); }}>{detail.vehicle.plateNumber}</Button> },
-          { key: 'version', label: 'Version hiện tại / nguồn thực thi', children: `${detail.version} / ${detail.snapshot?.sourceTripVersion ?? 'Chưa có snapshot'}` },
+          { key: 'version', label: 'Version hiện tại / nguồn thực thi', children: `${detail.version} / ${detail.executionSource === 'HUB_WAREHOUSE' ? 'Giao nhận tại kho' : detail.snapshot?.sourceTripVersion ?? 'Chưa có snapshot'}` },
           { key: 'planned', label: 'Kế hoạch', children: `${time(detail.plannedStartTime)} → ${time(detail.plannedEndTime)}` },
           { key: 'actual', label: 'Thực tế', children: `${time(detail.actualStartTime)} → ${time(detail.actualEndTime)}` },
           { key: 'updated', label: 'Cập nhật / tải dữ liệu', children: `${time(detail.updatedAt)} / ${time(detail.fetchedAt)}` },
@@ -193,9 +194,11 @@ export default function TripMonitoringPage() {
           <p>Đơn vận tải: {task.order?.orderNumber || 'Chưa xác định'}. Task: {task.id}.</p>
           <p>Số lượng kế hoạch: {task.plannedQuantity}; thực tế: {task.actualQuantity ?? 'Chưa ghi nhận'}.</p>
           {task.orderStop && <p>Khung bắt đầu phục vụ: {time(task.orderStop.windowStart)} → {time(task.orderStop.windowEnd)}; {task.orderStop.serviceDurationMinutes} phút ({task.orderStop.windowBasis || 'Chưa rõ cơ sở'}).</p>}
+          {detail.executionSource !== 'HUB_WAREHOUSE' && <>
           <p>Pickup: {task.pickupResult ? `${status(task.pickupResult.outcome)} · ${time(task.pickupResult.event.occurredAt)} · ${task.pickupResult.reason || ''}` : 'Chưa có kết quả pickup ở task này'}.</p>
           <p>Custody: {task.deliveryState ? `${status(task.deliveryState.state)} · ${status(task.deliveryState.lastEvent.eventType)} · ${time(task.deliveryState.lastEvent.occurredAt)}` : 'Chưa có trạng thái delivery; xem bằng chứng pickup, không suy từ trạng thái kiện'}.</p>
           {!task.deliveryResults.length && <Typography.Text type="secondary">Chưa có kết quả giao ở task này.</Typography.Text>}
+          </>}
           {task.deliveryResults.map(result => <div key={result.id} style={{ borderTop: '1px solid #ddd', paddingBlock: 8 }}>
             <Tag>{status(result.result)}</Tag>Lần {result.deliveryAttempt.attemptNumber} · {time(result.deliveryAttempt.occurredAt)}<p>Người nhận: {result.deliveryAttempt.recipientName || 'Chưa ghi nhận'}. {result.reason && `Lý do: ${result.reason}`}</p>
             {!result.deliveryAttempt.podFiles.length && <span>Chưa có POD</span>}
@@ -203,6 +206,7 @@ export default function TripMonitoringPage() {
           </div>)}
         </Card>)}
       </> }))} />
+      {detail.executionSource === 'HUB_WAREHOUSE' && <HubMonitoringEvidence key={detail.id} detail={detail} reload={() => setRefresh(x => x + 1)} openPod={setPod} />}
       <Typography.Title level={3}>Load Plan đã lưu</Typography.Title>
       {detail.loadPlan ? <Collapse items={detail.loadPlan.steps.map(step => ({ key: step.id, label: `Revision ${detail.loadPlan?.revision} · Bước ${step.stepNumber} · ${step.operationType} · ${detail.loadPlan?.validationStatus}`, children: <><p>Task: {step.tasks.map(t => t.id).join(', ')}</p><Table rowKey="packageId" size="small" pagination={false} dataSource={step.placements} scroll={{ x: 650 }} columns={[{ title: 'Package ID', dataIndex: 'packageId' }, { title: 'Vị trí x,y,z (mm)', render: (_, r) => `${r.xMm}, ${r.yMm}, ${r.zMm}` }, { title: 'Kích thước hiệu dụng (mm)', render: (_, r) => `${r.effectiveLengthMm} × ${r.effectiveWidthMm} × ${r.effectiveHeightMm}` }, { title: 'Hướng', dataIndex: 'orientation' }]} /></> }))} /> : <Empty description="Chưa có Load Plan đã lưu" />}
       <Typography.Title level={3}>Lịch sử thực thi</Typography.Title>

@@ -3,33 +3,36 @@ import { canReadAudit } from '../types/audit';
 import { canManageAccounts } from '../types/accounts';
 
 const branchPages: Record<string, readonly string[]> = {
-  BRANCH_DISPATCH_LEAD: ['dashboard', 'orders', 'dispatch-manual', 'dispatch-auto', 'dispatch', 'trips', 'fleet', 'settings'],
-  RESOURCE_MANAGER: ['fleet', 'trips'],
-  TRANSPORT_DISPATCHER: ['orders', 'customers', 'dispatch-manual', 'dispatch', 'trips'],
+  BRANCH_DISPATCH_LEAD: ['dashboard', 'orders', 'hub-orders', 'warehouses', 'dispatch-manual', 'trips', 'fleet', 'settings', 'customers'],
+  TRANSPORT_DISPATCHER: ['orders', 'hub-orders', 'warehouses', 'customers', 'dispatch-manual', 'dispatch-auto', 'dispatch-publish', 'trips', 'settings', 'fleet'],
+  WAREHOUSE_OPERATOR: ['warehouses'],
 };
 
 export function canOpenTab(user: User | null, tab: string, can: (permission: string) => boolean, branchId?: string): boolean {
   if (!user) return false;
-  if (user.role === 'CUSTOMER') return tab === 'delivery-appointments';
+  if (tab === 'dispatch') tab = 'dispatch-manual';
   if (!user.companyScope && !user.grants.some(grant =>
-    grant.scopeType === 'BRANCH' && (!branchId || grant.branchId === branchId) &&
+    (grant.scopeType === 'BRANCH' || grant.scopeType === 'LOCATION') && (!branchId || grant.branchId === branchId) &&
     branchPages[grant.role]?.includes(tab))) return false;
   if (tab === 'audit-logs') return canReadAudit(user);
   if (tab === 'branch-detail') return can('branches.read');
   if (tab === 'accounts') return canManageAccounts(user);
   if (tab === 'customers') return can('customers.read');
+  if (tab === 'hub-orders') return can('orders.read');
+  if (tab === 'warehouses') return can('warehouses.read');
   if (tab === 'trips') return can('trips.read');
   if (tab === 'dashboard') return ['orders.read', 'trips.read', 'vehicles.read', 'drivers.read'].some(can);
   if (tab === 'fleet') return can('vehicles.read') || can('drivers.read');
-  if (tab === 'dispatch' || tab === 'dispatch-manual') return can('trips.plan') || can('trips.publish');
-  const tms: Record<string, string> = { orders: 'orders.read', 'dispatch-auto': 'trips.plan', 'tracking-demo': 'trips.plan', 'demo-lich-tai-xe': 'trips.plan', settings: 'settings.read' };
+  if (tab === 'dispatch-manual') return can('trips.plan') || can('trips.approve');
+  if (tab === 'dispatch-publish') return can('trips.publish');
+  const tms: Record<string, string> = { orders: 'orders.read', 'dispatch-auto': 'trips.plan', 'tracking-demo': 'trips.plan', settings: 'settings.read' };
   if (tms[tab]) return can(tms[tab]);
   return false;
 }
 export function defaultTab(user: User, can: (permission: string) => boolean, branchId?: string): string {
-  const roleHome: Record<string, string> = { BRANCH_DISPATCH_LEAD: 'dispatch-manual', RESOURCE_MANAGER: 'fleet', TRANSPORT_DISPATCHER: 'orders' };
-  const preferred = user.grants.filter(g => !branchId || g.branchId === branchId).map(g => roleHome[g.role]).find(tab => tab && canOpenTab(user, tab, can, branchId));
+  const roleHome: Record<string, string> = { ADMIN: 'dashboard', BRANCH_DISPATCH_LEAD: 'dispatch-manual', TRANSPORT_DISPATCHER: 'hub-orders', WAREHOUSE_OPERATOR: 'warehouses' };
+  const preferred = user.grants.filter(g => g.scopeType === 'COMPANY' || !branchId || g.branchId === branchId).map(g => roleHome[g.role]).find(tab => tab && canOpenTab(user, tab, can, branchId));
   if (preferred) return preferred;
-  return ['delivery-appointments', 'dashboard', 'dispatch-manual', 'fleet', 'orders', 'trips', 'accounts']
+  return ['hub-orders', 'warehouses', 'dashboard', 'dispatch-manual', 'dispatch-publish', 'dispatch-auto', 'fleet', 'orders', 'trips', 'accounts', 'customers', 'settings', 'audit-logs']
     .find(tab => canOpenTab(user, tab, can, branchId)) ?? '';
 }

@@ -8,6 +8,7 @@ import {
   Max,
   Min,
 } from 'class-validator';
+import { TransportMode } from '@prisma/client';
 
 export enum AutomaticDispatchScheduleMode {
   CURRENT_TIME = 'CURRENT_TIME',
@@ -15,6 +16,7 @@ export enum AutomaticDispatchScheduleMode {
 }
 
 export class RunAutomaticOptimizationDto {
+  @IsOptional() @IsEnum(TransportMode) transportMode?: TransportMode;
   @IsOptional()
   @IsUUID()
   deliveryBatchId?: string;

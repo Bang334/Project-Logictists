@@ -1,5 +1,6 @@
 // Isolated HTTP/PostgreSQL fixture for the Person 2 authorization slice.
 require('reflect-metadata');
+const launchDatabaseUrl = process.env.DATABASE_URL;
 const { Module, ValidationPipe } = require('@nestjs/common');
 const { ConfigModule } = require('@nestjs/config');
 const { NestFactory } = require('@nestjs/core');
@@ -27,7 +28,7 @@ const { BigIntSerializationInterceptor } = require('../dist/src/common/intercept
 const testUrl = 'postgresql://tms_test:isolated_roles_test_only@127.0.0.1:55432/tms_roles_test';
 const password = 'Roles-test-only-2026!';
 function configure() {
-  const target = new URL(process.env.DATABASE_URL || testUrl);
+  const target = new URL(launchDatabaseUrl || testUrl);
   if (!['127.0.0.1', 'localhost'].includes(target.hostname) || target.port !== '55432' || target.pathname !== '/tms_roles_test') throw new Error('Only isolated localhost:55432/tms_roles_test is allowed');
   Object.assign(process.env, { DATABASE_URL: target.toString(), DIRECT_URL: target.toString(),
     JWT_SECRET: 'isolated-three-roles-secret-at-least-32-characters', CORS_ORIGIN: 'http://127.0.0.1:5182',

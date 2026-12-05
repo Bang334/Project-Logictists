@@ -1,3 +1,4 @@
+/// <reference types="vitest/jsdom" />
 import React from 'react';
 import { App as AntdApp } from 'antd';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -31,7 +32,17 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   authMocks.login.mockReset();
+  vi.unstubAllEnvs();
+  jsdom.reconfigure({ url: 'http://localhost:3000' });
 });
+
+const demoPassword = 'isolated-test-fixture-password';
+
+function configureDemo(api = 'http://127.0.0.1:4022') {
+  jsdom.reconfigure({ url: 'http://127.0.0.1:5182' });
+  vi.stubEnv('VITE_API_URL', api);
+  vi.stubEnv('VITE_TMS_DEMO_PASSWORD', demoPassword);
+}
 
 describe('LoginPage', () => {
   it('requires explicit credentials and submits them', async () => {
@@ -53,51 +64,55 @@ describe('LoginPage', () => {
     });
   }, 10_000);
 
-  it('logs in immediately when clicking each of the 3 quick login buttons', async () => {
-    const cases = [
-      { buttonName: /Quản trị/i, user: 'admin', pass: 'admin123' },
-      { buttonName: /Điều phối HN/i, user: 'dispatcher_hn', pass: 'dispatcher123' },
-      { buttonName: /Điều phối HCM/i, user: 'dispatcher_sgn', pass: 'dispatcher123' },
-    ];
-
-    for (const c of cases) {
-      cleanup();
-      authMocks.login.mockReset();
-      render(
-        <AntdApp>
-          <LoginPage />
-        </AntdApp>,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: /Đăng nhập nhanh/ }));
-      fireEvent.click(screen.getByRole('button', { name: c.buttonName }));
-
-      await waitFor(() => {
-        expect(authMocks.login).toHaveBeenCalledWith(c.user, c.pass);
-      });
-    }
-  }, 15_000);
-
-  it('keeps branch accounts inside the collapsed quick-login list', () => {
+  it('fills form fields when clicking fill button on demo account', async () => {
+    configureDemo();
     render(
       <AntdApp>
         <LoginPage />
       </AntdApp>,
     );
 
-    expect(screen.getByRole('heading', { name: 'TMS Logistics' })).toBeInTheDocument();
-    const toggle = screen.getByRole('button', { name: /Đăng nhập nhanh/ });
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('button', { name: /Điều phối HN/ })).toBeNull();
+    expect(screen.getAllByRole('button', { name: /^Điền tài khoản/ })).toHaveLength(4);
+    fireEvent.click(screen.getByRole('button', { name: 'Điền tài khoản Nhân viên kho' }));
 
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    for (const code of ['HQ-ALL', 'HUB-HAN', 'HUB-SGN']) {
-      expect(screen.getByText(code)).toBeVisible();
-    }
-
-    fireEvent.click(toggle);
-    expect(screen.getByText('HUB-SGN')).not.toBeVisible();
+    expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('demo_warehouse');
+    expect(screen.getByLabelText('Mật khẩu')).toHaveValue(demoPassword);
     expect(authMocks.login).not.toHaveBeenCalled();
+  }, 10_000);
+
+  it('submits login immediately when clicking quick login button on demo account', async () => {
+    configureDemo();
+    render(
+      <AntdApp>
+        <LoginPage />
+      </AntdApp>,
+    );
+
+    expect(screen.getAllByRole('button', { name: /^Đăng nhập nhanh/ })).toHaveLength(4);
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập nhanh Quản trị viên' }));
+
+    await waitFor(() => {
+      expect(authMocks.login).toHaveBeenCalledWith('demo_admin', demoPassword);
+    });
+  }, 10_000);
+
+  it('renders logistics control tower overview and hub badges', () => {
+    render(
+      <AntdApp>
+        <LoginPage />
+      </AntdApp>,
+    );
+
+    expect(screen.getByLabelText('Giới thiệu hệ thống điều hành vận tải TMS')).toBeInTheDocument();
+    expect(screen.getByText('Trục điều vận liên chi nhánh')).toBeInTheDocument();
+    expect(screen.getAllByText('HUB-HAN').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('HUB-SGN').length).toBeGreaterThan(0);
+  });
+
+  it('hides demo credentials when the page is connected to another API', () => {
+    configureDemo('http://localhost:4000');
+    render(<AntdApp><LoginPage /></AntdApp>);
+    expect(screen.queryByRole('button', { name: /^Đăng nhập nhanh/ })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Mật khẩu')).toHaveValue('');
   });
 });

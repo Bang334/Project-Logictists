@@ -8,6 +8,7 @@ import {
   Param,
   ParseIntPipe,
   ParseUUIDPipe,
+  ParseEnumPipe,
   Patch,
   Post,
   Query,
@@ -16,7 +17,7 @@ import {
 } from '@nestjs/common';
 import { TripsService } from './trips.service';
 import { CreateTripDto } from './dto/create-trip.dto';
-import { Role, TripStatus } from '@prisma/client';
+import { Role, TripStatus, TransportMode } from '@prisma/client';
 import { OptimizeTripDto } from './dto/optimize-trip.dto';
 import { RunAutomaticOptimizationDto } from './dto/run-automatic-optimization.dto';
 import { RunDemoOptimizationDto } from './dto/run-demo-optimization.dto';
@@ -150,8 +151,9 @@ export class TripsController {
   getLatestAutomaticOptimizationJob(
     @Req() req: AuthRequest,
     @Query('branchId') branchId?: string,
+    @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode,
   ) {
-    return this.optimizationJobs.getLatestRestorable(req.user, branchId);
+    return this.optimizationJobs.getLatestRestorable(req.user, branchId, transportMode);
   }
 
   @Get('automatic-optimization/jobs/:jobId')

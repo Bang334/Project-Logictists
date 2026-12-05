@@ -1,9 +1,10 @@
 import type { LoadRestrictionZone, CreateLoadRestrictionZonePayload, UpdateLoadRestrictionZonePayload } from '../types';
 import { BranchInput, parseBranchPage, parseManagedBranch } from '../types/branches';
 import { OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../types/orders';
+import { parseHubReadyOrder } from '../types/hub';
 import { CustomerInput, CustomerQuery, parseCustomer, parseChoice, parsePage, parseCustomerOrder } from '../types/customers';
 import axios, { CanceledError, InternalAxiosRequestConfig } from 'axios';
-import { AccountQuery, CreateAccount, parseAccountDetail, parseAvailableDrivers, parseAccount, parseAccountList } from '../types/accounts';
+import { AccountQuery, CreateAccount, parseAccountDetail, parseAccount, parseAccountList } from '../types/accounts';
 import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, type ScheduleDemoStep } from '../types/scheduleDemo';
 import {
   EffectiveSettings,
@@ -87,9 +88,8 @@ export const authApi = {
 
 export const accountsApi = {
   detail: async (id: string) => parseAccountDetail((await client.get<unknown>(`/users/${id}`)).data),
-  update: async (id: string, body: { fullName: string; branchIds?: string[]; roleCode?: Exclude<CreateAccount['roleCode'], 'DRIVER'>; expectedUpdatedAt: string }) => parseAccount((await client.patch<unknown>(`/users/${id}`, body)).data),
+  update: async (id: string, body: { fullName: string; branchIds?: string[]; roleCode?: Exclude<CreateAccount['roleCode'], 'DRIVER'>; locationId?: string; expectedUpdatedAt: string }) => parseAccount((await client.patch<unknown>(`/users/${id}`, body)).data),
   unlock: async (id: string, expectedUpdatedAt: string) => parseAccount((await client.patch<unknown>(`/users/${id}/unlock`, { expectedUpdatedAt })).data),
-  availableDrivers: async (search = '') => parseAvailableDrivers((await client.get<unknown>('/users/available-drivers', { params: { search, pageSize: 100 } })).data),
   list: async (params: AccountQuery) => parseAccountList((await client.get<unknown>('/users', { params, timeout: 10000 })).data),
   create: async (data: CreateAccount, key: string) => parseAccount((await client.post<unknown>('/users', data, { timeout: 20000, headers: { 'Idempotency-Key': key } })).data),
   lock: async (id: string, expectedUpdatedAt: string) => parseAccount((await client.patch<unknown>(`/users/${id}/lock`, { expectedUpdatedAt }, { timeout: 10000 })).data),
@@ -140,10 +140,10 @@ export const ordersApi = {
   cancel: async (id: string, version: number, reason: string, key: string) => parseOrder((await client.post<unknown>(`/orders/${id}/cancel`, { version, reason }, { headers: { 'Idempotency-Key': key }, timeout: 25000 })).data),
   list: async (params: OrderQuery = {}) => parseOrderPage((await client.get<unknown>('/orders', { params })).data),
   getOne: async (id: string) => parseOrder((await client.get<unknown>(`/orders/${id}`)).data),
-  getAvailableForDispatch: async (branchId?: string) => {
-    const res = await client.get<unknown>('/orders/available-for-dispatch', { params: { branchId } });
+  getAvailableForDispatch: async (branchId: string | undefined, transportMode: 'HUB_TO_HUB') => {
+    const res = await client.get<unknown>('/orders/available-for-dispatch', { params: { branchId, transportMode } });
     if (!Array.isArray(res.data)) throw new Error('Danh sách điều phối không hợp lệ');
-    return { ...res, data: res.data.map(parseOrder) };
+    return { ...res, data: res.data.map(parseHubReadyOrder) };
   },
   create: async (data: OrderInput, key: string) => parseOrder((await client.post<unknown>('/orders', data, { headers: { 'Idempotency-Key': key }, timeout: 25000 })).data),
   update: async (id: string, data: OrderInput & { version: number }, key: string) => parseOrder((await client.patch<unknown>(`/orders/${id}`, data, { headers: { 'Idempotency-Key': key }, timeout: 25000 })).data),
@@ -160,8 +160,8 @@ export const tripsApi = {
     driverId: string;
     plannedStartTime: string;
     plannedEndTime: string;
-    startLocation: { address: string; latitude: number; longitude: number };
-    endLocation: { address: string; latitude: number; longitude: number };
+    startLocation: { locationId?: string; address: string; latitude: number; longitude: number };
+    endLocation: { locationId?: string; address: string; latitude: number; longitude: number };
     orderIds: string[];
     orderedStopIds?: string[];
     notes?: string;
@@ -172,8 +172,8 @@ export const tripsApi = {
     driverId: string;
     plannedStartTime: string;
     plannedEndTime: string;
-    startLocation: { address: string; latitude: number; longitude: number };
-    endLocation: { address: string; latitude: number; longitude: number };
+    startLocation: { locationId?: string; address: string; latitude: number; longitude: number };
+    endLocation: { locationId?: string; address: string; latitude: number; longitude: number };
     orderedStopIds: string[];
     notes?: string;
   }) => apiClient.patch<Trip>(`/trips/${id}/plan`, data),
@@ -200,10 +200,10 @@ export const tripsApi = {
     apiClient.get<AutomaticOptimizationResponseUI>(
       `/trips/automatic-optimization/jobs/${jobId}`,
     ),
-  getLatestAutomaticOptimizationJob: (branchId: string) =>
+  getLatestAutomaticOptimizationJob: (branchId: string, transportMode?: 'HUB_TO_HUB') =>
     apiClient.get<AutomaticOptimizationResponseUI | null>(
       '/trips/automatic-optimization/jobs/latest',
-      { params: { branchId } },
+      { params: { branchId, ...(transportMode ? { transportMode } : {}) } },
     ),
   listAutomaticOptimizationJobs: (branchId: string) =>
     apiClient.get<AutomaticOptimizationResponseUI[]>(

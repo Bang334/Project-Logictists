@@ -5,7 +5,7 @@ import { isUUID } from 'class-validator';
 import { Server, Socket } from 'socket.io';
 import { AuthService } from '../auth/auth.service';
 import { ResourceAccess } from '../auth/resource-access.service';
-import { hasPermission, Principal } from '../auth/access';
+import { grantAllows, hasPermission, isWarehouseGrant, Principal } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 
@@ -60,6 +60,10 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
     try {
       const user = await this.identity(client);
       for (const room of client.rooms) {
+        if (room.startsWith('location:') && !this.canUseLocation(user, room.slice(9))) {
+          await client.leave(room);
+          client.emit('scope:revoked', { code: 'PERMISSION_DENIED' });
+        }
         if (room.startsWith('branch:') && !hasPermission(user, 'trips.read', room.slice(7))) {
           await client.leave(room);
           client.emit('scope:revoked', { code: 'PERMISSION_DENIED' });
@@ -112,7 +116,7 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
   }
 
   private canUseLocation(user: Principal, locationId: string) {
-    return (user.role === 'STAFF' && user.locationId === locationId) || user.grants.some(g => g.role === 'ADMIN' && g.scopeType === 'COMPANY');
+    return user.grants.some(g => grantAllows(g, 'warehouses.read') && ((isWarehouseGrant(g) && g.locationId === locationId) || (g.role === 'ADMIN' && g.scopeType === 'COMPANY')));
   }
   @SubscribeMessage('join:location')
   async handleJoinLocation(@ConnectedSocket() client: Socket, @MessageBody() locationId: unknown) {
@@ -151,6 +155,20 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
           { userId: user.id }, { userAccounts: { some: { userId: user.id, active: true } } },
         ] }, select: { id: true } });
         if (user.role === 'CUSTOMER' && customer) client.emit('delivery:appointment-updated', { appointmentId, version });
+      }); } catch { await this.revalidate(client); }
+    }
+  }
+  async emitHubOrderUpdate(orderId: string, version: number) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId }, select: { branchId: true, customerId: true, transportMode: true, stops: { select: { locationId: true } } } });
+    if (!order || order.transportMode !== 'HUB_TO_HUB') return;
+    const locations = order.stops.flatMap(s => s.locationId ? [s.locationId] : []);
+    await this.emitToLocations(locations, 'hub:order-updated', { orderId, version });
+    for (const client of this.server.sockets.sockets.values()) {
+      try { await this.emitAuthorized(client, async (user, tx) => {
+        const customer = user.role === 'CUSTOMER' && await tx.customer.findFirst({ where: { id: order.customerId, OR: [{ userId: user.id }, { userAccounts: { some: { userId: user.id, active: true } } }] }, select: { id: true } });
+        if (customer || (client.rooms.has(`branch:${order.branchId}`) && hasPermission(user, 'orders.read', order.branchId))) client.emit('hub:order-updated', { orderId, version });
+        // The global planning queue is invalidated with no foreign order/customer details.
+        else if (hasPermission(user, 'trips.plan')) client.emit('hub:planning-queue-updated', { eventId: randomUUID() });
       }); } catch { await this.revalidate(client); }
     }
   }

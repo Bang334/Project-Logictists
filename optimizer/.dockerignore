@@ -6,5 +6,7 @@
 !benchmarks/
 !benchmarks/cases/
 !benchmarks/cases/*.json
+!benchmarks/demo/
+!benchmarks/demo/*.json
 **/__pycache__/
 **/*.pyc

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, Card, Checkbox, Col, Form, Input, InputNumber, Modal, Row, Select, Space, Table, Tag, Typography } from 'antd';
+import { Alert, App, Button, Card, Col, Form, Input, InputNumber, Modal, Row, Select, Space, Table, Tag, Typography } from 'antd';
 import type { FormInstance } from 'antd';
 import axios from 'axios';
 import dayjs, { Dayjs } from 'dayjs';
@@ -9,8 +9,8 @@ import { apiErrorMessage, branchesApi, ordersApi } from '../api/client';
 import CustomerSelect from '../components/CustomerSelect';
 import { useAuth } from '../context/AuthContext';
 import type { Branch, Order } from '../types';
-import type { OrderInput, OrderLineInput, PackageInput, StopInput } from '../types/orders';
-import { cargoKindLabels } from '../types/orders';
+import type { OrderInput, OrderLineInput, StopInput } from '../types/orders';
+import PackageFields, { blankPackage } from '../components/PackageFields';
 import { isFloorRotationLocked } from '../utils/weightBalance';
 import { MapLocationPickerModal } from '../components/MapLocationPickerModal';
 import { OrderDetailDrawer } from '../components/OrderDetailDrawer';
@@ -19,7 +19,7 @@ dayjs.extend(utc); dayjs.extend(timezone);
 const TZ = 'Asia/Ho_Chi_Minh';
 interface FormStop extends Omit<StopInput, 'windowStart' | 'windowEnd'> { windowStart?: Dayjs | null; windowEnd?: Dayjs | null }
 interface FormValues extends Omit<OrderInput, 'stops'> { stops: FormStop[] }
-const blankPackage = () => ({ lengthMm: undefined, widthMm: undefined, heightMm: undefined, weightG: undefined, cargoKind: 'STANDARD' as const, allowUpperTier: true, noTopLoadRequested: false });
+
 const required = [{ required: true, message: 'Vui lòng nhập trường này' }];
 // Preserve the stored instant when editing unrelated fields, including milliseconds.
 const dateValue = (value?: string | null) => value ? dayjs(dayjs(value).tz(TZ).format('YYYY-MM-DDTHH:mm:ss.SSS')) : null;
@@ -39,64 +39,9 @@ function showFieldErrors(error: unknown, form: FormInstance<FormValues>) {
   form.setFields(fields);
   if (fields[0]?.name) form.scrollToField(fields[0].name, { block: 'center' });
 }
-const PackageFields: React.FC<{ index: number; form: FormInstance<FormValues> }> = ({ index, form }) => {
-  const [count, setCount] = useState(1);
-  return <Form.List name={[index, 'packages']} rules={[{ validator: async (_, value: unknown[]) => { if (!value?.length || value.length > 500) throw new Error('Mỗi dòng cần từ 1 đến 500 kiện'); } }]}>
-    {(fields, { add, remove }, { errors }) => <>
-      {fields.map((field, j) => <Card size="small" key={field.key} style={{ marginBottom: 8 }} title={`Kiện ${j + 1}`} extra={<Button danger size="small" onClick={() => remove(field.name)}>Xóa kiện {j + 1}</Button>}>
-        <Form.Item name={[field.name, 'id']} hidden><Input /></Form.Item>
-        <Row gutter={12}>
-          {(['lengthMm', 'widthMm', 'heightMm'] as const).map((key, k) => <Col xs={24} sm={6} key={key}>
-            <Form.Item name={[field.name, key]} label={['Dài mỗi kiện (mm)', 'Rộng mỗi kiện (mm)', 'Cao mỗi kiện (mm)'][k]} rules={required}>
-              <InputNumber min={1} max={2147483647} precision={0} style={{ width: '100%' }} />
-            </Form.Item>
-          </Col>)}
-          <Col xs={24} sm={6}><Form.Item name={[field.name, 'weightG']} label="Khối lượng mỗi kiện (g)" rules={[...required, { pattern: /^[1-9][0-9]*$/, message: 'Nhập số gram nguyên dương' }]}><InputNumber<string> stringMode min="1" max="9223372036854775807" precision={0} style={{ width: '100%' }} /></Form.Item></Col>
-        </Row>
-        <Form.Item name={[field.name, 'cargoKind']} label="Loại hàng">
-          <Select placeholder="Chưa phân loại" options={Object.entries(cargoKindLabels).map(([value, label]) => ({ value, label }))} />
-        </Form.Item>
-        <Form.Item
-          name={[field.name, 'allowedOrientations']}
-          valuePropName="checked"
-          getValueProps={(value) => ({ checked: isFloorRotationLocked(value) })}
-          getValueFromEvent={(event) => (event?.target?.checked ? ['LWH'] : null)}
-        >
-          <Checkbox>Khóa xoay 90° trên sàn (chỉ đặt đúng chiều dài × rộng)</Checkbox>
-        </Form.Item>
-        <Form.Item noStyle shouldUpdate={(previous: FormValues, next: FormValues) =>
-          previous.items?.[index]?.packages?.[field.name]?.cargoKind !== next.items?.[index]?.packages?.[field.name]?.cargoKind}>
-          {() => form.getFieldValue(['items', index, 'packages', field.name, 'cargoKind']) === 'STANDARD' && <>
-            <Space wrap>
-              <Form.Item name={[field.name, 'allowUpperTier']} valuePropName="checked"><Checkbox>Được đặt ở tầng trên</Checkbox></Form.Item>
-              <Form.Item name={[field.name, 'noTopLoadRequested']} valuePropName="checked"><Checkbox>Khách yêu cầu không đặt hàng lên trên</Checkbox></Form.Item>
-            </Space>
-            <Form.Item name={[field.name, 'maxTopLoadG']} label="Tải tối đa bao bì chịu được phía trên (g)" extra="Để trống nếu chưa xác nhận sức chịu tải.">
-              <InputNumber min={1} max={2147483647} precision={0} style={{ width: '100%' }} />
-            </Form.Item>
-          </>}
-        </Form.Item>
-        {form.getFieldValue(['items', index, 'packages', field.name, 'id']) && <Typography.Text type="secondary">ID: {String(form.getFieldValue(['items', index, 'packages', field.name, 'id']))}</Typography.Text>}
-      </Card>)}
-      <Form.ErrorList errors={errors} />
-      <Space wrap>
-        <Button onClick={() => add(blankPackage())}>Thêm kiện</Button>
-        <InputNumber aria-label={`Số kiện nhập nhanh dòng ${index + 1}`} min={1} max={500} precision={0} value={count} onChange={n => setCount(n ?? 1)} />
-        <Button onClick={() => {
-          const packages: PackageInput[] = form.getFieldValue(['items', index, 'packages']) ?? [];
-          const first = packages[0];
-          if (!first || !first.lengthMm || !first.widthMm || !first.heightMm || !first.weightG || packages.length + count > 500) {
-            form.setFields([{ name: ['items', index, 'packages'], errors: ['Nhập đủ số đo kiện đầu; tổng số kiện không vượt 500'] }]); return;
-          }
-          for (let n = 0; n < count; n++) add({ ...first, id: undefined });
-        }}>Thêm N kiện theo số đo kiện đầu</Button>
-      </Space>
-    </>}
-  </Form.List>;
-};
-const OrdersPage: React.FC = () => {
+const OrdersPage: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) => {
   const { message, modal } = App.useApp();
-  const { can, branchId, setBranchId } = useAuth();
+  const { can, user, branchId, setBranchId } = useAuth();
   const [rows, setRows] = useState<Order[]>([]), [total, setTotal] = useState(0);
   const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(25);
   const [search, setSearch] = useState(''), [status, setStatus] = useState<string>();
@@ -190,16 +135,16 @@ const OrdersPage: React.FC = () => {
       okText: 'Đã đồng ý và xác nhận', cancelText: 'Quay lại', onOk: () => confirm(order, fee),
     });
   };
-  const canEdit = (o: Order) => can('orders.write') && ['DRAFT', 'CONFIRMED'].includes(o.status);
+  const canEdit = (o: Order) => !readOnly && o.transportMode !== 'HUB_TO_HUB' && can('orders.write') && ['DRAFT', 'CONFIRMED'].includes(o.status);
   if (!can('orders.read')) return <Alert type="warning" showIcon message="Bạn không có quyền xem đơn hàng" />;
   return <Space direction="vertical" size="middle" style={{ width: '100%', padding: 16, boxSizing: 'border-box' }}>
     <Typography.Title level={2}>Quản lý đơn hàng</Typography.Title>
     <Typography.Text>Quản lý từng kiện; lịch giao do điều phối tối ưu. Phạt trễ tính từ ngày đặt theo cấu hình chi nhánh.</Typography.Text>
     <Space wrap>
-      {can('orders.write') && <Button type="primary" onClick={beginCreate}>Tạo đơn nháp</Button>}
+      {!readOnly && can('orders.write') && <Button type="primary" onClick={beginCreate}>Tạo đơn nháp</Button>}
       <Button onClick={() => void fetchRows()} loading={loading}>Tải lại</Button>
       <Input.Search placeholder="Tìm mã đơn hoặc khách" aria-label="Tìm đơn" allowClear onSearch={v => { setSearch(v); setPage(1); }} style={{ width: 240 }} />
-      <Select aria-label="Lọc chi nhánh" placeholder="Chi nhánh" allowClear value={branchId} onChange={id => { setBranchId(id); setPage(1); }} style={{ minWidth: 180 }} options={branches.map(b => ({ value: b.id, label: b.name }))} />
+      {(user?.companyScope || (user?.branches.length ?? 0) > 1) && <Select aria-label="Lọc chi nhánh" placeholder="Chi nhánh" allowClear value={branchId} onChange={id => { setBranchId(id); setPage(1); }} style={{ minWidth: 180 }} options={user?.branches.map(b => ({ value: b.id, label: b.name }))} />}
       <Select aria-label="Lọc trạng thái" placeholder="Trạng thái" allowClear value={status} onChange={v => { setStatus(v); setPage(1); }} style={{ width: 160 }} options={['DRAFT','CONFIRMED','ASSIGNED','IN_TRANSIT','COMPLETED','CANCELLED'].map(value => ({ value, label: value }))} />
     </Space>
     {error && <Alert type="error" showIcon message={error} action={<Button onClick={() => void fetchRows()}>Thử lại</Button>} />}
@@ -208,7 +153,7 @@ const OrdersPage: React.FC = () => {
       { title: 'Khách / Chi nhánh', render: (_, o) => <>{o.customer.name}<br />{o.branch?.name}</> },
       { title: 'Trạng thái', render: (_, o) => <><Tag>{o.status}</Tag>{o.packageDataStatus === 'LEGACY_REVIEW' && <Tag color="orange">Cần đối soát kiện</Tag>}</> },
       { title: 'Tổng đã lưu', render: (_, o) => <>{o.totalPackages} kiện<br />{o.totalWeightKg} kg · {o.totalVolumeM3} m³</> },
-      { title: 'Thao tác', render: (_, o) => <Space wrap><Button onClick={() => void ordersApi.getOne(o.id).then(setDetail).catch(e => message.error(apiErrorMessage(e)))}>Chi tiết</Button>{canEdit(o) && <Button onClick={() => void beginEdit(o)}>Sửa</Button>}{o.status === 'DRAFT' && can('orders.write') && <Button disabled={o.packageDataStatus !== 'COMPLETE'} loading={saving} onClick={() => requestConfirmation(o)}>Xác nhận</Button>}</Space> },
+      { title: 'Thao tác', render: (_, o) => <Space wrap><Button onClick={() => void ordersApi.getOne(o.id).then(setDetail).catch(e => message.error(apiErrorMessage(e)))}>Chi tiết</Button>{canEdit(o) && <Button onClick={() => void beginEdit(o)}>Sửa</Button>}{o.status === 'DRAFT' && canEdit(o) && <Button disabled={o.packageDataStatus !== 'COMPLETE'} loading={saving} onClick={() => requestConfirmation(o)}>Xác nhận</Button>}</Space> },
     ]} />
     <Modal title={editing ? `Sửa đơn ${editing.orderNumber}` : 'Tạo đơn nháp'} open={open} width={1100} style={{ top: 24, maxWidth: 'calc(100vw - 24px)' }} styles={{ body: { maxHeight: 'calc(100dvh - 140px)', overflowY: 'auto' } }} onCancel={() => { if (!saving) setOpen(false); }} maskClosable={false} footer={null}>
       {saveError && <Alert type="error" showIcon message={saveError} style={{ marginBottom: 16 }} />}
@@ -231,7 +176,7 @@ const OrdersPage: React.FC = () => {
             <Form.Item name={[field.name, 'id']} hidden><Input /></Form.Item>
             <Row gutter={16}><Col xs={24} sm={16}><Form.Item name={[field.name, 'description']} label="Mô tả hàng" rules={required}><Input maxLength={500} /></Form.Item></Col><Col xs={24} sm={8}><Form.Item name={[field.name, 'packageType']} label="Kiểu đóng gói" rules={required}><Select options={['CARTON','PALLET','CRATE','BAG'].map(value => ({ value, label: value }))} /></Form.Item></Col></Row>
             <Form.Item name={[field.name, 'sku']} label="SKU (tùy chọn)"><Input /></Form.Item>
-            <PackageFields index={field.name} form={form} />
+            <PackageFields index={field.name} />
           </Card>)}
           <Form.ErrorList errors={errors} /><Button onClick={() => add({ description: '', packageType: 'CARTON', packages: [blankPackage()] })}>Thêm dòng hàng</Button>
         </>}</Form.List>

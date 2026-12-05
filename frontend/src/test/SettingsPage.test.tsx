@@ -311,15 +311,31 @@ it('hiển thị chế độ chỉ xem cho Điều phối viên và không hiệ
     role: 'DISPATCHER',
     companyScope: false,
     branches: [{ id: 'branch-hcm', code: 'HCM', name: 'Chi nhánh TP.HCM' }],
-    grants: [],
+    grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-hcm', permissions: ['settings.read'] }],
     permissions: ['settings.read'],
   };
+  const response = makeCompanyResponse();
+  vi.mocked(settingsApi.getBranch).mockResolvedValue({
+    ...axiosMeta,
+    data: {
+      ...response,
+      branch: {
+        branchId: 'branch-hcm', branchCode: 'HCM', branchName: 'Chi nhánh TP.HCM',
+        version: 0, updatedAt: null, overrides: response.effective.overrides,
+        stacking: {}, optimization: {}, costPenalty: {},
+      },
+      effective: { ...response.effective, scopeType: 'BRANCH', branchId: 'branch-hcm', branchCode: 'HCM', branchName: 'Chi nhánh TP.HCM' },
+    },
+  });
 
   render(<App><SettingsPage /></App>);
   await waitFor(() => expect(screen.getByText('Bạn đang ở chế độ chỉ xem')).toBeInTheDocument());
 
+  expect(settingsApi.getCompany).not.toHaveBeenCalled();
+  expect(settingsApi.getBranch).toHaveBeenCalledWith('branch-hcm');
+  expect(screen.queryByLabelText('Chọn phạm vi cấu hình')).not.toBeInTheDocument();
   expect(screen.queryByText('Lưu thay đổi')).not.toBeInTheDocument();
-  expect(screen.getByLabelText('Bật xếp chồng hàng hóa')).toBeDisabled();
+  expect(await screen.findByLabelText('Bật xếp chồng hàng hóa')).toBeDisabled();
   expect(screen.getByText('Cập nhật mặc định công ty')).toBeInTheDocument();
   expect(screen.getByText(/Cho phép kiện khác khách hàng/)).toBeInTheDocument();
 }, 15_000);

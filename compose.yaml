@@ -56,6 +56,8 @@ services:
     image: tms-frontend:local
     build:
       context: ./frontend
+      additional_contexts:
+        demo_assets: ./optimizer/benchmarks/demo
       args:
         VITE_API_URL: ${VITE_API_URL:-http://localhost:4000}
         VITE_SOCKET_URL: ${VITE_SOCKET_URL:-http://localhost:4000}
@@ -66,6 +68,7 @@ services:
         COPY package.json package-lock.json ./
         RUN npm ci
         COPY . .
+        COPY --from=demo_assets . /optimizer/benchmarks/demo
         ARG VITE_API_URL
         ARG VITE_SOCKET_URL
         ARG VITE_MAPBOX_TOKEN
@@ -97,6 +100,7 @@ services:
         RUN pip install --no-cache-dir -r requirements.txt -c docker-constraints.txt
         COPY app ./app
         COPY benchmarks/cases ./benchmarks/cases
+        COPY benchmarks/demo ./benchmarks/demo
         RUN useradd --create-home appuser
         USER appuser
         CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -10,7 +10,8 @@ export interface User {
   id: string;
   username: string;
   fullName: string;
-  grants: Array<{ role: string; scopeType: 'COMPANY' | 'BRANCH'; branchId: string | null; permissions: string[] }>;
+  grants: Array<{ role: string; scopeType: 'COMPANY' | 'BRANCH' | 'LOCATION'; branchId: string | null; locationId?: string | null; permissions: string[] }>;
+  warehouseIds?: string[];
   branches: Array<{ id: string; code: string; name: string }>;
   companyScope: boolean;
   permissions: string[];
@@ -21,7 +22,8 @@ export function parseUser(value: unknown): User {
   const strings = (x: unknown): x is string[] => Array.isArray(x) && x.every(i => typeof i === 'string');
   if (typeof v.id !== 'string' || typeof v.username !== 'string' || typeof v.fullName !== 'string' || typeof v.companyScope !== 'boolean' || !strings(v.permissions)
       || !Array.isArray(v.branches) || !v.branches.every(b => b && typeof b.id === 'string' && typeof b.code === 'string' && typeof b.name === 'string')
-      || !Array.isArray(v.grants) || !v.grants.every(g => g && typeof g.role === 'string' && ['COMPANY', 'BRANCH'].includes(g.scopeType) && (g.branchId === null || typeof g.branchId === 'string') && strings(g.permissions))) throw new Error('Invalid profile');
+      || !Array.isArray(v.grants) || !v.grants.every(g => g && typeof g.role === 'string' && ['COMPANY', 'BRANCH', 'LOCATION'].includes(g.scopeType) && (g.branchId === null || typeof g.branchId === 'string') && strings(g.permissions)
+        && (g.scopeType !== 'LOCATION' || (g.role === 'WAREHOUSE_OPERATOR' && typeof g.locationId === 'string' && !!g.locationId && typeof g.branchId === 'string' && !!g.branchId)))) throw new Error('Invalid profile');
   return value as User;
 }
 
@@ -172,6 +174,8 @@ export interface OrderItem {
 }
 
 export interface OrderStop {
+  locationId?: string | null;
+  contactEmail?: string | null;
   id: string;
   orderId: string;
   type: 'PICKUP' | 'DELIVERY';
@@ -186,10 +190,13 @@ export interface OrderStop {
   windowEnd?: string | null;
   serviceDurationMinutes: number;
 
-locationId?: string | null;
 }
 
 export interface Order {
+  transportMode?: 'HUB_TO_HUB' | null;
+  reviewStatus?: 'SUBMITTED' | 'NEEDS_INFORMATION' | 'APPROVED' | 'REJECTED' | null;
+  reviewNote?: string | null;
+  serviceConfirmedAt?: string | null;
   cancellationAllowed?: boolean;
   cancellation?: { reason: string | null; actorUserId: string | null; actorName: string | null; occurredAt: string } | null;
   protectionFeeVnd?: number;
@@ -226,6 +233,7 @@ export interface Order {
 }
 
 export interface TripStop {
+  locationId?: string | null;
   deliveryAttempts?: { id: string; occurredAt: string; failureReason: string | null }[];
   id: string;
   sequence: number;
@@ -273,8 +281,8 @@ export interface Trip {
   routeGeometry?: string;
   notes?: string;
   planningSnapshot?: {
-    startLocation?: { address: string; latitude: number; longitude: number };
-    endLocation?: { address: string; latitude: number; longitude: number };
+    startLocation?: { locationId?: string; address: string; latitude: number; longitude: number };
+    endLocation?: { locationId?: string; address: string; latitude: number; longitude: number };
   };
   stops: TripStop[];
   assignments: Array<{
@@ -541,6 +549,7 @@ export interface RunAutomaticOptimizationPayloadUI {
   rollingDispatch?: boolean;
   reoptimizeRemaining?: boolean;
   companyWide?: boolean;
+  transportMode?: 'HUB_TO_HUB';
   idempotencyKey: string;
   branchId?: string;
   scheduleMode?: AutomaticDispatchScheduleModeUI;
@@ -549,6 +558,7 @@ export interface RunAutomaticOptimizationPayloadUI {
 }
 
 export interface OptimizationProposalUI {
+  transportMode?: 'HUB_TO_HUB';
   branchId: string;
   planningEpochIso: string;
   scheduleMode?: AutomaticDispatchScheduleModeUI;
@@ -623,6 +633,7 @@ export interface DemoTransferComparisonUI {
 
 export interface AutomaticOptimizationResponseUI {
   transferComparison?: DemoTransferComparisonUI;
+  transportMode?: 'HUB_TO_HUB' | null;
   id: string;
   branchId: string;
   status: OptimizationJobStatusUI;

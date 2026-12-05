@@ -7,20 +7,25 @@ export const PERMISSIONS = [
   'orders.write', 'trips.read', 'trips.plan', 'trips.approve', 'trips.publish',
   'users.read', 'users.create', 'users.lock',
   'settings.read', 'settings.manage',
+  'warehouses.read', 'warehouses.receive', 'warehouses.release', 'warehouses.manage',
 ] as const;
 export const DRIVER_PERMISSIONS = ['driver.profile.read', 'driver.assignments.read', 'driver.assignments.respond', 'driver.trips.execute'] as const;
-export const BRANCH_WEB_ROLES = ['BRANCH_DISPATCH_LEAD', 'RESOURCE_MANAGER', 'TRANSPORT_DISPATCHER'] as const;
+export const BRANCH_WEB_ROLES = ['BRANCH_DISPATCH_LEAD', 'TRANSPORT_DISPATCHER'] as const;
+export const ASSIGNABLE_WEB_ROLES = [...BRANCH_WEB_ROLES, 'WAREHOUSE_OPERATOR'] as const;
 export function isBranchWebRole(role: string): role is typeof BRANCH_WEB_ROLES[number] {
   return BRANCH_WEB_ROLES.some(code => code === role);
 }
+export function isAssignableWebRole(role: string): role is typeof ASSIGNABLE_WEB_ROLES[number] {
+  return ASSIGNABLE_WEB_ROLES.some(code => code === role);
+}
 export type PermissionCode = typeof PERMISSIONS[number] | typeof DRIVER_PERMISSIONS[number];
-export const DISPATCHER_PERMISSIONS = PERMISSIONS.filter(p => !p.endsWith('.manage') && !p.startsWith('users.') && p !== 'trips.approve');
 export const RequirePermission = (permission: PermissionCode | 'authenticated') => SetMetadata('permission', permission);
 export const Public = () => SetMetadata('public', true);
 export interface AccessGrant {
   role: string;
   scopeType: 'COMPANY' | 'BRANCH' | 'LOCATION';
   branchId: string | null;
+  locationId?: string | null;
   permissions: string[];
 }
 export interface Principal {
@@ -42,14 +47,26 @@ export interface AuthRequest {
 }
 // Database grants can remove capabilities. They cannot exceed the approved role policy.
 export const BRANCH_ROLE_PERMISSIONS: Record<typeof BRANCH_WEB_ROLES[number], readonly PermissionCode[]> = {
-  BRANCH_DISPATCH_LEAD: ['branches.read', 'vehicles.read', 'drivers.read', 'customers.read', 'orders.read', 'trips.read', 'trips.plan', 'trips.approve', 'settings.read'],
-  RESOURCE_MANAGER: ['branches.read', 'vehicles.read', 'vehicles.manage', 'drivers.read', 'drivers.manage', 'trips.read'],
-  TRANSPORT_DISPATCHER: ['branches.read', 'vehicles.read', 'drivers.read', 'customers.read', 'orders.read', 'orders.write', 'trips.read', 'trips.publish'],
+  BRANCH_DISPATCH_LEAD: ['branches.read', 'vehicles.read', 'drivers.read', 'customers.read', 'orders.read', 'trips.read', 'trips.approve', 'settings.read', 'warehouses.read'],
+  TRANSPORT_DISPATCHER: ['branches.read', 'vehicles.read', 'drivers.read', 'customers.read', 'orders.read', 'orders.write', 'trips.read', 'trips.plan', 'trips.publish', 'settings.read', 'warehouses.read'],
+};
+export const WAREHOUSE_PERMISSIONS = ['warehouses.read', 'warehouses.receive', 'warehouses.release'] as const;
+export function isWarehouseGrant(grant: AccessGrant): boolean {
+  return grant.role === 'WAREHOUSE_OPERATOR' && grant.scopeType === 'LOCATION' && !!grant.branchId && !!grant.locationId;
+}
+export const activeLoginScope: Prisma.UserRoleScopeWhereInput = {
+  active: true,
+  OR: [
+    { scopeType: 'COMPANY', branchId: null, role: { code: 'ADMIN', active: true } },
+    { scopeType: 'BRANCH', role: { code: { in: [...BRANCH_WEB_ROLES] }, active: true }, branch: { active: true } },
+    { scopeType: 'LOCATION', role: { code: 'WAREHOUSE_OPERATOR', active: true }, branch: { active: true },
+      location: { active: true, type: 'CENTRAL_WAREHOUSE' } },
+  ],
 };
 export function grantAllows(grant: AccessGrant, permission: string): boolean {
   if (!grant.permissions.includes(permission)) return false;
   if (grant.role === 'ADMIN') return grant.scopeType === 'COMPANY' && grant.branchId === null && !permission.startsWith('driver.') && permission !== 'trips.approve' && permission !== 'trips.publish';
-  if (grant.role === 'DRIVER') return grant.scopeType === 'BRANCH' && !!grant.branchId && DRIVER_PERMISSIONS.some(code => code === permission);
+  if (isWarehouseGrant(grant)) return WAREHOUSE_PERMISSIONS.some(code => code === permission);
   return isBranchWebRole(grant.role) && grant.scopeType === 'BRANCH' && !!grant.branchId &&
     BRANCH_ROLE_PERMISSIONS[grant.role].some(code => code === permission);
 }
@@ -88,8 +105,8 @@ export function tripFilter(user: Principal, permission: PermissionCode = 'trips.
     managingBranchId: scope,
     vehicle: { homeBranchId: resources },
     assignments: { every: { driver: { homeBranchId: resources } } },
-    allocations: { every: { orderItem: { order: { branchId: resources } } } },
-    stops: { every: { tasks: { every: { OR: [{ allocation: { orderItem: { order: { branchId: resources } } } }, { allocationId: null, order: { branchId: resources } }] } } } },
+    allocations: { every: { orderItem: { order: { OR: [{ branchId: resources }, { transportMode: 'HUB_TO_HUB' }] } } } },
+    stops: { every: { tasks: { every: { OR: [{ allocation: { orderItem: { order: { OR: [{ branchId: resources }, { transportMode: 'HUB_TO_HUB' }] } } } }, { allocationId: null, order: { OR: [{ branchId: resources }, { transportMode: 'HUB_TO_HUB' }] } }] } } } },
   };
 }
 
@@ -104,3 +121,7 @@ export function assertCompanyPermission(user: Principal, permission: PermissionC
   }
 }
 
+/** Planning can use ready hub consignments across the company; editing orders still uses branchFilter. */
+export function planningOrderScope(branchId: string): Prisma.OrderWhereInput {
+  return { OR: [{ branchId }, { transportMode: 'HUB_TO_HUB' }] };
+}

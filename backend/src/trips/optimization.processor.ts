@@ -59,13 +59,19 @@ export class OptimizationProcessor extends WorkerHost {
     });
     if (!optimizationJob || ['CANCELLED', 'CANCEL_REQUESTED', 'APPLIED'].includes(optimizationJob.status)) return;
 
-    const request = (
+    const snapshot = optimizationJob.requestSnapshot;
+    const input = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? snapshot : {};
+    const request: Prisma.JsonObject = {
+      ...Object.fromEntries(['transportMode', 'deliveryBatchId', 'replanWithFleet', 'scheduleMode', 'customStartTime', 'searchBudgetSeconds']
+        .filter(field => input[field] !== undefined).map(field => [field, input[field]])),
+      ...(
       optimizationJob.parameters &&
       typeof optimizationJob.parameters === 'object' &&
       !Array.isArray(optimizationJob.parameters)
         ? optimizationJob.parameters
         : {}
-    ) as Prisma.JsonObject;
+      ),
+    };
     let latestProgressDetails: OptimizationProgressDetails = {};
     const progressParameters = (
       update: OptimizationProgressUpdate,
@@ -156,6 +162,7 @@ export class OptimizationProcessor extends WorkerHost {
     };
 
     const dto: RunAutomaticOptimizationDto = {
+      ...(request.transportMode === 'HUB_TO_HUB' ? { transportMode: 'HUB_TO_HUB' as const } : {}),
       ...(typeof request.deliveryBatchId === 'string' ? { deliveryBatchId: request.deliveryBatchId } : {}),
       ...(request.replanWithFleet === true ? { replanWithFleet: true } : {}),
       ...(request.rollingDispatch === true ? { rollingDispatch: true } : {}),

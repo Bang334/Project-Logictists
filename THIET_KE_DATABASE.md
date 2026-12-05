@@ -1,3 +1,5 @@
+> **Cập nhật 30/11/2026 — database liên kho:** Schema và migration bổ sung 4 bảng `regions`, `warehouse_service_routes`, `warehouse_receipts`, `warehouse_receipt_items`; thêm liên kết kho, vị trí kiện, bản khai/số đo, metadata duyệt và quan hệ kiện đỡ. Giữ mọi bảng/cột hiện có; chỉ backfill quan hệ đơn–kiện từ FK đã biết. Đã áp dụng migration liên kho lên Supabase theo yêu cầu người dùng, giữ mọi bảng cũ và kiểm tra dữ liệu sau commit. [Nguồn cấu trúc, ràng buộc và kế hoạch chuyển đổi](docs/HUB_DATABASE_FOUNDATION.md). Các số lượng bảng/nhận định hiện trạng trong những bản thiết kế cũ bên dưới là lịch sử, không mô tả schema hiện hành.
+
 # THIẾT KẾ DATABASE TMS — DANH MỤC BẢNG VÀ QUAN HỆ
 
 > **Cập nhật 03/11/2026 — quản trị tài khoản/chi nhánh:** tái sử dụng UserRoleScope, AuthSession, AuditLog, ProcessedCommand và updatedAt; không thêm nguồn quyền mới. Thêm index mã chi nhánh chuẩn hóa và trigger bảo vệ vòng đời/cạnh tranh liên kết. Không cấp lại quyền cho tài khoản cũ, không xóa dữ liệu lịch sử. Ba migration mới đã thử riêng, chưa áp dụng database vận hành; xem [contract và kế hoạch vận hành](docs/WEB_ADMIN.md#account-branch-admin).

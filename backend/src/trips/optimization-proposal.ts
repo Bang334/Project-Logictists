@@ -17,6 +17,7 @@ export type OptimizationResourceVersions = {
 };
 
 export type OptimizationProposal = {
+  transportMode?: 'HUB_TO_HUB';
   branchId: string;
   companyWide?: boolean;
   planningEpochIso: string;
@@ -66,6 +67,7 @@ export function assertOptimizationProposal(
   value: unknown,
 ): asserts value is OptimizationProposal {
   if (!isRecord(value)) throw new Error('Proposal phải là object');
+  if (value.transportMode !== undefined && value.transportMode !== 'HUB_TO_HUB') throw new Error('Proposal có transportMode không hợp lệ');
   if (typeof value.branchId !== 'string' || value.branchId.length === 0) {
     throw new Error('Proposal thiếu branchId');
   }

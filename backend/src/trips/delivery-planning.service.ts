@@ -78,6 +78,7 @@ export class DeliveryPlanningService implements OnApplicationBootstrap, OnModule
     const proposal = stored.proposal;
     const signature = stored.signature;
     assertOptimizationProposal(proposal);
+    if (proposal.transportMode === 'HUB_TO_HUB') throw new BadRequestException('Yêu cầu liên kho không dùng đợt hẹn giao tới địa chỉ khách.');
     if (proposal.scheduleMode !== 'NEXT_DAY') throw new BadRequestException('Hãy chạy phương án Ngày tiếp theo (ca mai) trước khi hẹn giao');
     const branch = await this.prisma.branch.findUniqueOrThrow({ where: { id: proposal.branchId } });
     const seconds = (clock: string) => { const [h, m] = clock.split(':').map(Number); return h * 3600 + m * 60; };

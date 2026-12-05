@@ -1,5 +1,5 @@
 import { Transform, Type } from 'class-transformer';
-import { BRANCH_WEB_ROLES } from '../auth/access';
+import { ASSIGNABLE_WEB_ROLES } from '../auth/access';
 import { ArrayMinSize, ArrayUnique, IsArray, IsDateString, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min, Validate, ValidatorConstraint, ValidatorConstraintInterface } from 'class-validator';
 
 @ValidatorConstraint({ name: 'newPasswordBytes' })
@@ -16,8 +16,9 @@ export class AccountVersionDto {
 }
 export class UpdateUserDto extends AccountVersionDto {
   @IsOptional()
-  @IsIn(BRANCH_WEB_ROLES)
-  roleCode?: typeof BRANCH_WEB_ROLES[number];
+  @IsIn(ASSIGNABLE_WEB_ROLES)
+  roleCode?: typeof ASSIGNABLE_WEB_ROLES[number];
+  @IsOptional() @IsUUID() locationId?: string;
   @Transform(trim) @IsString() @Length(1, 200) fullName!: string;
   @IsOptional() @IsArray() @ArrayMinSize(1) @ArrayUnique() @IsUUID('all', { each: true }) branchIds?: string[];
 }
@@ -37,12 +38,9 @@ export class CreateUserDto {
   @Validate(NewPasswordBytes)
   password!: string;
 
-  @IsIn(['DRIVER', ...BRANCH_WEB_ROLES])
-  roleCode!: 'DRIVER' | typeof BRANCH_WEB_ROLES[number];
-
-  @IsOptional()
-  @IsUUID()
-  driverId?: string;
+  @IsIn(ASSIGNABLE_WEB_ROLES)
+  roleCode!: typeof ASSIGNABLE_WEB_ROLES[number];
+  @IsOptional() @IsUUID() locationId?: string;
 
   @IsArray()
   @ArrayMinSize(1)

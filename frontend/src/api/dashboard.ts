@@ -17,7 +17,7 @@ export const metricLabels = {
   completedTrips: 'Chuyến hoàn tất có mốc kết thúc trong kỳ',
 };
 export const issueLabels = {
-  reviewOrders: 'Đơn xác nhận cần đối soát kiện',
+  reviewOrders: 'Đơn cần duyệt, bổ sung hoặc đối soát kiện',
   expiredDrivers: 'Bằng lái đã hết hạn',
   blockedVehicles: 'Xe có lịch không khả dụng hiện tại',
 };

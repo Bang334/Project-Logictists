@@ -1,4 +1,16 @@
+> API web admin cho luồng liên kho: [hợp đồng, migration và kiểm chứng ngày 01/12/2026](docs/HUB_ADMIN_API_UPDATE.md).
+
 # Logistics TMS
+
+> **Đối chiếu cấu hình 01/12/2026:** đã chốt ba chi nhánh HAN/Bắc, DAD/Trung, SGN/Nam; hợp nhất vận hành NTR vào DAD và giữ lịch sử. Danh mục Supabase do người dùng cung cấp cho thấy thiếu `customer_branches` và `driver_shifts` so với backend. Chưa coi database thật đủ điều kiện chạy toàn luồng. Xem [cấu hình mạng và bước đối soát tiếp theo](docs/HUB_NETWORK_SETUP.md).
+
+## Backend liên kho
+
+Đã bổ sung API đơn liên kho, kiểm đếm/xuất nhận kiện, thực thi điểm kho và phân quyền Điều phối viên lập kế hoạch — Trưởng chi nhánh duyệt. Điều phối viên được xếp đơn READY toàn mạng. Người dùng xác nhận migration quyền mới đã áp dụng và kiểm tra thành công trên Supabase ngày 01/12/2026; kiểm thử tích hợp PostgreSQL backend vẫn chưa chạy; web admin đã bổ sung màn hình và contract liên kho; mobile chưa khôi phục theo quyết định hiện tại. Xem [phạm vi web và phần còn chặn](docs/HUB_WEB_ADMIN.md). Xem [API, quy trình, kiểm chứng và giới hạn](docs/HUB_BACKEND.md).
+
+## Database liên kho — 30/11/2026
+
+Đã bổ sung schema/migration cho vận chuyển liên kho, tiếp nhận kiện và quan hệ xếp chồng 3D; giữ mọi bảng hiện có. Đã áp dụng lên Supabase theo yêu cầu người dùng, kiểm chứng rollback và dữ liệu sau commit. Đây là nền tảng database, chưa phải API/UI kho hoàn chỉnh. Xem [phạm vi, kiểm chứng và biên bản triển khai](docs/HUB_DATABASE_FOUNDATION.md).
 
 ## Gỡ phần mobile — 16/10/2026
 

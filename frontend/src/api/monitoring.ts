@@ -4,6 +4,7 @@ type Decoder<T> = (value: unknown) => T;
 const str: Decoder<string> = v => { if (typeof v !== 'string') throw new Error('Contract chuyến: cần chuỗi'); return v; };
 const num: Decoder<number> = v => { if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error('Contract chuyến: cần số'); return v; };
 const nullable = <T,>(read: Decoder<T>): Decoder<T | null> => v => v === null ? null : read(v);
+const optional = <T,>(read: Decoder<T>): Decoder<T | undefined> => v => v === undefined ? undefined : read(v);
 const array = <T,>(read: Decoder<T>): Decoder<T[]> => v => { if (!Array.isArray(v)) throw new Error('Contract chuyến: cần danh sách'); return v.map(read); };
 function object<S extends Record<string, Decoder<unknown>>>(shape: S): Decoder<{ [K in keyof S]: ReturnType<S[K]> }> {
   return value => {
@@ -25,6 +26,11 @@ const header = {
 const row = object({ ...header, stopCount: num, completedStopCount: num, packageCount: num, deliveredCount: num });
 const page = object({ items: array(row), total: num, page: num, pageSize: num, fetchedAt: str });
 const detail = object({ ...header, fetchedAt: str, routeGeometry: nullable(str),
+  executionSource: optional(str),
+  warehouseReceipts: optional(array(object({ id: str, receiptNumber: str, status: str, receivedAt: nullable(str), tripStopId: nullable(str), locationId: str,
+    podFiles: optional(array(pod)),
+    items: array(object({ id: str, packageId: str, result: str, condition: nullable(str), discrepancyReason: nullable(str) })),
+  }))),
   snapshot: nullable(object({ id: str, sourceTripVersion: num, createdAt: str })),
   stops: array(object({ id: str, sequence: num, stopType: str, address: str, status: str,
     plannedArrivalTime: nullable(str), plannedDepartureTime: nullable(str), actualArrivalTime: nullable(str), actualDepartureTime: nullable(str),
@@ -46,12 +52,15 @@ const detail = object({ ...header, fetchedAt: str, routeGeometry: nullable(str),
   })),
 });
 const events = object({ items: array(event), total: num, page: num, pageSize: num, version: num });
+const packageEvents = object({ items: array(object({ id: str, packageId: str, eventType: str, locationId: nullable(str), warehouseReceiptItemId: nullable(str), occurredAt: str })), total: num, page: num, pageSize: num, version: num });
+export type MonitoringPackageEvents = ReturnType<typeof packageEvents>;
 export type MonitoringRow = ReturnType<typeof row>;
 export type MonitoringDetail = ReturnType<typeof detail>;
 export type MonitoringPage = ReturnType<typeof page>;
 export type MonitoringEvents = ReturnType<typeof events>;
 export type MonitoringPod = ReturnType<typeof pod>;
 export const monitoringApi = {
+  packageEvents: async (id: string, pageNumber: number) => packageEvents((await apiClient.get<unknown>(`/trip-monitoring/${encodeURIComponent(id)}/package-events`, { params: { page: pageNumber, pageSize: 20 }, timeout: 12000 })).data),
   resources: async (search = '') => object({ vehicles: array(object({ id: str, plateNumber: str })), drivers: array(object({ id: str, fullName: str })) })((await apiClient.get<unknown>('/trip-monitoring/resources', { params: { search }, timeout: 12000 })).data),
   list: async (params: Record<string, string | number | undefined>) => page((await apiClient.get<unknown>('/trip-monitoring', { params, timeout: 12000 })).data),
   detail: async (id: string) => detail((await apiClient.get<unknown>(`/trip-monitoring/${encodeURIComponent(id)}`, { timeout: 12000 })).data),

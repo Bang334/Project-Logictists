@@ -5,7 +5,7 @@ import * as bcrypt from 'bcryptjs';
 import { createHmac } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { authConfig } from './auth.config';
-import { AccessGrant, Principal, isBranchWebRole, grantAllows } from './access';
+import { AccessGrant, Principal, activeLoginScope, grantAllows, isWarehouseGrant } from './access';
 import { LoginDto } from './login.dto';
 import { Prisma } from '@prisma/client';
 import { ChangePasswordDto } from './change-password.dto';
@@ -29,7 +29,7 @@ export class AuthService {
       // A password verified before this lock may have been replaced concurrently.
       if (rows[0].password !== user.password) throw new UnauthorizedException({ code: 'INVALID_CREDENTIALS', message: 'Thông tin đăng nhập đã thay đổi. Vui lòng đăng nhập lại' });
       const grants = await this.loadGrants(user.id, tx);
-      if (!grants.length && user.role !== 'CUSTOMER') throw new ForbiddenException({ code: 'NO_SCOPE', message: 'Tài khoản chưa có phạm vi hoạt động được cấp' });
+      if (!grants.length) throw new ForbiddenException({ code: 'NO_SCOPE', message: 'Tài khoản chưa được cấp vai trò và phạm vi đang áp dụng' });
       return { grants, session: await tx.authSession.create({ data: { userId: user.id, expiresAt } }) };
     });
     const accessToken = this.jwt.sign({ sub: user.id, sid: session.id }, { expiresIn: this.settings.ttl });
@@ -57,13 +57,12 @@ export class AuthService {
   }
   private async loadGrants(userId: string, db: Prisma.TransactionClient = this.prisma): Promise<AccessGrant[]> {
     const scopes = await db.userRoleScope.findMany({
-      where: { userId, active: true, role: { active: true }, OR: [{ scopeType: 'COMPANY', branchId: null }, { scopeType: 'BRANCH', branch: { active: true } }] },
-      include: { role: { include: { permissions: { include: { permission: true } } } } },
+      where: { userId, ...activeLoginScope },
+      include: { role: { include: { permissions: { include: { permission: true } } } }, location: { select: { managingBranchId: true } } },
     });
-    const driver = scopes.some(s => s.role.code === 'DRIVER') ? await db.driver.findUnique({ where: { userId }, select: { homeBranchId: true } }) : null;
-    return scopes.filter(s => (s.role.code === 'ADMIN' && s.scopeType === 'COMPANY' && s.branchId === null) || (isBranchWebRole(s.role.code) && s.scopeType === 'BRANCH' && !!s.branchId) || (s.role.code === 'DRIVER' && s.scopeType === 'BRANCH' && !!driver && s.branchId === driver.homeBranchId))
+    return scopes.filter(s => s.scopeType !== 'LOCATION' || s.location?.managingBranchId === s.branchId)
       .map(s => {
-        const grant: AccessGrant = { role: s.role.code, scopeType: s.scopeType, branchId: s.branchId, permissions: s.role.permissions.map(p => p.permission.code) };
+        const grant: AccessGrant = { role: s.role.code, scopeType: s.scopeType, branchId: s.branchId, ...(s.locationId ? { locationId: s.locationId } : {}), permissions: s.role.permissions.map(p => p.permission.code) };
         return { ...grant, permissions: grant.permissions.filter(permission => grantAllows(grant, permission)) };
       });
   }
@@ -73,7 +72,7 @@ export class AuthService {
     if (!session || session.userId !== payload.sub || session.revokedAt || session.expiresAt <= new Date()) throw new UnauthorizedException({ code: 'SESSION_INVALID', message: 'Phiên đã hết hạn hoặc đã đăng xuất' });
     if (!session.user.active) throw new UnauthorizedException({ code: 'ACCOUNT_DISABLED', message: 'Tài khoản đã bị khóa' });
     const grants = await this.loadGrants(session.userId, db);
-    if (!grants.length && session.user.role !== 'CUSTOMER') throw new ForbiddenException({ code: 'NO_SCOPE', message: 'Tài khoản chưa có phạm vi hoạt động được cấp' });
+    if (!grants.length) throw new UnauthorizedException({ code: 'NO_SCOPE', message: 'Tài khoản chưa được cấp vai trò và phạm vi đang áp dụng' });
     return { id: session.userId, username: session.user.username, fullName: session.user.fullName, sessionId: session.id, role: session.user.role, branchId: session.user.branchId, locationId: session.user.locationId, phone: session.user.phone, email: session.user.email, grants };
   }
   async authenticateToken(token: string, db: Prisma.TransactionClient = this.prisma) {
@@ -84,7 +83,7 @@ export class AuthService {
   async profile(user: Principal) {
     const company = user.grants.some(g => g.role === 'ADMIN' && g.scopeType === 'COMPANY');
     const branches = await this.prisma.branch.findMany({ where: { active: true, ...(company ? {} : { id: { in: user.grants.flatMap(g => g.branchId ? [g.branchId] : []) } }) }, select: { id: true, code: true, name: true }, orderBy: { code: 'asc' } });
-    return { id: user.id, username: user.username, fullName: user.fullName, role: user.role, branchId: user.branchId, locationId: user.locationId, phone: user.phone, email: user.email, grants: user.grants, branches, companyScope: company, permissions: [...new Set(user.grants.flatMap(g => g.permissions))] };
+    return { id: user.id, username: user.username, fullName: user.fullName, role: user.role, branchId: user.branchId, locationId: user.locationId, phone: user.phone, email: user.email, grants: user.grants, branches, warehouseIds: user.grants.filter(isWarehouseGrant).map(g => g.locationId), companyScope: company, permissions: [...new Set(user.grants.flatMap(g => g.permissions))] };
   }
   async principalForWorker(userId: string): Promise<Principal> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });

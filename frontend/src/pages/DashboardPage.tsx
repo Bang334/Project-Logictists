@@ -124,7 +124,7 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
   return <main id="main-content" style={{ padding: 20, minWidth: 0 }}>
     <Typography.Title level={2}>Dashboard vận hành vận tải</Typography.Title>
     <Space wrap style={{ marginBottom: 16 }}>
-      <Select aria-label="Chi nhánh Dashboard" value={branchId || 'ALL'} style={{ width: 250, maxWidth: '100%' }} onChange={v => setBranchId(v === 'ALL' ? undefined : v)} options={[{ value: 'ALL', label: 'Tất cả chi nhánh được cấp' }, ...(user?.branches || []).map(b => ({ value: b.id, label: b.name }))]} />
+      {(user?.companyScope || (user?.branches.length ?? 0) > 1) && <Select aria-label="Chi nhánh Dashboard" value={branchId || 'ALL'} style={{ width: 250, maxWidth: '100%' }} onChange={v => setBranchId(v === 'ALL' ? undefined : v)} options={[{ value: 'ALL', label: 'Tất cả chi nhánh được cấp' }, ...(user?.branches || []).map(b => ({ value: b.id, label: b.name }))]} />}
       <label>Từ (gồm)<Input aria-label="Từ ngày giờ" type="datetime-local" value={localTime(from)} onChange={e => { if (e.target.value) navigate({ from: new Date(e.target.value + '+07:00').toISOString(), tripPage: undefined }); }} /></label>
       <label>Đến (không gồm)<Input aria-label="Đến ngày giờ" type="datetime-local" value={localTime(to)} onChange={e => { if (e.target.value) navigate({ to: new Date(e.target.value + '+07:00').toISOString(), tripPage: undefined }); }} /></label>
       <Button onClick={reload} loading={summary.busy || trips.busy}>Làm mới</Button>

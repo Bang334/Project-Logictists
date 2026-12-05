@@ -1,0 +1,5 @@
+{
+  "NORTH": { "branchCode": "BRANCH-HAN", "provinces": ["HN","BG","BK","BN","CB","DB","HB","HD","HG","HM","HP","HY","LC","LI","LS","NB","ND","PT","QN","SL","TB","TN","TQ","VP","YB"] },
+  "CENTRAL": { "branchCode": "BRANCH-DAD", "provinces": ["TH","NA","HT","QB","QT","TT","DD","QM","QG","BI","PY","KH","NT","BT","KT","GL","DL","DO","LD"] },
+  "SOUTH": { "branchCode": "BRANCH-SGN", "provinces": ["SG","BD","BP","DN","BV","TY","LA","TG","BR","TV","VL","DT","AG","KG","CT","HG2","ST","BL","CM"] }
+}

@@ -11,6 +11,8 @@ export class MonitoringController {
   list(@Req() req: AuthRequest, @Query() query: MonitoringQuery) { return this.service.list(req.user, query); }
   @Get('resources') @Header('Cache-Control', 'private, no-store')
   resources(@Req() req: AuthRequest, @Query() query: MonitoringQuery) { return this.service.resources(req.user, query); }
+  @Get(':id/package-events') @Header('Cache-Control', 'private, no-store')
+  packageEvents(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: MonitoringPageQuery) { return this.service.packageEvents(req.user, id, query); }
   @Get(':id') @Header('Cache-Control', 'private, no-store')
   detail(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.detail(req.user, id); }
   @Get(':id/events') @Header('Cache-Control', 'private, no-store')

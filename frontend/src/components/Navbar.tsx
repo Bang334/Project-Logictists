@@ -1,6 +1,6 @@
 import React from 'react';
 import { Layout, Button, Space, Typography, Tag, Select, Grid } from 'antd';
-import { CarOutlined, LogoutOutlined, UserOutlined } from '@ant-design/icons';
+import { CarOutlined, LogoutOutlined, MenuOutlined, UserOutlined } from '@ant-design/icons';
 import { useAuth } from '../context/AuthContext';
 import { roleLabel } from '../types/accounts';
 import ChangePasswordButton from './ChangePasswordButton';
@@ -8,9 +8,11 @@ import ChangePasswordButton from './ChangePasswordButton';
 const { Header } = Layout;
 const { Text } = Typography;
 
-const Navbar: React.FC = () => {
+const Navbar: React.FC<{ onOpenMenu: () => void; onLogout: () => void }> = ({ onOpenMenu, onLogout }) => {
   const screens = Grid.useBreakpoint();
-  const { user, logout, branchId, setBranchId } = useAuth();
+  const { user, branchId, setBranchId } = useAuth();
+  const grants = user?.grants.filter(grant => grant.scopeType === 'COMPANY' || !branchId || grant.branchId === branchId) ?? [];
+  const warehouseOnly = grants.length > 0 && grants.every(grant => grant.scopeType === 'LOCATION');
 
   return (
     <Header
@@ -33,6 +35,7 @@ const Navbar: React.FC = () => {
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        {!screens.lg && <Button icon={<MenuOutlined />} onClick={onOpenMenu} aria-label="Mở danh mục chức năng" />}
         <div
           style={{
             width: 38,
@@ -58,10 +61,11 @@ const Navbar: React.FC = () => {
         {user?.companyScope || (user?.branches.length ?? 0) > 1 ? (
         <Select aria-label="Chi nhánh làm việc" showSearch optionFilterProp="label" style={{ width: screens.sm ? 260 : 'calc(100vw - 32px)', maxWidth: '100%' }} value={branchId || 'ALL'} onChange={value => setBranchId(value === 'ALL' ? undefined : value)} options={[{ value: 'ALL', label: user?.companyScope ? 'Toàn công ty' : 'Các chi nhánh được cấp' }, ...(user?.branches || []).map(b => ({ value: b.id, label: b.name }))]} />
         ) : user?.branches[0] && <Tag>{user.branches[0].name}</Tag>}
+        {warehouseOnly && <Tag>Khu vực làm việc: kho được cấp</Tag>}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <Tag color="geekblue" icon={<UserOutlined />}>
-            {[...new Set(user?.grants.map((g) => roleLabel(g.role)))].join(', ') || user?.role}
+            {[...new Set(grants.map(g => roleLabel(g.role)))].join(', ')}
           </Tag>
           <Text style={{ color: '#1e293b', fontWeight: 600 }}>
             {user?.fullName || user?.username}
@@ -73,7 +77,7 @@ const Navbar: React.FC = () => {
           className="tms-logout-button"
           type="text"
           icon={<LogoutOutlined />}
-          onClick={logout}
+          onClick={onLogout}
           aria-label="Đăng xuất"
         >
           {screens.lg ? 'Đăng xuất' : null}

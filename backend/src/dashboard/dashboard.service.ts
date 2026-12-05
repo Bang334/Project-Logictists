@@ -8,7 +8,10 @@ import { monitoringScope } from '../trip-monitoring/monitoring-scope';
 import { DashboardItemsQuery, DashboardQuery, DetailMetric } from './dashboard.dto';
 
 const readPermissions = ['orders.read', 'trips.read', 'vehicles.read', 'drivers.read'] as const;
-const reviewOrders: Prisma.OrderWhereInput = { orderType: 'B2B_TRANSPORT', status: 'CONFIRMED', packageDataStatus: { not: 'COMPLETE' } };
+const reviewOrders: Prisma.OrderWhereInput = { orderType: 'B2B_TRANSPORT', OR: [
+  { transportMode: 'HUB_TO_HUB', status: 'DRAFT', reviewStatus: { in: ['SUBMITTED', 'NEEDS_INFORMATION'] } },
+  { transportMode: null, status: 'CONFIRMED', packageDataStatus: { not: 'COMPLETE' } },
+] };
 const blockedVehicles = (now: Date): Prisma.VehicleWhereInput => ({ unavailability: { some: {
   status: 'ACTIVE', startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }],
 } } });
@@ -59,10 +62,10 @@ export class DashboardService {
         const where = { branchId: branchFilter(user, 'orders.read', q.branchId), ...(metric === 'candidateOrders' ? newDispatchOrderWhere : reviewOrders) };
         const total = await tx.order.count({ where });
         const rows = await tx.order.findMany({ where, ...paging, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], select: {
-          id: true, orderNumber: true, status: true, packageDataStatus: true, updatedAt: true, branch: branchSelect,
+          id: true, orderNumber: true, status: true, packageDataStatus: true, transportMode: true, reviewStatus: true, updatedAt: true, branch: branchSelect,
         } });
         return { ...base, total, items: rows.map(r => ({ id: r.id, label: r.orderNumber, status: r.status, branch: r.branch.name, updatedAt: r.updatedAt,
-          evidence: metric === 'candidateOrders' ? 'CONFIRMED / COMPLETE; chưa có phân công hoặc lịch sử. Cần validator trước điều phối.' : `packageDataStatus=${r.packageDataStatus}; cần đối soát kiện`,
+          evidence: metric === 'candidateOrders' ? 'CONFIRMED / COMPLETE; chưa có phân công hoặc lịch sử. Cần validator trước điều phối.' : r.transportMode === 'HUB_TO_HUB' ? `reviewStatus=${r.reviewStatus}; yêu cầu liên kho cần duyệt hoặc bổ sung` : `packageDataStatus=${r.packageDataStatus}; cần đối soát kiện`,
           evidenceAt: r.updatedAt, kind: 'order' })) };
       }
       if (metric === 'availableVehicles' || metric === 'blockedVehicles') {

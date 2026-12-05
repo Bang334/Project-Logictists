@@ -2,7 +2,6 @@ import { demoScenarios, demoCases } from '../demoScenarios';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import axios from 'axios';
-import { DispatcherDeliveryPlanning } from '../components/DeliveryAppointments';
 import { DispatchScheduleControls } from '../components/DispatchScheduleControls';
 import {
   Alert,
@@ -63,7 +62,8 @@ import FloorPackingVisualizer from '../components/FloorPackingVisualizer';
 import { BenchmarkCostComparisonCard } from '../components/BenchmarkCostComparisonCard';
 import { EditDriverModal } from '../components/EditDriverModal';
 import { EditVehicleModal } from '../components/EditVehicleModal';
-import { OrderDetailDrawer } from '../components/OrderDetailDrawer';
+import { HubReadyOrderDrawer, HubReadyPackageTable, readyWarehouseLabel } from '../components/HubReadyOrderDrawer';
+import type { HubReadyOrder } from '../types/hub';
 import { ExpandableText } from '../components/ExpandableText';
 import { OptimizationJobProgressCard } from '../components/OptimizationJobProgressCard';
 import { DemoScenarioControlCard } from '../components/DemoScenarioControlCard';
@@ -77,7 +77,6 @@ import {
   OptimizationCandidateSummaryUI,
   FleetOptimizationResultUI,
   PlanningObjectiveBreakdownUI,
-  Order,
   RunAutomaticOptimizationPayloadUI,
   Vehicle,
 } from '../types';
@@ -129,7 +128,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   const isRestoredFromStorage = false;
   const [loadingBranches, setLoadingBranches] = useState(true);
   const [counts, setCounts] = useState({ orders: 0, vehicles: 0, drivers: 0, packages: 0 });
-  const [availableOrders, setAvailableOrders] = useState<Order[]>([]);
+  const [availableOrders, setAvailableOrders] = useState<HubReadyOrder[]>([]);
   const [availableVehicles, setAvailableVehicles] = useState<Vehicle[]>([]);
   const [availableDrivers, setAvailableDrivers] = useState<Driver[]>([]);
   const [loadingCounts, setLoadingCounts] = useState({ orders: true, vehicles: true, drivers: true });
@@ -188,8 +187,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   const [selectedVehicleForEdit, setSelectedVehicleForEdit] = useState<Vehicle | null>(null);
   const [isEditVehicleModalOpen, setIsEditVehicleModalOpen] = useState<boolean>(false);
 
-  const [selectedOrderForDrawer, setSelectedOrderForDrawer] = useState<Order | null>(null);
-  const [isOrderDetailDrawerOpen, setIsOrderDetailDrawerOpen] = useState<boolean>(false);
+  const [selectedOrderForDrawer, setSelectedOrderForDrawer] = useState<HubReadyOrder | null>(null);
 
   const selectedBranch = useMemo(
     () => branches.find((branch) => branch.id === selectedBranchId),
@@ -210,7 +208,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
       if (stored) {
         try {
           const response = await tripsApi.getAutomaticOptimizationJob(stored.optimizationJobId);
-          if (response.data.branchId === branchId && response.data.status !== 'CANCELLED') {
+          if (response.data.branchId === branchId && response.data.transportMode === 'HUB_TO_HUB' && response.data.status !== 'CANCELLED') {
             job = response.data;
           } else {
             storedInvalid = true;
@@ -226,7 +224,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
 
       if (!job) {
         try {
-          const response = await tripsApi.getLatestAutomaticOptimizationJob(branchId);
+          const response = await tripsApi.getLatestAutomaticOptimizationJob(branchId, 'HUB_TO_HUB');
           job = response.data || null;
           if (!job && storedInvalid) {
             clearAutoDispatchState(branchId);
@@ -235,7 +233,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           return false;
         }
       }
-      if (restoreRequestIdRef.current !== reqId || !job || job.branchId !== branchId) return false;
+      if (restoreRequestIdRef.current !== reqId || !job || job.branchId !== branchId || job.transportMode !== 'HUB_TO_HUB') return false;
       const dismissed = isAutoDispatchJobDismissed(branchId, job.createdAt);
       if (dismissed && job.status !== 'CANCEL_REQUESTED') return false;
 
@@ -281,7 +279,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
       }
     }
     await Promise.all([
-      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId), rows => {
+      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB'), rows => {
         setAvailableOrders(rows);
         setCounts(previous => ({
           ...previous, orders: rows.length,
@@ -547,6 +545,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         previous.selectedStartTime === selectedStartTime
           ? previous.payload
           : {
+              transportMode: 'HUB_TO_HUB',
               idempotencyKey: crypto.randomUUID(),
               ...(companyWide ? { companyWide: true } : { branchId }),
               ...(rollingDispatch ? { rollingDispatch } : {}),
@@ -832,22 +831,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     }
     return null;
   }, [displayedCandidateNumber, optimizerResult, optimization]);
-  const canProposeDeliveryWindow = useMemo(() => {
-    if (showingDirect || appliedTripCount !== null || starting || applying || loadingCandidate
-      || optimization?.scheduleMode !== 'NEXT_DAY' || optimization.status !== 'SUCCEEDED' || !result) return false;
-
-    // A split order is eligible only when all of its deliveries fall on day zero of the plan.
-    const deliveryDayZero = new Map<string, boolean>();
-    for (const route of result.routes) {
-      for (const stop of route.stops) {
-        if (stop.stop_type === 'DELIVERY' && stop.order_id) {
-          deliveryDayZero.set(stop.order_id, deliveryDayZero.get(stop.order_id) !== false
-            && Math.floor(stop.arrival_time_sec / 86_400) === 0);
-        }
-      }
-    }
-    return [...deliveryDayZero.values()].includes(true);
-  }, [showingDirect, appliedTripCount, starting, applying, loadingCandidate, optimization, result]);
   const splitOrderRouteCounts = useMemo(() => {
     const routeKeysByOrder = new Map<string, Set<string>>();
     for (const route of result?.routes ?? []) {
@@ -1296,7 +1279,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           )}
         </Row>
 
-        {v && (
+        {v && can('vehicles.manage') && (
           <div
             style={{
               marginTop: 10,
@@ -1309,7 +1292,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             <Button
               type="link"
               size="small"
-              disabled={!can('vehicles.manage')} icon={<EditOutlined />}
+              icon={<EditOutlined />}
               onClick={(e) => {
                 e.stopPropagation();
                 setSelectedVehicleForEdit(v);
@@ -1426,7 +1409,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           </Col>
         </Row>
 
-        {d && (
+        {d && can('drivers.manage') && (
           <div
             style={{
               marginTop: 10,
@@ -1439,7 +1422,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             <Button
               type="link"
               size="small"
-              disabled={!can('drivers.manage')} icon={<EditOutlined />}
+              icon={<EditOutlined />}
               onClick={(e) => {
                 e.stopPropagation();
                 setSelectedDriverForEdit(d);
@@ -2377,86 +2360,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                     </Text>
                     <Tag color="blue">Tổng cộng: {counts.packages} kiện hàng</Tag>
                   </div>
-                  <Table<Order>
+                  <Table<HubReadyOrder>
                     dataSource={availableOrders}
                     rowKey="id"
                     pagination={{ pageSize: 5, showSizeChanger: true, pageSizeOptions: ['5', '10', '20'] }}
                     size="middle"
                     expandable={{
-                      expandedRowRender: (record) => (
-                        <div
-                          style={{
-                            margin: '8px 0',
-                            padding: '14px 18px',
-                            background: '#f8fafc',
-                            borderRadius: 8,
-                            border: '1px solid #e2e8f0',
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                            <Text strong style={{ fontSize: 13, color: '#334155' }}>
-                              Chi tiết các kiện hàng thuộc đơn {record.orderNumber} ({record.items?.length || 0} quy cách kiện):
-                            </Text>
-                            <Tag color="geekblue">
-                              Tổng: {record.items?.reduce((s, it) => s + (it.quantity || 0), 0) || 0} kiện vật lý
-                            </Tag>
-                          </div>
-                          <Table
-                            dataSource={record.items || []}
-                            rowKey="id"
-                            pagination={false}
-                            size="small"
-                            columns={[
-                              {
-                                title: 'Tên / Quy cách kiện',
-                                dataIndex: 'description',
-                                key: 'desc',
-                                render: (val, it) => (
-                                  <div>
-                                    <strong style={{ color: '#1e293b' }}>{val || 'Kiện hàng'}</strong>
-                                    {it.sku && <div style={{ fontSize: 11, color: '#64748b' }}>SKU: {it.sku}</div>}
-                                  </div>
-                                ),
-                              },
-                              {
-                                title: 'Loại đóng gói',
-                                dataIndex: 'packageType',
-                                key: 'type',
-                                width: 120,
-                                render: (val) => <Tag color="blue">{val || 'Thùng carton'}</Tag>,
-                              },
-                              {
-                                title: 'Số lượng',
-                                dataIndex: 'quantity',
-                                key: 'qty',
-                                width: 90,
-                                align: 'center',
-                                render: (val) => <Tag color="purple" style={{ fontWeight: 600 }}>{val} kiện</Tag>,
-                              },
-                              {
-                                title: 'Khối lượng / kiện',
-                                dataIndex: 'weightKg',
-                                key: 'weight',
-                                width: 130,
-                                render: (val) => <span style={{ color: '#0f766e', fontWeight: 600 }}>{val} kg</span>,
-                              },
-                              {
-                                title: 'Kích thước (Dài × Rộng × Cao)',
-                                key: 'dim',
-                                width: 200,
-                                render: (_, it) => it.packages.map(p => `${p.packageCode}: ${p.lengthMm} × ${p.widthMm} × ${p.heightMm} mm`).join('; '),
-                              },
-                              {
-                                title: 'Thể tích / kiện',
-                                dataIndex: 'volumeM3',
-                                key: 'vol',
-                                width: 110,
-                                render: (val) => `${val?.toFixed(3) || '0.000'} m³`,
-                              },
-                            ]}
-                          />
-                        </div>
-                      ),
+                      expandedRowRender: (record) => <HubReadyPackageTable packages={record.packages} />,
                     }}
                     columns={[
                       {
@@ -2471,60 +2381,22 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                         ),
                       },
                       {
-                        title: 'Khách hàng',
-                        dataIndex: ['customer', 'name'],
-                        key: 'customer',
-                        width: 170,
-                        render: (val, r) => (
-                          <ExpandableText
-                            text={val || 'Khách hàng'}
-                            maxChars={20}
-                            strong
-                            maxWidth={160}
-                            subText={
-                              r.customer?.phone ? (
-                                <div style={{ fontSize: 11, color: '#64748b' }}>SĐT: {r.customer.phone}</div>
-                              ) : null
-                            }
-                          />
-                        ),
-                      },
-                      {
                         title: 'Điểm lấy hàng (Pickup)',
                         key: 'pickup',
                         width: 220,
                         render: (_, r) => {
                           const p = r.stops?.find((s) => s.type === 'PICKUP');
-                          const custodyHub = r.items
-                            ?.flatMap((i) => i.packages)
-                            .find((pkg) => pkg.status === 'READY' && pkg.custodyLocation)?.custodyLocation;
                           return (
-                            <div style={{ maxWidth: 215 }}>
-                              {custodyHub ? (
-                                <>
-                                  <Tag color="cyan" style={{ marginBottom: 4 }}>
-                                    Nhận từ kho: {custodyHub.name}
-                                  </Tag>
-                                  <ExpandableText
-                                    text={custodyHub.address}
-                                    maxChars={24}
-                                    maxWidth={210}
-                                    style={{ fontSize: 11, color: '#0e7490', lineHeight: 1.3 }}
-                                  />
-                                </>
-                              ) : (
-                                <>
-                                  <div style={{ fontSize: 12, fontWeight: 500, color: '#166534' }}>
-                                    <EnvironmentOutlined /> {p?.contactName || 'Người gửi'}
-                                  </div>
-                                  <ExpandableText
-                                    text={p?.address || 'Tại chi nhánh / kho'}
-                                    maxChars={24}
-                                    maxWidth={210}
-                                    style={{ fontSize: 11, color: '#64748b', lineHeight: 1.3 }}
-                                  />
-                                </>
-                              )}
+                            <div style={{ maxWidth: 195 }}>
+                              <div style={{ fontSize: 12, fontWeight: 500, color: '#166534' }}>
+                                <EnvironmentOutlined /> {p ? readyWarehouseLabel(p) : 'Kho nguồn'}
+                              </div>
+                              <ExpandableText
+                                text={p?.address || 'Tại chi nhánh / kho'}
+                                maxChars={24}
+                                maxWidth={190}
+                                style={{ fontSize: 11, color: '#64748b', lineHeight: 1.3 }}
+                              />
                             </div>
                           );
                         },
@@ -2538,7 +2410,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                           return (
                             <div style={{ maxWidth: 210 }}>
                               <div style={{ fontSize: 12, fontWeight: 500, color: '#c2410c' }}>
-                                🏁 {d?.contactName || 'Người nhận'}
+                                🏁 {d ? readyWarehouseLabel(d) : 'Kho đích'}
                               </div>
                               <ExpandableText
                                 text={d?.address || 'Chưa cập nhật'}
@@ -2584,10 +2456,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                             type="link"
                             size="small"
                             icon={<EyeOutlined />}
-                            onClick={() => {
-                              setSelectedOrderForDrawer(record);
-                              setIsOrderDetailDrawerOpen(true);
-                            }}
+                            onClick={() => setSelectedOrderForDrawer(record)}
                           >
                             Lộ trình
                           </Button>
@@ -2695,12 +2564,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                       key: 'actions',
                       width: 100,
                       align: 'center',
-                      render: (_, record) => (
+                      render: (_, record) => can('vehicles.manage') && (
                         <Button
                           type="primary"
                           ghost
                           size="small"
-                          disabled={!can('vehicles.manage')} icon={<EditOutlined />}
+                          icon={<EditOutlined />}
                           onClick={() => {
                             setSelectedVehicleForEdit(record);
                             setIsEditVehicleModalOpen(true);
@@ -2809,12 +2678,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                       key: 'actions',
                       width: 100,
                       align: 'center',
-                      render: (_, record) => (
+                      render: (_, record) => can('drivers.manage') && (
                         <Button
                           type="primary"
                           ghost
                           size="small"
-                          disabled={!can('drivers.manage')} icon={<EditOutlined />}
+                          icon={<EditOutlined />}
                           onClick={() => {
                             setSelectedDriverForEdit(record);
                             setIsEditDriverModalOpen(true);
@@ -3032,18 +2901,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                     ? `Thay lịch chưa phát hành · #${selectedCandidateNumber}`
                     : `Áp dụng phương án #${selectedCandidateNumber}`}
             </Button>
-            {pageMode === 'BRANCH' && selectedBranchId && !companyWide && <DispatcherDeliveryPlanning
-              key={selectedBranchId}
-              branchId={selectedBranchId}
-              jobId={optimization?.id}
-              candidateNumber={selectedCandidateNumber}
-              canPropose={canProposeDeliveryWindow}
-              onJob={async id => {
-                const response = await tripsApi.getAutomaticOptimizationJob(id);
-                setOptimization(response.data); setSelectedCandidateNumber(1); setSelectedCandidateResult(null); setAppliedTripCount(null);
-                saveAutoDispatchState({ branchId: selectedBranchId, optimizationJobId: id, appliedTripCount: null, scheduleMode, customStartTimeStr: customStartTime?.toISOString() ?? null, useCustomTime, savedAt: new Date().toISOString() });
-              }}
-            />}
             {isApplied && (
               <>
                 {Boolean(result?.routes.length) && <Button
@@ -3052,7 +2909,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   icon={<ArrowRightOutlined />}
                   style={{ background: '#059669', borderColor: '#059669' }}
                   onClick={() => {
-                    window.location.hash = 'dispatch-manual';
+                    onNavigate?.('dispatch-publish');
                   }}
                 >
                   Mở Bàn điều phối để Phát hành
@@ -4101,15 +3958,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         }}
       />
 
-      {/* Drawer Chi Tiết & Lộ Trình Đơn Hàng */}
-      <OrderDetailDrawer
-        open={isOrderDetailDrawerOpen}
-        order={selectedOrderForDrawer}
-        onClose={() => {
-          setIsOrderDetailDrawerOpen(false);
-          setSelectedOrderForDrawer(null);
-        }}
-      />
+      <HubReadyOrderDrawer order={selectedOrderForDrawer} onClose={() => setSelectedOrderForDrawer(null)} />
     </main>
   );
 };
