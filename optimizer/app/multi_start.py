@@ -551,6 +551,9 @@ def _solve_hybrid_worker_bundle(
         )
         if objective_request.rolling_next_dispatch_sec is not None:
             alt_dicts = [extra.model_dump() for extra in extra_plans]
+            pool_stubs = getattr(plan, "_alns_pool_route_dicts", None)
+            if pool_stubs:
+                alt_dicts.extend(pool_stubs)
         else:
             alt_dicts = _extract_distinct_alternative_route_dicts(chosen_plan, extra_plans)
             pool_stubs = getattr(plan, "_alns_pool_route_dicts", None)
@@ -1492,7 +1495,10 @@ class MultiStartFleetOptimizer:
             remaining_parallel = max(1.0, job_deadline - time.perf_counter())
             max_ceiling = job_started_at + float(self.request.max_time_seconds)
             self._solve_ceiling_deadline = max_ceiling
-            spawn_audit_grace = 12.0 if len(self.request.orders) >= 50 else 8.0
+            spawn_audit_grace = (
+                20.0 if len(self.request.orders) >= 150
+                else (12.0 if len(self.request.orders) >= 50 else 8.0)
+            )
             planned_pool_deadline = (
                 job_deadline
                 if adaptive_search
@@ -1564,7 +1570,10 @@ class MultiStartFleetOptimizer:
             if adaptive_search:
                 pool_deadline = job_deadline
             else:
-                spawn_audit_grace = 12.0 if len(self.request.orders) >= 50 else 8.0
+                spawn_audit_grace = (
+                20.0 if len(self.request.orders) >= 150
+                else (12.0 if len(self.request.orders) >= 50 else 8.0)
+            )
                 max_ceiling = job_started_at + float(self.request.max_time_seconds)
                 pool_deadline = max(job_deadline, min(max_ceiling, job_deadline + spawn_audit_grace))
             pool_wall_deadline = (
@@ -1604,7 +1613,10 @@ class MultiStartFleetOptimizer:
                     futures[future] = ("hybrid", seed, refine_budget)
 
                 if run_concurrent_ils:
-                    spawn_audit_grace = 12.0 if len(self.request.orders) >= 50 else 8.0
+                    spawn_audit_grace = (
+                20.0 if len(self.request.orders) >= 150
+                else (12.0 if len(self.request.orders) >= 50 else 8.0)
+            )
                     max_ceiling = job_started_at + float(self.request.max_time_seconds)
                     ils_budget = min(
                         max(2.0, max_ceiling - time.perf_counter() - 1.0),
@@ -1681,9 +1693,13 @@ class MultiStartFleetOptimizer:
                             )
                             candidate = (strategy, solver_plan, planning_obj.selection_score_vnd)
                             if self.request.rolling_next_dispatch_sec is not None:
-                                setattr(solver_plan, "_audited_alternatives", [
-                                    FleetOptimizationResponse.model_validate(alt) for alt in alt_route_dicts
-                                ])
+                                rolling_alts = []
+                                for alt in alt_route_dicts:
+                                    if isinstance(alt, dict) and alt.get("_pool_stub"):
+                                        pooled_alt_route_dicts.append(alt)
+                                    else:
+                                        rolling_alts.append(FleetOptimizationResponse.model_validate(alt))
+                                setattr(solver_plan, "_audited_alternatives", rolling_alts)
                                 evaluated_runs.append(candidate)
                             complete = is_fully_served(
                                 solver_plan,
@@ -1861,6 +1877,221 @@ class MultiStartFleetOptimizer:
                     no_plan_status="TIMEOUT" if time.perf_counter() >= job_deadline else "NO_COMPLETE_PLAN",
                     diagnostics=search_errors[:3],
                 )
+            rolling_diagnostics: List[str] = []
+            cross_seed_telemetry: Optional[Dict[str, Any]] = None
+            if not is_mocked and not self._is_cancelled() and len(self.request.orders) >= 8:
+                departure_day = min((vehicle.service_day_index for vehicle in self.request.vehicles), default=0)
+                complete_by_sig: Dict[Tuple, FleetOptimizationResponse] = {}
+                extra_routes: List[OptimizedRoute] = []
+                seen_extra_keys: Set[Tuple] = set()
+                for _, valid_plan in checked_plans:
+                    if valid_plan.status == "SUCCESS":
+                        complete_by_sig.setdefault(_plan_signature(valid_plan), valid_plan)
+                    for route in valid_plan.routes:
+                        r_key = _alt_route_dedup_key(route)
+                        if r_key not in seen_extra_keys:
+                            seen_extra_keys.add(r_key)
+                            extra_routes.append(route)
+                alns_pool_stubs: List[OptimizedRoute] = []
+                seen_stub_keys: Set[Tuple] = set(seen_extra_keys)
+                for _s, primary_plan, _sc in evaluated_runs:
+                    for route_dict in getattr(primary_plan, "_alns_pool_route_dicts", ()):
+                        clean_dict = {k: v for k, v in route_dict.items() if k != "_pool_stub"}
+                        stub_route = OptimizedRoute.model_validate(clean_dict)
+                        if stub_route.service_day_index != departure_day:
+                            continue
+                        r_key = _alt_route_dedup_key(stub_route)
+                        if r_key not in seen_stub_keys:
+                            seen_stub_keys.add(r_key)
+                            alns_pool_stubs.append(stub_route)
+                for route_dict in pooled_alt_route_dicts:
+                    if not isinstance(route_dict, dict) or not route_dict.get("_pool_stub"):
+                        continue
+                    clean_dict = {k: v for k, v in route_dict.items() if k != "_pool_stub"}
+                    stub_route = OptimizedRoute.model_validate(clean_dict)
+                    if stub_route.service_day_index != departure_day:
+                        continue
+                    r_key = _alt_route_dedup_key(stub_route)
+                    if r_key not in seen_stub_keys:
+                        seen_stub_keys.add(r_key)
+                        alns_pool_stubs.append(stub_route)
+
+                complete_plans = list(complete_by_sig.values())
+                ceiling_dl = self._solve_ceiling_deadline or (job_started_at + float(self.request.max_time_seconds))
+                if complete_plans and (len(complete_plans) >= 2 or extra_routes or alns_pool_stubs) and (ceiling_dl - time.perf_counter()) >= 3.0:
+                    pre_strategy, pre_plan = checked_plans[0]
+                    pre_key = _rolling_key(pre_plan)
+                    pre_score = int(pre_plan.planning_objective.selection_score_vnd) if pre_plan.planning_objective else int(pre_plan.total_cost_vnd)
+                    cross_started = time.perf_counter()
+                    cross_seed_applied = False
+                    best_rolling_plan = pre_plan
+                    best_rolling_key = pre_key
+                    cross_seed_telemetry = {
+                        "pre_merge_strategy": pre_strategy.label,
+                        "pre_merge_score": pre_score,
+                        "pre_merge_operating_cost": int(pre_plan.total_cost_vnd),
+                        "pre_merge_routes": len(pre_plan.routes),
+                        "complete_seed_count": len(complete_plans),
+                        "extra_route_count": len(extra_routes),
+                        "pool_stub_count": len(alns_pool_stubs),
+                        "pass2a_score": None,
+                        "pass2b_score": None,
+                        "winning_pass": None,
+                        "post_merge_score": None,
+                        "post_merge_operating_cost": None,
+                        "post_merge_routes": None,
+                        "delta_score": None,
+                        "accepted": False,
+                        "elapsed_sec": 0.0,
+                    }
+
+                    pass2a_rem = min(2.5, max(0.5, ceiling_dl - time.perf_counter() - 2.0))
+                    pass2a_result = (
+                        solve_cross_seed_set_partitioning(
+                            self.objective_request,
+                            complete_plans,
+                            expected_items,
+                            compare_horizons=False,
+                            extra_routes=extra_routes,
+                            time_limit_sec=pass2a_rem,
+                        )
+                        if (len(complete_plans) >= 2 or extra_routes) and pass2a_rem >= 0.8
+                        else None
+                    )
+                    pass2b_result = None
+                    pass2b_rem = min(4.0, max(0.0, ceiling_dl - time.perf_counter() - 2.0))
+                    if alns_pool_stubs and pass2b_rem >= 1.5 and not self._is_cancelled():
+                        from .alns_engine import ALNSFleetOptimizer
+                        from .spatial_cache import scoped_spatial_cache
+
+                        slot_idx_map = {v.id: i for i, v in enumerate(self.objective_request.vehicles)}
+                        auditor_holder: Dict[str, Any] = {"opt": None}
+
+                        def _rolling_route_auditor(cand_route: OptimizedRoute) -> Optional[OptimizedRoute]:
+                            slot_id = cand_route.route_id or cand_route.vehicle_id
+                            v_idx = slot_idx_map.get(slot_id)
+                            if v_idx is None:
+                                return None
+                            if auditor_holder["opt"] is None:
+                                auditor_holder["opt"] = ALNSFleetOptimizer(self.objective_request)
+                            return auditor_holder["opt"].audit_pool_route_stub(
+                                v_idx,
+                                list(cand_route.stops),
+                                max_time_seconds=0.8,
+                            )
+
+                        with scoped_spatial_cache():
+                            pass2b_result = solve_cross_seed_set_partitioning(
+                                self.objective_request,
+                                complete_plans,
+                                expected_items,
+                                compare_horizons=False,
+                                extra_routes=extra_routes,
+                                alns_pool_stubs=alns_pool_stubs,
+                                route_auditor=_rolling_route_auditor,
+                                time_limit_sec=pass2b_rem,
+                                max_audit_retries=2,
+                            )
+
+                    for pass_name, strat_key, strat_label, res in (
+                        (
+                            "pass2a_audited",
+                            "packing-aware-cross-seed-cpsat",
+                            "Packing-aware Cross-Seed CP-SAT",
+                            pass2a_result,
+                        ),
+                        (
+                            "pass2b_alns_pool",
+                            "packing-aware-cross-seed-alns-pool-cpsat",
+                            "Packing-aware Cross-Seed ALNS-Pool CP-SAT",
+                            pass2b_result,
+                        ),
+                    ):
+                        if res is None:
+                            continue
+                        c_plan, _ = res
+                        valid_merge = _rolling_plan(self.request, c_plan)
+                        if valid_merge is None:
+                            continue
+                        c_score = int(valid_merge.planning_objective.selection_score_vnd) if valid_merge.planning_objective else int(valid_merge.total_cost_vnd)
+                        if pass_name == "pass2a_audited":
+                            cross_seed_telemetry["pass2a_score"] = c_score
+                        else:
+                            cross_seed_telemetry["pass2b_score"] = c_score
+                        merge_strategy = SearchStrategy(
+                            strat_key,
+                            strat_label,
+                            DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
+                            DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
+                        )
+                        checked_plans.append((merge_strategy, valid_merge))
+                        merge_key = _rolling_key(valid_merge)
+                        if merge_key < best_rolling_key:
+                            best_rolling_key = merge_key
+                            best_rolling_plan = valid_merge
+                            cross_seed_applied = True
+                            cross_seed_telemetry["accepted"] = True
+                            cross_seed_telemetry["winning_pass"] = pass_name
+                            cross_seed_telemetry["post_merge_score"] = c_score
+                            cross_seed_telemetry["post_merge_operating_cost"] = int(valid_merge.total_cost_vnd)
+                            cross_seed_telemetry["post_merge_routes"] = len(valid_merge.routes)
+                            cross_seed_telemetry["delta_score"] = c_score - pre_score
+
+                    rem_ceiling = ceiling_dl - time.perf_counter()
+                    polish_budget = min(15.0, max(0.0, rem_ceiling - 1.5))
+                    min_polish_budget = 6.0 if len(self.objective_request.orders) >= 150 else 2.5
+                    if (
+                        len(self.objective_request.orders) >= 40
+                        and best_rolling_plan.status == "SUCCESS"
+                        and polish_budget >= min_polish_budget
+                        and not self._is_cancelled()
+                    ):
+                        try:
+                            polish_opt = PackingAwareHybridALNSOptimizer(
+                                self.request,
+                                max_iterations=0,
+                                time_budget_seconds=polish_budget,
+                                random_seed=91,
+                                initial_plan=best_rolling_plan,
+                                initial_plan_is_verified=True,
+                                include_benchmarks=False,
+                                should_split_orders=False,
+                                diversification_mode="fleet_parallel",
+                            )
+                            polish_hard_dl = min(ceiling_dl - 0.3, time.perf_counter() + polish_budget + 0.8)
+                            polish_raw = polish_opt.solve(hard_deadline=polish_hard_dl)
+                            if polish_raw.routes and not self._is_cancelled():
+                                valid_polish = _rolling_plan(self.request, polish_raw)
+                                if valid_polish is not None:
+                                    polish_strategy = SearchStrategy(
+                                        "packing-aware-cross-seed-cpsat-polish",
+                                        "Packing-aware Cross-Seed CP-SAT + Polish",
+                                        DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
+                                        DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
+                                    )
+                                    checked_plans.append((polish_strategy, valid_polish))
+                                    polish_key = _rolling_key(valid_polish)
+                                    if polish_key < best_rolling_key:
+                                        best_rolling_key = polish_key
+                                        best_rolling_plan = valid_polish
+                                        cross_seed_applied = True
+                                        p_score = int(valid_polish.planning_objective.selection_score_vnd) if valid_polish.planning_objective else int(valid_polish.total_cost_vnd)
+                                        cross_seed_telemetry["accepted"] = True
+                                        cross_seed_telemetry["winning_pass"] = "post_merge_polish"
+                                        cross_seed_telemetry["post_merge_score"] = p_score
+                                        cross_seed_telemetry["post_merge_operating_cost"] = int(valid_polish.total_cost_vnd)
+                                        cross_seed_telemetry["post_merge_routes"] = len(valid_polish.routes)
+                                        cross_seed_telemetry["delta_score"] = p_score - pre_score
+                        except Exception as exc:
+                            cross_seed_telemetry["post_merge_polish_error"] = str(exc)
+
+                    cross_seed_telemetry["elapsed_sec"] = round(time.perf_counter() - cross_started, 4)
+                    if cross_seed_applied:
+                        rolling_diagnostics.append(
+                            "Tổ hợp chéo đa seed: CP-SAT đã ghép các tuyến 3D hợp lệ từ nhiều seed để cải thiện nghiệm."
+                        )
+                    checked_plans.sort(key=lambda entry: _rolling_key(entry[1]))
+            self.last_cross_seed_telemetry = cross_seed_telemetry
             distinct = {}
             for strategy, plan in checked_plans:
                 distinct.setdefault(_plan_signature(plan), (strategy, plan))
@@ -1875,6 +2106,7 @@ class MultiStartFleetOptimizer:
                 job_id=self.request.job_id, solver_run_count=max(1, len(evaluated_runs)),
                 fully_served_candidate_count=sum(plan.status == "SUCCESS" for _, plan in distinct.values()),
                 candidates=candidates,
+                diagnostics=rolling_diagnostics,
             )
 
         ortools_fallback_used = False

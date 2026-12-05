@@ -483,3 +483,71 @@ def test_daily_transfer_keeps_locked_pickups_on_the_original_vehicle(pickup_lock
         assert schedule_demo.planned_order_ids([routes[0]]) == {'old'}
         assert schedule_demo.planned_order_ids([routes[1]]) == {'move', 'side'}
     schedule_demo.verify_manifest(tuple(routes), orders)
+
+
+def test_daily_request_scales_overnight_capacity_and_package_cap():
+    replay = load_replay()
+    base = replay.request
+    indexes = {o.id: len(base.vehicles) + 2 * i for i, o in enumerate(base.orders)}
+
+    tight = schedule_demo._daily_request(
+        replay, 1, (), base.orders, indexes, set(),
+        schedule_demo.DemoSolverSettings(max_time_seconds=120, search_time_seconds=60),
+        monotonic() + 120,
+    )
+    standard = schedule_demo._daily_request(
+        replay, 1, (), base.orders, indexes, set(),
+        schedule_demo.DemoSolverSettings(max_time_seconds=200, search_time_seconds=132),
+        monotonic() + 200,
+    )
+    assert tight is not None and standard is not None
+    # Overnight-capable drivers expand the Day-1 candidate pool well beyond the 9h shift clamp (138).
+    assert len(standard.orders) > 180
+    assert sum(len(o.items) for o in standard.orders) <= 132 * 13
+    # Tighter search budget scales the 3D-audit package cap down proportionally.
+    assert sum(len(o.items) for o in tight.orders) <= 60 * 13
+    assert len(tight.orders) < len(standard.orders)
+
+
+def test_replan_daily_skips_full_fleet_solve_when_no_waiting_orders(monkeypatch):
+    from app.schedule_demo import DemoSnapshot, Replay, _project_timeline, _replan_daily, _simulate_full_route
+    from test_benchmark_contract import comparison_request
+
+    base = comparison_request()
+    order = base.orders[0].model_copy(update={
+        'id': 'only-order', 'source_order_id': None, 'split_group_id': None,
+        'items': [base.orders[0].items[0].model_copy(update={'id': 'only-box', 'order_id': 'only-order'})],
+    })
+    vehicle = base.vehicles[0]
+    driver = base.drivers[0]
+    request = base.model_copy(update={
+        'orders': [order], 'vehicles': [vehicle], 'drivers': [driver], 'demo_stacking': None,
+        'distance_matrix_meters': [[0, 1000, 3000], [1000, 0, 2000], [3000, 2000, 0]],
+        'duration_matrix_seconds': [[0, 100, 300], [100, 0, 200], [300, 200, 0]],
+    })
+    route = ReplayRoute(route_id=vehicle.id, vehicle_id=vehicle.id, driver_id=driver.id,
+                        start_time_sec=DAY - 50, end_time_sec=DAY - 50, total_driving_sec=0, stops=[])
+    specs = [('PICKUP', order.id, ['only-box'], []), ('DELIVERY', order.id, [], ['only-box'])]
+    sim = _simulate_full_route(request, vehicle, 0, specs, {order.id: order}, {order.id: 1}, DAY - 50)
+    assert sim.feasible
+    ok, placements = schedule_demo._validate_suffix_with_frozen_onboard(vehicle, None, {}, specs, {'only-box': order.items[0]})
+    assert ok
+    active_route = _project_timeline(route, sim, [], placements)
+    assert active_route.start_time_sec < DAY < active_route.end_time_sec
+
+    called = False
+
+    class ForbiddenOptimizer:
+        def __init__(self, *args, **kwargs):
+            nonlocal called
+            called = True
+
+    monkeypatch.setattr(schedule_demo, 'MultiStartFleetOptimizer', ForbiddenOptimizer)
+    snap = DemoSnapshot(replay_version='v', owner_id='u', day=1, additions=(), routes=(active_route,), daily_dispatch=True)
+    next_snap = _replan_daily(
+        Replay(request, {}, 'test', 'v'), snap, 2, (),
+        schedule_demo.DemoSolverSettings(max_time_seconds=60, search_time_seconds=30),
+    )
+    assert not called
+    assert next_snap.day == 2
+    assert schedule_demo.planned_order_ids(next_snap.routes) == {'only-order'}

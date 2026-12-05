@@ -1494,6 +1494,12 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
         if weekly_limit is None or used < weekly_limit:
             drivers.append(driver.model_copy(update={'initial_weekly_driving_sec': used}))
 
+    rest_policy = getattr(original.policy, 'driving_rest_policy', None)
+    daily_drive = (
+        int(rest_policy.max_daily_driving_sec)
+        if rest_policy is not None and getattr(rest_policy, 'enabled', True)
+        else 36_000
+    )
     matching = [(index, vehicle, [d for d in drivers if is_driver_compatible_with_vehicle(d, vehicle)])
                 for index, vehicle in vehicles]
     matched_vehicles = []
@@ -1506,8 +1512,19 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
             continue
         used_drivers.add(driver.id)
         matched_vehicles.append((index, vehicle))
-        crew_seconds += max(0, min(ends, vehicle.available_end_sec, driver.available_end_sec or ends)
-                            - max(starts, vehicle.available_start_sec))
+        avail_start = max(starts, vehicle.available_start_sec)
+        avail_end = min(vehicle.available_end_sec, driver.available_end_sec or ends)
+        window_sec = max(0, avail_end - avail_start)
+        shift_span = max(0, min(ends, avail_end) - avail_start)
+        if driver.allows_overnight and window_sec > shift_span:
+            # Overnight-capable crews run multi-day trips; size by realistic active driving capacity
+            # rather than clamping strictly to the 9-hour Day-1 departure shift window.
+            overnight_cap = int(daily_drive * 1.7)
+            if weekly_limit is not None:
+                overnight_cap = min(overnight_cap, max(0, weekly_limit - driver.initial_weekly_driving_sec))
+            crew_seconds += min(window_sec, max(shift_span, overnight_cap))
+        else:
+            crew_seconds += shift_span
     if crew_seconds == 0:
         return None
 
@@ -1536,10 +1553,20 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
             workloads.append(min(crew_work))
     if not workloads:
         return None
-    # Allow alternatives for combining loads while limiting the pool by available crew hours.
+    # Allow alternatives for combining loads while limiting the pool by available crew hours
+    # and a 3D-audit package cap scaled to the configured search time budget.
     estimated = max(1, int(crew_seconds * len(workloads) / sum(workloads)))
     cap = max(len(required), min(500, 2 * estimated + len(required)))
-    selected = waiting[:cap]
+    effective_search_sec = settings.search_time_seconds or settings.max_time_seconds
+    package_cap = min(4_000, max(600, int(effective_search_sec * 13)))
+    selected: list[OrderPair] = []
+    total_packages = 0
+    for order in waiting[:cap]:
+        order_pkgs = len(order.items)
+        if selected and order.id not in required and total_packages + order_pkgs > package_cap:
+            break
+        selected.append(order)
+        total_packages += order_pkgs
     nodes = [i for i, _ in vehicles] + [node for o in selected for node in (indexes[o.id], indexes[o.id] + 1)]
     remaining = int(deadline - monotonic())
     if remaining < 1:
@@ -1585,11 +1612,17 @@ def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: t
         return previous.model_copy(update={**updates, 'replan_candidate_count': 0})
     insertion_budget = min(12, settings.max_time_seconds * 0.06) if active else 0
     solve_deadline = deadline - insertion_budget
+    # When all waiting orders are already scheduled and no draft departures remain,
+    # skip full fleet re-solving and only evaluate cost-saving transfers between active trips.
+    needs_fleet_solve = bool(waiting_ids or required)
     joint_fixed, released = _release_daily_unpicked(
         replay, fixed, day, order_by_id, indexes, items,
         min(solve_deadline, monotonic() + insertion_budget / 2),
-    ) if active else (fixed, set())
-    request = _daily_request(replay, day, fixed, catalog, indexes, required, settings, solve_deadline)
+    ) if (active and needs_fleet_solve) else (fixed, set())
+    request = (
+        _daily_request(replay, day, fixed, catalog, indexes, required, settings, solve_deadline)
+        if needs_fleet_solve else None
+    )
     if request is None and not active:
         return previous.model_copy(update={**updates, 'replan_candidate_count': 0,
                                            'dispatch_status': 'TIMEOUT' if monotonic() >= deadline else 'NO_AVAILABLE_CREW'})
