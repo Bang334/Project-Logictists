@@ -267,12 +267,12 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
           {!jobId && <p>Bắt đầu với ca ngày 1. Đơn chưa xếp sẽ được xét lại ở các ngày sau.</p>}
           {jobRunning && <div className="demo-initial-progress" role="status">
             <Skeleton active title={false} paragraph={{ rows: 1 }} />
-            {pollFailed ? 'Chưa lấy được trạng thái lượt tối ưu.' : job?.status === 'CANCEL_REQUESTED' ? 'Đang dừng lượt tối ưu…' : `Đang tối ưu ${input?.order_count ?? 300} đơn và kiểm tra xếp dỡ. Quá trình này có thể mất vài phút.`}
+            {pollFailed ? 'Chưa lấy được trạng thái lượt tối ưu.' : job?.status === 'CANCEL_REQUESTED' ? 'Đang dừng lượt tối ưu…' : `Đang tối ưu ${input?.order_count ?? 500} đơn và kiểm tra xếp dỡ. Quá trình này có thể mất vài phút.`}
           </div>}
           {job?.status === 'SUCCEEDED' && <ul className="demo-initial-candidates">
             {job.candidates.map(candidate => <li key={candidate.number}>
               <div><strong>Phương án #{candidate.number}</strong><small>{candidate.trip_count} chuyến · {candidate.driver_count} tài xế · dự kiến giao {candidate.orders_day_one} đơn trong ngày 1</small>
-                {candidate.scheduled_order_count !== undefined && <small>Đã phân {candidate.scheduled_order_count}/{input?.order_count ?? 300} đơn trong đợt ngày 1</small>}
+                {candidate.scheduled_order_count !== undefined && <small>Đã phân {candidate.scheduled_order_count}/{input?.order_count ?? 500} đơn trong đợt ngày 1</small>}
                 <small>{formatVnd(candidate.cost_vnd)} chi phí vận hành dự kiến</small></div>
               <Button type={candidate.number === 1 ? 'primary' : 'default'} loading={busy === 'apply'}
                 onClick={() => void run('apply', candidate.number)}>Áp dụng #{candidate.number}</Button>

@@ -21,7 +21,7 @@ vi.mock('../components/MapboxMap', () => ({
 
 const daySeconds = 86_400;
 const first: ScheduleDemoResult = {
-  day: 1, snapshot_id: 'snapshot-day-1', dataset_name: 'deploy_300_orders.json', package_count: 2, replan_candidate_count: 0,
+  day: 1, snapshot_id: 'snapshot-day-1', dataset_name: 'deploy_500_orders.json', package_count: 2, replan_candidate_count: 0,
   drivers: [{ id: 'an', name: 'Nguyễn Văn An' }, { id: 'binh', name: 'Trần Văn Bình' }],
   catalog: [{ id: 'MOI-01', code: 'MOI-01', package_count: 1, destination: 'Điểm mới', window_start_sec: 0, window_end_sec: 700000, is_new: true }],
   orders: [
@@ -52,7 +52,7 @@ function withAddition(previous: ScheduleDemoResult, day: number): ScheduleDemoRe
 beforeEach(() => {
   localStorage.clear();
   vi.resetAllMocks();
-  vi.mocked(tripsApi.getDriverScheduleDemo).mockResolvedValue({ dataset_name: first.dataset_name, order_count: 300, package_count: 2091, search_budget_sec: 132 });
+  vi.mocked(tripsApi.getDriverScheduleDemo).mockResolvedValue({ dataset_name: first.dataset_name, order_count: 500, package_count: 2542, search_budget_sec: 132 });
   const job: ScheduleDemoJob = { id: 'edcc1aa8-ea5e-4b47-985c-4d8aca8e9831', status: 'SUCCEEDED',
     candidates: [{ number: 1, trip_count: 2, driver_count: 1, orders_day_one: 1, cost_vnd: 5000 }] };
   vi.mocked(tripsApi.startDriverScheduleDemo).mockResolvedValue({ ...job, status: 'RUNNING', candidates: [] });
@@ -119,7 +119,7 @@ it('adds sample orders on successive days, restores history, and reopens day 1 w
   vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValueOnce(second).mockResolvedValueOnce(third)
     .mockResolvedValueOnce(fourth).mockResolvedValueOnce(fifth);
   const page = render(<DriverScheduleDemoPage userId="dispatcher" />);
-  expect(await screen.findByText(/300 đơn · 2.091 kiện/)).toBeInTheDocument();
+  expect(await screen.findByText(/500 đơn · 2.542 kiện/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Ngày 1' })).toBeNull();
   expect(tripsApi.startDriverScheduleDemo).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));

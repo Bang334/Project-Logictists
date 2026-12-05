@@ -19,12 +19,12 @@ ENDPOINT = '/demo/driver-schedule'
 
 def apply_first_day(client, monkeypatch, owner='demo-test'):
     # This fixture limits the workflow test to state transitions. Real fleet
-    # solving is exercised separately with the full 300-order job.
+    # solving is exercised separately with the full 500-order job.
     def fake_initial_solver(replay, _job_id, job):
-        assert len(replay.request.orders) == 300
+        assert len(replay.request.orders) == 500
         with gzip.open(schedule_demo.DEFAULT_REPLAY, 'rt', encoding='utf-8') as file:
             routes = TypeAdapter(tuple[ReplayRoute, ...]).validate_python(json.load(file)['routes'])
-        job.candidates = ((DemoCandidate(number=1, trip_count=len(routes), driver_count=37, orders_day_one=71, cost_vnd=1),
+        job.candidates = ((DemoCandidate(number=1, trip_count=len(routes), driver_count=42, orders_day_one=80, cost_vnd=1),
                            DemoSnapshot(replay_version=replay.version, owner_id=job.owner_id, day=1, additions=(), routes=routes)),)
         job.status = 'SUCCEEDED'
 
@@ -89,7 +89,7 @@ def test_demo_initial_and_replan_share_solver_settings(tmp_path, monkeypatch, se
     while not requests:
         assert monotonic() < deadline
         sleep(0.02)
-    assert 0 < len(requests[0].orders) < 300
+    assert 0 < len(requests[0].orders) < 500
     assert {vehicle.service_day_index for vehicle in requests[0].vehicles} == {0}
     assert requests[0].max_time_seconds == 30
 
@@ -136,16 +136,16 @@ def test_daily_dispatch_reconsiders_original_backlog_without_sample_orders(tmp_p
     assert applied is not None and applied.applied and applied.routes == kept
 
 
-def test_demo_accumulates_days_and_resets_to_the_same_300_orders(tmp_path, monkeypatch):
+def test_demo_accumulates_days_and_resets_to_the_same_500_orders(tmp_path, monkeypatch):
     monkeypatch.setenv('TMS_SCHEDULE_DEMO_SESSION_DIR', str(tmp_path))
     client = TestClient(app)
     baseline = client.get(ENDPOINT).json()
-    assert (baseline['order_count'], baseline['package_count']) == (300, 2091)
+    assert (baseline['order_count'], baseline['package_count']) == (500, 2542)
     assert 'plan' not in baseline and not list(tmp_path.iterdir())
     original = apply_first_day(client, monkeypatch)
     before = delivered(original['plan']['shifts'])
-    assert (original['day'], len(before), before.total()) == (1, 300, 2091)
-    assert len(original['completed_order_ids']) == 71
+    assert (original['day'], len(before), before.total()) == (1, 500, 2542)
+    assert len(original['completed_order_ids']) == 80
     assert original['snapshot_id']
     assert all(shift['stops'] and shift['total_driving_sec'] >= 0 for shift in original['plan']['shifts'])
     multi_day_day1_pickups_only = [
@@ -214,7 +214,7 @@ def test_demo_accumulates_days_and_resets_to_the_same_300_orders(tmp_path, monke
         previous, before, previous_routes = comparison, after, saved.routes
     assert len(list(tmp_path.glob('*.json.gz'))) == 9
     assert client.get(ENDPOINT).json() == baseline
-    assert len(delivered(previous['plan']['shifts'])) == 316
+    assert len(delivered(previous['plan']['shifts'])) == 516
 
 
 def test_demo_can_advance_without_adding_and_rejects_missing_days(tmp_path, monkeypatch):
@@ -503,9 +503,9 @@ def test_daily_request_scales_overnight_capacity_and_package_cap():
     assert tight is not None and standard is not None
     # Overnight-capable drivers expand the Day-1 candidate pool well beyond the 9h shift clamp (138).
     assert len(standard.orders) > 180
-    assert sum(len(o.items) for o in standard.orders) <= 132 * 13
+    assert sum(len(o.items) for o in standard.orders) <= 132 * 17
     # Tighter search budget scales the 3D-audit package cap down proportionally.
-    assert sum(len(o.items) for o in tight.orders) <= 60 * 13
+    assert sum(len(o.items) for o in tight.orders) <= 60 * 17
     assert len(tight.orders) < len(standard.orders)
 
 

@@ -1,4 +1,4 @@
-"""Plan the isolated 300-order demo and keep daily versions in JSON files."""
+"""Plan the isolated 500-order demo and keep daily versions in JSON files."""
 
 import gzip
 import json
@@ -73,8 +73,8 @@ _INITIAL_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix='schedu
 _REPLAN_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix='schedule-demo-replan')
 _JOB_LOCK = Lock()
 _LOG = logging.getLogger(__name__)
-DEFAULT_REPLAY = Path(__file__).resolve().parents[1] / 'benchmarks/cases/schedule_demo_300_replay.json.gz'
-SOURCE_ORDERS = DEFAULT_REPLAY.with_name('deploy_300_orders.json')
+DEFAULT_REPLAY = Path(__file__).resolve().parents[1] / 'benchmarks/cases/schedule_demo_500_replay.json.gz'
+SOURCE_ORDERS = DEFAULT_REPLAY.with_name('deploy_500_orders.json')
 
 
 def shift_start(day: int) -> int:
@@ -277,11 +277,11 @@ def load_replay() -> Replay:
         # Keep the matrix's row order while taking the order facts and release
         # times directly from the source file, independent of any old plan.
         request = FleetOptimizationRequest.model_validate({
-            'job_id': 'schedule-demo-300', **data['request'],
+            'job_id': 'schedule-demo-500', **data['request'],
             'orders': [source_by_id[order['id']] for order in data['request']['orders']],
             'max_time_seconds': source['max_time_seconds'], 'search_time_seconds': source['search_time_seconds'],
         })
-        if len(request.orders) != 300 or sum(len(order.items) for order in request.orders) != 2091:
+        if len(request.orders) != 500 or sum(len(order.items) for order in request.orders) != 2542:
             raise ValueError('Unexpected replay size')
         template_indexes = {code: next(index for index, order in enumerate(request.orders) if order.order_number == source)
                             for code, source in TEMPLATES.items()}
@@ -293,7 +293,7 @@ def load_replay() -> Replay:
         return Replay(request, template_indexes, next(iter(branches)),
                       sha256(filename.read_bytes() + SOURCE_ORDERS.read_bytes()).hexdigest())
     except (OSError, KeyError, IndexError, StopIteration, TypeError, ValueError, ValidationError) as error:
-        raise HTTPException(503, 'Không đọc được lịch gốc của bộ demo 300 đơn.') from error
+        raise HTTPException(503, 'Không đọc được lịch gốc của bộ demo 500 đơn.') from error
 
 
 def new_order(source: OrderPair, day: int, code: str) -> OrderPair:
@@ -1870,7 +1870,7 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
     estimated = max(1, int(crew_seconds * len(workloads) / sum(workloads)))
     cap = max(len(required), min(500, 2 * estimated + len(required)))
     effective_search_sec = settings.search_time_seconds or settings.max_time_seconds
-    package_cap = min(4_000, max(600, int(effective_search_sec * 13)))
+    package_cap = min(4_000, max(600, int(effective_search_sec * 17)))
     selected: list[OrderPair] = []
     total_packages = 0
     for order in waiting[:cap]:
@@ -2539,7 +2539,7 @@ def start_driver_schedule_demo(request: StartDemoJob):
         if previous is not None:
             return previous.view(job_id)
         if any(job.status in ('RUNNING', 'CANCEL_REQUESTED') for job in _JOBS.values()):
-            raise HTTPException(429, 'Đang có lượt tối ưu 300 đơn. Hãy đợi lượt đó kết thúc.')
+            raise HTTPException(429, 'Đang có lượt tối ưu 500 đơn. Hãy đợi lượt đó kết thúc.')
         while len(_JOBS) >= 12:
             del _JOBS[next(iter(_JOBS))]
         job = DemoJob(owner_id=request.owner_id, cancel=Event(), solver_settings=request.solver_settings)
