@@ -3,6 +3,7 @@
 import time
 from typing import Dict, List, Optional
 
+from ..interprovincial import is_driver_compatible_with_vehicle
 from .cost_evaluator import calculate_route_cost
 from .models import (
     CostPolicy,
@@ -58,10 +59,13 @@ def solve_greedy(
 
         for v_idx in vehicle_order:
             vehicle = vehicles[v_idx]
+            if not is_driver_compatible_with_vehicle(drivers[v_idx], vehicle):
+                continue
             if deadline is not None and time.perf_counter() >= deadline:
                 break
             current_stops = vehicle_routes[v_idx]
             if len(current_stops) == 0:
+                end_depot = getattr(vehicle, "end_depot", None)
                 v_type = (
                     vehicle.service_day_index,
                     vehicle.available_start_sec,
@@ -71,6 +75,13 @@ def solve_greedy(
                     vehicle.width_cm,
                     vehicle.height_cm,
                     vehicle.depot.id,
+                    bool(getattr(vehicle, "return_to_depot", True)),
+                    end_depot.id if end_depot is not None else None,
+                    getattr(vehicle, "temperature_mode", "DRY"),
+                    bool(getattr(vehicle, "has_tail_lift", False)),
+                    float(getattr(vehicle, "toll_factor", 1.0) or 1.0),
+                    getattr(drivers[v_idx], "home_location_id", None),
+                    getattr(drivers[v_idx], "home_province_code", None),
                 )
                 if v_type in checked_empty_types:
                     continue
@@ -182,11 +193,11 @@ def solve_greedy(
                     else float("inf")
                 )
                 if len(current_stops) == 0:
-                    day_weight = 250_000 if has_multi_day else 50_000
+                    day_weight = 250_000 if has_multi_day else 0
                     span_penalty = 0
                     if has_multi_day and (vehicle.service_day_index + 1) > current_span and current_span > 0:
                         span_penalty = (vehicle.service_day_index + 1 - current_span) * 1_500_000
-                    cand_cost += 1_000_000 + vehicle.service_day_index * day_weight + span_penalty
+                    cand_cost += vehicle.service_day_index * day_weight + span_penalty
                 elif shares_source_order:
                     cand_cost -= 2_000_000
 

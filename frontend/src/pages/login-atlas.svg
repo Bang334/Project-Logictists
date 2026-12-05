@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 600" fill="none">
+  <defs>
+    <!-- Street blocks on either bank of a schematic river. -->
+    <pattern id="west" width="86" height="58" patternUnits="userSpaceOnUse" patternTransform="rotate(-26)">
+      <rect width="86" height="58" fill="#d8e1d9"/>
+      <path fill="#c9d6cc" stroke="#f6f6eb" stroke-width="3" d="M3 3h32v21H3z M40 3h43v21H40z M3 29h55v26H3z M63 29h20v26H63z"/>
+      <path stroke="#e2e9df" stroke-width="2" d="M8 12h18m23 2h23M12 43h30"/>
+    </pattern>
+    <pattern id="east" width="74" height="81" patternUnits="userSpaceOnUse" patternTransform="rotate(22)">
+      <rect width="74" height="81" fill="#dbe3da"/>
+      <path fill="#c7d5c9" stroke="#f6f5e9" stroke-width="3" d="M3 3h39v35H3z M47 3h24v35H47z M3 43h23v34H3z M31 43h40v34H31z"/>
+    </pattern>
+    <path id="river" d="M655-120C437 17 797 127 616 239S362 341 454 475s114 177-60 284"/>
+    <path id="avenues" d="M-34 297 219 176Q234 170 254 176l146 49q30 10 57-4L819 49l223-4M75 657l92-207q10-25 36-38l193-93q28-14 57-9l189 34q23 4 44-7l348-171M274-35l92 177q11 22 12 48l5 120q1 27 15 51l153 264M857-35 741 204q-10 21-6 46l50 359M-20 523l239-36q25-4 47-1l211 35 315-112 241-24"/>
+    <path id="route" d="M-35 483 170 388q12-5 15-17l16-69q3-15 17-22l137-65q16-8 34-2l22 8q24 9 47-2L787 63q13-6 28-6h90"/>
+  </defs>
+  <path fill="url(#west)" d="M0 0h1000v600H0z"/>
+  <path fill="url(#east)" d="M565 0h435v600H485l-63-195 212-191z"/>
+  <g fill="#aebfa8" stroke="#e9eee1" stroke-width="6" stroke-linejoin="round">
+    <path d="m39 54 92-38 34 72-29 14-9 29-49 21z"/>
+    <path d="m259 449 81-38 36 62-67 13-42-5z"/>
+    <path d="m800 360 71-28 54 13 13 36-127 21z"/>
+    <path d="m841 112 63-29 25 42-50 30-24-9z"/>
+  </g>
+  <use href="#river" stroke="#eaf0e3" stroke-width="79"/>
+  <use href="#river" stroke="#94bbba" stroke-width="71"/>
+  <use href="#river" stroke="#b9d2cc" stroke-width="1.5" stroke-dasharray="5 9"/>
+  <use href="#avenues" stroke="#aebfb0" stroke-width="11"/>
+  <use href="#avenues" stroke="#fcfaee" stroke-width="8"/>
+  <use href="#route" stroke="#f6f6e7" stroke-width="9"/>
+  <use href="#route" stroke="#387b70" stroke-width="4"/>
+  <g fill="#f7f7e9" stroke="#387b70" stroke-width="3">
+    <circle cx="218" cy="280" r="6"/><circle cx="905" cy="57" r="8"/>
+  </g>
+</svg>

@@ -1,13 +1,18 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback, useLayoutEffect, useImperativeHandle } from 'react';
+import { Alert } from 'antd';
 import mapboxgl from 'mapbox-gl';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import {
   buildRouteProfile,
+  computeZoomAwareProgressIncrement,
   getStepIndexForDistance,
   interpolateAlongRoute,
   RouteProfile,
 } from '../utils/geoSimulation';
 import { MapSimulationOverlay } from './MapSimulationOverlay';
+import type { LoadRestrictionZone } from '../types';
+
+const EMPTY_RESTRICTED_ZONES: LoadRestrictionZone[] = [];
 
 export interface MapMarker {
   id: string;
@@ -17,6 +22,7 @@ export interface MapMarker {
   type: 'DEPOT' | 'WAREHOUSE' | 'PICKUP_POINT' | 'STORE' | 'PICKUP' | 'DELIVERY' | 'VEHICLE';
   subtitle?: string;
   sequence?: number;
+  stopLabel?: string;
   routeIndex?: number;
   color?: string;
   plateNumber?: string;
@@ -41,7 +47,6 @@ interface MapboxMapProps {
   connectMarkers?: boolean; // Chỉ tự động vẽ line nối các markers khi được bật tường minh (mặc định false)
   height?: string | number;
   interactive?: boolean;
-  // Initial view only; route/marker updates continue to control the viewport.
   emptyCenter?: [number, number];
   onMarkerClick?: (marker: MapMarker) => void;
   groupCoincidentStops?: boolean;
@@ -66,6 +71,7 @@ interface MapboxMapProps {
   onSimulationStop?: () => void;
   simulationControlsRef?: React.Ref<MapSimulationControls>;
   onSimulationPlayingChange?: (playing: boolean) => void;
+  restrictedZones?: LoadRestrictionZone[];
 }
 
 const TRUCK_SVG_HTML = `
@@ -147,16 +153,14 @@ const EMPTY_MILESTONES: readonly number[] = [];
 function updateSharedStopPin(pin: HTMLElement, visits: MapMarker[], completed: number) {
   const next = visits.find(visit => (visit.sequence ?? 0) > completed);
   const visit = next ?? visits[visits.length - 1];
-  pin.textContent = String(visit.sequence);
+  pin.textContent = visit.stopLabel ?? String(visit.sequence);
+  pin.classList.toggle('marker-wide-stop-label', (visit.stopLabel?.length ?? 0) > 2);
   pin.dataset.stopType = visit.type;
   pin.dataset.complete = String(!next);
 }
 const STOP_FOCUS_ZOOM = 13;
 const VEHICLE_FOLLOW_ZOOM = 12;
 const SIMULATION_BASE_ZOOM = 14;
-// Hệ số nhịp phát ở hai đầu thang zoom. Zoom 14 luôn giữ nhịp cơ sở.
-const SIMULATION_CLOSEUP_SPEED = 0.0025; // Zoom 20 trở lên. Giảm để xe chạy chậm hơn khi xem gần.
-const SIMULATION_OVERVIEW_SPEED = 2; // Zoom 10 trở xuống. Tăng để xe chạy nhanh hơn khi xem xa.
 
 const MapboxMap: React.FC<MapboxMapProps> = ({
   markers = EMPTY_MAP_MARKERS,
@@ -180,12 +184,15 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   onSimulationStop,
   simulationControlsRef,
   onSimulationPlayingChange,
+  restrictedZones = EMPTY_RESTRICTED_ZONES,
 }) => {
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const mapContainer = useRef<HTMLDivElement>(null);
   const initialEmptyCenterRef = useRef(emptyCenter);
+  const mapContainer = useRef<HTMLDivElement>(null);
+  const [mapLoadError, setMapLoadError] = useState(false);
   const mapRef = useRef<mapboxgl.Map | null>(null);
   const markersRef = useRef<mapboxgl.Marker[]>([]);
+  const zonePopupRef = useRef<mapboxgl.Popup | null>(null);
   const sharedStopsRef = useRef<{ pin: HTMLElement; visits: MapMarker[] }[]>([]);
   const completedStopRef = useRef(completedStopSequence);
   useLayoutEffect(() => {
@@ -273,10 +280,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 
   // Khởi tạo bản đồ ở góc nhìn phẳng (pitch = 0, bearing = 0).
   useEffect(() => {
-    const token = import.meta.env.VITE_MAPBOX_TOKEN;
-    if (!token || !mapContainer.current) return;
-
-    mapboxgl.accessToken = token;
+    if (!mapContainer.current) return;
 
     const initialMarkers = initialMarkersRef.current;
     const initialCenter: [number, number] =
@@ -286,6 +290,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
           ? [initialMarkers[0].longitude, initialMarkers[0].latitude]
           : initialEmptyCenterRef.current ?? [105.854, 21.0283];
 
+    mapboxgl.accessToken = import.meta.env.VITE_MAPBOX_TOKEN;
     const map = new mapboxgl.Map({
       container: mapContainer.current,
       style: 'mapbox://styles/mapbox/streets-v12',
@@ -303,10 +308,63 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 
     mapRef.current = map;
     hasManualZoomRef.current = false;
-    const rememberManualZoom = (event: { type: 'zoomstart' }) => {
+    const rememberManualZoom = (event: mapboxgl.MapEventOf<'zoomstart'>) => {
       if ('originalEvent' in event && event.originalEvent) hasManualZoomRef.current = true;
     };
+    const handleZoneEnter = () => {
+      const canvas = map.getCanvas?.();
+      if (canvas) canvas.style.cursor = 'pointer';
+    };
+    const handleZoneLeave = () => {
+      const canvas = map.getCanvas?.();
+      if (canvas) canvas.style.cursor = '';
+    };
+    const handleZoneClick = (event: mapboxgl.MapLayerMouseEvent) => {
+      const props = event.features?.[0]?.properties;
+      if (!props) return;
+      zonePopupRef.current?.remove();
+
+      const popupEl = document.createElement('div');
+      popupEl.className = 'map-zone-popup';
+      popupEl.style.padding = '4px 6px';
+      popupEl.style.fontSize = '12px';
+
+      const nameEl = document.createElement('div');
+      nameEl.style.fontWeight = '600';
+      nameEl.style.color = '#b91c1c';
+      nameEl.textContent = String(props.name || 'Vùng cấm tải');
+      popupEl.appendChild(nameEl);
+
+      const limitEl = document.createElement('div');
+      limitEl.style.color = '#334155';
+      limitEl.style.marginTop = '2px';
+      const maxKg = Number(props.maxPayloadKg);
+      limitEl.textContent = Number.isFinite(maxKg)
+        ? `Hạn chế xe > ${maxKg.toLocaleString('vi-VN')} kg`
+        : 'Hạn chế xe tải theo giờ';
+      popupEl.appendChild(limitEl);
+
+      if (props.curfewSummary) {
+        const windowEl = document.createElement('div');
+        windowEl.style.color = '#64748b';
+        windowEl.style.marginTop = '2px';
+        windowEl.textContent = `Khung giờ cấm: ${String(props.curfewSummary)}`;
+        popupEl.appendChild(windowEl);
+      }
+
+      zonePopupRef.current = new mapboxgl.Popup({ offset: 8 })
+        .setLngLat(event.lngLat)
+        .setDOMContent(popupEl)
+        .addTo(map);
+    };
+    const handleMapError = () => setMapLoadError(true);
+    const handleMapLoad = () => setMapLoadError(false);
+    map.on('error', handleMapError);
+    map.on('load', handleMapLoad);
     map.on('zoomstart', rememberManualZoom);
+    map.on('mouseenter', 'restricted-zones-fill', handleZoneEnter);
+    map.on('mouseleave', 'restricted-zones-fill', handleZoneLeave);
+    map.on('click', 'restricted-zones-fill', handleZoneClick);
 
     const resizeObserver = new ResizeObserver(() => {
       map.resize();
@@ -316,7 +374,14 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     }
 
     return () => {
+      map.off('error', handleMapError);
+      map.off('load', handleMapLoad);
       map.off('zoomstart', rememberManualZoom);
+      map.off('mouseenter', 'restricted-zones-fill', handleZoneEnter);
+      map.off('mouseleave', 'restricted-zones-fill', handleZoneLeave);
+      map.off('click', 'restricted-zones-fill', handleZoneClick);
+      zonePopupRef.current?.remove();
+      zonePopupRef.current = null;
       resizeObserver.disconnect();
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current);
@@ -421,11 +486,10 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       } else if (marker.type === 'STORE') {
         pin.innerHTML = STORE_SVG_HTML;
       } else {
-        pin.textContent = marker.sequence
+        pin.classList.toggle('marker-wide-stop-label', (marker.stopLabel?.length ?? 0) > 2);
+        pin.textContent = marker.stopLabel ?? (marker.sequence
           ? String(marker.sequence)
-          : marker.type === 'PICKUP'
-            ? 'N'
-            : 'G';
+          : marker.type === 'PICKUP' ? 'N' : 'G');
       }
 
       el.appendChild(pin);
@@ -443,8 +507,10 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
           const button = document.createElement('button');
           button.type = 'button';
           button.dataset.stopType = visit.type;
-          button.textContent = String(visit.sequence);
-          button.title = `${visit.type === 'PICKUP' ? 'Nhận hàng' : 'Giao hàng'}${visit.subtitle ? ` · ${visit.subtitle}` : ''}`;
+          button.textContent = visit.stopLabel ?? String(visit.sequence);
+          button.title = visit.stopLabel === undefined
+            ? `${visit.type === 'PICKUP' ? 'Nhận hàng' : 'Giao hàng'}${visit.subtitle ? ` · ${visit.subtitle}` : ''}`
+            : [visit.title, visit.subtitle].filter(Boolean).join(' · ');
           button.setAttribute('aria-label', `Điểm ${visit.sequence} · ${button.title}`);
           button.addEventListener('click', event => {
             event.stopPropagation();
@@ -554,6 +620,62 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
               },
             }
           : { type: 'FeatureCollection', features: [] };
+
+      // 0. Lớp vùng cấm tải theo giờ (hiển thị dưới các tuyến đường)
+      const activeZones = (restrictedZones || []).filter((z) => z.active && Array.isArray(z.polygon));
+      if (activeZones.length === 0) {
+        zonePopupRef.current?.remove();
+        zonePopupRef.current = null;
+      }
+      const zoneGeoJson = {
+        type: 'FeatureCollection',
+        features: activeZones.map((zone) => ({
+          type: 'Feature',
+          properties: {
+            id: zone.id,
+            name: zone.name,
+            maxPayloadKg: zone.maxPayloadKg,
+            curfewSummary: (zone.curfewWindows || [])
+              .map((w) => `${w.startTime}–${w.endTime}`)
+              .join(', '),
+          },
+          geometry: { type: 'Polygon', coordinates: zone.polygon },
+        })),
+      };
+      if (map.getSource('restricted-zones')) {
+        (map.getSource('restricted-zones') as mapboxgl.GeoJSONSource).setData(zoneGeoJson as any);
+      } else if (activeZones.length > 0) {
+        map.addSource('restricted-zones', {
+          type: 'geojson',
+          data: zoneGeoJson as any,
+        });
+        const beforeRouteLayer = map.getLayer('route-line-bg') ? 'route-line-bg' : undefined;
+        map.addLayer(
+          {
+            id: 'restricted-zones-fill',
+            type: 'fill',
+            source: 'restricted-zones',
+            paint: {
+              'fill-color': '#ef4444',
+              'fill-opacity': 0.12,
+            },
+          },
+          beforeRouteLayer,
+        );
+        map.addLayer(
+          {
+            id: 'restricted-zones-outline',
+            type: 'line',
+            source: 'restricted-zones',
+            paint: {
+              'line-color': '#dc2626',
+              'line-width': 2,
+              'line-dasharray': [4, 3],
+            },
+          },
+          beforeRouteLayer,
+        );
+      }
 
       // 1. Tuyến đường nền (Đoạn chưa chạy tới: màu xám nhạt nếu đang mô phỏng, hoặc màu xanh nếu tĩnh)
       if (map.getSource('route')) {
@@ -687,6 +809,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     onMarkerClick,
     groupCoincidentStops,
     enableSimulation,
+    restrictedZones,
   ]);
 
   // Cập nhật vị trí xe và các đoạn đường theo tiến độ mô phỏng.
@@ -851,14 +974,12 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       if (isPlayingRef.current && routeProfile.totalDistanceKm > 0) {
         const map = mapRef.current;
         const cameraZoom = map?.getZoom() ?? SIMULATION_BASE_ZOOM;
-        // Nội suy theo cấp số nhân vì tỉ lệ bản đồ cũng thay đổi theo cấp số nhân khi zoom.
-        const zoomOffset = cameraZoom - SIMULATION_BASE_ZOOM;
-        const zoomSpeedMultiplier = zoomOffset >= 0
-          ? SIMULATION_CLOSEUP_SPEED ** Math.min(1, zoomOffset / (20 - SIMULATION_BASE_ZOOM))
-          : SIMULATION_OVERVIEW_SPEED ** Math.min(1, -zoomOffset / (SIMULATION_BASE_ZOOM - 10));
-        const baseDurationSeconds = 75;
-        const progressIncrement =
-          (deltaSeconds / baseDurationSeconds) * speedMultiplierRef.current * zoomSpeedMultiplier;
+        const progressIncrement = computeZoomAwareProgressIncrement({
+          routeProfile,
+          cameraZoom,
+          deltaSeconds,
+          speedMultiplier: speedMultiplierRef.current,
+        });
 
         let nextProgress = progressRef.current + progressIncrement;
         if (nextProgress >= 1) {
@@ -899,7 +1020,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [enableSimulation, followSimulationVehicle, prefersReducedMotion, routeProfile.totalDistanceKm, updateTruckPosition]);
+  }, [enableSimulation, followSimulationVehicle, prefersReducedMotion, routeProfile, updateTruckPosition]);
 
   // Handlers
   const handleSeek = (val: number) => {
@@ -943,6 +1064,14 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     >
       <div ref={mapContainer} style={{ width: '100%', height: '100%', position: 'relative' }} />
 
+      {mapLoadError && (
+        <Alert
+          type="error"
+          showIcon
+          message="Không tải được bản đồ nền. Kiểm tra kết nối mạng rồi thử lại."
+          style={{ position: 'absolute', top: 12, left: 12, right: 56 }}
+        />
+      )}
       {enableSimulation && showControls && routeProfile.totalDistanceKm > 0 && (
         <MapSimulationOverlay
           isPlaying={isPlaying}

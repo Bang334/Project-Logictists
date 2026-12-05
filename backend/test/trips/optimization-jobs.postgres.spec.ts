@@ -4,6 +4,7 @@ import { OptimizationProcessor } from '../../src/trips/optimization.processor';
 import { OptimizationJobsService } from '../../src/trips/optimization-jobs.service';
 import { OptimizationCancelledError, OptimizationJobControlService } from '../../src/trips/optimization-job-control.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
+import { readCandidateSnapshot } from '../../src/trips/optimization-result-store';
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const describePostgres = testDatabaseUrl ? describe : describe.skip;
@@ -170,8 +171,21 @@ describePostgres('Optimization job concurrency (PostgreSQL)', () => {
     expect(saved.status).toBe('SUCCEEDED');
     expect(saved.leaseOwner).toBeNull();
     expect(saved.results.map(row => row.candidateNumber)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-    expect(saved.results.map(row => row.resultSnapshot)).toEqual(candidates);
-    expect(saved.result).toEqual(candidates[0]);
+    expect(saved.result).toEqual(saved.results[0].resultSnapshot);
+    expect(saved.result).toMatchObject({ encoding: 'gzip-base64-v1' });
+    await expect(Promise.all(saved.results.map(row => readCandidateSnapshot(undefined, row.resultSnapshot))))
+      .resolves.toEqual(candidates);
+
+    const jobs = new OptimizationJobsService(prisma, {} as never, {} as never, {} as never);
+    const dispatcher: Parameters<OptimizationJobsService['get']>[0] = {
+      id: userId, username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session',
+      grants: [{ role: 'DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan'] }],
+    };
+    await expect(jobs.get(dispatcher, job.id)).resolves.toMatchObject({
+      status: 'SUCCEEDED', error: null, result: candidates[0].proposal.result,
+    });
+    await expect(jobs.getCandidate(dispatcher, job.id, 2))
+      .resolves.toMatchObject({ result: candidates[1].proposal.result });
   }, 20_000);
 
   it('leaves existing results and the current owner intact when a worker loses the lease', async () => {
@@ -199,9 +213,7 @@ describePostgres('Optimization job concurrency (PostgreSQL)', () => {
     await seedPreviousResult(job.id, 1);
     const best = candidate('invalid PostgreSQL jsonb text\u0000');
 
-    await expect(runJob(job.id, () => ({ best, candidates: [best] }))).rejects.toMatchObject({
-      code: 'P2010',
-    });
+    await expect(runJob(job.id, () => ({ best, candidates: [best] }))).rejects.toThrow(/22P05/);
 
     const saved = await prisma.optimizationJob.findUniqueOrThrow({
       where: { id: job.id }, include: { results: true },

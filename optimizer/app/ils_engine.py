@@ -13,7 +13,11 @@ from typing import Dict, List, Optional, Set, Tuple
 from .alns_engine import ALNSFleetOptimizer
 from .baseline_calculator import BaselineCostCalculator
 from .models import FleetOptimizationRequest, FleetOptimizationResponse, ScheduledStop
-from .planning_objective import apply_planning_objective, plan_lexicographic_key
+from .planning_objective import (
+    apply_planning_objective,
+    plan_lexicographic_key,
+    plan_objective_first_key,
+)
 from .search_policy import resolve_auto_convergence_thresholds, should_stop_perturbation_loop
 from .spatial_cache import scoped_spatial_cache
 
@@ -80,7 +84,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         active_routes = sum(bool(r) for r in routes)
         eval_res = self._evaluate_plan_cost(routes, unassigned)
         total_economic = eval_res[1] if len(eval_res) > 1 else eval_res[0]
-        return (len(unassigned), extra_trips, active_routes, total_economic)
+        return (len(unassigned), extra_trips, total_economic, active_routes)
 
     def _best_relocation(
         self,
@@ -257,7 +261,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     continue
                 if max_w > tgt_v.payload_limit_kg + 0.01:
                     continue
-                if not self._vehicle_has_compatible_driver(tgt_v) or any(
+                if not self._can_activate_vehicle(routes, tgt_i, vacated_v_indices={src_i}) or any(
                     not self._order_allows_vehicle(self.order_by_id[s.allocation_id or s.order_id], tgt_v)
                     for s in stops
                     if s.stop_type == "PICKUP" and (s.allocation_id or s.order_id) in self.order_by_id
@@ -318,7 +322,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         perturbation = 0
         auto_convergence = resolve_auto_convergence_thresholds(
             order_count=len(self.orders),
-            item_count=sum(len(order.items) for order in self.orders),
+            item_count=sum(len(getattr(order, "items", ()) or ()) for order in self.orders),
             time_limit_seconds=self.time_limit_sec,
         )
         last_improved_at = started_at
@@ -512,7 +516,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                 valid_responses,
                 key=lambda r: (
                     len({getattr(o, "order_id", str(o)) for o in getattr(r, "unassigned_orders", [])}),
-                    *plan_lexicographic_key(r),
+                    *plan_objective_first_key(r),
                 ),
             )
             setattr(response, "_audited_alternatives", [r for r in valid_responses if r is not response])

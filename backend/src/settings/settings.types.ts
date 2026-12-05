@@ -15,8 +15,13 @@ export interface OptimizationSettings {
   maxTimeSeconds: number;
   hybridSeedCount: number;
   earlyStopPatience: number;
+  dispatchPreparationMinutes: number;
   unassignedOrderPenaltyVnd: number;
   maxRoutesPerDay: number | null;
+  enforceWeightBalance: boolean;
+  weightBalancePenaltyVndPerPercent: number;
+  maxLateralImbalancePercent: number | null;
+  maxLongitudinalImbalancePercent: number | null;
   demoAllowOverride: boolean;
 }
 
@@ -101,12 +106,17 @@ export const COMPANY_SETTING_DEFAULTS: {
     maxTopLoadPercent: 30,
   },
   optimization: {
-    defaultSearchBudgetSeconds: 60,
-    maxTimeSeconds: 240,
+    defaultSearchBudgetSeconds: 0,
+    maxTimeSeconds: 600,
     hybridSeedCount: 0,
     earlyStopPatience: 0,
+    dispatchPreparationMinutes: 20,
     unassignedOrderPenaltyVnd: 1_000_000_000,
     maxRoutesPerDay: null,
+    enforceWeightBalance: false,
+    weightBalancePenaltyVndPerPercent: 0,
+    maxLateralImbalancePercent: null,
+    maxLongitudinalImbalancePercent: null,
     demoAllowOverride: true,
   },
   costPenalty: {
@@ -115,7 +125,7 @@ export const COMPANY_SETTING_DEFAULTS: {
     cargoHoldingCostVndPerTonHour: 0,
     workStartTime: '08:00',
     workEndTime: '17:00',
-    deliveryGraceDays: 2,
+    deliveryGraceDays: 3,
     lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.NONE,
     lateDeliveryPenaltyValue: 0,
   },

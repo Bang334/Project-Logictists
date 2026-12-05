@@ -92,3 +92,15 @@ export function tripFilter(user: Principal, permission: PermissionCode = 'trips.
     stops: { every: { tasks: { every: { OR: [{ allocation: { orderItem: { order: { branchId: resources } } } }, { allocationId: null, order: { branchId: resources } }] } } } },
   };
 }
+
+export function hasCompanyPermission(user: Principal, permission: PermissionCode): boolean {
+  return user.grants.some(grant => grant.role === 'ADMIN' && grant.scopeType === 'COMPANY'
+    && grant.branchId === null && grant.permissions.includes(permission));
+}
+
+export function assertCompanyPermission(user: Principal, permission: PermissionCode) {
+  if (!hasCompanyPermission(user, permission)) {
+    throw new ForbiddenException({ code: 'COMPANY_PERMISSION_REQUIRED', message: 'Thao tác này cần quyền toàn công ty' });
+  }
+}
+

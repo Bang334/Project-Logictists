@@ -8,22 +8,43 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 
 from .models import (
     CostPolicy,
     DemoStackingPolicy,
     FleetOptimizationBatchResponse,
     FleetOptimizationRequest,
+    FleetOptimizationResponse,
 )
 from .multi_start import MultiStartFleetOptimizer
+from .transfer_trial import Handoff, TrialWarehouse, search_transfers
 
 router = APIRouter(prefix="/demo", tags=["Demo Benchmarks"])
 
 CASES_DIR = Path(__file__).resolve().parent.parent / "benchmarks" / "demo"
+INTERPROVINCIAL_CASES_DIR = CASES_DIR / "interprovincial"
+
+
+class DemoTransferSchedule(BaseModel):
+    plan: FleetOptimizationResponse
+    handoffs: tuple[Handoff, ...]
+
+
+class DemoTransferComparison(BaseModel):
+    direct_cost_vnd: int
+    selected_cost_vnd: int
+    handoff_count: int
+    transferred_package_count: int
+    schedule: DemoTransferSchedule | None = None
+
+
+class DemoBatchResponse(FleetOptimizationBatchResponse):
+    transfer_comparison: DemoTransferComparison | None = None
 
 
 class DemoCaseSummary(BaseModel):
@@ -61,31 +82,41 @@ class DemoRunRequest(BaseModel):
     policy_overrides: Optional[Dict[str, Any]] = None
 
 
-def _load_catalog() -> dict:
-    catalog_path = CASES_DIR / "catalog.json"
+def _load_catalog(cases_dir: Path = CASES_DIR) -> dict:
+    catalog_path = cases_dir / "catalog.json"
     if not catalog_path.is_file():
         return {}
     return json.loads(catalog_path.read_text(encoding="utf-8"))
 
 
-def _load_case_dict(case_id: str) -> dict:
+def _resolve_case_path(case_id: str) -> Optional[Path]:
     if not case_id or not case_id.replace("_", "").isalnum():
-        raise HTTPException(status_code=404, detail="Không tìm thấy kịch bản demo")
-    catalog = _load_catalog()
-    if case_id not in catalog:
-        raise HTTPException(status_code=404, detail="Không tìm thấy kịch bản demo")
-    path = CASES_DIR / f"{case_id}.json"
-    if not path.is_file():
+        return None
+    for cases_dir in (CASES_DIR, INTERPROVINCIAL_CASES_DIR):
+        catalog = _load_catalog(cases_dir)
+        if case_id in catalog:
+            path = cases_dir / catalog[case_id].get("file", f"{case_id}.json")
+            if path.is_file():
+                return path
+    return None
+
+
+def _load_case_dict(case_id: str) -> dict:
+    path = _resolve_case_path(case_id)
+    if path is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy kịch bản demo")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-@router.get("/cases", response_model=List[DemoCaseSummary])
-def list_demo_cases() -> List[DemoCaseSummary]:
-    summaries = []
-    catalog = _load_catalog()
+def _summarize_catalog_cases(cases_dir: Path) -> List[DemoCaseSummary]:
+    summaries: List[DemoCaseSummary] = []
+    catalog = _load_catalog(cases_dir)
     for case_id, profile in catalog.items():
-        data = _load_case_dict(case_id)
+        path = cases_dir / profile.get("file", f"{case_id}.json")
+        if not path.is_file():
+            continue
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        data = raw.get("request", raw)
         items = [item for order in data["orders"] for item in order["items"]]
         summaries.append(DemoCaseSummary(
             id=case_id,
@@ -106,21 +137,39 @@ def list_demo_cases() -> List[DemoCaseSummary]:
                 3,
             ),
             suggested_time_limit_sec=data["max_time_seconds"],
-            supports_stacking=data.get("demo_stacking") is not None,
+            supports_stacking=data.get("demo_stacking", True) is not None,
         ))
     return summaries
+
+
+@router.get("/cases", response_model=List[DemoCaseSummary])
+def list_demo_cases() -> List[DemoCaseSummary]:
+    return _summarize_catalog_cases(CASES_DIR)
+
+
+@router.get("/interprovincial/cases", response_model=List[DemoCaseSummary])
+def list_interprovincial_demo_cases() -> List[DemoCaseSummary]:
+    """Liệt kê các kịch bản mẫu vận chuyển liên tỉnh giữa các kho hàng."""
+    return _summarize_catalog_cases(INTERPROVINCIAL_CASES_DIR)
 
 
 @router.get("/cases/{case_id}")
 def get_demo_case_payload(case_id: str) -> dict:
     """Trả về toàn bộ dữ liệu cấu hình input của kịch bản demo."""
-    return _load_case_dict(case_id)
+    data = _load_case_dict(case_id)
+    return data.get("request", data)
 
 
-@router.post("/run", response_model=FleetOptimizationBatchResponse)
-def run_demo_case(payload: DemoRunRequest) -> FleetOptimizationBatchResponse:
+@router.post("/run", response_model=DemoBatchResponse)
+def run_demo_case(payload: DemoRunRequest) -> DemoBatchResponse:
     """Chạy trực tiếp bài toán tối ưu với Production Hybrid ALNS trên kịch bản đã chọn."""
-    if payload.custom_request is not None:
+    started = perf_counter()
+    warehouse_profiles = None
+    if payload.case_id == "transfer_workshop_60":
+        data = _load_case_dict(payload.case_id)
+        request = FleetOptimizationRequest.model_validate(data["request"])
+        warehouse_profiles = data["warehouses"]
+    elif payload.custom_request is not None:
         request = payload.custom_request
     elif payload.case_id:
         raw_dict = _load_case_dict(payload.case_id)
@@ -184,26 +233,45 @@ def run_demo_case(payload: DemoRunRequest) -> FleetOptimizationBatchResponse:
     })
     optimizer = MultiStartFleetOptimizer(solver_request)
     batch = optimizer.solve(max_candidates=3)
+    comparison = None
+    if warehouse_profiles is not None and batch.candidates:
+        control = batch.candidates[0].result
+        if control.status == "SUCCESS":
+            warehouses = TypeAdapter(list[TrialWarehouse]).validate_python(warehouse_profiles)
+            deadline = min(started + solver_request.max_time_seconds, perf_counter() + 12)
+            trial, _ = search_transfers(solver_request, control, warehouses, deadline, max_trials=64)
+            comparison = DemoTransferComparison(
+                direct_cost_vnd=control.total_cost_vnd,
+                selected_cost_vnd=trial.plan.total_cost_vnd if trial else control.total_cost_vnd,
+                handoff_count=len(trial.handoffs) if trial else 0,
+                transferred_package_count=sum(len(handoff.package_ids) for handoff in trial.handoffs) if trial else 0,
+                schedule=DemoTransferSchedule(plan=trial.plan, handoffs=trial.handoffs) if trial else None,
+            )
 
-    # Đính kèm thông tin depot và baseline route_geometry cho từng route
+    # Đính kèm thông tin depot, end_location và baseline route_geometry cho từng route
     vehicle_map = {v.id: v for v in request.vehicles}
     for candidate in batch.candidates:
         if not candidate.result or not candidate.result.routes:
             continue
         for route in candidate.result.routes:
             v = vehicle_map.get(route.vehicle_id) or vehicle_map.get(route.route_id)
-            if v and v.depot:
+            if v and v.depot and route.depot is None:
                 route.depot = v.depot
 
-            # Nếu chưa có route_geometry, tạo GeoJSON LineString nối depot và các stops
-            if not route.route_geometry:
+            # Nếu chưa có route_geometry, tạo GeoJSON LineString nối depot -> stops -> end_location
+            if not route.route_geometry and warehouse_profiles is None:
                 coords = []
                 if route.depot:
                     coords.append([route.depot.longitude, route.depot.latitude])
                 for stop in (route.stops or []):
                     coords.append([stop.longitude, stop.latitude])
-                if route.depot and len(coords) > 0:
-                    coords.append([route.depot.longitude, route.depot.latitude])
+                end_loc = route.end_location or (
+                    v.end_depot if v and v.end_depot is not None else (route.depot if (not v or v.return_to_depot) else None)
+                )
+                if end_loc and len(coords) > 0:
+                    last_coord = coords[-1]
+                    if last_coord != [end_loc.longitude, end_loc.latitude]:
+                        coords.append([end_loc.longitude, end_loc.latitude])
 
                 if len(coords) >= 2:
                     route.route_geometry = {
@@ -211,4 +279,7 @@ def run_demo_case(payload: DemoRunRequest) -> FleetOptimizationBatchResponse:
                         "coordinates": coords,
                     }
 
-    return batch
+    return DemoBatchResponse(
+        **dict(batch),
+        transfer_comparison=comparison,
+    )

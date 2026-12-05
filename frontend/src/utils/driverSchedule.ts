@@ -3,6 +3,7 @@ import type { OptimizedRouteUI, OptimizedStopUI } from '../types';
 export type DriverScheduleItemType =
   | 'DEPOT_START'
   | 'TRAVEL'
+  | 'REST'
   | 'WAIT'
   | 'TRANSIT'
   | 'STOP'
@@ -24,6 +25,7 @@ export interface DriverScheduleItem {
   weightKg?: number;
   stopSequence?: number;
   stopIndex?: number;
+  legIndex?: number;
   notes?: string;
 }
 
@@ -42,10 +44,13 @@ export interface DriverScheduleResult {
 const SECONDS_PER_DAY = 24 * 60 * 60;
 
 const formatSecondsToTime = (seconds: number): string => {
-  const secondsOfDay = ((Math.round(seconds) % SECONDS_PER_DAY) + SECONDS_PER_DAY) % SECONDS_PER_DAY;
+  const rounded = Math.round(seconds);
+  const dayOffset = Math.floor(rounded / SECONDS_PER_DAY);
+  const secondsOfDay = ((rounded % SECONDS_PER_DAY) + SECONDS_PER_DAY) % SECONDS_PER_DAY;
   const hours = Math.floor(secondsOfDay / 3600);
   const minutes = Math.floor((secondsOfDay % 3600) / 60);
-  return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
+  const clock = `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
+  return dayOffset > 0 ? `${clock} (+${dayOffset}d)` : clock;
 };
 
 const toMinutes = (seconds: number): number =>
@@ -99,6 +104,7 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
   const routeStartSec = Math.round(route.start_time_sec);
   const routeEndSec = Math.max(routeStartSec, Math.round(route.end_time_sec));
   const depotName = route.depot?.name || 'Chi nhánh / Kho xuất phát';
+  const endLocationName = route.end_location?.name || depotName;
 
   items.push(makeTimedItem({
     id: 'depot-start',
@@ -113,8 +119,124 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
   let previousLocationName = depotName;
   let totalTravelSec = 0;
   let totalWaitSec = 0;
+  let totalRestSec = 0;
   let totalServiceSec = 0;
   let hasUnclassifiedTransit = false;
+  const routeRestBreaks = route.rest_breaks ?? [];
+
+  const appendLegIntervals = (params: {
+    legIdPrefix: string;
+    legIndex: number;
+    fromSec: number;
+    toSec: number;
+    travelLimitSec: number;
+    travelTitle: string;
+    travelNotes: string;
+    waitTitle: string;
+    waitAddress?: string;
+    waitNotes: string;
+  }) => {
+    let pos = params.fromSec;
+    let remainingTravelSec = params.travelLimitSec;
+    const legBreaks = routeRestBreaks
+      .filter(
+        (br) =>
+          br.leg_after_sequence === params.legIndex &&
+          br.end_time_sec > br.start_time_sec &&
+          br.start_time_sec >= params.fromSec &&
+          br.end_time_sec <= params.toSec,
+      )
+      .sort((a, b) => a.start_time_sec - b.start_time_sec);
+
+    legBreaks.forEach((br, brIdx) => {
+      const bStart = Math.max(pos, Math.round(br.start_time_sec));
+      const bEnd = Math.min(params.toSec, Math.round(br.end_time_sec));
+      if (bEnd <= bStart) return;
+      const driveChunk = Math.min(remainingTravelSec, Math.max(0, bStart - pos));
+      if (driveChunk > 0) {
+        items.push(makeTimedItem({
+          id: `${params.legIdPrefix}-travel-${brIdx}`,
+          type: 'TRAVEL',
+          legIndex: params.legIndex,
+          startTimeSec: pos,
+          endTimeSec: pos + driveChunk,
+          title: params.travelTitle,
+          notes: params.travelNotes,
+        }));
+        totalTravelSec += driveChunk;
+        remainingTravelSec -= driveChunk;
+        pos += driveChunk;
+      }
+      if (bStart > pos) {
+        const preWait = bStart - pos;
+        items.push(makeTimedItem({
+          id: `${params.legIdPrefix}-prewait-${brIdx}`,
+          type: 'WAIT',
+          startTimeSec: pos,
+          endTimeSec: bStart,
+          title: params.waitTitle,
+          address: params.waitAddress,
+          notes: params.waitNotes,
+        }));
+        totalWaitSec += preWait;
+        pos = bStart;
+      }
+      const isDailyRest = br.reason === 'DAILY_LIMIT';
+      const breakSec = bEnd - bStart;
+      const startTod = ((bStart % 86400) + 86400) % 86400;
+      const endTod = ((bEnd % 86400) + 86400) % 86400;
+      const crossesMidnight = Math.floor(bStart / 86400) !== Math.floor(bEnd / 86400);
+      const isNightRest =
+        isDailyRest &&
+        (crossesMidnight || startTod >= 20 * 3600 || endTod <= 8 * 3600);
+      items.push(makeTimedItem({
+        id: `${params.legIdPrefix}-rest-${brIdx}`,
+        type: 'REST',
+        startTimeSec: bStart,
+        endTimeSec: bEnd,
+        title: isNightRest
+          ? 'Nghỉ qua đêm bắt buộc'
+          : isDailyRest
+            ? 'Nghỉ hết hạn mức lái ngày'
+            : 'Nghỉ giữa chặng (lái liên tục)',
+        notes: isNightRest
+          ? 'Nghỉ qua đêm cố định (22:00–06:00) / đủ giới hạn lái ngày'
+          : isDailyRest
+            ? 'Nghỉ dài bắt buộc theo giới hạn lái xe tối đa trong ngày'
+            : 'Nghỉ bắt buộc giữa ca lái liên tục',
+      }));
+      totalRestSec += breakSec;
+      pos = bEnd;
+    });
+
+    const tailTravel = Math.min(remainingTravelSec, Math.max(0, params.toSec - pos));
+    if (tailTravel > 0) {
+      items.push(makeTimedItem({
+        id: `${params.legIdPrefix}-travel-tail`,
+        type: 'TRAVEL',
+        legIndex: params.legIndex,
+        startTimeSec: pos,
+        endTimeSec: pos + tailTravel,
+        title: params.travelTitle,
+        notes: params.travelNotes,
+      }));
+      totalTravelSec += tailTravel;
+      pos += tailTravel;
+    }
+    const waitSec = Math.max(0, params.toSec - pos);
+    if (waitSec > 0) {
+      items.push(makeTimedItem({
+        id: `${params.legIdPrefix}-wait-tail`,
+        type: 'WAIT',
+        startTimeSec: pos,
+        endTimeSec: params.toSec,
+        title: params.waitTitle,
+        address: params.waitAddress,
+        notes: params.waitNotes,
+      }));
+      totalWaitSec += waitSec;
+    }
+  };
 
   (route.stops || []).forEach((stop, stopIndex) => {
     const arrivalSec = Math.max(cursorSec, Math.round(stop.arrival_time_sec));
@@ -122,37 +244,23 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
     const gapSec = arrivalSec - cursorSec;
 
     if (gapSec > 0 && hasLegBreakdown(stop)) {
-      const travelSec = Math.min(gapSec, Math.round(stop.travel_time_sec));
-      const waitSec = gapSec - travelSec;
-
-      if (travelSec > 0) {
-        items.push(makeTimedItem({
-          id: `travel-${stop.sequence}-${stop.location_id}`,
-          type: 'TRAVEL',
-          startTimeSec: cursorSec,
-          endTimeSec: cursorSec + travelSec,
-          title: `Di chuyển đến Điểm #${stop.sequence}`,
-          notes: `${previousLocationName} → ${stop.location_name}`,
-        }));
-        totalTravelSec += travelSec;
-      }
-
-      if (waitSec > 0) {
-        items.push(makeTimedItem({
-          id: `wait-${stop.sequence}-${stop.location_id}`,
-          type: 'WAIT',
-          startTimeSec: cursorSec + travelSec,
-          endTimeSec: arrivalSec,
-          title: `Chờ khung giờ trước thao tác Điểm #${stop.sequence}`,
-          address: stop.location_name,
-          notes: 'Thời gian chờ do ràng buộc khung giờ; lịch tối ưu không xác định chính xác vị trí chờ',
-        }));
-        totalWaitSec += waitSec;
-      }
+      appendLegIntervals({
+        legIdPrefix: `leg-${stop.sequence}-${stop.location_id}`,
+        legIndex: stopIndex,
+        fromSec: cursorSec,
+        toSec: arrivalSec,
+        travelLimitSec: Math.min(gapSec, Math.round(stop.travel_time_sec)),
+        travelTitle: `Di chuyển đến Điểm #${stop.sequence}`,
+        travelNotes: `${previousLocationName} → ${stop.location_name}`,
+        waitTitle: `Chờ khung giờ trước thao tác Điểm #${stop.sequence}`,
+        waitAddress: stop.location_name,
+        waitNotes: 'Thời gian chờ do ràng buộc khung giờ; lịch tối ưu không xác định chính xác vị trí chờ',
+      });
     } else if (gapSec > 0) {
       items.push(makeTimedItem({
         id: `transit-${stop.sequence}-${stop.location_id}`,
         type: 'TRANSIT',
+        legIndex: stopIndex,
         startTimeSec: cursorSec,
         endTimeSec: arrivalSec,
         title: `Di chuyển / chờ đến Điểm #${stop.sequence}`,
@@ -191,41 +299,26 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
   if (routeEndSec > cursorSec) {
     const returnGapSec = routeEndSec - cursorSec;
     if (hasReturnBreakdown(route)) {
-      const returnTravelSec = Math.min(
-        returnGapSec,
-        Math.round(route.return_travel_time_sec),
-      );
-      const returnWaitSec = returnGapSec - returnTravelSec;
-      if (returnTravelSec > 0) {
-        items.push(makeTimedItem({
-          id: 'travel-depot-end',
-          type: 'TRAVEL',
-          startTimeSec: cursorSec,
-          endTimeSec: cursorSec + returnTravelSec,
-          title: 'Di chuyển về bến kết thúc tuyến',
-          notes: `${previousLocationName} → ${depotName}`,
-        }));
-        totalTravelSec += returnTravelSec;
-      }
-      if (returnWaitSec > 0) {
-        items.push(makeTimedItem({
-          id: 'wait-depot-end',
-          type: 'WAIT',
-          startTimeSec: cursorSec + returnTravelSec,
-          endTimeSec: routeEndSec,
-          title: 'Chờ trước khi kết thúc tuyến',
-          notes: 'Thời gian chờ do lịch tối ưu; vị trí chờ chưa được xác định',
-        }));
-        totalWaitSec += returnWaitSec;
-      }
+      appendLegIntervals({
+        legIdPrefix: 'return-depot',
+        legIndex: (route.stops || []).length,
+        fromSec: cursorSec,
+        toSec: routeEndSec,
+        travelLimitSec: Math.min(returnGapSec, Math.round(route.return_travel_time_sec)),
+        travelTitle: 'Di chuyển về bến kết thúc tuyến',
+        travelNotes: `${previousLocationName} → ${endLocationName}`,
+        waitTitle: 'Chờ trước khi kết thúc tuyến',
+        waitNotes: 'Thời gian chờ do lịch tối ưu; vị trí chờ chưa được xác định',
+      });
     } else {
       items.push(makeTimedItem({
         id: 'transit-depot-end',
         type: 'TRANSIT',
+        legIndex: route.stops.length,
         startTimeSec: cursorSec,
         endTimeSec: routeEndSec,
         title: 'Di chuyển / chờ về bến',
-        notes: `${previousLocationName} → ${depotName} · Kết quả cũ chưa tách thời gian chạy và chờ`,
+        notes: `${previousLocationName} → ${endLocationName} · Kết quả cũ chưa tách thời gian chạy và chờ`,
       }));
       hasUnclassifiedTransit = true;
     }
@@ -236,7 +329,7 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
     type: 'DEPOT_END',
     startTimeSec: routeEndSec,
     endTimeSec: routeEndSec,
-    title: `Về bến: ${depotName}`,
+    title: `Về bến: ${endLocationName}`,
     notes: 'Mốc kết thúc theo lịch do bộ tối ưu trả về',
   }));
 
@@ -248,7 +341,7 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
     drivingDuration: hasUnclassifiedTransit ? 'Chưa tách đủ' : formatHours(totalTravelSec),
     serviceDuration: formatHours(totalServiceSec),
     waitingDurationMinutes: toMinutes(totalWaitSec),
-    restDurationMinutes: 0,
+    restDurationMinutes: toMinutes(totalRestSec),
     hasUnclassifiedTransit,
   };
 };

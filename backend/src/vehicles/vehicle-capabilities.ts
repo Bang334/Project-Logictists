@@ -12,6 +12,9 @@ export type VehicleCapabilities = Pick<
   | 'fixedOperatingCostPerTrip'
   | 'requiredLicenseCategory'
   | 'handlingCapabilities'
+  | 'temperatureMode'
+  | 'hasTailLift'
+  | 'tollFactor'
 >;
 
 export type VehicleWithType = {
@@ -21,6 +24,24 @@ export type VehicleWithType = {
 
 export function vehicleCapabilities(vehicle: VehicleWithType): VehicleCapabilities {
   return vehicle.vehicleTypeRecord;
+}
+
+export function vehicleTypeAllowsHazmat(type: {
+  temperatureMode?: string | null;
+  handlingCapabilities?: unknown;
+}): boolean {
+  if ((type.temperatureMode ?? '').toUpperCase() === 'HAZMAT') {
+    return true;
+  }
+  const raw = type.handlingCapabilities;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return false;
+  }
+  const record = raw as Record<string, unknown>;
+  if (record.allowsHazmat === true || record.allows_hazmat === true) {
+    return true;
+  }
+  return Array.isArray(record.modes) && record.modes.includes('HAZMAT');
 }
 
 /**
@@ -41,5 +62,8 @@ export function flattenVehicleType<T extends VehicleWithType>(vehicle: T) {
     loadFuelSurchargePercentAtFullPayload:
       type.loadFuelSurchargePercentAtFullPayload,
     fixedOperatingCostPerTrip: type.fixedOperatingCostPerTrip,
+    temperatureMode: type.temperatureMode ?? 'DRY',
+    hasTailLift: type.hasTailLift ?? false,
+    tollFactor: type.tollFactor ?? 1.0,
   };
 }

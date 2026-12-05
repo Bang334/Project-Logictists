@@ -1375,6 +1375,9 @@ class AdaptivePackingAwareSimulatedAnnealingSolver(
                     current_cost = best_cost
                     current_routes = copy.deepcopy(best_routes)
                     current_unassigned = list(best_unassigned)
+                    last_best_improved_at = time.perf_counter()
+                    reheat_cycles = 0
+                    score = 6.0
                     elite_candidates.append(
                         (
                             best_cost,

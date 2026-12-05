@@ -1537,3 +1537,95 @@ def test_tiny_exhaustive_search_handles_nha_trang_seven_day_slots():
         candidate.result.total_cost_vnd for candidate in batch.candidates
     )
 
+
+def test_tiny_exhaustive_single_day_prefers_cheaper_two_routes_over_one_route():
+    base_req, _ = _build_nha_trang_fifo_request()
+    dep_north = LocationPoint(id="dep-north", name="Kho Bac", latitude=21.0, longitude=105.8)
+    dep_south = LocationPoint(id="dep-south", name="Kho Nam", latitude=20.0, longitude=105.8)
+    vehicles = [
+        base_req.vehicles[0].model_copy(
+            update={
+                "id": f"veh-{idx}",
+                "source_vehicle_id": f"veh-{idx}",
+                "plate_number": f"29C-00{idx}",
+                "service_day_index": 0,
+                "depot": dep_north if idx == 0 else dep_south,
+                "available_start_sec": 28_800,
+                "available_end_sec": 79_200,
+                "fuel_consumption_liters_per_100_km": 12.0,
+                "fixed_operating_cost_vnd": 10_000,
+            }
+        )
+        for idx in range(2)
+    ]
+    drivers = [
+        base_req.drivers[0].model_copy(
+            update={
+                "id": f"drv-{idx}",
+                "source_driver_id": f"drv-{idx}",
+                "service_day_index": 0,
+                "trip_base_pay_vnd": 10_000,
+                "per_km_pay_vnd": 1_000,
+            }
+        )
+        for idx in range(2)
+    ]
+    base_order = base_req.orders[0]
+    orders = [
+        base_order.model_copy(
+            update={
+                "id": f"ord-{idx}",
+                "source_order_id": f"ord-{idx}",
+                "order_number": f"ORD-EXH-{idx}",
+                "pickup_location": LocationPoint(
+                    id=f"p-{idx}", name=f"P{idx}", latitude=21.0 - idx, longitude=105.81
+                ),
+                "delivery_location": LocationPoint(
+                    id=f"d-{idx}", name=f"D{idx}", latitude=21.0 - idx, longitude=105.82
+                ),
+                "items": [
+                    base_order.items[0].model_copy(
+                        update={
+                            "id": f"item-{idx}",
+                            "order_id": f"ord-{idx}",
+                            "length_cm": 80,
+                            "width_cm": 80,
+                            "height_cm": 60,
+                            "weight_kg": 100,
+                        }
+                    )
+                ],
+                "service_time_sec": 300,
+                "pickup_window_start_sec": 28_800,
+                "pickup_window_end_sec": 72_000,
+                "delivery_window_start_sec": 28_800,
+                "delivery_window_end_sec": 75_600,
+            }
+        )
+        for idx in range(2)
+    ]
+    # Node order: v0(dep-north=0), v1(dep-south=100km), o0(p0=1km, d0=1km), o1(p1=101km, d1=101km)
+    positions_m = [0, 100_000, 1_000, 1_000, 101_000, 101_000]
+    dist_mat = [[float(abs(a - b)) for b in positions_m] for a in positions_m]
+    dur_mat = [[float(abs(a - b) // 10) for b in positions_m] for a in positions_m]
+    request = base_req.model_copy(
+        update={
+            "vehicles": vehicles,
+            "drivers": drivers,
+            "orders": orders,
+            "max_time_seconds": 15,
+            "distance_matrix_meters": dist_mat,
+            "duration_matrix_seconds": dur_mat,
+        }
+    )
+
+    batch = MultiStartFleetOptimizer(request).solve(max_candidates=2)
+    assert batch.rank_by_objective_first is True
+    assert batch.candidates
+    winner = batch.candidates[0].result
+    assert winner.status == "SUCCESS"
+    assert len(winner.routes) == 2
+    assert winner.total_distance_km < 10.0
+    if len(batch.candidates) > 1:
+        assert batch.candidates[0].solver_objective <= batch.candidates[1].solver_objective
+

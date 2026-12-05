@@ -10,6 +10,19 @@ class LocationPoint:
     name: str = ""
     latitude: float = 0.0
     longitude: float = 0.0
+    source_location_id: Optional[str] = None
+    warehouse_location_id: Optional[str] = None
+    province_code: Optional[str] = None
+    province_name: Optional[str] = None
+    warehouse_role: Optional[str] = None
+    docking_time_sec: int = 0
+    max_vehicle_payload_kg: Optional[float] = None
+    max_vehicle_length_cm: Optional[float] = None
+    has_forklift: Optional[bool] = None
+    allows_hazmat: Optional[bool] = None
+    operating_windows: List[object] = field(default_factory=list)
+    handling_sec_per_ton: int = 0
+    handling_sec_per_package: int = 0
 
 
 @dataclass
@@ -28,6 +41,11 @@ class CargoItem:
     allow_upper_tier: bool = True
     no_top_load_requested: bool = False
     max_top_load_g: Optional[int] = None
+    required_temperature: Optional[str] = None
+    cargo_group: Optional[str] = None
+    incompatible_cargo_groups: List[str] = field(default_factory=list)
+    is_hazmat: bool = False
+    requires_lift_equipment: bool = False
 
 
 @dataclass
@@ -44,11 +62,14 @@ class OrderPair:
     delivery_window_end_sec: int = 86400
     order_value_vnd: int = 0
     ordered_at_sec: int = 0
+    direct_distance_km: Optional[float] = None
     allowed_source_vehicle_ids: List[str] = field(default_factory=list)
     source_order_id: Optional[str] = None
     split_group_id: Optional[str] = None
     pickup_service_time_sec: Optional[int] = None
     delivery_service_time_sec: Optional[int] = None
+    pickup_curfew_windows: List[object] = field(default_factory=list)
+    delivery_curfew_windows: List[object] = field(default_factory=list)
 
     def service_seconds(self, stop_type: str) -> int:
         duration = (
@@ -86,8 +107,17 @@ class FleetVehicle:
     fixed_operating_cost_vnd: int = 100000
     source_vehicle_id: Optional[str] = None
     service_day_index: int = 0
+    crew_branch_id: Optional[str] = None
     available_start_sec: int = 0
     available_end_sec: int = 30 * 86400
+    return_to_depot: bool = True
+    vehicle_type: Optional[str] = None
+    model: Optional[str] = None
+    temperature_mode: str = "DRY"
+    allows_hazmat: bool = False
+    has_tail_lift: bool = False
+    toll_factor: float = 1.0
+    door_width_cm: Optional[float] = None
 
 
 @dataclass
@@ -100,18 +130,35 @@ class DriverOption:
     per_km_pay_vnd: int = 1200
     source_driver_id: Optional[str] = None
     service_day_index: int = 0
+    home_location_id: Optional[str] = None
+    home_province_code: Optional[str] = None
+    strict_home_location: bool = False
+    initial_weekly_driving_sec: int = 0
+    available_end_sec: Optional[int] = None
+    allows_overnight: bool = False
+    crew_branch_id: Optional[str] = None
 
 
 @dataclass
 class CostPolicy:
-    delivery_grace_days: int = 2
+    delivery_grace_days: int = 3
+    average_daily_distance_km: Optional[float] = None
     fuel_price_per_liter_vnd: int = 23800
     monthly_working_minutes: int = 10560
     cargo_holding_cost_vnd_per_ton_hour: int = 15000
+    cargo_detour_fixed_vnd_per_km: int = 0
+    cargo_detour_value_rate_per_km: float = 0.0
     unassigned_order_penalty_vnd: int = 10_000_000  # 10 tr VND / đơn bị bỏ rơi
     late_delivery_penalty_mode: str = "FIXED_PER_DAY"
     late_delivery_penalty_value: float = 500000.0
     demo_stacking: Optional[object] = None
+    driving_rest_policy: Optional[object] = None
+    toll_matrix_vnd: Optional[List[List[float]]] = None
+    weight_balance_penalty_vnd_per_percent: int = 0
+    enforce_weight_balance: bool = False
+    max_lateral_imbalance_percent: Optional[float] = None
+    max_longitudinal_imbalance_percent: Optional[float] = None
+    calendar_work_minutes_by_day: Dict[int, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -140,6 +187,9 @@ class ScheduledStop:
     items_loaded: List[str] = field(default_factory=list)
     items_unloaded: List[str] = field(default_factory=list)
     placed_items: List[PlacedItem] = field(default_factory=list)
+    travel_time_sec: int = 0
+    waiting_time_sec: int = 0
+    service_time_sec: int = 0
 
 
 @dataclass
@@ -153,6 +203,9 @@ class RouteCostBreakdown:
     driver_total_pay_vnd: int = 0
     cargo_holding_cost_vnd: int = 0
     late_delivery_penalty_vnd: int = 0
+    toll_cost_vnd: int = 0
+    overnight_allowance_vnd: int = 0
+    weight_balance_penalty_vnd: int = 0
     total_cost_vnd: int = 0
 
 
@@ -164,6 +217,7 @@ class OptimizedRoute:
     total_distance_km: float
     total_duration_minutes: float
     cost_breakdown: RouteCostBreakdown
+    total_driving_sec: int = 0
 
 
 @dataclass
@@ -183,3 +237,4 @@ class OptimizationSolution:
     validation_notes: List[str] = field(default_factory=list)
     random_seed: Optional[int] = None
     solution_audited: bool = False
+    company_objective_vnd: Optional[int] = None

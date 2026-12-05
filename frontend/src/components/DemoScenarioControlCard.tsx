@@ -22,9 +22,10 @@ import {
   UserOutlined,
   InboxOutlined,
 } from '@ant-design/icons';
-import { DemoCaseSummaryUI } from '../types';
+import type { DemoCaseSummaryUI, DemoTransferComparisonUI } from '../types';
 
 const { Text } = Typography;
+const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
 
 interface DemoScenarioControlCardProps {
   cases: DemoCaseSummaryUI[];
@@ -34,6 +35,7 @@ interface DemoScenarioControlCardProps {
   running: boolean;
   onRunDemo: () => void;
   onClearDemo: () => void;
+  transferComparison?: DemoTransferComparisonUI;
   hasResult: boolean;
   isCustomUpload: boolean;
   onToggleCustomUpload: (isCustom: boolean) => void;
@@ -49,6 +51,7 @@ export const DemoScenarioControlCard: React.FC<DemoScenarioControlCardProps> = (
   running,
   onRunDemo,
   onClearDemo,
+  transferComparison,
   hasResult,
   isCustomUpload,
   onToggleCustomUpload,
@@ -251,6 +254,22 @@ export const DemoScenarioControlCard: React.FC<DemoScenarioControlCardProps> = (
           </Col>
           {renderRunButton}
         </Row>
+      )}
+
+      {transferComparison && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="So sánh giao thẳng và trung chuyển"
+          description={
+            <Space direction="vertical" size={2}>
+              <Text>Giao thẳng {currency.format(transferComparison.directCostVnd)} · Phương án sau khi xét trung chuyển {currency.format(transferComparison.selectedCostVnd)}</Text>
+              <Text strong>Tiết kiệm {currency.format(transferComparison.directCostVnd - transferComparison.selectedCostVnd)} · {transferComparison.handoffCount} đơn chuyển kho · {transferComparison.transferredPackageCount} kiện</Text>
+              <Text type="secondary">Bản đồ bên dưới hiển thị lịch giao thẳng dùng làm đối chứng.</Text>
+            </Space>
+          }
+        />
       )}
 
       {/* Tóm tắt kịch bản đã chọn */}

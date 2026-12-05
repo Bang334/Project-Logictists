@@ -12,7 +12,7 @@ from typing import Optional
 from .models import FleetOptimizationRequest
 
 
-MAX_SEARCH_BUDGET_SECONDS = 1000
+MAX_SEARCH_BUDGET_SECONDS = 3600
 
 
 @dataclass(frozen=True)
@@ -66,6 +66,11 @@ def calculate_search_policy(
         and safe_item_count <= 4
         and safe_physical_vehicle_count <= 2
     )
+    is_small_fast = (
+        not is_tiny
+        and 3 <= safe_order_count <= 8
+        and safe_item_count <= 40
+    )
     if requested_search_time_seconds is not None:
         # An explicit UI choice is an execution contract, not merely a cap.
         # Keep the server/global hard limit while avoiding adaptive shortening.
@@ -76,6 +81,12 @@ def calculate_search_policy(
     else:
         if is_tiny:
             desired_budget = 3
+        elif is_small_fast:
+            # Small moderate-cargo batches run in-process without ProcessPool overhead.
+            desired_budget = min(
+                7,
+                max(4, math.ceil(2.5 + safe_order_count * 0.45 + safe_item_count * 0.06)),
+            )
         else:
             # Package-heavy and multi-resource jobs need disproportionately more
             # local-search time than tiny routing graphs. Scale the shared score
@@ -199,10 +210,10 @@ def resolve_auto_convergence_thresholds(
     """Return convergence stop criteria, or None for micro-budgets (< 2s)."""
     if time_limit_seconds < 2.0 or order_count <= 0:
         return None
-    if order_count <= 6 and item_count <= 40:
+    if order_count <= 8 and item_count <= 40:
         return AutoConvergenceThresholds(
-            min_explore_seconds=min(1.8, time_limit_seconds * 0.15),
-            idle_seconds=max(1.5, min(2.8, time_limit_seconds * 0.15)),
+            min_explore_seconds=min(1.0, time_limit_seconds * 0.10),
+            idle_seconds=max(0.8, min(1.5, time_limit_seconds * 0.08)),
             min_stagnation_cycles=1,
         )
     if order_count <= 15 and item_count <= 80:

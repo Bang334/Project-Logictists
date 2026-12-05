@@ -22,7 +22,7 @@ export function canOpenTab(user: User | null, tab: string, can: (permission: str
   if (tab === 'dashboard') return ['orders.read', 'trips.read', 'vehicles.read', 'drivers.read'].some(can);
   if (tab === 'fleet') return can('vehicles.read') || can('drivers.read');
   if (tab === 'dispatch' || tab === 'dispatch-manual') return can('trips.plan') || can('trips.publish');
-  const tms: Record<string, string> = { orders: 'orders.read', 'dispatch-auto': 'trips.plan', 'tracking-demo': 'trips.plan', settings: 'settings.read' };
+  const tms: Record<string, string> = { orders: 'orders.read', 'dispatch-auto': 'trips.plan', 'tracking-demo': 'trips.plan', 'demo-lich-tai-xe': 'trips.plan', settings: 'settings.read' };
   if (tms[tab]) return can(tms[tab]);
   return false;
 }

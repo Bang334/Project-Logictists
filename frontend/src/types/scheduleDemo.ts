@@ -1,0 +1,176 @@
+export interface ScheduleDemoOrder {
+  id: string;
+  code: string;
+  destination: string;
+  window_start_sec: number;
+  window_end_sec: number;
+  is_new: boolean;
+  package_count: number;
+}
+
+export interface ScheduleDemoStop {
+  stop_type: 'PICKUP' | 'DELIVERY';
+  order_id: string;
+  location_name: string;
+  at_sec: number;
+  finished_sec: number;
+  package_count: number;
+}
+
+export interface ScheduleDemoShift {
+  id: string;
+  driver_id: string;
+  start_sec: number;
+  end_sec: number;
+  total_driving_sec?: number;
+  stops?: ScheduleDemoStop[];
+  deliveries: { order_id: string; at_sec: number; finished_sec: number; package_count: number }[];
+  locked: boolean;
+  onboard_count: number;
+}
+
+export interface ScheduleDemoPlan {
+  shifts: ScheduleDemoShift[];
+}
+
+export interface ScheduleDemoResult {
+  day: number;
+  snapshot_id: string;
+  dataset_name: string;
+  package_count: number;
+  replan_candidate_count: number;
+  drivers: { id: string; name: string }[];
+  orders: ScheduleDemoOrder[];
+  catalog: ScheduleDemoOrder[];
+  plan: ScheduleDemoPlan;
+  completed_order_ids: string[];
+}
+
+export interface ScheduleDemoStep {
+  day: number;
+  previousSnapshotId: string;
+  addedOrderIds: string[];
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+const nonempty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+const seconds = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+export interface ScheduleDemoInput {
+  dataset_name: string;
+  order_count: number;
+  package_count: number;
+  search_budget_sec: number;
+}
+
+const JOB_STATUSES = ['RUNNING', 'SUCCEEDED', 'CANCEL_REQUESTED', 'CANCELLED', 'TIMEOUT', 'NO_COMPLETE_PLAN', 'FAILED'] as const;
+
+export interface ScheduleDemoJob {
+  id: string;
+  status: typeof JOB_STATUSES[number];
+  candidates: { number: number; trip_count: number; driver_count: number; orders_day_one: number; cost_vnd: number }[];
+}
+
+export function parseScheduleDemoInput(value: unknown): ScheduleDemoInput {
+  if (!isRecord(value) || !nonempty(value.dataset_name) || !seconds(value.order_count) ||
+      !seconds(value.package_count) || !seconds(value.search_budget_sec)) throw new Error('Thiếu dữ liệu tệp demo.');
+  return { dataset_name: value.dataset_name, order_count: value.order_count,
+    package_count: value.package_count, search_budget_sec: value.search_budget_sec };
+}
+
+export function parseScheduleDemoJob(value: unknown): ScheduleDemoJob {
+  if (!isRecord(value) || !nonempty(value.id) || !Array.isArray(value.candidates)) throw new Error('Lượt tối ưu không hợp lệ.');
+  const status = JOB_STATUSES.find(item => item === value.status);
+  const candidates = (value.candidates as unknown[]).map(item => {
+    if (!isRecord(item) || !seconds(item.number) || !seconds(item.trip_count) || !seconds(item.driver_count) ||
+        !seconds(item.orders_day_one) || !seconds(item.cost_vnd)) throw new Error('Phương án demo không hợp lệ.');
+    return { number: item.number, trip_count: item.trip_count, driver_count: item.driver_count,
+      orders_day_one: item.orders_day_one, cost_vnd: item.cost_vnd };
+  });
+  if (!status || (status === 'SUCCEEDED' && !candidates.length)) throw new Error('Lượt tối ưu không hợp lệ.');
+  return { id: value.id, status, candidates };
+}
+const isDriver = (item: unknown): item is ScheduleDemoResult['drivers'][number] =>
+  isRecord(item) && nonempty(item.id) && nonempty(item.name);
+const isOrder = (item: unknown): item is ScheduleDemoOrder =>
+  isRecord(item) && nonempty(item.id) && nonempty(item.code) && nonempty(item.destination) && seconds(item.package_count) &&
+  seconds(item.window_start_sec) && seconds(item.window_end_sec) && item.window_start_sec <= item.window_end_sec &&
+  typeof item.is_new === 'boolean';
+
+export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
+  if (!isRecord(value) || !seconds(value.day) || value.day < 1 || value.day > 5 ||
+      !nonempty(value.snapshot_id) ||
+      !nonempty(value.dataset_name) || !seconds(value.package_count) ||
+      !seconds(value.replan_candidate_count) || !Array.isArray(value.drivers) ||
+      !Array.isArray(value.catalog) || !Array.isArray(value.orders) || !Array.isArray(value.completed_order_ids)) {
+    throw new Error('Dữ liệu lịch demo không hợp lệ.');
+  }
+  const drivers = value.drivers as unknown[];
+  const orders = value.orders as unknown[];
+  const catalog = value.catalog as unknown[];
+  if (!drivers.length || !drivers.every(isDriver) || !orders.length || !orders.every(isOrder) || !catalog.every(isOrder)) {
+    throw new Error('Dữ liệu đơn hoặc tài xế mẫu không hợp lệ.');
+  }
+  const driverIds = new Set(drivers.map(item => item.id));
+  const orderIds = new Set(orders.map(item => item.id));
+  if (drivers.length !== driverIds.size || orders.length !== orderIds.size || catalog.length !== new Set(catalog.map(item => item.id)).size ||
+      !value.completed_order_ids.every(id => orderIds.has(id))) throw new Error('Danh sách đơn hoặc tài xế mẫu bị trùng.');
+
+  const orderMap = new Map(orders.map(item => [item.id, item]));
+
+  function readPlan(plan: unknown): plan is ScheduleDemoPlan {
+    if (!isRecord(plan) || !Array.isArray(plan.shifts)) return false;
+    const listed = new Set<string>();
+    return (plan.shifts as unknown[]).every(shift => {
+      if (!isRecord(shift) || !nonempty(shift.id) || !nonempty(shift.driver_id) || !driverIds.has(shift.driver_id) ||
+          typeof shift.locked !== 'boolean' || !seconds(shift.onboard_count) || listed.has(shift.id) ||
+          !seconds(shift.start_sec) || !seconds(shift.end_sec) || !Array.isArray(shift.deliveries)) return false;
+      if (shift.total_driving_sec !== undefined && !seconds(shift.total_driving_sec)) return false;
+      listed.add(shift.id);
+      const start = shift.start_sec;
+      const end = shift.end_sec;
+      if (end <= start) return false;
+      const deliveriesValid = (shift.deliveries as unknown[]).every(delivery => {
+        if (!isRecord(delivery) || !nonempty(delivery.order_id) || !orderIds.has(delivery.order_id) ||
+            !seconds(delivery.at_sec) || !seconds(delivery.finished_sec) || !seconds(delivery.package_count) ||
+            delivery.at_sec < start || delivery.finished_sec < delivery.at_sec || delivery.finished_sec > end) return false;
+        return true;
+      });
+      if (!deliveriesValid) return false;
+      if (shift.stops !== undefined) {
+        if (!Array.isArray(shift.stops)) return false;
+        const stopsValid = (shift.stops as unknown[]).every(stop => {
+          if (!isRecord(stop) || (stop.stop_type !== 'PICKUP' && stop.stop_type !== 'DELIVERY') ||
+              !nonempty(stop.order_id) || !orderIds.has(stop.order_id) || !nonempty(stop.location_name) ||
+              !seconds(stop.at_sec) || !seconds(stop.finished_sec) || !seconds(stop.package_count) ||
+              stop.at_sec < start || stop.finished_sec < stop.at_sec || stop.finished_sec > end) return false;
+          return true;
+        });
+        if (!stopsValid) return false;
+      }
+      return true;
+    });
+  }
+  if (!readPlan(value.plan)) {
+    throw new Error('Phương án demo thiếu lịch giao hợp lệ.');
+  }
+  const normalizedShifts: ScheduleDemoShift[] = value.plan.shifts.map(shift => ({
+    ...shift,
+    total_driving_sec: shift.total_driving_sec ?? 0,
+    stops: shift.stops ?? shift.deliveries.map(delivery => ({
+      stop_type: 'DELIVERY' as const,
+      order_id: delivery.order_id,
+      location_name: orderMap.get(delivery.order_id)?.destination ?? delivery.order_id,
+      at_sec: delivery.at_sec,
+      finished_sec: delivery.finished_sec,
+      package_count: delivery.package_count,
+    })),
+  }));
+  return { day: value.day, snapshot_id: value.snapshot_id,
+    dataset_name: value.dataset_name, package_count: value.package_count,
+    replan_candidate_count: value.replan_candidate_count, drivers, orders, catalog,
+    plan: { shifts: normalizedShifts },
+    completed_order_ids: value.completed_order_ids };
+}

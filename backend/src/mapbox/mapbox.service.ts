@@ -97,6 +97,8 @@ type RedisMatrixClient = {
 
 @Injectable()
 export class MapboxService {
+  get routingSource(): { provider: 'MAPBOX'; profile: string } { return { provider: 'MAPBOX', profile: 'mapbox/driving' }; }
+
   private readonly logger = new Logger(MapboxService.name);
   private readonly accessToken = process.env.MAPBOX_ACCESS_TOKEN || '';
   private readonly baseUrl = 'https://api.mapbox.com';

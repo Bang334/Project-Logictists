@@ -20,6 +20,9 @@ export interface BenchmarkBreakdownPlanColumn {
   planningSpanDays: number;
   costBreakdown?: CandidateCostBreakdownUI;
   routeSubtotalVnd: number;
+  nonFixedRouteSubtotalVnd: number;
+  calendarSalaryVnd: number;
+  activeFixedSalaryVnd: number;
   idleSalaryVnd: number;
   operationalPenaltyVnd: number;
   effectiveCostVnd: number;
@@ -200,6 +203,19 @@ export function buildBenchmarkBreakdownModel({
               candidateResult?.benchmarks?.or_tools?.driver_idle_salary_allocation_vnd ??
               (isDisplayedActive ? or_tools.driver_idle_salary_allocation_vnd ?? 0 : 0))
             : 0;
+          const calendarSalaryVnd = candidateHasCompanyObjective
+            ? (effectivePlanningObjective?.driver_calendar_salary_vnd ??
+              candidate.driverCalendarSalaryVnd ??
+              candidateResult?.benchmarks?.or_tools?.driver_calendar_salary_vnd ??
+              (isDisplayedActive ? or_tools.driver_calendar_salary_vnd ?? 0 : 0))
+            : 0;
+          const activeFixedSalaryVnd = candidateHasCompanyObjective
+            ? Math.max(0, calendarSalaryVnd - idleSalaryVnd)
+            : 0;
+          const nonFixedRouteSubtotalVnd = Math.max(
+            0,
+            routeSubtotalVnd - activeFixedSalaryVnd,
+          );
 
           const operationalPenaltyVnd = candidateHasCompanyObjective
             ? (effectivePlanningObjective?.operational_late_penalty_vnd ??
@@ -239,6 +255,9 @@ export function buildBenchmarkBreakdownModel({
             planningSpanDays: spanDays,
             costBreakdown,
             routeSubtotalVnd,
+            nonFixedRouteSubtotalVnd,
+            calendarSalaryVnd,
+            activeFixedSalaryVnd,
             idleSalaryVnd,
             operationalPenaltyVnd,
             effectiveCostVnd,
@@ -258,6 +277,37 @@ export function buildBenchmarkBreakdownModel({
             planningSpanDays: orToolsSpanDays,
             costBreakdown: extractCostBreakdownFromMetric(or_tools),
             routeSubtotalVnd: or_tools.total_cost_vnd,
+            nonFixedRouteSubtotalVnd: Math.max(
+              0,
+              or_tools.total_cost_vnd -
+                (activeHasCompanyObjective
+                  ? Math.max(
+                      0,
+                      (planningObjective?.driver_calendar_salary_vnd ??
+                        or_tools.driver_calendar_salary_vnd ??
+                        0) -
+                        (planningObjective?.driver_idle_salary_allocation_vnd ??
+                          or_tools.driver_idle_salary_allocation_vnd ??
+                          0),
+                    )
+                  : 0),
+            ),
+            calendarSalaryVnd: activeHasCompanyObjective
+              ? (planningObjective?.driver_calendar_salary_vnd ??
+                or_tools.driver_calendar_salary_vnd ??
+                0)
+              : 0,
+            activeFixedSalaryVnd: activeHasCompanyObjective
+              ? Math.max(
+                  0,
+                  (planningObjective?.driver_calendar_salary_vnd ??
+                    or_tools.driver_calendar_salary_vnd ??
+                    0) -
+                    (planningObjective?.driver_idle_salary_allocation_vnd ??
+                      or_tools.driver_idle_salary_allocation_vnd ??
+                      0),
+                )
+              : 0,
             idleSalaryVnd: activeHasCompanyObjective
               ? (planningObjective?.driver_idle_salary_allocation_vnd ??
                 or_tools.driver_idle_salary_allocation_vnd ??
@@ -299,6 +349,29 @@ export function buildBenchmarkBreakdownModel({
       ? extractCostBreakdownFromMetric(direct_dedicated)
       : undefined,
     routeSubtotalVnd: direct_dedicated.total_cost_vnd,
+    nonFixedRouteSubtotalVnd: Math.max(
+      0,
+      direct_dedicated.total_cost_vnd -
+        (hasCompanyObjective && directHasCompanyObjective
+          ? Math.max(
+              0,
+              (direct_dedicated.driver_calendar_salary_vnd ?? 0) -
+                (direct_dedicated.driver_idle_salary_allocation_vnd ?? 0),
+            )
+          : 0),
+    ),
+    calendarSalaryVnd:
+      hasCompanyObjective && directHasCompanyObjective
+        ? (direct_dedicated.driver_calendar_salary_vnd ?? 0)
+        : 0,
+    activeFixedSalaryVnd:
+      hasCompanyObjective && directHasCompanyObjective
+        ? Math.max(
+            0,
+            (direct_dedicated.driver_calendar_salary_vnd ?? 0) -
+              (direct_dedicated.driver_idle_salary_allocation_vnd ?? 0),
+          )
+        : 0,
     idleSalaryVnd:
       hasCompanyObjective && directHasCompanyObjective
         ? (direct_dedicated.driver_idle_salary_allocation_vnd ?? 0)

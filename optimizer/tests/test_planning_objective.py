@@ -8,11 +8,16 @@ from app.models import (
     LocationPoint,
     OptimizedRoute,
     OrderPair,
+    PlanningObjectiveBreakdown,
     RouteCostBreakdown,
     ScheduledStop,
     SpatialValidationResult,
 )
-from app.planning_objective import apply_planning_objective
+from app.planning_objective import (
+    apply_planning_objective,
+    plan_lexicographic_key,
+    plan_objective_first_key,
+)
 
 
 def _route_cost(active_salary_vnd: int, total_cost_vnd: int) -> RouteCostBreakdown:
@@ -172,3 +177,114 @@ def test_planning_objective_counts_idle_salary_and_operational_lateness():
         + expected_late_penalty
     )
     assert plan.planning_objective == objective
+
+
+def test_plan_ranking_prefers_lower_cost_before_fewer_routes_even_on_single_day():
+    def _plan(score: int, cost: int, routes: int, extra_trips: int = 0) -> FleetOptimizationResponse:
+        return FleetOptimizationResponse(
+            job_id="rank-test",
+            status="SUCCESS",
+            routes=[],
+            total_cost_vnd=cost,
+            planning_objective=PlanningObjectiveBreakdown(
+                planning_span_days=1,
+                operating_cost_vnd=cost,
+                driver_active_salary_allocation_vnd=0,
+                driver_calendar_salary_vnd=0,
+                driver_idle_salary_allocation_vnd=0,
+                operational_late_penalty_vnd=0,
+                selection_score_vnd=score,
+                extra_order_trips=extra_trips,
+                split_order_count=extra_trips,
+                active_route_count=routes,
+                physical_vehicle_count=routes,
+            ),
+        )
+
+    cheaper_two_routes = _plan(score=400_000, cost=400_000, routes=2)
+    costlier_one_route = _plan(score=500_000, cost=500_000, routes=1)
+    split_even_cheaper = _plan(score=300_000, cost=300_000, routes=2, extra_trips=1)
+
+    for key_fn in (plan_lexicographic_key, plan_objective_first_key):
+        assert key_fn(cheaper_two_routes) < key_fn(costlier_one_route)
+        assert key_fn(costlier_one_route) < key_fn(split_even_cheaper)
+
+
+def test_calendar_salary_stays_fixed_when_active_salary_exceeds_payroll():
+    depot = LocationPoint(id="depot", name="Kho", latitude=16.0, longitude=108.0)
+    vehicle = FleetVehicle(
+        id="vehicle::day:0",
+        source_vehicle_id="vehicle",
+        service_day_index=0,
+        plate_number="43C-001",
+        length_cm=500,
+        width_cm=200,
+        height_cm=200,
+        payload_limit_kg=3000,
+        depot=depot,
+        available_start_sec=8 * 3600,
+        available_end_sec=17 * 3600,
+        fuel_consumption_liters_per_100_km=12,
+        fixed_operating_cost_vnd=50_000,
+    )
+    driver = DriverOption(
+        id="driver-a::day:0",
+        source_driver_id="driver-a",
+        service_day_index=0,
+        full_name="driver-a",
+        fixed_salary_monthly_vnd=10_000_000,
+        trip_base_pay_vnd=100_000,
+        per_km_pay_vnd=1000,
+    )
+    order = OrderPair(
+        id="order",
+        source_order_id="source-order",
+        order_number="ORD-1",
+        pickup_location=LocationPoint(id="pickup", name="P", latitude=16.1, longitude=108.1),
+        delivery_location=LocationPoint(id="delivery", name="D", latitude=16.2, longitude=108.2),
+        items=[CargoItem(id="item", order_id="order", length_cm=50, width_cm=50, height_cm=50, weight_kg=100)],
+        ordered_at_sec=0,
+    )
+    stops = [
+        ScheduledStop(sequence=1, location_id="pickup", location_name="P", latitude=16.1, longitude=108.1, stop_type="PICKUP", order_id="source-order", allocation_id="order", arrival_time_sec=9 * 3600, departure_time_sec=9 * 3600),
+        ScheduledStop(sequence=2, location_id="delivery", location_name="D", latitude=16.2, longitude=108.2, stop_type="DELIVERY", order_id="source-order", allocation_id="order", arrival_time_sec=10 * 3600, departure_time_sec=10 * 3600),
+    ]
+    request = FleetOptimizationRequest(
+        job_id="obj-excess",
+        vehicles=[vehicle],
+        drivers=[driver],
+        orders=[order],
+        policy=CostPolicy(fuel_price_per_liter_vnd=24_000, monthly_working_minutes=12_480, late_delivery_penalty_mode="FIXED_PER_DAY", late_delivery_penalty_value=0),
+        distance_matrix_meters=[[0, 10_000, 20_000], [10_000, 0, 10_000], [20_000, 10_000, 0]],
+        duration_matrix_seconds=[[0, 1800, 3600], [1800, 0, 1800], [3600, 1800, 0]],
+    )
+    # 1-day calendar salary = round(10_000_000 * 540 / 12_480) = 432_692
+    expected_calendar = round(10_000_000 * 540 / 12_480)
+    plan = FleetOptimizationResponse(
+        job_id="obj-excess",
+        status="SUCCESS",
+        routes=[
+            OptimizedRoute(
+                vehicle_id="vehicle::day:0",
+                plate_number="43C-001",
+                vehicle_length_cm=500,
+                vehicle_width_cm=200,
+                service_day_index=0,
+                driver_id="driver-a::day:0",
+                depot=depot,
+                stops=stops,
+                total_distance_km=40.0,
+                total_duration_minutes=60.0,
+                start_time_sec=8 * 3600,
+                end_time_sec=10 * 3600,
+                cost=_route_cost(active_salary_vnd=800_000, total_cost_vnd=1_050_000),
+                spatial_validation=SpatialValidationResult(is_valid=True),
+            )
+        ],
+        total_cost_vnd=1_050_000,
+    )
+    objective = apply_planning_objective(request, plan)
+    assert objective.driver_calendar_salary_vnd == expected_calendar
+    assert objective.driver_idle_salary_allocation_vnd == 0
+    assert objective.selection_score_vnd == 1_050_000
+

@@ -53,48 +53,51 @@ describe('LoginPage', () => {
     });
   }, 10_000);
 
-  it('fills form fields when clicking fill button on demo account', async () => {
+  it('logs in immediately when clicking each of the 3 quick login buttons', async () => {
+    const cases = [
+      { buttonName: /Quản trị/i, user: 'admin', pass: 'admin123' },
+      { buttonName: /Điều phối HN/i, user: 'dispatcher_hn', pass: 'dispatcher123' },
+      { buttonName: /Điều phối HCM/i, user: 'dispatcher_sgn', pass: 'dispatcher123' },
+    ];
+
+    for (const c of cases) {
+      cleanup();
+      authMocks.login.mockReset();
+      render(
+        <AntdApp>
+          <LoginPage />
+        </AntdApp>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Đăng nhập nhanh/ }));
+      fireEvent.click(screen.getByRole('button', { name: c.buttonName }));
+
+      await waitFor(() => {
+        expect(authMocks.login).toHaveBeenCalledWith(c.user, c.pass);
+      });
+    }
+  }, 15_000);
+
+  it('keeps branch accounts inside the collapsed quick-login list', () => {
     render(
       <AntdApp>
         <LoginPage />
       </AntdApp>,
     );
 
-    const fillButtons = screen.getAllByRole('button', { name: 'Điền' });
-    expect(fillButtons.length).toBeGreaterThan(0);
-    fireEvent.click(fillButtons[0]);
+    expect(screen.getByRole('heading', { name: 'TMS Logistics' })).toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: /Đăng nhập nhanh/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: /Điều phối HN/ })).toBeNull();
 
-    expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('admin');
-    expect(screen.getByLabelText('Mật khẩu')).toHaveValue('admin123');
-  }, 10_000);
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    for (const code of ['HQ-ALL', 'HUB-HAN', 'HUB-SGN']) {
+      expect(screen.getByText(code)).toBeVisible();
+    }
 
-  it('submits login immediately when clicking quick login button on demo account', async () => {
-    render(
-      <AntdApp>
-        <LoginPage />
-      </AntdApp>,
-    );
-
-    const quickLoginButtons = screen.getAllByRole('button', { name: 'Đăng nhập nhanh' });
-    expect(quickLoginButtons.length).toBeGreaterThan(0);
-    fireEvent.click(quickLoginButtons[0]);
-
-    await waitFor(() => {
-      expect(authMocks.login).toHaveBeenCalledWith('admin', 'admin123');
-    });
-  }, 10_000);
-
-  it('renders logistics control tower overview and hub badges', () => {
-    render(
-      <AntdApp>
-        <LoginPage />
-      </AntdApp>,
-    );
-
-    expect(screen.getByLabelText('Giới thiệu hệ thống điều hành vận tải TMS')).toBeInTheDocument();
-    expect(screen.getByText('Trục điều vận liên chi nhánh')).toBeInTheDocument();
-    expect(screen.getByText('HQ-ALL')).toBeInTheDocument();
-    expect(screen.getAllByText('HUB-HAN').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('HUB-SGN').length).toBeGreaterThan(0);
+    fireEvent.click(toggle);
+    expect(screen.getByText('HUB-SGN')).not.toBeVisible();
+    expect(authMocks.login).not.toHaveBeenCalled();
   });
 });

@@ -66,9 +66,11 @@ def test_production_hybrid_uses_confirmed_objective_on_small_preserved_case() ->
     assert result.served == result.orders
     # User decision 2026-11-01: production selection score is the objective;
     # preserve the historical operating-cost ceiling as a visible tradeoff.
+    # Travel grace extension (dist_km / avg_daily_distance * 86400) lowers
+    # operational lateness in selection_score_vnd from 1_198_453 to 1_178_720.
     assert result.reference_cost_vnd == 535_486
     assert result.cost_vnd == 543_480
-    assert result.selection_score_vnd == 1_198_453
+    assert result.selection_score_vnd == 1_178_720
     assert result.cost_ratio > 1
 
 

@@ -1,8 +1,10 @@
+import type { LoadRestrictionZone, CreateLoadRestrictionZonePayload, UpdateLoadRestrictionZonePayload } from '../types';
+import { BranchInput, parseBranchPage, parseManagedBranch } from '../types/branches';
 import { OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../types/orders';
 import { CustomerInput, CustomerQuery, parseCustomer, parseChoice, parsePage, parseCustomerOrder } from '../types/customers';
 import axios, { CanceledError, InternalAxiosRequestConfig } from 'axios';
-import { AccountQuery, CreateAccount, parseAccount, parseAccountDetail, parseAccountList, parseAvailableDrivers } from '../types/accounts';
-import { BranchInput, parseBranchPage, parseManagedBranch } from '../types/branches';
+import { AccountQuery, CreateAccount, parseAccountDetail, parseAvailableDrivers, parseAccount, parseAccountList } from '../types/accounts';
+import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, type ScheduleDemoStep } from '../types/scheduleDemo';
 import {
   EffectiveSettings,
   ResetBranchOverridesPayload,
@@ -230,6 +232,20 @@ export const tripsApi = {
   getDemoCasePayload: (caseId: string) => apiClient.get<any>(`/trips/demo/cases/${caseId}`),
   runDemoOptimization: (data: RunDemoOptimizationPayloadUI) =>
     apiClient.post<DemoOptimizationResponseUI>('/trips/demo/run', data),
+  getDriverScheduleDemo: async (signal?: AbortSignal) =>
+    parseScheduleDemoInput((await apiClient.get<unknown>('/trips/demo/driver-schedule', { signal })).data),
+  startDriverScheduleDemo: async (requestId: string) =>
+    parseScheduleDemoJob((await apiClient.post<unknown>('/trips/demo/driver-schedule/jobs', { requestId })).data),
+  getDriverScheduleDemoJob: async (jobId: string, signal?: AbortSignal) =>
+    parseScheduleDemoJob((await apiClient.get<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}`, { signal })).data),
+  cancelDriverScheduleDemo: async (jobId: string) =>
+    parseScheduleDemoJob((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/cancel`)).data),
+  applyDriverScheduleDemo: async (jobId: string, candidateNumber: number) =>
+    parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/apply`, { candidateNumber })).data),
+  replanDriverScheduleDemo: async (step: ScheduleDemoStep) =>
+    parseScheduleDemo((await apiClient.post<unknown>('/trips/demo/driver-schedule/replan', step)).data),
+  applyDriverScheduleDemoDay: async (snapshotId: string) =>
+    parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/snapshots/${snapshotId}/apply`)).data),
 };
 
 export const locationsApi = {
@@ -316,4 +332,17 @@ export const settingsApi = {
     }),
   getAuditLogs: (params?: { branchId?: string; page?: number; pageSize?: number }) =>
     apiClient.get<SettingAuditLogsResponse>('/settings/audit-logs', { params }),
+};
+
+export const zonesApi = {
+  list: (branchId?: string) =>
+    apiClient.get<LoadRestrictionZone[]>('/zones', {
+      params: branchId ? { branchId } : undefined,
+    }),
+  create: (data: CreateLoadRestrictionZonePayload) =>
+    apiClient.post<LoadRestrictionZone>('/zones', data),
+  update: (id: string, data: UpdateLoadRestrictionZonePayload) =>
+    apiClient.patch<LoadRestrictionZone>(`/zones/${id}`, data),
+  remove: (id: string) =>
+    apiClient.delete<{ deleted: boolean; id: string }>(`/zones/${id}`),
 };

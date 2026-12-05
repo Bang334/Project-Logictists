@@ -47,12 +47,13 @@ export function OptimizationJobProgressCard({ job }: Props) {
   }, [job.completedAt, job.createdAt, job.startedAt, now]);
 
   if (!isActive) {
+    const missingResult = job.status === 'SUCCEEDED' && !job.result;
     return (
       <Alert
-        type={['FAILED', 'TIMEOUT', 'CANCELLED'].includes(job.status) ? 'error' : 'info'}
+        type={missingResult ? 'warning' : ['FAILED', 'TIMEOUT', 'CANCELLED'].includes(job.status) ? 'error' : 'info'}
         showIcon
-        message={`Job tối ưu: ${job.status}`}
-        description={job.error?.message}
+        message={missingResult ? 'Không tải được phương án tối ưu đã lưu' : `Job tối ưu: ${job.status}`}
+        description={job.error?.message ?? (missingResult ? 'Hãy tải lại trang hoặc chạy tối ưu mới.' : undefined)}
         style={{ marginBottom: 16 }}
       />
     );

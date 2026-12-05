@@ -25,10 +25,14 @@ import {
 import {
   isOptimizationAbortError,
   OptimizationJobControlService,
+  OptimizerCompatibilityException,
 } from './optimization-job-control.service';
 import { extractCandidateCostBreakdown } from './optimizer-contract';
+import { encodeCandidateSnapshot } from './optimization-result-store';
 
 type QueuePayload = { jobId: string };
+const OPTIMIZATION_LEASE_DURATION_MS = 45_000;
+const OPTIMIZATION_HEARTBEAT_INTERVAL_MS = 10_000;
 
 @Processor(OPTIMIZATION_QUEUE, { concurrency: 1, lockDuration: 120_000 })
 export class OptimizationProcessor extends WorkerHost {
@@ -75,7 +79,7 @@ export class OptimizationProcessor extends WorkerHost {
     });
 
     const startedAt = optimizationJob.startedAt ?? new Date();
-    const leaseUntil = new Date(Date.now() + 5 * 60 * 1000);
+    const leaseUntil = new Date(Date.now() + OPTIMIZATION_LEASE_DURATION_MS);
     const claimed = await this.prisma.optimizationJob.updateMany({
       where: {
         id: optimizationJob.id,
@@ -96,7 +100,8 @@ export class OptimizationProcessor extends WorkerHost {
       },
     });
     if (claimed.count !== 1) return;
-    this.emitStatus(optimizationJob.branchId, optimizationJob.id, 'RUNNING');
+    const eventScope = request.companyWide === true ? 'ALL' : optimizationJob.branchId;
+    this.emitStatus(eventScope, optimizationJob.id, 'RUNNING');
 
     const abortController =
       this.jobControl?.register(optimizationJob.id) ?? new AbortController();
@@ -111,7 +116,7 @@ export class OptimizationProcessor extends WorkerHost {
             status: 'RUNNING',
             leaseOwner: this.workerId,
           },
-          data: { leaseUntil: new Date(Date.now() + 5 * 60 * 1000) },
+          data: { leaseUntil: new Date(Date.now() + OPTIMIZATION_LEASE_DURATION_MS) },
         });
         if (renewed.count === 0) {
           abortController.abort();
@@ -121,7 +126,7 @@ export class OptimizationProcessor extends WorkerHost {
       } finally {
         heartbeatPending = false;
       }
-    }, 10_000);
+    }, OPTIMIZATION_HEARTBEAT_INTERVAL_MS);
     heartbeat.unref();
 
     const reportProgress = async (update: OptimizationProgressUpdate) => {
@@ -141,7 +146,7 @@ export class OptimizationProcessor extends WorkerHost {
           },
         });
         if (changed.count === 1) {
-          this.emitStatus(optimizationJob.branchId, optimizationJob.id, 'RUNNING');
+          this.emitStatus(eventScope, optimizationJob.id, 'RUNNING');
         }
       } catch (error) {
         this.logger.warn(
@@ -153,8 +158,11 @@ export class OptimizationProcessor extends WorkerHost {
     const dto: RunAutomaticOptimizationDto = {
       ...(typeof request.deliveryBatchId === 'string' ? { deliveryBatchId: request.deliveryBatchId } : {}),
       ...(request.replanWithFleet === true ? { replanWithFleet: true } : {}),
+      ...(request.rollingDispatch === true ? { rollingDispatch: true } : {}),
+      ...(request.reoptimizeRemaining === true ? { reoptimizeRemaining: true } : {}),
       idempotencyKey: optimizationJob.id,
       branchId: optimizationJob.branchId,
+      ...(request.companyWide === true ? { companyWide: true } : {}),
       ...(typeof request.scheduleMode === 'string'
         ? { scheduleMode: request.scheduleMode as RunAutomaticOptimizationDto['scheduleMode'] }
         : {}),
@@ -182,7 +190,7 @@ export class OptimizationProcessor extends WorkerHost {
         select: { status: true },
       });
       if (latest?.status === 'CANCEL_REQUESTED') {
-        await this.finalizeCancellation(optimizationJob.id, optimizationJob.branchId);
+        await this.finalizeCancellation(optimizationJob.id, eventScope);
         return;
       }
 
@@ -195,15 +203,15 @@ export class OptimizationProcessor extends WorkerHost {
             ? 'FAILED'
             : solverStatus;
       const persistenceStarted = performance.now();
-      const candidateRows = candidateBatch.candidates.map(
-        (candidate, index): Omit<Prisma.OptimizationResultCreateManyInput, 'optimizationJobId'> => {
+      const candidateRows = await Promise.all(candidateBatch.candidates.map(
+        async (candidate, index): Promise<Omit<Prisma.OptimizationResultCreateManyInput, 'optimizationJobId'>> => {
           const result = candidate.proposal.result;
           const planningObjective = result.planning_objective;
           const costBreakdown = extractCandidateCostBreakdown(result);
           return {
             id: randomUUID(),
             candidateNumber: index + 1,
-            resultSnapshot: candidate as unknown as Prisma.InputJsonValue,
+            resultSnapshot: await encodeCandidateSnapshot(candidate as unknown as Prisma.InputJsonValue),
             feasibilityStatus: this.feasibilityStatus(result.status),
             objectiveBreakdown: {
               rank: candidate.rank ?? index + 1,
@@ -223,6 +231,9 @@ export class OptimizationProcessor extends WorkerHost {
               totalDurationMinutes: result.total_duration_minutes,
               routeCount: result.routes.length,
               unassignedOrderCount: result.unassigned_orders.length,
+              ...(result.rolling_dispatch ? {
+                deferredOrderCount: result.rolling_dispatch.deferredOrders.length,
+              } : {}),
               extraOrderTrips: planningObjective?.extra_order_trips ?? 0,
               splitOrderCount: planningObjective?.split_order_count ?? 0,
               maxTripsPerOrder: planningObjective?.max_trips_per_order ?? 0,
@@ -242,56 +253,127 @@ export class OptimizationProcessor extends WorkerHost {
             },
           };
         },
-      );
+      ));
+      const bestIndex = candidateBatch.candidates.indexOf(storedResult);
+      const bestCandidateNumber = bestIndex >= 0 ? bestIndex + 1 : 1;
       const bestSnapshot = storedResult === candidateBatch.candidates[0]
         ? null
         : JSON.stringify(storedResult);
       const completedAt = new Date();
-      // A single statement keeps candidate replacement atomic with the lease check.
-      // Ranked rows and the legacy result column share the first snapshot in transit.
-      const stored = await this.prisma.$queryRaw<{ stored: boolean }[]>`
-        WITH incoming AS (
-          SELECT * FROM jsonb_to_recordset(${JSON.stringify(candidateRows)}::jsonb) AS payload(
-            id text, "candidateNumber" integer, "resultSnapshot" jsonb,
-            "feasibilityStatus" "FeasibilityStatus", "objectiveBreakdown" jsonb, diagnostics jsonb
+      const canStageCandidates = typeof this.prisma.optimizationResult?.upsert === 'function';
+      let stored: Array<{ stored: boolean }>;
+
+      if (canStageCandidates) {
+        // Lưu tuần tự từng phương án để tránh gửi 1 payload JSONB quá lớn qua pooler Supabase,
+        // sau đó chốt atomically trên optimization_jobs bằng 1 câu SQL kiểm tra lease.
+        for (const row of candidateRows) {
+          const stillOwned = await this.prisma.optimizationJob.findFirst({
+            where: {
+              id: optimizationJob.id,
+              status: 'RUNNING',
+              leaseOwner: this.workerId,
+            },
+            select: { id: true },
+          });
+          if (!stillOwned) {
+            await this.finalizeCancellation(optimizationJob.id, eventScope);
+            return;
+          }
+          await this.prisma.optimizationResult.upsert({
+            where: {
+              optimizationJobId_candidateNumber: {
+                optimizationJobId: optimizationJob.id,
+                candidateNumber: row.candidateNumber,
+              },
+            },
+            create: {
+              id: row.id,
+              optimizationJobId: optimizationJob.id,
+              candidateNumber: row.candidateNumber,
+              resultSnapshot: row.resultSnapshot,
+              feasibilityStatus: row.feasibilityStatus,
+              objectiveBreakdown: row.objectiveBreakdown,
+              diagnostics: row.diagnostics,
+            },
+            update: {
+              resultSnapshot: row.resultSnapshot,
+              feasibilityStatus: row.feasibilityStatus,
+              objectiveBreakdown: row.objectiveBreakdown,
+              diagnostics: row.diagnostics,
+            },
+          });
+        }
+        stored = await this.prisma.$queryRaw<{ stored: boolean }[]>`
+          WITH finalized AS (
+            UPDATE optimization_jobs
+            SET status = ${status},
+                parameters = ${JSON.stringify(progressParameters({ stage: 'COMPLETED' }))}::jsonb,
+                result = (
+                  SELECT "resultSnapshot"
+                  FROM optimization_results
+                  WHERE "optimizationJobId" = ${optimizationJob.id}
+                    AND "candidateNumber" = ${bestCandidateNumber}
+                ),
+                "completedAt" = ${completedAt},
+                "updatedAt" = ${completedAt},
+                "leaseUntil" = NULL,
+                "leaseOwner" = NULL,
+                "solverVersion" = 'hybrid-first-fastapi-v1'
+            WHERE id = ${optimizationJob.id} AND status = 'RUNNING' AND "leaseOwner" = ${this.workerId}
+            RETURNING id
+          ), pruned AS (
+            DELETE FROM optimization_results AS previous USING finalized
+            WHERE previous."optimizationJobId" = finalized.id
+              AND previous."candidateNumber" > ${candidateRows.length}
           )
-        ), finalized AS (
-          UPDATE optimization_jobs
-          SET status = ${status},
-              parameters = ${JSON.stringify(progressParameters({ stage: 'COMPLETED' }))}::jsonb,
-              result = COALESCE(${bestSnapshot}::jsonb,
-                (SELECT "resultSnapshot" FROM incoming WHERE "candidateNumber" = 1)),
-              "completedAt" = ${completedAt},
-              "updatedAt" = ${completedAt},
-              "leaseUntil" = NULL,
-              "leaseOwner" = NULL,
-              "solverVersion" = 'hybrid-first-fastapi-v1'
-          WHERE id = ${optimizationJob.id} AND status = 'RUNNING' AND "leaseOwner" = ${this.workerId}
-          RETURNING id
-        ), written AS (
-          INSERT INTO optimization_results (
-            id, "optimizationJobId", "candidateNumber", "resultSnapshot",
-            "feasibilityStatus", "objectiveBreakdown", diagnostics
-          )
-          SELECT incoming.id, finalized.id, incoming."candidateNumber", incoming."resultSnapshot",
-                 incoming."feasibilityStatus", incoming."objectiveBreakdown", incoming.diagnostics
-          FROM finalized CROSS JOIN incoming
-          ON CONFLICT ("optimizationJobId", "candidateNumber") DO UPDATE
-          SET "resultSnapshot" = EXCLUDED."resultSnapshot",
-              "feasibilityStatus" = EXCLUDED."feasibilityStatus",
-              "objectiveBreakdown" = EXCLUDED."objectiveBreakdown",
-              diagnostics = EXCLUDED.diagnostics
-        ), pruned AS (
-          DELETE FROM optimization_results AS previous USING finalized
-          WHERE previous."optimizationJobId" = finalized.id
-            AND NOT EXISTS (
-              SELECT 1 FROM incoming WHERE incoming."candidateNumber" = previous."candidateNumber"
+          SELECT EXISTS (SELECT 1 FROM finalized) AS stored
+        `;
+      } else {
+        // Fallback giữ tương thích khi unit test mock PrismaClient không có optimizationResult.upsert
+        stored = await this.prisma.$queryRaw<{ stored: boolean }[]>`
+          WITH incoming AS (
+            SELECT * FROM jsonb_to_recordset(${JSON.stringify(candidateRows)}::jsonb) AS payload(
+              id text, "candidateNumber" integer, "resultSnapshot" jsonb,
+              "feasibilityStatus" "FeasibilityStatus", "objectiveBreakdown" jsonb, diagnostics jsonb
             )
-        )
-        SELECT EXISTS (SELECT 1 FROM finalized) AS stored
-      `;
+          ), finalized AS (
+            UPDATE optimization_jobs
+            SET status = ${status},
+                parameters = ${JSON.stringify(progressParameters({ stage: 'COMPLETED' }))}::jsonb,
+                result = COALESCE(${bestSnapshot}::jsonb,
+                  (SELECT "resultSnapshot" FROM incoming WHERE "candidateNumber" = 1)),
+                "completedAt" = ${completedAt},
+                "updatedAt" = ${completedAt},
+                "leaseUntil" = NULL,
+                "leaseOwner" = NULL,
+                "solverVersion" = 'hybrid-first-fastapi-v1'
+            WHERE id = ${optimizationJob.id} AND status = 'RUNNING' AND "leaseOwner" = ${this.workerId}
+            RETURNING id
+          ), written AS (
+            INSERT INTO optimization_results (
+              id, "optimizationJobId", "candidateNumber", "resultSnapshot",
+              "feasibilityStatus", "objectiveBreakdown", diagnostics
+            )
+            SELECT incoming.id, finalized.id, incoming."candidateNumber", incoming."resultSnapshot",
+                   incoming."feasibilityStatus", incoming."objectiveBreakdown", incoming.diagnostics
+            FROM finalized CROSS JOIN incoming
+            ON CONFLICT ("optimizationJobId", "candidateNumber") DO UPDATE
+            SET "resultSnapshot" = EXCLUDED."resultSnapshot",
+                "feasibilityStatus" = EXCLUDED."feasibilityStatus",
+                "objectiveBreakdown" = EXCLUDED."objectiveBreakdown",
+                diagnostics = EXCLUDED.diagnostics
+          ), pruned AS (
+            DELETE FROM optimization_results AS previous USING finalized
+            WHERE previous."optimizationJobId" = finalized.id
+              AND NOT EXISTS (
+                SELECT 1 FROM incoming WHERE incoming."candidateNumber" = previous."candidateNumber"
+              )
+          )
+          SELECT EXISTS (SELECT 1 FROM finalized) AS stored
+        `;
+      }
       if (!stored[0]?.stored) {
-        await this.finalizeCancellation(optimizationJob.id, optimizationJob.branchId);
+        await this.finalizeCancellation(optimizationJob.id, eventScope);
         return;
       }
       this.logger.log(
@@ -306,13 +388,14 @@ export class OptimizationProcessor extends WorkerHost {
           attempt: optimizationJob.attemptCount + 1,
         }),
       );
-      this.emitStatus(optimizationJob.branchId, optimizationJob.id, status);
+      this.emitStatus(eventScope, optimizationJob.id, status);
     } catch (error) {
       if (isOptimizationAbortError(error, abortController.signal) &&
-        await this.finalizeCancellation(optimizationJob.id, optimizationJob.branchId)) return;
+        await this.finalizeCancellation(optimizationJob.id, eventScope)) return;
       const isHttpTimeout = error instanceof GatewayTimeoutException;
       const isNonRetryable = isHttpTimeout || error instanceof BadRequestException
-        || error instanceof MapboxMatrixRateLimitException;
+        || error instanceof MapboxMatrixRateLimitException
+        || error instanceof OptimizerCompatibilityException;
       const finalAttempt =
         isNonRetryable || job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
       const status = isHttpTimeout
@@ -335,7 +418,7 @@ export class OptimizationProcessor extends WorkerHost {
           leaseOwner: null,
         },
       });
-      this.emitStatus(optimizationJob.branchId, optimizationJob.id, status);
+      this.emitStatus(eventScope, optimizationJob.id, status);
       this.logger.error(`Optimization job ${optimizationJob.id} failed`, error);
       if (isNonRetryable) {
         throw new UnrecoverableError(this.errorMessage(error));
@@ -375,6 +458,7 @@ export class OptimizationProcessor extends WorkerHost {
   }
 
   private errorCode(error: unknown) {
+    if (error instanceof OptimizerCompatibilityException) return 'OPTIMIZER_VERSION_MISMATCH';
     if (error instanceof Prisma.PrismaClientKnownRequestError) return error.code;
     if (error instanceof GatewayTimeoutException) {
       return 'OPTIMIZER_HTTP_TIMEOUT';

@@ -21,21 +21,26 @@ vi.mock('../api/client', async (importOriginal) => {
     ordersApi: { ...original.ordersApi, getAvailableForDispatch: vi.fn().mockResolvedValue({ data: [] }) },
     vehiclesApi: { ...original.vehiclesApi, getAvailable: vi.fn().mockResolvedValue({ data: [] }) },
     driversApi: { ...original.driversApi, getAvailable: vi.fn().mockResolvedValue({ data: [] }) },
+    zonesApi: { ...original.zonesApi, list: vi.fn().mockResolvedValue({ data: [] }) },
     settingsApi: { ...original.settingsApi, getEffective: vi.fn().mockRejectedValue(new Error('skip')) },
     tripsApi: {
       ...original.tripsApi,
       getAutomaticOptimizationJob: vi.fn(),
       getLatestAutomaticOptimizationJob: vi.fn(),
+      getAutomaticOptimizationCandidate: vi.fn(),
       cancelAutomaticOptimization: vi.fn(),
+      applyAutomaticOptimization: vi.fn(),
       runAutomaticOptimization: vi.fn(),
     },
   };
 });
 vi.mock('../api/realtime', () => ({ getRealtimeSocket: () => null }));
+const scope = vi.hoisted(() => ({ branchId: 'branch-dad' as string | undefined }));
 vi.mock('../context/AuthContext', () => ({
   useAuth: () => ({
-    user: { id: 'admin-1', username: 'admin', fullName: 'Admin', role: 'ADMIN', companyScope: true, branches: [], grants: [] },
-    branchId: 'branch-dad',
+    user: { id: 'admin-1', username: 'admin', fullName: 'Admin', role: 'ADMIN', companyScope: true, branches: [],
+      grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] }] },
+    branchId: scope.branchId,
     setBranchId: vi.fn(),
     scopeVersion: 1,
     can: () => true,
@@ -60,7 +65,9 @@ vi.mock('../components/MapboxMap', () => ({
   }) => (
     <div data-testid="mapbox-map" data-pickups={JSON.stringify(markers
       .filter(marker => marker.type === 'PICKUP')
-      .map(marker => [marker.longitude, marker.latitude]))}>
+      .map(marker => [marker.longitude, marker.latitude]))}
+      data-stop-labels={JSON.stringify(markers.filter(marker => marker.sequence !== undefined)
+        .map(marker => [marker.sequence, marker.stopLabel]))}>
       {autoPlaySimulation && (
         <>
           <button onClick={() => onSimulationProgress(0.4, [108.209, 16.06], 40, simulationMilestonesKm[0] - 0.01, 'animation')}>
@@ -95,6 +102,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  scope.branchId = 'branch-dad';
   localStorage.clear();
   vi.clearAllMocks();
 });
@@ -178,16 +186,78 @@ function axiosResponse<T>(data: T) {
 }
 
 describe('AutomaticDispatchPage reload restore', () => {
-  it('keeps the job on failed cancellation and enables a new run only after cancellation completes', async () => {
+  it('restores a saved company optimization across branches without rerunning the job', async () => {
+    scope.branchId = undefined;
+    const job = makeJob({ branchId: 'ALL' });
+    const result = job.result!;
+    const route = result.routes[0];
+    result.routes = [
+      { ...route, managing_branch_id: 'branch-dad' },
+      { ...route, route_id: 'route-han', vehicle_id: 'veh-han',
+        managing_branch_id: 'branch-han', plate_number: '29H-987.65' },
+    ];
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    render(<App><AutomaticDispatchPage /></App>);
+    await waitFor(() => expect(screen.getAllByText(/29H-987\.65/).length).toBeGreaterThan(0));
+    expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('ALL');
+    expect(screen.getAllByText(/43C-123\.45/).length).toBeGreaterThan(0);
+    expect(tripsApi.runAutomaticOptimization).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it('compares rolling candidates and keeps each verified subset applicable', async () => {
+    const job = makeJob();
+    if (!job.result) throw new Error('Missing result fixture');
+    job.result.rolling_dispatch = {
+      readyOrderCount: 5, candidateOrderCount: 2, estimatedOrderCount: 1,
+      scheduledOrderCount: 1, outsideCandidateCount: 3, deferredLatePenaltyEstimateVnd: 0,
+      deferredOrders: [{ order_id: 'waiting-order', order_number: 'KH-02',
+        reason_code: 'DEFERRED_ROLLING_DISPATCH', reason_message: 'Chờ đợt điều phối tiếp theo.' }],
+    };
+    job.candidates[0].deferredOrderCount = 1;
+    job.candidates.push({
+      ...job.candidates[0], candidateNumber: 2, isBestFound: false, deferredOrderCount: 0,
+    });
+    vi.mocked(tripsApi.getAutomaticOptimizationCandidate).mockResolvedValue(axiosResponse({
+      jobId: job.id,
+      candidateNumber: 2,
+      summary: job.candidates[1],
+      result: {
+        ...job.result,
+        rolling_dispatch: {
+          ...job.result.rolling_dispatch, scheduledOrderCount: 2, deferredOrders: [],
+        },
+      },
+    }));
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    render(<App><AutomaticDispatchPage /></App>);
+
+    expect(await screen.findByText('Đã xếp 1/2 đơn ứng viên')).toBeInTheDocument();
+    expect(screen.getByText(/3 đơn ngoài đợt xét/)).toBeInTheDocument();
+    expect(screen.getByText('KH-02')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Áp dụng phương án #1/ })).toBeEnabled();
+    expect(screen.getByRole('columnheader', { name: 'Đơn chờ đợt sau' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'So sánh phương án #2' }));
+    expect(await screen.findByText('Đã xếp 2/2 đơn ứng viên')).toBeInTheDocument();
+    expect(screen.queryByText('KH-02')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Áp dụng phương án #2/ })).toBeEnabled();
+  }, 30_000);
+
+  it('enables both run modes after cancellation and keeps retries scoped to the selected mode', async () => {
     const running = makeJob({ status: 'RUNNING', result: null, candidates: [], completedAt: null });
+    const replanned = makeJob({ id: 'job-dad-2', createdAt: '2026-11-20T03:12:00.000Z' });
+    if (!replanned.result) throw new Error('Missing result fixture');
+    replanned.result.remaining_replan = {
+      replacedTripCount: 2, replannedOrderCount: 3, newOrderCount: 1, previousDistanceKm: 20,
+    };
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(running));
     vi.mocked(tripsApi.getAutomaticOptimizationJob).mockResolvedValue(axiosResponse(running));
     vi.mocked(tripsApi.cancelAutomaticOptimization)
       .mockRejectedValueOnce(new Error('Network timeout'))
       .mockResolvedValueOnce(axiosResponse({ ...running, status: 'CANCEL_REQUESTED' }));
-    vi.mocked(tripsApi.runAutomaticOptimization).mockResolvedValue(axiosResponse({
-      ...running, id: 'job-dad-2', status: 'PENDING', createdAt: '2026-11-20T03:12:00.000Z',
-    }));
+    vi.mocked(tripsApi.runAutomaticOptimization)
+      .mockRejectedValueOnce(new Error('Network timeout'))
+      .mockRejectedValueOnce(new Error('Network timeout'))
+      .mockResolvedValueOnce(axiosResponse(replanned));
     vi.mocked(ordersApi.getAvailableForDispatch).mockResolvedValueOnce(axiosResponse([{
       id: 'order-1', orderNumber: 'ORDER-1', customerId: 'customer-1', branchId: 'branch-dad',
       customer: { id: 'customer-1', code: 'CUSTOMER-1', name: 'Test customer' },
@@ -213,14 +283,31 @@ describe('AutomaticDispatchPage reload restore', () => {
     await confirmDeletion();
     const canceling = await screen.findByText('Đang hủy lượt tối ưu…');
     expect(canceling.closest('button')).toBeDisabled();
+    const optimizeBatch = screen.getByRole('button', { name: 'Tối ưu theo đợt' });
+    expect(optimizeBatch).toBeDisabled();
     expect(tripsApi.cancelAutomaticOptimization).toHaveBeenCalledTimes(2);
 
     vi.mocked(tripsApi.getAutomaticOptimizationJob).mockResolvedValue(axiosResponse({ ...running, status: 'CANCELLED' }));
-    const optimize = await screen.findByText('Tối ưu toàn bộ', {}, { timeout: 5000 });
-    expect(optimize.closest('button')).toBeEnabled();
+    const optimizeAll = await screen.findByRole('button', { name: 'Tối ưu tất cả' }, { timeout: 5000 });
+    expect(optimizeAll).toBeEnabled();
+    expect(optimizeBatch).toBeEnabled();
     expect(screen.queryByText('Xóa phương án lỗi')).not.toBeInTheDocument();
-    fireEvent.click(optimize);
-    expect(tripsApi.runAutomaticOptimization).toHaveBeenCalledTimes(1);
+    fireEvent.click(optimizeBatch);
+    await waitFor(() => expect(optimizeBatch).toBeEnabled());
+    fireEvent.click(optimizeBatch);
+    await waitFor(() => expect(optimizeAll).toBeEnabled());
+    fireEvent.click(optimizeAll);
+    const requests = vi.mocked(tripsApi.runAutomaticOptimization).mock.calls.map(([payload]) => payload);
+    expect(requests).toHaveLength(3);
+    const [batch, retry, all] = requests;
+    if (typeof batch !== 'object' || typeof all !== 'object') throw new Error('Missing dispatch payload');
+    expect(batch).toMatchObject({ branchId: 'branch-dad', rollingDispatch: true, reoptimizeRemaining: true });
+    expect(retry).toEqual(batch);
+    expect(all).toMatchObject({ branchId: 'branch-dad', reoptimizeRemaining: true });
+    expect(all).not.toHaveProperty('rollingDispatch');
+    expect(all.idempotencyKey).not.toBe(batch.idempotencyKey);
+    expect(await screen.findByText(/Phương án mới gồm 3 đơn đã có lịch và 1 đơn chờ/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Thay lịch chưa phát hành/ })).toBeEnabled();
   }, 30_000);
 
   it('uses the same road waypoint for the pickup marker and the cargo arrival', async () => {
@@ -249,6 +336,54 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(screen.getByLabelText('Bước xếp dỡ')).toHaveTextContent('1');
   }, 20_000);
 
+  it('shows an actionable warning when a completed job has no result to display', async () => {
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(
+      axiosResponse(makeJob({
+        result: null,
+        error: { code: 'OPTIMIZATION_RESULT_UNAVAILABLE', message: 'Hãy tải lại trang hoặc chạy tối ưu mới.' },
+      })),
+    );
+
+    render(<App><AutomaticDispatchPage /></App>);
+
+    expect(await screen.findByText('Không tải được phương án tối ưu đã lưu')).toBeInTheDocument();
+    expect(screen.getByText('Hãy tải lại trang hoặc chạy tối ưu mới.')).toBeInTheDocument();
+    expect(screen.queryByText('Job tối ưu: SUCCEEDED')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Áp dụng phương án #1/ })).toBeDisabled();
+  }, 30_000);
+
+  it('matches delivery numbers to pickups without changing the simulated stop sequence', async () => {
+    const job = makeJob();
+    const route = job.result!.routes[0];
+    route.stops = [
+      ['A', 'PICKUP'], ['B', 'PICKUP'], ['C', 'PICKUP'], ['D', 'PICKUP'],
+      ['A', 'DELIVERY'], ['C', 'DELIVERY'], ['B', 'DELIVERY'], ['D', 'DELIVERY'],
+    ].map(([order, type], index) => ({
+      sequence: index + 1, order_id: order, allocation_id: order,
+      location_id: `stop-${index}`, location_name: `Kho ${index + 1}`,
+      stop_type: type === 'PICKUP' ? 'PICKUP' : 'DELIVERY',
+      latitude: 16.05 + index * 0.005, longitude: 108.2 + index * 0.005,
+      arrival_time_sec: 29_000 + index * 300, departure_time_sec: 29_100 + index * 300,
+      items_loaded: type === 'PICKUP' ? [`package-${order}`] : [],
+      items_unloaded: type === 'DELIVERY' ? [`package-${order}`] : [],
+      current_weight_kg: 10,
+    }));
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+
+    render(<App><AutomaticDispatchPage /></App>);
+    fireEvent.click(await screen.findByText('Xem trên bản đồ ↑'));
+
+    expect(screen.getByTestId('mapbox-map')).toHaveAttribute(
+      'data-stop-labels', '[[1,"1"],[2,"2"],[3,"3"],[4,"4"],[5,"1"],[6,"3"],[7,"2"],[8,"4"]]',
+    );
+    expect(screen.getByRole('button', { name: /Nhận hàng 1 tại Kho 1/ })).toHaveClass('journey-node-pickup');
+    const delivery = screen.getByRole('button', { name: /Trả hàng 1 tại Kho 5, điểm dừng 5/ });
+    expect(delivery).toHaveClass('journey-node-delivery');
+    fireEvent.click(delivery);
+    expect(delivery).toHaveAttribute('aria-current', 'step');
+    expect(screen.getByLabelText('Bước xếp dỡ')).toHaveTextContent('5');
+  }, 30_000);
+
   it('restores the latest branch job from the server when localStorage is empty', async () => {
     const job = makeJob();
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
@@ -256,10 +391,10 @@ describe('AutomaticDispatchPage reload restore', () => {
     render(<App><AutomaticDispatchPage /></App>);
 
     await waitFor(() => {
-      expect(screen.getByText('Đã khôi phục từ phiên trước')).toBeInTheDocument();
+      expect(screen.getAllByText(/43C-123\.45/).length).toBeGreaterThan(0);
     });
+    expect(screen.queryByText('Đã khôi phục từ phiên trước')).not.toBeInTheDocument();
     expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('branch-dad');
-    expect(screen.getAllByText(/43C-123\.45/).length).toBeGreaterThan(0);
     expect(getAutoDispatchState('branch-dad')?.optimizationJobId).toBe('job-dad-1');
   });
 
@@ -288,8 +423,9 @@ describe('AutomaticDispatchPage reload restore', () => {
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
     render(<App><AutomaticDispatchPage /></App>);
     await waitFor(() => {
-      expect(screen.getByText('Đã khôi phục từ phiên trước')).toBeInTheDocument();
+      expect(screen.getAllByText(/43C-123\.45/).length).toBeGreaterThan(0);
     });
+    expect(screen.queryByText('Đã khôi phục từ phiên trước')).not.toBeInTheDocument();
   });
 
   it('does not resurrect a job after the user dismissed it', async () => {
@@ -351,5 +487,42 @@ describe('AutomaticDispatchPage reload restore', () => {
       fireEvent.click(resetBtn);
     });
     expect(getAutoDispatchState('branch-dad')).toBeNull();
+  });
+
+  it('can approve a change after A1 when no new trip is created', async () => {
+    const job = makeJob();
+    if (!job.result) throw new Error('Missing fixture result');
+    job.result = { ...job.result, routes: [], active_trip_suffixes: {
+      plans: [{ tripNumber: 'CHUYEN-A', anchorAddress: 'Điểm A1', deliveryStopCount: 3, savedDistanceKm: 2.1 }],
+      unavailableCount: 0,
+    } };
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    vi.mocked(tripsApi.applyAutomaticOptimization).mockResolvedValue(axiosResponse({
+      jobId: job.id, status: 'APPLIED', appliedAt: '2026-11-20T03:10:45.870Z', trips: [], pendingActiveTripCount: 1,
+    }));
+
+    render(<App><AutomaticDispatchPage /></App>);
+    expect(await screen.findByText(/CHUYEN-A · sau Điểm A1/)).toBeInTheDocument();
+    const approve = await screen.findByRole('button', { name: /Áp dụng phương án #1/ });
+    expect(approve).toBeEnabled();
+    fireEvent.click(approve);
+    expect(tripsApi.applyAutomaticOptimization).toHaveBeenCalledWith(job.id, 1);
+    expect(await screen.findByText('Đã duyệt phương án sau điểm hiện tại')).toBeInTheDocument();
+    expect(screen.queryByText('Mở Bàn điều phối để Phát hành')).toBeNull();
+  });
+
+  it('omits earliestDepartureAt tag when restoring a CURRENT_TIME job', async () => {
+    const job = makeJob({
+      scheduleMode: 'CURRENT_TIME',
+      earliestDepartureAt: '2026-11-21T02:22:00.000Z',
+    });
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+
+    render(<App><AutomaticDispatchPage /></App>);
+
+    expect(await screen.findByLabelText('Ngày, giờ bắt đầu tối ưu')).toBeInTheDocument();
+    expect(screen.queryByText(/Xuất phát sớm nhất lúc/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Giờ hiện tại (hôm nay)')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ngày tiếp theo (ca mai)')).not.toBeInTheDocument();
   });
 });

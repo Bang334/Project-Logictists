@@ -1,10 +1,16 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import axios from 'axios';
 
 export class OptimizationCancelledError extends Error {
   constructor(message = 'Job tối ưu đã bị hủy') {
     super(message);
     this.name = 'OptimizationCancelledError';
+  }
+}
+
+export class OptimizerCompatibilityException extends ServiceUnavailableException {
+  constructor() {
+    super('Optimizer đang chạy phiên bản cũ. Cập nhật Optimizer rồi chạy lại.');
   }
 }
 

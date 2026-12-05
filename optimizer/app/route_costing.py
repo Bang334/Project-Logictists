@@ -1,5 +1,16 @@
-from typing import Dict, List, Optional, Protocol, Tuple
+from math import isfinite
+from statistics import median
+from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
+from .interprovincial import (
+    calculate_route_overnight_allowance_vnd,
+    calculate_route_toll_vnd,
+    estimate_driving_rest_lower_bound_sec,
+    is_rest_policy_enabled,
+    resolve_vehicle_end_node_index,
+    stop_effective_service_seconds,
+)
+from .packing_rules import calculate_route_weight_balance_penalty_vnd
 from .models import (
     CostPolicy,
     DriverOption,
@@ -9,6 +20,7 @@ from .models import (
     OrderPair,
     RouteCostBreakdown,
     ScheduledStop,
+    materialize_road_matrix,
 )
 
 
@@ -26,6 +38,175 @@ class DeliveryPenaltyPolicy(Protocol):
     late_delivery_penalty_value: float
 
 
+def resolve_order_direct_distance_km(order: Any) -> float:
+    """Return pre-populated or matrix-derived direct pickup->delivery distance (km)."""
+    explicit = getattr(order, "direct_distance_km", None)
+    if explicit is not None and isfinite(float(explicit)) and float(explicit) > 0:
+        return float(explicit)
+    resolved = getattr(order, "_resolved_direct_distance_km", None)
+    if resolved is not None and isfinite(float(resolved)) and float(resolved) > 0:
+        return float(resolved)
+    return 0.0
+
+
+def resolve_policy_average_daily_distance_km(policy: Any) -> Optional[float]:
+    """Return configured or snapshot-derived average daily travel distance (km/day)."""
+    explicit = getattr(policy, "average_daily_distance_km", None)
+    if explicit is not None and isfinite(float(explicit)) and float(explicit) > 0:
+        return float(explicit)
+    resolved = getattr(policy, "_resolved_average_daily_distance_km", None)
+    if resolved is not None and isfinite(float(resolved)) and float(resolved) > 0:
+        return float(resolved)
+    return None
+
+
+def estimate_request_average_daily_distance_km(
+    request: FleetOptimizationRequest,
+) -> Optional[float]:
+    """Derive achievable km/day from the snapshot's real road matrix and daily shift limits."""
+    policy = request.policy
+    configured = getattr(policy, "average_daily_distance_km", None)
+    if configured is not None and isfinite(float(configured)) and float(configured) > 0:
+        return float(configured)
+
+    distances = materialize_road_matrix(request.distance_matrix_meters)
+    durations = materialize_road_matrix(request.duration_matrix_seconds)
+    if not distances or not durations:
+        return None
+
+    nv = len(request.vehicles)
+    total_dist_m = 0.0
+    total_dur_s = 0.0
+    for idx in range(len(request.orders)):
+        p_node = nv + 2 * idx
+        d_node = p_node + 1
+        if p_node < len(distances) and d_node < len(distances[p_node]) and p_node < len(durations) and d_node < len(durations[p_node]):
+            dist_m = float(distances[p_node][d_node])
+            dur_s = float(durations[p_node][d_node])
+            if dist_m > 0 and dur_s > 0 and isfinite(dist_m) and isfinite(dur_s):
+                total_dist_m += dist_m
+                total_dur_s += dur_s
+
+    if total_dist_m <= 0 or total_dur_s <= 0:
+        for i in range(min(len(distances), len(durations))):
+            row_d = distances[i]
+            row_t = durations[i]
+            for j in range(min(len(row_d), len(row_t))):
+                if i == j:
+                    continue
+                dist_m = float(row_d[j])
+                dur_s = float(row_t[j])
+                if dist_m > 0 and dur_s > 0 and isfinite(dist_m) and isfinite(dur_s):
+                    total_dist_m += dist_m
+                    total_dur_s += dur_s
+
+    if total_dist_m <= 0 or total_dur_s <= 0:
+        return None
+
+    avg_speed_kmh = (total_dist_m / 1000.0) / (total_dur_s / 3600.0)
+
+    single_day_shifts = [
+        float(v.available_end_sec - v.available_start_sec)
+        for v in request.vehicles
+        if 0 < (v.available_end_sec - v.available_start_sec) <= SECONDS_PER_DAY
+    ]
+    rest_policy = getattr(policy, "driving_rest_policy", None)
+    rest_enabled = is_rest_policy_enabled(rest_policy)
+    if single_day_shifts:
+        daily_shift_sec = float(median(single_day_shifts))
+    elif getattr(request, "calendar_work_minutes_by_day", None):
+        work_secs = [float(m) * 60.0 for m in request.calendar_work_minutes_by_day.values() if float(m) > 0]
+        daily_shift_sec = float(median(work_secs)) if work_secs else 8.0 * 3600.0
+    elif rest_enabled and getattr(rest_policy, "max_daily_driving_sec", 0) > 0:
+        daily_shift_sec = float(rest_policy.max_daily_driving_sec)
+    else:
+        # Derive daily shift hours from configured monthly working minutes (22 standard days/month).
+        monthly_mins = int(getattr(policy, "monthly_working_minutes", 0) or 0)
+        daily_shift_sec = max(3600.0, min(float(SECONDS_PER_DAY), (monthly_mins / 22.0) * 60.0)) if monthly_mins > 0 else 8.0 * 3600.0
+
+    if rest_enabled and getattr(rest_policy, "max_daily_driving_sec", 0) > 0:
+        daily_shift_sec = min(daily_shift_sec, float(rest_policy.max_daily_driving_sec))
+
+    service_overheads: List[float] = []
+    for order in request.orders:
+        p_svc, p_key = stop_effective_service_seconds(order, "PICKUP", None)
+        d_svc, _ = stop_effective_service_seconds(order, "DELIVERY", p_key)
+        service_overheads.append(float(p_svc + d_svc))
+    med_service_sec = min(daily_shift_sec * 0.25, float(median(service_overheads))) if service_overheads else 0.0
+    rest_lb_sec = float(estimate_driving_rest_lower_bound_sec(daily_shift_sec, rest_policy)) if rest_enabled else 0.0
+    effective_drive_sec = max(3600.0, daily_shift_sec - med_service_sec - min(daily_shift_sec * 0.25, rest_lb_sec))
+    return avg_speed_kmh * (effective_drive_sec / 3600.0)
+
+
+def bind_request_grace_context(request: FleetOptimizationRequest) -> Optional[float]:
+    """Attach road distance and daily travel speed context without mutating model_dump()."""
+    avg_daily_km = estimate_request_average_daily_distance_km(request)
+    if getattr(request.policy, "average_daily_distance_km", None) is None:
+        try:
+            object.__setattr__(request.policy, "_resolved_average_daily_distance_km", avg_daily_km)
+        except Exception:
+            pass
+
+    nv = len(request.vehicles)
+    distances = materialize_road_matrix(request.distance_matrix_meters)
+    for idx, order in enumerate(request.orders):
+        if getattr(order, "direct_distance_km", None) is not None:
+            continue
+        p_node = nv + 2 * idx
+        d_node = p_node + 1
+        dist_km: Optional[float] = None
+        if distances and p_node < len(distances) and d_node < len(distances[p_node]):
+            raw_m = float(distances[p_node][d_node])
+            if isfinite(raw_m) and raw_m > 0:
+                dist_km = raw_m / 1000.0
+        try:
+            object.__setattr__(order, "_resolved_direct_distance_km", dist_km)
+        except Exception:
+            pass
+    return avg_daily_km
+
+
+def order_travel_grace_seconds(
+    order: Any,
+    policy: Any,
+    *,
+    direct_distance_km: Optional[float] = None,
+    average_daily_distance_km: Optional[float] = None,
+) -> int:
+    """Extra delivery allowance (sec) = distance_km / avg_daily_distance_km * 86400."""
+    dist_km = float(direct_distance_km) if direct_distance_km is not None else resolve_order_direct_distance_km(order)
+    if dist_km <= 0 or not isfinite(dist_km):
+        return 0
+    avg_km = (
+        float(average_daily_distance_km)
+        if average_daily_distance_km is not None
+        else resolve_policy_average_daily_distance_km(policy)
+    )
+    if avg_km is None or avg_km <= 0 or not isfinite(avg_km):
+        return 0
+    return round(dist_km / avg_km * SECONDS_PER_DAY)
+
+
+def resolve_order_grace_end_sec(
+    order: Any,
+    policy: Any,
+    *,
+    direct_distance_km: Optional[float] = None,
+    average_daily_distance_km: Optional[float] = None,
+) -> int:
+    """Compute deadline = ordered_at + base_grace_days*86400 + distance/avg_daily_distance."""
+    return (
+        int(order.ordered_at_sec)
+        + int(policy.delivery_grace_days) * SECONDS_PER_DAY
+        + order_travel_grace_seconds(
+            order,
+            policy,
+            direct_distance_km=direct_distance_km,
+            average_daily_distance_km=average_daily_distance_km,
+        )
+    )
+
+
 def late_delivery_daily_penalty(order: DeliveryPenaltyOrder, policy: DeliveryPenaltyPolicy) -> float:
     if policy.late_delivery_penalty_mode == "FIXED_PER_DAY":
         return policy.late_delivery_penalty_value
@@ -39,7 +220,7 @@ def calculate_late_delivery_penalty(
     delivery_time_sec: int,
     policy: DeliveryPenaltyPolicy,
 ) -> int:
-    grace_end_sec = order.ordered_at_sec + policy.delivery_grace_days * SECONDS_PER_DAY
+    grace_end_sec = resolve_order_grace_end_sec(order, policy)
     late_seconds = max(0, delivery_time_sec - grace_end_sec)
     return round(
         late_delivery_daily_penalty(order, policy)
@@ -52,6 +233,7 @@ def allocate_order_late_penalties(
     request: FleetOptimizationRequest, plan: FleetOptimizationResponse,
 ) -> None:
     """Charge each customer order once, on its final delivery, even across trips."""
+    bind_request_grace_context(request)
     orders = {order.id: order for order in request.orders}
     final_deliveries: Dict[str, Tuple[int, int, OrderPair]] = {}
     for route_index, route in enumerate(plan.routes):
@@ -94,19 +276,15 @@ def calculate_driver_cost(
     )
 
 
-def calculate_route_economic_metrics(
+def _resolve_node_lookup_context(
     request: FleetOptimizationRequest,
     nodes: List[dict],
-    order_by_id: Dict[str, OrderPair],
     vehicle: FleetVehicle,
-    stops: List[ScheduledStop],
-    *,
-    start_node_index: Optional[int] = None,
-    return_to_depot: bool = True,
-) -> Tuple[int, int, int, float, float]:
-    """Calculate the same traceable leg costs for every candidate method."""
+) -> Tuple[Dict[str, int], Dict[str, int], int]:
     node_index_by_id = {node["id"]: index for index, node in enumerate(nodes)}
-    pickup_index_by_order = {order.id: len(request.vehicles) + 2 * i for i, order in enumerate(request.orders)}
+    pickup_index_by_order = {
+        order.id: len(request.vehicles) + 2 * i for i, order in enumerate(request.orders)
+    }
     vehicle_index = next(
         (
             index
@@ -120,11 +298,65 @@ def calculate_route_economic_metrics(
             == (vehicle.source_vehicle_id or vehicle.id)
         ),
     )
+    return node_index_by_id, pickup_index_by_order, vehicle_index
+
+
+def _resolve_stop_node_index(
+    stop: ScheduledStop,
+    pickup_index_by_order: Dict[str, int],
+    node_index_by_id: Dict[str, int],
+) -> Optional[int]:
+    pickup = pickup_index_by_order.get(stop.allocation_id or stop.order_id or "")
+    if pickup is None:
+        return node_index_by_id.get(stop.location_id)
+    return pickup if stop.stop_type == "PICKUP" else pickup + 1
+
+
+def compute_order_detour_holding_cost_vnd(
+    onboard_km: float,
+    direct_km: float,
+    order_value_vnd: float,
+    fixed_vnd_per_km: int,
+    value_rate_per_km: float,
+) -> int:
+    """Compute detour holding penalty based on extra onboard km and order value."""
+    if fixed_vnd_per_km <= 0 and value_rate_per_km <= 0.0:
+        return 0
+    detour_km = max(0.0, onboard_km - max(0.0, direct_km))
+    if detour_km <= 0.0:
+        return 0
+    raw_penalty = detour_km * (
+        max(0, int(fixed_vnd_per_km)) + max(0.0, float(value_rate_per_km)) * max(0.0, float(order_value_vnd))
+    )
+    return round(raw_penalty)
+
+
+def calculate_route_economic_metrics(
+    request: FleetOptimizationRequest,
+    nodes: List[dict],
+    order_by_id: Dict[str, OrderPair],
+    vehicle: FleetVehicle,
+    stops: List[ScheduledStop],
+    *,
+    start_node_index: Optional[int] = None,
+    return_to_depot: bool = True,
+    end_node_index: Optional[int] = None,
+) -> Tuple[int, int, int, float, float]:
+    """Calculate the same traceable leg costs for every candidate method."""
+    node_index_by_id, pickup_index_by_order, vehicle_index = _resolve_node_lookup_context(
+        request, nodes, vehicle
+    )
+    distances = materialize_road_matrix(request.distance_matrix_meters)
     previous_node = vehicle_index if start_node_index is None else start_node_index
     onboard_weight_kg = 0.0
     base_fuel_liters = 0.0
     load_fuel_surcharge_liters = 0.0
     cargo_distance_kg_m = 0.0
+    cum_distance_m = 0.0
+    pickup_dist_by_order: Dict[str, float] = {}
+    delivery_dist_by_order: Dict[str, float] = {}
+    pickup_node_by_order: Dict[str, int] = {}
+    delivery_node_by_order: Dict[str, int] = {}
 
     for stop in stops:
         pickup = pickup_index_by_order.get(stop.allocation_id or stop.order_id)
@@ -132,7 +364,16 @@ def calculate_route_economic_metrics(
             node_index = node_index_by_id[stop.location_id]
         else:
             node_index = pickup if stop.stop_type == "PICKUP" else pickup + 1
-        distance_meters = request.distance_matrix_meters[previous_node][node_index]
+        distance_meters = distances[previous_node][node_index]
+        cum_distance_m += distance_meters
+        oid = stop.allocation_id or stop.order_id
+        if oid:
+            if stop.stop_type == "PICKUP":
+                pickup_dist_by_order.setdefault(oid, cum_distance_m)
+                pickup_node_by_order.setdefault(oid, node_index)
+            elif stop.stop_type == "DELIVERY":
+                delivery_dist_by_order[oid] = cum_distance_m
+                delivery_node_by_order[oid] = node_index
         base_leg_liters = (
             distance_meters
             / 100_000
@@ -152,7 +393,19 @@ def calculate_route_economic_metrics(
         onboard_weight_kg = stop.current_weight_kg
         previous_node = node_index
 
-    return_distance_meters = request.distance_matrix_meters[previous_node][vehicle_index] if return_to_depot else 0
+    if not return_to_depot:
+        resolved_end_node: Optional[int] = None
+    elif end_node_index is not None:
+        resolved_end_node = end_node_index
+    else:
+        resolved_end_node = resolve_vehicle_end_node_index(
+            request.vehicles, request.orders, vehicle_index, vehicle
+        )
+    return_distance_meters = (
+        distances[previous_node][resolved_end_node]
+        if resolved_end_node is not None
+        else 0
+    )
     return_base_liters = (
         return_distance_meters
         / 100_000
@@ -181,6 +434,9 @@ def calculate_route_economic_metrics(
         if (stop.allocation_id or stop.order_id) and stop.stop_type == "DELIVERY"
     }
     cargo_time_kg_seconds = 0.0
+    detour_holding_cost = 0
+    detour_fixed = int(getattr(request.policy, "cargo_detour_fixed_vnd_per_km", 0) or 0)
+    detour_rate = float(getattr(request.policy, "cargo_detour_value_rate_per_km", 0.0) or 0.0)
     for order_id, pickup in pickup_by_order.items():
         delivery = delivery_by_order.get(order_id)
         order = order_by_id.get(order_id)
@@ -191,14 +447,41 @@ def calculate_route_economic_metrics(
             0, delivery.arrival_time_sec - pickup.departure_time_sec
         )
         cargo_time_kg_seconds += order_weight_kg * onboard_seconds
+        if (detour_fixed > 0 or detour_rate > 0.0) and order_id in delivery_dist_by_order:
+            onboard_km = max(
+                0.0,
+                (delivery_dist_by_order[order_id] - pickup_dist_by_order.get(order_id, 0.0))
+                / 1000.0,
+            )
+            p_node = pickup_node_by_order.get(order_id)
+            d_node = delivery_node_by_order.get(order_id)
+            direct_km = (
+                float(order.direct_distance_km)
+                if getattr(order, "direct_distance_km", None) and float(order.direct_distance_km) > 0
+                else (
+                    distances[p_node][d_node] / 1000.0
+                    if p_node is not None and d_node is not None
+                    else 0.0
+                )
+            )
+            detour_holding_cost += compute_order_detour_holding_cost_vnd(
+                onboard_km=onboard_km,
+                direct_km=direct_km,
+                order_value_vnd=float(getattr(order, "order_value_vnd", 0) or 0),
+                fixed_vnd_per_km=detour_fixed,
+                value_rate_per_km=detour_rate,
+            )
 
     fuel_price = request.policy.fuel_price_per_liter_vnd
     base_fuel_cost = round(base_fuel_liters * fuel_price)
     load_fuel_surcharge = round(load_fuel_surcharge_liters * fuel_price)
     cargo_time_ton_hours = cargo_time_kg_seconds / (1000 * 3600)
-    cargo_holding_cost = round(
-        cargo_time_ton_hours
-        * request.policy.cargo_holding_cost_vnd_per_ton_hour
+    cargo_holding_cost = (
+        round(
+            cargo_time_ton_hours
+            * request.policy.cargo_holding_cost_vnd_per_ton_hour
+        )
+        + detour_holding_cost
     )
     return (
         base_fuel_cost,
@@ -221,7 +504,22 @@ def build_route_cost_breakdown(
     *,
     start_node_index: Optional[int] = None,
     return_to_depot: bool = True,
+    end_node_index: Optional[int] = None,
+    rest_breaks: Sequence = (),
+    step_balances: Sequence = (),
+    weight_balance_penalty_vnd: Optional[int] = None,
 ) -> RouteCostBreakdown:
+    node_index_by_id, pickup_index_by_order, vehicle_index = _resolve_node_lookup_context(
+        request, nodes, vehicle
+    )
+    if not return_to_depot:
+        resolved_end_node: Optional[int] = None
+    elif end_node_index is not None:
+        resolved_end_node = end_node_index
+    else:
+        resolved_end_node = resolve_vehicle_end_node_index(
+            request.vehicles, request.orders, vehicle_index, vehicle
+        )
     (
         base_fuel_cost,
         load_fuel_surcharge,
@@ -230,7 +528,9 @@ def build_route_cost_breakdown(
         cargo_time_ton_hours,
     ) = calculate_route_economic_metrics(
         request, nodes, order_by_id, vehicle, stops,
-        start_node_index=start_node_index, return_to_depot=return_to_depot,
+        start_node_index=start_node_index,
+        return_to_depot=return_to_depot,
+        end_node_index=resolved_end_node,
     )
     _, fixed_salary_allocation, trip_pay = calculate_driver_cost(
         request, driver, duration_minutes, distance_km
@@ -245,6 +545,27 @@ def build_route_cost_breakdown(
         if stop.stop_type == "DELIVERY"
         and (stop.allocation_id or stop.order_id) in order_by_id
     )
+    toll_cost_vnd = calculate_route_toll_vnd(
+        getattr(request, "toll_matrix_vnd", None),
+        vehicle_index,
+        vehicle,
+        stops,
+        lambda s: _resolve_stop_node_index(s, pickup_index_by_order, node_index_by_id),
+        start_node_index=start_node_index,
+        end_node_index=resolved_end_node,
+    )
+    overnight_allowance_vnd = calculate_route_overnight_allowance_vnd(
+        rest_breaks, getattr(request.policy, "driving_rest_policy", None)
+    )
+    resolved_balance_penalty = (
+        calculate_route_weight_balance_penalty_vnd(
+            step_balances,
+            request.policy,
+            getattr(request, "demo_stacking", None),
+        )
+        if weight_balance_penalty_vnd is None
+        else int(weight_balance_penalty_vnd)
+    )
     fuel_cost = base_fuel_cost + load_fuel_surcharge
     total_cost = (
         fuel_cost
@@ -253,6 +574,9 @@ def build_route_cost_breakdown(
         + trip_pay
         + cargo_holding_cost
         + late_delivery_penalty
+        + toll_cost_vnd
+        + overnight_allowance_vnd
+        + resolved_balance_penalty
     )
     return RouteCostBreakdown(
         base_fuel_cost_vnd=base_fuel_cost,
@@ -265,5 +589,8 @@ def build_route_cost_breakdown(
         vehicle_fixed_cost_vnd=vehicle.fixed_operating_cost_vnd,
         driver_fixed_salary_allocation_vnd=fixed_salary_allocation,
         driver_trip_pay_vnd=trip_pay,
+        toll_cost_vnd=toll_cost_vnd,
+        overnight_allowance_vnd=overnight_allowance_vnd,
+        weight_balance_penalty_vnd=resolved_balance_penalty,
         total_cost_vnd=total_cost,
     )

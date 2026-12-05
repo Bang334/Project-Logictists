@@ -3,8 +3,11 @@ import {
   Body,
   Controller,
   Get,
+  Header,
+  HttpCode,
   Param,
   ParseIntPipe,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -17,6 +20,7 @@ import { Role, TripStatus } from '@prisma/client';
 import { OptimizeTripDto } from './dto/optimize-trip.dto';
 import { RunAutomaticOptimizationDto } from './dto/run-automatic-optimization.dto';
 import { RunDemoOptimizationDto } from './dto/run-demo-optimization.dto';
+import { ApplyDriverScheduleDemoDto, ReplanDriverScheduleDemoDto, StartDriverScheduleDemoDto } from './dto/replan-driver-schedule-demo.dto';
 import { OptimizationJobsService } from './optimization-jobs.service';
 import { Roles } from '../auth/roles.decorator';
 import { PublishTripDto } from './dto/publish-trip.dto';
@@ -65,6 +69,56 @@ export class TripsController {
   @RequirePermission('trips.plan')
   runDemoOptimization(@Body() body: RunDemoOptimizationDto) {
     return this.tripsService.runDemoOptimization(body);
+  }
+
+  @Get('demo/driver-schedule')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('trips.plan')
+  getDriverScheduleDemo() {
+    return this.tripsService.requestDriverScheduleDemo();
+  }
+
+  @Post('demo/driver-schedule/jobs')
+  @HttpCode(202)
+  @RequirePermission('trips.plan')
+  startDriverScheduleDemo(@Req() req: AuthRequest, @Body() body: StartDriverScheduleDemoDto) {
+    return this.tripsService.requestDriverScheduleDemo('/jobs', { owner_id: req.user.id, request_id: body.requestId });
+  }
+
+  @Get('demo/driver-schedule/jobs/:id')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('trips.plan')
+  getDriverScheduleDemoJob(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.tripsService.requestDriverScheduleDemo(`/jobs/${id}`, undefined, { owner_id: req.user.id });
+  }
+
+  @Post('demo/driver-schedule/jobs/:id/cancel')
+  @HttpCode(200)
+  @RequirePermission('trips.plan')
+  cancelDriverScheduleDemoJob(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.tripsService.requestDriverScheduleDemo(`/jobs/${id}/cancel`, { owner_id: req.user.id });
+  }
+
+  @Post('demo/driver-schedule/jobs/:id/apply')
+  @HttpCode(200)
+  @RequirePermission('trips.plan')
+  applyDriverScheduleDemoJob(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() body: ApplyDriverScheduleDemoDto) {
+    return this.tripsService.requestDriverScheduleDemo(`/jobs/${id}/apply`, { owner_id: req.user.id, candidate_number: body.candidateNumber });
+  }
+
+  @Post('demo/driver-schedule/snapshots/:id/apply')
+  @HttpCode(200)
+  @RequirePermission('trips.plan')
+  applyDriverScheduleDemoDay(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.tripsService.requestDriverScheduleDemo(`/snapshots/${id}/apply`, { owner_id: req.user.id });
+  }
+
+  @Post('demo/driver-schedule/replan')
+  @HttpCode(200)
+  @RequirePermission('trips.plan')
+  replanDriverScheduleDemo(@Req() req: AuthRequest, @Body() body: ReplanDriverScheduleDemoDto) {
+    return this.tripsService.requestDriverScheduleDemo('/replan', { day: body.day, previous_snapshot_id: body.previousSnapshotId,
+      added_order_ids: body.addedOrderIds, owner_id: req.user.id });
   }
 
   @Post('optimize')

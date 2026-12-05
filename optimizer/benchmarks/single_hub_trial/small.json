@@ -1,0 +1,41 @@
+{
+  "description": "Dữ liệu tổng hợp. Mỗi đơn là một kiện giống nhau; mỗi lượt chỉ nhận một kiện ở chiều đi. Xe cùng loại, mỗi tài xế giữ một xe.",
+  "start_date": "2026-12-07",
+  "timezone_offset": "+07:00",
+  "policy": {"overnight_vnd": 350000, "vnd_per_km": 3000, "handling_minutes": 15, "transfer_vnd": 80000},
+  "package_cm": [80, 60, 50],
+  "cargo_bay_cm": [300, 160, 160],
+  "door_cm": [150, 145],
+  "package_kg": 100,
+  "payload_kg": 1000,
+  "hubs": ["C", "H"],
+  "driver_bases": {"TA": "A", "TC": "C"},
+  "road_columns": ["from", "to", "km", "minutes"],
+  "roads": [
+    ["A","R",150,180], ["R","B",180,240], ["B","R",180,240], ["R","A",150,180],
+    ["A","C",160,240], ["C","A",160,240], ["C","B",190,240], ["B","C",190,240],
+    ["A","H",90,120], ["H","A",90,120],
+    ["A","P",20,45], ["P","A",20,45], ["A","Q",30,60], ["Q","A",30,60],
+    ["C","S",25,45], ["S","C",25,45]
+  ],
+  "order_columns": ["id", "origin", "destination", "ready", "penalty_starts", "late_vnd_per_hour"],
+  "orders": [
+    ["AB","A","B","1 15:00","3 12:00",24000],
+    ["AP","A","P","2 08:00","2 12:00",24000],
+    ["AQ","A","Q","2 08:00","2 15:15",18000],
+    ["CS","C","S","2 08:00","2 17:30",6000]
+  ],
+  "run_columns": ["id", "driver", "offer_from", "offer_to", "departures_as_site_and_local_day_time"],
+  "runs": [
+    ["direct","TA","A","B",[["A","1 16:00"],["R","2 08:00"],["B","2 13:00"],["R","3 07:00"]]],
+    ["in_C","TA","A","C",[["A","1 16:00"],["C","2 06:00"]]],
+    ["in_H","TA","A","H",[["A","1 16:00"],["H","2 06:00"]]],
+    ["out_C","TC","C","B",[["C","2 17:00"],["B","3 07:00"]]],
+    ["P_tue","TA","A","P",[["A","2 11:00"],["P","2 12:15"]]],
+    ["P_wed","TA","A","P",[["A","3 11:00"],["P","3 12:15"]]],
+    ["Q_tue","TA","A","Q",[["A","2 14:00"],["Q","2 15:30"]]],
+    ["Q_wed","TA","A","Q",[["A","3 14:00"],["Q","3 15:30"]]],
+    ["S_tue","TC","C","S",[["C","2 16:30"],["S","2 18:00"]]],
+    ["S_wed","TC","C","S",[["C","3 12:00"],["S","3 13:30"]]]
+  ]
+}

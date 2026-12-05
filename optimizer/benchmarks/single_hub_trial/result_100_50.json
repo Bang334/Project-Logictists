@@ -1,0 +1,1827 @@
+{
+  "dataset": "fleet_100_50.json",
+  "sha256": "5b6828afa9f7204c7503c2723c7a32aff7eaea581e74695417da7d18aa397d48",
+  "python": "3.12.10",
+  "ortools": "9.15.6755",
+  "cp_sat_workers": 1,
+  "cp_sat_time_limit_s": 10,
+  "repeats": 11,
+  "orders": 100,
+  "hubs": 50,
+  "drivers": 68,
+  "runs": 1308,
+  "directed_road_pairs": 2480,
+  "transferable_orders": 20,
+  "relay_hubs_with_continuation": 40,
+  "modes": {
+    "direct": {
+      "metrics": {
+        "served": 100,
+        "relayed": 0,
+        "hubs_used": 0,
+        "late_orders": 40,
+        "driver_nights": 40,
+        "cost_vnd": {
+          "driving": 52836000,
+          "overnight": 14000000,
+          "transfer": 0,
+          "late": 18096000
+        },
+        "total_vnd": 84932000
+      },
+      "status": "OPTIMAL",
+      "candidates": 188,
+      "locked_orders": 0,
+      "changed_local_driver": [],
+      "plan": {
+        "line_A01": [
+          "direct_A01"
+        ],
+        "local_P01": [
+          "P01_day3"
+        ],
+        "local_Q01": [
+          "Q01_day3"
+        ],
+        "line_A02": [
+          "direct_A02"
+        ],
+        "local_P02": [
+          "P02_day3"
+        ],
+        "local_Q02": [
+          "Q02_day3"
+        ],
+        "line_A03": [
+          "direct_A03"
+        ],
+        "local_P03": [
+          "P03_day3"
+        ],
+        "local_Q03": [
+          "Q03_day3"
+        ],
+        "line_A04": [
+          "direct_A04"
+        ],
+        "local_P04": [
+          "P04_day3"
+        ],
+        "local_Q04": [
+          "Q04_day3"
+        ],
+        "line_A05": [
+          "direct_A05"
+        ],
+        "local_P05": [
+          "P05_day3"
+        ],
+        "local_Q05": [
+          "Q05_day3"
+        ],
+        "line_A06": [
+          "direct_A06"
+        ],
+        "local_P06": [
+          "P06_day3"
+        ],
+        "local_Q06": [
+          "Q06_day3"
+        ],
+        "line_A07": [
+          "direct_A07"
+        ],
+        "local_P07": [
+          "P07_day3"
+        ],
+        "local_Q07": [
+          "Q07_day3"
+        ],
+        "line_A08": [
+          "direct_A08"
+        ],
+        "local_P08": [
+          "P08_day3"
+        ],
+        "local_Q08": [
+          "Q08_day3"
+        ],
+        "line_A09": [
+          "direct_A09"
+        ],
+        "local_P09": [
+          "P09_day3"
+        ],
+        "local_Q09": [
+          "Q09_day3"
+        ],
+        "line_A10": [
+          "direct_A10"
+        ],
+        "local_P10": [
+          "P10_day3"
+        ],
+        "local_Q10": [
+          "Q10_day3"
+        ],
+        "line_A11": [
+          "direct_A11"
+        ],
+        "local_P11": [
+          "P11_day3"
+        ],
+        "local_Q11": [
+          "Q11_day3"
+        ],
+        "line_A12": [
+          "direct_A12"
+        ],
+        "local_P12": [
+          "P12_day3"
+        ],
+        "local_Q12": [
+          "Q12_day3"
+        ],
+        "line_A13": [
+          "direct_A13"
+        ],
+        "local_P13": [
+          "P13_day3"
+        ],
+        "local_Q13": [
+          "Q13_day3"
+        ],
+        "line_A14": [
+          "direct_A14"
+        ],
+        "local_P14": [
+          "P14_day3"
+        ],
+        "local_Q14": [
+          "Q14_day3"
+        ],
+        "line_A15": [
+          "direct_A15"
+        ],
+        "local_P15": [
+          "P15_day3"
+        ],
+        "local_Q15": [
+          "Q15_day3"
+        ],
+        "line_A16": [
+          "direct_A16"
+        ],
+        "local_P16": [
+          "P16_day3"
+        ],
+        "local_Q16": [
+          "Q16_day3"
+        ],
+        "line_A17": [
+          "direct_A17"
+        ],
+        "local_P17": [
+          "P17_day3"
+        ],
+        "local_Q17": [
+          "Q17_day3"
+        ],
+        "line_A18": [
+          "direct_A18"
+        ],
+        "local_P18": [
+          "P18_day3"
+        ],
+        "local_Q18": [
+          "Q18_day3"
+        ],
+        "line_A19": [
+          "direct_A19"
+        ],
+        "local_P19": [
+          "P19_day3"
+        ],
+        "local_Q19": [
+          "Q19_day3"
+        ],
+        "line_A20": [
+          "direct_A20"
+        ],
+        "local_P20": [
+          "P20_day3"
+        ],
+        "local_Q20": [
+          "Q20_day3"
+        ],
+        "local_S01": [
+          "S01_day2"
+        ],
+        "local_S02": [
+          "S02_day2"
+        ],
+        "local_S03": [
+          "S03_day2"
+        ],
+        "local_S04": [
+          "S04_day2"
+        ],
+        "local_S05": [
+          "S05_day2"
+        ],
+        "local_S06": [
+          "S06_day2"
+        ],
+        "local_S07": [
+          "S07_day2"
+        ],
+        "local_S08": [
+          "S08_day2"
+        ],
+        "local_S09": [
+          "S09_day2"
+        ],
+        "local_S10": [
+          "S10_day2"
+        ],
+        "local_S11": [
+          "S11_day2"
+        ],
+        "local_S12": [
+          "S12_day2"
+        ],
+        "local_S13": [
+          "S13_day2"
+        ],
+        "local_S14": [
+          "S14_day2"
+        ],
+        "local_S15": [
+          "S15_day2"
+        ],
+        "local_S16": [
+          "S16_day2"
+        ],
+        "local_S17": [
+          "S17_day2"
+        ],
+        "local_S18": [
+          "S18_day2"
+        ],
+        "local_S19": [
+          "S19_day2"
+        ],
+        "local_S20": [
+          "S20_day2"
+        ],
+        "local_S21": [
+          "S21_day2"
+        ],
+        "local_S22": [
+          "S22_day2"
+        ],
+        "local_S23": [
+          "S23_day2"
+        ],
+        "local_S24": [
+          "S24_day2"
+        ],
+        "local_S25": [
+          "S25_day2"
+        ],
+        "local_S26": [
+          "S26_day2"
+        ],
+        "local_S27": [
+          "S27_day2"
+        ],
+        "local_S28": [
+          "S28_day2"
+        ],
+        "local_S29": [
+          "S29_day2"
+        ],
+        "local_S30": [
+          "S30_day2"
+        ],
+        "local_S31": [
+          "S31_day2"
+        ],
+        "local_S32": [
+          "S32_day2"
+        ],
+        "local_S33": [
+          "S33_day2"
+        ],
+        "local_S34": [
+          "S34_day2"
+        ],
+        "local_S35": [
+          "S35_day2"
+        ],
+        "local_S36": [
+          "S36_day2"
+        ],
+        "local_S37": [
+          "S37_day2"
+        ],
+        "local_S38": [
+          "S38_day2"
+        ],
+        "local_S39": [
+          "S39_day2"
+        ],
+        "local_S40": [
+          "S40_day2"
+        ]
+      },
+      "elapsed_ms": [
+        84.449,
+        71.743,
+        68.471,
+        100.745,
+        72.648,
+        59.699,
+        77.417,
+        60.427,
+        64.038,
+        58.589,
+        94.777
+      ],
+      "median_ms": 71.743,
+      "observations": [
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84932000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84932000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84932000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84932000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84932000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84932000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84932000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84932000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84932000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84932000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84932000
+        }
+      ]
+    },
+    "fixed_locals": {
+      "metrics": {
+        "served": 100,
+        "relayed": 6,
+        "hubs_used": 6,
+        "late_orders": 40,
+        "driver_nights": 40,
+        "cost_vnd": {
+          "driving": 51594000,
+          "overnight": 14000000,
+          "transfer": 480000,
+          "late": 18096000
+        },
+        "total_vnd": 84170000
+      },
+      "status": "OPTIMAL",
+      "candidates": 400,
+      "locked_orders": 80,
+      "changed_local_driver": [],
+      "plan": {
+        "line_A01": [
+          "direct_A01"
+        ],
+        "local_P01": [
+          "P01_day3"
+        ],
+        "local_Q01": [
+          "Q01_day3"
+        ],
+        "line_A02": [
+          "direct_A02"
+        ],
+        "local_P02": [
+          "P02_day3"
+        ],
+        "local_Q02": [
+          "Q02_day3"
+        ],
+        "line_A03": [
+          "direct_A03"
+        ],
+        "local_P03": [
+          "P03_day3"
+        ],
+        "local_Q03": [
+          "Q03_day3"
+        ],
+        "line_A04": [
+          "in_A04_H33",
+          "out_H33_B04"
+        ],
+        "local_P04": [
+          "P04_day3"
+        ],
+        "local_Q04": [
+          "Q04_day3"
+        ],
+        "line_A05": [
+          "direct_A05"
+        ],
+        "local_P05": [
+          "P05_day3"
+        ],
+        "local_Q05": [
+          "Q05_day3"
+        ],
+        "line_A06": [
+          "in_A06_H35",
+          "out_H35_B06"
+        ],
+        "local_P06": [
+          "P06_day3"
+        ],
+        "local_Q06": [
+          "Q06_day3"
+        ],
+        "line_A07": [
+          "in_A07_H36",
+          "out_H36_B07"
+        ],
+        "local_P07": [
+          "P07_day3"
+        ],
+        "local_Q07": [
+          "Q07_day3"
+        ],
+        "line_A08": [
+          "in_A08_H37",
+          "out_H37_B08"
+        ],
+        "local_P08": [
+          "P08_day3"
+        ],
+        "local_Q08": [
+          "Q08_day3"
+        ],
+        "line_A09": [
+          "in_A09_H38",
+          "out_H38_B01"
+        ],
+        "local_P09": [
+          "P09_day3"
+        ],
+        "local_Q09": [
+          "Q09_day3"
+        ],
+        "line_A10": [
+          "direct_A10"
+        ],
+        "local_P10": [
+          "P10_day3"
+        ],
+        "local_Q10": [
+          "Q10_day3"
+        ],
+        "line_A11": [
+          "direct_A11"
+        ],
+        "local_P11": [
+          "P11_day3"
+        ],
+        "local_Q11": [
+          "Q11_day3"
+        ],
+        "line_A12": [
+          "direct_A12"
+        ],
+        "local_P12": [
+          "P12_day3"
+        ],
+        "local_Q12": [
+          "Q12_day3"
+        ],
+        "line_A13": [
+          "direct_A13"
+        ],
+        "local_P13": [
+          "P13_day3"
+        ],
+        "local_Q13": [
+          "Q13_day3"
+        ],
+        "line_A14": [
+          "direct_A14"
+        ],
+        "local_P14": [
+          "P14_day3"
+        ],
+        "local_Q14": [
+          "Q14_day3"
+        ],
+        "line_A15": [
+          "direct_A15"
+        ],
+        "local_P15": [
+          "P15_day3"
+        ],
+        "local_Q15": [
+          "Q15_day3"
+        ],
+        "line_A16": [
+          "direct_A16"
+        ],
+        "local_P16": [
+          "P16_day3"
+        ],
+        "local_Q16": [
+          "Q16_day3"
+        ],
+        "line_A17": [
+          "direct_A17"
+        ],
+        "local_P17": [
+          "P17_day3"
+        ],
+        "local_Q17": [
+          "Q17_day3"
+        ],
+        "line_A18": [
+          "in_A18_H39",
+          "out_H39_B02"
+        ],
+        "local_P18": [
+          "P18_day3"
+        ],
+        "local_Q18": [
+          "Q18_day3"
+        ],
+        "line_A19": [
+          "direct_A19"
+        ],
+        "local_P19": [
+          "P19_day3"
+        ],
+        "local_Q19": [
+          "Q19_day3"
+        ],
+        "line_A20": [
+          "direct_A20"
+        ],
+        "local_P20": [
+          "P20_day3"
+        ],
+        "local_Q20": [
+          "Q20_day3"
+        ],
+        "local_S01": [
+          "S01_day2"
+        ],
+        "local_S02": [
+          "S02_day2"
+        ],
+        "local_S03": [
+          "S03_day2"
+        ],
+        "local_S04": [
+          "S04_day2"
+        ],
+        "local_S05": [
+          "S05_day2"
+        ],
+        "local_S06": [
+          "S06_day2"
+        ],
+        "local_S07": [
+          "S07_day2"
+        ],
+        "local_S08": [
+          "S08_day2"
+        ],
+        "local_S09": [
+          "S09_day2"
+        ],
+        "local_S10": [
+          "S10_day2"
+        ],
+        "local_S11": [
+          "S11_day2"
+        ],
+        "local_S12": [
+          "S12_day2"
+        ],
+        "local_S13": [
+          "S13_day2"
+        ],
+        "local_S14": [
+          "S14_day2"
+        ],
+        "local_S15": [
+          "S15_day2"
+        ],
+        "local_S16": [
+          "S16_day2"
+        ],
+        "local_S17": [
+          "S17_day2"
+        ],
+        "local_S18": [
+          "S18_day2"
+        ],
+        "local_S19": [
+          "S19_day2"
+        ],
+        "local_S20": [
+          "S20_day2"
+        ],
+        "local_S21": [
+          "S21_day2"
+        ],
+        "local_S22": [
+          "S22_day2"
+        ],
+        "local_S23": [
+          "S23_day2"
+        ],
+        "local_S24": [
+          "S24_day2"
+        ],
+        "local_S25": [
+          "S25_day2"
+        ],
+        "local_S26": [
+          "S26_day2"
+        ],
+        "local_S27": [
+          "S27_day2"
+        ],
+        "local_S28": [
+          "S28_day2"
+        ],
+        "local_S29": [
+          "S29_day2"
+        ],
+        "local_S30": [
+          "S30_day2"
+        ],
+        "local_S31": [
+          "S31_day2"
+        ],
+        "local_S32": [
+          "S32_day2"
+        ],
+        "local_S33": [
+          "S33_day2"
+        ],
+        "local_S34": [
+          "S34_day2"
+        ],
+        "local_S35": [
+          "S35_day2"
+        ],
+        "local_S36": [
+          "S36_day2"
+        ],
+        "local_S37": [
+          "S37_day2"
+        ],
+        "local_S38": [
+          "S38_day2"
+        ],
+        "local_S39": [
+          "S39_day2"
+        ],
+        "local_S40": [
+          "S40_day2"
+        ]
+      },
+      "elapsed_ms": [
+        145.925,
+        137.055,
+        98.565,
+        149.881,
+        116.741,
+        149.484,
+        121.251,
+        98.451,
+        90.397,
+        100.49,
+        110.847
+      ],
+      "median_ms": 116.741,
+      "observations": [
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84170000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84170000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84170000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84170000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84170000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84170000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84170000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84170000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84170000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84170000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 84170000
+        }
+      ]
+    },
+    "fixed_hub_locals": {
+      "metrics": {
+        "served": 100,
+        "relayed": 8,
+        "hubs_used": 8,
+        "late_orders": 24,
+        "driver_nights": 40,
+        "cost_vnd": {
+          "driving": 51468000,
+          "overnight": 14000000,
+          "transfer": 640000,
+          "late": 9576000
+        },
+        "total_vnd": 75684000
+      },
+      "status": "OPTIMAL",
+      "candidates": 440,
+      "locked_orders": 40,
+      "changed_local_driver": [],
+      "plan": {
+        "line_A01": [
+          "direct_A01"
+        ],
+        "local_P01": [
+          "P01_day3"
+        ],
+        "local_Q01": [
+          "Q01_day3"
+        ],
+        "line_A02": [
+          "direct_A02"
+        ],
+        "local_P02": [
+          "P02_day3"
+        ],
+        "local_Q02": [
+          "Q02_day3"
+        ],
+        "line_A03": [
+          "direct_A03"
+        ],
+        "local_P03": [
+          "P03_day3"
+        ],
+        "local_Q03": [
+          "Q03_day3"
+        ],
+        "line_A04": [
+          "in_A04_H33",
+          "out_H33_B04"
+        ],
+        "local_P04": [
+          "P04_day2"
+        ],
+        "local_Q04": [
+          "Q04_day2"
+        ],
+        "line_A05": [
+          "in_A05_H34",
+          "out_H34_B05"
+        ],
+        "local_P05": [
+          "P05_day2"
+        ],
+        "local_Q05": [
+          "Q05_day2"
+        ],
+        "line_A06": [
+          "direct_A06"
+        ],
+        "local_P06": [
+          "P06_day3"
+        ],
+        "local_Q06": [
+          "Q06_day3"
+        ],
+        "line_A07": [
+          "in_A07_H36",
+          "out_H36_B07"
+        ],
+        "local_P07": [
+          "P07_day2"
+        ],
+        "local_Q07": [
+          "Q07_day2"
+        ],
+        "line_A08": [
+          "direct_A08"
+        ],
+        "local_P08": [
+          "P08_day3"
+        ],
+        "local_Q08": [
+          "Q08_day3"
+        ],
+        "line_A09": [
+          "in_A09_H38",
+          "out_H38_B01"
+        ],
+        "local_P09": [
+          "P09_day2"
+        ],
+        "local_Q09": [
+          "Q09_day2"
+        ],
+        "line_A10": [
+          "direct_A10"
+        ],
+        "local_P10": [
+          "P10_day3"
+        ],
+        "local_Q10": [
+          "Q10_day3"
+        ],
+        "line_A11": [
+          "direct_A11"
+        ],
+        "local_P11": [
+          "P11_day3"
+        ],
+        "local_Q11": [
+          "Q11_day3"
+        ],
+        "line_A12": [
+          "direct_A12"
+        ],
+        "local_P12": [
+          "P12_day3"
+        ],
+        "local_Q12": [
+          "Q12_day3"
+        ],
+        "line_A13": [
+          "direct_A13"
+        ],
+        "local_P13": [
+          "P13_day3"
+        ],
+        "local_Q13": [
+          "Q13_day3"
+        ],
+        "line_A14": [
+          "in_A14_H35",
+          "out_H35_B06"
+        ],
+        "local_P14": [
+          "P14_day2"
+        ],
+        "local_Q14": [
+          "Q14_day2"
+        ],
+        "line_A15": [
+          "direct_A15"
+        ],
+        "local_P15": [
+          "P15_day3"
+        ],
+        "local_Q15": [
+          "Q15_day3"
+        ],
+        "line_A16": [
+          "in_A16_H37",
+          "out_H37_B08"
+        ],
+        "local_P16": [
+          "P16_day2"
+        ],
+        "local_Q16": [
+          "Q16_day2"
+        ],
+        "line_A17": [
+          "direct_A17"
+        ],
+        "local_P17": [
+          "P17_day3"
+        ],
+        "local_Q17": [
+          "Q17_day3"
+        ],
+        "line_A18": [
+          "in_A18_H39",
+          "out_H39_B02"
+        ],
+        "local_P18": [
+          "P18_day2"
+        ],
+        "local_Q18": [
+          "Q18_day2"
+        ],
+        "line_A19": [
+          "in_A19_H40",
+          "out_H40_B03"
+        ],
+        "local_P19": [
+          "P19_day2"
+        ],
+        "local_Q19": [
+          "Q19_day2"
+        ],
+        "line_A20": [
+          "direct_A20"
+        ],
+        "local_P20": [
+          "P20_day3"
+        ],
+        "local_Q20": [
+          "Q20_day3"
+        ],
+        "local_S01": [
+          "S01_day2"
+        ],
+        "local_S02": [
+          "S02_day2"
+        ],
+        "local_S03": [
+          "S03_day2"
+        ],
+        "local_S04": [
+          "S04_day2"
+        ],
+        "local_S05": [
+          "S05_day2"
+        ],
+        "local_S06": [
+          "S06_day2"
+        ],
+        "local_S07": [
+          "S07_day2"
+        ],
+        "local_S08": [
+          "S08_day2"
+        ],
+        "local_S09": [
+          "S09_day2"
+        ],
+        "local_S10": [
+          "S10_day2"
+        ],
+        "local_S11": [
+          "S11_day2"
+        ],
+        "local_S12": [
+          "S12_day2"
+        ],
+        "local_S13": [
+          "S13_day2"
+        ],
+        "local_S14": [
+          "S14_day2"
+        ],
+        "local_S15": [
+          "S15_day2"
+        ],
+        "local_S16": [
+          "S16_day2"
+        ],
+        "local_S17": [
+          "S17_day2"
+        ],
+        "local_S18": [
+          "S18_day2"
+        ],
+        "local_S19": [
+          "S19_day2"
+        ],
+        "local_S20": [
+          "S20_day2"
+        ],
+        "local_S21": [
+          "S21_day2"
+        ],
+        "local_S22": [
+          "S22_day2"
+        ],
+        "local_S23": [
+          "S23_day2"
+        ],
+        "local_S24": [
+          "S24_day2"
+        ],
+        "local_S25": [
+          "S25_day2"
+        ],
+        "local_S26": [
+          "S26_day2"
+        ],
+        "local_S27": [
+          "S27_day2"
+        ],
+        "local_S28": [
+          "S28_day2"
+        ],
+        "local_S29": [
+          "S29_day2"
+        ],
+        "local_S30": [
+          "S30_day2"
+        ],
+        "local_S31": [
+          "S31_day2"
+        ],
+        "local_S32": [
+          "S32_day2"
+        ],
+        "local_S33": [
+          "S33_day2"
+        ],
+        "local_S34": [
+          "S34_day2"
+        ],
+        "local_S35": [
+          "S35_day2"
+        ],
+        "local_S36": [
+          "S36_day2"
+        ],
+        "local_S37": [
+          "S37_day2"
+        ],
+        "local_S38": [
+          "S38_day2"
+        ],
+        "local_S39": [
+          "S39_day2"
+        ],
+        "local_S40": [
+          "S40_day2"
+        ]
+      },
+      "elapsed_ms": [
+        3002.457,
+        2916.547,
+        3175.148,
+        2663.439,
+        3137.552,
+        2515.32,
+        2194.376,
+        2081.252,
+        2150.632,
+        2089.736,
+        2047.953
+      ],
+      "median_ms": 2515.32,
+      "observations": [
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 75684000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 75684000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 75684000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 75684000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 75684000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 75684000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 75684000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 75684000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 75684000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 75684000
+        },
+        {
+          "status": "OPTIMAL",
+          "total_vnd": 75684000
+        }
+      ]
+    },
+    "flexible": {
+      "metrics": {
+        "served": 100,
+        "relayed": 20,
+        "hubs_used": 20,
+        "late_orders": 14,
+        "driver_nights": 40,
+        "cost_vnd": {
+          "driving": 48348000,
+          "overnight": 14000000,
+          "transfer": 1600000,
+          "late": 1484700
+        },
+        "total_vnd": 65432700
+      },
+      "status": "FEASIBLE",
+      "candidates": 488,
+      "locked_orders": 0,
+      "changed_local_driver": [
+        "local_S01",
+        "local_S05",
+        "local_S09",
+        "local_S13",
+        "local_S17",
+        "local_S21",
+        "local_S25",
+        "local_S29"
+      ],
+      "plan": {
+        "line_A01": [
+          "in_A01_H01",
+          "out_H01_B01"
+        ],
+        "local_P01": [
+          "P01_day2"
+        ],
+        "local_Q01": [
+          "Q01_day2"
+        ],
+        "line_A02": [
+          "in_A02_H02",
+          "out_H02_B02"
+        ],
+        "local_P02": [
+          "P02_day2"
+        ],
+        "local_Q02": [
+          "Q02_day2"
+        ],
+        "line_A03": [
+          "in_A03_H24",
+          "out_H24_B03"
+        ],
+        "local_P03": [
+          "P03_day2"
+        ],
+        "local_Q03": [
+          "Q03_day2"
+        ],
+        "line_A04": [
+          "in_A04_H14",
+          "out_H14_B04"
+        ],
+        "local_P04": [
+          "P04_day2"
+        ],
+        "local_Q04": [
+          "Q04_day2"
+        ],
+        "line_A05": [
+          "in_A05_H05",
+          "out_H05_B05"
+        ],
+        "local_P05": [
+          "P05_day2"
+        ],
+        "local_Q05": [
+          "Q05_day2"
+        ],
+        "line_A06": [
+          "in_A06_H06",
+          "out_H06_B06"
+        ],
+        "local_P06": [
+          "P06_day2"
+        ],
+        "local_Q06": [
+          "Q06_day2"
+        ],
+        "line_A07": [
+          "in_A07_H36",
+          "out_H36_B07"
+        ],
+        "local_P07": [
+          "P07_day2"
+        ],
+        "local_Q07": [
+          "Q07_day2"
+        ],
+        "line_A08": [
+          "in_A08_H08",
+          "out_H08_B08"
+        ],
+        "local_P08": [
+          "P08_day2"
+        ],
+        "local_Q08": [
+          "Q08_day2"
+        ],
+        "line_A09": [
+          "in_A09_H09",
+          "out_H09_B01"
+        ],
+        "local_P09": [
+          "P09_day2"
+        ],
+        "local_Q09": [
+          "Q09_day2"
+        ],
+        "line_A10": [
+          "in_A10_H20",
+          "out_H20_B02"
+        ],
+        "local_P10": [
+          "P10_day2"
+        ],
+        "local_Q10": [
+          "Q10_day2"
+        ],
+        "line_A11": [
+          "in_A11_H21",
+          "out_H21_B03"
+        ],
+        "local_P11": [
+          "P11_day2"
+        ],
+        "local_Q11": [
+          "Q11_day2"
+        ],
+        "line_A12": [
+          "in_A12_H33",
+          "out_H33_B04"
+        ],
+        "local_P12": [
+          "P12_day2"
+        ],
+        "local_Q12": [
+          "Q12_day2"
+        ],
+        "line_A13": [
+          "in_A13_H13",
+          "out_H13_B05"
+        ],
+        "local_P13": [
+          "P13_day2"
+        ],
+        "local_Q13": [
+          "Q13_day2"
+        ],
+        "line_A14": [
+          "in_A14_H35",
+          "out_H35_B06"
+        ],
+        "local_P14": [
+          "P14_day2"
+        ],
+        "local_Q14": [
+          "Q14_day2"
+        ],
+        "line_A15": [
+          "in_A15_H25",
+          "out_H25_B07"
+        ],
+        "local_P15": [
+          "P15_day2"
+        ],
+        "local_Q15": [
+          "Q15_day2"
+        ],
+        "line_A16": [
+          "in_A16_H37",
+          "out_H37_B08"
+        ],
+        "local_P16": [
+          "P16_day2"
+        ],
+        "local_Q16": [
+          "Q16_day2"
+        ],
+        "line_A17": [
+          "in_A17_H17",
+          "out_H17_B01"
+        ],
+        "local_P17": [
+          "P17_day2"
+        ],
+        "local_Q17": [
+          "Q17_day2"
+        ],
+        "line_A18": [
+          "in_A18_H39",
+          "out_H39_B02"
+        ],
+        "local_P18": [
+          "P18_day2"
+        ],
+        "local_Q18": [
+          "Q18_day2"
+        ],
+        "line_A19": [
+          "in_A19_H29",
+          "out_H29_B03"
+        ],
+        "local_P19": [
+          "P19_day2"
+        ],
+        "local_Q19": [
+          "Q19_day2"
+        ],
+        "line_A20": [
+          "in_A20_H38",
+          "out_H38_B04"
+        ],
+        "local_P20": [
+          "P20_day2"
+        ],
+        "local_Q20": [
+          "Q20_day2"
+        ],
+        "local_S01": [
+          "S01_backup"
+        ],
+        "local_S02": [
+          "S02_day3"
+        ],
+        "local_S03": [
+          "S03_day2"
+        ],
+        "local_S04": [
+          "S04_day2"
+        ],
+        "local_S05": [
+          "S05_backup"
+        ],
+        "local_S06": [
+          "S06_day3"
+        ],
+        "local_S07": [
+          "S07_day2"
+        ],
+        "local_S08": [
+          "S08_day3"
+        ],
+        "local_S09": [
+          "S09_backup"
+        ],
+        "local_S10": [
+          "S10_day2"
+        ],
+        "local_S11": [
+          "S11_day2"
+        ],
+        "local_S12": [
+          "S12_day2"
+        ],
+        "local_S13": [
+          "S13_backup"
+        ],
+        "local_S14": [
+          "S14_day3"
+        ],
+        "local_S15": [
+          "S15_day2"
+        ],
+        "local_S16": [
+          "S16_day2"
+        ],
+        "local_S17": [
+          "S17_backup"
+        ],
+        "local_S18": [
+          "S18_day2"
+        ],
+        "local_S19": [
+          "S19_day2"
+        ],
+        "local_S20": [
+          "S20_day3"
+        ],
+        "local_S21": [
+          "S21_backup"
+        ],
+        "local_S22": [
+          "S22_day2"
+        ],
+        "local_S23": [
+          "S23_day2"
+        ],
+        "local_S24": [
+          "S24_day3"
+        ],
+        "local_S25": [
+          "S25_backup"
+        ],
+        "local_S26": [
+          "S26_day2"
+        ],
+        "local_S27": [
+          "S27_day2"
+        ],
+        "local_S28": [
+          "S28_day2"
+        ],
+        "local_S29": [
+          "S29_backup"
+        ],
+        "local_S30": [
+          "S30_day2"
+        ],
+        "local_S31": [
+          "S31_day2"
+        ],
+        "local_S32": [
+          "S32_day2"
+        ],
+        "local_S33": [
+          "S33_day2"
+        ],
+        "local_S34": [
+          "S34_day2"
+        ],
+        "local_S35": [
+          "S35_day2"
+        ],
+        "local_S36": [
+          "S36_day2"
+        ],
+        "local_S37": [
+          "S37_day2"
+        ],
+        "local_S38": [
+          "S38_day2"
+        ],
+        "local_S39": [
+          "S39_day2"
+        ],
+        "local_S40": [
+          "S40_day2"
+        ]
+      },
+      "elapsed_ms": [
+        10098.176,
+        10089.07,
+        10090.877,
+        10095.565,
+        10095.066,
+        10067.176,
+        10055.465,
+        10077.235,
+        10068.248,
+        10072.113,
+        10067.765
+      ],
+      "median_ms": 10077.235,
+      "observations": [
+        {
+          "status": "FEASIBLE",
+          "total_vnd": 65432700
+        },
+        {
+          "status": "FEASIBLE",
+          "total_vnd": 65432700
+        },
+        {
+          "status": "FEASIBLE",
+          "total_vnd": 65432700
+        },
+        {
+          "status": "FEASIBLE",
+          "total_vnd": 65432700
+        },
+        {
+          "status": "FEASIBLE",
+          "total_vnd": 65432700
+        },
+        {
+          "status": "FEASIBLE",
+          "total_vnd": 65432700
+        },
+        {
+          "status": "FEASIBLE",
+          "total_vnd": 65432700
+        },
+        {
+          "status": "FEASIBLE",
+          "total_vnd": 65432700
+        },
+        {
+          "status": "FEASIBLE",
+          "total_vnd": 65432700
+        },
+        {
+          "status": "FEASIBLE",
+          "total_vnd": 65432700
+        },
+        {
+          "status": "FEASIBLE",
+          "total_vnd": 65432700
+        }
+      ]
+    }
+  },
+  "flexible_trace": {
+    "status": "FEASIBLE",
+    "elapsed_ms": 10068.742,
+    "improvements": [
+      {
+        "elapsed_ms": 145.062,
+        "cost_vnd": 83623950
+      },
+      {
+        "elapsed_ms": 164.753,
+        "cost_vnd": 83542650
+      },
+      {
+        "elapsed_ms": 167.188,
+        "cost_vnd": 69053550
+      },
+      {
+        "elapsed_ms": 169.444,
+        "cost_vnd": 68691250
+      },
+      {
+        "elapsed_ms": 172.445,
+        "cost_vnd": 68646000
+      },
+      {
+        "elapsed_ms": 175.332,
+        "cost_vnd": 68023000
+      },
+      {
+        "elapsed_ms": 181.938,
+        "cost_vnd": 67846300
+      },
+      {
+        "elapsed_ms": 183.359,
+        "cost_vnd": 67735300
+      },
+      {
+        "elapsed_ms": 184.914,
+        "cost_vnd": 67636000
+      },
+      {
+        "elapsed_ms": 189.955,
+        "cost_vnd": 67539700
+      },
+      {
+        "elapsed_ms": 213.746,
+        "cost_vnd": 67322050
+      },
+      {
+        "elapsed_ms": 234.452,
+        "cost_vnd": 67045050
+      },
+      {
+        "elapsed_ms": 238.336,
+        "cost_vnd": 67021050
+      },
+      {
+        "elapsed_ms": 241.127,
+        "cost_vnd": 66997050
+      },
+      {
+        "elapsed_ms": 243.999,
+        "cost_vnd": 66853050
+      },
+      {
+        "elapsed_ms": 246.396,
+        "cost_vnd": 66813450
+      },
+      {
+        "elapsed_ms": 248.883,
+        "cost_vnd": 66696450
+      },
+      {
+        "elapsed_ms": 250.965,
+        "cost_vnd": 66679200
+      },
+      {
+        "elapsed_ms": 255.594,
+        "cost_vnd": 66665250
+      },
+      {
+        "elapsed_ms": 258.898,
+        "cost_vnd": 66544650
+      },
+      {
+        "elapsed_ms": 263.24,
+        "cost_vnd": 66541650
+      },
+      {
+        "elapsed_ms": 266.026,
+        "cost_vnd": 66535950
+      },
+      {
+        "elapsed_ms": 351.123,
+        "cost_vnd": 66509850
+      },
+      {
+        "elapsed_ms": 665.645,
+        "cost_vnd": 66500250
+      },
+      {
+        "elapsed_ms": 667.214,
+        "cost_vnd": 66494550
+      },
+      {
+        "elapsed_ms": 673.222,
+        "cost_vnd": 66458250
+      },
+      {
+        "elapsed_ms": 678.947,
+        "cost_vnd": 66384600
+      },
+      {
+        "elapsed_ms": 681.453,
+        "cost_vnd": 66345000
+      },
+      {
+        "elapsed_ms": 684.527,
+        "cost_vnd": 66342000
+      },
+      {
+        "elapsed_ms": 691.965,
+        "cost_vnd": 66336300
+      },
+      {
+        "elapsed_ms": 731.2,
+        "cost_vnd": 66321900
+      },
+      {
+        "elapsed_ms": 764.327,
+        "cost_vnd": 66273600
+      },
+      {
+        "elapsed_ms": 1452.397,
+        "cost_vnd": 66270600
+      },
+      {
+        "elapsed_ms": 1455.233,
+        "cost_vnd": 66264900
+      },
+      {
+        "elapsed_ms": 1459.466,
+        "cost_vnd": 66225300
+      },
+      {
+        "elapsed_ms": 1511.624,
+        "cost_vnd": 66192000
+      },
+      {
+        "elapsed_ms": 1513.886,
+        "cost_vnd": 66174000
+      },
+      {
+        "elapsed_ms": 1516.184,
+        "cost_vnd": 66168000
+      },
+      {
+        "elapsed_ms": 1522.897,
+        "cost_vnd": 66162300
+      },
+      {
+        "elapsed_ms": 1530.004,
+        "cost_vnd": 66123750
+      },
+      {
+        "elapsed_ms": 1541.033,
+        "cost_vnd": 66092700
+      },
+      {
+        "elapsed_ms": 1544.118,
+        "cost_vnd": 66080700
+      },
+      {
+        "elapsed_ms": 1546.535,
+        "cost_vnd": 66074700
+      },
+      {
+        "elapsed_ms": 1548.837,
+        "cost_vnd": 66068700
+      },
+      {
+        "elapsed_ms": 1559.265,
+        "cost_vnd": 66063000
+      },
+      {
+        "elapsed_ms": 2294.764,
+        "cost_vnd": 65894700
+      },
+      {
+        "elapsed_ms": 2299.24,
+        "cost_vnd": 65858400
+      },
+      {
+        "elapsed_ms": 2653.872,
+        "cost_vnd": 65836200
+      },
+      {
+        "elapsed_ms": 2719.025,
+        "cost_vnd": 65764200
+      },
+      {
+        "elapsed_ms": 2724.875,
+        "cost_vnd": 65746950
+      },
+      {
+        "elapsed_ms": 2730.681,
+        "cost_vnd": 65731350
+      },
+      {
+        "elapsed_ms": 2735.705,
+        "cost_vnd": 65614350
+      },
+      {
+        "elapsed_ms": 5492.969,
+        "cost_vnd": 65612700
+      },
+      {
+        "elapsed_ms": 5891.999,
+        "cost_vnd": 65602050
+      },
+      {
+        "elapsed_ms": 6666.04,
+        "cost_vnd": 65445750
+      },
+      {
+        "elapsed_ms": 6671.141,
+        "cost_vnd": 65433750
+      },
+      {
+        "elapsed_ms": 7042.567,
+        "cost_vnd": 65432700
+      }
+    ],
+    "first_beating_direct": {
+      "elapsed_ms": 145.062,
+      "cost_vnd": 83623950
+    }
+  }
+}

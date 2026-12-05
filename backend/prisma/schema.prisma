@@ -202,6 +202,7 @@ model Branch {
   payrollPeriods                PayrollPeriod[]
   managedLocations              Location[]              @relation("ManagingBranchLocations")
   systemSetting                 SystemSetting?
+  loadRestrictionZones          LoadRestrictionZone[]
 }
 
 model Vehicle {
@@ -235,6 +236,9 @@ model Vehicle {
   homeDepotLocationId                   String?
   homeDepotLocation                     Location?               @relation("VehicleHomeDepots", fields: [homeDepotLocationId], references: [id], onDelete: Restrict)
   @@index([homeDepotLocationId])
+  returnToDepot                         Boolean                 @default(true)
+  endDepotLocationId                    String?
+  endDepotLocation                      Location?               @relation("VehicleEndDepots", fields: [endDepotLocationId], references: [id], onDelete: Restrict)
 }
 
 model Driver {
@@ -271,6 +275,11 @@ model Driver {
   employee      Employee?             @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   reservations  ResourceReservation[]
   payrollItems  PayrollItem[]
+  homeLocationId String?
+  homeLocation  Location? @relation("DriverHomeLocations", fields: [homeLocationId], references: [id], onDelete: Restrict)
+  homeProvinceCode String?
+  strictHomeLocation Boolean @default(false)
+  allowsOvernight    Boolean @default(false)
 }
 
 model Customer {
@@ -381,6 +390,8 @@ model OrderStop {
   @@unique([orderId, sequence])
   @@index([orderId, type])
   @@map("order_stops")
+  locationId             String?
+  location               Location?  @relation("OrderStopLocations", fields: [locationId], references: [id], onDelete: SetNull)
 }
 
 model OrderItem {
@@ -486,6 +497,9 @@ model TripStop {
   @@map("trip_stops")
   transferPickups  TripTransferShipment[] @relation("TransferPickupStop")
   transferDrops    TripTransferShipment[] @relation("TransferDeliveryStop")
+  hubLocationId        String?
+  hubLocation          Location?  @relation("TripStopHubLocation", fields: [hubLocationId], references: [id], onDelete: Restrict)
+  skipReason           String?
 }
 
 model Allocation {
@@ -763,6 +777,14 @@ model Package {
   measuredByUser         User?                    @relation("MeasuredPackages", fields: [measuredByUserId], references: [id], onDelete: SetNull)
   @@index([orderId, status])
   @@index([fulfillmentGroupId, status])
+  requiredTemperature     CargoTemperature?
+  cargoGroup              String?
+  incompatibleCargoGroups String[]          @default([])
+  requiresLiftEquipment   Boolean           @default(false)
+  custodyLocationId      String?
+  custodyLocation        Location?          @relation("PackageCustodyLocation", fields: [custodyLocationId], references: [id], onDelete: Restrict)
+  returnedToHubAt        DateTime?          @db.Timestamptz(3)
+  deliveryAttemptCount   Int                @default(0)
 }
 
 model OrderEvent {
@@ -804,6 +826,9 @@ model VehicleType {
   updatedAt               DateTime  @updatedAt @db.Timestamptz(3)
 
   @@map("vehicle_types")
+  temperatureMode         TemperatureMode @default(DRY)
+  hasTailLift             Boolean         @default(false)
+  tollFactor              Float           @default(1.0)
 }
 
 model DriverLicense {
@@ -971,6 +996,8 @@ model DeliveryAttempt {
   @@unique([tripStopId, attemptNumber])
   @@map("delivery_attempts")
   @@index([occurredAt])
+  failureCategory       String?
+  requestedRedeliveryAt DateTime?        @db.Timestamptz(3)
 }
 
 model DeliveryResult {
@@ -1329,6 +1356,22 @@ model Location {
   @@index([type, active])
   @@index([managingBranchId])
   @@map("locations")
+  provinceCode            String?
+  provinceName            String?
+  warehouseRole           WarehouseRole?
+  dockingTimeSec          Int                    @default(0)
+  maxVehiclePayloadKg     Float?
+  maxVehicleLengthCm      Float?
+  hasForklift             Boolean?
+  operatingWindows        Json?
+  handlingSecPerTon       Int                    @default(0)
+  handlingSecPerPackage   Int                    @default(0)
+  transferReceivingProfile Json?
+  endRouteVehicles        Vehicle[]              @relation("VehicleEndDepots")
+  homeDrivers             Driver[]               @relation("DriverHomeLocations")
+  orderStops              OrderStop[]            @relation("OrderStopLocations")
+  custodyPackages         Package[]              @relation("PackageCustodyLocation")
+  hubTripStops            TripStop[]             @relation("TripStopHubLocation")
 }
 
 model TransferShipment {
@@ -1684,6 +1727,7 @@ model DeliveryAppointment {
   @@index([customerId, createdAt])
   @@index([status, expiresAt])
   @@map("delivery_appointments")
+  recipientPhone String?
 }
 
 model DeliveryCapacityHold {
@@ -1921,4 +1965,61 @@ model SystemSetting {
   updatedAt                   DateTime                 @updatedAt @db.Timestamptz(3)
 
   @@map("system_settings")
+  dispatchPreparationMinutes  Int?
+  enforceWeightBalance              Boolean?
+  weightBalancePenaltyVndPerPercent Int?
+  maxLateralImbalancePercent        Float?
+  maxLongitudinalImbalancePercent   Float?
+}
+
+enum CargoTemperature {
+  DRY
+  CHILLED
+  FROZEN
+}
+
+enum TemperatureMode {
+  DRY
+  CHILLED
+  FROZEN
+  ISOTHERMAL
+}
+
+enum WarehouseRole {
+  HUB
+  WAREHOUSE
+  TRANSIT
+}
+
+model LoadRestrictionZone {
+  id            String   @id @default(uuid())
+  branchId      String
+  branch        Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  name          String
+  description   String?
+  active        Boolean  @default(true)
+  maxPayloadKg  Float
+  polygon       Json
+  curfewWindows Json
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([branchId, active])
+  @@map("load_restriction_zones")
+}
+
+model TollCorridor {
+  id               String   @id @default(uuid())
+  fromProvinceCode String
+  toProvinceCode   String
+  highwayName      String?
+  baseTollVnd      Int      @default(0)
+  distanceHintKm   Float?
+  active           Boolean  @default(true)
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(3)
+
+  @@unique([fromProvinceCode, toProvinceCode])
+  @@index([active])
+  @@map("toll_corridors")
 }

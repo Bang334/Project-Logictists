@@ -12,11 +12,29 @@ import copy
 import math
 import random
 import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .baseline_calculator import BaselineCostCalculator
 from .driver_matcher import DriverMatcher
+from .interprovincial import (
+    ScheduledTimelineResult,
+    build_vehicle_end_node_indices,
+    calculate_route_overnight_allowance_vnd,
+    calculate_route_toll_vnd,
+    check_cross_day_resource_conflicts,
+    driver_week_index,
+    is_driver_compatible_with_vehicle,
+    is_driver_eligible_for_route_end,
+    is_order_compatible_with_vehicle_and_warehouses,
+    location_identity,
+    resolve_rest_policy_limits,
+    resolve_vehicle_end_location,
+    resolve_vehicle_end_node_index,
+    route_stops_have_cargo_conflict,
+    schedule_route_timeline,
+)
 from .models import (
+    materialize_road_matrix,
     BenchmarkComparisonResponse,
     BenchmarkMetric,
     CargoItem,
@@ -30,16 +48,19 @@ from .models import (
     OrderPair,
     PackageAccessPath,
     PlacedItem,
+    RestBreakRecord,
     RouteCostBreakdown,
     ScheduledStop,
     SpatialValidationResult,
     StopAction,
     UnassignedOrder,
+    advance_past_curfews,
     can_driver_drive_vehicle,
 )
 from .planning_objective import calendar_salary_for_span, operational_late_penalty_for_stops
-from .packing_rules import resolve_can_rotate
+from .packing_rules import calculate_route_weight_balance_penalty_vnd, resolve_can_rotate
 from .route_costing import (
+    bind_request_grace_context,
     calculate_driver_cost,
     calculate_late_delivery_penalty,
     calculate_route_economic_metrics,
@@ -48,10 +69,14 @@ from .request_preprocessor import split_infeasible_orders_across_fleet
 from .hybrid_alns.packing_checker import bounded_spatial_fallback
 from .spatial_validator import SpatialValidator
 from .stacking import (
+    enforce_spatial_weight_balance_if_needed,
     fast_validate_stacked_route,
     sync_route_stacking_unloads,
     validate_stop_actions,
 )
+
+
+_CACHE_MISS = object()
 
 
 class FastLIFOPackingChecker:
@@ -196,6 +221,9 @@ class ALNSFleetOptimizer:
         if should_split_orders:
             request, _ = split_infeasible_orders_across_fleet(request)
         self.request = request
+        bind_request_grace_context(self.objective_request)
+        if self.request is not self.objective_request:
+            bind_request_grace_context(self.request)
         self.vehicles = request.vehicles
         self.drivers = request.drivers
         self.orders = request.orders
@@ -220,6 +248,18 @@ class ALNSFleetOptimizer:
         self.checkers = [FastLIFOPackingChecker(v, demo_stacking=request.demo_stacking) for v in self.vehicles]
         self._packing_cache: Dict[
             Tuple[Tuple[object, ...], Tuple[Tuple[str, str], ...]], bool
+        ] = {}
+        self._end_node_index_by_vehicle: List[Optional[int]] = build_vehicle_end_node_indices(
+            self.vehicles, self.orders
+        )
+        self._phys_vehicle_id_by_idx: List[str] = [
+            (v.source_vehicle_id or v.id) for v in self.vehicles
+        ]
+        self._phys_vehicle_slots: Dict[str, List[int]] = {}
+        for idx, pid in enumerate(self._phys_vehicle_id_by_idx):
+            self._phys_vehicle_slots.setdefault(pid, []).append(idx)
+        self._route_span_cache: Dict[
+            Tuple[int, Tuple[Tuple[str, str], ...]], Optional[Tuple[int, int, int]]
         ] = {}
 
     def _stop_node_index(self, stop: ScheduledStop) -> Optional[int]:
@@ -259,84 +299,55 @@ class ALNSFleetOptimizer:
         )
         return route_start_sec, adjusted_stops
 
+    def _schedule_stops_detailed(
+        self,
+        v_idx: int,
+        stops: List[ScheduledStop],
+        *,
+        apply_jit_start: bool = False,
+    ) -> Optional[ScheduledTimelineResult]:
+        if route_stops_have_cargo_conflict(stops, self.order_by_id):
+            return None
+        vehicle = self.vehicles[v_idx]
+        timeline = schedule_route_timeline(
+            vehicle=vehicle,
+            vehicle_index=v_idx,
+            stops=stops,
+            order_by_id=self.order_by_id,
+            distance_matrix=materialize_road_matrix(self.request.distance_matrix_meters),
+            duration_matrix=materialize_road_matrix(self.request.duration_matrix_seconds),
+            stop_node_resolver=self._stop_node_index,
+            end_node_index=self._end_node_index_by_vehicle[v_idx],
+            rest_policy=getattr(self.policy, "driving_rest_policy", None),
+            apply_jit_start=apply_jit_start,
+        )
+        if not timeline.feasible:
+            return None
+        if apply_jit_start and timeline.scheduled_stops:
+            sig = tuple(
+                (st.allocation_id or st.order_id or "", st.stop_type)
+                for st in stops
+                if st.allocation_id or st.order_id
+            )
+            self._route_span_cache[(v_idx, sig)] = (
+                timeline.route_start_sec,
+                timeline.route_end_sec,
+                timeline.total_driving_sec,
+            )
+        return timeline
+
     def _schedule_stops(
         self, v_idx: int, stops: List[ScheduledStop]
     ) -> Optional[Tuple[List[ScheduledStop], int, int]]:
-        """Apply travel, waiting and service time and enforce every time window."""
-        vehicle = self.vehicles[v_idx]
-        current_time = float(vehicle.available_start_sec)
-        previous_index = v_idx
-        scheduled: List[ScheduledStop] = []
-        delivered_split_groups = set()
-
-        for sequence, stop in enumerate(stops, start=1):
-            node_index = self._stop_node_index(stop)
-            allocation_id = stop.allocation_id or stop.order_id
-            order = self.order_by_id.get(allocation_id or "")
-            if node_index is None or order is None:
-                return None
-            if stop.stop_type == "PICKUP" and order.split_group_id in delivered_split_groups:
-                return None
-            if stop.stop_type == "DELIVERY" and order.split_group_id:
-                delivered_split_groups.add(order.split_group_id)
-
-            travel_time = float(
-                self.request.duration_matrix_seconds[previous_index][node_index]
-            )
-            leg_start = current_time
-            current_time += travel_time
-            window_start = (
-                order.pickup_window_start_sec
-                if stop.stop_type == "PICKUP"
-                else order.delivery_window_start_sec
-            )
-            window_end = (
-                order.pickup_window_end_sec
-                if stop.stop_type == "PICKUP"
-                else order.delivery_window_end_sec
-            )
-            current_time = max(current_time, float(window_start))
-            if current_time > window_end or current_time > vehicle.available_end_sec:
-                return None
-
-            arrival = round(current_time)
-            leg_elapsed_seconds = max(0, arrival - round(leg_start))
-            # Matrix durations may contain half seconds. Rounding the absolute
-            # arrival and the duration independently can differ by one second
-            # (Python uses round-to-even), so decompose the already-rounded
-            # leg elapsed time to keep the public timeline contract exact.
-            travel_seconds = min(
-                leg_elapsed_seconds,
-                max(0, round(travel_time)),
-            )
-            waiting_seconds = leg_elapsed_seconds - travel_seconds
-            service_duration = order.service_seconds(stop.stop_type)
-            departure = arrival + service_duration
-            if departure > vehicle.available_end_sec:
-                return None
-
-            scheduled.append(
-                stop.model_copy(
-                    update={
-                        "sequence": sequence,
-                        "arrival_time_sec": arrival,
-                        "departure_time_sec": departure,
-                        "travel_time_sec": travel_seconds,
-                        "waiting_time_sec": waiting_seconds,
-                        "service_time_sec": service_duration,
-                    }
-                )
-            )
-            current_time = float(departure)
-            previous_index = node_index
-
-        return_travel = round(
-            self.request.duration_matrix_seconds[previous_index][v_idx]
-        )
-        route_end = round(current_time) + return_travel
-        if route_end > vehicle.available_end_sec:
+        """Apply travel, waiting, rest breaks, docking and time windows."""
+        timeline = self._schedule_stops_detailed(v_idx, stops, apply_jit_start=False)
+        if timeline is None:
             return None
-        return scheduled, route_end, return_travel
+        return (
+            timeline.scheduled_stops,
+            timeline.route_end_sec,
+            timeline.return_travel_time_sec,
+        )
 
     def _validate_stops_cached(self, v_idx: int, cand_stops: List[ScheduledStop]) -> bool:
         v = self.vehicles[v_idx]
@@ -359,17 +370,85 @@ class ALNSFleetOptimizer:
         if cache_key in self._packing_cache:
             return self._packing_cache[cache_key]
 
-        valid, _ = self.checkers[v_idx].validate_route_stops(cand_stops, self.cargo_by_id)
-        if not valid and getattr(self, "_allow_layout_search", True):
-            valid = bounded_spatial_fallback(
-                v, cand_stops, self.cargo_by_id, demo_stacking=self.request.demo_stacking
-            )
+        valid, reason = self.checkers[v_idx].validate_route_stops(cand_stops, self.cargo_by_id)
+        allow_layout_search = getattr(self, "_allow_layout_search", True)
+        if not valid and (allow_layout_search or len(cand_stops) > 24):
+            can_retry_spatial = True
+            if reason and (
+                "tải trọng" in reason
+                or "chiều cao" in reason
+                or "kích thước hoặc khối lượng" in reason
+                or "bốc lên nhiều lần" in reason
+                or "chưa có trên xe" in reason
+                or "không tìm thấy" in reason.lower()
+            ):
+                can_retry_spatial = False
+            elif self.request.demo_stacking is not None:
+                box_vol = float(v.length_cm) * float(v.width_cm) * float(v.height_cm)
+                onboard_vol = 0.0
+                for st in cand_stops:
+                    if st.stop_type == "PICKUP":
+                        for cid in st.items_loaded:
+                            it = self.cargo_by_id.get(cid)
+                            if it is not None:
+                                onboard_vol += (
+                                    float(it.length_cm) * float(it.width_cm) * float(it.height_cm)
+                                )
+                        if onboard_vol > box_vol + 1e-3:
+                            can_retry_spatial = False
+                            break
+                    elif st.stop_type == "DELIVERY":
+                        for cid in st.items_unloaded:
+                            it = self.cargo_by_id.get(cid)
+                            if it is not None:
+                                onboard_vol = max(
+                                    0.0,
+                                    onboard_vol
+                                    - float(it.length_cm) * float(it.width_cm) * float(it.height_cm),
+                                )
+            if can_retry_spatial:
+                # Independent pickup-delivery cycles separated by an empty cargo bay
+                # share no onboard cargo, so validating per cycle keeps dynamic 3D
+                # constraints intact while sharing cycle cache entries and avoiding
+                # false >24-stop rejections even in fast screening mode.
+                cycles: List[List[ScheduledStop]] = []
+                current_cycle: List[ScheduledStop] = []
+                onboard_ids = set()
+                saw_cargo = False
+                for st in cand_stops:
+                    current_cycle.append(st)
+                    if st.stop_type == "PICKUP":
+                        for cid in st.items_loaded:
+                            onboard_ids.add(cid)
+                            saw_cargo = True
+                    elif st.stop_type == "DELIVERY":
+                        for cid in st.items_unloaded:
+                            onboard_ids.discard(cid)
+                            saw_cargo = True
+                    if saw_cargo and not onboard_ids:
+                        cycles.append(current_cycle)
+                        current_cycle = []
+                        saw_cargo = False
+                if current_cycle and saw_cargo:
+                    cycles.append(current_cycle)
+
+                if len(cycles) >= 2 and all(len(cyc) < len(cand_stops) for cyc in cycles):
+                    valid = all(self._validate_stops_cached(v_idx, cyc) for cyc in cycles)
+                elif allow_layout_search:
+                    valid = bounded_spatial_fallback(
+                        v,
+                        cand_stops,
+                        self.cargo_by_id,
+                        demo_stacking=self.request.demo_stacking,
+                        cost_policy=self.policy,
+                    )
         self._packing_cache[cache_key] = valid
         return valid
 
     def _calc_route_distance_km(self, v_idx: int, stops: List[ScheduledStop]) -> float:
         if not stops:
             return 0.0
+        distances = materialize_road_matrix(self.request.distance_matrix_meters)
         v = self.vehicles[v_idx]
         depot_idx = v_idx
         total_meters = 0.0
@@ -378,55 +457,295 @@ class ALNSFleetOptimizer:
             cur = self._stop_node_index(st)
             if cur is None:
                 return float("inf")
-            if prev < len(self.request.distance_matrix_meters) and cur < len(self.request.distance_matrix_meters[prev]):
-                total_meters += self.request.distance_matrix_meters[prev][cur]
+            if prev < len(distances) and cur < len(distances[prev]):
+                total_meters += distances[prev][cur]
             prev = cur
-        if prev < len(self.request.distance_matrix_meters) and depot_idx < len(self.request.distance_matrix_meters[prev]):
-            total_meters += self.request.distance_matrix_meters[prev][depot_idx]
+        end_idx = self._end_node_index_by_vehicle[v_idx]
+        if end_idx is not None and prev < len(distances) and end_idx < len(distances[prev]):
+            total_meters += distances[prev][end_idx]
         return total_meters / 1000.0
+
+    def _driver_rate_floor_for_vehicle(
+        self, v_idx: int
+    ) -> Optional[Tuple[int, int, int, float]]:
+        """Return cheapest compatible (trip_base, per_km, monthly_fixed, overnight_rate) for v_idx."""
+        drivers = getattr(self, "drivers", None) or ()
+        vehicles = getattr(self, "vehicles", None) or ()
+        if not drivers or v_idx >= len(vehicles):
+            return None
+        sig = (len(drivers), len(vehicles))
+        cache = getattr(self, "_driver_rate_floor_cache", None)
+        if cache is None or getattr(self, "_driver_rate_floor_sig", None) != sig:
+            cache = {}
+            self._driver_rate_floor_cache = cache
+            self._driver_rate_floor_sig = sig
+        if v_idx in cache:
+            return cache[v_idx]
+
+        v = vehicles[v_idx]
+        day_drivers = [
+            d for d in drivers if getattr(d, "service_day_index", 0) == v.service_day_index
+        ]
+        pool = day_drivers or list(drivers)
+        compat = [d for d in pool if is_driver_compatible_with_vehicle(d, v)]
+        if not compat and day_drivers:
+            compat = [d for d in drivers if is_driver_compatible_with_vehicle(d, v)]
+        if not compat:
+            cache[v_idx] = None
+            return None
+
+        best = min(
+            compat,
+            key=lambda d: (
+                int(getattr(d, "trip_base_pay_vnd", 0) or 0),
+                int(getattr(d, "per_km_pay_vnd", 0) or 0),
+                int(getattr(d, "fixed_salary_monthly_vnd", 0) or 0),
+            ),
+        )
+        policy = getattr(self, "policy", None)
+        rest_policy = getattr(policy, "driving_rest_policy", None)
+        overnight_vnd = (
+            int(getattr(rest_policy, "overnight_allowance_vnd", 0) or 0)
+            if rest_policy is not None and bool(getattr(rest_policy, "enabled", False))
+            else 0
+        )
+        monthly_mins = max(1, int(getattr(policy, "monthly_working_minutes", 10_560) or 10_560))
+        rate = (
+            int(getattr(best, "trip_base_pay_vnd", 0) or 0),
+            int(getattr(best, "per_km_pay_vnd", 0) or 0),
+            overnight_vnd,
+            float(int(getattr(best, "fixed_salary_monthly_vnd", 0) or 0)) / monthly_mins,
+        )
+        cache[v_idx] = rate
+        return rate
 
     def _evaluate_plan_cost(
         self, routes_stops: List[List[ScheduledStop]], unassigned_ids: List[str]
     ) -> Tuple[int, int, float]:
         total_economic = 0
         total_km = 0.0
+        req = getattr(self, "request", None)
+        distances = (
+            materialize_road_matrix(req.distance_matrix_meters)
+            if req is not None and getattr(req, "distance_matrix_meters", None) is not None
+            else None
+        )
+        durations = (
+            materialize_road_matrix(req.duration_matrix_seconds)
+            if req is not None and getattr(req, "duration_matrix_seconds", None) is not None
+            else None
+        )
+        toll_matrix = getattr(req, "toll_matrix_vnd", None) if req is not None else None
+        end_indices = getattr(self, "_end_node_index_by_vehicle", None)
+        order_by_id = getattr(self, "order_by_id", {})
+        order_weights = getattr(self, "_order_weight_by_id", {})
+        holding_rate = getattr(self.policy, "cargo_holding_cost_vnd_per_ton_hour", 30_000)
+        fuel_price = self.policy.fuel_price_per_liter_vnd
+        late_mode = getattr(self.policy, "late_delivery_penalty_mode", "NONE")
+        can_walk_matrix = (
+            distances is not None
+            and durations is not None
+            and hasattr(self, "_stop_node_index")
+            and hasattr(self, "order_node_indices")
+        )
 
         for v_idx, stops in enumerate(routes_stops):
             if not stops:
                 continue
             v = self.vehicles[v_idx]
-            dist_km = self._calc_route_distance_km(v_idx, stops)
-            total_km += dist_km
-
-            liters = (v.fuel_consumption_liters_per_100_km / 100.0) * dist_km
-            fuel_cost = round(liters * self.policy.fuel_price_per_liter_vnd)
+            surcharge_pct = float(getattr(v, "load_fuel_surcharge_percent_at_full_payload", 0.0) or 0.0)
+            payload_cap = max(1.0, float(v.payload_limit_kg))
+            consumption_per_m = float(v.fuel_consumption_liters_per_100_km) / 100_000.0
             fixed_cost = v.fixed_operating_cost_vnd
-            driver_est = 150_000 + round(1_200 * dist_km)
 
+            if not can_walk_matrix:
+                dist_km = self._calc_route_distance_km(v_idx, stops)
+                total_km += dist_km
+                liters = (v.fuel_consumption_liters_per_100_km / 100.0) * dist_km
+                fuel_cost = round(liters * fuel_price)
+                onboard_weight = 0.0
+                holding_cost = 0
+                load_fuel_surcharge = 0
+                for st in stops:
+                    oid = getattr(st, "allocation_id", None) or getattr(st, "order_id", None)
+                    ord_pair = order_by_id.get(oid) if oid else None
+                    if ord_pair:
+                        if getattr(st, "stop_type", "") == "PICKUP":
+                            onboard_weight += ord_pair.total_weight_kg
+                        elif getattr(st, "stop_type", "") == "DELIVERY":
+                            onboard_weight = max(0.0, onboard_weight - ord_pair.total_weight_kg)
+                    load_ratio = min(1.0, max(0.0, onboard_weight / payload_cap))
+                    load_fuel_surcharge += round(
+                        fuel_cost * (surcharge_pct / 100.0) * load_ratio / max(1, len(stops))
+                    )
+                    holding_cost += round((onboard_weight / 1000.0) * (holding_rate / 3600.0) * 1800)
+                driver_est = 150_000 + round(1_200 * dist_km)
+                total_economic += (fuel_cost + load_fuel_surcharge + holding_cost + fixed_cost + driver_est)
+                continue
+
+            # Exact leg-by-leg distance, load-weighted fuel surcharge, holding & toll metrics.
+            prev_node = v_idx
+            route_dist_m = 0.0
+            route_dur_sec = 0.0
+            first_leg_dur = 0.0
+            return_dur = 0.0
+            base_fuel_liters = 0.0
+            surcharge_liters = 0.0
             onboard_weight = 0.0
-            holding_cost = 0
-            load_fuel_surcharge = 0
-            for st in stops:
-                oid = getattr(st, "allocation_id", None) or getattr(st, "order_id", None)
-                ord_pair = self.order_by_id.get(oid) if oid and hasattr(self, "order_by_id") else None
-                if ord_pair:
-                    if getattr(st, "stop_type", "") == "PICKUP":
-                        onboard_weight += ord_pair.total_weight_kg
-                    elif getattr(st, "stop_type", "") == "DELIVERY":
-                        onboard_weight = max(0.0, onboard_weight - ord_pair.total_weight_kg)
-                load_ratio = min(1.0, max(0.0, onboard_weight / max(1.0, v.payload_limit_kg)))
-                load_fuel_surcharge += round(
-                    fuel_cost * (v.load_fuel_surcharge_percent_at_full_payload / 100.0) * load_ratio / max(1, len(stops))
-                )
-                holding_rate = getattr(self.policy, "cargo_holding_cost_vnd_per_ton_hour", 30_000)
-                holding_cost += round((onboard_weight / 1000.0) * (holding_rate / 3600.0) * 1800)
+            fallback_holding_kg_sec = 0.0
+            raw_toll_vnd = 0.0
+            late_penalty = 0
+            pickup_dep: Dict[str, int] = {}
+            delivery_arr: Dict[str, int] = {}
+            has_scheduled_times = False
+            n_dist = len(distances)
+            n_dur = len(durations)
+            n_toll = len(toll_matrix) if toll_matrix is not None else 0
 
-            total_economic += (fuel_cost + load_fuel_surcharge + holding_cost + fixed_cost + driver_est)
+            for idx_st, st in enumerate(stops):
+                cur_node = self._stop_node_index(st)
+                if cur_node is None or prev_node >= n_dist or cur_node >= len(distances[prev_node]):
+                    route_dist_m = float("inf")
+                    break
+                leg_m = float(distances[prev_node][cur_node])
+                leg_s = (
+                    float(durations[prev_node][cur_node])
+                    if prev_node < n_dur and cur_node < len(durations[prev_node])
+                    else 0.0
+                )
+                if idx_st == 0:
+                    first_leg_dur = leg_s
+                route_dist_m += leg_m
+                route_dur_sec += leg_s
+                leg_liters = leg_m * consumption_per_m
+                base_fuel_liters += leg_liters
+                if surcharge_pct > 0.0 and onboard_weight > 0.0:
+                    load_ratio = min(1.0, max(0.0, onboard_weight / payload_cap))
+                    surcharge_liters += leg_liters * (surcharge_pct / 100.0) * load_ratio
+                if onboard_weight > 0.0 and leg_s > 0.0:
+                    fallback_holding_kg_sec += onboard_weight * leg_s
+                if toll_matrix is not None and prev_node < n_toll and cur_node < len(toll_matrix[prev_node]):
+                    raw_toll_vnd += float(toll_matrix[prev_node][cur_node])
+
+                oid = getattr(st, "allocation_id", None) or getattr(st, "order_id", None)
+                w = order_weights.get(oid) if oid else None
+                if w is None and oid and oid in order_by_id:
+                    w = order_by_id[oid].total_weight_kg
+                st_type = getattr(st, "stop_type", "")
+                arr_sec = int(getattr(st, "arrival_time_sec", 0) or 0)
+                dep_sec = int(getattr(st, "departure_time_sec", 0) or 0)
+                if arr_sec > 0 or dep_sec > 0:
+                    has_scheduled_times = True
+                if st_type == "PICKUP":
+                    if w:
+                        onboard_weight += w
+                    if oid:
+                        pickup_dep[oid] = dep_sec
+                elif st_type == "DELIVERY":
+                    if w:
+                        onboard_weight = max(0.0, onboard_weight - w)
+                    if oid:
+                        delivery_arr[oid] = arr_sec
+                        if late_mode != "NONE" and arr_sec > 0 and oid in order_by_id:
+                            late_penalty += calculate_late_delivery_penalty(
+                                order_by_id[oid], arr_sec, self.policy
+                            )
+                prev_node = cur_node
+
+            if route_dist_m == float("inf"):
+                total_km += float("inf")
+                total_economic += 10_000_000_000
+                continue
+
+            end_node = end_indices[v_idx] if end_indices is not None and v_idx < len(end_indices) else v_idx
+            if end_node is not None and prev_node < n_dist and end_node < len(distances[prev_node]):
+                ret_m = float(distances[prev_node][end_node])
+                return_dur = (
+                    float(durations[prev_node][end_node])
+                    if prev_node < n_dur and end_node < len(durations[prev_node])
+                    else 0.0
+                )
+                route_dist_m += ret_m
+                route_dur_sec += return_dur
+                ret_liters = ret_m * consumption_per_m
+                base_fuel_liters += ret_liters
+                if surcharge_pct > 0.0 and onboard_weight > 0.0:
+                    load_ratio = min(1.0, max(0.0, onboard_weight / payload_cap))
+                    surcharge_liters += ret_liters * (surcharge_pct / 100.0) * load_ratio
+                if toll_matrix is not None and prev_node < n_toll and end_node < len(toll_matrix[prev_node]):
+                    raw_toll_vnd += float(toll_matrix[prev_node][end_node])
+
+            dist_km = route_dist_m / 1000.0
+            total_km += dist_km
+            fuel_cost = round(base_fuel_liters * fuel_price)
+            load_fuel_surcharge = round(surcharge_liters * fuel_price)
+
+            if has_scheduled_times and pickup_dep:
+                cargo_kg_sec = 0.0
+                for oid, p_dep in pickup_dep.items():
+                    d_arr = delivery_arr.get(oid)
+                    w = order_weights.get(oid)
+                    if w is None and oid in order_by_id:
+                        w = order_by_id[oid].total_weight_kg
+                    if d_arr is not None and w:
+                        cargo_kg_sec += w * max(0, d_arr - p_dep)
+                holding_kg_sec = cargo_kg_sec
+            else:
+                holding_kg_sec = fallback_holding_kg_sec
+            holding_cost = round((holding_kg_sec / 3_600_000.0) * holding_rate)
+
+            toll_cost_vnd = (
+                max(0, round(raw_toll_vnd * float(getattr(v, "toll_factor", 1.0) or 1.0)))
+                if toll_matrix is not None
+                else 0
+            )
+
+            rate = self._driver_rate_floor_for_vehicle(v_idx)
+            if rate is not None:
+                trip_base, per_km, overnight_unit, fixed_per_min = rate
+                if has_scheduled_times:
+                    route_start_sec = max(
+                        float(v.available_start_sec),
+                        float(stops[0].arrival_time_sec) - first_leg_dur,
+                    )
+                    route_end_sec = max(
+                        route_start_sec,
+                        float(stops[-1].departure_time_sec) + return_dur,
+                    )
+                    dur_minutes = max(0.0, (route_end_sec - route_start_sec) / 60.0)
+                else:
+                    svc_est_sec = len(stops) * 900.0
+                    dur_minutes = (route_dur_sec + svc_est_sec) / 60.0
+                driver_est = (
+                    round(fixed_per_min * dur_minutes)
+                    + trip_base
+                    + round(per_km * round(dist_km, 2))
+                )
+                overnight_est = (
+                    max(0, self._route_span_day(v_idx, stops) - (v.service_day_index + 1))
+                    * overnight_unit
+                    if overnight_unit > 0
+                    else 0
+                )
+            else:
+                driver_est = 150_000 + round(1_200 * dist_km)
+                overnight_est = 0
+
+            total_economic += (
+                fuel_cost
+                + load_fuel_surcharge
+                + holding_cost
+                + fixed_cost
+                + driver_est
+                + toll_cost_vnd
+                + overnight_est
+                + late_penalty
+            )
 
         obj_req = getattr(self, "objective_request", getattr(self, "request", None))
         span = max(
             (
-                self.vehicles[v_idx].service_day_index + 1
+                self._route_span_day(v_idx, stops)
                 for v_idx, stops in enumerate(routes_stops)
                 if stops
             ),
@@ -452,20 +771,421 @@ class ALNSFleetOptimizer:
         return penalized, total_economic, total_km
 
     def _order_allows_vehicle(self, order: OrderPair, vehicle: FleetVehicle) -> bool:
-        """Enforces allowed_source_vehicle_ids constraint."""
-        if not order.allowed_source_vehicle_ids:
-            return True
-        v_phys_id = vehicle.source_vehicle_id or vehicle.id
-        return (v_phys_id in order.allowed_source_vehicle_ids) or (vehicle.id in order.allowed_source_vehicle_ids)
+        """Enforces allowlist, thermal mode, warehouse truck limits & lift gear."""
+        return is_order_compatible_with_vehicle_and_warehouses(order, vehicle)
 
     def _vehicle_has_compatible_driver(self, vehicle: FleetVehicle) -> bool:
-        vehicle_type = vehicle.vehicle_type or vehicle.model or ""
         return any(
-            driver.service_day_index == vehicle.service_day_index
-            and can_driver_drive_vehicle(
-                driver.license_class, vehicle.payload_limit_kg, vehicle_type
-            )
+            is_driver_compatible_with_vehicle(driver, vehicle)
             for driver in self.drivers
+        )
+
+    def _compat_day_driver_data(self):
+        sig = (len(self.drivers), len(self.vehicles), id(is_driver_compatible_with_vehicle))
+        if getattr(self, "_driver_compat_cache_sig", None) == sig:
+            return self._day_drivers_count_map, self._compat_day_driver_pos_by_v_idx
+        drivers_by_day: Dict[int, List] = {}
+        for driver in self.drivers:
+            drivers_by_day.setdefault(getattr(driver, "service_day_index", 0), []).append(driver)
+        self._day_drivers_by_day = drivers_by_day
+        self._day_drivers_count_map = {day: len(ds) for day, ds in drivers_by_day.items()}
+        self._day_driver_ends_map = {
+            day: tuple(getattr(d, "available_end_sec", None) for d in ds)
+            for day, ds in drivers_by_day.items()
+        }
+        self._day_driver_phys_map = {
+            day: tuple(str(getattr(d, "source_driver_id", None) or d.id) for d in ds)
+            for day, ds in drivers_by_day.items()
+        }
+        self._day_driver_week_map = {
+            day: tuple(driver_week_index(d, day) for d in ds)
+            for day, ds in drivers_by_day.items()
+        }
+        self._compat_day_driver_pos_by_v_idx = [
+            tuple(
+                d_idx
+                for d_idx, driver in enumerate(drivers_by_day.get(v.service_day_index, ()))
+                if is_driver_compatible_with_vehicle(driver, v)
+            )
+            for v in self.vehicles
+        ]
+        self._driver_compat_cache_sig = sig
+        return self._day_drivers_count_map, self._compat_day_driver_pos_by_v_idx
+
+    def _route_span_and_drive(
+        self,
+        v_idx: int,
+        stops: Sequence[ScheduledStop],
+    ) -> Optional[Tuple[int, int, int]]:
+        """Return cached (jit_start_sec, route_end_sec, total_driving_sec) for stops on v_idx."""
+        if not stops:
+            return None
+        sig = tuple(
+            (st.allocation_id or st.order_id or "", st.stop_type)
+            for st in stops
+            if st.allocation_id or st.order_id
+        )
+        cache_key = (v_idx, sig)
+        cached = self._route_span_cache.get(cache_key, _CACHE_MISS)
+        if cached is not _CACHE_MISS:
+            return cached  # type: ignore[return-value]
+        timeline = self._schedule_stops_detailed(v_idx, list(stops), apply_jit_start=True)
+        if timeline is None:
+            self._route_span_cache[cache_key] = None
+            return None
+        return self._route_span_cache.get(cache_key)
+
+    def _route_span_day(
+        self,
+        v_idx: int,
+        stops: Sequence[ScheduledStop],
+    ) -> int:
+        """Return 1-based horizon day reached by stops on v_idx (including overnight/end depot)."""
+        if not stops:
+            return 0
+        day_span = self.vehicles[v_idx].service_day_index + 1
+        span = self._route_span_and_drive(v_idx, stops)
+        if span is not None:
+            return max(day_span, 1 + (max(0, int(span[1]) - 1) // 86_400))
+        last_dep = int(getattr(stops[-1], "departure_time_sec", 0) or 0)
+        return max(day_span, 1 + (max(0, last_dep - 1) // 86_400)) if last_dep > 0 else day_span
+
+    def _has_physical_vehicle_conflict(
+        self,
+        routes_stops: Sequence[Sequence[ScheduledStop]],
+        candidate_v_idx: int,
+        cand_start_sec: int,
+        cand_end_sec: int,
+        *,
+        vacated_v_indices: Optional[Set[int]] = None,
+        additional_updates: Optional[Dict[int, Sequence[ScheduledStop]]] = None,
+    ) -> bool:
+        """Check same-day slot reuse and cross-day time overlap on the same physical vehicle."""
+        cand_v = self.vehicles[candidate_v_idx]
+        cand_day = cand_v.service_day_index
+        phys_id = self._phys_vehicle_id_by_idx[candidate_v_idx]
+        vacated = vacated_v_indices or set()
+        for other_idx in self._phys_vehicle_slots.get(phys_id, ()):
+            if other_idx == candidate_v_idx or other_idx in vacated:
+                continue
+            other_stops = (
+                additional_updates[other_idx]
+                if additional_updates and other_idx in additional_updates
+                else routes_stops[other_idx]
+            )
+            if not other_stops:
+                continue
+            if self.vehicles[other_idx].service_day_index == cand_day:
+                return True
+            other_span = self._route_span_and_drive(other_idx, other_stops)
+            if other_span is None:
+                continue
+            other_start, other_end, _ = other_span
+            if cand_start_sec < other_end and other_start < cand_end_sec:
+                return True
+        return False
+
+    def _vehicle_indices_coverable_by_drivers(
+        self,
+        day_index: int,
+        vehicle_indices: Sequence[int],
+        *,
+        route_end_by_v_idx: Optional[Dict[int, int]] = None,
+        blocked_phys_drivers: Optional[Set[str]] = None,
+    ) -> bool:
+        """Verify 1-to-1 driver cover for all active routes on a service day."""
+        unique_v_indices = list(dict.fromkeys(vehicle_indices))
+        if not unique_v_indices:
+            return True
+        if len(unique_v_indices) == 1 and route_end_by_v_idx is None and not blocked_phys_drivers:
+            return self._vehicle_has_compatible_driver(self.vehicles[unique_v_indices[0]])
+        day_driver_counts, compat_by_v = self._compat_day_driver_data()
+        n_day_drivers = day_driver_counts.get(day_index, 0)
+        if n_day_drivers < len(unique_v_indices):
+            return False
+        day_ends = self._day_driver_ends_map.get(day_index, ())
+        day_phys = self._day_driver_phys_map.get(day_index, ())
+        adj: List[Tuple[int, ...]] = []
+        for v_idx in unique_v_indices:
+            compat = compat_by_v[v_idx]
+            if route_end_by_v_idx is not None or blocked_phys_drivers:
+                r_end = route_end_by_v_idx.get(v_idx) if route_end_by_v_idx else None
+                filtered = tuple(
+                    d_idx
+                    for d_idx in compat
+                    if (
+                        r_end is None
+                        or day_ends[d_idx] is None
+                        or int(r_end) <= int(day_ends[d_idx])
+                    )
+                    and (not blocked_phys_drivers or day_phys[d_idx] not in blocked_phys_drivers)
+                )
+                compat = filtered
+            if not compat:
+                return False
+            adj.append(compat)
+        if all(len(c) >= len(unique_v_indices) for c in adj):
+            return True
+        order = sorted(range(len(unique_v_indices)), key=lambda i: len(adj[i]))
+        driver_owner = [-1] * n_day_drivers
+
+        def augment(pos: int, visited: Set[int]) -> bool:
+            for d_idx in adj[pos]:
+                if d_idx in visited:
+                    continue
+                visited.add(d_idx)
+                prev = driver_owner[d_idx]
+                if prev == -1 or augment(prev, visited):
+                    driver_owner[d_idx] = pos
+                    return True
+            return False
+
+        return all(augment(pos, set()) for pos in order)
+
+    def _can_activate_vehicle(
+        self,
+        routes_stops: Sequence[Sequence[ScheduledStop]],
+        candidate_v_idx: int,
+        vacated_v_indices: Optional[Set[int]] = None,
+    ) -> bool:
+        """Check single-driver compatibility, same-day fleet driver cover and physical truck overlap."""
+        candidate_v = self.vehicles[candidate_v_idx]
+        if not self._vehicle_has_compatible_driver(candidate_v):
+            return False
+        day_index = candidate_v.service_day_index
+        vacated = vacated_v_indices or set()
+        phys_id = self._phys_vehicle_id_by_idx[candidate_v_idx]
+        for other_idx in self._phys_vehicle_slots.get(phys_id, ()):
+            if other_idx == candidate_v_idx or other_idx in vacated or not routes_stops[other_idx]:
+                continue
+            if self.vehicles[other_idx].service_day_index == day_index:
+                return False
+            other_span = self._route_span_and_drive(other_idx, routes_stops[other_idx])
+            if other_span is not None:
+                o_start, o_end, _ = other_span
+                if (
+                    candidate_v.available_start_sec < o_end
+                    and o_start < candidate_v.available_start_sec + 1
+                    and candidate_v.available_end_sec <= o_end
+                ):
+                    return False
+        day_active = [
+            idx
+            for idx, route in enumerate(routes_stops)
+            if route
+            and idx not in vacated
+            and self.vehicles[idx].service_day_index == day_index
+        ]
+        if candidate_v_idx not in day_active:
+            day_active.append(candidate_v_idx)
+        return self._vehicle_indices_coverable_by_drivers(day_index, day_active)
+
+    def _check_multi_day_driver_matching(
+        self,
+        active_by_day: Dict[int, List[Tuple[int, int, int, int, float]]],
+        rest_gap: int,
+        max_weekly_driving: Optional[int],
+    ) -> bool:
+        """Verify day-by-day bipartite driver matching matching DriverMatcher constraints."""
+        if not self.drivers:
+            return True
+        import numpy as np
+        from scipy.optimize import linear_sum_assignment
+
+        INF_PENALTY = 10**15
+        self._compat_day_driver_data()
+        _, compat_by_v = self._compat_day_driver_data()
+        compat_sets = [set(c) for c in compat_by_v]
+        monthly_mins = max(1, int(getattr(self.policy, "monthly_working_minutes", 10560) or 10560))
+
+        driver_intervals: Dict[str, List[Tuple[int, int]]] = {}
+        driver_weekly_driving: Dict[Tuple[str, int], int] = {}
+        if max_weekly_driving is not None:
+            for drv in self.drivers:
+                phys_d = str(getattr(drv, "source_driver_id", None) or drv.id)
+                init_sec = int(getattr(drv, "initial_weekly_driving_sec", 0) or 0)
+                w_key = (phys_d, getattr(drv, "calendar_week_index", None) or 0)
+                if init_sec > driver_weekly_driving.get(w_key, 0):
+                    driver_weekly_driving[w_key] = init_sec
+
+        for day in sorted(active_by_day):
+            day_entries = active_by_day[day]
+            if not day_entries:
+                continue
+            day_drivers = self._day_drivers_by_day.get(day, ())
+            n_r = len(day_entries)
+            n_d = len(day_drivers)
+            if n_d < n_r:
+                return False
+            day_ends = self._day_driver_ends_map[day]
+            day_phys = self._day_driver_phys_map[day]
+            day_weeks = self._day_driver_week_map[day]
+
+            cost_matrix = np.full((n_r, n_d), INF_PENALTY, dtype=np.int64)
+            for r_pos, (v_idx, r_start, r_end, r_drive, dist_km) in enumerate(day_entries):
+                dur_min = round((r_end - r_start) / 60.0, 1)
+                v_compat = compat_sets[v_idx]
+                for d_pos in v_compat:
+                    d_end = day_ends[d_pos]
+                    if d_end is not None and r_end > d_end:
+                        continue
+                    phys_drv = day_phys[d_pos]
+                    ivs = driver_intervals.get(phys_drv)
+                    if ivs and any(r_start < p_e + rest_gap and p_s < r_end + rest_gap for p_s, p_e in ivs):
+                        continue
+                    if max_weekly_driving is not None:
+                        w_key = (phys_drv, day_weeks[d_pos])
+                        if driver_weekly_driving.get(w_key, 0) + r_drive > max_weekly_driving:
+                            continue
+                    drv = day_drivers[d_pos]
+                    fixed_alloc = round(drv.fixed_salary_monthly_vnd * dur_min / monthly_mins)
+                    trip_pay = drv.trip_base_pay_vnd + round(drv.per_km_pay_vnd * dist_km)
+                    cost_matrix[r_pos, d_pos] = fixed_alloc + trip_pay
+
+            row_ind, col_ind = linear_sum_assignment(cost_matrix)
+            if len(row_ind) != n_r or any(
+                cost_matrix[r_i, c_j] >= INF_PENALTY for r_i, c_j in zip(row_ind, col_ind)
+            ):
+                return False
+
+            if len(active_by_day) > 1 or max_weekly_driving is not None:
+                for r_i, c_j in zip(row_ind, col_ind):
+                    _v, r_start, r_end, r_drive, _km = day_entries[r_i]
+                    phys_drv = day_phys[c_j]
+                    driver_intervals.setdefault(phys_drv, []).append((r_start, r_end))
+                    if max_weekly_driving is not None:
+                        w_key = (phys_drv, day_weeks[c_j])
+                        driver_weekly_driving[w_key] = driver_weekly_driving.get(w_key, 0) + r_drive
+
+        return True
+
+    def _can_accept_vehicle_route_resources(
+        self,
+        routes_stops: Sequence[Sequence[ScheduledStop]],
+        candidate_v_idx: int,
+        cand_stops: Sequence[ScheduledStop],
+        *,
+        cand_start: Optional[int] = None,
+        cand_end: Optional[int] = None,
+        cand_drive: Optional[int] = None,
+        vacated_v_indices: Optional[Set[int]] = None,
+        additional_updates: Optional[Dict[int, Sequence[ScheduledStop]]] = None,
+    ) -> bool:
+        """Guard against physical truck cross-day overlap and DriverMatcher shift/license overflow."""
+        vacated = vacated_v_indices or set()
+        if cand_stops:
+            if cand_start is None or cand_end is None or cand_drive is None:
+                span = self._route_span_and_drive(candidate_v_idx, cand_stops)
+                if span is None:
+                    return False
+                cand_start, cand_end, cand_drive = span
+            if self._has_physical_vehicle_conflict(
+                routes_stops,
+                candidate_v_idx,
+                cand_start,
+                cand_end,
+                vacated_v_indices=vacated,
+                additional_updates=additional_updates,
+            ):
+                return False
+
+        if additional_updates:
+            for upd_idx, upd_stops in additional_updates.items():
+                if not upd_stops or upd_idx in vacated:
+                    continue
+                upd_span = self._route_span_and_drive(upd_idx, upd_stops)
+                if upd_span is None:
+                    return False
+                # Verify against candidate_v_idx and remaining routes.
+                combined_extra = dict(additional_updates)
+                if cand_stops:
+                    combined_extra[candidate_v_idx] = cand_stops
+                if self._has_physical_vehicle_conflict(
+                    routes_stops,
+                    upd_idx,
+                    upd_span[0],
+                    upd_span[1],
+                    vacated_v_indices=vacated,
+                    additional_updates=combined_extra,
+                ):
+                    return False
+
+        if not self.drivers:
+            return True
+
+        cand_day = self.vehicles[candidate_v_idx].service_day_index
+        rest_gap, max_weekly_driving = resolve_rest_policy_limits(
+            getattr(self.policy, "driving_rest_policy", None)
+        )
+
+        active_spans: List[Tuple[int, int, int, int, int, float]] = []
+        active_by_day: Dict[int, List[Tuple[int, int, int, int, float]]] = {}
+        day_end_map: Dict[int, int] = {}
+        has_cross_day_driver_overlap = max_weekly_driving is not None
+        day_bounds: Dict[int, List[int]] = {}
+
+        for v_idx in range(len(self.vehicles)):
+            if v_idx == candidate_v_idx:
+                stops = cand_stops
+                span = (cand_start, cand_end, cand_drive) if cand_stops else None
+            elif v_idx in vacated:
+                continue
+            elif additional_updates and v_idx in additional_updates:
+                stops = additional_updates[v_idx]
+                span = self._route_span_and_drive(v_idx, stops) if stops else None
+            else:
+                stops = routes_stops[v_idx]
+                span = self._route_span_and_drive(v_idx, stops) if stops else None
+            if not stops or span is None:
+                continue
+            s_sec, e_sec, d_sec = span
+            v_day = self.vehicles[v_idx].service_day_index
+            entry = (v_idx, s_sec, e_sec, d_sec, 0.0)
+            active_by_day.setdefault(v_day, []).append(entry)
+            active_spans.append((v_day, *entry))
+            if v_day == cand_day:
+                day_end_map[v_idx] = e_sec
+            b = day_bounds.get(v_day)
+            if b is None:
+                day_bounds[v_day] = [s_sec, e_sec]
+            else:
+                if s_sec < b[0]:
+                    b[0] = s_sec
+                if e_sec > b[1]:
+                    b[1] = e_sec
+
+        if cand_day in day_end_map:
+            if not self._vehicle_indices_coverable_by_drivers(
+                cand_day,
+                list(day_end_map.keys()),
+                route_end_by_v_idx=day_end_map,
+            ):
+                return False
+
+        if not has_cross_day_driver_overlap and len(day_bounds) > 1:
+            sorted_d = sorted(day_bounds)
+            for idx_d in range(len(sorted_d) - 1):
+                da = sorted_d[idx_d]
+                db = sorted_d[idx_d + 1]
+                if day_bounds[da][1] + rest_gap > day_bounds[db][0]:
+                    has_cross_day_driver_overlap = True
+                    break
+
+        if not has_cross_day_driver_overlap:
+            return True
+
+        # Recompute exact distances only when cross-day linear_sum_assignment needs exact tie-breaking.
+        exact_by_day: Dict[int, List[Tuple[int, int, int, int, float]]] = {}
+        for v_day, v_idx, s_sec, e_sec, d_sec, _ in active_spans:
+            stops = (
+                cand_stops
+                if v_idx == candidate_v_idx
+                else (additional_updates[v_idx] if additional_updates and v_idx in additional_updates else routes_stops[v_idx])
+            )
+            dist_km = round(self._calc_route_distance_km(v_idx, list(stops)), 2)
+            exact_by_day.setdefault(v_day, []).append((v_idx, s_sec, e_sec, d_sec, dist_km))
+        return self._check_multi_day_driver_matching(
+            exact_by_day, rest_gap, max_weekly_driving
         )
 
     def _can_insert_order(
@@ -523,6 +1243,9 @@ class ALNSFleetOptimizer:
             + [d_stop]
             + current_stops[d_pos - 1 :]
         )
+
+        if route_stops_have_cargo_conflict(cand_stops, self.order_by_id):
+            return False, []
 
         # 1. Capacity check along the route
         w = 0.0
@@ -592,7 +1315,7 @@ class ALNSFleetOptimizer:
             obj_req = getattr(self, "objective_request", getattr(self, "request", None))
             existing_span = max(
                 (
-                    self.vehicles[idx].service_day_index + 1
+                    self._route_span_day(idx, r)
                     for idx, r in enumerate(routes_stops)
                     if r
                 ),
@@ -639,6 +1362,8 @@ class ALNSFleetOptimizer:
                         >= max_routes
                     ):
                         continue
+                    if not self._can_activate_vehicle(routes_stops, v_idx):
+                        continue
                     v_type = (
                         v.payload_limit_kg,
                         v.length_cm,
@@ -666,6 +1391,13 @@ class ALNSFleetOptimizer:
                     positions = sorted(pos_set)
 
                 base_dist = self._calc_route_distance_km(v_idx, curr_stops)
+                base_op_late = (
+                    operational_late_penalty_for_stops(
+                        obj_req, (curr_stops,), order_by_id=self.order_by_id
+                    )
+                    if obj_req is not None and self.policy.late_delivery_penalty_mode == "NONE"
+                    else 0
+                )
                 target_source = order.source_order_id or order.id
                 shares_source_order = any(
                     (self.order_by_id[st.allocation_id or st.order_id].source_order_id or st.order_id) == target_source
@@ -684,19 +1416,39 @@ class ALNSFleetOptimizer:
                     )
                     if not feasible:
                         continue
+                    cand_span = max(existing_span, self._route_span_day(v_idx, cand_stops))
+                    if cand_span not in calendar_by_span:
+                        calendar_by_span[cand_span] = (
+                            calendar_salary_for_span(obj_req, cand_span)
+                            if obj_req is not None
+                            else 0
+                        )
+                    cand_cal_ext = calendar_by_span[cand_span] - calendar_by_span[existing_span]
+                    cand_op_late_delta = (
+                        operational_late_penalty_for_stops(
+                            obj_req, (cand_stops,), order_by_id=self.order_by_id
+                        )
+                        - base_op_late
+                        if obj_req is not None and self.policy.late_delivery_penalty_mode == "NONE"
+                        else 0
+                    )
                     cand_dist = self._calc_route_distance_km(v_idx, cand_stops)
                     inc_dist = cand_dist - base_dist
 
                     inc_fuel = (v.fuel_consumption_liters_per_100_km / 100.0) * inc_dist * self.policy.fuel_price_per_liter_vnd
                     inc_fixed = v.fixed_operating_cost_vnd if len(curr_stops) == 0 else 0
                     inc_driver = (150_000 if len(curr_stops) == 0 else 0) + round(1_200 * inc_dist)
-                    inc_cost = inc_fuel + inc_fixed + inc_driver + calendar_extension
+                    inc_cost = inc_fuel + inc_fixed + inc_driver + cand_cal_ext + cand_op_late_delta
                     if shares_source_order:
                         inc_cost -= 50_000
 
                     if inc_cost >= best_incremental_cost:
                         continue
                     if not self._validate_stops_cached(v_idx, cand_stops):
+                        continue
+                    if not self._can_accept_vehicle_route_resources(
+                        routes_stops, v_idx, cand_stops
+                    ):
                         continue
                     best_incremental_cost = inc_cost
                     best_v_idx = v_idx
@@ -837,16 +1589,17 @@ class ALNSFleetOptimizer:
         actions: List[StopAction],
         max_time_seconds: Optional[float] = None,
     ) -> SpatialValidationResult:
-        validator_kwargs = (
-            {"max_time_seconds": max_time_seconds}
-            if max_time_seconds is not None
-            else {}
-        )
-        return validate_stop_actions(
+        validator_kwargs: Dict[str, Any] = {"max_search_nodes": 20_000}
+        if max_time_seconds is not None:
+            validator_kwargs["max_time_seconds"] = max_time_seconds
+        res = validate_stop_actions(
             self.request.demo_stacking,
             self.vehicles[vehicle_index],
             actions,
             **validator_kwargs,
+        )
+        return enforce_spatial_weight_balance_if_needed(
+            self.request.demo_stacking, res, cost_policy=self.policy
         )
 
     @staticmethod
@@ -908,16 +1661,21 @@ class ALNSFleetOptimizer:
         self._cached_economic_nodes = nodes
         return nodes
 
-    def _prepare_scheduled_route(
+    def _prepare_scheduled_route_with_timeline(
         self,
         v_idx: int,
         stops: List[ScheduledStop],
     ) -> Tuple[
-        Optional[Tuple[FleetVehicle, List[ScheduledStop], List[StopAction], int, int, float, float, int]],
+        Optional[
+            Tuple[
+                Tuple[FleetVehicle, List[ScheduledStop], List[StopAction], int, int, float, float, int],
+                ScheduledTimelineResult,
+            ]
+        ],
         List[str],
         Optional[str],
     ]:
-        """Validate vehicle allowance + schedule + format stops/actions for one route."""
+        """Validate vehicle allowance + schedule + format stops/actions with full timeline metadata."""
         v = self.vehicles[v_idx]
         route_order_ids = [
             stop.allocation_id or stop.order_id
@@ -934,18 +1692,24 @@ class ALNSFleetOptimizer:
             return (
                 None,
                 disallowed_order_ids,
-                f"Bộ tìm kiếm loại tuyến {v.plate_number} vì có đơn không cho phép xe vật lý này.",
+                f"Bộ tìm kiếm loại tuyến {v.plate_number} vì có đơn không cho phép xe vật lý hoặc không tương thích kho.",
             )
-
-        schedule_result = self._schedule_stops(v_idx, stops)
-        if schedule_result is None:
+        if route_stops_have_cargo_conflict(stops, self.order_by_id):
             return (
                 None,
                 list(route_order_ids),
-                f"Bộ tìm kiếm loại tuyến {v.plate_number} vì không còn thỏa time window/ca xe khi kiểm tra cuối.",
+                f"Bộ tìm kiếm loại tuyến {v.plate_number} vì có hai nhóm hàng không được chở chung.",
             )
 
-        scheduled_stops, route_end_sec, return_travel_sec = schedule_result
+        timeline = self._schedule_stops_detailed(v_idx, stops, apply_jit_start=True)
+        if timeline is None:
+            return (
+                None,
+                list(route_order_ids),
+                f"Bộ tìm kiếm loại tuyến {v.plate_number} vì không còn thỏa time window/ca xe/nghỉ lái khi kiểm tra cuối.",
+            )
+
+        scheduled_stops = timeline.scheduled_stops
         order_by_id = self.order_by_id
         curr_weight = 0.0
         formatted_stops: List[ScheduledStop] = []
@@ -993,25 +1757,39 @@ class ALNSFleetOptimizer:
                 )
             )
 
-        route_dist_km = self._calc_route_distance_km(v_idx, formatted_stops)
-        route_start_sec, formatted_stops = self._adjust_first_stop_waiting_for_jit_start(
-            v, formatted_stops
-        )
+        route_dist_km = timeline.total_distance_meters / 1000.0
+        route_start_sec = timeline.route_start_sec
+        route_end_sec = timeline.route_end_sec
+        return_travel_sec = timeline.return_travel_time_sec
         route_dur_min = round((route_end_sec - route_start_sec) / 60.0, 1)
-        return (
-            (
-                v,
-                formatted_stops,
-                stop_actions,
-                route_start_sec,
-                route_end_sec,
-                route_dist_km,
-                route_dur_min,
-                return_travel_sec,
-            ),
-            [],
-            None,
+        prepared = (
+            v,
+            formatted_stops,
+            stop_actions,
+            route_start_sec,
+            route_end_sec,
+            route_dist_km,
+            route_dur_min,
+            return_travel_sec,
         )
+        return (prepared, timeline), [], None
+
+    def _prepare_scheduled_route(
+        self,
+        v_idx: int,
+        stops: List[ScheduledStop],
+    ) -> Tuple[
+        Optional[Tuple[FleetVehicle, List[ScheduledStop], List[StopAction], int, int, float, float, int]],
+        List[str],
+        Optional[str],
+    ]:
+        """Validate vehicle allowance + schedule + format stops/actions for one route."""
+        wrapped, failed_orders, fail_diag = self._prepare_scheduled_route_with_timeline(
+            v_idx, stops
+        )
+        if wrapped is None:
+            return None, failed_orders, fail_diag
+        return wrapped[0], [], None
 
     def _finalize_optimized_route(
         self,
@@ -1025,6 +1803,7 @@ class ALNSFleetOptimizer:
         spatial_res: Optional[SpatialValidationResult],
         *,
         nodes: Optional[List[Dict[str, Any]]] = None,
+        timeline: Optional[ScheduledTimelineResult] = None,
     ) -> OptimizedRoute:
         eco_nodes = nodes if nodes is not None else self._economic_nodes()
         order_by_id = self.order_by_id
@@ -1042,6 +1821,49 @@ class ALNSFleetOptimizer:
             if stop.stop_type == "DELIVERY"
             and (stop.allocation_id or stop.order_id) in order_by_id
         )
+        v_idx = next(
+            (idx for idx, veh in enumerate(self.vehicles) if veh.id == v.id),
+            None,
+        )
+        end_node_idx = (
+            self._end_node_index_by_vehicle[v_idx]
+            if v_idx is not None
+            else None
+        )
+        toll_cost_vnd = (
+            calculate_route_toll_vnd(
+                getattr(self.request, "toll_matrix_vnd", None),
+                v_idx,
+                v,
+                formatted_stops,
+                self._stop_node_index,
+                end_node_index=end_node_idx,
+            )
+            if v_idx is not None
+            else 0
+        )
+        overnight_allowance_vnd = calculate_route_overnight_allowance_vnd(
+            list(timeline.rest_breaks) if timeline is not None else (),
+            getattr(self.policy, "driving_rest_policy", None),
+        )
+        step_balances = [
+            st.weight_balance
+            for st in (spatial_res.step_states if spatial_res is not None else ())
+            if getattr(st, "weight_balance", None) is not None
+        ]
+        weight_balance_penalty_vnd = calculate_route_weight_balance_penalty_vnd(
+            step_balances,
+            self.policy,
+            getattr(self.request, "demo_stacking", None),
+        )
+        total_driving_sec = (
+            timeline.total_driving_sec
+            if timeline is not None
+            else (
+                sum(int(getattr(st, "travel_time_sec", 0) or 0) for st in formatted_stops)
+                + int(return_travel_sec or 0)
+            )
+        )
         cost_bd = RouteCostBreakdown(
             base_fuel_cost_vnd=base_fuel,
             load_fuel_surcharge_vnd=load_fuel,
@@ -1053,8 +1875,20 @@ class ALNSFleetOptimizer:
             vehicle_fixed_cost_vnd=v.fixed_operating_cost_vnd,
             driver_fixed_salary_allocation_vnd=0,
             driver_trip_pay_vnd=0,
-            total_cost_vnd=fuel_cost + v.fixed_operating_cost_vnd + holding_cost + late_penalty,
+            toll_cost_vnd=toll_cost_vnd,
+            overnight_allowance_vnd=overnight_allowance_vnd,
+            weight_balance_penalty_vnd=weight_balance_penalty_vnd,
+            total_cost_vnd=(
+                fuel_cost
+                + v.fixed_operating_cost_vnd
+                + holding_cost
+                + late_penalty
+                + toll_cost_vnd
+                + overnight_allowance_vnd
+                + weight_balance_penalty_vnd
+            ),
         )
+        end_location = resolve_vehicle_end_location(v, formatted_stops, order_by_id)
         return OptimizedRoute(
             route_id=v.id,
             vehicle_id=v.source_vehicle_id or v.id,
@@ -1068,7 +1902,17 @@ class ALNSFleetOptimizer:
             total_distance_km=round(route_dist_km, 2),
             total_duration_minutes=route_dur_min,
             return_travel_time_sec=return_travel_sec,
-            return_waiting_time_sec=0,
+            return_waiting_time_sec=(
+                timeline.return_waiting_time_sec if timeline is not None else 0
+            ),
+            mandatory_rest_sec=(
+                timeline.mandatory_rest_sec if timeline is not None else 0
+            ),
+            total_driving_sec=total_driving_sec,
+            rest_breaks=list(timeline.rest_breaks) if timeline is not None else [],
+            province_hops=list(timeline.province_hops) if timeline is not None else [],
+            depot=v.depot,
+            end_location=end_location,
             stops=formatted_stops,
             spatial_validation=spatial_res,
             cost=cost_bd,
@@ -1080,9 +1924,10 @@ class ALNSFleetOptimizer:
         """Build a production-priced route stub without full SpatialValidator audit."""
         if not stops or v_idx < 0 or v_idx >= len(self.vehicles):
             return None
-        prepared, _unassigned, _diag = self._prepare_scheduled_route(v_idx, stops)
-        if prepared is None:
+        wrapped, _unassigned, _diag = self._prepare_scheduled_route_with_timeline(v_idx, stops)
+        if wrapped is None:
             return None
+        prepared, timeline = wrapped
         (
             v,
             formatted_stops,
@@ -1107,6 +1952,7 @@ class ALNSFleetOptimizer:
                 error_message="Tuyến ứng viên từ bể ALNS chưa audit 3D.",
                 step_states=[],
             ),
+            timeline=timeline,
         )
 
     def audit_pool_route_stub(
@@ -1117,11 +1963,33 @@ class ALNSFleetOptimizer:
         max_time_seconds: float = 0.8,
     ) -> Optional[OptimizedRoute]:
         """Run full production SpatialValidator audit on a single selected pool stub."""
+        route, _ = self.audit_route_with_reason(v_idx, stops, max_time_seconds=max_time_seconds)
+        return route
+
+    def audit_route_with_reason(
+        self,
+        v_idx: int,
+        stops: List[ScheduledStop],
+        *,
+        max_time_seconds: float,
+    ) -> Tuple[Optional[OptimizedRoute], str]:
+        """Audit a route and expose the failed phase for experiments."""
         if not stops or v_idx < 0 or v_idx >= len(self.vehicles):
-            return None
-        prepared, _unassigned, _diag = self._prepare_scheduled_route(v_idx, stops)
-        if prepared is None:
-            return None
+            return None, "invalid_route"
+        if max_time_seconds <= 0:
+            return None, "deadline"
+        wrapped, _unassigned, _diag = self._prepare_scheduled_route_with_timeline(v_idx, stops)
+        if wrapped is None:
+            if route_stops_have_cargo_conflict(stops, self.order_by_id):
+                return None, "cargo_conflict"
+            if any(
+                (order := self.order_by_id.get(stop.allocation_id or stop.order_id or "")) is not None
+                and not self._order_allows_vehicle(order, self.vehicles[v_idx])
+                for stop in stops if stop.stop_type == "PICKUP"
+            ):
+                return None, "vehicle_or_warehouse"
+            return None, "timeline"
+        prepared, timeline = wrapped
         (
             v,
             formatted_stops,
@@ -1138,7 +2006,7 @@ class ALNSFleetOptimizer:
         if self.request.demo_stacking is not None:
             formatted_stops = sync_route_stacking_unloads(formatted_stops, spatial_res)
         if not spatial_res.is_valid:
-            return None
+            return None, spatial_res.violation_code or "packing"
         return self._finalize_optimized_route(
             v,
             formatted_stops,
@@ -1148,7 +2016,8 @@ class ALNSFleetOptimizer:
             route_dur_min,
             return_travel_sec,
             spatial_res,
-        )
+            timeline=timeline,
+        ), "valid"
 
     def _build_final_response(
         self,
@@ -1253,14 +2122,15 @@ class ALNSFleetOptimizer:
             route_items = route_item_counts.get(v_idx, 0)
             if polish_checkpoint is not None and time.perf_counter() >= polish_checkpoint[0]:
                 return polish_checkpoint[1]
-            prepared, failed_orders, fail_diag = self._prepare_scheduled_route(v_idx, stops)
-            if prepared is None:
+            wrapped, failed_orders, fail_diag = self._prepare_scheduled_route_with_timeline(v_idx, stops)
+            if wrapped is None:
                 v = self.vehicles[v_idx]
                 final_unassigned_ids.extend(failed_orders)
                 remaining_route_items.pop(v_idx, None)
                 if fail_diag:
                     diagnostics.append(fail_diag)
                 continue
+            prepared, timeline = wrapped
             (
                 v,
                 formatted_stops,
@@ -1350,6 +2220,7 @@ class ALNSFleetOptimizer:
                 return_travel_sec,
                 spatial_res,
                 nodes=nodes,
+                timeline=timeline,
             )
             optimized_routes.append(opt_route)
 
@@ -1412,7 +2283,25 @@ class ALNSFleetOptimizer:
                 if spatial_deadline is not None and time.perf_counter() >= spatial_deadline:
                     salvage_budget_exhausted = True
                     break
-                if empty_v_idx in used_v_indices:
+                if empty_v_idx in used_v_indices or not self._vehicle_has_compatible_driver(v):
+                    continue
+                phys_id = v.source_vehicle_id or v.id
+                rest_gap, _ = resolve_rest_policy_limits(
+                    getattr(self.policy, "driving_rest_policy", None)
+                )
+                if any(
+                    (
+                        r.vehicle_id == phys_id
+                        and (
+                            r.service_day_index == v.service_day_index
+                            or (
+                                v.available_start_sec < r.end_time_sec + rest_gap
+                                and r.start_time_sec < v.available_end_sec + rest_gap
+                            )
+                        )
+                    )
+                    for r in optimized_routes
+                ):
                     continue
                 max_routes = getattr(self.request.policy, "max_routes_per_day", None)
                 if (
@@ -1425,8 +2314,19 @@ class ALNSFleetOptimizer:
                     >= max_routes
                 ):
                     continue
+                if not self._vehicle_indices_coverable_by_drivers(
+                    v.service_day_index,
+                    [
+                        idx
+                        for idx in used_v_indices
+                        if self.vehicles[idx].service_day_index == v.service_day_index
+                    ]
+                    + [empty_v_idx],
+                ):
+                    continue
                 current_salvaged_stops: List[ScheduledStop] = []
                 validated_schedule = None
+                candidate_salvaged_oids: Set[str] = set()
                 consecutive_failures = 0
                 for oid in unassigned_candidates:
                     if spatial_deadline is not None and time.perf_counter() >= spatial_deadline:
@@ -1497,7 +2397,7 @@ class ALNSFleetOptimizer:
                     if sp_test.is_valid:
                         current_salvaged_stops = list(sched_test[0])
                         validated_schedule = (sched_test, sp_test)
-                        salvaged_order_ids.add(oid)
+                        candidate_salvaged_oids.add(oid)
                         consecutive_failures = 0
                     elif current_salvaged_stops:
                         consecutive_failures += 1
@@ -1505,86 +2405,100 @@ class ALNSFleetOptimizer:
                             break
 
                 if validated_schedule is not None:
-                    used_v_indices.add(empty_v_idx)
-                    (s_stops, r_end, r_ret), sp_final = validated_schedule
-                    curr_w = 0.0
-                    f_stops: List[ScheduledStop] = []
-                    for st in s_stops:
-                        if st.stop_type == "PICKUP":
-                            curr_w += sum(it.weight_kg for it in order_by_id[st.allocation_id or st.order_id].items)
-                        else:
-                            curr_w = max(0.0, curr_w - sum(it.weight_kg for it in order_by_id[st.allocation_id or st.order_id].items))
-                        f_st = st.model_copy(
-                            update={
-                                "order_id": order_by_id[st.allocation_id or st.order_id].source_order_id or st.order_id,
-                                "order_stop_id": (
-                                    order_by_id[st.allocation_id or st.order_id].pickup_location.source_location_id
-                                    if st.stop_type == "PICKUP"
-                                    else order_by_id[st.allocation_id or st.order_id].delivery_location.source_location_id
-                                ) or st.order_stop_id or st.location_id,
-                                "current_weight_kg": round(curr_w, 2),
-                            }
-                        )
-                        f_stops.append(f_st)
-                    r_dist = self._calc_route_distance_km(empty_v_idx, f_stops)
-                    r_start, f_stops = self._adjust_first_stop_waiting_for_jit_start(
-                        v, f_stops
+                    wrapped_s, _, _ = self._prepare_scheduled_route_with_timeline(
+                        empty_v_idx, current_salvaged_stops
                     )
-                    r_dur = round((r_end - r_start) / 60.0, 1)
+                    if wrapped_s is None:
+                        continue
+                    prepared_s, timeline_s = wrapped_s
+                    (
+                        _v_s,
+                        f_stops,
+                        _actions_s,
+                        r_start,
+                        r_end,
+                        r_dist,
+                        r_dur,
+                        r_ret,
+                    ) = prepared_s
+                    sp_final = validated_schedule[1]
                     if self.request.demo_stacking is not None:
                         f_stops = sync_route_stacking_unloads(f_stops, sp_final)
-                    b_fuel, l_fuel, h_cost, t_km, t_hrs = calculate_route_economic_metrics(
-                        self.request, nodes, order_by_id, v, f_stops
+                    opt_r = self._finalize_optimized_route(
+                        v,
+                        f_stops,
+                        r_start,
+                        r_end,
+                        r_dist,
+                        r_dur,
+                        r_ret,
+                        sp_final,
+                        nodes=nodes,
+                        timeline=timeline_s,
                     )
-                    fuel_c = b_fuel + l_fuel
-                    l_pen = sum(
-                        calculate_late_delivery_penalty(
-                            order_by_id[st.allocation_id or st.order_id],
-                            st.arrival_time_sec,
-                            self.policy,
-                        )
-                        for st in f_stops
-                        if st.stop_type == "DELIVERY" and (st.allocation_id or st.order_id) in order_by_id
+                    rest_gap_s, max_weekly_s = resolve_rest_policy_limits(
+                        getattr(self.policy, "driving_rest_policy", None)
                     )
-                    c_bd = RouteCostBreakdown(
-                        base_fuel_cost_vnd=b_fuel,
-                        load_fuel_surcharge_vnd=l_fuel,
-                        fuel_cost_vnd=fuel_c,
-                        cargo_holding_cost_vnd=h_cost,
-                        late_delivery_penalty_vnd=l_pen,
-                        cargo_distance_ton_km=t_km,
-                        cargo_time_ton_hours=t_hrs,
-                        vehicle_fixed_cost_vnd=v.fixed_operating_cost_vnd,
-                        driver_fixed_salary_allocation_vnd=0,
-                        driver_trip_pay_vnd=0,
-                        total_cost_vnd=fuel_c + v.fixed_operating_cost_vnd + h_cost + l_pen,
-                    )
-                    opt_r = OptimizedRoute(
-                        route_id=v.id,
-                        vehicle_id=v.source_vehicle_id or v.id,
-                        plate_number=v.plate_number,
-                        vehicle_length_cm=v.length_cm,
-                        vehicle_width_cm=v.width_cm,
-                        vehicle_height_cm=v.height_cm,
-                        service_day_index=v.service_day_index,
-                        start_time_sec=r_start,
-                        end_time_sec=r_end,
-                        total_distance_km=round(r_dist, 2),
-                        total_duration_minutes=r_dur,
-                        return_travel_time_sec=r_ret,
-                        return_waiting_time_sec=0,
-                        stops=f_stops,
-                        spatial_validation=sp_final,
-                        cost=c_bd,
-                    )
+                    if check_cross_day_resource_conflicts(
+                        optimized_routes + [opt_r],
+                        {veh.id: veh for veh in self.vehicles},
+                        min_inter_trip_rest_sec=rest_gap_s,
+                        max_weekly_driving_sec=max_weekly_s,
+                        driver_by_id={d.id: d for d in self.request.drivers},
+                    ):
+                        continue
+                    if self.request.drivers:
+                        try:
+                            DriverMatcher(self.request).assign_drivers_to_routes(
+                                optimized_routes + [opt_r]
+                            )
+                        except ValueError:
+                            continue
+                    used_v_indices.add(empty_v_idx)
+                    salvaged_order_ids.update(candidate_salvaged_oids)
                     optimized_routes.append(opt_r)
                     total_dist_km += r_dist
                     total_dur_min += r_dur
                     diagnostics.append(
-                        f"Đã mở thêm xe trống {v.plate_number} cứu thành công {len(s_stops)//2} đơn hàng."
+                        f"Đã mở thêm xe trống {v.plate_number} cứu thành công {len(current_salvaged_stops)//2} đơn hàng."
                     )
 
             final_unassigned_ids = [oid for oid in final_unassigned_ids if oid not in salvaged_order_ids]
+
+        # Phòng thủ trước split_groups: loại bỏ tuyến trùng lịch xe vật lý xuyên ngày / chưa đủ nghỉ giữa 2 chuyến
+        if len(optimized_routes) > 1:
+            rest_gap, max_weekly_driving = resolve_rest_policy_limits(
+                getattr(self.policy, "driving_rest_policy", None)
+            )
+            vehicle_by_id_map = {v.id: v for v in self.vehicles}
+            driver_by_id_map = {d.id: d for d in self.request.drivers}
+            accepted_routes: List[OptimizedRoute] = []
+            dropped_for_overlap = False
+            for r in sorted(
+                optimized_routes,
+                key=lambda rt: (rt.service_day_index, rt.start_time_sec, rt.end_time_sec, rt.route_id or rt.vehicle_id),
+            ):
+                if check_cross_day_resource_conflicts(
+                    accepted_routes + [r],
+                    vehicle_by_id_map,
+                    min_inter_trip_rest_sec=rest_gap,
+                    max_weekly_driving_sec=max_weekly_driving,
+                    driver_by_id=driver_by_id_map,
+                ):
+                    dropped_for_overlap = True
+                    for st in r.stops:
+                        oid = st.allocation_id or st.order_id
+                        if st.stop_type == "PICKUP" and oid and oid not in final_unassigned_ids:
+                            final_unassigned_ids.append(oid)
+                else:
+                    accepted_routes.append(r)
+            if dropped_for_overlap:
+                optimized_routes = accepted_routes
+                total_dist_km = sum(r.total_distance_km for r in optimized_routes)
+                total_dur_min = sum(r.total_duration_minutes for r in optimized_routes)
+                diagnostics.append(
+                    "Đã thu hồi tuyến trùng lịch xe vật lý xuyên ngày hoặc chưa đủ thời gian nghỉ giữa chuyến."
+                )
 
         # Kiểm tra all-or-nothing cho split_groups trên toàn bộ optimized_routes
         if split_groups:
@@ -1623,7 +2537,37 @@ class ALNSFleetOptimizer:
 
         # 4. Optimal Driver Assignment (Hungarian Algorithm < 1ms)
         driver_matcher = DriverMatcher(self.request)
-        optimized_routes = driver_matcher.assign_drivers_to_routes(optimized_routes)
+        try:
+            optimized_routes = driver_matcher.assign_drivers_to_routes(optimized_routes)
+        except ValueError as err:
+            diagnostics.append(f"Thu hồi tuyến vượt giới hạn tài xế hợp lệ: {err}")
+            remaining_routes = list(optimized_routes)
+            while remaining_routes:
+                drop_idx = min(
+                    range(len(remaining_routes)),
+                    key=lambda idx: (
+                        len({
+                            stop.allocation_id or stop.order_id
+                            for stop in remaining_routes[idx].stops
+                            if stop.stop_type == "PICKUP"
+                        }),
+                        -remaining_routes[idx].cost.total_cost_vnd,
+                    ),
+                )
+                dropped = remaining_routes.pop(drop_idx)
+                for st in dropped.stops:
+                    if st.stop_type == "PICKUP":
+                        oid = st.allocation_id or st.order_id
+                        if oid and oid not in final_unassigned_ids:
+                            final_unassigned_ids.append(oid)
+                try:
+                    remaining_routes = driver_matcher.assign_drivers_to_routes(remaining_routes)
+                    break
+                except ValueError:
+                    continue
+            optimized_routes = remaining_routes
+            total_dist_km = sum(r.total_distance_km for r in optimized_routes)
+            total_dur_min = sum(r.total_duration_minutes for r in optimized_routes)
 
         for r in optimized_routes:
             if r.cost:

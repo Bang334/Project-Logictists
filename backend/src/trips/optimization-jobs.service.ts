@@ -1,5 +1,6 @@
-import { Principal, hasPermission } from '../auth/access';
+import { assertCompanyPermission, Principal, hasPermission } from '../auth/access';
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -26,6 +27,7 @@ import {
   FleetOptimizationResult,
   parseCandidateCostBreakdown,
 } from './optimizer-contract';
+import { readCandidateSnapshot } from './optimization-result-store';
 
 export const OPTIMIZATION_QUEUE = 'optimization';
 export const OPTIMIZATION_JOB_NAME = 'run-automatic-optimization';
@@ -59,6 +61,7 @@ type CandidateSummary = {
   totalDurationMinutes: number;
   routeCount: number;
   unassignedOrderCount: number;
+  deferredOrderCount?: number;
   extraOrderTrips: number;
   splitOrderCount: number;
   maxTripsPerOrder: number;
@@ -92,7 +95,24 @@ export class OptimizationJobsService {
   ) {}
 
   async create(user: JobUser, dto: RunAutomaticOptimizationDto) {
-    const branchId = resolveBranchScope(user, dto.branchId);
+    const companyWide = dto.companyWide === true;
+    if (companyWide) {
+      assertCompanyPermission(user, 'trips.plan');
+      if (dto.branchId || dto.deliveryBatchId || dto.replanWithFleet) {
+        throw new BadRequestException('Lượt tối ưu toàn công ty cần phạm vi riêng');
+      }
+    }
+    if (dto.rollingDispatch && (dto.deliveryBatchId || dto.replanWithFleet)) {
+      throw new BadRequestException('Điều phối cuốn chiếu áp dụng cho luồng chuyển kho thông thường.');
+    }
+    if (dto.reoptimizeRemaining && (dto.deliveryBatchId || dto.replanWithFleet)) {
+      throw new BadRequestException('Tái tối ưu phần còn lại không áp dụng cho luồng chốt hẹn giao.');
+    }
+    const anchor = companyWide
+      ? await this.prisma.branch.findFirst({ where: { active: true }, orderBy: { id: 'asc' }, select: { id: true } })
+      : null;
+    if (companyWide && !anchor) throw new NotFoundException('Không có chi nhánh đang hoạt động');
+    const branchId = anchor?.id ?? resolveBranchScope(user, dto.branchId);
     const effectiveSettings = this.settingsService
       ? await this.settingsService.resolveEffectiveSettings(branchId)
       : null;
@@ -103,6 +123,9 @@ export class OptimizationJobsService {
     const request = {
       ...(dto.deliveryBatchId ? { deliveryBatchId: dto.deliveryBatchId } : {}),
       ...(dto.replanWithFleet ? { replanWithFleet: true } : {}),
+      ...(dto.rollingDispatch ? { rollingDispatch: true } : {}),
+      ...(dto.reoptimizeRemaining ? { reoptimizeRemaining: true } : {}),
+      ...(companyWide ? { companyWide: true } : {}),
       branchId,
       scheduleMode: dto.scheduleMode ?? null,
       customStartTime: dto.customStartTime ?? null,
@@ -126,7 +149,7 @@ export class OptimizationJobsService {
           'Cùng idempotency key nhưng nội dung yêu cầu tối ưu khác lần gửi trước',
         );
       }
-      return this.toPublicJob(existing);
+      return existing.status === 'SUCCEEDED' ? this.get(user, existing.id) : this.toPublicJob(existing);
     }
 
     let job;
@@ -254,7 +277,9 @@ export class OptimizationJobsService {
             },
           },
         });
-        if (concurrent?.requestHash === requestHash) return this.toPublicJob(concurrent);
+        if (concurrent?.requestHash === requestHash) {
+          return concurrent.status === 'SUCCEEDED' ? this.get(user, concurrent.id) : this.toPublicJob(concurrent);
+        }
         throw new ConflictException(
           'Cùng idempotency key nhưng nội dung yêu cầu tối ưu khác lần gửi trước',
         );
@@ -333,13 +358,38 @@ export class OptimizationJobsService {
             'vehicleFixedCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'vehicle_fixed_cost_vnd',
             'driverCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'driver_cost_vnd',
             'cargoHoldingCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'cargo_holding_cost_vnd',
-            'lateDeliveryPenaltyVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'late_delivery_penalty_vnd'
+            'lateDeliveryPenaltyVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'late_delivery_penalty_vnd',
+            'overnightAllowanceVnd', CASE
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN (
+                SELECT COALESCE(SUM(COALESCE((rt->'cost'->>'overnight_allowance_vnd')::bigint, 0)), 0)
+                FROM jsonb_array_elements(r."resultSnapshot"->'proposal'->'result'->'routes') rt
+              )
+              ELSE NULL
+            END,
+            'weightBalancePenaltyVnd', CASE
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN (
+                SELECT COALESCE(SUM(COALESCE((rt->'cost'->>'weight_balance_penalty_vnd')::bigint, 0)), 0)
+                FROM jsonb_array_elements(r."resultSnapshot"->'proposal'->'result'->'routes') rt
+              )
+              ELSE NULL
+            END
           )) ORDER BY r."candidateNumber")
           FROM optimization_results r WHERE r."optimizationJobId" = j.id), '[]'::jsonb) AS summaries
       FROM optimization_jobs j ${filter}`;
     if (!job) return null;
     if (!hasPermission(user, 'trips.plan', job.branchId)) throw new ForbiddenException('Không có quyền truy cập job ngoài chi nhánh');
-    return this.toPublicJob(job, job.summaries.map(result => this.toCandidateSummary(result)));
+    job.result = await readCandidateSnapshot<Prisma.JsonValue>(this.queue, job.result);
+    const snapshot = this.toPublicJob(job, job.summaries.map(result => this.toCandidateSummary(result)));
+    if (snapshot.status === 'SUCCEEDED' && !snapshot.result) {
+      return {
+        ...snapshot,
+        error: {
+          code: 'OPTIMIZATION_RESULT_UNAVAILABLE',
+          message: 'Không đọc được chi tiết phương án đã lưu của lượt này. Hãy tải lại trang hoặc chạy tối ưu mới.',
+        },
+      };
+    }
+    return snapshot;
   }
 
   async getCandidate(user: JobUser, id: string, candidateNumber: number) {
@@ -696,6 +746,9 @@ export class OptimizationJobsService {
       totalDurationMinutes: Number(objective.totalDurationMinutes ?? 0),
       routeCount: Number(objective.routeCount ?? 0),
       unassignedOrderCount: Number(objective.unassignedOrderCount ?? 0),
+      ...(typeof objective.deferredOrderCount === 'number'
+        ? { deferredOrderCount: objective.deferredOrderCount }
+        : {}),
       extraOrderTrips: Number(objective.extraOrderTrips ?? 0),
       splitOrderCount: Number(objective.splitOrderCount ?? 0),
       maxTripsPerOrder: Number(objective.maxTripsPerOrder ?? 0),

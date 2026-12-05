@@ -1,20 +1,26 @@
 """Shared candidate-ranking objective for every fleet search engine.
 
 The reported route cost remains an operating-cost estimate. Candidate ranking
-follows the confirmed lexicographic hierarchy:
+follows the confirmed lexicographic hierarchy across all planning horizons:
 1. Serve all required orders/packages under hard constraints.
 2. Minimize extra order trips: sum(max(0, distinct_trip_count(order) - 1)).
-3. Minimize active route count (trips), tracking physical vehicles separately.
-4. Minimize selection_score_vnd (operating cost + idle calendar salary + late penalty).
+3. Minimize selection_score_vnd (operating cost + idle calendar salary + late penalty),
+   then operating_cost_vnd.
+4. Minimize active route count (trips), then physical vehicle count.
 """
 
 from collections import defaultdict
 from typing import Dict, Mapping, Optional, Sequence, Set, Tuple
-from .route_costing import allocate_order_late_penalties
+from .route_costing import (
+    allocate_order_late_penalties,
+    bind_request_grace_context,
+    resolve_order_grace_end_sec,
+)
 
 from .models import (
     FleetOptimizationRequest,
     FleetOptimizationResponse,
+    OptimizedRoute,
     OrderPair,
     PlanningObjectiveBreakdown,
     ScheduledStop,
@@ -61,6 +67,7 @@ def _calendar_salary_vnd(
             available_minutes,
         )
 
+    service_minutes_by_day.update(request.calendar_work_minutes_by_day)
     salary_vnd = 0
     seen_driver_days = set()
     for driver in request.drivers:
@@ -78,9 +85,9 @@ def _calendar_salary_vnd(
             / request.policy.monthly_working_minutes
         )
 
-    # Never make a plan look cheaper merely because its resource snapshot is
-    # incomplete. Active route salary is the conservative lower bound.
-    return max(active_salary_vnd, salary_vnd)
+    # When daily resource slots are present, calendar payroll is fixed by the
+    # schedule span (independent of how many route-minutes a plan consumes).
+    return salary_vnd
 
 
 def calendar_salary_for_span(request: FleetOptimizationRequest, planning_span_days: int) -> int:
@@ -121,14 +128,12 @@ def operational_late_penalty_for_stops(
                 stop.arrival_time_sec,
             )
 
+    bind_request_grace_context(request)
     daily_weight_vnd = operational_late_daily_weight_vnd(request)
     total = 0
     for source_order_id, delivered_at_sec in latest_delivery_by_source_order.items():
         order = orders_map[optimizer_order_by_source[source_order_id]]
-        grace_end_sec = (
-            order.ordered_at_sec
-            + request.policy.delivery_grace_days * SECONDS_PER_DAY
-        )
+        grace_end_sec = resolve_order_grace_end_sec(order, request.policy)
         late_seconds = max(0, delivered_at_sec - grace_end_sec)
         total += round(daily_weight_vnd * late_seconds / SECONDS_PER_DAY)
     return total
@@ -279,22 +284,22 @@ def _plan_key_components(
 def plan_lexicographic_key(
     plan: FleetOptimizationResponse,
 ) -> Tuple[int, int, int, int, int]:
-    """Return the confirmed lexicographic comparison tuple for two plans.
+    """Return the confirmed cost-first lexicographic comparison tuple for two plans.
 
     Ordering:
     1. extra_order_trips: sum(max(0, distinct_trip_count(order) - 1))
-    2. active_route_count: total active trips
-    3. selection_score_vnd: financial + calendar + operational lateness score
-    4. total_cost_vnd: direct operating cost tie-breaker
+    2. selection_score_vnd: financial + calendar + operational lateness score
+    3. total_cost_vnd: direct operating cost tie-breaker
+    4. active_route_count: total active trips tie-breaker
     5. physical_vehicle_count: distinct physical vehicles tie-breaker
     """
-    return _plan_key_components(plan)
+    return plan_objective_first_key(plan)
 
 
 def plan_objective_first_key(
     plan: FleetOptimizationResponse,
 ) -> Tuple[int, int, int, int, int]:
-    """Rank multi-day candidates by company objective before route count."""
+    """Rank candidates by company objective before active route count."""
     (
         extra_order_trips,
         active_route_count,
@@ -311,16 +316,19 @@ def plan_objective_first_key(
     )
 
 
+def route_schedule_span_days(routes: Sequence[OptimizedRoute]) -> int:
+    return 1 + max(
+        (max(route.service_day_index, (route.end_time_sec - 1) // SECONDS_PER_DAY) for route in routes),
+        default=-1,
+    )
+
+
 def apply_planning_objective(
     request: FleetOptimizationRequest,
     plan: FleetOptimizationResponse,
 ) -> PlanningObjectiveBreakdown:
     allocate_order_late_penalties(request, plan)
-    planning_span_days = (
-        max(route.service_day_index for route in plan.routes) + 1
-        if plan.routes
-        else 0
-    )
+    planning_span_days = route_schedule_span_days(plan.routes)
     active_salary_vnd = sum(
         route.cost.driver_fixed_salary_allocation_vnd
         for route in plan.routes
@@ -331,11 +339,12 @@ def apply_planning_objective(
         planning_span_days,
         active_salary_vnd,
     )
-    idle_salary_vnd = max(0, calendar_salary_vnd - active_salary_vnd)
+    effective_active_salary_vnd = min(active_salary_vnd, calendar_salary_vnd)
+    idle_salary_vnd = max(0, calendar_salary_vnd - effective_active_salary_vnd)
     operational_late_penalty_vnd = _operational_late_penalty_vnd(request, plan)
     selection_score_vnd = (
         plan.total_cost_vnd
-        - active_salary_vnd
+        - effective_active_salary_vnd
         + calendar_salary_vnd
         + operational_late_penalty_vnd
     )
@@ -343,7 +352,7 @@ def apply_planning_objective(
     breakdown = PlanningObjectiveBreakdown(
         planning_span_days=planning_span_days,
         operating_cost_vnd=plan.total_cost_vnd,
-        driver_active_salary_allocation_vnd=active_salary_vnd,
+        driver_active_salary_allocation_vnd=effective_active_salary_vnd,
         driver_calendar_salary_vnd=calendar_salary_vnd,
         driver_idle_salary_allocation_vnd=idle_salary_vnd,
         operational_late_penalty_vnd=operational_late_penalty_vnd,

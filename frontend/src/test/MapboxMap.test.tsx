@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mapboxMocks = vi.hoisted(() => {
-  const mapInstances: Array<{ removed: boolean }> = [];
+  const mapInstances: MockMap[] = [];
   const markerInstances: Array<{
     element?: HTMLElement;
     addedMap?: object;
@@ -24,12 +24,15 @@ const mapboxMocks = vi.hoisted(() => {
   }
 
   class MockMap {
-    sources = new globalThis.Map<string, { setData: (data: unknown) => void }>();
+    sources = new globalThis.Map<string, { setData: ReturnType<typeof vi.fn> }>();
     layers = new Set<string>();
+    layerListeners = new globalThis.Map<string, (event: unknown) => void>();
+    errorListener?: (event: { error?: Error }) => void;
+    canvas = { style: { cursor: '' } };
     removed = false;
     zoom = 11;
     zooming = false;
-    zoomStart?: (event: { originalEvent?: Event }) => void;
+    zoomStart?: (event: { originalEvent?: Event; error?: Error }) => void;
     easeTo = vi.fn(({ zoom }: { zoom: number }) => { this.zoom = zoom; });
     jumpTo = vi.fn(({ zoom }: { center: [number, number]; zoom?: number }) => { this.zoom = zoom ?? this.zoom; });
 
@@ -42,23 +45,57 @@ const mapboxMocks = vi.hoisted(() => {
     remove() { this.removed = true; }
     isStyleLoaded() { return true; }
     isZooming() { return this.zooming; }
-    on(_event: string, callback: (event: { originalEvent?: Event }) => void) { this.zoomStart = callback; }
-    off() {}
+    getCanvas() { return this.canvas; }
+    on(
+      event: string,
+      layerOrCallback: string | ((event: { originalEvent?: Event; error?: Error }) => void),
+      callback?: (event: unknown) => void,
+    ) {
+      if (typeof layerOrCallback === 'function') {
+        if (event === 'zoomstart') this.zoomStart = layerOrCallback;
+        if (event === 'error') this.errorListener = layerOrCallback;
+      } else if (typeof callback === 'function') {
+        this.layerListeners.set(`${event}:${layerOrCallback}`, callback);
+      }
+    }
+    off(
+      event?: string,
+      layerOrCallback?: string | ((event: { originalEvent?: Event; error?: Error }) => void),
+    ) {
+      if (event && typeof layerOrCallback === 'string') {
+        this.layerListeners.delete(`${event}:${layerOrCallback}`);
+      }
+    }
     once(_event: string, callback: () => void) { callback(); }
-    addSource(id: string) { this.sources.set(id, { setData: vi.fn() }); }
+    addSource(id: string, config?: { data?: unknown }) { this.sources.set(id, { setData: vi.fn(), ...(config ? { initialData: config.data } : {}) }); }
     getSource(id: string) { return this.sources.get(id); }
-    addLayer(layer: { id: string }) { this.layers.add(layer.id); }
+    addLayer(layer: { id: string }, _beforeId?: string) { this.layers.add(layer.id); }
     getLayer(id: string) { return this.layers.has(id) ? { id } : undefined; }
     getZoom() { return this.zoom; }
     setPaintProperty() {}
     fitBounds() {}
   }
 
+  const popupInstances: MockPopup[] = [];
+
   class MockPopup {
     content?: HTMLElement;
+    lngLat?: unknown;
+    addedMap?: unknown;
     remove = vi.fn();
+    constructor() {
+      popupInstances.push(this);
+    }
+    setLngLat(lngLat: unknown) {
+      this.lngLat = lngLat;
+      return this;
+    }
     setDOMContent(content: HTMLElement) {
       this.content = content;
+      return this;
+    }
+    addTo(map: unknown) {
+      this.addedMap = map;
       return this;
     }
   }
@@ -86,23 +123,23 @@ const mapboxMocks = vi.hoisted(() => {
     togglePopup = vi.fn();
   }
 
-  return { mapInstances, markerInstances, MockBounds, MockMap, MockMarker, MockPopup };
+  return { mapInstances, markerInstances, popupInstances, MockBounds, MockMap, MockMarker, MockPopup };
 });
 
 vi.mock('mapbox-gl', () => ({
   default: {
-    Map: mapboxMocks.MockMap,
-    Marker: mapboxMocks.MockMarker,
-    Popup: mapboxMocks.MockPopup,
-    LngLatBounds: mapboxMocks.MockBounds,
-    NavigationControl: class {},
-    FullscreenControl: class {},
+  Map: mapboxMocks.MockMap,
+  Marker: mapboxMocks.MockMarker,
+  Popup: mapboxMocks.MockPopup,
+  LngLatBounds: mapboxMocks.MockBounds,
+  NavigationControl: class {},
+  FullscreenControl: class {},
     accessToken: '',
   },
 }));
 
 import MapboxMap, { type MapMarker, type MapSimulationControls } from '../components/MapboxMap';
-import { buildRouteProfile } from '../utils/geoSimulation';
+import { buildRouteProfile, computeZoomAwareProgressIncrement } from '../utils/geoSimulation';
 
 const firstRoute = {
   type: 'LineString',
@@ -118,7 +155,7 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
   it('updates a shared pin to the next visit and reveals every colored stop on hover', () => {
     const stops: MapMarker[] = [
       { id: '4', type: 'PICKUP', title: 'Nhận hàng', sequence: 4, longitude: 108.2, latitude: 16.05 },
-      { id: '8', type: 'DELIVERY', title: 'Giao hàng', sequence: 8, longitude: 108.20000000001, latitude: 16.05 },
+      { id: '8', type: 'DELIVERY', title: 'Trả hàng 4', sequence: 8, stopLabel: '4', longitude: 108.20000000001, latitude: 16.05 },
       { id: '10', type: 'PICKUP', title: 'Nhận hàng', sequence: 10, longitude: 108.2, latitude: 16.05 },
       { id: '12', type: 'DELIVERY', title: 'Giao hàng', sequence: 12, longitude: 108.2, latitude: 16.05 },
       { id: '9', type: 'DELIVERY', title: 'Điểm kế tiếp', sequence: 9, longitude: 108.201, latitude: 16.05 },
@@ -136,7 +173,7 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     expect(list).toHaveAttribute('hidden');
     rerender(<MapboxMap markers={stops} groupCoincidentStops completedStopSequence={5} onMarkerClick={onMarkerClick} />);
     expect(mapboxMocks.markerInstances).toHaveLength(2);
-    expect(pin).toHaveTextContent('8');
+    expect(pin).toHaveTextContent('4');
     expect(pin).toHaveAttribute('data-stop-type', 'DELIVERY');
     fireEvent.mouseEnter(shared.element);
     expect(list).not.toHaveAttribute('hidden');
@@ -147,7 +184,7 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     expect(list).not.toHaveAttribute('hidden');
     const choices = list.querySelectorAll('button');
     expect(Array.from(choices, choice => [choice.textContent, choice.dataset.stopType])).toEqual([
-      ['4', 'PICKUP'], ['8', 'DELIVERY'], ['10', 'PICKUP'], ['12', 'DELIVERY'],
+      ['4', 'PICKUP'], ['4', 'DELIVERY'], ['10', 'PICKUP'], ['12', 'DELIVERY'],
     ]);
     fireEvent.click(choices[1]);
     expect(onMarkerClick).toHaveBeenLastCalledWith(stops[1]);
@@ -166,9 +203,10 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
   });
 
   beforeEach(() => {
+    vi.stubEnv('VITE_MAPBOX_TOKEN', 'test-token');
     mapboxMocks.mapInstances.length = 0;
     mapboxMocks.markerInstances.length = 0;
-    vi.stubEnv('VITE_MAPBOX_TOKEN', 'test-token');
+    mapboxMocks.popupInstances.length = 0;
     vi.stubGlobal('ResizeObserver', class {
       observe() {}
       disconnect() {}
@@ -176,6 +214,14 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
+  });
+
+  it('shows an error when the basemap fails to load', () => {
+    const { getByRole } = render(<MapboxMap />);
+    const [map] = mapboxMocks.mapInstances;
+    const error = Object.assign(new Error('Unauthorized'), { status: 401 });
+    act(() => map.errorListener?.({ error }));
+    expect(getByRole('alert')).toHaveTextContent('Không tải được bản đồ nền.');
   });
 
   it('attaches a visible truck marker to the replacement map after changing route', () => {
@@ -349,26 +395,128 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
       act(() => nextFrame?.(timestamp));
       return onSimulationProgress.mock.lastCall![0] - before;
     };
-    const normalSpeed = advance(14);
-    expect(normalSpeed).toBeCloseTo(0.02 / 75, 8);
+    const regionalSpeed = advance(6);
     const overviewSpeed = advance(10);
-    const closeupSpeed = advance(20);
-    expect(overviewSpeed).toBeCloseTo(normalSpeed * 2, 8);
-    expect(closeupSpeed).toBeCloseTo(normalSpeed * 0.0025, 8);
-    expect(advance(6)).toBeCloseTo(overviewSpeed, 8);
-    expect(advance(22)).toBeCloseTo(closeupSpeed, 8);
-    expect(advance(12)).toBeCloseTo(normalSpeed * Math.SQRT2, 8);
+    const followSpeed = advance(12);
+    const normalSpeed = advance(14);
     const streetSpeed = advance(16);
     const buildingSpeed = advance(18);
-    expect(streetSpeed).toBeLessThan(normalSpeed);
-    expect(buildingSpeed).toBeLessThan(streetSpeed);
-    expect(buildingSpeed).toBeLessThan(normalSpeed * 0.02);
+    const closeupSpeed = advance(20);
+    const deepCloseupSpeed = advance(22);
+
+    expect(regionalSpeed).toBeGreaterThanOrEqual(overviewSpeed);
+    expect(overviewSpeed).toBeGreaterThan(followSpeed);
+    expect(followSpeed).toBeGreaterThan(normalSpeed);
+    expect(normalSpeed).toBeGreaterThan(streetSpeed);
+    expect(streetSpeed).toBeGreaterThan(buildingSpeed);
     expect(buildingSpeed).toBeGreaterThan(closeupSpeed);
+    expect(closeupSpeed).toBeGreaterThan(deepCloseupSpeed);
+
+    // Close-up zoom must scale down proportionally to Web Mercator resolution (~2^zoom).
+    expect(streetSpeed).toBeLessThan(normalSpeed * 0.25);
+    expect(closeupSpeed).toBeLessThan(normalSpeed / 50);
 
     const speedInput = getByRole('textbox', { name: 'Hệ số tốc độ mô phỏng' });
     fireEvent.change(speedInput, { target: { value: '0.5' } });
     fireEvent.keyDown(speedInput, { key: 'Enter' });
     expect(advance(10)).toBeCloseTo(overviewSpeed / 2, 8);
     expect(advance(20)).toBeCloseTo(closeupSpeed / 2, 8);
+  });
+
+  it('keeps close-up pixel speed consistent between short and long routes and speeds up overview zoom-out', () => {
+    const shortProfile = buildRouteProfile([[105.8, 21], [105.9, 21.1]]);
+    const longProfile = buildRouteProfile([[105.85, 21.02], [108.22, 16.05]]);
+
+    const shortDistInc14 = computeZoomAwareProgressIncrement({
+      routeProfile: shortProfile,
+      cameraZoom: 14,
+      deltaSeconds: 1,
+      speedMultiplier: 1,
+      latitudeDeg: 18.5,
+    });
+    const longDistInc14 = computeZoomAwareProgressIncrement({
+      routeProfile: longProfile,
+      cameraZoom: 14,
+      deltaSeconds: 1,
+      speedMultiplier: 1,
+      latitudeDeg: 18.5,
+    });
+
+    // At zoom 14, ground km/s stays invariant across route lengths so the truck never races on long routes.
+    const shortKmPerSec14 = shortDistInc14 * shortProfile.totalDistanceKm;
+    const longKmPerSec14 = longDistInc14 * longProfile.totalDistanceKm;
+    expect(longKmPerSec14).toBeCloseTo(shortKmPerSec14, 6);
+
+    // At far overview zooms on long routes, zooming out continues accelerating instead of clamping at zoom 10.
+    const longZoom10 = computeZoomAwareProgressIncrement({
+      routeProfile: longProfile,
+      cameraZoom: 10,
+      deltaSeconds: 1,
+      speedMultiplier: 1,
+    });
+    const longZoom8 = computeZoomAwareProgressIncrement({
+      routeProfile: longProfile,
+      cameraZoom: 8,
+      deltaSeconds: 1,
+      speedMultiplier: 1,
+    });
+    const longZoom6 = computeZoomAwareProgressIncrement({
+      routeProfile: longProfile,
+      cameraZoom: 6,
+      deltaSeconds: 1,
+      speedMultiplier: 1,
+    });
+    expect(longZoom8).toBeGreaterThan(longZoom10 * 4);
+    expect(longZoom6).toBeGreaterThan(longZoom8 * 3);
+  });
+
+  it('renders active restricted zones and shows zone details popup on click', () => {
+    render(
+      <MapboxMap
+        routeGeometry={firstRoute}
+        restrictedZones={[
+          {
+            id: 'zone-han',
+            branchId: 'branch-han',
+            name: 'Nội thành Hà Nội (Vành đai 3)',
+            active: true,
+            maxPayloadKg: 2500,
+            polygon: [[[105.78, 21.08], [105.82, 20.97], [105.86, 21.02], [105.78, 21.08]]],
+            curfewWindows: [
+              { startTime: '06:00', endTime: '09:00' },
+              { startTime: '16:00', endTime: '20:00' },
+            ],
+            createdAt: '2026-11-26T00:00:00.000Z',
+            updatedAt: '2026-11-26T00:00:00.000Z',
+          },
+        ]}
+      />,
+    );
+
+    const map = mapboxMocks.mapInstances[0] as InstanceType<typeof mapboxMocks.MockMap>;
+    expect(map.getLayer('restricted-zones-fill')).toBeDefined();
+    expect(map.getLayer('restricted-zones-outline')).toBeDefined();
+
+    const clickHandler = map.layerListeners.get('click:restricted-zones-fill');
+    expect(clickHandler).toBeTypeOf('function');
+    act(() => {
+      clickHandler?.({
+        lngLat: { lng: 105.85, lat: 21.02 },
+        features: [
+          {
+            properties: {
+              name: 'Nội thành Hà Nội (Vành đai 3)',
+              maxPayloadKg: 2500,
+              curfewSummary: '06:00–09:00, 16:00–20:00',
+            },
+          },
+        ],
+      });
+    });
+
+    const zonePopup = mapboxMocks.popupInstances[mapboxMocks.popupInstances.length - 1];
+    expect(zonePopup?.content).toHaveTextContent('Nội thành Hà Nội (Vành đai 3)');
+    expect(zonePopup?.content).toHaveTextContent('Hạn chế xe > 2.500 kg');
+    expect(zonePopup?.content).toHaveTextContent('Khung giờ cấm: 06:00–09:00, 16:00–20:00');
   });
 });

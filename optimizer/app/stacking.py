@@ -21,6 +21,8 @@ from .packing_rules import (
     exceeds_top_load_limit,
     is_floor_rotation_locked,
     resolve_can_rotate,
+    resolve_weight_balance_thresholds,
+    weight_balance_exceeds_limit,
 )
 from .spatial_cache import (
     SpatialValidationCache,
@@ -30,6 +32,7 @@ from .spatial_cache import (
 from .spatial_validator import SpatialValidator
 from .stacking_unequal import (
     fast_validate_unequal_stacked_route,
+    fast_validate_unequal_stacked_route_with_balances,
     has_unequal_stack_potential,
     validate_unequal_stacked_stops,
 )
@@ -281,7 +284,13 @@ class DemoStacks:
             "items_to_unload": [item_id for item_id in stop.items_to_unload if item_id in envelopes],
         }) for stop in stops]
 
-    def validate_stops(self, validator: SpatialValidator, stops: list[StopAction]) -> SpatialValidationResult:
+    def validate_stops(
+        self,
+        validator: SpatialValidator,
+        stops: list[StopAction],
+        *,
+        skip_unequal_if_equal_valid: bool = False,
+    ) -> SpatialValidationResult:
         v_height = getattr(validator, "floor_height", None) or getattr(validator.vehicle, "height_cm", self.height_cm)
         v_payload = Decimal(str(getattr(validator.vehicle, "payload_limit_kg", self.payload_kg)))
         has_unequal = has_unequal_stack_potential(self.policy, validator.vehicle, stops)
@@ -319,7 +328,14 @@ class DemoStacks:
             )
             if unequal_result.is_valid:
                 return unequal_result
-            rem_fallback = max(0.02, deadline - time.monotonic())
+            remaining_sec = deadline - time.monotonic()
+            if total_budget <= 0.1 and remaining_sec <= 0.002:
+                return unequal_result
+            rem_fallback = (
+                remaining_sec
+                if total_budget <= 0.1
+                else max(0.02, remaining_sec)
+            )
             eq_fallback = SpatialValidator(
                 validator.vehicle,
                 max_search_nodes=eq_nodes,
@@ -362,6 +378,14 @@ class DemoStacks:
                     floor_width_cm=getattr(validator.vehicle, "width_cm", None),
                 )
 
+        if (
+            skip_unequal_if_equal_valid
+            and equal_result is not None
+            and equal_result.is_valid
+        ):
+            return equal_result
+
+        unequal_result: Optional[SpatialValidationResult] = None
         if has_unequal or equal_result is None or not equal_result.is_valid:
             should_try_unequal = (equal_result is None) or (not equal_result.is_valid) or (not self.members)
             if not should_try_unequal:
@@ -372,33 +396,46 @@ class DemoStacks:
                     for it in st.items_to_load
                 )
             if should_try_unequal:
-                rem_unequal = max(0.02, deadline - time.monotonic())
-                unequal_result = validate_unequal_stacked_stops(
-                    self.policy,
-                    validator.vehicle,
-                    stops,
-                    validator,
-                    max_search_nodes=(80 if not has_unequal else None),
-                    max_time_seconds=(min(0.05, rem_unequal) if not has_unequal else rem_unequal),
-                )
-                if unequal_result.is_valid and (
-                    equal_result is None
-                    or not equal_result.is_valid
-                    or unequal_result.max_area_cm2 < equal_result.max_area_cm2 - _EPS
-                    or (
-                        not self.members
-                        and unequal_result.max_area_cm2 <= equal_result.max_area_cm2 + _EPS
-                        and any(
-                            p.support_item_id is not None
-                            for state in unequal_result.step_states
-                            for p in state.placed_items
-                        )
+                remaining_sec = deadline - time.monotonic()
+                if not (total_budget <= 0.1 and remaining_sec <= 0.002):
+                    rem_unequal = (
+                        remaining_sec
+                        if total_budget <= 0.1
+                        else max(0.02, remaining_sec)
                     )
-                ):
-                    return unequal_result
+                    unequal_result = validate_unequal_stacked_stops(
+                        self.policy,
+                        validator.vehicle,
+                        stops,
+                        validator,
+                        max_search_nodes=(80 if not has_unequal else None),
+                        max_time_seconds=(min(0.05, rem_unequal) if not has_unequal else rem_unequal),
+                    )
+                    if unequal_result.is_valid and (
+                        equal_result is None
+                        or not equal_result.is_valid
+                        or unequal_result.max_area_cm2 < equal_result.max_area_cm2 - _EPS
+                        or (
+                            not self.members
+                            and unequal_result.max_area_cm2 <= equal_result.max_area_cm2 + _EPS
+                            and any(
+                                p.support_item_id is not None
+                                for state in unequal_result.step_states
+                                for p in state.placed_items
+                            )
+                        )
+                    ):
+                        return unequal_result
 
         if equal_result is None:
-            rem_eq = max(0.02, deadline - time.monotonic())
+            remaining_sec = deadline - time.monotonic()
+            if total_budget <= 0.1 and remaining_sec <= 0.002:
+                return unequal_result if unequal_result is not None else result
+            rem_eq = (
+                remaining_sec
+                if total_budget <= 0.1
+                else max(0.02, remaining_sec)
+            )
             equal_result = SpatialValidator(
                 validator.vehicle,
                 max_search_nodes=eq_validator.max_search_nodes,
@@ -577,6 +614,7 @@ def _validate_single_stop_cycle(
     max_search_nodes: Optional[int],
     max_time_seconds: Optional[float],
     cache: Optional[SpatialValidationCache],
+    skip_unequal_if_equal_valid: bool = False,
 ) -> SpatialValidationResult:
     """Validate one independent stop cycle, using cache when enabled."""
     cache_key = None
@@ -599,7 +637,15 @@ def _validate_single_stop_cycle(
     if policy is None:
         result = validator.validate_plan(cycle)
     else:
-        result = DemoStacks(policy, [floor]).validate_stops(validator, cycle)
+        demo_stacks = DemoStacks(policy, [floor])
+        if skip_unequal_if_equal_valid:
+            result = demo_stacks.validate_stops(
+                validator,
+                cycle,
+                skip_unequal_if_equal_valid=True,
+            )
+        else:
+            result = demo_stacks.validate_stops(validator, cycle)
     if cache is not None and cache_key is not None:
         cache.put(
             cache_key,
@@ -611,6 +657,37 @@ def _validate_single_stop_cycle(
     return result
 
 
+def _enforce_weight_balance_policy(
+    policy: Optional[DemoStackingPolicy],
+    result: SpatialValidationResult,
+    cost_policy: Any = None,
+) -> SpatialValidationResult:
+    enforce_wb, max_lat_limit, max_lon_limit = resolve_weight_balance_thresholds(
+        policy, cost_policy
+    )
+    if not result.is_valid or not enforce_wb:
+        return result
+    for state in result.step_states:
+        wb = getattr(state, "weight_balance", None)
+        violated = weight_balance_exceeds_limit(wb, max_lat_limit, max_lon_limit)
+        if violated is not None:
+            lat_pct, lon_pct = violated
+            return result.model_copy(
+                update={
+                    "is_valid": False,
+                    "violation_code": "WEIGHT_BALANCE_EXCEEDED",
+                    "error_message": (
+                        f"Phân bổ tải trọng tại điểm dừng {state.step_index} bị lệch tâm "
+                        f"(ngang {lat_pct:.1f}%, dọc {lon_pct:.1f}%)."
+                    ),
+                }
+            )
+    return result
+
+
+enforce_spatial_weight_balance_if_needed = _enforce_weight_balance_policy
+
+
 def validate_stop_actions(
     policy: Optional[DemoStackingPolicy],
     vehicle: Any,
@@ -618,8 +695,10 @@ def validate_stop_actions(
     *,
     max_search_nodes: Optional[int] = None,
     max_time_seconds: Optional[float] = None,
+    cost_policy: Any = None,
+    skip_unequal_if_equal_valid: bool = False,
 ) -> SpatialValidationResult:
-    """Validate StopAction sequence honoring optional demo_stacking policy."""
+    """Validate StopAction sequence honoring optional demo_stacking and weight balance policy."""
     floor = vehicle if isinstance(vehicle, VehicleFloor) else VehicleFloor(
         id=vehicle.id,
         plate_number=vehicle.plate_number,
@@ -632,24 +711,34 @@ def validate_stop_actions(
     )
     cache = get_active_spatial_cache()
     if cache is None:
-        return _validate_single_stop_cycle(
+        return _enforce_weight_balance_policy(
             policy,
-            floor,
-            actions,
-            max_search_nodes=max_search_nodes,
-            max_time_seconds=max_time_seconds,
-            cache=None,
+            _validate_single_stop_cycle(
+                policy,
+                floor,
+                actions,
+                max_search_nodes=max_search_nodes,
+                max_time_seconds=max_time_seconds,
+                cache=None,
+                skip_unequal_if_equal_valid=skip_unequal_if_equal_valid,
+            ),
+            cost_policy=cost_policy,
         )
 
     cycles = split_independent_stop_cycles(actions)
     if len(cycles) <= 1:
-        return _validate_single_stop_cycle(
+        return _enforce_weight_balance_policy(
             policy,
-            floor,
-            actions,
-            max_search_nodes=max_search_nodes,
-            max_time_seconds=max_time_seconds,
-            cache=cache,
+            _validate_single_stop_cycle(
+                policy,
+                floor,
+                actions,
+                max_search_nodes=max_search_nodes,
+                max_time_seconds=max_time_seconds,
+                cache=cache,
+                skip_unequal_if_equal_valid=skip_unequal_if_equal_valid,
+            ),
+            cost_policy=cost_policy,
         )
 
     deadline = (
@@ -687,6 +776,7 @@ def validate_stop_actions(
             max_search_nodes=max_search_nodes,
             max_time_seconds=cycle_time,
             cache=cache,
+            skip_unequal_if_equal_valid=skip_unequal_if_equal_valid,
         )
         adjusted_states = [
             state.model_copy(update={"step_index": state.step_index + step_offset})
@@ -716,15 +806,19 @@ def validate_stop_actions(
         step_states.extend(adjusted_states)
         step_offset += len(cycle)
 
-    return SpatialValidationResult(
-        is_valid=True,
-        max_weight_kg=round(max_weight, 3),
-        max_area_cm2=max_area,
-        max_lateral_imbalance_percent=(
-            round(max_lat_imb, 1) if max_lat_imb is not None else None
+    return _enforce_weight_balance_policy(
+        policy,
+        SpatialValidationResult(
+            is_valid=True,
+            max_weight_kg=round(max_weight, 3),
+            max_area_cm2=max_area,
+            max_lateral_imbalance_percent=(
+                round(max_lat_imb, 1) if max_lat_imb is not None else None
+            ),
+            step_states=step_states,
+            demo_stacking=resolved_policy,
         ),
-        step_states=step_states,
-        demo_stacking=resolved_policy,
+        cost_policy=cost_policy,
     )
 
 
@@ -791,6 +885,7 @@ def fast_validate_stacked_route(
     policy: DemoStackingPolicy,
     *,
     allow_layout_search: bool = True,
+    cost_policy: Any = None,
 ) -> tuple[bool, str]:
     """Fast LIFO + unequal-footprint vertical tree-stacking pre-check."""
     return fast_validate_unequal_stacked_route(
@@ -800,4 +895,26 @@ def fast_validate_stacked_route(
         policy,
         allow_layout_search=allow_layout_search,
         validate_fallback=validate_stop_actions,
+        cost_policy=cost_policy,
+    )
+
+
+def fast_validate_stacked_route_with_balances(
+    vehicle: Any,
+    stops: Sequence[Any],
+    cargo_by_id: Mapping[str, Any],
+    policy: DemoStackingPolicy,
+    *,
+    allow_layout_search: bool = True,
+    cost_policy: Any = None,
+) -> tuple[bool, str, list[Any]]:
+    """Fast LIFO + 3D stacking validation returning per-stop WeightBalanceMetrics."""
+    return fast_validate_unequal_stacked_route_with_balances(
+        vehicle,
+        stops,
+        cargo_by_id,
+        policy,
+        allow_layout_search=allow_layout_search,
+        validate_fallback=validate_stop_actions,
+        cost_policy=cost_policy,
     )

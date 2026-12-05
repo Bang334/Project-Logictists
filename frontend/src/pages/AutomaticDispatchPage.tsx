@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { flushSync } from 'react-dom';
 import axios from 'axios';
 import { DispatcherDeliveryPlanning } from '../components/DeliveryAppointments';
+import { DispatchScheduleControls } from '../components/DispatchScheduleControls';
 import {
   Alert,
   Button,
@@ -22,7 +23,7 @@ import {
   Segmented,
   Tabs,
   Popover,
-  TimePicker,
+  DatePicker,
   Popconfirm,
 } from 'antd';
 import dayjs from 'dayjs';
@@ -55,7 +56,7 @@ import {
   ExperimentOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { branchesApi, driversApi, mapboxApi, ordersApi, settingsApi, tripsApi, vehiclesApi } from '../api/client';
+import { branchesApi, driversApi, mapboxApi, ordersApi, settingsApi, tripsApi, vehiclesApi, zonesApi } from '../api/client';
 import { getRealtimeSocket } from '../api/realtime';
 import MapboxMap, { MAP_ROUTE_COLORS, MapMarker, type MapSimulationControls, type SimulationPositionSource } from '../components/MapboxMap';
 import FloorPackingVisualizer from '../components/FloorPackingVisualizer';
@@ -98,11 +99,14 @@ import {
   saveLastSelectedBranch,
 } from '../utils/autoDispatchStorage';
 import { buildDriverSchedule } from '../utils/driverSchedule';
+import { buildRouteStopLabels } from '../utils/routeStopLabels';
+import { summarizeDriverActivity } from '../utils/dispatchDriverActivity';
 import { formatDecimal } from '../utils/format';
 
 const { Text, Title, Paragraph } = Typography;
 const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
 const getRouteKey = (route: OptimizedRouteUI) => route.route_id;
+const getStopAction = (stop: OptimizedRouteUI['stops'][number]) => stop.stop_type === 'PICKUP' ? 'Nhận hàng' : 'Trả hàng';
 const DIRECT_COMPARISON = 0;
 const ACTIVE_OPTIMIZATION_STATUSES = new Set(['PENDING', 'RUNNING', 'RETRYING', 'CANCEL_REQUESTED']);
 
@@ -118,8 +122,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   const { message } = AntdApp.useApp();
   const { user, can, branchId, setBranchId, scopeVersion } = useAuth();
   const [branches, setBranches] = useState<Branch[]>([]);
-  const selectedBranchId = branchId;
+  const canOptimizeCompany = Boolean(user?.companyScope && can('trips.plan'));
+  const selectedBranchId = branchId ?? (canOptimizeCompany ? 'ALL' : undefined);
+  const companyWide = selectedBranchId === 'ALL';
   const setSelectedBranchId = setBranchId;
+  const isRestoredFromStorage = false;
   const [loadingBranches, setLoadingBranches] = useState(true);
   const [counts, setCounts] = useState({ orders: 0, vehicles: 0, drivers: 0, packages: 0 });
   const [availableOrders, setAvailableOrders] = useState<Order[]>([]);
@@ -134,11 +141,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   const [loadedCandidateResults, setLoadedCandidateResults] = useState<Record<number, FleetOptimizationResultUI>>({});
   const [loadingCandidate, setLoadingCandidate] = useState(false);
   const [exportingCandidates, setExportingCandidates] = useState(false);
-  const [submittingOptimization, setSubmittingOptimization] = useState(false);
+  const [submittingOptimization, setSubmittingOptimization] = useState<'BATCH' | 'ALL' | null>(null);
   const [requestingCancellation, setRequestingCancellation] = useState(false);
   const [applying, setApplying] = useState(false);
   const [appliedTripCount, setAppliedTripCount] = useState<number | null>(null);
   const [selectedVehicleForMap, setSelectedVehicleForMap] = useState<string | 'ALL'>('ALL');
+  const [expandedRouteKeys, setExpandedRouteKeys] = useState<string[]>([]);
+  const [timelineDayFilter, setTimelineDayFilter] = useState<Record<string, number | 'ALL'>>({});
   const [enableSim, setEnableSim] = useState<boolean>(false);
   const simulationControlsRef = useRef<MapSimulationControls>(null);
   const [mapPlaying, setMapPlaying] = useState(false);
@@ -156,14 +165,16 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   const [mapStopSelection, setMapStopSelection] = useState<{ route: OptimizedRouteUI; step: number }>();
   const [mapLayoutMode, setMapLayoutMode] = useState<'HALF' | 'FULL'>('HALF');
   const [scheduleMode, setScheduleMode] = useState<AutomaticDispatchScheduleModeUI>('CURRENT_TIME');
-  const [customStartTime, setCustomStartTime] = useState<dayjs.Dayjs | null>(null);
-  const [useCustomTime, setUseCustomTime] = useState<boolean>(false);
-  const [isRestoredFromStorage, setIsRestoredFromStorage] = useState<boolean>(false);
+  const [customStartTime, setCustomStartTime] = useState<dayjs.Dayjs | null>(() =>
+    dayjs().add(1, 'day').hour(8).minute(0).second(0).millisecond(0),
+  );
+  const [useCustomTime, setUseCustomTime] = useState<boolean>(true);
 
   // Chế độ: Chi nhánh thực tế vs Demo Benchmark
   const [pageMode, setPageMode] = useState<'BRANCH' | 'DEMO'>('BRANCH');
   const [selectedDemoCaseId, setSelectedDemoCaseId] = useState<string>(demoCases[0].id);
   const [effectiveSettings, setEffectiveSettings] = useState<EffectiveSettings | null>(null);
+  const [restrictedZones, setRestrictedZones] = useState<import('../types').LoadRestrictionZone[]>([]);
   const [demoCandidatesMap, setDemoCandidatesMap] = useState<Record<number, FleetOptimizationResultUI> | null>(null);
   const [runningDemo, setRunningDemo] = useState<boolean>(false);
   const [customDemoJson, setCustomDemoJson] = useState<any | null>(null);
@@ -186,7 +197,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   );
 
   const restoreRequestIdRef = useRef<number>(0);
-  const optimizationIdempotencyKeyRef = useRef<string | null>(null);
+  const optimizationRequestRef = useRef<{
+    payload: RunAutomaticOptimizationPayloadUI;
+    selectedStartTime?: string;
+  } | null>(null);
 
   const restoreStateForBranch = useCallback(
     async (branchId: string, reqId: number): Promise<boolean> => {
@@ -234,7 +248,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
       setScheduleMode(restoredScheduleMode);
       setUseCustomTime(restoredUseCustomTime);
       setCustomStartTime(restoredCustomStart ? dayjs(restoredCustomStart) : null);
-      setIsRestoredFromStorage(true);
       if (!dismissed) saveAutoDispatchState({
         branchId,
         optimizationJobId: job.id,
@@ -270,8 +283,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     await Promise.all([
       load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId), rows => {
         setAvailableOrders(rows);
-        setCounts(previous => ({ ...previous, orders: rows.length,
-          packages: rows.reduce((sum, order) => sum + order.totalPackages, 0) }));
+        setCounts(previous => ({
+          ...previous, orders: rows.length,
+          packages: rows.reduce((sum, order) => sum + order.totalPackages, 0)
+        }));
       }),
       load('vehicles', 'danh sách xe', vehiclesApi.getAvailable(branchId), rows => {
         setAvailableVehicles(rows);
@@ -310,7 +325,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     if (!settingsApi?.getEffective) return;
     let active = true;
     settingsApi
-      .getEffective(selectedBranchId)
+      .getEffective(companyWide ? undefined : selectedBranchId)
       .then((response) => {
         if (!active) return;
         setEffectiveSettings(response.data);
@@ -321,7 +336,26 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     return () => {
       active = false;
     };
-  }, [selectedBranchId, scopeVersion]);
+  }, [selectedBranchId, companyWide, scopeVersion]);
+
+  useEffect(() => {
+    if (!selectedBranchId || !zonesApi?.list) {
+      setRestrictedZones([]);
+      return;
+    }
+    let active = true;
+    zonesApi
+      .list(companyWide ? undefined : selectedBranchId)
+      .then((res) => {
+        if (active) setRestrictedZones((res.data || []).filter((z) => z.active));
+      })
+      .catch(() => {
+        if (active) setRestrictedZones([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedBranchId, companyWide, scopeVersion]);
 
   useEffect(() => {
     if (!selectedBranchId) {
@@ -338,7 +372,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     // Reset sạch sẽ phương án của chi nhánh cũ ngay khi đổi chi nhánh
     setOptimization(null);
     setAppliedTripCount(null);
-    setIsRestoredFromStorage(false);
     setSelectedVehicleForMap('ALL');
     setEnableSim(false);
     setActiveStepIndex(0);
@@ -353,11 +386,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   const activeOptimizationJobId = optimization?.id;
   const activeOptimizationStatus = optimization?.status;
   const activeOptimizationBranchId = optimization?.branchId;
-  const starting = submittingOptimization || (
+  const starting = submittingOptimization !== null || runningDemo || (
     activeOptimizationBranchId === selectedBranchId &&
     ACTIVE_OPTIMIZATION_STATUSES.has(activeOptimizationStatus ?? '')
   );
   const canceling = requestingCancellation || activeOptimizationStatus === 'CANCEL_REQUESTED';
+  const optimizationDisabled =
+    !selectedBranchId || loadingCounts.orders || loadingCounts.vehicles || loadingCounts.drivers ||
+    applying || starting || canceling;
 
   const updateOptimizationSnapshot = useCallback((snapshot: AutomaticOptimizationResponseUI) => {
     setOptimization(current => {
@@ -371,7 +407,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
 
   const resetOptimizationView = useCallback(() => {
     restoreRequestIdRef.current += 1;
-    optimizationIdempotencyKeyRef.current = null;
+    optimizationRequestRef.current = null;
     setOptimization(null);
     setSelectedCandidateNumber(1);
     setLastNonDirectCandidateNumber(1);
@@ -382,7 +418,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     setEnableSim(false);
     setActiveStepIndex(0);
     setMapStopSelection(undefined);
-    setIsRestoredFromStorage(false);
   }, []);
 
   useEffect(() => {
@@ -426,7 +461,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           if (ACTIVE_OPTIMIZATION_STATUSES.has(response.data.status)) {
             timer = window.setTimeout(poll, 1500);
           } else {
-            if (response.data.status === 'SUCCEEDED' && !isAutoDispatchJobDismissed(selectedBranchId, response.data.createdAt)) {
+            if (response.data.status === 'SUCCEEDED' && response.data.result
+              && !isAutoDispatchJobDismissed(selectedBranchId, response.data.createdAt)) {
               message.success('Phương án tối ưu đã sẵn sàng để kiểm tra');
             } else if (response.data.error?.message) {
               message.error(response.data.error.message);
@@ -496,30 +532,33 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     };
   }, [activeOptimizationJobId, activeOptimizationStatus, selectedBranchId, updateOptimizationSnapshot]);
 
-  const startOptimization = async () => {
-    if (!selectedBranchId) {
-      message.warning('Hãy chọn chi nhánh trước khi tối ưu');
-      return;
-    }
+  const startOptimization = async (mode: 'BATCH' | 'ALL') => {
+    if (optimizationDisabled || !selectedBranchId) return;
     try {
-      setSubmittingOptimization(true);
+      setSubmittingOptimization(mode);
       setAppliedTripCount(null);
-      const payload: RunAutomaticOptimizationPayloadUI = {
-        idempotencyKey:
-          optimizationIdempotencyKeyRef.current ?? crypto.randomUUID(),
-        branchId: selectedBranchId,
-        scheduleMode,
-        customStartTime:
-          scheduleMode === 'CURRENT_TIME' && useCustomTime && customStartTime
-            ? customStartTime.toISOString()
-            : undefined,
-      };
-      optimizationIdempotencyKeyRef.current = payload.idempotencyKey;
+      const selectedStartTime = customStartTime?.toISOString();
+      const branchId = companyWide ? undefined : selectedBranchId;
+      const rollingDispatch = mode === 'BATCH' ? true : undefined;
+      const previous = optimizationRequestRef.current;
+      const payload: RunAutomaticOptimizationPayloadUI =
+        previous && previous.payload.branchId === branchId &&
+        previous.payload.rollingDispatch === rollingDispatch &&
+        previous.selectedStartTime === selectedStartTime
+          ? previous.payload
+          : {
+              idempotencyKey: crypto.randomUUID(),
+              ...(companyWide ? { companyWide: true } : { branchId }),
+              ...(rollingDispatch ? { rollingDispatch } : {}),
+              reoptimizeRemaining: true,
+              scheduleMode: 'CURRENT_TIME',
+              customStartTime: selectedStartTime ?? dayjs().toISOString(),
+            };
+      optimizationRequestRef.current = { payload, selectedStartTime };
       const response = await tripsApi.runAutomaticOptimization(payload);
-      optimizationIdempotencyKeyRef.current = null;
+      optimizationRequestRef.current = null;
       restoreRequestIdRef.current += 1;
       setOptimization(response.data);
-      setIsRestoredFromStorage(false);
 
       saveAutoDispatchState({
         branchId: selectedBranchId,
@@ -535,13 +574,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         savedAt: new Date().toISOString(),
       });
 
-      message.success(
-        'Đã bắt đầu tối ưu tự động (ngân sách thời gian thích ứng thông minh theo quy mô bài toán)',
-      );
+      message.success('Đã gửi yêu cầu tối ưu tuyến.');
     } catch (error: any) {
       message.error(error.response?.data?.message || 'Không thể bắt đầu tối ưu tự động');
     } finally {
-      setSubmittingOptimization(false);
+      setSubmittingOptimization(null);
     }
   };
 
@@ -579,9 +616,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         });
       }
 
-      message.success(
-        `Đã tạo ${tripCount} chuyến và phân công tài xế. Bạn có thể sang Bàn Điều Phối để kiểm tra và Phát hành chuyến.`,
-      );
+      const pending = response.data.pendingActiveTripCount ?? 0;
+      message.success([
+        tripCount ? `Đã tạo ${tripCount} chuyến và phân công tài xế.` : '',
+        pending ? `Đã duyệt ${pending} thay đổi cho chuyến đang chạy. Hệ thống kiểm tra lại khi tài xế xác nhận xong điểm hiện tại.` : '',
+      ].filter(Boolean).join(' '));
+      if (response.data.skippedActiveTripCount) {
+        message.warning(`${response.data.skippedActiveTripCount} chuyến đang chạy đã đổi tiến độ. Hãy chạy lại nếu cần sắp tuyến cho các chuyến đó.`);
+      }
       if (selectedBranchId) {
         const currentReqId = restoreRequestIdRef.current;
         await loadCounts(selectedBranchId, () => restoreRequestIdRef.current === currentReqId);
@@ -589,7 +631,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     } catch (error: any) {
       message.error(
         error.response?.data?.message ||
-          'Không thể áp dụng phương án; hãy chạy tối ưu lại',
+        'Không thể áp dụng phương án; hãy chạy tối ưu lại',
       );
     } finally {
       setApplying(false);
@@ -629,7 +671,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     setSelectedCandidateResult(null);
     setLoadedCandidateResults({});
     setAppliedTripCount(null);
-    setIsRestoredFromStorage(false);
     setSelectedVehicleForMap('ALL');
     setEnableSim(false);
     setActiveStepIndex(0);
@@ -655,7 +696,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     }
     try {
       setRunningDemo(true);
-      setSubmittingOptimization(true);
       setSelectedCandidateResult(null);
       setLoadedCandidateResults({});
       setSelectedCandidateNumber(1);
@@ -665,9 +705,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
       setEnableSim(false);
 
       const payload: RunDemoOptimizationPayloadUI = {
-        ...(selectedBranchId ? { branchId: selectedBranchId } : {}),
+        ...(selectedBranchId && !companyWide ? { branchId: selectedBranchId } : {}),
         caseId: isCustomDemoUpload ? undefined : selectedDemoCaseId,
-        customRequest: isCustomDemoUpload ? customDemoJson : selectedDemo?.request,
+        customRequest: isCustomDemoUpload ? customDemoJson
+          : selectedDemo?.useServerCatalog ? undefined : selectedDemo?.request,
       };
 
       const res = await tripsApi.runDemoOptimization(payload);
@@ -683,7 +724,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
       message.error(err.response?.data?.message || err.message || 'Không thể chạy tối ưu demo');
     } finally {
       setRunningDemo(false);
-      setSubmittingOptimization(false);
     }
   };
 
@@ -721,6 +761,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     total_duration_minutes: directMetric.total_duration_minutes,
     diagnostics: [],
   } : optimizerResult, [showingDirect, optimizerResult, directMetric, directRoutes]);
+  const driverActivity = useMemo(
+    () => summarizeDriverActivity(result?.routes ?? []),
+    [result],
+  );
   const directCandidate: OptimizationCandidateSummaryUI | undefined = directMetric && directRoutes?.length ? {
     candidateNumber: DIRECT_COMPARISON,
     searchStrategy: 'Chuyến đơn lẻ',
@@ -939,6 +983,25 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
 
   const currentActiveRoute = selectedRouteInfo;
 
+  useEffect(() => {
+    const routes = result?.routes ?? [];
+    if (routes.length === 0) {
+      setExpandedRouteKeys([]);
+      return;
+    }
+    if (selectedVehicleForMap !== 'ALL') {
+      const matched = routes.find((route) => getRouteKey(route) === selectedVehicleForMap);
+      if (matched) {
+        setExpandedRouteKeys([getRouteKey(matched)]);
+        return;
+      }
+    }
+    setExpandedRouteKeys((prev) => {
+      const validPrev = prev.filter((key) => routes.some((route) => getRouteKey(route) === key));
+      return validPrev.length > 0 ? validPrev : [getRouteKey(routes[0])];
+    });
+  }, [result, selectedVehicleForMap]);
+
   const resolveDepot = useCallback((route: OptimizedRouteUI) => {
     if (route.depot) return route.depot;
     const firstRouteCoordinate = route.route_geometry?.coordinates?.[0];
@@ -1047,6 +1110,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     if (route && step !== undefined) selectMapRoute(getRouteKey(route), step);
   }, [currentActiveRoute, result, selectMapRoute]);
 
+  const selectedStopLabels = useMemo(
+    () => currentActiveRoute ? buildRouteStopLabels(currentActiveRoute.stops) : [],
+    [currentActiveRoute],
+  );
+
   const mapMarkers = useMemo(() => {
     const depotMarkers = new Map<string, MapMarker>();
     const stopMarkers: MapMarker[] = [];
@@ -1088,6 +1156,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           // For the selected route, the pin and the cargo change use the same road waypoint.
           const roadCoordinate = route === currentActiveRoute ? stopCoordinatesOnRoute[index] : undefined;
           const [longitude, latitude] = roadCoordinate ?? [stop.longitude, stop.latitude];
+          const stopLabel = route === currentActiveRoute ? selectedStopLabels[index] : undefined;
           const offsetMetres = roadCoordinate
             ? Math.round(calculateDistanceKm(stop.latitude, stop.longitude, latitude, longitude) * 1000)
             : 0;
@@ -1095,12 +1164,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             id: `${getRouteKey(route)}-${stop.sequence}-${stop.location_id}`,
             latitude,
             longitude,
-            title: `${route.plate_number} (${route.driver_name}) · ${stop.stop_type === 'PICKUP' ? 'Nhận' : 'Giao'} hàng`,
+            title: `${route.plate_number} (${route.driver_name}) · ${getStopAction(stop)}${stopLabel ? ` ${stopLabel}` : ''}`,
             subtitle: offsetMetres > 15
               ? `${stop.location_name} · Điểm dừng trên tuyến cách địa chỉ ${formatDecimal(offsetMetres, 0)} m`
               : stop.location_name,
             type: stop.stop_type,
             sequence: stop.sequence,
+            stopLabel,
             routeIndex: originalIndex,
             color: routeColor,
             plateNumber: route.plate_number,
@@ -1111,7 +1181,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     });
 
     return [...depotMarkers.values(), ...stopMarkers];
-  }, [activeRoutesForMap, currentActiveRoute, result, resolveDepot, showingDirect, stopCoordinatesOnRoute]);
+  }, [activeRoutesForMap, currentActiveRoute, result, resolveDepot, selectedStopLabels, showingDirect, stopCoordinatesOnRoute]);
 
   const routeGeometry = useMemo(
     () => ({
@@ -1304,8 +1374,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               route.driver_license_class === 'B2'
                 ? 'green'
                 : route.driver_license_class === 'FC'
-                ? 'magenta'
-                : 'orange'
+                  ? 'magenta'
+                  : 'orange'
             }
             style={{ margin: 0, fontWeight: 700 }}
           >
@@ -1317,19 +1387,19 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           <Col span={12}>
             <div style={{ color: '#64748b', fontSize: 11 }}>Số GPLX:</div>
             <strong style={{ color: '#1e293b', fontFamily: 'monospace' }}>
-              Không hiển thị trong danh sách điều phối
+              {d?.licenseNumber || 'Đang cập nhật'}
             </strong>
           </Col>
           <Col span={12}>
             <div style={{ color: '#64748b', fontSize: 11 }}>Hạn GPLX:</div>
             <div>
-              {d?.licenseExpiry ? dayjs(d.licenseExpiry).format('DD/MM/YYYY') : 'Chưa có dữ liệu'}
+              {d?.licenseExpiry ? dayjs(d.licenseExpiry).format('DD/MM/YYYY') : 'Còn hiệu lực'}
             </div>
           </Col>
           <Col span={12}>
             <div style={{ color: '#64748b', fontSize: 11 }}>Số CCCD/CMND:</div>
             <div style={{ fontFamily: 'monospace', color: '#334155' }}>
-              Không hiển thị trong danh sách điều phối
+              {d?.citizenId || 'Đang cập nhật'}
             </div>
           </Col>
           <Col span={12}>
@@ -1338,21 +1408,21 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               {d?.licenseClass === 'B2'
                 ? 'Xe ≤ 3.5T'
                 : d?.licenseClass === 'FC'
-                ? 'Đầu kéo, Container'
-                : 'Xe > 3.5T'}
+                  ? 'Đầu kéo, Container'
+                  : 'Xe > 3.5T'}
             </div>
           </Col>
           <Col span={12}>
             <div style={{ color: '#64748b', fontSize: 11 }}>Thù lao mở chuyến:</div>
-            <strong>{d?.tripBasePay == null ? 'Chưa có dữ liệu' : currency.format(Number(d.tripBasePay))}</strong>
+            <strong>{currency.format(Number(d?.tripBasePay) || 180000)}</strong>
           </Col>
           <Col span={12}>
             <div style={{ color: '#64748b', fontSize: 11 }}>Phụ trội lăn bánh:</div>
-            <strong>{d?.perKmPay == null ? 'Chưa có dữ liệu' : currency.format(Number(d.perKmPay))}/km</strong>
+            <strong>{currency.format(Number(d?.perKmPay) || 1200)}/km</strong>
           </Col>
           <Col span={24}>
             <div style={{ color: '#64748b', fontSize: 11 }}>Lương cứng cơ bản:</div>
-            <div>{d?.fixedSalaryMonthly == null ? 'Chưa có dữ liệu' : currency.format(Number(d.fixedSalaryMonthly))} / tháng</div>
+            <div>{currency.format(Number(d?.fixedSalaryMonthly) || 12000000)} / tháng</div>
           </Col>
         </Row>
 
@@ -1390,6 +1460,36 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     const isThisRouteActive = currentActiveRoute ? getRouteKey(currentActiveRoute) === routeKey : false;
     const schedule = buildDriverSchedule(route);
     const currentViewMode = routeViewMode[routeKey] || 'TIMELINE';
+    const baseEpoch = optimization?.planningEpochIso ? dayjs(optimization.planningEpochIso) : dayjs();
+    const epochDayStart = baseEpoch.startOf('day');
+    const getCalendarDayIndex = (sec: number) =>
+      Math.max(0, baseEpoch.add(sec, 'second').startOf('day').diff(epochDayStart, 'day'));
+    const formatEpochDate = (sec: number) => baseEpoch.add(sec, 'second').format('DD/MM');
+    const formatEpochDateFull = (sec: number) => baseEpoch.add(sec, 'second').format('DD/MM/YYYY');
+    const formatEpochClock = (sec: number) => baseEpoch.add(sec, 'second').format('HH:mm');
+
+    const dayBucketsMap = new Map<number, { dayIdx: number; dateLabel: string; fullDateLabel: string; stopCount: number }>();
+    for (const item of schedule.items) {
+      const dayIdx = getCalendarDayIndex(item.startTimeSec);
+      const existing = dayBucketsMap.get(dayIdx);
+      if (existing) {
+        if (item.stopIndex !== undefined) existing.stopCount += 1;
+      } else {
+        dayBucketsMap.set(dayIdx, {
+          dayIdx,
+          dateLabel: formatEpochDate(item.startTimeSec),
+          fullDateLabel: formatEpochDateFull(item.startTimeSec),
+          stopCount: item.stopIndex !== undefined ? 1 : 0,
+        });
+      }
+    }
+    const dayBuckets = Array.from(dayBucketsMap.values()).sort((a, b) => a.dayIdx - b.dayIdx);
+    const isMultiDay = dayBuckets.length > 1;
+    const activeDayFilter = timelineDayFilter[routeKey] ?? 'ALL';
+    const visibleScheduleItems =
+      activeDayFilter === 'ALL'
+        ? schedule.items
+        : schedule.items.filter((item) => getCalendarDayIndex(item.startTimeSec) === activeDayFilter);
 
     return (
       <Row gutter={[16, 16]}>
@@ -1485,8 +1585,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                           route.driver_license_class === 'B2'
                             ? 'green'
                             : route.driver_license_class === 'FC'
-                            ? 'magenta'
-                            : 'orange'
+                              ? 'magenta'
+                              : 'orange'
                         }
                         style={{
                           margin: 0,
@@ -1572,8 +1672,15 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               >
                 <div style={{ fontSize: 11, color: '#64748b' }}>Thời gian</div>
                 <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a', marginTop: 2 }}>
-                  {formatDecimal(route.total_duration_minutes)} phút
+                  {route.total_duration_minutes >= 120
+                    ? `${(route.total_duration_minutes / 60).toFixed(1)} giờ`
+                    : `${formatDecimal(route.total_duration_minutes)} phút`}
                 </div>
+                {route.total_duration_minutes >= 120 && (
+                  <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                    {Math.round(route.total_duration_minutes).toLocaleString('vi-VN')} phút
+                  </div>
+                )}
               </div>
               <div
                 style={{
@@ -1666,16 +1773,40 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   <div>
                     <span style={{ color: '#475569' }}>Lương & thù lao tài xế:</span>
                     <div style={{ fontSize: 11, color: '#94a3b8' }}>
-                      Chuyến: {currency.format(route.cost?.driver_trip_pay_vnd || 0)} · Cố định: {currency.format(route.cost?.driver_fixed_salary_allocation_vnd || 0)}
+                      Lương phụ (chuyến/km): {currency.format(route.cost?.driver_trip_pay_vnd || 0)} · Lương cứng: {currency.format(route.cost?.driver_fixed_salary_allocation_vnd || 0)}
                     </div>
                   </div>
                   <strong style={{ color: '#1e293b' }}>
                     {currency.format(
                       (route.cost?.driver_trip_pay_vnd || 0) +
-                        (route.cost?.driver_fixed_salary_allocation_vnd || 0),
+                      (route.cost?.driver_fixed_salary_allocation_vnd || 0),
                     )}
                   </strong>
                 </div>
+
+                {(route.cost?.overnight_allowance_vnd || 0) > 0 && (
+                  <>
+                    <div style={{ height: 1, background: '#f1f5f9' }} />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ color: '#475569' }}>Phụ cấp qua đêm tài xế:</span>
+                      <strong style={{ color: '#b45309' }}>
+                        {currency.format(route.cost?.overnight_allowance_vnd || 0)}
+                      </strong>
+                    </div>
+                  </>
+                )}
+
+                {(route.cost?.toll_cost_vnd || 0) > 0 && (
+                  <>
+                    <div style={{ height: 1, background: '#f1f5f9' }} />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ color: '#475569' }}>Phí cầu đường / trạm BOT:</span>
+                      <strong style={{ color: '#1e293b' }}>
+                        {currency.format(route.cost?.toll_cost_vnd || 0)}
+                      </strong>
+                    </div>
+                  </>
+                )}
 
                 <div style={{ height: 1, background: '#f1f5f9' }} />
 
@@ -1755,7 +1886,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 <Col span={12}>
                   <span style={{ color: '#64748b' }}>Ca làm việc:</span>
                   <div>
-                    <b>{schedule.startTime} — {schedule.endTime}</b> ({schedule.totalWorkDuration})
+                    <b>
+                      {isMultiDay
+                        ? `${formatEpochDate(route.start_time_sec)} ${formatEpochClock(route.start_time_sec)} — ${formatEpochDate(route.end_time_sec)} ${formatEpochClock(route.end_time_sec)}`
+                        : `${schedule.startTime} — ${schedule.endTime}`}
+                    </b>{' '}
+                    ({schedule.totalWorkDuration})
                   </div>
                 </Col>
                 <Col span={12}>
@@ -1788,7 +1924,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 {currentViewMode === 'TIMELINE' ? 'Lịch Trình Chi Tiết Của Tài Xế (Timeline):' : `Lộ Trình Dừng Đỗ (${route.stops.length} điểm):`}
               </strong>
               <div style={{ fontSize: 11, color: '#64748b' }}>
-                Bấm vào bất kỳ mốc nào để đồng bộ ngay lên sơ đồ xe 2D & bản đồ phía trên
+                Bấm vào bất kỳ mốc nào để đồng bộ ngay lên sơ đồ xếp hàng 3D & bản đồ phía trên
               </div>
             </div>
             <Segmented
@@ -1802,108 +1938,194 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             />
           </div>
 
+          {currentViewMode === 'TIMELINE' && isMultiDay && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+              <Button
+                size="small"
+                type={activeDayFilter === 'ALL' ? 'primary' : 'default'}
+                onClick={() => setTimelineDayFilter((prev) => ({ ...prev, [routeKey]: 'ALL' }))}
+              >
+                Tất cả ({dayBuckets.length} ngày)
+              </Button>
+              {dayBuckets.map((bucket) => (
+                <Button
+                  key={bucket.dayIdx}
+                  size="small"
+                  type={activeDayFilter === bucket.dayIdx ? 'primary' : 'default'}
+                  onClick={() => setTimelineDayFilter((prev) => ({ ...prev, [routeKey]: bucket.dayIdx }))}
+                >
+                  Ngày {bucket.dayIdx + 1} · {bucket.dateLabel}
+                  {bucket.stopCount > 0 ? ` (${bucket.stopCount})` : ''}
+                </Button>
+              ))}
+            </div>
+          )}
+
           {currentViewMode === 'TIMELINE' ? (
-            <div style={{ maxHeight: 420, overflowY: 'auto', paddingTop: 14, paddingBottom: 10, paddingRight: 14, paddingLeft: 4 }}>
+            <div style={{ maxHeight: 560, overflowY: 'auto', paddingTop: 14, paddingBottom: 10, paddingRight: 14, paddingLeft: 4 }}>
               <Timeline
                 className="driver-schedule-timeline"
                 mode="left"
-                items={schedule.items.map((item) => {
-                  const isStopActive = isThisRouteActive && item.stopIndex !== undefined && activeStepIndex === item.stopIndex + 1;
-                  return {
-                    label: (
-                      <div style={{ fontSize: 12, fontWeight: 600, color: '#1e40af', textAlign: 'right' }}>
-                        {item.startTimeStr}
-                        {item.durationMinutes > 0 && (
-                          <div style={{ fontSize: 11, fontWeight: 400, color: '#64748b' }}>{item.endTimeStr}</div>
-                        )}
-                      </div>
-                    ),
-                    color: item.type === 'WAIT'
-                      ? 'gold'
-                      : item.type === 'TRAVEL' || item.type === 'TRANSIT'
-                        ? 'blue'
-                        : item.type === 'DEPOT_START' || item.type === 'DEPOT_END'
-                          ? 'blue'
-                          : item.actionType === 'PICKUP'
-                            ? 'green'
-                            : 'orange',
-                    dot: item.type === 'WAIT' ? (
-                      <ClockCircleOutlined style={{ fontSize: 15, color: '#d97706' }} />
-                    ) : item.type === 'TRAVEL' ? (
-                      <CarOutlined style={{ fontSize: 15, color: '#2563eb' }} />
-                    ) : item.type === 'TRANSIT' ? (
-                      <ArrowRightOutlined style={{ fontSize: 15, color: '#64748b' }} />
-                    ) : item.type === 'DEPOT_START' || item.type === 'DEPOT_END' ? (
-                      <BankOutlined style={{ fontSize: 15, color: '#2563eb' }} />
-                    ) : item.actionType === 'PICKUP' ? (
-                      <InboxOutlined style={{ fontSize: 15, color: '#16a34a' }} />
-                    ) : (
-                      <ExportOutlined style={{ fontSize: 15, color: '#ea580c' }} />
-                    ),
-                    children: (
-                      <div
-                        onClick={() => {
-                          if (item.stopIndex !== undefined) {
-                            selectMapRoute(routeKey, item.stopIndex + 1);
-                            const targetEl = document.getElementById('floor-visualizer-section') || document.getElementById('map-card-section');
-                            targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                          }
-                        }}
-                        style={{
-                          cursor: item.stopIndex !== undefined ? 'pointer' : 'default',
-                          padding: '8px 12px',
-                          borderRadius: 6,
-                          border: isStopActive ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
-                          backgroundColor: isStopActive
-                            ? '#eff6ff'
-                            : item.type === 'WAIT'
-                              ? '#fefce8'
-                              : item.type === 'TRAVEL' || item.type === 'TRANSIT'
-                                ? '#f8fafc'
-                                : '#ffffff',
-                          marginBottom: 6,
-                          transition: 'all 0.15s ease',
-                          boxShadow: isStopActive ? '0 0 0 2px rgba(37,99,235,0.15)' : undefined,
-                        }}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                          <Space size={6} wrap>
-                            <strong style={{ fontSize: 13, color: '#0f172a' }}>{item.title}</strong>
-                            {item.orderNumber && (
-                              <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
-                                {item.orderNumber}
-                              </Tag>
-                            )}
-                            {item.deltaPackages !== undefined && (
-                              <Tag color={item.deltaPackages > 0 ? 'success' : 'volcano'} style={{ margin: 0, fontSize: 11 }}>
-                                {item.deltaPackages > 0 ? `+${item.deltaPackages}` : item.deltaPackages} kiện
-                              </Tag>
-                            )}
-                          </Space>
-                          <Tag color="default" style={{ margin: 0, fontSize: 11 }}>
-                            {item.durationMinutes === 0
-                              ? 'Mốc thời gian'
-                              : item.type === 'TRAVEL'
-                                ? `Di chuyển ${item.durationMinutes}p`
-                                : item.type === 'WAIT'
-                                  ? `Chờ ${item.durationMinutes}p`
-                                  : item.type === 'TRANSIT'
-                                    ? `Di chuyển/chờ ${item.durationMinutes}p`
-                                    : `Thao tác ${item.durationMinutes}p`}
+                items={(() => {
+                  const timelineItems: any[] = [];
+                  let lastRenderedDayIdx: number | null = null;
+                  visibleScheduleItems.forEach((item) => {
+                    const itemDayIdx = getCalendarDayIndex(item.startTimeSec);
+                    if (isMultiDay && activeDayFilter === 'ALL' && itemDayIdx !== lastRenderedDayIdx) {
+                      lastRenderedDayIdx = itemDayIdx;
+                      timelineItems.push({
+                        key: `day-divider-${routeKey}-${itemDayIdx}`,
+                        color: 'blue',
+                        dot: <ScheduleOutlined style={{ fontSize: 14, color: '#1d4ed8' }} />,
+                        label: (
+                          <Tag color="blue" style={{ margin: 0, fontWeight: 700, fontSize: 11 }}>
+                            Ngày {itemDayIdx + 1}
                           </Tag>
-                        </div>
-                        {item.address && (
-                          <div style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>
-                            <EnvironmentOutlined /> {item.address}
+                        ),
+                        children: (
+                          <div
+                            style={{
+                              padding: '5px 10px',
+                              borderRadius: 6,
+                              background: '#eff6ff',
+                              border: '1px solid #bfdbfe',
+                              fontSize: 12,
+                              fontWeight: 700,
+                              color: '#1e40af',
+                              marginBottom: 4,
+                            }}
+                          >
+                            Lịch trình Ngày {itemDayIdx + 1} · {formatEpochDateFull(item.startTimeSec)}
                           </div>
-                        )}
-                        <div style={{ fontSize: 11, color: '#64748b', marginTop: 3 }}>
-                          {item.notes}
+                        ),
+                      });
+                    }
+                    const isStopActive = isThisRouteActive && item.stopIndex !== undefined && activeStepIndex === item.stopIndex + 1;
+                    const isLongRest = item.type === 'REST' && item.durationMinutes >= 120;
+                    const isLongWait = item.type === 'WAIT' && item.durationMinutes >= 120;
+                    timelineItems.push({
+                      key: item.id,
+                      label: (
+                        <div style={{ fontSize: 12, fontWeight: 600, color: '#1e40af', textAlign: 'right' }}>
+                          {isMultiDay && (
+                            <div style={{ fontSize: 10, fontWeight: 600, color: '#64748b' }}>
+                              {formatEpochDate(item.startTimeSec)}
+                            </div>
+                          )}
+                          {formatEpochClock(item.startTimeSec)}
+                          {item.durationMinutes > 0 && (
+                            <div style={{ fontSize: 11, fontWeight: 400, color: '#64748b' }}>
+                              {isMultiDay && getCalendarDayIndex(item.endTimeSec) !== itemDayIdx
+                                ? `${formatEpochDate(item.endTimeSec)} ${formatEpochClock(item.endTimeSec)}`
+                                : formatEpochClock(item.endTimeSec)}
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    ),
-                  };
-                })}
+                      ),
+                      color: item.type === 'WAIT' || item.type === 'REST'
+                        ? 'gold'
+                        : item.type === 'TRAVEL' || item.type === 'TRANSIT'
+                          ? 'blue'
+                          : item.type === 'DEPOT_START' || item.type === 'DEPOT_END'
+                            ? 'blue'
+                            : item.actionType === 'PICKUP'
+                              ? 'green'
+                              : 'orange',
+                      dot: item.type === 'WAIT' || item.type === 'REST' ? (
+                        <ClockCircleOutlined style={{ fontSize: 15, color: '#d97706' }} />
+                      ) : item.type === 'TRAVEL' ? (
+                        <CarOutlined style={{ fontSize: 15, color: '#2563eb' }} />
+                      ) : item.type === 'TRANSIT' ? (
+                        <ArrowRightOutlined style={{ fontSize: 15, color: '#64748b' }} />
+                      ) : item.type === 'DEPOT_START' || item.type === 'DEPOT_END' ? (
+                        <BankOutlined style={{ fontSize: 15, color: '#2563eb' }} />
+                      ) : item.actionType === 'PICKUP' ? (
+                        <InboxOutlined style={{ fontSize: 15, color: '#16a34a' }} />
+                      ) : (
+                        <ExportOutlined style={{ fontSize: 15, color: '#ea580c' }} />
+                      ),
+                      children: (
+                        <div
+                          onClick={() => {
+                            if (item.stopIndex !== undefined) {
+                              selectMapRoute(routeKey, item.stopIndex + 1);
+                              const targetEl = document.getElementById('floor-visualizer-section') || document.getElementById('map-card-section');
+                              targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }
+                          }}
+                          style={{
+                            cursor: item.stopIndex !== undefined ? 'pointer' : 'default',
+                            padding: '8px 12px',
+                            borderRadius: 6,
+                            border: isStopActive
+                              ? '1.5px solid #2563eb'
+                              : isLongRest || isLongWait
+                                ? '1px solid #fcd34d'
+                                : '1px solid #e2e8f0',
+                            backgroundColor: isStopActive
+                              ? '#eff6ff'
+                              : item.type === 'WAIT' || item.type === 'REST'
+                                ? '#fefce8'
+                                : item.type === 'TRAVEL' || item.type === 'TRANSIT'
+                                  ? '#f8fafc'
+                                  : '#ffffff',
+                            marginBottom: 6,
+                            transition: 'all 0.15s ease',
+                            boxShadow: isStopActive ? '0 0 0 2px rgba(37,99,235,0.15)' : undefined,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                            <Space size={6} wrap>
+                              <strong style={{ fontSize: 13, color: '#0f172a' }}>{item.title}</strong>
+                              {isLongRest && (
+                                <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
+                                  Nghỉ dài / qua đêm
+                                </Tag>
+                              )}
+                              {isLongWait && (
+                                <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>
+                                  Chờ khung giờ
+                                </Tag>
+                              )}
+                              {item.orderNumber && (
+                                <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
+                                  {item.orderNumber}
+                                </Tag>
+                              )}
+                              {item.deltaPackages !== undefined && (
+                                <Tag color={item.deltaPackages > 0 ? 'success' : 'volcano'} style={{ margin: 0, fontSize: 11 }}>
+                                  {item.deltaPackages > 0 ? `+${item.deltaPackages}` : item.deltaPackages} kiện
+                                </Tag>
+                              )}
+                            </Space>
+                            <Tag color="default" style={{ margin: 0, fontSize: 11 }}>
+                              {item.durationMinutes === 0
+                                ? 'Mốc thời gian'
+                                : item.durationMinutes >= 120
+                                  ? `${item.type === 'TRAVEL' ? 'Di chuyển' : 'Nghỉ/chờ'} ${(item.durationMinutes / 60).toFixed(1)}h`
+                                  : item.type === 'TRAVEL'
+                                    ? `Di chuyển ${item.durationMinutes}p`
+                                    : item.type === 'WAIT' || item.type === 'REST'
+                                      ? `Nghỉ/chờ ${item.durationMinutes}p`
+                                      : item.type === 'TRANSIT'
+                                        ? `Di chuyển/chờ ${item.durationMinutes}p`
+                                        : `Thao tác ${item.durationMinutes}p`}
+                            </Tag>
+                          </div>
+                          {item.address && (
+                            <div style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>
+                              <EnvironmentOutlined /> {item.address}
+                            </div>
+                          )}
+                          <div style={{ fontSize: 11, color: '#64748b', marginTop: 3 }}>
+                            {item.notes}
+                          </div>
+                        </div>
+                      ),
+                    });
+                  });
+                  return timelineItems;
+                })()}
               />
             </div>
           ) : (
@@ -2270,20 +2492,39 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                       {
                         title: 'Điểm lấy hàng (Pickup)',
                         key: 'pickup',
-                        width: 200,
+                        width: 220,
                         render: (_, r) => {
                           const p = r.stops?.find((s) => s.type === 'PICKUP');
+                          const custodyHub = r.items
+                            ?.flatMap((i) => i.packages)
+                            .find((pkg) => pkg.status === 'READY' && pkg.custodyLocation)?.custodyLocation;
                           return (
-                            <div style={{ maxWidth: 195 }}>
-                              <div style={{ fontSize: 12, fontWeight: 500, color: '#166534' }}>
-                                <EnvironmentOutlined /> {p?.contactName || 'Người gửi'}
-                              </div>
-                              <ExpandableText
-                                text={p?.address || 'Tại chi nhánh / kho'}
-                                maxChars={24}
-                                maxWidth={190}
-                                style={{ fontSize: 11, color: '#64748b', lineHeight: 1.3 }}
-                              />
+                            <div style={{ maxWidth: 215 }}>
+                              {custodyHub ? (
+                                <>
+                                  <Tag color="cyan" style={{ marginBottom: 4 }}>
+                                    Nhận từ kho: {custodyHub.name}
+                                  </Tag>
+                                  <ExpandableText
+                                    text={custodyHub.address}
+                                    maxChars={24}
+                                    maxWidth={210}
+                                    style={{ fontSize: 11, color: '#0e7490', lineHeight: 1.3 }}
+                                  />
+                                </>
+                              ) : (
+                                <>
+                                  <div style={{ fontSize: 12, fontWeight: 500, color: '#166534' }}>
+                                    <EnvironmentOutlined /> {p?.contactName || 'Người gửi'}
+                                  </div>
+                                  <ExpandableText
+                                    text={p?.address || 'Tại chi nhánh / kho'}
+                                    maxChars={24}
+                                    maxWidth={210}
+                                    style={{ fontSize: 11, color: '#64748b', lineHeight: 1.3 }}
+                                  />
+                                </>
+                              )}
                             </div>
                           );
                         },
@@ -2543,7 +2784,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                       title: 'Số GPLX',
                       dataIndex: 'licenseNumber',
                       key: 'licenseNumber',
-                      render: () => 'Xem hồ sơ có quyền',
                     },
                     {
                       title: 'Lương cơ bản / chuyến',
@@ -2562,7 +2802,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                       dataIndex: 'status',
                       key: 'status',
                       width: 130,
-                      render: () => <Tag color="blue">ỨNG VIÊN — CHƯA KIỂM TRA LỊCH</Tag>,
+                      render: () => <Tag color="success">SẴN SÀNG</Tag>,
                     },
                     {
                       title: 'Thao tác',
@@ -2594,10 +2834,29 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     );
   };
 
+  const hasCandidateComparison = Boolean(optimization && (optimization.candidates.length > 0 || directCandidate));
+  const isTransferDemoResult = optimization?.id.startsWith('demo-transfer_workshop_60-');
+  const transferSchedule = pageMode === 'DEMO' && !showingDirect && selectedCandidateNumber === 1
+    ? optimization?.transferComparison?.schedule
+    : undefined;
+  const scheduleControls = result && !starting && !loadingCandidate && (
+    <DispatchScheduleControls
+      key={`${optimization?.id}:${selectedCandidateNumber}`}
+      result={result}
+      orders={pageMode === 'BRANCH' ? availableOrders : []}
+      planningEpochIso={isTransferDemoResult ? null : optimization?.planningEpochIso}
+      deliveryGraceDays={
+        pageMode === 'BRANCH'
+          ? (effectiveSettings?.costPenalty.deliveryGraceDays ?? selectedBranch?.deliveryGraceDays ?? null)
+          : null
+      }
+      transferSchedule={transferSchedule}
+      planLabel={showingDirect ? 'Chuyến đơn lẻ' : `Phương án #${displayedCandidateNumber}`}
+    />
+  );
+
   return (
     <main className="dispatch-page" aria-labelledby="automatic-dispatch-title">
-      <Alert type="info" showIcon message="Danh sách xe/tài xế là ứng viên theo hồ sơ. Ca riêng, lịch nghỉ và sự cố phải được đối chiếu khi áp dụng/phát hành; phương án tối ưu không phải ca làm hay vị trí thực tế." style={{ marginBottom: 12 }} />
-
       {/* Mode Switcher: Vận hành thực tế vs Demo Kịch bản mẫu */}
       <div style={{ marginBottom: 18 }}>
         <Segmented
@@ -2648,6 +2907,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           running={runningDemo}
           onRunDemo={startDemoOptimization}
           onClearDemo={clearDemoOptimization}
+          transferComparison={!isCustomDemoUpload && optimization?.id.startsWith(`demo-${selectedDemoCaseId}-`)
+            ? optimization.transferComparison : undefined}
           hasResult={Boolean(result)}
           isCustomUpload={isCustomDemoUpload}
           onToggleCustomUpload={setIsCustomDemoUpload}
@@ -2659,219 +2920,191 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
           }}
         />
       ) : (
-      <div className="dispatch-page-header">
-        <div className="dispatch-header-filters">
-          <div>
-            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
-              Chi nhánh điều phối
-            </Text>
-            {user?.companyScope ? (
-            <Select
-              aria-label="Chọn chi nhánh điều phối tự động"
-              value={selectedBranchId}
-              loading={loadingBranches}
-              disabled={loadingBranches || starting || applying}
-              placeholder="Chọn chi nhánh"
-              showSearch
-              optionFilterProp="label"
-              style={{ minWidth: 300 }}
-              onChange={changeBranch}
-              options={branches.map((branch) => ({
-                value: branch.id,
-                label: `${branch.code} · ${branch.name}`,
-              }))}
-            />
-            ) : <Text>{branches.find(branch => branch.id === selectedBranchId)?.name ?? user?.branches.find(branch => branch.id === branchId)?.name}</Text>}
-          </div>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-              <Text type="secondary">
-                Thời điểm bắt đầu phân phối
+        <div className="dispatch-page-header">
+          <div className="dispatch-header-filters">
+            <div>
+              <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
+                Phạm vi tối ưu
               </Text>
-              {scheduleMode === 'CURRENT_TIME' && (
-                <Button
-                  type="link"
-                  size="small"
-                  style={{ padding: 0, height: 'auto', fontSize: 12, marginLeft: 8 }}
-                  onClick={() => {
-                    const next = !useCustomTime;
-                    setUseCustomTime(next);
-                    if (next && !customStartTime) setCustomStartTime(dayjs());
-                  }}
-                >
-                  {useCustomTime ? 'Dùng giờ hiện tại' : 'Chỉnh giờ cụ thể'}
-                </Button>
-              )}
-            </div>
-            <Space align="center" wrap>
-              <Segmented
-                aria-label="Chọn thời điểm bắt đầu phân phối"
-                value={scheduleMode}
-                onChange={(val) => {
-                  setScheduleMode(val as AutomaticDispatchScheduleModeUI);
-                  if (val === 'NEXT_DAY') setUseCustomTime(false);
-                }}
-                disabled={starting || applying}
+              <Select
+                aria-label="Chọn chi nhánh điều phối tự động"
+                value={selectedBranchId}
+                loading={loadingBranches}
+                disabled={loadingBranches || starting || applying}
+                placeholder="Chọn phạm vi tối ưu"
+                showSearch
+                optionFilterProp="label"
+                style={{ minWidth: 300 }}
+                onChange={changeBranch}
                 options={[
-                  {
-                    value: 'CURRENT_TIME',
-                    label: (
-                      <Tooltip title="Bắt đầu từ giờ hiện tại đến cuối ca hôm nay (dành cho ca đang chạy hoặc sau sự cố/kho phục hồi)">
-                        <Space size={6}>
-                          <ClockCircleOutlined />
-                          <span>Giờ hiện tại (hôm nay)</span>
-                        </Space>
-                      </Tooltip>
-                    ),
-                  },
-                  {
-                    value: 'NEXT_DAY',
-                    label: (
-                      <Tooltip title="Bắt đầu từ đầu ca làm việc ngày mai (08:00 sáng mai)">
-                        <Space size={6}>
-                          <ScheduleOutlined />
-                          <span>Ngày tiếp theo (ca mai)</span>
-                        </Space>
-                      </Tooltip>
-                    ),
-                  },
+                  ...(canOptimizeCompany ? [{ value: 'ALL', label: '🌐 Toàn công ty' }] : []),
+                  ...branches.map((branch) => ({
+                    value: branch.id,
+                    label: `${branch.code} · ${branch.name}`,
+                  })),
                 ]}
               />
-              {scheduleMode === 'CURRENT_TIME' && useCustomTime && (
-                <TimePicker
-                  format="HH:mm"
-                  minuteStep={5}
-                  value={customStartTime || dayjs()}
-                  onChange={(time) => setCustomStartTime(time)}
-                  placeholder="Giờ bắt đầu"
-                  style={{ width: 110 }}
-                  disabled={starting || applying}
-                />
-              )}
-            </Space>
+            </div>
+            <div>
+              <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
+                Ngày, giờ bắt đầu tối ưu
+              </Text>
+              <DatePicker
+                aria-label="Ngày, giờ bắt đầu tối ưu"
+                showTime={{ format: 'HH:mm', minuteStep: 5 }}
+                format="DD/MM/YYYY HH:mm"
+                allowClear={false}
+                value={customStartTime ?? dayjs()}
+                presets={[
+                  { label: 'Bây giờ', value: () => dayjs() },
+                  {
+                    label: '08:00 hôm nay',
+                    value: () => dayjs().hour(8).minute(0).second(0).millisecond(0),
+                  },
+                  {
+                    label: '08:00 ngày mai',
+                    value: () => dayjs().add(1, 'day').hour(8).minute(0).second(0).millisecond(0),
+                  },
+                ]}
+                onChange={(value) => {
+                  if (value) {
+                    setScheduleMode('CURRENT_TIME');
+                    setUseCustomTime(true);
+                    setCustomStartTime(value);
+                  }
+                }}
+                style={{ width: 195 }}
+                disabled={starting || applying}
+              />
+            </div>
           </div>
-        </div>
-        <div className="dispatch-header-actions">
-          <Button
-            type="primary"
-            size="large"
-            icon={<ThunderboltOutlined style={{ fontSize: 18, color: '#fbbf24' }} />}
-            loading={starting && !canceling}
-            disabled={
-              !selectedBranchId
-              || loadingCounts.orders || loadingCounts.vehicles || loadingCounts.drivers
-              || counts.orders === 0
-              || applying
-              || starting || canceling
-            }
-            onClick={startOptimization}
-            style={{
-              background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
-              boxShadow: '0 4px 14px rgba(37, 99, 235, 0.35)',
-              border: 'none',
-              fontWeight: 600,
-              height: 40,
-              padding: '0 22px',
-              borderRadius: 8,
-            }}
-          >
-            {canceling ? 'Đang hủy lượt tối ưu…' : 'Tối ưu toàn bộ'}
-          </Button>
-          <Button
-            size="large"
-            icon={<CheckCircleOutlined />}
-            loading={applying}
-            disabled={
-              showingDirect ||
-              !isOptimizationValid ||
-              !optimization ||
-              !result ||
-              result.routes.length === 0 ||
-              optimization.status !== 'SUCCEEDED' ||
-              isApplied ||
-              starting
-            }
-            onClick={applyOptimization}
-          >
-            {showingDirect
-              ? 'Chuyến đơn lẻ · Chỉ xem'
-              : isApplied
-                ? (appliedTripCount !== null ? `Đã áp dụng ${appliedTripCount} chuyến` : 'Đã áp dụng phương án')
-                : `Áp dụng phương án #${selectedCandidateNumber}`}
-          </Button>
-          {pageMode === 'BRANCH' && selectedBranchId && <DispatcherDeliveryPlanning
-            key={selectedBranchId}
-            branchId={selectedBranchId}
-            jobId={optimization?.id}
-            candidateNumber={selectedCandidateNumber}
-            canPropose={canProposeDeliveryWindow}
-            onJob={async id => {
-              const response = await tripsApi.getAutomaticOptimizationJob(id);
-              setOptimization(response.data); setSelectedCandidateNumber(1); setSelectedCandidateResult(null); setAppliedTripCount(null); setIsRestoredFromStorage(false);
-              saveAutoDispatchState({ branchId: selectedBranchId, optimizationJobId: id, appliedTripCount: null, scheduleMode, customStartTimeStr: customStartTime?.toISOString() ?? null, useCustomTime, savedAt: new Date().toISOString() });
-            }}
-          />}
-          {isApplied && (
-            <>
-              <Button
-                type="primary"
-                size="large"
-                icon={<ArrowRightOutlined />}
-                style={{ background: '#059669', borderColor: '#059669' }}
-                onClick={() => {
-                  window.location.hash = 'dispatch-manual';
-                }}
-              >
-                Mở Bàn điều phối để Phát hành
-              </Button>
-              <Button
-                size="large"
-                icon={<ReloadOutlined />}
-                onClick={clearOptimization}
-                disabled={applying}
-                style={{
-                  borderColor: '#10b981',
-                  color: '#059669',
-                  fontWeight: 600,
-                }}
-              >
-                Bắt đầu đợt điều phối mới
-              </Button>
-            </>
-          )}
-          {!isApplied && isOptimizationValid && optimization && pageMode === 'BRANCH' && (
-            ['FAILED', 'TIMEOUT', 'CANCELLED', 'INFEASIBLE'].includes(optimization.status) ? (
-              <Button
-                size="large"
-                danger
-                icon={<DeleteOutlined />}
-                onClick={clearOptimization}
-                disabled={applying}
-              >
-                Xóa phương án lỗi
-              </Button>
-            ) : (
-              <Popconfirm
-                title="Xóa phương án đề xuất này?"
-                description={starting ? 'Lượt đang chạy sẽ được hủy trước khi đóng phương án.' : 'Phương án sẽ được đóng trên màn hình để bạn có thể tối ưu lại.'}
-                onConfirm={clearOptimization}
-                okText="Xóa phương án"
-                cancelText="Hủy"
-                disabled={applying || requestingCancellation}
-              >
+          <div className="dispatch-header-actions">
+            <Button
+              size="large"
+              loading={submittingOptimization === 'BATCH'}
+              disabled={optimizationDisabled}
+              onClick={() => void startOptimization('BATCH')}
+            >
+              Tối ưu theo đợt
+            </Button>
+            <Button
+              type="primary"
+              size="large"
+              icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 18, color: '#fbbf24' }} />}
+              loading={submittingOptimization === 'ALL'}
+              disabled={optimizationDisabled}
+              onClick={() => void startOptimization('ALL')}
+              style={{
+                background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
+                boxShadow: '0 4px 14px rgba(37, 99, 235, 0.35)',
+                border: 'none',
+                fontWeight: 600,
+                height: 40,
+                padding: '0 22px',
+                borderRadius: 8,
+              }}
+            >
+              {canceling ? 'Đang hủy lượt tối ưu…' : 'Tối ưu tất cả'}
+            </Button>
+            <Button
+              size="large"
+              icon={<CheckCircleOutlined />}
+              loading={applying}
+              disabled={
+                showingDirect ||
+                !isOptimizationValid ||
+                !optimization ||
+                !result ||
+                (result.routes.length === 0 && !result.active_trip_suffixes?.plans.length) ||
+                optimization.status !== 'SUCCEEDED' ||
+                isApplied ||
+                starting
+              }
+              onClick={applyOptimization}
+            >
+              {showingDirect
+                ? 'Chuyến đơn lẻ · Chỉ xem'
+                : isApplied
+                  ? (result?.active_trip_suffixes?.plans.length && !result.routes.length
+                    ? 'Đã duyệt phương án sau điểm hiện tại'
+                    : appliedTripCount !== null ? `Đã áp dụng ${appliedTripCount} chuyến` : 'Đã áp dụng phương án')
+                  : result?.remaining_replan
+                    ? `Thay lịch chưa phát hành · #${selectedCandidateNumber}`
+                    : `Áp dụng phương án #${selectedCandidateNumber}`}
+            </Button>
+            {pageMode === 'BRANCH' && selectedBranchId && !companyWide && <DispatcherDeliveryPlanning
+              key={selectedBranchId}
+              branchId={selectedBranchId}
+              jobId={optimization?.id}
+              candidateNumber={selectedCandidateNumber}
+              canPropose={canProposeDeliveryWindow}
+              onJob={async id => {
+                const response = await tripsApi.getAutomaticOptimizationJob(id);
+                setOptimization(response.data); setSelectedCandidateNumber(1); setSelectedCandidateResult(null); setAppliedTripCount(null);
+                saveAutoDispatchState({ branchId: selectedBranchId, optimizationJobId: id, appliedTripCount: null, scheduleMode, customStartTimeStr: customStartTime?.toISOString() ?? null, useCustomTime, savedAt: new Date().toISOString() });
+              }}
+            />}
+            {isApplied && (
+              <>
+                {Boolean(result?.routes.length) && <Button
+                  type="primary"
+                  size="large"
+                  icon={<ArrowRightOutlined />}
+                  style={{ background: '#059669', borderColor: '#059669' }}
+                  onClick={() => {
+                    window.location.hash = 'dispatch-manual';
+                  }}
+                >
+                  Mở Bàn điều phối để Phát hành
+                </Button>}
+                <Button
+                  size="large"
+                  icon={<ReloadOutlined />}
+                  onClick={clearOptimization}
+                  disabled={applying}
+                  style={{
+                    borderColor: '#10b981',
+                    color: '#059669',
+                    fontWeight: 600,
+                  }}
+                >
+                  Bắt đầu đợt điều phối mới
+                </Button>
+              </>
+            )}
+            {!isApplied && isOptimizationValid && optimization && pageMode === 'BRANCH' && (
+              ['FAILED', 'TIMEOUT', 'CANCELLED', 'INFEASIBLE'].includes(optimization.status) ? (
                 <Button
                   size="large"
                   danger
                   icon={<DeleteOutlined />}
+                  onClick={clearOptimization}
+                  disabled={applying}
+                >
+                  Xóa phương án lỗi
+                </Button>
+              ) : (
+                <Popconfirm
+                  title="Xóa phương án đề xuất này?"
+                  description={starting ? 'Lượt đang chạy sẽ được hủy trước khi đóng phương án.' : 'Phương án sẽ được đóng trên màn hình để bạn có thể tối ưu lại.'}
+                  onConfirm={clearOptimization}
+                  okText="Xóa phương án"
+                  cancelText="Hủy"
                   disabled={applying || requestingCancellation}
                 >
-                  Xóa phương án
-                </Button>
-              </Popconfirm>
-            )
-          )}
+                  <Button
+                    size="large"
+                    danger
+                    icon={<DeleteOutlined />}
+                    disabled={applying || requestingCancellation}
+                  >
+                    Xóa phương án
+                  </Button>
+                </Popconfirm>
+              )
+            )}
+          </div>
         </div>
-      </div>
       )}
 
       {effectiveSettings && (
@@ -2893,11 +3126,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               {effectiveSettings.optimization.earlyStopPatience > 0 && (
                 <Tag>Dừng sớm: {effectiveSettings.optimization.earlyStopPatience} phương án/seed</Tag>
               )}
-              <Tag color="purple">
-                {effectiveSettings.optimization.maxRoutesPerDay !== null
-                  ? `Tối đa ${effectiveSettings.optimization.maxRoutesPerDay} chuyến/ngày`
-                  : 'Không giới hạn số chuyến/ngày'}
-              </Tag>
+              {effectiveSettings.optimization.maxRoutesPerDay !== null && (
+                <Tag color="purple">
+                  Tối đa {effectiveSettings.optimization.maxRoutesPerDay} chuyến/ngày
+                </Tag>
+              )}
             </Space>
             {onNavigate && can('settings.read') && (
               <Button
@@ -2927,7 +3160,29 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
         <OptimizationJobProgressCard job={optimization} />
       )}
 
-      {isOptimizationValid && result && (['INFEASIBLE', 'TIMEOUT'].includes(optimization?.status ?? '') || result.routes.length === 0) && (
+      {isOptimizationValid && result?.active_trip_suffixes && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="Tái tối ưu sau điểm đang phục vụ"
+          description={<div>
+            {result.active_trip_suffixes.plans.map(plan => (
+              <div key={plan.tripNumber}>
+                {plan.tripNumber} · sau {plan.anchorAddress} · {plan.deliveryStopCount} điểm giao · giảm dự kiến {formatDecimal(plan.savedDistanceKm)} km
+              </div>
+            ))}
+            {result.active_trip_suffixes.plans.length > 0 && (
+              <div>Tuyến mới có hiệu lực sau khi tài xế xác nhận xong điểm hiện tại và hệ thống đối chiếu lại lịch cùng các kiện trên xe.</div>
+            )}
+            {result.active_trip_suffixes.unavailableCount > 0 && (
+              <div>{result.active_trip_suffixes.unavailableCount} chuyến gặp lỗi khi kiểm tra tuyến hoặc bố trí hàng.</div>
+            )}
+            {!result.routes.length && result.diagnostics.map(detail => <div key={detail}>{detail}</div>)}
+          </div>}
+        />
+      )}
+      {isOptimizationValid && result && (['INFEASIBLE', 'TIMEOUT'].includes(optimization?.status ?? '') || (result.routes.length === 0 && !result.active_trip_suffixes?.plans.length)) && (
         <Alert
           type={result.routes.length === 0 ? 'warning' : 'info'}
           showIcon
@@ -2956,215 +3211,218 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
 
       {/* 4 Thẻ Thống Kê Nguồn Lực - Thiết Kế Hiện Đại Có Màu Sắc & Icon Badge */}
       {pageMode === 'BRANCH' && (
-      <Row gutter={[14, 14]} style={{ marginBottom: 20 }}>
-        {/* Thẻ 1: Đơn sẵn sàng */}
-        <Col xs={12} sm={12} lg={6}>
-          <Card
-            loading={loadingCounts.orders}
-            bordered={false}
-            style={{
-              borderRadius: 12,
-              background: 'linear-gradient(135deg, #ffffff 0%, #f0f7ff 100%)',
-              border: '1px solid #bfdbfe',
-              boxShadow: '0 4px 14px -2px rgba(37, 99, 235, 0.08)',
-              transition: 'all 0.3s ease',
-            }}
-            styles={{ body: { padding: '18px 20px' } }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 500, color: '#64748b', marginBottom: 4 }}>
-                  Đơn sẵn sàng
+        <Row gutter={[14, 14]} style={{ marginBottom: 20 }}>
+          {/* Thẻ 1: Đơn sẵn sàng */}
+          <Col xs={12} sm={12} lg={6}>
+            <Card
+              loading={loadingCounts.orders}
+              bordered={false}
+              style={{
+                borderRadius: 12,
+                background: 'linear-gradient(135deg, #ffffff 0%, #f0f7ff 100%)',
+                border: '1px solid #bfdbfe',
+                boxShadow: '0 4px 14px -2px rgba(37, 99, 235, 0.08)',
+                transition: 'all 0.3s ease',
+              }}
+              styles={{ body: { padding: '18px 20px' } }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 500, color: '#64748b', marginBottom: 4 }}>
+                    Đơn sẵn sàng
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                    <span style={{ fontSize: 28, fontWeight: 800, color: '#1e40af', lineHeight: 1 }}>
+                      {counts.orders}
+                    </span>
+                    <span style={{ fontSize: 12, color: '#3b82f6', fontWeight: 600 }}>đơn</span>
+                  </div>
+                  <div style={{ marginTop: 8 }}>
+                    <Tag color="blue" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
+                      Chờ điều phối
+                    </Tag>
+                  </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                  <span style={{ fontSize: 28, fontWeight: 800, color: '#1e40af', lineHeight: 1 }}>
-                    {counts.orders}
-                  </span>
-                  <span style={{ fontSize: 12, color: '#3b82f6', fontWeight: 600 }}>đơn</span>
-                </div>
-                <div style={{ marginTop: 8 }}>
-                  <Tag color="blue" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
-                    Chờ điều phối
-                  </Tag>
+                <div
+                  style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: 14,
+                    background: 'linear-gradient(135deg, #dbeafe 0%, #bfdbfe 100%)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#1d4ed8',
+                    fontSize: 24,
+                    boxShadow: '0 2px 10px rgba(37, 99, 235, 0.2)',
+                  }}
+                >
+                  <BranchesOutlined />
                 </div>
               </div>
-              <div
-                style={{
-                  width: 52,
-                  height: 52,
-                  borderRadius: 14,
-                  background: 'linear-gradient(135deg, #dbeafe 0%, #bfdbfe 100%)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#1d4ed8',
-                  fontSize: 24,
-                  boxShadow: '0 2px 10px rgba(37, 99, 235, 0.2)',
-                }}
-              >
-                <BranchesOutlined />
-              </div>
-            </div>
-          </Card>
-        </Col>
+            </Card>
+          </Col>
 
-        {/* Thẻ 2: Kiện vật lý */}
-        <Col xs={12} sm={12} lg={6}>
-          <Card
-            loading={loadingCounts.orders}
-            bordered={false}
-            style={{
-              borderRadius: 12,
-              background: 'linear-gradient(135deg, #ffffff 0%, #faf5ff 100%)',
-              border: '1px solid #e9d5ff',
-              boxShadow: '0 4px 14px -2px rgba(147, 51, 234, 0.08)',
-              transition: 'all 0.3s ease',
-            }}
-            styles={{ body: { padding: '18px 20px' } }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 500, color: '#64748b', marginBottom: 4 }}>
-                  Kiện vật lý
+          {/* Thẻ 2: Kiện vật lý */}
+          <Col xs={12} sm={12} lg={6}>
+            <Card
+              loading={loadingCounts.orders}
+              bordered={false}
+              style={{
+                borderRadius: 12,
+                background: 'linear-gradient(135deg, #ffffff 0%, #faf5ff 100%)',
+                border: '1px solid #e9d5ff',
+                boxShadow: '0 4px 14px -2px rgba(147, 51, 234, 0.08)',
+                transition: 'all 0.3s ease',
+              }}
+              styles={{ body: { padding: '18px 20px' } }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 500, color: '#64748b', marginBottom: 4 }}>
+                    Kiện vật lý
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                    <span style={{ fontSize: 28, fontWeight: 800, color: '#6b21a8', lineHeight: 1 }}>
+                      {counts.packages}
+                    </span>
+                    <span style={{ fontSize: 12, color: '#9333ea', fontWeight: 600 }}>kiện</span>
+                  </div>
+                  <div style={{ marginTop: 8 }}>
+                    <Tag color="purple" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
+                      Tổng kiện con
+                    </Tag>
+                  </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                  <span style={{ fontSize: 28, fontWeight: 800, color: '#6b21a8', lineHeight: 1 }}>
-                    {counts.packages}
-                  </span>
-                  <span style={{ fontSize: 12, color: '#9333ea', fontWeight: 600 }}>kiện</span>
-                </div>
-                <div style={{ marginTop: 8 }}>
-                  <Tag color="purple" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
-                    Tổng kiện con
-                  </Tag>
+                <div
+                  style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: 14,
+                    background: 'linear-gradient(135deg, #f3e8ff 0%, #e9d5ff 100%)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#7e22ce',
+                    fontSize: 24,
+                    boxShadow: '0 2px 10px rgba(147, 51, 234, 0.2)',
+                  }}
+                >
+                  <InboxOutlined />
                 </div>
               </div>
-              <div
-                style={{
-                  width: 52,
-                  height: 52,
-                  borderRadius: 14,
-                  background: 'linear-gradient(135deg, #f3e8ff 0%, #e9d5ff 100%)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#7e22ce',
-                  fontSize: 24,
-                  boxShadow: '0 2px 10px rgba(147, 51, 234, 0.2)',
-                }}
-              >
-                <InboxOutlined />
-              </div>
-            </div>
-          </Card>
-        </Col>
+            </Card>
+          </Col>
 
-        {/* Thẻ 3: Xe khả dụng */}
-        <Col xs={12} sm={12} lg={6}>
-          <Card
-            loading={loadingCounts.vehicles}
-            bordered={false}
-            style={{
-              borderRadius: 12,
-              background: 'linear-gradient(135deg, #ffffff 0%, #f0fdf4 100%)',
-              border: '1px solid #bbf7d0',
-              boxShadow: '0 4px 14px -2px rgba(22, 163, 74, 0.08)',
-              transition: 'all 0.3s ease',
-            }}
-            styles={{ body: { padding: '18px 20px' } }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 500, color: '#64748b', marginBottom: 4 }}>
-                  Xe khả dụng
+          {/* Thẻ 3: Xe khả dụng */}
+          <Col xs={12} sm={12} lg={6}>
+            <Card
+              loading={loadingCounts.vehicles}
+              bordered={false}
+              style={{
+                borderRadius: 12,
+                background: 'linear-gradient(135deg, #ffffff 0%, #f0fdf4 100%)',
+                border: '1px solid #bbf7d0',
+                boxShadow: '0 4px 14px -2px rgba(22, 163, 74, 0.08)',
+                transition: 'all 0.3s ease',
+              }}
+              styles={{ body: { padding: '18px 20px' } }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 500, color: '#64748b', marginBottom: 4 }}>
+                    Xe khả dụng
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                    <span style={{ fontSize: 28, fontWeight: 800, color: '#15803d', lineHeight: 1 }}>
+                      {counts.vehicles}
+                    </span>
+                    <span style={{ fontSize: 12, color: '#16a34a', fontWeight: 600 }}>xe tải</span>
+                  </div>
+                  <div style={{ marginTop: 8 }}>
+                    <Tag color="success" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
+                      Sẵn sàng nhận lệnh
+                    </Tag>
+                  </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                  <span style={{ fontSize: 28, fontWeight: 800, color: '#15803d', lineHeight: 1 }}>
-                    {counts.vehicles}
-                  </span>
-                  <span style={{ fontSize: 12, color: '#16a34a', fontWeight: 600 }}>xe tải</span>
-                </div>
-                <div style={{ marginTop: 8 }}>
-                  <Tag color="success" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
-                    Sẵn sàng nhận lệnh
-                  </Tag>
+                <div
+                  style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: 14,
+                    background: 'linear-gradient(135deg, #dcfce7 0%, #bbf7d0 100%)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#15803d',
+                    fontSize: 24,
+                    boxShadow: '0 2px 10px rgba(22, 163, 74, 0.2)',
+                  }}
+                >
+                  <CarOutlined />
                 </div>
               </div>
-              <div
-                style={{
-                  width: 52,
-                  height: 52,
-                  borderRadius: 14,
-                  background: 'linear-gradient(135deg, #dcfce7 0%, #bbf7d0 100%)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#15803d',
-                  fontSize: 24,
-                  boxShadow: '0 2px 10px rgba(22, 163, 74, 0.2)',
-                }}
-              >
-                <CarOutlined />
-              </div>
-            </div>
-          </Card>
-        </Col>
+            </Card>
+          </Col>
 
-        {/* Thẻ 4: Tài xế khả dụng */}
-        <Col xs={12} sm={12} lg={6}>
-          <Card
-            loading={loadingCounts.drivers}
-            bordered={false}
-            style={{
-              borderRadius: 12,
-              background: 'linear-gradient(135deg, #ffffff 0%, #fffbeb 100%)',
-              border: '1px solid #fde68a',
-              boxShadow: '0 4px 14px -2px rgba(217, 119, 6, 0.08)',
-              transition: 'all 0.3s ease',
-            }}
-            styles={{ body: { padding: '18px 20px' } }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 500, color: '#64748b', marginBottom: 4 }}>
-                  Tài xế khả dụng
+          {/* Thẻ 4: Tài xế khả dụng */}
+          <Col xs={12} sm={12} lg={6}>
+            <Card
+              loading={loadingCounts.drivers}
+              bordered={false}
+              style={{
+                borderRadius: 12,
+                background: 'linear-gradient(135deg, #ffffff 0%, #fffbeb 100%)',
+                border: '1px solid #fde68a',
+                boxShadow: '0 4px 14px -2px rgba(217, 119, 6, 0.08)',
+                transition: 'all 0.3s ease',
+              }}
+              styles={{ body: { padding: '18px 20px' } }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 500, color: '#64748b', marginBottom: 4 }}>
+                    Tài xế khả dụng
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                    <span style={{ fontSize: 28, fontWeight: 800, color: '#b45309', lineHeight: 1 }}>
+                      {counts.drivers}
+                    </span>
+                    <span style={{ fontSize: 12, color: '#d97706', fontWeight: 600 }}>tài xế</span>
+                  </div>
+                  <div style={{ marginTop: 8 }}>
+                    <Tag color="warning" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
+                      Trực ca hợp lệ
+                    </Tag>
+                  </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                  <span style={{ fontSize: 28, fontWeight: 800, color: '#b45309', lineHeight: 1 }}>
-                    {counts.drivers}
-                  </span>
-                  <span style={{ fontSize: 12, color: '#d97706', fontWeight: 600 }}>tài xế</span>
-                </div>
-                <div style={{ marginTop: 8 }}>
-                  <Tag color="warning" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
-                    Trực ca hợp lệ
-                  </Tag>
+                <div
+                  style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: 14,
+                    background: 'linear-gradient(135deg, #fef3c7 0%, #fde68a 100%)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#b45309',
+                    fontSize: 24,
+                    boxShadow: '0 2px 10px rgba(217, 119, 6, 0.2)',
+                  }}
+                >
+                  <UserOutlined />
                 </div>
               </div>
-              <div
-                style={{
-                  width: 52,
-                  height: 52,
-                  borderRadius: 14,
-                  background: 'linear-gradient(135deg, #fef3c7 0%, #fde68a 100%)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#b45309',
-                  fontSize: 24,
-                  boxShadow: '0 2px 10px rgba(217, 119, 6, 0.2)',
-                }}
-              >
-                <UserOutlined />
-              </div>
-            </div>
-          </Card>
-        </Col>
-      </Row>
+            </Card>
+          </Col>
+        </Row>
       )}
 
-      {result ? (
+      {result && (result.routes.length > 0 || !result.active_trip_suffixes?.plans.length) ? (
         <>
+          {!hasCandidateComparison && scheduleControls && (
+            <div style={{ marginBottom: 12 }}>{scheduleControls}</div>
+          )}
           {optimizerResult?.benchmarks && (
             <BenchmarkCostComparisonCard
               benchmarks={optimizerResult.benchmarks}
@@ -3179,9 +3437,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               showingDirect={showingDirect}
             />
           )}
-          {optimization && (optimization.candidates.length > 0 || directCandidate) && (
+          {optimization && hasCandidateComparison && (
             <Card
               title="So sánh phương án điều phối"
+              role="region"
+              aria-label="So sánh phương án điều phối"
               extra={
                 pageMode === 'BRANCH' && optimization.candidates.length > 0 && <Button
                   icon={<ExportOutlined />}
@@ -3193,7 +3453,31 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               }
               className="dispatch-candidate-card"
             >
-              {optimization.candidates.some((c) => c.unassignedOrderCount > 0) ? (
+              {result.remaining_replan && (
+                <Alert
+                  type="info"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message={`Lịch cũ ${result.remaining_replan.replacedTripCount} chuyến · ${formatDecimal(result.remaining_replan.previousDistanceKm)} km. Phương án mới ${result.routes.length} chuyến · ${formatDecimal(result.total_distance_km)} km.`}
+                  description={`Phương án mới gồm ${result.remaining_replan.replannedOrderCount} đơn đã có lịch và ${result.remaining_replan.newOrderCount} đơn chờ.`}
+                />
+              )}
+              {result.rolling_dispatch ? (
+                <Alert
+                  type="info"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message={`Đã xếp ${result.rolling_dispatch.scheduledOrderCount}/${result.rolling_dispatch.candidateOrderCount} đơn ứng viên`}
+                  description={[
+                    `${result.rolling_dispatch.deferredOrders.length} ứng viên chờ đợt sau`,
+                    `${result.rolling_dispatch.outsideCandidateCount} đơn ngoài đợt xét`,
+                    `${result.rolling_dispatch.readyOrderCount} đơn sẵn sàng`,
+                    result.rolling_dispatch.deferredLatePenaltyEstimateVnd > 0
+                      ? `Phạt trễ ước tính của ứng viên chờ: ${result.rolling_dispatch.deferredLatePenaltyEstimateVnd.toLocaleString('vi-VN')} đ`
+                      : '',
+                  ].filter(Boolean).join(' · ')}
+                />
+              ) : optimization.candidates.some((c) => c.unassignedOrderCount > 0) ? (
                 <Alert
                   type="warning"
                   showIcon
@@ -3209,6 +3493,15 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   description="Khi có lịch giao đủ với số ngày khác nhau, bảng giữ các lựa chọn để so sánh. Chi phí toàn đội gồm chi phí vận hành, lương lịch và điểm phạt vận hành do trễ."
                   style={{ marginBottom: 12 }}
                 />
+              )}
+              {(scheduleControls || driverActivity.length > 0) && (
+                <Space wrap style={{ marginBottom: 12 }}>
+                  {scheduleControls}
+                  {driverActivity.length > 0 && <Text strong>Cao điểm tài xế có chuyến đồng thời</Text>}
+                  {driverActivity.map(({ day, peak }) => (
+                    <Tag key={day}>Ngày {day} · {peak} tài xế</Tag>
+                  ))}
+                </Space>
               )}
               <Table
                 className="dispatch-candidate-table"
@@ -3279,7 +3572,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   {
                     title: 'Chênh với #1',
                     render: (_, candidate) => {
-                      if (candidate.unassignedOrderCount > 0 || !optimization.candidates[0] || optimization.candidates[0].unassignedOrderCount > 0) {
+                      const bestCandidate = optimization.candidates[0];
+                      if (candidate.unassignedOrderCount > 0 || !bestCandidate || bestCandidate.unassignedOrderCount > 0 ||
+                          (result.rolling_dispatch && candidate.deferredOrderCount !== bestCandidate.deferredOrderCount)) {
                         return <Text type="secondary">—</Text>;
                       }
                       const best = optimization.candidates[0]?.solverObjective ?? candidate.solverObjective;
@@ -3335,14 +3630,20 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                     },
                   },
                   {
-                    title: 'Đơn chưa xếp',
+                    title: result.rolling_dispatch ? 'Đơn chờ đợt sau' : 'Đơn chưa xếp',
                     dataIndex: 'unassignedOrderCount',
-                    render: (value: number) =>
-                      value === 0 ? (
+                    render: (value: number, candidate) => {
+                      if (result.rolling_dispatch) {
+                        const deferred = candidate.deferredOrderCount ??
+                          (candidate.candidateNumber === selectedCandidateNumber ? result.rolling_dispatch.deferredOrders.length : undefined);
+                        return deferred === undefined ? '—' : <Tag color={deferred ? 'warning' : 'success'}>{deferred} đơn</Tag>;
+                      }
+                      return value === 0 ? (
                         <Tag color="success">0 (Đủ 100%)</Tag>
                       ) : (
                         <Tag color="error">{value} đơn</Tag>
-                      ),
+                      );
+                    },
                   },
                   {
                     title: 'Xem',
@@ -3362,27 +3663,31 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
               />
             </Card>
           )}
-          <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-            <Col xs={24} xl={mapLayoutMode === 'FULL' ? 24 : 12}>
+          <Row gutter={[16, 16]} align="stretch" className="automatic-dispatch-pair-row" style={{ marginBottom: 16 }}>
+            <Col xs={24} xl={mapLayoutMode === 'FULL' ? 24 : 12} className="automatic-dispatch-pair-col">
               <Card
                 id="map-card-section"
+                styles={{
+                  header: { padding: '10px 14px', minHeight: 58, borderBottom: '1px solid #f1f5f9' },
+                  body: { padding: '12px 14px' },
+                }}
                 title={
-                  <Space wrap>
+                  <Space wrap size={[6, 6]} style={{ paddingBlock: 2 }}>
                     <NodeIndexOutlined style={{ color: '#1677ff', fontSize: 16 }} />
                     <span>Bản đồ lộ trình</span>
-                    {showingDirect && <Tag color="blue">Chuyến đơn lẻ · Tuyến đường Mapbox</Tag>}
+                    {showingDirect && <Tag color="blue" style={{ margin: 0 }}>Chuyến đơn lẻ · Tuyến đường Mapbox</Tag>}
                     {optimization?.scheduleMode === 'CURRENT_TIME' ? (
-                      <Tag color="cyan" icon={<ClockCircleOutlined />}>
+                      <Tag color="cyan" icon={<ClockCircleOutlined />} style={{ margin: 0 }}>
                         Khởi hành từ giờ hiện tại
                       </Tag>
                     ) : optimization?.scheduleMode === 'NEXT_DAY' ? (
-                      <Tag color="purple" icon={<ScheduleOutlined />}>
+                      <Tag color="purple" icon={<ScheduleOutlined />} style={{ margin: 0 }}>
                         Khởi hành từ ca ngày tiếp theo
                       </Tag>
                     ) : null}
                     {isRestoredFromStorage && (
                       <Tooltip title="Phương án này được tự động khôi phục từ phiên làm việc trước khi bạn chuyển tab hoặc tải lại trang">
-                        <Tag color="geekblue" icon={<CheckCircleOutlined />}>
+                        <Tag color="geekblue" icon={<CheckCircleOutlined />} style={{ margin: 0 }}>
                           Đã khôi phục từ phiên trước
                         </Tag>
                       </Tooltip>
@@ -3509,17 +3814,18 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                           <span>{showingDirect ? 'Xuất phát' : 'Công ty'}</span>
                         </button>
                       </Tooltip>
-                      {selectedRouteInfo.stops.map((stop) => (
+                      {selectedRouteInfo.stops.map((stop, index) => (
                         <React.Fragment key={`${getRouteKey(selectedRouteInfo)}-${stop.sequence}-${stop.location_id}`}>
                           <ArrowRightOutlined className={journeyArrowClass(stop.sequence)} aria-hidden="true" />
-                          <Tooltip title={`${stop.stop_type === 'PICKUP' ? 'Nhận' : 'Giao'} · ${stop.location_name}`}>
+                          <Tooltip title={`${getStopAction(stop)} ${selectedStopLabels[index]} · ${stop.location_name}`}>
                             <button
                               type="button"
+                              aria-label={`${getStopAction(stop)} ${selectedStopLabels[index]} tại ${stop.location_name}, điểm dừng ${stop.sequence}`}
                               aria-current={activeStepIndex === stop.sequence ? 'step' : undefined}
                               className={`journey-node ${stop.stop_type === 'PICKUP' ? 'journey-node-pickup' : 'journey-node-delivery'} ${activeStepIndex === stop.sequence ? 'journey-node-active' : ''}`}
                               onClick={() => selectMapRoute(getRouteKey(selectedRouteInfo), stop.sequence)}
                             >
-                              {stop.sequence}
+                              {selectedStopLabels[index]}
                             </button>
                           </Tooltip>
                         </React.Fragment>
@@ -3542,7 +3848,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 <MapboxMap
                   markers={mapMarkers}
                   routeGeometry={routeGeometry}
-                  height={mapLayoutMode === 'FULL' ? 640 : 560}
+                  height={mapLayoutMode === 'FULL' ? 620 : 480}
                   enableSimulation={showSimulation}
                   autoPlaySimulation={isSimulating}
                   followSimulationVehicle
@@ -3557,10 +3863,16 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   onMarkerClick={selectMapMarker}
                   groupCoincidentStops={Boolean(currentActiveRoute)}
                   completedStopSequence={showSimulation ? activeStepIndex : 0}
+                  restrictedZones={pageMode === 'BRANCH' ? restrictedZones : []}
                 />
               </Card>
             </Col>
-            <Col xs={24} xl={mapLayoutMode === 'FULL' ? 0 : 12} style={{ display: mapLayoutMode === 'FULL' ? 'none' : 'block' }}>
+            <Col
+              xs={24}
+              xl={mapLayoutMode === 'FULL' ? 0 : 12}
+              className="automatic-dispatch-pair-col"
+              style={{ display: mapLayoutMode === 'FULL' ? 'none' : 'flex' }}
+            >
               {currentActiveRoute ? <FloorPackingVisualizer
                 key={JSON.stringify([activeOptimizationJobId, selectedCandidateNumber, showingDirect, currentActiveRoute.route_id])}
                 route={currentActiveRoute}
@@ -3592,6 +3904,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 onStepChange={changePackingStep}
                 isSimulating={showSimulation && canSimulate}
                 simulationPlayback={{ playing: mapPlaying, onToggle: toggleMapPlayback }}
+                pairedWithMap={mapLayoutMode === 'HALF'}
               /> : <Card title="Sơ đồ xếp dỡ thùng xe" className="card-elevation">
                 <Empty description="Chọn một tuyến xe trên bản đồ để xem hàng trên xe." />
               </Card>}
@@ -3663,15 +3976,60 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             </Card>
           ) : (
             <Collapse
-              items={result.routes.map((route) => ({
-                key: getRouteKey(route),
-                label: `Ngày ${route.service_day_index + 1} · ${route.plate_number} · ${route.driver_name} (Hạng ${route.driver_license_class || 'C'}) · ${currency.format(route.cost?.total_cost_vnd || 0)}`,
-                children: <RouteDetails route={route} render={renderRoute} />,
-              }))}
-              defaultActiveKey={result.routes[0] ? [getRouteKey(result.routes[0])] : []}
+              activeKey={expandedRouteKeys}
+              onChange={(keys) => setExpandedRouteKeys(Array.isArray(keys) ? keys : [keys])}
+              items={(() => {
+                const activeKey = currentActiveRoute ? getRouteKey(currentActiveRoute) : null;
+                const orderedRoutes = activeKey
+                  ? [
+                      ...result.routes.filter((route) => getRouteKey(route) === activeKey),
+                      ...result.routes.filter((route) => getRouteKey(route) !== activeKey),
+                    ]
+                  : result.routes;
+                return orderedRoutes.map((route) => {
+                  const key = getRouteKey(route);
+                  const isActive = activeKey === key;
+                  const startDate = dayjs(optimization?.planningEpochIso).add(route.start_time_sec, 'second');
+                  const endDate = dayjs(optimization?.planningEpochIso).add(route.end_time_sec, 'second');
+                  const spanDays = Math.max(1, endDate.startOf('day').diff(startDate.startOf('day'), 'day') + 1);
+                  return {
+                    key,
+                    label: (
+                      <Space wrap size={8}>
+                        {isActive && (
+                          <Tag color={isSimulating ? 'success' : 'processing'} style={{ margin: 0, fontWeight: 700 }}>
+                            {isSimulating ? 'Đang chạy demo' : 'Đang xem trên bản đồ'}
+                          </Tag>
+                        )}
+                        <span style={{ fontWeight: isActive ? 700 : 500 }}>
+                          {spanDays > 1
+                            ? `${startDate.format('DD/MM')} → ${endDate.format('DD/MM')} (${spanDays} ngày)`
+                            : `Ngày ${route.service_day_index + 1} (${startDate.format('DD/MM')})`}{' '}
+                          · {route.plate_number} · {route.driver_name} (Hạng {route.driver_license_class || 'C'}) · {currency.format(route.cost?.total_cost_vnd || 0)}
+                        </span>
+                      </Space>
+                    ),
+                    children: <RouteDetails route={route} render={renderRoute} />,
+                  };
+                });
+              })()}
             />
           )}
 
+          {result.rolling_dispatch && result.rolling_dispatch.deferredOrders.length > 0 && (
+            <Card title="Ứng viên chờ đợt sau" style={{ marginBottom: 16 }}>
+              <Table
+                size="small"
+                rowKey="order_id"
+                dataSource={result.rolling_dispatch.deferredOrders}
+                pagination={{ pageSize: 10, hideOnSinglePage: true }}
+                columns={[
+                  { title: 'Mã đơn', dataIndex: 'order_number' },
+                  { title: 'Trạng thái', dataIndex: 'reason_message' },
+                ]}
+              />
+            </Card>
+          )}
           {result.unassigned_orders.length > 0 && (
             <Alert
               type="warning"

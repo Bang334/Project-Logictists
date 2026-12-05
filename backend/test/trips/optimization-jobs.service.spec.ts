@@ -404,6 +404,24 @@ describe('OptimizationJobsService', () => {
     await expect(service.getLatestRestorable(user, undefined)).resolves.toBeNull();
   });
 
+  it('reports an unavailable result when a successful legacy job has lost its Redis snapshot', async () => {
+    const user = {
+      id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1',
+      role: Role.DISPATCHER,
+      grants: [{ role: 'DISPATCHER', scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.plan'] }],
+    };
+    prisma.$queryRaw.mockResolvedValue([job({
+      id: 'job-latest', status: 'SUCCEEDED',
+      result: { storedInRedis: true, redisKey: 'missing-candidate', candidateNumber: 1 },
+      summaries: [{ candidateNumber: 1, feasibilityStatus: 'FEASIBLE',
+        objectiveBreakdown: { routeCount: 44, unassignedOrderCount: 0 } }],
+    })]);
+
+    await expect(service.getLatestRestorable(user, undefined)).resolves.toMatchObject({
+      status: 'SUCCEEDED', result: null, error: { code: 'OPTIMIZATION_RESULT_UNAVAILABLE' },
+    });
+  });
+
   it('rejects getLatestRestorable for a branch outside user scope', async () => {
     await expect(
       service.getLatestRestorable(
