@@ -1,4 +1,4 @@
-"""Plan the isolated 267-order demo and keep daily versions in JSON files."""
+"""Plan the isolated 300-order demo and keep daily versions in JSON files."""
 
 import gzip
 import json
@@ -73,8 +73,8 @@ _INITIAL_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix='schedu
 _REPLAN_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix='schedule-demo-replan')
 _JOB_LOCK = Lock()
 _LOG = logging.getLogger(__name__)
-DEFAULT_REPLAY = Path(__file__).resolve().parents[1] / 'benchmarks/cases/schedule_demo_267_replay.json.gz'
-SOURCE_ORDERS = DEFAULT_REPLAY.with_name('deploy_267_orders.json')
+DEFAULT_REPLAY = Path(__file__).resolve().parents[1] / 'benchmarks/cases/schedule_demo_300_replay.json.gz'
+SOURCE_ORDERS = DEFAULT_REPLAY.with_name('deploy_300_orders.json')
 
 
 def shift_start(day: int) -> int:
@@ -255,11 +255,11 @@ def load_replay() -> Replay:
         # Keep the matrix's row order while taking the order facts and release
         # times directly from the source file, independent of any old plan.
         request = FleetOptimizationRequest.model_validate({
-            'job_id': 'schedule-demo-267', **data['request'],
+            'job_id': 'schedule-demo-300', **data['request'],
             'orders': [source_by_id[order['id']] for order in data['request']['orders']],
             'max_time_seconds': source['max_time_seconds'], 'search_time_seconds': source['search_time_seconds'],
         })
-        if len(request.orders) != 267 or sum(len(order.items) for order in request.orders) != 1993:
+        if len(request.orders) != 300 or sum(len(order.items) for order in request.orders) != 2091:
             raise ValueError('Unexpected replay size')
         template_indexes = {code: next(index for index, order in enumerate(request.orders) if order.order_number == source)
                             for code, source in TEMPLATES.items()}
@@ -271,7 +271,7 @@ def load_replay() -> Replay:
         return Replay(request, template_indexes, next(iter(branches)),
                       sha256(filename.read_bytes() + SOURCE_ORDERS.read_bytes()).hexdigest())
     except (OSError, KeyError, IndexError, StopIteration, TypeError, ValueError, ValidationError) as error:
-        raise HTTPException(503, 'Không đọc được lịch gốc của bộ demo 267 đơn.') from error
+        raise HTTPException(503, 'Không đọc được lịch gốc của bộ demo 300 đơn.') from error
 
 
 def new_order(source: OrderPair, day: int, code: str) -> OrderPair:
@@ -841,7 +841,42 @@ def _optimize_active_onboard_routes(
             return baseline_sim.feasible
 
         # 1) Try inserting compatible new orders D after A1 without shifting A, B, C (O(1) detour pre-filter!)
-        for order_d in new_orders_list:
+        def distance(a: int, b: int | None) -> float:
+            return 0.0 if b is None else float(dist_mat[a][b])
+
+        def order_best_detour(order_d: OrderPair) -> tuple[bool, float, list[tuple[float, int, int]]]:
+            p_node = order_node_index_by_id[order_d.id]
+            d_node = p_node + 1
+            max_detour = math.inf if daily else standalone_dist_m[order_d.id] * 0.85
+            chain_nodes = [anchor_node] + [spec_node(s) for s in current_suffix_specs] + [end_node]
+            n_suf = len(current_suffix_specs)
+            pairs: list[tuple[float, int, int]] = []
+            for p_pos in range(n_suf + 1):
+                prev_p, next_p = chain_nodes[p_pos], chain_nodes[p_pos + 1]
+                p_detour_adj = distance(prev_p, p_node) + distance(p_node, d_node) + distance(d_node, next_p) - distance(prev_p, next_p)
+                if p_detour_adj < max_detour:
+                    pairs.append((p_detour_adj, p_pos, p_pos))
+                p_detour_split = distance(prev_p, p_node) + distance(p_node, next_p) - distance(prev_p, next_p)
+                for d_pos in range(p_pos + 1, n_suf + 1):
+                    prev_d, next_d = chain_nodes[d_pos], chain_nodes[d_pos + 1]
+                    d_detour = distance(prev_d, d_node) + distance(d_node, next_d) - distance(prev_d, next_d)
+                    est = p_detour_split + d_detour
+                    if est < max_detour:
+                        pairs.append((est, p_pos, d_pos))
+            pairs.sort()
+            return (order_d.id in departure_options, pairs[0][0] if pairs else math.inf, pairs)
+
+        # Rank orders by (unassigned first, smallest road detour to this active route) so on-corridor
+        # orders are always evaluated first before the per-route deadline expires.
+        if daily:
+            candidate_order_queue = sorted(
+                (o for o in new_orders_list if o.id not in absorbed_new_ids and is_order_compatible_with_vehicle_and_warehouses(o, vehicle)),
+                key=lambda o: (o.id in departure_options, order_best_detour(o)[1], o.ordered_at_sec, o.id),
+            )
+        else:
+            candidate_order_queue = new_orders_list
+
+        for order_d in candidate_order_queue:
             if monotonic() > route_deadline:
                 break
             if order_d.id in absorbed_new_ids:
@@ -849,11 +884,22 @@ def _optimize_active_onboard_routes(
             source = departure_options.get(order_d.id)
             if is_new_departure and (source is None or source[1] is not None):
                 continue  # Only use a new departure as the receiver of a transfer from a running trip.
+            donor = None
+            donor_cost = None
+            donor_index = None
             if source is not None:
-                donor = source[0]
-                donor_index = route_indexes[id(donor)]
-                if donor_index == r_idx or donor_index in changed_departures or updated_routes[donor_index] is not donor:
+                orig_donor, orig_donor_cost = source
+                donor_index = route_indexes[id(orig_donor)]
+                if donor_index == r_idx or updated_routes[donor_index] is not orig_donor:
                     continue
+                if donor_index in changed_departures:
+                    donor = changed_departures[donor_index]
+                    if donor is None or order_d.id not in planned_order_ids([donor]):
+                        continue
+                    donor_cost = None
+                else:
+                    donor = orig_donor
+                    donor_cost = orig_donor_cost
             if not is_order_compatible_with_vehicle_and_warehouses(order_d, vehicle):
                 continue
             pickup_spec: tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]] = (
@@ -862,31 +908,8 @@ def _optimize_active_onboard_routes(
             delivery_spec: tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]] = (
                 'DELIVERY', order_d.id, [], [it.id for it in order_d.items]
             )
-            p_node = order_node_index_by_id[order_d.id]
-            d_node = p_node + 1
             max_detour = math.inf if daily else standalone_dist_m[order_d.id] * 0.85
-            chain_nodes = [anchor_node] + [spec_node(s) for s in current_suffix_specs] + [end_node]
-            n_suf = len(current_suffix_specs)
-
-            def distance(a: int, b: int | None) -> float:
-                return 0.0 if b is None else float(dist_mat[a][b])
-
-            # Rank adjacent and separated pickup/delivery pairs using directed road legs.
-            ranked_pairs: list[tuple[float, int, int]] = []
-            for p_pos in range(n_suf + 1):
-                if monotonic() >= route_deadline:
-                    break
-                prev_p, next_p = chain_nodes[p_pos], chain_nodes[p_pos + 1]
-                p_detour_adj = distance(prev_p, p_node) + distance(p_node, d_node) + distance(d_node, next_p) - distance(prev_p, next_p)
-                if p_detour_adj < max_detour:
-                    ranked_pairs.append((p_detour_adj, p_pos, p_pos))
-                p_detour_split = distance(prev_p, p_node) + distance(p_node, next_p) - distance(prev_p, next_p)
-                for d_pos in range(p_pos + 1, n_suf + 1):
-                    prev_d, next_d = chain_nodes[d_pos], chain_nodes[d_pos + 1]
-                    d_detour = distance(prev_d, d_node) + distance(d_node, next_d) - distance(prev_d, next_d)
-                    est = p_detour_split + d_detour
-                    if est < max_detour:
-                        ranked_pairs.append((est, p_pos, d_pos))
+            _, _, ranked_pairs = order_best_detour(order_d)
 
             if not ranked_pairs:
                 continue
@@ -896,10 +919,9 @@ def _optimize_active_onboard_routes(
             if frozen_nodes is None:
                 break
 
-            ranked_pairs.sort()
             best_insertion = None
             scheduled_options = []
-            for _, p_pos, d_pos in ranked_pairs if daily else ranked_pairs[:4]:
+            for _, p_pos, d_pos in ranked_pairs[:8] if daily else ranked_pairs[:4]:
                 if monotonic() > route_deadline:
                     break
                 cand_suf = list(current_suffix_specs)
@@ -925,10 +947,10 @@ def _optimize_active_onboard_routes(
                 score = (cost(sim, []) - current_cost, detour_m, sim.route_end_sec) if daily else (detour_m,)
                 scheduled_options.append((score, cand_suf, sim))
             scheduled_options.sort(key=lambda option: option[0])
-            donor_index, replacement, savings = None, None, None
-            if scheduled_options and source is not None:
-                donor, donor_cost = source
-                donor_index = route_indexes[id(donor)]
+            replacement, savings = None, None
+            if scheduled_options and donor is not None:
+                if donor_cost is not None and scheduled_options[0][0][0] >= donor_cost:
+                    continue
                 released = release_order(donor, order_d.id, donor_cost, route_deadline)
                 if released is None:
                     continue
@@ -1023,6 +1045,274 @@ def _optimize_active_onboard_routes(
 
     return [current for index, route in enumerate(updated_routes)
             if (current := changed_departures.get(index, route)) is not None], absorbed_new_ids
+
+
+def _absorb_small_departures_into_active_routes(
+    replay: Replay,
+    routes: list[ReplayRoute],
+    day: int,
+    new_departure_costs: dict[int, int],
+    order_by_id: dict[str, OrderPair],
+    order_node_index_by_id: dict[str, int],
+    items_by_id: dict[str, CargoItem],
+    deadline: float,
+    *,
+    max_orders_per_departure: int = 4,
+) -> tuple[list[ReplayRoute], set[str], set[int]]:
+    """Try to absorb every order of a small new departure into active trips when strictly cheaper.
+
+    Unlike single-order extraction from a multi-order trip, absorbing an entire small trip
+    eliminates its full vehicle fixed cost, driver trip pay, and fuel cost, enabling genuine
+    cost-saving insertions into continuing trips while preserving locked prefixes and 3D layouts.
+    """
+    if not new_departure_costs or monotonic() >= deadline:
+        return routes, set(), set()
+
+    original = replay.request
+    checkpoint = (day - 1) * DAY
+    vehicles_by_id = {v.id: v for v in original.vehicles}
+    vehicle_idx_by_id = {v.id: i for i, v in enumerate(original.vehicles)}
+    drivers_by_id = {d.id: d for d in original.drivers}
+    drivers_by_slot = {(d.source_driver_id or d.id, d.service_day_index): d for d in original.drivers}
+    rest, weekly = resolve_rest_policy_limits(original.policy.driving_rest_policy)
+    dist_mat = original.distance_matrix_meters
+    bind_request_grace_context(original)
+
+    def spec_node(spec: tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]]) -> int:
+        return order_node_index_by_id[spec[1]] + (0 if spec[0] == 'PICKUP' else 1)
+
+    def distance(a: int, b: int | None) -> float:
+        return 0.0 if b is None else float(dist_mat[a][b])
+
+    updated_routes = list(routes)
+    absorbed_orders: set[str] = set()
+    removed_departure_ids: set[int] = set()
+    route_order_count = Counter(oid for r in updated_routes for oid in planned_order_ids([r]))
+
+    # Rank small new departures by fewest orders first, then highest total cost (largest savings potential).
+    candidate_donors: list[tuple[int, int, int, ReplayRoute, list[OrderPair]]] = []
+    for r in updated_routes:
+        donor_cost = new_departure_costs.get(id(r))
+        if donor_cost is None or donor_cost <= 0:
+            continue
+        if _locked_prefix_length(r, checkpoint) > 0:
+            continue
+        order_ids = sorted(planned_order_ids([r]))
+        if not (1 <= len(order_ids) <= max_orders_per_departure):
+            continue
+        if any(route_order_count[oid] != 1 or oid not in order_by_id for oid in order_ids):
+            continue
+        donor_orders = sorted(
+            (order_by_id[oid] for oid in order_ids),
+            key=lambda o: (-o.total_weight_kg, -len(o.items), o.id),
+        )
+        candidate_donors.append((len(order_ids), -donor_cost, id(r), r, donor_orders))
+    candidate_donors.sort(key=lambda item: (item[0], item[1]))
+
+    if not candidate_donors:
+        return routes, set(), set()
+
+    baseline_cache: dict[int, tuple[int, float, dict[str, _PlacedNode], list[ReplayStop], object, int, int | None]] = {}
+
+    def prepare_active(route: ReplayRoute):
+        cached = baseline_cache.get(id(route))
+        if cached is not None:
+            return cached
+        vehicle = vehicles_by_id.get(route.route_id)
+        if vehicle is None or not route.stops or route.stops[-1].departure_time_sec <= checkpoint:
+            return None
+        v_idx = vehicle_idx_by_id[route.route_id]
+        driver = drivers_by_slot.get((route.driver_id, route.service_day_index))
+        if driver is None:
+            return None
+        prefix_len = _locked_prefix_length(route, checkpoint)
+        prefix_stops = route.stops[:prefix_len]
+        if not prefix_stops:
+            return None
+        onboard_at_a1 = (
+            {p for s in prefix_stops for p in s.items_loaded}
+            - {p for s in prefix_stops for p in s.items_unloaded}
+        )
+        if onboard_at_a1 != {p.item_id for p in prefix_stops[-1].placed_items}:
+            return None
+        saved_anchor = _read_route_anchor(original, route, prefix_stops, v_idx, order_node_index_by_id)
+        if saved_anchor is None:
+            return None
+        specs = [(s.stop_type, s.order_id, list(s.items_loaded), list(s.items_unloaded)) for s in route.stops]
+        base_sim = _simulate_full_route(
+            original, vehicle, v_idx, specs, order_by_id, order_node_index_by_id,
+            route.start_time_sec, anchor=saved_anchor,
+        )
+        if not base_sim.feasible or any(
+            (s.arrival_time_sec, s.departure_time_sec) != (p.arrival_time_sec, p.departure_time_sec)
+            for s, p in zip(base_sim.scheduled_stops[:prefix_len], prefix_stops, strict=True)
+        ):
+            return None
+        frozen = _extract_onboard_nodes_after_prefix(route, prefix_len, vehicle, items_by_id, original.demo_stacking)
+        if frozen is None:
+            return None
+        base_cost = _demo_timeline_cost(
+            original, vehicle, driver, v_idx, base_sim,
+            [s.placed_items for s in route.stops], order_by_id, order_node_index_by_id,
+        )
+        anchor_node = spec_node((prefix_stops[-1].stop_type, prefix_stops[-1].order_id, [], []))
+        end_node = resolve_vehicle_end_node_index(original.vehicles, original.orders, v_idx, vehicle)
+        entry = (base_cost, base_sim.total_distance_meters, frozen, prefix_stops, saved_anchor, anchor_node, end_node)
+        baseline_cache[id(route)] = entry
+        return entry
+
+    for donor_pos, (_, neg_cost, donor_orig_id, donor_route, donor_orders) in enumerate(candidate_donors):
+        now = monotonic()
+        if now >= deadline:
+            break
+        donor_cost = -neg_cost
+        donor_deadline = min(deadline, now + (deadline - now) / (len(candidate_donors) - donor_pos))
+        try:
+            donor_idx = next(i for i, r in enumerate(updated_routes) if id(r) == donor_orig_id)
+        except StopIteration:
+            continue
+
+        trial_routes = [r for i, r in enumerate(updated_routes) if i != donor_idx]
+        total_added_cost = 0
+        all_absorbed = True
+
+        for order_d in donor_orders:
+            if monotonic() >= donor_deadline:
+                all_absorbed = False
+                break
+            remaining_savings = donor_cost - total_added_cost
+            if remaining_savings <= 0:
+                all_absorbed = False
+                break
+
+            pickup_spec: tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]] = (
+                'PICKUP', order_d.id, [it.id for it in order_d.items], []
+            )
+            delivery_spec: tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]] = (
+                'DELIVERY', order_d.id, [], [it.id for it in order_d.items]
+            )
+            p_node = order_node_index_by_id[order_d.id]
+            d_node = p_node + 1
+
+            # Rank candidate active routes by minimum road detour first.
+            route_candidates: list[tuple[float, int, list[tuple[float, int, int]]]] = []
+            for t_idx, active_route in enumerate(trial_routes):
+                if not active_route.start_time_sec < checkpoint < active_route.end_time_sec:
+                    continue
+                vehicle = vehicles_by_id.get(active_route.route_id)
+                if vehicle is None or not is_order_compatible_with_vehicle_and_warehouses(order_d, vehicle):
+                    continue
+                prepared = prepare_active(active_route)
+                if prepared is None:
+                    continue
+                _, _, _, prefix_stops, _, anchor_node, end_node = prepared
+                suffix_specs = [
+                    (s.stop_type, s.order_id, list(s.items_loaded), list(s.items_unloaded))
+                    for s in active_route.stops[len(prefix_stops):]
+                ]
+                chain_nodes = [anchor_node] + [spec_node(s) for s in suffix_specs] + [end_node]
+                n_suf = len(suffix_specs)
+                ranked_pairs: list[tuple[float, int, int]] = []
+                for p_pos in range(n_suf + 1):
+                    prev_p, next_p = chain_nodes[p_pos], chain_nodes[p_pos + 1]
+                    p_detour_adj = distance(prev_p, p_node) + distance(p_node, d_node) + distance(d_node, next_p) - distance(prev_p, next_p)
+                    ranked_pairs.append((p_detour_adj, p_pos, p_pos))
+                    p_detour_split = distance(prev_p, p_node) + distance(p_node, next_p) - distance(prev_p, next_p)
+                    for d_pos in range(p_pos + 1, n_suf + 1):
+                        prev_d, next_d = chain_nodes[d_pos], chain_nodes[d_pos + 1]
+                        d_detour = distance(prev_d, d_node) + distance(d_node, next_d) - distance(prev_d, next_d)
+                        ranked_pairs.append((p_detour_split + d_detour, p_pos, d_pos))
+                ranked_pairs.sort()
+                if ranked_pairs:
+                    route_candidates.append((ranked_pairs[0][0], t_idx, ranked_pairs[:6]))
+
+            route_candidates.sort(key=lambda item: item[0])
+            best_choice: tuple[int, int, ReplayRoute] | None = None
+
+            for _, t_idx, top_pairs in route_candidates[:8]:
+                if monotonic() >= donor_deadline:
+                    break
+                active_route = trial_routes[t_idx]
+                prepared = prepare_active(active_route)
+                if prepared is None:
+                    continue
+                base_cost, _, frozen, prefix_stops, saved_anchor, _, _ = prepared
+                prefix_len = len(prefix_stops)
+                prefix_specs = [(s.stop_type, s.order_id, list(s.items_loaded), list(s.items_unloaded)) for s in prefix_stops]
+                suffix_specs = [(s.stop_type, s.order_id, list(s.items_loaded), list(s.items_unloaded)) for s in active_route.stops[prefix_len:]]
+                vehicle = vehicles_by_id[active_route.route_id]
+                v_idx = vehicle_idx_by_id[active_route.route_id]
+                driver = drivers_by_slot[(active_route.driver_id, active_route.service_day_index)]
+
+                # Pre-screen all candidate slots with cheap timeline + lower-bound cost before 3D packing.
+                feasible_slots: list[tuple[int, list[tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]]], ScheduledTimelineResult]] = []
+                for _, p_pos, d_pos in top_pairs:
+                    cand_suf = list(suffix_specs)
+                    cand_suf.insert(p_pos, pickup_spec)
+                    cand_suf.insert(d_pos + 1, delivery_spec)
+                    sim = _simulate_full_route(
+                        original, vehicle, v_idx, prefix_specs + cand_suf,
+                        order_by_id, order_node_index_by_id, active_route.start_time_sec, anchor=saved_anchor,
+                    )
+                    if not sim.feasible or route_stops_have_cargo_conflict(sim.scheduled_stops, order_by_id):
+                        continue
+                    if any(
+                        (s.arrival_time_sec, s.departure_time_sec) != (p.arrival_time_sec, p.departure_time_sec)
+                        for s, p in zip(sim.scheduled_stops[:prefix_len], prefix_stops, strict=True)
+                    ):
+                        continue
+                    lb_delta = _demo_timeline_cost(
+                        original, vehicle, driver, v_idx, sim, [], order_by_id, order_node_index_by_id,
+                    ) - base_cost
+                    cap_delta = best_choice[0] if best_choice is not None else remaining_savings
+                    if lb_delta < cap_delta:
+                        feasible_slots.append((lb_delta, cand_suf, sim))
+
+                feasible_slots.sort(key=lambda item: item[0])
+                for lb_delta, cand_suf, sim in feasible_slots[:3]:
+                    if monotonic() >= donor_deadline:
+                        break
+                    cap_delta = best_choice[0] if best_choice is not None else remaining_savings
+                    if lb_delta >= cap_delta:
+                        break
+                    ok_3d, placements_3d = _validate_suffix_with_frozen_onboard(
+                        vehicle, original.demo_stacking, frozen, cand_suf, items_by_id,
+                        deadline=min(donor_deadline, monotonic() + 0.25),
+                        cost_policy=original.policy,
+                    )
+                    if not ok_3d:
+                        continue
+                    full_cost = _demo_timeline_cost(
+                        original, vehicle, driver, v_idx, sim,
+                        [s.placed_items for s in prefix_stops] + placements_3d,
+                        order_by_id, order_node_index_by_id,
+                    )
+                    delta = full_cost - base_cost
+                    if delta >= cap_delta:
+                        continue
+                    cand_route = _project_timeline(active_route, sim, prefix_stops, placements_3d)
+                    trial_plan = [cand_route if i == t_idx else r for i, r in enumerate(trial_routes)]
+                    if check_cross_day_resource_conflicts(
+                        trial_plan, vehicles_by_id, min_inter_trip_rest_sec=rest,
+                        max_weekly_driving_sec=weekly, driver_by_id=drivers_by_id,
+                    ):
+                        continue
+                    best_choice = (delta, t_idx, cand_route)
+                    break
+
+            if best_choice is None:
+                all_absorbed = False
+                break
+            best_delta, best_idx, updated_active = best_choice
+            trial_routes[best_idx] = updated_active
+            total_added_cost += best_delta
+
+        if all_absorbed and total_added_cost < donor_cost:
+            updated_routes = trial_routes
+            removed_departure_ids.add(donor_orig_id)
+            absorbed_orders.update(o.id for o in donor_orders)
+
+    return updated_routes, absorbed_orders, removed_departure_ids
 
 
 def _find_a1_empty_split(route: ReplayRoute, checkpoint: int) -> tuple[list[ReplayStop], list[ReplayStop]] | None:
@@ -1610,15 +1900,17 @@ def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: t
     active = tuple(r for r in fixed if r.start_time_sec < checkpoint < r.end_time_sec)
     if not waiting_ids and not required and not active:
         return previous.model_copy(update={**updates, 'replan_candidate_count': 0})
-    insertion_budget = min(12, settings.max_time_seconds * 0.06) if active else 0
+    insertion_budget = min(18, settings.max_time_seconds * 0.09) if active else 0
     solve_deadline = deadline - insertion_budget
     # When all waiting orders are already scheduled and no draft departures remain,
     # skip full fleet re-solving and only evaluate cost-saving transfers between active trips.
     needs_fleet_solve = bool(waiting_ids or required)
+    added_ids = {f'N{item.day}-{item.code}' for item in additions}
+    additions_only_small = bool(waiting_ids) and not required and len(waiting_ids) <= 4 and waiting_ids.issubset(added_ids)
     joint_fixed, released = _release_daily_unpicked(
         replay, fixed, day, order_by_id, indexes, items,
         min(solve_deadline, monotonic() + insertion_budget / 2),
-    ) if (active and needs_fleet_solve) else (fixed, set())
+    ) if (active and needs_fleet_solve and not additions_only_small) else (fixed, set())
     request = (
         _daily_request(replay, day, fixed, catalog, indexes, required, settings, solve_deadline)
         if needs_fleet_solve else None
@@ -1628,6 +1920,7 @@ def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: t
                                            'dispatch_status': 'TIMEOUT' if monotonic() >= deadline else 'NO_AVAILABLE_CREW'})
     routes = previous.routes
     departure_options: dict[str, tuple[ReplayRoute, int | None]] = {}
+    new_departure_costs: dict[int, int] = {}
     projected: list[ReplayRoute] = []
     status = None
     candidates = request.orders if request is not None else []
@@ -1675,6 +1968,7 @@ def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: t
                 for route, result in zip(projected, optimized, strict=True):
                     if result.cost is None:
                         continue
+                    new_departure_costs[id(route)] = result.cost.total_cost_vnd
                     for oid in planned_order_ids([route]):
                         if (oid in waiting_ids or oid in released) and runs_per_order[oid] == 1:
                             departure_options[oid] = (route, result.cost.total_cost_vnd)
@@ -1694,6 +1988,22 @@ def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: t
                     candidates = insertion_pool.orders
 
         if insertion_budget:
+            insertion_deadline = min(deadline, monotonic() + insertion_budget)
+            if new_departure_costs:
+                absorb_deadline = min(insertion_deadline, monotonic() + insertion_budget * 0.6)
+                routes_after_absorb, absorbed_whole, removed_dep_ids = _absorb_small_departures_into_active_routes(
+                    replay, list(routes), day, new_departure_costs,
+                    order_by_id, indexes, items, absorb_deadline,
+                )
+                if removed_dep_ids:
+                    routes = tuple(routes_after_absorb)
+                    projected = [r for r in projected if id(r) not in removed_dep_ids]
+                    departure_options = {
+                        oid: opt for oid, opt in departure_options.items()
+                        if oid not in absorbed_whole and id(opt[0]) not in removed_dep_ids
+                    }
+                    if absorbed_whole & waiting_ids:
+                        status = None
             unassigned = waiting_ids - planned_order_ids(routes)
             eligible = unassigned | departure_options.keys()
             stage_candidates = {order.id: order for order in candidates if order.id in eligible}
@@ -1722,7 +2032,7 @@ def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: t
             routes_with_insertions, absorbed = _optimize_active_onboard_routes(
                 replay, list(routes), day, insert_orders,
                 order_by_id, indexes, items,
-                min(deadline, monotonic() + insertion_budget), include_empty_suffix=True,
+                insertion_deadline, include_empty_suffix=True,
                 departure_options=departure_options, new_departures=tuple(projected),
             )
             if absorbed & waiting_ids:
@@ -1871,7 +2181,7 @@ def build_demo(replay: Replay, snapshot: DemoSnapshot, snapshot_id: UUID | None 
                                  package_count=len(order.items), is_new=is_new)
 
     return DemoScheduleResult(
-        day=snapshot.day, snapshot_id=snapshot_id, dataset_name='deploy_267_orders.json', package_count=sum(len(order.items) for order in request.orders),
+        day=snapshot.day, snapshot_id=snapshot_id, dataset_name=SOURCE_ORDERS.name, package_count=sum(len(order.items) for order in request.orders),
         replan_candidate_count=snapshot.replan_candidate_count,
         drivers=[DemoScheduleDriver(id=driver_id, name=name) for driver_id, name in sorted(drivers.items(), key=lambda row: row[1])],
         orders=[describe_order(order, False) for order in request.orders] + [describe_order(order, True) for order in additions],
@@ -2126,7 +2436,7 @@ def start_driver_schedule_demo(request: StartDemoJob):
         if previous is not None:
             return previous.view(job_id)
         if any(job.status in ('RUNNING', 'CANCEL_REQUESTED') for job in _JOBS.values()):
-            raise HTTPException(429, 'Đang có lượt tối ưu 267 đơn. Hãy đợi lượt đó kết thúc.')
+            raise HTTPException(429, 'Đang có lượt tối ưu 300 đơn. Hãy đợi lượt đó kết thúc.')
         while len(_JOBS) >= 12:
             del _JOBS[next(iter(_JOBS))]
         job = DemoJob(owner_id=request.owner_id, cancel=Event(), solver_settings=request.solver_settings)

@@ -19,12 +19,12 @@ ENDPOINT = '/demo/driver-schedule'
 
 def apply_first_day(client, monkeypatch, owner='demo-test'):
     # This fixture limits the workflow test to state transitions. Real fleet
-    # solving is exercised separately with the full 267-order job.
+    # solving is exercised separately with the full 300-order job.
     def fake_initial_solver(replay, _job_id, job):
-        assert len(replay.request.orders) == 267
+        assert len(replay.request.orders) == 300
         with gzip.open(schedule_demo.DEFAULT_REPLAY, 'rt', encoding='utf-8') as file:
             routes = TypeAdapter(tuple[ReplayRoute, ...]).validate_python(json.load(file)['routes'])
-        job.candidates = ((DemoCandidate(number=1, trip_count=len(routes), driver_count=47, orders_day_one=93, cost_vnd=1),
+        job.candidates = ((DemoCandidate(number=1, trip_count=len(routes), driver_count=37, orders_day_one=71, cost_vnd=1),
                            DemoSnapshot(replay_version=replay.version, owner_id=job.owner_id, day=1, additions=(), routes=routes)),)
         job.status = 'SUCCEEDED'
 
@@ -89,7 +89,7 @@ def test_demo_initial_and_replan_share_solver_settings(tmp_path, monkeypatch, se
     while not requests:
         assert monotonic() < deadline
         sleep(0.02)
-    assert 0 < len(requests[0].orders) < 267
+    assert 0 < len(requests[0].orders) < 300
     assert {vehicle.service_day_index for vehicle in requests[0].vehicles} == {0}
     assert requests[0].max_time_seconds == 30
 
@@ -136,16 +136,16 @@ def test_daily_dispatch_reconsiders_original_backlog_without_sample_orders(tmp_p
     assert applied is not None and applied.applied and applied.routes == kept
 
 
-def test_demo_accumulates_days_and_resets_to_the_same_267_orders(tmp_path, monkeypatch):
+def test_demo_accumulates_days_and_resets_to_the_same_300_orders(tmp_path, monkeypatch):
     monkeypatch.setenv('TMS_SCHEDULE_DEMO_SESSION_DIR', str(tmp_path))
     client = TestClient(app)
     baseline = client.get(ENDPOINT).json()
-    assert (baseline['order_count'], baseline['package_count']) == (267, 1993)
+    assert (baseline['order_count'], baseline['package_count']) == (300, 2091)
     assert 'plan' not in baseline and not list(tmp_path.iterdir())
     original = apply_first_day(client, monkeypatch)
     before = delivered(original['plan']['shifts'])
-    assert (original['day'], len(before), before.total()) == (1, 267, 1993)
-    assert len(original['completed_order_ids']) == 93
+    assert (original['day'], len(before), before.total()) == (1, 300, 2091)
+    assert len(original['completed_order_ids']) == 71
     assert original['snapshot_id']
     assert all(shift['stops'] and shift['total_driving_sec'] >= 0 for shift in original['plan']['shifts'])
     multi_day_day1_pickups_only = [
@@ -214,7 +214,7 @@ def test_demo_accumulates_days_and_resets_to_the_same_267_orders(tmp_path, monke
         previous, before, previous_routes = comparison, after, saved.routes
     assert len(list(tmp_path.glob('*.json.gz'))) == 9
     assert client.get(ENDPOINT).json() == baseline
-    assert len(delivered(previous['plan']['shifts'])) == 283
+    assert len(delivered(previous['plan']['shifts'])) == 316
 
 
 def test_demo_can_advance_without_adding_and_rejects_missing_days(tmp_path, monkeypatch):
@@ -551,3 +551,72 @@ def test_replan_daily_skips_full_fleet_solve_when_no_waiting_orders(monkeypatch)
     assert not called
     assert next_snap.day == 2
     assert schedule_demo.planned_order_ids(next_snap.routes) == {'only-order'}
+
+
+def test_absorb_small_departures_eliminates_two_order_trip_when_cheaper():
+    from app.schedule_demo import (
+        Replay,
+        _absorb_small_departures_into_active_routes,
+        _project_timeline,
+        _simulate_full_route,
+    )
+    from test_benchmark_contract import comparison_request
+
+    base = comparison_request()
+    orders = [
+        base.orders[0].model_copy(update={
+            'id': oid, 'source_order_id': None, 'split_group_id': None,
+            'items': [base.orders[0].items[0].model_copy(update={'id': f'{oid}-box', 'order_id': oid})],
+        })
+        for oid in ('old', 'n1', 'n2')
+    ]
+    by_id = {o.id: o for o in orders}
+    indexes = {'old': 2, 'n1': 4, 'n2': 6}
+    items = {it.id: it for o in orders for it in o.items}
+    v0 = base.vehicles[0].model_copy(update={'id': 'v0', 'source_vehicle_id': 'v0', 'fixed_operating_cost_vnd': 500_000})
+    v1 = base.vehicles[0].model_copy(update={'id': 'v1', 'source_vehicle_id': 'v1', 'service_day_index': 1, 'fixed_operating_cost_vnd': 500_000})
+    d0 = base.drivers[0].model_copy(update={'id': 'd0', 'source_driver_id': 'd0', 'trip_base_pay_vnd': 300_000})
+    d1 = base.drivers[0].model_copy(update={'id': 'd1', 'source_driver_id': 'd1', 'service_day_index': 1, 'trip_base_pay_vnd': 300_000})
+    # Positions along a straight corridor so inserting n1 & n2 into v0 costs negligible detour
+    # compared to opening v1 (800k+ fixed + trip pay).
+    positions = [0, 0, 1000, 5000, 5100, 5200, 5300, 5400]
+    distances = [[abs(a - b) for b in positions] for a in positions]
+    request = base.model_copy(update={
+        'orders': orders, 'vehicles': [v0, v1], 'drivers': [d0, d1], 'demo_stacking': None,
+        'distance_matrix_meters': distances, 'duration_matrix_seconds': [[d // 10 for d in row] for row in distances],
+    })
+
+    def build_route(slot, oids, start):
+        veh = [v0, v1][slot]
+        drv = [d0, d1][slot]
+        route = ReplayRoute(route_id=veh.id, vehicle_id=veh.id, driver_id=drv.id,
+                            start_time_sec=start, end_time_sec=start, total_driving_sec=0, stops=[])
+        specs = [spec for oid in oids for spec in [('PICKUP', oid, [f'{oid}-box'], []),
+                                                   ('DELIVERY', oid, [], [f'{oid}-box'])]]
+        sim = _simulate_full_route(request, veh, slot, specs, by_id, indexes, start)
+        assert sim.feasible
+        ok, placements = schedule_demo._validate_suffix_with_frozen_onboard(veh, None, {}, specs, items)
+        assert ok
+        return _project_timeline(route, sim, [], placements)
+
+    active = build_route(0, ['old'], DAY - 50)
+    small_dep = build_route(1, ['n1', 'n2'], DAY + 28800)
+    replay = Replay(request, {}, 'test', 'test')
+
+    # Case 1: donor_cost is high (includes fixed + trip pay) -> absorbs both n1 & n2 atomically and removes small_dep.
+    updated, absorbed, removed = _absorb_small_departures_into_active_routes(
+        replay, [active, small_dep], 2, {id(small_dep): 1_200_000}, by_id, indexes, items, monotonic() + 5,
+    )
+    assert removed == {id(small_dep)}
+    assert absorbed == {'n1', 'n2'}
+    assert len(updated) == 1
+    assert updated[0].stops[0] == active.stops[0]
+    assert schedule_demo.planned_order_ids(updated) == {'old', 'n1', 'n2'}
+    schedule_demo.verify_manifest(tuple(updated), orders)
+
+    # Case 2: donor_cost too small -> rolls back atomically, keeping both trips intact.
+    kept, absorbed2, removed2 = _absorb_small_departures_into_active_routes(
+        replay, [active, small_dep], 2, {id(small_dep): 1}, by_id, indexes, items, monotonic() + 5,
+    )
+    assert not removed2 and not absorbed2
+    assert kept == [active, small_dep]

@@ -267,12 +267,12 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
           {!jobId && <p>Bắt đầu với ca ngày 1. Đơn chưa xếp sẽ được xét lại ở các ngày sau.</p>}
           {jobRunning && <div className="demo-initial-progress" role="status">
             <Skeleton active title={false} paragraph={{ rows: 1 }} />
-            {pollFailed ? 'Chưa lấy được trạng thái lượt tối ưu.' : job?.status === 'CANCEL_REQUESTED' ? 'Đang dừng lượt tối ưu…' : 'Đang tối ưu 267 đơn và kiểm tra xếp dỡ. Quá trình này có thể mất vài phút.'}
+            {pollFailed ? 'Chưa lấy được trạng thái lượt tối ưu.' : job?.status === 'CANCEL_REQUESTED' ? 'Đang dừng lượt tối ưu…' : `Đang tối ưu ${input?.order_count ?? 300} đơn và kiểm tra xếp dỡ. Quá trình này có thể mất vài phút.`}
           </div>}
           {job?.status === 'SUCCEEDED' && <ul className="demo-initial-candidates">
             {job.candidates.map(candidate => <li key={candidate.number}>
               <div><strong>Phương án #{candidate.number}</strong><small>{candidate.trip_count} chuyến · {candidate.driver_count} tài xế · dự kiến giao {candidate.orders_day_one} đơn trong ngày 1</small>
-                {candidate.scheduled_order_count !== undefined && <small>Đã phân {candidate.scheduled_order_count}/{input?.order_count ?? 267} đơn trong đợt ngày 1</small>}
+                {candidate.scheduled_order_count !== undefined && <small>Đã phân {candidate.scheduled_order_count}/{input?.order_count ?? 300} đơn trong đợt ngày 1</small>}
                 <small>{formatVnd(candidate.cost_vnd)} chi phí vận hành dự kiến</small></div>
               <Button type={candidate.number === 1 ? 'primary' : 'default'} loading={busy === 'apply'}
                 onClick={() => void run('apply', candidate.number)}>Áp dụng #{candidate.number}</Button>
@@ -326,7 +326,7 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
           <div><span><CheckCircleOutlined /> {completed ? 'Đã giao' : 'Dự kiến giao'} ngày {viewed.day}</span><strong>{history.length}</strong><small>{viewed.completed_order_ids.length} đơn {completed ? 'đã giao' : 'dự kiến giao'} lũy kế</small></div>
           {viewed.daily_dispatch ? <div><span><CalendarOutlined /> Đơn chờ phân</span><strong>{viewed.pending_order_ids?.length ?? 0}</strong><small>{viewed.orders.length - viewed.completed_order_ids.length - (viewed.pending_order_ids?.length ?? 0)} đơn đã phân, chờ giao</small></div>
             : <div><span><CalendarOutlined /> {completed ? 'Đơn còn lại cuối ngày' : 'Dự kiến còn cuối ngày'}</span><strong>{viewed.orders.length - viewed.completed_order_ids.length}</strong><small>trong {viewed.orders.length} đơn của lượt</small></div>}
-          <div><span><PlusOutlined /> Đơn mới ngày {viewed.day}</span><strong>{viewed.orders.length - (days[viewed.day - 2]?.orders.length ?? viewed.orders.length)}</strong><small>267 đơn · {viewed.package_count.toLocaleString('vi-VN')} kiện gốc</small></div>
+          <div><span><PlusOutlined /> Đơn mới ngày {viewed.day}</span><strong>{viewed.orders.length - (days[viewed.day - 2]?.orders.length ?? viewed.orders.length)}</strong><small>{viewed.orders.filter(order => !order.is_new).length} đơn · {viewed.package_count.toLocaleString('vi-VN')} kiện gốc</small></div>
           <div><span><HistoryOutlined /> {compare ? 'Đơn đổi lịch' : 'Chuyến chuyển tiếp'}</span><strong>{compare ? changes.filter(order => before.has(order.id)).length : viewed.plan.shifts.filter(shift => shift.locked).length}</strong><small>{compare ? `So sánh ${beforeHeaderLabel.toLowerCase()} và ${afterHeaderLabel.toLowerCase()}` : 'còn chạy ở đầu ngày'}</small></div>
         </section>
 

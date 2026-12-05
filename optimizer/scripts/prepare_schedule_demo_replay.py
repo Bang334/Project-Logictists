@@ -27,8 +27,8 @@ def main():
     request = read(args.prepared)['payload']
     result = read(args.baseline)['candidates'][0]['result']
     fingerprint = order_fingerprint(original['orders'])
-    if fingerprint != order_fingerprint(request['orders']) or len(original['orders']) != 267:
-        parser.error('The prepared request does not use the same 267 orders')
+    if fingerprint != order_fingerprint(request['orders']) or len(original['orders']) != 300:
+        parser.error('The prepared request does not use the same 300 orders')
     if result['status'] != 'SUCCESS' or result['unassigned_orders'] or result['job_id'] != request['job_id']:
         parser.error('Expected a successful baseline from this prepared request')
     route_keys = ('route_id', 'vehicle_id', 'driver_id', 'start_time_sec', 'end_time_sec', 'total_driving_sec')
