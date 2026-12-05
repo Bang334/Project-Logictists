@@ -1,5 +1,14 @@
 # Kế hoạch chọn đơn chuyển hàng giữa các kho theo từng đợt
 
+## Quy tắc điều phối cuốn chiếu đã chốt ngày 05/12/2026
+
+Áp dụng làm yêu cầu nghiệp vụ cho demo lịch tài xế và luồng điều phối cuốn chiếu. Đối chiếu phần triển khai hiện tại ở mục 4.
+
+1. **Giới hạn ứng viên theo năng lực ngày.** Ước lượng năng lực từ xe và tài xế thực sự khả dụng, thời gian di chuyển, xếp dỡ, nghỉ và các cam kết đang giữ tài nguyên. Lấy khoảng gấp đôi số đơn ước tính có thể phục vụ để solver có lựa chọn ghép tuyến. Chọn từ đầu danh sách đơn đủ điều kiện theo thời điểm khách đặt gốc, dùng ID để phân thứ tự khi trùng giờ. Khi so phương án, tính độ trễ của đơn được xếp và đơn phải chờ theo chính sách hiệu lực, dựa trên ngày đặt gốc.
+2. **Giữ tồn qua từng ngày.** Ví dụ có 1.000 đơn chờ và năng lực ước tính 100 đơn, đưa khoảng 200 đơn vào đợt ngày 1. Solver xếp được 96 đơn thì còn 904 đơn chờ, gồm 104 ứng viên chưa xếp và 800 đơn ngoài tập ứng viên. Ngày 2 có thêm 6 đơn thì gộp thành 910 đơn chờ, sắp lại cùng một danh sách, tính lại năng lực và chọn tập ứng viên mới. Đơn đã có lịch, kể cả chuyến giao nhiều ngày, đi theo phần lịch được bảo toàn hoặc được đưa vào tối ưu lại theo quy tắc ở dưới. Các ngày dùng cùng cấu hình tối ưu trong Cài đặt.
+3. **Khóa phần đã thực hiện và điểm kế tiếp đang cam kết.** Với tuyến `A → B → C → D` đang đi tới `B`, giữ `A` đã thực hiện và khóa `B`. Sau `B`, có thể dời hoặc đổi thứ tự các điểm còn sửa được. Đơn chưa lấy có thể chuyển sang xe khác nếu giữ được thứ tự lấy trước giao và đủ điều kiện xe, tài xế, tải, xếp dỡ, khung giờ và cam kết. Hàng đã lên xe giữ xe chở và vị trí xếp thực tế khi tính lại.
+4. **So các vị trí chèn trong phần tuyến còn sửa được.** Nếu `E` là điểm lấy và `R` là điểm giao của đơn mới, có thể xét `A → B → E → R → C → D`, `A → B → C → D → E → R` hoặc một chuyến riêng. Dùng cùng mục tiêu tối ưu để chọn trong các phương án khả thi, gồm chi phí vận hành và độ trễ. Trên bảng so sánh, chỉ đánh dấu đổi lịch khi thứ tự, giờ hoặc phân công của điểm hay đơn đã có lịch bị ảnh hưởng. Chuyến mới chạy riêng hoặc nối đuôi giữ nguyên toàn bộ lịch cũ hiển thị một dòng.
+
 **Ngày 04/12/2026 · Đã triển khai chế độ thử theo từng lượt.** Phạm vi đã chốt là vận chuyển hàng từ kho gửi đến kho nhận. Bộ chọn tự xét đơn đủ điều kiện từ dữ liệu vận hành kho, không có bước gửi hẹn hoặc chờ người dùng xác nhận. Yêu cầu là xếp các đơn chuyển kho theo thời điểm đặt gốc, lấy một tập ứng viên lớn hơn năng lực ước tính để tìm phương án ghép tuyến, rồi chỉ lập lịch cho phần vận tải khả thi. Thử nghiệm ban đầu dùng tập ứng viên khoảng gấp đôi mức phục vụ ước tính. Cỡ tập ứng viên và ngân sách tính toán sẽ được đo cùng kết quả vận hành.
 
 ## 1. Luồng hiện tại và vị trí cần thay đổi
@@ -22,7 +31,7 @@ Trong luồng **Điều phối tự động** thông thường, backend đọc �
 ## 3. Sang ngày mới thì tính lại phần nào
 
 - **Đề xuất thử nghiệm:** mỗi đầu ca hoặc đầu ngày chọn công việc cần bắt đầu trong kỳ tiếp theo. Vẫn nhìn trước đủ xa để phát hiện đơn đường dài cần xuất phát hôm nay để tới kho nhận trong giờ làm việc ngày sau. Một chuyến nhận hôm nay có thể kết thúc nhiều ngày sau và phải chiếm đúng tài nguyên ở các ngày đó.
-- Đợt tiếp theo xét đơn mới, đơn chờ từ trước và phần công việc nháp còn được sửa. Chuyến đã phát hành, hàng đã lấy và các cam kết đã khóa là đầu vào cố định. Khi có đơn gấp hoặc xe hỏng giữa ca, điều phối viên có thể yêu cầu tính lại phần tương lai bị ảnh hưởng. Đơn mới thông thường được gom cho lần xét kế tiếp.
+- Đợt tiếp theo xét đơn mới, đơn chờ từ trước, công việc nháp và phần tương lai còn được sửa của chuyến đang chạy. Phần đã thực hiện, hàng đã lấy và các điểm đã khóa là đầu vào cố định. Khi có đơn gấp hoặc xe hỏng giữa ca, điều phối viên có thể yêu cầu tính lại phần tương lai bị ảnh hưởng. Đơn mới thông thường được gom cho lần xét kế tiếp.
 - Lưu mốc chụp, phiên bản policy, tập ứng viên, tập đơn được lập lịch, lý do hoãn và phiên bản tài nguyên theo job. Hai job có thể cùng đề xuất một đơn. Khi áp dụng phải kiểm tra lại phiên bản, số kiện và lịch xe/tài xế trong transaction hiện hành. Chỉ xem xét một đơn trong đợt chưa làm thay đổi trạng thái nghiệp vụ hoặc giữ chỗ xe.
 
 ## 4. Dùng chế độ thử và nghiệm thu
@@ -47,9 +56,15 @@ Phạm vi hiện hỗ trợ cụm điểm giao ngay sau điểm khóa, tới tr�
 
 ### Demo lịch tài xế
 
-Mở **Demo lịch tài xế** (`/demo-lich-tai-xe`) để xem 267 đơn và 1.993 kiện chờ điều phối từ `deploy_267_orders.json`. Chọn **Tối ưu tất cả** để chạy bộ giải đội xe đang dùng ở Điều phối tự động. Tệp `schedule_demo_267_replay.json.gz` cung cấp ma trận Valhalla và cấu hình xe, tài xế, ca làm cho bài toán. Bộ giải đọc đơn từ tệp đầu vào và tính mới tối đa ba phương án. Phương án được kiểm tra giao đủ từng kiện và bố trí xếp dỡ trước khi cho áp dụng.
+Mở **Demo lịch tài xế** (`/demo-lich-tai-xe`) để xem 267 đơn và 1.993 kiện chờ điều phối từ `deploy_267_orders.json`. Chọn **Tối ưu ngày 1** để xếp đơn trong năng lực ca khởi hành đầu tiên. Tệp `schedule_demo_267_replay.json.gz` cung cấp ma trận Valhalla và cấu hình xe, tài xế, ca làm. Demo ước lượng tập ứng viên từ giờ làm còn lại của các cặp xe–tài xế và thời gian di chuyển, xử lý hàng. Bộ giải trả tối đa ba phương án đã kiểm tra đủ kiện của từng đơn được phân và bố trí xếp dỡ.
 
-Bấm **Áp dụng** để mở lịch ngày 1 và **Chốt kết quả ngày 1** để ghi nhận tiến độ mô phỏng. Từ ngày 2 đến ngày 5, bấm **Thêm** bên cạnh các mẫu `MOI-01`–`MOI-04`, **Tối ưu ngày**, rồi áp dụng phương án. Mỗi ngày phát sinh mã đơn và mã kiện riêng, ví dụ `N3-MOI-01`. Bộ tối ưu xếp lại những chuyến đủ điều kiện chưa khởi hành trong ca được xét và giữ nguyên các chuyến đang chạy. Dùng **Giữ lịch sang ngày** để tiến thời gian với lịch hiện hành.
+Bấm **Áp dụng** để mở lịch ngày 1 và **Chốt kết quả ngày 1** để ghi nhận tiến độ mô phỏng. **Tối ưu ngày** xét tiếp đơn gốc còn chờ, đơn mẫu phát sinh nếu có và các chuyến nháp đủ điều kiện trong ca. Chuyến chuyển tiếp giữ điểm kế tiếp đã khóa và bố trí kiện trên xe. Chỉ phương án chèn vượt kiểm tra lịch và xếp dỡ mới được dùng. Ca có thể khởi hành chuyến giao nhiều ngày. Đơn chưa xếp tiếp tục chờ qua tối đa bảy ngày có đội xe trong tệp. Các lượt lưu cũ vẫn có thể mở theo luồng demo ban đầu.
+
+Demo đưa các đơn chưa lấy ở sau điểm khóa vào cùng tập điều phối ngày với đơn gốc còn chờ và đơn mới nếu phần tuyến giữ lại vẫn khả thi. Mọi đơn đã có lịch được đưa vào đợt tính lại đều bắt buộc được xếp đủ kiện. Trong cùng ngân sách ngày, demo so phương án xếp lại với phương án giữ phần lịch cũ. Khi cả hai phương án giữ đủ cam kết, ưu tiên phương án xếp thêm được nhiều đơn chờ hơn và dùng tổng chi phí đã kiểm chứng để so khi hai phương án xếp thêm bằng nhau.
+
+Bước chèn xét các cặp vị trí lấy và giao sau điểm khóa, gồm chèn giữa, lấy và giao cách nhau qua các điểm cũ, và nối cuối. Xe đang chạy tính tiếp từ địa điểm và giờ rời điểm khóa theo lịch mô phỏng, giữ giờ lái/nghỉ tích lũy và tọa độ kiện đang chở. Với xe đã kết thúc ca ở địa điểm khác kho xuất phát, cần có chặng điều chuyển hợp lệ trước khi dùng xe trong ca xuất phát từ kho. Bộ giải đánh giá giờ phục vụ, chi phí vận hành và độ trễ rồi kiểm tra tải và bố trí 3D từng bước. Bộ kiểm tra có thể thử cách xếp khác cho kiện mới nếu cách xếp đầu làm bước sau không khả thi.
+
+Khi một đơn đã có trong chuyến dự kiến xuất phát, demo chỉ chuyển đơn sang chuyến đang chạy nếu chi phí toàn phần giảm và cả hai tuyến sau khi chuyển đều hợp lệ. Demo cũng thử chuyển đơn chưa lấy, có cả điểm lấy và giao sau điểm khóa, sang chuyến đang chạy khác hoặc chuyến khởi hành mới đã có trong phương án. Các bước dùng chung ngân sách ngày, với một phần thời gian dành cho thử chèn. Tìm kiếm thay đổi lần lượt từng đơn và xét các chuyến thực tế đã tạo trong đợt. Luồng điều phối chính vẫn dùng cơ chế tái tối ưu mô tả ở mục BR20.
 
 Chọn một ngày để xem ca và kết quả giao trong ngày, hoặc chọn hai phiên bản trong **So sánh hai ngày**. Bảng tài xế đối chiếu phần tuyến từ ngày của phiên bản sau. Bảng đơn giao hiển thị các thay đổi giữa hai phiên bản, kể cả khi chọn hai ngày cách nhau.
 

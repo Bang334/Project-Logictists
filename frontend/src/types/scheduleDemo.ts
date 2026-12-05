@@ -44,7 +44,12 @@ export interface ScheduleDemoResult {
   catalog: ScheduleDemoOrder[];
   plan: ScheduleDemoPlan;
   completed_order_ids: string[];
+  daily_dispatch?: boolean;
+  pending_order_ids?: string[];
+  dispatch_status?: typeof DISPATCH_STATUSES[number];
 }
+
+const DISPATCH_STATUSES = ['TIMEOUT', 'NO_COMPLETE_PLAN', 'NO_AVAILABLE_CREW'] as const;
 
 export interface ScheduleDemoStep {
   day: number;
@@ -67,10 +72,47 @@ export interface ScheduleDemoInput {
 
 const JOB_STATUSES = ['RUNNING', 'SUCCEEDED', 'CANCEL_REQUESTED', 'CANCELLED', 'TIMEOUT', 'NO_COMPLETE_PLAN', 'FAILED'] as const;
 
+export const demoCostLabels = {
+  base_fuel_cost_vnd: 'Nhiên liệu cơ bản',
+  load_fuel_surcharge_vnd: 'Nhiên liệu tăng thêm theo tải',
+  vehicle_fixed_cost_vnd: 'Chi phí cố định của xe',
+  driver_fixed_salary_allocation_vnd: 'Lương cố định phân bổ theo chuyến',
+  driver_trip_pay_vnd: 'Tiền công theo chuyến và quãng đường',
+  toll_cost_vnd: 'Phí đường bộ',
+  overnight_allowance_vnd: 'Phụ cấp nghỉ đêm',
+  cargo_holding_cost_vnd: 'Chi phí giữ hàng trên xe',
+  late_delivery_penalty_vnd: 'Phạt giao trễ tính vào chi phí',
+  weight_balance_penalty_vnd: 'Điểm phạt mất cân bằng tải quy đổi',
+};
+
+type DemoCost = Partial<Record<keyof typeof demoCostLabels, number>>;
+type DemoObjective = { driver_idle_salary_allocation_vnd: number; operational_late_penalty_vnd: number; selection_score_vnd: number };
+
+function parseDemoCost(value: unknown): DemoCost | undefined {
+  if (!isRecord(value)) return undefined;
+  const entries = Object.keys(demoCostLabels).map(key => [key, value[key]]);
+  return entries.every(([, amount]) => seconds(amount)) ? Object.fromEntries(entries) : undefined;
+}
+
+function parseDemoObjective(value: unknown): DemoObjective | undefined {
+  if (!isRecord(value)) return undefined;
+  const { driver_idle_salary_allocation_vnd, operational_late_penalty_vnd, selection_score_vnd } = value;
+  if (!seconds(driver_idle_salary_allocation_vnd) || !seconds(operational_late_penalty_vnd) || !seconds(selection_score_vnd)) return undefined;
+  return { driver_idle_salary_allocation_vnd, operational_late_penalty_vnd, selection_score_vnd };
+}
+
 export interface ScheduleDemoJob {
   id: string;
   status: typeof JOB_STATUSES[number];
-  candidates: { number: number; trip_count: number; driver_count: number; orders_day_one: number; cost_vnd: number }[];
+  candidates: { number: number; trip_count: number; driver_count: number; orders_day_one: number; cost_vnd: number;
+    scheduled_order_count?: number; cost_breakdown?: DemoCost; planning_objective?: DemoObjective }[];
+}
+
+export function parseScheduleDemoReplanJob(value: unknown) {
+  if (!isRecord(value) || !nonempty(value.id)) throw new Error('Lượt tối ưu lại không hợp lệ.');
+  if (value.status === 'RUNNING') return { id: value.id, status: 'RUNNING' as const };
+  if (value.status === 'SUCCEEDED') return { id: value.id, status: 'SUCCEEDED' as const, result: parseScheduleDemo(value.result) };
+  throw new Error('Trạng thái tối ưu lại không hợp lệ.');
 }
 
 export function parseScheduleDemoInput(value: unknown): ScheduleDemoInput {
@@ -87,7 +129,9 @@ export function parseScheduleDemoJob(value: unknown): ScheduleDemoJob {
     if (!isRecord(item) || !seconds(item.number) || !seconds(item.trip_count) || !seconds(item.driver_count) ||
         !seconds(item.orders_day_one) || !seconds(item.cost_vnd)) throw new Error('Phương án demo không hợp lệ.');
     return { number: item.number, trip_count: item.trip_count, driver_count: item.driver_count,
-      orders_day_one: item.orders_day_one, cost_vnd: item.cost_vnd };
+      orders_day_one: item.orders_day_one, cost_vnd: item.cost_vnd,
+      scheduled_order_count: seconds(item.scheduled_order_count) ? item.scheduled_order_count : undefined,
+      cost_breakdown: parseDemoCost(item.cost_breakdown), planning_objective: parseDemoObjective(item.planning_objective) };
   });
   if (!status || (status === 'SUCCEEDED' && !candidates.length)) throw new Error('Lượt tối ưu không hợp lệ.');
   return { id: value.id, status, candidates };
@@ -100,7 +144,7 @@ const isOrder = (item: unknown): item is ScheduleDemoOrder =>
   typeof item.is_new === 'boolean';
 
 export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
-  if (!isRecord(value) || !seconds(value.day) || value.day < 1 || value.day > 5 ||
+  if (!isRecord(value) || !seconds(value.day) || value.day < 1 || value.day > 7 ||
       !nonempty(value.snapshot_id) ||
       !nonempty(value.dataset_name) || !seconds(value.package_count) ||
       !seconds(value.replan_candidate_count) || !Array.isArray(value.drivers) ||
@@ -117,6 +161,12 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
   const orderIds = new Set(orders.map(item => item.id));
   if (drivers.length !== driverIds.size || orders.length !== orderIds.size || catalog.length !== new Set(catalog.map(item => item.id)).size ||
       !value.completed_order_ids.every(id => orderIds.has(id))) throw new Error('Danh sách đơn hoặc tài xế mẫu bị trùng.');
+  const pending: unknown = value.pending_order_ids;
+  const completedIds = new Set(value.completed_order_ids);
+  if (value.daily_dispatch === true && (!Array.isArray(pending) || new Set(pending).size !== pending.length ||
+      !pending.every(id => typeof id === 'string' && orderIds.has(id) && !completedIds.has(id)))) {
+    throw new Error('Danh sách đơn chờ phân của demo không hợp lệ.');
+  }
 
   const orderMap = new Map(orders.map(item => [item.id, item]));
 
@@ -172,5 +222,8 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
     dataset_name: value.dataset_name, package_count: value.package_count,
     replan_candidate_count: value.replan_candidate_count, drivers, orders, catalog,
     plan: { shifts: normalizedShifts },
-    completed_order_ids: value.completed_order_ids };
+    completed_order_ids: value.completed_order_ids,
+    ...(value.daily_dispatch === true ? { daily_dispatch: true,
+      pending_order_ids: orders.filter(order => Array.isArray(pending) && pending.includes(order.id)).map(order => order.id),
+      dispatch_status: DISPATCH_STATUSES.find(status => status === value.dispatch_status) } : {}) };
 }

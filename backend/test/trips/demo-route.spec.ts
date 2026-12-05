@@ -1,7 +1,42 @@
 import axios from 'axios';
+import { COMPANY_SETTING_DEFAULTS } from '../../src/settings/settings.types';
 import { TripsService } from '../../src/trips/trips.service';
 
 jest.mock('axios');
+
+describe('TripsService driver schedule demo settings', () => {
+  afterEach(() => jest.clearAllMocks());
+
+  it.each([[0, null], [180, 120]])('uses company optimization settings for all demo days (budget %s)', async (budget, expected) => {
+    const resolveEffectiveSettings = jest.fn().mockResolvedValue({
+      optimization: {
+        ...COMPANY_SETTING_DEFAULTS.optimization,
+        defaultSearchBudgetSeconds: budget,
+        maxTimeSeconds: 120,
+        hybridSeedCount: 3,
+        earlyStopPatience: 7,
+      },
+    });
+    const service = new TripsService(
+      {} as never, {} as never, {} as never, {} as never, { resolveEffectiveSettings } as never,
+    );
+    (axios.get as jest.Mock).mockResolvedValue({ data: { order_count: 267, search_budget_sec: 132 } });
+    (axios.post as jest.Mock).mockResolvedValue({ data: {} });
+    const solverSettings = { search_time_seconds: expected, max_time_seconds: 120, hybrid_seed_count: 3, early_stop_patience: 7 };
+
+    await expect(service.requestDriverScheduleDemo()).resolves.toEqual({ order_count: 267, search_budget_sec: expected ?? 0 });
+    await service.requestDriverScheduleDemo('/jobs', { owner_id: 'user' });
+    expect(axios.post).toHaveBeenLastCalledWith(expect.stringContaining('/driver-schedule/jobs'),
+      { owner_id: 'user', solver_settings: solverSettings }, { timeout: 90_000 });
+    for (const day of [2, 3, 4, 5]) {
+      await service.requestDriverScheduleDemo('/replan/jobs', { owner_id: 'user', day });
+      expect(axios.post).toHaveBeenLastCalledWith(expect.stringContaining('/driver-schedule/replan/jobs'),
+        { owner_id: 'user', day, solver_settings: solverSettings }, { timeout: 25_000 });
+    }
+    expect(resolveEffectiveSettings).toHaveBeenCalledTimes(6);
+    expect(resolveEffectiveSettings.mock.calls.every(([branchId]) => branchId === null)).toBe(true);
+  });
+});
 
 describe('TripsService.runDemoOptimization road geometry', () => {
   const originalToken = process.env.MAPBOX_ACCESS_TOKEN;

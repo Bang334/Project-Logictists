@@ -1,7 +1,7 @@
 import { OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../types/orders';
 import axios, { CanceledError, InternalAxiosRequestConfig } from 'axios';
 import { AccountQuery, CreateAccount, parseAccount, parseAccountList } from '../types/accounts';
-import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, type ScheduleDemoStep } from '../types/scheduleDemo';
+import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, parseScheduleDemoReplanJob, type ScheduleDemoStep } from '../types/scheduleDemo';
 import {
   EffectiveSettings,
   ResetBranchOverridesPayload,
@@ -236,8 +236,18 @@ export const tripsApi = {
     parseScheduleDemoJob((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/cancel`)).data),
   applyDriverScheduleDemo: async (jobId: string, candidateNumber: number) =>
     parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/apply`, { candidateNumber })).data),
-  replanDriverScheduleDemo: async (step: ScheduleDemoStep) =>
-    parseScheduleDemo((await apiClient.post<unknown>('/trips/demo/driver-schedule/replan', step)).data),
+  replanDriverScheduleDemo: async (step: ScheduleDemoStep, signal?: AbortSignal) => {
+    const path = '/trips/demo/driver-schedule/replan/jobs';
+    const session = abort.signal;
+    let job = parseScheduleDemoReplanJob((await apiClient.post<unknown>(path, step, { timeout: 30_000 })).data);
+    while (job.status === 'RUNNING') {
+      await new Promise(resolve => window.setTimeout(resolve, 1500));
+      if (signal?.aborted || session.aborted) throw new CanceledError();
+      job = parseScheduleDemoReplanJob((await apiClient.get<unknown>(`${path}/${encodeURIComponent(job.id)}`, { timeout: 30_000 })).data);
+    }
+    if (signal?.aborted || session.aborted) throw new CanceledError();
+    return job.result;
+  },
   applyDriverScheduleDemoDay: async (snapshotId: string) =>
     parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/snapshots/${snapshotId}/apply`)).data),
 };

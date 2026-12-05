@@ -5407,14 +5407,36 @@ export class TripsService {
 
   async requestDriverScheduleDemo(path = '', body?: Record<string, unknown>, params?: Record<string, string>) {
     const url = `${this.optimizerUrl}/demo/driver-schedule${path}`;
+    // The schedule demo has no branch selector and plans across branches on day one.
+    const optimization = path === '' || path === '/jobs' || path === '/replan' || path === '/replan/jobs'
+      ? (await this.settingsService?.resolveEffectiveSettings(null))?.optimization ?? COMPANY_SETTING_DEFAULTS.optimization
+      : undefined;
+    const solverSettings = optimization && {
+      search_time_seconds: optimization.defaultSearchBudgetSeconds === 0
+        ? null
+        : Math.min(optimization.defaultSearchBudgetSeconds, optimization.maxTimeSeconds),
+      max_time_seconds: optimization.maxTimeSeconds,
+      hybrid_seed_count: optimization.hybridSeedCount,
+      early_stop_patience: optimization.earlyStopPatience,
+    };
+    let timeout = 90_000;
+    if (path === '/replan/jobs') timeout = 25_000;
+    if (path === '/replan' && solverSettings) timeout = (solverSettings.max_time_seconds + 90) * 1000;
     try {
-      const response = body ? await axios.post(url, body, { timeout: 90_000 })
-        : await axios.get(url, { params, timeout: 25_000 });
-      return response.data;
+      if (body) {
+        const { data } = await axios.post(url, solverSettings ? { ...body, solver_settings: solverSettings } : body, { timeout });
+        return data;
+      }
+      const { data } = await axios.get(url, { params, timeout: 25_000 });
+      return optimization ? { ...data, search_budget_sec: solverSettings?.search_time_seconds ?? 0 } : data;
     } catch (error) {
       if (axios.isAxiosError(error)) {
         const status = error.response?.status;
-        if (status === 404) throw new NotFoundException('Lượt tối ưu demo không còn. Bạn có thể bắt đầu lại.');
+        if (status === 404) {
+          throw new NotFoundException(path.startsWith('/replan/jobs/')
+            ? 'Lượt tối ưu lại không còn. Hãy bấm tối ưu ngày này để thử lại.'
+            : 'Lượt tối ưu demo không còn. Bạn có thể bắt đầu lại.');
+        }
         if (status === 409) {
           const detail: unknown = error.response?.data?.detail;
           throw new ConflictException(typeof detail === 'string' ? detail : 'Chưa tìm được lịch giao đủ cho bộ đơn mẫu này.');

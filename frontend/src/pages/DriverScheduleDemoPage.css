@@ -57,6 +57,13 @@
 .demo-initial-candidates { width: min(100%, 640px); display: grid; gap: 8px; padding: 0; list-style: none; text-align: left; }
 .demo-initial-candidates li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--demo-line); padding: 12px; border-radius: 10px; }
 .demo-initial-candidates small { display: block; margin-top: 3px; }
+.demo-candidate-cost { flex-basis: 100%; }
+.demo-candidate-cost summary { color: #155889; cursor: pointer; width: fit-content; font-weight: 600; }
+.demo-candidate-cost dl { display: grid; margin: 8px 0 0; padding: 8px; gap: 6px; background: #f5f9fc; border-radius: 6px; }
+.demo-candidate-cost dl div { display: flex; justify-content: space-between; gap: 8px; }
+.demo-candidate-cost dd { margin: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.demo-candidate-cost__total { border-top: 1px solid var(--demo-line); padding-top: 6px; font-weight: 700; }
+.demo-candidate-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .driver-demo__checkpoint > button { margin-top: 10px; }
 
 .driver-demo__stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }

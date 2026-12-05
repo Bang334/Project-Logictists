@@ -942,7 +942,8 @@ def _rolling_plan(
 ) -> Optional[FleetOptimizationResponse]:
     if not plan.routes or plan.status not in ("SUCCESS", "PARTIAL"):
         return None
-    if any(route.service_day_index != 0 for route in plan.routes):
+    departure_day = min((vehicle.service_day_index for vehicle in request.vehicles), default=0)
+    if any(route.service_day_index != departure_day for route in plan.routes):
         return None
     served = {stop.allocation_id or stop.order_id
               for route in plan.routes for stop in route.stops if stop.stop_type == "DELIVERY"}

@@ -135,16 +135,21 @@ class SpatialValidator:
         self,
         target_item: PlacedItem,
         other_items: List[PlacedItem],
+        *,
+        has_time: Optional[Callable[[], bool]] = None,
     ) -> Tuple[bool, Optional[str]]:
         """Check whether a package can translate through free floor space to the rear door.
 
         The package keeps its current orientation, but its path may contain both
         longitudinal and lateral segments. Other packages remain fixed.
+        An interrupted search returns an unverified path without a blocker ID.
         """
         obstacles = [
             item for item in other_items if item.item_id != target_item.item_id
         ]
-        path = self._find_translation_path_to_door(target_item, obstacles)
+        path = self._find_translation_path_to_door(target_item, obstacles, has_time=has_time)
+        if has_time is not None and not has_time():
+            return False, None
         if path is not None:
             return True, None
 
@@ -157,8 +162,12 @@ class SpatialValidator:
         self,
         target_item: PlacedItem,
         obstacles: List[PlacedItem],
+        *,
+        has_time: Optional[Callable[[], bool]] = None,
     ) -> Optional[List[Tuple[float, float]]]:
         """Find an axis-aligned translation path in package configuration space."""
+        if has_time is not None and not has_time():
+            return None
         max_x = self.floor_length - target_item.length_cm
         max_y = self.floor_width - target_item.width_cm
         start = (
@@ -241,6 +250,8 @@ class SpatialValidator:
         }
         goal: Optional[Tuple[int, int]] = None
         while frontier:
+            if has_time is not None and not has_time():
+                return None
             node = frontier.popleft()
             if node[0] == len(x_values) - 1:
                 goal = node

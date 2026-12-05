@@ -432,6 +432,15 @@ def test_package_can_turn_into_a_clear_side_aisle_before_reaching_rear_door() ->
 
     assert path_clear is True
     assert blocker_id is None
+
+    checks = 0
+
+    def has_time_for_first_node_only() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks <= 2
+
+    assert validator.is_path_to_door_clear(target, [direct_blocker], has_time=has_time_for_first_node_only) == (False, None)
     access_paths = validator._build_package_access_paths(
         {target.item_id: target, direct_blocker.item_id: direct_blocker}
     )

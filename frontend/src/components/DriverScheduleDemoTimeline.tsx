@@ -13,6 +13,7 @@ import {
 import type { ScheduleDemoOrder, ScheduleDemoPlan, ScheduleDemoShift, ScheduleDemoStop } from '../types/scheduleDemo';
 import './DriverScheduleDemoTimeline.css';
 
+const unchangedOrderIds = new Set<string>();
 const DAY = 86_400;
 const HOUR = 3_600;
 const PAGE_STEP = 12;
@@ -33,7 +34,6 @@ export interface DriverScheduleDemoTimelineProps {
   focusDay: number;
   closedThrough: number;
   emphasizedOrderIds: Set<string>;
-  changedDriverIds: Set<string>;
 }
 
 interface NormalizedStop extends ScheduleDemoStop {
@@ -126,11 +126,26 @@ function getShiftStops(shift: ScheduleDemoShift, orders: Map<string, ScheduleDem
     }));
 }
 
-function shiftSignature(shift: ScheduleDemoShift): string {
-  const stopsKey = (shift.stops && shift.stops.length > 0
-    ? shift.stops.map(s => `${s.stop_type}:${s.order_id}:${s.at_sec}:${s.finished_sec}:${s.package_count}`)
-    : shift.deliveries.map(d => `DELIVERY:${d.order_id}:${d.at_sec}:${d.finished_sec}:${d.package_count}`)).join('|');
-  return `${shift.start_sec}-${shift.end_sec}-${stopsKey}`;
+function shiftSignature(shift: ScheduleDemoShift, orders: Map<string, ScheduleDemoOrder>, start: number, end: number): string {
+  const stops = getShiftStops(shift, orders).filter(stop => stop.at_sec < end && stop.finished_sec >= start);
+  return JSON.stringify([Math.max(shift.start_sec, start), Math.min(shift.end_sec, end), stops]);
+}
+
+function comparisonRanges(primary: ScheduleDemoShift[], secondary: ScheduleDemoShift[], orders: Map<string, ScheduleDemoOrder>,
+                          standaloneTrips: ReadonlySet<ScheduleDemoShift>, lastDay: number, checkpointSec: number | null) {
+  const ranges: { startDay: number; endDay: number; kind: 'past' | 'same' | 'changed' }[] = [];
+  const revisedTrips = secondary.filter(shift => !standaloneTrips.has(shift));
+  for (let day = 1; day <= lastDay; day++) {
+    const start = (day - 1) * DAY;
+    const end = day * DAY;
+    const signature = (shifts: ScheduleDemoShift[]) => shifts.filter(shift => shift.start_sec < end && shift.end_sec > start)
+      .map(shift => shiftSignature(shift, orders, start, end)).sort().join('\n');
+    const kind = checkpointSec !== null && end <= checkpointSec ? 'past' : signature(primary) === signature(revisedTrips) ? 'same' : 'changed';
+    const previous = ranges[ranges.length - 1];
+    if (previous?.kind === kind) previous.endDay = day;
+    else ranges.push({ startDay: day, endDay: day, kind });
+  }
+  return ranges;
 }
 
 function isDriverMultiDay(shifts: ScheduleDemoShift[]): boolean {
@@ -153,7 +168,7 @@ function buildDayBreakdown(shift: ScheduleDemoShift, stops: NormalizedStop[]): D
   for (let day = startDay; day <= endDay; day++) {
     const dayStart = (day - 1) * DAY;
     const dayEnd = day * DAY;
-    const stopsOnDay = stops.filter(stop => stop.at_sec >= dayStart && stop.at_sec < dayEnd);
+    const stopsOnDay = stops.filter(stop => stop.finished_sec >= dayStart && stop.at_sec < dayEnd);
     let transitNote: string | null = null;
     if (stopsOnDay.length === 0) {
       const prevStop = [...stops].reverse().find(stop => stop.at_sec < dayStart);
@@ -282,6 +297,7 @@ function ShiftHoverContent({
 function TimelineTrack({
   shifts,
   peerShifts,
+  standaloneTrips,
   orders,
   axisStart,
   axisEnd,
@@ -296,6 +312,7 @@ function TimelineTrack({
 }: {
   shifts: ScheduleDemoShift[];
   peerShifts?: ScheduleDemoShift[];
+  standaloneTrips: ReadonlySet<ScheduleDemoShift>;
   orders: Map<string, ScheduleDemoOrder>;
   axisStart: number;
   axisEnd: number;
@@ -310,8 +327,9 @@ function TimelineTrack({
 }) {
   const totalSpan = Math.max(1, axisEnd - axisStart);
   const peerSignatures = useMemo(
-    () => new Set((peerShifts ?? []).map(shiftSignature)),
-    [peerShifts],
+    () => new Set((peerShifts ?? []).filter(shift => shift.start_sec < axisEnd && shift.end_sec > axisStart)
+      .map(shift => shiftSignature(shift, orders, axisStart, axisEnd))),
+    [peerShifts, orders, axisStart, axisEnd],
   );
   const visibleShifts = shifts.filter(shift => shift.end_sec > axisStart && shift.start_sec < axisEnd);
 
@@ -332,12 +350,14 @@ function TimelineTrack({
         const clippedStart = Math.max(axisStart, shift.start_sec);
         const clippedEnd = Math.min(axisEnd, shift.end_sec);
         const leftPct = ((clippedStart - axisStart) / totalSpan) * 100;
-        const widthPct = Math.max(1.2, ((clippedEnd - clippedStart) / totalSpan) * 100);
+        const widthPct = Math.min(100 - leftPct, Math.max(1.2, ((clippedEnd - clippedStart) / totalSpan) * 100));
         const clippedLeft = shift.start_sec < axisStart;
         const clippedRight = shift.end_sec > axisEnd;
 
         const stops = getShiftStops(shift, orders);
-        const sig = shiftSignature(shift);
+        const standalone = standaloneTrips.has(shift);
+        const tripLabel = standalone ? 'Chuyến mới' : versionLabel;
+        const sig = shiftSignature(shift, orders, axisStart, axisEnd);
         const hasPeer = peerShifts !== undefined;
         const matchesPeer = hasPeer && peerSignatures.has(sig);
         const hasChangedStop = stops.some(stop => emphasizedOrderIds.has(stop.order_id));
@@ -350,7 +370,10 @@ function TimelineTrack({
 
         let barState: 'default' | 'locked' | 'changed' | 'removed' | 'carryover' = 'default';
         let diffBadge: string | undefined;
-        if (variant === 'past') {
+        if (standalone) {
+          barState = 'changed';
+          diffBadge = 'Chuyến mới';
+        } else if (variant === 'past') {
           barState = isCarryover ? 'carryover' : 'locked';
           diffBadge = isCarryover ? 'Đã chốt phần trước mốc · đang chuyển tiếp' : 'Đã chốt';
         } else if (hasPeer) {
@@ -382,7 +405,7 @@ function TimelineTrack({
           barState = 'carryover';
         }
 
-        const visibleStops = stops.filter(stop => stop.finished_sec >= clippedStart && stop.at_sec <= clippedEnd);
+        const visibleStops = stops.filter(stop => stop.finished_sec >= clippedStart && stop.at_sec < clippedEnd);
         const pickups = visibleStops.filter(stop => stop.stop_type === 'PICKUP').length;
         const deliveries = visibleStops.filter(stop => stop.stop_type === 'DELIVERY').length;
         const barLabel = `${formatDayRange(shift.start_sec, shift.end_sec)} · ${pickups > 0 ? `${pickups} lấy, ` : ''}${deliveries} giao`;
@@ -400,9 +423,9 @@ function TimelineTrack({
             ].filter(Boolean).join(' ')}
             style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
             onClick={onSelectDriver}
-            onMouseEnter={event => onHoverBar(event, shift, versionLabel, diffBadge)}
+            onMouseEnter={event => onHoverBar(event, shift, tripLabel, diffBadge)}
             onMouseLeave={onLeaveHover}
-            aria-label={`${versionLabel} · ${formatSpanText(shift.start_sec, shift.end_sec)} · ${pickups} lấy, ${deliveries} giao`}
+            aria-label={`${tripLabel} · ${formatSpanText(shift.start_sec, shift.end_sec)} · ${pickups} lấy, ${deliveries} giao`}
           >
             <span className="demo-tl-bar__markers">
               {visibleStops.map((stop, idx) => {
@@ -436,7 +459,7 @@ function TimelineTrack({
                     style={{ left: `${mLeft}%`, width: `${Math.min(100 - mLeft, mWidth)}%` }}
                     onMouseEnter={event => {
                       event.stopPropagation();
-                      onHoverStop(event, stop, shift, versionLabel, stopBadge);
+                      onHoverStop(event, stop, shift, tripLabel, stopBadge);
                     }}
                     onMouseMove={event => {
                       event.stopPropagation();
@@ -592,7 +615,6 @@ export default function DriverScheduleDemoTimeline({
   focusDay,
   closedThrough,
   emphasizedOrderIds,
-  changedDriverIds,
 }: DriverScheduleDemoTimelineProps) {
   const compareMode = Boolean(comparePlan && compareDay);
   const [scope, setScope] = useState<TimelineScope>('ALL_DAYS');
@@ -690,13 +712,6 @@ export default function DriverScheduleDemoTimeline({
       ? ((checkpointSec - axisStart) / totalSpan) * 100
       : null;
 
-  // In compare mode:
-  // - If axis contains both closed past and open future (checkpointPct !== null), show 1 unified past lane on left + 2 split compare lanes on right!
-  // - If zoomed entirely into a closed past day (axisEnd <= checkpointSec), show 1 unified past lane only.
-  // - If zoomed into an open future day (axisStart >= checkpointSec), show 2 split compare lanes across full width.
-  const hasSplitZone = compareMode && checkpointPct !== null;
-  const isEntirelyClosedInZoom = compareMode && checkpointSec !== null && axisEnd <= checkpointSec;
-
   const dayColumns = useMemo(() => {
     if (scope === 'FOCUS_DAY') return [focusDay];
     return Array.from({ length: maxDay }, (_, idx) => idx + 1);
@@ -712,15 +727,24 @@ export default function DriverScheduleDemoTimeline({
     return ticks;
   }, [axisStart, axisEnd, scope]);
 
+  const standaloneTrips = useMemo(() => {
+    const previousTripIds = new Set(primaryPlan.shifts.map(shift => shift.id));
+    const previousOrderIds = new Set(primaryPlan.shifts.flatMap(shift => getShiftStops(shift, orders).map(stop => stop.order_id)));
+    return new Set((comparePlan?.shifts ?? []).filter(shift => {
+      const stops = getShiftStops(shift, orders);
+      // A separate trip is an addition only when it serves orders outside the previous plan.
+      return !previousTripIds.has(shift.id) && stops.length > 0 && stops.every(stop => !previousOrderIds.has(stop.order_id));
+    }));
+  }, [primaryPlan, comparePlan, orders]);
+
   const enrichedDrivers = useMemo(() => {
     return drivers.map(driver => {
       const primary = shiftsByDriverPrimary.get(driver.id) ?? [];
       const secondary = shiftsByDriverCompare.get(driver.id) ?? [];
       const multiDay = isDriverMultiDay(primary) || isDriverMultiDay(secondary);
-      const changed = compareMode && (
-        changedDriverIds.has(driver.id) ||
-        primary.map(shiftSignature).join('||') !== secondary.map(shiftSignature).join('||')
-      );
+      const ranges = compareMode ? comparisonRanges(primary, secondary, orders, standaloneTrips, maxDay, checkpointSec) : [];
+      const changed = ranges.some(range => range.kind === 'changed');
+      const hasStandaloneTrip = secondary.some(shift => standaloneTrips.has(shift));
       const summary = buildDriverSummary(compareMode ? secondary : primary, orders);
       const orderCodes = new Set<string>();
       for (const shift of [...primary, ...secondary]) {
@@ -734,11 +758,13 @@ export default function DriverScheduleDemoTimeline({
         secondary,
         multiDay,
         changed,
+        hasStandaloneTrip,
+        ranges,
         summary,
         orderCodes,
       };
     });
-  }, [drivers, shiftsByDriverPrimary, shiftsByDriverCompare, compareMode, changedDriverIds, orders]);
+  }, [drivers, shiftsByDriverPrimary, shiftsByDriverCompare, compareMode, standaloneTrips, orders, maxDay, checkpointSec]);
 
   const counts = useMemo(() => ({
     all: enrichedDrivers.length,
@@ -781,7 +807,6 @@ export default function DriverScheduleDemoTimeline({
   };
 
   const timelineMinWidth = scope === 'ALL_DAYS' ? Math.max(660, maxDay * 215) : 640;
-  const closedDayCount = compareMode && compareDay ? compareDay - 1 : 0;
 
   return (
     <div className="demo-tl" ref={containerRef}>
@@ -856,7 +881,8 @@ export default function DriverScheduleDemoTimeline({
             <span>so với</span>
             <span className="demo-tl-lane-chip is-after">{compareLabel}</span>
             <small>
-              · Phần ngày đã chốt (bên trái mốc chốt) hiển thị 1 thanh cố định; chỉ phần từ Ngày {compareDay} trở đi mới tách 2 phần Trước / Sau để so sánh.
+              · {counts.changed ? `${counts.changed} tài xế đổi lịch cũ` : 'Lịch cũ giữ nguyên'}
+              {standaloneTrips.size > 0 && ` · ${standaloneTrips.size} chuyến mới chạy riêng`}
             </small>
           </div>
         </div>
@@ -876,7 +902,7 @@ export default function DriverScheduleDemoTimeline({
           image={Empty.PRESENTED_IMAGE_SIMPLE}
           description={
             compareMode && effectiveFilter === 'CHANGED'
-              ? 'Hai phiên bản có cùng lịch giao — chọn "Tất cả" hoặc "Nhiều ngày" để đối chiếu toàn bộ.'
+              ? 'Lịch đã tính trước giữ nguyên. Chọn “Tất cả” để xem cả các chuyến mới.'
               : 'Không có tài xế phù hợp bộ lọc'
           }
         />
@@ -887,7 +913,7 @@ export default function DriverScheduleDemoTimeline({
               <div className="demo-tl-header">
                 <div className="demo-tl-name-cell demo-tl-header__name">
                   <span>Tài xế</span>
-                  <small>{compareMode ? `Đã chốt 1 thanh · Từ N${compareDay} tách 2 phần` : 'Sơ đồ lịch'}</small>
+                  <small>{compareMode ? 'Tách dòng khi lịch thay đổi' : 'Sơ đồ lịch'}</small>
                 </div>
                 <div className="demo-tl-axis">
                   <div className="demo-tl-axis__days">
@@ -941,6 +967,11 @@ export default function DriverScheduleDemoTimeline({
               <div className="demo-tl-body">
                 {filteredDrivers.slice(0, limit).map(driver => {
                   const isExpanded = expandedDriverIds.has(driver.id);
+                  const firstVisibleDay = dayNumber(axisStart);
+                  const lastVisibleDay = dayNumber(axisEnd - 1);
+                  const visibleRanges = compareMode
+                    ? driver.ranges.filter(range => range.startDay <= lastVisibleDay && range.endDay >= firstVisibleDay)
+                    : [{ startDay: firstVisibleDay, endDay: lastVisibleDay, kind: 'single' as const }];
                   const initials = driver.name.split(' ').slice(-1)[0]?.slice(0, 1) ?? '?';
                   return (
                     <div
@@ -963,15 +994,16 @@ export default function DriverScheduleDemoTimeline({
                               <strong>{driver.name}</strong>
                               <small>
                                 {driver.summary.spanLabel} · {driver.summary.orderCount} đơn
-                                {driver.summary.drivingSec > 0 ? ` · ${formatDuration(driver.summary.drivingSec)} lái` : ''}
+                                {driver.summary.drivingSec > 0 ? ` · ${formatDuration(driver.summary.drivingSec)} lái toàn lịch` : ''}
                               </small>
                               <span className="demo-tl-driver-tags">
                                 {driver.multiDay && <span className="demo-tl-mini-tag is-multi">Nhiều ngày</span>}
                                 {compareMode && (
                                   driver.changed
                                     ? <span className="demo-tl-mini-tag is-diff">Có thay đổi</span>
-                                    : <span className="demo-tl-mini-tag is-same">Giữ nguyên</span>
+                                    : driver.primary.length > 0 && <span className="demo-tl-mini-tag is-same">Giữ nguyên</span>
                                 )}
+                                {driver.hasStandaloneTrip && <span className="demo-tl-mini-tag is-new-trip">Chuyến mới</span>}
                               </span>
                             </span>
                           </button>
@@ -1011,129 +1043,53 @@ export default function DriverScheduleDemoTimeline({
                             )}
                           </div>
 
-                          {hasSplitZone && checkpointSec !== null ? (
-                            <div className="demo-tl-split-layout">
-                              <div className="demo-tl-past-zone" style={{ width: `${checkpointPct}%` }}>
-                                <span className="demo-tl-lane-label is-past">Đã chốt</span>
-                                <TimelineTrack
-                                  shifts={driver.primary}
-                                  orders={orders}
-                                  axisStart={axisStart}
-                                  axisEnd={checkpointSec}
-                                  checkpointSec={checkpointSec}
-                                  variant="past"
-                                  versionLabel={`Đã chốt (N1${closedDayCount > 1 ? `–N${closedDayCount}` : ''})`}
-                                  emphasizedOrderIds={emphasizedOrderIds}
-                                  onSelectDriver={() => toggleExpand(driver.id)}
-                                  onHoverBar={handleHoverBar}
-                                  onHoverStop={handleHoverStop}
-                                  onLeaveHover={clearHover}
-                                />
-                              </div>
-                              <div className="demo-tl-future-zone" style={{ width: `${100 - checkpointPct}%` }}>
-                                <div className="demo-tl-lane-row is-before">
-                                  <span className="demo-tl-lane-label is-before" title={primaryLabel}>
-                                    N{primaryDay} · Trước
-                                  </span>
-                                  <TimelineTrack
-                                    shifts={driver.primary}
-                                    peerShifts={driver.secondary}
-                                    orders={orders}
-                                    axisStart={checkpointSec}
-                                    axisEnd={axisEnd}
-                                    checkpointSec={checkpointSec}
-                                    variant="before"
-                                    versionLabel={primaryLabel}
-                                    emphasizedOrderIds={emphasizedOrderIds}
-                                    onSelectDriver={() => toggleExpand(driver.id)}
-                                    onHoverBar={handleHoverBar}
-                                    onHoverStop={handleHoverStop}
-                                    onLeaveHover={clearHover}
-                                  />
+                          <div className="demo-tl-split-layout">
+                            {visibleRanges.map(({ startDay, endDay, kind }) => {
+                              const start = Math.max(axisStart, (startDay - 1) * DAY);
+                              const end = Math.min(axisEnd, endDay * DAY);
+                              const lanes = kind === 'changed' ? (['before', 'after'] as const)
+                                : ([kind === 'past' ? 'past' : 'single'] as const);
+                              return (
+                                <div key={startDay} className={`demo-tl-range is-${kind}`}
+                                  data-start-day={startDay} data-end-day={endDay}
+                                  style={{ width: `${((end - start) / totalSpan) * 100}%` }}>
+                                  {lanes.map(variant => {
+                                    const after = variant === 'after';
+                                    const label = kind === 'past' ? 'Đã chốt'
+                                      : kind === 'same' ? 'Giữ nguyên'
+                                        : kind === 'single' ? primaryLabel
+                                        : after ? compareLabel ?? `Lịch ngày ${compareDay}` : primaryLabel;
+                                    return (
+                                      <div key={variant} className={`demo-tl-lane-row is-${variant}`}>
+                                        {variant !== 'single' && (
+                                          <span className={`demo-tl-lane-label is-${variant}`} title={label}>
+                                            {after ? (isPreview ? `Đề xuất N${compareDay}` : `N${compareDay} · Sau`)
+                                              : variant === 'before' ? `N${primaryDay} · Trước` : label}
+                                          </span>
+                                        )}
+                                        <TimelineTrack
+                                          shifts={after || kind === 'same' ? driver.secondary : driver.primary}
+                                          peerShifts={kind === 'changed' ? (after ? driver.primary : driver.secondary) : undefined}
+                                          standaloneTrips={standaloneTrips}
+                                          orders={orders}
+                                          axisStart={start}
+                                          axisEnd={end}
+                                          checkpointSec={checkpointSec}
+                                          variant={variant}
+                                          versionLabel={label}
+                                          emphasizedOrderIds={emphasizedOrderIds}
+                                          onSelectDriver={() => toggleExpand(driver.id)}
+                                          onHoverBar={handleHoverBar}
+                                          onHoverStop={handleHoverStop}
+                                          onLeaveHover={clearHover}
+                                        />
+                                      </div>
+                                    );
+                                  })}
                                 </div>
-                                <div className="demo-tl-lane-row is-after">
-                                  <span className="demo-tl-lane-label is-after" title={compareLabel}>
-                                    {isPreview ? `Đề xuất N${compareDay}` : `N${compareDay} · Sau`}
-                                  </span>
-                                  <TimelineTrack
-                                    shifts={driver.secondary}
-                                    peerShifts={driver.primary}
-                                    orders={orders}
-                                    axisStart={checkpointSec}
-                                    axisEnd={axisEnd}
-                                    checkpointSec={checkpointSec}
-                                    variant="after"
-                                    versionLabel={compareLabel ?? `Lịch ngày ${compareDay}`}
-                                    emphasizedOrderIds={emphasizedOrderIds}
-                                    onSelectDriver={() => toggleExpand(driver.id)}
-                                    onHoverBar={handleHoverBar}
-                                    onHoverStop={handleHoverStop}
-                                    onLeaveHover={clearHover}
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                          ) : compareMode && !isEntirelyClosedInZoom ? (
-                            <div className="demo-tl-compare-lanes">
-                              <div className="demo-tl-lane-row is-before">
-                                <span className="demo-tl-lane-label is-before" title={primaryLabel}>
-                                  N{primaryDay} · Trước
-                                </span>
-                                <TimelineTrack
-                                  shifts={driver.primary}
-                                  peerShifts={driver.secondary}
-                                  orders={orders}
-                                  axisStart={axisStart}
-                                  axisEnd={axisEnd}
-                                  checkpointSec={checkpointSec}
-                                  variant="before"
-                                  versionLabel={primaryLabel}
-                                  emphasizedOrderIds={emphasizedOrderIds}
-                                  onSelectDriver={() => toggleExpand(driver.id)}
-                                  onHoverBar={handleHoverBar}
-                                  onHoverStop={handleHoverStop}
-                                  onLeaveHover={clearHover}
-                                />
-                              </div>
-                              <div className="demo-tl-lane-row is-after">
-                                <span className="demo-tl-lane-label is-after" title={compareLabel}>
-                                  {isPreview ? `Đề xuất N${compareDay}` : `N${compareDay} · Sau`}
-                                </span>
-                                <TimelineTrack
-                                  shifts={driver.secondary}
-                                  peerShifts={driver.primary}
-                                  orders={orders}
-                                  axisStart={axisStart}
-                                  axisEnd={axisEnd}
-                                  checkpointSec={checkpointSec}
-                                  variant="after"
-                                  versionLabel={compareLabel ?? `Lịch ngày ${compareDay}`}
-                                  emphasizedOrderIds={emphasizedOrderIds}
-                                  onSelectDriver={() => toggleExpand(driver.id)}
-                                  onHoverBar={handleHoverBar}
-                                  onHoverStop={handleHoverStop}
-                                  onLeaveHover={clearHover}
-                                />
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="demo-tl-single-lane">
-                              <TimelineTrack
-                                shifts={driver.primary}
-                                orders={orders}
-                                axisStart={axisStart}
-                                axisEnd={axisEnd}
-                                checkpointSec={checkpointSec}
-                                variant={isEntirelyClosedInZoom ? 'past' : 'single'}
-                                versionLabel={isEntirelyClosedInZoom ? 'Đã chốt' : primaryLabel}
-                                emphasizedOrderIds={emphasizedOrderIds}
-                                onSelectDriver={() => toggleExpand(driver.id)}
-                                onHoverBar={handleHoverBar}
-                                onHoverStop={handleHoverStop}
-                                onLeaveHover={clearHover}
-                              />
-                            </div>
-                          )}
+                              );
+                            })}
+                          </div>
                         </div>
                       </div>
 
@@ -1145,50 +1101,55 @@ export default function DriverScheduleDemoTimeline({
                               <small>
                                 {compareMode
                                   ? driver.changed
-                                    ? `Lịch đã chốt (Ngày 1${closedDayCount > 1 ? `–${closedDayCount}` : ''}) giữ cố định; phần từ Ngày ${compareDay} tách 2 cột đối chiếu.`
-                                    : 'Lịch của tài xế này giữ nguyên giữa hai phiên bản.'
+                                    ? 'Các ngày có thay đổi được đối chiếu trước và sau.'
+                                    : driver.primary.length > 0 ? 'Lịch đã tính trước của tài xế này giữ nguyên.'
+                                      : driver.hasStandaloneTrip ? 'Chuyến bổ sung trong phương án mới.' : 'Chưa có chuyến trong hai phiên bản.'
                                   : 'Đầy đủ các điểm lấy hàng, giao hàng và chặng di chuyển theo từng ngày.'}
                               </small>
                             </div>
                             <Button size="small" onClick={() => toggleExpand(driver.id)}>Thu gọn</Button>
                           </div>
 
-                          {compareMode && closedDayCount > 0 && (
-                            <div className="demo-tl-detail-closed-block">
-                              <DriverItineraryColumn
-                                title={`Lịch sử đã chốt (Ngày 1${closedDayCount > 1 ? `–${closedDayCount}` : ''}) — cố định`}
-                                badgeTone="past"
-                                shifts={driver.primary}
-                                orders={orders}
-                                emphasizedOrderIds={emphasizedOrderIds}
-                                checkpointSec={checkpointSec}
-                                maxDayLimit={closedDayCount}
-                              />
-                            </div>
-                          )}
-
-                          <div className={`demo-tl-detail-grid ${compareMode ? 'has-two' : ''}`}>
+                          {compareMode ? driver.ranges.map(({ startDay, endDay, kind }) => {
+                            const period = startDay === endDay ? `Ngày ${startDay}` : `Ngày ${startDay}–${endDay}`;
+                            return (
+                              <div key={startDay} className={`demo-tl-detail-grid ${kind === 'changed' ? 'has-two' : ''}`}>
+                                <DriverItineraryColumn
+                                  title={`${period} · ${kind === 'past' ? 'Đã chốt' : kind === 'same'
+                                    ? (driver.primary.length > 0 ? 'Giữ nguyên' : driver.hasStandaloneTrip ? 'Chuyến mới' : 'Không có chuyến')
+                                    : primaryLabel}`}
+                                  badgeTone={kind === 'changed' ? 'before' : kind === 'past' ? 'past' : 'primary'}
+                                  shifts={kind === 'same' ? driver.secondary : driver.primary}
+                                  orders={orders}
+                                  emphasizedOrderIds={kind === 'changed' ? emphasizedOrderIds : unchangedOrderIds}
+                                  checkpointSec={checkpointSec}
+                                  minDay={startDay}
+                                  maxDayLimit={endDay}
+                                />
+                                {kind === 'changed' && (
+                                  <DriverItineraryColumn
+                                    title={`${period} · ${compareLabel ?? `Lịch ngày ${compareDay}`}`}
+                                    badgeTone="after"
+                                    shifts={driver.secondary}
+                                    orders={orders}
+                                    emphasizedOrderIds={emphasizedOrderIds}
+                                    checkpointSec={checkpointSec}
+                                    minDay={startDay}
+                                    maxDayLimit={endDay}
+                                  />
+                                )}
+                              </div>
+                            );
+                          }) : (
                             <DriverItineraryColumn
-                              title={compareMode ? `Phần 1 · ${primaryLabel}` : primaryLabel}
-                              badgeTone={compareMode ? 'before' : 'primary'}
+                              title={primaryLabel}
+                              badgeTone="primary"
                               shifts={driver.primary}
                               orders={orders}
                               emphasizedOrderIds={emphasizedOrderIds}
                               checkpointSec={checkpointSec}
-                              minDay={compareMode && compareDay ? compareDay : undefined}
                             />
-                            {compareMode && (
-                              <DriverItineraryColumn
-                                title={`Phần 2 · ${compareLabel ?? `Lịch ngày ${compareDay}`}`}
-                                badgeTone="after"
-                                shifts={driver.secondary}
-                                orders={orders}
-                                emphasizedOrderIds={emphasizedOrderIds}
-                                checkpointSec={checkpointSec}
-                                minDay={compareDay ?? undefined}
-                              />
-                            )}
-                          </div>
+                          )}
                         </div>
                       )}
                     </div>

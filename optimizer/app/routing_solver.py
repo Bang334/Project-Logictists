@@ -800,20 +800,28 @@ class FleetRoutingSolver:
     ) -> Tuple[pywrapcp.RoutingIndexManager, pywrapcp.RoutingModel, pywrapcp.RoutingDimension]:
         vehicle_count = self.vehicle_count
         starts = list(range(vehicle_count))
+        order_node_end = vehicle_count + 2 * len(self.request.orders)
         raw_ends = [
             resolve_vehicle_end_node_index(
                 self.request.vehicles, self.request.orders, v_idx, vehicle
             )
             for v_idx, vehicle in enumerate(self.request.vehicles)
         ]
+        # A route end has no visit index in OR-Tools. If it shares an order's
+        # location, give the end its own routing node and reuse the road matrix.
+        shared_stop_nodes = sorted({end for end in raw_ends if end is not None and vehicle_count <= end < order_node_end})
+        end_aliases = {node: len(self.nodes) + offset for offset, node in enumerate(shared_stop_nodes)}
+        self._end_matrix_nodes = {alias: node for node, alias in end_aliases.items()}
+        matrix_node = self._end_matrix_nodes
+        raw_ends = [end_aliases.get(end, end) if end is not None else None for end in raw_ends]
+        routing_node_count = len(self.nodes) + len(end_aliases)
         if any(end is None for end in raw_ends):
-            dummy_end_node: Optional[int] = len(self.nodes)
+            dummy_end_node: Optional[int] = routing_node_count
             ends = [dummy_end_node if end is None else end for end in raw_ends]
-            routing_node_count = len(self.nodes) + 1
+            routing_node_count += 1
         else:
             dummy_end_node = None
             ends = [int(end) for end in raw_ends if end is not None]
-            routing_node_count = len(self.nodes)
         self._dummy_end_node = dummy_end_node
 
         manager = pywrapcp.RoutingIndexManager(routing_node_count, vehicle_count, starts, ends)
@@ -825,12 +833,12 @@ class FleetRoutingSolver:
         def matrix_dist(from_node: int, to_node: int) -> float:
             if dummy_end_node is not None and (from_node == dummy_end_node or to_node == dummy_end_node):
                 return 0.0
-            return distances[from_node][to_node]
+            return distances[matrix_node.get(from_node, from_node)][matrix_node.get(to_node, to_node)]
 
         def matrix_dur(from_node: int, to_node: int) -> float:
             if dummy_end_node is not None and (from_node == dummy_end_node or to_node == dummy_end_node):
                 return 0.0
-            return durations[from_node][to_node]
+            return durations[matrix_node.get(from_node, from_node)][matrix_node.get(to_node, to_node)]
 
         def distance_callback(from_index: int, to_index: int) -> int:
             return int(round(matrix_dist(
@@ -880,6 +888,8 @@ class FleetRoutingSolver:
                     if rate <= 0
                     else distance * rate * OBJECTIVE_COST_SCALE
                 )
+                from_node = matrix_node.get(from_node, from_node)
+                to_node = matrix_node.get(to_node, to_node)
                 if (
                     toll_matrix is not None
                     and (dummy_end_node is None or (from_node != dummy_end_node and to_node != dummy_end_node))
@@ -921,7 +931,6 @@ class FleetRoutingSolver:
                 vehicle_index,
             )
 
-        order_node_end = vehicle_count + 2 * len(self.request.orders)
         rest_policy = getattr(self.request.policy, "driving_rest_policy", None)
 
         def time_callback(from_index: int, to_index: int) -> int:
@@ -1289,6 +1298,7 @@ class FleetRoutingSolver:
         """Read routes and OR-Tools' own time schedule from the best assignment."""
         drafts: List[RouteDraft] = []
         dummy_end_node = getattr(self, "_dummy_end_node", None)
+        end_matrix_nodes = self._end_matrix_nodes
         distances = materialize_road_matrix(self.request.distance_matrix_meters)
         durations = materialize_road_matrix(self.request.duration_matrix_seconds)
         for vehicle_index in range(self.vehicle_count):
@@ -1311,10 +1321,11 @@ class FleetRoutingSolver:
                 current_cumul = solution.Value(time_dimension.CumulVar(current_index))
                 next_cumul = solution.Value(time_dimension.CumulVar(next_index))
                 is_dummy_end = dummy_end_node is not None and to_node == dummy_end_node
+                road_to_node = end_matrix_nodes.get(to_node, to_node)
                 travel_time_sec = (
                     0
                     if is_dummy_end
-                    else int(round(durations[from_node][to_node]))
+                    else int(round(durations[from_node][road_to_node]))
                 )
                 service_from = (
                     self.nodes[from_node]["service_time_sec"]
@@ -1330,7 +1341,7 @@ class FleetRoutingSolver:
                     )
                 )
                 if not is_dummy_end:
-                    route_distance_meters += distances[from_node][to_node]
+                    route_distance_meters += distances[from_node][road_to_node]
                 index = next_index
                 if routing.IsEnd(next_index):
                     ended_at_dummy = is_dummy_end

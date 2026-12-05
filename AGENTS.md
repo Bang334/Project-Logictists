@@ -112,6 +112,7 @@ Các kiểm tra sau áp dụng khi triển khai nghiệp vụ liên quan; không
 
 ## 8. Optimization Engine
 
+- Với demo lịch tài xế và điều phối cuốn chiếu, tra [quy tắc đã chốt ngày 05/12/2026](docs/KE_HOACH_CHON_DON_DIEU_PHOI_CUON_CHIEU.md#quy-tắc-điều-phối-cuốn-chiếu-đã-chốt-ngày-05122026) trước khi sửa bộ chọn đơn hoặc phần lịch sau điểm khóa.
 - Dùng Python + FastAPI + OR-Tools theo stack; không thay optimizer bằng dữ liệu giả hoặc thuật toán sơ sài rồi gọi là hoàn thành yêu cầu OR-Tools.
 - Chạy solver ở worker có giới hạn tài nguyên/thời gian; không chặn HTTP request dài hoặc event loop nghiệp vụ.
 - Nhận snapshot có version gồm dữ liệu, policy và khóa kế hoạch. Kết quả gắn đúng job/snapshot; hỗ trợ xem trạng thái, timeout và phục hồi phù hợp.

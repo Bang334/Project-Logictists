@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from time import monotonic
-from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .models import (
     CargoItem,
@@ -121,11 +121,16 @@ def _try_unload_stop_items(
 
     failed_orders: Set[Tuple[str, ...]] = set()
 
+    def has_time() -> bool:
+        return deadline is None or monotonic() < deadline
+
+    bounded = has_time if deadline is not None else None
+
     def search(cur: Dict[str, _PlacedNode], remaining: Tuple[str, ...]) -> Optional[List[str]]:
+        if not has_time() or remaining in failed_orders:
+            return None
         if not remaining:
             return []
-        if deadline is not None and (monotonic() >= deadline or remaining in failed_orders):
-            return None
         children_count, _ = _compute_children_and_above(cur)
         candidates = sorted(
             (iid for iid in remaining if children_count.get(iid, 0) == 0),
@@ -133,10 +138,12 @@ def _try_unload_stop_items(
             reverse=True,
         )
         for iid in candidates:
+            if not has_time():
+                return None
             node = cur[iid]
             ignored = {iid, *node.ancestors}
             obstacles = [n.placed for oid, n in cur.items() if oid not in ignored]
-            if not validator.is_path_to_door_clear(node.placed, obstacles)[0]:
+            if not validator.is_path_to_door_clear(node.placed, obstacles, has_time=bounded)[0]:
                 continue
             nxt = dict(cur)
             del nxt[iid]
@@ -150,6 +157,8 @@ def _try_unload_stop_items(
     sequence = search(dict(onboard), tuple(unique_ids))
     if sequence is not None:
         return True, sequence, []
+    if not has_time():
+        return False, [], []
 
     _, _ = _compute_children_and_above(onboard)
     descendants: Dict[str, Set[str]] = {iid: set() for iid in onboard}
@@ -184,6 +193,7 @@ def _is_placement_unload_safe(
     onboard: Mapping[str, _PlacedNode],
     unload_step: Mapping[str, int],
     default_step: int,
+    has_time: Optional[Callable[[], bool]] = None,
 ) -> bool:
     cand_step = unload_step.get(cand_placed.item_id, default_step)
     ignored_cand = set(cand_ancestors)
@@ -192,10 +202,12 @@ def _is_placement_unload_safe(
         for oid, node in onboard.items()
         if oid not in ignored_cand and unload_step.get(oid, default_step) > cand_step
     ]
-    if later_obstacles and not validator.is_path_to_door_clear(cand_placed, later_obstacles)[0]:
+    if later_obstacles and not validator.is_path_to_door_clear(cand_placed, later_obstacles, has_time=has_time)[0]:
         return False
 
     for oid, earlier in onboard.items():
+        if has_time is not None and not has_time():
+            return False
         earlier_step = unload_step.get(oid, default_step)
         if earlier_step < cand_step:
             if oid in ignored_cand:
@@ -206,7 +218,7 @@ def _is_placement_unload_safe(
                 for bid, node in onboard.items()
                 if bid not in earlier_ignored and unload_step.get(bid, default_step) > earlier_step
             ] + [cand_placed]
-            if not validator.is_path_to_door_clear(earlier.placed, blockers)[0]:
+            if not validator.is_path_to_door_clear(earlier.placed, blockers, has_time=has_time)[0]:
                 return False
     return True
 
@@ -220,7 +232,14 @@ def _try_place_unpicked_items(
     unload_step: Mapping[str, int],
     default_step: int,
     max_future_unload: Optional[int],
+    *,
+    deadline: Optional[float] = None,
+    accept_placement: Optional[Callable[[Dict[str, _PlacedNode]], bool]] = None,
 ) -> Optional[Dict[str, _PlacedNode]]:
+    def has_time() -> bool:
+        return deadline is None or monotonic() < deadline
+
+    bounded = has_time if deadline is not None else None
     ordered = sorted(
         items,
         key=lambda it: (
@@ -232,8 +251,10 @@ def _try_place_unpicked_items(
     )
 
     def place_rec(idx: int, cur: Dict[str, _PlacedNode]) -> Optional[Dict[str, _PlacedNode]]:
+        if not has_time():
+            return None
         if idx >= len(ordered):
-            return cur
+            return cur if accept_placement is None or accept_placement(cur) else None
         item = ordered[idx]
         cur_w = sum(n.placed.weight_kg for n in cur.values())
         if cur_w + float(item.weight_kg) > float(vehicle.payload_limit_kg) + _EPS:
@@ -243,6 +264,8 @@ def _try_place_unpicked_items(
         if policy is not None and policy.max_tiers > 1:
             _, above_weight = _compute_children_and_above(cur)
             for base_node in sorted(cur.values(), key=lambda n: (n.tier, n.placed.z, n.placed.item_id)):
+                if not has_time():
+                    return None
                 if not _ancestors_can_support(
                     base_node,
                     item,
@@ -259,6 +282,7 @@ def _try_place_unpicked_items(
                     cur,
                     vehicle,
                     prefer_door=True,
+                    has_time=bounded,
                 ):
                     candidates.append((base_node.placed.item_id, base_node.ancestors, cx, cy, cz, cl, cw))
 
@@ -271,6 +295,7 @@ def _try_place_unpicked_items(
             allow_door_placement=False,
             cargo_kind_by_id={nid: n.item.cargo_kind for nid, n in cur.items()},
             has_remaining_cargo=idx + 1 < len(ordered),
+            has_time=bounded,
         )
         for fx, fy, fl, fw in floor_cands:
             if vehicle.door_width_cm is not None and fw > float(vehicle.door_width_cm) + _EPS:
@@ -278,6 +303,8 @@ def _try_place_unpicked_items(
             candidates.append((None, (), fx, fy, 0.0, fl, fw))
 
         for sup_id, sup_ancs, cx, cy, cz, cl, cw in candidates:
+            if not has_time():
+                return None
             placed_item = PlacedItem(
                 item_id=item.id,
                 order_id=item.order_id,
@@ -295,9 +322,9 @@ def _try_place_unpicked_items(
             )
             ancs = (sup_id, *sup_ancs) if sup_id else ()
             obstacles = [n.placed for oid, n in cur.items() if oid not in {item.id, *ancs}]
-            if not validator.is_path_to_door_clear(placed_item, obstacles)[0]:
+            if not validator.is_path_to_door_clear(placed_item, obstacles, has_time=bounded)[0]:
                 continue
-            if not _is_placement_unload_safe(validator, placed_item, ancs, cur, unload_step, default_step):
+            if not _is_placement_unload_safe(validator, placed_item, ancs, cur, unload_step, default_step, bounded):
                 continue
             nxt = dict(cur)
             nxt[item.id] = _PlacedNode(

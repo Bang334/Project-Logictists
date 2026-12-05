@@ -5,7 +5,7 @@ const DEMO_ORDER_IDS = ['MOI-01', 'MOI-02', 'MOI-03', 'MOI-04'] as const;
 export class ReplanDriverScheduleDemoDto {
   @IsInt()
   @Min(2)
-  @Max(5)
+  @Max(7)
   day!: number;
 
   @IsUUID()
