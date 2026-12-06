@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, Input, Space, Tag, Typography } from 'antd';
 import {
   CarOutlined,
@@ -12,17 +12,16 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import { useAuth } from '../context/AuthContext';
-import { apiErrorMessage } from '../api/client';
+import { apiErrorMessage, authApi } from '../api/client';
+import type { DemoAccount, DemoRole } from '../types/demoAuth';
 import { roleLabel } from '../types/accounts';
 
-const DEMO_ACCOUNTS = [
-  { role: 'ADMIN', username: 'demo_admin', scope: 'Toàn công ty', color: 'blue' },
-  { role: 'BRANCH_DISPATCH_LEAD', username: 'demo_branch_lead', scope: 'Chi nhánh miền Nam', color: 'purple' },
-  { role: 'TRANSPORT_DISPATCHER', username: 'demo_dispatcher', scope: 'Chi nhánh miền Nam', color: 'cyan' },
-  { role: 'WAREHOUSE_OPERATOR', username: 'demo_warehouse', scope: 'Kho demo TP.HCM', color: 'green' },
+const LOGIN_ROLES = [
+  { role: 'ADMIN', username: 'admin', scope: 'Toàn công ty', color: 'blue' },
+  { role: 'BRANCH_DISPATCH_LEAD', username: 'hcm_lead', scope: 'Chi nhánh HCM', color: 'purple' },
+  { role: 'TRANSPORT_DISPATCHER', username: 'hcm_transport', scope: 'Chi nhánh HCM', color: 'cyan' },
+  { role: 'WAREHOUSE_OPERATOR', username: 'hcm_warehouse', scope: 'Kho WH-SGN-01 · HCM', color: 'green' },
 ] as const;
-const DEMO_ORIGIN = 'http://127.0.0.1:5182';
-const DEMO_API_URL = 'http://127.0.0.1:4022';
 
 const FEATURE_HIGHLIGHTS = [
   {
@@ -43,17 +42,33 @@ const FEATURE_HIGHLIGHTS = [
 ];
 
 export default function LoginPage() {
-  const { login, error: sessionError } = useAuth();
+  const { login, loginDemo, error: sessionError } = useAuth();
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
-  const [selectedDemoUser, setSelectedDemoUser] = useState<string>();
+  const [selectedRole, setSelectedRole] = useState<string>();
   const submitting = useRef(false);
-  // Only the isolated local demo receives a fixture password at dev-server startup.
-  const demoPassword = import.meta.env.DEV && window.location.origin === DEMO_ORIGIN &&
-    import.meta.env.VITE_API_URL === DEMO_API_URL ? import.meta.env.VITE_TMS_DEMO_PASSWORD : undefined;
-  const showDemoLink = !demoPassword && ['localhost', '127.0.0.1'].includes(window.location.hostname) &&
-    window.location.port === '5173';
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    authApi.demoAccounts(controller.signal).then(accounts => {
+      if (!controller.signal.aborted) setDemoAccounts(accounts);
+    }).catch(() => {
+      if (!controller.signal.aborted) setError('Không tải được tài khoản demo. Bạn vẫn có thể nhập tài khoản và mật khẩu.');
+    });
+    return () => controller.abort();
+  }, []);
+
+  const quickLogin = async (role: DemoRole) => {
+    if (submitting.current) return;
+    submitting.current = true;
+    setLoading(true);
+    setSelectedRole(role);
+    setError(undefined);
+    try { await loginDemo(role); }
+    catch (e) { setError(apiErrorMessage(e)); }
+    finally { submitting.current = false; setLoading(false); }
+  };
 
   const submit = async (values: { username: string; password: string }) => {
     if (submitting.current) return;
@@ -70,16 +85,11 @@ export default function LoginPage() {
     }
   };
 
-  const handleQuickFill = (username: string, password: string) => {
-    form.setFieldsValue({ username, password });
-    setSelectedDemoUser(username);
+  const selectRole = (account: typeof LOGIN_ROLES[number]) => {
+    form.setFieldsValue({ username: account.username, password: '' });
+    setSelectedRole(account.role);
     setError(undefined);
-  };
-
-  const handleQuickLogin = async (username: string, password: string) => {
-    form.setFieldsValue({ username, password });
-    setSelectedDemoUser(username);
-    await submit({ username, password });
+    form.getFieldInstance(account.username ? 'password' : 'username')?.focus();
   };
 
   return (
@@ -218,7 +228,10 @@ export default function LoginPage() {
             />
           )}
 
-          <Form form={form} layout="vertical" onFinish={submit} disabled={loading}>
+          <Form form={form} layout="vertical" onFinish={submit} disabled={loading}
+            onValuesChange={(changed) => {
+              if ('username' in changed) setSelectedRole(undefined);
+            }}>
             <Form.Item
               name="username"
               label="Tên đăng nhập"
@@ -260,28 +273,38 @@ export default function LoginPage() {
             </Button>
           </Form>
 
-          {showDemoLink && (
-            <div className="login-demo-section">
-              <Button type="link" href={DEMO_ORIGIN} icon={<ThunderboltOutlined />}>
-                Mở trang đăng nhập demo với 4 vai trò
-              </Button>
-            </div>
-          )}
-          {demoPassword && <div className="login-demo-section">
+          <div className="login-demo-section">
             <div className="login-demo-header">
               <Typography.Text strong className="login-demo-title">
                 <ThunderboltOutlined className="login-demo-title-icon" />
-                Tài khoản demo
+                Đăng nhập theo vai trò
               </Typography.Text>
             </div>
+            <Typography.Paragraph type="secondary">
+              {demoAccounts.length > 0
+                ? 'Chế độ demo: nhấn vào tài khoản để đăng nhập ngay, không cần nhập mật khẩu.'
+                : 'Chọn vai trò để điền tài khoản, rồi nhập mật khẩu ở trên.'}
+            </Typography.Paragraph>
 
             <div className="login-demo-list">
-              {DEMO_ACCOUNTS.map((acc) => {
-                const isSelected = selectedDemoUser === acc.username;
+              {LOGIN_ROLES.map((acc) => {
+                const isSelected = selectedRole === acc.role;
+                const demo = demoAccounts.find(account => account.role === acc.role);
+                const username = demo?.username || acc.username;
                 return (
                   <div
-                    key={acc.username}
+                    key={acc.role}
                     className={`login-demo-item${isSelected ? ' login-demo-item--active' : ''}`}
+                    role={demo ? 'button' : undefined}
+                    tabIndex={demo && !loading ? 0 : undefined}
+                    aria-label={demo ? `Tài khoản demo ${roleLabel(acc.role)}` : undefined}
+                    aria-disabled={demo ? loading : undefined}
+                    onClick={() => { if (demo && !loading) void quickLogin(demo.role); }}
+                    onKeyDown={event => {
+                      if (event.target === event.currentTarget && demo && !loading && ['Enter', ' '].includes(event.key)) {
+                        event.preventDefault(); void quickLogin(demo.role);
+                      }
+                    }}
                   >
                     <div className="login-demo-info">
                       <div className="login-demo-role-row">
@@ -289,43 +312,35 @@ export default function LoginPage() {
                           {roleLabel(acc.role)}
                         </Tag>
                         <Typography.Text code className="login-demo-username">
-                          {acc.username}
+                          {username || 'Chưa cấu hình tài khoản'}
                         </Typography.Text>
                       </div>
                       <Typography.Text type="secondary" className="login-demo-meta">
-                        {acc.scope}
+                        {acc.scope}{!username && ' · Cần quản trị viên cấp tài khoản'}
                       </Typography.Text>
                     </div>
 
                     <Space size={6}>
                       <Button
                         size="small"
-                        onClick={() => handleQuickFill(acc.username, demoPassword)}
-                        aria-label={`Điền tài khoản ${roleLabel(acc.role)}`}
+                        onClick={event => {
+                          event.stopPropagation();
+                          if (demo) void quickLogin(demo.role); else selectRole(acc);
+                        }}
+                        aria-label={`${demo ? 'Đăng nhập nhanh' : 'Chọn vai trò'} ${roleLabel(acc.role)}`}
+                        aria-pressed={isSelected}
                         disabled={loading}
-                        className="login-demo-btn"
-                      >
-                        Điền
-                      </Button>
-                      <Button
-                        size="small"
-                        type="primary"
-                        ghost
-                        icon={<ThunderboltOutlined />}
-                        aria-label={`Đăng nhập nhanh ${roleLabel(acc.role)}`}
                         loading={loading && isSelected}
-                        disabled={loading}
-                        onClick={() => handleQuickLogin(acc.username, demoPassword)}
                         className="login-demo-btn"
                       >
-                        Đăng nhập nhanh
+                        {demo ? 'Đăng nhập' : isSelected ? 'Đang chọn' : 'Chọn'}
                       </Button>
                     </Space>
                   </div>
                 );
               })}
             </div>
-          </div>}
+          </div>
         </Card>
       </section>
     </main>

@@ -16,7 +16,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Docker Engine is not ready. Open Docker Desktop and try again.' }
 
     if ($Stop) {
-        & docker @taskComposeArgs stop frontend backend optimizer redis
+        & docker @taskComposeArgs stop
         if ($LASTEXITCODE -ne 0) { throw 'Could not stop all services.' }
         Write-Host 'Main services stopped. Containers and data are preserved.' -ForegroundColor Green
         exit 0
@@ -31,9 +31,9 @@ try {
     $taskPreviousParallel = $env:COMPOSE_PARALLEL_LIMIT
     try {
         $env:COMPOSE_PARALLEL_LIMIT = '1'
-        & docker @taskComposeArgs build backend frontend optimizer
+        & docker @taskComposeArgs build
         if ($LASTEXITCODE -ne 0) { throw 'Build failed. See the error above. No migration or seed was run.' }
-        & docker @taskComposeArgs up -d --wait --wait-timeout 180 frontend backend optimizer redis
+        & docker @taskComposeArgs up -d --wait --wait-timeout 180
         if ($LASTEXITCODE -ne 0) { throw 'A service is not ready. Check docker compose logs as described in README.' }
     } finally {
         $env:COMPOSE_PARALLEL_LIMIT = $taskPreviousParallel

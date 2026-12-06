@@ -7,14 +7,15 @@ import { PrismaService } from '../prisma/prisma.service';
 import { authConfig } from './auth.config';
 import { AccessGrant, Principal, activeLoginScope, grantAllows, isWarehouseGrant } from './access';
 import { LoginDto } from './login.dto';
-import { Prisma } from '@prisma/client';
+import { Prisma, User } from '@prisma/client';
+import { DEMO_ACCOUNTS, DemoRole } from './demo-login.dto';
 import { ChangePasswordDto } from './change-password.dto';
 
 @Injectable()
 export class AuthService {
   private readonly settings;
   private readonly dummyHash = bcrypt.hashSync('timing-only-not-an-account', 12);
-  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService, config: ConfigService) {
+  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService, private readonly config: ConfigService) {
     this.settings = authConfig(config);
   }
   async login(dto: LoginDto, ip: string) {
@@ -22,6 +23,31 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { username: dto.username } });
     const valid = await bcrypt.compare(dto.password, user?.password ?? this.dummyHash);
     if (!user || !valid) throw new UnauthorizedException({ code: 'INVALID_CREDENTIALS', message: 'Sai tên đăng nhập hoặc mật khẩu' });
+    return this.createSession(user);
+  }
+  async demoAccounts() {
+    if (this.config.get<string>('TMS_DEMO_LOGIN_ENABLED') !== 'true') return [];
+    const available: Array<{ role: DemoRole; username: string }> = [];
+    for (const role of Object.keys(DEMO_ACCOUNTS) as DemoRole[]) {
+      const user = await this.prisma.user.findUnique({ where: { username: DEMO_ACCOUNTS[role] } });
+      if (user?.active && (await this.loadGrants(user.id)).some(grant => grant.role === role)) {
+        available.push({ role, username: user.username });
+      }
+    }
+    return available;
+  }
+  async loginDemo(role: DemoRole, ip: string) {
+    if (this.config.get<string>('TMS_DEMO_LOGIN_ENABLED') !== 'true') {
+      throw new ForbiddenException({ code: 'DEMO_LOGIN_DISABLED', message: 'Đăng nhập demo đang tắt.' });
+    }
+    if (!Object.prototype.hasOwnProperty.call(DEMO_ACCOUNTS, role)) throw new BadRequestException('Vai trò demo không hợp lệ');
+    const username = DEMO_ACCOUNTS[role];
+    await this.limitLogin(username, ip);
+    const user = await this.prisma.user.findUnique({ where: { username } });
+    if (!user) throw new ForbiddenException('Tài khoản demo chưa được cấu hình.');
+    return this.createSession(user, role);
+  }
+  private async createSession(user: User, requiredRole?: DemoRole) {
     const expiresAt = new Date(Date.now() + this.settings.ttl * 1000);
     const { session, grants } = await this.prisma.$transaction(async tx => {
       const rows = await tx.$queryRaw<Array<{ active: boolean; password: string }>>`SELECT active, password FROM users WHERE id = ${user.id} FOR UPDATE`;
@@ -30,6 +56,7 @@ export class AuthService {
       if (rows[0].password !== user.password) throw new UnauthorizedException({ code: 'INVALID_CREDENTIALS', message: 'Thông tin đăng nhập đã thay đổi. Vui lòng đăng nhập lại' });
       const grants = await this.loadGrants(user.id, tx);
       if (!grants.length) throw new ForbiddenException({ code: 'NO_SCOPE', message: 'Tài khoản chưa được cấp vai trò và phạm vi đang áp dụng' });
+      if (requiredRole && !grants.some(grant => grant.role === requiredRole)) throw new ForbiddenException('Tài khoản không có vai trò demo được yêu cầu.');
       return { grants, session: await tx.authSession.create({ data: { userId: user.id, expiresAt } }) };
     });
     const accessToken = this.jwt.sign({ sub: user.id, sid: session.id }, { expiresIn: this.settings.ttl });

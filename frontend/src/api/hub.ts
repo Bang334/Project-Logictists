@@ -1,5 +1,6 @@
 import { apiClient } from './client';
 import { HubOrderInput, ReceiptInput, parseDoorType, parseHubOrder, parseHubPage, parseHubReadyOrder, parseInbound, parseReceipt, parseServiceRoute, parseWarehouse, parseWarehousePackage, parseWarehouseStop, parseWarehouseVehicle, parseHubRegion, parseHubNetworkBranch } from '../types/hub';
+import { parseHubRelayTracking } from '../types/hub';
 
 const command = (key: string) => ({ headers: { 'Idempotency-Key': key }, timeout: 25000 });
 export interface HubOrderFilters { search?: string; status?: string; reviewStatus?: string; packageStatus?: string; sourceLocationId?: string; destinationLocationId?: string; customerId?: string; sourceBranchId?: string; createdFrom?: string; createdTo?: string }
@@ -12,6 +13,7 @@ export const hubApi = {
   orders: async (page = 1, pageSize = 25, filters: HubOrderFilters = {}) => parseHubPage((await apiClient.get<unknown>('/hub/orders', { params: { ...filters, page, pageSize } })).data, parseHubOrder),
   ready: async (page = 1, pageSize = 25, filters: Omit<HubOrderFilters, 'customerId'> = {}) => parseHubPage((await apiClient.get<unknown>('/hub/orders/ready', { params: { ...filters, page, pageSize } })).data, parseHubReadyOrder),
   order: async (id: string) => parseHubOrder((await apiClient.get<unknown>(`/hub/orders/${id}`)).data),
+  relayTracking: async (id: string) => parseHubRelayTracking((await apiClient.get<unknown>(`/hub/orders/${id}/tracking`)).data),
   createOrder: async (body: HubOrderInput, key: string) => parseHubOrder((await apiClient.post<unknown>('/hub/orders', body, command(key))).data),
   updateOrder: async (id: string, body: HubOrderInput & { version: number }, key: string) => parseHubOrder((await apiClient.patch<unknown>(`/hub/orders/${id}`, body, command(key))).data),
   orderAction: async (id: string, action: 'submit' | 'review' | 'confirm-service' | 'cancel', body: { version: number; decision?: string; note?: string; acceptedProtectionFeeVnd?: number; reason?: string }, key: string) => parseHubOrder((await apiClient.post<unknown>(`/hub/orders/${id}/${action}`, body, command(key))).data),
@@ -32,7 +34,19 @@ export const hubApi = {
   updateReceipt: async (locationId: string, id: string, body: ReceiptInput & { version: number }, key: string) => parseReceipt((await apiClient.patch<unknown>(`/warehouses/${locationId}/receipts/${id}`, body, command(key))).data),
   confirmReceipt: async (locationId: string, id: string, version: number, key: string) => parseReceipt((await apiClient.post<unknown>(`/warehouses/${locationId}/receipts/${id}/confirm`, { version }, command(key))).data),
   cancelReceipt: async (locationId: string, id: string, version: number, reason: string, key: string) => parseReceipt((await apiClient.post<unknown>(`/warehouses/${locationId}/receipts/${id}/cancel`, { version, reason }, command(key))).data),
+  confirmCancellationUnload: async (locationId: string, stopId: string, orderId: string, version: number, key: string) => {
+    await apiClient.post(`/warehouses/${locationId}/stops/${stopId}/orders/${orderId}/cancellation-unload`, { version }, command(key));
+  },
   load: async (locationId: string, stopId: string, expectedTripVersion: number, key: string) => { await apiClient.post<unknown>(`/warehouses/${locationId}/stops/${stopId}/load`, { expectedTripVersion }, command(key)); },
+  milestone: async (locationId: string, tripId: string, stopId: string, action: 'arrive' | 'depart', version: number, key: string) => {
+    await apiClient.post<unknown>(`/warehouses/${locationId}/trips/${tripId}/stops/${stopId}/${action}`, { version }, command(key));
+  },
+  completeTrip: async (tripId: string, version: number, key: string) => {
+    await apiClient.post<unknown>(`/hub/trips/${tripId}/complete`, { version }, command(key));
+  },
+  cancelTrip: async (tripId: string, version: number, reason: string, key: string) => {
+    await apiClient.post<unknown>(`/hub/trips/${tripId}/cancel`, { version, reason }, command(key));
+  },
   checkIn: async (locationId: string, vehicleId: string, expectedUpdatedAt: string, key: string) => { await apiClient.post<unknown>(`/warehouses/${locationId}/vehicles/${vehicleId}/check-in`, { expectedUpdatedAt }, command(key)); },
   door: async (typeId: string, body: { expectedUpdatedAt: string; rearDoorWidthMm: number; rearDoorHeightMm: number }, key: string) => { await apiClient.patch<unknown>(`/hub/vehicle-types/${typeId}/door`, body, command(key)); },
 };

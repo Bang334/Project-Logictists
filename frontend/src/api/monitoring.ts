@@ -27,6 +27,7 @@ const row = object({ ...header, stopCount: num, completedStopCount: num, package
 const page = object({ items: array(row), total: num, page: num, pageSize: num, fetchedAt: str });
 const detail = object({ ...header, fetchedAt: str, routeGeometry: nullable(str),
   executionSource: optional(str),
+  hubRelayLeg: optional(nullable(str)),
   warehouseReceipts: optional(array(object({ id: str, receiptNumber: str, status: str, receivedAt: nullable(str), tripStopId: nullable(str), locationId: str,
     podFiles: optional(array(pod)),
     items: array(object({ id: str, packageId: str, result: str, condition: nullable(str), discrepancyReason: nullable(str) })),
@@ -34,7 +35,8 @@ const detail = object({ ...header, fetchedAt: str, routeGeometry: nullable(str),
   snapshot: nullable(object({ id: str, sourceTripVersion: num, createdAt: str })),
   stops: array(object({ id: str, sequence: num, stopType: str, address: str, status: str,
     plannedArrivalTime: nullable(str), plannedDepartureTime: nullable(str), actualArrivalTime: nullable(str), actualDepartureTime: nullable(str),
-    tasks: array(object({ id: str, action: str, plannedQuantity: num, actualQuantity: nullable(num),
+    timing: optional(nullable(object({ status: str, eta: nullable(str), basedOnDepartureAt: nullable(str) }))),
+    tasks: array(object({ id: str, action: str, plannedQuantity: num, actualQuantity: nullable(num), cancelledAt: optional(nullable(str)),
       package: nullable(object({ id: str, packageCode: str })),
       order: nullable(object({ id: str, orderNumber: str })),
       orderStop: nullable(object({ windowStart: nullable(str), windowEnd: nullable(str), windowBasis: nullable(str), serviceDurationMinutes: num })),
@@ -59,7 +61,36 @@ export type MonitoringDetail = ReturnType<typeof detail>;
 export type MonitoringPage = ReturnType<typeof page>;
 export type MonitoringEvents = ReturnType<typeof events>;
 export type MonitoringPod = ReturnType<typeof pod>;
+const incident = object({
+  id: str, kind: str, status: str, version: num, dueAt: nullable(str), proposalTripVersion: nullable(num),
+  returnRequested: optional(v => { if (typeof v !== 'boolean') throw new Error('Contract chuyến: phương án giữ kiện sai'); return v; }),
+  returnApprovedPlanVersion: optional(nullable(num)),
+  stop: object({ address: str }), assignee: nullable(object({ id: str, fullName: str })),
+  package: object({ packageCode: str, currentLocation: nullable(object({ name: str })), currentTrip: nullable(object({ tripNumber: str })),
+    order: nullable(object({ orderNumber: str })) }),
+  events: array(object({ receiptItem: nullable(object({ result: str, condition: nullable(str), discrepancyReason: nullable(str) })) })),
+});
+const incidentEvent = object({
+  id: str, action: str, note: nullable(str), evidenceRef: nullable(str), occurredAt: str, tripVersion: nullable(num), incidentVersion: nullable(num),
+  actor: nullable(object({ fullName: str })), receiptItem: nullable(object({ result: str, condition: nullable(str),
+    receipt: object({ id: str, receiptNumber: str }) })),
+});
+const incidentPage = object({ items: array(incident), total: num, page: num, pageSize: num });
+const incidentHistory = object({ items: array(incidentEvent), total: num, page: num, pageSize: num });
+export type MonitoringIncident = ReturnType<typeof incident>;
+export type IncidentAction = 'take' | 'update' | 'submit' | 'approve' | 'return' | 'withdraw' | 'resolve' | 'revoke_recovery';
+const incidentsPath = (tripId: string) => `/hub/trips/${encodeURIComponent(tripId)}/incidents`;
 export const monitoringApi = {
+  reportBreakdown: async (tripId: string, data: { taskId: string; note: string }, key: string) => {
+    await apiClient.post(`${incidentsPath(tripId)}/breakdown`, data, { headers: { 'Idempotency-Key': key }, timeout: 25000 });
+  },
+  incidents: async (tripId: string, page: number, status?: string) => incidentPage((await apiClient.get<unknown>(incidentsPath(tripId),
+    { params: { page, pageSize: 20, status } })).data),
+  incidentHistory: async (tripId: string, id: string, page: number) => incidentHistory((await apiClient.get<unknown>(
+    `${incidentsPath(tripId)}/${encodeURIComponent(id)}/events`, { params: { page, pageSize: 20 } })).data),
+  changeIncident: async (tripId: string, id: string, data: { action: IncidentAction; version: number; note: string; dueAt?: string | null; evidenceRef?: string; returnToWarehouse?: boolean }, key: string) => {
+    await apiClient.post(`${incidentsPath(tripId)}/${encodeURIComponent(id)}/actions`, data, { headers: { 'Idempotency-Key': key }, timeout: 25000 });
+  },
   packageEvents: async (id: string, pageNumber: number) => packageEvents((await apiClient.get<unknown>(`/trip-monitoring/${encodeURIComponent(id)}/package-events`, { params: { page: pageNumber, pageSize: 20 }, timeout: 12000 })).data),
   resources: async (search = '') => object({ vehicles: array(object({ id: str, plateNumber: str })), drivers: array(object({ id: str, fullName: str })) })((await apiClient.get<unknown>('/trip-monitoring/resources', { params: { search }, timeout: 12000 })).data),
   list: async (params: Record<string, string | number | undefined>) => page((await apiClient.get<unknown>('/trip-monitoring', { params, timeout: 12000 })).data),

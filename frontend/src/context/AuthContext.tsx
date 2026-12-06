@@ -3,12 +3,14 @@ import { isAxiosError } from 'axios';
 import { disconnectRealtimeSocket } from '../api/realtime';
 import { User, parseUser } from '../types';
 import { authApi, resetRequests, setApiSession, apiErrorMessage } from '../api/client';
+import type { DemoRole } from '../types/demoAuth';
 
 type ResourceScope = { branchId?: string | null; locationId?: string };
 
 interface AuthContextType {
   user: User | null; token: string | null; loading: boolean; error: string | null;
   login: (username: string, password: string) => Promise<void>;
+  loginDemo: (role: DemoRole) => Promise<void>;
   logout: () => Promise<void>; retry: () => Promise<void>;
   branchId?: string; setBranchId: (id?: string) => void;
   can: (permission: string, scope?: ResourceScope) => boolean; scopeVersion: number;
@@ -117,16 +119,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('tms:forbidden', forbidden);
     return () => { disposed = true; clearInterval(timer); window.removeEventListener('focus', focus); window.removeEventListener('tms:forbidden', forbidden); };
   }, [hasToken, isAuthenticated, acceptProfile, clear]);
-  const login = async (username: string, password: string) => {
+  const startSession = async (request: () => Promise<{ data: { user: unknown; accessToken: unknown } }>) => {
     clear(); setError(null);
     const seq = ++operation.current;
-    const response = await authApi.login(username, password);
+    const response = await request();
     const profile = parseUser(response.data.user);
     if (typeof response.data.accessToken !== 'string') throw new Error('Phản hồi phiên không hợp lệ');
     if (seq !== operation.current) return;
     sessionStorage.setItem('tms_token', response.data.accessToken);
     setToken(response.data.accessToken); setApiSession(response.data.accessToken); acceptProfile(profile);
   };
+  const login = (username: string, password: string) => startSession(() => authApi.login(username, password));
+  const loginDemo = (role: DemoRole) => startSession(() => authApi.demoLogin(role));
   const logout = async () => {
     // Start revocation with the current bearer token before clearing the protected UI.
     const pending = authApi.logout();
@@ -155,7 +159,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return grant.scopeType !== 'LOCATION' || !scope?.locationId || grant.locationId === scope.locationId;
     });
   };
-  return <AuthContext.Provider value={{ user, token, login, logout, loading, error, retry, branchId, setBranchId, can, scopeVersion }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ user, token, login, loginDemo, logout, loading, error, retry, branchId, setBranchId, can, scopeVersion }}>{children}</AuthContext.Provider>;
 };
 export const useAuth = () => {
   const context = useContext(AuthContext);

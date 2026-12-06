@@ -3,6 +3,7 @@ import { AuthService } from './auth.service';
 import { AuthRequest, Public, RequirePermission } from './access';
 import { LoginDto } from './login.dto';
 import { ChangePasswordDto } from './change-password.dto';
+import { DemoLoginDto } from './demo-login.dto';
 
 @Controller('auth')
 export class AuthController {
@@ -11,6 +12,13 @@ export class AuthController {
   @Post('login')
   @HttpCode(200)
   login(@Body() body: LoginDto, @Ip() ip: string) { return this.auth.login(body, ip); }
+  @Public()
+  @Get('demo-accounts')
+  demoAccounts() { return this.auth.demoAccounts(); }
+  @Public()
+  @Post('demo-login')
+  @HttpCode(200)
+  demoLogin(@Body() body: DemoLoginDto, @Ip() ip: string) { return this.auth.loginDemo(body.role, ip); }
   @RequirePermission('authenticated')
   @Get('profile')
   profile(@Req() req: AuthRequest) { return this.auth.profile(req.user); }

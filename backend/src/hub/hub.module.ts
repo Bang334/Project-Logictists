@@ -6,8 +6,9 @@ import { WarehousesService } from './warehouses.service';
 import { HubExecutionService } from './hub-execution.service';
 import { HubNetworkService } from './hub-network.service';
 import { HubNetworkController } from './hub-network.controller';
-import { HubExecutionController, HubOrdersController, HubVehicleTypesController, WarehousesController } from './hub.controller';
+import { HubExecutionController, HubIncidentsController, HubOrdersController, HubVehicleTypesController, WarehousesController } from './hub.controller';
+import { HubIncidentsService } from './hub-incidents.service';
 
-@Module({ imports: [OrdersModule], controllers: [HubOrdersController, WarehousesController, HubExecutionController, HubVehicleTypesController, HubNetworkController],
-  providers: [HubCommandService, HubOrdersService, WarehousesService, HubExecutionService, HubNetworkService] })
+@Module({ imports: [OrdersModule], controllers: [HubOrdersController, WarehousesController, HubExecutionController, HubVehicleTypesController, HubNetworkController, HubIncidentsController],
+  providers: [HubCommandService, HubOrdersService, WarehousesService, HubExecutionService, HubNetworkService, HubIncidentsService] })
 export class HubModule {}

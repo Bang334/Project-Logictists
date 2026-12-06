@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { ConfirmOrderDto, UpdateOrderDto } from './dto/update-order.dto';
 import { assertDispatchableOrder, assertPackageManifest, newDispatchOrderWhere, packageHistory, orderFieldError, orderInclude, OrderRecord, serializeOrder, validateOrderInput } from './order-contract';
+import { recoveryOrdersReady, recoveryPackageReady, relayOrdersReady, relayPackageReady } from '../hub/hub-relay';
 import { packageTotals } from './package-measurements';
 import { hubReadyOrderSelect, serializeHubReadyOrder } from './hub-ready-order';
 import { CancelOrderDto } from './dto/cancel-order.dto';
@@ -45,12 +46,30 @@ export class OrdersService {
   }
   async getAvailableForDispatch(user: Principal, branchId?: string, transportMode?: 'HUB_TO_HUB') {
     const orderBranch = branchFilter(user, 'orders.read', branchId);
+    const relayBranch = typeof orderBranch.equals === 'string' ? orderBranch.equals
+      : Array.isArray(orderBranch.in) && orderBranch.in.length === 1 ? orderBranch.in[0] : undefined;
     const orderBy: Prisma.OrderOrderByWithRelationInput[] = [{ createdAt: 'asc' }, { id: 'asc' }];
     const hubOrders = this.prisma.order.findMany({
       where: { AND: [newDispatchOrderWhere, { transportMode: 'HUB_TO_HUB',
-        ...(hasPermission(user, 'trips.plan', branchId) ? {} : { branchId: orderBranch }) }] },
+        ...(hasPermission(user, 'trips.plan', branchId) ? {} : { branchId: orderBranch }),
+        OR: [{ hubRelayLocationId: null }, { hubRelayLocationId: { not: null }, branchId: orderBranch }] }] },
       select: hubReadyOrderSelect, orderBy, take: 501,
     });
+    if (transportMode && relayBranch && hasPermission(user, 'trips.plan', relayBranch)) {
+      const selectSubset = (where: Prisma.OrderWhereInput, packages: Prisma.PackageWhereInput) => this.prisma.order.findMany({
+        where, orderBy, take: 501,
+        select: { ...hubReadyOrderSelect, items: { ...hubReadyOrderSelect.items, select: { ...hubReadyOrderSelect.items.select,
+          packages: { ...hubReadyOrderSelect.items.select.packages, where: packages },
+        } } },
+      });
+      const [inbound, outbound, recovery] = await this.prisma.$transaction([hubOrders,
+        selectSubset(relayOrdersReady(relayBranch), relayPackageReady),
+        selectSubset(recoveryOrdersReady(relayBranch), recoveryPackageReady),
+      ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+      if (inbound.length + outbound.length + recovery.length > 500) throw new BadRequestException('Có hơn 500 đơn/chặng chờ lập chuyến.');
+      return [...inbound.map(row => serializeHubReadyOrder(row)), ...outbound.map(row => serializeHubReadyOrder(row, true)),
+        ...recovery.map(row => serializeHubReadyOrder(row, false, true))];
+    }
     const [hubRows, legacyRows] = transportMode ? [await hubOrders, []] : await this.prisma.$transaction([
       hubOrders,
       this.prisma.order.findMany({
@@ -59,7 +78,7 @@ export class OrdersService {
       }),
     ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     if (hubRows.length + legacyRows.length > 500) throw new BadRequestException({ code: 'DISPATCH_SELECTION_TOO_LARGE', message: 'Có hơn 500 đơn chờ; hãy thu hẹp chi nhánh trước khi lập kế hoạch' });
-    if (transportMode) return hubRows.map(serializeHubReadyOrder);
+    if (transportMode) return hubRows.map(row => serializeHubReadyOrder(row));
     return [
       ...hubRows.map(row => ({ row, data: serializeHubReadyOrder(row) })),
       ...legacyRows.map(row => {

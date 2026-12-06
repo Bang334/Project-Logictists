@@ -28,11 +28,13 @@ export const packageHistory: Prisma.PackageWhereInput = { OR: [
 ] };
 export const newDispatchOrderWhere: Prisma.OrderWhereInput = {
   orderType: 'B2B_TRANSPORT', status: 'CONFIRMED', packageDataStatus: 'COMPLETE',
-  StopTask: { none: {} }, stops: { none: { tasks: { some: {} } } },
   OR: [
-    { transportMode: null, items: { none: { OR: [{ allocations: { some: {} } }, { packages: { some: packageHistory } }] } } },
+    { transportMode: null, StopTask: { none: {} }, stops: { none: { tasks: { some: {} } } },
+      items: { none: { OR: [{ allocations: { some: {} } }, { packages: { some: packageHistory } }] } } },
     { transportMode: 'HUB_TO_HUB', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
-      items: { none: { OR: [{ allocations: { some: {} } }, { packages: { some: { OR: [
+      StopTask: { none: { OR: [{ cancelledAt: null }, { tripStop: { trip: { status: { not: 'CANCELLED' } } } }] } },
+      stops: { none: { tasks: { some: { cancelledAt: null } } } },
+      items: { none: { OR: [{ allocations: { some: { OR: [{ releasedAt: null }, { trip: { status: { not: 'CANCELLED' } } }] } } }, { packages: { some: { OR: [
         { status: { not: 'READY' } }, { currentLocationId: null }, { currentTripId: { not: null } },
         { warehouseReceiptItems: { none: { result: 'RECEIVED', condition: 'GOOD', receipt: { status: 'CONFIRMED', receiptType: 'FROM_SHIPPER' } } } },
         { events: { some: { eventType: { notIn: ['WAREHOUSE_RECEIVED', 'WAREHOUSE_DISCREPANCY'] } } } },
@@ -138,11 +140,12 @@ export function serializeOrder(order: OrderRecord) {
   if (complete) assertPackageManifest(order);
   const pickup = order.stops.find(s => s.type === StopType.PICKUP);
   const delivery = order.stops.find(s => s.type === StopType.DELIVERY);
-  const { events, charges, ...record } = order;
+  const { events, charges, hubCancelReason, hubCancelUnload: _unload, ...record } = order;
   const cancellation = events[0];
   const payload = cancellation?.payload;
   return {
     ...record,
+    ...(order.transportMode === 'HUB_TO_HUB' ? { hubCancellationPending: !!hubCancelReason } : {}),
     protectionFeeVnd: Number(charges?.[0]?.amount ?? 0),
     cancellation: cancellation ? {
       occurredAt: cancellation.occurredAt,

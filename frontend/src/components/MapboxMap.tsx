@@ -187,6 +187,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   restrictedZones = EMPTY_RESTRICTED_ZONES,
 }) => {
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const accessToken = import.meta.env.VITE_MAPBOX_TOKEN?.trim();
   const initialEmptyCenterRef = useRef(emptyCenter);
   const mapContainer = useRef<HTMLDivElement>(null);
   const [mapLoadError, setMapLoadError] = useState(false);
@@ -285,7 +286,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 
   // Khởi tạo bản đồ ở góc nhìn phẳng (pitch = 0, bearing = 0).
   useEffect(() => {
-    if (!mapContainer.current) return;
+    if (!accessToken || !mapContainer.current) return;
 
     const initialMarkers = initialMarkersRef.current;
     const initialCenter: [number, number] =
@@ -295,16 +296,22 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
           ? [initialMarkers[0].longitude, initialMarkers[0].latitude]
           : initialEmptyCenterRef.current ?? [105.854, 21.0283];
 
-    mapboxgl.accessToken = import.meta.env.VITE_MAPBOX_TOKEN;
-    const map = new mapboxgl.Map({
-      container: mapContainer.current,
-      style: 'mapbox://styles/mapbox/streets-v12',
-      center: initialCenter,
-      zoom: 11,
-      pitch: 0, // Giữ phẳng đứng yên
-      bearing: 0, // Không xoay bản đồ
-      interactive,
-    });
+    let map: mapboxgl.Map;
+    try {
+      map = new mapboxgl.Map({
+        accessToken,
+        container: mapContainer.current,
+        style: 'mapbox://styles/mapbox/streets-v12',
+        center: initialCenter,
+        zoom: 11,
+        pitch: 0,
+        bearing: 0,
+        interactive,
+      });
+    } catch {
+      setMapLoadError(true);
+      return;
+    }
 
     if (interactive) {
       map.addControl(new mapboxgl.NavigationControl(), 'top-right');
@@ -400,7 +407,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       map.remove();
       mapRef.current = null;
     };
-  }, [interactive, routeCoordinates]);
+  }, [accessToken, interactive, routeCoordinates]);
 
   // Reset tiến độ xe khi đổi tuyến / xe
   useEffect(() => {
@@ -1069,15 +1076,15 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     >
       <div ref={mapContainer} style={{ width: '100%', height: '100%', position: 'relative' }} />
 
-      {mapLoadError && (
+      {(!accessToken || mapLoadError) && (
         <Alert
           type="error"
           showIcon
-          message="Không tải được bản đồ nền. Kiểm tra kết nối mạng rồi thử lại."
+          message={!accessToken ? 'Bản đồ chưa được cấu hình khóa truy cập Mapbox.' : 'Không tải được bản đồ nền. Kiểm tra cấu hình và kết nối rồi thử lại.'}
           style={{ position: 'absolute', top: 12, left: 12, right: 56 }}
         />
       )}
-      {enableSimulation && showControls && routeProfile.totalDistanceKm > 0 && (
+      {accessToken && !mapLoadError && enableSimulation && showControls && routeProfile.totalDistanceKm > 0 && (
         <MapSimulationOverlay
           isPlaying={isPlaying}
           progress={progress}

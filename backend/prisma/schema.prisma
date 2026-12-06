@@ -74,6 +74,7 @@ enum PackageStatus {
   DELIVERED
   DAMAGED
   CANCELLED
+  RETURN_HELD
 }
 
 enum UploadStatus {
@@ -114,6 +115,8 @@ enum PaymentStatus {
 }
 
 model User {
+  assignedHubIncidents HubIncident[] @relation("HubIncidentAssignee")
+  hubIncidentEvents HubIncidentEvent[] @relation("HubIncidentActor")
   warehouseReceipts WarehouseReceipt[] @relation("ReceiptReceiver")
   reviewedTransportOrders Order[] @relation("TransportReviewer")
   deliveryPlanningBatches DeliveryPlanningBatch[]
@@ -326,6 +329,11 @@ model CustomerBranch {
 }
 
 model Order {
+  hubRelayLocationId String?
+  hubRelayLocation Location? @relation("HubRelayOrderLocation", fields: [hubRelayLocationId], references: [id], onDelete: Restrict)
+  @@index([hubRelayLocationId])
+  hubCancelReason String?
+  hubCancelUnload Json?
   // Null identifies legacy orders; never infer hub endpoints from free-text addresses.
   transportMode TransportMode?
   reviewStatus TransportReviewStatus?
@@ -438,6 +446,7 @@ model OrderItem {
 }
 
 model Trip {
+  hubRelayLeg String?
   currentPackages Package[] @relation("PackageCurrentTrip")
   packageEvents PackageEvent[]
   id               String  @id @default(uuid())
@@ -486,6 +495,7 @@ model Trip {
 }
 
 model TripStop {
+  hubIncidents HubIncident[]
   locationId String?
   location Location? @relation(fields: [locationId], references: [id], onDelete: Restrict)
   warehouseReceipts WarehouseReceipt[]
@@ -549,6 +559,7 @@ model Allocation {
 }
 
 model StopTask {
+  cancelledAt DateTime? @db.Timestamptz(3)
   // Nullable for legacy plans. A hub plan assigns one order across LOAD and UNLOAD.
   operationSequence Int?
   @@unique([tripStopId, operationSequence])
@@ -761,6 +772,7 @@ enum CargoKind {
 }
 
 model Package {
+  hubIncidents HubIncident[]
   declaredLengthMm Int?
   declaredWidthMm Int?
   declaredHeightMm Int?
@@ -1369,6 +1381,7 @@ enum PackageEventType {
 }
 
 model Location {
+  hubRelayOrders Order[] @relation("HubRelayOrderLocation")
   provinceCode String?
   tripStops TripStop[]
   currentPackages Package[] @relation("PackageCurrentLocation")
@@ -2119,6 +2132,7 @@ enum WarehouseReceiptResult {
   RECEIVED
   MISSING
   REJECTED
+  RETURNED_TO_WAREHOUSE
 }
 
 enum WarehousePackageCondition {
@@ -2181,6 +2195,7 @@ model WarehouseReceipt {
 }
 
 model WarehouseReceiptItem {
+  hubIncidentEvent HubIncidentEvent?
   id String @id @default(uuid())
   receiptId String
   receipt WarehouseReceipt @relation(fields: [receiptId], references: [id], onDelete: Restrict)
@@ -2200,4 +2215,48 @@ model WarehouseReceiptItem {
   @@unique([receiptId, packageId])
   @@index([packageId, result])
   @@map("warehouse_receipt_items")
+}
+
+model HubIncident {
+  id String @id @default(uuid())
+  stopId String
+  stop TripStop @relation(fields: [stopId], references: [id], onDelete: Restrict)
+  packageId String
+  package Package @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  kind String
+  status String @default("OPEN")
+  assigneeId String?
+  assignee User? @relation("HubIncidentAssignee", fields: [assigneeId], references: [id], onDelete: Restrict)
+  dueAt DateTime? @db.Timestamptz(3)
+  proposalTripVersion Int?
+  returnRequested Boolean @default(false)
+  returnApprovedPlanVersion Int?
+  version Int @default(1)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  events HubIncidentEvent[]
+
+  @@unique([stopId, packageId])
+  @@index([stopId, status], map: "hub_incidents_stop_status_idx")
+  @@index([status, dueAt], map: "hub_incidents_status_due_idx")
+  @@map("hub_incidents")
+}
+
+model HubIncidentEvent {
+  id String @id @default(uuid())
+  incidentId String
+  incident HubIncident @relation(fields: [incidentId], references: [id], onDelete: Restrict)
+  receiptItemId String? @unique
+  receiptItem WarehouseReceiptItem? @relation(fields: [receiptItemId], references: [id], onDelete: Restrict)
+  actorId String?
+  actor User? @relation("HubIncidentActor", fields: [actorId], references: [id], onDelete: Restrict)
+  action String
+  note String?
+  evidenceRef String?
+  tripVersion Int?
+  incidentVersion Int?
+  occurredAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([incidentId, occurredAt, id], map: "hub_incident_events_incident_time_idx")
+  @@map("hub_incident_events")
 }

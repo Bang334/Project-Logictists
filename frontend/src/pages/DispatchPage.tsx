@@ -193,9 +193,13 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     if (!socket) return;
     const refreshTrips = () => { void refreshDataRef.current(); };
     socket.on('trip:updated', refreshTrips);
+    socket.on('hub:order-updated', refreshTrips);
+    socket.on('hub:planning-queue-updated', refreshTrips);
     socket.on('connect', refreshTrips);
     return () => {
       socket.off('trip:updated', refreshTrips);
+      socket.off('hub:order-updated', refreshTrips);
+      socket.off('hub:planning-queue-updated', refreshTrips);
       socket.off('connect', refreshTrips);
     };
   }, [branchId]);
@@ -302,6 +306,9 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       return message.warning('Thời gian bắt đầu phải trước thời gian kết thúc');
     }
 
+    const selectedOrder = orders.find(order => selectedOrderIds.includes(order.id));
+    const relayLeg = selectedOrder?.hubRelayLeg;
+    const partialRecovery = selectedOrder?.hubPartialRecovery;
     const payloadHash = JSON.stringify({
       selectedVehicleId,
       selectedDriverId,
@@ -311,6 +318,8 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       plannedEndTime: plannedTimes[1].toISOString(),
       startLocation,
       endLocation,
+      relayLeg,
+      partialRecovery,
     });
     if (createCommandRef.current?.payloadHash !== payloadHash) {
       createCommandRef.current = { payloadHash, key: crypto.randomUUID() };
@@ -327,6 +336,8 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
         startLocation,
         endLocation,
         orderIds: selectedOrderIds,
+        ...(relayLeg === 'OUTBOUND' ? { hubRelayLeg: relayLeg } : {}),
+        ...(partialRecovery ? { hubPartialRecovery: true } : {}),
         orderedStopIds,
         notes: 'Chuyến ghép đơn điều phối thủ công qua Mapbox',
       });
@@ -351,8 +362,8 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       await tripsApi.approve(activeTrip.id, activeTrip.version);
       message.success('Đã duyệt phiên bản kế hoạch');
       void fetchData();
-    } catch {
-      message.error('Không thể duyệt kế hoạch. Hãy tải lại chuyến và kiểm tra phiên bản.');
+    } catch (error) {
+      message.error(apiErrorMessage(error));
     } finally {
       setSubmitting(false);
     }
@@ -381,6 +392,9 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     if (selectedOrderIds.length === 0) {
       return message.warning('Vui lòng chọn ít nhất 1 đơn hàng để tối ưu');
     }
+    if (orders.some(order => (order.hubRelayLeg || order.hubPartialRecovery) && selectedOrderIds.includes(order.id))) {
+      return message.info('Dùng Lập chuyến để chọn xe, tài xế và lịch cho chặng này.');
+    }
 
     try {
       setOptimizing(true);
@@ -405,6 +419,11 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
 
   const handleOrderToggle = (order: HubReadyOrder, checked: boolean) => {
     if (checked) {
+      if (selectedOrderIds.length && (order.hubRelayLeg || order.hubPartialRecovery
+        || orders.some(row => selectedOrderIds.includes(row.id) && (row.hubRelayLeg || row.hubPartialRecovery)))) {
+        void message.warning('Chặng trung chuyển hoặc phần kiện cần xếp lại phải lập chuyến riêng.');
+        return;
+      }
       setSelectedOrderIds((current) => [...current, order.id]);
       setOrderedStopIds((current) => [
         ...current,
@@ -871,6 +890,8 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                       >
                         <div>
                           <strong style={{ color: '#0284c7' }}>{o.orderNumber}</strong>
+                          {o.hubRelayLeg && <Tag color="blue" style={{ marginLeft: 8 }}>{o.hubRelayLeg === 'INBOUND' ? 'Chặng đến kho trung chuyển' : 'Chặng từ kho trung chuyển'}</Tag>}
+                          {o.hubPartialRecovery && <Tag color="blue" style={{ marginLeft: 8 }}>Kiện cần xếp lại</Tag>}
                           <span style={{ marginLeft: '8px', color: '#475569', fontSize: '12px' }}>
                             {o.stops.map(readyWarehouseLabel).join(' → ')}
                           </span>
@@ -1071,7 +1092,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                     >
                       {isSimulating ? 'Dừng mô phỏng' : 'Mô phỏng xe'}
                     </Button>
-                    {canLoadPlanningInputs && ['DRAFT', 'PLANNED'].includes(activeTrip.status) && (
+                    {canLoadPlanningInputs && !activeTrip.hubRelayLeg && !activeTrip.planningSnapshot?.hubPartialRecovery && ['DRAFT', 'PLANNED'].includes(activeTrip.status) && (
                       <Button size="small" onClick={() => handleStartEdit(activeTrip)}>Chỉnh sửa kế hoạch</Button>
                     )}
                     {!publishView && activeTrip.status === 'PLANNED' && can('trips.approve') && activeTrip.approvedPlanVersion !== activeTrip.version && (

@@ -216,6 +216,13 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
   });
 
+  it('keeps the page usable when the public token is absent', () => {
+    vi.stubEnv('VITE_MAPBOX_TOKEN', '');
+    const { getByRole } = render(<MapboxMap />);
+    expect(getByRole('alert')).toHaveTextContent('Bản đồ chưa được cấu hình khóa truy cập Mapbox.');
+    expect(mapboxMocks.mapInstances).toHaveLength(0);
+  });
+
   it('shows an error when the basemap fails to load', () => {
     const { getByRole } = render(<MapboxMap />);
     const [map] = mapboxMocks.mapInstances;

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Collapse, Descriptions, Empty, Input, Modal, Pagination, Select, Space, Spin, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Collapse, Descriptions, Empty, Input, Modal, Pagination, Popconfirm, Select, Space, Spin, Table, Tag, Typography } from 'antd';
 import { useAuth } from '../context/AuthContext';
 import { apiErrorMessage } from '../api/client';
+import { hubApi } from '../api/hub';
+import { useHubMutation } from '../utils/useHubResource';
 import { getRealtimeSocket } from '../api/realtime';
 import { monitoringApi, MonitoringDetail, MonitoringEvents, MonitoringPage, MonitoringPod, MonitoringRow } from '../api/monitoring';
 import HubMonitoringEvidence from '../components/HubMonitoringEvidence';
@@ -9,6 +11,13 @@ import MapboxMap from '../components/MapboxMap';
 import axios from 'axios';
 
 const labels: Record<string, string> = { DRAFT: 'Nháp', PLANNED: 'Đã lập kế hoạch', DISPATCHED: 'Đã phát hành', IN_PROGRESS: 'Đang chạy', COMPLETED: 'Hoàn tất', CANCELLED: 'Đã hủy', ASSIGNED: 'Đã phân công', ACCEPTED: 'Đã nhận', REJECTED: 'Từ chối', PENDING: 'Chờ xử lý', ARRIVED: 'Đã đến', SKIPPED: 'Bỏ qua', LOAD: 'Lấy hàng', UNLOAD: 'Giao hàng', LOADED: 'Đã lấy/xếp lên xe', NOT_COLLECTED: 'Chưa lấy', ON_VEHICLE: 'Trên xe', UNLOADED: 'Đã dỡ, chưa bàn giao', DELIVERED: 'Đã giao', FAILED: 'Thất bại', UPLOADING: 'Đang xử lý / chưa xác minh', UPLOADED: 'Server đã xác minh', PACKAGE_RELOADED: 'Đã xếp lại', TRIP_STARTED: 'Bắt đầu chuyến', STOP_ARRIVED: 'Đến điểm', PACKAGE_UNLOADED: 'Dỡ kiện', PACKAGE_DELIVERED: 'Bàn giao kiện', PACKAGE_DELIVERY_FAILED: 'Giao thất bại' };
+const timingLabels: Record<string, { text: string; color: string }> = {
+  ON_TIME: { text: 'Đến đúng mốc kế hoạch', color: 'green' },
+  LATE: { text: 'Đến trễ so với kế hoạch', color: 'red' },
+  AT_RISK: { text: 'Dự kiến đến trễ', color: 'orange' },
+  ARRIVAL_UNCONFIRMED: { text: 'Quá mốc kế hoạch, chờ xác nhận đến', color: 'orange' },
+  AWAITING_ARRIVAL: { text: 'Chờ xác nhận đến', color: 'default' },
+};
 const status = (value: string) => labels[value] || value;
 const time = (value: string | null) => value ? new Date(value).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }) : 'Chưa ghi nhận';
 const errorMessage = (error: unknown) => {
@@ -46,6 +55,7 @@ function ResourceFilter({ kind, value, onChange }: { kind: 'vehicleId' | 'driver
 
 export default function TripMonitoringPage() {
   const { user, branchId, can } = useAuth();
+  const completion = useHubMutation();
   const [query, setQuery] = useState(queryFromUrl);
   const [data, setData] = useState<MonitoringPage | null>(null);
   const [loadedDetail, setDetail] = useState<MonitoringDetail | null>(null);
@@ -63,6 +73,32 @@ export default function TripMonitoringPage() {
   const sequence = useRef(0);
   const tripId = query.get('trip');
   const detail = loadedDetail?.id === tripId ? loadedDetail : null;
+  const tripCancellation = useHubMutation();
+  const [cancelReason, setCancelReason] = useState<string>();
+  const canCancel = detail?.executionSource === 'HUB_WAREHOUSE' && ['DRAFT', 'PLANNED', 'DISPATCHED', 'IN_PROGRESS'].includes(detail.status)
+    && !!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id })
+    && !detail.stops.some(stop => stop.tasks.some(task => (task.actualQuantity ?? 0) > 0));
+  const impactedOrders = [...new Set(detail?.stops.flatMap(stop => stop.tasks.flatMap(task =>
+    task.order && !task.cancelledAt ? [task.order.orderNumber] : [])) ?? [])];
+  const cancelTrip = async () => {
+    if (!detail || !canCancel || !cancelReason?.trim()) return;
+    const reason = cancelReason.trim();
+    const result = await tripCancellation.run('cancel-trip', { id: detail.id, version: detail.version, reason },
+      key => hubApi.cancelTrip(detail.id, detail.version, reason, key));
+    if (result.ok) { setCancelReason(undefined); setRefresh(n => n + 1); }
+  };
+  const canComplete = detail?.executionSource === 'HUB_WAREHOUSE' && detail.status === 'IN_PROGRESS' &&
+    !!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id });
+  const executableStops = detail?.stops.filter(stop => stop.status !== 'SKIPPED' || stop.tasks.some(task => !task.cancelledAt));
+  const finalStop = executableStops?.[executableStops.length - 1];
+  const stopsReady = finalStop?.stopType === 'DEPOT_END' && finalStop.status === 'COMPLETED' && !!finalStop.actualArrivalTime &&
+    !!executableStops?.slice(0, -1).every(stop => stop.status === 'COMPLETED' && !!stop.actualDepartureTime);
+  const completeTrip = async () => {
+    if (!detail || !canComplete || !stopsReady) return;
+    const result = await completion.run('complete-trip', { id: detail.id, version: detail.version },
+      key => hubApi.completeTrip(detail.id, detail.version, key));
+    if (result.ok) setRefresh(n => n + 1);
+  };
   const queryKey = query.toString();
   const navigate = (key: string, value?: string) => {
     const next = new URLSearchParams(query);
@@ -184,14 +220,46 @@ export default function TripMonitoringPage() {
           <Button onClick={() => navigate('driverId', a.driver.id)}>Lọc theo tài xế này</Button>
         </Card>)}
         {can('trips.plan') && <a href="/dispatch-manual">Mở bàn điều phối</a>}
+        {canCancel && <div style={{ marginTop: 12 }}>
+          <Button danger onClick={() => { tripCancellation.clearError(); setCancelReason(''); }}>Hủy chuyến</Button>
+          <Modal title={`Hủy chuyến ${detail.tripNumber}`} open={cancelReason !== undefined}
+            onCancel={() => setCancelReason(undefined)} maskClosable={!tripCancellation.saving}
+            onOk={cancelTrip} confirmLoading={tripCancellation.saving}
+            okText="Xác nhận hủy chuyến" okButtonProps={{ danger: true, disabled: !cancelReason?.trim() }}>
+            <Typography.Paragraph>Lịch xe và tài xế của chuyến sẽ được giải phóng. Các kiện đủ điều kiện được đưa về hàng chờ điều phối.</Typography.Paragraph>
+            {impactedOrders.length > 0 && <Typography.Paragraph>Đơn bị ảnh hưởng · {impactedOrders.join(', ')}</Typography.Paragraph>}
+            {tripCancellation.error && <Alert type="error" showIcon message={tripCancellation.error}
+              action={<Button onClick={() => { setCancelReason(undefined); setRefresh(n => n + 1); }}>Tải lại chuyến</Button>} />}
+            <Input.TextArea aria-label="Lý do hủy chuyến" value={cancelReason} maxLength={2000} onChange={event => setCancelReason(event.target.value)} />
+          </Modal>
+        </div>}
+        {canComplete && <div style={{ marginTop: 12 }}>
+          {completion.error && <Alert type="error" showIcon message={completion.error}
+            action={<Button onClick={() => { completion.clearError(); setRefresh(n => n + 1); }}>Tải lại chuyến</Button>} />}
+          <Popconfirm title="Kết thúc chuyến và giải phóng xe, tài xế?" okText="Xác nhận kết thúc"
+            disabled={completion.saving || !stopsReady} onConfirm={completeTrip}>
+            <Button type="primary" loading={completion.saving} disabled={!stopsReady}>Kết thúc chuyến</Button>
+          </Popconfirm>
+          {!stopsReady && <Typography.Paragraph type="secondary">Cần hoàn tất bàn giao, xác nhận rời từng điểm và đến điểm kết thúc.</Typography.Paragraph>}
+        </div>}
       </Card>
+      {detail.hubRelayLeg && <Tag color="blue">{detail.hubRelayLeg === 'INBOUND' ? 'Chặng đến kho trung chuyển' : 'Chặng từ kho trung chuyển'}</Tag>}
       <Typography.Title level={3}>Kế hoạch và thực tế từng điểm</Typography.Title>
       {routeGeometry(detail.routeGeometry) ? <Card title="Tuyến kế hoạch đã lưu — không phải GPS"><MapboxMap routeGeometry={routeGeometry(detail.routeGeometry)} enableSimulation={false} showControls={false} height={320} /></Card> : <Typography.Paragraph type="secondary">{detail.routeGeometry ? 'Định dạng tuyến đã lưu chưa được màn hình bản đồ hỗ trợ.' : 'Chưa có hình học tuyến đã lưu.'}</Typography.Paragraph>}
       {!detail.stops.length && <Empty description="Chưa có điểm dừng" />}
-      <Collapse items={detail.stops.map(stop => ({ key: stop.id, label: `${stop.sequence}. ${stop.address} · ${status(stop.status)}`, children: <>
+      <Collapse items={detail.stops.map(stop => {
+        const timing = stop.timing && timingLabels[stop.timing.status];
+        return { key: stop.id, label: <Space wrap>
+          <span>{stop.sequence}. {stop.address} · {status(stop.status)}</span>
+          {timing && <Tag color={timing.color}>{timing.text}</Tag>}
+        </Space>, children: <>
         <p>Kế hoạch đến/rời: {time(stop.plannedArrivalTime)} → {time(stop.plannedDepartureTime)}</p><p>Thực tế đến/rời: {time(stop.actualArrivalTime)} → {time(stop.actualDepartureTime)}</p>
+        {stop.timing && !stop.actualArrivalTime && <Typography.Paragraph type="secondary">
+            {stop.timing.eta ? `ETA ${time(stop.timing.eta)} · Ước tính từ lúc rời kho ${time(stop.timing.basedOnDepartureAt)}` : 'Chưa đủ dữ liệu ước tính ETA'}
+          </Typography.Paragraph>}
         {stop.tasks.map(task => <Card key={task.id} size="small" title={`${status(task.action)} · ${task.package?.packageCode || 'Chưa có định danh kiện'}`} style={{ marginBottom: 12 }}>
           <p>Đơn vận tải: {task.order?.orderNumber || 'Chưa xác định'}. Task: {task.id}.</p>
+          {task.cancelledAt && <Tag>Đã hủy nhiệm vụ</Tag>}
           <p>Số lượng kế hoạch: {task.plannedQuantity}; thực tế: {task.actualQuantity ?? 'Chưa ghi nhận'}.</p>
           {task.orderStop && <p>Khung bắt đầu phục vụ: {time(task.orderStop.windowStart)} → {time(task.orderStop.windowEnd)}; {task.orderStop.serviceDurationMinutes} phút ({task.orderStop.windowBasis || 'Chưa rõ cơ sở'}).</p>}
           {detail.executionSource !== 'HUB_WAREHOUSE' && <>
@@ -205,7 +273,7 @@ export default function TripMonitoringPage() {
             <Space wrap>{result.deliveryAttempt.podFiles.map(file => <Button key={file.id} disabled={file.uploadStatus !== 'UPLOADED' || !!file.discardedAt} onClick={() => setPod(file)}>{file.discardedAt ? 'POD không còn khả dụng' : file.uploadStatus === 'UPLOADED' ? 'Mở POD đã xác minh' : `POD: ${status(file.uploadStatus)}`}</Button>)}</Space>
           </div>)}
         </Card>)}
-      </> }))} />
+      </> }; })} />
       {detail.executionSource === 'HUB_WAREHOUSE' && <HubMonitoringEvidence key={detail.id} detail={detail} reload={() => setRefresh(x => x + 1)} openPod={setPod} />}
       <Typography.Title level={3}>Load Plan đã lưu</Typography.Title>
       {detail.loadPlan ? <Collapse items={detail.loadPlan.steps.map(step => ({ key: step.id, label: `Revision ${detail.loadPlan?.revision} · Bước ${step.stepNumber} · ${step.operationType} · ${detail.loadPlan?.validationStatus}`, children: <><p>Task: {step.tasks.map(t => t.id).join(', ')}</p><Table rowKey="packageId" size="small" pagination={false} dataSource={step.placements} scroll={{ x: 650 }} columns={[{ title: 'Package ID', dataIndex: 'packageId' }, { title: 'Vị trí x,y,z (mm)', render: (_, r) => `${r.xMm}, ${r.yMm}, ${r.zMm}` }, { title: 'Kích thước hiệu dụng (mm)', render: (_, r) => `${r.effectiveLengthMm} × ${r.effectiveWidthMm} × ${r.effectiveHeightMm}` }, { title: 'Hướng', dataIndex: 'orientation' }]} /></> }))} /> : <Empty description="Chưa có Load Plan đã lưu" />}

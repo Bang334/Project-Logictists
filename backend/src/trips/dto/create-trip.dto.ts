@@ -3,6 +3,8 @@ import {
   IsNotEmpty,
   IsArray,
   IsDateString,
+  IsIn,
+  IsBoolean,
   IsOptional,
   IsUUID,
   IsLatitude,
@@ -35,6 +37,10 @@ export class TripStopInputDto {
 }
 
 export class CreateTripDto {
+  @IsOptional() @IsIn(['OUTBOUND'])
+  hubRelayLeg?: 'OUTBOUND';
+  @IsOptional() @IsBoolean()
+  hubPartialRecovery?: boolean;
   @IsOptional()
   @IsUUID()
   branchId?: string;

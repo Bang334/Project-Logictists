@@ -14,3 +14,8 @@ export class DashboardItemsQuery {
   @Type(() => Number) @IsInt() @Min(1) @Max(100000) page = 1;
   @Type(() => Number) @IsInt() @Min(1) @Max(50) pageSize = 20;
 }
+export class DashboardOperationsQuery extends DashboardQuery {
+  @IsIn(['open', 'overdue']) incidents: 'open' | 'overdue' = 'open';
+  @Type(() => Number) @IsInt() @Min(1) @Max(100000) page = 1;
+  @Type(() => Number) @IsInt() @Min(1) @Max(50) pageSize = 20;
+}

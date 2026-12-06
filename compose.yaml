@@ -58,6 +58,7 @@ services:
       context: ./frontend
       additional_contexts:
         demo_assets: ./optimizer/benchmarks/demo
+        case_assets: ./optimizer/benchmarks/cases
       args:
         VITE_API_URL: ${VITE_API_URL:-http://localhost:4000}
         VITE_SOCKET_URL: ${VITE_SOCKET_URL:-http://localhost:4000}
@@ -69,6 +70,7 @@ services:
         RUN npm ci
         COPY . .
         COPY --from=demo_assets . /optimizer/benchmarks/demo
+        COPY --from=case_assets . /optimizer/benchmarks/cases
         ARG VITE_API_URL
         ARG VITE_SOCKET_URL
         ARG VITE_MAPBOX_TOKEN
@@ -129,37 +131,6 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # Only for rerunning the isolated role tests. Never started by start_tms.bat.
-  roles-postgres:
-    profiles: [roles-test]
-    image: postgres:16
-    environment:
-      POSTGRES_USER: tms_test
-      POSTGRES_PASSWORD: isolated_roles_test_only
-      POSTGRES_DB: tms_roles_test
-    ports:
-      - "127.0.0.1:55432:5432"
-    volumes:
-      - roles_pg_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tms_test -d tms_roles_test"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
-  roles-redis:
-    profiles: [roles-test]
-    image: redis:7.4-alpine
-    ports:
-      - "127.0.0.1:56379:6379"
-    volumes:
-      - roles_redis_data:/data
 
 volumes:
   tms_redis_data:
-  roles_pg_data:
-    external: true
-    name: ${TMS_ROLES_PG_VOLUME:-tms_roles_pg_archive}
-  roles_redis_data:
-    external: true
-    name: ${TMS_ROLES_REDIS_VOLUME:-tms_roles_redis_archive}

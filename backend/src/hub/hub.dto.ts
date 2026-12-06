@@ -9,6 +9,7 @@ export class HubContactDto {
   @IsOptional() @IsEmail() @MaxLength(254) email?: string;
 }
 export class CreateHubOrderDto {
+  @IsOptional() @IsUUID() relayLocationId?: string | null;
   @IsUUID() customerId!: string;
   @IsUUID() sourceLocationId!: string;
   @IsUUID() destinationLocationId!: string;

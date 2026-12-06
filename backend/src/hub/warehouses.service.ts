@@ -1,24 +1,33 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { Principal, assertPermission } from '../auth/access';
+import { Principal, assertPermission, isWarehouseGrant } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { OutboxService } from '../common/services/outbox.service';
 import { packageTotals } from '../orders/package-measurements';
 import { HubCommandService, hubJson } from './hub-command.service';
-import { requireWarehouse, warehouseFilter } from './hub-access';
+import { hubExecutionTripFilter, requireWarehouse, warehouseFilter } from './hub-access';
 import { CreateServiceRouteDto, CreateWarehouseDto, CreateWarehouseReceiptDto, HubCancelDto, HubPageDto, HubRouteQueryDto, HubVehicleDoorDto, ReceiptPackageDto, UpdateServiceRouteDto, UpdateWarehouseReceiptDto, VehicleCheckInDto } from './hub.dto';
 import { assertHubPackingState, hubStopPlan } from './hub-packing';
+import { recordHubIncidentEvidence } from './hub-incidents.service';
 import { hubVehicleGeometry } from './hub-planning';
 import { assertProvinceBranch } from './hub-geography';
+import { activeHubTask, cancellationInstructions, executableHubStop } from './hub-order-cancellation';
 
 const receiptInclude = { items: { orderBy: { id: 'asc' as const } }, location: { select: { id: true, name: true } } } satisfies Prisma.WarehouseReceiptInclude;
+const receiptListInclude = { ...receiptInclude, tripStop: { select: {
+  trip: { select: { approvedPlanVersion: true } },
+  hubIncidents: { where: { returnApprovedPlanVersion: { not: null } }, select: { packageId: true, returnApprovedPlanVersion: true } },
+} } } satisfies Prisma.WarehouseReceiptInclude;
 
 export function validateReceiptItem(item: ReceiptPackageDto, source: boolean) {
   const dimensions = [item.measuredLengthMm, item.measuredWidthMm, item.measuredHeightMm];
   if (dimensions.some(v => v != null) && dimensions.some(v => v == null)) throw new BadRequestException('Số đo phải có đủ dài, rộng và cao.');
   if (item.measuredWeightG && BigInt(item.measuredWeightG) > 9223372036854775807n) throw new BadRequestException('Khối lượng vượt giới hạn lưu trữ.');
   if (item.result === 'RECEIVED' && (!item.condition || (source && (dimensions.some(v => v == null) || !item.measuredWeightG)))) throw new BadRequestException('Kiện thực nhận ở kho nguồn cần đủ số đo, trọng lượng và tình trạng.');
+  if (item.result === 'RETURNED_TO_WAREHOUSE' && (source || !item.condition || dimensions.some(v => v != null) || !!item.measuredWeightG)) {
+    throw new BadRequestException('Phiếu giữ kiện từ chuyến cần tình trạng thực nhận và không nhập lại số đo.');
+  }
   if ((['MISSING', 'REJECTED'].includes(item.result) || item.condition === 'DAMAGED') && !item.discrepancyReason?.trim()) throw new BadRequestException('Chênh lệch hoặc hư hỏng cần lý do.');
   if (['MISSING', 'REJECTED'].includes(item.result) && (item.condition || dimensions.some(v => v != null) || item.measuredWeightG)) throw new BadRequestException('Không ghi số đo hoặc tình trạng cho kiện chưa thực nhận.');
 }
@@ -85,9 +94,12 @@ export class WarehousesService {
         || (dto.effectiveFrom && effectiveFrom.getTime() !== old.effectiveFrom.getTime() && (old.effectiveFrom <= now || effectiveFrom < now))) {
         throw new BadRequestException('Không sửa hồi tố mốc bắt đầu hoặc đặt mốc kết thúc không hợp lệ.');
       }
-      const affectedOrder: Prisma.OrderWhereInput = { transportMode: 'HUB_TO_HUB', AND: [
-          { stops: { some: { type: 'PICKUP', locationId: old.sourceLocationId } } },
-          { stops: { some: { type: 'DELIVERY', locationId: old.destinationLocationId } } },
+      const pickup = { stops: { some: { type: 'PICKUP', locationId: old.sourceLocationId } } } satisfies Prisma.OrderWhereInput;
+      const delivery = { stops: { some: { type: 'DELIVERY', locationId: old.destinationLocationId } } } satisfies Prisma.OrderWhereInput;
+      const affectedOrder: Prisma.OrderWhereInput = { transportMode: 'HUB_TO_HUB', OR: [
+        { hubRelayLocationId: null, AND: [pickup, delivery] },
+        { hubRelayLocationId: old.destinationLocationId, ...pickup },
+        { hubRelayLocationId: old.sourceLocationId, ...delivery },
       ] };
       const affected = await tx.trip.count({ where: { status: { in: ['DRAFT', 'PLANNED', 'DISPATCHED', 'IN_PROGRESS'] },
         stops: { some: { tasks: { some: { order: affectedOrder } } } } } });
@@ -130,15 +142,29 @@ export class WarehousesService {
     await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
     const where = { locationId };
     const [total, items] = await this.prisma.$transaction([this.prisma.warehouseReceipt.count({ where }), this.prisma.warehouseReceipt.findMany({ where,
-      include: receiptInclude, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize })]);
-    return { total, items: hubJson(items), page: page.page, pageSize: page.pageSize };
+      include: receiptListInclude, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize })]);
+    return { total, items: hubJson(items.map(({ tripStop, ...receipt }) => ({ ...receipt, recoveryPackageIds: receipt.status === 'DRAFT' && tripStop
+      ? tripStop.hubIncidents.filter(i => i.returnApprovedPlanVersion === tripStop.trip.approvedPlanVersion).map(i => i.packageId) : [] }))), page: page.page, pageSize: page.pageSize };
   }
   async stops(user: Principal, locationId: string, page: HubPageDto) {
     await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
-    const where: Prisma.TripStopWhereInput = { locationId, stopType: { in: ['PICKUP', 'DELIVERY'] }, trip: { status: { in: ['PLANNED', 'DISPATCHED', 'IN_PROGRESS'] } }, tasks: { some: { order: { transportMode: 'HUB_TO_HUB' } } } };
+    const where: Prisma.TripStopWhereInput = {
+      ...executableHubStop, locationId, trip: { ...hubExecutionTripFilter, status: { in: ['PLANNED', 'DISPATCHED', 'IN_PROGRESS'] } },
+    };
     const [total, items] = await this.prisma.$transaction([this.prisma.tripStop.count({ where }), this.prisma.tripStop.findMany({ where, orderBy: [{ plannedArrivalTime: 'asc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize,
-      include: { trip: { select: { id: true, tripNumber: true, status: true, version: true, approvedPlanVersion: true } }, tasks: { include: { package: true } } } })]);
-    return { total, items: hubJson(items), page: page.page, pageSize: page.pageSize };
+      include: { trip: { select: { id: true, tripNumber: true, status: true, version: true, approvedPlanVersion: true, hubRelayLeg: true } },
+        hubIncidents: { where: { returnApprovedPlanVersion: { not: null } }, select: { packageId: true, returnApprovedPlanVersion: true } },
+        tasks: { where: activeHubTask, include: { package: true, order: { select: { id: true, orderNumber: true, hubCancelUnload: true } } } } } })]);
+    return { total, items: hubJson(items.map(({ tasks, hubIncidents, ...stop }) => {
+      const cancellations = new Map(tasks.flatMap(task => {
+        const order = task.order;
+        const row = order && cancellationInstructions(order.hubCancelUnload).find(entry => entry.stopId === stop.id);
+        return order && row ? [[order.id, { orderId: order.id, orderNumber: order.orderNumber, packageCodes: row.packageIds.map(id =>
+          tasks.find(t => t.packageId === id || t.package?.id === id)?.package?.packageCode ?? id) }] as const] : [];
+      }));
+      return { ...stop, tasks: tasks.map(({ order: _order, ...task }) => task), cancellations: [...cancellations.values()],
+        recoveryPackageIds: hubIncidents.filter(i => i.returnApprovedPlanVersion === stop.trip.approvedPlanVersion).map(i => i.packageId) };
+    })), page: page.page, pageSize: page.pageSize };
   }
   async receipt(user: Principal, locationId: string, id: string) {
     await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
@@ -162,29 +188,64 @@ export class WarehousesService {
       eventType: 'WAREHOUSE_UPDATED', payload: { locationIds: [locationId], receiptId: id } }, tx);
   }
   private async nextStop(tx: Prisma.TransactionClient, stop: { tripId: string; sequence: number }) {
-    if (await tx.tripStop.findFirst({ where: { tripId: stop.tripId, sequence: { lt: stop.sequence }, stopType: { in: ['PICKUP', 'DELIVERY'] }, status: { not: 'COMPLETED' } }, select: { id: true } })) {
+    if (await tx.tripStop.findFirst({ where: { ...executableHubStop, tripId: stop.tripId, sequence: { lt: stop.sequence }, stopType: { in: ['PICKUP', 'DELIVERY'] }, status: { not: 'COMPLETED' } }, select: { id: true } })) {
       throw new ConflictException({ code: 'HUB_STOP_OUT_OF_SEQUENCE', message: 'Chưa hoàn tất điểm dừng trước đó.' });
     }
   }
   async confirmReceipt(user: Principal, locationId: string, id: string, version: number, key?: string) {
     return this.commands.run(user, 'WAREHOUSE_RECEIPT_CONFIRM', key, { id, locationId, version }, async (tx, current) => { await requireWarehouse(tx, current, locationId, 'warehouses.receive');
-      if (!await tx.warehouseReceipt.findFirst({ where: { id, locationId }, select: { id: true } })) throw new NotFoundException('Không tìm thấy phiếu trong kho.');
+      const receipt = await tx.warehouseReceipt.findFirst({ where: { id, locationId },
+        select: { items: { where: { result: 'RETURNED_TO_WAREHOUSE' }, take: 1, select: { id: true } } } });
+      if (!receipt) throw new NotFoundException('Không tìm thấy phiếu trong kho.');
+      if (receipt.items.length && !current.grants.some(grant => isWarehouseGrant(grant) && grant.locationId === locationId)) {
+        throw new ForbiddenException('Chỉ nhân viên được cấp kho này mới được xác nhận giữ kiện.');
+      }
     }, async (tx, commandId, current) => {
       await tx.$queryRaw`SELECT id FROM warehouse_receipts WHERE id=${id} FOR UPDATE`;
       const receipt = await tx.warehouseReceipt.findUniqueOrThrow({ where: { id }, include: receiptInclude });
       if (receipt.status !== 'DRAFT' || receipt.version !== version || receipt.items.some(i => i.result === 'PENDING')) throw new ConflictException('Phiếu đã thay đổi hoặc còn kiện chưa kiểm đếm.');
       let stop: Awaited<ReturnType<typeof tx.tripStop.findUnique>> = null;
+      let relayIntake = false;
       let packing: Awaited<ReturnType<typeof hubStopPlan>> | undefined;
+      const recoveryItems = receipt.items.filter(item => item.result === 'RETURNED_TO_WAREHOUSE');
+      if (recoveryItems.length) {
+        if (!current.grants.some(grant => isWarehouseGrant(grant) && grant.locationId === locationId)) {
+          throw new ForbiddenException('Chỉ nhân viên được cấp kho này mới được xác nhận giữ kiện.');
+        }
+        if (!receipt.handedOverByName?.trim() || !receipt.tripStopId ||
+          receipt.items.some(item => !['RECEIVED', 'RETURNED_TO_WAREHOUSE'].includes(item.result))) {
+          throw new ConflictException('Cần ghi người bàn giao và dỡ đủ các kiện còn phải dỡ theo phương án tại điểm dừng.');
+        }
+      }
+      const recoveryByPackage = new Map<string, { id: string; version: number }>();
+      let receiptTripVersion: number | null = null;
       if (receipt.tripStopId) {
         stop = await tx.tripStop.findUnique({ where: { id: receipt.tripStopId } });
         if (!stop || stop.locationId !== locationId) throw new ConflictException('Điểm dừng không khớp kho.');
         await tx.$queryRaw`SELECT id FROM trips WHERE id=${stop.tripId} FOR UPDATE`;
         const trip = await tx.trip.findUniqueOrThrow({ where: { id: stop.tripId } });
+        stop = await tx.tripStop.findUnique({ where: { id: receipt.tripStopId } });
+        if (!stop || stop.tripId !== trip.id || stop.locationId !== locationId) throw new ConflictException('Điểm dừng đã thay đổi khi xác nhận phiếu.');
+        relayIntake = trip.hubRelayLeg === 'INBOUND';
         if (trip.status !== 'IN_PROGRESS' || !stop.actualArrivalTime || stop.actualDepartureTime) throw new ConflictException('Tài xế chưa xác nhận đến kho hoặc đã rời kho.');
         await this.nextStop(tx, stop);
         packing = await hubStopPlan(tx, trip, stop.id);
         const expected = packing.tasks.filter(t => t.action === 'UNLOAD' && t.actualQuantity !== 1).map(t => t.packageId ?? t.allocation?.packageId);
         if (expected.length !== receipt.items.length || expected.some(p => !receipt.items.some(i => i.packageId === p))) throw new ConflictException('Phiếu phải kiểm đếm đủ các kiện còn cần dỡ tại điểm dừng.');
+        receiptTripVersion = trip.version;
+        const approvals = await tx.hubIncident.findMany({ where: { stopId: stop.id, returnApprovedPlanVersion: { not: null } },
+          select: { id: true, packageId: true, version: true, returnApprovedPlanVersion: true } });
+        for (const item of receipt.items) {
+          const approved = approvals.find(i => i.packageId === item.packageId);
+          if (item.result === 'RETURNED_TO_WAREHOUSE') {
+            if (!approved || approved.returnApprovedPlanVersion !== trip.approvedPlanVersion) {
+              throw new ConflictException('Kiện chưa có phương án giữ tại kho được duyệt cho bố trí hiện tại.');
+            }
+            recoveryByPackage.set(item.packageId, approved);
+          } else if (item.result === 'RECEIVED' && approved) {
+            throw new ConflictException('Kiện có phương án giữ tại kho. Xác nhận theo phương án hoặc yêu cầu thu hồi trước.');
+          }
+        }
       }
       const packageIds = receipt.items.map(i => i.packageId).sort();
       const packages = await tx.package.findMany({ where: { id: { in: packageIds } }, include: { order: { include: { stops: true } } } });
@@ -205,19 +266,33 @@ export class WarehousesService {
         if (receipt.receiptType === 'FROM_SHIPPER' && item.result === 'RECEIVED'
           && (item.measuredLengthMm !== pkg.declaredLengthMm || item.measuredWidthMm !== pkg.declaredWidthMm || item.measuredHeightMm !== pkg.declaredHeightMm || item.measuredWeightG !== pkg.declaredWeightG)
           && !item.discrepancyReason?.trim()) throw new BadRequestException('Số đo thực tế khác bản khai cần ghi lý do chênh lệch.');
-        const received = item.result === 'RECEIVED';
+        const recovery = recoveryByPackage.get(pkg.id);
+        const received = item.result === 'RECEIVED' || !!recovery;
+        if (relayIntake && pkg.order.hubRelayLocationId !== locationId) throw new ConflictException('Kiện không thuộc chặng vào kho trung chuyển này.');
         if (received) {
           const measured = receipt.receiptType === 'FROM_SHIPPER' ? { lengthMm: item.measuredLengthMm ?? pkg.lengthMm,
             widthMm: item.measuredWidthMm ?? pkg.widthMm, heightMm: item.measuredHeightMm ?? pkg.heightMm, weightG: item.measuredWeightG ?? pkg.weightG,
             measurementSource: 'WAREHOUSE_MEASURED', measuredAt: now, measuredByUserId: current.id } : {};
           await tx.package.update({ where: { id: pkg.id }, data: { ...measured,
-            status: item.condition === 'DAMAGED' ? 'DAMAGED' : stop ? 'DELIVERED' : 'READY', currentLocationId: locationId,
+            status: recovery ? 'RETURN_HELD' : item.condition === 'DAMAGED' ? 'DAMAGED' : stop && !relayIntake ? 'DELIVERED' : 'READY', currentLocationId: locationId,
             currentTripId: null, positionObservedAt: now, version: { increment: 1 } } });
+          if ((relayIntake || recovery) && stop) {
+            const released = await tx.allocation.updateMany({ where: { tripId: stop.tripId, packageId: pkg.id, releasedAt: null },
+              data: { releasedAt: now, status: 'RELEASED' } });
+            if (released.count !== 1) throw new ConflictException('Thiếu phân bổ đang hiệu lực của kiện bàn giao.');
+          }
         }
-        if (stop) await tx.stopTask.updateMany({ where: { tripStopId: stop.id, action: 'UNLOAD', OR: [{ packageId: pkg.id }, { allocation: { packageId: pkg.id } }] }, data: { actualQuantity: received ? 1 : 0 } });
-        await tx.packageEvent.create({ data: { packageId: pkg.id, eventType: received && item.condition === 'GOOD' ? 'WAREHOUSE_RECEIVED' : 'WAREHOUSE_DISCREPANCY',
+        if (stop) await tx.stopTask.updateMany({ where: { ...activeHubTask, tripStopId: stop.id, action: 'UNLOAD', OR: [{ packageId: pkg.id }, { allocation: { packageId: pkg.id } }] }, data: { actualQuantity: received ? 1 : 0 } });
+        await tx.packageEvent.create({ data: { packageId: pkg.id, eventType: recovery ? 'RETURNED' : received && item.condition === 'GOOD' ? 'WAREHOUSE_RECEIVED' : 'WAREHOUSE_DISCREPANCY',
           locationId, tripId: stop?.tripId, warehouseReceiptItemId: item.id, actorUserId: current.id, occurredAt: now,
-          metadata: { result: item.result, condition: item.condition, reason: item.discrepancyReason, commandId } } });
+          metadata: { result: item.result, condition: item.condition, reason: item.discrepancyReason, commandId, relayIntake, incidentId: recovery?.id ?? null } } });
+        if (recovery) {
+          const version = recovery.version + 1;
+          await tx.hubIncident.update({ where: { id: recovery.id }, data: { status: 'RESOLVED', returnApprovedPlanVersion: null, version } });
+          await tx.hubIncidentEvent.create({ data: { incidentId: recovery.id, actorId: current.id, receiptItemId: item.id,
+            action: 'RECOVERY_RECEIVED', note: `Người bàn giao: ${receipt.handedOverByName}. Kiện đang giữ tại kho để đối soát tiếp.`,
+            tripVersion: receiptTripVersion, occurredAt: now, incidentVersion: version } });
+        } else if (stop) await recordHubIncidentEvidence(tx, stop.id, item, current.id, now);
       }
       await tx.warehouseReceipt.update({ where: { id }, data: { status: 'CONFIRMED', receivedAt: now, receivedByUserId: current.id, version: { increment: 1 } } });
       for (const orderId of orderIds) {
@@ -226,12 +301,12 @@ export class WarehousesService {
         const completed = all.length > 0 && all.every(p => p.status === 'DELIVERED');
         const order = await tx.order.update({ where: { id: orderId }, data: { totalWeightKg: Number(totals.weightG) / 1000,
           totalVolumeM3: Number(totals.volumeMm3) / 1e9, ...(completed ? { status: 'COMPLETED' } : {}), version: { increment: 1 } } });
-        await tx.orderEvent.create({ data: { orderId, actorUserId: current.id, eventType: completed ? 'HUB_COMPLETED' : 'HUB_WAREHOUSE_UPDATED',
+        await tx.orderEvent.create({ data: { orderId, actorUserId: current.id, eventType: completed ? 'HUB_COMPLETED' : relayIntake ? 'HUB_RELAY_RECEIPT' : 'HUB_WAREHOUSE_UPDATED',
           toStatus: order.status, payload: { receiptId: id, locationId, auditBranchIds: [order.branchId] } } });
         await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: orderId, aggregateVersion: order.version, eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: order.customerId, locationIds: [locationId] } }, tx);
       }
       if (stop) {
-        const tasks = await tx.stopTask.findMany({ where: { tripStopId: stop.id } });
+        const tasks = await tx.stopTask.findMany({ where: { ...activeHubTask, tripStopId: stop.id } });
         const complete = tasks.every(t => t.actualQuantity === t.plannedQuantity);
         if (complete && packing) assertHubPackingState(packing.step.placements, await tx.package.findMany({ where: { currentTripId: stop.tripId } }), packing.step.validationResult);
         await tx.tripStop.update({ where: { id: stop.id }, data: { status: complete ? 'COMPLETED' : 'ARRIVED', actualArrivalTime: stop.actualArrivalTime ?? now } });

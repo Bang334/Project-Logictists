@@ -46,10 +46,32 @@ function parseItems(v: unknown) {
   if (!Array.isArray(r.items)) throw new Error('Contract Dashboard: thiếu danh sách');
   return { items: r.items.map(parseItem), total: count(r.total), page: count(r.page), pageSize: count(r.pageSize), fetchedAt: text(r.fetchedAt) };
 }
+export const incidentLabels: Record<string, string> = { MISSING: 'Thiếu kiện', DAMAGED: 'Kiện hỏng', REJECTED: 'Kho từ chối nhận', BREAKDOWN: 'Xe gặp sự cố',
+  OPEN: 'Mới ghi nhận', IN_PROGRESS: 'Đang xử lý', PENDING_REVIEW: 'Chờ duyệt' };
+function parseOperations(v: unknown) {
+  const r = record(v);
+  if (!Array.isArray(r.incidents) || (r.actualCosts !== null && !Array.isArray(r.actualCosts)) || r.emptyDistanceKm !== null) throw new Error('Contract Dashboard: báo cáo vận hành sai');
+  return { fetchedAt: text(r.fetchedAt), openCount: count(r.openCount), overdueCount: count(r.overdueCount),
+    observedStops: count(r.observedStops), lateStops: count(r.lateStops), emptyDistanceKm: null,
+    actualCosts: r.actualCosts?.map(value => {
+      const row = record(value);
+      return { currency: text(row.currency), amount: row.amount === null ? null : text(row.amount), entries: count(row.entries) };
+    }) ?? null,
+    incidents: r.incidents.map(value => {
+      const row = record(value), stop = record(row.stop), trip = record(stop.trip);
+      return { id: text(row.id), kind: text(row.kind), status: text(row.status), address: text(stop.address),
+        dueAt: row.dueAt === null ? null : text(row.dueAt), assignee: row.assignee === null ? null : text(record(row.assignee).fullName),
+        packageCode: text(record(row.package).packageCode), tripId: text(trip.id), tripNumber: text(trip.tripNumber),
+        branch: trip.managingBranch === null ? null : text(record(trip.managingBranch).name) };
+    }),
+  };
+}
 export type DashboardSummary = ReturnType<typeof parseSummary>;
 export type DashboardItems = ReturnType<typeof parseItems>;
 export type DashboardItem = DashboardItems['items'][number];
 export const dashboardApi = {
+  operations: async (params: { from: string; to: string; branchId?: string; incidents: 'open' | 'overdue'; page: number }) =>
+    parseOperations((await apiClient.get<unknown>('/dashboard/operations', { params, timeout: 12000 })).data),
   summary: async (params: { from: string; to: string; branchId?: string }) => parseSummary((await apiClient.get<unknown>('/dashboard/summary', { params, timeout: 12000 })).data),
   items: async (params: { metric: ItemMetric; page: number; branchId?: string }) => parseItems((await apiClient.get<unknown>('/dashboard/items', { params, timeout: 12000 })).data),
 };

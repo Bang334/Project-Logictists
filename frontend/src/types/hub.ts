@@ -6,7 +6,7 @@ export interface HubPage<T> { items: T[]; total: number; page: number; pageSize:
 export interface Warehouse { id: string; code: string; name: string; managingBranchId: string; address: string; provinceCode?: string | null; latitude: number; longitude: number; active?: boolean; workStartTime?: string; workEndTime?: string; updatedAt?: string }
 export interface HubRegion { id: string; code: string; name: string; active: boolean }
 export interface HubNetworkBranch { id: string; code: string; name: string; active: boolean; regionId: string | null; updatedAt: string; warehouseCount: number }
-export interface HubOrder extends Order { transportMode: 'HUB_TO_HUB'; reviewStatus: 'SUBMITTED' | 'NEEDS_INFORMATION' | 'APPROVED' | 'REJECTED' | null }
+export interface HubOrder extends Order { transportMode: 'HUB_TO_HUB'; reviewStatus: 'SUBMITTED' | 'NEEDS_INFORMATION' | 'APPROVED' | 'REJECTED' | null; hubCancellationPending?: boolean; hubRelayLocationId?: string }
 export interface HubReadyStop {
   id: string; type: 'PICKUP' | 'DELIVERY'; sequence: number; locationId: string;
   warehouseCode: string; warehouseName: string; address: string; latitude: number; longitude: number;
@@ -15,16 +15,36 @@ export interface HubReadyStop {
 export interface HubReadyPackage { id: string; packageCode: string; lengthMm: number; widthMm: number; heightMm: number; weightG: string }
 export interface HubReadyOrder {
   id: string; orderNumber: string; branchId: string; totalPackages: number; totalWeightKg: number; totalVolumeM3: number;
-  stops: HubReadyStop[]; packages: HubReadyPackage[];
+  stops: HubReadyStop[]; packages: HubReadyPackage[]; hubRelayLeg?: 'INBOUND' | 'OUTBOUND'; hubPartialRecovery?: boolean;
 }
-export interface HubOrderInput { customerId: string; sourceLocationId: string; destinationLocationId: string; sender: Contact; recipient: Contact; pickupServiceDurationMinutes: number; deliveryServiceDurationMinutes: number; items: OrderLineInput[]; notes?: string }
+export interface HubOrderInput { customerId: string; sourceLocationId: string; destinationLocationId: string; relayLocationId?: string | null; sender: Contact; recipient: Contact; pickupServiceDurationMinutes: number; deliveryServiceDurationMinutes: number; items: OrderLineInput[]; notes?: string }
+export function parseHubRelayTracking(value: unknown) {
+  if (!hubRecord(value) || !Array.isArray(value.packages) || !Array.isArray(value.itinerary)) throw new Error('Hành trình trung chuyển không hợp lệ');
+  const packages = value.packages.map(row => {
+    if (!hubRecord(row) || !text(row.id) || !text(row.packageCode) || !text(row.status)) throw new Error('Kiện trung chuyển không hợp lệ');
+    const location = hubRecord(row.currentLocation) && text(row.currentLocation.name) ? row.currentLocation.name : undefined;
+    const trip = hubRecord(row.currentTrip) && text(row.currentTrip.tripNumber) ? row.currentTrip.tripNumber : undefined;
+    const lastEvent = Array.isArray(row.events) ? row.events[row.events.length - 1] : undefined;
+    const needsCheck = row.status === 'LOADED' && hubRecord(lastEvent) && lastEvent.eventType === 'WAREHOUSE_DISCREPANCY';
+    return { id: row.id, packageCode: row.packageCode, status: row.status, location, trip, needsCheck };
+  });
+  const trips = new Map<string, { id: string; number: string; leg: 'INBOUND' | 'OUTBOUND'; status: string }>();
+  for (const row of value.itinerary) {
+    if (!hubRecord(row) || !hubRecord(row.trip)) continue;
+    const trip = row.trip;
+    if (text(trip.id) && text(trip.tripNumber) && text(trip.status) && (trip.hubRelayLeg === 'INBOUND' || trip.hubRelayLeg === 'OUTBOUND')) {
+      trips.set(trip.id, { id: trip.id, number: trip.tripNumber, leg: trip.hubRelayLeg, status: trip.status });
+    }
+  }
+  return { packages, trips: [...trips.values()] };
+}
 export interface Contact { name: string; phone: string; email?: string }
 export interface WarehousePackage { id: string; packageCode: string; status?: string; orderId?: string | null; weightG?: string; lengthMm?: number; widthMm?: number; heightMm?: number; declaredLengthMm?: number | null; declaredWidthMm?: number | null; declaredHeightMm?: number | null; declaredWeightG?: string | null }
-export interface ReceiptItem { id?: string; packageId: string; result: 'PENDING' | 'RECEIVED' | 'MISSING' | 'REJECTED'; condition?: 'GOOD' | 'DAMAGED' | null; measuredLengthMm?: number | null; measuredWidthMm?: number | null; measuredHeightMm?: number | null; measuredWeightG?: string | null; discrepancyReason?: string | null }
+export interface ReceiptItem { id?: string; packageId: string; result: 'PENDING' | 'RECEIVED' | 'MISSING' | 'REJECTED' | 'RETURNED_TO_WAREHOUSE'; condition?: 'GOOD' | 'DAMAGED' | null; measuredLengthMm?: number | null; measuredWidthMm?: number | null; measuredHeightMm?: number | null; measuredWeightG?: string | null; discrepancyReason?: string | null }
 export interface ReceiptInput { receiptType: 'FROM_SHIPPER' | 'FROM_TRIP'; tripStopId?: string | null; handedOverByName?: string | null; notes?: string | null; items: ReceiptItem[] }
-export interface Receipt extends ReceiptInput { id: string; receiptNumber: string; version: number; status: 'DRAFT' | 'CONFIRMED' | 'CANCELLED'; receivedAt?: string | null }
+export interface Receipt extends ReceiptInput { id: string; receiptNumber: string; version: number; status: 'DRAFT' | 'CONFIRMED' | 'CANCELLED'; receivedAt?: string | null; recoveryPackageIds?: string[] }
 export interface InboundOrder { id: string; orderNumber: string; customer: { name: string }; packages: WarehousePackage[] }
-export interface WarehouseStop { id: string; stopType: string; status: string; actualArrivalTime: string | null; actualDepartureTime: string | null; plannedArrivalTime: string | null; trip: { id: string; tripNumber: string; version: number; status: string }; tasks: Array<{ id: string; action: 'LOAD' | 'UNLOAD'; actualQuantity: number | null; package: WarehousePackage | null }> }
+export interface WarehouseStop { id: string; stopType: string; status: string; actualArrivalTime: string | null; actualDepartureTime: string | null; plannedArrivalTime: string | null; trip: { id: string; tripNumber: string; version: number; status: string; hubRelayLeg?: 'INBOUND' | 'OUTBOUND' | null }; tasks: Array<{ id: string; action: 'LOAD' | 'UNLOAD'; actualQuantity: number | null; package: WarehousePackage | null }>; cancellations?: Array<{ orderId: string; orderNumber: string; packageCodes: string[] }>; recoveryPackageIds?: string[] }
 export interface ServiceRoute { id: string; sourceLocationId: string; destinationLocationId: string; effectiveFrom: string; effectiveTo: string | null; active: boolean; updatedAt?: string }
 export interface WarehouseVehicle { id: string; plateNumber: string; updatedAt: string; status: string }
 export interface HubDoorType { id: string; name: string; code: string; widthCm: number; heightCm: number; rearDoorWidthMm: number | null; rearDoorHeightMm: number | null; updatedAt: string }
@@ -54,7 +74,9 @@ export function parseHubNetworkBranch(v: unknown): HubNetworkBranch {
 export function parseHubOrder(v: unknown): HubOrder {
   const order = parseOrder(v);
   if (order.transportMode !== 'HUB_TO_HUB' || ![null, 'SUBMITTED', 'NEEDS_INFORMATION', 'APPROVED', 'REJECTED'].includes(order.reviewStatus ?? null)) throw new Error('Yêu cầu không thuộc luồng liên kho');
-  return { ...order, transportMode: 'HUB_TO_HUB', reviewStatus: order.reviewStatus ?? null };
+  return { ...order, transportMode: 'HUB_TO_HUB', reviewStatus: order.reviewStatus ?? null,
+    hubCancellationPending: hubRecord(v) && v.hubCancellationPending === true,
+    ...(hubRecord(v) && typeof v.hubRelayLocationId === 'string' ? { hubRelayLocationId: v.hubRelayLocationId } : {}) };
 }
 const positiveInteger = (value: unknown): value is number => number(value) && Number.isSafeInteger(value) && value > 0;
 const nullableTimestamp = (value: unknown): value is string | null => value === null || (text(value) && Number.isFinite(Date.parse(value)));
@@ -90,10 +112,13 @@ export function parseHubReadyOrder(v: unknown): HubReadyOrder {
     throw new Error('Dữ liệu đơn READY không hợp lệ');
   }
   const stops = v.stops.map(parseHubReadyStop);
+  if (v.hubRelayLeg !== undefined && v.hubRelayLeg !== 'INBOUND' && v.hubRelayLeg !== 'OUTBOUND') throw new Error('Chặng trung chuyển không hợp lệ');
   if (stops[0].type !== 'PICKUP' || stops[1].type !== 'DELIVERY') throw new Error('Đơn READY phải có điểm lấy trước điểm giao');
   return {
     id: v.id, orderNumber: v.orderNumber, branchId: v.branchId, totalPackages: v.totalPackages,
     totalWeightKg: v.totalWeightKg, totalVolumeM3: v.totalVolumeM3, stops, packages: v.packages.map(parseHubReadyPackage),
+    ...(v.hubRelayLeg ? { hubRelayLeg: v.hubRelayLeg } : {}),
+    ...(v.hubPartialRecovery === true ? { hubPartialRecovery: true } : {}),
   };
 }
 function assertWarehousePackage(v: unknown): asserts v is WarehousePackage {
@@ -107,8 +132,9 @@ export function parseWarehousePackage(v: unknown): WarehousePackage { assertWare
 function assertReceipt(v: unknown): asserts v is Receipt {
   if (!hubRecord(v) || !text(v.id) || !text(v.receiptNumber) || !number(v.version) || !Number.isInteger(v.version) || !['DRAFT','CONFIRMED','CANCELLED'].includes(String(v.status)) || !['FROM_SHIPPER','FROM_TRIP'].includes(String(v.receiptType)) || !Array.isArray(v.items)) throw new Error('Phiếu kho không hợp lệ');
   for (const key of ['tripStopId', 'handedOverByName', 'notes', 'receivedAt']) if (v[key] != null && !text(v[key])) throw new Error('Thông tin phiếu không hợp lệ');
+  if (v.recoveryPackageIds !== undefined && (!Array.isArray(v.recoveryPackageIds) || !v.recoveryPackageIds.every(text))) throw new Error('Danh sách kiện cần giữ không hợp lệ');
   for (const i of v.items) {
-    if (!hubRecord(i) || !text(i.packageId) || !['PENDING','RECEIVED','MISSING','REJECTED'].includes(String(i.result)) || (i.condition != null && !['GOOD','DAMAGED'].includes(String(i.condition)))) throw new Error('Chi tiết kiểm đếm không hợp lệ');
+    if (!hubRecord(i) || !text(i.packageId) || !['PENDING','RECEIVED','MISSING','REJECTED','RETURNED_TO_WAREHOUSE'].includes(String(i.result)) || (i.condition != null && !['GOOD','DAMAGED'].includes(String(i.condition)))) throw new Error('Chi tiết kiểm đếm không hợp lệ');
     for (const k of ['measuredLengthMm','measuredWidthMm','measuredHeightMm']) if (i[k] != null && (!number(i[k]) || !Number.isSafeInteger(i[k]) || Number(i[k]) <= 0)) throw new Error('Số đo kiểm đếm không hợp lệ');
     if (i.measuredWeightG != null && (!text(i.measuredWeightG) || !/^[1-9][0-9]*$/.test(i.measuredWeightG))) throw new Error('Khối lượng kiểm đếm không hợp lệ');
     for (const key of ['id', 'discrepancyReason']) if (i[key] != null && !text(i[key])) throw new Error('Chi tiết phiếu không hợp lệ');
@@ -121,9 +147,15 @@ export function parseInbound(v: unknown): InboundOrder {
 }
 function assertWarehouseStop(v: unknown): asserts v is WarehouseStop {
   if (!hubRecord(v) || !text(v.id) || !text(v.status) || !text(v.stopType) || !hubRecord(v.trip) || !text(v.trip.id) || !text(v.trip.tripNumber) || !text(v.trip.status) || !number(v.trip.version) || !Array.isArray(v.tasks)) throw new Error('Nhiệm vụ kho không hợp lệ');
+  if (v.trip.hubRelayLeg != null && v.trip.hubRelayLeg !== 'INBOUND' && v.trip.hubRelayLeg !== 'OUTBOUND') throw new Error('Chặng của chuyến tại kho không hợp lệ');
+  if (v.recoveryPackageIds !== undefined && (!Array.isArray(v.recoveryPackageIds) || !v.recoveryPackageIds.every(text))) throw new Error('Danh sách kiện cần giữ không hợp lệ');
   for (const t of v.tasks) {
     if (!hubRecord(t) || !text(t.id) || !['LOAD','UNLOAD'].includes(String(t.action)) || (t.actualQuantity !== null && !number(t.actualQuantity))) throw new Error('Tác vụ kiện không hợp lệ');
     if (t.package != null) parseWarehousePackage(t.package);
+  }
+  if (v.cancellations !== undefined && (!Array.isArray(v.cancellations) || v.cancellations.some(c =>
+    !hubRecord(c) || !text(c.orderId) || !text(c.orderNumber) || !Array.isArray(c.packageCodes) || c.packageCodes.some(code => !text(code))))) {
+    throw new Error('Danh sách kiện chờ nhận lại không hợp lệ');
   }
   for (const k of ['actualArrivalTime','actualDepartureTime','plannedArrivalTime']) if (v[k] != null && (!text(v[k]) || !Number.isFinite(Date.parse(String(v[k]))))) throw new Error('Thời gian điểm dừng không hợp lệ');
 }

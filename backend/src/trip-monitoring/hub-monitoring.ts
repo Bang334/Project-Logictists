@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { hubStopTimings } from './hub-stop-timing';
 
 export async function isHubTrip(db: Prisma.TransactionClient, tripId: string) {
   const hub = await db.stopTask.count({ where: { tripStop: { tripId }, order: { transportMode: 'HUB_TO_HUB' } } });
@@ -11,7 +12,8 @@ export async function isHubTrip(db: Prisma.TransactionClient, tripId: string) {
 
 export async function hubDeliveredPackages(db: Prisma.TransactionClient, ids: string[]) {
   if (!ids.length) return [];
-  const rows = await db.warehouseReceiptItem.findMany({ where: { result: 'RECEIVED', condition: 'GOOD', receipt: { status: 'CONFIRMED', receiptType: 'FROM_TRIP', tripStop: { tripId: { in: ids } } } },
+  const rows = await db.warehouseReceiptItem.findMany({ where: { result: 'RECEIVED', condition: 'GOOD', receipt: { status: 'CONFIRMED', receiptType: 'FROM_TRIP',
+    tripStop: { tripId: { in: ids }, trip: { OR: [{ hubRelayLeg: null }, { hubRelayLeg: 'OUTBOUND' }] } } } },
     select: { packageId: true, receipt: { select: { locationId: true, tripStop: { select: { tripId: true, locationId: true, tasks: { select: { action: true, packageId: true, allocation: { select: { packageId: true } } } } } } } } } });
   return rows.map(row => {
     const stop = row.receipt.tripStop;
@@ -22,11 +24,11 @@ export async function hubDeliveredPackages(db: Prisma.TransactionClient, ids: st
   });
 }
 
-export async function hubMonitoringDetail(db: Prisma.TransactionClient, tripId: string) {
+export async function hubMonitoringDetail(db: Prisma.TransactionClient, tripId: string, status: string, now: Date) {
   const stops = await db.tripStop.findMany({ where: { tripId }, orderBy: { sequence: 'asc' }, select: {
     id: true, locationId: true, sequence: true, stopType: true, address: true, status: true,
     plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
-    tasks: { orderBy: { operationSequence: 'asc' }, select: { id: true, action: true, plannedQuantity: true, actualQuantity: true,
+    tasks: { orderBy: { operationSequence: 'asc' }, select: { id: true, action: true, plannedQuantity: true, actualQuantity: true, cancelledAt: true,
       package: { select: { id: true, packageCode: true } }, order: { select: { id: true, orderNumber: true } },
       allocation: { select: { tripId: true, packageId: true, orderItem: { select: { orderId: true } } } },
       orderStop: { select: { windowStart: true, windowEnd: true, windowBasis: true, serviceDurationMinutes: true } },
@@ -58,8 +60,9 @@ export async function hubMonitoringDetail(db: Prisma.TransactionClient, tripId: 
     throw new ConflictException({ code: 'MONITORING_LINK_CONFLICT', message: 'Bố trí hàng tham chiếu ngoài chuyến.' });
   }
   const route = await db.trip.findUniqueOrThrow({ where: { id: tripId }, select: { routeGeometry: true } });
+  const timings = hubStopTimings(stops, status, now);
   // Null legacy fields mean this workflow has no mobile pickup/delivery record.
   // Warehouse receipt evidence is returned explicitly, never fabricated as delivery results.
   return { executionSource: 'HUB_WAREHOUSE' as const, routeGeometry: route.routeGeometry, warehouseReceipts, loadPlan, snapshot: null,
-    stops: stops.map(s => ({ ...s, tasks: s.tasks.map(({ allocation: _allocation, ...t }) => ({ ...t, pickupResult: null, deliveryState: null, deliveryResults: [] })) })) };
+    stops: stops.map((s, index) => ({ ...s, timing: timings[index], tasks: s.tasks.map(({ allocation: _allocation, ...t }) => ({ ...t, pickupResult: null, deliveryState: null, deliveryResults: [] })) })) };
 }

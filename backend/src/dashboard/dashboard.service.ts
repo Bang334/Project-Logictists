@@ -1,11 +1,12 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { Principal, branchFilter, hasPermission } from '../auth/access';
+import { Principal, branchFilter, hasCompanyPermission, hasPermission, tripFilter } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { newDispatchOrderWhere } from '../orders/order-contract';
 import { minimumLicenseDate } from '../fleet/availability';
 import { monitoringScope } from '../trip-monitoring/monitoring-scope';
-import { DashboardItemsQuery, DashboardQuery, DetailMetric } from './dashboard.dto';
+import { DashboardItemsQuery, DashboardOperationsQuery, DashboardQuery, DetailMetric } from './dashboard.dto';
+import { hubExecutionTripFilter } from '../hub/hub-access';
 
 const readPermissions = ['orders.read', 'trips.read', 'vehicles.read', 'drivers.read'] as const;
 const reviewOrders: Prisma.OrderWhereInput = { orderType: 'B2B_TRANSPORT', OR: [
@@ -16,6 +17,13 @@ const blockedVehicles = (now: Date): Prisma.VehicleWhereInput => ({ unavailabili
   status: 'ACTIVE', startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }],
 } } });
 const branchSelect = { select: { name: true } } as const;
+function dashboardPeriod(q: DashboardQuery) {
+  const from = new Date(q.from), to = new Date(q.to);
+  if (!Number.isFinite(+from) || !Number.isFinite(+to) || from >= to || +to - +from > 366 * 86400000) {
+    throw new BadRequestException('Kỳ lọc cần từ < đến, tối đa 366 ngày');
+  }
+  return { gte: from, lt: to };
+}
 
 @Injectable()
 export class DashboardService {
@@ -25,8 +33,7 @@ export class DashboardService {
   }
   async summary(user: Principal, q: DashboardQuery) {
     this.access(user, q.branchId);
-    const from = new Date(q.from), to = new Date(q.to);
-    if (!Number.isFinite(+from) || !Number.isFinite(+to) || from >= to || +to - +from > 366 * 86400000) throw new BadRequestException('Kỳ lọc cần từ < đến, tối đa 366 ngày');
+    const { gte: from, lt: to } = dashboardPeriod(q);
     return this.db.$transaction(async tx => {
       const now = new Date();
       const allowed = (p: typeof readPermissions[number]) => hasPermission(user, p, q.branchId || user.selectedBranchId);
@@ -50,6 +57,39 @@ export class DashboardService {
       return { fetchedAt: now, timezone: 'Asia/Ho_Chi_Minh', branchId: q.branchId || user.selectedBranchId || null, from, to,
         metrics: { candidateOrders, availableVehicles, availableDrivers, plannedTrips: count('PLANNED'), dispatchedTrips: count('DISPATCHED'), activeTrips: count('IN_PROGRESS'), departedTrips: departed, completedTrips: completed },
         issues: { reviewOrders: review, expiredDrivers: expired, blockedVehicles: blocked }, missingCompletionTime };
+    }, { isolationLevel: 'RepeatableRead' });
+  }
+  async operations(user: Principal, q: DashboardOperationsQuery) {
+    const period = dashboardPeriod(q);
+    const trip = { AND: [monitoringScope(user, q.branchId), hubExecutionTripFilter] } satisfies Prisma.TripWhereInput;
+    return this.db.$transaction(async tx => {
+      const fetchedAt = new Date();
+      const open = { status: { not: 'RESOLVED' }, stop: { trip } } satisfies Prisma.HubIncidentWhereInput;
+      const overdue = { ...open, dueAt: { lt: fetchedAt } };
+      const stops = { trip: { AND: [trip, { status: { not: 'CANCELLED' } }] }, status: { not: 'SKIPPED' },
+        stopType: { in: ['PICKUP', 'DELIVERY'] }, actualArrivalTime: period, plannedArrivalTime: { not: null },
+      } satisfies Prisma.TripStopWhereInput;
+      const leadCanReadCosts = hasPermission(user, 'trips.approve', q.branchId || user.selectedBranchId);
+      const costTrip = hasCompanyPermission(user, 'trips.read') ? trip : leadCanReadCosts
+        ? { AND: [trip, tripFilter(user, 'trips.approve', q.branchId)] } : null;
+      const [openCount, overdueCount, incidents, observedStops, lateStops, costs] = await Promise.all([
+        tx.hubIncident.count({ where: open }),
+        tx.hubIncident.count({ where: overdue }),
+        tx.hubIncident.findMany({ where: q.incidents === 'overdue' ? overdue : open,
+          orderBy: [{ dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'asc' }],
+          skip: (q.page - 1) * q.pageSize, take: q.pageSize,
+          select: { id: true, kind: true, status: true, dueAt: true, assignee: { select: { fullName: true } },
+            package: { select: { packageCode: true } },
+            stop: { select: { address: true, trip: { select: { id: true, tripNumber: true, managingBranch: branchSelect } } } } },
+        }),
+        tx.tripStop.count({ where: stops }),
+        tx.tripStop.count({ where: { AND: [stops, { actualArrivalTime: { gt: tx.tripStop.fields.plannedArrivalTime } }] } }),
+        costTrip ? tx.costEntry.groupBy({ by: ['currency'], where: {
+          trip: costTrip, basis: 'ACTUAL', approvalStatus: 'APPROVED', occurredAt: period,
+        }, _sum: { amount: true }, _count: { _all: true }, orderBy: { currency: 'asc' } }) : null,
+      ]);
+      return { fetchedAt, openCount, overdueCount, incidents, observedStops, lateStops, emptyDistanceKm: null,
+        actualCosts: costs?.map(row => ({ currency: row.currency, amount: row._sum.amount?.toFixed(4) ?? null, entries: row._count._all })) ?? null };
     }, { isolationLevel: 'RepeatableRead' });
   }
   async items(user: Principal, q: DashboardItemsQuery) {

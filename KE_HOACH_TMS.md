@@ -1,4 +1,14 @@
-> **Chốt 05/12/2026 — vai trò đăng nhập:** Giữ Quản trị viên, Trưởng chi nhánh, Điều phối viên vận tải và Nhân viên kho. Quản trị viên có phạm vi công ty, Trưởng chi nhánh và Điều phối viên theo phạm vi chi nhánh, Nhân viên kho theo kho được cấp. Quyết định này thay danh sách vai trò đăng nhập cũ bên dưới. Giữ lịch sử cấp quyền và hồ sơ tài xế, khách hàng. Bốn tài khoản đăng nhập nhanh dùng cơ sở dữ liệu demo cục bộ.
+> **Cập nhật 06/12/2026 — thực hiện phương án sự cố liên kho và tổng kết vận hành (§6.10, §6.12–6.13).** Khi kho từ chối kiện hoặc xe gặp sự cố, Điều phối viên trình phương án giữ kiện tại kho dỡ của kiện theo kế hoạch đã duyệt. Trưởng chi nhánh duyệt hoặc thu hồi phương án. Sau khi xe đến, Nhân viên kho xác nhận trên phiếu kiểm đếm và ghi người bàn giao. TMS lưu vị trí kiện, tình trạng thực nhận, người thao tác và lịch sử quyết định. Kiện giữ tại kho chờ đối soát tiếp, đơn vẫn có thể còn chưa hoàn tất khi chuyến kết thúc. Chuyển tải, thay xe và giữ tại kho ngoài kế hoạch cần phương án xếp dỡ, bàn giao và lập lại phần tuyến còn lại.
+>
+> Giám sát chuyến phân biệt đến trễ có mốc thực tế, dự kiến đến trễ và quá mốc kế hoạch đang chờ xác nhận. ETA dùng mốc rời kho mới nhất cùng thời gian còn lại theo kế hoạch, hết hiệu lực khi quá giờ dự kiến mà chưa có xác nhận tiếp theo. Tổng quan lọc sự cố đang mở hoặc quá hạn theo phạm vi chi nhánh và tổng kết số điểm lấy/giao đến đúng kế hoạch có đủ mốc trong kỳ. Báo cáo chi phí chỉ cộng khoản thực tế đã duyệt theo đơn vị tiền, dành cho Quản trị viên hoặc Trưởng chi nhánh trong phạm vi. Km rỗng thực tế chờ nguồn đo quãng đường và trạng thái tải theo chặng.
+
+> **Chốt và triển khai 05/12/2026 — xác nhận mốc vận hành liên kho trên web:** Nhân viên kho xác nhận xe thực tế đến và rời điểm dừng tại kho được cấp. Điều phối viên đối soát và kết thúc chuyến thuộc chi nhánh quản lý khi đã đủ bằng chứng. API kiểm tra phạm vi, phiên bản và thứ tự điểm dừng, ghi người xác nhận cùng thời điểm thực tế, chặn rời điểm khi còn nhiệm vụ bàn giao chưa hoàn tất và chặn kết thúc khi còn hàng trên xe hoặc chưa xác nhận đến điểm kết thúc. Kết thúc chuyến và hoàn tất đơn là hai quyết định riêng. [Ca kiểm thử HTTP trên PostgreSQL](backend/tests/hub-handoff.integration.cjs).
+
+> **Chốt tiếp 05/12/2026 — đăng nhập demo một chạm:** Người dùng xác nhận đang dùng bản demo và yêu cầu nhấn tài khoản là đăng nhập, không nhập mật khẩu. Đã bật riêng `TMS_DEMO_LOGIN_ENABLED=true` trong môi trường cục bộ. Backend chỉ cho chọn bốn tài khoản cố định, tạo phiên thật, kiểm tra trạng thái/quyền hiện hành; không gửi mật khẩu xuống giao diện. Đã cấp `hcm_warehouse` theo phạm vi kho WH-SGN-01 thuộc chi nhánh HCM. Các tài khoản `admin`, `hcm_lead`, `hcm_transport` giữ nguyên mật khẩu và quyền. Cờ mặc định tắt nếu không cấu hình; form đăng nhập thông thường vẫn dùng được.
+
+> **Cập nhật 05/12/2026 — gộp trang đăng nhập:** Theo yêu cầu người dùng, trang chính và giao diện chọn bốn vai trò dùng chung một trang tại cổng 5173. Không còn liên kết sang trang demo 5182. Chế độ một chạm được bổ sung theo xác nhận tiếp theo ở trên.
+
+> **Chốt 05/12/2026 — vai trò đăng nhập:** Giữ Quản trị viên, Trưởng chi nhánh, Điều phối viên vận tải và Nhân viên kho. Quản trị viên có phạm vi công ty, Trưởng chi nhánh và Điều phối viên theo phạm vi chi nhánh, Nhân viên kho theo kho được cấp. Quyết định này thay danh sách vai trò đăng nhập cũ bên dưới. Giữ lịch sử cấp quyền và hồ sơ tài xế, khách hàng. Phần dùng trang demo riêng trước đây được thay bằng cập nhật gộp trang ở trên.
 
 > **Cập nhật 01/12/2026 — API web admin liên kho:** đã bổ sung bảo vệ tỉnh–miền–chi nhánh, bộ lọc đơn, đổi hiệu lực tuyến và nhánh theo dõi bằng chứng kho. Người dùng đã áp dụng migration `20261201050000_hub_geography_guards` trên Supabase; 137 kho và 4 phép thử ràng buộc đạt. Phân biệt kiểm thử mock/UI với nghiệm thu tích hợp thật; xem [hợp đồng và giới hạn](docs/HUB_ADMIN_API_UPDATE.md).
 
@@ -198,7 +208,7 @@ Phân công hiện hành có mobile khách hàng do Người 2 phụ trách; thi
 - Pickup/delivery có cửa sổ thời gian, thời gian phục vụ dự kiến và deadline nếu khác cửa sổ nhận hàng.
 - Phải chốt deadline áp dụng cho lúc đến hay lúc hoàn tất bốc/dỡ. Đề xuất dùng thời điểm hoàn tất giao hàng; UI diễn đạt rõ.
 - Trạng thái dự kiến: nháp → đã xác nhận → đã phân công → đang vận chuyển → hoàn tất. Giao một phần, giao thất bại và sự cố được ghi theo phần hàng/lần giao để tránh mất thông tin.
-- Hủy đơn trước pickup được xét theo trạng thái và quyền hạn. Sau pickup cần phương án trả hàng/chuyển giao; không chỉ đổi sang “đã hủy”.
+- Đơn chỉ được hủy khi xe chưa rời kho xuất hàng của đơn và đáp ứng điều kiện về trạng thái, thời hạn và quyền hạn. Nếu kiện đã xuất lên xe còn tại kho, kho phải xác nhận dỡ và nhận lại kiện trước khi hoàn tất hủy. Sau khi xe rời kho xuất hàng, yêu cầu phát sinh được xử lý qua quy trình sự cố hoặc hoàn hàng.
 - Sửa đơn đã phân công tạo phiên bản mới; nếu ảnh hưởng tải, điểm dừng hoặc thời gian thì cần cập nhật kế hoạch liên quan.
 
 **Cần chốt:** nhiều điểm lấy/giao; ai xác nhận dữ liệu; ưu tiên; đơn vị đo; COD có nằm trong scope không; quyền hủy và phí hủy.
@@ -210,11 +220,13 @@ Phân công hiện hành có mobile khách hàng do Người 2 phụ trách; thi
 - Nếu cần chứng từ vận chuyển/gom hàng độc lập, Shipment sẽ là nhóm phần hàng có vòng đời riêng; phải chốt trước khi thêm entity.
 - Một Trip có thể chở nhiều Order nếu tương thích hàng, tải và thời gian.
 - Đã chốt cho phép chủ động chia một Order có nhiều Package qua nhiều xe khi toàn bộ Order không vừa một xe. Mỗi phần đi thẳng từ pickup đến delivery trên xe đã nhận; thay đổi này không mặc định cho phép chuyển tải giữa xe hoặc chia nhiều chặng.
+- Đã chốt luồng trung chuyển qua một kho khác chi nhánh, chọn khi khai báo đơn và kiểm tra hiệu lực cả hai tuyến. Mỗi chặng có kế hoạch xe, tài xế và lịch riêng. Phiếu nhận từ chặng vào chỉ đưa kiện nguyên vẹn vào hàng chờ của chi nhánh kho trung chuyển. Nếu nhận 11/12 kiện, có thể lập chặng đi tiếp cho 11 kiện; kiện thiếu vẫn theo dõi trên đơn và chuyến gốc. Mã đơn và mã kiện giữ xuyên suốt. Chỉ ghi đã giao khi kho đích cuối xác nhận.
+- Bàn điều phối thủ công hiển thị từng chặng. Chặng trung chuyển của mỗi đơn dùng một chuyến riêng. Có thể lập chuyến đi tiếp bổ sung khi kho tìm thấy và xác nhận nhận tốt kiện còn thiếu. Màn **Hành trình trung chuyển** theo dõi các chuyến của đơn và nơi ghi nhận từng kiện.
 - Việc chia Package phải dùng số xe ít nhất tìm được theo ràng buộc tổng hợp, ưu tiên lấp các xe đã dùng trước khi mở xe mới nhưng vẫn cho phép quay lui để tránh nghiệm tham lam sai. Phần tải và sàn còn trống không bị giữ riêng cho Order đã chia; optimizer có thể ghép Package của Order khác vào cùng xe sau khi kiểm tra đầy đủ tải từng chặng và bố trí động.
 - Phương án chỉ được áp dụng khi mọi Package của Order đều được phân công đúng một lần. Trạng thái Order chuyển sang đã phân công sau khi toàn bộ Trip, StopTask và Package liên quan được lưu thành công trong cùng transaction.
 - Không chia một kiện vật lý bằng cách giảm khối lượng trong dữ liệu để solver tìm được lời giải.
 
-**Cần chốt:** giao thiếu có được khách chấp nhận; quy trình chuyển tải giữa xe/nhiều chặng; đơn vị quản lý tối thiểu ngoài Package hiện tại có cần pallet hay số lượng hàng.
+**Cần chốt:** giao thiếu có được khách chấp nhận; chuyển xe khẩn cấp, bàn giao trực tiếp giữa xe và tuyến qua nhiều kho trung chuyển; đơn vị quản lý tối thiểu ngoài Package hiện tại có cần pallet hay số lượng hàng.
 
 ### 6.3. Chi nhánh và vị trí
 
@@ -302,6 +314,7 @@ Tổng thể tích nhỏ hơn thể tích thùng **không chứng minh** xếp v
 - Có thể khóa xe, tài xế, đơn hoặc đoạn tuyến trong lần tối ưu tiếp theo.
 - Đơn đã nằm trên xe chỉ được chuyển vật lý qua quy trình bàn giao có người xác nhận.
 - Thay đổi khi đang chạy chỉ tác động phần chưa thực hiện; lưu phiên bản và thông báo tài xế nhận kế hoạch mới.
+- Điều phối viên được hủy cả chuyến liên kho khi chuyến chưa bàn giao kiện. Xe đã chạy rỗng phải có mốc xác nhận hiện đang ở kho trước khi giải phóng lịch. Lệnh ghi lý do và giữ kế hoạch, mốc vận hành cũ để tra cứu; chỉ giải phóng phân bổ của chuyến bị hủy.
 - Cần quy định khi tài xế chưa nhận bản mới: bản đang có hiệu lực, phần thao tác được phép và cách điều phối liên hệ.
 
 ### 6.10. Tracking và ETA
@@ -345,6 +358,44 @@ Tracking nền cần quyền và cấu hình ứng dụng; phải thử nghiệm
 | Hàng hỏng/thiếu | Ghi số lượng và bằng chứng; không tự ghi đủ số lượng đã giao |
 | Hàng không vừa | Ghi số đo thực tế; kiểm tra lại xe khác hoặc tách phần hàng nếu policy cho phép |
 
+#### 6.12.1. Sự cố tại kho trên màn hình Giám sát chuyến
+
+**Phạm vi đã chốt.** Theo dõi thiếu kiện, kiện hỏng và kho từ chối nhận từ phiếu `FROM_TRIP` đã xác nhận. Hồ sơ sự cố bổ sung người phụ trách, hạn xử lý, trạng thái và quyết định tiếp theo vào luồng ghi nhận kết quả từng kiện. Ngoại lệ khi nhập hàng từ người gửi ở kho nguồn cần phạm vi tra cứu riêng vì chưa có chuyến.
+
+**Ghi nhận và đối soát**
+
+- Mỗi kiện có tối đa một hồ sơ đang mở tại cùng điểm bàn giao của chuyến. Xác nhận lại cùng phiếu trả về kết quả cũ. Phiếu bổ sung tạo bằng chứng mới và liên kết với hồ sơ hiện có. Tạo hồ sơ và ghi bằng chứng trong cùng giao dịch xác nhận phiếu.
+- Hồ sơ liên kết kiện, đơn, chuyến, điểm dừng, kho và từng dòng phiếu. Hiển thị kết quả, lý do, người xác nhận, thời gian thực tế và vị trí hoặc bên giữ kiện được ghi nhận gần nhất. Với kiện thiếu, ghi rõ vị trí **cần xác minh** dù hệ thống đang theo dõi trách nhiệm bàn giao trên chuyến.
+- Thiếu kiện cần đối chiếu phiếu xuất và nhiệm vụ dỡ. Khi tìm thấy, kho dùng phiếu nhận bổ sung. Nếu còn nhiều kiện cần dỡ tại điểm đó, phiếu vẫn phải kiểm đếm đủ danh sách còn lại theo quy tắc kho hiện hành.
+- Kiện hỏng được ghi tại kho đích khi kho thực nhận. Sự cố vẫn mở cho đến khi có bằng chứng xử lý. Kiện bị từ chối giữ thông tin bên đang giữ theo lần bàn giao gần nhất, rồi tiếp nhận lại, đổi kho hoặc trả hàng theo quyết định được phép.
+
+**Phạm vi thao tác**
+
+| Vai trò | Thao tác trong phạm vi được cấp |
+|---|---|
+| Nhân viên kho | Ghi nhận thực tế và lập phiếu bổ sung qua luồng tại kho được cấp. |
+| Điều phối viên | Tiếp nhận sự cố theo chi nhánh quản lý chuyến, ghi kết quả đối chiếu và bước tiếp theo, đặt hạn cho từng hồ sơ, trình duyệt phương án nếu ảnh hưởng đến kế hoạch đã phát hành. |
+| Trưởng chi nhánh | Xem sự cố và duyệt hoặc trả lại phương án của chuyến do chi nhánh mình quản lý. Quyết định gắn với phiên bản kế hoạch và phiên bản phương án được trình. |
+| Quản trị viên | Tra cứu sự cố và lịch sử xử lý trong phạm vi công ty. |
+
+**Vòng đời.** Hồ sơ bắt đầu ở **Mới ghi nhận**, sang **Đang xử lý** khi Điều phối viên tiếp nhận. Phương án ảnh hưởng đến chuyến đã phát hành đưa hồ sơ sang **Chờ duyệt**. Sau khi duyệt hoặc trả lại, hồ sơ quay về **Đang xử lý** để thực hiện hoặc điều chỉnh. Nếu phiên bản kế hoạch hoặc phương án đã thay đổi, cần trình lại. Chuyển sang **Đã xử lý** khi có kết quả được phép và bằng chứng tương ứng. Mỗi lần đổi trạng thái giữ người thao tác, thời điểm, lý do và tham chiếu chứng từ.
+
+**Hành vi trang web.** Trong chi tiết chuyến, mục **Sự cố cần xử lý** hiển thị loại sự cố, kiện, vị trí ghi nhận gần nhất, người phụ trách, hạn và trạng thái. Lọc theo trạng thái, mở được phiếu liên quan và xem lịch sử quyết định. Trạng thái **Quá hạn** tính từ hạn đã nhập cho hồ sơ. Hồ sơ chưa có hạn hiển thị **Chưa đặt hạn**.
+
+**Điều kiện nghiệm thu**
+
+1. Một phiếu có kiện A nhận tốt, B nhận hỏng và C báo thiếu tạo hai hồ sơ đúng kiện. Lặp xác nhận phiếu vẫn chỉ có hai hồ sơ. B hiển thị tại kho đích, C hiển thị dấu vết trên chuyến và cần xác minh.
+2. Kho tìm thấy C và xác nhận phiếu bổ sung. Hồ sơ C truy được cả hai phiếu. Hồ sơ B vẫn chờ xử lý và nguyên nhân đơn chưa hoàn tất còn hiển thị.
+3. Kho ngoài phạm vi, Điều phối viên chi nhánh khác và tài khoản thiếu quyền bị chặn cả khi gọi trực tiếp API. Hai thao tác cập nhật cùng phiên bản chỉ một thao tác được ghi.
+4. Phương án thay đổi chuyến đã phát hành được trình đúng Trưởng chi nhánh. Duyệt phương án chỉ ghi kết quả duyệt. Đổi xe, chuyển kiện hoặc trả hàng cần lệnh nghiệp vụ có bằng chứng riêng.
+5. Hồ sơ đóng vẫn tra cứu được sau khi tải lại. Kết thúc sự cố không tự đánh dấu đơn đã giao hoặc giải phóng chuyến đang giữ hàng.
+
+**Chính sách cần chốt riêng.** Hạn mặc định và quy tắc nhắc việc theo loại sự cố. Điều kiện kết thúc đơn khi vẫn còn kiện thiếu, hỏng hoặc bị từ chối. Phạm vi đề xuất trước mắt dùng hạn do người phụ trách nhập cho từng hồ sơ và giữ quy tắc hoàn tất đơn hiện có.
+
+**Cách ghi bằng chứng đóng hồ sơ.** Điều phối viên ghi kết quả đối soát và dùng phiếu nhận bổ sung nguyên vẹn hoặc nhập mã chứng từ đã đối soát. Mã nhập tay được lưu trong lịch sử để tra cứu. Khi phiếu mới xác nhận lại chênh lệch tại cùng điểm bàn giao, hệ thống mở lại hồ sơ đã đóng và giữ các quyết định trước đó.
+
+**Cập nhật cùng phiên bản backend.** Migration `20261205200000_hub_incident_workflow` tạo bảng và nhập chênh lệch từ phiếu lịch sử. Tạm dừng xác nhận phiếu nhận từ chuyến trong khoảng áp migration và đổi sang backend mới để mỗi phiếu đều được ghi vào hồ sơ. Các hồ sơ nhập từ dữ liệu cũ bắt đầu ở trạng thái **Mới ghi nhận** để điều phối viên đối soát, kể cả khi đã có phiếu bổ sung.
+
 ### 6.13. Chi phí và hiệu quả
 
 - Tách dự toán, chi phí thực tế và khoản đã xác nhận.
@@ -378,7 +429,7 @@ Các rule BR23–BR26 ghi nhận yêu cầu người dùng đã chốt về xế
 | BR11 | Kế hoạch được phát hành chỉ khi còn hợp lệ với phiên bản dữ liệu hiện tại |
 | BR12 | Hàng đã pickup không được chuyển xe chỉ bằng đổi khóa ngoại |
 | BR13 | Giao một phần phải bảo toàn số lượng và xác định nơi giữ phần còn lại |
-| BR14 | Hủy sau pickup phải có phương án xử lý hàng |
+| BR14 | Chỉ hủy đơn trước khi xe rời kho xuất hàng. Kiện đã lên xe phải được kho xác nhận nhận lại trước khi hoàn tất hủy |
 | BR15 | Kết thúc Trip không đồng nghĩa mọi Order đã hoàn tất |
 | BR16 | Lệnh gửi lại do retry không được tạo giao hàng, chi phí hoặc sự cố trùng |
 | BR17 | Sự kiện GPS cũ không ghi đè vị trí mới; thiết bị offline phải được hiển thị rõ |
@@ -620,7 +671,7 @@ UI không thể hiện màu xanh “hợp lệ” nếu chưa kiểm tra đủ t
 | T06 | Thể tích đủ nhưng kiện không qua cửa | Bị loại hoặc yêu cầu sửa dữ liệu/phương án |
 | T07 | Các kiện riêng lẻ vừa nhưng không bố trí chung không chồng/không cản được | Validator chặn phương án; không dùng tổng thể tích hoặc xác nhận thủ công để bỏ qua |
 | T08 | Khách nhận một phần rồi từ chối phần còn lại | Bảo toàn số lượng, ghi phần còn lại đang ở đâu |
-| T09 | Hủy đơn khi hàng đã lên xe | Có quy trình giải quyết hàng và lịch sử |
+| T09 | Hủy đơn khi hàng đã lên xe và xe còn tại kho xuất | Kho xác nhận nhận lại đủ kiện cần hủy, có lịch sử và chặn hủy từ thời điểm xe rời kho |
 | T10 | Đổi tài xế giữa đường | Đủ lịch, bằng lái, thời gian đến điểm đổi và bàn giao |
 | T11 | GPS trùng, sai thứ tự, lệch giờ thiết bị | Không nhảy lùi vị trí mới nhất; giữ dấu chất lượng dữ liệu |
 | T12 | Offline rồi gửi lại POD/lệnh giao | Không tạo kết quả trùng; UI biết trạng thái server |
@@ -765,30 +816,32 @@ Migration thêm cột duyệt nullable và danh mục vai trò. Chuyến đã ph
 <a id="quy-tac-dat-sua-va-huy-don-van-tai"></a>
 ## Quy tắc đặt, sửa và hủy đơn vận tải (19/11/2026)
 
-Các quyết định dưới đây áp dụng cho đơn vận tải do khách đặt. Mục này cập nhật hành vi của khách ở §6.1 và cách xử lý hàng sau pickup ở BR14/T09. Với đơn hỏa tốc do khách đặt, quy tắc xuất phát ngay bên dưới thay thế phương án chờ sau các lượt giao thường ở mục 16/11/2026.
+Các quyết định dưới đây áp dụng cho đơn vận tải do khách đặt. Mục này cập nhật hành vi của khách ở §6.1 và mốc cho phép hủy theo BR14/T09. Với đơn hỏa tốc do khách đặt, quy tắc xuất phát ngay bên dưới thay thế phương án chờ sau các lượt giao thường ở mục 16/11/2026.
 
 ### Đã chốt
 
 - **Điểm 1 — Đặt và thanh toán đơn hỏa tốc.** Sau **16:00 giờ Việt Nam**, hệ thống ngừng nhận đơn hỏa tốc mới. Trong giờ nhận đơn, kiểm tra khả năng phục vụ, giữ xe và tài xế, rồi cho khách thanh toán. Thời lượng giữ tài nguyên là **15 phút**. Khách phải thanh toán trong **10 phút kể từ lúc đặt đơn**. Hết 10 phút mà chưa thanh toán, hệ thống tự hủy đơn và giải phóng ngay cả xe lẫn tài xế đang giữ.
 - **Điểm 2 — Tài xế phản hồi đơn hỏa tốc.** Xe và tài xế được chọn theo luồng kiểm tra và giữ tài nguyên ở điểm 1. Tài xế có **30 giây từ lúc nhận thông báo của hệ thống** để phản hồi. Mỗi tài xế khởi đầu với **10 điểm** và bị trừ điểm khi chủ động từ chối.
 - **Điểm 3 — Điều phối đơn thường.** Áp dụng các mốc nhận đơn, lập kế hoạch và gửi lịch tại mục [lịch ca tuần, phân xe và lịch chuyến đầu ca](#lich-ca-tuan-va-lich-chuyen-dau-ca).
-- **Điểm 4 — Hủy đơn thường.** Khách được tự hủy trong vòng **24 giờ kể từ lúc đặt đơn** nếu tài xế chưa lấy hàng. Nếu đã lấy hàng ngay trong ngày đặt, khách phải gọi **tổng đài** từ thời điểm đã lấy hàng, kể cả khi vẫn còn trong 24 giờ đầu.
+- **Điểm 4 — Hủy đơn thường.** Khách được tự hủy trong vòng **24 giờ kể từ lúc đặt đơn** nếu tài xế chưa lấy hàng và xe chưa rời kho xuất hàng của đơn. Nếu đã lấy hàng ngay trong ngày đặt và xe còn tại kho xuất, khách gọi **tổng đài** để tiếp nhận yêu cầu, kể cả khi vẫn còn trong 24 giờ đầu. Khi xe đã rời kho xuất, yêu cầu hủy đơn bị chặn.
 - **Điểm 5 — Sửa đơn thường.** Khách còn được sửa giờ gửi nếu đơn chưa thuộc kế hoạch đã duyệt và chưa thuộc chuyến đã phát hành. Khi đơn thuộc một trong hai trường hợp đó, toàn bộ thông tin đơn bị khóa với khách. Muốn thay đổi, khách phải hủy theo quy trình áp dụng cho đơn rồi đặt đơn mới.
 - **Điểm 6 — Giờ lấy và giao của đơn hỏa tốc.** Khi đơn được xác nhận để thực hiện, tài xế xuất phát ngay đi lấy hàng. Khách không chọn giờ gửi hoặc giờ nhận.
-- **Điểm 7 — Trả hàng sau khi hủy đơn đã lấy.** Tài xế đưa hàng về kho. Khách tự liên hệ và đến kho nhận lại hàng, hoặc chọn giao trả tận nhà có tính thêm phí dịch vụ.
+- **Điểm 7 — Nhận lại hàng khi hủy đơn.** Với kiện đã lên xe còn tại kho xuất, kho xác nhận dỡ và nhận lại từng kiện trước khi hoàn tất hủy. Khách tự liên hệ và đến kho nhận lại hàng, hoặc chọn giao trả tận nhà có tính thêm phí dịch vụ. Nếu xe đã rời kho xuất, việc đưa hàng về kho thuộc quy trình hoàn hàng có quyết định và bằng chứng bàn giao riêng.
 
 ### Cần chốt
 
 - **Xử lý ngoại lệ hỏa tốc.** Cần chốt số điểm trừ mỗi lần từ chối, cách xử lý khi tài xế không phản hồi trong 30 giây và cách bố trí lại nếu tài xế từ chối. Hạn thanh toán ở điểm 1 là quy tắc tự hủy khi chưa thanh toán. Điều kiện khách chủ động hủy hỏa tốc vẫn cần chốt.
-- **Xử lý hủy và trả hàng.** Cần chốt cách tiếp nhận yêu cầu hủy đơn thường sau 24 giờ nếu hàng chưa được lấy, kênh tiếp nhận nếu hàng được lấy vào ngày khác ngày đặt, mức phí giao trả và chính sách hoàn tiền.
+- **Xử lý hủy và trả hàng.** Cần chốt cách tiếp nhận yêu cầu hủy đơn thường sau 24 giờ nếu hàng chưa được lấy và xe chưa rời kho xuất, kênh tiếp nhận nếu hàng được lấy vào ngày khác ngày đặt và xe còn tại kho xuất, mức phí giao trả và chính sách hoàn tiền.
 
 ### Tiêu chí nghiệm thu khi triển khai
 
 - Đơn hỏa tốc quá hạn thanh toán tự hủy và giải phóng cả hai tài nguyên ngay ở hạn 10 phút. Kiểm tra thanh toán đồng thời với hết hạn để tránh đơn đã hủy nhưng vẫn xác nhận vận chuyển hoặc giữ tài nguyên.
 - Hạn phản hồi được tính từ lúc tài xế nhận thông báo. Một lần từ chối được ghi nhận và trừ điểm một lần dù phản hồi bị gửi lại.
-- Đơn thường chưa lấy trong 24 giờ cho phép tự hủy. Với đơn lấy ngay trong ngày đặt, việc xác nhận pickup chặn tự hủy và hướng khách gọi tổng đài.
+- Đơn thường chưa lấy trong 24 giờ cho phép tự hủy khi xe chưa rời kho xuất. Với đơn lấy ngay trong ngày đặt và xe còn tại kho xuất, việc xác nhận pickup chặn tự hủy và hướng khách gọi tổng đài. Với đơn chia qua nhiều xe, xe chở bất kỳ kiện nào của đơn đã rời kho xuất thì chặn hủy toàn đơn.
 - Kiểm tra quyền sửa giờ gửi trước duyệt/phát hành và khóa mọi chỉnh sửa của khách sau mỗi mốc. Form hỏa tốc bỏ chọn giờ gửi/nhận.
-- Khi hủy sau pickup, theo dõi hàng đang trên xe, đã về kho và kết quả bàn giao khi khách nhận tại kho hoặc được giao trả tận nhà.
+- Với kiện đã lên xe, kiểm tra đồng thời yêu cầu hủy và xác nhận rời kho. Nếu đã xác nhận rời kho, chặn hủy. Nếu đã tiếp nhận hủy, xử lý dỡ và xác nhận đủ kiện liên quan tại kho trước khi hoàn tất hủy hoặc cho chuyến rời kho. Tiếp tục ghi kết quả bàn giao khi khách nhận tại kho hoặc được giao trả tận nhà.
+
+**Thao tác hủy đơn liên kho trên web-admin.** Điều phối viên vào **Đơn liên kho → Hủy đơn**. Nếu hàng đã lên xe nhưng xe còn tại kho xuất, đơn hiển thị **Chờ kho nhận lại kiện**. Nhân viên kho vào **Kho → Chuyến tại kho → Nhận lại kiện** và đối chiếu thứ tự dỡ trước khi xác nhận. Khi dỡ an toàn, hệ thống giữ kiện đã hủy tại kho để đối soát, lưu lịch sử, giải phóng phân bổ của đơn và bỏ qua các điểm chưa ghé chỉ còn nhiệm vụ đã hủy. Nếu cần di chuyển hàng khác để dỡ hoặc thay đổi cách đỡ, cân bằng tải, thao tác hủy yêu cầu phương án xếp dỡ hợp lệ khác.
 
 <a id="lich-ca-tuan-va-lich-chuyen-dau-ca"></a>
 ## Lịch ca tuần, phân xe và lịch chuyến đầu ca (19/11/2026)

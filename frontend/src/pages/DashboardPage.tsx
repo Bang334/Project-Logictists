@@ -4,7 +4,7 @@ import { Alert, Button, Card, Col, Empty, Input, Row, Select, Space, Statistic, 
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { apiErrorMessage } from '../api/client';
-import { dashboardApi, DashboardItem, ItemMetric, issueLabels, Metric, metricLabels } from '../api/dashboard';
+import { dashboardApi, DashboardItem, incidentLabels, ItemMetric, issueLabels, Metric, metricLabels } from '../api/dashboard';
 import { monitoringApi, MonitoringRow } from '../api/monitoring';
 import { getRealtimeSocket } from '../api/realtime';
 
@@ -65,14 +65,18 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
   const details = useSnapshot(`${scope}:${itemMetric}:${page('itemPage')}`, refresh, () => dashboardApi.items({ metric: itemMetric, page: page('itemPage'), branchId }), !blocked && can(permission(itemMetric)));
   const issues = useSnapshot(`${scope}:${issue}:${page('issuePage')}`, refresh, () => dashboardApi.items({ metric: issue, page: page('issuePage'), branchId }), !blocked && can(permission(issue)));
   const trips = useSnapshot(`${scope}:${JSON.stringify(tripParams)}`, refresh, () => monitoringApi.list(tripParams), !blocked && can('trips.read') && (tripMode === 'current' || validRange));
+  const incidentFilter = query.get('incidentFilter') === 'overdue' ? 'overdue' : 'open';
+  const incidentPage = page('incidentPage');
+  const operations = useSnapshot(`${scope}:${from}:${to}:${incidentFilter}:${incidentPage}`, refresh,
+    () => dashboardApi.operations({ from, to, branchId, incidents: incidentFilter, page: incidentPage }), !blocked && validRange && can('trips.read'));
   const navigate = (changes: Record<string, string | undefined>) => {
     const next = new URLSearchParams(query);
     for (const [key, value] of Object.entries(changes)) { if (value) next.set(key, value); else next.delete(key); }
-    window.history.pushState(null, '', '/?' + next); setQuery(next);
+    window.history.pushState(null, '', window.location.pathname + '?' + next); setQuery(next);
   };
   const reload = () => { failures.current = 0; setPaused(false); setBlocked(false); setRefresh(n => n + 1); };
   useEffect(() => {
-    window.history.replaceState(null, '', '/?' + queryKey);
+    window.history.replaceState(null, '', window.location.pathname + '?' + queryKey);
     const back = () => setQuery(initialQuery());
     window.addEventListener('popstate', back);
     return () => window.removeEventListener('popstate', back);
@@ -148,6 +152,35 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
       </Col>)}
     </Row>
     {!!summary.data?.missingCompletionTime && <Alert style={{ marginTop: 12 }} type="warning" message={`${summary.data.missingCompletionTime} chuyến hoàn tất thiếu thời điểm kết thúc thực tế trong toàn phạm vi hiện tại; chưa xác định thuộc kỳ nào, không tính vào số hoàn tất trong kỳ.`} />}
+    {canReadTrips && validRange && !blocked && <Card style={{ marginTop: 20 }} title="Sự cố liên kho và tổng kết vận hành">
+      {error(operations.error, !!operations.data)}
+      <Space wrap style={{ marginBottom: 12 }}>
+        <Button type={incidentFilter === 'open' ? 'primary' : 'default'} onClick={() => navigate({ incidentFilter: 'open', incidentPage: undefined })}>Đang mở ({operations.data?.openCount ?? '—'})</Button>
+        <Button type={incidentFilter === 'overdue' ? 'primary' : 'default'} onClick={() => navigate({ incidentFilter: 'overdue', incidentPage: undefined })}>Quá hạn ({operations.data?.overdueCount ?? '—'})</Button>
+        {operations.data && <Typography.Text type="secondary">Cập nhật {time(operations.data.fetchedAt)} · Sự cố hiện tại</Typography.Text>}
+      </Space>
+      <Table rowKey="id" loading={operations.busy} dataSource={operations.data?.incidents} scroll={{ x: 800 }}
+        locale={{ emptyText: operations.error ? 'Chưa tải được sự cố' : 'Chưa có sự cố trong phạm vi' }}
+        pagination={{ current: incidentPage, pageSize: 20, total: (incidentFilter === 'overdue' ? operations.data?.overdueCount : operations.data?.openCount) ?? 0,
+          showSizeChanger: false, onChange: p => navigate({ incidentPage: String(p) }) }}
+        columns={[
+          { title: 'Chuyến / kho', render: (_, row) => <><Button type="link" onClick={() => onNavigate('trips?trip=' + row.tripId)}>{row.tripNumber}</Button><div>{row.branch} · {row.address}</div></> },
+          { title: 'Kiện / sự cố', render: (_, row) => <>{row.packageCode}<div>{incidentLabels[row.kind] ?? row.kind}</div></> },
+          { title: 'Trạng thái', render: (_, row) => incidentLabels[row.status] ?? row.status },
+          { title: 'Phụ trách', render: (_, row) => row.assignee ?? 'Chưa tiếp nhận' },
+          { title: 'Hạn xử lý', render: (_, row) => row.dueAt ? <>{time(row.dueAt)}{operations.data && Date.parse(row.dueAt) < Date.parse(operations.data.fetchedAt) && <Tag color="red">Quá hạn</Tag>}</> : 'Chưa đặt hạn' },
+        ]} />
+      {operations.data && <>
+        <Typography.Title level={4}>Số liệu trong kỳ lọc</Typography.Title>
+        <ul>
+          <li>Điểm lấy/giao đến đúng mốc kế hoạch {operations.data.observedStops
+            ? `${operations.data.observedStops - operations.data.lateStops}/${operations.data.observedStops} có giờ đến thực tế` : '· Chưa có mốc đến đủ dữ liệu'}</li>
+          <li>Km rỗng thực tế · Chưa có dữ liệu quãng đường theo chặng và trạng thái tải</li>
+          {operations.data.actualCosts && <li>Chi phí thực tế đã duyệt {operations.data.actualCosts.length
+            ? operations.data.actualCosts.map(row => `${row.amount ?? '—'} ${row.currency} (${row.entries} bản ghi)`).join(' · ') : '· Chưa có bản ghi'}</li>}
+        </ul>
+      </>}
+    </Card>}
     <Card style={{ marginTop: 20 }} title="Đối chiếu đơn / tài nguyên">
       <Select aria-label="Danh sách đối chiếu" value={itemMetric} style={{ width: '100%', maxWidth: 420, marginBottom: 12 }} onChange={metric => navigate({ metric, itemPage: undefined })} options={(['candidateOrders', 'availableVehicles', 'availableDrivers'] as const).map(value => ({ value, label: metricLabels[value] }))} />
       {error(details.error, !!details.data)}
@@ -186,7 +219,7 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
 export default function DashboardPage(props: { onNavigate: (tab: string) => void }) {
   const { user, branchId, scopeVersion } = useAuth();
   return <Tabs destroyOnHidden items={[
-    { key: 'operations', label: 'V?n h?nh', children: <OperationalDashboard {...props} /> },
-    { key: 'network', label: 'M?ng l??i chi nh?nh', children: <NetworkDashboardPage key={`${user?.id}:${branchId}:${scopeVersion}`} {...props} /> },
+    { key: 'operations', label: 'Vận hành', children: <OperationalDashboard {...props} /> },
+    { key: 'network', label: 'Mạng lưới chi nhánh', children: <NetworkDashboardPage key={`${user?.id}:${branchId}:${scopeVersion}`} {...props} /> },
   ]} />;
 }

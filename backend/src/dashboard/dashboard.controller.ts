@@ -1,7 +1,7 @@
 import { BadRequestException, Controller, Get, Header, Query, Req } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { AuthRequest, RequirePermission } from '../auth/access';
-import { DashboardItemsQuery, DashboardQuery } from './dashboard.dto';
+import { DashboardItemsQuery, DashboardOperationsQuery, DashboardQuery } from './dashboard.dto';
 import { DashboardService } from './dashboard.service';
 
 @Controller('dashboard')
@@ -15,6 +15,8 @@ export class DashboardController {
   }
   @Get('summary') @Header('Cache-Control', 'private, no-store')
   summary(@Req() req: AuthRequest, @Query() q: DashboardQuery) { return this.service.summary(this.principal(req), q); }
+  @Get('operations') @Header('Cache-Control', 'private, no-store')
+  operations(@Req() req: AuthRequest, @Query() q: DashboardOperationsQuery) { return this.service.operations(this.principal(req), q); }
   @Get('items') @Header('Cache-Control', 'private, no-store')
   items(@Req() req: AuthRequest, @Query() q: DashboardItemsQuery) { return this.service.items(this.principal(req), q); }
 }

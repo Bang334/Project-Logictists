@@ -25,7 +25,7 @@ export async function hubStopPlan(tx: Prisma.TransactionClient, trip: { id: stri
     steps: { orderBy: { stepNumber: 'asc' }, include: { tasks: { select: { id: true } }, placements: true } },
   } });
   if (!plan || plan.validationStatus !== 'VALID' || plan.sourceTripVersion == null || plan.sourceTripVersion !== trip.approvedPlanVersion) throw new ConflictException({ code: 'HUB_VALIDATED_PLAN_REQUIRED', message: 'Cần phương án bố trí hợp lệ gắn với phiên bản đã duyệt.' });
-  const tasks = await tx.stopTask.findMany({ where: { tripStopId: stopId }, include: { allocation: true } });
+  const tasks = await tx.stopTask.findMany({ where: { tripStopId: stopId, cancelledAt: null }, include: { allocation: true } });
   const ids = new Set(tasks.map(t => t.id));
   const matching = plan.steps.filter(s => s.tasks.some(t => ids.has(t.id)));
   if (matching.length !== 1 || matching[0].tasks.length !== tasks.length || matching[0].tasks.some(t => !ids.has(t.id))) throw new ConflictException('Bố trí chưa gắn đầy đủ nhiệm vụ của điểm dừng.');

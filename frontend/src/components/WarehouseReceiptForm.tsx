@@ -5,16 +5,18 @@ import { Receipt, ReceiptInput, ReceiptItem, WarehousePackage, WarehouseStop } f
 import { useHubMutation } from '../utils/useHubResource';
 
 export interface ReceiptContext { packages: WarehousePackage[]; draft?: Receipt; stop?: WarehouseStop }
-function ReceiptRow({ index, source, info }: { index: number; source: boolean; info: WarehousePackage }) {
+function ReceiptRow({ index, source, info, recovery }: { index: number; source: boolean; info: WarehousePackage; recovery: boolean }) {
   const form = Form.useFormInstance<ReceiptInput>();
   const result = Form.useWatch(['items', index, 'result'], form), condition = Form.useWatch(['items', index, 'condition'], form);
-  const received = result === 'RECEIVED';
+  const received = result === 'RECEIVED' || result === 'RETURNED_TO_WAREHOUSE';
   return <Card size="small" title={`Kiện ${info.packageCode}`} style={{ marginBottom: 12 }}>
     {source && <Typography.Paragraph type="secondary">Bản khai: {info.declaredLengthMm ?? '?'} × {info.declaredWidthMm ?? '?'} × {info.declaredHeightMm ?? '?'} mm; {info.declaredWeightG ?? '?'} g. Nhập riêng số đo thực tế bên dưới.</Typography.Paragraph>}
     <Form.Item name={[index, 'packageId']} hidden><Input /></Form.Item>
     <Row gutter={12}>
-      <Col xs={24} sm={12}><Form.Item name={[index,'result']} label="Kết quả kiểm đếm" rules={[{ required: true }]}><Select aria-label={`Kết quả kiện ${index + 1}`} options={[{ value: 'PENDING', label: 'Chưa kiểm đếm' }, { value: 'RECEIVED', label: 'Thực nhận' }, { value: 'MISSING', label: 'Thiếu / chưa tìm thấy' }, { value: 'REJECTED', label: 'Từ chối nhận' }]} onChange={value => {
-        if (value !== 'RECEIVED') for (const key of ['condition','measuredLengthMm','measuredWidthMm','measuredHeightMm','measuredWeightG'] as const) form.setFieldValue(['items', index, key], undefined);
+      <Col xs={24} sm={12}><Form.Item name={[index,'result']} label="Kết quả kiểm đếm" rules={[{ required: true }]}><Select aria-label={`Kết quả kiện ${index + 1}`} options={[{ value: 'PENDING', label: 'Chưa kiểm đếm' }, { value: 'RECEIVED', label: 'Thực nhận', disabled: recovery },
+        ...(!source && (recovery || result === 'RETURNED_TO_WAREHOUSE') ? [{ value: 'RETURNED_TO_WAREHOUSE', label: 'Nhận giữ theo phương án đã duyệt', disabled: !recovery }] : []),
+        { value: 'MISSING', label: 'Thiếu / chưa tìm thấy' }, { value: 'REJECTED', label: 'Từ chối nhận' }]} onChange={value => {
+        if (value !== 'RECEIVED' && value !== 'RETURNED_TO_WAREHOUSE') for (const key of ['condition','measuredLengthMm','measuredWidthMm','measuredHeightMm','measuredWeightG'] as const) form.setFieldValue(['items', index, key], undefined);
       }} /></Form.Item></Col>
       <Col xs={24} sm={12}><Form.Item name={[index,'condition']} label="Tình trạng" rules={[{ required: received, message: 'Chọn tình trạng thực nhận' }]}><Select aria-label={`Tình trạng kiện ${index + 1}`} disabled={!received} allowClear options={[{ value: 'GOOD', label: 'Nguyên vẹn' }, { value: 'DAMAGED', label: 'Hư hỏng' }]} /></Form.Item></Col>
     </Row>
@@ -28,6 +30,9 @@ export default function WarehouseReceiptForm({ locationId, context, onClose, onS
   const [form] = Form.useForm<ReceiptInput>();
   const mutation = useHubMutation();
   const source = context?.draft ? context.draft.receiptType === 'FROM_SHIPPER' : !context?.stop;
+  const recoveryPackages = context?.draft?.recoveryPackageIds ?? context?.stop?.recoveryPackageIds ?? [];
+  const items = Form.useWatch('items', form);
+  const hasRecovery = items?.some(item => item?.result === 'RETURNED_TO_WAREHOUSE') ?? false;
   useEffect(() => {
     if (!context) return;
     form.resetFields();
@@ -38,6 +43,7 @@ export default function WarehouseReceiptForm({ locationId, context, onClose, onS
     if (!context) return;
     const body: ReceiptInput = { receiptType: source ? 'FROM_SHIPPER' : 'FROM_TRIP', ...(source ? {} : { tripStopId: context.draft?.tripStopId ?? context.stop?.id }), handedOverByName: values.handedOverByName ?? undefined, notes: values.notes ?? undefined,
       items: values.items.map((item): ReceiptItem => ({ packageId: item.packageId, result: item.result,
+        ...(item.result === 'RETURNED_TO_WAREHOUSE' ? { condition: item.condition ?? undefined } : {}),
         ...(item.result === 'RECEIVED' ? { condition: item.condition ?? undefined, measuredLengthMm: item.measuredLengthMm ?? undefined, measuredWidthMm: item.measuredWidthMm ?? undefined, measuredHeightMm: item.measuredHeightMm ?? undefined,
           measuredWeightG: item.measuredWeightG == null ? undefined : String(item.measuredWeightG) } : {}), discrepancyReason: item.discrepancyReason ?? undefined })) };
     const draft = context.draft;
@@ -48,8 +54,12 @@ export default function WarehouseReceiptForm({ locationId, context, onClose, onS
     <Alert type="info" showIcon message="Lưu phiếu nháp trước; chỉ xác nhận sau khi kiểm đếm thực tế. Không nhập số đo bản khai thay cho đo thực tế." style={{ marginBottom: 16 }} />
     {mutation.error && <Alert type="error" message={mutation.error} />}
     <Form form={form} layout="vertical" onFinish={save} disabled={mutation.saving}>
-      <Form.Item name="handedOverByName" label="Người bàn giao"><Input maxLength={150} /></Form.Item>
-      <Form.List name="items">{fields => <>{fields.map(field => <ReceiptRow key={field.key} index={field.name} source={source} info={context?.packages[field.name] ?? { id: '', packageCode: '' }} />)}</>}</Form.List>
+      {recoveryPackages.length > 0 && <Alert showIcon type="info" message="Có kiện đã được duyệt giữ tại kho. Chọn kết quả nhận giữ khi kiện đã được bàn giao." />}
+      <Form.Item name="handedOverByName" label="Người bàn giao" rules={[{ required: hasRecovery, whitespace: true }]}><Input maxLength={150} /></Form.Item>
+      <Form.List name="items">{fields => <>{fields.map(field => {
+        const info = context?.packages[field.name] ?? { id: '', packageCode: '' };
+        return <ReceiptRow key={field.key} index={field.name} source={source} info={info} recovery={recoveryPackages.includes(info.id)} />;
+      })}</>}</Form.List>
       <Form.Item name="notes" label="Ghi chú phiếu"><Input.TextArea maxLength={2000} /></Form.Item>
       <Button type="primary" htmlType="submit" loading={mutation.saving}>Lưu phiếu kiểm đếm</Button>
     </Form>

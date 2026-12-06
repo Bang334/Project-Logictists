@@ -266,6 +266,7 @@ hubLocation?: {
 }
 
 export interface Trip {
+  hubRelayLeg?: 'INBOUND' | 'OUTBOUND' | null;
   approvedPlanVersion?: number | null;
   id: string;
   tripNumber: string;
@@ -280,6 +281,7 @@ export interface Trip {
   routeGeometry?: string;
   notes?: string;
   planningSnapshot?: {
+    hubPartialRecovery?: boolean;
     startLocation?: { locationId?: string; address: string; latitude: number; longitude: number };
     endLocation?: { locationId?: string; address: string; latitude: number; longitude: number };
   };

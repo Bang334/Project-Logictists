@@ -2,6 +2,13 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { grantAllows, PermissionCode, Principal } from '../auth/access';
 
+export const hubExecutionTripFilter: Prisma.TripWhereInput = {
+  stops: {
+    some: { tasks: { some: { order: { transportMode: 'HUB_TO_HUB' } } } },
+    every: { tasks: { every: { order: { is: { transportMode: 'HUB_TO_HUB' } } } } },
+  },
+};
+
 export function warehouseFilter(user: Principal, permission: PermissionCode): Prisma.LocationWhereInput {
   const grants = user.grants.filter(g => grantAllows(g, permission) && (!user.selectedBranchId || g.scopeType === 'COMPANY' || g.branchId === user.selectedBranchId));
   if (grants.some(g => g.scopeType === 'COMPANY')) return user.selectedBranchId ? { managingBranchId: user.selectedBranchId } : {};

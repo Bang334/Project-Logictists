@@ -1,4 +1,5 @@
 import type { LoadRestrictionZone, CreateLoadRestrictionZonePayload, UpdateLoadRestrictionZonePayload } from '../types';
+import { parseDemoAccounts, type DemoRole } from '../types/demoAuth';
 import { BranchInput, parseBranchPage, parseManagedBranch } from '../types/branches';
 import { OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../types/orders';
 import { parseHubReadyOrder } from '../types/hub';
@@ -98,6 +99,8 @@ client.interceptors.response.use(response => {
   return Promise.reject(error);
 });
 export const authApi = {
+  demoAccounts: async (signal?: AbortSignal) => parseDemoAccounts((await client.get<unknown>('/auth/demo-accounts', { signal, timeout: 10000 })).data),
+  demoLogin: (role: DemoRole) => client.post('/auth/demo-login', { role }, { timeout: 10000 }),
   changePassword: (currentPassword: string, newPassword: string) => client.post('/auth/change-password', { currentPassword, newPassword }, { timeout: 20000 }),
   login: (username: string, password: string) => client.post('/auth/login', { username, password }, { timeout: 10000 }),
   getProfile: () => client.get<unknown>('/auth/profile', { timeout: 10000 }),
@@ -182,6 +185,8 @@ export const tripsApi = {
     startLocation: { locationId?: string; address: string; latitude: number; longitude: number };
     endLocation: { locationId?: string; address: string; latitude: number; longitude: number };
     orderIds: string[];
+    hubRelayLeg?: 'OUTBOUND';
+    hubPartialRecovery?: boolean;
     orderedStopIds?: string[];
     notes?: string;
   }) => apiClient.post<Trip>('/trips', data),

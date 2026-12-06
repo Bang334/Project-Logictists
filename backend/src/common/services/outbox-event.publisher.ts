@@ -27,6 +27,12 @@ export class OutboxEventPublisher {
       await this.eventsGateway.emitToLocations(payload.locationIds.filter((id): id is string => typeof id === 'string'), 'warehouse:updated', { id: event.aggregateId, version: event.aggregateVersion });
       return;
     }
+    if (event.eventType === 'HUB_INCIDENT_UPDATED') {
+      const tripId = this.asObject(event.payload).tripId;
+      if (typeof tripId !== 'string') throw new Error('Sự kiện sự cố thiếu mã chuyến.');
+      await this.eventsGateway.emitTripUpdate({ id: tripId });
+      return;
+    }
     if (event.eventType === 'HUB_TRIP_UPDATED') {
       await this.eventsGateway.emitTripUpdate({ id: event.aggregateId });
       return;

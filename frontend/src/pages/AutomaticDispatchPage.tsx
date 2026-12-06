@@ -304,10 +304,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     }
     await Promise.all([
       load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB'), rows => {
-        setAvailableOrders(rows);
+        const direct = rows.filter(order => !order.hubRelayLeg && !order.hubPartialRecovery);
+        setAvailableOrders(direct);
         setCounts(previous => ({
-          ...previous, orders: rows.length,
-          packages: rows.reduce((sum, order) => sum + order.totalPackages, 0)
+          ...previous, orders: direct.length,
+          packages: direct.reduce((sum, order) => sum + order.totalPackages, 0)
         }));
       }),
       load('vehicles', 'danh sách xe', vehiclesApi.getAvailable(branchId), rows => {

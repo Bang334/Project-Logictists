@@ -1,0 +1,645 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { start, fixtures, configure, executeSql, roleMigration, password, PrismaClient } = require('./three-roles-app.cjs');
+
+// Requires the isolated roles-test database and the local optimizer on port 58000.
+const optimizer = 'http://127.0.0.1:58000';
+const millimeters = centimeters => Math.round(centimeters * 10);
+
+async function plan(mode, vehicleId, orderId, packages, source, destination) {
+  const vehicle = { id: vehicleId, plate_number: 'FIXTURE', length_cm: 100, width_cm: 100, height_cm: 100, payload_limit_kg: 500 };
+  const items = packages.map(pkg => ({
+    id: pkg.id, order_id: pkg.orderId ?? orderId, length_cm: 100, width_cm: 100, height_cm: 25, weight_kg: Number(pkg.weightG) / 1000,
+    cargo_kind: 'STANDARD', allow_upper_tier: true, max_top_load_g: 30000,
+  }));
+  const point = loc => ({ id: loc.id, name: loc.name, latitude: loc.latitude, longitude: loc.longitude });
+  const pickup = point(source), delivery = point(destination);
+  const payload = mode === 'routing' ? {
+    job_id: randomUUID(), vehicle, depot: pickup, max_time_seconds: 3,
+    orders: [{ id: orderId, order_number: orderId, pickup_location: pickup, delivery_location: delivery, items, service_time_sec: 60 }],
+    // A deterministic road matrix for the isolated optimizer case, not provider data.
+    distance_matrix_meters: [[0, 0, 12000], [0, 0, 12000], [12000, 12000, 0]],
+    duration_matrix_seconds: [[0, 0, 900], [0, 0, 900], [900, 900, 0]],
+  } : { vehicle, stops: [
+    { stop_id: 'pickup', sequence: 1, stop_type: 'PICKUP', items_to_load: items },
+    { stop_id: 'delivery', sequence: 2, stop_type: 'DELIVERY', items_to_unload: packages.map(pkg => pkg.id) },
+  ] };
+  const response = await fetch(optimizer + (mode === 'routing' ? '/optimize' : '/validate-spatial'), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...payload, demo_stacking: { max_tiers: 3, lift_clearance_cm: 5, owner_mode: 'ANY_CUSTOMER', max_top_load_percent: 30 } }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const result = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(result));
+  let schedule;
+  if (mode === 'routing') {
+    assert.equal(result.status, 'SUCCESS', JSON.stringify(result.diagnostics));
+    schedule = result.stops.filter(s => s.order_id === orderId);
+    assert.deepEqual(schedule.map(s => [s.stop_type, s.location_id]), [['PICKUP', source.id], ['DELIVERY', destination.id]]);
+  }
+  const packing = mode === 'routing' ? result.spatial_validation : result;
+  assert.ok(packing?.is_valid && packing.demo_stacking, JSON.stringify({ valid: packing?.is_valid, code: packing?.violation_code, stacking: packing?.demo_stacking }));
+  const loaded = packing.step_states.find(s => s.placed_items.length === packages.length);
+  const unloaded = packing.step_states.find(s => s.unload_sequence?.length === packages.length);
+  assert.ok(loaded && unloaded);
+  assert.ok(loaded.placed_items.some(p => p.z > 0 && p.support_item_id), 'Fixture must exercise stacked cargo');
+  assert.deepEqual(unloaded.placed_items, []);
+  return { steps: [loaded, unloaded], schedule };
+}
+
+test('warehouse handoff and cancellation on PostgreSQL with actual optimizer validation', { timeout: 180000 }, async t => {
+  configure();
+  process.env.OPTIMIZER_URL = optimizer;
+  const setup = new PrismaClient();
+  let f, accounts, relayFinal, relayLead;
+  try {
+    f = await fixtures(setup);
+    await executeSql(setup, roleMigration());
+    await executeSql(setup, readFileSync(join(__dirname, '../prisma/migrations/20261201010000_hub_operational_permissions/migration.sql'), 'utf8'));
+    const role = await setup.accessRole.findUniqueOrThrow({ where: { code: 'WAREHOUSE_OPERATOR' } });
+    relayFinal = await setup.location.create({ data: {
+      code: 'relay-final-' + randomUUID(), name: 'Relay final warehouse', type: 'CENTRAL_WAREHOUSE',
+      managingBranchId: f.branches[0].id, address: 'Relay final', latitude: 10.2, longitude: 106,
+    } });
+    relayLead = await setup.user.create({ data: { username: 'relay-lead-' + randomUUID(), fullName: 'Relay lead',
+      role: 'DISPATCHER', password: f.users.admin.password,
+      roleScopes: { create: { roleId: f.roles.BRANCH_DISPATCH_LEAD.id, scopeType: 'BRANCH', branchId: f.branches[1].id } },
+    } });
+    accounts = await Promise.all([...f.locations, relayFinal].map(location => setup.user.create({ data: {
+      username: 'handoff-' + randomUUID(), fullName: 'Handoff fixture', role: 'STAFF', password: f.users.admin.password,
+      branchId: location.managingBranchId, locationId: location.id,
+      roleScopes: { create: { roleId: role.id, scopeType: 'LOCATION', branchId: location.managingBranchId, locationId: location.id } },
+    } })));
+  } finally { await setup.$disconnect(); }
+  const { app, db, base } = await start(0, true);
+  // Exercise the real trip API and spatial validator with a deterministic road provider.
+  const { MapboxService } = require('../dist/src/mapbox/mapbox.service');
+  const maps = app.get(MapboxService);
+  maps.getRoute = async coordinates => {
+    const stationary = coordinates.every(point => point.join() === coordinates[0].join());
+    return { distanceKm: stationary ? 0 : 12, durationMinutes: stationary ? 0 : 30, geometry: { type: 'LineString', coordinates } };
+  };
+  maps.getRoadMatrix = async coordinates => ({
+    durationsSeconds: coordinates.map(a => coordinates.map(b => a.join() === b.join() ? 0 : 600)),
+    distancesMeters: coordinates.map(a => coordinates.map(b => a.join() === b.join() ? 0 : 12000)),
+  });
+  async function call(path, token, body, expected, key = randomUUID(), method = 'POST') {
+    const response = await fetch(base + path, {
+      method, headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key, ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(12000),
+    });
+    const result = await response.json();
+    assert.equal(response.status, expected, path + ' ' + JSON.stringify(result.message ?? result.code ?? ''));
+    return result;
+  }
+  const login = async username => (await call('/auth/login', null, { username, password }, 200)).accessToken;
+  try {
+    // Login attempt counters are shared by IP. Serialize fixture logins so the
+    // assertions below exercise cancellation contention, not login cleanup.
+    const tokens = [];
+    for (const username of [...accounts.map(a => a.username), 'roles_test_transport', 'roles_test_lead', 'roles_test_other', 'roles_test_admin', relayLead.username]) {
+      tokens.push(await login(username));
+    }
+    const [sourceToken, destToken, finalToken, dispatcher, lead, outsideDispatcher, admin, secondLead] = tokens;
+    const [source, target] = f.locations;
+    const destination = await db.location.update({ where: { id: target.id }, data: { latitude: 10.1 } });
+    const vehicleType = await db.vehicleType.create({ data: {
+      code: 'handoff-' + randomUUID(), name: 'Handoff test', lengthCm: 100, widthCm: 100, heightCm: 100,
+      rearDoorHeightMm: 1000, rearDoorWidthMm: 1000, payloadCapacityKg: 500, volumeCapacityM3: 1,
+    } });
+    await db.warehouseServiceRoute.create({ data: {
+      sourceLocationId: source.id, destinationLocationId: destination.id, effectiveFrom: new Date(Date.now() - 60000),
+    } });
+    await db.warehouseServiceRoute.create({ data: { sourceLocationId: destination.id, destinationLocationId: relayFinal.id, effectiveFrom: new Date(Date.now() - 60000) } });
+    for (const mode of ['spatial', 'routing', 'cancel-ready', 'cancel-assigned', 'cancel-loaded', 'cancel-shared', 'cancel-race', 'cancel-trip', 'cancel-trip-race', 'cancel-trip-split', 'relay', 'recovery-rejection', 'recovery-breakdown']) await t.test(mode, async () => {
+      const employee = await db.employee.create({ data: {
+        employeeCode: randomUUID(), branchId: source.managingBranchId, fullName: 'Driver fixture', citizenId: randomUUID(), phone: '000', joinedOn: new Date(),
+      } });
+      const driver = await db.driver.create({ data: {
+        fullName: employee.fullName, citizenId: employee.citizenId, phone: employee.phone, licenseNumber: randomUUID(),
+        licenseClass: 'C', licenseExpiry: new Date('2035-12-31'), homeBranchId: source.managingBranchId, employeeId: employee.id,
+      } });
+      const date = new Date(Date.now() + (mode === 'spatial' ? 1 : 2) * 86400000);
+      const end = new Date(date.getTime() + 3600000);
+      const shift = await db.driverShift.create({ data: {
+        driverId: driver.id, startsAt: date, endsAt: end, readyAt: date, readyAddress: source.address,
+        readyLatitude: source.latitude, readyLongitude: source.longitude, reason: 'Isolated handoff test', recordedById: f.users.admin.id,
+      } });
+      const vehicle = await db.vehicle.create({ data: {
+        plateNumber: 'handoff-' + randomUUID(), model: 'Handoff test', vehicleTypeId: vehicleType.id, homeBranchId: source.managingBranchId,
+        homeDepotLocationId: source.id, currentLatitude: source.latitude, currentLongitude: source.longitude, lastLocationAt: new Date(),
+      } });
+      const makeOrder = () => db.order.create({ data: {
+        orderNumber: randomUUID(), branchId: source.managingBranchId, customerId: f.customers[0].id, transportMode: 'HUB_TO_HUB',
+        status: 'CONFIRMED', reviewStatus: 'APPROVED', serviceConfirmedAt: new Date(), packageDataStatus: 'COMPLETE',
+        ...(mode === 'relay' ? { hubRelayLocationId: destination.id } : {}),
+        stops: { create: [source, mode === 'relay' ? relayFinal : destination].map((loc, i) => ({
+          type: i ? 'DELIVERY' : 'PICKUP', sequence: i + 1, locationId: loc.id, address: loc.address,
+          latitude: loc.latitude, longitude: loc.longitude, contactName: 'Fixture', contactPhone: '000',
+        })) },
+      } });
+      const order = await makeOrder();
+      const line = await db.orderItem.create({ data: { orderId: order.id, description: 'Fixture', quantity: 3, weightKg: 127, volumeM3: 0.75 } });
+      const packages = await Promise.all([100000n, 22000n, 5000n].map(weightG => db.package.create({ data: {
+        packageCode: randomUUID(), orderId: order.id, orderItemId: line.id, status: 'DRAFT',
+        cargoKind: 'STANDARD', allowUpperTier: true, maxTopLoadG: 30000,
+        lengthMm: 1000, widthMm: 1000, heightMm: 250, weightG, measurementSource: 'CUSTOMER_DECLARED',
+        declaredLengthMm: 1000, declaredWidthMm: 1000, declaredHeightMm: 250, declaredWeightG: weightG,
+      } })));
+      const sharedOrder = mode === 'cancel-shared' ? await makeOrder() : null;
+      if (sharedOrder) {
+        const sharedLine = await db.orderItem.create({ data: { orderId: sharedOrder.id, description: 'Top package', quantity: 1, weightKg: 5, volumeM3: 0.25 } });
+        packages[2] = await db.package.update({ where: { id: packages[2].id }, data: { orderId: sharedOrder.id, orderItemId: sharedLine.id } });
+        await db.orderItem.update({ where: { id: line.id }, data: { quantity: 2, weightKg: 122, volumeM3: 0.5 } });
+      }
+      const originPath = '/warehouses/' + source.id + '/receipts';
+      const originReceipt = await call(originPath, sourceToken, {
+        receiptType: 'FROM_SHIPPER', items: packages.map(pkg => ({
+          packageId: pkg.id, result: 'RECEIVED', condition: 'GOOD', measuredLengthMm: 1000, measuredWidthMm: 1000,
+          measuredHeightMm: 250, measuredWeightG: String(pkg.weightG),
+        })),
+      }, 201);
+      await call(originPath + '/' + originReceipt.id + '/confirm', sourceToken, { version: 1 }, 201);
+      assert.equal(await db.package.count({ where: { id: { in: packages.map(p => p.id) }, status: 'READY', currentLocationId: source.id } }), 3);
+      const cancelOrder = sharedOrder ?? order;
+      const cancelPath = '/hub/orders/' + cancelOrder.id + '/cancel';
+      const cancelBody = async (id = cancelOrder.id) => ({ version: (await db.order.findUniqueOrThrow({ where: { id } })).version, reason: 'Customer cancelled before warehouse departure' });
+      if (mode === 'cancel-ready') {
+        const body = await cancelBody();
+        await call(cancelPath, outsideDispatcher, body, 404);
+        const key = randomUUID();
+        const cancelled = await call(cancelPath, dispatcher, body, 201, key);
+        assert.deepEqual(await call(cancelPath, dispatcher, body, 201, key), cancelled);
+        assert.equal(cancelled.status, 'CANCELLED');
+        assert.equal(await db.package.count({ where: { orderId: order.id, status: 'CANCELLED', currentLocationId: source.id } }), 3);
+        assert.equal((await db.warehouseReceipt.findUniqueOrThrow({ where: { id: originReceipt.id } })).status, 'CONFIRMED');
+        return;
+      }
+      const locate = loc => ({ locationId: loc.id, address: loc.address, latitude: loc.latitude, longitude: loc.longitude });
+      const createLeg = (warehouse, crew, at, token, continuation = false, expected = 201, recovery = false) => call('/trips', token, {
+        branchId: warehouse.managingBranchId, idempotencyKey: randomUUID(), vehicleId: crew.vehicle.id, driverId: crew.driver.id,
+        plannedStartTime: at.toISOString(), plannedEndTime: new Date(at.getTime() + 3600000).toISOString(),
+        startLocation: locate(warehouse), endLocation: locate(warehouse), orderIds: [order.id],
+        ...(continuation ? { hubRelayLeg: 'OUTBOUND' } : {}),
+        ...(recovery ? { hubPartialRecovery: true } : {}),
+      }, expected);
+      if (mode === 'relay') {
+        const first = await createLeg(source, { vehicle, driver }, date, dispatcher);
+        assert.equal(first.hubRelayLeg, 'INBOUND');
+        assert.equal(first.stops.find(s => s.stopType === 'DELIVERY').locationId, destination.id);
+        const secondType = vehicleType;
+        const employee = await db.employee.create({ data: { employeeCode: randomUUID(), branchId: destination.managingBranchId,
+          fullName: 'Relay driver', citizenId: randomUUID(), phone: '000', joinedOn: new Date() } });
+        const secondDriver = await db.driver.create({ data: { fullName: employee.fullName, citizenId: employee.citizenId, phone: employee.phone,
+          licenseNumber: randomUUID(), licenseClass: 'C', licenseExpiry: new Date('2035-12-31'),
+          homeBranchId: destination.managingBranchId, employeeId: employee.id } });
+        const secondVehicle = await db.vehicle.create({ data: { plateNumber: 'relay-' + randomUUID(), model: 'Relay test', vehicleTypeId: secondType.id,
+          homeBranchId: destination.managingBranchId, homeDepotLocationId: destination.id,
+          currentLatitude: destination.latitude, currentLongitude: destination.longitude, lastLocationAt: new Date() } });
+        const secondDate = new Date(date.getTime() + 86400000);
+        await db.driverShift.create({ data: { driverId: secondDriver.id, startsAt: secondDate, endsAt: new Date(secondDate.getTime() + 3600000), readyAt: secondDate,
+          readyAddress: destination.address, readyLatitude: destination.latitude, readyLongitude: destination.longitude, reason: 'Relay fixture', recordedById: f.users.admin.id } });
+        const release = async (trip, approver, dispatcher, intake, intakeToken, deliveryLoc, deliveryToken, items) => {
+          await call('/trips/' + trip.id + '/approve', approver, { expectedVersion: trip.version }, 200, randomUUID(), 'PATCH');
+          const published = await call('/trips/' + trip.id + '/publish', dispatcher, { expectedVersion: trip.version }, 200, randomUUID(), 'PATCH');
+          const [start, pickup, delivery] = ['DEPOT_START', 'PICKUP', 'DELIVERY'].map(type => trip.stops.find(s => s.stopType === type));
+          const milestone = (loc, token, stop, action, version) => call('/warehouses/' + loc.id + '/trips/' + trip.id + '/stops/' + stop.id + '/' + action, token, { version }, 201);
+          const arrived = await milestone(intake, intakeToken, start, 'arrive', published.version);
+          const departed = await milestone(intake, intakeToken, start, 'depart', arrived.version);
+          const atPickup = await milestone(intake, intakeToken, pickup, 'arrive', departed.version);
+          const loaded = await call('/warehouses/' + intake.id + '/stops/' + pickup.id + '/load', intakeToken, { expectedTripVersion: atPickup.version }, 201);
+          const left = await milestone(intake, intakeToken, pickup, 'depart', loaded.version);
+          await milestone(deliveryLoc, deliveryToken, delivery, 'arrive', left.version);
+          const path = '/warehouses/' + deliveryLoc.id + '/receipts';
+          const receipt = await call(path, deliveryToken, { receiptType: 'FROM_TRIP', tripStopId: delivery.id, items }, 201);
+          await call(path + '/' + receipt.id + '/confirm', deliveryToken, { version: 1 }, 201);
+          return delivery;
+        };
+        const ready = (warehouse, token) => call('/orders/available-for-dispatch?transportMode=HUB_TO_HUB&branchId=' + warehouse.managingBranchId, token, undefined, 200, undefined, 'GET');
+        assert.equal((await ready(destination, outsideDispatcher)).some(row => row.id === order.id), false);
+        const good = pkg => ({ packageId: pkg.id, result: 'RECEIVED', condition: 'GOOD' });
+        const relayStop = await release(first, lead, dispatcher, source, sourceToken, destination, destToken,
+          [...packages.slice(0, 2).map(good), { packageId: packages[2].id, result: 'MISSING', discrepancyReason: 'Fixture relay gap' }]);
+        const offered = (await ready(destination, outsideDispatcher)).find(row => row.id === order.id);
+        assert.equal(offered.hubRelayLeg, 'OUTBOUND');
+        assert.deepEqual(new Set(offered.packages.map(p => p.id)), new Set(packages.slice(0, 2).map(p => p.id)));
+        assert.equal((await ready(source, dispatcher)).some(row => row.id === order.id), false);
+        await createLeg(destination, { vehicle: secondVehicle, driver: secondDriver }, secondDate, dispatcher, true, 403);
+        assert.equal(await db.hubIncident.count({ where: { packageId: packages[2].id, kind: 'MISSING' } }), 1);
+        assert.equal(await db.package.count({ where: { orderId: order.id, status: 'DELIVERED' } }), 0);
+        const second = await createLeg(destination, { vehicle: secondVehicle, driver: secondDriver }, secondDate, outsideDispatcher, true);
+        assert.equal(second.hubRelayLeg, 'OUTBOUND');
+        assert.equal(second.stops.find(s => s.stopType === 'DELIVERY').locationId, relayFinal.id);
+        assert.equal(await db.allocation.count({ where: { tripId: second.id, legNumber: 2 } }), 2);
+        await release(second, secondLead, outsideDispatcher, destination, destToken, relayFinal, finalToken, packages.slice(0, 2).map(good));
+        assert.equal((await db.order.findUniqueOrThrow({ where: { id: order.id } })).status, 'IN_TRANSIT');
+        assert.equal(await db.package.count({ where: { orderId: order.id, status: 'DELIVERED', currentLocationId: relayFinal.id } }), 2);
+        assert.equal((await db.package.findUniqueOrThrow({ where: { id: packages[2].id } })).currentTripId, first.id);
+        const receipts = '/warehouses/' + destination.id + '/receipts';
+        const supplement = await call(receipts, destToken, { receiptType: 'FROM_TRIP', tripStopId: relayStop.id, items: [good(packages[2])] }, 201);
+        await call(receipts + '/' + supplement.id + '/confirm', destToken, { version: 1 }, 201);
+        const recovered = (await ready(destination, outsideDispatcher)).find(row => row.id === order.id);
+        assert.deepEqual(recovered.packages.map(item => item.id), [packages[2].id]);
+        return;
+      }
+      const split = mode === 'cancel-trip-split';
+      const tripPackages = split ? packages.slice(0, 2) : packages;
+      const { steps, schedule } = await plan(mode, vehicle.id, order.id, tripPackages, source, destination);
+      const assigned = await db.order.update({ where: { id: order.id }, data: { status: 'ASSIGNED', version: { increment: 1 } } });
+      const sharedAssigned = sharedOrder && await db.order.update({ where: { id: sharedOrder.id }, data: { status: 'ASSIGNED', version: { increment: 1 } } });
+      const trip = await db.trip.create({ data: {
+        tripNumber: randomUUID(), vehicleId: vehicle.id, managingBranchId: source.managingBranchId,
+        status: 'PLANNED', plannedStartTime: date, plannedEndTime: end,
+        assignments: { create: { driverId: driver.id, startTime: date, endTime: end } },
+        reservations: { create: [{ vehicleId: vehicle.id }, { driverId: driver.id }].map(resource => ({
+          ...resource, startsAt: date, endsAt: end, status: 'HELD',
+        })) },
+        planningSnapshot: {
+          vehicle: { id: vehicle.id, updatedAt: vehicle.updatedAt, vehicleTypeUpdatedAt: vehicleType.updatedAt },
+          driver: { id: driver.id, updatedAt: driver.updatedAt },
+          orders: [assigned, ...(sharedAssigned ? [sharedAssigned] : [])].map(o => ({ id: o.id, version: o.version })),
+          // Test fixture: the driver's ready point is the depot, so no travel is needed.
+          driverArrival: { shiftId: shift.id, shiftVersion: shift.version, readyAt: date, readyLatitude: source.latitude,
+            readyLongitude: source.longitude, depotLatitude: source.latitude, depotLongitude: source.longitude, travelSeconds: 0,
+            provider: 'MAPBOX', checkedAt: new Date() },
+        },
+        stops: { create: [source, destination].map((loc, i) => ({
+          sequence: i + 1, stopType: i ? 'DELIVERY' : 'PICKUP', locationId: loc.id, address: loc.address,
+          latitude: loc.latitude, longitude: loc.longitude,
+          plannedArrivalTime: new Date(date.getTime() + (schedule?.[i].arrival_time_sec ?? i * 900) * 1000),
+          plannedDepartureTime: new Date(date.getTime() + (schedule?.[i].departure_time_sec ?? i * 900 + 60) * 1000),
+          tasks: { create: tripPackages.map(pkg => ({ orderId: pkg.orderId, packageId: pkg.id, action: i ? 'UNLOAD' : 'LOAD', plannedQuantity: 1 })) },
+        })) },
+      }, include: { stops: { orderBy: { sequence: 'asc' }, include: { tasks: true } } } });
+      const [pickup, delivery] = trip.stops;
+      const [startStop, endStop] = await db.$transaction(async tx => {
+        const start = await tx.tripStop.create({ data: { tripId: trip.id, sequence: 0, stopType: 'DEPOT_START', locationId: source.id, address: source.address,
+          latitude: source.latitude, longitude: source.longitude } });
+        const endDepot = await tx.tripStop.create({ data: { tripId: trip.id, sequence: 3, stopType: 'DEPOT_END', locationId: source.id, address: source.address,
+          latitude: source.latitude, longitude: source.longitude } });
+        for (const pkg of tripPackages) {
+          const allocation = await tx.allocation.create({ data: {
+            tripId: trip.id, orderItemId: pkg.orderItemId, packageId: pkg.id, allocatedQuantity: 1, status: 'ACTIVE',
+          } });
+          await tx.stopTask.updateMany({ where: { tripStop: { tripId: trip.id }, packageId: pkg.id }, data: { allocationId: allocation.id } });
+        }
+        await tx.package.updateMany({ where: { id: { in: packages.map(pkg => pkg.id) } }, data: { status: 'ALLOCATED' } });
+        const loadPlan = await tx.loadPlan.create({ data: {
+          tripId: trip.id, revision: 1, sourceTripVersion: 1, initialStateSnapshot: [], geometrySnapshot: {}, validationStatus: 'VALID',
+          validatorVersion: 'integration-' + mode, inputHash: randomUUID(),
+        } });
+        for (const [i, step] of steps.entries()) {
+          const saved = await tx.loadPlanStep.create({ data: {
+            loadPlanId: loadPlan.id, stepNumber: i + 1, operationType: 'STOP_STATE', validationResult: step,
+            tasks: { connect: trip.stops[i].tasks.map(({ id }) => ({ id })) },
+            placements: { create: step.placed_items.map(p => ({
+              packageId: p.item_id, xMm: millimeters(p.x), yMm: millimeters(p.y), zMm: millimeters(p.z), orientation: 'ALIGNED_0',
+              effectiveLengthMm: millimeters(p.length_cm), effectiveWidthMm: millimeters(p.width_cm), effectiveHeightMm: millimeters(p.height_cm),
+            })) },
+          } });
+          for (const p of step.placed_items.filter(p => p.support_item_id)) await tx.loadPlacement.update({
+            where: { loadPlanStepId_packageId: { loadPlanStepId: saved.id, packageId: p.item_id } }, data: { supportPackageId: p.support_item_id },
+          });
+        }
+        return [start, endDepot];
+      });
+      if (split) {
+        const otherTrip = await db.trip.create({ data: { tripNumber: randomUUID(), vehicleId: f.vehicles[0].id, managingBranchId: source.managingBranchId,
+          status: 'PLANNED', plannedStartTime: date, plannedEndTime: end } });
+        await db.allocation.create({ data: { tripId: otherTrip.id, orderItemId: line.id, packageId: packages[2].id, allocatedQuantity: 1, status: 'ACTIVE' } });
+      }
+      if (mode === 'cancel-assigned') {
+        assert.equal((await call(cancelPath, dispatcher, await cancelBody(), 201)).status, 'CANCELLED');
+        assert.equal((await db.trip.findUniqueOrThrow({ where: { id: trip.id } })).status, 'CANCELLED');
+        assert.equal(await db.allocation.count({ where: { tripId: trip.id, status: 'RELEASED' } }), 3);
+        assert.equal(await db.resourceReservation.count({ where: { tripId: trip.id, status: 'RELEASED' } }), 2);
+        assert.equal(await db.stopTask.count({ where: { orderId: order.id, cancelledAt: { not: null } } }), 6);
+        return;
+      }
+      await call('/trips/' + trip.id + '/approve', lead, { expectedVersion: 1 }, 200, randomUUID(), 'PATCH');
+      const published = await call('/trips/' + trip.id + '/publish', dispatcher, { expectedVersion: 1 }, 200, randomUUID(), 'PATCH');
+      assert.equal(published.status, 'DISPATCHED');
+      const load = '/warehouses/' + source.id + '/stops/' + pickup.id + '/load';
+      const visit = (location, stop, action, token, version, expected = 201, key) => call(
+        '/warehouses/' + location.id + '/trips/' + trip.id + '/stops/' + stop.id + '/' + action, token, { version }, expected, key);
+      const complete = (token, version, expected = 201, key) => call('/hub/trips/' + trip.id + '/complete', token, { version }, expected, key);
+      await call(load, dispatcher, { expectedTripVersion: published.version }, 403);
+      await call(load, destToken, { expectedTripVersion: published.version }, 404);
+      await call(load, sourceToken, { expectedTripVersion: published.version }, 409);
+      await visit(source, startStop, 'arrive', admin, published.version, 403);
+      await visit(source, startStop, 'arrive', destToken, published.version, 404);
+      await visit(destination, startStop, 'arrive', destToken, published.version, 404);
+      await visit(destination, delivery, 'arrive', destToken, published.version, 409);
+      await visit(source, startStop, 'arrive', sourceToken, 1, 409);
+      const firstArrivalKey = randomUUID();
+      const arrivals = await Promise.all([0, 1].map(() => visit(source, startStop, 'arrive', sourceToken, published.version, 201, firstArrivalKey)));
+      assert.deepEqual(arrivals[0], arrivals[1]);
+      assert.equal(await db.executionEvent.count({ where: { tripStopId: startStop.id, eventType: 'warehouse.hub.arrived', actorUserId: accounts[0].id } }), 1);
+      const started = await visit(source, startStop, 'depart', sourceToken, arrivals[0].version);
+      const atPickup = await visit(source, pickup, 'arrive', sourceToken, started.version);
+      await visit(source, pickup, 'depart', sourceToken, atPickup.version, 409);
+      if (mode === 'cancel-trip' || mode === 'cancel-trip-race' || split) {
+        const path = '/hub/trips/' + trip.id + '/cancel';
+        const body = { version: atPickup.version, reason: 'Test cancellation before loading' };
+        await call(path, outsideDispatcher, body, 404);
+        await call(path, lead, body, 403);
+        if (mode === 'cancel-trip-race') {
+          const send = (route, token, input) => fetch(base + route, {
+            method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+            body: JSON.stringify(input),
+          });
+          const [cancelled, loaded] = await Promise.all([send(path, dispatcher, body), send(load, sourceToken, { expectedTripVersion: atPickup.version })]);
+          assert.deepEqual([cancelled.status, loaded.status].sort(), [201, 409], await cancelled.text() + await loaded.text());
+          return;
+        }
+        const key = randomUUID();
+        const cancelled = await call(path, dispatcher, body, 201, key);
+        assert.deepEqual(await call(path, dispatcher, body, 201, key), cancelled);
+        assert.equal(cancelled.status, 'CANCELLED');
+        assert.equal(await db.resourceReservation.count({ where: { tripId: trip.id, status: 'RELEASED' } }), 2);
+        assert.equal(await db.stopTask.count({ where: { tripStop: { tripId: trip.id }, cancelledAt: { not: null } } }), split ? 4 : 6);
+        const queue = await call('/orders/available-for-dispatch?transportMode=HUB_TO_HUB&branchId=' + source.managingBranchId, dispatcher, undefined, 200, undefined, 'GET');
+        const offer = queue.find(row => row.id === order.id);
+        assert.deepEqual(new Set(offer.packages.map(pkg => pkg.id)), new Set(tripPackages.map(pkg => pkg.id)));
+        await call(load, sourceToken, { expectedTripVersion: cancelled.version }, 409);
+        if (split) {
+          assert.equal(offer.hubPartialRecovery, true);
+          const replacement = await createLeg(source, { vehicle, driver }, date, dispatcher, false, 201, true);
+          await call('/trips/' + replacement.id + '/approve', lead, { expectedVersion: replacement.version }, 200, randomUUID(), 'PATCH');
+          await call('/trips/' + replacement.id + '/publish', dispatcher, { expectedVersion: replacement.version }, 200, randomUUID(), 'PATCH');
+          assert.equal(await db.allocation.count({ where: { tripId: replacement.id, releasedAt: null } }), 2);
+          assert.equal(await db.allocation.count({ where: { packageId: packages[2].id, releasedAt: null } }), 1);
+        }
+        return;
+      }
+      const body = { expectedTripVersion: atPickup.version };
+      if (mode === 'spatial') {
+        await db.loadPlan.updateMany({ where: { tripId: trip.id }, data: { sourceTripVersion: 2 } });
+        const rejected = await call(load, sourceToken, body, 409);
+        assert.equal(rejected.code, 'HUB_VALIDATED_PLAN_REQUIRED');
+        assert.equal(await db.packageEvent.count({ where: { tripId: trip.id, eventType: 'HANDED_OVER' } }), 0);
+        await db.loadPlan.updateMany({ where: { tripId: trip.id }, data: { sourceTripVersion: 1 } });
+      }
+      const key = randomUUID();
+      const results = await Promise.all([call(load, sourceToken, body, 201, key), call(load, sourceToken, body, 201, key)]);
+      assert.deepEqual(results[0], results[1]);
+      await call(load, sourceToken, { expectedTripVersion: atPickup.version + 1 }, 409, key);
+      assert.equal(await db.packageEvent.count({ where: { tripId: trip.id, eventType: 'HANDED_OVER' } }), 3);
+      assert.equal(await db.package.count({ where: { currentTripId: trip.id, status: 'LOADED', currentLocationId: null } }), 3);
+      const loadedCancellation = await call('/hub/trips/' + trip.id + '/cancel', dispatcher, { version: results[0].version, reason: 'Test after load' }, 409);
+      assert.equal(loadedCancellation.code, 'HUB_TRIP_ALREADY_HANDLED');
+      if (mode === 'cancel-loaded' || mode === 'cancel-race' || mode === 'cancel-shared') {
+        const body = await cancelBody();
+        const withdraw = '/warehouses/' + source.id + '/stops/' + pickup.id + '/orders/' + cancelOrder.id + '/cancellation-unload';
+        const departPath = '/warehouses/' + source.id + '/trips/' + trip.id + '/stops/' + pickup.id + '/depart';
+        if (sharedOrder) {
+          const unsafe = await call('/hub/orders/' + order.id + '/cancel', dispatcher, await cancelBody(order.id), 409);
+          assert.equal(unsafe.code, 'HUB_CANCEL_REPLAN_REQUIRED');
+          assert.equal((await db.order.findUniqueOrThrow({ where: { id: order.id } })).hubCancelReason, null);
+        }
+        if (mode === 'cancel-race') {
+          const request = (path, token, data) => fetch(base + path, {
+            method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+            body: JSON.stringify(data),
+          });
+          const [cancel, depart] = await Promise.all([request(cancelPath, dispatcher, body), request(departPath, sourceToken, { version: results[0].version })]);
+          assert.deepEqual([cancel.status, depart.status].sort(), [201, 409], await cancel.text() + ' / ' + await depart.text());
+          return;
+        }
+        const requestKey = randomUUID();
+        const pending = await call(cancelPath, dispatcher, body, 201, requestKey);
+        assert.equal(pending.hubCancellationPending, true);
+        assert.equal(pending.status, 'ASSIGNED');
+        assert.deepEqual(await call(cancelPath, dispatcher, body, 201, requestKey), pending);
+        const pendingTrip = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
+        const queue = await call('/warehouses/' + source.id + '/stops?pageSize=100', sourceToken, undefined, 200, undefined, 'GET');
+        const jobs = queue.items.find(stop => stop.id === pickup.id).cancellations;
+        assert.equal(jobs[0].orderId, cancelOrder.id);
+        assert.equal(jobs[0].packageCodes.length, sharedOrder ? 1 : 3);
+        const blocked = await visit(source, pickup, 'depart', sourceToken, pendingTrip.version, 409);
+        assert.equal(blocked.code, 'HUB_CANCEL_UNLOAD_PENDING');
+        await call(withdraw, dispatcher, { version: pendingTrip.version }, 403);
+        await call(withdraw, destToken, { version: pendingTrip.version }, 404);
+        await call(withdraw, sourceToken, { version: pendingTrip.version - 1 }, 409);
+        const confirmKey = randomUUID();
+        const cancelled = await call(withdraw, sourceToken, { version: pendingTrip.version }, 201, confirmKey);
+        assert.equal(cancelled.status, 'CANCELLED');
+        assert.deepEqual(await call(withdraw, sourceToken, { version: pendingTrip.version }, 201, confirmKey), cancelled);
+        assert.equal(await db.package.count({ where: { orderId: cancelOrder.id, status: 'CANCELLED', currentLocationId: source.id, currentTripId: null } }), sharedOrder ? 1 : 3);
+        assert.equal(await db.packageEvent.count({ where: { tripId: trip.id, eventType: 'RETURNED', actorUserId: accounts[0].id } }), sharedOrder ? 1 : 3);
+        const closedOrder = await db.order.findUniqueOrThrow({ where: { id: cancelOrder.id } });
+        assert.equal(closedOrder.hubCancelReason, null);
+        const afterUnload = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
+        const afterDepart = await visit(source, pickup, 'depart', sourceToken, afterUnload.version);
+        assert.equal(await db.packageEvent.count({ where: { tripId: trip.id, eventType: 'DEPARTED' } }), sharedOrder ? 2 : 0);
+        if (sharedOrder) {
+          await visit(destination, delivery, 'arrive', destToken, afterDepart.version);
+          const path = '/warehouses/' + destination.id + '/receipts';
+          const receipt = await call(path, destToken, { receiptType: 'FROM_TRIP', tripStopId: delivery.id,
+            items: packages.slice(0, 2).map(pkg => ({ packageId: pkg.id, result: 'RECEIVED', condition: 'GOOD' })) }, 201);
+          await call(path + '/' + receipt.id + '/confirm', destToken, { version: 1 }, 201);
+          assert.equal(await db.package.count({ where: { orderId: order.id, status: 'DELIVERED' } }), 2);
+        } else {
+          const skipped = await db.tripStop.findUniqueOrThrow({ where: { id: delivery.id } });
+          assert.equal(skipped.status, 'SKIPPED');
+          assert.equal(skipped.actualArrivalTime, null);
+          const ended = await visit(source, endStop, 'arrive', sourceToken, afterDepart.version);
+          assert.equal((await complete(dispatcher, ended.version)).status, 'COMPLETED');
+        }
+        return;
+      }
+      const departed = await visit(source, pickup, 'depart', sourceToken, results[0].version);
+      const afterDeparture = await call(cancelPath, dispatcher, await cancelBody(), 409);
+      assert.equal(afterDeparture.code, 'HUB_ORDER_ALREADY_DEPARTED');
+      const path = '/warehouses/' + destination.id + '/receipts';
+      const good = pkg => ({ packageId: pkg.id, result: 'RECEIVED', condition: 'GOOD' });
+      if (mode.startsWith('recovery-')) {
+        const pkg = packages[0];
+        const incidentsPath = '/hub/trips/' + trip.id + '/incidents';
+        const get = (url, token, status = 200) => call(url, token, undefined, status, undefined, 'GET');
+        const create = items => call(path, destToken, { receiptType: 'FROM_TRIP', tripStopId: delivery.id,
+          handedOverByName: 'Fixture handover', items }, 201);
+        const held = { packageId: pkg.id, result: 'RETURNED_TO_WAREHOUSE', condition: 'GOOD' };
+        const draft = await create([held, ...packages.slice(1).map(good)]);
+        const confirm = (token, expected, key) => call(path + '/' + draft.id + '/confirm', token, { version: 1 }, expected, key);
+        await confirm(destToken, 409);
+        const breakdown = mode === 'recovery-breakdown';
+        if (breakdown) {
+          const task = await db.stopTask.findFirstOrThrow({ where: { tripStopId: delivery.id, packageId: pkg.id } });
+          await call(incidentsPath + '/breakdown', outsideDispatcher, { taskId: task.id, note: 'Fixture breakdown' }, 404);
+          await call(incidentsPath + '/breakdown', dispatcher, { taskId: task.id, note: 'Fixture breakdown' }, 201);
+        } else {
+          await visit(destination, delivery, 'arrive', destToken, departed.version);
+          await confirm(destToken, 409);
+          const refused = await create([{ packageId: pkg.id, result: 'REJECTED', discrepancyReason: 'Fixture rejection' },
+            ...packages.slice(1).map(p => ({ packageId: p.id, result: 'MISSING', discrepancyReason: 'Await recount' }))]);
+          await call(path + '/' + refused.id + '/confirm', destToken, { version: 1 }, 201);
+        }
+        const incident = (await get(incidentsPath, dispatcher)).items.find(row => row.package.packageCode === pkg.packageCode);
+        assert.equal(incident.kind, breakdown ? 'BREAKDOWN' : 'REJECTED');
+        const action = (token, data, status = 201) => call(incidentsPath + '/' + incident.id + '/actions', token, { note: 'Fixture recovery', ...data }, status);
+        const taken = await action(dispatcher, { action: 'take', version: incident.version, dueAt: new Date(Date.now() - 60_000).toISOString() });
+        const submitted = await action(dispatcher, { action: 'submit', version: taken.version, returnToWarehouse: true });
+        await action(dispatcher, { action: 'approve', version: submitted.version }, 403);
+        const approved = await action(lead, { action: 'approve', version: submitted.version });
+        await action(dispatcher, { action: 'resolve', version: approved.version, evidenceRef: 'ref' }, 409);
+        const stillLoaded = await db.package.findUniqueOrThrow({ where: { id: pkg.id } });
+        assert.deepEqual([stillLoaded.status, stillLoaded.currentTripId, stillLoaded.currentLocationId], ['LOADED', trip.id, null]);
+        const period = new URLSearchParams({ from: new Date(Date.now() - 86400000).toISOString(), to: new Date(Date.now() + 86400000).toISOString(), incidents: 'overdue' });
+        const operationsUrl = '/dashboard/operations?' + period;
+        await get(operationsUrl, destToken, 403);
+        const dashboard = await get(operationsUrl, dispatcher);
+        assert.ok(dashboard.overdueCount > 0 && dashboard.incidents.some(row => row.id === incident.id));
+        assert.ok(dashboard.observedStops > 0);
+        assert.equal(dashboard.emptyDistanceKm, null);
+        assert.equal((await get(operationsUrl, outsideDispatcher)).incidents.some(row => row.id === incident.id), false);
+        if (breakdown) {
+          await confirm(destToken, 409);
+          await visit(destination, delivery, 'arrive', destToken, departed.version);
+          await db.costEntry.create({ data: { tripId: trip.id, currency: 'VND', category: 'Fixture', basis: 'ACTUAL',
+            amount: '12500.2500', approvalStatus: 'APPROVED', occurredAt: new Date() } });
+          await db.costEntry.create({ data: { tripId: trip.id, currency: 'VND', category: 'Fixture', basis: 'PLANNED',
+            amount: '50000', approvalStatus: 'APPROVED', occurredAt: new Date() } });
+          assert.deepEqual((await get(operationsUrl, lead)).actualCosts, [{ currency: 'VND', amount: '12500.2500', entries: 1 }]);
+        }
+        const stopQueue = await get('/warehouses/' + destination.id + '/stops?pageSize=100', destToken);
+        assert.deepEqual(stopQueue.items.find(stop => stop.id === delivery.id).recoveryPackageIds, [pkg.id]);
+        const ordinary = await create(packages.map(good));
+        await call(path + '/' + ordinary.id + '/confirm', destToken, { version: 1 }, 409);
+        await confirm(sourceToken, 404);
+        await confirm(admin, 403);
+        const receiptKey = randomUUID();
+        const duplicateDraft = await create([held, ...packages.slice(1).map(good)]);
+        const confirmRace = async (receiptId, key) => {
+          const response = await fetch(base + path + '/' + receiptId + '/confirm', {
+            method: 'POST', headers: { Authorization: 'Bearer ' + destToken, 'Content-Type': 'application/json', 'Idempotency-Key': key },
+            body: JSON.stringify({ version: 1 }),
+          });
+          return { status: response.status, result: await response.json() };
+        };
+        const contenders = [draft.id, duplicateDraft.id];
+        const confirmed = await Promise.all(contenders.map((id, index) => confirmRace(id, index ? pkg.id : receiptKey)));
+        assert.deepEqual(confirmed.map(row => row.status).sort(), [201, 409]);
+        const winner = confirmed.findIndex(row => row.status === 201);
+        assert.deepEqual(await confirmRace(contenders[winner], winner ? pkg.id : receiptKey), confirmed[winner]);
+        const custody = await db.package.findUniqueOrThrow({ where: { id: pkg.id } });
+        assert.deepEqual([custody.status, custody.currentLocationId, custody.currentTripId], ['RETURN_HELD', destination.id, null]);
+        assert.equal(await db.allocation.count({ where: { packageId: pkg.id, releasedAt: null } }), 0);
+        assert.equal(await db.packageEvent.count({ where: { packageId: pkg.id, eventType: 'RETURNED', actorUserId: accounts[1].id } }), 1);
+        const history = await get(incidentsPath + '/' + incident.id + '/events', dispatcher);
+        assert.ok(history.items.some(row => row.action === 'RECOVERY_RECEIVED' && row.receiptItem.receipt.id === contenders[winner] && row.note.includes('Fixture handover')));
+        assert.equal((await get(operationsUrl, dispatcher)).incidents.some(row => row.id === incident.id), false);
+        const monitoring = await get('/trip-monitoring/' + trip.id, dispatcher);
+        assert.ok(['ON_TIME', 'LATE'].includes(monitoring.stops.find(stop => stop.id === delivery.id).timing.status));
+        const loadedTrip = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
+        const afterDelivery = await visit(destination, delivery, 'depart', destToken, loadedTrip.version);
+        const atEnd = await visit(source, endStop, 'arrive', sourceToken, afterDelivery.version);
+        await complete(dispatcher, atEnd.version, 201);
+        assert.equal((await db.order.findUniqueOrThrow({ where: { id: order.id } })).status, 'IN_TRANSIT');
+        return;
+      }
+      await visit(destination, delivery, 'arrive', destToken, departed.version);
+      const items = packages.map(good);
+      if (mode === 'spatial') {
+        items[1] = { packageId: packages[1].id, result: 'MISSING', discrepancyReason: 'Fixture missing' };
+        items[2] = { packageId: packages[2].id, result: 'RECEIVED', condition: 'DAMAGED', discrepancyReason: 'Fixture damaged' };
+        await call(path, destToken, { receiptType: 'FROM_TRIP', tripStopId: delivery.id, items: [{ ...items[1], discrepancyReason: '' }] }, 400);
+      }
+      const receiptBody = { receiptType: 'FROM_TRIP', tripStopId: delivery.id, items };
+      await call(path, sourceToken, receiptBody, 404);
+      const receipt = await call(path, destToken, receiptBody, 201);
+      const confirm = path + '/' + receipt.id + '/confirm';
+      const receiptKey = randomUUID();
+      const [first, retry] = await Promise.all([call(confirm, destToken, { version: 1 }, 201, receiptKey), call(confirm, destToken, { version: 1 }, 201, receiptKey)]);
+      assert.deepEqual(first, retry);
+      assert.equal(first.status, 'CONFIRMED');
+      assert.equal(await db.packageEvent.count({ where: { tripId: trip.id, eventType: { in: ['WAREHOUSE_RECEIVED', 'WAREHOUSE_DISCREPANCY'] } } }), 3);
+      const cargo = await Promise.all(packages.map(({ id }) => db.package.findUniqueOrThrow({ where: { id } })));
+      assert.deepEqual(cargo.map(p => [p.status, p.currentLocationId, p.currentTripId]), mode === 'routing'
+        ? packages.map(() => ['DELIVERED', destination.id, null])
+        : [['DELIVERED', destination.id, null], ['LOADED', null, trip.id], ['DAMAGED', destination.id, null]]);
+      assert.equal((await db.tripStop.findUniqueOrThrow({ where: { id: delivery.id } })).status, mode === 'routing' ? 'COMPLETED' : 'ARRIVED');
+      assert.equal((await db.order.findUniqueOrThrow({ where: { id: order.id } })).status, mode === 'routing' ? 'COMPLETED' : 'IN_TRANSIT');
+      const current = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
+      const incidents = '/hub/trips/' + trip.id + '/incidents';
+      const get = (path, token, expected = 200) => call(path, token, undefined, expected, undefined, 'GET');
+      const cases = await get(incidents, dispatcher);
+      assert.equal(cases.total, mode === 'spatial' ? 2 : 0);
+      await complete(outsideDispatcher, current.version, 404);
+      await complete(lead, current.version, 403);
+      await complete(destToken, current.version, 403);
+      await complete(dispatcher, current.version, 409);
+      if (mode === 'spatial') {
+        await visit(destination, delivery, 'depart', destToken, current.version, 409);
+        await visit(source, endStop, 'arrive', sourceToken, current.version, 409);
+        assert.equal(await db.resourceReservation.count({ where: { tripId: trip.id, status: 'ACTIVE' } }), 2);
+        const missing = cases.items.find(item => item.kind === 'MISSING');
+        const damaged = cases.items.find(item => item.kind === 'DAMAGED');
+        assert.equal(missing.package.currentTrip.tripNumber, trip.tripNumber);
+        assert.equal(damaged.package.currentLocation.name, destination.name);
+        await get(incidents, outsideDispatcher, 404);
+        await get(incidents, destToken, 403);
+        assert.equal((await get(incidents, admin)).total, 2);
+        const action = (data, token = dispatcher, expected = 201, key) =>
+          call(incidents + '/' + missing.id + '/actions', token, { note: 'Isolated test evidence', ...data }, expected, key);
+        const dueAt = '2026-12-05T08:00:00.000Z';
+        await action({ action: 'take', version: 1 }, lead, 403);
+        const takeKey = randomUUID();
+        const taken = await action({ action: 'take', version: 1, dueAt }, dispatcher, 201, takeKey);
+        assert.deepEqual(await action({ action: 'take', version: 1, dueAt }, dispatcher, 201, takeKey), taken);
+        const [a, b] = await Promise.all(['First update', 'Concurrent update'].map(note => fetch(base + incidents + '/' + missing.id + '/actions', {
+          method: 'POST', headers: { authorization: 'Bearer ' + dispatcher, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+          body: JSON.stringify({ action: 'update', version: taken.version, note }),
+        })));
+        assert.deepEqual([a.status, b.status].sort(), [201, 409]);
+        const pending = await action({ action: 'submit', version: taken.version + 1 });
+        assert.equal(pending.status, 'PENDING_REVIEW');
+        await action({ action: 'approve', version: pending.version }, dispatcher, 403);
+        const approved = await action({ action: 'approve', version: pending.version }, lead);
+        assert.equal(approved.status, 'IN_PROGRESS');
+        assert.equal((await db.trip.findUniqueOrThrow({ where: { id: trip.id } })).version, current.version);
+        await action({ action: 'resolve', version: approved.version }, dispatcher, 400);
+        const nextProposal = await action({ action: 'submit', version: approved.version });
+        const supplement = async item => {
+          const extra = await call(path, destToken, { receiptType: 'FROM_TRIP', tripStopId: delivery.id, items: [item] }, 201);
+          await call(path + '/' + extra.id + '/confirm', destToken, { version: 1 }, 201);
+          return extra;
+        };
+        const refused = await supplement({ packageId: packages[1].id, result: 'REJECTED', discrepancyReason: 'Fixture rejection' });
+        const review = (await get(incidents + '?status=PENDING_REVIEW', lead)).items[0];
+        assert.equal(review.id, missing.id);
+        assert.equal(review.kind, 'REJECTED');
+        assert.equal(review.dueAt, dueAt);
+        await action({ action: 'approve', version: nextProposal.version }, lead, 409);
+        await action({ action: 'approve', version: review.version }, lead, 409);
+        await action({ action: 'return', version: review.version }, lead);
+        const corrected = await supplement(good(packages[1]));
+        const caseAfterReceipt = (await get(incidents, dispatcher)).items.find(item => item.id === missing.id);
+        assert.equal(caseAfterReceipt.events[0].receiptItem.condition, 'GOOD');
+        const closed = await action({ action: 'resolve', version: caseAfterReceipt.version });
+        assert.equal(closed.status, 'RESOLVED');
+        const history = await get(incidents + '/' + missing.id + '/events', dispatcher);
+        assert.equal(history.items.filter(item => item.action === 'UPDATE').length, 1);
+        assert.deepEqual(new Set(history.items.flatMap(item => item.receiptItem ? [item.receiptItem.receipt.id] : [])),
+          new Set([receipt.id, refused.id, corrected.id]));
+        assert.equal((await get(incidents + '?status=RESOLVED', dispatcher)).items[0].id, missing.id);
+        assert.equal((await get(incidents + '?status=OPEN', dispatcher)).items[0].id, damaged.id);
+        assert.equal((await db.order.findUniqueOrThrow({ where: { id: order.id } })).status, 'IN_TRANSIT');
+        return;
+      }
+      const afterDelivery = await visit(destination, delivery, 'depart', destToken, current.version);
+      await complete(dispatcher, afterDelivery.version, 409);
+      const atEnd = await visit(source, endStop, 'arrive', sourceToken, afterDelivery.version);
+      await visit(source, endStop, 'depart', sourceToken, atEnd.version, 409);
+      const closeKey = randomUUID();
+      const finishes = await Promise.all([complete(dispatcher, atEnd.version, 201, closeKey), complete(dispatcher, atEnd.version, 201, closeKey)]);
+      assert.deepEqual(finishes[0], finishes[1]);
+      assert.equal(finishes[0].status, 'COMPLETED');
+      assert.equal(await db.resourceReservation.count({ where: { tripId: trip.id, status: 'RELEASED' } }), 2);
+      assert.equal(await db.executionEvent.count({ where: { tripId: trip.id, eventType: 'dispatcher.hub.finished', actorUserId: f.users.transport.id } }), 1);
+    });
+  } finally { await app.close(); }
+});

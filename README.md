@@ -50,6 +50,14 @@ Kịch bản **Xếp chồng cùng khách và khác khách** cho thấy kiện c
 
 ## Chạy bản chính — một nhóm Docker
 
+Trang đăng nhập tại **http://localhost:5173** có bốn ô vai trò. Với cấu hình
+`TMS_DEMO_LOGIN_ENABLED=true` trong `backend/.env`, nhấn ô tài khoản là đăng nhập
+ngay bằng phiên thật, không cần nhập mật khẩu: `admin`, `hcm_lead`,
+`hcm_transport`, `hcm_warehouse` (kho WH-SGN-01). Thao tác dùng dữ liệu của
+database trong `.env`. Đổi cờ thành `false` rồi chạy lại Docker để tắt đăng nhập
+một chạm; form tài khoản/mật khẩu vẫn dùng được. Không còn mở trang riêng tại 5182;
+script `backend/tests/start-web-role-demo.cjs` chuyển sang launcher Docker chính.
+
 **Chỉ dùng `compose.yaml` tại thư mục gốc.** `start_tms.bat` là nút chạy nhanh của cùng file này; `start_tms.ps1` là script nó gọi, không phải một bộ Docker khác.
 
 1. Mở Docker Desktop và chờ Engine sẵn sàng.
@@ -87,7 +95,7 @@ Launcher dùng `--env-file backend/.env` để Compose lấy đúng cấu hình 
 
 PostgreSQL bản chính vẫn là database trong `.env`; không tạo PostgreSQL khác để thay thế, không tự chạy migration, seed, reset hoặc dời ngày đơn. Đọc [hướng dẫn nâng cấp sau merge](MERGE_RECOVERY.md) và đối chiếu lịch sử migration trước khi nâng cấp schema. Các tài khoản `roles_test_*` thuộc database test riêng, không tự được tạo trên bản chính.
 
-Container test cũ được lưu trữ, giữ volume và snapshot. Profile `roles-test` trong cùng `compose.yaml` chỉ phục vụ chạy lại bộ test ba vai trò, không chạy mặc định. Xem [ghi nhận gom Docker và khôi phục](docs/DOCKER_LOCAL.md).
+Cấu hình Docker chỉ có bốn dịch vụ chính, không còn profile test cũ. Dữ liệu test được lưu trữ riêng; xem [ghi nhận gom Docker và khôi phục](docs/DOCKER_LOCAL.md).
 
 Nếu cần phát triển bằng source ngoài Docker, vẫn có thể chạy `npm run start:dev` trong backend, `npm run dev` trong frontend và `start_optimizer.ps1` cho Python. Chỉ chạy một bản trên mỗi cổng. Hook dời ngày demo chỉ áp dụng ở lệnh source `start:dev`, không chạy qua launcher Docker mới.
 

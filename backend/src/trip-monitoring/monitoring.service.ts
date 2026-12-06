@@ -8,7 +8,7 @@ import { MonitoringPageQuery, MonitoringQuery } from './monitoring.dto';
 import { hubDeliveredPackages, hubMonitoringDetail, isHubTrip } from './hub-monitoring';
 
 const headerSelect = {
-  id: true, tripNumber: true, status: true, version: true, updatedAt: true,
+  id: true, tripNumber: true, status: true, version: true, updatedAt: true, hubRelayLeg: true,
   plannedStartTime: true, plannedEndTime: true, actualStartTime: true, actualEndTime: true,
   managingBranch: { select: { id: true, name: true } },
   vehicle: { select: { id: true, plateNumber: true } },
@@ -78,7 +78,10 @@ export class MonitoringService {
   async detail(user: Principal, id: string) {
     return this.prisma.$transaction(async db => {
       const trip = await this.trip(db, user, id);
-      if (await isHubTrip(db, id)) return { ...trip, ...await hubMonitoringDetail(db, id), fetchedAt: new Date() };
+      if (await isHubTrip(db, id)) {
+        const fetchedAt = new Date();
+        return { ...trip, ...await hubMonitoringDetail(db, id, trip.status, fetchedAt), fetchedAt };
+      }
       const stops = await db.tripStop.findMany({ where: { tripId: id }, orderBy: { sequence: 'asc' }, select: {
         id: true, sequence: true, stopType: true, address: true, status: true,
         plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,

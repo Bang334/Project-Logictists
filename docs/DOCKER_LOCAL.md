@@ -1,5 +1,45 @@
 # Docker cục bộ — bản chính
 
+## Đăng nhập demo một chạm
+
+Trang 5173 hỗ trợ nhấn trực tiếp bốn tài khoản khi `TMS_DEMO_LOGIN_ENABLED=true`
+trong `backend/.env`. Backend tạo phiên đăng nhập thật cho tài khoản cố định,
+kiểm tra tài khoản và grant hiện hành; giao diện không chứa mật khẩu. Nếu cờ
+không được bật, API đăng nhập demo từ chối và form mật khẩu vẫn hoạt động.
+Đã cấp `hcm_warehouse` cho WH-SGN-01 qua nghiệp vụ tạo tài khoản có audit.
+
+Database hiện hữu có CHECK cũ không chấp nhận scope LOCATION. Đã áp dụng riêng
+SQL trong migration `20261205110000_warehouse_login_scope_shape` sau khi thử
+transaction rollback: LOCATION đủ chi nhánh/kho được nhận, thiếu chi nhánh
+hoặc kho bị PostgreSQL từ chối với 23514. Không chạy các migration đang chờ
+khác, không reset hay xóa dữ liệu. File migration có thể chạy lại an toàn.
+Script `backend/scripts/prepare-demo-login.cjs` là thao tác chuẩn bị tường minh,
+không chạy khi khởi động và không sửa tài khoản đã tồn tại sai phạm vi.
+
+Kiểm chứng cho đăng nhập một chạm: backend build/lint đạt, 27 ca kiểm thử
+auth/quyền đạt; frontend build/lint đạt, 10 ca đăng nhập/phiên đạt. Trình duyệt
+đã nhấn từng tài khoản, tải lại trang, đọc profile, đăng xuất và xác nhận token
+cũ trả 401. Cả bốn vai trò giữ đúng grant; chỉ ADMIN đọc được API quản lý tài
+khoản, ba vai trò còn lại nhận 403; Nhân viên kho có đúng một kho được cấp.
+Đây là kiểm chứng đăng nhập và các quyền trên, không phải nghiệm thu toàn bộ
+luồng vận tải.
+
+## Thu gọn ngày 05/12/2026
+
+Chỉ dùng `compose.yaml` và nhấp đúp `start_tms.bat`. Cấu hình chính chỉ còn
+bốn dịch vụ frontend, backend, optimizer và Redis trong nhóm `project-logictists`.
+Đã bỏ profile `roles-test` cũ; launcher build, chạy và dừng toàn bộ nhóm.
+Database chính tiếp tục lấy từ `backend/.env`; không tự chạy migration hoặc seed.
+
+Frontend sau merge còn nhập dữ liệu trong `optimizer/benchmarks/cases`, nên build
+context bổ sung thư mục này cùng `optimizer/benchmarks/demo`.
+
+Hai container rời `tms-ready-demo-postgres` và `tms-ready-demo-redis` đã được
+sao lưu rồi gỡ. Bản sao SQL PostgreSQL, snapshot Redis, cấu hình inspect và hướng
+dẫn phục hồi nằm trong `.git/docker-consolidation-20261205/`; các file này có
+thể chứa thông tin nhạy cảm, không đưa vào Git. Đã kiểm tra phần kết thúc dump
+PostgreSQL và checksum Redis; chưa thử phục hồi vào database mới.
+
 ## Cập nhật chạy lại ngày 01/12/2026
 
 Code frontend mới nhập JSON từ `optimizer/benchmarks/demo`. Compose bổ sung
@@ -52,8 +92,8 @@ Các mục trong ảnh người dùng gửi là container, không phải nhiều
 
 | Container cũ | Cách giữ dữ liệu |
 |---|---|
-| tms-three-roles-test-20261122 | Giữ volume PostgreSQL 16; cấu hình profile roles-test dùng lại đúng volume này |
-| tms-three-roles-redis-20261122 | Giữ volume Redis test; profile roles-test dùng lại |
+| tms-three-roles-test-20261122 | Giữ volume PostgreSQL 16 và snapshot lưu trữ |
+| tms-three-roles-redis-20261122 | Giữ volume Redis test và snapshot lưu trữ |
 | tms-shift-rehearsal-20261114 | Giữ volume PostgreSQL 17 và snapshot; không chạy mặc định |
 | tms-chinh-check-1792143615343 | Giữ volume PostgreSQL 17, snapshot, cấu hình bind /backup cũ; không chạy mặc định |
 
@@ -61,24 +101,12 @@ Container được gỡ bằng docker rm **không có -v**. Các volume vẫn t�
 
 Hai database PostgreSQL 17 có thể được tạo lại container từ thông tin Image, Mounts, Env, Cmd và PortBindings trong inspect JSON, gắn lại đúng volume còn giữ. Nếu phải phục hồi snapshot, giải nén vào một volume mới trống, dùng đúng major PostgreSQL và đối soát trước khi chuyển kết nối; không ghi đè volume hiện có. Bind backup của tms-chinh-check vẫn ở vị trí cũ, không bị xóa.
 
-## Chạy lại test ba vai trò khi thực sự cần
+## Khôi phục dữ liệu test lưu trữ
 
-Đây là lựa chọn phụ trong **cùng compose.yaml**, không phải cấu hình chính. Hai biến TMS_ROLES_PG_VOLUME/TMS_ROLES_REDIS_VOLUME trong backend/.env trỏ tới volume test đã giữ trên máy này.
-
-```powershell
-docker compose --env-file backend/.env --profile roles-test up -d roles-postgres roles-redis
-```
-
-Lệnh chọn đích danh hai service test nên không đổi cấu hình database của backend chính. Sau đó chạy bộ test theo `PHAN_QUYEN_BA_VAI_TRO.md`; test API dùng port 4022 và frontend test 5182 để không đụng bản chính 4000/5173. Các tài khoản roles_test_* chỉ ở database test.
-
-Khi xong, dừng và gỡ hai container test để Docker Desktop chỉ hiện nhóm chính, giữ lại external volume:
-
-```powershell
-docker compose --env-file backend/.env --profile roles-test stop roles-postgres roles-redis
-docker compose --env-file backend/.env --profile roles-test rm -f roles-postgres roles-redis
-```
-
-Đường dẫn volume test là cấu hình cục bộ của máy này. Trên máy mới, cần chuẩn bị DB test trống theo hướng dẫn nghiệm thu hoặc phục hồi snapshot; không trỏ profile test vào database vận hành.
+Profile test cũ đã được gỡ khỏi Compose. Volume và snapshot vẫn được giữ;
+việc bỏ khai báo service không xóa dữ liệu Docker. Khi cần phục hồi, tạo môi
+trường test riêng theo thông tin inspect và phiên bản PostgreSQL tương ứng.
+Không trỏ dữ liệu test vào database vận hành trong `backend/.env`.
 
 ## Kiểm chứng đã thực hiện
 

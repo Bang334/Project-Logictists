@@ -24,6 +24,8 @@ function setup(source: boolean, outcome: 'GOOD' | 'DAMAGED' | 'MISSING' = 'GOOD'
     warehouseReceipt: { findFirst: jest.fn().mockResolvedValue(receipt), findUniqueOrThrow: jest.fn().mockImplementation(async () => receipt), update: jest.fn().mockImplementation(async ({ data }) => { Object.assign(receipt, data); return receipt; }) },
     package: { findMany: jest.fn().mockImplementation(async ({ where }) => where.currentTripId ? (pkg.currentTripId === where.currentTripId ? [pkg] : []) : [pkg]), update: jest.fn().mockImplementation(async ({ data }) => { Object.assign(pkg, data); return pkg; }) },
     packageEvent: { create: jest.fn() }, order: { update: jest.fn().mockImplementation(async ({ data }) => { Object.assign(order, data); return order; }) }, orderEvent: { create: jest.fn() },
+    hubIncident: { findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({ id: 'incident', version: 1 }) },
+    hubIncidentEvent: { create: jest.fn() },
     tripStop: { findUnique: jest.fn().mockResolvedValue(stop), findFirst: jest.fn().mockResolvedValue(null), update: jest.fn() },
     trip: { findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 'trip', status: 'IN_PROGRESS', approvedPlanVersion: 1 }), update: jest.fn().mockResolvedValue({ id: 'trip', version: 2 }) },
     stopTask: { updateMany: jest.fn().mockImplementation(async ({ data }) => { task.actualQuantity = data.actualQuantity; return { count: 1 }; }), findMany: jest.fn().mockResolvedValue([task]) },

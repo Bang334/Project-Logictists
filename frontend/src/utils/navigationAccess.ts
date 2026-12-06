@@ -4,7 +4,7 @@ import { canManageAccounts } from '../types/accounts';
 
 const branchPages: Record<string, readonly string[]> = {
   BRANCH_DISPATCH_LEAD: ['dashboard', 'orders', 'hub-orders', 'warehouses', 'dispatch-manual', 'trips', 'fleet', 'settings', 'customers'],
-  TRANSPORT_DISPATCHER: ['orders', 'hub-orders', 'warehouses', 'customers', 'dispatch-manual', 'dispatch-auto', 'dispatch-publish', 'trips', 'settings', 'fleet'],
+  TRANSPORT_DISPATCHER: ['dashboard', 'orders', 'hub-orders', 'warehouses', 'customers', 'dispatch-manual', 'dispatch-auto', 'dispatch-publish', 'trips', 'settings', 'fleet'],
   WAREHOUSE_OPERATOR: ['warehouses'],
 };
 
