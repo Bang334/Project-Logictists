@@ -173,9 +173,6 @@ describe('TripsService automatic optimization search budget', () => {
         }))
       : companyWide ? [order, otherOrder] : [order];
     const prisma = {
-      optimizationJob: { update: jest.fn() },
-      deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
-      deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
       resourceReservation: { findMany: jest.fn().mockResolvedValue([{
         vehicleId: vehicle.id,
         driverId: null,
@@ -389,8 +386,6 @@ describe('TripsService automatic optimization search budget', () => {
       ],
     };
     const prisma = {
-      deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
-      deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
       resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
       driverAssignment: { findMany: jest.fn().mockResolvedValue([]) },
       tollCorridor: {
@@ -441,8 +436,7 @@ describe('TripsService automatic optimization search budget', () => {
     expect(prisma.tollCorridor.findMany).not.toHaveBeenCalled();
   });
 
-  it('replanWithFleet keeps confirmed 6-8h windows locked while applying 11-14h requested windows across all vehicles and other orders', async () => {
-    const planningEpoch = new Date('2031-01-02T17:00:00.000Z'); // 00:00 ngày 03/01/2031 (UTC+7)
+  it('extends horizon to 14 days and reuses cached road matrix across all vehicles and orders when 7-day search returns no complete plan', async () => {
     const branch = {
       id: branchId,
       active: true,
@@ -563,55 +557,6 @@ describe('TripsService automatic optimization search budget', () => {
     const drivers = [makeDriver('drv-1', 'Tài xế 1'), makeDriver('drv-2', 'Tài xế 2')];
 
     const prisma = {
-      deliveryPlanningBatch: {
-        findUnique: jest.fn().mockResolvedValue({
-          id: 'batch-1',
-          branchId,
-          status: 'OFFERING',
-          proposal: {
-            branchId,
-            planningEpochIso: planningEpoch.toISOString(),
-            scheduleMode: 'NEXT_DAY',
-            expiresAt: '2031-01-03T12:00:00.000Z',
-            resources: {
-              orders: [{ id: 'order-confirmed', version: 1 }],
-              vehicles: [{ id: 'veh-1', updatedAt: now.toISOString(), vehicleTypeUpdatedAt: now.toISOString() }],
-              drivers: [{ id: 'drv-1', updatedAt: now.toISOString() }],
-            },
-            result: {
-              job_id: 'job-1',
-              status: 'SUCCESS',
-              package_contract_version: '1',
-              total_distance_km: 10,
-              total_duration_minutes: 30,
-              total_cost_vnd: 100000,
-              unassigned_orders: [],
-              diagnostics: [],
-              routes: [],
-            },
-          },
-          appointments: [
-            {
-              id: 'app-1',
-              orderId: 'order-confirmed',
-              status: 'CONFIRMED',
-              windowStart: new Date('2031-01-02T23:00:00.000Z'), // 06:00 (21600s)
-              windowEnd: new Date('2031-01-03T01:00:00.000Z'),   // 08:00 (28800s)
-            },
-            {
-              id: 'app-2',
-              orderId: 'order-changed',
-              status: 'CHANGE_REQUESTED',
-              windowStart: new Date('2031-01-02T23:00:00.000Z'),
-              windowEnd: new Date('2031-01-03T01:00:00.000Z'),
-              requestedStart: new Date('2031-01-03T04:00:00.000Z'), // 11:00 (39600s)
-              requestedEnd: new Date('2031-01-03T07:00:00.000Z'),   // 14:00 (50400s)
-            },
-          ],
-        }),
-      },
-      deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
-      deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
       resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
       branch: { findFirst: jest.fn().mockResolvedValue(branch) },
       vehicle: { findMany: jest.fn().mockResolvedValue(vehicles) },
@@ -649,8 +594,6 @@ describe('TripsService automatic optimization search budget', () => {
       service.executeAutomaticOptimization(user, {
         idempotencyKey: '5c65ab86-32fc-4289-88d7-26ce1057584f',
         branchId,
-        deliveryBatchId: 'batch-1',
-        replanWithFleet: true,
       }),
     ).rejects.toThrow('stop after payload capture');
 
@@ -662,7 +605,6 @@ describe('TripsService automatic optimization search budget', () => {
     expect(extendedPayload.max_time_seconds).toBe(100);
     expect(Math.max(...extendedPayload.vehicles.map(vehicle => vehicle.service_day_index))).toBe(13);
     expect(extendedPayload.orders.find(order => order.id === 'order-other')?.delivery_window_end_sec).toBe(14 * 86400);
-    expect(extendedPayload.orders.find(order => order.id === 'order-confirmed')?.delivery_window_end_sec).toBe(8 * 3600);
     expect(mapbox.getRoadMatrix).toHaveBeenCalledTimes(1);
     const sentPayload = axiosPost.mock.calls[0][1] as {
       vehicles: Array<{ source_vehicle_id: string }>;
@@ -671,15 +613,7 @@ describe('TripsService automatic optimization search budget', () => {
     expect(new Set(sentPayload.vehicles.map((v) => v.source_vehicle_id))).toEqual(
       new Set(['veh-1', 'veh-2']),
     );
-    expect(sentPayload.orders.map((o) => ({
-      id: o.id,
-      start: o.delivery_window_start_sec,
-      end: o.delivery_window_end_sec,
-    }))).toEqual([
-      { id: 'order-confirmed', start: 6 * 3600, end: 8 * 3600 },
-      { id: 'order-changed', start: 11 * 3600, end: 14 * 3600 },
-      { id: 'order-other', start: 0, end: 604800 },
-    ]);
+    expect(sentPayload.orders.every((o) => o.delivery_window_end_sec === 604800)).toBe(true);
   });
 
   it('deduplicates geometry and signs only the orders fully routed in rolling dispatch', async () => {
@@ -794,8 +728,6 @@ describe('TripsService automatic optimization search budget', () => {
       ],
     };
     const prisma = {
-      deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
-      deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
       resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
       branch: { findFirst: jest.fn().mockResolvedValue(branch) },
       vehicle: { findMany: jest.fn().mockResolvedValue([vehicle]) },
@@ -1247,8 +1179,6 @@ describe('TripsService automatic optimization search budget', () => {
         ],
       };
       const prisma = {
-        deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
-        deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
         resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
         branch: { findFirst: jest.fn().mockResolvedValue(branch) },
         vehicle: { findMany: jest.fn().mockResolvedValue([vehicle]) },
@@ -1284,20 +1214,14 @@ describe('TripsService automatic optimization search budget', () => {
             defaultSearchBudgetSeconds: 60,
             maxTimeSeconds: 240,
             hybridSeedCount: 0,
-            earlyStopPatience: 0,
             dispatchPreparationMinutes: 20,
-            unassignedOrderPenaltyVnd: 1_000_000_000,
-            maxRoutesPerDay: null,
-            demoAllowOverride: true,
           },
           costPenalty: {
             fuelPricePerLiter: 23_500,
             monthlyWorkingMinutes: 10_560,
-            cargoHoldingCostVndPerTonHour: 0,
             workStartTime: '08:00',
             workEndTime: '17:00',
             deliveryGraceDays: 2,
-            lateDeliveryPenaltyMode: 'NONE',
             lateDeliveryPenaltyValue: 0,
           },
         }),
@@ -1488,8 +1412,6 @@ describe('TripsService automatic optimization search budget', () => {
       ],
     }));
     const prisma = {
-      deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
-      deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
       resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
       driverAssignment: { findMany: jest.fn().mockResolvedValue([]) },
       branch: { findFirst: jest.fn().mockResolvedValue(branch), findMany: jest.fn().mockResolvedValue([branch]) },
@@ -1517,20 +1439,14 @@ describe('TripsService automatic optimization search budget', () => {
           defaultSearchBudgetSeconds: 30,
           maxTimeSeconds: 240,
           hybridSeedCount: 0,
-          earlyStopPatience: 0,
           dispatchPreparationMinutes: 20,
-          unassignedOrderPenaltyVnd: 1_000_000_000,
-          maxRoutesPerDay: null,
-          demoAllowOverride: true,
         },
         costPenalty: {
           fuelPricePerLiter: 23_500,
           monthlyWorkingMinutes: 10_560,
-          cargoHoldingCostVndPerTonHour: 0,
           workStartTime: '08:00',
           workEndTime: '17:00',
           deliveryGraceDays: 3,
-          lateDeliveryPenaltyMode: 'NONE',
           lateDeliveryPenaltyValue: 0,
         },
       }),
@@ -1559,6 +1475,26 @@ describe('TripsService automatic optimization search budget', () => {
     ).rejects.toThrow('stop after payload check');
 
     expect(axiosPost.mock.calls[0][1]).toMatchObject({
+      max_time_seconds: 240,
+    });
+    expect((axiosPost.mock.calls[0][1] as { search_time_seconds?: number }).search_time_seconds).toBeUndefined();
+
+    axiosPost.mockRejectedValueOnce(new Error('stop after explicit floor check'));
+    await expect(
+      service.executeAutomaticOptimization(
+        {
+          ...user,
+          grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] }],
+        },
+        {
+          idempotencyKey: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          companyWide: true,
+          searchBudgetSeconds: 30,
+        },
+      ),
+    ).rejects.toThrow('stop after explicit floor check');
+
+    expect(axiosPost.mock.calls[1][1]).toMatchObject({
       max_time_seconds: 240,
       search_time_seconds: 132,
     });
@@ -1676,8 +1612,6 @@ describe('TripsService automatic optimization search budget', () => {
       ],
     };
     const prisma = {
-      deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
-      deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
       resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
       driverAssignment: { findMany: jest.fn().mockResolvedValue([]) },
       branch: { findFirst: jest.fn().mockResolvedValue(branch), findMany: jest.fn().mockResolvedValue([branch]) },
@@ -1705,20 +1639,14 @@ describe('TripsService automatic optimization search budget', () => {
           defaultSearchBudgetSeconds: 0,
           maxTimeSeconds: 240,
           hybridSeedCount: 0,
-          earlyStopPatience: 0,
           dispatchPreparationMinutes: 20,
-          unassignedOrderPenaltyVnd: 1_000_000_000,
-          maxRoutesPerDay: null,
-          demoAllowOverride: true,
         },
         costPenalty: {
           fuelPricePerLiter: 23_500,
           monthlyWorkingMinutes: 10_560,
-          cargoHoldingCostVndPerTonHour: 0,
           workStartTime: '08:00',
           workEndTime: '17:00',
           deliveryGraceDays: 3,
-          lateDeliveryPenaltyMode: 'NONE',
           lateDeliveryPenaltyValue: 0,
         },
       }),
@@ -1867,8 +1795,6 @@ describe('TripsService automatic optimization search budget', () => {
       ],
     };
     const prisma = {
-      deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
-      deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
       resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
       driverAssignment: { findMany: jest.fn().mockResolvedValue([]) },
       branch: { findFirst: jest.fn().mockResolvedValue(branch), findMany: jest.fn().mockResolvedValue([branch]) },

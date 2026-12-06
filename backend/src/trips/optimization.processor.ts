@@ -62,7 +62,7 @@ export class OptimizationProcessor extends WorkerHost {
     const snapshot = optimizationJob.requestSnapshot;
     const input = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? snapshot : {};
     const request: Prisma.JsonObject = {
-      ...Object.fromEntries(['transportMode', 'deliveryBatchId', 'replanWithFleet', 'scheduleMode', 'customStartTime', 'searchBudgetSeconds']
+      ...Object.fromEntries(['transportMode', 'scheduleMode', 'customStartTime', 'searchBudgetSeconds']
         .filter(field => input[field] !== undefined).map(field => [field, input[field]])),
       ...(
       optimizationJob.parameters &&
@@ -163,8 +163,6 @@ export class OptimizationProcessor extends WorkerHost {
 
     const dto: RunAutomaticOptimizationDto = {
       ...(request.transportMode === 'HUB_TO_HUB' ? { transportMode: 'HUB_TO_HUB' as const } : {}),
-      ...(typeof request.deliveryBatchId === 'string' ? { deliveryBatchId: request.deliveryBatchId } : {}),
-      ...(request.replanWithFleet === true ? { replanWithFleet: true } : {}),
       ...(request.rollingDispatch === true ? { rollingDispatch: true } : {}),
       ...(request.reoptimizeRemaining === true ? { reoptimizeRemaining: true } : {}),
       idempotencyKey: optimizationJob.id,

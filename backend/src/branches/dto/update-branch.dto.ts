@@ -1,7 +1,6 @@
-import { LateDeliveryPenaltyMode } from '@prisma/client';
 import {
-  IsEnum,
   IsInt,
+  IsEnum,
   IsNumber,
   ValidateIf,
   Length,
@@ -12,6 +11,7 @@ import {
   Min,
   IsDateString,
 } from 'class-validator';
+import { LateDeliveryPenaltyMode } from '@prisma/client';
 import { Transform } from 'class-transformer';
 
 export class UpdateBranchDto {
@@ -64,5 +64,6 @@ export class UpdateBranchDto {
   @ValidateIf((_object, value: unknown) => value !== undefined)
   @IsNumber()
   @Min(0)
+  @Max(1_000_000_000)
   lateDeliveryPenaltyValue?: number;
 }

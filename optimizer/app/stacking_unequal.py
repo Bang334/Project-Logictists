@@ -9,6 +9,7 @@ rear-door handling corridors.
 
 from __future__ import annotations
 
+import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -401,6 +402,7 @@ class _UnequalCycleSolver:
         self.budget = budget
         self.unload_step = self._build_unload_steps(stops)
         self.item_class = self._build_item_classes(stops)
+        self.enforce_wb, self.max_lat_wb, self.max_lon_wb = resolve_weight_balance_thresholds(policy)
         self.failed_states: Set[Tuple[int, Tuple[Tuple[object, ...], ...]]] = set()
 
     @staticmethod
@@ -544,6 +546,9 @@ class _UnequalCycleSolver:
                 delivery_stop=delivery_stop,
                 collect_snapshots=True,
                 has_time=self.budget.has_time,
+                enforce_weight_balance=self.enforce_wb,
+                max_lat_imbalance_percent=self.max_lat_wb,
+                max_lon_imbalance_percent=self.max_lon_wb,
             )
             if ok and greedy_res is not None:
                 return greedy_res
@@ -620,6 +625,14 @@ class _UnequalCycleSolver:
             if len(explored) > _MAX_LAYOUTS_PER_STOP:
                 self.budget.branch_cap_reached = True
                 break
+            if self.enforce_wb and loaded_map:
+                wb_metrics = build_weight_balance_metrics(
+                    [n.placed for n in loaded_map.values()],
+                    self.vehicle.length_cm,
+                    self.vehicle.width_cm,
+                )
+                if weight_balance_exceeds_limit(wb_metrics, self.max_lat_wb, self.max_lon_wb) is not None:
+                    continue
             cur_w = sum(n.placed.weight_kg for n in loaded_map.values())
             floor_area = sum(n.placed.length_cm * n.placed.width_cm for n in loaded_map.values() if n.tier == 1)
             nxt_snaps = snapshots + [(stop_index, tuple(loaded_map.values()), tuple(unload_seq))]
@@ -890,6 +903,7 @@ def validate_unequal_stacked_stops(
 
 
 _FAST_CYCLE_CACHE: "OrderedDict[Tuple[Any, ...], Tuple[bool, str]]" = OrderedDict()
+_FAST_CYCLE_CACHE_LOCK = threading.Lock()
 _FAST_CYCLE_CACHE_MAX = 4096
 
 
@@ -1113,10 +1127,11 @@ def _fast_validate_unequal_cycle(
         validate_fallback is not None,
         cost_policy,
     )
-    cached = _FAST_CYCLE_CACHE.get(key)
-    if cached is not None:
-        _FAST_CYCLE_CACHE.move_to_end(key)
-        return cached
+    with _FAST_CYCLE_CACHE_LOCK:
+        cached = _FAST_CYCLE_CACHE.get(key)
+        if cached is not None:
+            _FAST_CYCLE_CACHE.move_to_end(key)
+            return cached
 
     ok, msg, _ = _fast_validate_unequal_cycle_uncached(
         vehicle,
@@ -1130,9 +1145,11 @@ def _fast_validate_unequal_cycle(
     )
     res = (ok, msg)
     if res[0] or not (allow_layout_search and validate_fallback is not None):
-        _FAST_CYCLE_CACHE[key] = res
-        if len(_FAST_CYCLE_CACHE) > _FAST_CYCLE_CACHE_MAX:
-            _FAST_CYCLE_CACHE.popitem(last=False)
+        with _FAST_CYCLE_CACHE_LOCK:
+            _FAST_CYCLE_CACHE[key] = res
+            _FAST_CYCLE_CACHE.move_to_end(key)
+            if len(_FAST_CYCLE_CACHE) > _FAST_CYCLE_CACHE_MAX:
+                _FAST_CYCLE_CACHE.popitem(last=False)
     return res
 
 
@@ -1596,10 +1613,13 @@ def _solve_cycle_greedy(
     res = _run_strategy("default")
     if res[0]:
         return res
-    if len(set(delivery_stop.values())) > 1 and res[1] in (
-        "Không đủ chỗ xếp chồng hoặc diện tích sàn",
-        "Bị hàng khác chặn lối ra cửa đuôi",
-        "Bị kiện phía trên chặn khi dỡ",
+    if len(set(delivery_stop.values())) > 1 and (
+        res[1] in (
+            "Không đủ chỗ xếp chồng hoặc diện tích sàn",
+            "Bị hàng khác chặn lối ra cửa đuôi",
+            "Bị kiện phía trên chặn khi dỡ",
+        )
+        or res[1].startswith("WEIGHT_BALANCE_EXCEEDED:")
     ):
         for strategy in ("lane_y_left", "lane_y_right"):
             if has_time is not None and not has_time():

@@ -238,4 +238,33 @@ describe('MapboxService road matrix contract', () => {
     ).rejects.toMatchObject({ name: 'CanceledError' });
     expect(mockedAxios.get).not.toHaveBeenCalled();
   });
+
+  it('repairs Pareto-dominated pairs returned by Mapbox Matrix API', async () => {
+    mockedAxios.get.mockResolvedValue({
+      data: {
+        code: 'Ok',
+        distances: [
+          [0, 200, 1500],
+          [210, 0, 1200],
+          [1390, 1210, 0],
+        ],
+        durations: [
+          [0, 10, 58],
+          [10, 0, 45],
+          [54, 46, 0],
+        ],
+      },
+    });
+
+    const result = await service.getRoadMatrix([
+      [108.1, 16.0],
+      [108.2, 16.1],
+      [108.3, 16.2],
+    ]);
+
+    expect(result.distancesMeters[0][2]).toBe(1400);
+    expect(result.durationsSeconds[0][2]).toBe(55);
+    expect(result.distancesMeters[2][0]).toBe(1390);
+    expect(result.durationsSeconds[2][0]).toBe(54);
+  });
 });

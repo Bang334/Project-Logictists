@@ -133,7 +133,6 @@ def _base_policy(rest_policy: DrivingRestPolicy | None = None) -> CostPolicy:
     return CostPolicy(
         fuel_price_per_liter_vnd=22_000,
         monthly_working_minutes=10_560,
-        cargo_holding_cost_vnd_per_ton_hour=10_000,
         unassigned_order_penalty_vnd=50_000_000,
         driving_rest_policy=rest_policy,
     )
@@ -525,6 +524,37 @@ def test_custom_cross_province_end_depot_extra_matrix_node(solver_cls) -> None:
     assert r.return_waiting_time_sec >= 900
 
 
+@pytest.mark.parametrize(('end_at_pickup', 'return_seconds'), [(True, 400), (False, 0)])
+def test_routing_keeps_order_visit_when_vehicle_ends_at_the_same_location(end_at_pickup, return_seconds) -> None:
+    depot = _wh('DEPOT', 'Bãi xe', 21.03, 105.85, 'VN-HN', 'Hà Nội', role='HUB')
+    pickup = _wh('PICKUP', 'Kho lấy hàng', 21.04, 105.85, 'VN-HN', 'Hà Nội', role='WAREHOUSE')
+    delivery = _wh('DELIVERY', 'Kho giao hàng', 21.05, 105.85, 'VN-HN', 'Hà Nội', role='WAREHOUSE')
+    end = pickup if end_at_pickup else delivery
+    vehicle = FleetVehicle(id='V1', plate_number='29H-40004', length_cm=600, width_cm=230, height_cm=200,
+                           payload_limit_kg=5000, depot=depot, end_depot=end,
+                           available_start_sec=0, available_end_sec=20_000,
+                           fuel_consumption_liters_per_100_km=20, fixed_operating_cost_vnd=100_000)
+    driver = DriverOption(id='D1', full_name='Tài xế mẫu', license_class='C', fixed_salary_monthly_vnd=15_000_000,
+                          trip_base_pay_vnd=100_000, per_km_pay_vnd=1000)
+    order = OrderPair(id='O1', order_number='END-01', pickup_location=pickup, delivery_location=delivery,
+                      items=[_item('I1', 'O1')], pickup_window_start_sec=0, pickup_window_end_sec=3600,
+                      delivery_window_start_sec=0, delivery_window_end_sec=7200,
+                      pickup_service_time_sec=60, delivery_service_time_sec=60)
+    request = FleetOptimizationRequest(
+        job_id='shared-end-and-visit', vehicles=[vehicle], drivers=[driver], orders=[order],
+        policy=_base_policy(DrivingRestPolicy()), demo_stacking=None, max_time_seconds=3,
+        distance_matrix_meters=[[0, 1000, 2000], [1000, 0, 3000], [2000, 4000, 0]],
+        duration_matrix_seconds=[[0, 100, 200], [100, 0, 300], [200, 400, 0]],
+    )
+    result = FleetRoutingSolver(request).solve()
+    assert result.status == 'SUCCESS'
+    route = result.routes[0]
+    assert route.end_location.id == end.id
+    assert [(stop.order_id, stop.stop_type) for stop in route.stops] == [('O1', 'PICKUP'), ('O1', 'DELIVERY')]
+    assert route.return_travel_time_sec == return_seconds
+    assert route.total_distance_km == (8 if end_at_pickup else 4)
+
+
 def test_driver_home_province_and_warehouse_scoping() -> None:
     wh_hn = _wh("WH-HN", "Kho Hà Nội", 21.03, 105.85, "VN-HN", "Hà Nội", role="HUB")
     wh_dn = _wh("WH-DN", "Kho Đà Nẵng", 16.05, 108.20, "VN-DN", "Đà Nẵng", role="HUB")
@@ -607,8 +637,13 @@ def test_driver_home_province_and_warehouse_scoping() -> None:
 
 
 def test_interprovincial_demo_catalog_and_execution() -> None:
-    # Existing /demo/cases stays unchanged for backward compatibility
-    assert [c.id for c in list_demo_cases()] == ["demo_3d_danang_complex"]
+    # /demo/cases lists the 4 curated operational demo scenarios
+    assert [c.id for c in list_demo_cases()] == [
+        "demo_3d_danang_complex",
+        "demo_fleet_reuse_and_split",
+        "demo_interprovincial_north_central",
+        "transfer_workshop_60",
+    ]
 
     inter_cases = list_interprovincial_demo_cases()
     assert [c.id for c in inter_cases] == [
@@ -1613,7 +1648,6 @@ def test_mixed_day_and_overnight_drivers_assign_long_haul_only_to_overnight() ->
             delivery_grace_days=3,
             fuel_price_per_liter_vnd=24_000,
             monthly_working_minutes=10_560,
-            cargo_holding_cost_vnd_per_ton_hour=0,
             unassigned_order_penalty_vnd=10_000_000,
             late_delivery_penalty_mode="NONE",
             late_delivery_penalty_value=0,

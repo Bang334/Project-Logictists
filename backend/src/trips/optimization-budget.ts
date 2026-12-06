@@ -1,4 +1,11 @@
-export const MAX_SEARCH_BUDGET_SECONDS = 3600;
+import {
+  DERIVED_SEARCH_BUDGET_RATIO,
+  deriveSearchBudgetSeconds,
+  MAX_OPTIMIZATION_CEILING_SECONDS,
+} from '../settings/settings.types';
+
+export const MAX_SEARCH_BUDGET_SECONDS = MAX_OPTIMIZATION_CEILING_SECONDS;
+export { DERIVED_SEARCH_BUDGET_RATIO, deriveSearchBudgetSeconds };
 
 export interface OptimizationBudgetInput {
   orderCount: number;
@@ -7,7 +14,6 @@ export interface OptimizationBudgetInput {
   virtualVehicleCount: number;
   maxTimeSeconds: number;
   requestedSearchBudgetSeconds?: number | null;
-  earlyStopPatience?: number;
 }
 
 export interface ResolvedOptimizationBudget {
@@ -26,7 +32,7 @@ export interface ResolvedOptimizationBudget {
  * preparation estimates and Optimizer adaptive scaling share one complexity curve.
  */
 export function estimateAdaptiveSearchBudgetSeconds(
-  params: Omit<OptimizationBudgetInput, 'requestedSearchBudgetSeconds' | 'earlyStopPatience'>,
+  params: Omit<OptimizationBudgetInput, 'requestedSearchBudgetSeconds'>,
 ): number {
   const callerCap = Math.max(1, Math.min(Math.trunc(params.maxTimeSeconds), MAX_SEARCH_BUDGET_SECONDS));
   const safeOrderCount = Math.max(0, Math.trunc(params.orderCount));
@@ -53,16 +59,20 @@ export function estimateAdaptiveSearchBudgetSeconds(
     safePhysicalVehicleCount * 0.75 +
     safeVirtualVehicleCount * 0.1;
 
-  const desiredBudget = isTiny
-    ? 3
-    : isSmallFast
-      ? Math.min(7, Math.max(4, Math.ceil(2.5 + safeOrderCount * 0.45 + safeItemCount * 0.06)))
-      : Math.ceil(5 + complexityScore * 1.3);
-  const adaptiveCap =
-    safeOrderCount >= 50 && callerCap >= 150
-      ? Math.max(Math.floor(callerCap * 0.65), callerCap - 55)
-      : callerCap;
+  if (isTiny) {
+    return Math.min(callerCap, 3);
+  }
+  if (isSmallFast) {
+    const desiredSmall = Math.min(
+      7,
+      Math.max(4, Math.ceil(2.5 + safeOrderCount * 0.45 + safeItemCount * 0.06)),
+    );
+    const smallCap = callerCap < 12 ? callerCap : deriveSearchBudgetSeconds(callerCap);
+    return Math.min(smallCap, desiredSmall);
+  }
 
+  const desiredBudget = Math.ceil(5 + complexityScore * 1.3);
+  const adaptiveCap = deriveSearchBudgetSeconds(callerCap);
   return Math.min(adaptiveCap, Math.max(1, desiredBudget));
 }
 
@@ -74,7 +84,6 @@ export function resolveAutomaticOptimizationBudget(
   input: OptimizationBudgetInput,
 ): ResolvedOptimizationBudget {
   const callerCap = Math.max(1, Math.min(Math.trunc(input.maxTimeSeconds), MAX_SEARCH_BUDGET_SECONDS));
-  const earlyStopPatience = Math.max(0, Math.trunc(input.earlyStopPatience ?? 0));
   const adaptiveBudgetSeconds = estimateAdaptiveSearchBudgetSeconds(input);
   const requested = input.requestedSearchBudgetSeconds;
 
@@ -84,8 +93,7 @@ export function resolveAutomaticOptimizationBudget(
     return {
       adaptiveBudgetSeconds,
       searchTimeSeconds: undefined,
-      estimatedSolverSeconds:
-        earlyStopPatience > 0 ? callerCap : adaptiveBudgetSeconds,
+      estimatedSolverSeconds: adaptiveBudgetSeconds,
       canRetryOnRemainingBudget: adaptiveBudgetSeconds < callerCap,
     };
   }
@@ -108,8 +116,7 @@ export function resolveAutomaticOptimizationBudget(
   return {
     adaptiveBudgetSeconds,
     searchTimeSeconds,
-    estimatedSolverSeconds:
-      earlyStopPatience > 0 ? callerCap : searchTimeSeconds,
+    estimatedSolverSeconds: searchTimeSeconds,
     canRetryOnRemainingBudget: searchTimeSeconds < callerCap,
   };
 }

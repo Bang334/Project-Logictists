@@ -15,6 +15,10 @@ export class AuthController {
   @Get('profile')
   profile(@Req() req: AuthRequest) { return this.auth.profile(req.user); }
   @RequirePermission('authenticated')
+  @Post('refresh')
+  @HttpCode(200)
+  refresh(@Req() req: AuthRequest) { return this.auth.refreshSession(req.user); }
+  @RequirePermission('authenticated')
   @Post('logout')
   @HttpCode(200)
   logout(@Req() req: AuthRequest) { return this.auth.logout(req.user); }

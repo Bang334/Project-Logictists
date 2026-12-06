@@ -9,6 +9,13 @@ export interface WarehouseOperatingWindowPayload {
   end_sec: number;
 }
 
+export interface TransferReceivingProfilePayload {
+  opens_at_sec: number;
+  closes_at_sec: number;
+  handling_seconds: number;
+  fee_vnd_per_handoff: number;
+}
+
 export interface InterprovincialLocationPayload {
   warehouse_location_id?: string;
   province_code?: string;
@@ -22,10 +29,13 @@ export interface InterprovincialLocationPayload {
   operating_windows?: WarehouseOperatingWindowPayload[];
   handling_sec_per_ton?: number;
   handling_sec_per_package?: number;
+  transfer_receiving_profile?: TransferReceivingProfilePayload;
 }
 
 export interface LocationConstraintSource {
   id: string;
+  name?: string | null;
+  address?: string | null;
   provinceCode?: string | null;
   provinceName?: string | null;
   warehouseRole?: WarehouseRoleCode | string | null;
@@ -37,6 +47,7 @@ export interface LocationConstraintSource {
   handlingSecPerTon?: number | null;
   handlingSecPerPackage?: number | null;
   capabilities?: unknown;
+  transferReceivingProfile?: unknown;
 }
 
 export interface DrivingRestPolicyPayload {
@@ -192,6 +203,41 @@ export function extractLocationConstraintFields(
   const operatingWindows = parseOperatingWindows(location.operatingWindows);
   if (operatingWindows.length > 0) {
     payload.operating_windows = operatingWindows;
+  }
+  if (
+    location.transferReceivingProfile &&
+    typeof location.transferReceivingProfile === 'object' &&
+    !Array.isArray(location.transferReceivingProfile)
+  ) {
+    const prof = location.transferReceivingProfile as Record<string, unknown>;
+    const opensSec =
+      typeof prof.opensAt === 'string' ? parseClockToSeconds(prof.opensAt) : null;
+    const closesSec =
+      typeof prof.closesAt === 'string' ? parseClockToSeconds(prof.closesAt) : null;
+    const handlingMins =
+      typeof prof.handlingMinutes === 'number' && Number.isFinite(prof.handlingMinutes)
+        ? Math.max(0, Math.trunc(prof.handlingMinutes))
+        : null;
+    const feeVnd =
+      typeof prof.feeVndPerHandoff === 'number' && Number.isFinite(prof.feeVndPerHandoff)
+        ? Math.max(0, Math.trunc(prof.feeVndPerHandoff))
+        : 0;
+    if (
+      opensSec !== null &&
+      closesSec !== null &&
+      closesSec > opensSec &&
+      handlingMins !== null
+    ) {
+      payload.transfer_receiving_profile = {
+        opens_at_sec: opensSec,
+        closes_at_sec: closesSec,
+        handling_seconds: handlingMins * 60,
+        fee_vnd_per_handoff: feeVnd,
+      };
+      if (!payload.operating_windows) {
+        payload.operating_windows = [{ start_sec: opensSec, end_sec: closesSec }];
+      }
+    }
   }
   if (
     typeof location.handlingSecPerTon === 'number' &&

@@ -6083,7 +6083,6 @@
   "policy": {
     "fuel_price_per_liter_vnd": 23500,
     "monthly_working_minutes": 12480,
-    "cargo_holding_cost_vnd_per_ton_hour": 12000,
     "unassigned_order_penalty_vnd": 1000000000,
     "delivery_grace_days": 2,
     "late_delivery_penalty_mode": "FIXED_PER_DAY",

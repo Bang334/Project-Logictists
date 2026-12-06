@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DispatchScheduleControls } from '../components/DispatchScheduleControls';
+import { HubTransferSummaryCard } from '../components/HubTransferSummaryCard';
 import type { MapMarker } from '../components/MapboxMap';
 import type { FleetOptimizationResultUI, OptimizedRouteUI, OptimizedStopUI } from '../types';
 
@@ -339,4 +340,82 @@ it('hover vào đoạn màu mở popover không chặn chuột (không chớp nh
   } finally {
     vi.useRealTimers();
   }
+}, 30_000);
+
+it('nhận diện trung chuyển Hub trực tiếp từ result.transfer_handoffs và hub_location_id ở luồng chính', () => {
+  setupDomMocks();
+  const feederStopPick = stop('ord-hub-1', 'ord-hub-1::transfer:in', 'stop-pick-1', 'PICKUP', 36000, 1, [108.11, 16.01]);
+  const feederStopHub: OptimizedStopUI = {
+    ...stop('ord-hub-1', 'ord-hub-1::transfer:in', 'wh-dad::ord-hub-1::transfer:in', 'DELIVERY', 42000, 2, [108.15, 16.05]),
+    location_name: 'Kho Trung Chuyển Đà Nẵng',
+    hub_location_id: 'wh-dad',
+  };
+  const outboundStopHub: OptimizedStopUI = {
+    ...stop('ord-hub-1', 'ord-hub-1::transfer:out', 'wh-dad::ord-hub-1::transfer:out', 'PICKUP', 48000, 1, [108.15, 16.05]),
+    location_name: 'Kho Trung Chuyển Đà Nẵng',
+    hub_location_id: 'wh-dad',
+  };
+  const outboundStopDeliv = stop('ord-hub-1', 'ord-hub-1::transfer:out', 'stop-deliv-1', 'DELIVERY', 54000, 2, [108.22, 16.09]);
+
+  const branchResult: FleetOptimizationResultUI = {
+    job_id: 'branch-xfer-1',
+    status: 'SUCCESS',
+    unassigned_orders: [],
+    diagnostics: [],
+    total_cost_vnd: 1_200_000,
+    total_distance_km: 80,
+    total_duration_minutes: 150,
+    routes: [
+      route('43C-101', [feederStopPick, feederStopHub]),
+      route('43C-202', [outboundStopHub, outboundStopDeliv]),
+    ],
+    transfer_handoffs: [
+      {
+        order_id: 'ord-hub-1',
+        package_ids: ['pkg-1'],
+        package_count: 1,
+        warehouse_id: 'wh-dad',
+        warehouse_name: 'Kho Trung Chuyển Đà Nẵng',
+        inbound_route_id: '43C-101',
+        outbound_route_id: '43C-202',
+        inbound_vehicle_plate: '43C-101',
+        outbound_vehicle_plate: '43C-202',
+        inbound_allocation_id: 'ord-hub-1::transfer:in',
+        outbound_allocation_id: 'ord-hub-1::transfer:out',
+        received_sec: 42060,
+        ready_sec: 42960,
+        outbound_pickup_sec: 48000,
+        delivered_sec: 54060,
+        fee_vnd: 120_000,
+      },
+    ],
+  };
+
+  render(
+    <>
+      <HubTransferSummaryCard
+        handoffs={branchResult.transfer_handoffs!}
+        routes={branchResult.routes}
+        orders={[{ id: 'ord-hub-1', orderNumber: 'DH-HUB-01' }]}
+      />
+      <DispatchScheduleControls
+        result={branchResult}
+        orders={[{ id: 'ord-hub-1', orderNumber: 'DH-HUB-01' }]}
+        planLabel="Phương án #1"
+      />
+    </>,
+  );
+
+  expect(screen.getByText('Điều phối trung chuyển 2 chặng qua kho Hub')).toBeInTheDocument();
+  expect(screen.getByText('DH-HUB-01')).toBeInTheDocument();
+  expect(screen.getByText('Kho Trung Chuyển Đà Nẵng')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Lịch giao theo đơn' }));
+  const modal = within(screen.getByRole('dialog', { name: /Phương án #1/ }));
+  expect(modal.getAllByText('Trung chuyển').length).toBeGreaterThan(0);
+
+  fireEvent.click(modal.getByRole('button', { name: 'Xem lịch DH-HUB-01' }));
+  const detail = within(modal.getByRole('region', { name: 'Các chặng của đơn DH-HUB-01' }));
+  expect(detail.getByText('Bàn giao vào kho · Kho Trung Chuyển Đà Nẵng')).toBeInTheDocument();
+  expect(detail.getByText('Nhận hàng tại kho · Kho Trung Chuyển Đà Nẵng')).toBeInTheDocument();
 }, 30_000);

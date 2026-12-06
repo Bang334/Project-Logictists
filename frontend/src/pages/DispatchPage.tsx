@@ -389,7 +389,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       setOptimization({ inputKey: optimizationInputKey, result: res.data });
       setPackingStep(0);
       if (res.data.status === 'SUCCESS') {
-        setOrderedStopIds(res.data.stops.map((stop) => stop.location_id));
+        setOrderedStopIds(res.data.stops.map((stop) => stop.order_stop_id ?? stop.location_id));
         message.success(
           `Thuật toán tối ưu đã lập tuyến thành công! Cự ly: ${formatDecimal(res.data.total_distance_km)} km, thời gian: ${formatDecimal(res.data.total_duration_minutes)} phút, xếp dỡ 2D hợp lệ.`
         );
@@ -448,36 +448,43 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
   );
   const estimatedWeight = chosenOrders.reduce((sum, o) => sum + o.totalWeightKg, 0);
   const estimatedVolume = chosenOrders.reduce((sum, o) => sum + o.totalVolumeM3, 0);
-  const selectedStopById = new Map<string, {
-    id: string;
-    type: 'PICKUP' | 'DELIVERY';
-    locationId?: string | null;
-    address: string;
-    latitude: number;
-    longitude: number;
-    orderNumber: string;
-  }>(
-    chosenOrders.flatMap((order) =>
-      order.stops.map((stop) => ({ ...stop, orderNumber: order.orderNumber })),
-    ).map((stop) => [stop.id, stop]),
-  );
-  if (editingTripId === activeTrip?.id) {
-    activeTrip.stops
-      .filter((stop) => stop.stopType === 'PICKUP' || stop.stopType === 'DELIVERY')
-      .forEach((stop) => {
-        const task = stop.tasks.find((candidate) => candidate.orderStopId);
-        if (task?.orderStopId) {
-          selectedStopById.set(task.orderStopId, {
-            id: task.orderStopId,
-            type: stop.stopType === 'PICKUP' ? 'PICKUP' : 'DELIVERY',
-            address: stop.address,
-            latitude: stop.latitude,
-            longitude: stop.longitude,
-            orderNumber: task.order?.orderNumber ?? 'Đơn đã phân công',
-          });
-        }
-      });
-  }
+
+  const selectedStopById = useMemo(() => {
+    const map = new Map<string, {
+      id: string;
+      type: 'PICKUP' | 'DELIVERY';
+      locationId?: string | null;
+      address: string;
+      latitude: number;
+      longitude: number;
+      orderNumber: string;
+    }>(
+      chosenOrders.flatMap((order) =>
+        order.stops.map((stop) => ({
+          ...stop,
+          orderNumber: order.orderNumber,
+        })),
+      ).map((stop) => [stop.id, stop]),
+    );
+    if (editingTripId === activeTrip?.id) {
+      activeTrip.stops
+        .filter((stop) => stop.stopType === 'PICKUP' || stop.stopType === 'DELIVERY')
+        .forEach((stop) => {
+          const task = stop.tasks.find((candidate) => candidate.orderStopId);
+          if (task?.orderStopId) {
+            map.set(task.orderStopId, {
+              id: task.orderStopId,
+              type: stop.stopType === 'PICKUP' ? 'PICKUP' : 'DELIVERY',
+              address: stop.address,
+              latitude: stop.latitude,
+              longitude: stop.longitude,
+              orderNumber: task.order?.orderNumber ?? 'Đơn đã phân công',
+            });
+          }
+        });
+    }
+    return map;
+  }, [activeTrip, chosenOrders, editingTripId]);
 
   // Tự động kết nối tuyến đường (Mapbox Driving Directions) ngay khi người dùng chọn đơn / đổi thứ tự điểm dừng
   useEffect(() => {
@@ -486,32 +493,37 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     setDraftRouteGeometry(null);
     setDraftRouteStats(null);
     setDraftRouteError(null);
-    if (chosenOrders.length === 0 || orderedStopIds.length === 0) {
+    if (selectedStopById.size === 0 || orderedStopIds.length === 0) {
       return;
     }
 
     const token = import.meta.env.VITE_MAPBOX_TOKEN;
-    const stopById = new Map(
-      chosenOrders.flatMap((order) => order.stops).map((stop) => [stop.id, stop]),
-    );
-    const coords: [number, number][] = [];
+    const rawCoords: [number, number][] = [];
 
     if (selectedVehicle?.currentLongitude != null && selectedVehicle.currentLatitude != null) {
-      coords.push([selectedVehicle.currentLongitude, selectedVehicle.currentLatitude]);
+      rawCoords.push([selectedVehicle.currentLongitude, selectedVehicle.currentLatitude]);
     }
     if (startLocation) {
-      coords.push([startLocation.longitude, startLocation.latitude]);
+      rawCoords.push([startLocation.longitude, startLocation.latitude]);
     }
 
     // Các điểm dừng theo thứ tự đã sắp xếp
     orderedStopIds.forEach((stopId) => {
-      const stop = stopById.get(stopId);
+      const stop = selectedStopById.get(stopId);
       if (stop) {
-        coords.push([stop.longitude, stop.latitude]);
+        rawCoords.push([stop.longitude, stop.latitude]);
       }
     });
     if (endLocation) {
-      coords.push([endLocation.longitude, endLocation.latitude]);
+      rawCoords.push([endLocation.longitude, endLocation.latitude]);
+    }
+
+    const coords: [number, number][] = [];
+    for (const pt of rawCoords) {
+      const prev = coords[coords.length - 1];
+      if (!prev || Math.abs(prev[0] - pt[0]) > 1e-6 || Math.abs(prev[1] - pt[1]) > 1e-6) {
+        coords.push(pt);
+      }
     }
 
     if (coords.length < 2) {
@@ -571,6 +583,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     chosenOrders,
     endLocation,
     orderedStopIds,
+    selectedStopById,
     selectedVehicle?.currentLatitude,
     selectedVehicle?.currentLongitude,
     startLocation,

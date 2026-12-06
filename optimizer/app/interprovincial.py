@@ -1039,7 +1039,7 @@ def check_cross_day_resource_conflicts(
             phys_d = str(getattr(drv, "source_driver_id", None) or getattr(drv, "id", "") or "")
             init_sec = int(getattr(drv, "initial_weekly_driving_sec", 0) or 0)
             if phys_d and init_sec > 0:
-                key = (phys_d, getattr(drv, "calendar_week_index", None) or 0)
+                key = (phys_d, driver_week_index(drv, int(getattr(drv, "service_day_index", 0) or 0)))
                 if init_sec > driver_weekly_driving.get(key, 0):
                     driver_weekly_driving[key] = init_sec
 
@@ -1173,6 +1173,8 @@ def schedule_route_timeline(
     apply_jit_start: bool = True,
     initial_start_sec: Optional[int] = None,
     initial_rest_state: Optional[DriverRestState] = None,
+    initial_location_key: Optional[str] = None,
+    initial_delivered_split_groups: Sequence[str] = (),
 ) -> ScheduledTimelineResult:
     """Schedule a stop sequence enforcing time windows, curfews, warehouse hours,
     dynamic handling + docking coalescing, open/custom end-depots, and driving rest breaks.
@@ -1185,8 +1187,8 @@ def schedule_route_timeline(
     def _run_pass(start_sec: float) -> ScheduledTimelineResult:
         current_time = float(start_sec)
         previous_index = vehicle_index
-        previous_loc_key: Optional[str] = None
-        delivered_split_groups = set()
+        previous_loc_key = initial_location_key
+        delivered_split_groups = set(initial_delivered_split_groups)
         state = replace(initial_rest_state) if initial_rest_state is not None else DriverRestState()
         prior_driving_sec = state.total_driving_sec
         scheduled: List[ScheduledStop] = []

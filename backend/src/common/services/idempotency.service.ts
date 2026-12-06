@@ -13,6 +13,22 @@ export type IdempotencyCheckResult<T = any> =
   | { isProcessed: true; result: T }
   | { isProcessed: false; commandRecordId: string };
 
+function canonicalizeJson(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') {
+    return typeof value === 'bigint' ? value.toString() : value;
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeJson);
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return Object.fromEntries(entries.map(([k, v]) => [k, canonicalizeJson(v)]));
+}
+
 @Injectable()
 export class IdempotencyService {
   private readonly logger = new Logger(IdempotencyService.name);
@@ -23,7 +39,10 @@ export class IdempotencyService {
    * Tính hash SHA-256 của request payload để phát hiện payload mismatch
    */
   hashPayload(payload: any): string {
-    const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload || {});
+    const serialized =
+      typeof payload === 'string'
+        ? payload
+        : JSON.stringify(canonicalizeJson(payload ?? {}));
     return createHash('sha256').update(serialized).digest('hex');
   }
 

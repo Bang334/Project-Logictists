@@ -276,12 +276,28 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
       ? (stop.order_id.length > 10 ? `DH-${stop.order_id.slice(-6).toUpperCase()}` : stop.order_id)
       : `Đơn #${stopIndex + 1}`;
 
+    const isHubStop = Boolean(stop.hub_location_id);
+    const stopTitleAction = isHubStop
+      ? stop.stop_type === 'PICKUP'
+        ? 'NHẬN TRUNG CHUYỂN TẠI KHO'
+        : 'BÀN GIAO VÀO KHO TRUNG CHUYỂN'
+      : stop.stop_type === 'PICKUP'
+        ? 'LẤY HÀNG'
+        : 'GIAO HÀNG';
+    const stopActionNote = isHubStop
+      ? stop.stop_type === 'PICKUP'
+        ? `Nhận ${loadedCount} kiện trung chuyển từ kho`
+        : `Hạ ${unloadedCount} kiện bàn giao vào kho`
+      : stop.stop_type === 'PICKUP'
+        ? `Bốc ${loadedCount} kiện lên xe`
+        : `Dỡ giao ${unloadedCount} kiện`;
+
     items.push(makeTimedItem({
       id: `stop-${stop.sequence}-${stop.location_id}`,
       type: 'STOP',
       startTimeSec: arrivalSec,
       endTimeSec: departureSec,
-      title: `Điểm #${stop.sequence}: ${stop.stop_type === 'PICKUP' ? 'LẤY HÀNG' : 'GIAO HÀNG'}`,
+      title: `Điểm #${stop.sequence}: ${stopTitleAction}`,
       address: stop.location_name,
       orderNumber: orderCode,
       actionType: stop.stop_type,
@@ -289,7 +305,7 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
       weightKg: stop.current_weight_kg,
       stopSequence: stop.sequence,
       stopIndex,
-      notes: `${stop.stop_type === 'PICKUP' ? `Bốc ${loadedCount} kiện lên xe` : `Dỡ giao ${unloadedCount} kiện`} · Tải xe: ${stop.current_weight_kg.toFixed(0)} kg`,
+      notes: `${stopActionNote} · Tải xe: ${stop.current_weight_kg.toFixed(0)} kg`,
     }));
     totalServiceSec += serviceSec;
     cursorSec = departureSec;

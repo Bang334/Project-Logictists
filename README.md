@@ -28,15 +28,15 @@ Hệ thống TMS gồm NestJS/PostgreSQL/Redis, React/Ant Design và Optimizatio
 
 ## Chuyển về TMS thuần vận tải
 
-Web và API hiện dùng luồng đơn vận chuyển tại `/orders`. Khách đăng nhập để xem hoặc phản hồi lịch hẹn ở `/delivery-appointments`. Catalog, giỏ hàng, tồn kho và xử lý bán lẻ đã được gỡ khỏi ứng dụng và dữ liệu seed.
+Web và API hiện dùng luồng đơn vận chuyển tại `/orders`. Catalog, giỏ hàng, tồn kho và xử lý bán lẻ đã được gỡ khỏi ứng dụng và dữ liệu seed.
 
-Migration [`20261108100000_remove_retail_sales`](backend/prisma/migrations/20261108100000_remove_retail_sales/migration.sql) xóa 25 bảng bán lẻ. Bảng dùng chung giữ lịch sử đơn, kiện, phân công và chuyến. `Order.orderType` giúp nhận diện đơn bán lẻ cũ và loại chúng khỏi điều phối mới. Một số mã tham chiếu cũ trên bảng dùng chung vẫn được lưu để đối soát với bản sao lưu.
+Migration `20261108100000_remove_retail_sales` đã xóa 25 bảng bán lẻ. Bảng dùng chung giữ lịch sử đơn, kiện, phân công và chuyến. `Order.orderType` giúp nhận diện đơn bán lẻ cũ và loại chúng khỏi điều phối mới. Một số mã tham chiếu cũ trên bảng dùng chung vẫn được lưu để đối soát với bản sao lưu.
 
-Trước khi áp dụng lên môi trường đang dùng, chốt hoặc xử lý hết đơn bán lẻ đã xác nhận, đã phân công hoặc đang vận chuyển bằng phiên bản cũ. Dừng API và worker cũ, sao lưu đầy đủ PostgreSQL, rồi thử phục hồi và chạy migration trên bản sao có cùng lịch sử schema. Migration tự rollback nếu còn đơn bán lẻ ở các trạng thái trên hoặc gặp phụ thuộc schema ngoài dự kiến. Nếu cần khôi phục sau khi migration đã commit, dùng bản sao lưu và đối soát các ghi phát sinh. Xem [MERGE_RECOVERY.md](MERGE_RECOVERY.md) về việc đối chiếu lịch sử migration trước khi nâng cấp.
+Trước khi nâng cấp lên môi trường đang dùng, dừng API và worker cũ, sao lưu đầy đủ PostgreSQL, đối chiếu lịch sử `_prisma_migrations` bằng `npm run auth:preflight` rồi thử trên bản sao có cùng lịch sử schema.
 
 ## Phân loại kiện và xếp chồng demo
 
-Áp dụng migration [`20261108110000_package_handling_policy`](backend/prisma/migrations/20261108110000_package_handling_policy/migration.sql) sau khi đối chiếu lịch sử schema. Kiện cũ nhận loại `UNCLASSIFIED` và tiếp tục đặt sàn. Form `/orders` lưu loại kiện, khả năng đặt ở tầng trên, tải tối đa bao bì chịu ở phía trên (gram) và lựa chọn không đặt hàng lên trên.
+Chính sách kiện (`20261108110000_package_handling_policy`) gán cho kiện cũ loại `UNCLASSIFIED` và tiếp tục đặt sàn. Form `/orders` lưu loại kiện, khả năng đặt ở tầng trên, tải tối đa bao bì chịu ở phía trên (gram) và lựa chọn không đặt hàng lên trên.
 
 Để bật mô hình nâng demo, đặt `TMS_DEMO_STACK_MAX_TIERS` và `TMS_DEMO_STACK_CLEARANCE_MM` trong cấu hình backend. Ví dụ thử nghiệm có thể dùng 3 tầng và 50 mm khoảng hở. `TMS_DEMO_STACK_OWNER_MODE=SAME_CUSTOMER` (mặc định) chỉ ghép kiện của cùng khách hàng, kể cả khác đơn. `ANY_CUSTOMER` cho phép ghép kiện của khách khác. Cả hai chế độ vẫn chặn đè kiện dễ vỡ, kiện chưa phân loại và kiện có yêu cầu không đặt hàng lên trên.
 

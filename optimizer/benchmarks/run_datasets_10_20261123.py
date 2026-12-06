@@ -702,7 +702,6 @@ def generate_dataset(spec: DatasetSpec) -> FleetOptimizationRequest:
         policy=CostPolicy(
             fuel_price_per_liter_vnd=23_500,
             monthly_working_minutes=12_480,
-            cargo_holding_cost_vnd_per_ton_hour=12_000,
             unassigned_order_penalty_vnd=1_000_000_000,
             delivery_grace_days=2,
             late_delivery_penalty_mode="FIXED_PER_DAY",

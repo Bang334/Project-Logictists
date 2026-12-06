@@ -86,3 +86,131 @@ def test_rolling_dispatch_combines_a_later_order_without_requiring_every_candida
     # The same trace with a missing final package cannot pass the audit.
     route.stops[-1].items_unloaded = []
     assert _rolling_plan(request, plan) is None
+
+
+def test_rolling_dispatch_applies_cross_seed_set_partitioning(monkeypatch):
+    base = comparison_request()
+    orders = [
+        OrderPair.model_validate({
+            **base.orders[0].model_dump(),
+            "id": f"r-ord-{i}",
+            "order_number": f"R-ORD-{i}",
+            "source_order_id": None,
+            "split_group_id": None,
+            "ordered_at_sec": -86400 + i * 60,
+            "items": [{**base.orders[0].items[0].model_dump(), "id": f"r-box-{i}", "order_id": f"r-ord-{i}"}],
+        })
+        for i in range(8)
+    ]
+    vehicles = [
+        base.vehicles[0].model_copy(update={
+            "id": f"r-veh-{v}", "source_vehicle_id": f"r-veh-{v}", "plate_number": f"51C-9000{v}",
+            "available_start_sec": 0, "available_end_sec": 36000, "service_day_index": 0,
+        })
+        for v in range(2)
+    ]
+    drivers = [
+        base.drivers[0].model_copy(update={
+            "id": f"r-drv-{v}", "source_driver_id": f"r-drv-{v}",
+            "available_end_sec": 36000, "service_day_index": 0,
+        })
+        for v in range(2)
+    ]
+    n_nodes = len(vehicles) + 2 * len(orders)
+    request = base.model_copy(update={
+        "orders": orders, "vehicles": vehicles, "drivers": drivers,
+        "distance_matrix_meters": [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)],
+        "duration_matrix_seconds": [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)],
+        "rolling_next_dispatch_sec": 86400, "rolling_required_order_ids": [],
+        "max_time_seconds": 30, "search_time_seconds": 15, "hybrid_seed_count": 2,
+    })
+
+    # Build two complete plans with complementary cheap/expensive halves so CP-SAT can recombine them.
+    from app.models import (
+        FleetOptimizationResponse, OptimizedRoute, RouteCostBreakdown, ScheduledStop, SpatialValidationResult,
+    )
+
+    def make_route(v_idx: int, ord_slice: list[OrderPair], fuel_cost: int) -> OptimizedRoute:
+        stops = []
+        t = 60
+        seq = 1
+        for o in ord_slice:
+            stops.append(ScheduledStop(
+                sequence=seq, order_id=o.id, allocation_id=o.id, stop_type="PICKUP",
+                location_id=o.pickup_location.id, location_name=o.pickup_location.name,
+                latitude=o.pickup_location.latitude, longitude=o.pickup_location.longitude,
+                arrival_time_sec=t, departure_time_sec=t + 60,
+                travel_time_sec=60, waiting_time_sec=0, service_time_sec=60,
+                items_loaded=[o.items[0].id], items_unloaded=[],
+            ))
+            seq += 1
+            t += 120
+            stops.append(ScheduledStop(
+                sequence=seq, order_id=o.id, allocation_id=o.id, stop_type="DELIVERY",
+                location_id=o.delivery_location.id, location_name=o.delivery_location.name,
+                latitude=o.delivery_location.latitude, longitude=o.delivery_location.longitude,
+                arrival_time_sec=t, departure_time_sec=t + 60,
+                travel_time_sec=60, waiting_time_sec=0, service_time_sec=60,
+                items_loaded=[], items_unloaded=[o.items[0].id],
+            ))
+            seq += 1
+            t += 120
+        v = vehicles[v_idx]
+        d = drivers[v_idx]
+        cost = RouteCostBreakdown(
+            base_fuel_cost_vnd=fuel_cost,
+            load_fuel_surcharge_vnd=0,
+            fuel_cost_vnd=fuel_cost,
+            vehicle_fixed_cost_vnd=100_000,
+            driver_fixed_salary_allocation_vnd=50_000,
+            driver_trip_pay_vnd=50_000,
+            cargo_holding_cost_vnd=0,
+            cargo_distance_ton_km=1.0,
+            cargo_time_ton_hours=0.1,
+            total_cost_vnd=fuel_cost + 200_000,
+        )
+        return OptimizedRoute(
+            route_id=v.id, vehicle_id=v.id, plate_number=v.plate_number,
+            vehicle_length_cm=v.length_cm, vehicle_width_cm=v.width_cm,
+            driver_id=d.id, driver_name=d.full_name, service_day_index=0,
+            start_time_sec=0, end_time_sec=stops[-1].departure_time_sec, total_distance_km=10.0,
+            total_duration_minutes=round(stops[-1].departure_time_sec / 60.0, 2), total_driving_sec=600,
+            stops=stops, cost=cost,
+            spatial_validation=SpatialValidationResult(is_valid=True),
+        )
+
+    plan_seed0 = FleetOptimizationResponse(
+        job_id=request.job_id, status="SUCCESS",
+        routes=[make_route(0, orders[:4], 100_000), make_route(1, list(reversed(orders[4:])), 900_000)],
+        total_cost_vnd=1_400_000, total_distance_km=20.0,
+    )
+    plan_seed1 = FleetOptimizationResponse(
+        job_id=request.job_id, status="SUCCESS",
+        routes=[make_route(0, list(reversed(orders[:4])), 900_000), make_route(1, orders[4:], 100_000)],
+        total_cost_vnd=1_400_000, total_distance_km=20.0,
+    )
+
+    def fake_worker(_req, _obj_req, seed, _budget, _warm=None, _dl=None):
+        chosen = plan_seed0 if seed == 0 else plan_seed1
+        obj = multi_start.apply_planning_objective(request, chosen)
+        return seed, chosen.model_dump(), obj.model_dump(), [], None
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(multi_start.concurrent.futures, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(multi_start, "_run_hybrid_seed_worker", fake_worker)
+    monkeypatch.setattr(multi_start, "PackingAwareILSOptimizer", object)
+
+    opt = multi_start.MultiStartFleetOptimizer(request)
+    batch = opt.solve(max_candidates=3)
+    assert batch.candidates
+    assert batch.candidates[0].rank == 1 and batch.candidates[0].is_best_found is True
+    assert batch.candidates[0].search_strategy == "Packing-aware Cross-Seed CP-SAT"
+    assert batch.candidates[0].result.total_cost_vnd < plan_seed0.total_cost_vnd
+    assert sorted(
+        [s.order_id for s in r.stops if s.stop_type == "DELIVERY"]
+        for r in batch.candidates[0].result.routes
+    ) == [[o.id for o in orders[:4]], [o.id for o in orders[4:]]]
+    assert opt.last_cross_seed_telemetry is not None
+    assert opt.last_cross_seed_telemetry["accepted"] is True
+    assert opt.last_cross_seed_telemetry["complete_seed_count"] == 2

@@ -40,6 +40,73 @@ describe('rolling dispatch search pool', () => {
     }));
     expect(sizeRollingDispatch(fartherOrders, vehicles, drivers).orderIds.length).toBeLessThan(200);
   });
+
+  it('keeps regional hubs intact and pulls closed-loop backhauls when package cap binds', () => {
+    const hn = { id: 'hn', latitude: 21.03, longitude: 105.85 };
+    const dad = { id: 'dad', latitude: 16.05, longitude: 108.2 };
+    const hcm = { id: 'hcm', latitude: 10.89, longitude: 106.75 };
+    const ct = { id: 'ct', latitude: 10.03, longitude: 105.78 };
+    const makeItems = (count: number, weight = 100) => Array.from({ length: count }, () => ({ weight_kg: weight }));
+    const multiHubOrders = [
+      { id: 'hn-1', pickup_location: hn, delivery_location: dad, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(5) },
+      { id: 'dad-1', pickup_location: dad, delivery_location: hcm, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(5) },
+      { id: 'hcm-ct-1', pickup_location: hcm, delivery_location: ct, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(8) },
+      { id: 'hn-2', pickup_location: hn, delivery_location: dad, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(3) },
+      { id: 'dad-2', pickup_location: dad, delivery_location: hn, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(3) },
+      { id: 'hcm-ct-2', pickup_location: hcm, delivery_location: ct, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(6) },
+      { id: 'hcm-backhaul-dad', pickup_location: hcm, delivery_location: dad, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(4) },
+    ];
+    const multiHubVehicles = [hn, dad, hcm].flatMap(depot =>
+      Array.from({ length: 4 }, () => ({
+        depot, payload_limit_kg: 10_000, available_start_sec: 0, available_end_sec: 86_400,
+      })),
+    );
+    const multiHubDrivers = Array.from({ length: 12 }, () => ({ license_class: 'C', available_end_sec: 86_400 }));
+
+    const result = sizeRollingDispatch(multiHubOrders, multiHubVehicles, multiHubDrivers, new Set(), { maxPackages: 20 });
+    expect(result.orderIds).toEqual(['hn-1', 'dad-1', 'hn-2', 'dad-2', 'hcm-backhaul-dad']);
+  });
+
+  it('expands crew capacity for overnight drivers without inflating non-overnight shifts and rescues SLA-urgent orders', () => {
+    const hn = { id: 'hn', latitude: 21.03, longitude: 105.85 };
+    const hcm = { id: 'hcm', latitude: 10.89, longitude: 106.75 };
+    const longHaulOrders = Array.from({ length: 12 }, (_, idx) => ({
+      id: `lh-${idx + 1}`,
+      ordered_at_sec: idx === 11 ? -5 * 86_400 : 0,
+      pickup_location: hn,
+      delivery_location: hcm,
+      pickup_service_time_sec: 1_200,
+      delivery_service_time_sec: 1_200,
+      items: [{ weight_kg: 500 }],
+    }));
+    const fleetVehicles = Array.from({ length: 4 }, () => ({
+      depot: hn, payload_limit_kg: 8_000, available_start_sec: 28_800, available_end_sec: 7 * 86_400,
+    }));
+    const dayOnlyDrivers = Array.from({ length: 4 }, () => ({
+      license_class: 'C', available_end_sec: 64_800, allows_overnight: false,
+    }));
+    const overnightDrivers = Array.from({ length: 4 }, () => ({
+      license_class: 'C', available_end_sec: 7 * 86_400, allows_overnight: true,
+    }));
+
+    const dayScoped = sizeRollingDispatch(longHaulOrders, fleetVehicles, dayOnlyDrivers, new Set(), {
+      shiftEndSec: 64_800,
+      maxDailyDrivingSec: 36_000,
+      maxWeeklyDrivingSec: 172_800,
+    });
+    const overnightScoped = sizeRollingDispatch(longHaulOrders, fleetVehicles, overnightDrivers, new Set(), {
+      shiftEndSec: 64_800,
+      nextDispatchSec: 115_200,
+      maxDailyDrivingSec: 36_000,
+      maxWeeklyDrivingSec: 172_800,
+      deliveryGraceDays: 3,
+      lateDeliveryPenaltyMode: 'FIXED_PER_DAY',
+      lateDeliveryPenaltyValue: 200_000,
+    });
+
+    expect(overnightScoped.estimatedOrderCount).toBeGreaterThan(dayScoped.estimatedOrderCount);
+    expect(overnightScoped.orderIds).toContain('lh-12');
+  });
 });
 
 it('keeps both trips of a split order when one falls outside the selected shift', () => {

@@ -5,7 +5,7 @@ import { parseHubReadyOrder } from '../types/hub';
 import { CustomerInput, CustomerQuery, parseCustomer, parseChoice, parsePage, parseCustomerOrder } from '../types/customers';
 import axios, { CanceledError, InternalAxiosRequestConfig } from 'axios';
 import { AccountQuery, CreateAccount, parseAccountDetail, parseAccount, parseAccountList } from '../types/accounts';
-import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, type ScheduleDemoStep } from '../types/scheduleDemo';
+import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, parseScheduleDemoReplanJob, type ScheduleDemoStep } from '../types/scheduleDemo';
 import {
   EffectiveSettings,
   ResetBranchOverridesPayload,
@@ -46,6 +46,7 @@ let generation = 0;
 let abort = new AbortController();
 const requests = new WeakMap<InternalAxiosRequestConfig, { generation: number; token: string | null }>();
 export function setApiSession(token: string | null, branchId?: string) { currentToken = token; currentBranch = branchId; }
+export function updateApiToken(token: string) { currentToken = token; }
 export function resetRequests() { generation++; abort.abort(); abort = new AbortController(); }
 export function apiErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
@@ -58,10 +59,27 @@ export function apiErrorMessage(error: unknown): string {
   }
   return 'Không xử lý được yêu cầu. Vui lòng thử lại.';
 }
+function combineAbortSignals(a: AbortSignal, b?: AbortSignal | unknown): AbortSignal {
+  if (!b || typeof (b as AbortSignal).aborted !== 'boolean' || a === b) return a;
+  const caller = b as AbortSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([a, caller]);
+  }
+  const merged = new AbortController();
+  const forward = () => merged.abort();
+  if (a.aborted || caller.aborted) {
+    merged.abort();
+  } else {
+    a.addEventListener('abort', forward, { once: true });
+    caller.addEventListener('abort', forward, { once: true });
+  }
+  return merged.signal;
+}
+
 client.interceptors.request.use(config => {
   if (currentToken && !config.headers.Authorization) config.headers.Authorization = `Bearer ${currentToken}`;
   if (currentBranch) config.headers['X-Branch-Id'] = currentBranch;
-  if (!config.url?.startsWith('/auth/')) config.signal = abort.signal;
+  if (!config.url?.startsWith('/auth/')) config.signal = combineAbortSignals(abort.signal, config.signal);
   requests.set(config, { generation, token: currentToken });
   return config;
 });
@@ -83,6 +101,7 @@ export const authApi = {
   changePassword: (currentPassword: string, newPassword: string) => client.post('/auth/change-password', { currentPassword, newPassword }, { timeout: 20000 }),
   login: (username: string, password: string) => client.post('/auth/login', { username, password }, { timeout: 10000 }),
   getProfile: () => client.get<unknown>('/auth/profile', { timeout: 10000 }),
+  refresh: () => client.post<{ accessToken: string; expiresAt: string; user: unknown }>('/auth/refresh', {}, { timeout: 25000 }),
   logout: () => client.post('/auth/logout', {}, { timeout: 10000, headers: { Authorization: `Bearer ${currentToken}` } }),
 };
 
@@ -242,8 +261,32 @@ export const tripsApi = {
     parseScheduleDemoJob((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/cancel`)).data),
   applyDriverScheduleDemo: async (jobId: string, candidateNumber: number) =>
     parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/apply`, { candidateNumber })).data),
-  replanDriverScheduleDemo: async (step: ScheduleDemoStep) =>
-    parseScheduleDemo((await apiClient.post<unknown>('/trips/demo/driver-schedule/replan', step)).data),
+  replanDriverScheduleDemo: async (step: ScheduleDemoStep, signal?: AbortSignal) => {
+    const path = '/trips/demo/driver-schedule/replan/jobs';
+    const session = abort.signal;
+    const requestConfig = signal ? { timeout: 30_000, signal } : { timeout: 30_000 };
+    const emitProgress = (progress: unknown) => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('tms:schedule-demo-replan-progress', { detail: progress }));
+      }
+    };
+    let job = parseScheduleDemoReplanJob((await apiClient.post<unknown>(path, step, requestConfig)).data);
+    emitProgress(job.progress);
+    while (job.status === 'RUNNING') {
+      await new Promise<void>(resolve => {
+        const timer = window.setTimeout(resolve, 1500);
+        signal?.addEventListener('abort', () => {
+          window.clearTimeout(timer);
+          resolve();
+        }, { once: true });
+      });
+      if (signal?.aborted || session.aborted) throw new CanceledError();
+      job = parseScheduleDemoReplanJob((await apiClient.get<unknown>(`${path}/${encodeURIComponent(job.id)}`, requestConfig)).data);
+      emitProgress(job.progress);
+    }
+    if (signal?.aborted || session.aborted) throw new CanceledError();
+    return job.result;
+  },
   applyDriverScheduleDemoDay: async (snapshotId: string) =>
     parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/snapshots/${snapshotId}/apply`)).data),
 };

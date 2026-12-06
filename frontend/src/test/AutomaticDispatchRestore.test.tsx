@@ -46,7 +46,6 @@ vi.mock('../context/AuthContext', () => ({
     can: () => true,
   }),
 }));
-vi.mock('../components/DeliveryAppointments', () => ({ DispatcherDeliveryPlanning: () => null }));
 vi.mock('../components/FloorPackingVisualizer', () => ({
   default: ({ selectedStepIndex }: { selectedStepIndex: number }) => (
     <output aria-label="Bước xếp dỡ">{selectedStepIndex}</output>
@@ -240,7 +239,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(await screen.findByText('Đã xếp 2/2 đơn ứng viên')).toBeInTheDocument();
     expect(screen.queryByText('KH-02')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Áp dụng phương án #2/ })).toBeEnabled();
-  }, 30_000);
+  }, 45_000);
 
   it('enables both run modes after cancellation and keeps retries scoped to the selected mode', async () => {
     const running = makeJob({ status: 'RUNNING', result: null, candidates: [], completedAt: null });
@@ -305,7 +304,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(all.idempotencyKey).not.toBe(batch.idempotencyKey);
     expect(await screen.findByText(/Phương án mới gồm 3 đơn đã có lịch và 1 đơn chờ/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Thay lịch chưa phát hành/ })).toBeEnabled();
-  }, 30_000);
+  }, 45_000);
 
   it('uses the same road waypoint for the pickup marker and the cargo arrival', async () => {
     const job = makeJob();

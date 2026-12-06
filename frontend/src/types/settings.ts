@@ -25,16 +25,18 @@ export interface OptimizationSettings {
   unassignedOrderPenaltyVnd: number;
   maxRoutesPerDay: number | null;
   demoAllowOverride: boolean;
+  dispatchPreparationMinutes: number;
+  enforceWeightBalance?: boolean;
+  maxLateralImbalancePercent?: number | null;
+  maxLongitudinalImbalancePercent?: number | null;
 }
 
 export interface CostPenaltySettings {
   fuelPricePerLiter: number;
   monthlyWorkingMinutes: number;
-  cargoHoldingCostVndPerTonHour: number;
   workStartTime: string;
   workEndTime: string;
   deliveryGraceDays: number;
-  lateDeliveryPenaltyMode: LateDeliveryPenaltyMode;
   lateDeliveryPenaltyValue: number;
 }
 
@@ -136,6 +138,20 @@ export interface SettingAuditLogsResponse {
   total: number;
   page: number;
   pageSize: number;
+}
+
+export const MAX_OPTIMIZATION_CEILING_SECONDS = 3600;
+export const DERIVED_SEARCH_BUDGET_RATIO = 0.63;
+
+export function deriveSearchBudgetSeconds(maxTimeSeconds: number): number {
+  const callerCap = Math.max(
+    1,
+    Math.min(Math.trunc(maxTimeSeconds), MAX_OPTIMIZATION_CEILING_SECONDS),
+  );
+  return Math.max(
+    1,
+    Math.min(callerCap, Math.round(callerCap * DERIVED_SEARCH_BUDGET_RATIO)),
+  );
 }
 
 export const STACKING_OWNER_MODE_LABELS: Record<StackingOwnerMode, string> = {

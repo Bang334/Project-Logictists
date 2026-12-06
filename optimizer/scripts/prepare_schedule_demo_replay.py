@@ -5,6 +5,10 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.road_matrix_repair import repair_pareto_dominated_matrix_pairs
 
 
 def order_fingerprint(orders: list[dict]) -> str:
@@ -27,8 +31,8 @@ def main():
     request = read(args.prepared)['payload']
     result = read(args.baseline)['candidates'][0]['result']
     fingerprint = order_fingerprint(original['orders'])
-    if fingerprint != order_fingerprint(request['orders']) or len(original['orders']) != 267:
-        parser.error('The prepared request does not use the same 267 orders')
+    if fingerprint != order_fingerprint(request['orders']) or len(original['orders']) != 500:
+        parser.error('The prepared request does not use the same 500 orders')
     if result['status'] != 'SUCCESS' or result['unassigned_orders'] or result['job_id'] != request['job_id']:
         parser.error('Expected a successful baseline from this prepared request')
     route_keys = ('route_id', 'vehicle_id', 'driver_id', 'start_time_sec', 'end_time_sec', 'total_driving_sec')
@@ -41,7 +45,13 @@ def main():
                        'stops': [{key: stop[key] for key in stop_keys} for stop in route['stops']]})
     request_fields = ('orders', 'vehicles', 'drivers', 'policy', 'demo_stacking', 'calendar_work_minutes_by_day',
                       'distance_matrix_meters', 'duration_matrix_seconds', 'matrix_node_indexes', 'toll_matrix_vnd')
-    payload = {'order_fingerprint': fingerprint, 'request': {k: request[k] for k in request_fields if k in request}, 'routes': routes}
+    repaired_request = {k: request[k] for k in request_fields if k in request}
+    if 'distance_matrix_meters' in repaired_request and 'duration_matrix_seconds' in repaired_request:
+        repair_pareto_dominated_matrix_pairs(
+            repaired_request['distance_matrix_meters'],
+            repaired_request['duration_matrix_seconds'],
+        )
+    payload = {'order_fingerprint': fingerprint, 'request': repaired_request, 'routes': routes}
     args.output.write_bytes(gzip.compress(json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode(), mtime=0))
     print(f'{len(original["orders"])} orders, {len(routes)} verified routes, {args.output.stat().st_size} bytes')
 

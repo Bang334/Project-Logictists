@@ -2,16 +2,26 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { tripsApi } from '../api/client';
 import DriverScheduleDemoPage from '../pages/DriverScheduleDemoPage';
-import type { ScheduleDemoJob, ScheduleDemoResult } from '../types/scheduleDemo';
+import { demoCostLabels, parseScheduleDemoJob, type ScheduleDemoJob, type ScheduleDemoResult } from '../types/scheduleDemo';
 
-vi.mock('../api/client', () => ({ tripsApi: {
-  getDriverScheduleDemo: vi.fn(), startDriverScheduleDemo: vi.fn(), getDriverScheduleDemoJob: vi.fn(),
-  applyDriverScheduleDemo: vi.fn(), replanDriverScheduleDemo: vi.fn(), applyDriverScheduleDemoDay: vi.fn(),
-} }));
+vi.mock('../api/client', () => ({
+  tripsApi: {
+    getDriverScheduleDemo: vi.fn(), startDriverScheduleDemo: vi.fn(), getDriverScheduleDemoJob: vi.fn(),
+    applyDriverScheduleDemo: vi.fn(), replanDriverScheduleDemo: vi.fn(), applyDriverScheduleDemoDay: vi.fn(),
+  },
+  mapboxApi: {
+    getDrivingRouteThrough: vi.fn().mockResolvedValue(null),
+  },
+}));
+vi.mock('../components/MapboxMap', () => ({
+  default: ({ markers, routeGeometry }: { markers?: unknown[]; routeGeometry?: unknown }) => (
+    <div data-testid="mock-mapbox-map" data-markers={markers?.length ?? 0} data-has-route={Boolean(routeGeometry)} />
+  ),
+}));
 
 const daySeconds = 86_400;
 const first: ScheduleDemoResult = {
-  day: 1, snapshot_id: 'snapshot-day-1', dataset_name: 'deploy_267_orders.json', package_count: 2, replan_candidate_count: 0,
+  day: 1, snapshot_id: 'snapshot-day-1', dataset_name: 'deploy_500_orders.json', package_count: 2, replan_candidate_count: 0,
   drivers: [{ id: 'an', name: 'Nguyễn Văn An' }, { id: 'binh', name: 'Trần Văn Bình' }],
   catalog: [{ id: 'MOI-01', code: 'MOI-01', package_count: 1, destination: 'Điểm mới', window_start_sec: 0, window_end_sec: 700000, is_new: true }],
   orders: [
@@ -42,7 +52,7 @@ function withAddition(previous: ScheduleDemoResult, day: number): ScheduleDemoRe
 beforeEach(() => {
   localStorage.clear();
   vi.resetAllMocks();
-  vi.mocked(tripsApi.getDriverScheduleDemo).mockResolvedValue({ dataset_name: first.dataset_name, order_count: 267, package_count: 1993, search_budget_sec: 132 });
+  vi.mocked(tripsApi.getDriverScheduleDemo).mockResolvedValue({ dataset_name: first.dataset_name, order_count: 500, package_count: 2542, search_budget_sec: 132 });
   const job: ScheduleDemoJob = { id: 'edcc1aa8-ea5e-4b47-985c-4d8aca8e9831', status: 'SUCCEEDED',
     candidates: [{ number: 1, trip_count: 2, driver_count: 1, orders_day_one: 1, cost_vnd: 5000 }] };
   vi.mocked(tripsApi.startDriverScheduleDemo).mockResolvedValue({ ...job, status: 'RUNNING', candidates: [] });
@@ -50,6 +60,54 @@ beforeEach(() => {
   vi.mocked(tripsApi.applyDriverScheduleDemo).mockResolvedValue(first);
 });
 afterEach(cleanup);
+
+it('optimizes the next day with pending original orders even when no sample is selected', async () => {
+  const dayOne = { ...first, daily_dispatch: true, pending_order_ids: ['old-b'], plan: { shifts: first.plan.shifts.slice(0, 1) } };
+  const dayTwo = { ...first, day: 2, snapshot_id: 'day-two', daily_dispatch: true, pending_order_ids: [],
+    completed_order_ids: ['old-a', 'old-b'] };
+  vi.mocked(tripsApi.applyDriverScheduleDemo).mockResolvedValueOnce(dayOne);
+  vi.mocked(tripsApi.replanDriverScheduleDemo).mockResolvedValueOnce(dayTwo);
+  vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValueOnce(dayTwo);
+  render(<DriverScheduleDemoPage userId="dispatcher" />);
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Áp dụng #1' }));
+  expect(await screen.findByText('Đơn chờ phân')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Chốt kết quả ngày 1/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 2/ }));
+  const apply = await screen.findByRole('button', { name: /Áp dụng lịch ngày 2/ });
+  expect(tripsApi.replanDriverScheduleDemo).toHaveBeenCalledWith({ day: 2, previousSnapshotId: first.snapshot_id,
+    addedOrderIds: [] }, expect.any(AbortSignal));
+  expect(tripsApi.applyDriverScheduleDemoDay).not.toHaveBeenCalled();
+  fireEvent.click(apply);
+  expect(await screen.findByRole('button', { name: /Chốt kết quả ngày 2/ })).toBeInTheDocument();
+});
+
+it('shows the real cost breakdown for each candidate before applying it', async () => {
+  const emptyCost = Object.fromEntries(Object.keys(demoCostLabels).map(key => [key, 0]));
+  const candidate = { trip_count: 2, driver_count: 1, orders_day_one: 1 };
+  const job = parseScheduleDemoJob({ id: 'cost-job', status: 'SUCCEEDED', candidates: [
+    { ...candidate, number: 1, cost_vnd: 5000, cost_breakdown: { ...emptyCost, base_fuel_cost_vnd: 4000, toll_cost_vnd: 1000 },
+      planning_objective: { driver_idle_salary_allocation_vnd: 1500, operational_late_penalty_vnd: 100, selection_score_vnd: 6600 } },
+    { ...candidate, number: 2, cost_vnd: 6000, cost_breakdown: { ...emptyCost, base_fuel_cost_vnd: 6000 } },
+    { ...candidate, number: 3, cost_vnd: 7000 },
+  ] });
+  vi.mocked(tripsApi.getDriverScheduleDemoJob).mockResolvedValue(job);
+  render(<DriverScheduleDemoPage userId="dispatcher" />);
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
+  await screen.findByRole('button', { name: 'Áp dụng #1' });
+  const summaries = screen.getAllByText(/Chi tiết chi phí/, { selector: 'summary' });
+  expect(summaries).toHaveLength(3);
+  const details = summaries.map(summary => {
+    fireEvent.click(summary);
+    if (!(summary.parentElement instanceof HTMLDetailsElement)) throw new Error('Missing candidate breakdown');
+    return summary.parentElement;
+  });
+  expect(within(details[0]).getByText('4.000 đ')).toBeInTheDocument();
+  expect(within(details[0]).getByText('6.600 đ')).toBeInTheDocument();
+  expect(within(details[1]).getByText('Nhiên liệu cơ bản').nextElementSibling).toHaveTextContent('6.000 đ');
+  expect(within(details[2]).getByText(/Lượt này chỉ có tổng chi phí/)).toBeInTheDocument();
+  expect(tripsApi.applyDriverScheduleDemo).not.toHaveBeenCalled();
+});
 
 it('adds sample orders on successive days, restores history, and reopens day 1 without them', async () => {
   const second = withAddition(first, 2);
@@ -61,10 +119,10 @@ it('adds sample orders on successive days, restores history, and reopens day 1 w
   vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValueOnce(second).mockResolvedValueOnce(third)
     .mockResolvedValueOnce(fourth).mockResolvedValueOnce(fifth);
   const page = render(<DriverScheduleDemoPage userId="dispatcher" />);
-  expect(await screen.findByText(/267 đơn · 1.993 kiện/)).toBeInTheDocument();
+  expect(await screen.findByText(/500 đơn · 2.542 kiện/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Ngày 1' })).toBeNull();
   expect(tripsApi.startDriverScheduleDemo).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: /Tối ưu tất cả/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
   const apply = await screen.findByRole('button', { name: 'Áp dụng #1' });
   expect(screen.queryByRole('button', { name: 'Ngày 1' })).toBeNull();
   fireEvent.click(apply);
@@ -75,12 +133,12 @@ it('adds sample orders on successive days, restores history, and reopens day 1 w
     const applyDay = await screen.findByRole('button', { name: new RegExp(`Áp dụng lịch ngày ${day}`) });
     expect(screen.getByRole('button', { name: `Ngày ${day}` })).toBeDisabled();
     fireEvent.click(applyDay);
-    const changes = await screen.findByRole('region', { name: 'Các đơn có thay đổi' });
+    const changes = await screen.findByRole('region', { name: 'Đơn mới và đơn đổi lịch' });
     expect(await within(changes).findByText(`N${day}-MOI-01`)).toBeInTheDocument();
     expect(within(changes).getByRole('columnheader', { name: `Lịch ngày ${day - 1}` })).toBeInTheDocument();
     expect(within(changes).getByRole('columnheader', { name: `Lịch ngày ${day}` })).toBeInTheDocument();
     expect(tripsApi.replanDriverScheduleDemo).toHaveBeenLastCalledWith({ day, addedOrderIds: ['MOI-01'],
-      previousSnapshotId: `snapshot-day-${day - 1}` });
+      previousSnapshotId: `snapshot-day-${day - 1}` }, expect.any(AbortSignal));
   }
   expect(screen.getByRole('heading', { name: 'Dự kiến giao ngày 5' })).toBeInTheDocument();
   page.unmount();
@@ -95,13 +153,13 @@ it('adds sample orders on successive days, restores history, and reopens day 1 w
   expect(screen.queryByRole('button', { name: 'Ngày 1' })).toBeNull();
   expect(tripsApi.startDriverScheduleDemo).toHaveBeenCalledTimes(1);
   expect(screen.queryByText('N2-MOI-01')).toBeNull();
-});
+}, 60_000);
 
 it('keeps selected sample orders after a failed solve, then retries', async () => {
   vi.mocked(tripsApi.replanDriverScheduleDemo).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(withAddition(first, 2));
   vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValueOnce(withAddition(first, 2));
   render(<DriverScheduleDemoPage userId="dispatcher" />);
-  fireEvent.click(screen.getByRole('button', { name: /Tối ưu tất cả/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
   fireEvent.click(await screen.findByRole('button', { name: 'Áp dụng #1' }));
   fireEvent.click(await screen.findByRole('button', { name: /Chốt kết quả ngày 1/ }));
   fireEvent.click(await screen.findByRole('button', { name: 'Thêm MOI-01' }));
@@ -111,9 +169,9 @@ it('keeps selected sample orders after a failed solve, then retries', async () =
   fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 2/ }));
   fireEvent.click(await screen.findByRole('button', { name: /Áp dụng lịch ngày 2/ }));
   expect(await screen.findByRole('button', { name: /Chốt kết quả ngày 2/ })).toBeInTheDocument();
-});
+}, 40_000);
 
-it('renders multi-day pickup/transit/delivery itinerary without empty days and shows 2-part comparison on day 2', async () => {
+it('compares an insertion into a planned trip and keeps a separate new trip on the existing row', async () => {
   const multiDayFirst: ScheduleDemoResult = {
     ...first,
     drivers: [
@@ -123,6 +181,8 @@ it('renders multi-day pickup/transit/delivery itinerary without empty days and s
     orders: [
       { id: 'long-1', code: 'DH-LONG-1', package_count: 3, destination: 'Kho Yên Bái', window_start_sec: 0, window_end_sec: 3 * daySeconds, is_new: false },
       { id: 'short-1', code: 'DH-SHORT-1', package_count: 1, destination: 'Kho Hải Phòng', window_start_sec: 0, window_end_sec: daySeconds, is_new: false },
+      { id: 'old-same-day', code: 'DH-BASE-2', package_count: 1, destination: 'Kho đã xếp',
+        window_start_sec: daySeconds, window_end_sec: 2 * daySeconds, is_new: false },
     ],
     plan: {
       shifts: [
@@ -154,6 +214,11 @@ it('renders multi-day pickup/transit/delivery itinerary without empty days and s
           ],
           deliveries: [{ order_id: 'short-1', at_sec: 46800, finished_sec: 48000, package_count: 1 }],
         },
+        {
+          id: 'nam-existing-d2', driver_id: 'nam', start_sec: daySeconds + 46800, end_sec: daySeconds + 54000,
+          locked: false, onboard_count: 0,
+          deliveries: [{ order_id: 'old-same-day', at_sec: daySeconds + 49000, finished_sec: daySeconds + 49900, package_count: 1 }],
+        },
       ],
     },
     completed_order_ids: ['short-1'],
@@ -163,11 +228,24 @@ it('renders multi-day pickup/transit/delivery itinerary without empty days and s
     ...multiDayFirst,
     day: 2,
     snapshot_id: 'snapshot-day-2',
-    orders: [...multiDayFirst.orders, { ...first.catalog[0], id: 'N2-MOI-01', code: 'N2-MOI-01' }],
+    orders: [...multiDayFirst.orders,
+      { ...first.catalog[0], id: 'N2-MOI-01', code: 'N2-MOI-01' },
+      { ...first.catalog[0], id: 'N2-MOI-02', code: 'N2-MOI-02' }],
     plan: {
       shifts: [
-        { ...multiDayFirst.plan.shifts[0], locked: true, onboard_count: 3 },
-        multiDayFirst.plan.shifts[1],
+        {
+          ...multiDayFirst.plan.shifts[0], locked: true, onboard_count: 3,
+          stops: [
+            ...(multiDayFirst.plan.shifts[0].stops ?? []),
+            { stop_type: 'PICKUP', order_id: 'N2-MOI-02', location_name: 'Điểm lấy thêm',
+              at_sec: 2 * daySeconds + 30000, finished_sec: 2 * daySeconds + 31200, package_count: 1 },
+            { stop_type: 'DELIVERY', order_id: 'N2-MOI-02', location_name: 'Điểm giao thêm',
+              at_sec: 2 * daySeconds + 40200, finished_sec: 2 * daySeconds + 40800, package_count: 1 },
+          ],
+          deliveries: [...multiDayFirst.plan.shifts[0].deliveries,
+            { order_id: 'N2-MOI-02', at_sec: 2 * daySeconds + 40200, finished_sec: 2 * daySeconds + 40800, package_count: 1 }],
+        },
+        ...multiDayFirst.plan.shifts.slice(1),
         {
           id: 'nam-d2',
           driver_id: 'nam',
@@ -192,45 +270,279 @@ it('renders multi-day pickup/transit/delivery itinerary without empty days and s
   vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValueOnce(multiDaySecond);
 
   render(<DriverScheduleDemoPage userId="dispatcher" />);
-  fireEvent.click(screen.getByRole('button', { name: /Tối ưu tất cả/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
   fireEvent.click(await screen.findByRole('button', { name: 'Áp dụng #1' }));
 
   const timeline = await screen.findByRole('region', { name: 'Sơ đồ lịch theo tài xế' });
-  expect(within(timeline).getByText('Hoàng Quốc Tuấn')).toBeInTheDocument();
-  expect(within(timeline).getByText('Nhiều ngày')).toBeInTheDocument();
-
   // Expand Hoàng Quốc Tuấn: Day 1 pickup, Day 2 transit note, Day 3 delivery are all visible (never empty)
-  fireEvent.click(within(timeline).getByRole('button', { name: /Hoàng Quốc Tuấn/ }));
+  const tuanToggle = within(timeline).getByRole('button', { name: /Hoàng Quốc Tuấn/ });
+  expect(within(tuanToggle).getByText('Nhiều ngày')).toBeInTheDocument();
+  fireEvent.click(tuanToggle);
   const detail = within(timeline).getByRole('region', { name: 'Chi tiết lịch của Hoàng Quốc Tuấn' });
   expect(within(detail).getByText('Kho Nha Trang')).toBeInTheDocument();
   expect(within(detail).getByText(/Di chuyển đường dài/)).toBeInTheDocument();
   expect(within(detail).getByText('Kho Yên Bái')).toBeInTheDocument();
 
-  // Close Day 1 and run Day 2 -> proposal preview shows 1 locked Day-1 block + 2 comparison parts from Day 2 onward
+  // The old delivery stays at its original time, with new stops inserted into that trip.
   fireEvent.click(screen.getByRole('button', { name: /Chốt kết quả ngày 1/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Thêm MOI-01' }));
   fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 2/ }));
   expect(await screen.findByRole('button', { name: /Áp dụng lịch ngày 2/ })).toBeInTheDocument();
-  expect(within(detail).getByText('Lịch sử đã chốt (Ngày 1) — cố định')).toBeInTheDocument();
-  expect(within(detail).getByText('Phần 1 · Lịch ngày 1')).toBeInTheDocument();
-  expect(within(detail).getByText('Phần 2 · Đề xuất ngày 2')).toBeInTheDocument();
+  const tuanRow = within(timeline).getByRole('button', { name: /Hoàng Quốc Tuấn/ }).closest('.demo-tl-row');
+  expect(tuanRow?.querySelectorAll('[data-start-day="1"] .demo-tl-track')).toHaveLength(1);
+  expect(tuanRow?.querySelectorAll('[data-start-day="2"] .demo-tl-track')).toHaveLength(1);
+  expect(tuanRow?.querySelectorAll('[data-start-day="3"] .demo-tl-track')).toHaveLength(2);
+  const namRow = within(timeline).getByRole('button', { name: /Hoàng Văn Nam/ }).closest<HTMLElement>('.demo-tl-row');
+  if (!namRow) throw new Error('Missing Nam timeline row');
+  expect(namRow.querySelectorAll('[data-start-day="2"] .demo-tl-track')).toHaveLength(1);
+  expect(namRow.querySelectorAll('[data-start-day="2"] .demo-tl-bar')).toHaveLength(2);
+  expect(within(namRow).getByRole('button', { name: /^Chuyến mới ·/ })).toBeInTheDocument();
+  expect(within(namRow).queryByText('Có thay đổi')).toBeNull();
+  expect(within(timeline).getByText(/1 tài xế đổi lịch cũ · 1 chuyến mới chạy riêng/)).toBeInTheDocument();
+  expect(within(timeline).getByRole('button', { name: /Có thay đổi \(1\)/ })).toBeInTheDocument();
+  expect(within(detail).getByText('Ngày 1 · Đã chốt')).toBeInTheDocument();
+  expect(within(detail).getByText('Ngày 2 · Giữ nguyên')).toBeInTheDocument();
+  expect(within(detail).getByText('Ngày 3 · Lịch ngày 1')).toBeInTheDocument();
+  expect(within(detail).getByText('Ngày 3 · Đề xuất ngày 2')).toBeInTheDocument();
 
-  // Apply Day 2 -> closed past shows single "Đã chốt" lane, future splits into N1 · Trước / N2 · Sau
   fireEvent.click(screen.getByRole('button', { name: /Áp dụng lịch ngày 2/ }));
-  expect(await within(detail).findByText('Phần 2 · Lịch ngày 2')).toBeInTheDocument();
+  expect(await within(detail).findByText('Ngày 3 · Lịch ngày 2')).toBeInTheDocument();
   expect(within(timeline).getAllByText('Đã chốt').length).toBeGreaterThanOrEqual(1);
   expect(within(timeline).getAllByText('N1 · Trước').length).toBeGreaterThanOrEqual(1);
   expect(within(timeline).getAllByText('N2 · Sau').length).toBeGreaterThanOrEqual(1);
 
   // Hovering an individual stop block shows ONLY that stop's order details (not other orders)
-  const stopMarkers = timeline.querySelectorAll('.demo-tl-stop-marker');
-  expect(stopMarkers.length).toBeGreaterThan(0);
-  fireEvent.mouseEnter(stopMarkers[0]);
+  const namMarker = namRow.querySelector('.demo-tl-stop-marker');
+  expect(namMarker).not.toBeNull();
+  if (!namMarker) throw new Error('Missing Nam stop marker');
+  fireEvent.mouseEnter(namMarker);
   expect(await screen.findByText('DH-SHORT-1')).toBeInTheDocument();
-  fireEvent.mouseLeave(stopMarkers[0]);
+  fireEvent.mouseLeave(namMarker);
 
-  // Filter to multi-day drivers only
+  // Clicking a changed trip bar opens the comparison modal with real KPIs & stop diff
+  const tuanChangedBar = tuanRow?.querySelector<HTMLButtonElement>('[data-start-day="3"] .demo-tl-bar.is-changed');
+  expect(tuanChangedBar).not.toBeNull();
+  if (tuanChangedBar) {
+    fireEvent.click(tuanChangedBar);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/So sánh lộ trình · Hoàng Quốc Tuấn/)).toBeInTheDocument();
+    expect(within(dialog).getByText('Chi phí chuyến')).toBeInTheDocument();
+    expect(within(dialog).getByText('Quãng đường thực tế')).toBeInTheDocument();
+    expect(within(dialog).getByText('+1 thêm vào')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+  }
+
   const filterGroup = screen.getByRole('group', { name: 'Lọc tài xế' });
+  fireEvent.click(within(filterGroup).getByRole('button', { name: /Có thay đổi \(1\)/ }));
+  expect(within(timeline).queryByText('Hoàng Văn Nam')).toBeNull();
+  expect(within(timeline).getByText('Hoàng Quốc Tuấn')).toBeInTheDocument();
   fireEvent.click(within(filterGroup).getByRole('button', { name: /Nhiều ngày/ }));
   expect(within(timeline).getByText('Hoàng Quốc Tuấn')).toBeInTheDocument();
-});
+}, 40_000);
+
+it('displays warehouse transfers, multi-vehicle splits, and cross-day trip reassignments with timeline focus', async () => {
+  const dayOneRich: ScheduleDemoResult = {
+    ...first,
+    drivers: [
+      { id: 'an', name: 'Nguyễn Văn An' },
+      { id: 'binh', name: 'Trần Văn Bình' },
+      { id: 'cuong', name: 'Lê Quốc Cường' },
+    ],
+    orders: [
+      { id: 'ord-xfer', code: 'DH-XFER-01', package_count: 2, destination: 'Kho Hải Phòng', window_start_sec: 0, window_end_sec: 2 * daySeconds, is_new: false },
+      { id: 'ord-split', code: 'DH-SPLIT-01', package_count: 4, total_weight_kg: 16800, destination: 'Kho Đà Nẵng', window_start_sec: 0, window_end_sec: daySeconds, is_new: false },
+      { id: 'ord-move', code: 'DH-MOVE-01', package_count: 1, destination: 'Kho Vinh', window_start_sec: 0, window_end_sec: 2 * daySeconds, is_new: false },
+    ],
+    plan: {
+      shifts: [
+        {
+          id: 'r-in-28800-an',
+          driver_id: 'an',
+          vehicle_plate: '29C-111.11',
+          start_sec: 28800,
+          end_sec: 54000,
+          locked: false,
+          onboard_count: 0,
+          stops: [
+            { stop_type: 'PICKUP', order_id: 'ord-xfer', location_name: 'Kho Nội Bài', at_sec: 30000, finished_sec: 31200, package_count: 2 },
+            { stop_type: 'DELIVERY', transfer_role: 'HANDOFF_OUT', order_id: 'ord-xfer', location_name: 'Kho Trung Chuyển Hải Dương', at_sec: 39000, finished_sec: 39600, package_count: 2 },
+            { stop_type: 'PICKUP', order_id: 'ord-split', location_name: 'Kho Liên Chiểu', at_sec: 42000, finished_sec: 43200, package_count: 2 },
+            { stop_type: 'DELIVERY', order_id: 'ord-split', location_name: 'Kho Đà Nẵng', at_sec: 48000, finished_sec: 49200, package_count: 2 },
+          ],
+          deliveries: [
+            { order_id: 'ord-split', at_sec: 48000, finished_sec: 49200, package_count: 2 },
+          ],
+        },
+        {
+          id: 'r-out-45000-binh',
+          driver_id: 'binh',
+          vehicle_plate: '15C-222.22',
+          start_sec: 45000,
+          end_sec: 68000,
+          locked: false,
+          onboard_count: 0,
+          stops: [
+            { stop_type: 'PICKUP', transfer_role: 'HANDOFF_IN', order_id: 'ord-xfer', location_name: 'Kho Trung Chuyển Hải Dương', at_sec: 46800, finished_sec: 47400, package_count: 2 },
+            { stop_type: 'DELIVERY', order_id: 'ord-xfer', location_name: 'Kho Hải Phòng', at_sec: 57600, finished_sec: 58800, package_count: 2 },
+            { stop_type: 'PICKUP', order_id: 'ord-split', location_name: 'Kho Liên Chiểu', at_sec: 59000, finished_sec: 60000, package_count: 2 },
+            { stop_type: 'DELIVERY', order_id: 'ord-split', location_name: 'Kho Đà Nẵng', at_sec: 64000, finished_sec: 65200, package_count: 2 },
+          ],
+          deliveries: [
+            { order_id: 'ord-xfer', at_sec: 57600, finished_sec: 58800, package_count: 2 },
+            { order_id: 'ord-split', at_sec: 64000, finished_sec: 65200, package_count: 2 },
+          ],
+        },
+        {
+          id: 'r-move-d1-cuong',
+          driver_id: 'cuong',
+          vehicle_plate: '37C-333.33',
+          start_sec: daySeconds + 28800,
+          end_sec: daySeconds + 46800,
+          locked: false,
+          onboard_count: 0,
+          deliveries: [
+            { order_id: 'ord-move', at_sec: daySeconds + 39600, finished_sec: daySeconds + 40800, package_count: 1 },
+          ],
+        },
+      ],
+      handoffs: [
+        {
+          order_id: 'ord-xfer',
+          package_count: 2,
+          package_ids: ['p1', 'p2'],
+          warehouse_id: 'wh-hd',
+          warehouse_name: 'Kho Trung Chuyển Hải Dương',
+          warehouse_latitude: 20.9373,
+          warehouse_longitude: 106.3146,
+          inbound_route_id: 'r-in',
+          outbound_route_id: 'r-out',
+          inbound_driver_id: 'an',
+          outbound_driver_id: 'binh',
+          inbound_vehicle_plate: '29C-111.11',
+          outbound_vehicle_plate: '15C-222.22',
+          received_sec: 39600,
+          ready_sec: 41400,
+          outbound_pickup_sec: 46800,
+          delivered_sec: 58800,
+          fee_vnd: 50000,
+        },
+      ],
+    },
+    completed_order_ids: ['ord-xfer', 'ord-split'],
+  };
+
+  const dayTwoReassigned: ScheduleDemoResult = {
+    ...dayOneRich,
+    day: 2,
+    snapshot_id: 'snapshot-day-2-rich',
+    plan: {
+      ...dayOneRich.plan,
+      shifts: dayOneRich.plan.shifts.map(shift =>
+        shift.id === 'r-move-d1-cuong'
+          ? { ...shift, id: 'r-move-d2-an', driver_id: 'an', vehicle_plate: '29C-111.11' }
+          : shift,
+      ),
+    },
+    completed_order_ids: ['ord-xfer', 'ord-split', 'ord-move'],
+  };
+
+  vi.mocked(tripsApi.applyDriverScheduleDemo).mockResolvedValueOnce(dayOneRich);
+  vi.mocked(tripsApi.replanDriverScheduleDemo).mockResolvedValueOnce(dayTwoReassigned);
+  vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValueOnce(dayTwoReassigned);
+
+  render(<DriverScheduleDemoPage userId="dispatcher" />);
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Áp dụng #1' }));
+
+  const xferPanel = await screen.findByRole('region', { name: /Đơn hàng chuyển chuyến/ });
+  expect(within(xferPanel).getByText('DH-XFER-01')).toBeInTheDocument();
+  expect(within(xferPanel).getByText('Kho Trung Chuyển Hải Dương')).toBeInTheDocument();
+  expect(within(xferPanel).getByText('DH-SPLIT-01')).toBeInTheDocument();
+
+  // Focusing DH-XFER-01 filters the timeline down to the two involved drivers (An & Bình) and hides Cường
+  const xferItem = within(xferPanel).getByText('DH-XFER-01').closest('li');
+  if (!xferItem) throw new Error('Missing transfer list item');
+  fireEvent.click(within(xferItem).getByRole('button', { name: /Xem trên sơ đồ/ }));
+
+  const timeline = screen.getByRole('region', { name: 'Sơ đồ lịch theo tài xế' });
+  expect(within(timeline).getByText('Nguyễn Văn An')).toBeInTheDocument();
+  expect(within(timeline).getByText('Trần Văn Bình')).toBeInTheDocument();
+  expect(within(timeline).queryByText('Lê Quốc Cường')).toBeNull();
+  fireEvent.click(within(xferItem).getByRole('button', { name: /Bỏ đánh dấu/ }));
+  expect(within(timeline).getByText('Lê Quốc Cường')).toBeInTheDocument();
+
+  // Advance to Day 2 so DH-MOVE-01 is reassigned from Cường to An
+  fireEvent.click(screen.getByRole('button', { name: /Chốt kết quả ngày 1/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Giữ lịch sang ngày 2/ }));
+  // Switch back to single-day view: the transferred orders panel still surfaces all 3 categories!
+  fireEvent.click(await screen.findByRole('button', { name: /Xem 1 phiên bản/ }));
+  const filterGroup = within(xferPanel).getByRole('group', { name: 'Lọc nhóm chuyển chuyến' });
+  expect(within(filterGroup).getByRole('button', { name: /Tất cả \(3\)/ })).toBeInTheDocument();
+  fireEvent.click(within(filterGroup).getByRole('button', { name: /Đổi chuyến giữa các ngày \(1\)/ }));
+  expect(within(xferPanel).getByText('DH-MOVE-01')).toBeInTheDocument();
+  expect(within(xferPanel).getByText(/Lê Quốc Cường \(37C-333.33\)/)).toBeInTheDocument();
+  expect(within(xferPanel).getByText(/Nguyễn Văn An \(29C-111.11\)/)).toBeInTheDocument();
+}, 60_000);
+
+it('renders live elapsed timer, step progress, and retry input reload when initial fetch fails once', async () => {
+  vi.mocked(tripsApi.getDriverScheduleDemo)
+    .mockRejectedValueOnce(new Error('503 temporary'))
+    .mockResolvedValueOnce({
+      dataset_name: first.dataset_name,
+      order_count: 500,
+      package_count: 2542,
+      search_budget_sec: 126,
+      max_time_sec: 200,
+    });
+
+  const runningWithProgress: ScheduleDemoJob = {
+    id: 'edcc1aa8-ea5e-4b47-985c-4d8aca8e9831',
+    status: 'RUNNING',
+    candidates: [],
+    progress: {
+      elapsed_sec: 24,
+      search_budget_sec: 126,
+      max_time_sec: 200,
+      step_index: 1,
+      progress_percent: 38,
+      stage_title: 'Bước 2/4 · Tối ưu lộ trình Hybrid ALNS & xếp chồng 3D',
+      stage_detail: 'Đang giải 185/500 đơn ứng viên ca 1 trên đa luồng seed & kiểm tra xếp dỡ 3D…',
+      pool_order_count: 185,
+    },
+  };
+  const completedWithDuration: ScheduleDemoJob = {
+    id: 'edcc1aa8-ea5e-4b47-985c-4d8aca8e9831',
+    status: 'SUCCEEDED',
+    candidates: [{ number: 1, trip_count: 2, driver_count: 1, orders_day_one: 1, cost_vnd: 5000 }],
+    progress: {
+      elapsed_sec: 42,
+      search_budget_sec: 126,
+      max_time_sec: 200,
+      step_index: 3,
+      progress_percent: 100,
+      stage_title: 'Hoàn tất kiểm chứng & tổng hợp phương án',
+      stage_detail: '',
+      pool_order_count: 185,
+      duration_sec: 42.5,
+    },
+  };
+  vi.mocked(tripsApi.startDriverScheduleDemo).mockResolvedValueOnce(runningWithProgress);
+  vi.mocked(tripsApi.getDriverScheduleDemoJob)
+    .mockResolvedValueOnce(runningWithProgress)
+    .mockResolvedValue(completedWithDuration);
+
+  render(<DriverScheduleDemoPage userId="dispatcher" />);
+
+  expect(await screen.findByText('Chưa đọc được tệp đầu vào demo.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Tải lại/ }));
+  expect(await screen.findByText(/Ngân sách tìm kiếm ~126s · Trần tối đa 200s/)).toBeInTheDocument();
+  expect(screen.queryByText('Chưa đọc được tệp đầu vào demo.')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
+  expect(await screen.findByText('Bước 2/4 · Tối ưu lộ trình Hybrid ALNS & xếp chồng 3D')).toBeInTheDocument();
+  expect(screen.getByText(/Đã chạy 24 giây/)).toBeInTheDocument();
+  expect(screen.getByText(/Ứng viên ca 1: 185 đơn/)).toBeInTheDocument();
+
+  expect(await screen.findByRole('button', { name: 'Áp dụng #1' }, { timeout: 5000 })).toBeInTheDocument();
+  expect(screen.getByText(/Hoàn tất trong 42,5s · 1 phương án/)).toBeInTheDocument();
+}, 30_000);

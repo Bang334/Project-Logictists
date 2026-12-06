@@ -6,6 +6,7 @@ import { BranchListDto, BranchStatusDto, CreateBranchDto } from './dto/admin-bra
 import { PrismaService } from '../prisma/prisma.service';
 import { MapboxService } from '../mapbox/mapbox.service';
 import { SettingsService } from '../settings/settings.service';
+import { resolveLatePenaltyModeFromVnd } from '../settings/settings.types';
 import { UpdateBranchDto } from './dto/update-branch.dto';
 
 @Injectable()
@@ -123,15 +124,6 @@ export class BranchesService {
 
     if (!branch) {
       throw new NotFoundException(`Không tìm thấy chi nhánh với ID ${id}`);
-    }
-
-    const penaltyMode = dto.lateDeliveryPenaltyMode ?? branch.lateDeliveryPenaltyMode;
-    const penaltyValue = dto.lateDeliveryPenaltyValue ?? Number(branch.lateDeliveryPenaltyValue);
-    if (
-      penaltyMode === LateDeliveryPenaltyMode.PERCENT_ORDER_VALUE_PER_DAY &&
-      penaltyValue > 100
-    ) {
-      throw new BadRequestException('Mức phạt phần trăm không được vượt quá 100% giá trị đơn mỗi ngày');
     }
 
     let latitude = dto.latitude;

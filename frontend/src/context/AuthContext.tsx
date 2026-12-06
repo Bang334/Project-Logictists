@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useState, useEffect, useRef } from 'react';
+import { isAxiosError } from 'axios';
 import { disconnectRealtimeSocket } from '../api/realtime';
 import { User, parseUser } from '../types';
 import { authApi, resetRequests, setApiSession, apiErrorMessage } from '../api/client';
@@ -14,6 +15,21 @@ interface AuthContextType {
 }
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 const BRANCH_STORAGE_KEY = 'tms_branch_id';
+
+async function fetchSession() {
+  if (typeof authApi.refresh === 'function') {
+    try {
+      const result = await authApi.refresh();
+      if (result?.data && typeof result.data.accessToken === 'string') {
+        return { profile: parseUser(result.data.user), accessToken: result.data.accessToken };
+      }
+    } catch (error) {
+      if (!isAxiosError(error) || error.response?.status !== 404) throw error;
+    }
+  }
+  const result = await authApi.getProfile();
+  return { profile: parseUser(result.data), accessToken: undefined };
+}
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
@@ -34,7 +50,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem('tms_token'); setApiSession(null);
     setToken(null); setUser(null); userRef.current = null; setBranch(undefined); branchRef.current = undefined; setLoading(false);
   }, [invalidate]);
-  const acceptProfile = useCallback((profile: User) => {
+  const acceptProfile = useCallback((profile: User, accessToken?: string) => {
     const firstProfile = userRef.current === null;
     if (JSON.stringify(userRef.current) !== JSON.stringify(profile)) invalidate();
     userRef.current = profile; setUser(profile);
@@ -49,7 +65,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     sessionStorage.setItem(`tms_branch:${profile.id}`, next || 'ALL');
     if (next) sessionStorage.setItem(BRANCH_STORAGE_KEY, next);
     else sessionStorage.removeItem(BRANCH_STORAGE_KEY);
-    setApiSession(sessionStorage.getItem('tms_token'), next);
+    if (accessToken) {
+      sessionStorage.setItem('tms_token', accessToken);
+      setToken(accessToken);
+    }
+    setApiSession(accessToken ?? sessionStorage.getItem('tms_token'), next);
   }, [invalidate, clear]);
   const retry = useCallback(async () => {
     const saved = sessionStorage.getItem('tms_token');
@@ -57,12 +77,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const seq = ++operation.current;
     setError(null); setLoading(true); setApiSession(saved, branchRef.current);
     try {
-      const response = await authApi.getProfile();
-      if (seq === operation.current) acceptProfile(parseUser(response.data));
+      const { profile, accessToken } = await fetchSession();
+      if (seq === operation.current) acceptProfile(profile, accessToken);
     } catch (e) {
       if (seq === operation.current) { setError(apiErrorMessage(e)); setUser(null); }
     } finally { if (seq === operation.current) setLoading(false); }
   }, [acceptProfile]);
+  const hasToken = Boolean(token);
   const isAuthenticated = Boolean(user);
   useEffect(() => {
     localStorage.removeItem('tms_token');
@@ -72,24 +93,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => { window.removeEventListener('tms:unauthorized', invalid); };
   }, [clear, retry]);
   useEffect(() => {
-    if (!token || !isAuthenticated) return;
+    if (!hasToken || !isAuthenticated) return;
     let disposed = false;
+    let inFlight = false;
     const refresh = async () => {
+      if (inFlight) return;
+      inFlight = true;
       const seq = operation.current;
       try {
-        const response = await authApi.getProfile();
-        if (!disposed && seq === operation.current) acceptProfile(parseUser(response.data));
-      } catch (e) {
-        if (!disposed && seq === operation.current) { invalidate(); setUser(null); setError(apiErrorMessage(e)); }
-      }
+        const { profile, accessToken } = await fetchSession();
+        if (!disposed && seq === operation.current) acceptProfile(profile, accessToken);
+      } catch (error) {
+        if (!disposed && seq === operation.current && isAxiosError(error) && error.response?.status === 401) {
+          clear();
+          setError('Phiên đã hết hạn, bị thu hồi hoặc tài khoản đã bị khóa. Vui lòng đăng nhập lại.');
+        }
+      } finally { inFlight = false; }
     };
-    const timer = window.setInterval(() => void refresh(), 30000);
+    const timer = window.setInterval(() => void refresh(), 60000);
     const focus = () => void refresh();
     const forbidden = () => { setError('Bạn không có quyền thực hiện thao tác này trong phạm vi hiện tại.'); void refresh(); };
     window.addEventListener('focus', focus);
     window.addEventListener('tms:forbidden', forbidden);
     return () => { disposed = true; clearInterval(timer); window.removeEventListener('focus', focus); window.removeEventListener('tms:forbidden', forbidden); };
-  }, [token, isAuthenticated, acceptProfile, invalidate]);
+  }, [hasToken, isAuthenticated, acceptProfile, clear]);
   const login = async (username: string, password: string) => {
     clear(); setError(null);
     const seq = ++operation.current;

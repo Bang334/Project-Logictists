@@ -105,6 +105,7 @@ function makeCompanyResponse(overrides: Partial<ScopedSettingsResponse['company'
       defaultSearchBudgetSeconds: 10,
       maxTimeSeconds: 120,
       hybridSeedCount: 0,
+        dispatchPreparationMinutes: 20,
       earlyStopPatience: 30,
       unassignedOrderPenaltyVnd: 1_000_000_000,
       maxRoutesPerDay: null,

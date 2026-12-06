@@ -15,9 +15,14 @@ async function bootstrap() {
   }
 
   // Bật CORS cho Web và Mobile
-  const allowedOrigins = process.env.CORS_ORIGIN!.split(',')
+  const rawOrigins = process.env.CORS_ORIGIN ?? process.env.WEB_ORIGIN ?? '';
+  const allowedOrigins = rawOrigins
+    .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
+  if (allowedOrigins.length === 0) {
+    throw new Error('Thiếu cấu hình CORS_ORIGIN (hoặc WEB_ORIGIN) hợp lệ khi khởi động.');
+  }
   app.useWebSocketAdapter(new ConfiguredIoAdapter(app, allowedOrigins));
   app.enableCors({
     origin: allowedOrigins,

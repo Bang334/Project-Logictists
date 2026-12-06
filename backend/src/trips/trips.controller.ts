@@ -122,6 +122,21 @@ export class TripsController {
       added_order_ids: body.addedOrderIds, owner_id: req.user.id });
   }
 
+  @Post('demo/driver-schedule/replan/jobs')
+  @HttpCode(202)
+  @RequirePermission('trips.plan')
+  startDriverScheduleReplan(@Req() req: AuthRequest, @Body() body: ReplanDriverScheduleDemoDto) {
+    return this.tripsService.requestDriverScheduleDemo('/replan/jobs', { day: body.day, previous_snapshot_id: body.previousSnapshotId,
+      added_order_ids: body.addedOrderIds, owner_id: req.user.id });
+  }
+
+  @Get('demo/driver-schedule/replan/jobs/:id')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('trips.plan')
+  getDriverScheduleReplan(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.tripsService.requestDriverScheduleDemo(`/replan/jobs/${id}`, undefined, { owner_id: req.user.id });
+  }
+
   @Post('optimize')
   @RequirePermission('trips.plan')
   optimize(@Req() req: AuthRequest, @Body() body: OptimizeTripDto) {
@@ -216,6 +231,7 @@ export class TripsController {
   }
 
   @Get(':id/load-plan')
+  @RequirePermission('authenticated')
   @Roles(Role.ADMIN, Role.DISPATCHER, Role.DRIVER)
   getLoadPlan(
     @Req() req: AuthRequest,

@@ -94,7 +94,9 @@ function getLocalDayStartUtcMs(planningEpoch: Date, timeZone: string): number {
   const hour = Number(parts.hour) % 24;
   const minute = Number(parts.minute);
   const second = Number(parts.second);
-  const offsetFromMidnightMs = (hour * 3600 + minute * 60 + second) * 1000;
+  const offsetFromMidnightMs =
+    (hour * 3600 + minute * 60 + second) * 1000 +
+    planningEpoch.getUTCMilliseconds();
   return planningEpoch.getTime() - offsetFromMidnightMs;
 }
 

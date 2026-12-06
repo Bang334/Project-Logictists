@@ -64,6 +64,7 @@ from .route_costing import (
     calculate_driver_cost,
     calculate_late_delivery_penalty,
     calculate_route_economic_metrics,
+    compute_order_detour_holding_cost_vnd,
 )
 from .request_preprocessor import split_infeasible_orders_across_fleet
 from .hybrid_alns.packing_checker import bounded_spatial_fallback
@@ -87,6 +88,11 @@ class FastLIFOPackingChecker:
         self.demo_stacking = demo_stacking
         self.bed_l = vehicle.length_cm
         self.bed_w = vehicle.width_cm
+        self.door_w = (
+            float(vehicle.door_width_cm)
+            if getattr(vehicle, "door_width_cm", None) is not None
+            else None
+        )
         self.bed_area = self.bed_l * self.bed_w
         self.payload = vehicle.payload_limit_kg
 
@@ -178,7 +184,11 @@ class FastLIFOPackingChecker:
         candidate_positions.sort(key=lambda p: (p[0], p[1]))
 
         for l_dim, w_dim in orientations:
-            if l_dim > self.bed_l or w_dim > self.bed_w:
+            if (
+                l_dim > self.bed_l + 0.01
+                or w_dim > self.bed_w + 0.01
+                or (self.door_w is not None and w_dim > self.door_w + 0.01)
+            ):
                 continue
 
             for x_cand, y_cand in candidate_positions:
@@ -539,7 +549,8 @@ class ALNSFleetOptimizer:
         end_indices = getattr(self, "_end_node_index_by_vehicle", None)
         order_by_id = getattr(self, "order_by_id", {})
         order_weights = getattr(self, "_order_weight_by_id", {})
-        holding_rate = getattr(self.policy, "cargo_holding_cost_vnd_per_ton_hour", 30_000)
+        detour_fixed = int(getattr(self.policy, "cargo_detour_fixed_vnd_per_km", 500) or 0)
+        detour_rate = float(getattr(self.policy, "cargo_detour_value_rate_per_km", 0.00001) or 0.0)
         fuel_price = self.policy.fuel_price_per_liter_vnd
         late_mode = getattr(self.policy, "late_delivery_penalty_mode", "NONE")
         can_walk_matrix = (
@@ -564,7 +575,6 @@ class ALNSFleetOptimizer:
                 liters = (v.fuel_consumption_liters_per_100_km / 100.0) * dist_km
                 fuel_cost = round(liters * fuel_price)
                 onboard_weight = 0.0
-                holding_cost = 0
                 load_fuel_surcharge = 0
                 for st in stops:
                     oid = getattr(st, "allocation_id", None) or getattr(st, "order_id", None)
@@ -578,12 +588,11 @@ class ALNSFleetOptimizer:
                     load_fuel_surcharge += round(
                         fuel_cost * (surcharge_pct / 100.0) * load_ratio / max(1, len(stops))
                     )
-                    holding_cost += round((onboard_weight / 1000.0) * (holding_rate / 3600.0) * 1800)
                 driver_est = 150_000 + round(1_200 * dist_km)
-                total_economic += (fuel_cost + load_fuel_surcharge + holding_cost + fixed_cost + driver_est)
+                total_economic += (fuel_cost + load_fuel_surcharge + fixed_cost + driver_est)
                 continue
 
-            # Exact leg-by-leg distance, load-weighted fuel surcharge, holding & toll metrics.
+            # Exact leg-by-leg distance, load-weighted fuel surcharge, detour holding & toll metrics.
             prev_node = v_idx
             route_dist_m = 0.0
             route_dur_sec = 0.0
@@ -592,11 +601,12 @@ class ALNSFleetOptimizer:
             base_fuel_liters = 0.0
             surcharge_liters = 0.0
             onboard_weight = 0.0
-            fallback_holding_kg_sec = 0.0
             raw_toll_vnd = 0.0
             late_penalty = 0
-            pickup_dep: Dict[str, int] = {}
-            delivery_arr: Dict[str, int] = {}
+            pickup_dist_m: Dict[str, float] = {}
+            delivery_dist_m: Dict[str, float] = {}
+            pickup_node_idx: Dict[str, int] = {}
+            delivery_node_idx: Dict[str, int] = {}
             has_scheduled_times = False
             n_dist = len(distances)
             n_dur = len(durations)
@@ -622,8 +632,6 @@ class ALNSFleetOptimizer:
                 if surcharge_pct > 0.0 and onboard_weight > 0.0:
                     load_ratio = min(1.0, max(0.0, onboard_weight / payload_cap))
                     surcharge_liters += leg_liters * (surcharge_pct / 100.0) * load_ratio
-                if onboard_weight > 0.0 and leg_s > 0.0:
-                    fallback_holding_kg_sec += onboard_weight * leg_s
                 if toll_matrix is not None and prev_node < n_toll and cur_node < len(toll_matrix[prev_node]):
                     raw_toll_vnd += float(toll_matrix[prev_node][cur_node])
 
@@ -640,12 +648,14 @@ class ALNSFleetOptimizer:
                     if w:
                         onboard_weight += w
                     if oid:
-                        pickup_dep[oid] = dep_sec
+                        pickup_dist_m.setdefault(oid, route_dist_m)
+                        pickup_node_idx.setdefault(oid, cur_node)
                 elif st_type == "DELIVERY":
                     if w:
                         onboard_weight = max(0.0, onboard_weight - w)
                     if oid:
-                        delivery_arr[oid] = arr_sec
+                        delivery_dist_m[oid] = route_dist_m
+                        delivery_node_idx[oid] = cur_node
                         if late_mode != "NONE" and arr_sec > 0 and oid in order_by_id:
                             late_penalty += calculate_late_delivery_penalty(
                                 order_by_id[oid], arr_sec, self.policy
@@ -680,19 +690,31 @@ class ALNSFleetOptimizer:
             fuel_cost = round(base_fuel_liters * fuel_price)
             load_fuel_surcharge = round(surcharge_liters * fuel_price)
 
-            if has_scheduled_times and pickup_dep:
-                cargo_kg_sec = 0.0
-                for oid, p_dep in pickup_dep.items():
-                    d_arr = delivery_arr.get(oid)
-                    w = order_weights.get(oid)
-                    if w is None and oid in order_by_id:
-                        w = order_by_id[oid].total_weight_kg
-                    if d_arr is not None and w:
-                        cargo_kg_sec += w * max(0, d_arr - p_dep)
-                holding_kg_sec = cargo_kg_sec
-            else:
-                holding_kg_sec = fallback_holding_kg_sec
-            holding_cost = round((holding_kg_sec / 3_600_000.0) * holding_rate)
+            holding_cost = 0
+            if detour_fixed > 0 or detour_rate > 0.0:
+                for oid, d_dist_m in delivery_dist_m.items():
+                    ord_pair = order_by_id.get(oid)
+                    if ord_pair is None:
+                        continue
+                    onboard_km = max(0.0, (d_dist_m - pickup_dist_m.get(oid, 0.0)) / 1000.0)
+                    p_node = pickup_node_idx.get(oid)
+                    d_node = delivery_node_idx.get(oid)
+                    direct_km = (
+                        float(ord_pair.direct_distance_km)
+                        if getattr(ord_pair, "direct_distance_km", None) and float(ord_pair.direct_distance_km) > 0
+                        else (
+                            float(distances[p_node][d_node]) / 1000.0
+                            if p_node is not None and d_node is not None and p_node < n_dist and d_node < len(distances[p_node])
+                            else 0.0
+                        )
+                    )
+                    holding_cost += compute_order_detour_holding_cost_vnd(
+                        onboard_km=onboard_km,
+                        direct_km=direct_km,
+                        order_value_vnd=float(getattr(ord_pair, "order_value_vnd", 0) or 0),
+                        fixed_vnd_per_km=detour_fixed,
+                        value_rate_per_km=detour_rate,
+                    )
 
             toll_cost_vnd = (
                 max(0, round(raw_toll_vnd * float(getattr(v, "toll_factor", 1.0) or 1.0)))

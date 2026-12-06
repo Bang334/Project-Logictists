@@ -1,0 +1,244 @@
+.demo-xfers {
+  overflow: hidden;
+}
+
+.demo-xfers__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--demo-line);
+}
+
+.demo-xfers__title-group {
+  display: grid;
+  gap: 4px;
+}
+
+.demo-xfers__kpis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.demo-xfers__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 18px;
+  background: #f8fbfe;
+  border-bottom: 1px solid var(--demo-line);
+}
+
+.demo-xfers__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.demo-xfers__search {
+  width: min(100%, 260px);
+}
+
+.demo-xfers__empty {
+  padding: 28px 18px;
+}
+
+.demo-xfers__empty-hint {
+  display: block;
+  margin-top: 6px;
+  color: var(--demo-muted);
+  font-size: 12px;
+}
+
+.demo-xfers__list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.demo-xfers__item {
+  display: grid;
+  grid-template-columns: minmax(190px, 240px) minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  padding: 14px 18px;
+  border-bottom: 1px solid #edf2f7;
+  transition: background-color 0.15s ease;
+}
+
+.demo-xfers__item:last-child {
+  border-bottom: 0;
+}
+
+.demo-xfers__item:hover {
+  background: #f9fcff;
+}
+
+.demo-xfers__item.is-focused {
+  background: #fffbeb;
+  box-shadow: inset 3px 0 0 #d97706;
+}
+
+.demo-xfers__order {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.demo-xfers__order-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.demo-xfers__order strong {
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.demo-xfers__order-dest {
+  font-size: 12px;
+  color: #334155;
+  overflow-wrap: anywhere;
+}
+
+.demo-xfers__order small {
+  font-size: 11px;
+  color: var(--demo-muted);
+}
+
+.demo-xfers__flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+.demo-xfers__step {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid #dce6f0;
+  background: #fff;
+  font-size: 12px;
+}
+
+.demo-xfers__step.is-hub {
+  border-color: #fcd34d;
+  background: #fffbeb;
+}
+
+.demo-xfers__step.is-outbound {
+  border-color: #bae6fd;
+  background: #f0f9ff;
+}
+
+.demo-xfers__step.is-split {
+  border-color: #ddd6fe;
+  background: #faf5ff;
+}
+
+.demo-xfers__step.is-reassigned-after {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+}
+
+.demo-xfers__step-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+
+.demo-xfers__step.is-hub .demo-xfers__step-label {
+  color: #b45309;
+}
+
+.demo-xfers__step.is-outbound .demo-xfers__step-label {
+  color: #0369a1;
+}
+
+.demo-xfers__step.is-split .demo-xfers__step-label {
+  color: #6d28d9;
+}
+
+.demo-xfers__step.is-reassigned-after .demo-xfers__step-label {
+  color: #047857;
+}
+
+.demo-xfers__step strong {
+  font-size: 12px;
+  color: #0f172a;
+  overflow-wrap: anywhere;
+}
+
+.demo-xfers__step small {
+  font-size: 11px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.demo-xfers__arrow {
+  display: flex;
+  align-items: center;
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.demo-xfers__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.demo-xfers__order-top .ant-tag {
+  margin: 0;
+}
+
+.demo-xfers__footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.demo-xfers__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 11px 18px;
+  border-top: 1px solid var(--demo-line);
+  background: #f8fbfe;
+}
+
+.demo-xfers__footer small {
+  color: var(--demo-muted);
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .demo-xfers__item {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+
+  .demo-xfers__actions {
+    flex-direction: row;
+    justify-content: flex-start;
+  }
+}

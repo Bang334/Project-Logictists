@@ -1,8 +1,7 @@
 # Hybrid ALNS benchmark
 
-- `cases/`: 12 input đã giữ lại từ phòng thử nghiệm thuật toán.
+- `cases/`: các bộ dữ liệu đầu vào giữ lại cho kiểm thử và đối chứng thuật toán.
 - `best_known_results.json`: mốc lịch sử; có thể do Hybrid ALNS hoặc thuật toán khác tạo ra.
-- `hybrid_integration_results.json`: lần chạy production Hybrid ALNS ngày 2026-10-09 trên sáu case mà Hybrid ALNS từng giữ mốc tốt nhất.
 
 Chạy từ thư mục `optimizer`:
 

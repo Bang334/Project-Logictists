@@ -11,6 +11,7 @@ vi.mock('../api/client', async (importOriginal) => {
     authApi: {
       login: vi.fn(),
       getProfile: vi.fn(),
+      refresh: vi.fn(),
       logout: vi.fn().mockResolvedValue({}),
     },
   };
@@ -81,5 +82,43 @@ describe('AuthContext branch persistence', () => {
     expect(sessionStorage.getItem('tms_branch_id')).toBe('branch-dad');
     fireEvent.click(screen.getByText('logout'));
     await waitFor(() => expect(sessionStorage.getItem('tms_branch_id')).toBeNull());
+  });
+
+  it('renews access token silently and keeps active session alive across transient timeout spikes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      sessionStorage.setItem('tms_token', 'token-initial');
+      vi.mocked(authApi.refresh)
+        .mockResolvedValueOnce({
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config: { headers: new AxiosHeaders() },
+          data: { accessToken: 'token-renewed-1', expiresAt: '2026-12-13T00:00:00.000Z', user: adminProfile },
+        })
+        .mockRejectedValueOnce(Object.assign(new Error('timeout of 25000ms exceeded'), { isAxiosError: true, code: 'ECONNABORTED' }))
+        .mockResolvedValueOnce({
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config: { headers: new AxiosHeaders() },
+          data: { accessToken: 'token-renewed-2', expiresAt: '2026-12-13T01:00:00.000Z', user: adminProfile },
+        });
+
+      render(<AuthProvider><Probe /></AuthProvider>);
+      await waitFor(() => expect(screen.getByLabelText('branch')).toHaveTextContent('ALL'));
+      expect(sessionStorage.getItem('tms_token')).toBe('token-renewed-1');
+
+      // Heartbeat 1 hits a transient CPU/network timeout during optimization — user MUST NOT be kicked out!
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(screen.getByLabelText('branch')).toHaveTextContent('ALL');
+      expect(sessionStorage.getItem('tms_token')).toBe('token-renewed-1');
+
+      // Heartbeat 2 succeeds and slides token forward cleanly
+      await vi.advanceTimersByTimeAsync(61_000);
+      await waitFor(() => expect(sessionStorage.getItem('tms_token')).toBe('token-renewed-2'));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

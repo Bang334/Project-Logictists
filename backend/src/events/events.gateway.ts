@@ -68,6 +68,10 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
           await client.leave(room);
           client.emit('scope:revoked', { code: 'PERMISSION_DENIED' });
         }
+        if (room.startsWith('location:') && !this.canUseLocation(user, room.slice(9))) {
+          await client.leave(room);
+          client.emit('scope:revoked', { code: 'PERMISSION_DENIED' });
+        }
       }
     } catch { client.disconnect(true); }
   }

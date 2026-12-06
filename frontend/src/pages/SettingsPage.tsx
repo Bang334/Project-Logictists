@@ -23,6 +23,7 @@ import {
 import { apiErrorMessage, settingsApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import {
+  deriveSearchBudgetSeconds,
   ScopedSettingsResponse,
   SettingAuditLogItem,
   SettingsGroupKey,
@@ -39,12 +40,16 @@ const TIME_HH_MM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function buildDraftFromResponse(data: ScopedSettingsResponse): SettingsDraftState {
   const isBranch = Boolean(data.branch);
+  const maxTimeSeconds = data.effective.optimization.maxTimeSeconds;
   return {
     overrides: isBranch
       ? { ...data.effective.overrides }
       : { stacking: false, optimization: false, costPenalty: false },
     stacking: { ...data.effective.stacking },
-    optimization: { ...data.effective.optimization },
+    optimization: {
+      ...data.effective.optimization,
+      defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(maxTimeSeconds),
+    },
     costPenalty: { ...data.effective.costPenalty },
   };
 }
@@ -73,12 +78,6 @@ function validateDraft(
     const [eh, em] = draft.costPenalty.workEndTime.split(':').map(Number);
     if (sh * 60 + sm >= eh * 60 + em) {
       return 'Giờ bắt đầu ca phải trước giờ kết thúc ca.';
-    }
-    if (
-      draft.costPenalty.lateDeliveryPenaltyMode === 'PERCENT_ORDER_VALUE_PER_DAY' &&
-      draft.costPenalty.lateDeliveryPenaltyValue > 100
-    ) {
-      return 'Mức phạt phần trăm mỗi ngày trễ không được vượt quá 100%.';
     }
   }
   return null;
@@ -189,6 +188,12 @@ const SettingsPage: React.FC = () => {
   const handleToggleOverride = (group: SettingsGroupKey, checked: boolean) => {
     if (!scopedData) return;
     setValidationError(null);
+    const normalizedCompanyOptimization = {
+      ...scopedData.company.optimization,
+      defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(
+        scopedData.company.optimization.maxTimeSeconds,
+      ),
+    };
     setDraft((prev) => {
       if (!prev) return prev;
       if (checked) {
@@ -199,7 +204,7 @@ const SettingsPage: React.FC = () => {
             group === 'stacking' ? { ...scopedData.company.stacking } : prev.stacking,
           optimization:
             group === 'optimization'
-              ? { ...scopedData.company.optimization }
+              ? normalizedCompanyOptimization
               : prev.optimization,
           costPenalty:
             group === 'costPenalty'
@@ -214,7 +219,7 @@ const SettingsPage: React.FC = () => {
           group === 'stacking' ? { ...scopedData.company.stacking } : prev.stacking,
         optimization:
           group === 'optimization'
-            ? { ...scopedData.company.optimization }
+            ? normalizedCompanyOptimization
             : prev.optimization,
         costPenalty:
           group === 'costPenalty'

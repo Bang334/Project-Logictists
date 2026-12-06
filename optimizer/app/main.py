@@ -4,6 +4,7 @@ import asyncio
 import math
 import sys
 import threading
+import time
 
 if sys.version_info < (3, 11):
     raise RuntimeError("Optimizer requires Python 3.11+. On Windows run start_optimizer.ps1 from the project root.")
@@ -12,7 +13,7 @@ import anyio
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import Field
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from .interprovincial import (
     DriverRestState,
@@ -45,9 +46,10 @@ from .models import (
 from .spatial_validator import SpatialValidator
 from .routing_solver import OrToolsRoutingSolver
 from .multi_start import MultiStartFleetOptimizer
+from .schedule_demo_transfers import refine_batch_candidates_with_transfers
 from .demo import router as demo_router
 from .schedule_demo import router as schedule_demo_router
-from .stacking import DemoStacks
+from .stacking import validate_stop_actions
 from .inprogress_evaluator import evaluate_inprogress_trip
 from .active_trip_suffix import ActiveSuffixRequest, ActiveSuffixResult, optimize_active_suffix
 
@@ -87,6 +89,7 @@ class ManualScheduleRequest(StrictContractModel):
     travel_sec: List[float] = Field(min_length=2)
     stops: List[ManualScheduleStop]
     latest_end_sec: float = Field(gt=0)
+    start_time_of_day_sec: Optional[int] = Field(default=None, ge=0, lt=86400)
     initial_daily_driving_sec: int = Field(default=0, ge=0)
     initial_weekly_driving_sec: int = Field(default=0, ge=0)
     driving_rest_policy: DrivingRestPolicy
@@ -102,9 +105,14 @@ def schedule_manual(request: ManualScheduleRequest):
         daily_driving_sec=request.initial_daily_driving_sec,
         total_driving_sec=request.initial_weekly_driving_sec,
     )
-    departure = 0.0
+    offset = float(request.start_time_of_day_sec or 0)
+    departure = offset
     stops = []
     policy = request.driving_rest_policy
+    if request.start_time_of_day_sec is None and policy.night_rest_window_start_sec is not None:
+        policy = policy.model_copy(
+            update={"night_rest_window_start_sec": None, "night_rest_window_end_sec": None}
+        )
     for index, travel in enumerate(request.travel_sec):
         arrival, _, _, state, error = simulate_driving_leg(
             departure, travel, state, policy, index,
@@ -114,11 +122,11 @@ def schedule_manual(request: ManualScheduleRequest):
         departure = arrival
         if 0 < index <= len(request.stops):
             stop = request.stops[index - 1]
-            service_start = max(arrival, stop.earliest_sec)
+            service_start = max(arrival, offset + stop.earliest_sec)
             departure = service_start + stop.service_sec
             apply_driver_rest_credit(state, round(service_start - arrival), stop.service_sec, policy)
-            stops.append({"arrival_sec": arrival, "departure_sec": departure})
-    if departure > request.latest_end_sec:
+            stops.append({"arrival_sec": arrival - offset, "departure_sec": departure - offset})
+    if departure > offset + request.latest_end_sec:
         raise HTTPException(422, "Khung giờ chuyến không đủ sau khi tính thời gian nghỉ bắt buộc")
     return {"stops": stops}
 
@@ -174,11 +182,7 @@ def validate_spatial(request: ValidatePlanRequest):
                 error_message=f"Hàng không tương thích với xe hoặc hàng đang chở tại điểm {stop.sequence}",
             )
         aboard.update((item.id, item) for item in incoming)
-    validator = SpatialValidator(vehicle)
-    if request.demo_stacking is None:
-        return validator.validate_plan(request.stops)
-    stacks = DemoStacks(request.demo_stacking, [request.vehicle])
-    return stacks.validate_stops(validator, request.stops)
+    return validate_stop_actions(request.demo_stacking, vehicle, request.stops)
 
 
 @app.post("/evaluate-inprogress-trip", response_model=InProgressEvaluationResponse)
@@ -222,10 +226,17 @@ async def _run_cancellable_fleet_solve(
             _ACTIVE_JOB_EVENTS[job_key] = cancel_event
 
     def _run_sync() -> FleetOptimizationBatchResponse:
-        return MultiStartFleetOptimizer(
+        started_at = time.perf_counter()
+        batch = MultiStartFleetOptimizer(
             request,
             cancel_event=cancel_event,
         ).solve(max_candidates=max_candidates)
+        return refine_batch_candidates_with_transfers(
+            request,
+            batch,
+            started_at=started_at,
+            cancel_event=cancel_event,
+        )
 
     solve_task = asyncio.create_task(anyio.to_thread.run_sync(_run_sync))
     try:

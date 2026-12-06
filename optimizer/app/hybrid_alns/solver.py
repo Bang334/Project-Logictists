@@ -678,6 +678,8 @@ class HybridALNSSolver:
 
         representatives: List[int] = []
         seen_profiles = set()
+        archetype_day_counts: Dict[Tuple[object, ...], int] = {}
+        cap_days_per_archetype = len(self.orders) >= 120 and self._has_multi_day
         for _, index in candidate_empty:
             vehicle = self.vehicles[index]
             driver = self.drivers[index]
@@ -689,18 +691,14 @@ class HybridALNSSolver:
             drv_weekly_bucket = (
                 busy_drv_weekly_sec.get((phys_d, cand_week), 0) // 14400 if phys_d in busy_phys_drv else -1
             )
-            profile = (
-                vehicle.service_day_index,
+            archetype = (
                 phys_v in busy_phys_veh,
                 phys_d in busy_phys_drv,
                 drv_ready_bucket,
                 drv_weekly_bucket,
-                vehicle.available_start_sec,
-                vehicle.available_end_sec,
-                driver.service_day_index,
+                vehicle.available_end_sec - vehicle.available_start_sec,
                 str(getattr(driver, "license_class", "C") or "C"),
                 bool(getattr(driver, "allows_overnight", False)),
-                getattr(driver, "available_end_sec", None),
                 getattr(driver, "home_location_id", None),
                 getattr(driver, "home_province_code", None),
                 bool(getattr(driver, "strict_home_location", False)),
@@ -720,11 +718,67 @@ class HybridALNSSolver:
                 driver.trip_base_pay_vnd,
                 driver.per_km_pay_vnd,
             )
+            profile = (
+                vehicle.service_day_index,
+                vehicle.available_start_sec,
+                driver.service_day_index,
+                getattr(driver, "available_end_sec", None),
+                *archetype,
+            )
             if profile in seen_profiles:
                 continue
+            if cap_days_per_archetype and archetype_day_counts.get(archetype, 0) >= 2:
+                continue
             seen_profiles.add(profile)
+            if cap_days_per_archetype:
+                archetype_day_counts[archetype] = archetype_day_counts.get(archetype, 0) + 1
             representatives.append(index)
         return representatives
+
+    def _granular_active_vehicle_indices(
+        self,
+        order_id: str,
+        routes: List[List[ScheduledStop]],
+        active_indices: List[int],
+        max_neighbors: int = 16,
+    ) -> List[int]:
+        if len(active_indices) <= max_neighbors:
+            return active_indices
+        order = self.order_by_id[order_id]
+        p_node = self.node_id_to_index.get(order.pickup_location.id)
+        d_node = self.node_id_to_index.get(order.delivery_location.id)
+        if p_node is None or d_node is None:
+            return active_indices
+        target_src = order.source_order_id or order.id
+        dist = self.distance_matrix
+        scored: List[Tuple[float, int]] = []
+        for v_idx in active_indices:
+            cur = routes[v_idx]
+            if any(
+                s.order_id in self.order_by_id
+                and (self.order_by_id[s.order_id].source_order_id or s.order_id) == target_src
+                for s in cur
+            ):
+                scored.append((-1e12, v_idx))
+                continue
+            veh = self.vehicles[v_idx]
+            dep_node = self.node_id_to_index.get(veh.depot.id)
+            stop_nodes = [
+                n for s in cur if (n := self.node_id_to_index.get(s.location_id)) is not None
+            ]
+            from_nodes = ([dep_node] if dep_node is not None else []) + stop_nodes
+            min_to_p = min((float(dist[n][p_node]) for n in from_nodes), default=0.0)
+            end_dep = getattr(veh, "end_depot", None)
+            end_node = (
+                self.node_id_to_index.get(end_dep.id)
+                if end_dep is not None
+                else (dep_node if getattr(veh, "return_to_depot", True) else None)
+            )
+            to_nodes = stop_nodes + ([end_node] if end_node is not None else [])
+            min_from_d = min((float(dist[d_node][n]) for n in to_nodes), default=0.0)
+            scored.append((min_to_p + min_from_d, v_idx))
+        scored.sort(key=lambda item: item[0])
+        return [v_idx for _, v_idx in scored[:max_neighbors]]
 
     def _insertions_for_order(
         self,
@@ -736,6 +790,10 @@ class HybridALNSSolver:
         distinct_vehicles: bool = False,
     ) -> List[_Insertion]:
         active_indices = [idx for idx, r in enumerate(routes) if r]
+        if len(self.orders) >= 120 and len(active_indices) > 16:
+            active_indices = self._granular_active_vehicle_indices(
+                order_id, routes, active_indices, max_neighbors=16
+            )
         options = self._insertions_on_vehicles(
             order_id,
             routes,
@@ -759,6 +817,19 @@ class HybridALNSSolver:
                 else limit - len(options)
             )
             empty_indices = self._representative_empty_vehicle_indices(routes)
+            if len(self.orders) >= 120 and len(empty_indices) > 14:
+                order = self.order_by_id[order_id]
+                p_node = self.node_id_to_index.get(order.pickup_location.id)
+                d_node = self.node_id_to_index.get(order.delivery_location.id)
+                if p_node is not None and d_node is not None:
+                    dist = self.distance_matrix
+                    empty_indices = sorted(
+                        empty_indices,
+                        key=lambda vi: (
+                            float(dist[self.node_id_to_index[self.vehicles[vi].depot.id]][p_node])
+                            + self.vehicles[vi].service_day_index * 25_000.0
+                        ),
+                    )[:14]
             empty_options = self._insertions_on_vehicles(
                 order_id,
                 routes,
@@ -1273,6 +1344,7 @@ class HybridALNSSolver:
         regret_k = 1 if operator == "greedy" else (2 if operator == "regret2" else 3)
         cached_options: Dict[str, List[_Insertion]] = {}
         last_changed_v: Optional[int] = None
+        extra_changed_vehicles: Tuple[int, ...] = ()
         last_span: Optional[int] = None
         cached_empty_set: Optional[Set[int]] = None
 
@@ -1284,6 +1356,7 @@ class HybridALNSSolver:
             if last_span is not None and cur_span != last_span:
                 cached_options.clear()
                 cached_empty_set = None
+                extra_changed_vehicles = ()
             last_span = cur_span
             if self._compete_with_empty_vehicles and cached_empty_set is None:
                 cached_empty_set = set(self._representative_empty_vehicle_indices(routes))
@@ -1291,6 +1364,12 @@ class HybridALNSSolver:
             use_distinct = len(self.orders) <= 150
             choices = []
             impossible = []
+            delta_vehicles = (
+                [last_changed_v, *extra_changed_vehicles]
+                if last_changed_v is not None
+                else []
+            )
+            delta_vehicle_set = set(delta_vehicles)
             for order_id in pending:
                 options: Optional[List[_Insertion]] = None
                 if (
@@ -1302,7 +1381,7 @@ class HybridALNSSolver:
                     if (
                         prev_opts is not None
                         and len(prev_opts) >= regret_k
-                        and not any(opt.vehicle_index == last_changed_v for opt in prev_opts)
+                        and not any(opt.vehicle_index in delta_vehicle_set for opt in prev_opts)
                         and all(
                             bool(routes[opt.vehicle_index])
                             or (cached_empty_set is not None and opt.vehicle_index in cached_empty_set)
@@ -1312,9 +1391,9 @@ class HybridALNSSolver:
                         new_opts = self._insertions_on_vehicles(
                             order_id,
                             routes,
-                            [last_changed_v],
+                            delta_vehicles,
                             deadline,
-                            1 if use_distinct else regret_k,
+                            len(delta_vehicles) if use_distinct else regret_k,
                             min_full_best_delta=prev_opts[0].delta_cost,
                             distinct_vehicles=use_distinct,
                         )
@@ -1328,10 +1407,23 @@ class HybridALNSSolver:
                         ):
                             options = None
                         else:
-                            options = sorted(
+                            merged = sorted(
                                 [*prev_opts, *new_opts],
                                 key=lambda option: (option.delta_cost, option.evaluation.distance_km),
-                            )[:regret_k]
+                            )
+                            if use_distinct:
+                                seen_m: Set[int] = set()
+                                dedup_m: List[_Insertion] = []
+                                for m_opt in merged:
+                                    if m_opt.vehicle_index in seen_m:
+                                        continue
+                                    seen_m.add(m_opt.vehicle_index)
+                                    dedup_m.append(m_opt)
+                                    if len(dedup_m) >= regret_k:
+                                        break
+                                options = dedup_m
+                            else:
+                                options = merged[:regret_k]
                 if options is None:
                     options = self._insertions_for_order(
                         order_id, routes, deadline, regret_k, distinct_vehicles=use_distinct
@@ -1364,10 +1456,54 @@ class HybridALNSSolver:
             routes[chosen.vehicle_index] = chosen.stops
             last_changed_v = chosen.vehicle_index
             if was_empty_choice and self._compete_with_empty_vehicles:
-                cached_options.clear()
-                cached_empty_set = None
+                if len(self.orders) >= 80:
+                    new_empty_set = set(self._representative_empty_vehicle_indices(routes))
+                    extra_changed_vehicles = tuple(
+                        vi for vi in new_empty_set if cached_empty_set is None or vi not in cached_empty_set
+                    )
+                    cached_empty_set = new_empty_set
+                    chosen_v = self.vehicles[chosen.vehicle_index]
+                    chosen_d = self.drivers[chosen.vehicle_index]
+                    c_phys_v = chosen_v.source_vehicle_id or chosen_v.id
+                    c_phys_d = chosen_d.source_driver_id or chosen_d.id
+                    cached_options.pop(chosen_id, None)
+                    for oid in list(cached_options.keys()):
+                        kept = [
+                            opt
+                            for opt in cached_options[oid]
+                            if opt.vehicle_index != chosen.vehicle_index
+                            and (self.vehicles[opt.vehicle_index].source_vehicle_id or self.vehicles[opt.vehicle_index].id) != c_phys_v
+                            and (self.drivers[opt.vehicle_index].source_driver_id or self.drivers[opt.vehicle_index].id) != c_phys_d
+                            and (bool(routes[opt.vehicle_index]) or opt.vehicle_index in new_empty_set)
+                        ]
+                        if len(kept) >= regret_k:
+                            cached_options[oid] = kept
+                        else:
+                            cached_options.pop(oid, None)
+                else:
+                    cached_options.clear()
+                    cached_empty_set = None
+                    extra_changed_vehicles = ()
             else:
+                extra_changed_vehicles = ()
                 cached_options.pop(chosen_id, None)
+                if self._has_multi_day and cached_options:
+                    chosen_v = self.vehicles[chosen.vehicle_index]
+                    chosen_d = self.drivers[chosen.vehicle_index]
+                    c_phys_v = chosen_v.source_vehicle_id or chosen_v.id
+                    c_phys_d = chosen_d.source_driver_id or chosen_d.id
+                    for oid in list(cached_options.keys()):
+                        kept = [
+                            opt
+                            for opt in cached_options[oid]
+                            if opt.vehicle_index != chosen.vehicle_index
+                            and (self.vehicles[opt.vehicle_index].source_vehicle_id or self.vehicles[opt.vehicle_index].id) != c_phys_v
+                            and (self.drivers[opt.vehicle_index].source_driver_id or self.drivers[opt.vehicle_index].id) != c_phys_d
+                        ]
+                        if len(kept) >= regret_k:
+                            cached_options[oid] = kept
+                        else:
+                            cached_options.pop(oid, None)
             pending.remove(chosen_id)
 
         unassigned.extend(pending)
@@ -1401,6 +1537,54 @@ class HybridALNSSolver:
     def _destroy_worst(
         self, routes: List[List[ScheduledStop]], remove_count: int
     ) -> Tuple[List[List[ScheduledStop]], List[str]]:
+        if len(self.orders) >= 60:
+            dist = self.distance_matrix
+            savings = []
+            for vehicle_index, route in enumerate(routes):
+                if not route:
+                    continue
+                veh = self.vehicles[vehicle_index]
+                drv = self.drivers[vehicle_index]
+                dep_idx = self.node_id_to_index.get(veh.depot.id)
+                end_dep = getattr(veh, "end_depot", None)
+                end_idx = (
+                    self.node_id_to_index.get(end_dep.id)
+                    if end_dep is not None
+                    else (dep_idx if getattr(veh, "return_to_depot", True) else None)
+                )
+                if dep_idx is None:
+                    continue
+                stop_nodes = [self.node_id_to_index.get(s.location_id, dep_idx) for s in route]
+                full_chain = [dep_idx, *stop_nodes, *([end_idx] if end_idx is not None else [])]
+                full_m = sum(float(dist[a][b]) for a, b in zip(full_chain, full_chain[1:]))
+                per_km_vnd = (
+                    (veh.fuel_consumption_liters_per_100_km / 100.0) * self.policy.fuel_price_per_liter_vnd
+                    + drv.per_km_pay_vnd
+                )
+                order_ids = list(
+                    dict.fromkeys(
+                        stop.order_id for stop in route if stop.stop_type == "PICKUP" and stop.order_id
+                    )
+                )
+                singleton_fixed = (
+                    veh.fixed_operating_cost_vnd + drv.trip_base_pay_vnd
+                    if len(order_ids) == 1
+                    else 0
+                )
+                for order_id in order_ids:
+                    rem_nodes = [
+                        stop_nodes[i] for i, s in enumerate(route) if s.order_id != order_id
+                    ]
+                    if not rem_nodes:
+                        saved_m = full_m
+                    else:
+                        red_chain = [dep_idx, *rem_nodes, *([end_idx] if end_idx is not None else [])]
+                        saved_m = full_m - sum(float(dist[a][b]) for a, b in zip(red_chain, red_chain[1:]))
+                    savings.append(((saved_m / 1000.0) * per_km_vnd + singleton_fixed, order_id))
+            savings.sort(reverse=True)
+            removed = [order_id for _, order_id in savings[:remove_count]]
+            return self._remove_orders(routes, set(removed)), removed
+
         savings = []
         for vehicle_index, route in enumerate(routes):
             current_cost = self._route_cost(vehicle_index, route)
@@ -3796,7 +3980,7 @@ class HybridALNSSolver:
                     len(self.orders) >= 80
                     and len(self.initial_solution.routes) >= 2
                     and len(self.initial_solution.unassigned_orders)
-                    <= max(15, len(self.orders) // 10)
+                    <= max(15, len(self.orders) // (4 if len(self.orders) >= 120 else 10))
                 )
             )
         )
@@ -4667,10 +4851,12 @@ class HybridALNSSolver:
             if best_nonempty <= 1:
                 max_rem = min(max(3, assigned_count // 3), max(1, int(assigned_count * 0.25)))
             elif stagnant_iters >= 12:
-                upper_rem = max(10, int(assigned_count * 0.22)) if self.time_limit_sec >= 20.0 else 10
+                raw_upper = max(10, int(assigned_count * 0.22)) if self.time_limit_sec >= 20.0 else 10
+                upper_rem = min(36, raw_upper) if len(self.orders) >= 120 else raw_upper
                 max_rem = min(upper_rem, max(3, int(assigned_count * 0.45)))
             else:
-                base_upper = max(6, int(assigned_count * 0.12)) if self.time_limit_sec >= 20.0 else 6
+                raw_base = max(6, int(assigned_count * 0.12)) if self.time_limit_sec >= 20.0 else 6
+                base_upper = min(24, raw_base) if len(self.orders) >= 120 else raw_base
                 max_rem = min(base_upper, max(2, int(assigned_count * 0.35)))
             remove_count = self.rng.randint(1, max(1, max_rem))
             if (

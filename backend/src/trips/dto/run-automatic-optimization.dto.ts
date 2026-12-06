@@ -2,13 +2,13 @@ import {
   IsBoolean,
   IsEnum,
   IsISO8601,
+  IsIn,
   IsInt,
   IsOptional,
   IsUUID,
   Max,
   Min,
 } from 'class-validator';
-import { TransportMode } from '@prisma/client';
 
 export enum AutomaticDispatchScheduleMode {
   CURRENT_TIME = 'CURRENT_TIME',
@@ -16,15 +16,9 @@ export enum AutomaticDispatchScheduleMode {
 }
 
 export class RunAutomaticOptimizationDto {
-  @IsOptional() @IsEnum(TransportMode) transportMode?: TransportMode;
   @IsOptional()
-  @IsUUID()
-  deliveryBatchId?: string;
-
-  @IsOptional()
-  @IsBoolean()
-  replanWithFleet?: boolean;
-
+  @IsIn(['HUB_TO_HUB'])
+  transportMode?: 'HUB_TO_HUB';
   @IsUUID()
   idempotencyKey!: string;
 

@@ -186,13 +186,7 @@ def calculate_route_cost(
                     value_rate_per_km=detour_rate,
                 )
 
-    cargo_ton_hours = cargo_time_kg_sec / (1000.0 * 3600.0)
-    cargo_holding_cost = (
-        round(
-            cargo_ton_hours * policy.cargo_holding_cost_vnd_per_ton_hour
-        )
-        + detour_holding_cost
-    )
+    cargo_holding_cost = detour_holding_cost
 
     late_penalty = 0
     for stop in stops:

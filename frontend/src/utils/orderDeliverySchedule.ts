@@ -26,7 +26,8 @@ export function getTransferStop(
   handoffsByAllocation: ReadonlyMap<string, TransferStop>,
 ): TransferStop | undefined {
   const event = stop.allocation_id ? handoffsByAllocation.get(stop.allocation_id) : undefined;
-  if (!event || event.handoff.warehouse_id !== stop.location_id || event.handoff.order_id !== stop.order_id) return;
+  const stopWarehouseId = stop.hub_location_id ?? stop.location_id;
+  if (!event || event.handoff.warehouse_id !== stopWarehouseId || event.handoff.order_id !== stop.order_id) return;
   const expectedType = event.action === 'TRANSFER_OUT' ? 'DELIVERY' : 'PICKUP';
   return stop.stop_type === expectedType ? event : undefined;
 }

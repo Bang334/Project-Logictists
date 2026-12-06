@@ -1,15 +1,27 @@
 {
   "demo_3d_danang_complex": {
-    "name": "Đà Nẵng 3D · 1 xe 16 kiện (>87% thể tích · 60% sàn × 10% cao)",
+    "name": "Đà Nẵng 3D tải cao · 93% khối lượng & 87% thể tích",
     "category": "SCENARIO",
     "category_name": "Xếp chồng 3D & Đường bộ thực tế",
-    "description": "1 xe (600 × 240 × 200 cm, 10 tấn), 1 tài xế, 8 đơn hàng / 16 kiện đa dạng tại 17 điểm thực tế Đà Nẵng (Mapbox). Tổng thể tích 25.075 m³ (87.1% thùng xe), gồm tấm sàn đế chiếm 60% sàn × 10% cao làm nền xếp chồng 2–3 tầng, kiện dài 3.5m/2.4m/2.2m, kiện ngắn 0.9m–1.4m, kiện cao 1.65m và kiện bắt buộc xoay 90°."
+    "description": "1 xe 10 tấn (600 × 240 × 200 cm = 28,8 m³), 1 tài xế, 8 đơn / 16 kiện không khung giờ hẹn trên trục Liên Chiểu – Hòa Cầm – Hội An – Tam Kỳ – Chu Lai. Chở đồng thời 9.295 kg (93,0% tải) và 25,075 m³ (87,1% thể tích): tấm sàn đế 60% sàn × 10% cao đỡ tầng 2–3, kiện xoay 90° và dỡ LIFO cửa sau không chắn lối."
+  },
+  "demo_fleet_reuse_and_split": {
+    "name": "Đa cỡ xe · Tái sử dụng sàn & Tách đơn quá tải",
+    "category": "SCENARIO",
+    "category_name": "Ghép tuyến & Đội xe hỗn hợp",
+    "description": "3 xe hỗn hợp (2,5T hạng B2 · 5T hạng C · 8T hạng C), 7 đơn / 15 kiện không khung giờ hẹn tại Đà Nẵng – Quảng Nam. Tự động tách lô cuộn thép 10,2 tấn qua xe 8T + 5T, dỡ hàng tại KCN Hòa Cầm rồi tái sử dụng sàn nhận tiếp đơn đi Tam Kỳ – Chu Lai mà không chắn kiện đi xuyên suốt."
+  },
+  "demo_interprovincial_north_central": {
+    "name": "Liên tỉnh Bắc–Trung đa kho · Nghỉ lái & Trạm BOT",
+    "category": "REAL_DATA",
+    "category_name": "Liên tỉnh đa kho & Luật nghỉ tài xế",
+    "description": "2 xe đường dài (Container 15T hạng CE Hà Nội -> Vinh -> Đà Nẵng kết thúc tại Hub Hòa Cầm; xe 10T hạng C tuyến mở Hải Phòng -> Hà Nội), 6 đơn / 9 kiện giữa các kho không khung giờ hẹn, tự động chèn nghỉ lái bắt buộc 4h/15p – 8h/ngày và tính phí cầu đường liên tỉnh."
   },
   "transfer_workshop_60": {
     "file": "../cases/transfer_workshop_60.json",
-    "name": "Trung chuyển nhiều ngày",
-    "category": "SCENARIO",
+    "name": "Trung chuyển 2 chặng qua kho Hub",
+    "category": "REAL_DATA",
     "category_name": "So sánh giao thẳng và đổi xe qua kho",
-    "description": "60 đơn, 90 kiện, 12 xe và 6 kho trong hai ngày. Đơn và xe mô phỏng đặt tại các khu công nghiệp và đầu mối có thật ở miền Bắc Việt Nam. Quãng đường và thời gian lấy từ mạng đường Valhalla."
+    "description": "60 đơn, 90 kiện, 12 xe và 6 kho Hub miền Bắc Việt Nam không khung giờ hẹn (ma trận đường bộ Valhalla). Đối chiếu chi phí giao thẳng với phương án trung chuyển 2 chặng bàn giao kiện qua kho trung gian."
   }
 }

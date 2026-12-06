@@ -1,5 +1,4 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { assertNoDeliveryOrderHold } from '../trips/delivery-planning.rules';
 import { OrderStatus, PackageStatus, Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { Principal, branchFilter, requireBranch, hasPermission } from '../auth/access';
@@ -111,7 +110,6 @@ export class OrdersService {
   private async lockedOrder(tx: Prisma.TransactionClient, id: string, user: Principal, version: number) {
     // Same order row protects edits from manual and automatic assignment transactions.
     await tx.$queryRaw`SELECT id FROM orders WHERE id = ${id} FOR UPDATE`;
-    await assertNoDeliveryOrderHold(tx, [id]);
     const order = await tx.order.findFirst({ where: { id, orderType: 'B2B_TRANSPORT', branchId: branchFilter(user, 'orders.write') }, include: orderInclude });
     if (!order) throw new NotFoundException('Đơn không tồn tại hoặc ngoài phạm vi');
     if (order.version !== version) throw new ConflictException({ code: 'ORDER_VERSION_CONFLICT', message: 'Đơn đã thay đổi. Tải lại để đối chiếu trước khi lưu' });

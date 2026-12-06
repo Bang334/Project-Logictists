@@ -173,7 +173,6 @@ def _policy(
     return CostPolicy(
         fuel_price_per_liter_vnd=24_000,
         monthly_working_minutes=10_560,
-        cargo_holding_cost_vnd_per_ton_hour=0,
         unassigned_order_penalty_vnd=1_000_000_000,
         driving_rest_policy=rest_policy,
         weight_balance_penalty_vnd_per_percent=weight_balance_penalty_vnd_per_percent,

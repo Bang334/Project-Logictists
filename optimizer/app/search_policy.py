@@ -13,6 +13,13 @@ from .models import FleetOptimizationRequest
 
 
 MAX_SEARCH_BUDGET_SECONDS = 3600
+DERIVED_SEARCH_BUDGET_RATIO = 0.63
+
+
+def derive_search_seconds_from_ceiling(max_time_seconds: int) -> int:
+    """Derive primary search budget (~63%) from ceiling, reserving ~37% for CP-SAT, Polish & Transfer."""
+    caller_cap = max(1, min(int(max_time_seconds), MAX_SEARCH_BUDGET_SECONDS))
+    return max(1, min(caller_cap, round(caller_cap * DERIVED_SEARCH_BUDGET_RATIO)))
 
 
 @dataclass(frozen=True)
@@ -81,21 +88,20 @@ def calculate_search_policy(
     else:
         if is_tiny:
             desired_budget = 3
+            effective_cap = caller_cap
         elif is_small_fast:
             # Small moderate-cargo batches run in-process without ProcessPool overhead.
             desired_budget = min(
                 7,
                 max(4, math.ceil(2.5 + safe_order_count * 0.45 + safe_item_count * 0.06)),
             )
+            effective_cap = caller_cap if caller_cap < 12 else derive_search_seconds_from_ceiling(caller_cap)
         else:
             # Package-heavy and multi-resource jobs need disproportionately more
             # local-search time than tiny routing graphs. Scale the shared score
-            # while retaining the caller-provided and global time caps.
+            # while reserving ~37% ceiling headroom for Cross-Seed CP-SAT, Polish & Direct benchmark.
             desired_budget = math.ceil(5 + complexity_score * 1.30)
-        # Leave headroom inside large caps (>= 150s) for cross-seed partitioning and Direct benchmark.
-        effective_cap = caller_cap
-        if safe_order_count >= 50 and caller_cap >= 150:
-            effective_cap = max(int(caller_cap * 0.65), caller_cap - 55)
+            effective_cap = derive_search_seconds_from_ceiling(caller_cap)
         time_budget_seconds = min(effective_cap, max(1, desired_budget))
     if time_budget_seconds <= 3:
         strategy_count = 2

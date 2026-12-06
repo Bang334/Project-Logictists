@@ -210,8 +210,6 @@ def resolve_order_grace_end_sec(
 def late_delivery_daily_penalty(order: DeliveryPenaltyOrder, policy: DeliveryPenaltyPolicy) -> float:
     if policy.late_delivery_penalty_mode == "FIXED_PER_DAY":
         return policy.late_delivery_penalty_value
-    if policy.late_delivery_penalty_mode == "PERCENT_ORDER_VALUE_PER_DAY":
-        return order.order_value_vnd * policy.late_delivery_penalty_value / 100
     return 0
 
 
@@ -341,9 +339,10 @@ def calculate_route_economic_metrics(
     start_node_index: Optional[int] = None,
     return_to_depot: bool = True,
     end_node_index: Optional[int] = None,
+    node_lookup: Optional[Tuple[Dict[str, int], Dict[str, int], int]] = None,
 ) -> Tuple[int, int, int, float, float]:
     """Calculate the same traceable leg costs for every candidate method."""
-    node_index_by_id, pickup_index_by_order, vehicle_index = _resolve_node_lookup_context(
+    node_index_by_id, pickup_index_by_order, vehicle_index = node_lookup or _resolve_node_lookup_context(
         request, nodes, vehicle
     )
     distances = materialize_road_matrix(request.distance_matrix_meters)
@@ -476,13 +475,7 @@ def calculate_route_economic_metrics(
     base_fuel_cost = round(base_fuel_liters * fuel_price)
     load_fuel_surcharge = round(load_fuel_surcharge_liters * fuel_price)
     cargo_time_ton_hours = cargo_time_kg_seconds / (1000 * 3600)
-    cargo_holding_cost = (
-        round(
-            cargo_time_ton_hours
-            * request.policy.cargo_holding_cost_vnd_per_ton_hour
-        )
-        + detour_holding_cost
-    )
+    cargo_holding_cost = detour_holding_cost
     return (
         base_fuel_cost,
         load_fuel_surcharge,
@@ -508,10 +501,12 @@ def build_route_cost_breakdown(
     rest_breaks: Sequence = (),
     step_balances: Sequence = (),
     weight_balance_penalty_vnd: Optional[int] = None,
+    node_lookup: Optional[Tuple[Dict[str, int], Dict[str, int], int]] = None,
 ) -> RouteCostBreakdown:
-    node_index_by_id, pickup_index_by_order, vehicle_index = _resolve_node_lookup_context(
+    node_lookup = node_lookup or _resolve_node_lookup_context(
         request, nodes, vehicle
     )
+    node_index_by_id, pickup_index_by_order, vehicle_index = node_lookup
     if not return_to_depot:
         resolved_end_node: Optional[int] = None
     elif end_node_index is not None:
@@ -531,6 +526,7 @@ def build_route_cost_breakdown(
         start_node_index=start_node_index,
         return_to_depot=return_to_depot,
         end_node_index=resolved_end_node,
+        node_lookup=node_lookup,
     )
     _, fixed_salary_allocation, trip_pay = calculate_driver_cost(
         request, driver, duration_minutes, distance_km

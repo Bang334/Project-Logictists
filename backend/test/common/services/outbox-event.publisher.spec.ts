@@ -23,12 +23,6 @@ describe('OutboxEventPublisher', () => {
     expect(gateway.emitTripUpdate).toHaveBeenCalledWith({ id: 'trip' });
   });
 
-  it('phát thông báo hẹn nhận hàng theo customer scope, chỉ có metadata', async () => {
-    await publisher.publish({ ...baseEvent, aggregateType: 'DeliveryAppointment', aggregateId: 'appointment-1', eventType: 'DELIVERY_APPOINTMENT_UPDATED', payload: { customerId: 'customer-1', appointmentId: 'appointment-1' } });
-    expect(gateway.emitDeliveryAppointment).toHaveBeenCalledWith('customer-1', 'appointment-1', 1);
-    expect(gateway.emitToLocations).not.toHaveBeenCalled();
-  });
-
   it.each(['driver.assignment.accepted', 'driver.assignment.rejected'])('delivers %s without leaking manifest/rejection reason', async eventType => {
     await publisher.publish({ ...baseEvent, aggregateType: 'DriverAssignment', aggregateId: 'assignment-1', eventType, payload: { tripId: 'trip-1', assignmentId: 'assignment-1', version: 2 } });
     expect(gateway.emitTripUpdate).toHaveBeenCalledWith({ id: 'trip-1' });

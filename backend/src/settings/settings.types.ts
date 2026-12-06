@@ -15,24 +15,21 @@ export interface OptimizationSettings {
   maxTimeSeconds: number;
   hybridSeedCount: number;
   earlyStopPatience: number;
-  dispatchPreparationMinutes: number;
   unassignedOrderPenaltyVnd: number;
   maxRoutesPerDay: number | null;
+  demoAllowOverride: boolean;
+  dispatchPreparationMinutes: number;
   enforceWeightBalance: boolean;
-  weightBalancePenaltyVndPerPercent: number;
   maxLateralImbalancePercent: number | null;
   maxLongitudinalImbalancePercent: number | null;
-  demoAllowOverride: boolean;
 }
 
 export interface CostPenaltySettings {
   fuelPricePerLiter: number;
   monthlyWorkingMinutes: number;
-  cargoHoldingCostVndPerTonHour: number;
   workStartTime: string;
   workEndTime: string;
   deliveryGraceDays: number;
-  lateDeliveryPenaltyMode: LateDeliveryPenaltyMode;
   lateDeliveryPenaltyValue: number;
 }
 
@@ -93,6 +90,27 @@ export interface ResolvedStackingPolicy {
   max_top_load_percent: number;
 }
 
+export const MAX_OPTIMIZATION_CEILING_SECONDS = 3600;
+export const DERIVED_SEARCH_BUDGET_RATIO = 0.63;
+export const DEFAULT_UNASSIGNED_ORDER_PENALTY_VND = 1_000_000_000;
+export const DEFAULT_CARGO_DETOUR_FIXED_VND_PER_KM = 500;
+export const DEFAULT_CARGO_DETOUR_VALUE_RATE_PER_KM = 0.00001;
+
+export function resolveLatePenaltyModeFromVnd(value: number): LateDeliveryPenaltyMode {
+  return value > 0 ? LateDeliveryPenaltyMode.FIXED_PER_DAY : LateDeliveryPenaltyMode.NONE;
+}
+
+export function deriveSearchBudgetSeconds(maxTimeSeconds: number): number {
+  const callerCap = Math.max(
+    1,
+    Math.min(Math.trunc(maxTimeSeconds), MAX_OPTIMIZATION_CEILING_SECONDS),
+  );
+  return Math.max(
+    1,
+    Math.min(callerCap, Math.round(callerCap * DERIVED_SEARCH_BUDGET_RATIO)),
+  );
+}
+
 export const COMPANY_SETTING_DEFAULTS: {
   stacking: StackingSettings;
   optimization: OptimizationSettings;
@@ -106,27 +124,24 @@ export const COMPANY_SETTING_DEFAULTS: {
     maxTopLoadPercent: 30,
   },
   optimization: {
-    defaultSearchBudgetSeconds: 0,
+    defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(600),
     maxTimeSeconds: 600,
     hybridSeedCount: 0,
     earlyStopPatience: 0,
-    dispatchPreparationMinutes: 20,
     unassignedOrderPenaltyVnd: 1_000_000_000,
     maxRoutesPerDay: null,
+    demoAllowOverride: true,
+    dispatchPreparationMinutes: 20,
     enforceWeightBalance: false,
-    weightBalancePenaltyVndPerPercent: 0,
     maxLateralImbalancePercent: null,
     maxLongitudinalImbalancePercent: null,
-    demoAllowOverride: true,
   },
   costPenalty: {
     fuelPricePerLiter: 23_500,
     monthlyWorkingMinutes: 10_560,
-    cargoHoldingCostVndPerTonHour: 0,
     workStartTime: '08:00',
     workEndTime: '17:00',
     deliveryGraceDays: 3,
-    lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.NONE,
     lateDeliveryPenaltyValue: 0,
   },
 };

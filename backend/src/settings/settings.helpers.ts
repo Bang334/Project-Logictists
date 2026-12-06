@@ -3,9 +3,11 @@ import { LateDeliveryPenaltyMode, Prisma, ScopeType, StackingOwnerMode, SystemSe
 import {
   COMPANY_SETTING_DEFAULTS,
   CostPenaltySettings,
+  deriveSearchBudgetSeconds,
   EffectiveSettings,
   OptimizationSettings,
   ResolvedStackingPolicy,
+  resolveLatePenaltyModeFromVnd,
   ScopedSettingsResponse,
   SettingSource,
   StackingSettings,
@@ -20,6 +22,20 @@ function toFiniteNumber(value: unknown, fallback: number): number {
   if (value === null || value === undefined) return fallback;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+export function extractFixedLatePenaltyVnd(
+  mode: LateDeliveryPenaltyMode | null | undefined,
+  value: unknown,
+  fallback: number,
+): number {
+  if (mode === LateDeliveryPenaltyMode.NONE || mode === LateDeliveryPenaltyMode.PERCENT_ORDER_VALUE_PER_DAY) {
+    return 0;
+  }
+  if (mode === LateDeliveryPenaltyMode.FIXED_PER_DAY) {
+    return Math.max(0, Math.round(toFiniteNumber(value, fallback)));
+  }
+  return fallback;
 }
 
 export function extractCompanySettingValues(companyRow: SystemSetting | null): {
@@ -40,6 +56,9 @@ export function extractCompanySettingValues(companyRow: SystemSetting | null): {
     };
   }
 
+  const companyMaxTimeSeconds =
+    companyRow.maxOptimizationTimeSeconds ?? defaults.optimization.maxTimeSeconds;
+
   return {
     version: companyRow.version,
     updatedAt: companyRow.updatedAt ? companyRow.updatedAt.toISOString() : null,
@@ -52,38 +71,31 @@ export function extractCompanySettingValues(companyRow: SystemSetting | null): {
         companyRow.stackingMaxTopLoadPercent ?? defaults.stacking.maxTopLoadPercent,
     },
     optimization: {
-      defaultSearchBudgetSeconds:
-        companyRow.defaultSearchBudgetSeconds ?? defaults.optimization.defaultSearchBudgetSeconds,
-      maxTimeSeconds: companyRow.maxOptimizationTimeSeconds ?? defaults.optimization.maxTimeSeconds,
+      defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(companyMaxTimeSeconds),
+      maxTimeSeconds: companyMaxTimeSeconds,
       hybridSeedCount: companyRow.hybridSeedCount ?? defaults.optimization.hybridSeedCount,
       earlyStopPatience: companyRow.earlyStopPatience ?? defaults.optimization.earlyStopPatience,
-      dispatchPreparationMinutes:
-        companyRow.dispatchPreparationMinutes ?? defaults.optimization.dispatchPreparationMinutes,
       unassignedOrderPenaltyVnd: toFiniteNumber(
         companyRow.unassignedOrderPenaltyVnd,
         defaults.optimization.unassignedOrderPenaltyVnd,
       ),
       maxRoutesPerDay: companyRow.maxRoutesPerDay ?? defaults.optimization.maxRoutesPerDay,
+      demoAllowOverride: companyRow.demoAllowOverride ?? defaults.optimization.demoAllowOverride,
+      dispatchPreparationMinutes:
+        companyRow.dispatchPreparationMinutes ?? defaults.optimization.dispatchPreparationMinutes,
       enforceWeightBalance: companyRow.enforceWeightBalance ?? defaults.optimization.enforceWeightBalance,
-      weightBalancePenaltyVndPerPercent: companyRow.weightBalancePenaltyVndPerPercent ?? defaults.optimization.weightBalancePenaltyVndPerPercent,
       maxLateralImbalancePercent: companyRow.maxLateralImbalancePercent ?? defaults.optimization.maxLateralImbalancePercent,
       maxLongitudinalImbalancePercent: companyRow.maxLongitudinalImbalancePercent ?? defaults.optimization.maxLongitudinalImbalancePercent,
-      demoAllowOverride: companyRow.demoAllowOverride ?? defaults.optimization.demoAllowOverride,
     },
     costPenalty: {
       fuelPricePerLiter: toFiniteNumber(companyRow.fuelPricePerLiter, defaults.costPenalty.fuelPricePerLiter),
       monthlyWorkingMinutes:
         companyRow.monthlyWorkingMinutes ?? defaults.costPenalty.monthlyWorkingMinutes,
-      cargoHoldingCostVndPerTonHour: toFiniteNumber(
-        companyRow.cargoHoldingCostVndPerTonHour,
-        defaults.costPenalty.cargoHoldingCostVndPerTonHour,
-      ),
       workStartTime: companyRow.workStartTime ?? defaults.costPenalty.workStartTime,
       workEndTime: companyRow.workEndTime ?? defaults.costPenalty.workEndTime,
       deliveryGraceDays: companyRow.deliveryGraceDays ?? defaults.costPenalty.deliveryGraceDays,
-      lateDeliveryPenaltyMode:
-        companyRow.lateDeliveryPenaltyMode ?? defaults.costPenalty.lateDeliveryPenaltyMode,
-      lateDeliveryPenaltyValue: toFiniteNumber(
+      lateDeliveryPenaltyValue: extractFixedLatePenaltyVnd(
+        companyRow.lateDeliveryPenaltyMode,
         companyRow.lateDeliveryPenaltyValue,
         defaults.costPenalty.lateDeliveryPenaltyValue,
       ),
@@ -140,28 +152,27 @@ export function buildBranchScopedResponse(
       }
     : { ...company.stacking };
 
+  const branchMaxTimeSeconds =
+    branchRow?.maxOptimizationTimeSeconds ?? company.optimization.maxTimeSeconds;
   const effectiveOptimization: OptimizationSettings = overrideOptimization && branchRow
     ? {
-        defaultSearchBudgetSeconds:
-          branchRow.defaultSearchBudgetSeconds ?? company.optimization.defaultSearchBudgetSeconds,
-        maxTimeSeconds: branchRow.maxOptimizationTimeSeconds ?? company.optimization.maxTimeSeconds,
+        defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(branchMaxTimeSeconds),
+        maxTimeSeconds: branchMaxTimeSeconds,
         hybridSeedCount: branchRow.hybridSeedCount ?? company.optimization.hybridSeedCount,
-        earlyStopPatience: branchRow.earlyStopPatience ?? company.optimization.earlyStopPatience,
-        dispatchPreparationMinutes:
-          branchRow.dispatchPreparationMinutes ?? company.optimization.dispatchPreparationMinutes,
-        unassignedOrderPenaltyVnd: toFiniteNumber(
+      earlyStopPatience: branchRow.earlyStopPatience ?? company.optimization.earlyStopPatience,
+      unassignedOrderPenaltyVnd: toFiniteNumber(
           branchRow.unassignedOrderPenaltyVnd,
           company.optimization.unassignedOrderPenaltyVnd,
         ),
-        // Preserve explicit null (unlimited routes/day) when branch overrides optimization.
-        maxRoutesPerDay: branchRow.maxRoutesPerDay ?? null,
+      maxRoutesPerDay: branchRow.maxRoutesPerDay ?? null,
+      demoAllowOverride: branchRow.demoAllowOverride ?? company.optimization.demoAllowOverride,
+        dispatchPreparationMinutes:
+          branchRow.dispatchPreparationMinutes ?? company.optimization.dispatchPreparationMinutes,
         enforceWeightBalance: branchRow.enforceWeightBalance ?? company.optimization.enforceWeightBalance,
-        weightBalancePenaltyVndPerPercent: branchRow.weightBalancePenaltyVndPerPercent ?? company.optimization.weightBalancePenaltyVndPerPercent,
         maxLateralImbalancePercent: branchRow.enforceWeightBalance == null
           ? company.optimization.maxLateralImbalancePercent : branchRow.maxLateralImbalancePercent ?? null,
         maxLongitudinalImbalancePercent: branchRow.enforceWeightBalance == null
           ? company.optimization.maxLongitudinalImbalancePercent : branchRow.maxLongitudinalImbalancePercent ?? null,
-        demoAllowOverride: branchRow.demoAllowOverride ?? company.optimization.demoAllowOverride,
       }
     : { ...company.optimization };
 
@@ -173,19 +184,17 @@ export function buildBranchScopedResponse(
         ),
         monthlyWorkingMinutes:
           branchRow.monthlyWorkingMinutes ?? company.costPenalty.monthlyWorkingMinutes,
-        cargoHoldingCostVndPerTonHour: toFiniteNumber(
-          branchRow.cargoHoldingCostVndPerTonHour,
-          company.costPenalty.cargoHoldingCostVndPerTonHour,
-        ),
         workStartTime: branchRow.workStartTime ?? company.costPenalty.workStartTime,
         workEndTime: branchRow.workEndTime ?? company.costPenalty.workEndTime,
         deliveryGraceDays: branchRow.deliveryGraceDays ?? company.costPenalty.deliveryGraceDays,
-        lateDeliveryPenaltyMode:
-          branchRow.lateDeliveryPenaltyMode ?? company.costPenalty.lateDeliveryPenaltyMode,
-        lateDeliveryPenaltyValue: toFiniteNumber(
-          branchRow.lateDeliveryPenaltyValue,
-          company.costPenalty.lateDeliveryPenaltyValue,
-        ),
+        lateDeliveryPenaltyValue:
+          branchRow.lateDeliveryPenaltyMode === null && branchRow.lateDeliveryPenaltyValue === null
+            ? company.costPenalty.lateDeliveryPenaltyValue
+            : extractFixedLatePenaltyVnd(
+                branchRow.lateDeliveryPenaltyMode ?? LateDeliveryPenaltyMode.FIXED_PER_DAY,
+                branchRow.lateDeliveryPenaltyValue,
+                company.costPenalty.lateDeliveryPenaltyValue,
+              ),
       }
     : { ...company.costPenalty };
 
@@ -270,15 +279,6 @@ export function assertSettingsInvariants(params: {
       message: 'Giờ bắt đầu ca phải trước giờ kết thúc ca',
     });
   }
-  if (
-    costPenalty.lateDeliveryPenaltyMode === LateDeliveryPenaltyMode.PERCENT_ORDER_VALUE_PER_DAY &&
-    costPenalty.lateDeliveryPenaltyValue > 100
-  ) {
-    throw new BadRequestException({
-      code: 'INVALID_PENALTY_PERCENT',
-      message: 'Mức phạt phần trăm mỗi ngày không được vượt quá 100%',
-    });
-  }
 }
 
 export function toResolvedStackingPolicy(stacking: StackingSettings): ResolvedStackingPolicy | undefined {
@@ -353,18 +353,17 @@ export function buildCompanySeedCreateData(
     unassignedOrderPenaltyVnd: BigInt(Math.round(d.optimization.unassignedOrderPenaltyVnd)),
     maxRoutesPerDay: d.optimization.maxRoutesPerDay,
     enforceWeightBalance: d.optimization.enforceWeightBalance,
-    weightBalancePenaltyVndPerPercent: d.optimization.weightBalancePenaltyVndPerPercent,
+    weightBalancePenaltyVndPerPercent: 0,
     maxLateralImbalancePercent: d.optimization.maxLateralImbalancePercent,
     maxLongitudinalImbalancePercent: d.optimization.maxLongitudinalImbalancePercent,
     demoAllowOverride: d.optimization.demoAllowOverride,
     overrideCostPenalty: false,
     fuelPricePerLiter: d.costPenalty.fuelPricePerLiter,
     monthlyWorkingMinutes: d.costPenalty.monthlyWorkingMinutes,
-    cargoHoldingCostVndPerTonHour: d.costPenalty.cargoHoldingCostVndPerTonHour,
     workStartTime: d.costPenalty.workStartTime,
     workEndTime: d.costPenalty.workEndTime,
     deliveryGraceDays: d.costPenalty.deliveryGraceDays,
-    lateDeliveryPenaltyMode: d.costPenalty.lateDeliveryPenaltyMode,
+    lateDeliveryPenaltyMode: resolveLatePenaltyModeFromVnd(d.costPenalty.lateDeliveryPenaltyValue),
     lateDeliveryPenaltyValue: d.costPenalty.lateDeliveryPenaltyValue,
     updatedById: actorUserId ?? null,
   };

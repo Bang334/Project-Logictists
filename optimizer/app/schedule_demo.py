@@ -1,19 +1,20 @@
-"""Plan the isolated 267-order demo and keep daily versions in JSON files."""
+"""Plan the isolated 500-order demo and keep daily versions in JSON files."""
 
 import gzip
 import json
 import logging
+import math
 import os
 import tempfile
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
-from threading import BoundedSemaphore, Event, Lock
+from threading import BoundedSemaphore, Event, Lock, local
 from time import monotonic
-from typing import Literal
+from typing import Callable, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import APIRouter, HTTPException
@@ -22,41 +23,68 @@ from pydantic import Field, ValidationError, model_validator
 from .inprogress_evaluator import _build_placed_nodes, _try_place_unpicked_items, _try_unload_stop_items
 from .interprovincial import (
     DriverRestState,
+    ScheduledTimelineResult,
+    apply_driver_rest_credit,
+    check_cross_day_resource_conflicts,
+    is_driver_compatible_with_vehicle,
     is_order_compatible_with_vehicle_and_warehouses,
+    location_identity,
+    resolve_rest_policy_limits,
+    resolve_vehicle_end_node_index,
     route_stops_have_cargo_conflict,
     schedule_route_timeline,
+    simulate_driving_leg,
 )
 from .models import (
     CargoItem,
+    CostPolicy,
     DemoStackingPolicy,
+    DriverOption,
     FleetOptimizationRequest,
+    FleetVehicle,
     OptimizedRoute,
     OrderPair,
     PlacedItem,
     PlacedOnboardItem,
+    PlanningObjectiveBreakdown,
+    RestBreakRecord,
     ScheduledStop,
     StopAction,
     StrictContractModel,
     VehicleFloor,
 )
 from .multi_start import MultiStartFleetOptimizer
+from .packing_rules import build_weight_balance_metrics, resolve_weight_balance_thresholds, weight_balance_exceeds_limit
+from .planning_objective import plan_objective_first_key
+from .rolling_candidate_selector import select_rolling_dispatch_candidates
+from .route_costing import bind_request_grace_context, build_route_cost_breakdown
+from .search_policy import derive_search_seconds_from_ceiling
+from .schedule_demo_transfers import (
+    DemoTransferHandoff,
+    normalize_transfer_placed_items,
+    refine_plan_with_transfers,
+    strip_transfer_item_suffix,
+)
 from .spatial_validator import SpatialValidator
 from .stacking_unequal import _PlacedNode, validate_unequal_stacked_stops
 
 router = APIRouter(prefix='/demo/driver-schedule', tags=['Driver schedule demo'])
 DAY = 86_400
+LAST_DISPATCH_DAY = 7
 TEMPLATES = {
     'MOI-01': 'ORD-DAD-005',
     'MOI-02': 'STRESS-DAD-20261118-O-023',
     'MOI-03': 'STRESS-DAD-20261118-O-009',
     'MOI-04': 'STRESS-DAD-20261118-O-015',
+    'MOI-05': 'ORD-DAD-005',
 }
 _SOLVER_SLOTS = BoundedSemaphore(2)
 _INITIAL_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix='schedule-demo')
+_REPLAN_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix='schedule-demo-replan')
 _JOB_LOCK = Lock()
 _LOG = logging.getLogger(__name__)
-DEFAULT_REPLAY = Path(__file__).resolve().parents[1] / 'benchmarks/cases/schedule_demo_267_replay.json.gz'
-SOURCE_ORDERS = DEFAULT_REPLAY.with_name('deploy_267_orders.json')
+DEFAULT_REPLAY = Path(__file__).resolve().parents[1] / 'benchmarks/cases/schedule_demo_500_replay.json.gz'
+SOURCE_ORDERS = DEFAULT_REPLAY.with_name('deploy_500_orders.json')
 
 
 def shift_start(day: int) -> int:
@@ -76,16 +104,70 @@ class ReplayStop(StrictContractModel):
     items_loaded: list[str]
     items_unloaded: list[str]
     placed_items: list[PlacedItem] = Field(default_factory=list)
+    allocation_id: str | None = None
+    transfer_role: Literal['HANDOFF_OUT', 'HANDOFF_IN'] | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+
+
+class DemoCandidateCost(StrictContractModel):
+    base_fuel_cost_vnd: int
+    load_fuel_surcharge_vnd: int
+    vehicle_fixed_cost_vnd: int
+    driver_fixed_salary_allocation_vnd: int
+    driver_trip_pay_vnd: int
+    toll_cost_vnd: int
+    overnight_allowance_vnd: int
+    cargo_holding_cost_vnd: int
+    late_delivery_penalty_vnd: int
+    weight_balance_penalty_vnd: int
+    transfer_fee_vnd: int = 0
+
+
+_BASE_COST_FIELDS = (
+    'base_fuel_cost_vnd',
+    'load_fuel_surcharge_vnd',
+    'vehicle_fixed_cost_vnd',
+    'driver_fixed_salary_allocation_vnd',
+    'driver_trip_pay_vnd',
+    'toll_cost_vnd',
+    'overnight_allowance_vnd',
+    'cargo_holding_cost_vnd',
+    'late_delivery_penalty_vnd',
+    'weight_balance_penalty_vnd',
+)
+
+
+def _route_cost_to_demo_cost(cost) -> DemoCandidateCost | None:
+    if cost is None:
+        return None
+    values = {field: int(getattr(cost, field)) for field in _BASE_COST_FIELDS}
+    transfer_fee = max(0, int(cost.total_cost_vnd) - sum(values.values()))
+    return DemoCandidateCost(**values, transfer_fee_vnd=transfer_fee)
 
 
 class ReplayRoute(StrictContractModel):
     route_id: str
     vehicle_id: str
     driver_id: str
+    service_day_index: int = -1
     start_time_sec: int
     end_time_sec: int
     total_driving_sec: int
     stops: list[ReplayStop]
+    total_distance_meters: int | None = None
+    cost_vnd: int | None = None
+    cost_breakdown: DemoCandidateCost | None = None
+
+    @model_validator(mode='after')
+    def fill_service_day_index(self):
+        if self.service_day_index < 0:
+            self.service_day_index = self.start_time_sec // DAY
+        return self
+
+
+def _has_transfer_stop(route: ReplayRoute) -> bool:
+    return any(stop.transfer_role is not None for stop in route.stops)
 
 
 class DemoScheduleOrder(StrictContractModel):
@@ -95,6 +177,7 @@ class DemoScheduleOrder(StrictContractModel):
     window_start_sec: int
     window_end_sec: int
     package_count: int
+    total_weight_kg: float | None = None
     is_new: bool
 
 
@@ -117,6 +200,9 @@ class DemoStop(StrictContractModel):
     at_sec: int
     finished_sec: int
     package_count: int
+    latitude: float | None = None
+    longitude: float | None = None
+    transfer_role: Literal['HANDOFF_OUT', 'HANDOFF_IN'] | None = None
 
 
 class DemoShift(StrictContractModel):
@@ -125,6 +211,13 @@ class DemoShift(StrictContractModel):
     start_sec: int
     end_sec: int
     total_driving_sec: int = 0
+    total_distance_meters: int | None = None
+    cost_vnd: int | None = None
+    cost_breakdown: DemoCandidateCost | None = None
+    vehicle_plate: str | None = None
+    depot_name: str | None = None
+    depot_latitude: float | None = None
+    depot_longitude: float | None = None
     stops: list[DemoStop] = Field(default_factory=list)
     deliveries: list[DemoDelivery]
     locked: bool
@@ -133,6 +226,7 @@ class DemoShift(StrictContractModel):
 
 class DemoSchedulePlan(StrictContractModel):
     shifts: list[DemoShift]
+    handoffs: list[DemoTransferHandoff] = Field(default_factory=list)
 
 
 class DemoScheduleResult(StrictContractModel):
@@ -146,13 +240,33 @@ class DemoScheduleResult(StrictContractModel):
     catalog: list[DemoScheduleOrder]
     plan: DemoSchedulePlan
     completed_order_ids: list[str]
+    daily_dispatch: bool = False
+    pending_order_ids: list[str] = Field(default_factory=list)
+    dispatch_status: Literal['TIMEOUT', 'NO_COMPLETE_PLAN', 'NO_AVAILABLE_CREW'] | None = None
+
+
+class DemoSolverSettings(StrictContractModel):
+    max_time_seconds: int = Field(ge=5, le=3600, strict=True)
+    search_time_seconds: int | None = Field(default=None, ge=1, le=3600, strict=True)
+    hybrid_seed_count: int = Field(default=0, ge=0, le=20, strict=True)
+    early_stop_patience: int = Field(default=0, ge=0, le=1000, strict=True)
+
+    def request_fields(self, max_time_seconds: int) -> dict[str, int | None]:
+        return {
+            'max_time_seconds': max_time_seconds,
+            'search_time_seconds': (min(self.search_time_seconds, max_time_seconds)
+                                    if self.search_time_seconds is not None else None),
+            'hybrid_seed_count': self.hybrid_seed_count,
+            'early_stop_patience': self.early_stop_patience,
+        }
 
 
 class DemoReplanRequest(StrictContractModel):
-    day: int = Field(ge=2, le=5, strict=True)
+    day: int = Field(ge=2, le=LAST_DISPATCH_DAY, strict=True)
     previous_snapshot_id: UUID
     owner_id: str = Field(min_length=1, max_length=128)
-    added_order_ids: list[str] = Field(max_length=4)
+    added_order_ids: list[str] = Field(max_length=len(TEMPLATES))
+    solver_settings: DemoSolverSettings | None = None
 
     @model_validator(mode='after')
     def supported_orders(self):
@@ -162,7 +276,7 @@ class DemoReplanRequest(StrictContractModel):
 
 
 class DemoAddition(StrictContractModel):
-    day: int = Field(ge=2, le=5)
+    day: int = Field(ge=2, le=LAST_DISPATCH_DAY)
     code: str
 
 
@@ -172,8 +286,11 @@ class DemoSnapshot(StrictContractModel):
     day: int
     additions: tuple[DemoAddition, ...]
     routes: tuple[ReplayRoute, ...]
+    handoffs: tuple[DemoTransferHandoff, ...] = ()
     replan_candidate_count: int = 0
     applied: bool = True
+    daily_dispatch: bool = False
+    dispatch_status: Literal['TIMEOUT', 'NO_COMPLETE_PLAN', 'NO_AVAILABLE_CREW'] | None = None
 
 
 @dataclass(frozen=True)
@@ -184,12 +301,55 @@ class Replay:
     version: str
 
 
-def verify_manifest(routes: tuple[ReplayRoute, ...], orders: list[OrderPair]) -> None:
+def verify_manifest(
+    routes: tuple[ReplayRoute, ...],
+    orders: list[OrderPair],
+    handoffs: tuple[DemoTransferHandoff, ...] = (),
+) -> None:
     expected = Counter((order.id, package.id) for order in orders for package in order.items)
-    pickups = Counter((stop.order_id, package) for route in routes for stop in route.stops for package in stop.items_loaded)
-    deliveries = Counter((stop.order_id, package) for route in routes for stop in route.stops for package in stop.items_unloaded)
+    pickups = Counter(
+        (stop.order_id, package)
+        for route in routes
+        for stop in route.stops
+        if stop.transfer_role != 'HANDOFF_IN'
+        for package in stop.items_loaded
+    )
+    deliveries = Counter(
+        (stop.order_id, package)
+        for route in routes
+        for stop in route.stops
+        if stop.transfer_role != 'HANDOFF_OUT'
+        for package in stop.items_unloaded
+    )
     if expected != pickups or expected != deliveries:
         raise ValueError('Replay manifest does not match the solver request')
+    if handoffs:
+        expected_handoffs = Counter((h.order_id, pid) for h in handoffs for pid in h.package_ids)
+        drops = Counter(
+            (stop.order_id, package)
+            for route in routes
+            for stop in route.stops
+            if stop.transfer_role == 'HANDOFF_OUT'
+            for package in stop.items_unloaded
+        )
+        loads = Counter(
+            (stop.order_id, package)
+            for route in routes
+            for stop in route.stops
+            if stop.transfer_role == 'HANDOFF_IN'
+            for package in stop.items_loaded
+        )
+        if drops != expected_handoffs or loads != expected_handoffs:
+            raise ValueError('Transfer handoff manifest does not match route stops')
+
+
+def planned_order_ids(routes: tuple[ReplayRoute, ...] | list[ReplayRoute]) -> set[str]:
+    return {
+        stop.order_id
+        for route in routes
+        for stop in route.stops
+        if stop.items_unloaded and stop.transfer_role != 'HANDOFF_OUT'
+    }
 
 
 @lru_cache(maxsize=1)
@@ -206,12 +366,20 @@ def load_replay() -> Replay:
                 raise ValueError('The saved plan and the order file use different orders')
         # Keep the matrix's row order while taking the order facts and release
         # times directly from the source file, independent of any old plan.
+        raw_request = dict(data['request'])
+        if isinstance(raw_request.get('policy'), dict):
+            raw_policy = dict(raw_request['policy'])
+            raw_policy.pop('cargo_holding_cost_vnd_per_ton_hour', None)
+            if raw_policy.get('late_delivery_penalty_mode') == 'PERCENT_ORDER_VALUE_PER_DAY':
+                raw_policy['late_delivery_penalty_mode'] = 'NONE'
+                raw_policy['late_delivery_penalty_value'] = 0
+            raw_request['policy'] = raw_policy
         request = FleetOptimizationRequest.model_validate({
-            'job_id': 'schedule-demo-267', **data['request'],
+            'job_id': 'schedule-demo-500', **raw_request,
             'orders': [source_by_id[order['id']] for order in data['request']['orders']],
             'max_time_seconds': source['max_time_seconds'], 'search_time_seconds': source['search_time_seconds'],
         })
-        if len(request.orders) != 267 or sum(len(order.items) for order in request.orders) != 1993:
+        if len(request.orders) != 500 or sum(len(order.items) for order in request.orders) != 2542:
             raise ValueError('Unexpected replay size')
         template_indexes = {code: next(index for index, order in enumerate(request.orders) if order.order_number == source)
                             for code, source in TEMPLATES.items()}
@@ -223,18 +391,41 @@ def load_replay() -> Replay:
         return Replay(request, template_indexes, next(iter(branches)),
                       sha256(filename.read_bytes() + SOURCE_ORDERS.read_bytes()).hexdigest())
     except (OSError, KeyError, IndexError, StopIteration, TypeError, ValueError, ValidationError) as error:
-        raise HTTPException(503, 'Không đọc được lịch gốc của bộ demo 267 đơn.') from error
+        raise HTTPException(503, 'Không đọc được lịch gốc của bộ demo 500 đơn.') from error
 
 
 def new_order(source: OrderPair, day: int, code: str) -> OrderPair:
     order_id = f'N{day}-{code}'
     start = shift_start(day)
+    if code == 'MOI-05':
+        base_item = source.items[0]
+        items = [
+            base_item.model_copy(update={
+                'id': f'{order_id}-kien-{index + 1}',
+                'order_id': order_id,
+                'order_item_id': f'{order_id}-dong-{index + 1}',
+                'length_cm': 200.0,
+                'width_cm': 110.0,
+                'height_cm': 120.0,
+                'weight_kg': 4200.0,
+                'allow_upper_tier': False,
+            })
+            for index in range(4)
+        ]
+    else:
+        items = [
+            item.model_copy(update={
+                'id': f'{order_id}-kien-{index + 1}',
+                'order_id': order_id,
+                'order_item_id': f'{order_id}-dong-{index + 1}',
+            })
+            for index, item in enumerate(source.items)
+        ]
     return source.model_copy(update={
         'id': order_id, 'order_number': order_id, 'source_order_id': order_id, 'source_order_number': order_id,
         'ordered_at_sec': start, 'pickup_window_start_sec': max(source.pickup_window_start_sec, start),
         'delivery_window_start_sec': max(source.delivery_window_start_sec, start),
-        'items': [item.model_copy(update={'id': f'{order_id}-kien-{index + 1}', 'order_id': order_id,
-                                         'order_item_id': f'{order_id}-dong-{index + 1}'}) for index, item in enumerate(source.items)],
+        'items': items,
     })
 
 
@@ -246,25 +437,39 @@ def project_route(route: OptimizedRoute) -> ReplayRoute:
     step_states = route.spatial_validation.step_states if route.spatial_validation else []
     stops = []
     for index, stop in enumerate(route.stops):
-        placed = list(step_states[index].placed_items) if index < len(step_states) else []
+        raw_placed = list(step_states[index].placed_items) if index < len(step_states) else []
+        alloc = stop.allocation_id or ''
+        transfer_role: Literal['HANDOFF_OUT', 'HANDOFF_IN'] | None = None
+        if alloc.endswith('::transfer:in') and stop.stop_type == 'DELIVERY':
+            transfer_role = 'HANDOFF_OUT'
+        elif alloc.endswith('::transfer:out') and stop.stop_type == 'PICKUP':
+            transfer_role = 'HANDOFF_IN'
         stops.append(ReplayStop(
             location_name=stop.location_name,
             stop_type=stop.stop_type,
             order_id=stop.order_id,
             arrival_time_sec=stop.arrival_time_sec,
             departure_time_sec=stop.departure_time_sec,
-            items_loaded=list(stop.items_loaded),
-            items_unloaded=list(stop.items_unloaded),
-            placed_items=placed,
+            items_loaded=[strip_transfer_item_suffix(pid) for pid in stop.items_loaded],
+            items_unloaded=[strip_transfer_item_suffix(pid) for pid in stop.items_unloaded],
+            placed_items=normalize_transfer_placed_items(raw_placed, stop.order_id),
+            allocation_id=stop.allocation_id,
+            transfer_role=transfer_role,
+            latitude=stop.latitude,
+            longitude=stop.longitude,
         ))
     return ReplayRoute(
         route_id=route.route_id,
         vehicle_id=route.vehicle_id,
         driver_id=route.driver_id,
+        service_day_index=route.service_day_index,
         start_time_sec=route.start_time_sec,
         end_time_sec=route.end_time_sec,
         total_driving_sec=route.total_driving_sec,
         stops=stops,
+        total_distance_meters=int(round(route.total_distance_km * 1000)),
+        cost_vnd=route.cost.total_cost_vnd if route.cost is not None else None,
+        cost_breakdown=_route_cost_to_demo_cost(route.cost),
     )
 
 
@@ -334,12 +539,13 @@ def _extract_onboard_nodes_after_prefix(
 
 
 def _validate_suffix_with_frozen_onboard(
-    vehicle,
+    vehicle: VehicleFloor,
     stacking: DemoStackingPolicy | None,
     frozen_nodes: dict[str, _PlacedNode],
     suffix_stops: list[tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]]],
     items_by_id: dict[str, CargoItem],
     deadline: float | None = None,
+    cost_policy: CostPolicy | None = None,
 ) -> tuple[bool, list[list[PlacedItem]]]:
     """Validate a post-A1 stop suffix without EVER shifting already-onboard 3D cargo."""
     vf = _vehicle_floor(vehicle)
@@ -349,46 +555,136 @@ def _validate_suffix_with_frozen_onboard(
         for pid in unloaded:
             unload_step[pid] = step_idx
     max_step = len(suffix_stops) + 1
-    current = dict(frozen_nodes)
-    step_placements: list[list[PlacedItem]] = []
-    for step_idx, (stop_type, _, loaded, unloaded) in enumerate(suffix_stops, start=1):
-        if deadline is not None and monotonic() > deadline:
-            return False, []
+    enforce_balance, max_lat, max_lon = resolve_weight_balance_thresholds(stacking, cost_policy)
+    last_unload = max(unload_step.values(), default=max_step)
+
+    def follow(step: int, current: dict[str, _PlacedNode]) -> list[list[PlacedItem]] | None:
+        if deadline is not None and monotonic() >= deadline:
+            return None
+        if step == len(suffix_stops):
+            return [] if not current else None
+        stop_type, _, loaded, unloaded = suffix_stops[step]
+
+        def advance(nodes: dict[str, _PlacedNode]) -> list[list[PlacedItem]] | None:
+            placements = [node.placed for node in nodes.values()]
+            if enforce_balance and placements and weight_balance_exceeds_limit(
+                build_weight_balance_metrics(placements, vf.length_cm, vf.width_cm), max_lat, max_lon,
+            ):
+                return None
+            future = follow(step + 1, nodes)
+            return None if future is None else [placements, *future]
+
         if stop_type == 'PICKUP' and loaded:
-            if len(loaded) > 15:
-                return False, []
-            new_items = [items_by_id[pid] for pid in loaded]
-            placed = _try_place_unpicked_items(
-                validator, vf, stacking, current, new_items, unload_step, max_step, max(unload_step.values(), default=max_step)
+            continuation = None
+
+            def accepts(nodes: dict[str, _PlacedNode]) -> bool:
+                nonlocal continuation
+                continuation = advance(nodes)
+                return continuation is not None
+
+            _try_place_unpicked_items(
+                validator, vf, stacking, current, [items_by_id[pid] for pid in loaded], unload_step,
+                max_step, last_unload, deadline=deadline, accept_placement=accepts,
             )
-            if placed is None:
-                return False, []
-            current = placed
-        elif stop_type == 'DELIVERY' and unloaded:
+            return continuation
+        if stop_type == 'DELIVERY' and unloaded:
             ok, sequence, _ = _try_unload_stop_items(validator, current, unloaded, deadline=deadline)
             if not ok:
-                return False, []
+                return None
+            current = dict(current)
             for pid in sequence:
                 del current[pid]
-        step_placements.append([node.placed for node in current.values()])
-    if current:
-        return False, []
-    return True, step_placements
+        return advance(current)
+
+    placements = follow(0, frozen_nodes)
+    return (True, placements) if placements is not None else (False, [])
+
+
+@dataclass(frozen=True)
+class DemoRouteAnchor:
+    stops: list[ReplayStop]
+    node: int
+    distance_meters: float
+    state: DriverRestState
+    rests: list[RestBreakRecord]
+
+
+def _scoped_order_map_for_stops(stops, base_order_by_id: dict[str, OrderPair]) -> dict[str, OrderPair]:
+    """Scope split-order weights and values to the subset of items actually handled by one route."""
+    route_items_by_order: dict[str, set[str]] = defaultdict(set)
+    for stop in stops:
+        if isinstance(stop, tuple):
+            _, oid, loaded, unloaded = stop
+        else:
+            oid = stop.order_id
+            loaded = stop.items_loaded
+            unloaded = stop.items_unloaded
+        route_items_by_order[oid].update(strip_transfer_item_suffix(pid) for pid in loaded)
+        route_items_by_order[oid].update(strip_transfer_item_suffix(pid) for pid in unloaded)
+
+    scoped: dict[str, OrderPair] = {}
+    for oid, base_order in base_order_by_id.items():
+        used_ids = route_items_by_order.get(oid)
+        if not used_ids or len(used_ids) >= len(base_order.items):
+            scoped[oid] = base_order
+            continue
+        subset = [item for item in base_order.items if item.id in used_ids]
+        if not subset or len(subset) == len(base_order.items):
+            scoped[oid] = base_order
+            continue
+        share = len(subset) / len(base_order.items)
+        scoped[oid] = base_order.model_copy(update={
+            'items': subset,
+            'order_value_vnd': round(base_order.order_value_vnd * share),
+        })
+    return scoped
+
+
+def _read_route_anchor(request: FleetOptimizationRequest, route: ReplayRoute, prefix: list[ReplayStop],
+                       vehicle_node: int, indexes: dict[str, int],
+                       initial_weekly_driving_sec: int = 0) -> DemoRouteAnchor | None:
+    policy = request.policy.driving_rest_policy
+    state = DriverRestState(total_driving_sec=initial_weekly_driving_sec)
+    node, depart = vehicle_node, route.start_time_sec
+    distance = 0.0
+    rests = []
+    for sequence, stop in enumerate(prefix):
+        next_node = indexes[stop.order_id] + (stop.stop_type == 'DELIVERY')
+        duration = request.duration_matrix_seconds[node][next_node]
+        meters = request.distance_matrix_meters[node][next_node]
+        if any(not math.isfinite(value) or value < 0 for value in (duration, meters)):
+            return None
+        arrival, _, breaks, state, error = simulate_driving_leg(depart, duration, state, policy, sequence)
+        if error is not None or arrival > stop.arrival_time_sec + 1 or stop.departure_time_sec < stop.arrival_time_sec:
+            return None
+        apply_driver_rest_credit(state, max(0, stop.arrival_time_sec - math.ceil(arrival)),
+                                 stop.departure_time_sec - stop.arrival_time_sec, policy)
+        rests.extend(breaks)
+        distance += meters
+        node, depart = next_node, stop.departure_time_sec
+    return DemoRouteAnchor(prefix, node, distance, state, rests)
 
 
 def _simulate_full_route(
     original: FleetOptimizationRequest,
-    vehicle,
+    vehicle: FleetVehicle,
     vehicle_index: int,
     stop_specs: list[tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]]],
     order_by_id: dict[str, OrderPair],
     order_node_index_by_id: dict[str, int],
     initial_start_sec: int,
     initial_weekly_driving_sec: int = 0,
-):
+    *,
+    anchor: DemoRouteAnchor | None = None,
+) -> ScheduledTimelineResult:
+    scoped_order_by_id = _scoped_order_map_for_stops(stop_specs, order_by_id)
     scheduled_inputs: list[ScheduledStop] = []
+    onboard_weight = 0.0
     for seq, (stop_type, order_id, loaded, unloaded) in enumerate(stop_specs, start=1):
-        order = order_by_id[order_id]
+        order = scoped_order_by_id[order_id]
+        loaded_ids, unloaded_ids = set(loaded), set(unloaded)
+        onboard_weight += sum(item.weight_kg for item in order.items if item.id in loaded_ids)
+        onboard_weight -= sum(item.weight_kg for item in order.items if item.id in unloaded_ids)
         loc = order.pickup_location if stop_type == 'PICKUP' else order.delivery_location
         scheduled_inputs.append(ScheduledStop(
             sequence=seq,
@@ -402,6 +698,7 @@ def _simulate_full_route(
             departure_time_sec=initial_start_sec,
             items_loaded=loaded,
             items_unloaded=unloaded,
+            current_weight_kg=max(0.0, onboard_weight),
         ))
 
     def resolve_node(stop: ScheduledStop) -> int | None:
@@ -410,20 +707,133 @@ def _simulate_full_route(
             return None
         return base + (0 if stop.stop_type == 'PICKUP' else 1)
 
-    return schedule_route_timeline(
-        vehicle=vehicle,
-        vehicle_index=vehicle_index,
-        stops=scheduled_inputs,
-        order_by_id=order_by_id,
-        distance_matrix=original.distance_matrix_meters,
-        duration_matrix=original.duration_matrix_seconds,
-        stop_node_resolver=resolve_node,
-        end_node_index=vehicle_index,
-        rest_policy=original.policy.driving_rest_policy,
-        apply_jit_start=False,
-        initial_start_sec=initial_start_sec,
-        initial_rest_state=DriverRestState(total_driving_sec=initial_weekly_driving_sec),
-    )
+    end_node = resolve_vehicle_end_node_index(original.vehicles, original.orders, vehicle_index, vehicle)
+    if anchor is None or not anchor.stops:
+        return schedule_route_timeline(
+            vehicle=vehicle, vehicle_index=vehicle_index, stops=scheduled_inputs, order_by_id=scoped_order_by_id,
+            distance_matrix=original.distance_matrix_meters, duration_matrix=original.duration_matrix_seconds,
+            stop_node_resolver=resolve_node, end_node_index=end_node, rest_policy=original.policy.driving_rest_policy,
+            apply_jit_start=False, initial_start_sec=initial_start_sec,
+            initial_rest_state=DriverRestState(total_driving_sec=initial_weekly_driving_sec),
+        )
+
+    prefix_len = len(anchor.stops)
+    prefix = [stop.model_copy(update={'arrival_time_sec': saved.arrival_time_sec,
+                                      'departure_time_sec': saved.departure_time_sec})
+              for stop, saved in zip(scheduled_inputs[:prefix_len], anchor.stops, strict=True)]
+    suffix = scheduled_inputs[prefix_len:]
+    start = anchor.stops[-1].departure_time_sec
+    if not suffix:
+        travel = original.duration_matrix_seconds[anchor.node][end_node] if end_node is not None else 0
+        meters = original.distance_matrix_meters[anchor.node][end_node] if end_node is not None else 0
+        if any(not math.isfinite(value) or value < 0 for value in (travel, meters)):
+            return ScheduledTimelineResult(False, 'Không có đường hợp lệ từ điểm đã khóa đến điểm kết thúc')
+        arrival, rest, breaks, state, error = simulate_driving_leg(
+            start, travel, anchor.state, original.policy.driving_rest_policy, prefix_len,
+        )
+        if error is not None or arrival > vehicle.available_end_sec:
+            return ScheduledTimelineResult(False, error or 'Chặng về vượt thời gian khả dụng của xe')
+        sim = ScheduledTimelineResult(True, route_end_sec=int(round(arrival)), total_distance_meters=meters,
+                                      total_driving_sec=state.total_driving_sec - anchor.state.total_driving_sec,
+                                      mandatory_rest_sec=rest, rest_breaks=breaks)
+    else:
+        last_order = scoped_order_by_id[prefix[-1].order_id]
+        anchor_location = last_order.pickup_location if prefix[-1].stop_type == 'PICKUP' else last_order.delivery_location
+        sim = schedule_route_timeline(
+            vehicle=vehicle, vehicle_index=anchor.node, stops=suffix, order_by_id=scoped_order_by_id,
+            distance_matrix=original.distance_matrix_meters, duration_matrix=original.duration_matrix_seconds,
+            stop_node_resolver=resolve_node, end_node_index=end_node, rest_policy=original.policy.driving_rest_policy,
+            apply_jit_start=False, initial_start_sec=start, initial_rest_state=anchor.state,
+            initial_location_key=location_identity(anchor_location),
+            initial_delivered_split_groups=tuple(group for stop in prefix if stop.stop_type == 'DELIVERY'
+                                                 and (group := scoped_order_by_id[stop.order_id].split_group_id)),
+        )
+    if sim.feasible:
+        sim.scheduled_stops = prefix + [stop.model_copy(update={'sequence': i + prefix_len})
+                                        for i, stop in enumerate(sim.scheduled_stops, 1)]
+        sim.route_start_sec = initial_start_sec
+        sim.total_distance_meters += anchor.distance_meters
+        sim.total_driving_sec += anchor.state.total_driving_sec - initial_weekly_driving_sec
+        if suffix:
+            sim.rest_breaks = [rest.model_copy(update={'leg_after_sequence': rest.leg_after_sequence + prefix_len})
+                               for rest in sim.rest_breaks]
+        sim.rest_breaks = anchor.rests + sim.rest_breaks
+    return sim
+
+
+def _project_timeline(route: ReplayRoute, sim: ScheduledTimelineResult, prefix: list[ReplayStop],
+                      placements: list[list[PlacedItem]]) -> ReplayRoute:
+    stops = list(prefix)
+    for stop, placed in zip(sim.scheduled_stops[len(prefix):], placements, strict=True):
+        stops.append(ReplayStop(
+            location_name=stop.location_name, stop_type=stop.stop_type, order_id=stop.order_id,
+            arrival_time_sec=stop.arrival_time_sec, departure_time_sec=stop.departure_time_sec,
+            items_loaded=stop.items_loaded, items_unloaded=stop.items_unloaded, placed_items=placed,
+            latitude=stop.latitude, longitude=stop.longitude,
+        ))
+    return route.model_copy(update={
+        'end_time_sec': sim.route_end_sec,
+        'total_driving_sec': sim.total_driving_sec,
+        'stops': stops,
+        'total_distance_meters': None,
+        'cost_vnd': None,
+        'cost_breakdown': None,
+    })
+
+
+def _locked_prefix_length(route: ReplayRoute, checkpoint: int) -> int:
+    if route.start_time_sec >= checkpoint:
+        return 0
+    return min(len(route.stops), 1 + sum(stop.departure_time_sec <= checkpoint for stop in route.stops))
+
+
+def _demo_timeline_cost(request: FleetOptimizationRequest, vehicle: FleetVehicle, driver: DriverOption,
+                        vehicle_index: int, sim: ScheduledTimelineResult, placements: list[list[PlacedItem]],
+                        order_by_id: dict[str, OrderPair], indexes: dict[str, int]) -> int:
+    scoped_orders = _scoped_order_map_for_stops(sim.scheduled_stops, order_by_id)
+    end_node = resolve_vehicle_end_node_index(request.vehicles, request.orders, vehicle_index, vehicle)
+    balances = [build_weight_balance_metrics(placed, vehicle.length_cm, vehicle.width_cm)
+                for placed in placements if placed]
+    return build_route_cost_breakdown(
+        request, [], scoped_orders, vehicle, driver, sim.scheduled_stops,
+        sim.total_distance_meters / 1000, (sim.route_end_sec - sim.route_start_sec) / 60,
+        return_to_depot=end_node is not None, end_node_index=end_node, rest_breaks=sim.rest_breaks,
+        step_balances=balances, node_lookup=({}, indexes, vehicle_index),
+    ).total_cost_vnd
+
+
+def _demo_recorded_plan_cost(replay: Replay, routes: tuple[ReplayRoute, ...], order_by_id: dict[str, OrderPair],
+                             indexes: dict[str, int], deadline: float) -> int | None:
+    base = replay.request
+    vehicles = {vehicle.id: (i, vehicle) for i, vehicle in enumerate(base.vehicles)}
+    drivers = {(d.source_driver_id or d.id, d.service_day_index): d for d in base.drivers}
+    bind_request_grace_context(base)
+    total = 0
+    for route in routes:
+        if _has_transfer_stop(route):
+            if route.cost_vnd is None:
+                return None
+            total += route.cost_vnd
+            continue
+        slot = vehicles.get(route.route_id)
+        driver = drivers.get((route.driver_id, route.service_day_index))
+        if slot is None or driver is None or monotonic() >= deadline:
+            return None
+        i, vehicle = slot
+        initial_weekly = driver.initial_weekly_driving_sec
+        anchor = _read_route_anchor(base, route, route.stops, i, indexes, initial_weekly)
+        if anchor is None:
+            return None
+        specs = [(stop.stop_type, stop.order_id, stop.items_loaded, stop.items_unloaded) for stop in route.stops]
+        sim = _simulate_full_route(
+            base, vehicle, i, specs, order_by_id, indexes, route.start_time_sec,
+            initial_weekly_driving_sec=initial_weekly, anchor=anchor,
+        )
+        if not sim.feasible or sim.route_end_sec != route.end_time_sec:
+            return None
+        total += _demo_timeline_cost(base, vehicle, driver, i, sim, [stop.placed_items for stop in route.stops],
+                                     order_by_id, indexes)
+    return total
 
 
 def _optimize_active_onboard_routes(
@@ -434,15 +844,19 @@ def _optimize_active_onboard_routes(
     order_by_id: dict[str, OrderPair],
     order_node_index_by_id: dict[str, int],
     items_by_id: dict[str, CargoItem],
+    deadline: float,
+    *,
+    include_empty_suffix: bool = False,
+    departure_options: dict[str, tuple[ReplayRoute, int | None]] | None = None,
+    new_departures: tuple[ReplayRoute, ...] = (),
 ) -> tuple[list[ReplayRoute], set[str]]:
     """Stage 1: Re-optimize active multi-day trips AFTER locked A1 while keeping onboard A,B,C fixed in 3D.
 
     - Preserves all past stops (<= checkpoint) and the committed next stop A1 identically.
     - Never shifts or repacks onboard cargo A, B, C.
-    - Can insert a new order D after A1 (including while A, B, C remain onboard) ONLY if 3D non-shifting
-      placement + unobstructed unload + Vietnam driving/rest + time windows all pass AND detour is cheaper
-      than dispatching a fresh depot vehicle.
-    - Can also 2-opt reorder pure post-A1 delivery stops if strictly shorter and 3D/time valid.
+    - Inserts pickups and deliveries only when 3D loading/unloading and the route schedule remain valid.
+    - Daily dispatch compares marginal route cost against a feasible new departure when available.
+    - Can reorder consecutive post-A1 deliveries while preserving schedule and cargo constraints.
     """
     original = replay.request
     checkpoint = (day - 1) * DAY
@@ -450,6 +864,16 @@ def _optimize_active_onboard_routes(
     vehicle_idx_by_id = {v.id: i for i, v in enumerate(original.vehicles)}
     updated_routes = list(routes)
     absorbed_new_ids: set[str] = set()
+    daily = departure_options is not None
+    departure_options = departure_options or {}
+    route_indexes = {id(route): i for i, route in enumerate(routes)}
+    receiving_departure_ids = {id(route) for route in new_departures}
+    changed_departures: dict[int, ReplayRoute | None] = {}
+    drivers_by_id = {d.id: d for d in original.drivers}
+    drivers_by_slot = {(d.source_driver_id or d.id, d.service_day_index): d for d in original.drivers}
+    rest, weekly = resolve_rest_policy_limits(original.policy.driving_rest_policy)
+    if daily:
+        bind_request_grace_context(original)
 
     # Precompute standalone depot roundtrip distance for each new order (to judge detour savings)
     branch_vehicle_idx = next(
@@ -466,31 +890,101 @@ def _optimize_active_onboard_routes(
             + original.distance_matrix_meters[d_node][branch_vehicle_idx]
         )
 
-    stage1_deadline = monotonic() + 3.0
+    stage1_deadline = deadline if daily else min(deadline, monotonic() + 3.0)
     dist_mat = original.distance_matrix_meters
+
+    def release_order(donor: ReplayRoute, oid: str, cost: int | None,
+                      route_deadline: float) -> tuple[ReplayRoute | None, int] | None:
+        prefix_len = _locked_prefix_length(donor, checkpoint)
+        prefix = donor.stops[:prefix_len]
+        if any(s.order_id == oid for s in prefix):
+            return None
+        index = vehicle_idx_by_id.get(donor.route_id)
+        if index is None:
+            return None
+        vehicle = original.vehicles[index]
+        driver = drivers_by_slot.get((donor.driver_id, donor.service_day_index))
+        if driver is None:
+            return None
+        specs = [(s.stop_type, s.order_id, s.items_loaded, s.items_unloaded) for s in donor.stops]
+        donor_initial_weekly = driver.initial_weekly_driving_sec
+        donor_anchor = (
+            _read_route_anchor(original, donor, prefix, index, order_node_index_by_id, donor_initial_weekly)
+            if prefix
+            else None
+        )
+        if prefix and donor_anchor is None:
+            return None
+        if cost is None:
+            baseline = _simulate_full_route(original, vehicle, index, specs, order_by_id, order_node_index_by_id,
+                                            donor.start_time_sec, initial_weekly_driving_sec=donor_initial_weekly,
+                                            anchor=donor_anchor)
+            if not baseline.feasible:
+                return None
+            cost = _demo_timeline_cost(original, vehicle, driver, index, baseline,
+                                        [s.placed_items for s in donor.stops], order_by_id, order_node_index_by_id)
+        remaining = [spec for spec in specs if spec[1] != oid]
+        if not remaining:
+            return None, cost
+        sim = _simulate_full_route(original, vehicle, index, remaining, order_by_id, order_node_index_by_id,
+                                   donor.start_time_sec, initial_weekly_driving_sec=donor_initial_weekly,
+                                   anchor=donor_anchor)
+        if not sim.feasible or route_stops_have_cargo_conflict(sim.scheduled_stops, order_by_id):
+            return None
+        if any((s.arrival_time_sec, s.departure_time_sec) != (p.arrival_time_sec, p.departure_time_sec)
+               for s, p in zip(sim.scheduled_stops[:prefix_len], prefix, strict=True)):
+            return None
+        if prefix:
+            onboard = {pid for stop in prefix for pid in stop.items_loaded} - {pid for stop in prefix for pid in stop.items_unloaded}
+            if onboard != {item.item_id for item in prefix[-1].placed_items}:
+                return None
+        frozen = _extract_onboard_nodes_after_prefix(donor, prefix_len, vehicle, items_by_id, original.demo_stacking)
+        if frozen is None:
+            return None
+        ok, placements = _validate_suffix_with_frozen_onboard(
+            vehicle, original.demo_stacking, frozen, remaining[prefix_len:], items_by_id,
+            min(route_deadline, monotonic() + 0.5), original.policy,
+        )
+        if not ok:
+            return None
+        new_cost = _demo_timeline_cost(original, vehicle, driver, index, sim,
+                                       [s.placed_items for s in prefix] + placements, order_by_id,
+                                       order_node_index_by_id)
+        return _project_timeline(donor, sim, prefix, placements), cost - new_cost
 
     def spec_node(spec: tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]]) -> int:
         return order_node_index_by_id[spec[1]] + (0 if spec[0] == 'PICKUP' else 1)
 
-    for r_idx, route in enumerate(updated_routes):
+    receivers = [i for i, route in enumerate(updated_routes)
+                 if not _has_transfer_stop(route)
+                 and (id(route) in receiving_departure_ids or route.start_time_sec < checkpoint < route.end_time_sec)]
+    for position, r_idx in enumerate(receivers):
         if monotonic() > stage1_deadline:
             break
-        if not (route.start_time_sec < checkpoint < route.end_time_sec):
+        route = updated_routes[r_idx]
+        is_new_departure = id(route) in receiving_departure_ids
+        if r_idx in changed_departures:
             continue
+        now = monotonic()
+        # Spread the shared search across vehicles, carrying unused time to the next route.
+        route_deadline = min(stage1_deadline, now + (stage1_deadline - now) / (len(receivers) - position)) if daily else stage1_deadline
         vehicle = vehicles_by_id.get(route.route_id)
         if vehicle is None:
             continue
         v_idx = vehicle_idx_by_id[route.route_id]
-        past = [s for s in route.stops if s.departure_time_sec <= checkpoint]
-        rem = [s for s in route.stops if s.departure_time_sec > checkpoint]
-        if len(rem) <= 1:
+        if not is_new_departure and (not route.stops or route.stops[-1].departure_time_sec <= checkpoint):
             continue
-        prefix_len = len(past) + 1  # past + locked A1
+        prefix_len = _locked_prefix_length(route, checkpoint)
         prefix_stops = route.stops[:prefix_len]
         suffix_stops = route.stops[prefix_len:]
+        if not suffix_stops and not daily:
+            continue
+        anchor_node = spec_node((prefix_stops[-1].stop_type, prefix_stops[-1].order_id, [], [])) if prefix_stops else v_idx
         onboard_at_a1 = {p for s in prefix_stops for p in s.items_loaded} - {p for s in prefix_stops for p in s.items_unloaded}
-        if not onboard_at_a1:
+        if not onboard_at_a1 and not include_empty_suffix:
             continue  # Handled by Stage 2 full fleet continuation solver!
+        if include_empty_suffix and prefix_stops and onboard_at_a1 != {p.item_id for p in prefix_stops[-1].placed_items}:
+            continue  # Daily dispatch requires the saved placement of the locked cargo.
 
         prefix_specs: list[tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]]] = [
             (s.stop_type, s.order_id, list(s.items_loaded), list(s.items_unloaded)) for s in prefix_stops
@@ -498,6 +992,37 @@ def _optimize_active_onboard_routes(
         current_suffix_specs: list[tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]]] = [
             (s.stop_type, s.order_id, list(s.items_loaded), list(s.items_unloaded)) for s in suffix_stops
         ]
+        driver = drivers_by_slot.get((route.driver_id, route.service_day_index))
+        if daily and driver is None:
+            continue
+        initial_weekly = driver.initial_weekly_driving_sec if driver is not None else 0
+        end_node = resolve_vehicle_end_node_index(original.vehicles, original.orders, v_idx, vehicle)
+        saved_anchor = (
+            _read_route_anchor(original, route, prefix_stops, v_idx, order_node_index_by_id, initial_weekly)
+            if daily and prefix_stops
+            else None
+        )
+        if daily and prefix_stops and saved_anchor is None:
+            continue
+
+        def scheduled_route(sim: ScheduledTimelineResult, placements: list[list[PlacedItem]]) -> ReplayRoute:
+            return _project_timeline(route, sim, prefix_stops, placements)
+
+        def conflicts(candidate: ReplayRoute, donor_index: int | None = None,
+                      replacement: ReplayRoute | None = None) -> bool:
+            plan = [current for index, item in enumerate(updated_routes) if index != r_idx and index != donor_index
+                    and (current := changed_departures.get(index, item)) is not None]
+            if replacement is not None:
+                plan.append(replacement)
+            return check_cross_day_resource_conflicts(
+                plan + [candidate], vehicles_by_id, min_inter_trip_rest_sec=rest,
+                max_weekly_driving_sec=weekly, driver_by_id=drivers_by_id,
+            )
+
+        def cost(sim: ScheduledTimelineResult, placements: list[list[PlacedItem]]) -> int:
+            assert driver is not None
+            return _demo_timeline_cost(original, vehicle, driver, v_idx, sim, placements, order_by_id,
+                                       order_node_index_by_id)
         # Lazy frozen-3D extraction: only reconstruct Day-1 3D placements if a detour/swap candidate passes O(1) filter
         frozen_nodes_cache: list[dict[str, _PlacedNode] | None] = []
 
@@ -510,29 +1035,92 @@ def _optimize_active_onboard_routes(
 
         baseline_sim = None
         current_dist_m = 0.0
+        current_cost = 0
         route_changed = False
         best_sim = None
         best_suffix_placements: list[list[PlacedItem]] | None = None
 
         def ensure_baseline() -> bool:
-            nonlocal baseline_sim, current_dist_m, best_sim
+            nonlocal baseline_sim, current_dist_m, current_cost, best_sim
             if baseline_sim is not None:
                 return baseline_sim.feasible
             baseline_sim = _simulate_full_route(
                 original, vehicle, v_idx, prefix_specs + current_suffix_specs,
                 order_by_id, order_node_index_by_id, route.start_time_sec,
+                initial_weekly_driving_sec=initial_weekly, anchor=saved_anchor,
             )
+            if baseline_sim.feasible and any(
+                (sim.arrival_time_sec, sim.departure_time_sec) != (saved.arrival_time_sec, saved.departure_time_sec)
+                for sim, saved in zip(baseline_sim.scheduled_stops[:prefix_len], prefix_stops, strict=True)
+            ):
+                baseline_sim = ScheduledTimelineResult(feasible=False)
             if baseline_sim.feasible:
                 current_dist_m = baseline_sim.total_distance_meters
+                if daily:
+                    current_cost = cost(baseline_sim, [s.placed_items for s in route.stops])
                 best_sim = baseline_sim
             return baseline_sim.feasible
 
         # 1) Try inserting compatible new orders D after A1 without shifting A, B, C (O(1) detour pre-filter!)
-        for order_d in new_orders_list:
-            if monotonic() > stage1_deadline:
+        def distance(a: int, b: int | None) -> float:
+            return 0.0 if b is None else float(dist_mat[a][b])
+
+        def order_best_detour(order_d: OrderPair) -> tuple[bool, float, list[tuple[float, int, int]]]:
+            p_node = order_node_index_by_id[order_d.id]
+            d_node = p_node + 1
+            max_detour = math.inf if daily else standalone_dist_m[order_d.id] * 0.85
+            chain_nodes = [anchor_node] + [spec_node(s) for s in current_suffix_specs] + [end_node]
+            n_suf = len(current_suffix_specs)
+            pairs: list[tuple[float, int, int]] = []
+            for p_pos in range(n_suf + 1):
+                prev_p, next_p = chain_nodes[p_pos], chain_nodes[p_pos + 1]
+                p_detour_adj = distance(prev_p, p_node) + distance(p_node, d_node) + distance(d_node, next_p) - distance(prev_p, next_p)
+                if p_detour_adj < max_detour:
+                    pairs.append((p_detour_adj, p_pos, p_pos))
+                p_detour_split = distance(prev_p, p_node) + distance(p_node, next_p) - distance(prev_p, next_p)
+                for d_pos in range(p_pos + 1, n_suf + 1):
+                    prev_d, next_d = chain_nodes[d_pos], chain_nodes[d_pos + 1]
+                    d_detour = distance(prev_d, d_node) + distance(d_node, next_d) - distance(prev_d, next_d)
+                    est = p_detour_split + d_detour
+                    if est < max_detour:
+                        pairs.append((est, p_pos, d_pos))
+            pairs.sort()
+            return (order_d.id in departure_options, pairs[0][0] if pairs else math.inf, pairs)
+
+        # Rank orders by (unassigned first, smallest road detour to this active route) so on-corridor
+        # orders are always evaluated first before the per-route deadline expires.
+        if daily:
+            candidate_order_queue = sorted(
+                (o for o in new_orders_list if o.id not in absorbed_new_ids and is_order_compatible_with_vehicle_and_warehouses(o, vehicle)),
+                key=lambda o: (o.id in departure_options, order_best_detour(o)[1], o.ordered_at_sec, o.id),
+            )
+        else:
+            candidate_order_queue = new_orders_list
+
+        for order_d in candidate_order_queue:
+            if monotonic() > route_deadline:
                 break
-            if order_d.id in absorbed_new_ids or len(order_d.items) > 15:
+            if order_d.id in absorbed_new_ids:
                 continue
+            source = departure_options.get(order_d.id)
+            if is_new_departure and (source is None or source[1] is not None):
+                continue  # Only use a new departure as the receiver of a transfer from a running trip.
+            donor = None
+            donor_cost = None
+            donor_index = None
+            if source is not None:
+                orig_donor, orig_donor_cost = source
+                donor_index = route_indexes[id(orig_donor)]
+                if donor_index == r_idx or updated_routes[donor_index] is not orig_donor:
+                    continue
+                if donor_index in changed_departures:
+                    donor = changed_departures[donor_index]
+                    if donor is None or order_d.id not in planned_order_ids([donor]):
+                        continue
+                    donor_cost = None
+                else:
+                    donor = orig_donor
+                    donor_cost = orig_donor_cost
             if not is_order_compatible_with_vehicle_and_warehouses(order_d, vehicle):
                 continue
             pickup_spec: tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]] = (
@@ -541,28 +1129,8 @@ def _optimize_active_onboard_routes(
             delivery_spec: tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]] = (
                 'DELIVERY', order_d.id, [], [it.id for it in order_d.items]
             )
-            p_node = order_node_index_by_id[order_d.id]
-            d_node = p_node + 1
-            max_detour = standalone_dist_m[order_d.id] * 0.85
-            chain_nodes = [spec_node(prefix_specs[-1])] + [spec_node(s) for s in current_suffix_specs] + [v_idx]
-            n_suf = len(current_suffix_specs)
-
-            # Fast O(1) triangle-inequality candidate ranking
-            ranked_pairs: list[tuple[float, int, int]] = []
-            for p_pos in range(n_suf + 1):
-                prev_p, next_p = chain_nodes[p_pos], chain_nodes[p_pos + 1]
-                p_detour_adj = float(dist_mat[prev_p][p_node] + dist_mat[p_node][d_node] + dist_mat[d_node][next_p] - dist_mat[prev_p][next_p])
-                if p_detour_adj < max_detour:
-                    ranked_pairs.append((p_detour_adj, p_pos, p_pos))
-                p_detour_split = float(dist_mat[prev_p][p_node] + dist_mat[p_node][next_p] - dist_mat[prev_p][next_p])
-                if p_detour_split >= max_detour:
-                    continue
-                for d_pos in range(p_pos + 1, n_suf + 1):
-                    prev_d, next_d = chain_nodes[d_pos], chain_nodes[d_pos + 1]
-                    d_detour = float(dist_mat[prev_d][d_node] + dist_mat[d_node][next_d] - dist_mat[prev_d][next_d])
-                    est = p_detour_split + d_detour
-                    if est < max_detour:
-                        ranked_pairs.append((est, p_pos, d_pos))
+            max_detour = math.inf if daily else standalone_dist_m[order_d.id] * 0.85
+            _, _, ranked_pairs = order_best_detour(order_d)
 
             if not ranked_pairs:
                 continue
@@ -572,10 +1140,10 @@ def _optimize_active_onboard_routes(
             if frozen_nodes is None:
                 break
 
-            ranked_pairs.sort()
             best_insertion = None
-            for _, p_pos, d_pos in ranked_pairs[:4]:
-                if monotonic() > stage1_deadline:
+            scheduled_options = []
+            for _, p_pos, d_pos in ranked_pairs[:8] if daily else ranked_pairs[:4]:
+                if monotonic() > route_deadline:
                     break
                 cand_suf = list(current_suffix_specs)
                 cand_suf.insert(p_pos, pickup_spec)
@@ -583,6 +1151,7 @@ def _optimize_active_onboard_routes(
                 sim = _simulate_full_route(
                     original, vehicle, v_idx, prefix_specs + cand_suf,
                     order_by_id, order_node_index_by_id, route.start_time_sec,
+                    initial_weekly_driving_sec=initial_weekly, anchor=saved_anchor,
                 )
                 if not sim.feasible:
                     continue
@@ -597,34 +1166,65 @@ def _optimize_active_onboard_routes(
                     continue
                 if route_stops_have_cargo_conflict(sim.scheduled_stops, order_by_id):
                     continue
+                score = (cost(sim, []) - current_cost, detour_m, sim.route_end_sec) if daily else (detour_m,)
+                scheduled_options.append((score, cand_suf, sim))
+            scheduled_options.sort(key=lambda option: option[0])
+            replacement, savings = None, None
+            if scheduled_options and donor is not None:
+                if donor_cost is not None and scheduled_options[0][0][0] >= donor_cost:
+                    continue
+                released = release_order(donor, order_d.id, donor_cost, route_deadline)
+                if released is None:
+                    continue
+                replacement, savings = released
+            for lower_bound, cand_suf, sim in scheduled_options:
+                if (monotonic() >= route_deadline or savings is not None and lower_bound[0] >= savings
+                        or best_insertion is not None and lower_bound >= best_insertion[0]):
+                    break
                 ok_3d, placements_3d = _validate_suffix_with_frozen_onboard(
                     vehicle, original.demo_stacking, frozen_nodes, cand_suf, items_by_id,
-                    deadline=min(stage1_deadline, monotonic() + 0.5),
+                    deadline=min(route_deadline, monotonic() + 0.5),
+                    cost_policy=original.policy,
                 )
                 if not ok_3d:
                     continue
-                best_insertion = (detour_m, cand_suf, sim, placements_3d)
-                break
+                if not daily:
+                    if conflicts(scheduled_route(sim, placements_3d), donor_index, replacement):
+                        continue
+                    best_insertion = (lower_bound, cand_suf, sim, placements_3d)
+                    break
+                candidate_cost = cost(sim, [s.placed_items for s in prefix_stops] + placements_3d)
+                score = (candidate_cost - current_cost, *lower_bound[1:])
+                if (savings is not None and score[0] >= savings
+                        or best_insertion is not None and score >= best_insertion[0]):
+                    continue
+                if conflicts(scheduled_route(sim, placements_3d), donor_index, replacement):
+                    continue
+                best_insertion = (score, cand_suf, sim, placements_3d)
             if best_insertion is not None:
-                _, current_suffix_specs, best_sim, best_suffix_placements = best_insertion
+                score, current_suffix_specs, best_sim, best_suffix_placements = best_insertion
                 current_dist_m = best_sim.total_distance_meters
+                if daily:
+                    current_cost += score[0]
                 absorbed_new_ids.add(order_d.id)
+                if donor_index is not None:
+                    changed_departures[donor_index] = replacement
                 route_changed = True
 
         # 2) Also check 2-opt swap on pure consecutive onboard deliveries right after A1 (O(1) distance pre-check!)
         pure_deliv_end = 0
         while pure_deliv_end < len(current_suffix_specs) and current_suffix_specs[pure_deliv_end][0] == 'DELIVERY':
             pure_deliv_end += 1
-        if pure_deliv_end >= 2 and monotonic() <= stage1_deadline:
-            chain_nodes = [spec_node(prefix_specs[-1])] + [spec_node(s) for s in current_suffix_specs] + [v_idx]
+        if pure_deliv_end >= 2 and monotonic() <= route_deadline:
+            chain_nodes = [anchor_node] + [spec_node(s) for s in current_suffix_specs] + [end_node]
             for left in range(pure_deliv_end - 1):
                 for right in range(left + 1, pure_deliv_end):
-                    if monotonic() > stage1_deadline:
+                    if monotonic() > route_deadline:
                         break
                     cand_chain = list(chain_nodes)
                     cand_chain[left + 1], cand_chain[right + 1] = cand_chain[right + 1], cand_chain[left + 1]
-                    old_d = sum(float(dist_mat[chain_nodes[i]][chain_nodes[i + 1]]) for i in range(len(chain_nodes) - 1))
-                    new_d = sum(float(dist_mat[cand_chain[i]][cand_chain[i + 1]]) for i in range(len(cand_chain) - 1))
+                    old_d = sum(float(dist_mat[a][b]) for a, b in zip(chain_nodes, chain_nodes[1:]) if b is not None)
+                    new_d = sum(float(dist_mat[a][b]) for a, b in zip(cand_chain, cand_chain[1:]) if b is not None)
                     if new_d >= old_d - 100.0:
                         continue
                     if not ensure_baseline():
@@ -637,6 +1237,7 @@ def _optimize_active_onboard_routes(
                     sim = _simulate_full_route(
                         original, vehicle, v_idx, prefix_specs + cand_suf,
                         order_by_id, order_node_index_by_id, route.start_time_sec,
+                        initial_weekly_driving_sec=initial_weekly, anchor=saved_anchor,
                     )
                     if not sim.feasible or sim.total_distance_meters >= current_dist_m - 100.0:
                         continue
@@ -648,9 +1249,17 @@ def _optimize_active_onboard_routes(
                         continue
                     ok_3d, placements_3d = _validate_suffix_with_frozen_onboard(
                         vehicle, original.demo_stacking, frozen_nodes, cand_suf, items_by_id,
-                        deadline=min(stage1_deadline, monotonic() + 0.5),
+                        deadline=min(route_deadline, monotonic() + 0.5),
+                        cost_policy=original.policy,
                     )
                     if ok_3d:
+                        if conflicts(scheduled_route(sim, placements_3d)):
+                            continue
+                        if daily:
+                            new_cost = cost(sim, [s.placed_items for s in prefix_stops] + placements_3d)
+                            if new_cost >= current_cost:
+                                continue
+                            current_cost = new_cost
                         current_suffix_specs = cand_suf
                         current_dist_m = sim.total_distance_meters
                         best_sim = sim
@@ -659,29 +1268,287 @@ def _optimize_active_onboard_routes(
                         chain_nodes = cand_chain
 
         if route_changed and best_sim is not None and best_suffix_placements is not None:
-            new_stops = list(prefix_stops)
-            for idx_s, sim_stop in enumerate(best_sim.scheduled_stops[prefix_len:]):
-                new_stops.append(ReplayStop(
-                    location_name=sim_stop.location_name,
-                    stop_type=sim_stop.stop_type,
-                    order_id=sim_stop.order_id,
-                    arrival_time_sec=sim_stop.arrival_time_sec,
-                    departure_time_sec=sim_stop.departure_time_sec,
-                    items_loaded=list(sim_stop.items_loaded),
-                    items_unloaded=list(sim_stop.items_unloaded),
-                    placed_items=best_suffix_placements[idx_s],
-                ))
-            updated_routes[r_idx] = ReplayRoute(
-                route_id=route.route_id,
-                vehicle_id=route.vehicle_id,
-                driver_id=route.driver_id,
-                start_time_sec=route.start_time_sec,
-                end_time_sec=best_sim.route_end_sec,
-                total_driving_sec=best_sim.total_driving_sec,
-                stops=new_stops,
-            )
+            updated_routes[r_idx] = scheduled_route(best_sim, best_suffix_placements)
 
-    return updated_routes, absorbed_new_ids
+    return [current for index, route in enumerate(updated_routes)
+            if (current := changed_departures.get(index, route)) is not None], absorbed_new_ids
+
+
+def _absorb_small_departures_into_active_routes(
+    replay: Replay,
+    routes: list[ReplayRoute],
+    day: int,
+    new_departure_costs: dict[int, int],
+    order_by_id: dict[str, OrderPair],
+    order_node_index_by_id: dict[str, int],
+    items_by_id: dict[str, CargoItem],
+    deadline: float,
+    *,
+    max_orders_per_departure: int = 4,
+) -> tuple[list[ReplayRoute], set[str], set[int]]:
+    """Try to absorb every order of a small new departure into active trips when strictly cheaper.
+
+    Unlike single-order extraction from a multi-order trip, absorbing an entire small trip
+    eliminates its full vehicle fixed cost, driver trip pay, and fuel cost, enabling genuine
+    cost-saving insertions into continuing trips while preserving locked prefixes and 3D layouts.
+    """
+    if not new_departure_costs or monotonic() >= deadline:
+        return routes, set(), set()
+
+    original = replay.request
+    checkpoint = (day - 1) * DAY
+    vehicles_by_id = {v.id: v for v in original.vehicles}
+    vehicle_idx_by_id = {v.id: i for i, v in enumerate(original.vehicles)}
+    drivers_by_id = {d.id: d for d in original.drivers}
+    drivers_by_slot = {(d.source_driver_id or d.id, d.service_day_index): d for d in original.drivers}
+    rest, weekly = resolve_rest_policy_limits(original.policy.driving_rest_policy)
+    dist_mat = original.distance_matrix_meters
+    bind_request_grace_context(original)
+
+    def spec_node(spec: tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]]) -> int:
+        return order_node_index_by_id[spec[1]] + (0 if spec[0] == 'PICKUP' else 1)
+
+    def distance(a: int, b: int | None) -> float:
+        return 0.0 if b is None else float(dist_mat[a][b])
+
+    updated_routes = list(routes)
+    absorbed_orders: set[str] = set()
+    removed_departure_ids: set[int] = set()
+    route_order_count = Counter(oid for r in updated_routes for oid in planned_order_ids([r]))
+
+    # Rank small new departures by fewest orders first, then highest total cost (largest savings potential).
+    candidate_donors: list[tuple[int, int, int, ReplayRoute, list[OrderPair]]] = []
+    for r in updated_routes:
+        donor_cost = new_departure_costs.get(id(r))
+        if donor_cost is None or donor_cost <= 0:
+            continue
+        if _locked_prefix_length(r, checkpoint) > 0:
+            continue
+        order_ids = sorted(planned_order_ids([r]))
+        if not (1 <= len(order_ids) <= max_orders_per_departure):
+            continue
+        if any(route_order_count[oid] != 1 or oid not in order_by_id for oid in order_ids):
+            continue
+        donor_orders = sorted(
+            (order_by_id[oid] for oid in order_ids),
+            key=lambda o: (-o.total_weight_kg, -len(o.items), o.id),
+        )
+        candidate_donors.append((len(order_ids), -donor_cost, id(r), r, donor_orders))
+    candidate_donors.sort(key=lambda item: (item[0], item[1]))
+
+    if not candidate_donors:
+        return routes, set(), set()
+
+    baseline_cache: dict[int, tuple[ReplayRoute, tuple[int, float, dict[str, _PlacedNode], list[ReplayStop], object, int, int | None, int]]] = {}
+
+    def prepare_active(route: ReplayRoute):
+        if _has_transfer_stop(route):
+            return None
+        cached = baseline_cache.get(id(route))
+        if cached is not None and cached[0] is route:
+            return cached[1]
+        vehicle = vehicles_by_id.get(route.route_id)
+        if vehicle is None or not route.stops or route.stops[-1].departure_time_sec <= checkpoint:
+            return None
+        v_idx = vehicle_idx_by_id[route.route_id]
+        driver = drivers_by_slot.get((route.driver_id, route.service_day_index))
+        if driver is None:
+            return None
+        initial_weekly = driver.initial_weekly_driving_sec
+        prefix_len = _locked_prefix_length(route, checkpoint)
+        prefix_stops = route.stops[:prefix_len]
+        if not prefix_stops:
+            return None
+        onboard_at_a1 = (
+            {p for s in prefix_stops for p in s.items_loaded}
+            - {p for s in prefix_stops for p in s.items_unloaded}
+        )
+        if onboard_at_a1 != {p.item_id for p in prefix_stops[-1].placed_items}:
+            return None
+        saved_anchor = _read_route_anchor(
+            original, route, prefix_stops, v_idx, order_node_index_by_id, initial_weekly,
+        )
+        if saved_anchor is None:
+            return None
+        specs = [(s.stop_type, s.order_id, list(s.items_loaded), list(s.items_unloaded)) for s in route.stops]
+        base_sim = _simulate_full_route(
+            original, vehicle, v_idx, specs, order_by_id, order_node_index_by_id,
+            route.start_time_sec, initial_weekly_driving_sec=initial_weekly, anchor=saved_anchor,
+        )
+        if not base_sim.feasible or any(
+            (s.arrival_time_sec, s.departure_time_sec) != (p.arrival_time_sec, p.departure_time_sec)
+            for s, p in zip(base_sim.scheduled_stops[:prefix_len], prefix_stops, strict=True)
+        ):
+            return None
+        frozen = _extract_onboard_nodes_after_prefix(route, prefix_len, vehicle, items_by_id, original.demo_stacking)
+        if frozen is None:
+            return None
+        base_cost = _demo_timeline_cost(
+            original, vehicle, driver, v_idx, base_sim,
+            [s.placed_items for s in route.stops], order_by_id, order_node_index_by_id,
+        )
+        anchor_node = spec_node((prefix_stops[-1].stop_type, prefix_stops[-1].order_id, [], []))
+        end_node = resolve_vehicle_end_node_index(original.vehicles, original.orders, v_idx, vehicle)
+        entry = (
+            base_cost, base_sim.total_distance_meters, frozen, prefix_stops,
+            saved_anchor, anchor_node, end_node, initial_weekly,
+        )
+        baseline_cache[id(route)] = (route, entry)
+        return entry
+
+    for donor_pos, (_, neg_cost, donor_orig_id, donor_route, donor_orders) in enumerate(candidate_donors):
+        now = monotonic()
+        if now >= deadline:
+            break
+        donor_cost = -neg_cost
+        donor_deadline = min(deadline, now + (deadline - now) / (len(candidate_donors) - donor_pos))
+        try:
+            donor_idx = next(i for i, r in enumerate(updated_routes) if id(r) == donor_orig_id)
+        except StopIteration:
+            continue
+
+        trial_routes = [r for i, r in enumerate(updated_routes) if i != donor_idx]
+        total_added_cost = 0
+        all_absorbed = True
+
+        for order_d in donor_orders:
+            if monotonic() >= donor_deadline:
+                all_absorbed = False
+                break
+            remaining_savings = donor_cost - total_added_cost
+            if remaining_savings <= 0:
+                all_absorbed = False
+                break
+
+            pickup_spec: tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]] = (
+                'PICKUP', order_d.id, [it.id for it in order_d.items], []
+            )
+            delivery_spec: tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]] = (
+                'DELIVERY', order_d.id, [], [it.id for it in order_d.items]
+            )
+            p_node = order_node_index_by_id[order_d.id]
+            d_node = p_node + 1
+
+            # Rank candidate active routes by minimum road detour first.
+            route_candidates: list[tuple[float, int, list[tuple[float, int, int]]]] = []
+            for t_idx, active_route in enumerate(trial_routes):
+                if not active_route.start_time_sec < checkpoint < active_route.end_time_sec:
+                    continue
+                vehicle = vehicles_by_id.get(active_route.route_id)
+                if vehicle is None or not is_order_compatible_with_vehicle_and_warehouses(order_d, vehicle):
+                    continue
+                prepared = prepare_active(active_route)
+                if prepared is None:
+                    continue
+                _, _, _, prefix_stops, _, anchor_node, end_node, _ = prepared
+                suffix_specs = [
+                    (s.stop_type, s.order_id, list(s.items_loaded), list(s.items_unloaded))
+                    for s in active_route.stops[len(prefix_stops):]
+                ]
+                chain_nodes = [anchor_node] + [spec_node(s) for s in suffix_specs] + [end_node]
+                n_suf = len(suffix_specs)
+                ranked_pairs: list[tuple[float, int, int]] = []
+                for p_pos in range(n_suf + 1):
+                    prev_p, next_p = chain_nodes[p_pos], chain_nodes[p_pos + 1]
+                    p_detour_adj = distance(prev_p, p_node) + distance(p_node, d_node) + distance(d_node, next_p) - distance(prev_p, next_p)
+                    ranked_pairs.append((p_detour_adj, p_pos, p_pos))
+                    p_detour_split = distance(prev_p, p_node) + distance(p_node, next_p) - distance(prev_p, next_p)
+                    for d_pos in range(p_pos + 1, n_suf + 1):
+                        prev_d, next_d = chain_nodes[d_pos], chain_nodes[d_pos + 1]
+                        d_detour = distance(prev_d, d_node) + distance(d_node, next_d) - distance(prev_d, next_d)
+                        ranked_pairs.append((p_detour_split + d_detour, p_pos, d_pos))
+                ranked_pairs.sort()
+                if ranked_pairs:
+                    route_candidates.append((ranked_pairs[0][0], t_idx, ranked_pairs[:6]))
+
+            route_candidates.sort(key=lambda item: item[0])
+            best_choice: tuple[int, int, ReplayRoute] | None = None
+
+            for _, t_idx, top_pairs in route_candidates[:8]:
+                if monotonic() >= donor_deadline:
+                    break
+                active_route = trial_routes[t_idx]
+                prepared = prepare_active(active_route)
+                if prepared is None:
+                    continue
+                base_cost, _, frozen, prefix_stops, saved_anchor, _, _, active_initial_weekly = prepared
+                prefix_len = len(prefix_stops)
+                prefix_specs = [(s.stop_type, s.order_id, list(s.items_loaded), list(s.items_unloaded)) for s in prefix_stops]
+                suffix_specs = [(s.stop_type, s.order_id, list(s.items_loaded), list(s.items_unloaded)) for s in active_route.stops[prefix_len:]]
+                vehicle = vehicles_by_id[active_route.route_id]
+                v_idx = vehicle_idx_by_id[active_route.route_id]
+                driver = drivers_by_slot[(active_route.driver_id, active_route.service_day_index)]
+
+                # Pre-screen all candidate slots with cheap timeline + lower-bound cost before 3D packing.
+                feasible_slots: list[tuple[int, list[tuple[Literal['PICKUP', 'DELIVERY'], str, list[str], list[str]]], ScheduledTimelineResult]] = []
+                for _, p_pos, d_pos in top_pairs:
+                    cand_suf = list(suffix_specs)
+                    cand_suf.insert(p_pos, pickup_spec)
+                    cand_suf.insert(d_pos + 1, delivery_spec)
+                    sim = _simulate_full_route(
+                        original, vehicle, v_idx, prefix_specs + cand_suf,
+                        order_by_id, order_node_index_by_id, active_route.start_time_sec,
+                        initial_weekly_driving_sec=active_initial_weekly, anchor=saved_anchor,
+                    )
+                    if not sim.feasible or route_stops_have_cargo_conflict(sim.scheduled_stops, order_by_id):
+                        continue
+                    if any(
+                        (s.arrival_time_sec, s.departure_time_sec) != (p.arrival_time_sec, p.departure_time_sec)
+                        for s, p in zip(sim.scheduled_stops[:prefix_len], prefix_stops, strict=True)
+                    ):
+                        continue
+                    lb_delta = _demo_timeline_cost(
+                        original, vehicle, driver, v_idx, sim, [], order_by_id, order_node_index_by_id,
+                    ) - base_cost
+                    cap_delta = best_choice[0] if best_choice is not None else remaining_savings
+                    if lb_delta < cap_delta:
+                        feasible_slots.append((lb_delta, cand_suf, sim))
+
+                feasible_slots.sort(key=lambda item: item[0])
+                for lb_delta, cand_suf, sim in feasible_slots[:3]:
+                    if monotonic() >= donor_deadline:
+                        break
+                    cap_delta = best_choice[0] if best_choice is not None else remaining_savings
+                    if lb_delta >= cap_delta:
+                        break
+                    ok_3d, placements_3d = _validate_suffix_with_frozen_onboard(
+                        vehicle, original.demo_stacking, frozen, cand_suf, items_by_id,
+                        deadline=min(donor_deadline, monotonic() + 0.25),
+                        cost_policy=original.policy,
+                    )
+                    if not ok_3d:
+                        continue
+                    full_cost = _demo_timeline_cost(
+                        original, vehicle, driver, v_idx, sim,
+                        [s.placed_items for s in prefix_stops] + placements_3d,
+                        order_by_id, order_node_index_by_id,
+                    )
+                    delta = full_cost - base_cost
+                    if delta >= cap_delta:
+                        continue
+                    cand_route = _project_timeline(active_route, sim, prefix_stops, placements_3d)
+                    trial_plan = [cand_route if i == t_idx else r for i, r in enumerate(trial_routes)]
+                    if check_cross_day_resource_conflicts(
+                        trial_plan, vehicles_by_id, min_inter_trip_rest_sec=rest,
+                        max_weekly_driving_sec=weekly, driver_by_id=drivers_by_id,
+                    ):
+                        continue
+                    best_choice = (delta, t_idx, cand_route)
+                    break
+
+            if best_choice is None:
+                all_absorbed = False
+                break
+            best_delta, best_idx, updated_active = best_choice
+            trial_routes[best_idx] = updated_active
+            total_added_cost += best_delta
+
+        if all_absorbed and total_added_cost < donor_cost:
+            updated_routes = trial_routes
+            removed_departure_ids.add(donor_orig_id)
+            absorbed_orders.update(o.id for o in donor_orders)
+
+    return updated_routes, absorbed_orders, removed_departure_ids
 
 
 def _find_a1_empty_split(route: ReplayRoute, checkpoint: int) -> tuple[list[ReplayStop], list[ReplayStop]] | None:
@@ -721,6 +1588,8 @@ def _solve_rolling_horizon_pool(
     order_catalog: list[OrderPair],
     order_indexes: list[int],
     remaining_new_ids: set[str],
+    solver_settings: DemoSolverSettings,
+    deadline: float,
     broad_multi_day: bool,
 ) -> tuple[tuple[ReplayRoute, ...], int] | None:
     """Run MultiStartFleetOptimizer over released post-A1 suffixes + future routes + remaining new orders."""
@@ -803,7 +1672,8 @@ def _solve_rolling_horizon_pool(
     drivers = []
     cont_vehicle_ids: set[str] = set()
     cont_driver_ids: set[str] = set()
-    cont_meta: dict[str, tuple[ReplayRoute, list[ReplayStop], int, int]] = {}
+    cont_meta: dict[str, tuple[ReplayRoute, list[ReplayStop], int, int, DemoRouteAnchor | None, int]] = {}
+    anchor_indexes = {oid: len(original.vehicles) + 2 * oi for oid, oi in order_idx_by_id.items()}
     extra_end_nodes: dict[str, int] = {}
 
     for idx, (prefix, _) in active_splits.items():
@@ -840,9 +1710,14 @@ def _solve_rolling_horizon_pool(
         vehicles.append(cont_v)
         vehicle_nodes.append(stop_node_index(anchor))
         extra_end_nodes[cont_vid] = orig_v_idx
-        cont_meta[cont_vid] = (route, prefix, prefix_drive, orig_v_idx)
 
         base_d = next((d for d in drivers_by_source[phys_d] if d.service_day_index == anchor_day_idx), drivers_by_source[phys_d][0])
+        old_slot_d = next((d for d in drivers_by_source[phys_d] if d.service_day_index == route.service_day_index), base_d)
+        orig_base_drive = old_slot_d.initial_weekly_driving_sec
+        saved_anchor = _read_route_anchor(
+            original, route, prefix, orig_v_idx, anchor_indexes, orig_base_drive,
+        )
+        cont_meta[cont_vid] = (route, prefix, prefix_drive, orig_v_idx, saved_anchor, orig_base_drive)
         reserved_drive = prefix_drive + sum(
             fr.total_driving_sec for fr in driver_busy[phys_d]
             if driver_weeks.get((phys_d, fr.start_time_sec // DAY)) == base_d.calendar_week_index
@@ -859,11 +1734,11 @@ def _solve_rolling_horizon_pool(
         }))
 
     if broad_multi_day:
-        max_horizon_day = max(
+        max_horizon_day = max([
             day - 1,
             *(routes[idx].start_time_sec // DAY for idx in future_ids),
             *(pre[-1].departure_time_sec // DAY for pre, _ in active_splits.values()),
-        )
+        ])
         for vi, v in enumerate(original.vehicles):
             if v.crew_branch_id != replay.branch or not (day - 1 <= v.service_day_index <= max_horizon_day):
                 continue
@@ -961,6 +1836,10 @@ def _solve_rolling_horizon_pool(
         + [node for oi, _ in order_inputs for node in (len(original.vehicles) + 2 * oi, len(original.vehicles) + 2 * oi + 1)]
         + extra_nodes
     )
+    matrix = original.matrix_payload_for_nodes(nodes)
+    remaining_seconds = int(deadline - monotonic())
+    if remaining_seconds < 1:
+        raise HTTPException(504, 'Hết thời gian tính lịch demo. Hãy thử lại.')
     request = FleetOptimizationRequest.model_validate({
         'job_id': f'schedule-demo-{uuid4()}',
         'orders': orders,
@@ -969,10 +1848,8 @@ def _solve_rolling_horizon_pool(
         'policy': original.policy,
         'demo_stacking': original.demo_stacking,
         'calendar_work_minutes_by_day': original.calendar_work_minutes_by_day,
-        'max_time_seconds': 20 if broad_multi_day else 12,
-        'search_time_seconds': 14 if broad_multi_day else 8,
-        'hybrid_seed_count': 1,
-        **original.matrix_payload_for_nodes(nodes),
+        **solver_settings.request_fields(remaining_seconds),
+        **matrix,
     })
     if not _SOLVER_SLOTS.acquire(blocking=False):
         raise HTTPException(429, 'Demo đang bận chạy tối ưu. Vui lòng thử lại.')
@@ -982,6 +1859,8 @@ def _solve_rolling_horizon_pool(
         _SOLVER_SLOTS.release()
 
     if not batch.candidates:
+        if not broad_multi_day and batch.no_plan_status == 'TIMEOUT':
+            raise HTTPException(504, 'Hết thời gian tính lịch demo. Hãy thử lại.')
         return None
     plan = batch.candidates[0].result
     if plan.status != 'SUCCESS' or plan.unassigned_orders or any(not route.spatial_validation.is_valid for route in plan.routes):
@@ -995,12 +1874,13 @@ def _solve_rolling_horizon_pool(
     used_cont_ids: set[str] = set()
     for p_route in projected:
         if p_route.route_id in cont_meta:
-            old_route, prefix, prefix_drive, _ = cont_meta[p_route.route_id]
+            old_route, prefix, prefix_drive, _, _, _ = cont_meta[p_route.route_id]
             used_cont_ids.add(p_route.route_id)
             final_routes.append(ReplayRoute(
                 route_id=old_route.route_id,
                 vehicle_id=old_route.vehicle_id,
                 driver_id=old_route.driver_id,
+                service_day_index=old_route.service_day_index,
                 start_time_sec=old_route.start_time_sec,
                 end_time_sec=max(prefix[-1].departure_time_sec, p_route.end_time_sec),
                 total_driving_sec=prefix_drive + p_route.total_driving_sec,
@@ -1010,31 +1890,542 @@ def _solve_rolling_horizon_pool(
             final_routes.append(p_route)
 
     # Unused continuation vehicles finish cleanly after locked A1 and return to home depot
-    for cont_vid, (old_route, prefix, prefix_drive, orig_v_idx) in cont_meta.items():
+    for cont_vid, (old_route, prefix, prefix_drive, orig_v_idx, saved_anchor, orig_base_drive) in cont_meta.items():
         if cont_vid in used_cont_ids:
             continue
         anchor = prefix[-1]
-        return_dur = int(original.duration_matrix_seconds[stop_node_index(anchor)][orig_v_idx])
+        leg_dur = original.duration_matrix_seconds[stop_node_index(anchor)][orig_v_idx]
+        if not math.isfinite(leg_dur) or leg_dur < 0:
+            return None
+        init_state = (
+            saved_anchor.state
+            if saved_anchor is not None
+            else DriverRestState(total_driving_sec=orig_base_drive + prefix_drive)
+        )
+        return_arrival, _, _, end_state, err = simulate_driving_leg(
+            anchor.departure_time_sec,
+            leg_dur,
+            init_state,
+            original.policy.driving_rest_policy,
+            len(prefix),
+        )
+        if err is not None:
+            return None
         final_routes.append(ReplayRoute(
             route_id=old_route.route_id,
             vehicle_id=old_route.vehicle_id,
             driver_id=old_route.driver_id,
+            service_day_index=old_route.service_day_index,
             start_time_sec=old_route.start_time_sec,
-            end_time_sec=anchor.departure_time_sec + max(0, return_dur),
-            total_driving_sec=prefix_drive + max(0, return_dur),
+            end_time_sec=max(anchor.departure_time_sec, int(round(return_arrival))),
+            total_driving_sec=max(prefix_drive, end_state.total_driving_sec - orig_base_drive),
             stops=list(prefix),
         ))
+
+    rest_gap, weekly_limit = resolve_rest_policy_limits(original.policy.driving_rest_policy)
+    if check_cross_day_resource_conflicts(
+        final_routes,
+        vehicles_by_id,
+        min_inter_trip_rest_sec=rest_gap,
+        max_weekly_driving_sec=weekly_limit,
+        driver_by_id={d.id: d for d in original.drivers},
+    ):
+        return None
 
     verify_manifest(tuple(final_routes), order_catalog)
     return tuple(final_routes), len(released_order_ids)
 
 
-def replan(replay: Replay, previous: DemoSnapshot, day: int, additions: tuple[DemoAddition, ...]) -> DemoSnapshot:
+def _release_daily_unpicked(replay: Replay, routes: tuple[ReplayRoute, ...], day: int,
+                            order_by_id: dict[str, OrderPair], indexes: dict[str, int],
+                            items: dict[str, CargoItem], deadline: float) -> tuple[tuple[ReplayRoute, ...], set[str]]:
+    base = replay.request
+    checkpoint = (day - 1) * DAY
+    vehicle_slots = {vehicle.id: (i, vehicle) for i, vehicle in enumerate(base.vehicles)}
+    drivers_by_slot = {(d.source_driver_id or d.id, d.service_day_index): d for d in base.drivers}
+    active = [
+        route for route in routes
+        if route.start_time_sec < checkpoint < route.end_time_sec and not _has_transfer_stop(route)
+    ]
+    route_count = Counter(oid for route in routes for oid in {stop.order_id for stop in route.stops})
+    replacements = {}
+    required: set[str] = set()
+    for n, route in enumerate(active):
+        now = monotonic()
+        if now >= deadline:
+            break
+        slot = vehicle_slots.get(route.route_id)
+        if slot is None:
+            continue
+        index, vehicle = slot
+        prefix_len = _locked_prefix_length(route, checkpoint)
+        prefix = route.stops[:prefix_len]
+        if not prefix:
+            continue
+        suffix = route.stops[prefix_len:]
+        locked = {stop.order_id for stop in prefix}
+        released = {stop.order_id for stop in suffix if stop.items_loaded
+                    and route_count[stop.order_id] == 1 and not order_by_id[stop.order_id].split_group_id
+                    and min(order_by_id[stop.order_id].pickup_window_end_sec,
+                            order_by_id[stop.order_id].delivery_window_end_sec) >= shift_start(day)} - locked
+        if not released:
+            continue
+        onboard = {pid for stop in prefix for pid in stop.items_loaded} - {pid for stop in prefix for pid in stop.items_unloaded}
+        if onboard != {item.item_id for item in prefix[-1].placed_items}:
+            continue
+        driver = drivers_by_slot.get((route.driver_id, route.service_day_index))
+        initial_weekly = driver.initial_weekly_driving_sec if driver is not None else 0
+        anchor = _read_route_anchor(base, route, prefix, index, indexes, initial_weekly)
+        if anchor is None:
+            continue
+        frozen = _extract_onboard_nodes_after_prefix(route, prefix_len, vehicle, items, base.demo_stacking)
+        if frozen is None:
+            continue
+        specs = [(stop.stop_type, stop.order_id, stop.items_loaded, stop.items_unloaded)
+                 for stop in (*prefix, *suffix) if stop.order_id not in released]
+        sim = _simulate_full_route(base, vehicle, index, specs, order_by_id, indexes, route.start_time_sec,
+                                   initial_weekly_driving_sec=initial_weekly, anchor=anchor)
+        if not sim.feasible or route_stops_have_cargo_conflict(sim.scheduled_stops, order_by_id):
+            continue
+        ok, placements = _validate_suffix_with_frozen_onboard(
+            vehicle, base.demo_stacking, frozen, specs[prefix_len:], items,
+            min(deadline, now + (deadline - now) / (len(active) - n)), base.policy,
+        )
+        if ok:
+            replacements[route.route_id] = _project_timeline(route, sim, prefix, placements)
+            required.update(released)
+    if not required:
+        return routes, set()
+    updated = tuple(replacements.get(route.route_id, route) for route in routes)
+    gap, weekly = resolve_rest_policy_limits(base.policy.driving_rest_policy)
+    if check_cross_day_resource_conflicts(
+        updated, {vehicle.id: vehicle for vehicle in base.vehicles}, min_inter_trip_rest_sec=gap,
+        max_weekly_driving_sec=weekly, driver_by_id={driver.id: driver for driver in base.drivers},
+    ):
+        return routes, set()
+    return updated, required
+
+
+def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ...],
+                   catalog: list[OrderPair], indexes: dict[str, int], required: set[str],
+                   settings: DemoSolverSettings, deadline: float) -> FleetOptimizationRequest | None:
+    original = replay.request
+    starts, ends = shift_start(day), shift_end(day)
+    gap, weekly_limit = resolve_rest_policy_limits(original.policy.driving_rest_policy)
+    weeks = {(d.source_driver_id or d.id, d.service_day_index): d.calendar_week_index for d in original.drivers}
+    vehicles = []
+    vehicle_by_id = {vehicle.id: (index, vehicle) for index, vehicle in enumerate(original.vehicles)}
+    orders_by_id = {order.id: order for order in catalog}
+    for index, vehicle in enumerate(original.vehicles):
+        if vehicle.service_day_index != day - 1:
+            continue
+        physical = vehicle.source_vehicle_id or vehicle.id
+        duties = [route for route in fixed_routes if route.vehicle_id == physical]
+        if any(route.service_day_index == day - 1 or route.end_time_sec > starts for route in duties):
+            continue
+        last = max(duties, key=lambda route: route.end_time_sec, default=None)
+        if last is not None:
+            previous_slot = vehicle_by_id.get(last.route_id)
+            if previous_slot is None:
+                continue
+            _, last_vehicle = previous_slot
+            if last_vehicle.end_depot is not None:
+                final_coords = (last_vehicle.end_depot.latitude, last_vehicle.end_depot.longitude)
+            elif last_vehicle.return_to_depot:
+                final_coords = (last_vehicle.depot.latitude, last_vehicle.depot.longitude)
+            elif last.stops:
+                stop = last.stops[-1]
+                if stop.latitude is not None and stop.longitude is not None:
+                    final_coords = (stop.latitude, stop.longitude)
+                else:
+                    order = orders_by_id.get(stop.order_id)
+                    loc = (order.pickup_location if stop.stop_type == 'PICKUP' else order.delivery_location) if order else None
+                    final_coords = (loc.latitude, loc.longitude) if loc is not None else None
+            else:
+                final_coords = None
+            if final_coords is None or not all(math.isclose(actual, planned, rel_tol=0, abs_tol=1e-6) for actual, planned in (
+                (final_coords[0], vehicle.depot.latitude), (final_coords[1], vehicle.depot.longitude),
+            )):
+                continue  # No repositioning leg was planned for this crew.
+        if max(starts, vehicle.available_start_sec) < min(ends, vehicle.available_end_sec):
+            vehicles.append((index, vehicle))
+    drivers = []
+    for driver in original.drivers:
+        if driver.service_day_index != day - 1:
+            continue
+        physical = driver.source_driver_id or driver.id
+        assigned = [route for route in fixed_routes if route.driver_id == physical]
+        if any(route.service_day_index == day - 1 or route.end_time_sec + gap > starts for route in assigned):
+            continue
+        used = driver.initial_weekly_driving_sec + sum(
+            route.total_driving_sec for route in assigned
+            if weeks.get((physical, route.service_day_index)) == driver.calendar_week_index
+        )
+        if weekly_limit is None or used < weekly_limit:
+            drivers.append(driver.model_copy(update={'initial_weekly_driving_sec': used}))
+
+    rest_policy = getattr(original.policy, 'driving_rest_policy', None)
+    daily_drive = (
+        int(rest_policy.max_daily_driving_sec)
+        if rest_policy is not None and getattr(rest_policy, 'enabled', True)
+        else 36_000
+    )
+    matching = [(index, vehicle, [d for d in drivers if is_driver_compatible_with_vehicle(d, vehicle)])
+                for index, vehicle in vehicles]
+    matched_vehicles = []
+    used_drivers: set[str] = set()
+    crew_seconds = 0
+    for index, vehicle, compatible in sorted(matching, key=lambda row: len(row[2])):
+        driver = max((d for d in compatible if d.id not in used_drivers),
+                     key=lambda d: d.available_end_sec or ends, default=None)
+        if driver is None:
+            continue
+        used_drivers.add(driver.id)
+        matched_vehicles.append((index, vehicle))
+        avail_start = max(starts, vehicle.available_start_sec)
+        avail_end = min(vehicle.available_end_sec, driver.available_end_sec or ends)
+        window_sec = max(0, avail_end - avail_start)
+        shift_span = max(0, min(ends, avail_end) - avail_start)
+        if driver.allows_overnight and window_sec > shift_span:
+            # Overnight-capable crews run multi-day trips; size by realistic active driving capacity
+            # rather than clamping strictly to the 9-hour Day-1 departure shift window.
+            overnight_cap = int(daily_drive * 1.7)
+            if weekly_limit is not None:
+                overnight_cap = min(overnight_cap, max(0, weekly_limit - driver.initial_weekly_driving_sec))
+            crew_seconds += min(window_sec, max(shift_span, overnight_cap))
+        else:
+            crew_seconds += shift_span
+    if crew_seconds == 0:
+        return None
+
+    fixed_orders = planned_order_ids(fixed_routes)
+    waiting = sorted((o for o in catalog if o.id not in fixed_orders and o.ordered_at_sec < ends
+                      and min(o.pickup_window_end_sec, o.delivery_window_end_sec) >= starts),
+                     key=lambda o: (o.id not in required, o.ordered_at_sec, o.id))
+    if not waiting or not required.issubset(order.id for order in waiting):
+        return None
+    durations = original.duration_matrix_seconds
+    workloads = []
+    for order in waiting:
+        pickup = indexes[order.id]
+        delivery = pickup + 1
+        direct = durations[pickup][delivery]
+        handling = order.service_seconds('PICKUP') + order.service_seconds('DELIVERY')
+        crew_work = []
+        for i, vehicle in matched_vehicles:
+            if not is_order_compatible_with_vehicle_and_warehouses(order, vehicle):
+                continue
+            legs = (durations[i][pickup], direct, durations[delivery][i] if vehicle.return_to_depot else 0)
+            if all(math.isfinite(leg) and leg >= 0 for leg in legs):
+                loads = max(1, math.ceil(order.total_weight_kg / vehicle.payload_limit_kg))
+                crew_work.append(max(60, sum(legs) * loads + handling))
+        if crew_work:
+            workloads.append(min(crew_work))
+    if not workloads:
+        return None
+    # Allow alternatives for combining loads while limiting the pool by available crew hours
+    # and a 3D-audit package cap scaled to the configured search time budget.
+    estimated = max(1, int(crew_seconds * len(workloads) / sum(workloads)))
+    cap = max(len(required), min(500, 3 * estimated + len(required)))
+    effective_search_sec = (
+        settings.search_time_seconds
+        if settings.search_time_seconds is not None
+        else derive_search_seconds_from_ceiling(settings.max_time_seconds)
+    )
+    package_cap = min(4_000, max(600, int(effective_search_sec * 17)))
+    bind_request_grace_context(original)
+    selected = select_rolling_dispatch_candidates(
+        waiting,
+        required,
+        matched_vehicles,
+        durations,
+        indexes,
+        original.policy,
+        shift_start(day + 1),
+        package_cap=package_cap,
+        order_cap=cap,
+    )
+    nodes = [i for i, _ in vehicles] + [node for o in selected for node in (indexes[o.id], indexes[o.id] + 1)]
+    remaining = int(deadline - monotonic())
+    if remaining < 1:
+        return None
+    return FleetOptimizationRequest.model_validate({
+        'job_id': f'schedule-demo-daily-{uuid4()}', 'orders': selected,
+        'vehicles': [v for _, v in vehicles], 'drivers': drivers, 'policy': original.policy,
+        'demo_stacking': original.demo_stacking, 'calendar_work_minutes_by_day': original.calendar_work_minutes_by_day,
+        'rolling_next_dispatch_sec': shift_start(day + 1), 'rolling_required_order_ids': sorted(required),
+        **settings.request_fields(remaining), **original.matrix_payload_for_nodes(nodes),
+    })
+
+
+DemoProgressHook = Callable[[int, str, str, int | None], None]
+
+
+def _replan_daily(
+    replay: Replay,
+    previous: DemoSnapshot,
+    day: int,
+    additions: tuple[DemoAddition, ...],
+    settings: DemoSolverSettings,
+    progress_hook: DemoProgressHook | None = None,
+) -> DemoSnapshot:
+    deadline = monotonic() + settings.max_time_seconds
+    all_additions = previous.additions + additions
+    base = replay.request
+    catalog = base.orders + added_orders(replay, all_additions)
+    order_by_id = {order.id: order for order in catalog}
+    items = {item.id: item for order in catalog for item in order.items}
+    index_list = list(range(len(base.orders))) + [replay.template_indexes[item.code] for item in all_additions]
+    indexes = {o.id: len(base.vehicles) + 2 * i for o, i in zip(catalog, index_list)}
+    updates = {'day': day, 'additions': all_additions, 'dispatch_status': None}
+    previously_planned = planned_order_ids(previous.routes)
+    if progress_hook is not None:
+        progress_hook(
+            0,
+            f'Bước 1/4 · Khóa các chuyến đang chạy đầu Ngày {day}',
+            'Giữ nguyên các điểm dừng đã qua và vị trí 3D của kiện hàng còn trên thùng xe…',
+            None,
+        )
+    # A trip that has started stays reserved. An unpublished trip in today's
+    # window can be replaced only together with all its orders.
+    starts, ends = shift_start(day), shift_end(day)
+    draft = tuple(
+        r for r in previous.routes
+        if (starts <= r.start_time_sec < ends or r.service_day_index == day - 1) and not _has_transfer_stop(r)
+    )
+    fixed = tuple(r for r in previous.routes if r not in draft)
+    while draft:
+        fixed_orders = planned_order_ids(fixed)
+        locked = tuple(r for r in draft if planned_order_ids([r]) & fixed_orders)
+        if not locked:
+            break
+        fixed += locked
+        draft = tuple(r for r in draft if r not in locked)
+    required = planned_order_ids(draft)
+    waiting_ids = {o.id for o in catalog} - previously_planned
+    checkpoint = (day - 1) * DAY
+    active = tuple(r for r in fixed if r.start_time_sec < checkpoint < r.end_time_sec and not _has_transfer_stop(r))
+    if not waiting_ids and not required and not active:
+        return previous.model_copy(update={**updates, 'replan_candidate_count': 0})
+    insertion_budget = min(18, settings.max_time_seconds * 0.09) if active else 0
+    solve_deadline = deadline - insertion_budget
+    # When all waiting orders are already scheduled and no draft departures remain,
+    # skip full fleet re-solving and only evaluate cost-saving transfers between active trips.
+    needs_fleet_solve = bool(waiting_ids or required)
+    added_ids = {f'N{item.day}-{item.code}' for item in additions}
+    additions_only_small = bool(waiting_ids) and not required and len(waiting_ids) <= len(TEMPLATES) and waiting_ids.issubset(added_ids)
+    joint_fixed, released = _release_daily_unpicked(
+        replay, fixed, day, order_by_id, indexes, items,
+        min(solve_deadline, monotonic() + insertion_budget / 2),
+    ) if (active and needs_fleet_solve and not additions_only_small) else (fixed, set())
+    request = (
+        _daily_request(replay, day, fixed, catalog, indexes, required, settings, solve_deadline)
+        if needs_fleet_solve else None
+    )
+    if request is None and not active:
+        return previous.model_copy(update={**updates, 'replan_candidate_count': 0,
+                                           'dispatch_status': 'TIMEOUT' if monotonic() >= deadline else 'NO_AVAILABLE_CREW'})
+    routes = previous.routes
+    new_handoffs: tuple[DemoTransferHandoff, ...] = ()
+    departure_options: dict[str, tuple[ReplayRoute, int | None]] = {}
+    new_departure_costs: dict[int, int] = {}
+    projected: list[ReplayRoute] = []
+    status = None
+    candidates = request.orders if request is not None else []
+    if progress_hook is not None and request is not None:
+        progress_hook(
+            1,
+            f'Bước 2/4 · Tối ưu đợt cuốn chiếu ca Ngày {day}',
+            f'Đang giải {len(request.orders)} đơn ứng viên (đơn chờ phân + đơn mới) trên đa luồng seed & kiểm tra xếp dỡ 3D…',
+            len(request.orders),
+        )
+    if not _SOLVER_SLOTS.acquire(blocking=False):
+        raise HTTPException(429, 'Demo đang bận chạy tối ưu. Vui lòng thử lại.')
+    try:
+        batch = None
+        run_dual_reallocation = bool(released) and (len(released) > 4 or len(waiting_ids) < 60)
+        if not run_dual_reallocation and released:
+            joint_fixed, released = fixed, set()
+        if run_dual_reallocation:
+            # Compare the two reallocations within the day's shared ceiling. Moving old work
+            # out of the continuing crew can consume capacity needed for the waiting orders.
+            baseline_request_orig = request
+            midpoint = monotonic() + max(0, (solve_deadline - monotonic()) * 0.53)
+            baseline_request = _daily_request(replay, day, fixed, catalog, indexes, required, settings, midpoint)
+            if baseline_request is not None:
+                batch = MultiStartFleetOptimizer(baseline_request).solve(max_candidates=1)
+            joint_request = _daily_request(replay, day, joint_fixed, catalog, indexes, required | released,
+                                           settings, solve_deadline)
+            joint_batch = MultiStartFleetOptimizer(joint_request).solve(max_candidates=1) if joint_request else None
+            if joint_batch and joint_batch.candidates:
+                joint_routes = tuple(project_route(route) for route in joint_batch.candidates[0].result.routes)
+                baseline_routes = (tuple(project_route(route) for route in batch.candidates[0].result.routes)
+                                   if batch and batch.candidates else draft)
+                proposed, baseline = planned_order_ids(joint_routes), planned_order_ids(baseline_routes)
+                joint_count, baseline_count = len(proposed & waiting_ids), len(baseline & waiting_ids)
+                better = joint_count > baseline_count
+                if joint_count == baseline_count:
+                    price_deadline = min(deadline, monotonic() + 1)
+                    joint_cost = _demo_recorded_plan_cost(replay, joint_fixed + joint_routes, order_by_id, indexes, price_deadline)
+                    baseline_cost = _demo_recorded_plan_cost(replay, fixed + baseline_routes, order_by_id, indexes, price_deadline)
+                    better = joint_cost is not None and baseline_cost is not None and joint_cost < baseline_cost
+                if better:
+                    request, batch = joint_request, joint_batch
+                else:
+                    request = baseline_request or baseline_request_orig
+                    joint_fixed, released = fixed, set()
+            else:
+                request = baseline_request or baseline_request_orig
+                joint_fixed, released = fixed, set()
+        elif request is not None:
+            batch = MultiStartFleetOptimizer(request).solve(max_candidates=1)
+        candidates = request.orders if request is not None else []
+        if request is not None:
+            if batch is not None and batch.candidates:
+                day_plan = batch.candidates[0].result
+                transfer_budget = min(5.0, max(0.0, solve_deadline - monotonic()))
+                if transfer_budget >= 0.5:
+                    if progress_hook is not None:
+                        progress_hook(
+                            2,
+                            f'Bước 3/4 · Ghép chéo trung chuyển kho Hub Ngày {day}',
+                            'Đang thử nghiệm bàn giao trung chuyển kho và đối chiếu chi phí toàn tuyến…',
+                            len(request.orders),
+                        )
+                    day_plan, new_handoffs = refine_plan_with_transfers(
+                        request, day_plan, budget_seconds=transfer_budget, max_disjoint_pairs=2, max_trials_per_round=32,
+                    )
+                optimized = day_plan.routes
+                projected = [project_route(route) for route in optimized]
+                routes = joint_fixed + tuple(projected)
+                runs_per_order = Counter(oid for route in projected for oid in planned_order_ids([route]))
+                for route, result in zip(projected, optimized, strict=True):
+                    if result.cost is None or _has_transfer_stop(route):
+                        continue
+                    new_departure_costs[id(route)] = result.cost.total_cost_vnd
+                    for oid in planned_order_ids([route]):
+                        if (oid in waiting_ids or oid in released) and runs_per_order[oid] == 1:
+                            departure_options[oid] = (route, result.cost.total_cost_vnd)
+            else:
+                status = batch.no_plan_status if batch is not None else 'NO_COMPLETE_PLAN'
+                status = status or 'NO_COMPLETE_PLAN'
+        else:
+            if waiting_ids or required:
+                status = 'TIMEOUT' if monotonic() >= deadline else 'NO_AVAILABLE_CREW'
+            if active and waiting_ids:
+                # Estimate a pool for insertion using the continuing crews, without freeing their reservations.
+                insertion_pool = _daily_request(
+                    replay, day, tuple(route for route in fixed if route not in active),
+                    [order for order in catalog if order.id in waiting_ids], indexes, set(), settings, deadline,
+                )
+                if insertion_pool is not None:
+                    candidates = insertion_pool.orders
+
+        if insertion_budget:
+            if progress_hook is not None:
+                progress_hook(
+                    2,
+                    f'Bước 3/4 · Chèn đơn vào đuôi chuyến chuyển tiếp Ngày {day}',
+                    'Đang thử ghép đơn nhỏ vào các xe đang chạy mà không xê dịch kiện cũ trên sàn…',
+                    len(candidates) if candidates else None,
+                )
+            insertion_deadline = min(deadline, monotonic() + insertion_budget)
+            if new_departure_costs:
+                absorb_deadline = min(insertion_deadline, monotonic() + insertion_budget * 0.6)
+                routes_after_absorb, absorbed_whole, removed_dep_ids = _absorb_small_departures_into_active_routes(
+                    replay, list(routes), day, new_departure_costs,
+                    order_by_id, indexes, items, absorb_deadline,
+                )
+                if removed_dep_ids:
+                    routes = tuple(routes_after_absorb)
+                    projected = [r for r in projected if id(r) not in removed_dep_ids]
+                    departure_options = {
+                        oid: opt for oid, opt in departure_options.items()
+                        if oid not in absorbed_whole and id(opt[0]) not in removed_dep_ids
+                    }
+                    if absorbed_whole & waiting_ids:
+                        status = None
+            unassigned = waiting_ids - planned_order_ids(routes)
+            eligible = unassigned | departure_options.keys()
+            stage_candidates = {order.id: order for order in candidates if order.id in eligible}
+            if unassigned:
+                # Include a bounded backlog for the vehicles already on the road as well.
+                more = _daily_request(replay, day, tuple(route for route in fixed if route not in active),
+                                      [order for order in catalog if order.id in unassigned], indexes, set(),
+                                      settings, deadline)
+                if more is not None:
+                    stage_candidates.update((order.id, order) for order in more.orders)
+            route_count = Counter(oid for route in routes for oid in {stop.order_id for stop in route.stops})
+            transferable: set[str] = set()
+            for route in routes:
+                if not route.start_time_sec < checkpoint < route.end_time_sec or _has_transfer_stop(route):
+                    continue
+                prefix = _locked_prefix_length(route, checkpoint)
+                locked_orders = {stop.order_id for stop in route.stops[:prefix]}
+                for oid in {stop.order_id for stop in route.stops[prefix:] if stop.items_loaded} - locked_orders:
+                    if route_count[oid] == 1:
+                        departure_options[oid] = (route, None)
+                        transferable.add(oid)
+            insert_orders = sorted(stage_candidates.values(), key=lambda order: (order.id not in unassigned,
+                                   order.ordered_at_sec, order.id))
+            insert_orders.extend(sorted((order for order in catalog if order.id in transferable),
+                                        key=lambda order: (order.ordered_at_sec, order.id)))
+            routes_with_insertions, absorbed = _optimize_active_onboard_routes(
+                replay, list(routes), day, insert_orders,
+                order_by_id, indexes, items,
+                insertion_deadline, include_empty_suffix=True,
+                departure_options=departure_options,
+                new_departures=tuple(r for r in projected if not _has_transfer_stop(r)),
+            )
+            if absorbed & waiting_ids:
+                status = None
+            routes = tuple(routes_with_insertions)
+    finally:
+        _SOLVER_SLOTS.release()
+    if progress_hook is not None:
+        progress_hook(
+            3,
+            f'Bước 4/4 · Kiểm chứng bảo toàn kiện hàng & giờ lái Ngày {day}',
+            'Đang kiểm tra chéo lịch nghỉ tài xế nhiều ngày và dựng sơ đồ đối chiếu…',
+            len(candidates) if candidates else None,
+        )
+    all_handoffs = previous.handoffs + new_handoffs
+    served = planned_order_ids(routes)
+    if not previously_planned.issubset(served):
+        raise ValueError('Daily dispatch dropped a previously scheduled order')
+    verify_manifest(routes, [order for order in catalog if order.id in served], handoffs=all_handoffs)
+    gap, weekly = resolve_rest_policy_limits(base.policy.driving_rest_policy)
+    if check_cross_day_resource_conflicts(
+        routes, {vehicle.id: vehicle for vehicle in base.vehicles}, min_inter_trip_rest_sec=gap,
+        max_weekly_driving_sec=weekly, driver_by_id={driver.id: driver for driver in base.drivers},
+    ):
+        return previous.model_copy(update={**updates, 'replan_candidate_count': len(candidates),
+                                           'dispatch_status': 'NO_COMPLETE_PLAN'})
+    return previous.model_copy(update={
+        **updates,
+        'routes': routes,
+        'handoffs': all_handoffs,
+        'replan_candidate_count': len(candidates),
+        'dispatch_status': status,
+    })
+
+
+def replan(
+    replay: Replay,
+    previous: DemoSnapshot,
+    day: int,
+    additions: tuple[DemoAddition, ...],
+    solver_settings: DemoSolverSettings,
+    progress_hook: DemoProgressHook | None = None,
+) -> DemoSnapshot:
+    if previous.daily_dispatch:
+        return _replan_daily(replay, previous, day, additions, solver_settings, progress_hook=progress_hook)
     original = replay.request
     all_additions = previous.additions + additions
     updated_snapshot = {'day': day, 'additions': all_additions, 'replan_candidate_count': 0}
     if not additions:
         return previous.model_copy(update=updated_snapshot)
+    deadline = monotonic() + solver_settings.max_time_seconds
 
     order_catalog = original.orders + added_orders(replay, all_additions)
     order_indexes = list(range(len(original.orders))) + [replay.template_indexes[item.code] for item in all_additions]
@@ -1044,20 +2435,35 @@ def replan(replay: Replay, previous: DemoSnapshot, day: int, additions: tuple[De
     new_ids = {f'N{item.day}-{item.code}' for item in additions}
     new_orders_list = [order_by_id[oid] for oid in sorted(new_ids)]
 
+    if progress_hook is not None:
+        progress_hook(
+            0,
+            f'Bước 1/4 · Chèn đơn mới vào các chuyến đang chạy Ngày {day}',
+            'Kiểm tra khả năng thêm điểm dừng mới mà không dịch chuyển hàng đã xếp trên sàn…',
+            len(new_orders_list),
+        )
     # Stage 1: Re-optimize active multi-day trips that still carry onboard A,B,C after A1 (zero shifting of A,B,C)
     stage1_routes, absorbed_new_ids = _optimize_active_onboard_routes(
-        replay, list(previous.routes), day, new_orders_list, order_by_id, order_node_index_by_id, items_by_id
+        replay, list(previous.routes), day, new_orders_list, order_by_id, order_node_index_by_id, items_by_id, deadline
     )
     remaining_new_ids = new_ids - absorbed_new_ids
 
-    # Stage 2: Full rolling-horizon optimization (post-A1 empty suffixes + all future multi-day branch routes + remaining new orders)
+    if progress_hook is not None:
+        progress_hook(
+            1,
+            f'Bước 2/4 · Tối ưu lại phần hành trình tương lai Ngày {day}',
+            f'Đang giải toàn bộ chặng sau điểm khóa cùng {len(remaining_new_ids)} đơn mới còn lại…',
+            len(remaining_new_ids),
+        )
     solved = _solve_rolling_horizon_pool(
-        replay, stage1_routes, day, order_catalog, order_indexes, remaining_new_ids, broad_multi_day=True
+        replay, stage1_routes, day, order_catalog, order_indexes, remaining_new_ids, solver_settings, deadline,
+        broad_multi_day=True,
     )
     if solved is None:
-        # Fallback to same-day branch pool if broad multi-day search hits time budget
+        # Both searches share the configured ceiling for this replan.
         solved = _solve_rolling_horizon_pool(
-            replay, stage1_routes, day, order_catalog, order_indexes, remaining_new_ids, broad_multi_day=False
+            replay, stage1_routes, day, order_catalog, order_indexes, remaining_new_ids, solver_settings, deadline,
+            broad_multi_day=False,
         )
     if solved is None:
         raise HTTPException(409, 'Chưa tìm được lịch giao đủ cho các đơn phát sinh đã chọn.')
@@ -1066,32 +2472,136 @@ def replan(replay: Replay, previous: DemoSnapshot, day: int, additions: tuple[De
     return previous.model_copy(update={**updated_snapshot, 'routes': final_routes, 'replan_candidate_count': replan_count})
 
 
-def to_schedule(routes: tuple[ReplayRoute, ...], checkpoint: int) -> DemoSchedulePlan:
+def to_schedule(
+    routes: tuple[ReplayRoute, ...],
+    checkpoint: int,
+    replay: Replay | None = None,
+    additions: tuple[DemoAddition, ...] = (),
+    handoffs: tuple[DemoTransferHandoff, ...] = (),
+) -> DemoSchedulePlan:
+    order_by_id: dict[str, OrderPair] = {}
+    indexes: dict[str, int] = {}
+    vehicles_by_id: dict[str, tuple[int, FleetVehicle]] = {}
+    drivers_by_slot: dict[tuple[str, int], DriverOption] = {}
+    if replay is not None:
+        base = replay.request
+        catalog = base.orders + added_orders(replay, additions)
+        order_by_id = {order.id: order for order in catalog}
+        index_list = list(range(len(base.orders))) + [replay.template_indexes[item.code] for item in additions]
+        indexes = {o.id: len(base.vehicles) + 2 * i for o, i in zip(catalog, index_list)}
+        vehicles_by_id = {vehicle.id: (i, vehicle) for i, vehicle in enumerate(base.vehicles)}
+        drivers_by_slot = {(d.source_driver_id or d.id, d.service_day_index): d for d in base.drivers}
+        bind_request_grace_context(base)
+
+    handoff_coords = {h.order_id: (h.warehouse_latitude, h.warehouse_longitude) for h in handoffs}
     shifts = []
     for route in routes:
         completed_stops = [stop for stop in route.stops if stop.departure_time_sec <= checkpoint]
         loaded = {package for stop in completed_stops for package in stop.items_loaded}
         loaded.difference_update(package for stop in completed_stops for package in stop.items_unloaded)
-        stops = [
-            DemoStop(
+        stops = []
+        for stop in route.stops:
+            if not (stop.items_loaded or stop.items_unloaded):
+                continue
+            lat: float | None = stop.latitude
+            lng: float | None = stop.longitude
+            if lat is None or lng is None:
+                if stop.transfer_role is not None and stop.order_id in handoff_coords:
+                    lat, lng = handoff_coords[stop.order_id]
+                else:
+                    order = order_by_id.get(stop.order_id)
+                    if order is not None:
+                        loc = order.pickup_location if stop.stop_type == 'PICKUP' else order.delivery_location
+                        lat, lng = loc.latitude, loc.longitude
+            stops.append(DemoStop(
                 stop_type=stop.stop_type,
                 order_id=stop.order_id,
                 location_name=stop.location_name,
                 at_sec=stop.arrival_time_sec,
                 finished_sec=stop.departure_time_sec,
                 package_count=len(stop.items_loaded) if stop.stop_type == 'PICKUP' else len(stop.items_unloaded),
+                latitude=lat,
+                longitude=lng,
+                transfer_role=stop.transfer_role,
+            ))
+        deliveries = [
+            DemoDelivery(
+                order_id=stop.order_id,
+                at_sec=stop.arrival_time_sec,
+                finished_sec=stop.departure_time_sec,
+                package_count=len(stop.items_unloaded),
             )
             for stop in route.stops
-            if stop.items_loaded or stop.items_unloaded
+            if stop.items_unloaded and stop.transfer_role != 'HANDOFF_OUT'
         ]
-        deliveries = [DemoDelivery(order_id=stop.order_id, at_sec=stop.arrival_time_sec, finished_sec=stop.departure_time_sec,
-                                   package_count=len(stop.items_unloaded)) for stop in route.stops if stop.items_unloaded]
         locked = route.start_time_sec < checkpoint < route.end_time_sec
-        shifts.append(DemoShift(id=f'{route.route_id}-{route.start_time_sec}-{route.driver_id}', driver_id=route.driver_id,
-                                start_sec=route.start_time_sec, end_sec=route.end_time_sec,
-                                total_driving_sec=route.total_driving_sec, stops=stops, deliveries=deliveries,
-                                locked=locked, onboard_count=len(loaded) if locked else 0))
-    return DemoSchedulePlan(shifts=sorted(shifts, key=lambda shift: (shift.start_sec, shift.driver_id)))
+
+        vehicle_plate: str | None = None
+        depot_name: str | None = None
+        depot_lat: float | None = None
+        depot_lng: float | None = None
+        total_distance_meters: int | None = route.total_distance_meters
+        cost_vnd: int | None = route.cost_vnd
+        cost_breakdown: DemoCandidateCost | None = route.cost_breakdown
+        if replay is not None:
+            slot = vehicles_by_id.get(route.route_id)
+            driver = drivers_by_slot.get((route.driver_id, route.service_day_index))
+            if slot is not None:
+                v_idx, vehicle = slot
+                vehicle_plate = vehicle.plate_number
+                depot_name = vehicle.depot.name
+                depot_lat = vehicle.depot.latitude
+                depot_lng = vehicle.depot.longitude
+                if cost_vnd is None and not _has_transfer_stop(route) and driver is not None and route.stops:
+                    base = replay.request
+                    initial_weekly = driver.initial_weekly_driving_sec
+                    anchor = _read_route_anchor(base, route, route.stops, v_idx, indexes, initial_weekly)
+                    if anchor is not None:
+                        specs = [(s.stop_type, s.order_id, list(s.items_loaded), list(s.items_unloaded)) for s in route.stops]
+                        sim = _simulate_full_route(
+                            base, vehicle, v_idx, specs, order_by_id, indexes, route.start_time_sec,
+                            initial_weekly_driving_sec=initial_weekly, anchor=anchor,
+                        )
+                        if sim.feasible:
+                            scoped_orders = _scoped_order_map_for_stops(sim.scheduled_stops, order_by_id)
+                            total_distance_meters = int(round(sim.total_distance_meters))
+                            end_node = resolve_vehicle_end_node_index(base.vehicles, base.orders, v_idx, vehicle)
+                            balances = [
+                                build_weight_balance_metrics(s.placed_items, vehicle.length_cm, vehicle.width_cm)
+                                for s in route.stops if s.placed_items
+                            ]
+                            breakdown = build_route_cost_breakdown(
+                                base, [], scoped_orders, vehicle, driver, sim.scheduled_stops,
+                                sim.total_distance_meters / 1000, (sim.route_end_sec - sim.route_start_sec) / 60,
+                                return_to_depot=end_node is not None, end_node_index=end_node,
+                                rest_breaks=sim.rest_breaks, step_balances=balances,
+                                node_lookup=({}, indexes, v_idx),
+                            )
+                            cost_vnd = breakdown.total_cost_vnd
+                            cost_breakdown = _route_cost_to_demo_cost(breakdown)
+
+        shifts.append(DemoShift(
+            id=f'{route.route_id}-{route.start_time_sec}-{route.driver_id}',
+            driver_id=route.driver_id,
+            start_sec=route.start_time_sec,
+            end_sec=route.end_time_sec,
+            total_driving_sec=route.total_driving_sec,
+            total_distance_meters=total_distance_meters,
+            cost_vnd=cost_vnd,
+            cost_breakdown=cost_breakdown,
+            vehicle_plate=vehicle_plate,
+            depot_name=depot_name,
+            depot_latitude=depot_lat,
+            depot_longitude=depot_lng,
+            stops=stops,
+            deliveries=deliveries,
+            locked=locked,
+            onboard_count=len(loaded) if locked else 0,
+        ))
+    return DemoSchedulePlan(
+        shifts=sorted(shifts, key=lambda shift: (shift.start_sec, shift.driver_id)),
+        handoffs=list(handoffs),
+    )
 
 
 def snapshot_path(snapshot_id: UUID) -> Path:
@@ -1133,7 +2643,13 @@ def save_snapshot(snapshot_id: UUID, snapshot: DemoSnapshot) -> None:
 
 def build_demo(replay: Replay, snapshot: DemoSnapshot, snapshot_id: UUID | None = None) -> DemoScheduleResult:
     request = replay.request
-    plan = to_schedule(snapshot.routes, (snapshot.day - 1) * DAY)
+    plan = to_schedule(
+        snapshot.routes,
+        (snapshot.day - 1) * DAY,
+        replay=replay,
+        additions=snapshot.additions,
+        handoffs=snapshot.handoffs,
+    )
     completion_by_order = defaultdict(int)
     for shift in plan.shifts:
         for visit in shift.deliveries:
@@ -1141,38 +2657,263 @@ def build_demo(replay: Replay, snapshot: DemoSnapshot, snapshot_id: UUID | None 
     completed = sorted(order_id for order_id, finish in completion_by_order.items() if finish <= snapshot.day * DAY)
     drivers = {driver.source_driver_id or driver.id: driver.full_name for driver in request.drivers}
     additions = added_orders(replay, snapshot.additions)
+    scheduled = completion_by_order.keys()
 
     def describe_order(order: OrderPair, is_new: bool, template: str | None = None) -> DemoScheduleOrder:
-        return DemoScheduleOrder(id=template or order.id, code=template or order.order_number, destination=order.delivery_location.name,
-                                 window_start_sec=order.delivery_window_start_sec, window_end_sec=order.delivery_window_end_sec,
-                                 package_count=len(order.items), is_new=is_new)
+        return DemoScheduleOrder(
+            id=template or order.id,
+            code=template or order.order_number,
+            destination=order.delivery_location.name,
+            window_start_sec=order.delivery_window_start_sec,
+            window_end_sec=order.delivery_window_end_sec,
+            package_count=len(order.items),
+            total_weight_kg=round(order.total_weight_kg, 2),
+            is_new=is_new,
+        )
 
     return DemoScheduleResult(
-        day=snapshot.day, snapshot_id=snapshot_id, dataset_name='deploy_267_orders.json', package_count=sum(len(order.items) for order in request.orders),
+        day=snapshot.day, snapshot_id=snapshot_id, dataset_name=SOURCE_ORDERS.name, package_count=sum(len(order.items) for order in request.orders),
         replan_candidate_count=snapshot.replan_candidate_count,
         drivers=[DemoScheduleDriver(id=driver_id, name=name) for driver_id, name in sorted(drivers.items(), key=lambda row: row[1])],
         orders=[describe_order(order, False) for order in request.orders] + [describe_order(order, True) for order in additions],
-        catalog=[describe_order(request.orders[index], True, code) for code, index in replay.template_indexes.items()],
+        catalog=[describe_order(new_order(request.orders[index], 2, code), True, code) for code, index in replay.template_indexes.items()],
         plan=plan, completed_order_ids=completed,
+        daily_dispatch=snapshot.daily_dispatch, dispatch_status=snapshot.dispatch_status,
+        pending_order_ids=[order.id for order in request.orders + additions if order.id not in scheduled],
     )
 
 
-@router.post('/replan', response_model=DemoScheduleResult)
-def replan_driver_schedule_demo(request: DemoReplanRequest):
+def replan_snapshot_key(request: DemoReplanRequest, replay: Replay) -> tuple[UUID, DemoSolverSettings]:
+    settings = request.solver_settings or DemoSolverSettings.model_validate(replay.request.model_dump(include={
+        'max_time_seconds', 'search_time_seconds', 'hybrid_seed_count', 'early_stop_patience',
+    }))
+    codes = sorted(request.added_order_ids)
+    snapshot_key: list[object] = [replay.version, request.owner_id, request.day, str(request.previous_snapshot_id), codes]
+    snapshot_key.append(settings.model_dump())
+    return uuid5(NAMESPACE_URL, json.dumps(snapshot_key)), settings
+
+
+class DemoJobProgress(StrictContractModel):
+    elapsed_sec: int = Field(default=0, ge=0)
+    search_budget_sec: int = Field(default=120, ge=1)
+    max_time_sec: int = Field(default=200, ge=1)
+    step_index: int = Field(default=0, ge=0, le=3)
+    progress_percent: int = Field(default=0, ge=0, le=100)
+    stage_title: str = 'Đang khởi tạo lượt tối ưu'
+    stage_detail: str = ''
+    pool_order_count: int | None = None
+    duration_sec: float | None = None
+
+
+def _compute_live_progress(
+    *,
+    started_at: float,
+    finished_at: float | None,
+    search_budget_sec: int,
+    max_time_sec: int,
+    step_index: int,
+    stage_title: str,
+    stage_detail: str,
+    pool_order_count: int | None,
+    is_succeeded: bool,
+    is_running: bool,
+    refined_ratio: float = 0.0,
+) -> DemoJobProgress:
+    raw_elapsed = max(0.0, (finished_at or monotonic()) - started_at)
+    elapsed_sec = int(raw_elapsed)
+    safe_max = max(5, int(max_time_sec or 200))
+    safe_search = max(3, min(safe_max, int(search_budget_sec or derive_search_seconds_from_ceiling(safe_max))))
+    resolved_title = stage_title
+    resolved_detail = stage_detail
+    if is_succeeded:
+        pct = 100
+        step = 3
+        resolved_title = 'Hoàn tất kiểm chứng & tổng hợp phương án'
+    elif not is_running:
+        pct = min(99, max(5, 15 + int(70 * min(1.0, raw_elapsed / safe_max))))
+        step = step_index
+    elif step_index == 0:
+        pct = min(12, 4 + elapsed_sec * 2)
+        step = 0
+    elif step_index == 1:
+        step = 1
+        if raw_elapsed <= safe_search:
+            pct = 14 + int(62 * min(1.0, raw_elapsed / safe_search))
+        else:
+            extra_span = max(1.0, float(safe_max - safe_search))
+            pct = 76 + int(11 * min(1.0, (raw_elapsed - safe_search) / extra_span))
+            resolved_title = 'Bước 2/4 · Đánh bóng CP-SAT & kiểm chứng xếp dỡ 3D'
+            resolved_detail = 'Đang tinh chỉnh thứ tự giao–nhận và xác minh an toàn hình học từng điểm dừng…'
+    elif step_index == 2:
+        step = 2
+        pct = min(97, 88 + int(9 * min(1.0, max(0.0, refined_ratio))))
+    else:
+        step = 3
+        pct = 98
+    return DemoJobProgress(
+        elapsed_sec=elapsed_sec,
+        search_budget_sec=safe_search,
+        max_time_sec=safe_max,
+        step_index=step,
+        progress_percent=max(0, min(100, pct)),
+        stage_title=resolved_title,
+        stage_detail=resolved_detail,
+        pool_order_count=pool_order_count,
+        duration_sec=round(raw_elapsed, 1) if finished_at is not None else None,
+    )
+
+
+def _execute_replan_core(
+    request: DemoReplanRequest,
+    progress_hook: DemoProgressHook | None = None,
+) -> DemoScheduleResult:
     replay = load_replay()
     previous = read_snapshot(request.previous_snapshot_id, request.owner_id, replay)
     if previous is None or not previous.applied or previous.day + 1 != request.day:
         raise HTTPException(409, 'Lịch ngày trước không còn hoặc không đúng thứ tự. Hãy mở lại lượt demo.')
-    codes = sorted(request.added_order_ids)
-    snapshot_id = uuid5(NAMESPACE_URL, json.dumps([replay.version, request.owner_id, request.day, str(request.previous_snapshot_id), codes]))
+    snapshot_id, settings = replan_snapshot_key(request, replay)
     saved = read_snapshot(snapshot_id, request.owner_id, replay)
     if saved is None:
-        updated = replan(replay, previous, request.day, tuple(DemoAddition(day=request.day, code=code) for code in codes))
-        save_snapshot(snapshot_id, updated.model_copy(update={'applied': not codes}))
+        codes = sorted(request.added_order_ids)
+        updated = replan(
+            replay,
+            previous,
+            request.day,
+            tuple(DemoAddition(day=request.day, code=code) for code in codes),
+            settings,
+            progress_hook=progress_hook,
+        )
+        save_snapshot(snapshot_id, updated.model_copy(update={'applied': not codes and not previous.daily_dispatch}))
         saved = read_snapshot(snapshot_id, request.owner_id, replay)
         if saved is None:
             raise HTTPException(503, 'Không đọc được lịch demo vừa lưu.')
     return build_demo(replay, saved, snapshot_id)
+
+
+_REPLAN_THREAD_CONTEXT = local()
+
+
+@router.post('/replan', response_model=DemoScheduleResult)
+def replan_driver_schedule_demo(request: DemoReplanRequest) -> DemoScheduleResult:
+    hook: DemoProgressHook | None = getattr(_REPLAN_THREAD_CONTEXT, 'progress_hook', None)
+    return _execute_replan_core(request, progress_hook=hook)
+
+
+class DemoReplanJobView(StrictContractModel):
+    id: UUID
+    status: Literal['RUNNING', 'SUCCEEDED']
+    result: DemoScheduleResult | None = None
+    progress: DemoJobProgress | None = None
+
+
+@dataclass
+class DemoReplanJob:
+    owner_id: str
+    day: int = 2
+    search_budget_sec: int = 120
+    max_time_sec: int = 200
+    started_at: float = field(default_factory=monotonic)
+    finished_at: float | None = None
+    step_index: int = 0
+    stage_title: str = 'Bước 1/4 · Chuẩn bị dữ liệu điều phối cuốn chiếu'
+    stage_detail: str = 'Đang nạp trạng thái lịch ngày trước và các đơn chờ phân…'
+    pool_order_count: int | None = None
+    result: DemoScheduleResult | None = None
+    error: HTTPException | None = None
+
+    def running(self) -> bool:
+        return self.result is None and self.error is None
+
+    def view(self, job_id: UUID) -> DemoReplanJobView:
+        is_running = self.running()
+        progress = _compute_live_progress(
+            started_at=self.started_at,
+            finished_at=self.finished_at,
+            search_budget_sec=self.search_budget_sec,
+            max_time_sec=self.max_time_sec,
+            step_index=self.step_index,
+            stage_title=self.stage_title,
+            stage_detail=self.stage_detail,
+            pool_order_count=self.pool_order_count,
+            is_succeeded=self.result is not None,
+            is_running=is_running,
+            refined_ratio=0.5 if self.step_index == 2 else 0.0,
+        )
+        return DemoReplanJobView(
+            id=job_id,
+            status='RUNNING' if is_running else 'SUCCEEDED',
+            result=self.result,
+            progress=progress,
+        )
+
+
+_REPLAN_JOBS: dict[UUID, DemoReplanJob] = {}
+
+
+def _run_replan_job(request: DemoReplanRequest, job: DemoReplanJob) -> None:
+    def update_stage(step_idx: int, title: str, detail: str, pool_count: int | None) -> None:
+        with _JOB_LOCK:
+            job.step_index = step_idx
+            job.stage_title = title
+            job.stage_detail = detail
+            if pool_count is not None:
+                job.pool_order_count = pool_count
+
+    _REPLAN_THREAD_CONTEXT.progress_hook = update_stage
+    try:
+        result = replan_driver_schedule_demo(request)
+    except HTTPException as error:
+        with _JOB_LOCK:
+            job.finished_at = monotonic()
+            job.error = HTTPException(error.status_code, error.detail)
+    except Exception:
+        _LOG.exception('Driver schedule demo replan failed for day %s', request.day)
+        with _JOB_LOCK:
+            job.finished_at = monotonic()
+            job.error = HTTPException(503, 'Không thể tính lịch demo. Bạn có thể thử lại.')
+    else:
+        with _JOB_LOCK:
+            job.finished_at = monotonic()
+            job.step_index = 3
+            job.result = result
+    finally:
+        _REPLAN_THREAD_CONTEXT.progress_hook = None
+
+
+@router.post('/replan/jobs', response_model=DemoReplanJobView, status_code=202)
+def start_driver_schedule_replan(request: DemoReplanRequest) -> DemoReplanJobView:
+    job_id, settings = replan_snapshot_key(request, load_replay())
+    search_sec = settings.search_time_seconds or derive_search_seconds_from_ceiling(settings.max_time_seconds)
+    with _JOB_LOCK:
+        previous = _REPLAN_JOBS.get(job_id)
+        if previous is not None and previous.error is None:
+            return previous.view(job_id)
+        if sum(job.running() for job in _REPLAN_JOBS.values()) >= 2:
+            raise HTTPException(429, 'Demo đang bận chạy tối ưu. Vui lòng thử lại.')
+        if len(_REPLAN_JOBS) >= 12:
+            finished = next(key for key, job in _REPLAN_JOBS.items() if not job.running())
+            del _REPLAN_JOBS[finished]
+        job = DemoReplanJob(
+            owner_id=request.owner_id,
+            day=request.day,
+            search_budget_sec=search_sec,
+            max_time_sec=settings.max_time_seconds,
+            stage_title=f'Bước 1/4 · Khóa các chuyến đang chạy đầu Ngày {request.day}',
+        )
+        _REPLAN_JOBS[job_id] = job
+        _REPLAN_EXECUTOR.submit(_run_replan_job, request, job)
+        return job.view(job_id)
+
+
+@router.get('/replan/jobs/{job_id}', response_model=DemoReplanJobView)
+def get_driver_schedule_replan(job_id: UUID, owner_id: str) -> DemoReplanJobView:
+    with _JOB_LOCK:
+        job = _REPLAN_JOBS.get(job_id)
+        if job is None or job.owner_id != owner_id:
+            raise HTTPException(404, 'Lượt tối ưu lịch demo không còn. Bạn có thể thử lại.')
+        if job.error is not None:
+            raise HTTPException(job.error.status_code, job.error.detail)
+        return job.view(job_id)
 
 
 class DemoInput(StrictContractModel):
@@ -1180,6 +2921,7 @@ class DemoInput(StrictContractModel):
     order_count: int
     package_count: int
     search_budget_sec: int
+    max_time_sec: int | None = None
 
 
 class DemoJobCommand(StrictContractModel):
@@ -1188,6 +2930,7 @@ class DemoJobCommand(StrictContractModel):
 
 class StartDemoJob(DemoJobCommand):
     request_id: UUID
+    solver_settings: DemoSolverSettings | None = None
 
 
 class ApplyDemoJob(DemoJobCommand):
@@ -1211,6 +2954,10 @@ class DemoCandidate(StrictContractModel):
     driver_count: int
     orders_day_one: int
     cost_vnd: int
+    scheduled_order_count: int | None = None
+    transfer_order_count: int = 0
+    cost_breakdown: DemoCandidateCost | None = None
+    planning_objective: PlanningObjectiveBreakdown | None = None
 
 
 DemoJobStatus = Literal['RUNNING', 'SUCCEEDED', 'CANCEL_REQUESTED', 'CANCELLED', 'TIMEOUT', 'NO_COMPLETE_PLAN', 'FAILED']
@@ -1220,17 +2967,49 @@ class DemoJobView(StrictContractModel):
     id: UUID
     status: DemoJobStatus
     candidates: list[DemoCandidate]
+    progress: DemoJobProgress | None = None
 
 
 @dataclass
 class DemoJob:
     owner_id: str
     cancel: Event
+    solver_settings: DemoSolverSettings | None = None
     status: DemoJobStatus = 'RUNNING'
     candidates: tuple[tuple[DemoCandidate, DemoSnapshot], ...] = ()
+    started_at: float = field(default_factory=monotonic)
+    finished_at: float | None = None
+    search_budget_sec: int = 126
+    max_time_sec: int = 200
+    step_index: int = 0
+    stage_title: str = 'Bước 1/4 · Chọn tập đơn cuốn chiếu ca Ngày 1'
+    stage_detail: str = 'Đang sàng lọc đơn đủ điều kiện xuất phát và gom kiện theo năng lực đội xe…'
+    pool_order_count: int | None = None
+    refined_count: int = 0
+    raw_candidate_count: int = 1
 
     def view(self, job_id: UUID) -> DemoJobView:
-        return DemoJobView(id=job_id, status=self.status, candidates=[row for row, _ in self.candidates])
+        progress = _compute_live_progress(
+            started_at=self.started_at,
+            finished_at=self.finished_at,
+            search_budget_sec=self.search_budget_sec,
+            max_time_sec=self.max_time_sec,
+            step_index=self.step_index,
+            stage_title=self.stage_title,
+            stage_detail=self.stage_detail,
+            pool_order_count=self.pool_order_count,
+            is_succeeded=self.status == 'SUCCEEDED',
+            is_running=self.status in ('RUNNING', 'CANCEL_REQUESTED'),
+            refined_ratio=self.refined_count / max(1, self.raw_candidate_count),
+        )
+        if self.status == 'CANCEL_REQUESTED':
+            progress = progress.model_copy(update={'stage_title': 'Đang dừng lượt tối ưu theo yêu cầu…'})
+        return DemoJobView(
+            id=job_id,
+            status=self.status,
+            candidates=[row for row, _ in self.candidates],
+            progress=progress,
+        )
 
 
 _JOBS: dict[UUID, DemoJob] = {}
@@ -1240,23 +3019,138 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
     status: DemoJobStatus = 'FAILED'
     candidates: list[tuple[DemoCandidate, DemoSnapshot]] = []
     try:
-        request = replay.request.model_copy(deep=True, update={'job_id': f'demo-{job_id}'})
-        batch = MultiStartFleetOptimizer(request, cancel_event=job.cancel).solve(max_candidates=3)
+        base = replay.request
+        settings = job.solver_settings or DemoSolverSettings(max_time_seconds=base.max_time_seconds,
+                    search_time_seconds=base.search_time_seconds, hybrid_seed_count=base.hybrid_seed_count,
+                    early_stop_patience=base.early_stop_patience)
+        with _JOB_LOCK:
+            job.max_time_sec = settings.max_time_seconds
+            job.search_budget_sec = settings.search_time_seconds or derive_search_seconds_from_ceiling(settings.max_time_seconds)
+            job.step_index = 0
+            job.stage_title = 'Bước 1/4 · Chọn tập đơn cuốn chiếu ca Ngày 1'
+            job.stage_detail = f'Đang sàng lọc ứng viên ca 1 từ {len(base.orders)} đơn ({sum(len(o.items) for o in base.orders):,} kiện)…'
+        indexes = {o.id: len(base.vehicles) + 2 * i for i, o in enumerate(base.orders)}
+        solve_deadline = monotonic() + settings.max_time_seconds
+        # Start the solver's first-day budget after preparing the local candidate pool.
+        request = _daily_request(replay, 1, (), base.orders, indexes, set(), settings, solve_deadline)
+        if request is None:
+            status = 'NO_COMPLETE_PLAN'
+            return
+        request = request.model_copy(update={'job_id': f'demo-{job_id}', **settings.request_fields(settings.max_time_seconds)})
+        with _JOB_LOCK:
+            job.pool_order_count = len(request.orders)
+            job.step_index = 1
+            job.stage_title = 'Bước 2/4 · Tối ưu lộ trình Hybrid ALNS & xếp chồng 3D'
+            job.stage_detail = f'Đang giải {len(request.orders)}/{len(base.orders)} đơn ứng viên ca 1 trên đa luồng seed & kiểm tra xếp dỡ 3D…'
+        slot_wait = min(5.0, max(0.2, solve_deadline - monotonic()))
+        if not _SOLVER_SLOTS.acquire(timeout=slot_wait):
+            status = 'FAILED'
+            return
+        try:
+            batch = MultiStartFleetOptimizer(request, cancel_event=job.cancel).solve(max_candidates=3)
+            with _JOB_LOCK:
+                job.step_index = 2
+                job.raw_candidate_count = max(1, len(batch.candidates))
+                job.refined_count = 0
+                job.stage_title = 'Bước 3/4 · Ghép chéo trung chuyển kho Hub & kiểm chứng manifest'
+                job.stage_detail = f'Đã thu được {len(batch.candidates)} phương án thô; đang tối ưu trung chuyển kho Hub…'
+            ranked_entries: list[tuple[tuple[int, int, int, int, int], tuple, DemoCandidate, DemoSnapshot]] = []
+            for cand_idx, candidate in enumerate(batch.candidates):
+                with _JOB_LOCK:
+                    job.refined_count = cand_idx
+                    job.stage_detail = f'Đang thử nghiệm bàn giao trung chuyển kho & tính chi phí phương án #{cand_idx + 1}/{len(batch.candidates)}…'
+                raw_plan = candidate.result
+                if raw_plan.status not in ('SUCCESS', 'PARTIAL') or not raw_plan.routes or any(not route.spatial_validation.is_valid for route in raw_plan.routes):
+                    continue
+                remaining_sec = max(0.0, solve_deadline - monotonic())
+                transfer_budget = min(8.0 if not ranked_entries else 3.0, remaining_sec)
+                plan, handoffs = (
+                    refine_plan_with_transfers(
+                        request, raw_plan, budget_seconds=transfer_budget, cancel_event=job.cancel,
+                    )
+                    if transfer_budget >= 0.5 and not job.cancel.is_set()
+                    else (raw_plan, ())
+                )
+                routes = tuple(project_route(route) for route in plan.routes)
+                served = planned_order_ids(routes)
+                verify_manifest(routes, [order for order in request.orders if order.id in served], handoffs=handoffs)
+                total = Counter(
+                    stop.order_id
+                    for route in routes
+                    for stop in route.stops
+                    if stop.transfer_role != 'HANDOFF_OUT'
+                    for _ in stop.items_unloaded
+                )
+                within_day = Counter(
+                    stop.order_id
+                    for route in routes
+                    for stop in route.stops
+                    if stop.transfer_role != 'HANDOFF_OUT' and stop.departure_time_sec <= DAY
+                    for _ in stop.items_unloaded
+                )
+                demo_costs = [
+                    route_cost for route in plan.routes
+                    if (route_cost := _route_cost_to_demo_cost(route.cost)) is not None
+                ]
+                cost_totals = {
+                    field: sum(getattr(cost, field) for cost in demo_costs)
+                    for field in DemoCandidateCost.model_fields
+                }
+                cost_breakdown = (
+                    DemoCandidateCost(**cost_totals)
+                    if len(demo_costs) == len(routes) and sum(cost_totals.values()) == plan.total_cost_vnd
+                    else None
+                )
+                summary = DemoCandidate(
+                    number=len(ranked_entries) + 1,
+                    trip_count=len(routes),
+                    driver_count=len({route.driver_id for route in routes}),
+                    orders_day_one=sum(within_day[code] == quantity for code, quantity in total.items()),
+                    cost_vnd=plan.total_cost_vnd,
+                    scheduled_order_count=len(served),
+                    transfer_order_count=len(handoffs),
+                    cost_breakdown=cost_breakdown,
+                    planning_objective=plan.planning_objective,
+                )
+                snapshot = DemoSnapshot(
+                    replay_version=replay.version,
+                    owner_id=job.owner_id,
+                    day=1,
+                    additions=(),
+                    routes=routes,
+                    handoffs=handoffs,
+                    daily_dispatch=True,
+                )
+                route_sig = tuple(
+                    (
+                        r.route_id,
+                        r.driver_id,
+                        tuple(
+                            (
+                                s.stop_type,
+                                s.order_id,
+                                s.allocation_id,
+                                s.transfer_role,
+                                tuple(s.items_loaded),
+                                tuple(s.items_unloaded),
+                            )
+                            for s in r.stops
+                        ),
+                    )
+                    for r in routes
+                )
+                ranked_entries.append((plan_objective_first_key(plan), route_sig, summary, snapshot))
+
+            ranked_entries.sort(key=lambda entry: entry[0])
+            seen_sigs: set[tuple] = set()
+            for _, route_sig, summary, snapshot in ranked_entries:
+                if route_sig in seen_sigs:
+                    continue
+                seen_sigs.add(route_sig)
+                candidates.append((summary.model_copy(update={'number': len(candidates) + 1}), snapshot))
+        finally:
+            _SOLVER_SLOTS.release()
         status = 'TIMEOUT' if batch.no_plan_status == 'TIMEOUT' else 'NO_COMPLETE_PLAN'
-        for candidate in batch.candidates:
-            plan = candidate.result
-            if plan.status != 'SUCCESS' or plan.unassigned_orders or any(not route.spatial_validation.is_valid for route in plan.routes):
-                continue
-            routes = tuple(project_route(route) for route in plan.routes)
-            verify_manifest(routes, request.orders)
-            total = Counter(stop.order_id for route in routes for stop in route.stops for _ in stop.items_unloaded)
-            within_day = Counter(stop.order_id for route in routes for stop in route.stops
-                                 if stop.departure_time_sec <= DAY for _ in stop.items_unloaded)
-            summary = DemoCandidate(number=len(candidates) + 1, trip_count=len(routes), driver_count=len({route.driver_id for route in routes}),
-                                    orders_day_one=sum(within_day[code] == quantity for code, quantity in total.items()),
-                                    cost_vnd=round(plan.total_cost_vnd))
-            snapshot = DemoSnapshot(replay_version=replay.version, owner_id=job.owner_id, day=1, additions=(), routes=routes)
-            candidates.append((summary, snapshot))
         if candidates:
             status = 'SUCCEEDED'
     except Exception:
@@ -1264,30 +3158,50 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
         status = 'FAILED'
     finally:
         with _JOB_LOCK:
+            job.finished_at = monotonic()
             job.status = 'CANCELLED' if job.cancel.is_set() else status
+            if job.status == 'SUCCEEDED':
+                job.step_index = 3
             job.candidates = tuple(candidates) if job.status == 'SUCCEEDED' else ()
 
 
 @router.get('', response_model=DemoInput)
 def get_driver_schedule_demo():
     request = load_replay().request
-    return DemoInput(order_count=len(request.orders), package_count=sum(len(order.items) for order in request.orders),
-                     search_budget_sec=request.search_time_seconds or request.max_time_seconds)
+    return DemoInput(
+        order_count=len(request.orders),
+        package_count=sum(len(order.items) for order in request.orders),
+        search_budget_sec=request.search_time_seconds or derive_search_seconds_from_ceiling(request.max_time_seconds),
+        max_time_sec=request.max_time_seconds,
+    )
 
 
 @router.post('/jobs', response_model=DemoJobView, status_code=202)
 def start_driver_schedule_demo(request: StartDemoJob):
     replay = load_replay()
+    base_max = request.solver_settings.max_time_seconds if request.solver_settings else replay.request.max_time_seconds
+    base_search = (
+        (request.solver_settings.search_time_seconds if request.solver_settings else replay.request.search_time_seconds)
+        or derive_search_seconds_from_ceiling(base_max)
+    )
     job_id = uuid5(NAMESPACE_URL, f'schedule-demo:{request.owner_id}:{request.request_id}')
     with _JOB_LOCK:
         previous = _JOBS.get(job_id)
         if previous is not None:
+            if previous.solver_settings != request.solver_settings:
+                raise HTTPException(409, 'request_id đã được sử dụng với cấu hình solver khác.')
             return previous.view(job_id)
         if any(job.status in ('RUNNING', 'CANCEL_REQUESTED') for job in _JOBS.values()):
-            raise HTTPException(429, 'Đang có lượt tối ưu 267 đơn. Hãy đợi lượt đó kết thúc.')
+            raise HTTPException(429, 'Đang có lượt tối ưu 500 đơn. Hãy đợi lượt đó kết thúc.')
         while len(_JOBS) >= 12:
             del _JOBS[next(iter(_JOBS))]
-        job = DemoJob(owner_id=request.owner_id, cancel=Event())
+        job = DemoJob(
+            owner_id=request.owner_id,
+            cancel=Event(),
+            solver_settings=request.solver_settings,
+            search_budget_sec=base_search,
+            max_time_sec=base_max,
+        )
         _JOBS[job_id] = job
         _INITIAL_EXECUTOR.submit(_solve_initial_demo, replay, job_id, job)
         return job.view(job_id)

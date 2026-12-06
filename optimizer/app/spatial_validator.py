@@ -107,6 +107,11 @@ class SpatialValidator:
         self.floor_length = vehicle.length_cm
         self.floor_width = vehicle.width_cm
         self.floor_height = vehicle.height_cm
+        self.door_width: Optional[float] = (
+            float(vehicle.door_width_cm)
+            if getattr(vehicle, "door_width_cm", None) is not None
+            else None
+        )
         self.payload_limit = vehicle.payload_limit_kg
         self.total_floor_area = self.floor_length * self.floor_width
         self.max_search_nodes = max_search_nodes
@@ -135,16 +140,21 @@ class SpatialValidator:
         self,
         target_item: PlacedItem,
         other_items: List[PlacedItem],
+        *,
+        has_time: Optional[Callable[[], bool]] = None,
     ) -> Tuple[bool, Optional[str]]:
         """Check whether a package can translate through free floor space to the rear door.
 
         The package keeps its current orientation, but its path may contain both
         longitudinal and lateral segments. Other packages remain fixed.
+        An interrupted search returns an unverified path without a blocker ID.
         """
         obstacles = [
             item for item in other_items if item.item_id != target_item.item_id
         ]
-        path = self._find_translation_path_to_door(target_item, obstacles)
+        path = self._find_translation_path_to_door(target_item, obstacles, has_time=has_time)
+        if has_time is not None and not has_time():
+            return False, None
         if path is not None:
             return True, None
 
@@ -157,8 +167,12 @@ class SpatialValidator:
         self,
         target_item: PlacedItem,
         obstacles: List[PlacedItem],
+        *,
+        has_time: Optional[Callable[[], bool]] = None,
     ) -> Optional[List[Tuple[float, float]]]:
         """Find an axis-aligned translation path in package configuration space."""
+        if has_time is not None and not has_time():
+            return None
         max_x = self.floor_length - target_item.length_cm
         max_y = self.floor_width - target_item.width_cm
         start = (
@@ -241,6 +255,8 @@ class SpatialValidator:
         }
         goal: Optional[Tuple[int, int]] = None
         while frontier:
+            if has_time is not None and not has_time():
+                return None
             node = frontier.popleft()
             if node[0] == len(x_values) - 1:
                 goal = node
@@ -1221,6 +1237,7 @@ class SpatialValidator:
             if (
                 length > floor_l + tol
                 or width > floor_w + tol
+                or (self.door_width is not None and width > self.door_width + tol)
             ):
                 continue
 
@@ -1585,10 +1602,12 @@ class SpatialValidator:
         fits_declared_orientation = (
             item.length_cm <= self.floor_length + _GEOMETRY_TOLERANCE_CM
             and item.width_cm <= self.floor_width + _GEOMETRY_TOLERANCE_CM
+            and (self.door_width is None or item.width_cm <= self.door_width + _GEOMETRY_TOLERANCE_CM)
         )
         fits_rotated_orientation = (
             resolve_can_rotate(item)
             and item.width_cm <= self.floor_length + _GEOMETRY_TOLERANCE_CM
             and item.length_cm <= self.floor_width + _GEOMETRY_TOLERANCE_CM
+            and (self.door_width is None or item.length_cm <= self.door_width + _GEOMETRY_TOLERANCE_CM)
         )
         return fits_declared_orientation or fits_rotated_orientation

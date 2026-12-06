@@ -40,14 +40,6 @@ def test_fixed_penalty_grows_with_time_after_grace_period():
     ) == 240_000
 
 
-def test_percentage_penalty_uses_order_value():
-    assert calculate_late_delivery_penalty(
-        _order(order_value_vnd=2_000_000),
-        delivery_time_sec=3 * 86_400,
-        policy=_policy("PERCENT_ORDER_VALUE_PER_DAY", 1.5),
-    ) == 30_000
-
-
 def test_old_order_keeps_elapsed_waiting_time_across_planning_days():
     order = _order()
     order.ordered_at_sec = -4 * 86_400

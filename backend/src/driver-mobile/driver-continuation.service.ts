@@ -116,11 +116,13 @@ export class DriverContinuationService {
   ) {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id} FOR SHARE`;
     await tx.$queryRaw`SELECT id FROM drivers WHERE "userId" = ${user.id} FOR SHARE`;
-    const current = await this.auth.authenticatePayload({
-      sub: user.id,
-      sid: user.sessionId,
-    });
-    assertPermission(current, permission);
+    const current = await this.auth.authenticatePayload(
+      {
+        sub: user.id,
+        sid: user.sessionId,
+      },
+      tx as Prisma.TransactionClient,
+    );
     const driver = await tx.driver.findUnique({
       where: { userId: user.id },
       select: { id: true, homeBranchId: true, status: true },
@@ -131,6 +133,7 @@ export class DriverContinuationService {
         message: 'Tài khoản chưa liên kết hồ sơ tài xế',
       });
     }
+    assertPermission(current, permission, driver.homeBranchId);
     return driver;
   }
 
@@ -756,7 +759,7 @@ export class DriverContinuationService {
             select: { id: true, sequence: true, status: true, hubLocationId: true },
           },
           allocation: {
-            select: { id: true, packageId: true, orderItem: { select: { orderId: true } } },
+            select: { id: true, packageId: true, legNumber: true, orderItem: { select: { orderId: true } } },
           },
         },
       });
@@ -782,14 +785,25 @@ export class DriverContinuationService {
         throw new ConflictException('Tác vụ lấy hàng chưa gắn kiện hàng');
       }
 
+      const isTransferLegPickup =
+        (task.allocation?.legNumber ?? 1) > 1 && Boolean(task.tripStop.hubLocationId);
       const loadedPkg = await tx.package.updateMany({
-        where: { id: packageId, status: PackageStatus.ALLOCATED },
-        data: { status: PackageStatus.LOADED },
+        where: {
+          id: packageId,
+          status: PackageStatus.ALLOCATED,
+          ...(isTransferLegPickup ? { custodyLocationId: task.tripStop.hubLocationId } : {}),
+        },
+        data: {
+          status: PackageStatus.LOADED,
+          ...(isTransferLegPickup ? { custodyLocationId: null } : {}),
+        },
       });
       if (loadedPkg.count !== 1) {
         throw new ConflictException({
-          code: 'INVALID_PACKAGE_STATE',
-          message: 'Kiện hàng không ở trạng thái chờ lấy (ALLOCATED).',
+          code: isTransferLegPickup ? 'HANDOFF_NOT_RECEIVED_AT_HUB' : 'INVALID_PACKAGE_STATE',
+          message: isTransferLegPickup
+            ? 'Kiện hàng chưa được chuyến trước bàn giao về kho trung chuyển này.'
+            : 'Kiện hàng không ở trạng thái chờ lấy (ALLOCATED).',
         });
       }
 
@@ -951,12 +965,13 @@ export class DriverContinuationService {
           packageId: true,
           allocationId: true,
           tripStop: {
-            select: { id: true, sequence: true, status: true, skipReason: true },
+            select: { id: true, sequence: true, status: true, skipReason: true, hubLocationId: true },
           },
           allocation: {
             select: {
               id: true,
               packageId: true,
+              legNumber: true,
               orderItem: { select: { orderId: true } },
             },
           },
@@ -996,13 +1011,35 @@ export class DriverContinuationService {
         throw new ConflictException('Tác vụ giao hàng chưa gắn kiện hàng');
       }
 
+      const downstreamTransferLeg =
+        task.tripStop.hubLocationId && tx.allocation?.findFirst
+          ? await tx.allocation.findFirst({
+              where: {
+                packageId,
+                releasedAt: null,
+                tripId: { not: trip.id },
+                legNumber: { gt: task.allocation?.legNumber ?? 1 },
+              },
+              select: { id: true },
+            })
+          : null;
+      const isPlannedHubHandoffDrop = Boolean(
+        task.tripStop.hubLocationId && downstreamTransferLeg,
+      );
+
       const deliveredPkg = await tx.package.updateMany({
         where: { id: packageId, status: PackageStatus.LOADED },
-        data: {
-          status: PackageStatus.DELIVERED,
-          custodyLocationId: null,
-          deliveryAttemptCount: { increment: 1 },
-        },
+        data: isPlannedHubHandoffDrop
+          ? {
+              status: PackageStatus.ALLOCATED,
+              custodyLocationId: task.tripStop.hubLocationId,
+              returnedToHubAt: occurredAt,
+            }
+          : {
+              status: PackageStatus.DELIVERED,
+              custodyLocationId: null,
+              deliveryAttemptCount: { increment: 1 },
+            },
       });
       if (deliveredPkg.count !== 1) {
         throw new ConflictException({
@@ -1015,41 +1052,57 @@ export class DriverContinuationService {
       if (task.allocationId) {
         await tx.allocation.update({
           where: { id: task.allocationId },
-          data: { status: 'DELIVERED', releasedAt: occurredAt },
+          data: {
+            status: isPlannedHubHandoffDrop ? 'HANDED_OVER_AT_HUB' : 'DELIVERED',
+            releasedAt: occurredAt,
+          },
         });
       }
 
       await tx.packageEvent.create({
         data: {
           packageId,
-          eventType: PackageEventType.DELIVERY_ATTEMPTED,
+          eventType: isPlannedHubHandoffDrop
+            ? PackageEventType.ARRIVED_PICKUP_POINT
+            : PackageEventType.DELIVERY_ATTEMPTED,
+          locationId: isPlannedHubHandoffDrop ? task.tripStop.hubLocationId : null,
           actorUserId: user.id,
-          notes: dto.notes ?? 'Giao hàng thành công cho khách hàng',
+          notes:
+            dto.notes ??
+            (isPlannedHubHandoffDrop
+              ? 'Đã hạ hàng tại kho trung chuyển chờ chuyến nối tiếp nhận'
+              : 'Giao hàng thành công cho khách hàng'),
           occurredAt,
-          metadata: { tripId: trip.id, stopTaskId: task.id, outcome: 'DELIVERED' },
-        },
-      });
-
-      const { _max } = await tx.deliveryAttempt.aggregate({
-        where: { tripStopId: task.tripStopId },
-        _max: { attemptNumber: true },
-      });
-      await tx.deliveryAttempt.create({
-        data: {
-          tripStopId: task.tripStopId,
-          attemptNumber: (_max.attemptNumber ?? 0) + 1,
-          occurredAt,
-          result: 'SUCCEEDED',
-          commandId,
-          results: {
-            create: {
-              stopTaskId: task.id,
-              packageId,
-              result: 'DELIVERED',
-            },
+          metadata: {
+            tripId: trip.id,
+            stopTaskId: task.id,
+            outcome: isPlannedHubHandoffDrop ? 'HANDED_OVER_AT_HUB' : 'DELIVERED',
           },
         },
       });
+
+      if (!isPlannedHubHandoffDrop) {
+        const { _max } = await tx.deliveryAttempt.aggregate({
+          where: { tripStopId: task.tripStopId },
+          _max: { attemptNumber: true },
+        });
+        await tx.deliveryAttempt.create({
+          data: {
+            tripStopId: task.tripStopId,
+            attemptNumber: (_max.attemptNumber ?? 0) + 1,
+            occurredAt,
+            result: 'SUCCEEDED',
+            commandId,
+            results: {
+              create: {
+                stopTaskId: task.id,
+                packageId,
+                result: 'DELIVERED',
+              },
+            },
+          },
+        });
+      }
 
       await tx.stopTask.update({
         where: { id: task.id },
@@ -1086,7 +1139,7 @@ export class DriverContinuationService {
       }
 
       const orderId = task.orderId ?? task.allocation?.orderItem.orderId;
-      if (orderId) {
+      if (orderId && !isPlannedHubHandoffDrop) {
         await this.syncOrderStatusAfterPackageChange(
           tx,
           [orderId],
@@ -1118,7 +1171,9 @@ export class DriverContinuationService {
       const response = {
         taskId: task.id,
         packageId,
-        packageStatus: PackageStatus.DELIVERED,
+        packageStatus: isPlannedHubHandoffDrop
+          ? PackageStatus.ALLOCATED
+          : PackageStatus.DELIVERED,
         tripId: trip.id,
         tripStatus: updatedTrip.status,
         tripVersion: updatedTrip.version,
@@ -1902,13 +1957,15 @@ export class DriverContinuationService {
 
       for (const stop of remainingActionStops) {
         const stopDecision = decisionByStop.get(stop.id);
-        const belongsToDetached = stop.tasks.some((t) => {
-          const oid = t.orderId ?? t.allocation?.orderItem.orderId;
-          return oid ? detachedOrderIds.includes(oid) : false;
-        });
+        const allTasksDetached =
+          stop.tasks.length > 0 &&
+          stop.tasks.every((t) => {
+            const oid = t.orderId ?? t.allocation?.orderItem.orderId;
+            return oid ? detachedOrderIds.includes(oid) : false;
+          });
         if (
           stopDecision?.decision === 'DETACH_TO_FREE_VEHICLE' ||
-          belongsToDetached
+          allTasksDetached
         ) {
           await tx.tripStop.update({
             where: { id: stop.id },

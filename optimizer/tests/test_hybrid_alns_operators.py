@@ -70,9 +70,8 @@ def test_vehicle_reassignment_swaps_to_cheaper_idle_vehicle():
     policy = CostPolicy(
         fuel_price_per_liter_vnd=20_000,
         monthly_working_minutes=10_000,
-        cargo_holding_cost_vnd_per_ton_hour=0,
         unassigned_order_penalty_vnd=1_000_000,
-        late_delivery_penalty_mode="PER_HOUR",
+        late_delivery_penalty_mode="NONE",
         late_delivery_penalty_value=0,
     )
     node_map = {"depot": 0, "p-1": 1, "d-1": 2}
@@ -188,7 +187,6 @@ def test_all_destroy_operators_execute_cleanly_and_prioritize_late_detour():
     policy = CostPolicy(
         fuel_price_per_liter_vnd=20_000,
         monthly_working_minutes=10_000,
-        cargo_holding_cost_vnd_per_ton_hour=0,
         cargo_detour_fixed_vnd_per_km=500,
         cargo_detour_value_rate_per_km=0.00001,
         unassigned_order_penalty_vnd=10_000_000,
