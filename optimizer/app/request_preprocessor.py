@@ -204,6 +204,7 @@ def _cargo_fits_vehicle(
     return any(
         length <= vehicle.length_cm + _GEOMETRY_TOLERANCE
         and width <= vehicle.width_cm + _GEOMETRY_TOLERANCE
+        and (vehicle.door_width_cm is None or width <= vehicle.door_width_cm + _GEOMETRY_TOLERANCE)
         for length, width in orientations
     )
 

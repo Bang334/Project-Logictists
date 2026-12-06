@@ -136,6 +136,7 @@ describe('Warehouse Return, 3D Blocking & Next-Day Hub Pickup', () => {
       },
       executionEvent: {
         findUnique: jest.fn().mockResolvedValue(null),
+        findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({}),
       },
       trip: {
@@ -459,6 +460,7 @@ describe('Warehouse Return, 3D Blocking & Next-Day Hub Pickup', () => {
       },
       executionEvent: {
         findUnique: jest.fn().mockResolvedValue(null),
+        findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({}),
       },
       trip: {

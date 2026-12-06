@@ -64,6 +64,10 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
           await client.leave(room);
           client.emit('scope:revoked', { code: 'PERMISSION_DENIED' });
         }
+        if (room.startsWith('location:') && !this.canUseLocation(user, room.slice(9))) {
+          await client.leave(room);
+          client.emit('scope:revoked', { code: 'PERMISSION_DENIED' });
+        }
       }
     } catch { client.disconnect(true); }
   }
@@ -144,10 +148,11 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
     if (!this.server) throw new Error('Socket.IO server chưa sẵn sàng');
     for (const client of this.server.sockets.sockets.values()) {
       try { await this.emitAuthorized(client, async (user, tx) => {
+        if (user.role !== 'CUSTOMER') return;
         const customer = await tx.customer.findFirst({ where: { id: customerId, OR: [
           { userId: user.id }, { userAccounts: { some: { userId: user.id, active: true } } },
         ] }, select: { id: true } });
-        if (user.role === 'CUSTOMER' && customer) client.emit('delivery:appointment-updated', { appointmentId, version });
+        if (customer) client.emit('delivery:appointment-updated', { appointmentId, version });
       }); } catch { await this.revalidate(client); }
     }
   }

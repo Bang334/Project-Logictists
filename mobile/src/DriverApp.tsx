@@ -52,17 +52,24 @@ export function DriverApp({
     if (!manageSession) return;
     void store.restore();
     const listener = AppState.addEventListener("change", (next) => {
-      if (next === "active") void store.restore();
+      if (next === "active") void store.refreshOnForeground();
     });
     return () => listener.remove();
   }, [store, manageSession]);
-  useEffect(() => store.subscribe(() => {
-    if (!store.snapshot().authenticated) {
-      setPassword("");
-      setConfirmation(null);
-      setReason("");
-    }
-  }), [store]);
+  useEffect(() => {
+    let prevDetailId = store.snapshot().detail?.id ?? null;
+    return store.subscribe(() => {
+      const snap = store.snapshot();
+      const nextDetailId = snap.detail?.id ?? null;
+      if (!snap.authenticated || nextDetailId !== prevDetailId) {
+        if (!snap.authenticated) setPassword("");
+        setConfirmation(null);
+        setReason("");
+        setFailureDraft(null);
+      }
+      prevDetailId = nextDetailId;
+    });
+  }, [store]);
   const detail = state.detail;
   const nextStop = detail?.trip.stops.find(stop =>
     ["PICKUP", "DELIVERY"].includes(stop.stopType) && ["PENDING", "ARRIVED"].includes(stop.status ?? ""),
@@ -156,6 +163,7 @@ export function DriverApp({
                     else store.back();
                     setConfirmation(null);
                     setReason("");
+                    setFailureDraft(null);
                   }}
                 />
                 {state.loadingDetail && (
@@ -238,8 +246,11 @@ export function DriverApp({
                                   ? "Đã xác nhận lấy hàng lên xe"
                                   : "Đã giao hàng thành công"}
                               </Text>
-                            ) : detail.status === "ACCEPTED" &&
-                              (!detail.trip.activeStopId || detail.trip.activeStopId === stop.id) &&
+                            ) : detail.role === "PRIMARY" &&
+                              detail.status === "ACCEPTED" &&
+                              (detail.trip.activeStopId
+                                ? detail.trip.activeStopId === stop.id
+                                : !nextStop || nextStop.id === stop.id) &&
                               ["DISPATCHED", "IN_PROGRESS"].includes(
                                 detail.trip.status,
                               ) ? (
@@ -360,6 +371,7 @@ export function DriverApp({
                           </View>
                         ))}
                         {stop.stopType === "DEPOT_END" &&
+                          detail.role === "PRIMARY" &&
                           detail.status === "ACCEPTED" &&
                           !detail.trip.activeStopId &&
                           ["DISPATCHED", "IN_PROGRESS"].includes(

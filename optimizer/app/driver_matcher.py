@@ -59,7 +59,7 @@ class DriverMatcher:
             for drv in self.request.drivers:
                 phys_drv = drv.source_driver_id or drv.id
                 init_sec = int(getattr(drv, "initial_weekly_driving_sec", 0) or 0)
-                key = (phys_drv, drv.calendar_week_index or 0)
+                key = (phys_drv, driver_week_index(drv, int(getattr(drv, "service_day_index", 0) or 0)))
                 driver_weekly_driving_by_key[key] = max(
                     init_sec, driver_weekly_driving_by_key.get(key, 0)
                 )

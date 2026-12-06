@@ -4,7 +4,8 @@ from pydantic import Field, model_validator
 
 from .inprogress_evaluator import _build_placed_nodes, _try_unload_stop_items
 from .models import DemoStackingPolicy, FloorState, PlacedOnboardItem, StopAction, StrictContractModel, VehicleFloor
-from .spatial_validator import SpatialValidator, _StepSnapshot, build_weight_balance_metrics
+from .packing_rules import build_weight_balance_metrics, is_floor_rotation_locked, weight_balance_exceeds_limit
+from .spatial_validator import SpatialValidator, _StepSnapshot
 from .stacking_unequal import _build_unequal_floor_states
 
 
@@ -118,11 +119,11 @@ def optimize_active_suffix(request: ActiveSuffixRequest) -> ActiveSuffixResult:
             nodes = tuple(cargo.values())
             if request.stacking and request.stacking.enforce_weight_balance:
                 metrics = build_weight_balance_metrics([node.placed for node in nodes], vehicle.length_cm, vehicle.width_cm)
-                if (request.stacking.max_lateral_imbalance_percent is not None
-                        and metrics.lateral_imbalance_percent > request.stacking.max_lateral_imbalance_percent):
-                    return []
-                if (request.stacking.max_longitudinal_imbalance_percent is not None
-                        and metrics.longitudinal_imbalance_percent > request.stacking.max_longitudinal_imbalance_percent):
+                if weight_balance_exceeds_limit(
+                    metrics,
+                    request.stacking.max_lateral_imbalance_percent,
+                    request.stacking.max_longitudinal_imbalance_percent,
+                ) is not None:
                     return []
             actions.append(StopAction(stop_id=delivery.id, sequence=index + 1, stop_type="DELIVERY", address=delivery.address))
             snapshots.append((index, nodes, tuple(unload_sequence)))

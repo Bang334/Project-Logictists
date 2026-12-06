@@ -638,8 +638,8 @@ def test_driver_home_province_and_warehouse_scoping() -> None:
 
 
 def test_interprovincial_demo_catalog_and_execution() -> None:
-    # Existing /demo/cases stays unchanged for backward compatibility
-    assert [c.id for c in list_demo_cases()] == ["demo_3d_danang_complex"]
+    # Existing /demo/cases lists the main demo catalog without mixing interprovincial cases
+    assert [c.id for c in list_demo_cases()] == ["demo_3d_danang_complex", "transfer_workshop_60"]
 
     inter_cases = list_interprovincial_demo_cases()
     assert [c.id for c in inter_cases] == [

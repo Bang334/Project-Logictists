@@ -116,11 +116,13 @@ export class DriverContinuationService {
   ) {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id} FOR SHARE`;
     await tx.$queryRaw`SELECT id FROM drivers WHERE "userId" = ${user.id} FOR SHARE`;
-    const current = await this.auth.authenticatePayload({
-      sub: user.id,
-      sid: user.sessionId,
-    });
-    assertPermission(current, permission);
+    const current = await this.auth.authenticatePayload(
+      {
+        sub: user.id,
+        sid: user.sessionId,
+      },
+      tx as Prisma.TransactionClient,
+    );
     const driver = await tx.driver.findUnique({
       where: { userId: user.id },
       select: { id: true, homeBranchId: true, status: true },
@@ -131,6 +133,7 @@ export class DriverContinuationService {
         message: 'Tài khoản chưa liên kết hồ sơ tài xế',
       });
     }
+    assertPermission(current, permission, driver.homeBranchId);
     return driver;
   }
 
@@ -1902,13 +1905,15 @@ export class DriverContinuationService {
 
       for (const stop of remainingActionStops) {
         const stopDecision = decisionByStop.get(stop.id);
-        const belongsToDetached = stop.tasks.some((t) => {
-          const oid = t.orderId ?? t.allocation?.orderItem.orderId;
-          return oid ? detachedOrderIds.includes(oid) : false;
-        });
+        const allTasksDetached =
+          stop.tasks.length > 0 &&
+          stop.tasks.every((t) => {
+            const oid = t.orderId ?? t.allocation?.orderItem.orderId;
+            return oid ? detachedOrderIds.includes(oid) : false;
+          });
         if (
           stopDecision?.decision === 'DETACH_TO_FREE_VEHICLE' ||
-          belongsToDetached
+          allTasksDetached
         ) {
           await tx.tripStop.update({
             where: { id: stop.id },

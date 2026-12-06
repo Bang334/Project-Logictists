@@ -14,6 +14,7 @@ import { AuthGuard } from '@nestjs/passport';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Role } from '@prisma/client';
 import { Response } from 'express';
+import { RequirePermission } from '../auth/access';
 import { AuthenticatedUser } from '../auth/branch-scope';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
@@ -22,7 +23,7 @@ import { CloudinaryService } from './services/cloudinary.service';
 
 @Controller('files')
 @UseGuards(AuthGuard('jwt'), RolesGuard)
-@Roles(Role.ADMIN, Role.STAFF, Role.DRIVER, Role.CUSTOMER)
+@Roles(Role.ADMIN, Role.STAFF, Role.DISPATCHER, Role.DRIVER, Role.CUSTOMER)
 export class FilesController {
   constructor(
     private readonly storage: StorageService,
@@ -30,6 +31,7 @@ export class FilesController {
   ) {}
 
   @Post('upload')
+  @Roles(Role.ADMIN, Role.STAFF, Role.DISPATCHER)
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
@@ -42,10 +44,14 @@ export class FilesController {
     if (!file) {
       throw new BadRequestException('Vui lòng chọn tệp ảnh để tải lên');
     }
+    const targetFolder = (folder?.trim() || 'tms/products').replace(/^\/+|\/+$/g, '');
+    if (!/^tms\/[a-z0-9_-]+$/i.test(targetFolder)) {
+      throw new BadRequestException('Thư mục lưu trữ không hợp lệ');
+    }
     const result = await this.cloudinary.uploadBuffer(
       file.buffer,
       file.originalname,
-      folder || 'tms/products',
+      targetFolder,
     );
     return {
       url: result.url,
@@ -56,6 +62,7 @@ export class FilesController {
   }
 
   @Get('download')
+  @RequirePermission('authenticated')
   async download(
     @Query('fileKey') fileKey: string,
     @Query('expires') expiresRaw: string,

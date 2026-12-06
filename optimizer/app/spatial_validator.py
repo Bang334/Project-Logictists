@@ -107,6 +107,11 @@ class SpatialValidator:
         self.floor_length = vehicle.length_cm
         self.floor_width = vehicle.width_cm
         self.floor_height = vehicle.height_cm
+        self.door_width: Optional[float] = (
+            float(vehicle.door_width_cm)
+            if getattr(vehicle, "door_width_cm", None) is not None
+            else None
+        )
         self.payload_limit = vehicle.payload_limit_kg
         self.total_floor_area = self.floor_length * self.floor_width
         self.max_search_nodes = max_search_nodes
@@ -1232,6 +1237,7 @@ class SpatialValidator:
             if (
                 length > floor_l + tol
                 or width > floor_w + tol
+                or (self.door_width is not None and width > self.door_width + tol)
             ):
                 continue
 
@@ -1596,10 +1602,12 @@ class SpatialValidator:
         fits_declared_orientation = (
             item.length_cm <= self.floor_length + _GEOMETRY_TOLERANCE_CM
             and item.width_cm <= self.floor_width + _GEOMETRY_TOLERANCE_CM
+            and (self.door_width is None or item.width_cm <= self.door_width + _GEOMETRY_TOLERANCE_CM)
         )
         fits_rotated_orientation = (
             resolve_can_rotate(item)
             and item.width_cm <= self.floor_length + _GEOMETRY_TOLERANCE_CM
             and item.length_cm <= self.floor_width + _GEOMETRY_TOLERANCE_CM
+            and (self.door_width is None or item.length_cm <= self.door_width + _GEOMETRY_TOLERANCE_CM)
         )
         return fits_declared_orientation or fits_rotated_orientation

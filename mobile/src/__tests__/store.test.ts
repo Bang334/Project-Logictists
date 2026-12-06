@@ -361,3 +361,76 @@ test('reportRecipientUnavailable reloads server state and clears pending command
   expect(h.store.snapshot().detail?.version).toBe(3);
   expect(h.store.snapshot().error).toBeTruthy();
 });
+test('refreshOnForeground retains profile and open detail during transient offline wakeups', async () => {
+  const h = harness('token-a');
+  await h.store.restore();
+  const acceptedDetail = { ...detail, status: 'ACCEPTED' as const, version: 2 };
+  h.fetcher.mockResolvedValueOnce(reply(acceptedDetail));
+  await h.store.open('a');
+
+  h.fetcher.mockRejectedValueOnce(new Error('offline'));
+  await h.store.refreshOnForeground();
+
+  expect(h.store.snapshot().profile?.id).toBe('driver-a');
+  expect(h.store.snapshot().detail?.id).toBe('a');
+  expect(h.store.snapshot().error).toContain('Không kết nối');
+});
+test('pending task command key is regenerated when trip version advances or after logout', async () => {
+  let seq = 0;
+  const h = harness('token-a');
+  const store = new DriverStore(
+    new Api('http://test', h.fetcher),
+    h.storage,
+    () => `idem-${++seq}`,
+  );
+  await store.restore();
+  const acceptedV2 = {
+    ...detail,
+    status: 'ACCEPTED' as const,
+    version: 2,
+    trip: { ...detail.trip, version: 2 },
+  };
+  const acceptedV3 = {
+    ...acceptedV2,
+    trip: { ...acceptedV2.trip, version: 3 },
+  };
+  h.fetcher.mockResolvedValueOnce(reply(acceptedV2));
+  await store.open('a');
+
+  // First pickup attempt fails transiently with idem-1 and expectedTripVersion=2
+  h.fetcher.mockRejectedValueOnce(new Error('offline'));
+  await store.confirmPickup('task');
+
+  // Reloading detail with newer trip version=3 must NOT send stale expectedTripVersion=2
+  h.fetcher.mockResolvedValueOnce(reply(acceptedV3));
+  await store.open('a');
+
+  h.fetcher
+    .mockResolvedValueOnce(
+      reply({
+        taskId: 'task',
+        packageId: 'parcel',
+        packageStatus: 'LOADED',
+        tripId: 'trip-a',
+        tripStatus: 'IN_PROGRESS',
+        tripVersion: 4,
+        assignmentVersion: 2,
+      }),
+    )
+    .mockResolvedValueOnce(reply(acceptedV3));
+  await store.confirmPickup('task');
+
+  const pickupCalls = h.fetcher.mock.calls.filter(([url]) =>
+    String(url).endsWith('/tasks/task/pickup-confirm'),
+  );
+  expect(pickupCalls).toHaveLength(2);
+  expect(JSON.parse(String(pickupCalls[0][1]?.body))).toEqual({
+    expectedVersion: 2,
+    expectedTripVersion: 2,
+  });
+  expect(JSON.parse(String(pickupCalls[1][1]?.body))).toEqual({
+    expectedVersion: 2,
+    expectedTripVersion: 3,
+  });
+  expect(pickupCalls[0][1]?.headers).not.toEqual(pickupCalls[1][1]?.headers);
+});

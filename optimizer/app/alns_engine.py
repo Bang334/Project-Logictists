@@ -87,6 +87,11 @@ class FastLIFOPackingChecker:
         self.demo_stacking = demo_stacking
         self.bed_l = vehicle.length_cm
         self.bed_w = vehicle.width_cm
+        self.door_w = (
+            float(vehicle.door_width_cm)
+            if getattr(vehicle, "door_width_cm", None) is not None
+            else None
+        )
         self.bed_area = self.bed_l * self.bed_w
         self.payload = vehicle.payload_limit_kg
 
@@ -178,7 +183,11 @@ class FastLIFOPackingChecker:
         candidate_positions.sort(key=lambda p: (p[0], p[1]))
 
         for l_dim, w_dim in orientations:
-            if l_dim > self.bed_l or w_dim > self.bed_w:
+            if (
+                l_dim > self.bed_l + 0.01
+                or w_dim > self.bed_w + 0.01
+                or (self.door_w is not None and w_dim > self.door_w + 0.01)
+            ):
                 continue
 
             for x_cand, y_cand in candidate_positions:

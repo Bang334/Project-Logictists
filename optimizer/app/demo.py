@@ -66,14 +66,14 @@ class DemoCaseSummary(BaseModel):
 class DemoRunRequest(BaseModel):
     case_id: Optional[str] = Field(default=None, description="Mã kịch bản mẫu có sẵn")
     time_budget_seconds: Optional[float] = Field(
-        default=None, ge=1.0, le=1000.0, description="Ngân sách thời gian tìm kiếm (giây)"
+        default=None, ge=1.0, le=3600.0, description="Ngân sách thời gian tìm kiếm (giây)"
     )
     custom_request: Optional[FleetOptimizationRequest] = Field(
         default=None, description="Tùy chọn tải lên tệp JSON FleetOptimizationRequest riêng"
     )
     hybrid_seed_count: Optional[int] = Field(default=None, ge=0, le=20)
     early_stop_patience: Optional[int] = Field(default=None, ge=0, le=1000)
-    max_time_seconds: Optional[int] = Field(default=None, ge=1, le=1000)
+    max_time_seconds: Optional[int] = Field(default=None, ge=1, le=3600)
     demo_stacking_enabled: Optional[bool] = None
     demo_stacking_owner_mode: Optional[Literal["SAME_CUSTOMER", "ANY_CUSTOMER"]] = None
     demo_stacking_max_tiers: Optional[int] = Field(default=None, ge=2, le=20)
@@ -186,6 +186,8 @@ def run_demo_case(payload: DemoRunRequest) -> DemoBatchResponse:
             request.search_time_seconds = min(
                 payload.max_time_seconds, int(round(payload.time_budget_seconds))
             )
+        else:
+            request.search_time_seconds = None
     elif payload.time_budget_seconds is not None:
         budget_sec = int(round(payload.time_budget_seconds))
         request.max_time_seconds = budget_sec

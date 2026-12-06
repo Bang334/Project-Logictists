@@ -13,7 +13,7 @@ function SessionNavigator({ store }: { store: DriverStore }) {
   useEffect(() => {
     void store.restore();
     const listener = AppState.addEventListener("change", (next) => {
-      if (next === "active") void store.restore();
+      if (next === "active") void store.refreshOnForeground();
     });
     return () => listener.remove();
   }, [store]);

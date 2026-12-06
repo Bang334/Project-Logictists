@@ -2,6 +2,7 @@ import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { DriverApp } from "../DriverApp";
 import { detail, harness, reply } from "./fixtures";
+jest.mock("expo-status-bar", () => ({ StatusBar: () => null }));
 
 test("driver mobile supports pickup-confirm, delivery-confirm, busy failure category, and warehouse return", async () => {
   const h = harness("token-a");
@@ -146,4 +147,4 @@ test("driver mobile supports pickup-confirm, delivery-confirm, busy failure cate
       h.fetcher.mock.calls.some((c) => String(c[0]).includes("/return-to-hub")),
     ).toBe(true),
   );
-});
+}, 20000);

@@ -1039,7 +1039,7 @@ def check_cross_day_resource_conflicts(
             phys_d = str(getattr(drv, "source_driver_id", None) or getattr(drv, "id", "") or "")
             init_sec = int(getattr(drv, "initial_weekly_driving_sec", 0) or 0)
             if phys_d and init_sec > 0:
-                key = (phys_d, getattr(drv, "calendar_week_index", None) or 0)
+                key = (phys_d, driver_week_index(drv, int(getattr(drv, "service_day_index", 0) or 0)))
                 if init_sec > driver_weekly_driving.get(key, 0):
                     driver_weekly_driving[key] = init_sec
 

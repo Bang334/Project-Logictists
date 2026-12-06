@@ -256,6 +256,8 @@ def _try_place_unpicked_items(
         if idx >= len(ordered):
             return cur if accept_placement is None or accept_placement(cur) else None
         item = ordered[idx]
+        if float(item.height_cm) > float(vehicle.height_cm) + _EPS:
+            return None
         cur_w = sum(n.placed.weight_kg for n in cur.values())
         if cur_w + float(item.weight_kg) > float(vehicle.payload_limit_kg) + _EPS:
             return None
