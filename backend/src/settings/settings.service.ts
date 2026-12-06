@@ -31,6 +31,7 @@ import {
 } from './settings.helpers';
 import {
   CostPenaltySettings,
+  deriveSearchBudgetSeconds,
   EffectiveSettings,
   OptimizationSettings,
   ResolvedStackingPolicy,
@@ -172,9 +173,13 @@ export class SettingsService {
           ...before.stacking,
           ...(dto.stacking ?? {}),
         };
+        const mergedMaxTimeSeconds =
+          dto.optimization?.maxTimeSeconds ?? before.optimization.maxTimeSeconds;
         const nextOptimization: OptimizationSettings = {
           ...before.optimization,
           ...(dto.optimization ?? {}),
+          maxTimeSeconds: mergedMaxTimeSeconds,
+          defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(mergedMaxTimeSeconds),
         };
         const nextCostPenalty: CostPenaltySettings = {
           ...before.costPenalty,
@@ -324,9 +329,13 @@ export class SettingsService {
           ...beforeEff.stacking,
           ...(dto.stacking ?? {}),
         };
+        const mergedBranchMaxTimeSeconds =
+          dto.optimization?.maxTimeSeconds ?? beforeEff.optimization.maxTimeSeconds;
         const nextOptimization: OptimizationSettings = {
           ...beforeEff.optimization,
           ...(dto.optimization ?? {}),
+          maxTimeSeconds: mergedBranchMaxTimeSeconds,
+          defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(mergedBranchMaxTimeSeconds),
         };
         const nextCostPenalty: CostPenaltySettings = {
           ...beforeEff.costPenalty,

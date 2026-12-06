@@ -3,6 +3,7 @@ import { LateDeliveryPenaltyMode, Prisma, ScopeType, StackingOwnerMode, SystemSe
 import {
   COMPANY_SETTING_DEFAULTS,
   CostPenaltySettings,
+  deriveSearchBudgetSeconds,
   EffectiveSettings,
   OptimizationSettings,
   ResolvedStackingPolicy,
@@ -40,6 +41,9 @@ export function extractCompanySettingValues(companyRow: SystemSetting | null): {
     };
   }
 
+  const companyMaxTimeSeconds =
+    companyRow.maxOptimizationTimeSeconds ?? defaults.optimization.maxTimeSeconds;
+
   return {
     version: companyRow.version,
     updatedAt: companyRow.updatedAt ? companyRow.updatedAt.toISOString() : null,
@@ -52,9 +56,8 @@ export function extractCompanySettingValues(companyRow: SystemSetting | null): {
         companyRow.stackingMaxTopLoadPercent ?? defaults.stacking.maxTopLoadPercent,
     },
     optimization: {
-      defaultSearchBudgetSeconds:
-        companyRow.defaultSearchBudgetSeconds ?? defaults.optimization.defaultSearchBudgetSeconds,
-      maxTimeSeconds: companyRow.maxOptimizationTimeSeconds ?? defaults.optimization.maxTimeSeconds,
+      defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(companyMaxTimeSeconds),
+      maxTimeSeconds: companyMaxTimeSeconds,
       hybridSeedCount: companyRow.hybridSeedCount ?? defaults.optimization.hybridSeedCount,
       earlyStopPatience: companyRow.earlyStopPatience ?? defaults.optimization.earlyStopPatience,
       dispatchPreparationMinutes:
@@ -140,11 +143,12 @@ export function buildBranchScopedResponse(
       }
     : { ...company.stacking };
 
+  const branchMaxTimeSeconds =
+    branchRow?.maxOptimizationTimeSeconds ?? company.optimization.maxTimeSeconds;
   const effectiveOptimization: OptimizationSettings = overrideOptimization && branchRow
     ? {
-        defaultSearchBudgetSeconds:
-          branchRow.defaultSearchBudgetSeconds ?? company.optimization.defaultSearchBudgetSeconds,
-        maxTimeSeconds: branchRow.maxOptimizationTimeSeconds ?? company.optimization.maxTimeSeconds,
+        defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(branchMaxTimeSeconds),
+        maxTimeSeconds: branchMaxTimeSeconds,
         hybridSeedCount: branchRow.hybridSeedCount ?? company.optimization.hybridSeedCount,
         earlyStopPatience: branchRow.earlyStopPatience ?? company.optimization.earlyStopPatience,
         dispatchPreparationMinutes:

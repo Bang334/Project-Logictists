@@ -16,6 +16,7 @@ import {
 } from 'antd';
 import {
   CostPenaltySettings,
+  deriveSearchBudgetSeconds,
   LATE_PENALTY_MODE_LABELS,
   LateDeliveryPenaltyMode,
   OptimizationSettings,
@@ -263,35 +264,7 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
         <Row gutter={[16, 16]}>
           <Col xs={24} md={8}>
             <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              Ngân sách tìm kiếm khởi đầu
-            </Text>
-            <InputNumber
-              aria-label="Ngân sách tìm kiếm mặc định"
-              min={0}
-              max={3600}
-              precision={0}
-              addonAfter="giây"
-              style={{ width: '100%' }}
-              value={displayedOptimization.defaultSearchBudgetSeconds}
-              disabled={!isOptimizationEditable}
-              onChange={(value) =>
-                onChangeDraft((prev) => ({
-                  ...prev,
-                  optimization: {
-                    ...prev.optimization,
-                    defaultSearchBudgetSeconds: value ?? 0,
-                  },
-                }))
-              }
-            />
-            <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-              Nhập 0 để tự co giãn theo số đơn, số kiện và số xe (đơn ít tự dừng nhanh; đơn nhiều dùng ngân sách lớn tới Trần); nhập &gt; 0 làm mức cơ sở.
-            </Text>
-          </Col>
-
-          <Col xs={24} md={8}>
-            <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              Trần thời gian tìm kiếm
+              Trần thời gian tối ưu tối đa
             </Text>
             <InputNumber
               aria-label="Trần thời gian tối ưu tối đa"
@@ -302,18 +275,21 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
               style={{ width: '100%' }}
               value={displayedOptimization.maxTimeSeconds}
               disabled={!isOptimizationEditable}
-              onChange={(value) =>
+              onChange={(value) => {
+                const nextMax = value ?? 600;
                 onChangeDraft((prev) => ({
                   ...prev,
                   optimization: {
                     ...prev.optimization,
-                    maxTimeSeconds: value ?? 600,
+                    maxTimeSeconds: nextMax,
+                    defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(nextMax),
                   },
-                }))
-              }
+                }));
+              }}
             />
             <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-              Mặc định 600 giây (tối đa 3600 giây). Hệ thống ưu tiên chốt phương án khả thi trước khi hết trần để tránh timeout.
+              Tự động phân bổ tối đa {deriveSearchBudgetSeconds(displayedOptimization.maxTimeSeconds)} giây (~63%) cho tìm kiếm ban đầu và{' '}
+              {Math.max(0, displayedOptimization.maxTimeSeconds - deriveSearchBudgetSeconds(displayedOptimization.maxTimeSeconds))} giây còn lại cho ghép chéo CP-SAT, đánh bóng 3D &amp; kiểm chứng; đợt ít đơn tự dừng nhanh hơn.
             </Text>
           </Col>
 

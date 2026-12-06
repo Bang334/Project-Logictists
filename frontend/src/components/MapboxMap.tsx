@@ -205,6 +205,11 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(autoPlaySimulation && !prefersReducedMotion);
   const [progress, setProgress] = useState<number>(0);
   const [speedMultiplier, setSpeedMultiplier] = useState<number>(1);
+  const [isFollowingVehicle, setIsFollowingVehicle] = useState<boolean>(followSimulationVehicle);
+
+  useEffect(() => {
+    setIsFollowingVehicle(followSimulationVehicle);
+  }, [followSimulationVehicle]);
 
   const progressRef = useRef<number>(0);
   const isPlayingRef = useRef<boolean>(autoPlaySimulation && !prefersReducedMotion);
@@ -992,7 +997,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         progressRef.current = nextProgress;
         const center = updateTruckPosition(nextProgress, refreshTrail, 'animation');
         // jumpTo would interrupt Mapbox's zoom animation, including the +/− controls.
-        if (followSimulationVehicle && center && map && !map.isZooming()) {
+        if (isFollowingVehicle && center && map && !map.isZooming()) {
           if (hasManualZoomRef.current) {
             map.jumpTo({ center });
           } else {
@@ -1016,7 +1021,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [enableSimulation, followSimulationVehicle, prefersReducedMotion, routeProfile, updateTruckPosition]);
+  }, [enableSimulation, isFollowingVehicle, prefersReducedMotion, routeProfile, updateTruckPosition]);
 
   // Handlers
   const handleSeek = (val: number) => {
@@ -1073,7 +1078,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
           isPlaying={isPlaying}
           progress={progress}
           speedMultiplier={speedMultiplier}
-          followVehicle={followSimulationVehicle}
+          followVehicle={isFollowingVehicle}
           traveledDistanceKm={progress * routeProfile.totalDistanceKm}
           totalDistanceKm={routeProfile.totalDistanceKm}
           vehiclePlate={vehiclePlate}
@@ -1082,7 +1087,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
           onSeek={handleSeek}
           onReset={handleReset}
           onChangeSpeed={setSpeedMultiplier}
-          onToggleFollow={() => {}}
+          onToggleFollow={() => setIsFollowingVehicle(prev => !prev)}
         />
       )}
     </div>

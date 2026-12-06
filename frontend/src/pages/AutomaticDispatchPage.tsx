@@ -81,7 +81,11 @@ import {
   RunAutomaticOptimizationPayloadUI,
   Vehicle,
 } from '../types';
-import { EffectiveSettings, STACKING_OWNER_MODE_LABELS } from '../types/settings';
+import {
+  deriveSearchBudgetSeconds,
+  EffectiveSettings,
+  STACKING_OWNER_MODE_LABELS,
+} from '../types/settings';
 import { useAuth } from '../context/AuthContext';
 import {
   calculateDistanceKm,
@@ -680,7 +684,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     setAvailableDrivers([]);
 
     // Cập nhật chi nhánh (sẽ kích hoạt useEffect bên trên 1 lần duy nhất)
-    setSelectedBranchId(branchId);
+    setSelectedBranchId(branchId === 'ALL' ? undefined : branchId);
     saveLastSelectedBranch(branchId);
   };
 
@@ -3052,7 +3056,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   icon={<ArrowRightOutlined />}
                   style={{ background: '#059669', borderColor: '#059669' }}
                   onClick={() => {
-                    window.location.hash = 'dispatch-manual';
+                    if (onNavigate) onNavigate('dispatch-manual');
+                    else window.location.hash = 'dispatch-manual';
                   }}
                 >
                   Mở Bàn điều phối để Phát hành
@@ -3120,7 +3125,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   : 'Xếp chồng: Tắt (chỉ xếp 1 lớp)'}
               </Tag>
               <Tag color="blue">
-                Khởi đầu: {effectiveSettings.optimization.defaultSearchBudgetSeconds}s · Trần: {effectiveSettings.optimization.maxTimeSeconds}s
+                Trần tối ưu: {effectiveSettings.optimization.maxTimeSeconds}s (tìm kiếm ≤{' '}
+                {deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)
               </Tag>
               <Tag>Số seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
               {effectiveSettings.optimization.earlyStopPatience > 0 && (

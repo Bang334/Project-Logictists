@@ -273,15 +273,21 @@ describe('SettingsService & TMS DB Policy Integration', () => {
     };
     const service = new SettingsService(prisma as never);
 
-    await expect(
-      service.updateCompanySettings(
-        {
-          expectedVersion: 1,
-          optimization: { defaultSearchBudgetSeconds: 90, maxTimeSeconds: 60 },
+    const { assertSettingsInvariants } = require('../../src/settings/settings.helpers') as typeof import('../../src/settings/settings.helpers');
+    const { COMPANY_SETTING_DEFAULTS, deriveSearchBudgetSeconds } = require('../../src/settings/settings.types') as typeof import('../../src/settings/settings.types');
+
+    expect(deriveSearchBudgetSeconds(180)).toBe(113);
+    expect(deriveSearchBudgetSeconds(600)).toBe(378);
+    expect(() =>
+      assertSettingsInvariants({
+        optimization: {
+          ...COMPANY_SETTING_DEFAULTS.optimization,
+          defaultSearchBudgetSeconds: 90,
+          maxTimeSeconds: 60,
         },
-        admin,
-      ),
-    ).rejects.toThrow(BadRequestException);
+        costPenalty: COMPANY_SETTING_DEFAULTS.costPenalty,
+      }),
+    ).toThrow(BadRequestException);
 
     await expect(service.updateCompanySettings(
       { expectedVersion: 1, optimization: { enforceWeightBalance: true } },
@@ -660,7 +666,7 @@ describe('SettingsService & TMS DB Policy Integration', () => {
         max_top_load_percent: 30,
       });
       expect(sentPayload.max_time_seconds).toBe(90);
-      expect(sentPayload.search_time_seconds).toBe(18);
+      expect(sentPayload.search_time_seconds).toBeUndefined();
       expect(sentPayload.policy).toMatchObject({
         max_routes_per_day: 4,
         enforce_weight_balance: true,
@@ -744,7 +750,8 @@ describe('SettingsService & TMS DB Policy Integration', () => {
     const [, demoPayload] = mockAxiosPost.mock.calls[0];
     expect(demoPayload.demo_stacking_enabled).toBe(true);
     expect(demoPayload.demo_stacking_owner_mode).toBe('SAME_CUSTOMER');
-    expect(demoPayload.time_budget_seconds).toBe(45);
+    expect(demoPayload.max_time_seconds).toBe(45);
+    expect(demoPayload.time_budget_seconds).toBe(28);
   });
 
   it('BranchesService.update syncs late penalty edits into system_settings within transaction', async () => {

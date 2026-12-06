@@ -349,22 +349,26 @@ it('kiểm tra quyền điều hướng tab settings cho tài khoản có settin
   expect(canOpenTab(mockUser, 'settings', () => false)).toBe(false);
 });
 
-it('cho phép Admin đặt ngân sách tìm kiếm mặc định = 0 (tự động theo quy mô)', async () => {
+it('ẩn ô ngân sách khởi đầu thủ công và tự suy diễn ~63% theo trần thời gian tối đa', async () => {
   const saved = makeCompanyResponse({
     version: 2,
     optimization: {
       ...makeCompanyResponse().company.optimization,
-      defaultSearchBudgetSeconds: 0,
+      defaultSearchBudgetSeconds: 113,
+      maxTimeSeconds: 180,
     },
   });
   vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
 
   render(<App><SettingsPage /></App>);
-  await waitFor(() => expect(screen.getByLabelText('Ngân sách tìm kiếm mặc định')).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByLabelText('Trần thời gian tối ưu tối đa')).toBeInTheDocument());
+  expect(screen.queryByLabelText('Ngân sách tìm kiếm mặc định')).not.toBeInTheDocument();
 
-  fireEvent.change(screen.getByLabelText('Ngân sách tìm kiếm mặc định'), {
-    target: { value: '0' },
+  fireEvent.change(screen.getByLabelText('Trần thời gian tối ưu tối đa'), {
+    target: { value: '180' },
   });
+  expect(screen.getByText(/Tự động phân bổ tối đa 113 giây \(~63%\)/)).toBeInTheDocument();
+
   await waitFor(() => expect(screen.getByText('Lưu thay đổi').closest('button')).not.toBeDisabled());
   fireEvent.click(screen.getByText('Lưu thay đổi'));
 
@@ -373,19 +377,20 @@ it('cho phép Admin đặt ngân sách tìm kiếm mặc định = 0 (tự độ
       expect.objectContaining({
         expectedVersion: 1,
         optimization: expect.objectContaining({
-          defaultSearchBudgetSeconds: 0,
+          defaultSearchBudgetSeconds: 113,
+          maxTimeSeconds: 180,
         }),
       }),
     ),
   );
 }, 15_000);
 
-it('cho phép Admin lưu trần thời gian tối đa lên tới 3600 giây', async () => {
+it('cho phép Admin lưu trần thời gian tối đa lên tới 3600 giây với ngân sách tìm kiếm suy diễn 2268 giây', async () => {
   const saved = makeCompanyResponse({
     version: 2,
     optimization: {
       ...makeCompanyResponse().company.optimization,
-      defaultSearchBudgetSeconds: 1800,
+      defaultSearchBudgetSeconds: 2268,
       maxTimeSeconds: 3600,
     },
   });
@@ -394,9 +399,6 @@ it('cho phép Admin lưu trần thời gian tối đa lên tới 3600 giây', as
   render(<App><SettingsPage /></App>);
   await waitFor(() => expect(screen.getByLabelText('Trần thời gian tối ưu tối đa')).toBeInTheDocument());
 
-  fireEvent.change(screen.getByLabelText('Ngân sách tìm kiếm mặc định'), {
-    target: { value: '1800' },
-  });
   fireEvent.change(screen.getByLabelText('Trần thời gian tối ưu tối đa'), {
     target: { value: '3600' },
   });
@@ -408,7 +410,7 @@ it('cho phép Admin lưu trần thời gian tối đa lên tới 3600 giây', as
       expect.objectContaining({
         expectedVersion: 1,
         optimization: expect.objectContaining({
-          defaultSearchBudgetSeconds: 1800,
+          defaultSearchBudgetSeconds: 2268,
           maxTimeSeconds: 3600,
         }),
       }),

@@ -143,6 +143,20 @@ export interface SettingAuditLogsResponse {
   pageSize: number;
 }
 
+export const MAX_OPTIMIZATION_CEILING_SECONDS = 3600;
+export const DERIVED_SEARCH_BUDGET_RATIO = 0.63;
+
+export function deriveSearchBudgetSeconds(maxTimeSeconds: number): number {
+  const callerCap = Math.max(
+    1,
+    Math.min(Math.trunc(maxTimeSeconds), MAX_OPTIMIZATION_CEILING_SECONDS),
+  );
+  return Math.max(
+    1,
+    Math.min(callerCap, Math.round(callerCap * DERIVED_SEARCH_BUDGET_RATIO)),
+  );
+}
+
 export const STACKING_OWNER_MODE_LABELS: Record<StackingOwnerMode, string> = {
   SAME_CUSTOMER: 'Chỉ kiện cùng khách hàng',
   ANY_CUSTOMER: 'Cho phép kiện khác khách hàng',

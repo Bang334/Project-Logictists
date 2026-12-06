@@ -93,6 +93,20 @@ export interface ResolvedStackingPolicy {
   max_top_load_percent: number;
 }
 
+export const MAX_OPTIMIZATION_CEILING_SECONDS = 3600;
+export const DERIVED_SEARCH_BUDGET_RATIO = 0.63;
+
+export function deriveSearchBudgetSeconds(maxTimeSeconds: number): number {
+  const callerCap = Math.max(
+    1,
+    Math.min(Math.trunc(maxTimeSeconds), MAX_OPTIMIZATION_CEILING_SECONDS),
+  );
+  return Math.max(
+    1,
+    Math.min(callerCap, Math.round(callerCap * DERIVED_SEARCH_BUDGET_RATIO)),
+  );
+}
+
 export const COMPANY_SETTING_DEFAULTS: {
   stacking: StackingSettings;
   optimization: OptimizationSettings;
@@ -106,7 +120,7 @@ export const COMPANY_SETTING_DEFAULTS: {
     maxTopLoadPercent: 30,
   },
   optimization: {
-    defaultSearchBudgetSeconds: 0,
+    defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(600),
     maxTimeSeconds: 600,
     hybridSeedCount: 0,
     earlyStopPatience: 0,

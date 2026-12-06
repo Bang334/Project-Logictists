@@ -59,10 +59,27 @@ export function apiErrorMessage(error: unknown): string {
   }
   return 'Không xử lý được yêu cầu. Vui lòng thử lại.';
 }
+function combineAbortSignals(a: AbortSignal, b?: AbortSignal | unknown): AbortSignal {
+  if (!b || typeof (b as AbortSignal).aborted !== 'boolean' || a === b) return a;
+  const caller = b as AbortSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([a, caller]);
+  }
+  const merged = new AbortController();
+  const forward = () => merged.abort();
+  if (a.aborted || caller.aborted) {
+    merged.abort();
+  } else {
+    a.addEventListener('abort', forward, { once: true });
+    caller.addEventListener('abort', forward, { once: true });
+  }
+  return merged.signal;
+}
+
 client.interceptors.request.use(config => {
   if (currentToken && !config.headers.Authorization) config.headers.Authorization = `Bearer ${currentToken}`;
   if (currentBranch) config.headers['X-Branch-Id'] = currentBranch;
-  if (!config.url?.startsWith('/auth/')) config.signal = abort.signal;
+  if (!config.url?.startsWith('/auth/')) config.signal = combineAbortSignals(abort.signal, config.signal);
   requests.set(config, { generation, token: currentToken });
   return config;
 });
@@ -239,11 +256,18 @@ export const tripsApi = {
   replanDriverScheduleDemo: async (step: ScheduleDemoStep, signal?: AbortSignal) => {
     const path = '/trips/demo/driver-schedule/replan/jobs';
     const session = abort.signal;
-    let job = parseScheduleDemoReplanJob((await apiClient.post<unknown>(path, step, { timeout: 30_000 })).data);
+    const requestConfig = signal ? { timeout: 30_000, signal } : { timeout: 30_000 };
+    let job = parseScheduleDemoReplanJob((await apiClient.post<unknown>(path, step, requestConfig)).data);
     while (job.status === 'RUNNING') {
-      await new Promise(resolve => window.setTimeout(resolve, 1500));
+      await new Promise<void>(resolve => {
+        const timer = window.setTimeout(resolve, 1500);
+        signal?.addEventListener('abort', () => {
+          window.clearTimeout(timer);
+          resolve();
+        }, { once: true });
+      });
       if (signal?.aborted || session.aborted) throw new CanceledError();
-      job = parseScheduleDemoReplanJob((await apiClient.get<unknown>(`${path}/${encodeURIComponent(job.id)}`, { timeout: 30_000 })).data);
+      job = parseScheduleDemoReplanJob((await apiClient.get<unknown>(`${path}/${encodeURIComponent(job.id)}`, requestConfig)).data);
     }
     if (signal?.aborted || session.aborted) throw new CanceledError();
     return job.result;
