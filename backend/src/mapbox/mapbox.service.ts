@@ -1,4 +1,5 @@
 import { ValhallaRouting } from './valhalla-routing';
+import { repairParetoDominatedMatrixPairs } from './road-matrix-repair';
 import {
   BadGatewayException,
   BadRequestException,
@@ -512,6 +513,7 @@ export class MapboxService {
       missing,
     );
     if (missingCount === 0) {
+      repairParetoDominatedMatrixPairs(fullDistances, fullDurations);
       return {
         distancesMeters: fullDistances,
         durationsSeconds: fullDurations,
@@ -579,6 +581,7 @@ export class MapboxService {
           throw new Error(`Không có đường cho các cặp tọa độ: ${unreachable.slice(0, 8).join(', ')}`);
         }
         await this.persistMatrixPairs(pendingCacheEntries);
+        repairParetoDominatedMatrixPairs(distances as number[][], durations as number[][]);
         return {
           distancesMeters: distances as number[][],
           durationsSeconds: durations as number[][],
@@ -687,6 +690,7 @@ export class MapboxService {
       }
 
       await this.persistMatrixPairs(pendingCacheEntries);
+      repairParetoDominatedMatrixPairs(fullDistances, fullDurations);
       return {
         distancesMeters: fullDistances,
         durationsSeconds: fullDurations,

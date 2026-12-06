@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { ValhallaRouting } from '../../src/mapbox/valhalla-routing';
+import { VALHALLA_AUTO_TOP_SPEED_KPH, ValhallaRouting } from '../../src/mapbox/valhalla-routing';
 
 jest.mock('axios', () => ({
   __esModule: true,
@@ -84,5 +84,60 @@ describe('Valhalla road data', () => {
     expect(result.distancesMeters).toEqual([[0, 2000], [1000, 0]]);
     expect(result.durationsSeconds).toEqual([[0, 90], [60, 0]]);
     expect(post.mock.calls[1][0]).toBe('http://localhost:8002/route');
+  });
+
+  it('sends top_speed=100 costing options on both route and matrix requests', async () => {
+    post.mockResolvedValueOnce({ data: { trip: {
+      legs: [{ shape: '??AA' }],
+      summary: { length: 10, time: 360 },
+    } } });
+    post.mockResolvedValueOnce({ data: { units: 'kilometers', sources_to_targets: {
+      distances: [[0, 10], [10, 0]], durations: [[0, 360], [360, 0]],
+    } } });
+
+    await routing.route([[106, 10], [107, 11]]);
+    await routing.matrix([[106, 10], [107, 11]]);
+
+    expect(VALHALLA_AUTO_TOP_SPEED_KPH).toBe(100);
+    expect(post.mock.calls[0][1]).toMatchObject({
+      costing: 'auto',
+      costing_options: { auto: { top_speed: 100 } },
+      units: 'kilometers',
+    });
+    expect(post.mock.calls[1][1]).toMatchObject({
+      costing: 'auto',
+      costing_options: { auto: { top_speed: 100 } },
+      units: 'kilometers',
+    });
+  });
+
+  it('repairs Pareto-dominated pairs in both distance and duration while leaving trade-offs untouched', async () => {
+    // 0 -> 2 direct (1500 km, 58s) is dominated by 0 -> 1 -> 2 (1400 km, 55s).
+    // 2 -> 0 direct (1390 km, 54s) vs 2 -> 1 -> 0 (1410 km, 56s) is NOT dominated.
+    // Multi-pass convergence: 3 -> 2 (1550 km, 62s) is NOT dominated by 3 -> 0 -> 2 (1600 km, 63s)
+    // until 0 -> 2 relaxes via k=1 to (1400 km, 55s), after which pass 2 relaxes 3 -> 2 to (1500 km, 60s).
+    post.mockResolvedValue({ data: { units: 'kilometers', sources_to_targets: {
+      distances: [
+        [0, 200, 1500, 9000],
+        [210, 0, 1200, 9000],
+        [1390, 1210, 0, 9000],
+        [100, 250, 1550, 0],
+      ],
+      durations: [
+        [0, 10, 58, 900],
+        [10, 0, 45, 900],
+        [54, 46, 0, 900],
+        [5, 20, 62, 0],
+      ],
+    } } });
+
+    const result = await routing.matrix([[0, 0], [1, 0], [2, 0], [3, 0]]);
+
+    expect(result.distancesMeters[0][2]).toBe(1_400_000);
+    expect(result.durationsSeconds[0][2]).toBe(55);
+    expect(result.distancesMeters[3][2]).toBe(1_500_000);
+    expect(result.durationsSeconds[3][2]).toBe(60);
+    expect(result.distancesMeters[2][0]).toBe(1_390_000);
+    expect(result.durationsSeconds[2][0]).toBe(54);
   });
 });

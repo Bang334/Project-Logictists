@@ -1,6 +1,14 @@
 import { BadGatewayException } from '@nestjs/common';
 import axios from 'axios';
 import type { DirectionsResult, RoadMatrixResult } from './mapbox.service';
+import { repairParetoDominatedMatrixPairs } from './road-matrix-repair';
+
+export const VALHALLA_AUTO_TOP_SPEED_KPH = 100;
+export const VALHALLA_AUTO_COSTING_OPTIONS = {
+  auto: {
+    top_speed: VALHALLA_AUTO_TOP_SPEED_KPH,
+  },
+} as const;
 
 type Coordinate = [number, number];
 type Location = { lat: number; lon: number };
@@ -91,7 +99,10 @@ export class ValhallaRouting {
   private async post<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {
     try {
       const { data } = await axios.post<T>(new URL(path, this.baseUrl).toString(), {
-        ...body, costing: this.profile, units: 'kilometers',
+        ...body,
+        costing: this.profile,
+        ...(this.profile === 'auto' ? { costing_options: VALHALLA_AUTO_COSTING_OPTIONS } : {}),
+        units: 'kilometers',
       }, { signal, timeout: path === '/sources_to_targets' ? 180_000 : 45_000 });
       return data;
     } catch (error) {
@@ -208,6 +219,7 @@ export class ValhallaRouting {
     } finally {
       abort.abort();
     }
+    repairParetoDominatedMatrixPairs(distancesMeters, durationsSeconds);
     return { distancesMeters, durationsSeconds };
   }
 }
