@@ -483,3 +483,66 @@ it('displays warehouse transfers, multi-vehicle splits, and cross-day trip reass
   expect(within(xferPanel).getByText(/Lê Quốc Cường \(37C-333.33\)/)).toBeInTheDocument();
   expect(within(xferPanel).getByText(/Nguyễn Văn An \(29C-111.11\)/)).toBeInTheDocument();
 }, 60_000);
+
+it('renders live elapsed timer, step progress, and retry input reload when initial fetch fails once', async () => {
+  vi.mocked(tripsApi.getDriverScheduleDemo)
+    .mockRejectedValueOnce(new Error('503 temporary'))
+    .mockResolvedValueOnce({
+      dataset_name: first.dataset_name,
+      order_count: 500,
+      package_count: 2542,
+      search_budget_sec: 126,
+      max_time_sec: 200,
+    });
+
+  const runningWithProgress: ScheduleDemoJob = {
+    id: 'edcc1aa8-ea5e-4b47-985c-4d8aca8e9831',
+    status: 'RUNNING',
+    candidates: [],
+    progress: {
+      elapsed_sec: 24,
+      search_budget_sec: 126,
+      max_time_sec: 200,
+      step_index: 1,
+      progress_percent: 38,
+      stage_title: 'Bước 2/4 · Tối ưu lộ trình Hybrid ALNS & xếp chồng 3D',
+      stage_detail: 'Đang giải 185/500 đơn ứng viên ca 1 trên đa luồng seed & kiểm tra xếp dỡ 3D…',
+      pool_order_count: 185,
+    },
+  };
+  const completedWithDuration: ScheduleDemoJob = {
+    id: 'edcc1aa8-ea5e-4b47-985c-4d8aca8e9831',
+    status: 'SUCCEEDED',
+    candidates: [{ number: 1, trip_count: 2, driver_count: 1, orders_day_one: 1, cost_vnd: 5000 }],
+    progress: {
+      elapsed_sec: 42,
+      search_budget_sec: 126,
+      max_time_sec: 200,
+      step_index: 3,
+      progress_percent: 100,
+      stage_title: 'Hoàn tất kiểm chứng & tổng hợp phương án',
+      stage_detail: '',
+      pool_order_count: 185,
+      duration_sec: 42.5,
+    },
+  };
+  vi.mocked(tripsApi.startDriverScheduleDemo).mockResolvedValueOnce(runningWithProgress);
+  vi.mocked(tripsApi.getDriverScheduleDemoJob)
+    .mockResolvedValueOnce(runningWithProgress)
+    .mockResolvedValue(completedWithDuration);
+
+  render(<DriverScheduleDemoPage userId="dispatcher" />);
+
+  expect(await screen.findByText('Chưa đọc được tệp đầu vào demo.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Tải lại/ }));
+  expect(await screen.findByText(/Ngân sách tìm kiếm ~126s · Trần tối đa 200s/)).toBeInTheDocument();
+  expect(screen.queryByText('Chưa đọc được tệp đầu vào demo.')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
+  expect(await screen.findByText('Bước 2/4 · Tối ưu lộ trình Hybrid ALNS & xếp chồng 3D')).toBeInTheDocument();
+  expect(screen.getByText(/Đã chạy 24 giây/)).toBeInTheDocument();
+  expect(screen.getByText(/Ứng viên ca 1: 185 đơn/)).toBeInTheDocument();
+
+  expect(await screen.findByRole('button', { name: 'Áp dụng #1' }, { timeout: 5000 })).toBeInTheDocument();
+  expect(screen.getByText(/Hoàn tất trong 42,5s · 1 phương án/)).toBeInTheDocument();
+}, 30_000);

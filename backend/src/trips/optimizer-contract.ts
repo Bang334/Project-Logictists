@@ -6,6 +6,7 @@ export type OptimizerStop = {
   order_id: string;
   allocation_id: string;
   order_stop_id: string;
+  hub_location_id?: string | null;
   latitude: number;
   longitude: number;
   arrival_time_sec: number;
@@ -143,6 +144,7 @@ export type OptimizedRouteResult = {
     toll_cost_vnd?: number;
     overnight_allowance_vnd?: number;
     weight_balance_penalty_vnd?: number;
+    transfer_fee_vnd?: number;
     total_cost_vnd: number;
   };
   route_geometry?: { type: string; coordinates: number[][] };
@@ -187,6 +189,30 @@ export type CandidateCostBreakdown = {
   tollCostVnd?: number;
   overnightAllowanceVnd?: number;
   weightBalancePenaltyVnd?: number;
+  transferFeeVnd?: number;
+};
+
+export type TransferHandoffResult = {
+  order_id: string;
+  package_count?: number;
+  package_ids: string[];
+  warehouse_id: string;
+  warehouse_name?: string;
+  warehouse_latitude?: number;
+  warehouse_longitude?: number;
+  inbound_route_id?: string;
+  outbound_route_id?: string;
+  inbound_driver_id?: string;
+  outbound_driver_id?: string;
+  inbound_vehicle_plate?: string | null;
+  outbound_vehicle_plate?: string | null;
+  inbound_allocation_id: string;
+  outbound_allocation_id: string;
+  received_sec: number;
+  ready_sec: number;
+  outbound_pickup_sec: number;
+  delivered_sec?: number;
+  fee_vnd?: number;
 };
 
 export type RollingDispatchSummary = {
@@ -209,6 +235,7 @@ export type FleetOptimizationResult = {
     reason_code: string;
     reason_message: string;
   }>;
+  transfer_handoffs?: TransferHandoffResult[];
   total_distance_km: number;
   total_duration_minutes: number;
   total_cost_vnd: number;
@@ -312,6 +339,7 @@ export function parseCandidateCostBreakdown(
   const toll = raw.tollCostVnd ?? raw.toll_cost_vnd;
   const overnight = raw.overnightAllowanceVnd ?? raw.overnight_allowance_vnd;
   const weightBalance = raw.weightBalancePenaltyVnd ?? raw.weight_balance_penalty_vnd;
+  const transferFee = raw.transferFeeVnd ?? raw.transfer_fee_vnd;
   return {
     fuelCostVnd: fuel,
     vehicleFixedCostVnd: fixed,
@@ -321,6 +349,7 @@ export function parseCandidateCostBreakdown(
     ...(isFiniteNumber(toll) ? { tollCostVnd: toll } : {}),
     ...(isFiniteNumber(overnight) ? { overnightAllowanceVnd: overnight } : {}),
     ...(isFiniteNumber(weightBalance) ? { weightBalancePenaltyVnd: weightBalance } : {}),
+    ...(isFiniteNumber(transferFee) && transferFee > 0 ? { transferFeeVnd: transferFee } : {}),
   };
 }
 
@@ -338,6 +367,7 @@ export function extractCandidateCostBreakdown(
       let tollCostVnd = 0;
       let overnightAllowanceVnd = 0;
       let weightBalancePenaltyVnd = 0;
+      let transferFeeVnd = 0;
       let hasRouteCost = false;
       for (const route of result.routes) {
         if (!route?.cost || typeof route.cost !== 'object') continue;
@@ -345,6 +375,7 @@ export function extractCandidateCostBreakdown(
         tollCostVnd += Number(route.cost.toll_cost_vnd ?? 0);
         overnightAllowanceVnd += Number(route.cost.overnight_allowance_vnd ?? 0);
         weightBalancePenaltyVnd += Number(route.cost.weight_balance_penalty_vnd ?? 0);
+        transferFeeVnd += Number(route.cost.transfer_fee_vnd ?? 0);
       }
       if (hasRouteCost) {
         return {
@@ -352,6 +383,7 @@ export function extractCandidateCostBreakdown(
           tollCostVnd: fromBenchmark.tollCostVnd ?? tollCostVnd,
           overnightAllowanceVnd: fromBenchmark.overnightAllowanceVnd ?? overnightAllowanceVnd,
           weightBalancePenaltyVnd: fromBenchmark.weightBalancePenaltyVnd ?? weightBalancePenaltyVnd,
+          ...(transferFeeVnd > 0 || fromBenchmark.transferFeeVnd ? { transferFeeVnd: fromBenchmark.transferFeeVnd ?? transferFeeVnd } : {}),
         };
       }
     }
@@ -368,6 +400,7 @@ export function extractCandidateCostBreakdown(
   let tollCostVnd = 0;
   let overnightAllowanceVnd = 0;
   let weightBalancePenaltyVnd = 0;
+  let transferFeeVnd = 0;
   let hasAnyRouteCost = false;
   for (const route of result.routes) {
     if (!route?.cost || typeof route.cost !== 'object') continue;
@@ -381,6 +414,7 @@ export function extractCandidateCostBreakdown(
       toll_cost_vnd: toll,
       overnight_allowance_vnd: overnight,
       weight_balance_penalty_vnd: weightBalance,
+      transfer_fee_vnd: transferFee,
     } = route.cost;
     if (!isFiniteNumber(fuel) || !isFiniteNumber(fixed)) continue;
     hasAnyRouteCost = true;
@@ -394,6 +428,7 @@ export function extractCandidateCostBreakdown(
     tollCostVnd += isFiniteNumber(toll) ? toll : 0;
     overnightAllowanceVnd += isFiniteNumber(overnight) ? overnight : 0;
     weightBalancePenaltyVnd += isFiniteNumber(weightBalance) ? weightBalance : 0;
+    transferFeeVnd += isFiniteNumber(transferFee) ? transferFee : 0;
   }
   if (!hasAnyRouteCost) return undefined;
   return {
@@ -405,6 +440,7 @@ export function extractCandidateCostBreakdown(
     tollCostVnd,
     overnightAllowanceVnd,
     weightBalancePenaltyVnd,
+    ...(transferFeeVnd > 0 ? { transferFeeVnd } : {}),
   };
 }
 
@@ -683,6 +719,7 @@ export function assertFleetOptimizationResult(
         typeof stop.order_id !== 'string' ||
         typeof stop.allocation_id !== 'string' ||
         typeof stop.order_stop_id !== 'string' ||
+        (stop.hub_location_id != null && typeof stop.hub_location_id !== 'string') ||
         !isFiniteNumber(stop.latitude) ||
         !isFiniteNumber(stop.longitude) ||
         !isFiniteNumber(stop.arrival_time_sec) ||
@@ -798,6 +835,7 @@ export function assertFleetOptimizationResult(
       'toll_cost_vnd',
       'overnight_allowance_vnd',
       'weight_balance_penalty_vnd',
+      'transfer_fee_vnd',
     ]) {
       const optVal = route.cost[optionalCostField];
       if (optVal !== undefined && (typeof optVal !== 'number' || !Number.isFinite(optVal) || optVal < 0)) {
@@ -885,21 +923,23 @@ export function assertFleetOptimizationResult(
       }
     }
   }
+  if (value.transfer_handoffs !== undefined) {
+    if (!Array.isArray(value.transfer_handoffs)) {
+      throw new Error('Optimizer transfer_handoffs phải là mảng');
+    }
+    if (value.transfer_handoffs.length > 0) {
+      assertTransferHandoffEntries(value.transfer_handoffs, value.routes as OptimizedRouteResult[]);
+    }
+  }
 }
 
-function assertDemoTransferSchedule(value: unknown, expectedCount: number, expectedPackages: number) {
-  if (!isRecord(value) || !Array.isArray(value.handoffs) || value.handoffs.length !== expectedCount || expectedCount === 0) {
-    throw new Error('Optimizer batch thiếu chuỗi bàn giao của lịch trung chuyển');
-  }
-  const plan = value.plan;
-  assertFleetOptimizationResult(plan);
-  if (plan.status !== 'SUCCESS' || plan.unassigned_orders.length > 0) {
-    throw new Error('Lịch trung chuyển demo phải giao đủ đơn');
-  }
-
+function assertTransferHandoffEntries(
+  handoffs: unknown[],
+  routes: OptimizedRouteResult[],
+): number {
   const seenAllocations = new Set<string>();
   let packageCount = 0;
-  for (const entry of value.handoffs) {
+  for (const entry of handoffs) {
     if (
       !isRecord(entry) ||
       typeof entry.order_id !== 'string' || !entry.order_id.trim() ||
@@ -922,17 +962,32 @@ function assertDemoTransferSchedule(value: unknown, expectedCount: number, expec
     seenAllocations.add(inbound);
     seenAllocations.add(outbound);
 
-    const sender = plan.routes.find((route) => route.stops.some((stop) =>
+    const matchesWarehouse = (stop: OptimizerStop) =>
+      stop.hub_location_id === entry.warehouse_id || stop.location_id === entry.warehouse_id;
+    const sender = routes.find((route) => route.stops.some((stop) =>
       stop.order_id === entry.order_id && stop.allocation_id === inbound &&
-      stop.location_id === entry.warehouse_id && stop.stop_type === 'DELIVERY' && stop.departure_time_sec === entry.received_sec));
-    const receiver = plan.routes.find((route) => route.stops.some((stop) =>
+      matchesWarehouse(stop) && stop.stop_type === 'DELIVERY' && stop.departure_time_sec === entry.received_sec));
+    const receiver = routes.find((route) => route.stops.some((stop) =>
       stop.order_id === entry.order_id && stop.allocation_id === outbound &&
-      stop.location_id === entry.warehouse_id && stop.stop_type === 'PICKUP' && stop.arrival_time_sec === entry.outbound_pickup_sec));
+      matchesWarehouse(stop) && stop.stop_type === 'PICKUP' && stop.arrival_time_sec === entry.outbound_pickup_sec));
     if (!sender || !receiver || sender.vehicle_id === receiver.vehicle_id) {
       throw new Error('Lịch xe không khớp với chuỗi bàn giao của đơn');
     }
     packageCount += entry.package_ids.length;
   }
+  return packageCount;
+}
+
+function assertDemoTransferSchedule(value: unknown, expectedCount: number, expectedPackages: number) {
+  if (!isRecord(value) || !Array.isArray(value.handoffs) || value.handoffs.length !== expectedCount || expectedCount === 0) {
+    throw new Error('Optimizer batch thiếu chuỗi bàn giao của lịch trung chuyển');
+  }
+  const plan = value.plan;
+  assertFleetOptimizationResult(plan);
+  if (plan.status !== 'SUCCESS' || plan.unassigned_orders.length > 0) {
+    throw new Error('Lịch trung chuyển demo phải giao đủ đơn');
+  }
+  const packageCount = assertTransferHandoffEntries(value.handoffs, plan.routes);
   if (packageCount !== expectedPackages) {
     throw new Error('Số kiện trung chuyển không khớp với chuỗi bàn giao');
   }

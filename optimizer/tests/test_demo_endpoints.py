@@ -22,13 +22,31 @@ def archived_case(case_id):
 
 def test_list_demo_cases():
     cases = list_demo_cases()
-    assert [case.id for case in cases] == ["demo_3d_danang_complex", "transfer_workshop_60"]
+    assert [case.id for case in cases] == [
+        "demo_3d_danang_complex",
+        "demo_fleet_reuse_and_split",
+        "demo_interprovincial_north_central",
+        "transfer_workshop_60",
+    ]
     case = cases[0]
     assert case.vehicles_count == 1 and case.drivers_count == 1
     assert case.orders_count == 8
     assert case.supports_stacking is True
+    assert case.total_weight_kg > 10_000 * 0.80
     assert case.total_volume_cbm > 28.8 * 0.80
-    transfer = cases[1]
+
+    # Standalone operational demo scenarios use zero customer pickup/delivery windows
+    for item in cases:
+        if item.id == "transfer_workshop_60":
+            continue
+        req_check = FleetOptimizationRequest.model_validate(get_demo_case_payload(item.id))
+        for order in req_check.orders:
+            assert order.pickup_window_start_sec == 0
+            assert order.pickup_window_end_sec == 604800
+            assert order.delivery_window_start_sec == 0
+            assert order.delivery_window_end_sec == 604800
+
+    transfer = cases[3]
     assert transfer.orders_count == 60 and transfer.vehicles_count == 12
     assert transfer.supports_stacking
     request = FleetOptimizationRequest.model_validate(get_demo_case_payload(transfer.id))
@@ -39,7 +57,7 @@ def test_list_demo_cases():
     assert all(18.5 < point.latitude < 23 and 103.5 < point.longitude < 107.5 for point in points)
     assert request.matrix_node_indexes is not None
     assert len(set(request.matrix_node_indexes)) == 25
-    for obsolete in ("corridor_03_rotate", "scenario_1_multi_item"):
+    for obsolete in ("corridor_03_rotate", "scenario_1_multi_item", "scenario_4_tight_windows"):
         with pytest.raises(HTTPException) as error:
             get_demo_case_payload(obsolete)
         assert error.value.status_code == 404
@@ -67,6 +85,7 @@ def test_complex_3d_demo_scenario():
 
     previous = {}
     peak_volume_cm3 = 0.0
+    peak_weight_kg = 0.0
     max_z = 0.0
     supported_by_base = set()
     tier3_items = set()
@@ -98,9 +117,11 @@ def test_complex_3d_demo_scenario():
             assert not (x_ov and y_ov and z_ov)
         step_vol = sum(i.length_cm * i.width_cm * i.height_cm for i in state.placed_items)
         peak_volume_cm3 = max(peak_volume_cm3, step_vol)
+        peak_weight_kg = max(peak_weight_kg, state.current_weight_kg)
         previous = current
 
     assert not previous
+    assert peak_weight_kg > vehicle.payload_limit_kg * 0.80
     assert peak_volume_cm3 > vehicle_vol_cm3 * 0.80
     assert max_z > 100
     assert len(supported_by_base) >= 2
@@ -112,6 +133,28 @@ def test_complex_3d_demo_scenario():
         DemoRunRequest(case_id="demo_3d_danang_complex", demo_stacking_enabled=False, time_budget_seconds=4.0)
     )
     assert not batch_2d.candidates or batch_2d.candidates[0].result.status != "SUCCESS"
+
+
+def test_curated_reuse_split_and_interprovincial_demos():
+    batch_reuse = run_demo_case(DemoRunRequest(case_id="demo_fleet_reuse_and_split", time_budget_seconds=6.0))
+    res_reuse = batch_reuse.candidates[0].result
+    assert res_reuse.status == "SUCCESS" and not res_reuse.unassigned_orders
+    assert len(res_reuse.routes) >= 2
+    assert all(route.spatial_validation.is_valid for route in res_reuse.routes)
+    split_routes = {
+        route.vehicle_id
+        for route in res_reuse.routes
+        for stop in route.stops
+        if stop.order_id and stop.order_id.startswith("DH-TACH-01")
+    }
+    assert len(split_routes) >= 2
+
+    batch_inter = run_demo_case(DemoRunRequest(case_id="demo_interprovincial_north_central", time_budget_seconds=6.0))
+    res_inter = batch_inter.candidates[0].result
+    assert res_inter.status == "SUCCESS" and not res_inter.unassigned_orders
+    assert len(res_inter.routes) == 2
+    assert sum(route.mandatory_rest_sec for route in res_inter.routes) > 0
+    assert all(route.spatial_validation.is_valid and route.province_hops for route in res_inter.routes)
 
 
 def test_demo_run_applies_production_settings_overrides():

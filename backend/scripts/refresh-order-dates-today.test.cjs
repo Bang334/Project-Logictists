@@ -113,7 +113,6 @@ describe('refresh-order-dates-today', () => {
       ),
       /khung giờ/i,
     );
-    assert.match(getDemoOrderSkipReason(demoOrder({ deliveryAppointments: [{ id: 'appointment-1' }] })), /đã có lịch hẹn giao/);
   });
 
   it('ghi Order và OrderStop trong một transaction với khóa version', async () => {
@@ -151,7 +150,6 @@ describe('refresh-order-dates-today', () => {
     assert.equal(filter.status, 'CONFIRMED');
     assert.equal(filter.version, 4);
     assert.deepEqual(filter.orderedAt, order.orderedAt);
-    assert.deepEqual(filter.deliveryAppointments, { none: {} });
     assert.deepEqual(filter.items.none.OR[0], { allocations: { some: {} } });
     assert.equal(
       orderUpdates[0].data.orderedAt.toISOString(),

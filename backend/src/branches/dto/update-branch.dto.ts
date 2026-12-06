@@ -1,6 +1,4 @@
-import { LateDeliveryPenaltyMode } from '@prisma/client';
 import {
-  IsEnum,
   IsInt,
   IsNotEmpty,
   IsNumber,
@@ -44,11 +42,8 @@ export class UpdateBranchDto {
   deliveryGraceDays?: number;
 
   @IsOptional()
-  @IsEnum(LateDeliveryPenaltyMode)
-  lateDeliveryPenaltyMode?: LateDeliveryPenaltyMode;
-
-  @IsOptional()
-  @IsNumber()
+  @IsInt()
   @Min(0)
+  @Max(1_000_000_000)
   lateDeliveryPenaltyValue?: number;
 }

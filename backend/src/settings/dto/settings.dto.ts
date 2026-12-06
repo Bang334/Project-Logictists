@@ -14,7 +14,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { LateDeliveryPenaltyMode, StackingOwnerMode } from '@prisma/client';
+import { StackingOwnerMode } from '@prisma/client';
 
 const TIME_HH_MM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -68,36 +68,12 @@ export class OptimizationSettingsInputDto {
   @IsOptional()
   @IsInt()
   @Min(0)
-  @Max(1000)
-  earlyStopPatience?: number;
-
-  @IsOptional()
-  @IsInt()
-  @Min(0)
   @Max(240)
   dispatchPreparationMinutes?: number;
 
   @IsOptional()
-  @IsNumber()
-  @Min(1)
-  @Max(1_000_000_000_000)
-  unassignedOrderPenaltyVnd?: number;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Max(500)
-  maxRoutesPerDay?: number | null;
-
-  @IsOptional()
   @IsBoolean()
   enforceWeightBalance?: boolean;
-
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  @Max(2_147_483_647)
-  weightBalancePenaltyVndPerPercent?: number;
 
   @IsOptional()
   @IsNumber()
@@ -110,10 +86,6 @@ export class OptimizationSettingsInputDto {
   @Min(0.01)
   @Max(100)
   maxLongitudinalImbalancePercent?: number | null;
-
-  @IsOptional()
-  @IsBoolean()
-  demoAllowOverride?: boolean;
 }
 
 export class CostPenaltySettingsInputDto {
@@ -128,12 +100,6 @@ export class CostPenaltySettingsInputDto {
   @Min(60)
   @Max(44_640)
   monthlyWorkingMinutes?: number;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Max(100_000_000)
-  cargoHoldingCostVndPerTonHour?: number;
 
   @IsOptional()
   @Matches(TIME_HH_MM_REGEX, {
@@ -154,11 +120,7 @@ export class CostPenaltySettingsInputDto {
   deliveryGraceDays?: number;
 
   @IsOptional()
-  @IsEnum(LateDeliveryPenaltyMode)
-  lateDeliveryPenaltyMode?: LateDeliveryPenaltyMode;
-
-  @IsOptional()
-  @IsNumber()
+  @IsInt()
   @Min(0)
   @Max(1_000_000_000)
   lateDeliveryPenaltyValue?: number;

@@ -22,6 +22,7 @@ from .models import (
     FleetOptimizationResponse,
 )
 from .multi_start import MultiStartFleetOptimizer
+from .schedule_demo_transfers import refine_batch_candidates_with_transfers
 from .transfer_trial import Handoff, TrialWarehouse, search_transfers
 
 router = APIRouter(prefix="/demo", tags=["Demo Benchmarks"])
@@ -235,6 +236,12 @@ def run_demo_case(payload: DemoRunRequest) -> DemoBatchResponse:
     })
     optimizer = MultiStartFleetOptimizer(solver_request)
     batch = optimizer.solve(max_candidates=3)
+    if warehouse_profiles is None:
+        batch = refine_batch_candidates_with_transfers(
+            solver_request,
+            batch,
+            started_at=started,
+        )
     comparison = None
     if warehouse_profiles is not None and batch.candidates:
         control = batch.candidates[0].result

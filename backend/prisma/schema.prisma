@@ -114,7 +114,6 @@ enum PaymentStatus {
 }
 
 model User {
-  deliveryPlanningBatches DeliveryPlanningBatch[]
   locationScopes UserLocationScope[]
   id               String            @id @default(uuid())
   username         String            @unique
@@ -159,7 +158,6 @@ model User {
 }
 
 model Branch {
-  deliveryPlanningBatches DeliveryPlanningBatch[]
   locationScopes UserLocationScope[]
   id                            String          @id @default(uuid())
   code                          String          @unique
@@ -201,7 +199,6 @@ model Branch {
 }
 
 model Vehicle {
-  deliveryCapacityHolds DeliveryCapacityHold[]
   id                                    String        @id @default(uuid())
   plateNumber                           String        @unique
   model                                 String
@@ -238,7 +235,6 @@ model Vehicle {
 }
 
 model Driver {
-  deliveryCapacityHolds DeliveryCapacityHold[]
   id            String   @id @default(uuid())
   userId        String?  @unique
   user          User?    @relation(fields: [userId], references: [id])
@@ -279,7 +275,6 @@ model Driver {
 }
 
 model Customer {
-  deliveryAppointments DeliveryAppointment[]
   id            String            @id @default(uuid())
   code          String            @unique
   name          String
@@ -302,7 +297,6 @@ model Customer {
 }
 
 model Order {
-  deliveryAppointments DeliveryAppointment[]
   id            String          @id @default(uuid())
   orderNumber   String          @unique
   customerId    String
@@ -577,7 +571,6 @@ model AuditLog {
 }
 
 model OptimizationJob {
-  deliveryPlanningBatches DeliveryPlanningBatch[]
   id              String    @id @default(uuid())
   status          String    @default("PENDING")
   branchId        String
@@ -1614,86 +1607,6 @@ model PayrollRun {
   @@unique([payrollPeriodId, runNumber])
   @@index([status, createdAt])
   @@map("payroll_runs")
-}
-
-model DeliveryPlanningBatch {
-  id                    String @id @default(uuid())
-  branchId              String
-  branch                Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  sourceJobId           String
-  sourceJob             OptimizationJob @relation(fields: [sourceJobId], references: [id], onDelete: Restrict)
-  candidateNumber       Int
-  createdById           String
-  createdBy             User @relation(fields: [createdById], references: [id], onDelete: Restrict)
-  idempotencyKey        String
-  requestHash           String
-  status                String @default("OFFERING")
-  version               Int @default(1)
-  windowMinutes         Int
-  expiresAt             DateTime @db.Timestamptz(3)
-  proposal              Json
-  finalOptimizationJobId String? @unique
-  createdAt             DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt             DateTime @updatedAt @db.Timestamptz(3)
-  appointments          DeliveryAppointment[]
-  capacityHolds         DeliveryCapacityHold[]
-
-  @@unique([createdById, idempotencyKey])
-  @@index([branchId, createdAt])
-  @@index([status, expiresAt])
-  @@map("delivery_planning_batches")
-}
-
-model DeliveryAppointment {
-  id             String @id @default(uuid())
-  batchId        String
-  batch          DeliveryPlanningBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
-  orderId        String
-  order          Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  customerId     String
-  customer       Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  windowStart    DateTime @db.Timestamptz(3)
-  windowEnd      DateTime @db.Timestamptz(3)
-  expiresAt      DateTime @db.Timestamptz(3)
-  status         String @default("PENDING")
-  version        Int @default(1)
-  respondedAt    DateTime? @db.Timestamptz(3)
-  responseKey    String?
-  responseHash   String?
-  requestedStart DateTime? @db.Timestamptz(3)
-  requestedEnd   DateTime? @db.Timestamptz(3)
-  responseNote   String?
-  recipientPhone String?
-  createdAt      DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
-
-  @@unique([batchId, orderId])
-  @@index([customerId, createdAt])
-  @@index([status, expiresAt])
-  @@map("delivery_appointments")
-}
-
-model DeliveryCapacityHold {
-  id         String @id @default(uuid())
-  batchId    String
-  batch      DeliveryPlanningBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
-  routeIndex Int
-  vehicleId  String
-  vehicle    Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
-  driverId   String
-  driver     Driver @relation(fields: [driverId], references: [id], onDelete: Restrict)
-  orderIds   String[]
-  startsAt   DateTime @db.Timestamptz(3)
-  endsAt     DateTime @db.Timestamptz(3)
-  expiresAt  DateTime? @db.Timestamptz(3)
-  status     String @default("HELD")
-  createdAt  DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
-
-  @@unique([batchId, routeIndex])
-  @@index([vehicleId, startsAt, endsAt])
-  @@index([driverId, startsAt, endsAt])
-  @@map("delivery_capacity_holds")
 }
 
 model ResourceReservation {

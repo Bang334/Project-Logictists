@@ -20,7 +20,7 @@ def _request(
     orders: List[OrderPair],
     distances: List[List[float]],
     durations: List[List[float]],
-    holding_rate: int = 0,
+    detour_fixed_vnd_per_km: int = 0,
 ) -> FleetOptimizationRequest:
     return FleetOptimizationRequest(
         job_id="benchmark-regression",
@@ -40,7 +40,8 @@ def _request(
         policy=CostPolicy(
             fuel_price_per_liter_vnd=20_000,
             monthly_working_minutes=10_560,
-            cargo_holding_cost_vnd_per_ton_hour=holding_rate,
+            cargo_detour_fixed_vnd_per_km=detour_fixed_vnd_per_km,
+            cargo_detour_value_rate_per_km=0.0,
         ),
         max_time_seconds=2,
         distance_matrix_meters=distances,
@@ -112,11 +113,11 @@ def test_baseline_preserves_distinct_service_durations_and_timing_breakdown():
 
 def test_direct_dedicated_benchmark_uses_the_same_cargo_holding_cost_component():
     vehicle = _vehicle(1)
-    order = _order(1, weight=1_000)
+    order = _order(1, weight=1_000).model_copy(update={"direct_distance_km": 1.0})
     distances = [
         [0, 1_000, 1_000],
-        [1_000, 0, 1_000],
-        [1_000, 1_000, 0],
+        [1_000, 0, 3_000],
+        [1_000, 3_000, 0],
     ]
     durations = [
         [0, 60, 60],
@@ -128,7 +129,7 @@ def test_direct_dedicated_benchmark_uses_the_same_cargo_holding_cost_component()
         orders=[order],
         distances=distances,
         durations=durations,
-        holding_rate=1_000,
+        detour_fixed_vnd_per_km=500,
     )
     calculator = BaselineCostCalculator(
         request, FleetRoutingSolver(request).nodes

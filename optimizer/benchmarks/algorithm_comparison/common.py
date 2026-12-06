@@ -282,9 +282,8 @@ def convert_request_to_hybrid(
         average_daily_distance_km=resolve_policy_average_daily_distance_km(request.policy),
         fuel_price_per_liter_vnd=int(request.policy.fuel_price_per_liter_vnd),
         monthly_working_minutes=int(request.policy.monthly_working_minutes),
-        cargo_holding_cost_vnd_per_ton_hour=int(
-            request.policy.cargo_holding_cost_vnd_per_ton_hour
-        ),
+        cargo_detour_fixed_vnd_per_km=int(request.policy.cargo_detour_fixed_vnd_per_km),
+        cargo_detour_value_rate_per_km=float(request.policy.cargo_detour_value_rate_per_km),
         unassigned_order_penalty_vnd=int(request.policy.unassigned_order_penalty_vnd),
         late_delivery_penalty_mode=request.policy.late_delivery_penalty_mode,
         late_delivery_penalty_value=float(request.policy.late_delivery_penalty_value),

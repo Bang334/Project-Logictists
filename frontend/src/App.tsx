@@ -8,7 +8,6 @@ import LoginPage from './pages/LoginPage';
 import Navbar from './components/Navbar';
 import Sidebar from './components/Sidebar';
 
-const RecipientDeliveryPage = lazy(() => import('./pages/RecipientDeliveryPage'));
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 const OrdersPage = lazy(() => import('./pages/OrdersPage'));
 const FleetPage = lazy(() => import('./pages/FleetPage'));
@@ -17,8 +16,6 @@ const AutomaticDispatchPage = lazy(() => import('./pages/AutomaticDispatchPage')
 const DriverScheduleDemoPage = lazy(() => import('./pages/DriverScheduleDemoPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
-const CustomerDeliveryInbox = lazy(() => import('./components/DeliveryAppointments').then(module => ({ default: module.CustomerDeliveryInbox })));
-
 const { Content } = Layout;
 
 
@@ -26,7 +23,10 @@ const MainLayout: React.FC = () => {
   const { user, token, loading, error, retry, logout, scopeVersion, can } = useAuth();
   const [currentTab, setTab] = useState(() => window.location.pathname.slice(1) || 'dashboard');
   const redirectedUserIdRef = useRef<string | null>(null);
-  const setCurrentTab = (tab: string) => { setTab(tab); window.history.pushState(null, '', tab === 'dashboard' ? '/' : '/' + tab); };
+  const setCurrentTab = (tab: string) => {
+    setTab(tab);
+    window.history.pushState(null, '', tab === 'dashboard' ? '/' : '/' + tab);
+  };
   useEffect(() => {
     const pop = () => setTab(window.location.pathname.slice(1) || 'dashboard');
     window.addEventListener('popstate', pop);
@@ -60,8 +60,6 @@ const MainLayout: React.FC = () => {
     switch (currentTab) {
       case 'dashboard':
         return <DashboardPage onNavigate={setCurrentTab} />;
-      case 'delivery-appointments':
-        return <main id="main-content" className="tms-page"><CustomerDeliveryInbox /></main>;
       case 'orders':
         return <OrdersPage />;
       case 'fleet':
@@ -178,15 +176,9 @@ const App: React.FC = () => {
       }}
     >
       <AntdApp>
-        {window.location.pathname === '/hen-giao' ? (
-          <Suspense fallback={<Spin fullscreen aria-label="Đang tải trang hẹn giao" />}>
-            <RecipientDeliveryPage />
-          </Suspense>
-        ) : (
-          <AuthProvider>
-            <MainLayout />
-          </AuthProvider>
-        )}
+        <AuthProvider>
+          <MainLayout />
+        </AuthProvider>
       </AntdApp>
     </ConfigProvider>
   );

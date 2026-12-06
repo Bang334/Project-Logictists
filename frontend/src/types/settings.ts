@@ -21,25 +21,18 @@ export interface OptimizationSettings {
   defaultSearchBudgetSeconds: number;
   maxTimeSeconds: number;
   hybridSeedCount: number;
-  earlyStopPatience: number;
   dispatchPreparationMinutes: number;
-  unassignedOrderPenaltyVnd: number;
-  maxRoutesPerDay: number | null;
   enforceWeightBalance?: boolean;
-  weightBalancePenaltyVndPerPercent?: number;
   maxLateralImbalancePercent?: number | null;
   maxLongitudinalImbalancePercent?: number | null;
-  demoAllowOverride: boolean;
 }
 
 export interface CostPenaltySettings {
   fuelPricePerLiter: number;
   monthlyWorkingMinutes: number;
-  cargoHoldingCostVndPerTonHour: number;
   workStartTime: string;
   workEndTime: string;
   deliveryGraceDays: number;
-  lateDeliveryPenaltyMode: LateDeliveryPenaltyMode;
   lateDeliveryPenaltyValue: number;
 }
 

@@ -4,6 +4,7 @@ import asyncio
 import math
 import sys
 import threading
+import time
 
 if sys.version_info < (3, 11):
     raise RuntimeError("Optimizer requires Python 3.11+. On Windows run start_optimizer.ps1 from the project root.")
@@ -45,6 +46,7 @@ from .models import (
 from .spatial_validator import SpatialValidator
 from .routing_solver import OrToolsRoutingSolver
 from .multi_start import MultiStartFleetOptimizer
+from .schedule_demo_transfers import refine_batch_candidates_with_transfers
 from .demo import router as demo_router
 from .schedule_demo import router as schedule_demo_router
 from .stacking import validate_stop_actions
@@ -224,10 +226,17 @@ async def _run_cancellable_fleet_solve(
             _ACTIVE_JOB_EVENTS[job_key] = cancel_event
 
     def _run_sync() -> FleetOptimizationBatchResponse:
-        return MultiStartFleetOptimizer(
+        started_at = time.perf_counter()
+        batch = MultiStartFleetOptimizer(
             request,
             cancel_event=cancel_event,
         ).solve(max_candidates=max_candidates)
+        return refine_batch_candidates_with_transfers(
+            request,
+            batch,
+            started_at=started_at,
+            cancel_event=cancel_event,
+        )
 
     solve_task = asyncio.create_task(anyio.to_thread.run_sync(_run_sync))
     try:

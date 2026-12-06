@@ -92,7 +92,6 @@ const sampleBranches: Branch[] = [
     phone: '028123456',
     timezone: 'Asia/Ho_Chi_Minh',
     deliveryGraceDays: 2,
-    lateDeliveryPenaltyMode: 'NONE',
     lateDeliveryPenaltyValue: '0',
   },
 ];
@@ -112,20 +111,14 @@ function makeCompanyResponse(overrides: Partial<ScopedSettingsResponse['company'
       defaultSearchBudgetSeconds: 10,
       maxTimeSeconds: 120,
       hybridSeedCount: 0,
-      earlyStopPatience: 30,
       dispatchPreparationMinutes: 20,
-      unassignedOrderPenaltyVnd: 1_000_000_000,
-      maxRoutesPerDay: null,
-      demoAllowOverride: true,
     },
     costPenalty: {
       fuelPricePerLiter: 23_500,
       monthlyWorkingMinutes: 10_560,
-      cargoHoldingCostVndPerTonHour: 0,
       workStartTime: '08:00',
       workEndTime: '17:00',
       deliveryGraceDays: 2,
-      lateDeliveryPenaltyMode: 'NONE' as const,
       lateDeliveryPenaltyValue: 0,
     },
     ...overrides,
@@ -216,9 +209,8 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
     },
     optimization: {
       ...makeCompanyResponse().company.optimization,
-      hybridSeedCount: 20,
+      hybridSeedCount: 3,
       maxTimeSeconds: 1000,
-      earlyStopPatience: 35,
     },
   });
   vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
@@ -228,6 +220,13 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
   await waitFor(() => expect(screen.getByLabelText('Bật xếp chồng hàng hóa')).toBeInTheDocument());
   expect(screen.getByText('Quyền chỉnh sửa (Admin)')).toBeInTheDocument();
   expect(screen.getByText('Lưu thay đổi').closest('button')).toBeDisabled();
+  expect(screen.queryByLabelText('Ngưỡng dừng sớm')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Phạt đơn không thể xếp chuyến')).not.toBeInTheDocument();
+  expect(screen.queryByText('Giới hạn số chuyến tối đa / ngày')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Phạt lệch tải')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Cho phép ghi đè trong màn hình Demo')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Phí lưu hàng trên xe')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Hình thức phạt giao trễ')).not.toBeInTheDocument();
 
   const stackSwitch = screen.getByLabelText('Bật xếp chồng hàng hóa');
   fireEvent.click(stackSwitch);
@@ -236,13 +235,9 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
   });
   const seedCount = screen.getByLabelText('Số seed Hybrid ALNS', { selector: 'input' });
   fireEvent.mouseDown(seedCount);
-  fireEvent.change(seedCount, { target: { value: '20' } });
-  fireEvent.click(await screen.findByText('20 seed'));
+  fireEvent.click(await screen.findByText('3 seed'));
   fireEvent.change(screen.getByLabelText('Trần thời gian tối ưu tối đa'), {
     target: { value: '1000' },
-  });
-  fireEvent.change(screen.getByLabelText('Ngưỡng dừng sớm'), {
-    target: { value: '35' },
   });
   fireEvent.change(screen.getByLabelText('Thời gian chuẩn bị trước khi xuất phát'), {
     target: { value: '30' },
@@ -257,9 +252,8 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
         expectedVersion: 1,
         stacking: expect.objectContaining({ enabled: true, maxTopLoadPercent: 45 }),
         optimization: expect.objectContaining({
-          hybridSeedCount: 20,
+          hybridSeedCount: 3,
           maxTimeSeconds: 1000,
-          earlyStopPatience: 35,
           dispatchPreparationMinutes: 30,
         }),
       }),
@@ -268,12 +262,11 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
   await waitFor(() => expect(screen.getByText('company:v2')).toBeInTheDocument());
 }, 15_000);
 
-it('lưu hạn giao và tỷ lệ phạt theo ngày', async () => {
+it('lưu hạn giao và mức phạt tiền cố định mỗi ngày trễ (VNĐ / ngày)', async () => {
   const costPenalty = {
     ...makeCompanyResponse().company.costPenalty,
     deliveryGraceDays: 14,
-    lateDeliveryPenaltyMode: 'PERCENT_ORDER_VALUE_PER_DAY' as const,
-    lateDeliveryPenaltyValue: 1.5,
+    lateDeliveryPenaltyValue: 150_000,
   };
   vi.mocked(settingsApi.updateCompany).mockResolvedValue({
     ...axiosMeta,
@@ -283,10 +276,8 @@ it('lưu hạn giao và tỷ lệ phạt theo ngày', async () => {
   render(<App><SettingsPage /></App>);
   const deadline = await screen.findByLabelText('Số ngày ân hạn giao hàng');
   fireEvent.change(deadline, { target: { value: '14' } });
-  fireEvent.mouseDown(screen.getByLabelText('Hình thức phạt giao trễ', { selector: 'input' }));
-  fireEvent.click(await screen.findByText('Phần trăm giá trị đơn mỗi ngày trễ'));
-  fireEvent.change(screen.getByLabelText('Tỷ lệ phạt mỗi ngày trễ'), {
-    target: { value: '1.5' },
+  fireEvent.change(screen.getByLabelText('Mức phạt mỗi ngày trễ'), {
+    target: { value: '150000' },
   });
   fireEvent.click(screen.getByText('Lưu thay đổi'));
 

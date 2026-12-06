@@ -15,14 +15,6 @@ export enum AutomaticDispatchScheduleMode {
 }
 
 export class RunAutomaticOptimizationDto {
-  @IsOptional()
-  @IsUUID()
-  deliveryBatchId?: string;
-
-  @IsOptional()
-  @IsBoolean()
-  replanWithFleet?: boolean;
-
   @IsUUID()
   idempotencyKey!: string;
 

@@ -230,6 +230,7 @@ def _score(
         inbound.cost.cargo_holding_cost_vnd -= first_charge
         inbound.cost.total_cost_vnd -= first_charge
         outbound.cost.cargo_holding_cost_vnd += final_charge - second_charge
+        outbound.cost.transfer_fee_vnd += warehouse.fee_per_order_vnd
         outbound.cost.total_cost_vnd += final_charge - second_charge + warehouse.fee_per_order_vnd
 
     # Score actual customer deliveries against the original orders and their original grace period.

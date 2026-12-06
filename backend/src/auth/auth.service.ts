@@ -64,9 +64,30 @@ export class AuthService {
   async authenticatePayload(payload: unknown, db: Prisma.TransactionClient = this.prisma): Promise<Principal> {
     if (!payload || typeof payload !== 'object' || !('sub' in payload) || typeof payload.sub !== 'string' || !('sid' in payload) || typeof payload.sid !== 'string') throw new UnauthorizedException({ code: 'SESSION_INVALID', message: 'Phiên không hợp lệ' });
     const session = await db.authSession.findUnique({ where: { id: payload.sid }, include: { user: true } });
-    if (!session || session.userId !== payload.sub || session.revokedAt || session.expiresAt <= new Date()) throw new UnauthorizedException({ code: 'SESSION_INVALID', message: 'Phiên đã hết hạn hoặc đã đăng xuất' });
+    const now = Date.now();
+    if (!session || session.userId !== payload.sub || session.revokedAt || session.expiresAt.getTime() <= now) throw new UnauthorizedException({ code: 'SESSION_INVALID', message: 'Phiên đã hết hạn hoặc đã đăng xuất' });
     if (!session.user.active) throw new UnauthorizedException({ code: 'ACCOUNT_DISABLED', message: 'Tài khoản đã bị khóa' });
+    if (db === this.prisma && session.expiresAt.getTime() - now < (this.settings.ttl * 1000) / 2) {
+      await this.prisma.authSession
+        .updateMany({
+          where: { id: session.id, revokedAt: null },
+          data: { expiresAt: new Date(now + this.settings.ttl * 1000) },
+        })
+        .catch(() => undefined);
+    }
     return { id: session.userId, username: session.user.username, fullName: session.user.fullName, sessionId: session.id, role: session.user.role, branchId: session.user.branchId, locationId: session.user.locationId, phone: session.user.phone, email: session.user.email, grants: await this.loadGrants(session.userId, db) };
+  }
+  async refreshSession(user: Principal) {
+    const expiresAt = new Date(Date.now() + this.settings.ttl * 1000);
+    const updated = await this.prisma.authSession.updateMany({
+      where: { id: user.sessionId, userId: user.id, revokedAt: null, expiresAt: { gt: new Date() } },
+      data: { expiresAt },
+    });
+    if (updated.count === 0) {
+      throw new UnauthorizedException({ code: 'SESSION_INVALID', message: 'Phiên đã hết hạn hoặc đã đăng xuất' });
+    }
+    const accessToken = this.jwt.sign({ sub: user.id, sid: user.sessionId }, { expiresIn: this.settings.ttl });
+    return { accessToken, expiresAt: expiresAt.toISOString(), user: await this.profile(user) };
   }
   async authenticateToken(token: string, db: Prisma.TransactionClient = this.prisma) {
     let payload: unknown;

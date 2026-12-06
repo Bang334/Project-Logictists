@@ -2,7 +2,6 @@ import { demoScenarios, demoCases } from '../demoScenarios';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import axios from 'axios';
-import { DispatcherDeliveryPlanning } from '../components/DeliveryAppointments';
 import { DispatchScheduleControls } from '../components/DispatchScheduleControls';
 import {
   Alert,
@@ -53,8 +52,8 @@ import {
   EnvironmentOutlined,
   DeleteOutlined,
   ReloadOutlined,
-  ExperimentOutlined,
   SettingOutlined,
+  SwapOutlined,
 } from '@ant-design/icons';
 import { branchesApi, driversApi, mapboxApi, ordersApi, settingsApi, tripsApi, vehiclesApi, zonesApi } from '../api/client';
 import { getRealtimeSocket } from '../api/realtime';
@@ -67,6 +66,7 @@ import { OrderDetailDrawer } from '../components/OrderDetailDrawer';
 import { ExpandableText } from '../components/ExpandableText';
 import { OptimizationJobProgressCard } from '../components/OptimizationJobProgressCard';
 import { DemoScenarioControlCard } from '../components/DemoScenarioControlCard';
+import { HubTransferSummaryCard } from '../components/HubTransferSummaryCard';
 import {
   AutomaticDispatchScheduleModeUI,
   AutomaticOptimizationResponseUI,
@@ -110,9 +110,18 @@ import { formatDecimal } from '../utils/format';
 const { Text, Title, Paragraph } = Typography;
 const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
 const getRouteKey = (route: OptimizedRouteUI) => route.route_id;
-const getStopAction = (stop: OptimizedRouteUI['stops'][number]) => stop.stop_type === 'PICKUP' ? 'Nhận hàng' : 'Trả hàng';
+const getStopAction = (stop: OptimizedRouteUI['stops'][number]) => {
+  if (stop.hub_location_id) {
+    return stop.stop_type === 'PICKUP'
+      ? 'Nhận trung chuyển tại kho'
+      : 'Bàn giao trung chuyển vào kho';
+  }
+  return stop.stop_type === 'PICKUP' ? 'Nhận hàng' : 'Trả hàng';
+};
 const DIRECT_COMPARISON = 0;
 const ACTIVE_OPTIMIZATION_STATUSES = new Set(['PENDING', 'RUNNING', 'RETRYING', 'CANCEL_REQUESTED']);
+const DEMO_CUSTOM_JSON_SCOPE = 'demo:custom-json';
+const DEMO_CASE_PREFIX = 'demo:case:';
 
 function RouteDetails({ route, render }: { route: OptimizedRouteUI; render: (route: OptimizedRouteUI) => React.ReactNode }) {
   return <>{render(route)}</>;
@@ -122,7 +131,9 @@ interface AutomaticDispatchPageProps {
   onNavigate?: (tab: string) => void;
 }
 
-const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigate }) => {
+const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
+  onNavigate,
+}) => {
   const { message } = AntdApp.useApp();
   const { user, can, branchId, setBranchId, scopeVersion } = useAuth();
   const [branches, setBranches] = useState<Branch[]>([]);
@@ -174,15 +185,23 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
   );
   const [useCustomTime, setUseCustomTime] = useState<boolean>(true);
 
-  // Chế độ: Chi nhánh thực tế vs Demo Benchmark
-  const [pageMode, setPageMode] = useState<'BRANCH' | 'DEMO'>('BRANCH');
-  const [selectedDemoCaseId, setSelectedDemoCaseId] = useState<string>(demoCases[0].id);
+  // Phạm vi đang chọn: null = Chi nhánh thực tế / Toàn công ty, 'demo:*' = Chế độ Demo tích hợp
+  const [demoScope, setDemoScope] = useState<string | null>(null);
+  const demoScopeRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    demoScopeRef.current = demoScope;
+  }, [demoScope]);
+  const pageMode: 'BRANCH' | 'DEMO' = demoScope ? 'DEMO' : 'BRANCH';
+  const isCustomDemoUpload = demoScope === DEMO_CUSTOM_JSON_SCOPE;
+  const selectedDemoCaseId = demoScope?.startsWith(DEMO_CASE_PREFIX)
+    ? demoScope.slice(DEMO_CASE_PREFIX.length)
+    : demoCases[0].id;
+  const selectedScopeValue = demoScope ?? selectedBranchId;
   const [effectiveSettings, setEffectiveSettings] = useState<EffectiveSettings | null>(null);
   const [restrictedZones, setRestrictedZones] = useState<import('../types').LoadRestrictionZone[]>([]);
   const [demoCandidatesMap, setDemoCandidatesMap] = useState<Record<number, FleetOptimizationResultUI> | null>(null);
   const [runningDemo, setRunningDemo] = useState<boolean>(false);
   const [customDemoJson, setCustomDemoJson] = useState<any | null>(null);
-  const [isCustomDemoUpload, setIsCustomDemoUpload] = useState<boolean>(false);
   const [customDemoFileName, setCustomDemoFileName] = useState<string>('');
 
   // Modal chỉnh sửa tài xế, xe và xem đơn hàng
@@ -374,13 +393,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     let active = true;
 
     // Reset sạch sẽ phương án của chi nhánh cũ ngay khi đổi chi nhánh
-    setOptimization(null);
-    setAppliedTripCount(null);
-    setSelectedVehicleForMap('ALL');
-    setEnableSim(false);
-    setActiveStepIndex(0);
-
-    void restoreStateForBranch(selectedBranchId, currentReqId);
+    if (!demoScopeRef.current) {
+      setOptimization(null);
+      setAppliedTripCount(null);
+      setSelectedVehicleForMap('ALL');
+      setEnableSim(false);
+      setActiveStepIndex(0);
+      void restoreStateForBranch(selectedBranchId, currentReqId);
+    }
     void loadCounts(selectedBranchId, () => active);
     return () => {
       active = false;
@@ -664,28 +684,38 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     message.success('Đã đóng phương án. Bạn có thể chạy tối ưu mới.');
   };
 
-  const changeBranch = (branchId: string) => {
-    // Hủy bỏ bất kỳ request khôi phục nào đang chờ của chi nhánh cũ
+  const changeScopeSelection = (nextScope: string) => {
     restoreRequestIdRef.current += 1;
-
-    // Reset sạch sẽ state của chi nhánh cũ ngay lập tức để không bị treo phương án cũ
     setOptimization(null);
     setSelectedCandidateNumber(1);
     setLastNonDirectCandidateNumber(1);
     setSelectedCandidateResult(null);
     setLoadedCandidateResults({});
+    setDemoCandidatesMap(null);
     setAppliedTripCount(null);
     setSelectedVehicleForMap('ALL');
     setEnableSim(false);
     setActiveStepIndex(0);
+
+    if (nextScope.startsWith('demo:')) {
+      setDemoScope(nextScope);
+      return;
+    }
+
+    const returningFromDemoToSameBranch = demoScope !== null && nextScope === selectedBranchId;
+    setDemoScope(null);
+    if (returningFromDemoToSameBranch) {
+      const reqId = ++restoreRequestIdRef.current;
+      void restoreStateForBranch(nextScope, reqId);
+      return;
+    }
+
     setCounts({ orders: 0, vehicles: 0, drivers: 0, packages: 0 });
     setAvailableOrders([]);
     setAvailableVehicles([]);
     setAvailableDrivers([]);
-
-    // Cập nhật chi nhánh (sẽ kích hoạt useEffect bên trên 1 lần duy nhất)
-    setSelectedBranchId(branchId === 'ALL' ? undefined : branchId);
-    saveLastSelectedBranch(branchId);
+    setSelectedBranchId?.(nextScope === 'ALL' ? undefined : nextScope);
+    saveLastSelectedBranch(nextScope);
   };
 
   const startDemoOptimization = async () => {
@@ -760,6 +790,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     ...optimizerResult,
     routes: directRoutes,
     unassigned_orders: [],
+    transfer_handoffs: [],
     total_cost_vnd: directMetric.total_cost_vnd,
     total_distance_km: directMetric.total_distance_km,
     total_duration_minutes: directMetric.total_duration_minutes,
@@ -836,22 +867,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     }
     return null;
   }, [displayedCandidateNumber, optimizerResult, optimization]);
-  const canProposeDeliveryWindow = useMemo(() => {
-    if (showingDirect || appliedTripCount !== null || starting || applying || loadingCandidate
-      || optimization?.scheduleMode !== 'NEXT_DAY' || optimization.status !== 'SUCCEEDED' || !result) return false;
-
-    // A split order is eligible only when all of its deliveries fall on day zero of the plan.
-    const deliveryDayZero = new Map<string, boolean>();
-    for (const route of result.routes) {
-      for (const stop of route.stops) {
-        if (stop.stop_type === 'DELIVERY' && stop.order_id) {
-          deliveryDayZero.set(stop.order_id, deliveryDayZero.get(stop.order_id) !== false
-            && Math.floor(stop.arrival_time_sec / 86_400) === 0);
-        }
-      }
-    }
-    return [...deliveryDayZero.values()].includes(true);
-  }, [showingDirect, appliedTripCount, starting, applying, loadingCandidate, optimization, result]);
+  const transferredOrderIds = useMemo(
+    () => new Set((result?.transfer_handoffs ?? []).map((handoff) => handoff.order_id)),
+    [result],
+  );
   const splitOrderRouteCounts = useMemo(() => {
     const routeKeysByOrder = new Map<string, Set<string>>();
     for (const route of result?.routes ?? []) {
@@ -1812,6 +1831,18 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   </>
                 )}
 
+                {(route.cost?.transfer_fee_vnd || 0) > 0 && (
+                  <>
+                    <div style={{ height: 1, background: '#f1f5f9' }} />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ color: '#475569' }}>Phí bốc xếp trung chuyển kho Hub:</span>
+                      <strong style={{ color: '#b45309' }}>
+                        {currency.format(route.cost?.transfer_fee_vnd || 0)}
+                      </strong>
+                    </div>
+                  </>
+                )}
+
                 <div style={{ height: 1, background: '#f1f5f9' }} />
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -2172,30 +2203,40 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 {
                   title: 'Thao tác',
                   dataIndex: 'stop_type',
-                  width: 80,
-                  render: (value: string) => (
-                    <Tag color={value === 'PICKUP' ? 'green' : 'orange'} style={{ margin: 0 }}>
-                      {value === 'PICKUP' ? 'NHẬN' : 'GIAO'}
-                    </Tag>
-                  ),
+                  width: 96,
+                  render: (value: string, stop) =>
+                    stop.hub_location_id ? (
+                      <Tag color={value === 'PICKUP' ? 'cyan' : 'volcano'} style={{ margin: 0 }}>
+                        {value === 'PICKUP' ? 'NHẬN HUB' : 'GIAO HUB'}
+                      </Tag>
+                    ) : (
+                      <Tag color={value === 'PICKUP' ? 'green' : 'orange'} style={{ margin: 0 }}>
+                        {value === 'PICKUP' ? 'NHẬN' : 'GIAO'}
+                      </Tag>
+                    ),
                 },
                 {
                   title: 'Đơn hàng',
                   dataIndex: 'order_id',
-                  width: 105,
-                  render: (val: string, stop, idx) => {
+                  width: 115,
+                  render: (val: string, _stop, idx) => {
                     const matchedItem = schedule.items.find((it) => it.stopIndex === idx);
+                    const isHubTransfer = Boolean(val && transferredOrderIds.has(val));
                     const splitAcross = val ? splitOrderRouteCounts.get(val) : undefined;
                     return (
                       <Space size={4} wrap>
                         <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
                           {matchedItem?.orderNumber || (val ? val.slice(-6).toUpperCase() : `Đơn #${idx + 1}`)}
                         </Tag>
-                        {splitAcross && (
+                        {isHubTransfer ? (
+                          <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>
+                            Trung chuyển Hub
+                          </Tag>
+                        ) : splitAcross ? (
                           <Tag color="purple" style={{ margin: 0, fontSize: 10 }}>
                             Chia {splitAcross} xe
                           </Tag>
-                        )}
+                        ) : null}
                       </Space>
                     );
                   },
@@ -2859,96 +2900,75 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
     />
   );
 
+  const branchScopeOptions = useMemo(() => {
+    const base = [
+      ...(canOptimizeCompany ? [{ value: 'ALL', label: '🌐 Toàn công ty' }] : []),
+      ...branches.map((branch) => ({
+        value: branch.id,
+        label: `${branch.code} · ${branch.name}`,
+      })),
+    ];
+    if (
+      selectedBranchId &&
+      selectedBranchId !== 'ALL' &&
+      !branches.some((branch) => branch.id === selectedBranchId)
+    ) {
+      base.push({ value: selectedBranchId, label: '🏢 Chi nhánh hiện tại' });
+    }
+    return base;
+  }, [branches, canOptimizeCompany, selectedBranchId]);
+
+  const scopeSelectOptions = useMemo(() => {
+    const demoGroupOptions = [
+      ...demoCases.map((c) => ({
+        value: `${DEMO_CASE_PREFIX}${c.id}`,
+        label: `🧪 Demo: ${c.name} (${c.orders_count} đơn · ${c.vehicles_count} xe)`,
+      })),
+      {
+        value: DEMO_CUSTOM_JSON_SCOPE,
+        label: '📂 Demo: Tải lên tệp JSON riêng',
+      },
+    ];
+
+    return [
+      ...(branchScopeOptions.length > 0
+        ? [
+            {
+              label: <span style={{ fontWeight: 700, color: '#0f5593' }}>🏢 Vận hành thực tế</span>,
+              options: branchScopeOptions,
+            },
+          ]
+        : []),
+      {
+        label: <span style={{ fontWeight: 700, color: '#7c3aed' }}>🧪 Kịch bản Demo & Mô phỏng</span>,
+        options: demoGroupOptions,
+      },
+    ];
+  }, [branchScopeOptions]);
+
   return (
     <main className="dispatch-page" aria-labelledby="automatic-dispatch-title">
-      {/* Mode Switcher: Vận hành thực tế vs Demo Kịch bản mẫu */}
-      <div style={{ marginBottom: 18 }}>
-        <Segmented
-          size="large"
-          value={pageMode}
-          onChange={(val) => {
-            const mode = val as 'BRANCH' | 'DEMO';
-            setPageMode(mode);
-            setOptimization(null);
-            setSelectedCandidateResult(null);
-            setSelectedCandidateNumber(1);
-            setSelectedVehicleForMap('ALL');
-            setActiveStepIndex(0);
-            setEnableSim(false);
-          }}
-          options={[
-            {
-              value: 'BRANCH',
-              label: (
-                <Space size={8} style={{ padding: '4px 8px' }}>
-                  <BankOutlined style={{ fontSize: 16 }} />
-                  <span style={{ fontWeight: 600 }}>Vận hành thực tế (Theo chi nhánh)</span>
-                </Space>
-              ),
-            },
-            {
-              value: 'DEMO',
-              label: (
-                <Space size={8} style={{ padding: '4px 8px' }}>
-                  <ExperimentOutlined style={{ fontSize: 16, color: '#7c3aed' }} />
-                  <span style={{ fontWeight: 700, color: '#6d28d9' }}>Thử nghiệm Demo Kịch bản mẫu (Benchmarks)</span>
-                  <Tag color="purple" style={{ margin: 0, borderRadius: 10, fontWeight: 700 }}>
-                    {demoCases.length} kịch bản
-                  </Tag>
-                </Space>
-              ),
-            },
-          ]}
-        />
-      </div>
-
-      {pageMode === 'DEMO' ? (
-        <DemoScenarioControlCard
-          cases={demoCases}
-          loadingCases={false}
-          selectedCaseId={selectedDemoCaseId}
-          onSelectCaseId={setSelectedDemoCaseId}
-          running={runningDemo}
-          onRunDemo={startDemoOptimization}
-          onClearDemo={clearDemoOptimization}
-          transferComparison={!isCustomDemoUpload && optimization?.id.startsWith(`demo-${selectedDemoCaseId}-`)
-            ? optimization.transferComparison : undefined}
-          hasResult={Boolean(result)}
-          isCustomUpload={isCustomDemoUpload}
-          onToggleCustomUpload={setIsCustomDemoUpload}
-          customFileName={customDemoFileName}
-          onCustomJsonLoaded={(json, fileName) => {
-            setCustomDemoJson(json);
-            setCustomDemoFileName(fileName);
-            message.success(`Đã nạp file: ${fileName}`);
-          }}
-        />
-      ) : (
-        <div className="dispatch-page-header">
-          <div className="dispatch-header-filters">
-            <div>
-              <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
-                Phạm vi tối ưu
-              </Text>
-              <Select
-                aria-label="Chọn chi nhánh điều phối tự động"
-                value={selectedBranchId}
-                loading={loadingBranches}
-                disabled={loadingBranches || starting || applying}
-                placeholder="Chọn phạm vi tối ưu"
-                showSearch
-                optionFilterProp="label"
-                style={{ minWidth: 300 }}
-                onChange={changeBranch}
-                options={[
-                  ...(canOptimizeCompany ? [{ value: 'ALL', label: '🌐 Toàn công ty' }] : []),
-                  ...branches.map((branch) => ({
-                    value: branch.id,
-                    label: `${branch.code} · ${branch.name}`,
-                  })),
-                ]}
-              />
-            </div>
+      <div className="dispatch-page-header">
+        <div className="dispatch-header-filters">
+          <div>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
+              Phạm vi tối ưu
+            </Text>
+            <Select
+              aria-label="Chọn chi nhánh điều phối tự động"
+              value={selectedScopeValue}
+              loading={loadingBranches}
+              disabled={starting || applying}
+              placeholder="Chọn phạm vi tối ưu hoặc kịch bản Demo"
+              showSearch
+              optionFilterProp="label"
+              popupMatchSelectWidth={false}
+              style={{ minWidth: 340, maxWidth: '100%' }}
+              onChange={changeScopeSelection}
+              options={scopeSelectOptions}
+            />
+          </div>
+          {pageMode === 'BRANCH' && (
             <div>
               <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
                 Ngày, giờ bắt đầu tối ưu
@@ -2981,135 +3001,179 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 disabled={starting || applying}
               />
             </div>
-          </div>
-          <div className="dispatch-header-actions">
-            <Button
-              size="large"
-              loading={submittingOptimization === 'BATCH'}
-              disabled={optimizationDisabled}
-              onClick={() => void startOptimization('BATCH')}
-            >
-              Tối ưu theo đợt
-            </Button>
-            <Button
-              type="primary"
-              size="large"
-              icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 18, color: '#fbbf24' }} />}
-              loading={submittingOptimization === 'ALL'}
-              disabled={optimizationDisabled}
-              onClick={() => void startOptimization('ALL')}
-              style={{
-                background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
-                boxShadow: '0 4px 14px rgba(37, 99, 235, 0.35)',
-                border: 'none',
-                fontWeight: 600,
-                height: 40,
-                padding: '0 22px',
-                borderRadius: 8,
-              }}
-            >
-              {canceling ? 'Đang hủy lượt tối ưu…' : 'Tối ưu tất cả'}
-            </Button>
-            <Button
-              size="large"
-              icon={<CheckCircleOutlined />}
-              loading={applying}
-              disabled={
-                showingDirect ||
-                !isOptimizationValid ||
-                !optimization ||
-                !result ||
-                (result.routes.length === 0 && !result.active_trip_suffixes?.plans.length) ||
-                optimization.status !== 'SUCCEEDED' ||
-                isApplied ||
-                starting
-              }
-              onClick={applyOptimization}
-            >
-              {showingDirect
-                ? 'Chuyến đơn lẻ · Chỉ xem'
-                : isApplied
-                  ? (result?.active_trip_suffixes?.plans.length && !result.routes.length
-                    ? 'Đã duyệt phương án sau điểm hiện tại'
-                    : appliedTripCount !== null ? `Đã áp dụng ${appliedTripCount} chuyến` : 'Đã áp dụng phương án')
-                  : result?.remaining_replan
-                    ? `Thay lịch chưa phát hành · #${selectedCandidateNumber}`
-                    : `Áp dụng phương án #${selectedCandidateNumber}`}
-            </Button>
-            {pageMode === 'BRANCH' && selectedBranchId && !companyWide && <DispatcherDeliveryPlanning
-              key={selectedBranchId}
-              branchId={selectedBranchId}
-              jobId={optimization?.id}
-              candidateNumber={selectedCandidateNumber}
-              canPropose={canProposeDeliveryWindow}
-              onJob={async id => {
-                const response = await tripsApi.getAutomaticOptimizationJob(id);
-                setOptimization(response.data); setSelectedCandidateNumber(1); setSelectedCandidateResult(null); setAppliedTripCount(null);
-                saveAutoDispatchState({ branchId: selectedBranchId, optimizationJobId: id, appliedTripCount: null, scheduleMode, customStartTimeStr: customStartTime?.toISOString() ?? null, useCustomTime, savedAt: new Date().toISOString() });
-              }}
-            />}
-            {isApplied && (
-              <>
-                {Boolean(result?.routes.length) && <Button
-                  type="primary"
-                  size="large"
-                  icon={<ArrowRightOutlined />}
-                  style={{ background: '#059669', borderColor: '#059669' }}
-                  onClick={() => {
-                    if (onNavigate) onNavigate('dispatch-manual');
-                    else window.location.hash = 'dispatch-manual';
-                  }}
-                >
-                  Mở Bàn điều phối để Phát hành
-                </Button>}
-                <Button
-                  size="large"
-                  icon={<ReloadOutlined />}
-                  onClick={clearOptimization}
-                  disabled={applying}
-                  style={{
-                    borderColor: '#10b981',
-                    color: '#059669',
-                    fontWeight: 600,
-                  }}
-                >
-                  Bắt đầu đợt điều phối mới
+          )}
+        </div>
+        <div className="dispatch-header-actions">
+          {pageMode === 'DEMO' ? (
+            <>
+              {Boolean(result) && (
+                <Button size="large" danger icon={<DeleteOutlined />} onClick={clearDemoOptimization} disabled={runningDemo}>
+                  Xóa kết quả Demo
                 </Button>
-              </>
-            )}
-            {!isApplied && isOptimizationValid && optimization && pageMode === 'BRANCH' && (
-              ['FAILED', 'TIMEOUT', 'CANCELLED', 'INFEASIBLE'].includes(optimization.status) ? (
-                <Button
-                  size="large"
-                  danger
-                  icon={<DeleteOutlined />}
-                  onClick={clearOptimization}
-                  disabled={applying}
-                >
-                  Xóa phương án lỗi
-                </Button>
-              ) : (
-                <Popconfirm
-                  title="Xóa phương án đề xuất này?"
-                  description={starting ? 'Lượt đang chạy sẽ được hủy trước khi đóng phương án.' : 'Phương án sẽ được đóng trên màn hình để bạn có thể tối ưu lại.'}
-                  onConfirm={clearOptimization}
-                  okText="Xóa phương án"
-                  cancelText="Hủy"
-                  disabled={applying || requestingCancellation}
-                >
+              )}
+              <Button
+                type="primary"
+                size="large"
+                icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 18, color: '#fbbf24' }} />}
+                loading={runningDemo}
+                onClick={() => void startDemoOptimization()}
+                style={{
+                  background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
+                  boxShadow: '0 4px 14px rgba(109, 40, 217, 0.3)',
+                  border: 'none',
+                  fontWeight: 700,
+                  height: 40,
+                  padding: '0 24px',
+                  borderRadius: 8,
+                }}
+              >
+                Chạy tối ưu Demo
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                size="large"
+                loading={submittingOptimization === 'BATCH'}
+                disabled={optimizationDisabled}
+                onClick={() => void startOptimization('BATCH')}
+              >
+                Tối ưu theo đợt
+              </Button>
+              <Button
+                type="primary"
+                size="large"
+                icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 18, color: '#fbbf24' }} />}
+                loading={submittingOptimization === 'ALL'}
+                disabled={optimizationDisabled}
+                onClick={() => void startOptimization('ALL')}
+                style={{
+                  background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
+                  boxShadow: '0 4px 14px rgba(37, 99, 235, 0.35)',
+                  border: 'none',
+                  fontWeight: 600,
+                  height: 40,
+                  padding: '0 22px',
+                  borderRadius: 8,
+                }}
+              >
+                {canceling ? 'Đang hủy lượt tối ưu…' : 'Tối ưu tất cả'}
+              </Button>
+              <Button
+                size="large"
+                icon={<CheckCircleOutlined />}
+                loading={applying}
+                disabled={
+                  showingDirect ||
+                  !isOptimizationValid ||
+                  !optimization ||
+                  !result ||
+                  (result.routes.length === 0 && !result.active_trip_suffixes?.plans.length) ||
+                  optimization.status !== 'SUCCEEDED' ||
+                  isApplied ||
+                  starting
+                }
+                onClick={applyOptimization}
+              >
+                {showingDirect
+                  ? 'Chuyến đơn lẻ · Chỉ xem'
+                  : isApplied
+                    ? (result?.active_trip_suffixes?.plans.length && !result.routes.length
+                      ? 'Đã duyệt phương án sau điểm hiện tại'
+                      : appliedTripCount !== null ? `Đã áp dụng ${appliedTripCount} chuyến` : 'Đã áp dụng phương án')
+                    : result?.remaining_replan
+                      ? `Thay lịch chưa phát hành · #${selectedCandidateNumber}`
+                      : `Áp dụng phương án #${selectedCandidateNumber}`}
+              </Button>
+              {isApplied && (
+                <>
+                  {Boolean(result?.routes.length) && <Button
+                    type="primary"
+                    size="large"
+                    icon={<ArrowRightOutlined />}
+                    style={{ background: '#059669', borderColor: '#059669' }}
+                    onClick={() => {
+                      if (onNavigate) onNavigate('dispatch-manual');
+                      else window.location.hash = 'dispatch-manual';
+                    }}
+                  >
+                    Mở Bàn điều phối để Phát hành
+                  </Button>}
+                  <Button
+                    size="large"
+                    icon={<ReloadOutlined />}
+                    onClick={clearOptimization}
+                    disabled={applying}
+                    style={{
+                      borderColor: '#10b981',
+                      color: '#059669',
+                      fontWeight: 600,
+                    }}
+                  >
+                    Bắt đầu đợt điều phối mới
+                  </Button>
+                </>
+              )}
+              {!isApplied && isOptimizationValid && optimization && (
+                ['FAILED', 'TIMEOUT', 'CANCELLED', 'INFEASIBLE'].includes(optimization.status) ? (
                   <Button
                     size="large"
                     danger
                     icon={<DeleteOutlined />}
+                    onClick={clearOptimization}
+                    disabled={applying}
+                  >
+                    Xóa phương án lỗi
+                  </Button>
+                ) : (
+                  <Popconfirm
+                    title="Xóa phương án đề xuất này?"
+                    description={starting ? 'Lượt đang chạy sẽ được hủy trước khi đóng phương án.' : 'Phương án sẽ được đóng trên màn hình để bạn có thể tối ưu lại.'}
+                    onConfirm={clearOptimization}
+                    okText="Xóa phương án"
+                    cancelText="Hủy"
                     disabled={applying || requestingCancellation}
                   >
-                    Xóa phương án
-                  </Button>
-                </Popconfirm>
-              )
-            )}
-          </div>
+                    <Button
+                      size="large"
+                      danger
+                      icon={<DeleteOutlined />}
+                      disabled={applying || requestingCancellation}
+                    >
+                      Xóa phương án
+                    </Button>
+                  </Popconfirm>
+                )
+              )}
+            </>
+          )}
         </div>
+      </div>
+
+      {pageMode === 'DEMO' && (
+        <DemoScenarioControlCard
+          embeddedInHeader
+          cases={demoCases}
+          loadingCases={false}
+          selectedCaseId={selectedDemoCaseId}
+          onSelectCaseId={(caseId) => changeScopeSelection(`${DEMO_CASE_PREFIX}${caseId}`)}
+          running={runningDemo}
+          onRunDemo={startDemoOptimization}
+          onClearDemo={clearDemoOptimization}
+          transferComparison={!isCustomDemoUpload && optimization?.id.startsWith(`demo-${selectedDemoCaseId}-`)
+            ? optimization.transferComparison : undefined}
+          hasResult={Boolean(result)}
+          isCustomUpload={isCustomDemoUpload}
+          onToggleCustomUpload={(isCustom) =>
+            changeScopeSelection(isCustom ? DEMO_CUSTOM_JSON_SCOPE : `${DEMO_CASE_PREFIX}${selectedDemoCaseId}`)
+          }
+          customFileName={customDemoFileName}
+          onCustomJsonLoaded={(json, fileName) => {
+            setCustomDemoJson(json);
+            setCustomDemoFileName(fileName);
+            message.success(`Đã nạp file: ${fileName}`);
+          }}
+        />
       )}
 
       {effectiveSettings && (
@@ -3129,14 +3193,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 {deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)
               </Tag>
               <Tag>Số seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
-              {effectiveSettings.optimization.earlyStopPatience > 0 && (
-                <Tag>Dừng sớm: {effectiveSettings.optimization.earlyStopPatience} phương án/seed</Tag>
-              )}
-              {effectiveSettings.optimization.maxRoutesPerDay !== null && (
-                <Tag color="purple">
-                  Tối đa {effectiveSettings.optimization.maxRoutesPerDay} chuyến/ngày
-                </Tag>
-              )}
             </Space>
             {onNavigate && can('settings.read') && (
               <Button
@@ -3537,11 +3593,25 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                   },
                   {
                     title: 'Chiến lược tìm kiếm',
-                    render: (_, candidate) => (
-                      <Text style={{ fontSize: 13 }}>
-                        {candidate.searchStrategy || `Lần #${candidate.improvementSequence}`}
-                      </Text>
-                    ),
+                    render: (_, candidate) => {
+                      const usesHubTransfer =
+                        Boolean(candidate.searchStrategy?.toLowerCase().includes('trung chuyển')) ||
+                        (candidate.costBreakdown?.transferFeeVnd ?? 0) > 0 ||
+                        (candidate.candidateNumber === selectedCandidateNumber &&
+                          (result.transfer_handoffs?.length ?? 0) > 0);
+                      return (
+                        <Space size={4} wrap>
+                          <Text style={{ fontSize: 13 }}>
+                            {candidate.searchStrategy || `Lần #${candidate.improvementSequence}`}
+                          </Text>
+                          {usesHubTransfer && (
+                            <Tag color="orange" icon={<SwapOutlined />} style={{ margin: 0 }}>
+                              Trung chuyển Hub
+                            </Tag>
+                          )}
+                        </Space>
+                      );
+                    },
                   },
                   {
                     title: 'Chi phí chạy chuyến',
@@ -3668,6 +3738,21 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
                 ]}
               />
             </Card>
+          )}
+          {(result.transfer_handoffs?.length ?? 0) > 0 && (
+            <HubTransferSummaryCard
+              handoffs={result.transfer_handoffs!}
+              routes={result.routes}
+              orders={availableOrders}
+              planningEpochIso={isTransferDemoResult ? null : optimization?.planningEpochIso}
+              onSelectRoute={(routeKey, stepIndex) => {
+                selectMapRoute(routeKey, stepIndex);
+                const targetEl =
+                  document.getElementById('floor-visualizer-section') ||
+                  document.getElementById('map-card-section');
+                targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+            />
           )}
           <Row gutter={[16, 16]} align="stretch" className="automatic-dispatch-pair-row" style={{ marginBottom: 16 }}>
             <Col xs={24} xl={mapLayoutMode === 'FULL' ? 24 : 12} className="automatic-dispatch-pair-col">
@@ -4067,7 +4152,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({ onNavigat
             />
           )}
         </>
-      ) : !optimization ? (
+      ) : !optimization && pageMode === 'BRANCH' ? (
         renderPreDispatchResourcePreview()
       ) : null}
 

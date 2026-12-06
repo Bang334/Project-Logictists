@@ -171,7 +171,7 @@ describe('TripsService split-order planning', () => {
         buildOptimizerOrders: (
           orders: unknown[],
           planningEpoch: Date,
-          confirmedWindows?: Map<string, { windowStart: Date; windowEnd: Date }>,
+          horizonSeconds?: number,
         ) => Array<{ items: Array<{ id: string; weight_kg: number }> }>;
       }
     ).buildOptimizerOrders.bind(service);
@@ -204,10 +204,10 @@ describe('TripsService split-order planning', () => {
       delivery_window_start_sec: 0,
       delivery_window_end_sec: 7 * 86400,
     });
-    const [committed] = buildOptimizerOrders([packedOrder], new Date('2026-10-10T00:00:00Z'), new Map([
-      [packedOrder.id, { windowStart: new Date('2026-10-10T09:00:00Z'), windowEnd: new Date('2026-10-10T11:00:00Z') }],
-    ]));
-    expect(committed).toMatchObject({ ordered_at_sec: -4 * 86400, delivery_window_start_sec: 9 * 3600, delivery_window_end_sec: 11 * 3600 });
+    const [extendedHorizonOrder] = buildOptimizerOrders([packedOrder], new Date('2026-10-10T00:00:00Z'), 14 * 86400);
+
+
+    expect(extendedHorizonOrder).toMatchObject({ ordered_at_sec: -4 * 86400, delivery_window_start_sec: 0, delivery_window_end_sec: 14 * 86400 });
   });
 
   it('áp dụng được phương án sau cửa sổ giao cũ, vẫn kiểm tra thời lượng phục vụ', () => {

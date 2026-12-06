@@ -441,7 +441,6 @@
   "policy": {
     "fuel_price_per_liter_vnd": 22500,
     "monthly_working_minutes": 10560,
-    "cargo_holding_cost_vnd_per_ton_hour": 12000,
     "unassigned_order_penalty_vnd": 40000000,
     "driving_rest_policy": {
       "enabled": true,

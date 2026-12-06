@@ -156,8 +156,6 @@ export class OptimizationProcessor extends WorkerHost {
     };
 
     const dto: RunAutomaticOptimizationDto = {
-      ...(typeof request.deliveryBatchId === 'string' ? { deliveryBatchId: request.deliveryBatchId } : {}),
-      ...(request.replanWithFleet === true ? { replanWithFleet: true } : {}),
       ...(request.rollingDispatch === true ? { rollingDispatch: true } : {}),
       ...(request.reoptimizeRemaining === true ? { reoptimizeRemaining: true } : {}),
       idempotencyKey: optimizationJob.id,

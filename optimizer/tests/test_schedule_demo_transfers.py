@@ -364,3 +364,151 @@ def test_moi_05_template_splits_across_multiple_vehicles():
     ]
     assert len(moi05_shifts) >= 2
     assert sum(d.package_count for s in moi05_shifts for d in s.deliveries if d.order_id == 'N2-MOI-05') == 4
+
+
+def test_normalize_production_transfer_plan_and_batch_refinement():
+    from time import perf_counter
+    from app.models import (
+        FleetOptimizationBatchResponse,
+        FleetOptimizationCandidate,
+        TransferReceivingProfilePayload,
+    )
+    from app.schedule_demo_transfers import refine_batch_candidates_with_transfers
+
+    base_req, base_plan = _build_two_day_transfer_problem()
+    origin = base_req.orders[0].pickup_location
+    customer = base_req.orders[0].delivery_location
+
+    # Upgrade hub with real PostgreSQL TransferReceivingProfilePayload and a distinct DB id
+    hub_with_profile = base_req.orders[1].pickup_location.model_copy(
+        update={
+            'id': 'depot-v1-loc',
+            'warehouse_location_id': 'wh-real-1',
+            'transfer_receiving_profile': TransferReceivingProfilePayload(
+                opens_at_sec=0,
+                closes_at_sec=86_400,
+                handling_seconds=600,
+                fee_vnd_per_handoff=50_000,
+            ),
+        }
+    )
+    origin_2 = LocationPoint(id='origin-2', name='Kho Gốc 2', latitude=10.01, longitude=106.01)
+    order_a2 = OrderPair(
+        id='A2',
+        order_number='DH-A2',
+        pickup_location=origin_2,
+        delivery_location=customer,
+        service_time_sec=120,
+        items=[CargoItem(id='item-A2', order_id='A2', length_cm=100, width_cm=100, height_cm=100, weight_kg=100)],
+    )
+    order_b2 = OrderPair(
+        id='B2',
+        order_number='DH-B2',
+        pickup_location=hub_with_profile,
+        delivery_location=customer,
+        service_time_sec=120,
+        items=[CargoItem(id='item-B2', order_id='B2', length_cm=100, width_cm=100, height_cm=100, weight_kg=100)],
+    )
+    v_feeder_2 = base_req.vehicles[0].model_copy(
+        update={'id': 'V2', 'source_vehicle_id': 'V2', 'plate_number': '29C-003', 'depot': origin_2}
+    )
+    v_outbound_2 = base_req.vehicles[1].model_copy(
+        update={'id': 'V3', 'source_vehicle_id': 'V3', 'plate_number': '29C-004', 'depot': hub_with_profile}
+    )
+    d_feeder_2 = base_req.drivers[0].model_copy(
+        update={'id': 'D2', 'source_driver_id': 'D2', 'full_name': 'Tài xế Gom 2'}
+    )
+    d_outbound_2 = base_req.drivers[1].model_copy(
+        update={'id': 'D3', 'source_driver_id': 'D3', 'full_name': 'Tài xế Xuất 2'}
+    )
+    orders = [
+        base_req.orders[0],
+        base_req.orders[1].model_copy(update={'pickup_location': hub_with_profile}),
+        order_a2,
+        order_b2,
+    ]
+    vehicles = [
+        base_req.vehicles[0],
+        base_req.vehicles[1].model_copy(update={'depot': hub_with_profile}),
+        v_feeder_2,
+        v_outbound_2,
+    ]
+    drivers = [base_req.drivers[0], base_req.drivers[1], d_feeder_2, d_outbound_2]
+    # Nodes: V0(0), V1(5), V2(1), V3(5), A_p(0), A_d(50), B_p(5), B_d(50), A2_p(1), A2_d(50), B2_p(5), B2_d(50)
+    km = [0, 5, 1, 5, 0, 50, 5, 50, 1, 50, 5, 50]
+    req = FleetOptimizationRequest(
+        job_id='prod-hub-transfer-batch',
+        vehicles=vehicles,
+        drivers=drivers,
+        orders=orders,
+        policy=base_req.policy,
+        max_time_seconds=20,
+        distance_matrix_meters=[[abs(a - b) * 1000 for b in km] for a in km],
+        duration_matrix_seconds=[[abs(a - b) * 60 for b in km] for a in km],
+    )
+    engine = ALNSFleetOptimizer(req, should_split_orders=False)
+    r0 = engine.audit_pool_route_stub(0, [_stop_for(orders[0], 'PICKUP'), _stop_for(orders[0], 'DELIVERY')])
+    r1 = engine.audit_pool_route_stub(1, [_stop_for(orders[1], 'PICKUP'), _stop_for(orders[1], 'DELIVERY')])
+    r2 = engine.audit_pool_route_stub(2, [_stop_for(orders[2], 'PICKUP'), _stop_for(orders[2], 'DELIVERY')])
+    r3 = engine.audit_pool_route_stub(3, [_stop_for(orders[3], 'PICKUP'), _stop_for(orders[3], 'DELIVERY')])
+    assert r0 is not None and r1 is not None and r2 is not None and r3 is not None
+    DriverMatcher(req).assign_drivers_to_routes([r0, r1, r2, r3])
+    initial_plan = FleetOptimizationResponse(
+        job_id=req.job_id,
+        status='SUCCESS',
+        routes=[r0, r1, r2, r3],
+        total_cost_vnd=sum(r.cost.total_cost_vnd for r in (r0, r1, r2, r3)),
+    )
+    apply_planning_objective(req, initial_plan)
+    assert initial_plan.planning_objective is not None
+
+    batch = FleetOptimizationBatchResponse(
+        job_id=req.job_id,
+        solver_run_count=1,
+        fully_served_candidate_count=1,
+        candidates=[
+            FleetOptimizationCandidate(
+                rank=1,
+                search_strategy='Hybrid ALNS #1',
+                solver_objective=int(initial_plan.planning_objective.selection_score_vnd),
+                is_best_found=True,
+                result=initial_plan,
+            )
+        ],
+    )
+
+    refined_batch = refine_batch_candidates_with_transfers(
+        req,
+        batch,
+        started_at=perf_counter(),
+    )
+    best = refined_batch.candidates[0].result
+    assert len(best.transfer_handoffs) == 2
+    assert {h.order_id for h in best.transfer_handoffs} == {'A', 'A2'}
+    assert all(h.warehouse_id == 'wh-real-1' for h in best.transfer_handoffs)
+    assert all(h.fee_vnd == 50_000 for h in best.transfer_handoffs)
+    assert all(h.inbound_allocation_id.endswith('::transfer:in') for h in best.transfer_handoffs)
+    assert all(h.outbound_allocation_id.endswith('::transfer:out') for h in best.transfer_handoffs)
+    assert 'Trung chuyển Hub' in refined_batch.candidates[0].search_strategy
+
+    # Verify zero ::transfer: suffixes remain in any item or 3D placement list, and stop.location_id is unique per route
+    for route in best.routes:
+        stop_ids = [s.location_id for s in route.stops]
+        assert len(stop_ids) == len(set(stop_ids))
+        for idx, stop in enumerate(route.stops):
+            assert all('::transfer:' not in item_id for item_id in stop.items_loaded)
+            assert all('::transfer:' not in item_id for item_id in stop.items_unloaded)
+            if stop.allocation_id and '::transfer:' in stop.allocation_id:
+                if (stop.allocation_id.endswith('::transfer:in') and stop.stop_type == 'DELIVERY') or (
+                    stop.allocation_id.endswith('::transfer:out') and stop.stop_type == 'PICKUP'
+                ):
+                    assert stop.hub_location_id == 'wh-real-1'
+            if idx < len(route.spatial_validation.step_states):
+                step_state = route.spatial_validation.step_states[idx]
+                assert step_state.stop_id == stop.location_id
+                assert all('::transfer:' not in p.item_id for p in step_state.placed_items)
+                assert all(
+                    not p.support_item_id or '::transfer:' not in p.support_item_id
+                    for p in step_state.placed_items
+                )
+

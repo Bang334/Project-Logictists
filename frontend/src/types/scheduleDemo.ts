@@ -103,6 +103,19 @@ export interface ScheduleDemoInput {
   order_count: number;
   package_count: number;
   search_budget_sec: number;
+  max_time_sec?: number;
+}
+
+export interface ScheduleDemoProgress {
+  elapsed_sec: number;
+  search_budget_sec: number;
+  max_time_sec: number;
+  step_index: number;
+  progress_percent: number;
+  stage_title: string;
+  stage_detail: string;
+  pool_order_count?: number;
+  duration_sec?: number;
 }
 
 const JOB_STATUSES = ['RUNNING', 'SUCCEEDED', 'CANCEL_REQUESTED', 'CANCELLED', 'TIMEOUT', 'NO_COMPLETE_PLAN', 'FAILED'] as const;
@@ -153,28 +166,65 @@ function parseDemoObjective(value: unknown): DemoObjective | undefined {
 export interface ScheduleDemoJob {
   id: string;
   status: typeof JOB_STATUSES[number];
+  progress?: ScheduleDemoProgress;
   candidates: { number: number; trip_count: number; driver_count: number; orders_day_one: number; cost_vnd: number;
     scheduled_order_count?: number; transfer_order_count?: number;
     cost_breakdown?: DemoCost; planning_objective?: DemoObjective }[];
 }
 
+export function parseScheduleDemoProgress(value: unknown): ScheduleDemoProgress | undefined {
+  if (!isRecord(value)) return undefined;
+  if (
+    !seconds(value.elapsed_sec) ||
+    !seconds(value.search_budget_sec) ||
+    !seconds(value.max_time_sec) ||
+    !seconds(value.step_index) ||
+    !seconds(value.progress_percent) ||
+    !nonempty(value.stage_title) ||
+    typeof value.stage_detail !== 'string'
+  ) {
+    return undefined;
+  }
+  return {
+    elapsed_sec: value.elapsed_sec,
+    search_budget_sec: value.search_budget_sec,
+    max_time_sec: value.max_time_sec,
+    step_index: Math.min(3, Math.max(0, value.step_index)),
+    progress_percent: Math.min(100, Math.max(0, value.progress_percent)),
+    stage_title: value.stage_title,
+    stage_detail: value.stage_detail,
+    pool_order_count: seconds(value.pool_order_count) ? value.pool_order_count : undefined,
+    duration_sec:
+      typeof value.duration_sec === 'number' && Number.isFinite(value.duration_sec) && value.duration_sec >= 0
+        ? value.duration_sec
+        : undefined,
+  };
+}
+
 export function parseScheduleDemoReplanJob(value: unknown) {
   if (!isRecord(value) || !nonempty(value.id)) throw new Error('Lượt tối ưu lại không hợp lệ.');
-  if (value.status === 'RUNNING') return { id: value.id, status: 'RUNNING' as const };
-  if (value.status === 'SUCCEEDED') return { id: value.id, status: 'SUCCEEDED' as const, result: parseScheduleDemo(value.result) };
+  const progress = parseScheduleDemoProgress(value.progress);
+  if (value.status === 'RUNNING') return { id: value.id, status: 'RUNNING' as const, progress };
+  if (value.status === 'SUCCEEDED') return { id: value.id, status: 'SUCCEEDED' as const, result: parseScheduleDemo(value.result), progress };
   throw new Error('Trạng thái tối ưu lại không hợp lệ.');
 }
 
 export function parseScheduleDemoInput(value: unknown): ScheduleDemoInput {
   if (!isRecord(value) || !nonempty(value.dataset_name) || !seconds(value.order_count) ||
       !seconds(value.package_count) || !seconds(value.search_budget_sec)) throw new Error('Thiếu dữ liệu tệp demo.');
-  return { dataset_name: value.dataset_name, order_count: value.order_count,
-    package_count: value.package_count, search_budget_sec: value.search_budget_sec };
+  return {
+    dataset_name: value.dataset_name,
+    order_count: value.order_count,
+    package_count: value.package_count,
+    search_budget_sec: value.search_budget_sec,
+    max_time_sec: seconds(value.max_time_sec) && value.max_time_sec > 0 ? value.max_time_sec : undefined,
+  };
 }
 
 export function parseScheduleDemoJob(value: unknown): ScheduleDemoJob {
   if (!isRecord(value) || !nonempty(value.id) || !Array.isArray(value.candidates)) throw new Error('Lượt tối ưu không hợp lệ.');
   const status = JOB_STATUSES.find(item => item === value.status);
+  const progress = parseScheduleDemoProgress(value.progress);
   const candidates = (value.candidates as unknown[]).map(item => {
     if (!isRecord(item) || !seconds(item.number) || !seconds(item.trip_count) || !seconds(item.driver_count) ||
         !seconds(item.orders_day_one) || !seconds(item.cost_vnd)) throw new Error('Phương án demo không hợp lệ.');
@@ -185,7 +235,7 @@ export function parseScheduleDemoJob(value: unknown): ScheduleDemoJob {
       cost_breakdown: parseDemoCost(item.cost_breakdown), planning_objective: parseDemoObjective(item.planning_objective) };
   });
   if (!status || (status === 'SUCCEEDED' && !candidates.length)) throw new Error('Lượt tối ưu không hợp lệ.');
-  return { id: value.id, status, candidates };
+  return { id: value.id, status, progress, candidates };
 }
 const isDriver = (item: unknown): item is ScheduleDemoResult['drivers'][number] =>
   isRecord(item) && nonempty(item.id) && nonempty(item.name);

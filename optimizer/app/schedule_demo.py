@@ -8,13 +8,13 @@ import os
 import tempfile
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
-from threading import BoundedSemaphore, Event, Lock
+from threading import BoundedSemaphore, Event, Lock, local
 from time import monotonic
-from typing import Literal
+from typing import Callable, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import APIRouter, HTTPException
@@ -366,8 +366,16 @@ def load_replay() -> Replay:
                 raise ValueError('The saved plan and the order file use different orders')
         # Keep the matrix's row order while taking the order facts and release
         # times directly from the source file, independent of any old plan.
+        raw_request = dict(data['request'])
+        if isinstance(raw_request.get('policy'), dict):
+            raw_policy = dict(raw_request['policy'])
+            raw_policy.pop('cargo_holding_cost_vnd_per_ton_hour', None)
+            if raw_policy.get('late_delivery_penalty_mode') == 'PERCENT_ORDER_VALUE_PER_DAY':
+                raw_policy['late_delivery_penalty_mode'] = 'NONE'
+                raw_policy['late_delivery_penalty_value'] = 0
+            raw_request['policy'] = raw_policy
         request = FleetOptimizationRequest.model_validate({
-            'job_id': 'schedule-demo-500', **data['request'],
+            'job_id': 'schedule-demo-500', **raw_request,
             'orders': [source_by_id[order['id']] for order in data['request']['orders']],
             'max_time_seconds': source['max_time_seconds'], 'search_time_seconds': source['search_time_seconds'],
         })
@@ -2150,8 +2158,17 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
     })
 
 
-def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: tuple[DemoAddition, ...],
-                  settings: DemoSolverSettings) -> DemoSnapshot:
+DemoProgressHook = Callable[[int, str, str, int | None], None]
+
+
+def _replan_daily(
+    replay: Replay,
+    previous: DemoSnapshot,
+    day: int,
+    additions: tuple[DemoAddition, ...],
+    settings: DemoSolverSettings,
+    progress_hook: DemoProgressHook | None = None,
+) -> DemoSnapshot:
     deadline = monotonic() + settings.max_time_seconds
     all_additions = previous.additions + additions
     base = replay.request
@@ -2162,6 +2179,13 @@ def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: t
     indexes = {o.id: len(base.vehicles) + 2 * i for o, i in zip(catalog, index_list)}
     updates = {'day': day, 'additions': all_additions, 'dispatch_status': None}
     previously_planned = planned_order_ids(previous.routes)
+    if progress_hook is not None:
+        progress_hook(
+            0,
+            f'Bước 1/4 · Khóa các chuyến đang chạy đầu Ngày {day}',
+            'Giữ nguyên các điểm dừng đã qua và vị trí 3D của kiện hàng còn trên thùng xe…',
+            None,
+        )
     # A trip that has started stays reserved. An unpublished trip in today's
     # window can be replaced only together with all its orders.
     starts, ends = shift_start(day), shift_end(day)
@@ -2208,6 +2232,13 @@ def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: t
     projected: list[ReplayRoute] = []
     status = None
     candidates = request.orders if request is not None else []
+    if progress_hook is not None and request is not None:
+        progress_hook(
+            1,
+            f'Bước 2/4 · Tối ưu đợt cuốn chiếu ca Ngày {day}',
+            f'Đang giải {len(request.orders)} đơn ứng viên (đơn chờ phân + đơn mới) trên đa luồng seed & kiểm tra xếp dỡ 3D…',
+            len(request.orders),
+        )
     if not _SOLVER_SLOTS.acquire(blocking=False):
         raise HTTPException(429, 'Demo đang bận chạy tối ưu. Vui lòng thử lại.')
     try:
@@ -2254,6 +2285,13 @@ def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: t
                 day_plan = batch.candidates[0].result
                 transfer_budget = min(5.0, max(0.0, solve_deadline - monotonic()))
                 if transfer_budget >= 0.5:
+                    if progress_hook is not None:
+                        progress_hook(
+                            2,
+                            f'Bước 3/4 · Ghép chéo trung chuyển kho Hub Ngày {day}',
+                            'Đang thử nghiệm bàn giao trung chuyển kho và đối chiếu chi phí toàn tuyến…',
+                            len(request.orders),
+                        )
                     day_plan, new_handoffs = refine_plan_with_transfers(
                         request, day_plan, budget_seconds=transfer_budget, max_disjoint_pairs=2, max_trials_per_round=32,
                     )
@@ -2284,6 +2322,13 @@ def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: t
                     candidates = insertion_pool.orders
 
         if insertion_budget:
+            if progress_hook is not None:
+                progress_hook(
+                    2,
+                    f'Bước 3/4 · Chèn đơn vào đuôi chuyến chuyển tiếp Ngày {day}',
+                    'Đang thử ghép đơn nhỏ vào các xe đang chạy mà không xê dịch kiện cũ trên sàn…',
+                    len(candidates) if candidates else None,
+                )
             insertion_deadline = min(deadline, monotonic() + insertion_budget)
             if new_departure_costs:
                 absorb_deadline = min(insertion_deadline, monotonic() + insertion_budget * 0.6)
@@ -2337,6 +2382,13 @@ def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: t
             routes = tuple(routes_with_insertions)
     finally:
         _SOLVER_SLOTS.release()
+    if progress_hook is not None:
+        progress_hook(
+            3,
+            f'Bước 4/4 · Kiểm chứng bảo toàn kiện hàng & giờ lái Ngày {day}',
+            'Đang kiểm tra chéo lịch nghỉ tài xế nhiều ngày và dựng sơ đồ đối chiếu…',
+            len(candidates) if candidates else None,
+        )
     all_handoffs = previous.handoffs + new_handoffs
     served = planned_order_ids(routes)
     if not previously_planned.issubset(served):
@@ -2358,10 +2410,16 @@ def _replan_daily(replay: Replay, previous: DemoSnapshot, day: int, additions: t
     })
 
 
-def replan(replay: Replay, previous: DemoSnapshot, day: int, additions: tuple[DemoAddition, ...],
-           solver_settings: DemoSolverSettings) -> DemoSnapshot:
+def replan(
+    replay: Replay,
+    previous: DemoSnapshot,
+    day: int,
+    additions: tuple[DemoAddition, ...],
+    solver_settings: DemoSolverSettings,
+    progress_hook: DemoProgressHook | None = None,
+) -> DemoSnapshot:
     if previous.daily_dispatch:
-        return _replan_daily(replay, previous, day, additions, solver_settings)
+        return _replan_daily(replay, previous, day, additions, solver_settings, progress_hook=progress_hook)
     original = replay.request
     all_additions = previous.additions + additions
     updated_snapshot = {'day': day, 'additions': all_additions, 'replan_candidate_count': 0}
@@ -2377,13 +2435,26 @@ def replan(replay: Replay, previous: DemoSnapshot, day: int, additions: tuple[De
     new_ids = {f'N{item.day}-{item.code}' for item in additions}
     new_orders_list = [order_by_id[oid] for oid in sorted(new_ids)]
 
+    if progress_hook is not None:
+        progress_hook(
+            0,
+            f'Bước 1/4 · Chèn đơn mới vào các chuyến đang chạy Ngày {day}',
+            'Kiểm tra khả năng thêm điểm dừng mới mà không dịch chuyển hàng đã xếp trên sàn…',
+            len(new_orders_list),
+        )
     # Stage 1: Re-optimize active multi-day trips that still carry onboard A,B,C after A1 (zero shifting of A,B,C)
     stage1_routes, absorbed_new_ids = _optimize_active_onboard_routes(
         replay, list(previous.routes), day, new_orders_list, order_by_id, order_node_index_by_id, items_by_id, deadline
     )
     remaining_new_ids = new_ids - absorbed_new_ids
 
-    # Stage 2: Full rolling-horizon optimization (post-A1 empty suffixes + all future multi-day branch routes + remaining new orders)
+    if progress_hook is not None:
+        progress_hook(
+            1,
+            f'Bước 2/4 · Tối ưu lại phần hành trình tương lai Ngày {day}',
+            f'Đang giải toàn bộ chặng sau điểm khóa cùng {len(remaining_new_ids)} đơn mới còn lại…',
+            len(remaining_new_ids),
+        )
     solved = _solve_rolling_horizon_pool(
         replay, stage1_routes, day, order_catalog, order_indexes, remaining_new_ids, solver_settings, deadline,
         broad_multi_day=True,
@@ -2622,8 +2693,80 @@ def replan_snapshot_key(request: DemoReplanRequest, replay: Replay) -> tuple[UUI
     return uuid5(NAMESPACE_URL, json.dumps(snapshot_key)), settings
 
 
-@router.post('/replan', response_model=DemoScheduleResult)
-def replan_driver_schedule_demo(request: DemoReplanRequest) -> DemoScheduleResult:
+class DemoJobProgress(StrictContractModel):
+    elapsed_sec: int = Field(default=0, ge=0)
+    search_budget_sec: int = Field(default=120, ge=1)
+    max_time_sec: int = Field(default=200, ge=1)
+    step_index: int = Field(default=0, ge=0, le=3)
+    progress_percent: int = Field(default=0, ge=0, le=100)
+    stage_title: str = 'Đang khởi tạo lượt tối ưu'
+    stage_detail: str = ''
+    pool_order_count: int | None = None
+    duration_sec: float | None = None
+
+
+def _compute_live_progress(
+    *,
+    started_at: float,
+    finished_at: float | None,
+    search_budget_sec: int,
+    max_time_sec: int,
+    step_index: int,
+    stage_title: str,
+    stage_detail: str,
+    pool_order_count: int | None,
+    is_succeeded: bool,
+    is_running: bool,
+    refined_ratio: float = 0.0,
+) -> DemoJobProgress:
+    raw_elapsed = max(0.0, (finished_at or monotonic()) - started_at)
+    elapsed_sec = int(raw_elapsed)
+    safe_max = max(5, int(max_time_sec or 200))
+    safe_search = max(3, min(safe_max, int(search_budget_sec or derive_search_seconds_from_ceiling(safe_max))))
+    resolved_title = stage_title
+    resolved_detail = stage_detail
+    if is_succeeded:
+        pct = 100
+        step = 3
+        resolved_title = 'Hoàn tất kiểm chứng & tổng hợp phương án'
+    elif not is_running:
+        pct = min(99, max(5, 15 + int(70 * min(1.0, raw_elapsed / safe_max))))
+        step = step_index
+    elif step_index == 0:
+        pct = min(12, 4 + elapsed_sec * 2)
+        step = 0
+    elif step_index == 1:
+        step = 1
+        if raw_elapsed <= safe_search:
+            pct = 14 + int(62 * min(1.0, raw_elapsed / safe_search))
+        else:
+            extra_span = max(1.0, float(safe_max - safe_search))
+            pct = 76 + int(11 * min(1.0, (raw_elapsed - safe_search) / extra_span))
+            resolved_title = 'Bước 2/4 · Đánh bóng CP-SAT & kiểm chứng xếp dỡ 3D'
+            resolved_detail = 'Đang tinh chỉnh thứ tự giao–nhận và xác minh an toàn hình học từng điểm dừng…'
+    elif step_index == 2:
+        step = 2
+        pct = min(97, 88 + int(9 * min(1.0, max(0.0, refined_ratio))))
+    else:
+        step = 3
+        pct = 98
+    return DemoJobProgress(
+        elapsed_sec=elapsed_sec,
+        search_budget_sec=safe_search,
+        max_time_sec=safe_max,
+        step_index=step,
+        progress_percent=max(0, min(100, pct)),
+        stage_title=resolved_title,
+        stage_detail=resolved_detail,
+        pool_order_count=pool_order_count,
+        duration_sec=round(raw_elapsed, 1) if finished_at is not None else None,
+    )
+
+
+def _execute_replan_core(
+    request: DemoReplanRequest,
+    progress_hook: DemoProgressHook | None = None,
+) -> DemoScheduleResult:
     replay = load_replay()
     previous = read_snapshot(request.previous_snapshot_id, request.owner_id, replay)
     if previous is None or not previous.applied or previous.day + 1 != request.day:
@@ -2632,8 +2775,14 @@ def replan_driver_schedule_demo(request: DemoReplanRequest) -> DemoScheduleResul
     saved = read_snapshot(snapshot_id, request.owner_id, replay)
     if saved is None:
         codes = sorted(request.added_order_ids)
-        updated = replan(replay, previous, request.day,
-                         tuple(DemoAddition(day=request.day, code=code) for code in codes), settings)
+        updated = replan(
+            replay,
+            previous,
+            request.day,
+            tuple(DemoAddition(day=request.day, code=code) for code in codes),
+            settings,
+            progress_hook=progress_hook,
+        )
         save_snapshot(snapshot_id, updated.model_copy(update={'applied': not codes and not previous.daily_dispatch}))
         saved = read_snapshot(snapshot_id, request.owner_id, replay)
         if saved is None:
@@ -2641,56 +2790,119 @@ def replan_driver_schedule_demo(request: DemoReplanRequest) -> DemoScheduleResul
     return build_demo(replay, saved, snapshot_id)
 
 
+_REPLAN_THREAD_CONTEXT = local()
+
+
+@router.post('/replan', response_model=DemoScheduleResult)
+def replan_driver_schedule_demo(request: DemoReplanRequest) -> DemoScheduleResult:
+    hook: DemoProgressHook | None = getattr(_REPLAN_THREAD_CONTEXT, 'progress_hook', None)
+    return _execute_replan_core(request, progress_hook=hook)
+
+
 class DemoReplanJobView(StrictContractModel):
     id: UUID
     status: Literal['RUNNING', 'SUCCEEDED']
     result: DemoScheduleResult | None = None
+    progress: DemoJobProgress | None = None
 
 
 @dataclass
 class DemoReplanJob:
     owner_id: str
+    day: int = 2
+    search_budget_sec: int = 120
+    max_time_sec: int = 200
+    started_at: float = field(default_factory=monotonic)
+    finished_at: float | None = None
+    step_index: int = 0
+    stage_title: str = 'Bước 1/4 · Chuẩn bị dữ liệu điều phối cuốn chiếu'
+    stage_detail: str = 'Đang nạp trạng thái lịch ngày trước và các đơn chờ phân…'
+    pool_order_count: int | None = None
     result: DemoScheduleResult | None = None
     error: HTTPException | None = None
 
     def running(self) -> bool:
         return self.result is None and self.error is None
 
+    def view(self, job_id: UUID) -> DemoReplanJobView:
+        is_running = self.running()
+        progress = _compute_live_progress(
+            started_at=self.started_at,
+            finished_at=self.finished_at,
+            search_budget_sec=self.search_budget_sec,
+            max_time_sec=self.max_time_sec,
+            step_index=self.step_index,
+            stage_title=self.stage_title,
+            stage_detail=self.stage_detail,
+            pool_order_count=self.pool_order_count,
+            is_succeeded=self.result is not None,
+            is_running=is_running,
+            refined_ratio=0.5 if self.step_index == 2 else 0.0,
+        )
+        return DemoReplanJobView(
+            id=job_id,
+            status='RUNNING' if is_running else 'SUCCEEDED',
+            result=self.result,
+            progress=progress,
+        )
+
 
 _REPLAN_JOBS: dict[UUID, DemoReplanJob] = {}
 
 
 def _run_replan_job(request: DemoReplanRequest, job: DemoReplanJob) -> None:
+    def update_stage(step_idx: int, title: str, detail: str, pool_count: int | None) -> None:
+        with _JOB_LOCK:
+            job.step_index = step_idx
+            job.stage_title = title
+            job.stage_detail = detail
+            if pool_count is not None:
+                job.pool_order_count = pool_count
+
+    _REPLAN_THREAD_CONTEXT.progress_hook = update_stage
     try:
         result = replan_driver_schedule_demo(request)
     except HTTPException as error:
         with _JOB_LOCK:
+            job.finished_at = monotonic()
             job.error = HTTPException(error.status_code, error.detail)
     except Exception:
         _LOG.exception('Driver schedule demo replan failed for day %s', request.day)
         with _JOB_LOCK:
+            job.finished_at = monotonic()
             job.error = HTTPException(503, 'Không thể tính lịch demo. Bạn có thể thử lại.')
     else:
         with _JOB_LOCK:
+            job.finished_at = monotonic()
+            job.step_index = 3
             job.result = result
+    finally:
+        _REPLAN_THREAD_CONTEXT.progress_hook = None
 
 
 @router.post('/replan/jobs', response_model=DemoReplanJobView, status_code=202)
 def start_driver_schedule_replan(request: DemoReplanRequest) -> DemoReplanJobView:
-    job_id, _ = replan_snapshot_key(request, load_replay())
+    job_id, settings = replan_snapshot_key(request, load_replay())
+    search_sec = settings.search_time_seconds or derive_search_seconds_from_ceiling(settings.max_time_seconds)
     with _JOB_LOCK:
         previous = _REPLAN_JOBS.get(job_id)
         if previous is not None and previous.error is None:
-            return DemoReplanJobView(id=job_id, status='RUNNING' if previous.running() else 'SUCCEEDED', result=previous.result)
+            return previous.view(job_id)
         if sum(job.running() for job in _REPLAN_JOBS.values()) >= 2:
             raise HTTPException(429, 'Demo đang bận chạy tối ưu. Vui lòng thử lại.')
         if len(_REPLAN_JOBS) >= 12:
             finished = next(key for key, job in _REPLAN_JOBS.items() if not job.running())
             del _REPLAN_JOBS[finished]
-        job = DemoReplanJob(owner_id=request.owner_id)
+        job = DemoReplanJob(
+            owner_id=request.owner_id,
+            day=request.day,
+            search_budget_sec=search_sec,
+            max_time_sec=settings.max_time_seconds,
+            stage_title=f'Bước 1/4 · Khóa các chuyến đang chạy đầu Ngày {request.day}',
+        )
         _REPLAN_JOBS[job_id] = job
         _REPLAN_EXECUTOR.submit(_run_replan_job, request, job)
-        return DemoReplanJobView(id=job_id, status='RUNNING')
+        return job.view(job_id)
 
 
 @router.get('/replan/jobs/{job_id}', response_model=DemoReplanJobView)
@@ -2701,7 +2913,7 @@ def get_driver_schedule_replan(job_id: UUID, owner_id: str) -> DemoReplanJobView
             raise HTTPException(404, 'Lượt tối ưu lịch demo không còn. Bạn có thể thử lại.')
         if job.error is not None:
             raise HTTPException(job.error.status_code, job.error.detail)
-        return DemoReplanJobView(id=job_id, status='RUNNING' if job.running() else 'SUCCEEDED', result=job.result)
+        return job.view(job_id)
 
 
 class DemoInput(StrictContractModel):
@@ -2709,6 +2921,7 @@ class DemoInput(StrictContractModel):
     order_count: int
     package_count: int
     search_budget_sec: int
+    max_time_sec: int | None = None
 
 
 class DemoJobCommand(StrictContractModel):
@@ -2754,6 +2967,7 @@ class DemoJobView(StrictContractModel):
     id: UUID
     status: DemoJobStatus
     candidates: list[DemoCandidate]
+    progress: DemoJobProgress | None = None
 
 
 @dataclass
@@ -2763,9 +2977,39 @@ class DemoJob:
     solver_settings: DemoSolverSettings | None = None
     status: DemoJobStatus = 'RUNNING'
     candidates: tuple[tuple[DemoCandidate, DemoSnapshot], ...] = ()
+    started_at: float = field(default_factory=monotonic)
+    finished_at: float | None = None
+    search_budget_sec: int = 126
+    max_time_sec: int = 200
+    step_index: int = 0
+    stage_title: str = 'Bước 1/4 · Chọn tập đơn cuốn chiếu ca Ngày 1'
+    stage_detail: str = 'Đang sàng lọc đơn đủ điều kiện xuất phát và gom kiện theo năng lực đội xe…'
+    pool_order_count: int | None = None
+    refined_count: int = 0
+    raw_candidate_count: int = 1
 
     def view(self, job_id: UUID) -> DemoJobView:
-        return DemoJobView(id=job_id, status=self.status, candidates=[row for row, _ in self.candidates])
+        progress = _compute_live_progress(
+            started_at=self.started_at,
+            finished_at=self.finished_at,
+            search_budget_sec=self.search_budget_sec,
+            max_time_sec=self.max_time_sec,
+            step_index=self.step_index,
+            stage_title=self.stage_title,
+            stage_detail=self.stage_detail,
+            pool_order_count=self.pool_order_count,
+            is_succeeded=self.status == 'SUCCEEDED',
+            is_running=self.status in ('RUNNING', 'CANCEL_REQUESTED'),
+            refined_ratio=self.refined_count / max(1, self.raw_candidate_count),
+        )
+        if self.status == 'CANCEL_REQUESTED':
+            progress = progress.model_copy(update={'stage_title': 'Đang dừng lượt tối ưu theo yêu cầu…'})
+        return DemoJobView(
+            id=job_id,
+            status=self.status,
+            candidates=[row for row, _ in self.candidates],
+            progress=progress,
+        )
 
 
 _JOBS: dict[UUID, DemoJob] = {}
@@ -2779,6 +3023,12 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
         settings = job.solver_settings or DemoSolverSettings(max_time_seconds=base.max_time_seconds,
                     search_time_seconds=base.search_time_seconds, hybrid_seed_count=base.hybrid_seed_count,
                     early_stop_patience=base.early_stop_patience)
+        with _JOB_LOCK:
+            job.max_time_sec = settings.max_time_seconds
+            job.search_budget_sec = settings.search_time_seconds or derive_search_seconds_from_ceiling(settings.max_time_seconds)
+            job.step_index = 0
+            job.stage_title = 'Bước 1/4 · Chọn tập đơn cuốn chiếu ca Ngày 1'
+            job.stage_detail = f'Đang sàng lọc ứng viên ca 1 từ {len(base.orders)} đơn ({sum(len(o.items) for o in base.orders):,} kiện)…'
         indexes = {o.id: len(base.vehicles) + 2 * i for i, o in enumerate(base.orders)}
         solve_deadline = monotonic() + settings.max_time_seconds
         # Start the solver's first-day budget after preparing the local candidate pool.
@@ -2787,14 +3037,28 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
             status = 'NO_COMPLETE_PLAN'
             return
         request = request.model_copy(update={'job_id': f'demo-{job_id}', **settings.request_fields(settings.max_time_seconds)})
+        with _JOB_LOCK:
+            job.pool_order_count = len(request.orders)
+            job.step_index = 1
+            job.stage_title = 'Bước 2/4 · Tối ưu lộ trình Hybrid ALNS & xếp chồng 3D'
+            job.stage_detail = f'Đang giải {len(request.orders)}/{len(base.orders)} đơn ứng viên ca 1 trên đa luồng seed & kiểm tra xếp dỡ 3D…'
         slot_wait = min(5.0, max(0.2, solve_deadline - monotonic()))
         if not _SOLVER_SLOTS.acquire(timeout=slot_wait):
             status = 'FAILED'
             return
         try:
             batch = MultiStartFleetOptimizer(request, cancel_event=job.cancel).solve(max_candidates=3)
+            with _JOB_LOCK:
+                job.step_index = 2
+                job.raw_candidate_count = max(1, len(batch.candidates))
+                job.refined_count = 0
+                job.stage_title = 'Bước 3/4 · Ghép chéo trung chuyển kho Hub & kiểm chứng manifest'
+                job.stage_detail = f'Đã thu được {len(batch.candidates)} phương án thô; đang tối ưu trung chuyển kho Hub…'
             ranked_entries: list[tuple[tuple[int, int, int, int, int], tuple, DemoCandidate, DemoSnapshot]] = []
-            for candidate in batch.candidates:
+            for cand_idx, candidate in enumerate(batch.candidates):
+                with _JOB_LOCK:
+                    job.refined_count = cand_idx
+                    job.stage_detail = f'Đang thử nghiệm bàn giao trung chuyển kho & tính chi phí phương án #{cand_idx + 1}/{len(batch.candidates)}…'
                 raw_plan = candidate.result
                 if raw_plan.status not in ('SUCCESS', 'PARTIAL') or not raw_plan.routes or any(not route.spatial_validation.is_valid for route in raw_plan.routes):
                     continue
@@ -2894,20 +3158,32 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
         status = 'FAILED'
     finally:
         with _JOB_LOCK:
+            job.finished_at = monotonic()
             job.status = 'CANCELLED' if job.cancel.is_set() else status
+            if job.status == 'SUCCEEDED':
+                job.step_index = 3
             job.candidates = tuple(candidates) if job.status == 'SUCCEEDED' else ()
 
 
 @router.get('', response_model=DemoInput)
 def get_driver_schedule_demo():
     request = load_replay().request
-    return DemoInput(order_count=len(request.orders), package_count=sum(len(order.items) for order in request.orders),
-                     search_budget_sec=request.search_time_seconds or request.max_time_seconds)
+    return DemoInput(
+        order_count=len(request.orders),
+        package_count=sum(len(order.items) for order in request.orders),
+        search_budget_sec=request.search_time_seconds or derive_search_seconds_from_ceiling(request.max_time_seconds),
+        max_time_sec=request.max_time_seconds,
+    )
 
 
 @router.post('/jobs', response_model=DemoJobView, status_code=202)
 def start_driver_schedule_demo(request: StartDemoJob):
     replay = load_replay()
+    base_max = request.solver_settings.max_time_seconds if request.solver_settings else replay.request.max_time_seconds
+    base_search = (
+        (request.solver_settings.search_time_seconds if request.solver_settings else replay.request.search_time_seconds)
+        or derive_search_seconds_from_ceiling(base_max)
+    )
     job_id = uuid5(NAMESPACE_URL, f'schedule-demo:{request.owner_id}:{request.request_id}')
     with _JOB_LOCK:
         previous = _JOBS.get(job_id)
@@ -2919,7 +3195,13 @@ def start_driver_schedule_demo(request: StartDemoJob):
             raise HTTPException(429, 'Đang có lượt tối ưu 500 đơn. Hãy đợi lượt đó kết thúc.')
         while len(_JOBS) >= 12:
             del _JOBS[next(iter(_JOBS))]
-        job = DemoJob(owner_id=request.owner_id, cancel=Event(), solver_settings=request.solver_settings)
+        job = DemoJob(
+            owner_id=request.owner_id,
+            cancel=Event(),
+            solver_settings=request.solver_settings,
+            search_budget_sec=base_search,
+            max_time_sec=base_max,
+        )
         _JOBS[job_id] = job
         _INITIAL_EXECUTOR.submit(_solve_initial_demo, replay, job_id, job)
         return job.view(job_id)

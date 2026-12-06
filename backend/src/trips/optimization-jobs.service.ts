@@ -107,15 +107,9 @@ export class OptimizationJobsService {
     const companyWide = dto.companyWide === true;
     if (companyWide) {
       assertCompanyPermission(user, 'trips.plan');
-      if (dto.branchId || dto.deliveryBatchId || dto.replanWithFleet) {
+      if (dto.branchId) {
         throw new BadRequestException('Lượt tối ưu toàn công ty cần phạm vi riêng');
       }
-    }
-    if (dto.rollingDispatch && (dto.deliveryBatchId || dto.replanWithFleet)) {
-      throw new BadRequestException('Điều phối cuốn chiếu áp dụng cho luồng chuyển kho thông thường.');
-    }
-    if (dto.reoptimizeRemaining && (dto.deliveryBatchId || dto.replanWithFleet)) {
-      throw new BadRequestException('Tái tối ưu phần còn lại không áp dụng cho luồng chốt hẹn giao.');
     }
     const anchor = companyWide
       ? await this.prisma.branch.findFirst({ where: { active: true }, orderBy: { id: 'asc' }, select: { id: true } })
@@ -131,8 +125,6 @@ export class OptimizationJobsService {
         ? deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)
         : null);
     const request = {
-      ...(dto.deliveryBatchId ? { deliveryBatchId: dto.deliveryBatchId } : {}),
-      ...(dto.replanWithFleet ? { replanWithFleet: true } : {}),
       ...(dto.rollingDispatch ? { rollingDispatch: true } : {}),
       ...(dto.reoptimizeRemaining ? { reoptimizeRemaining: true } : {}),
       ...(companyWide ? { companyWide: true } : {}),
@@ -167,81 +159,60 @@ export class OptimizationJobsService {
     let supersededRunningIds: string[] = [];
     try {
       job = await this.prisma.$transaction(async (tx) => {
-        if (dto.deliveryBatchId) {
-          await tx.$queryRaw`SELECT id FROM delivery_planning_batches WHERE id = ${dto.deliveryBatchId} FOR UPDATE`;
-          const batch = await tx.deliveryPlanningBatch.findUnique({ where: { id: dto.deliveryBatchId }, include: { appointments: true } });
-          const hasEligibleAppointments = dto.replanWithFleet
-            ? batch?.appointments.some(row => row.status === 'CONFIRMED' || row.status === 'CHANGE_REQUESTED')
-            : batch?.appointments.some(row => row.status === 'CONFIRMED');
-          if (!batch || batch.branchId !== branchId || batch.status !== 'OFFERING' || batch.appointments.some(row => row.status === 'PENDING') || !hasEligibleAppointments) {
-            throw new ConflictException('Đợt đề xuất chưa đủ điều kiện chốt hoặc ngoài chi nhánh');
-          }
-          if (batch.finalOptimizationJobId) {
-            const running = await tx.optimizationJob.findUnique({ where: { id: batch.finalOptimizationJobId } });
-            if (running && !['FAILED','CANCELLED','INFEASIBLE','TIMEOUT','PARTIAL'].includes(running.status)) {
-              const runningParams = running.parameters && typeof running.parameters === 'object' && !Array.isArray(running.parameters) ? running.parameters as Record<string, unknown> : {};
-              const sameMode = Boolean(runningParams.replanWithFleet) === Boolean(dto.replanWithFleet);
-              if (sameMode || ['PENDING', 'RUNNING', 'RETRYING', 'APPLYING', 'APPLIED'].includes(running.status)) {
-                throw new ConflictException('Đợt này đã có lượt tối ưu chốt; hãy sử dụng job đó');
-              }
-            }
-          }
-        } else {
-          // Cancel older branch-wide queued/running jobs so the latest request never stalls behind abandoned runs.
-          const staleCandidates =
-            typeof tx.optimizationJob.findMany === 'function'
-              ? ((await tx.optimizationJob.findMany({
-                  where: {
-                    ...(companyWide ? { parameters: { path: ['companyWide'], equals: true } } : { branchId }),
-                    status: { in: ['PENDING', 'RETRYING', 'RUNNING', 'CANCEL_REQUESTED'] },
-                  },
-                  select: { id: true, status: true, parameters: true },
-                })) ?? [])
-              : [];
-          const branchWideStale = staleCandidates.filter((row) => {
-            const params =
-              row.parameters && typeof row.parameters === 'object' && !Array.isArray(row.parameters)
-                ? (row.parameters as Record<string, unknown>)
-                : {};
-            return typeof params.deliveryBatchId !== 'string' && (params.companyWide === true) === companyWide;
+        // Cancel older branch-wide queued/running jobs so the latest request never stalls behind abandoned runs.
+        const staleCandidates =
+          typeof tx.optimizationJob.findMany === 'function'
+            ? ((await tx.optimizationJob.findMany({
+                where: {
+                  ...(companyWide ? { parameters: { path: ['companyWide'], equals: true } } : { branchId }),
+                  status: { in: ['PENDING', 'RETRYING', 'RUNNING', 'CANCEL_REQUESTED'] },
+                },
+                select: { id: true, status: true, parameters: true },
+              })) ?? [])
+            : [];
+        const branchWideStale = staleCandidates.filter((row) => {
+          const params =
+            row.parameters && typeof row.parameters === 'object' && !Array.isArray(row.parameters)
+              ? (row.parameters as Record<string, unknown>)
+              : {};
+          return (params.companyWide === true) === companyWide;
+        });
+        supersededQueuedIds = branchWideStale
+          .filter((row) => row.status === 'PENDING' || row.status === 'RETRYING')
+          .map((row) => row.id);
+        supersededRunningIds = branchWideStale
+          .filter((row) => row.status === 'RUNNING' || row.status === 'CANCEL_REQUESTED')
+          .map((row) => row.id);
+        const cancelledAt = new Date();
+        if (supersededQueuedIds.length > 0 && typeof tx.optimizationJob.updateMany === 'function') {
+          await tx.optimizationJob.updateMany({
+            where: {
+              id: { in: supersededQueuedIds },
+              status: { in: ['PENDING', 'RETRYING'] },
+            },
+            data: {
+              status: 'CANCELLED',
+              cancelledAt,
+              completedAt: cancelledAt,
+              leaseUntil: null,
+              leaseOwner: null,
+            },
           });
-          supersededQueuedIds = branchWideStale
-            .filter((row) => row.status === 'PENDING' || row.status === 'RETRYING')
-            .map((row) => row.id);
-          supersededRunningIds = branchWideStale
-            .filter((row) => row.status === 'RUNNING' || row.status === 'CANCEL_REQUESTED')
-            .map((row) => row.id);
-          const cancelledAt = new Date();
-          if (supersededQueuedIds.length > 0 && typeof tx.optimizationJob.updateMany === 'function') {
-            await tx.optimizationJob.updateMany({
-              where: {
-                id: { in: supersededQueuedIds },
-                status: { in: ['PENDING', 'RETRYING'] },
-              },
-              data: {
-                status: 'CANCELLED',
-                cancelledAt,
-                completedAt: cancelledAt,
-                leaseUntil: null,
-                leaseOwner: null,
-              },
-            });
-          }
-          const activeToRequestCancel = branchWideStale
-            .filter((row) => row.status === 'RUNNING')
-            .map((row) => row.id);
-          if (activeToRequestCancel.length > 0 && typeof tx.optimizationJob.updateMany === 'function') {
-            await tx.optimizationJob.updateMany({
-              where: {
-                id: { in: activeToRequestCancel },
-                status: 'RUNNING',
-              },
-              data: {
-                status: 'CANCEL_REQUESTED',
-                cancelledAt,
-              },
-            });
-          }
+        }
+        const activeToRequestCancel = branchWideStale
+          .filter((row) => row.status === 'RUNNING')
+          .map((row) => row.id);
+        if (activeToRequestCancel.length > 0 && typeof tx.optimizationJob.updateMany === 'function') {
+          await tx.optimizationJob.updateMany({
+            where: {
+              id: { in: activeToRequestCancel },
+              status: 'RUNNING',
+            },
+            data: {
+              status: 'CANCEL_REQUESTED',
+              cancelledAt,
+            },
+          });
         }
         const created = await tx.optimizationJob.create({
           data: {
@@ -265,7 +236,6 @@ export class OptimizationJobsService {
             },
           },
         });
-        if (dto.deliveryBatchId) await tx.deliveryPlanningBatch.update({ where: { id: dto.deliveryBatchId }, data: { finalOptimizationJobId: created.id } });
         await this.outbox.enqueue(
           {
             aggregateType: 'OptimizationJob',
@@ -399,6 +369,13 @@ export class OptimizationJobsService {
             'weightBalancePenaltyVnd', CASE
               WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN (
                 SELECT COALESCE(SUM(COALESCE((rt->'cost'->>'weight_balance_penalty_vnd')::bigint, 0)), 0)
+                FROM jsonb_array_elements(r."resultSnapshot"->'proposal'->'result'->'routes') rt
+              )
+              ELSE NULL
+            END,
+            'transferFeeVnd', CASE
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN (
+                SELECT COALESCE(SUM(COALESCE((rt->'cost'->>'transfer_fee_vnd')::bigint, 0)), 0)
                 FROM jsonb_array_elements(r."resultSnapshot"->'proposal'->'result'->'routes') rt
               )
               ELSE NULL
@@ -660,9 +637,18 @@ export class OptimizationJobsService {
             `${formatRestTime(breakEntry.start_time_sec)}–${formatRestTime(breakEntry.end_time_sec)}`,
           ).join('\n'),
           stops: stops
-            .map((stop: Record<string, unknown>) =>
-              `${stop.stop_type === 'PICKUP' ? 'Lấy' : 'Giao'} ${String(stop.order_id ?? '')}`,
-            )
+            .map((stop: Record<string, unknown>) => {
+              const isHub = typeof stop.hub_location_id === 'string' && stop.hub_location_id.length > 0;
+              const verb =
+                stop.stop_type === 'PICKUP'
+                  ? isHub
+                    ? 'Nhận Hub'
+                    : 'Lấy'
+                  : isHub
+                    ? 'Giao Hub'
+                    : 'Giao';
+              return `${verb} ${String(stop.order_id ?? '')}`;
+            })
             .join(' → '),
         });
       }

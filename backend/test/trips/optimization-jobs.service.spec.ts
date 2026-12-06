@@ -462,7 +462,7 @@ describe('OptimizationJobsService', () => {
     prisma.optimizationJob.findMany.mockResolvedValue([
       { id: 'old-pending', status: 'PENDING', parameters: { branchId: 'branch-1' } },
       { id: 'old-running', status: 'RUNNING', parameters: { branchId: 'branch-1' } },
-      { id: 'batch-job', status: 'PENDING', parameters: { branchId: 'branch-1', deliveryBatchId: 'b1' } },
+      { id: 'company-job', status: 'PENDING', parameters: { branchId: 'branch-1', companyWide: true } },
     ]);
     prisma.optimizationJob.updateMany.mockResolvedValue({ count: 1 });
     queue.getJob.mockResolvedValue({ remove: removeOld });

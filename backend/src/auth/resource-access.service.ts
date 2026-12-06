@@ -21,7 +21,7 @@ export class ResourceAccess {
     if (!trip) throw new NotFoundException('Chuyến không tồn tại hoặc ngoài phạm vi được cấp');
     return trip;
   }
-  async tripInputs(user: Principal, branchId: string, input: { vehicleId: string; driverId?: string; orderIds: string[]; orderedStopIds?: string[] }, db: Prisma.TransactionClient = this.prisma, companyWide = false) {
+  async tripInputs(user: Principal, branchId: string, input: { vehicleId: string; driverId?: string; orderIds: string[]; orderedStopIds?: string[]; hubLocationIds?: string[] }, db: Prisma.TransactionClient = this.prisma, companyWide = false) {
     // Hold ownership stable until the enclosing write commits. Outside a transaction these
     // locks are advisory checks only; create/apply call again in their write transaction.
     await db.$queryRaw(Prisma.sql`SELECT id FROM vehicles WHERE id = ${input.vehicleId} FOR SHARE`);
@@ -31,13 +31,18 @@ export class ResourceAccess {
     else await this.branch(user, 'trips.plan', branchId, db);
     const homeScope = companyWide ? { homeBranch: { active: true } } : { homeBranchId: branchId };
     const orderScope = companyWide ? { branch: { active: true } } : { branchId };
-    const [vehicle, driver, orders] = await Promise.all([
+    const uniqueHubIds = input.hubLocationIds ? [...new Set(input.hubLocationIds.filter(Boolean))] : [];
+    const [vehicle, driver, orders, hubs] = await Promise.all([
       db.vehicle.findFirst({ where: { id: input.vehicleId, ...homeScope } }),
       input.driverId ? db.driver.findFirst({ where: { id: input.driverId, ...homeScope } }) : Promise.resolve(true),
       db.order.findMany({ where: { id: { in: input.orderIds }, ...orderScope }, select: { id: true, stops: { select: { id: true } } } }),
+      uniqueHubIds.length && db.location?.findMany
+        ? db.location.findMany({ where: { id: { in: uniqueHubIds }, active: true, type: 'CENTRAL_WAREHOUSE' }, select: { id: true } })
+        : Promise.resolve(uniqueHubIds.map(id => ({ id }))),
     ]);
     if (!vehicle || !driver || (companyWide && driver !== true && driver.homeBranchId !== vehicle.homeBranchId)
       || orders.length !== new Set(input.orderIds).size) throw new ForbiddenException('Xe, tài xế hoặc đơn hàng ngoài phạm vi được cấp');
+    if (hubs.length !== uniqueHubIds.length) throw new ForbiddenException('Kho trung chuyển không hợp lệ hoặc ngừng hoạt động');
     const stopIds = new Set(orders.flatMap(o => o.stops.map(s => s.id)));
     if (input.orderedStopIds?.some(id => !stopIds.has(id))) throw new ForbiddenException('Điểm dừng không thuộc các đơn được chọn');
   }

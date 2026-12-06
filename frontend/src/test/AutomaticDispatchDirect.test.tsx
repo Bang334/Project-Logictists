@@ -20,6 +20,12 @@ vi.mock('../api/client', async (importOriginal) => {
     tripsApi: {
       ...original.tripsApi,
       getDemoCases: vi.fn().mockResolvedValue({ data: [] }),
+      getDriverScheduleDemo: vi.fn().mockResolvedValue({
+        dataset_name: 'deploy_500_orders.json',
+        order_count: 500,
+        package_count: 2542,
+        search_budget_sec: 132,
+      }),
       getLatestAutomaticOptimizationJob: vi.fn().mockResolvedValue({ data: null }),
       runDemoOptimization: vi.fn(),
     },
@@ -33,14 +39,8 @@ vi.mock('../context/AuthContext', () => ({ useAuth: () => ({
 }) }));
 vi.mock('../components/FloorPackingVisualizer', () => ({ default: () => null }));
 vi.mock('../components/BenchmarkCostComparisonCard', () => ({ BenchmarkCostComparisonCard: () => null }));
-vi.mock('../components/DeliveryAppointments', () => ({ DispatcherDeliveryPlanning: () => null }));
 vi.mock('../components/DemoScenarioControlCard', () => ({
-  DemoScenarioControlCard: ({ onRunDemo, onSelectCaseId }: { onRunDemo: () => void; onSelectCaseId: (id: string) => void }) => (
-    <>
-      <button onClick={() => onSelectCaseId('transfer_workshop_60')}>Chọn demo trung chuyển</button>
-      <button onClick={onRunDemo}>Chạy tối ưu Demo</button>
-    </>
-  ),
+  DemoScenarioControlCard: () => <div data-testid="demo-scenario-summary" />,
 }));
 vi.mock('../components/MapboxMap', () => ({
   MAP_ROUTE_COLORS: ['#1677ff'],
@@ -77,14 +77,27 @@ it.each([
   vi.mocked(tripsApi.runDemoOptimization).mockClear().mockRejectedValueOnce(new Error('Kết thúc mô phỏng request'));
 
   render(<App><AutomaticDispatchPage /></App>);
-  fireEvent.click(screen.getByText(/Thử nghiệm Demo Kịch bản mẫu/));
-  fireEvent.click(screen.getByText('Chọn demo trung chuyển'));
-  await act(async () => { fireEvent.click(screen.getByText('Chạy tối ưu Demo')); });
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Chọn chi nhánh điều phối tự động' }));
+  fireEvent.click(await screen.findByText(/Trung chuyển 2 chặng qua kho Hub/));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Chạy tối ưu Demo/ })); });
 
   const request = vi.mocked(tripsApi.runDemoOptimization).mock.calls[0]?.[0];
   expect(request?.caseId).toBe('transfer_workshop_60');
   expect(request?.branchId).toBe(branchId);
 }, 25_000);
+
+it('gộp các kịch bản test Demo vào chung dropdown Phạm vi tối ưu (không chứa trang Demo lịch tài xế riêng)', async () => {
+  authScope.companyScope = true;
+  render(<App><AutomaticDispatchPage /></App>);
+
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Chọn chi nhánh điều phối tự động' }));
+  expect(await screen.findByText(/Kịch bản Demo & Mô phỏng/)).toBeInTheDocument();
+  expect(screen.queryByText(/Lịch tài xế cuốn chiếu/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText(/Tải lên tệp JSON riêng/));
+
+  expect(await screen.findByTestId('demo-scenario-summary')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Chạy tối ưu Demo/ })).toBeInTheDocument();
+}, 20_000);
 
 it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc đổi phương án', async () => {
   const hybridRoute: OptimizedRouteUI = {
@@ -140,8 +153,9 @@ it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc
   });
 
   render(<App><AutomaticDispatchPage /></App>);
-  fireEvent.click(screen.getByText(/Thử nghiệm Demo Kịch bản mẫu/));
-  await act(async () => { fireEvent.click(screen.getByText('Chạy tối ưu Demo')); });
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Chọn chi nhánh điều phối tự động' }));
+  fireEvent.click(await screen.findByText(/Đà Nẵng 3D/));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Chạy tối ưu Demo/ })); });
   expect(screen.getAllByText(/HYBRID-01/).length).toBeGreaterThan(0);
   const comparison = screen.getByRole('region', { name: 'So sánh phương án điều phối' });
   fireEvent.click(within(comparison).getByRole('button', { name: /Tổng quan lịch tài xế/ }));
@@ -180,4 +194,4 @@ it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc
   fireEvent.click(screen.getByLabelText('So sánh phương án #1'));
   expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveTextContent('đang xem');
   expect(screen.getByText('Mô phỏng xe').closest('button')).toBeDisabled();
-}, 20_000);
+}, 40_000);

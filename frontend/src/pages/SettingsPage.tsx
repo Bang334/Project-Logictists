@@ -81,12 +81,6 @@ function validateDraft(
     if (sh * 60 + sm >= eh * 60 + em) {
       return 'Giờ bắt đầu ca phải trước giờ kết thúc ca.';
     }
-    if (
-      draft.costPenalty.lateDeliveryPenaltyMode === 'PERCENT_ORDER_VALUE_PER_DAY' &&
-      draft.costPenalty.lateDeliveryPenaltyValue > 100
-    ) {
-      return 'Mức phạt phần trăm mỗi ngày trễ không được vượt quá 100%.';
-    }
   }
   return null;
 }
@@ -192,7 +186,6 @@ const SettingsPage: React.FC = () => {
               timezone: 'Asia/Ho_Chi_Minh',
               active: true,
               deliveryGraceDays: 3,
-              lateDeliveryPenaltyMode: 'NONE',
               lateDeliveryPenaltyValue: '0',
             })),
           );

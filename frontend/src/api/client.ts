@@ -47,6 +47,7 @@ let generation = 0;
 let abort = new AbortController();
 const requests = new WeakMap<InternalAxiosRequestConfig, { generation: number; token: string | null }>();
 export function setApiSession(token: string | null, branchId?: string) { currentToken = token; currentBranch = branchId; }
+export function updateApiToken(token: string) { currentToken = token; }
 export function resetRequests() { generation++; abort.abort(); abort = new AbortController(); }
 export function apiErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
@@ -98,8 +99,9 @@ client.interceptors.response.use(response => {
   return Promise.reject(error);
 });
 export const authApi = {
-  login: (username: string, password: string) => client.post('/auth/login', { username, password }, { timeout: 10000 }),
-  getProfile: () => client.get<unknown>('/auth/profile', { timeout: 10000 }),
+  login: (username: string, password: string) => client.post('/auth/login', { username, password }, { timeout: 15000 }),
+  getProfile: () => client.get<unknown>('/auth/profile', { timeout: 25000 }),
+  refresh: () => client.post<{ accessToken: string; expiresAt: string; user: unknown }>('/auth/refresh', {}, { timeout: 25000 }),
   logout: () => client.post('/auth/logout', {}, { timeout: 10000, headers: { Authorization: `Bearer ${currentToken}` } }),
 };
 
@@ -257,7 +259,13 @@ export const tripsApi = {
     const path = '/trips/demo/driver-schedule/replan/jobs';
     const session = abort.signal;
     const requestConfig = signal ? { timeout: 30_000, signal } : { timeout: 30_000 };
+    const emitProgress = (progress: unknown) => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('tms:schedule-demo-replan-progress', { detail: progress }));
+      }
+    };
     let job = parseScheduleDemoReplanJob((await apiClient.post<unknown>(path, step, requestConfig)).data);
+    emitProgress(job.progress);
     while (job.status === 'RUNNING') {
       await new Promise<void>(resolve => {
         const timer = window.setTimeout(resolve, 1500);
@@ -268,6 +276,7 @@ export const tripsApi = {
       });
       if (signal?.aborted || session.aborted) throw new CanceledError();
       job = parseScheduleDemoReplanJob((await apiClient.get<unknown>(`${path}/${encodeURIComponent(job.id)}`, requestConfig)).data);
+      emitProgress(job.progress);
     }
     if (signal?.aborted || session.aborted) throw new CanceledError();
     return job.result;

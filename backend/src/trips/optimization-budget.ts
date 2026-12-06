@@ -14,7 +14,6 @@ export interface OptimizationBudgetInput {
   virtualVehicleCount: number;
   maxTimeSeconds: number;
   requestedSearchBudgetSeconds?: number | null;
-  earlyStopPatience?: number;
 }
 
 export interface ResolvedOptimizationBudget {
@@ -33,7 +32,7 @@ export interface ResolvedOptimizationBudget {
  * preparation estimates and Optimizer adaptive scaling share one complexity curve.
  */
 export function estimateAdaptiveSearchBudgetSeconds(
-  params: Omit<OptimizationBudgetInput, 'requestedSearchBudgetSeconds' | 'earlyStopPatience'>,
+  params: Omit<OptimizationBudgetInput, 'requestedSearchBudgetSeconds'>,
 ): number {
   const callerCap = Math.max(1, Math.min(Math.trunc(params.maxTimeSeconds), MAX_SEARCH_BUDGET_SECONDS));
   const safeOrderCount = Math.max(0, Math.trunc(params.orderCount));
@@ -85,7 +84,6 @@ export function resolveAutomaticOptimizationBudget(
   input: OptimizationBudgetInput,
 ): ResolvedOptimizationBudget {
   const callerCap = Math.max(1, Math.min(Math.trunc(input.maxTimeSeconds), MAX_SEARCH_BUDGET_SECONDS));
-  const earlyStopPatience = Math.max(0, Math.trunc(input.earlyStopPatience ?? 0));
   const adaptiveBudgetSeconds = estimateAdaptiveSearchBudgetSeconds(input);
   const requested = input.requestedSearchBudgetSeconds;
 
@@ -95,8 +93,7 @@ export function resolveAutomaticOptimizationBudget(
     return {
       adaptiveBudgetSeconds,
       searchTimeSeconds: undefined,
-      estimatedSolverSeconds:
-        earlyStopPatience > 0 ? callerCap : adaptiveBudgetSeconds,
+      estimatedSolverSeconds: adaptiveBudgetSeconds,
       canRetryOnRemainingBudget: adaptiveBudgetSeconds < callerCap,
     };
   }
@@ -119,8 +116,7 @@ export function resolveAutomaticOptimizationBudget(
   return {
     adaptiveBudgetSeconds,
     searchTimeSeconds,
-    estimatedSolverSeconds:
-      earlyStopPatience > 0 ? callerCap : searchTimeSeconds,
+    estimatedSolverSeconds: searchTimeSeconds,
     canRetryOnRemainingBudget: searchTimeSeconds < callerCap,
   };
 }

@@ -14,6 +14,13 @@ describe('authentication configuration and validation', () => {
       expect(() => authConfig(new ConfigService({ JWT_SECRET: 'x'.repeat(32), [key]: '0' }))).toThrow(key);
     }
   });
+  it('defaults TTL to 8h and honors JWT_EXPIRES_IN when AUTH_ACCESS_TTL_SECONDS is unset', () => {
+    expect(authConfig(new ConfigService({ JWT_SECRET: 'x'.repeat(32) })).ttl).toBe(28_800);
+    expect(authConfig(new ConfigService({ JWT_SECRET: 'x'.repeat(32), JWT_EXPIRES_IN: '7d' })).ttl).toBe(604_800);
+    expect(
+      authConfig(new ConfigService({ JWT_SECRET: 'x'.repeat(32), JWT_EXPIRES_IN: '7d', AUTH_ACCESS_TTL_SECONDS: '3600' })).ttl,
+    ).toBe(3_600);
+  });
   it('rejects bcrypt byte truncation and trims only the login name', async () => {
     const invalid = plainToInstance(LoginDto, { username: ' user ', password: 'ế'.repeat(25) });
     expect(invalid.username).toBe('user');

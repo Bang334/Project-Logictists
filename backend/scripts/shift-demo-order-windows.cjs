@@ -35,7 +35,7 @@ Tùy chọn:
 Ghi chú an toàn:
   - Từ chối chạy khi NODE_ENV=production.
   - Database từ xa cần ALLOW_TEST_DATA_MUTATION=true trong .env hoặc biến môi trường.
-  - Chỉ cập nhật đơn CONFIRMED, chưa có Allocation, chưa có DeliveryAppointment, và có windowStart/windowEnd hợp lệ.
+  - Chỉ cập nhật đơn CONFIRMED, chưa có Allocation, và có windowStart/windowEnd hợp lệ.
   - Dời theo bội số nguyên ngày (Asia/Ho_Chi_Minh) cho orderedAt và tất cả windowStart/windowEnd, giữ nguyên giờ trong ngày.
 `);
 }
@@ -108,7 +108,6 @@ function getSkipReason(order, includeUserDeclared) {
   if (order.items.some((item) => (item.allocations ?? []).length > 0)) {
     return 'đã có Allocation';
   }
-  if ((order.deliveryAppointments ?? []).length > 0) return 'đã có lịch hẹn giao';
 
   const packages = order.items.flatMap((item) => item.packages ?? []);
   if (packages.length === 0) return 'không có Package vật lý';
@@ -183,7 +182,6 @@ async function main() {
         orderedAt: true,
         status: true,
         branch: { select: { code: true } },
-        deliveryAppointments: { select: { id: true }, take: 1 },
         stops: {
           select: { id: true, type: true, windowStart: true, windowEnd: true },
         },

@@ -157,14 +157,6 @@ function allowedAtSlot(stop: ActiveStop, slot: ActiveStop, sites: Site[], vehicl
   });
 }
 
-function hasProtectedDelivery(tx: Prisma.TransactionClient, stops: ActiveStop[]) {
-  return tx.deliveryAppointment.findFirst({
-    where: { orderId: { in: stops.flatMap(stop => stop.tasks.flatMap(task => task.orderId ? [task.orderId] : [])) },
-      status: { in: ['PENDING', 'CONFIRMED', 'CHANGE_REQUESTED', 'SCHEDULED'] } },
-    select: { id: true },
-  });
-}
-
 async function readLocationRules(tx: Prisma.TransactionClient, branchId: string, stops: ActiveStop[]) {
   const explicit = stops.flatMap(stop => stop.tasks.flatMap(task => task.orderStop?.locationId ? [task.orderStop.locationId] : []));
   const [zones, sites] = await Promise.all([
@@ -260,7 +252,7 @@ export async function prepareActiveTripSuffixes(
         plan.validationStatus !== 'VALID' || !vehicleType || !isRecord(geometry) ||
         trip.assignments.length !== 1 || trip.assignments[0].startStopId || trip.assignments[0].endStopId) continue;
     const stops = getSuffix(trip, anchor);
-    if (!stops || await hasProtectedDelivery(db, stops)) continue;
+    if (!stops) continue;
     const originalDeliveries = findDeliverySteps(plan.steps, anchorStep, stops);
     const finalStep = originalDeliveries?.at(-1);
     if (!finalStep) continue;
@@ -426,8 +418,7 @@ export async function activateApprovedTripSuffix(
     trip.vehicle.vehicleTypeRecord.updatedAt.toISOString() === plan.vehicleTypeUpdatedAt &&
     suffix && originalDeliveries && finalStep && anchorStep && isRecord(geometry) && onboardIds.size === anchorStep.placements.length &&
     anchorStep.placements.every(p => onboardIds.has(p.packageId)) && locationRules?.fingerprint === plan.zonesFingerprint &&
-    validateStepStates(plan.steps, suffix, anchorStep, finalStep, locationRules.sites, trip.vehicle.vehicleTypeRecord) &&
-    !(await hasProtectedDelivery(tx, suffix));
+    validateStepStates(plan.steps, suffix, anchorStep, finalStep, locationRules.sites, trip.vehicle.vehicleTypeRecord);
   if (!valid) {
     await tx.executionEvent.create({ data: { tripId, tripStopId: anchorId, eventType: 'ACTIVE_SUFFIX_SKIPPED',
       commandId: `${approved.id}:skip`, actorUserId, occurredAt, payload: { approvalId: approved.id } } });

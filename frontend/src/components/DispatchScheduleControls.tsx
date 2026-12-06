@@ -26,7 +26,7 @@ export function DispatchScheduleControls({
   const transfer = view === 'transfer' ? transferSchedule : undefined;
   const plan = transfer?.plan ?? result;
   const label = transfer ? 'Demo có trung chuyển' : planLabel;
-  const handoffs = transfer?.handoffs;
+  const handoffs = transfer?.handoffs ?? plan.transfer_handoffs;
   return (
     <Space wrap>
       {transferSchedule && (

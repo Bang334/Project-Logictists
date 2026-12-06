@@ -82,7 +82,6 @@ function getDemoOrderSkipReason(order) {
   if (order.items.some((item) => (item.allocations ?? []).length > 0)) {
     return 'đã có phân công/Allocation';
   }
-  if (order.deliveryAppointments?.length > 0) return 'đã có lịch hẹn giao';
   if (packages.some((pkg) => pkg.status !== 'READY')) {
     return 'có Package chưa READY';
   }
@@ -209,7 +208,6 @@ async function refreshDemoSchedules(prisma, referenceNow, { dryRun = false } = {
     where: { status: 'CONFIRMED' },
     include: {
       stops: { orderBy: { sequence: 'asc' } },
-      deliveryAppointments: { select: { id: true }, take: 1 },
       items: {
         include: {
           allocations: { select: { id: true } },
@@ -261,7 +259,6 @@ async function refreshDemoSchedules(prisma, referenceNow, { dryRun = false } = {
               status: 'CONFIRMED',
               version: plan.expectedVersion,
               orderedAt: plan.originalOrderedAt,
-              deliveryAppointments: { none: {} },
               items: {
                 none: {
                   OR: [

@@ -41,6 +41,7 @@ interface DemoScenarioControlCardProps {
   onToggleCustomUpload: (isCustom: boolean) => void;
   customFileName?: string;
   onCustomJsonLoaded: (json: any, fileName: string) => void;
+  embeddedInHeader?: boolean;
 }
 
 export const DemoScenarioControlCard: React.FC<DemoScenarioControlCardProps> = ({
@@ -57,6 +58,7 @@ export const DemoScenarioControlCard: React.FC<DemoScenarioControlCardProps> = (
   onToggleCustomUpload,
   customFileName,
   onCustomJsonLoaded,
+  embeddedInHeader = false,
 }) => {
   const selectedCase = useMemo(
     () => cases.find((c) => c.id === selectedCaseId) || cases[0],
@@ -156,62 +158,64 @@ export const DemoScenarioControlCard: React.FC<DemoScenarioControlCardProps> = (
       }}
       styles={{ body: { padding: '20px 24px' } }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <Space size={10} align="center">
-          <div
-            style={{
-              width: 38,
-              height: 38,
-              borderRadius: 10,
-              background: 'linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#ffffff',
-              fontSize: 18,
-              boxShadow: '0 2px 8px rgba(124, 58, 237, 0.25)',
-            }}
-          >
-            <ExperimentOutlined />
-          </div>
-          <div>
-            <div style={{ fontSize: 16, fontWeight: 700, color: '#4c1d95', display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span>Thử Nghiệm Demo Kịch Bản Mẫu (Algorithm Benchmarks)</span>
-              <Tag color="purple" style={{ borderRadius: 6, fontWeight: 600 }}>
-                Production Hybrid ALNS
-              </Tag>
+      {!embeddedInHeader && (
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+          <Space size={10} align="center">
+            <div
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: 10,
+                background: 'linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#ffffff',
+                fontSize: 18,
+                boxShadow: '0 2px 8px rgba(124, 58, 237, 0.25)',
+              }}
+            >
+              <ExperimentOutlined />
             </div>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              Chạy thuật toán tối ưu với dữ liệu ngoài theo đúng Cấu hình chung của hệ thống.
-            </Text>
-          </div>
-        </Space>
+            <div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: '#4c1d95', display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span>Thử Nghiệm Demo Kịch Bản Mẫu (Algorithm Benchmarks)</span>
+                <Tag color="purple" style={{ borderRadius: 6, fontWeight: 600 }}>
+                  Production Hybrid ALNS
+                </Tag>
+              </div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                Chạy thuật toán tối ưu với dữ liệu ngoài theo đúng Cấu hình chung của hệ thống.
+              </Text>
+            </div>
+          </Space>
 
-        <Space>
-          <Button
-            size="middle"
-            icon={<UploadOutlined />}
-            onClick={() => onToggleCustomUpload(!isCustomUpload)}
-            style={{
-              borderColor: isCustomUpload ? '#7c3aed' : '#cbd5e1',
-              color: isCustomUpload ? '#7c3aed' : '#475569',
-              fontWeight: 600,
-            }}
-          >
-            {isCustomUpload ? 'Dùng kịch bản chuẩn có sẵn' : 'Tải lên JSON riêng'}
-          </Button>
-          {hasResult && (
-            <Button size="middle" danger icon={<DeleteOutlined />} onClick={onClearDemo} disabled={running}>
-              Xóa kết quả Demo
+          <Space>
+            <Button
+              size="middle"
+              icon={<UploadOutlined />}
+              onClick={() => onToggleCustomUpload(!isCustomUpload)}
+              style={{
+                borderColor: isCustomUpload ? '#7c3aed' : '#cbd5e1',
+                color: isCustomUpload ? '#7c3aed' : '#475569',
+                fontWeight: 600,
+              }}
+            >
+              {isCustomUpload ? 'Dùng kịch bản chuẩn có sẵn' : 'Tải lên JSON riêng'}
             </Button>
-          )}
-        </Space>
-      </div>
+            {hasResult && (
+              <Button size="middle" danger icon={<DeleteOutlined />} onClick={onClearDemo} disabled={running}>
+                Xóa kết quả Demo
+              </Button>
+            )}
+          </Space>
+        </div>
+      )}
 
       {isCustomUpload ? (
-        <div style={{ padding: '16px', background: '#ffffff', borderRadius: 10, border: '1px dashed #7c3aed', marginBottom: 16 }}>
+        <div style={{ padding: '16px', background: '#ffffff', borderRadius: 10, border: '1px dashed #7c3aed', marginBottom: transferComparison || hasResult ? 16 : 0 }}>
           <Row gutter={[16, 12]} align="middle">
-            <Col xs={24} md={16}>
+            <Col xs={24} md={embeddedInHeader ? 24 : 16}>
               <Space direction="vertical" style={{ width: '100%' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                   <Text strong style={{ color: '#5b21b6' }}>
@@ -231,10 +235,10 @@ export const DemoScenarioControlCard: React.FC<DemoScenarioControlCardProps> = (
                 )}
               </Space>
             </Col>
-            {renderRunButton}
+            {!embeddedInHeader && renderRunButton}
           </Row>
         </div>
-      ) : (
+      ) : !embeddedInHeader ? (
         <Row gutter={[16, 16]} align="middle" style={{ marginBottom: 16 }}>
           <Col xs={24} md={16}>
             <Text type="secondary" style={{ display: 'block', marginBottom: 4, fontWeight: 600, fontSize: 12 }}>
@@ -254,7 +258,7 @@ export const DemoScenarioControlCard: React.FC<DemoScenarioControlCardProps> = (
           </Col>
           {renderRunButton}
         </Row>
-      )}
+      ) : null}
 
       {transferComparison && (
         <Alert
@@ -319,12 +323,22 @@ export const DemoScenarioControlCard: React.FC<DemoScenarioControlCardProps> = (
               <InboxOutlined style={{ color: '#7c3aed' }} />
               <span style={{ fontSize: 12, color: '#475569' }}>Tổng tải:</span>
               <strong style={{ color: '#5b21b6' }}>{selectedCase.total_weight_kg.toLocaleString('vi-VN')} kg</strong>
+              {selectedCase.fleet_payload_kg ? (
+                <span style={{ fontSize: 11, color: '#6d28d9', fontWeight: 600 }}>
+                  ({((selectedCase.total_weight_kg / selectedCase.fleet_payload_kg) * 100).toFixed(1)}%)
+                </span>
+              ) : null}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <InboxOutlined style={{ color: '#0891b2' }} />
               <span style={{ fontSize: 12, color: '#475569' }}>Thể tích:</span>
               <strong style={{ color: '#0e7490' }}>{selectedCase.total_volume_cbm.toLocaleString('vi-VN')} m³</strong>
+              {selectedCase.fleet_volume_cbm ? (
+                <span style={{ fontSize: 11, color: '#0e7490', fontWeight: 600 }}>
+                  ({((selectedCase.total_volume_cbm / selectedCase.fleet_volume_cbm) * 100).toFixed(1)}%)
+                </span>
+              ) : null}
             </div>
           </Space>
         </div>

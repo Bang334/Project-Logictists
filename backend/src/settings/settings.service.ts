@@ -26,6 +26,7 @@ import {
   buildCompanySeedCreateData,
   computeSettingsDiff,
   extractCompanySettingValues,
+  extractFixedLatePenaltyVnd,
   isPrismaUniqueViolation,
   toResolvedStackingPolicy,
 } from './settings.helpers';
@@ -35,6 +36,7 @@ import {
   EffectiveSettings,
   OptimizationSettings,
   ResolvedStackingPolicy,
+  resolveLatePenaltyModeFromVnd,
   ScopedSettingsResponse,
   StackingSettings,
 } from './settings.types';
@@ -46,7 +48,6 @@ const SETTING_AUDIT_ENTITY = 'SYSTEM_SETTING';
 export interface BranchCostSyncInput {
   fuelPricePerLiter: unknown;
   monthlyWorkingMinutes: number;
-  cargoHoldingCostVndPerTonHour: unknown;
   workStartTime: string;
   workEndTime: string;
   deliveryGraceDays: number;
@@ -203,22 +204,21 @@ export class SettingsService {
             defaultSearchBudgetSeconds: nextOptimization.defaultSearchBudgetSeconds,
             maxOptimizationTimeSeconds: nextOptimization.maxTimeSeconds,
             hybridSeedCount: nextOptimization.hybridSeedCount,
-            earlyStopPatience: nextOptimization.earlyStopPatience,
+            earlyStopPatience: null,
             dispatchPreparationMinutes: nextOptimization.dispatchPreparationMinutes,
-            unassignedOrderPenaltyVnd: BigInt(Math.round(nextOptimization.unassignedOrderPenaltyVnd)),
-            maxRoutesPerDay: nextOptimization.maxRoutesPerDay,
+            unassignedOrderPenaltyVnd: null,
+            maxRoutesPerDay: null,
             enforceWeightBalance: nextOptimization.enforceWeightBalance,
-            weightBalancePenaltyVndPerPercent: nextOptimization.weightBalancePenaltyVndPerPercent,
+            weightBalancePenaltyVndPerPercent: 0,
             maxLateralImbalancePercent: nextOptimization.maxLateralImbalancePercent,
             maxLongitudinalImbalancePercent: nextOptimization.maxLongitudinalImbalancePercent,
-            demoAllowOverride: nextOptimization.demoAllowOverride,
+            demoAllowOverride: true,
             fuelPricePerLiter: nextCostPenalty.fuelPricePerLiter,
             monthlyWorkingMinutes: nextCostPenalty.monthlyWorkingMinutes,
-            cargoHoldingCostVndPerTonHour: nextCostPenalty.cargoHoldingCostVndPerTonHour,
             workStartTime: nextCostPenalty.workStartTime,
             workEndTime: nextCostPenalty.workEndTime,
             deliveryGraceDays: nextCostPenalty.deliveryGraceDays,
-            lateDeliveryPenaltyMode: nextCostPenalty.lateDeliveryPenaltyMode,
+            lateDeliveryPenaltyMode: resolveLatePenaltyModeFromVnd(nextCostPenalty.lateDeliveryPenaltyValue),
             lateDeliveryPenaltyValue: nextCostPenalty.lateDeliveryPenaltyValue,
             updatedById: user.id,
           },
@@ -363,34 +363,29 @@ export class SettingsService {
           maxOptimizationTimeSeconds: nextOverrideOptimization
             ? nextOptimization.maxTimeSeconds
             : null,
-          unassignedOrderPenaltyVnd: nextOverrideOptimization
-            ? BigInt(Math.round(nextOptimization.unassignedOrderPenaltyVnd))
-            : null,
-          maxRoutesPerDay: nextOverrideOptimization ? nextOptimization.maxRoutesPerDay : null,
+          unassignedOrderPenaltyVnd: null,
+          maxRoutesPerDay: null,
           enforceWeightBalance: nextOverrideOptimization ? nextOptimization.enforceWeightBalance : null,
-          weightBalancePenaltyVndPerPercent: nextOverrideOptimization ? nextOptimization.weightBalancePenaltyVndPerPercent : null,
+          weightBalancePenaltyVndPerPercent: null,
           maxLateralImbalancePercent: nextOverrideOptimization ? nextOptimization.maxLateralImbalancePercent : null,
           maxLongitudinalImbalancePercent: nextOverrideOptimization ? nextOptimization.maxLongitudinalImbalancePercent : null,
           hybridSeedCount: nextOverrideOptimization ? nextOptimization.hybridSeedCount : null,
-          earlyStopPatience: nextOverrideOptimization ? nextOptimization.earlyStopPatience : null,
+          earlyStopPatience: null,
           dispatchPreparationMinutes: nextOverrideOptimization
             ? nextOptimization.dispatchPreparationMinutes
             : null,
-          demoAllowOverride: nextOverrideOptimization ? nextOptimization.demoAllowOverride : null,
+          demoAllowOverride: null,
 
           overrideCostPenalty: nextOverrideCostPenalty,
           fuelPricePerLiter: nextOverrideCostPenalty ? nextCostPenalty.fuelPricePerLiter : null,
           monthlyWorkingMinutes: nextOverrideCostPenalty
             ? nextCostPenalty.monthlyWorkingMinutes
             : null,
-          cargoHoldingCostVndPerTonHour: nextOverrideCostPenalty
-            ? nextCostPenalty.cargoHoldingCostVndPerTonHour
-            : null,
           workStartTime: nextOverrideCostPenalty ? nextCostPenalty.workStartTime : null,
           workEndTime: nextOverrideCostPenalty ? nextCostPenalty.workEndTime : null,
           deliveryGraceDays: nextOverrideCostPenalty ? nextCostPenalty.deliveryGraceDays : null,
           lateDeliveryPenaltyMode: nextOverrideCostPenalty
-            ? nextCostPenalty.lateDeliveryPenaltyMode
+            ? resolveLatePenaltyModeFromVnd(nextCostPenalty.lateDeliveryPenaltyValue)
             : null,
           lateDeliveryPenaltyValue: nextOverrideCostPenalty
             ? nextCostPenalty.lateDeliveryPenaltyValue
@@ -432,11 +427,10 @@ export class SettingsService {
           data: {
             fuelPricePerLiter: syncedCost.fuelPricePerLiter,
             monthlyWorkingMinutes: syncedCost.monthlyWorkingMinutes,
-            cargoHoldingCostVndPerTonHour: syncedCost.cargoHoldingCostVndPerTonHour,
             workStartTime: syncedCost.workStartTime,
             workEndTime: syncedCost.workEndTime,
             deliveryGraceDays: syncedCost.deliveryGraceDays,
-            lateDeliveryPenaltyMode: syncedCost.lateDeliveryPenaltyMode,
+            lateDeliveryPenaltyMode: resolveLatePenaltyModeFromVnd(syncedCost.lateDeliveryPenaltyValue),
             lateDeliveryPenaltyValue: syncedCost.lateDeliveryPenaltyValue,
           },
         });
@@ -567,7 +561,6 @@ export class SettingsService {
               overrideCostPenalty: false,
               fuelPricePerLiter: null,
               monthlyWorkingMinutes: null,
-              cargoHoldingCostVndPerTonHour: null,
               workStartTime: null,
               workEndTime: null,
               deliveryGraceDays: null,
@@ -594,11 +587,10 @@ export class SettingsService {
           data: {
             fuelPricePerLiter: companyValues.costPenalty.fuelPricePerLiter,
             monthlyWorkingMinutes: companyValues.costPenalty.monthlyWorkingMinutes,
-            cargoHoldingCostVndPerTonHour: companyValues.costPenalty.cargoHoldingCostVndPerTonHour,
             workStartTime: companyValues.costPenalty.workStartTime,
             workEndTime: companyValues.costPenalty.workEndTime,
             deliveryGraceDays: companyValues.costPenalty.deliveryGraceDays,
-            lateDeliveryPenaltyMode: companyValues.costPenalty.lateDeliveryPenaltyMode,
+            lateDeliveryPenaltyMode: resolveLatePenaltyModeFromVnd(companyValues.costPenalty.lateDeliveryPenaltyValue),
             lateDeliveryPenaltyValue: companyValues.costPenalty.lateDeliveryPenaltyValue,
           },
         });
@@ -665,8 +657,12 @@ export class SettingsService {
     ]);
 
     const fuelPricePerLiter = Number(branchData.fuelPricePerLiter);
-    const cargoHoldingCostVndPerTonHour = Number(branchData.cargoHoldingCostVndPerTonHour);
-    const lateDeliveryPenaltyValue = Number(branchData.lateDeliveryPenaltyValue);
+    const lateDeliveryPenaltyValue = extractFixedLatePenaltyVnd(
+      branchData.lateDeliveryPenaltyMode,
+      branchData.lateDeliveryPenaltyValue,
+      0,
+    );
+    const lateDeliveryPenaltyMode = resolveLatePenaltyModeFromVnd(lateDeliveryPenaltyValue);
     const currentVersion = existingBranchRow?.version ?? 0;
 
     let savedRow: SystemSetting;
@@ -679,11 +675,10 @@ export class SettingsService {
           overrideCostPenalty: true,
           fuelPricePerLiter,
           monthlyWorkingMinutes: branchData.monthlyWorkingMinutes,
-          cargoHoldingCostVndPerTonHour,
           workStartTime: branchData.workStartTime,
           workEndTime: branchData.workEndTime,
           deliveryGraceDays: branchData.deliveryGraceDays,
-          lateDeliveryPenaltyMode: branchData.lateDeliveryPenaltyMode,
+          lateDeliveryPenaltyMode,
           lateDeliveryPenaltyValue,
           updatedById: actor.id,
         },
@@ -696,11 +691,10 @@ export class SettingsService {
           overrideCostPenalty: true,
           fuelPricePerLiter,
           monthlyWorkingMinutes: branchData.monthlyWorkingMinutes,
-          cargoHoldingCostVndPerTonHour,
           workStartTime: branchData.workStartTime,
           workEndTime: branchData.workEndTime,
           deliveryGraceDays: branchData.deliveryGraceDays,
-          lateDeliveryPenaltyMode: branchData.lateDeliveryPenaltyMode,
+          lateDeliveryPenaltyMode,
           lateDeliveryPenaltyValue,
           updatedById: actor.id,
         },
@@ -827,11 +821,10 @@ export class SettingsService {
       data: {
         fuelPricePerLiter: cost.fuelPricePerLiter,
         monthlyWorkingMinutes: cost.monthlyWorkingMinutes,
-        cargoHoldingCostVndPerTonHour: cost.cargoHoldingCostVndPerTonHour,
         workStartTime: cost.workStartTime,
         workEndTime: cost.workEndTime,
         deliveryGraceDays: cost.deliveryGraceDays,
-        lateDeliveryPenaltyMode: cost.lateDeliveryPenaltyMode,
+        lateDeliveryPenaltyMode: resolveLatePenaltyModeFromVnd(cost.lateDeliveryPenaltyValue),
         lateDeliveryPenaltyValue: cost.lateDeliveryPenaltyValue,
       },
     });

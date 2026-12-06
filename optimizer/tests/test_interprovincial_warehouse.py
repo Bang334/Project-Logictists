@@ -133,7 +133,6 @@ def _base_policy(rest_policy: DrivingRestPolicy | None = None) -> CostPolicy:
     return CostPolicy(
         fuel_price_per_liter_vnd=22_000,
         monthly_working_minutes=10_560,
-        cargo_holding_cost_vnd_per_ton_hour=10_000,
         unassigned_order_penalty_vnd=50_000_000,
         driving_rest_policy=rest_policy,
     )
@@ -638,8 +637,13 @@ def test_driver_home_province_and_warehouse_scoping() -> None:
 
 
 def test_interprovincial_demo_catalog_and_execution() -> None:
-    # Existing /demo/cases lists the main demo catalog without mixing interprovincial cases
-    assert [c.id for c in list_demo_cases()] == ["demo_3d_danang_complex", "transfer_workshop_60"]
+    # /demo/cases lists the 4 curated operational demo scenarios
+    assert [c.id for c in list_demo_cases()] == [
+        "demo_3d_danang_complex",
+        "demo_fleet_reuse_and_split",
+        "demo_interprovincial_north_central",
+        "transfer_workshop_60",
+    ]
 
     inter_cases = list_interprovincial_demo_cases()
     assert [c.id for c in inter_cases] == [
@@ -1644,7 +1648,6 @@ def test_mixed_day_and_overnight_drivers_assign_long_haul_only_to_overnight() ->
             delivery_grace_days=3,
             fuel_price_per_liter_vnd=24_000,
             monthly_working_minutes=10_560,
-            cargo_holding_cost_vnd_per_ton_hour=0,
             unassigned_order_penalty_vnd=10_000_000,
             late_delivery_penalty_mode="NONE",
             late_delivery_penalty_value=0,

@@ -113,8 +113,13 @@ describe('SettingsService & TMS DB Policy Integration', () => {
     jest.resetAllMocks();
   });
 
-  it('merges COMPANY defaults and BRANCH overrides, preserving explicit maxRoutesPerDay=null', async () => {
-    const companyRow = makeCompanyRow({ version: 3, maxRoutesPerDay: 5, hybridSeedCount: 2 });
+  it('merges COMPANY defaults and BRANCH overrides cleanly', async () => {
+    const companyRow = makeCompanyRow({
+      version: 3,
+      hybridSeedCount: 2,
+      lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.PERCENT_ORDER_VALUE_PER_DAY,
+      lateDeliveryPenaltyValue: 1.5,
+    });
     const branchRow = {
       ...makeCompanyRow(),
       id: 'setting-b1',
@@ -162,12 +167,10 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       liftClearanceMm: 65,
       maxTopLoadPercent: 45,
     });
-    // Must stay null (unlimited) instead of inheriting 5 from company
-    expect(effective.optimization.maxRoutesPerDay).toBeNull();
     expect(effective.optimization.hybridSeedCount).toBe(3);
     expect(effective.optimization.dispatchPreparationMinutes).toBe(20);
-    expect(effective.optimization.demoAllowOverride).toBe(false);
     expect(effective.costPenalty.fuelPricePerLiter).toBe(23_500);
+    expect(effective.costPenalty.lateDeliveryPenaltyValue).toBe(0);
   });
 
   it('enforces RBAC: dispatcher can read company and own branch, blocked on other branch or writes', async () => {
@@ -303,19 +306,6 @@ describe('SettingsService & TMS DB Policy Integration', () => {
         admin,
       ),
     ).rejects.toThrow(BadRequestException);
-
-    await expect(
-      service.updateCompanySettings(
-        {
-          expectedVersion: 1,
-          costPenalty: {
-            lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.PERCENT_ORDER_VALUE_PER_DAY,
-            lateDeliveryPenaltyValue: 105,
-          },
-        },
-        admin,
-      ),
-    ).rejects.toThrow(BadRequestException);
   });
 
   it('syncs non-overridden branches when COMPANY cost updates and writes AuditLog', async () => {
@@ -323,7 +313,8 @@ describe('SettingsService & TMS DB Policy Integration', () => {
     const afterCompany = makeCompanyRow({
       version: 2,
       fuelPricePerLiter: 25_000,
-      cargoHoldingCostVndPerTonHour: 12_000,
+      lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY,
+      lateDeliveryPenaltyValue: 120_000,
     });
 
     const tx = {
@@ -348,7 +339,7 @@ describe('SettingsService & TMS DB Policy Integration', () => {
     const res = await service.updateCompanySettings(
       {
         expectedVersion: 1,
-        costPenalty: { fuelPricePerLiter: 25_000, cargoHoldingCostVndPerTonHour: 12_000 },
+        costPenalty: { fuelPricePerLiter: 25_000, lateDeliveryPenaltyValue: 120_000 },
       },
       admin,
     );
@@ -359,7 +350,8 @@ describe('SettingsService & TMS DB Policy Integration', () => {
         where: { id: { notIn: ['branch-overridden'] } },
         data: expect.objectContaining({
           fuelPricePerLiter: 25_000,
-          cargoHoldingCostVndPerTonHour: 12_000,
+          lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY,
+          lateDeliveryPenaltyValue: 120_000,
         }),
       }),
     );
@@ -502,9 +494,6 @@ describe('SettingsService & TMS DB Policy Integration', () => {
           findUnique: jest.fn().mockResolvedValue(branch),
           findFirst: jest.fn().mockResolvedValue(branch),
         },
-        deliveryCapacityHold: { findMany: jest.fn().mockResolvedValue([]) },
-        deliveryPlanningBatch: { findUnique: jest.fn() },
-        deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]) },
         resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
         vehicle: {
           findMany: jest.fn().mockResolvedValue([
@@ -668,13 +657,18 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       expect(sentPayload.max_time_seconds).toBe(90);
       expect(sentPayload.search_time_seconds).toBeUndefined();
       expect(sentPayload.policy).toMatchObject({
-        max_routes_per_day: 4,
+        cargo_detour_fixed_vnd_per_km: 500,
+        cargo_detour_value_rate_per_km: 0.00001,
         enforce_weight_balance: true,
-        weight_balance_penalty_vnd_per_percent: 500,
+        weight_balance_penalty_vnd_per_percent: 0,
         max_lateral_imbalance_percent: 12,
         max_longitudinal_imbalance_percent: 20,
-        unassigned_order_penalty_vnd: 1_500_000_000,
+        unassigned_order_penalty_vnd: 1_000_000_000,
+        late_delivery_penalty_mode: 'NONE',
+        late_delivery_penalty_value: 0,
       });
+      expect(sentPayload.policy.cargo_holding_cost_vnd_per_ton_hour).toBeUndefined();
+      expect(sentPayload.policy.max_routes_per_day).toBeUndefined();
       expect(prisma.optimizationJob.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 'job-1' },
@@ -690,13 +684,14 @@ describe('SettingsService & TMS DB Policy Integration', () => {
     }
   });
 
-  it('TripsService.runDemoOptimization blocks client override when demoAllowOverride=false', async () => {
+  it('TripsService.runDemoOptimization forwards detour cargo holding and fixed VND/day late penalty', async () => {
     const dbCompany = makeCompanyRow({
       stackingEnabled: true,
       stackingOwnerMode: StackingOwnerMode.SAME_CUSTOMER,
       defaultSearchBudgetSeconds: 12,
       maxOptimizationTimeSeconds: 45,
-      demoAllowOverride: false,
+      lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY,
+      lateDeliveryPenaltyValue: 80_000,
     });
     const prisma = {
       systemSetting: {
@@ -744,14 +739,22 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       caseId: 'demo-stacking',
       demoStackingEnabled: false,
       demoStackingOwnerMode: 'ANY_CUSTOMER',
-      timeBudgetSeconds: 99,
+      timeBudgetSeconds: 20,
     });
 
     const [, demoPayload] = mockAxiosPost.mock.calls[0];
-    expect(demoPayload.demo_stacking_enabled).toBe(true);
-    expect(demoPayload.demo_stacking_owner_mode).toBe('SAME_CUSTOMER');
+    expect(demoPayload.demo_stacking_enabled).toBe(false);
+    expect(demoPayload.demo_stacking_owner_mode).toBe('ANY_CUSTOMER');
     expect(demoPayload.max_time_seconds).toBe(45);
-    expect(demoPayload.time_budget_seconds).toBe(28);
+    expect(demoPayload.time_budget_seconds).toBe(20);
+    expect(demoPayload.policy_overrides).toMatchObject({
+      cargo_detour_fixed_vnd_per_km: 500,
+      cargo_detour_value_rate_per_km: 0.00001,
+      unassigned_order_penalty_vnd: 1_000_000_000,
+      late_delivery_penalty_mode: 'FIXED_PER_DAY',
+      late_delivery_penalty_value: 80_000,
+    });
+    expect(demoPayload.policy_overrides.cargo_holding_cost_vnd_per_ton_hour).toBeUndefined();
   });
 
   it('BranchesService.update syncs late penalty edits into system_settings within transaction', async () => {
@@ -787,10 +790,20 @@ describe('SettingsService & TMS DB Policy Integration', () => {
 
     await branchesService.update(
       'branch-1',
-      { deliveryGraceDays: 5, lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY },
+      { deliveryGraceDays: 5, lateDeliveryPenaltyValue: 150_000 },
       admin,
     );
 
+    expect(tx.branch.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'branch-1' },
+        data: expect.objectContaining({
+          deliveryGraceDays: 5,
+          lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY,
+          lateDeliveryPenaltyValue: 150_000,
+        }),
+      }),
+    );
     expect(syncBranchCostOverrideFromBranchUpdate).toHaveBeenCalledWith(
       tx,
       'branch-1',
@@ -814,8 +827,6 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       branch: {
         findUnique: jest.fn().mockResolvedValue({ id: 'branch-1', code: 'HCM', name: 'TP.HCM' }),
       },
-      deliveryAppointment: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
-      deliveryCapacityHold: { findFirst: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn(),
       $executeRaw: jest.fn(),
       trip: {

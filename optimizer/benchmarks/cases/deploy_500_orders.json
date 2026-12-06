@@ -72349,7 +72349,6 @@
     "unassigned_order_penalty_vnd": 1000000000,
     "max_lateral_imbalance_percent": null,
     "max_longitudinal_imbalance_percent": null,
-    "cargo_holding_cost_vnd_per_ton_hour": 0,
     "weight_balance_penalty_vnd_per_percent": 0
   },
   "drivers": [

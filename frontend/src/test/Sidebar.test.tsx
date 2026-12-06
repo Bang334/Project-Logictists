@@ -63,6 +63,8 @@ describe('Sidebar collapsible navigation', () => {
     const sider = container.querySelector('.tms-sidebar');
     expect(sider).not.toHaveClass('ant-layout-sider-collapsed');
     expect(screen.getByText('Danh mục chức năng')).toBeInTheDocument();
+    expect(screen.getByText('Điều Phối Tự Động')).toBeInTheDocument();
+    expect(screen.getByText('Demo lịch tài xế')).toBeInTheDocument();
     expect(screen.getByText('Hệ thống trực tuyến')).toBeInTheDocument();
 
     const collapseBtn = screen.getByRole('button', { name: 'Thu gọn thanh điều hướng' });

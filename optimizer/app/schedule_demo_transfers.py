@@ -14,13 +14,16 @@ from .interprovincial import (
     resolve_rest_policy_limits,
 )
 from .models import (
+    FleetOptimizationBatchResponse,
     FleetOptimizationRequest,
     FleetOptimizationResponse,
     LocationPoint,
     OptimizedRoute,
     OrderPair,
+    PackageAccessPath,
     PlacedItem,
-    StrictContractModel,
+    TransferHandoffRecord,
+    WarehouseOperatingWindow,
 )
 from .multi_start import check_cross_day_resource_conflicts, is_fully_served
 from .planning_objective import apply_planning_objective, plan_objective_first_key
@@ -37,26 +40,7 @@ TRANSFER_MAX_DWELL_SEC = 86_400
 TRANSFER_FEE_PER_ORDER_VND = 50_000
 _TRANSFER_SUFFIXES = ('::transfer:in', '::transfer:out')
 
-
-class DemoTransferHandoff(StrictContractModel):
-    order_id: str
-    package_count: int = Field(ge=1)
-    package_ids: tuple[str, ...] = ()
-    warehouse_id: str
-    warehouse_name: str
-    warehouse_latitude: float
-    warehouse_longitude: float
-    inbound_route_id: str
-    outbound_route_id: str
-    inbound_driver_id: str
-    outbound_driver_id: str
-    inbound_vehicle_plate: str | None = None
-    outbound_vehicle_plate: str | None = None
-    received_sec: int = Field(ge=0)
-    ready_sec: int = Field(ge=0)
-    outbound_pickup_sec: int = Field(ge=0)
-    delivered_sec: int = Field(ge=0)
-    fee_vnd: int = Field(default=0, ge=0)
+DemoTransferHandoff = TransferHandoffRecord
 
 
 def strip_transfer_item_suffix(item_id: str) -> str:
@@ -85,29 +69,39 @@ def normalize_transfer_placed_items(placed_items: list[PlacedItem], order_id_fal
 
 def build_demo_trial_warehouses(request: FleetOptimizationRequest) -> list[TrialWarehouse]:
     """Extract eligible transfer hubs from real warehouse locations in the request."""
-    hub_locations: dict[str, LocationPoint] = {}
-    fallback_locations: dict[str, LocationPoint] = {}
+    hub_locations: dict[str, TrialWarehouse] = {}
+    fallback_locations: dict[str, TrialWarehouse] = {}
 
     def consider(loc: LocationPoint | None) -> None:
-        if loc is None or not loc.operating_windows:
+        if loc is None:
+            return
+        prof = getattr(loc, 'transfer_receiving_profile', None)
+        if prof is not None:
+            windows = list(loc.operating_windows) or [
+                WarehouseOperatingWindow(start_sec=prof.opens_at_sec, end_sec=prof.closes_at_sec)
+            ]
+            proc_sec = int(prof.handling_seconds)
+            if not any(w.end_sec - w.start_sec >= proc_sec for w in windows):
+                return
+            loc_eff = loc if loc.operating_windows else loc.model_copy(update={'operating_windows': windows})
+            wh = TrialWarehouse(
+                location=loc_eff,
+                unload_seconds=TRANSFER_UNLOAD_SEC,
+                load_seconds=TRANSFER_LOAD_SEC,
+                processing_seconds=proc_sec,
+                max_dwell_seconds=TRANSFER_MAX_DWELL_SEC,
+                fee_per_order_vnd=int(prof.fee_vnd_per_handoff),
+                curfews=(),
+            )
+            hub_locations.setdefault(location_identity(loc_eff), wh)
+            return
+
+        if not loc.operating_windows:
             return
         if not any(w.end_sec - w.start_sec >= TRANSFER_PROCESSING_SEC for w in loc.operating_windows):
             return
         key = location_identity(loc)
-        if loc.warehouse_role in ('HUB', 'TRANSIT'):
-            hub_locations.setdefault(key, loc)
-        else:
-            fallback_locations.setdefault(key, loc)
-
-    for vehicle in request.vehicles:
-        consider(vehicle.depot)
-    for order in request.orders:
-        consider(order.pickup_location)
-        consider(order.delivery_location)
-
-    chosen = hub_locations if hub_locations else fallback_locations
-    return [
-        TrialWarehouse(
+        wh = TrialWarehouse(
             location=loc,
             unload_seconds=TRANSFER_UNLOAD_SEC,
             load_seconds=TRANSFER_LOAD_SEC,
@@ -116,8 +110,21 @@ def build_demo_trial_warehouses(request: FleetOptimizationRequest) -> list[Trial
             fee_per_order_vnd=TRANSFER_FEE_PER_ORDER_VND,
             curfews=(),
         )
-        for loc in chosen.values()
-    ]
+        if loc.warehouse_role in ('HUB', 'TRANSIT'):
+            hub_locations.setdefault(key, wh)
+        else:
+            fallback_locations.setdefault(key, wh)
+
+    for vehicle in request.vehicles:
+        consider(vehicle.depot)
+        if vehicle.end_depot is not None:
+            consider(vehicle.end_depot)
+    for order in request.orders:
+        consider(order.pickup_location)
+        consider(order.delivery_location)
+
+    chosen = hub_locations if hub_locations else fallback_locations
+    return list(chosen.values())
 
 
 _SECONDS_PER_DAY = 86_400
@@ -303,6 +310,8 @@ def _describe_handoff(
         outbound_driver_id=outbound_route.driver_id,
         inbound_vehicle_plate=inbound_route.plate_number or None,
         outbound_vehicle_plate=outbound_route.plate_number or None,
+        inbound_allocation_id=event.inbound_allocation_id,
+        outbound_allocation_id=event.outbound_allocation_id,
         received_sec=event.received_sec,
         ready_sec=event.ready_sec,
         outbound_pickup_sec=event.outbound_pickup_sec,
@@ -538,3 +547,238 @@ def refine_plan_with_transfers(
     if plan_objective_first_key(updated_plan) >= plan_objective_first_key(baseline_projection):
         return plan, ()
     return updated_plan, tuple(described)
+
+
+def normalize_production_transfer_plan(
+    plan: FleetOptimizationResponse,
+    handoffs: tuple[DemoTransferHandoff, ...],
+    warehouses_by_id: dict[str, TrialWarehouse],
+) -> FleetOptimizationResponse:
+    """Normalize transfer suffixes into physical package IDs and attach hub metadata for persistence."""
+    if not handoffs:
+        return plan
+
+    inbound_hub_by_alloc: dict[str, str] = {}
+    outbound_hub_by_alloc: dict[str, str] = {}
+    normalized_handoffs: list[DemoTransferHandoff] = []
+
+    for h in handoffs:
+        wh = warehouses_by_id.get(h.warehouse_id)
+        real_hub_id = (
+            (wh.location.warehouse_location_id or wh.location.id)
+            if wh is not None
+            else h.warehouse_id
+        )
+        inbound_alloc = h.inbound_allocation_id or f'{h.order_id}::transfer:in'
+        outbound_alloc = h.outbound_allocation_id or f'{h.order_id}::transfer:out'
+        inbound_hub_by_alloc[inbound_alloc] = real_hub_id
+        outbound_hub_by_alloc[outbound_alloc] = real_hub_id
+        normalized_handoffs.append(
+            h.model_copy(
+                update={
+                    'warehouse_id': real_hub_id,
+                    'inbound_allocation_id': inbound_alloc,
+                    'outbound_allocation_id': outbound_alloc,
+                    'package_ids': tuple(strip_transfer_item_suffix(pid) for pid in h.package_ids),
+                }
+            )
+        )
+
+    normalized_routes: list[OptimizedRoute] = []
+    for route in plan.routes:
+        seen_stop_ids: set[str] = set()
+        new_stops = []
+        stop_id_by_idx: list[str] = []
+        route_has_transfer = False
+
+        for stop in route.stops:
+            alloc = stop.allocation_id or stop.order_id or ''
+            clean_loaded = [strip_transfer_item_suffix(pid) for pid in stop.items_loaded]
+            clean_unloaded = [strip_transfer_item_suffix(pid) for pid in stop.items_unloaded]
+            is_hub_drop = alloc in inbound_hub_by_alloc and stop.stop_type == 'DELIVERY'
+            is_hub_load = alloc in outbound_hub_by_alloc and stop.stop_type == 'PICKUP'
+            is_transfer_leg = alloc in inbound_hub_by_alloc or alloc in outbound_hub_by_alloc
+            if is_transfer_leg:
+                route_has_transfer = True
+
+            if is_hub_drop or is_hub_load:
+                real_hub_id = inbound_hub_by_alloc[alloc] if is_hub_drop else outbound_hub_by_alloc[alloc]
+                unique_loc_id = real_hub_id if real_hub_id not in seen_stop_ids else f'{real_hub_id}::{alloc}'
+                seen_stop_ids.add(unique_loc_id)
+                updated_stop = stop.model_copy(
+                    update={
+                        'location_id': unique_loc_id,
+                        'hub_location_id': real_hub_id,
+                        'order_stop_id': f'hub:{real_hub_id}:{alloc}',
+                        'items_loaded': clean_loaded,
+                        'items_unloaded': clean_unloaded,
+                    }
+                )
+            else:
+                unique_loc_id = (
+                    stop.location_id
+                    if stop.location_id not in seen_stop_ids
+                    else f'{stop.location_id}::{alloc}'
+                )
+                seen_stop_ids.add(unique_loc_id)
+                updated_stop = (
+                    stop.model_copy(
+                        update={
+                            'location_id': unique_loc_id,
+                            'items_loaded': clean_loaded,
+                            'items_unloaded': clean_unloaded,
+                        }
+                    )
+                    if (
+                        unique_loc_id != stop.location_id
+                        or clean_loaded != stop.items_loaded
+                        or clean_unloaded != stop.items_unloaded
+                    )
+                    else stop
+                )
+            new_stops.append(updated_stop)
+            stop_id_by_idx.append(updated_stop.location_id)
+
+        if not route_has_transfer:
+            normalized_routes.append(route)
+            continue
+
+        new_steps = []
+        old_steps = route.spatial_validation.step_states
+        align_by_idx = len(old_steps) == len(new_stops)
+        for idx, step in enumerate(old_steps):
+            clean_placed = normalize_transfer_placed_items(step.placed_items, '')
+            clean_unload_seq = [strip_transfer_item_suffix(pid) for pid in step.unload_sequence]
+            clean_paths = [
+                PackageAccessPath(
+                    item_id=strip_transfer_item_suffix(p.item_id),
+                    is_clear=p.is_clear,
+                    points=p.points,
+                    blocker_item_ids=[strip_transfer_item_suffix(bid) for bid in p.blocker_item_ids],
+                )
+                for p in step.package_access_paths
+            ]
+            step_stop_id = stop_id_by_idx[idx] if align_by_idx else step.stop_id
+            new_steps.append(
+                step.model_copy(
+                    update={
+                        'stop_id': step_stop_id,
+                        'placed_items': clean_placed,
+                        'unload_sequence': clean_unload_seq,
+                        'package_access_paths': clean_paths,
+                    }
+                )
+            )
+        normalized_routes.append(
+            route.model_copy(
+                update={
+                    'stops': new_stops,
+                    'spatial_validation': route.spatial_validation.model_copy(
+                        update={'step_states': new_steps}
+                    ),
+                }
+            )
+        )
+
+    total_pkgs = sum(h.package_count for h in normalized_handoffs)
+    note = (
+        f'Trung chuyển qua kho Hub: đã ghép nối 2 chặng cho {len(normalized_handoffs)} đơn '
+        f'({total_pkgs} kiện) qua kho trung gian để giảm tổng chi phí toàn đội.'
+    )
+    return plan.model_copy(
+        update={
+            'routes': normalized_routes,
+            'transfer_handoffs': normalized_handoffs,
+            'diagnostics': [note, *plan.diagnostics],
+        }
+    )
+
+
+def refine_batch_candidates_with_transfers(
+    request: FleetOptimizationRequest,
+    batch: FleetOptimizationBatchResponse,
+    *,
+    started_at: float,
+    cancel_event: Event | None = None,
+) -> FleetOptimizationBatchResponse:
+    """Post-optimize top fleet candidates with 2-leg warehouse hub handoffs within remaining ceiling."""
+    if not batch.candidates or len(request.orders) < 2:
+        return batch
+    if cancel_event is not None and cancel_event.is_set():
+        return batch
+
+    warehouses = build_demo_trial_warehouses(request)
+    if not warehouses:
+        return batch
+    warehouses_by_id = {w.location.id: w for w in warehouses}
+
+    ceiling_deadline = started_at + float(request.max_time_seconds) - 0.6
+    remaining_ceiling = ceiling_deadline - perf_counter()
+    if remaining_ceiling < 1.5:
+        return batch
+
+    transfer_budget_total = min(10.0, max(1.5, remaining_ceiling * 0.55))
+    transfer_deadline = perf_counter() + transfer_budget_total
+    target_count = min(2, len(batch.candidates))
+    any_improved = False
+    updated_candidates = list(batch.candidates)
+
+    for idx in range(target_count):
+        now = perf_counter()
+        rem = transfer_deadline - now
+        if rem < 0.8 or (cancel_event is not None and cancel_event.is_set()):
+            break
+        cand = updated_candidates[idx]
+        if len(cand.result.routes) < 2:
+            continue
+        per_cand_budget = rem / max(1, target_count - idx)
+        refined_plan, handoffs = refine_plan_with_transfers(
+            request,
+            cand.result,
+            budget_seconds=per_cand_budget,
+            max_disjoint_pairs=4,
+            max_trials_per_round=48,
+            cancel_event=cancel_event,
+        )
+        if not handoffs:
+            continue
+        normalized_plan = normalize_production_transfer_plan(
+            refined_plan,
+            handoffs,
+            warehouses_by_id,
+        )
+        new_score = (
+            int(normalized_plan.planning_objective.selection_score_vnd)
+            if normalized_plan.planning_objective is not None
+            else int(normalized_plan.total_cost_vnd)
+        )
+        strat_label = (
+            cand.search_strategy
+            if 'Trung chuyển Hub' in cand.search_strategy
+            else f'{cand.search_strategy} + Trung chuyển Hub'
+        )
+        updated_candidates[idx] = cand.model_copy(
+            update={
+                'search_strategy': strat_label,
+                'solver_objective': new_score,
+                'result': normalized_plan,
+            }
+        )
+        any_improved = True
+
+    if not any_improved:
+        return batch
+
+    updated_candidates.sort(
+        key=lambda c: (
+            len(c.result.unassigned_orders),
+            c.solver_objective,
+            c.result.total_cost_vnd,
+            len(c.result.routes),
+        )
+    )
+    re_ranked = [
+        c.model_copy(update={'rank': rank_i, 'is_best_found': rank_i == 1})
+        for rank_i, c in enumerate(updated_candidates, start=1)
+    ]
+    return batch.model_copy(update={'candidates': re_ranked})

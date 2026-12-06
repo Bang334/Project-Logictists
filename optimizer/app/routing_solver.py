@@ -1126,22 +1126,22 @@ class FleetRoutingSolver:
                     delivery_index, grace_end_sec, late_penalty_per_second
                 )
 
-            cargo_weight_kg = sum(item.weight_kg for item in order.items)
-            cargo_holding_cost_coefficient = round(
-                self.request.policy.cargo_holding_cost_vnd_per_ton_hour
-                * cargo_weight_kg
-                * OBJECTIVE_COST_SCALE
-                / (1000 * 3600)
+            detour_vnd_per_km = (
+                self.request.policy.cargo_detour_fixed_vnd_per_km
+                + self.request.policy.cargo_detour_value_rate_per_km * float(order.order_value_vnd)
             )
-            if cargo_holding_cost_coefficient > 0:
-                # The two soft bounds add a route-independent constant plus
-                # coefficient * (delivery_time - pickup_time). This includes
-                # waiting imposed by time windows, unlike a plain arc callback.
-                time_dimension.SetCumulVarSoftLowerBound(
-                    pickup_index, max_time_horizon, cargo_holding_cost_coefficient
+            detour_cost_per_meter = round(
+                detour_vnd_per_km * OBJECTIVE_COST_SCALE / 1000.0
+            )
+            if detour_cost_per_meter > 0:
+                # Soft bounds add a route-independent constant plus
+                # detour_cost_per_meter * (delivery_dist - pickup_dist),
+                # penalizing excess onboard detour distance directly in OR-Tools.
+                distance_dimension.SetCumulVarSoftLowerBound(
+                    pickup_index, 20_000_000, detour_cost_per_meter
                 )
-                time_dimension.SetCumulVarSoftUpperBound(
-                    delivery_index, 0, cargo_holding_cost_coefficient
+                distance_dimension.SetCumulVarSoftUpperBound(
+                    delivery_index, 0, detour_cost_per_meter
                 )
 
         split_groups: Dict[str, List[int]] = {}
@@ -2724,6 +2724,8 @@ class OrToolsRoutingSolver:
             policy=CostPolicy(
                 fuel_price_per_liter_vnd=1,
                 monthly_working_minutes=1,
+                cargo_detour_fixed_vnd_per_km=0,
+                cargo_detour_value_rate_per_km=0.0,
                 driving_rest_policy=self.request.driving_rest_policy,
             ),
             max_time_seconds=self.request.max_time_seconds, demo_stacking=self.request.demo_stacking,

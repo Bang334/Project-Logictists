@@ -17,8 +17,6 @@ import {
 import {
   CostPenaltySettings,
   deriveSearchBudgetSeconds,
-  LATE_PENALTY_MODE_LABELS,
-  LateDeliveryPenaltyMode,
   OptimizationSettings,
   STACKING_OWNER_MODE_LABELS,
   SettingsGroupKey,
@@ -92,9 +90,6 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
     scopeType === 'BRANCH' && !draft.overrides.costPenalty
       ? companyDefaults.costPenalty
       : draft.costPenalty;
-  const penaltyMode = displayedCostPenalty.lateDeliveryPenaltyMode;
-  const isPercentagePenalty = penaltyMode === 'PERCENT_ORDER_VALUE_PER_DAY';
-  const penaltyRateLabel = isPercentagePenalty ? 'Tỷ lệ phạt mỗi ngày trễ' : 'Mức phạt mỗi ngày trễ';
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
@@ -306,10 +301,17 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
               disabled={!isOptimizationEditable}
               options={[
                 { value: 0, label: 'Tự động' },
-                ...Array.from({ length: 20 }, (_, index) => ({
-                  value: index + 1,
-                  label: `${index + 1} seed`,
-                })),
+                { value: 1, label: '1 seed' },
+                { value: 2, label: '2 seed' },
+                { value: 3, label: '3 seed' },
+                ...((displayedOptimization.hybridSeedCount ?? 0) > 3
+                  ? [
+                      {
+                        value: displayedOptimization.hybridSeedCount,
+                        label: `${displayedOptimization.hybridSeedCount} seed`,
+                      },
+                    ]
+                  : []),
               ]}
               onChange={(hybridSeedCount) =>
                 onChangeDraft((prev) => ({
@@ -320,30 +322,6 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
             />
             <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
               Tối đa 3 seed chạy cùng lúc trong ngân sách tìm kiếm. Kết quả giữ tối đa 3 phương án khác nhau.
-            </Text>
-          </Col>
-
-          <Col xs={24} md={8}>
-            <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              Số phương án không cải thiện trước khi dừng một seed
-            </Text>
-            <InputNumber
-              aria-label="Ngưỡng dừng sớm"
-              min={0}
-              max={1000}
-              precision={0}
-              style={{ width: '100%' }}
-              value={displayedOptimization.earlyStopPatience ?? 0}
-              disabled={!isOptimizationEditable}
-              onChange={(value) =>
-                onChangeDraft((prev) => ({
-                  ...prev,
-                  optimization: { ...prev.optimization, earlyStopPatience: value ?? 0 },
-                }))
-              }
-            />
-            <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-              Mỗi seed có bộ đếm riêng, chỉ tính phương án giao đủ đơn và qua kiểm tra xếp dỡ. Nhập 0 để dùng ngân sách cố định.
             </Text>
           </Col>
 
@@ -375,44 +353,7 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
             </Text>
           </Col>
 
-          <Col xs={24} md={8}>
-            <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              Phạt đơn không thể xếp chuyến (VNĐ)
-            </Text>
-            <InputNumber
-              aria-label="Phạt đơn không thể xếp chuyến"
-              min={1}
-              max={1_000_000_000_000}
-              precision={0}
-              addonAfter="VNĐ"
-              style={{ width: '100%' }}
-              formatter={(value) => `${value}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
-              parser={(value) => Number((value || '').replace(/,/g, ''))}
-              value={displayedOptimization.unassignedOrderPenaltyVnd}
-              disabled={!isOptimizationEditable}
-              onChange={(value) =>
-                onChangeDraft((prev) => ({
-                  ...prev,
-                  optimization: {
-                    ...prev.optimization,
-                    unassignedOrderPenaltyVnd: value ?? 1_000_000_000,
-                  },
-                }))
-              }
-            />
-          </Col>
-
-          <Col xs={24} md={8}>
-            <Text strong style={{ display: 'block', marginBottom: 6 }}>Phạt lệch tải (VNĐ mỗi %)</Text>
-            <InputNumber aria-label="Phạt lệch tải" min={0} max={2_147_483_647} precision={0}
-              style={{ width: '100%' }} disabled={!isOptimizationEditable}
-              value={displayedOptimization.weightBalancePenaltyVndPerPercent ?? 0}
-              onChange={(value) => onChangeDraft(prev => ({
-                ...prev, optimization: { ...prev.optimization, weightBalancePenaltyVndPerPercent: value ?? 0 },
-              }))}
-            />
-          </Col>
-          <Col xs={24} md={16}>
+          <Col xs={24}>
             <Checkbox checked={displayedOptimization.enforceWeightBalance ?? false}
               disabled={!isOptimizationEditable} onChange={(event) => onChangeDraft(prev => ({
                 ...prev, optimization: { ...prev.optimization, enforceWeightBalance: event.target.checked },
@@ -425,78 +366,12 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
               ] as const).map(([field, label]) => (
                 <InputNumber key={field} aria-label={label} placeholder={label} addonAfter="%"
                   min={0.01} max={100} precision={2} value={displayedOptimization[field] ?? null}
-                  disabled={!isOptimizationEditable || (!displayedOptimization.enforceWeightBalance && (displayedOptimization.weightBalancePenaltyVndPerPercent ?? 0) <= 0)}
+                  disabled={!isOptimizationEditable || !displayedOptimization.enforceWeightBalance}
                   onChange={(value) => onChangeDraft(prev => ({
                     ...prev, optimization: { ...prev.optimization, [field]: value },
                   }))}
                 />
               ))}
-            </Space>
-          </Col>
-          <Col xs={24} md={12}>
-            <Space direction="vertical" size={6} style={{ width: '100%' }}>
-              <Checkbox
-                checked={displayedOptimization.maxRoutesPerDay !== null}
-                disabled={!isOptimizationEditable}
-                onChange={(event) =>
-                  onChangeDraft((prev) => ({
-                    ...prev,
-                    optimization: {
-                      ...prev.optimization,
-                      maxRoutesPerDay: event.target.checked ? 5 : null,
-                    },
-                  }))
-                }
-              >
-                <Text strong>Giới hạn số chuyến tối đa / ngày</Text>
-              </Checkbox>
-              {displayedOptimization.maxRoutesPerDay !== null ? (
-                <InputNumber
-                  aria-label="Giới hạn số chuyến tối đa mỗi ngày"
-                  min={1}
-                  max={500}
-                  precision={0}
-                  addonAfter="chuyến / ngày"
-                  style={{ width: '100%' }}
-                  value={displayedOptimization.maxRoutesPerDay}
-                  disabled={!isOptimizationEditable}
-                  onChange={(value) =>
-                    onChangeDraft((prev) => ({
-                      ...prev,
-                      optimization: {
-                        ...prev.optimization,
-                        maxRoutesPerDay: value ?? 1,
-                      },
-                    }))
-                  }
-                />
-              ) : (
-                <Text type="secondary">Đang không giới hạn số chuyến trong ngày</Text>
-              )}
-            </Space>
-          </Col>
-
-          <Col xs={24} md={12}>
-            <Space direction="vertical" size={4} style={{ width: '100%' }}>
-              <Text strong>Cho phép thay đổi thông số khi chạy Demo</Text>
-              <Space>
-                <Switch
-                  aria-label="Cho phép ghi đè trong màn hình Demo"
-                  checked={displayedOptimization.demoAllowOverride}
-                  disabled={!isOptimizationEditable}
-                  onChange={(checked) =>
-                    onChangeDraft((prev) => ({
-                      ...prev,
-                      optimization: { ...prev.optimization, demoAllowOverride: checked },
-                    }))
-                  }
-                />
-                <Text type="secondary">
-                  {displayedOptimization.demoAllowOverride
-                    ? 'Người dùng có thể bật/tắt xếp chồng thử nghiệm trên màn hình Demo'
-                    : 'Màn hình Demo khóa theo cấu hình hệ thống'}
-                </Text>
-              </Space>
             </Space>
           </Col>
         </Row>
@@ -524,7 +399,7 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
         }
       >
         <Row gutter={[16, 16]}>
-          <Col xs={24} md={8}>
+          <Col xs={24} md={6}>
             <Text strong style={{ display: 'block', marginBottom: 6 }}>
               Giá nhiên liệu (VNĐ / lít)
             </Text>
@@ -547,7 +422,7 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
             />
           </Col>
 
-          <Col xs={24} md={8}>
+          <Col xs={24} md={6}>
             <Text strong style={{ display: 'block', marginBottom: 6 }}>
               Số phút làm việc / tháng
             </Text>
@@ -564,32 +439,6 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
                 onChangeDraft((prev) => ({
                   ...prev,
                   costPenalty: { ...prev.costPenalty, monthlyWorkingMinutes: value ?? 10_560 },
-                }))
-              }
-            />
-          </Col>
-
-          <Col xs={24} md={8}>
-            <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              Phí lưu hàng trên xe (VNĐ / tấn·giờ)
-            </Text>
-            <InputNumber
-              aria-label="Phí lưu hàng trên xe"
-              min={0}
-              max={100_000_000}
-              addonAfter="VNĐ"
-              style={{ width: '100%' }}
-              formatter={(value) => `${value}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
-              parser={(value) => Number((value || '').replace(/,/g, ''))}
-              value={displayedCostPenalty.cargoHoldingCostVndPerTonHour}
-              disabled={!isCostEditable}
-              onChange={(value) =>
-                onChangeDraft((prev) => ({
-                  ...prev,
-                  costPenalty: {
-                    ...prev.costPenalty,
-                    cargoHoldingCostVndPerTonHour: value ?? 0,
-                  },
                 }))
               }
             />
@@ -639,11 +488,11 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
           <Col span={24}>
             <Text strong>Hạn giao hàng và phạt trễ</Text>
             <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-              Hạn giao được tính từ thời điểm đặt đơn. Optimizer tính tiền phạt dự kiến cho phần thời gian quá hạn.
+              Hạn giao được tính từ thời điểm đặt đơn. Phí lưu hàng trên xe được tính tự động trong thuật toán theo quãng đường đi vòng vượt tuyến thẳng.
             </Text>
           </Col>
 
-          <Col xs={24} md={8}>
+          <Col xs={24} md={12}>
             <Text strong style={{ display: 'block', marginBottom: 6 }}>
               Hạn giao sau khi đặt đơn
             </Text>
@@ -665,48 +514,19 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
             />
           </Col>
 
-          <Col xs={24} md={8}>
+          <Col xs={24} md={12}>
             <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              Hình thức phạt giao trễ
-            </Text>
-            <Select<LateDeliveryPenaltyMode>
-              aria-label="Hình thức phạt giao trễ"
-              value={penaltyMode}
-              disabled={!isCostEditable}
-              style={{ width: '100%' }}
-              onChange={(mode) =>
-                onChangeDraft((prev) => ({
-                  ...prev,
-                  costPenalty: {
-                    ...prev.costPenalty,
-                    lateDeliveryPenaltyMode: mode,
-                    lateDeliveryPenaltyValue:
-                      mode === 'NONE' ? 0 : prev.costPenalty.lateDeliveryPenaltyValue,
-                  },
-                }))
-              }
-              options={[
-                { value: 'NONE', label: LATE_PENALTY_MODE_LABELS.NONE },
-                { value: 'FIXED_PER_DAY', label: LATE_PENALTY_MODE_LABELS.FIXED_PER_DAY },
-                {
-                  value: 'PERCENT_ORDER_VALUE_PER_DAY',
-                  label: 'Phần trăm giá trị đơn mỗi ngày trễ',
-                },
-              ]}
-            />
-          </Col>
-
-          {penaltyMode !== 'NONE' && <Col xs={24} md={8}>
-            <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              {penaltyRateLabel}
+              Mức phạt mỗi ngày trễ
             </Text>
             <InputNumber
-              aria-label={penaltyRateLabel}
+              aria-label="Mức phạt mỗi ngày trễ"
               min={0}
-              max={isPercentagePenalty ? 100 : 1_000_000_000}
-              precision={4}
-              addonAfter={isPercentagePenalty ? '% / ngày' : 'VNĐ / ngày'}
+              max={1_000_000_000}
+              precision={0}
+              addonAfter="VNĐ / ngày"
               style={{ width: '100%' }}
+              formatter={(value) => `${value}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
+              parser={(value) => Number((value || '').replace(/,/g, ''))}
               value={displayedCostPenalty.lateDeliveryPenaltyValue}
               disabled={!isCostEditable}
               onChange={(value) =>
@@ -716,15 +536,13 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
                 }))
               }
             />
-          </Col>}
+          </Col>
 
           <Col span={24}>
             <Text type="secondary">
-              {penaltyMode === 'NONE'
-                ? 'Mức phạt tài chính bằng 0. Optimizer vẫn dùng hạn giao để ưu tiên các đơn sắp quá hạn.'
-                : isPercentagePenalty
-                  ? 'Tiền phạt = giá trị đơn × tỷ lệ phạt mỗi ngày × số ngày trễ. Đơn có giá trị 0 ₫ sẽ có tiền phạt bằng 0.'
-                  : 'Tiền phạt = mức phạt mỗi ngày × số ngày trễ.'}
+              {displayedCostPenalty.lateDeliveryPenaltyValue > 0
+                ? 'Tiền phạt giao trễ = mức phạt mỗi ngày (VNĐ) × số ngày trễ sau hạn giao.'
+                : 'Đang để 0 VNĐ / ngày (không tính tiền phạt; thuật toán vẫn dùng hạn giao để ưu tiên đơn sắp quá hạn).'}
             </Text>
           </Col>
         </Row>

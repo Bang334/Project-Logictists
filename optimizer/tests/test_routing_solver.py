@@ -1084,7 +1084,7 @@ def test_fleet_solver_does_not_bypass_driver_license_requirements():
 
 
 def _economic_sequence_request(
-    *, load_surcharge_percent: float = 0, cargo_holding_rate: int = 0
+    *, load_surcharge_percent: float = 0, detour_fixed_vnd_per_km: int = 0
 ) -> FleetOptimizationRequest:
     depot = LocationPoint(id="depot-cost", name="Depot", latitude=21, longitude=105)
     vehicle = FleetVehicle(
@@ -1152,7 +1152,8 @@ def _economic_sequence_request(
         policy=CostPolicy(
             fuel_price_per_liter_vnd=20_000,
             monthly_working_minutes=10_560,
-            cargo_holding_cost_vnd_per_ton_hour=cargo_holding_rate,
+            cargo_detour_fixed_vnd_per_km=detour_fixed_vnd_per_km,
+            cargo_detour_value_rate_per_km=0.0,
         ),
         max_time_seconds=3,
         distance_matrix_meters=distances,
@@ -1174,15 +1175,21 @@ def test_load_sensitive_fuel_cost_delivers_heavy_order_earlier():
     assert load_sensitive.routes[0].cost.cargo_distance_ton_km == pytest.approx(1.3)
 
 
-def test_cargo_holding_cost_penalizes_long_onboard_time():
+def test_cargo_detour_holding_cost_penalizes_long_detour():
     response = FleetRoutingSolver(
-        _economic_sequence_request(cargo_holding_rate=100_000)
+        _economic_sequence_request(detour_fixed_vnd_per_km=1_500)
     ).solve()
 
     assert [stop.location_id for stop in response.routes[0].stops] == ["p1", "d1", "p2", "d2"]
     assert response.routes[0].cost is not None
-    assert response.routes[0].cost.cargo_holding_cost_vnd > 0
-    assert response.routes[0].cost.cargo_time_ton_hours == pytest.approx(0.022, abs=0.001)
+    assert response.routes[0].cost.cargo_holding_cost_vnd == 0
+
+    detour_response = FleetRoutingSolver(
+        _economic_sequence_request(detour_fixed_vnd_per_km=500)
+    ).solve()
+    assert [stop.location_id for stop in detour_response.routes[0].stops] == ["p1", "p2", "d2", "d1"]
+    assert detour_response.routes[0].cost is not None
+    assert detour_response.routes[0].cost.cargo_holding_cost_vnd == 1_000
 
 
 @pytest.mark.parametrize(
@@ -1433,7 +1440,6 @@ def _build_nha_trang_fifo_request():
         policy=CostPolicy(
             fuel_price_per_liter_vnd=23_500,
             monthly_working_minutes=10_560,
-            cargo_holding_cost_vnd_per_ton_hour=15_000,
         ),
         max_time_seconds=5,
         distance_matrix_meters=distances,
@@ -1532,9 +1538,15 @@ def test_tiny_exhaustive_search_handles_nha_trang_seven_day_slots():
     assert any("Vét cạn" in line for line in batch.diagnostics)
     best_route = batch.candidates[0].result.routes[0]
     assert best_route.service_day_index == 0
-    assert best_route.stops[0].order_id == ord1.id
-    assert [candidate.result.total_cost_vnd for candidate in batch.candidates] == sorted(
-        candidate.result.total_cost_vnd for candidate in batch.candidates
+    assert best_route.spatial_validation.is_valid is True
+    assert [(s.stop_type, s.order_id) for s in best_route.stops] == [
+        ("PICKUP", "ord-ntr-002"),
+        ("PICKUP", ord1.id),
+        ("DELIVERY", ord1.id),
+        ("DELIVERY", "ord-ntr-002"),
+    ]
+    assert [candidate.solver_objective for candidate in batch.candidates] == sorted(
+        candidate.solver_objective for candidate in batch.candidates
     )
 
 

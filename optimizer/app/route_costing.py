@@ -210,8 +210,6 @@ def resolve_order_grace_end_sec(
 def late_delivery_daily_penalty(order: DeliveryPenaltyOrder, policy: DeliveryPenaltyPolicy) -> float:
     if policy.late_delivery_penalty_mode == "FIXED_PER_DAY":
         return policy.late_delivery_penalty_value
-    if policy.late_delivery_penalty_mode == "PERCENT_ORDER_VALUE_PER_DAY":
-        return order.order_value_vnd * policy.late_delivery_penalty_value / 100
     return 0
 
 
@@ -477,13 +475,7 @@ def calculate_route_economic_metrics(
     base_fuel_cost = round(base_fuel_liters * fuel_price)
     load_fuel_surcharge = round(load_fuel_surcharge_liters * fuel_price)
     cargo_time_ton_hours = cargo_time_kg_seconds / (1000 * 3600)
-    cargo_holding_cost = (
-        round(
-            cargo_time_ton_hours
-            * request.policy.cargo_holding_cost_vnd_per_ton_hour
-        )
-        + detour_holding_cost
-    )
+    cargo_holding_cost = detour_holding_cost
     return (
         base_fuel_cost,
         load_fuel_surcharge,

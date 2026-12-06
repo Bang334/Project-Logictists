@@ -2,7 +2,7 @@
 
 Phiên bản 0.2 · Ngày 23/09/2026 · PostgreSQL · Chốt cấu trúc logic và quan hệ làm chuẩn chung; chưa đồng bộ schema/migration, chưa kiểm chứng database thực.
 
-Tài liệu liên quan: [Kế hoạch TMS](KE_HOACH_TMS.md), [Rule AI](AGENTS.md), [Phân công 3 người](PHAN_CONG_3_NGUOI.md).
+Tài liệu liên quan: [Kế hoạch TMS](KE_HOACH_TMS.md), [Rule AI](AGENTS.md).
 
 ## 1. Phạm vi và trạng thái quyết định
 

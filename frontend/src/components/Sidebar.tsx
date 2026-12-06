@@ -3,8 +3,8 @@ import { canOpenTab } from '../utils/navigationAccess';
 import React, { useState } from 'react';
 import { Button, Layout, Menu, Tooltip } from 'antd';
 import {
-  CarOutlined,
   CalendarOutlined,
+  CarOutlined,
   CompassOutlined,
   DashboardOutlined,
   InboxOutlined,
@@ -72,13 +72,16 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => {
       icon: <ThunderboltOutlined style={{ fontSize: '16px' }} />,
       label: 'Điều Phối Tự Động',
     },
-    { key: 'demo-lich-tai-xe', icon: <CalendarOutlined aria-hidden="true" />, label: 'Demo lịch tài xế' },
+    {
+      key: 'demo-lich-tai-xe',
+      icon: <CalendarOutlined style={{ fontSize: '16px' }} aria-hidden="true" />,
+      label: 'Demo lịch tài xế',
+    },
     {
       key: 'fleet',
       icon: <CarOutlined style={{ fontSize: '16px' }} />,
       label: 'Đội Xe & Tài Xế',
     },
-    { key: 'delivery-appointments', icon: <InboxOutlined />, label: 'Lịch hẹn giao hàng' },
     { key: 'settings', icon: <SettingOutlined aria-hidden="true" />, label: 'Cấu hình chung' },
     { key: 'accounts', icon: <UserOutlined aria-hidden="true" />, label: 'Quản lý tài khoản' },
   ];

@@ -138,19 +138,39 @@ describe('DemoScenarioControlCard', () => {
     expect(handleRun).toHaveBeenCalledTimes(1);
   }, 15000);
 
-  it('nạp kịch bản Đà Nẵng và cho phép chọn bộ trung chuyển 60 đơn', async () => {
-    expect(demoCases).toHaveLength(2);
-    const [scenario, transfer] = demoCases;
+  it('nạp đúng 4 kịch bản Demo tinh gọn không khung giờ hẹn và chọn được kịch bản trung chuyển', async () => {
+    expect(demoCases).toHaveLength(4);
+    expect(demoCases.map((c) => c.id)).toEqual([
+      'demo_3d_danang_complex',
+      'demo_fleet_reuse_and_split',
+      'demo_interprovincial_north_central',
+      'transfer_workshop_60',
+    ]);
+    const [scenario, , , transfer] = demoCases;
     expect(scenario.id).toBe('demo_3d_danang_complex');
     expect(scenario.supports_stacking).toBe(true);
     expect(scenario.vehicles_count).toBe(1);
     expect(scenario.drivers_count).toBe(1);
+    expect(scenario.total_weight_kg).toBeGreaterThan(10_000 * 0.8);
     expect(scenario.total_volume_cbm).toBeGreaterThan(28.8 * 0.8);
     expect(demoScenarios[0].request.demo_stacking).toBeTruthy();
+
+    for (const demo of demoScenarios.filter((d) => !d.useServerCatalog)) {
+      for (const order of demo.request.orders) {
+        expect(order.pickup_window_start_sec).toBeUndefined();
+        expect(order.pickup_window_end_sec).toBeUndefined();
+        expect(order.delivery_window_start_sec).toBeUndefined();
+        expect(order.delivery_window_end_sec).toBeUndefined();
+      }
+    }
+
     expect(transfer).toMatchObject({
-      id: 'transfer_workshop_60', name: 'Trung chuyển nhiều ngày', orders_count: 60, vehicles_count: 12,
+      id: 'transfer_workshop_60',
+      name: 'Trung chuyển 2 chặng qua kho Hub',
+      orders_count: 60,
+      vehicles_count: 12,
     });
-    expect(demoScenarios[1].useServerCatalog).toBe(true);
+    expect(demoScenarios[3].useServerCatalog).toBe(true);
     const select = vi.fn();
     render(
       <DemoScenarioControlCard
@@ -168,7 +188,7 @@ describe('DemoScenarioControlCard', () => {
       />,
     );
     fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Chọn kịch bản benchmark' }));
-    const option = await screen.findByTitle('Trung chuyển nhiều ngày (60 đơn · 12 xe)');
+    const option = await screen.findByTitle('Trung chuyển 2 chặng qua kho Hub (60 đơn · 12 xe)');
     fireEvent.click(option);
     expect(select).toHaveBeenCalledWith(transfer.id);
   });

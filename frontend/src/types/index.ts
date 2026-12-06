@@ -36,9 +36,7 @@ export interface Branch {
   timezone: string;
   fuelPricePerLiter?: string;
   monthlyWorkingMinutes?: number;
-  cargoHoldingCostVndPerTonHour?: string;
   deliveryGraceDays?: number;
-  lateDeliveryPenaltyMode?: 'NONE' | 'FIXED_PER_DAY' | 'PERCENT_ORDER_VALUE_PER_DAY';
   lateDeliveryPenaltyValue?: string;
   _count?: {
     vehicles: number;
@@ -407,6 +405,7 @@ export interface OptimizedStopUI {
   order_id?: string;
   allocation_id?: string;
   order_stop_id?: string;
+  hub_location_id?: string | null;
   stop_type: 'PICKUP' | 'DELIVERY';
   sequence: number;
   latitude: number;
@@ -447,6 +446,7 @@ export interface RouteCostBreakdownUI {
   toll_cost_vnd?: number;
   overnight_allowance_vnd?: number;
   weight_balance_penalty_vnd?: number;
+  transfer_fee_vnd?: number;
 }
 
 export interface OptimizedRouteUI {
@@ -567,6 +567,7 @@ export interface FleetOptimizationResultUI {
   total_cost_vnd: number;
   planning_objective?: PlanningObjectiveBreakdownUI;
   benchmarks?: BenchmarkComparisonUI;
+  transfer_handoffs?: DemoTransferHandoffUI[];
   diagnostics: string[];
 }
 
@@ -638,12 +639,24 @@ export interface OptimizationJobProgressUI {
 export interface DemoTransferHandoffUI {
   order_id: string;
   package_ids: string[];
+  package_count?: number;
   warehouse_id: string;
+  warehouse_name?: string;
+  warehouse_latitude?: number;
+  warehouse_longitude?: number;
+  inbound_route_id?: string;
+  outbound_route_id?: string;
+  inbound_driver_id?: string;
+  outbound_driver_id?: string;
+  inbound_vehicle_plate?: string;
+  outbound_vehicle_plate?: string;
   inbound_allocation_id: string;
   outbound_allocation_id: string;
   received_sec: number;
   ready_sec: number;
   outbound_pickup_sec: number;
+  delivered_sec?: number;
+  fee_vnd?: number;
 }
 
 export interface DemoTransferScheduleUI {
@@ -688,6 +701,7 @@ export interface CandidateCostBreakdownUI {
   lateDeliveryPenaltyVnd: number;
   overnightAllowanceVnd?: number;
   weightBalancePenaltyVnd?: number;
+  transferFeeVnd?: number;
 }
 
 export interface OptimizationCandidateSummaryUI {
@@ -754,6 +768,8 @@ export interface DemoCaseSummaryUI {
   drivers_count: number;
   total_weight_kg: number;
   total_volume_cbm: number;
+  fleet_payload_kg?: number;
+  fleet_volume_cbm?: number;
   suggested_time_limit_sec: number;
 }
 

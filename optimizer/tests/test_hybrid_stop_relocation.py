@@ -23,7 +23,7 @@ def make_solver(positions=None, post_audit_reserve_sec=0):
     solver = HybridALNSSolver([vehicle], [DriverOption(id="d", full_name="test",
         fixed_salary_monthly_vnd=0, trip_base_pay_vnd=0, per_km_pay_vnd=0)], orders,
         CostPolicy(fuel_price_per_liter_vnd=20000, monthly_working_minutes=10000,
-            cargo_holding_cost_vnd_per_ton_hour=0), matrix,
+            cargo_detour_fixed_vnd_per_km=0, cargo_detour_value_rate_per_km=0.0), matrix,
         [[value/10 for value in row] for row in matrix],
         {location.id: i for i, location in enumerate(locations)},
         post_audit_reserve_sec=post_audit_reserve_sec)
@@ -86,15 +86,15 @@ def test_small_probe_budget_can_improve_a_later_route(monkeypatch):
     assert sorted(solver._route_key(result[1][1])) == sorted(solver._route_key(routes[1]))
 
 
-@pytest.mark.parametrize("salary,holding", [(0, 0), (12000000, 30000)])
-def test_pre_audit_ranking_matches_production_cost_and_objective(salary, holding):
+@pytest.mark.parametrize("salary,detour_fixed", [(0, 0), (12000000, 500)])
+def test_pre_audit_ranking_matches_production_cost_and_objective(salary, detour_fixed):
     from app.hybrid_alns_engine import PackingAwareHybridALNSOptimizer
     from app.planning_objective import plan_lexicographic_key
     from test_benchmark_contract import comparison_request
 
     request = comparison_request()
     request.drivers[0].fixed_salary_monthly_vnd = salary
-    request.policy.cargo_holding_cost_vnd_per_ton_hour = holding
+    request.policy.cargo_detour_fixed_vnd_per_km = detour_fixed
     engine = PackingAwareHybridALNSOptimizer(request, time_budget_seconds=1)
     routes, missing = engine._repair_greedy_insert([[]], [o.id for o in engine.orders],
         start_time=time.perf_counter(), randomize=False)

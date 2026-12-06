@@ -22,6 +22,19 @@ class WarehouseOperatingWindow(StrictContractModel):
         return self
 
 
+class TransferReceivingProfilePayload(StrictContractModel):
+    opens_at_sec: int = Field(ge=0, lt=86400)
+    closes_at_sec: int = Field(gt=0, le=86400)
+    handling_seconds: int = Field(ge=0)
+    fee_vnd_per_handoff: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def validate_transfer_window(self):
+        if self.closes_at_sec <= self.opens_at_sec:
+            raise ValueError("transfer receiving profile must satisfy closes_at_sec > opens_at_sec")
+        return self
+
+
 class LocationPoint(StrictContractModel):
     id: str
     source_location_id: Optional[str] = None
@@ -40,6 +53,7 @@ class LocationPoint(StrictContractModel):
     operating_windows: List[WarehouseOperatingWindow] = Field(default_factory=list)
     handling_sec_per_ton: int = Field(default=0, ge=0)
     handling_sec_per_package: int = Field(default=0, ge=0)
+    transfer_receiving_profile: Optional[TransferReceivingProfilePayload] = None
 
 
 class VehicleFloor(StrictContractModel):
@@ -187,16 +201,13 @@ class RestBreakRecord(StrictContractModel):
 class CostPolicy(StrictContractModel):
     fuel_price_per_liter_vnd: int = Field(gt=0)
     monthly_working_minutes: int = Field(gt=0)
-    cargo_holding_cost_vnd_per_ton_hour: int = Field(default=0, ge=0)
-    cargo_detour_fixed_vnd_per_km: int = Field(default=0, ge=0)
-    cargo_detour_value_rate_per_km: float = Field(default=0.0, ge=0.0)
+    cargo_detour_fixed_vnd_per_km: int = Field(default=500, ge=0)
+    cargo_detour_value_rate_per_km: float = Field(default=0.00001, ge=0.0)
     unassigned_order_penalty_vnd: int = Field(default=1_000_000_000, gt=0)
     delivery_grace_days: int = Field(default=3, ge=0, le=365)
     average_daily_distance_km: Optional[float] = Field(default=None, gt=0)
     _resolved_average_daily_distance_km: Optional[float] = PrivateAttr(default=None)
-    late_delivery_penalty_mode: Literal[
-        "NONE", "FIXED_PER_DAY", "PERCENT_ORDER_VALUE_PER_DAY"
-    ] = "NONE"
+    late_delivery_penalty_mode: Literal["NONE", "FIXED_PER_DAY"] = "NONE"
     late_delivery_penalty_value: float = Field(default=0, ge=0)
     max_routes_per_day: Optional[int] = Field(default=None, ge=1, le=500)
     driving_rest_policy: Optional[DrivingRestPolicy] = None
@@ -204,15 +215,6 @@ class CostPolicy(StrictContractModel):
     enforce_weight_balance: bool = False
     max_lateral_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
     max_longitudinal_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
-
-    @model_validator(mode="after")
-    def validate_late_delivery_penalty(self):
-        if (
-            self.late_delivery_penalty_mode == "PERCENT_ORDER_VALUE_PER_DAY"
-            and self.late_delivery_penalty_value > 100
-        ):
-            raise ValueError("percentage late-delivery penalty cannot exceed 100% per day")
-        return self
 
 
 class CargoItem(StrictContractModel):
@@ -682,6 +684,7 @@ class ScheduledStop(StrictContractModel):
     order_id: Optional[str] = None
     allocation_id: Optional[str] = None
     order_stop_id: Optional[str] = None
+    hub_location_id: Optional[str] = None
     latitude: float
     longitude: float
     arrival_time_sec: int
@@ -708,6 +711,7 @@ class RouteCostBreakdown(StrictContractModel):
     toll_cost_vnd: int = 0
     overnight_allowance_vnd: int = 0
     weight_balance_penalty_vnd: int = 0
+    transfer_fee_vnd: int = 0
     total_cost_vnd: int
 
 
@@ -795,12 +799,36 @@ class PlanningObjectiveBreakdown(StrictContractModel):
     delivery_visit_count: int = Field(default=0, ge=0)
 
 
+class TransferHandoffRecord(StrictContractModel):
+    order_id: str
+    package_count: int = Field(ge=1)
+    package_ids: tuple[str, ...] = ()
+    warehouse_id: str
+    warehouse_name: str
+    warehouse_latitude: float
+    warehouse_longitude: float
+    inbound_route_id: str
+    outbound_route_id: str
+    inbound_driver_id: str
+    outbound_driver_id: str
+    inbound_vehicle_plate: Optional[str] = None
+    outbound_vehicle_plate: Optional[str] = None
+    inbound_allocation_id: str = ""
+    outbound_allocation_id: str = ""
+    received_sec: int = Field(ge=0)
+    ready_sec: int = Field(ge=0)
+    outbound_pickup_sec: int = Field(ge=0)
+    delivered_sec: int = Field(ge=0)
+    fee_vnd: int = Field(default=0, ge=0)
+
+
 class FleetOptimizationResponse(StrictContractModel):
     package_contract_version: Literal["1"] = "1"
     job_id: str
     status: Literal["SUCCESS", "PARTIAL", "INFEASIBLE", "TIMEOUT", "ERROR"]
     routes: List[OptimizedRoute] = Field(default_factory=list)
     unassigned_orders: List[UnassignedOrder] = Field(default_factory=list)
+    transfer_handoffs: List[TransferHandoffRecord] = Field(default_factory=list)
     total_distance_km: float = 0.0
     total_duration_minutes: float = 0.0
     total_cost_vnd: int = 0

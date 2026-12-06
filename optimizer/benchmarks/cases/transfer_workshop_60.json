@@ -3998,7 +3998,6 @@
       "monthly_working_minutes": 10560,
       "late_delivery_penalty_mode": "FIXED_PER_DAY",
       "late_delivery_penalty_value": 50000,
-      "cargo_holding_cost_vnd_per_ton_hour": 650,
       "cargo_detour_fixed_vnd_per_km": 500,
       "driving_rest_policy": {
         "enabled": true,

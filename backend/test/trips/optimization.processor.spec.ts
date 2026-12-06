@@ -109,7 +109,7 @@ describe('OptimizationProcessor', () => {
     prisma.optimizationJob.findUnique
       .mockResolvedValueOnce({
         ...persistedJob(),
-        parameters: { branchId: 'branch-1', searchBudgetSeconds: 45, deliveryBatchId: 'delivery-batch-1' },
+        parameters: { branchId: 'branch-1', searchBudgetSeconds: 45 },
       })
       .mockResolvedValueOnce({ status: 'CANCEL_REQUESTED' });
     prisma.optimizationJob.updateMany.mockResolvedValue({ count: 1 });
@@ -123,7 +123,7 @@ describe('OptimizationProcessor', () => {
 
     expect(trips.executeAutomaticOptimization).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ searchBudgetSeconds: 45, deliveryBatchId: 'delivery-batch-1' }),
+      expect.objectContaining({ searchBudgetSeconds: 45 }),
       'job-1',
       expect.any(Function),
     );
