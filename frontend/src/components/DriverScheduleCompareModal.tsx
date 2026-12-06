@@ -17,11 +17,20 @@ import {
   type ScheduleDemoShift,
   type ScheduleDemoStop,
 } from '../types/scheduleDemo';
+import {
+  formatDayClock,
+  formatDuration,
+  formatStopWindow,
+  formatVnd,
+  shortLocation,
+  sortScheduleDemoStops,
+  stopActionLabel,
+  stopLookupKey,
+  stopToneClass,
+} from '../utils/scheduleDemoFormat';
 import MapboxMap, { type MapMarker } from './MapboxMap';
 import './DriverScheduleCompareModal.css';
 
-const DAY = 86_400;
-const HOUR = 3_600;
 const MAX_CHUNK_WAYPOINTS = 24;
 
 type Coordinate = [number, number];
@@ -48,39 +57,8 @@ export interface DriverScheduleCompareModalProps {
   };
 }
 
-function dayNumber(sec: number): number {
-  return Math.floor(Math.max(0, sec) / DAY) + 1;
-}
-
-function clockTime(sec: number): string {
-  const inDay = ((sec % DAY) + DAY) % DAY;
-  const h = Math.floor(inDay / HOUR);
-  const m = Math.floor((inDay % HOUR) / 60);
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-}
-
-function formatDayClock(sec: number): string {
-  return `Ngày ${dayNumber(sec)} · ${clockTime(sec)}`;
-}
-
-function formatDuration(sec: number): string {
-  const totalMinutes = Math.round(Math.abs(sec) / 60);
-  const h = Math.floor(totalMinutes / 60);
-  const m = totalMinutes % 60;
-  if (h === 0) return `${m} phút`;
-  return m === 0 ? `${h} giờ` : `${h}g ${m}p`;
-}
-
-function formatVnd(amount: number): string {
-  return `${Math.round(amount).toLocaleString('vi-VN')} đ`;
-}
-
 function formatKm(meters: number): string {
   return `${(meters / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} km`;
-}
-
-function shortLocation(name: string): string {
-  return name.split('—')[0].trim();
 }
 
 function sameCoord(a: Coordinate, b: Coordinate): boolean {
@@ -139,14 +117,20 @@ function useShiftRoad(open: boolean, shift?: ScheduleDemoShift): FetchedRoad {
     }
     const controller = new AbortController();
     setState({ status: 'loading', coordinates: null });
-    void fetchRealRoad(waypoints, controller.signal).then(result => {
-      if (controller.signal.aborted) return;
-      if (result) {
-        setState({ status: 'ready', coordinates: result.coordinates, distanceMeters: result.distanceMeters });
-      } else {
-        setState({ status: 'failed', coordinates: null });
-      }
-    });
+    void fetchRealRoad(waypoints, controller.signal)
+      .then(result => {
+        if (controller.signal.aborted) return;
+        if (result) {
+          setState({ status: 'ready', coordinates: result.coordinates, distanceMeters: result.distanceMeters });
+        } else {
+          setState({ status: 'failed', coordinates: null });
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setState({ status: 'failed', coordinates: null });
+        }
+      });
     return () => controller.abort();
   }, [open, key, waypoints]);
 
@@ -188,7 +172,7 @@ function buildMarkers(
       id: `${prefix}-stop-${index}-${stop.order_id}-${stop.stop_type}`,
       longitude: stop.longitude,
       latitude: stop.latitude,
-      title: `${stop.stop_type === 'PICKUP' ? 'Lấy' : 'Giao'} ${code}`,
+      title: `${stopActionLabel(stop, true)} ${code}`,
       subtitle: `${formatDayClock(stop.at_sec)} · ${shortLocation(stop.location_name)} (${stop.package_count} kiện)${isA1 ? ' · Điểm A1 giữ nguyên' : isHighlighted ? ' · Khác biệt' : ''}`,
       type: stop.stop_type,
       sequence: index + 1,
@@ -236,15 +220,10 @@ function StopTable({
   const peerStopMap = useMemo(() => {
     const map = new Map<string, ScheduleDemoStop>();
     for (const s of peerShift?.stops ?? []) {
-      map.set(`${s.order_id}:${s.stop_type}`, s);
+      map.set(stopLookupKey(s), s);
     }
     return map;
   }, [peerShift]);
-
-  const peerOrderIds = useMemo(
-    () => new Set((peerShift?.stops ?? []).map(s => s.order_id)),
-    [peerShift],
-  );
 
   if (!shift) {
     return (
@@ -270,13 +249,14 @@ function StopTable({
             && stop.order_id === a1Stop.order_id
             && stop.stop_type === a1Stop.stop_type
             && stop.at_sec === a1Stop.at_sec;
-          const peer = peerStopMap.get(`${stop.order_id}:${stop.stop_type}`);
-          const missingInPeer = Boolean(peerShift) && !peerOrderIds.has(stop.order_id);
+          const stopKey = stopLookupKey(stop);
+          const peer = peerStopMap.get(stopKey);
+          const missingInPeer = Boolean(peerShift) && peer === undefined;
           const timeChanged = peer !== undefined && (peer.at_sec !== stop.at_sec || peer.finished_sec !== stop.finished_sec);
 
           return (
             <li
-              key={`${stop.order_id}-${stop.stop_type}-${idx}`}
+              key={`${stopKey}-${idx}`}
               className={[
                 'demo-cmp-stop-row',
                 missingInPeer ? (tone === 'after' ? 'is-added' : 'is-removed') : '',
@@ -285,14 +265,14 @@ function StopTable({
               ].filter(Boolean).join(' ')}
             >
               <span className="demo-cmp-stop-row__seq">#{idx + 1}</span>
-              <span className={`demo-cmp-stop-row__type is-${stop.stop_type.toLowerCase()}`}>
-                {stop.stop_type === 'PICKUP' ? 'Lấy' : 'Giao'}
+              <span className={`demo-cmp-stop-row__type ${stopToneClass(stop)}`}>
+                {stopActionLabel(stop, true)}
               </span>
               <div className="demo-cmp-stop-row__main">
                 <div className="demo-cmp-stop-row__head">
                   <strong>{code}</strong>
                   <span className="demo-cmp-stop-row__time">
-                    {formatDayClock(stop.at_sec)} – {clockTime(stop.finished_sec)}
+                    {formatStopWindow(stop.at_sec, stop.finished_sec)}
                   </span>
                 </div>
                 <div className="demo-cmp-stop-row__place">
@@ -300,6 +280,8 @@ function StopTable({
                 </div>
               </div>
               <div className="demo-cmp-stop-row__tags">
+                {stop.transfer_role === 'HANDOFF_OUT' && <Tag color="orange">Giao kho TC</Tag>}
+                {stop.transfer_role === 'HANDOFF_IN' && <Tag color="orange">Nhận kho TC</Tag>}
                 {isPast && <Tag color="default">Đã chốt</Tag>}
                 {isA1 && <Tag color="orange" icon={<LockOutlined />}>Điểm A1</Tag>}
                 {missingInPeer && tone === 'after' && <Tag color="green">Thêm vào chuyến</Tag>}
@@ -333,9 +315,9 @@ function hydrateShiftCoords(
     depotName = depotName ?? peerShift.depot_name;
     vehiclePlate = vehiclePlate ?? peerShift.vehicle_plate;
   }
-  const stops = (shift.stops ?? []).map(stop => {
+  const stops = sortScheduleDemoStops(shift.stops ?? []).map(stop => {
     if (stop.latitude !== undefined && stop.longitude !== undefined) return stop;
-    const hit = fallbackCoords?.byOrderStop.get(`${stop.order_id}:${stop.stop_type}`)
+    const hit = fallbackCoords?.byOrderStop.get(stopLookupKey(stop))
       ?? fallbackCoords?.byLocationName.get(stop.location_name);
     return hit ? { ...stop, longitude: hit[0], latitude: hit[1] } : stop;
   });
@@ -469,6 +451,7 @@ export default function DriverScheduleCompareModal({
       const a = aStops[idx];
       return b.order_id !== a.order_id
         || b.stop_type !== a.stop_type
+        || (b.transfer_role ?? null) !== (a.transfer_role ?? null)
         || b.at_sec !== a.at_sec
         || b.finished_sec !== a.finished_sec;
     });

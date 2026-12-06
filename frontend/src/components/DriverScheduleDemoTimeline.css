@@ -118,6 +118,7 @@
 .demo-tl-swatch.is-route { background: #3b82f6; }
 .demo-tl-swatch.is-pickup { background: #0d9488; }
 .demo-tl-swatch.is-delivery { background: #6d28d9; }
+.demo-tl-swatch.is-transfer { background: #c2410c; }
 .demo-tl-swatch.is-carryover { background: #d97706; }
 .demo-tl-swatch.is-changed { background: #059669; box-shadow: 0 0 0 2px #a7f3d0; }
 
@@ -601,6 +602,11 @@
   border-inline: 1px solid rgba(255, 255, 255, 0.5);
 }
 
+.demo-tl-stop-marker.is-transfer {
+  background: #c2410c;
+  border-inline: 1px solid rgba(255, 255, 255, 0.65);
+}
+
 .demo-tl-stop-marker.is-a1 {
   box-shadow: inset 0 0 0 1.5px #fef08a;
 }
@@ -919,6 +925,11 @@
 .demo-tl-stop-pill.is-delivery {
   background: #ede9fe;
   color: #5b21b6;
+}
+
+.demo-tl-stop-pill.is-transfer {
+  background: #ffedd5;
+  color: #9a3412;
 }
 
 .demo-tl-diff-chip {

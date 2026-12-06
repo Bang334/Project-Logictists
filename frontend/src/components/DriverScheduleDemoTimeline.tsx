@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type MouseEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Button, Empty, Input, Popover, Tag } from 'antd';
 import {
   CalendarOutlined,
@@ -11,12 +11,24 @@ import {
   SwapOutlined,
 } from '@ant-design/icons';
 import type { ScheduleDemoOrder, ScheduleDemoPlan, ScheduleDemoShift, ScheduleDemoStop } from '../types/scheduleDemo';
+import {
+  DEMO_DAY_SECONDS as DAY,
+  DEMO_HOUR_SECONDS as HOUR,
+  clockTime,
+  dayNumber,
+  endDayNumber,
+  formatDuration as formatSharedDuration,
+  formatStopWindow,
+  shortLocation,
+  sortScheduleDemoStops,
+  stopActionLabel,
+  stopLookupKey,
+  stopToneClass,
+} from '../utils/scheduleDemoFormat';
 import DriverScheduleCompareModal from './DriverScheduleCompareModal';
 import './DriverScheduleDemoTimeline.css';
 
 const unchangedOrderIds = new Set<string>();
-const DAY = 86_400;
-const HOUR = 3_600;
 const PAGE_STEP = 12;
 
 export type DriverFilterMode = 'ALL' | 'MULTI_DAY' | 'CHANGED';
@@ -35,6 +47,9 @@ export interface DriverScheduleDemoTimelineProps {
   focusDay: number;
   closedThrough: number;
   emphasizedOrderIds: Set<string>;
+  focusedOrderId?: string | null;
+  focusedOrderCode?: string | null;
+  onClearFocus?: () => void;
 }
 
 interface NormalizedStop extends ScheduleDemoStop {
@@ -68,24 +83,15 @@ type HoverPreviewState =
       height: number;
     };
 
-function clockTime(seconds: number): string {
-  const minutes = Math.floor((((seconds % DAY) + DAY) % DAY) / 60);
-  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-}
-
-function dayNumber(seconds: number): number {
-  return 1 + Math.floor(seconds / DAY);
-}
-
 function formatDayRange(startSec: number, endSec: number): string {
   const sDay = dayNumber(startSec);
-  const eDay = dayNumber(Math.max(startSec, endSec - 1));
+  const eDay = endDayNumber(startSec, endSec);
   return sDay === eDay ? `Ngày ${sDay}` : `Ngày ${sDay}–${eDay}`;
 }
 
 function formatSpanText(startSec: number, endSec: number): string {
   const sDay = dayNumber(startSec);
-  const eDay = dayNumber(Math.max(startSec, endSec - 1));
+  const eDay = endDayNumber(startSec, endSec);
   if (sDay === eDay) {
     return `Ngày ${sDay} · ${clockTime(startSec)} – ${clockTime(endSec)}`;
   }
@@ -93,17 +99,7 @@ function formatSpanText(startSec: number, endSec: number): string {
 }
 
 function formatDuration(seconds: number): string {
-  const totalMinutes = Math.max(0, Math.round(seconds / 60));
-  const hours = Math.floor(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-  if (hours === 0) return `${mins}p`;
-  return mins ? `${hours}g ${mins}p` : `${hours}g`;
-}
-
-function shortLocation(name: string): string {
-  const trimmed = name.trim();
-  const dashIndex = trimmed.indexOf(' — ');
-  return dashIndex > 0 ? trimmed.slice(0, dashIndex) : trimmed;
+  return formatSharedDuration(seconds, true);
 }
 
 function getShiftStops(shift: ScheduleDemoShift, orders: Map<string, ScheduleDemoOrder>): NormalizedStop[] {
@@ -119,18 +115,16 @@ function getShiftStops(shift: ScheduleDemoShift, orders: Map<string, ScheduleDem
           package_count: delivery.package_count,
         }));
 
-  return [...raw]
-    .sort((a, b) => a.at_sec - b.at_sec || a.finished_sec - b.finished_sec || (a.stop_type === 'PICKUP' ? -1 : 1))
-    .map(stop => ({
-      ...stop,
-      orderCode: orders.get(stop.order_id)?.code ?? stop.order_id,
-    }));
+  return sortScheduleDemoStops(raw).map(stop => ({
+    ...stop,
+    orderCode: orders.get(stop.order_id)?.code ?? stop.order_id,
+  }));
 }
 
 function shiftSignature(shift: ScheduleDemoShift, orders: Map<string, ScheduleDemoOrder>, start: number, end: number): string {
   const stops = getShiftStops(shift, orders)
     .filter(stop => stop.at_sec < end && stop.finished_sec >= start)
-    .map(stop => [stop.stop_type, stop.order_id, stop.at_sec, stop.finished_sec, stop.package_count]);
+    .map(stop => [stop.stop_type, stop.transfer_role ?? null, stop.order_id, stop.at_sec, stop.finished_sec, stop.package_count]);
   return JSON.stringify([Math.max(shift.start_sec, start), Math.min(shift.end_sec, end), stops]);
 }
 
@@ -237,15 +231,15 @@ function StopHoverContent({
   return (
     <div className="demo-tl-popover demo-tl-popover--single">
       <div className="demo-tl-popover__head">
-        <span className={`demo-tl-stop-pill is-${stop.stop_type.toLowerCase()}`}>
-          {stop.stop_type === 'PICKUP' ? 'Lấy hàng' : 'Giao hàng'}
+        <span className={`demo-tl-stop-pill ${stopToneClass(stop)}`}>
+          {stopActionLabel(stop)}
         </span>
         <strong>{stop.orderCode}</strong>
         {statusBadge && <Tag color={order?.is_new ? 'green' : 'gold'} style={{ margin: 0 }}>{statusBadge}</Tag>}
       </div>
       <dl className="demo-tl-popover__facts">
         <dt>Thời gian</dt>
-        <dd>Ngày {dayNumber(stop.at_sec)} · {clockTime(stop.at_sec)} – {clockTime(stop.finished_sec)}</dd>
+        <dd>{formatStopWindow(stop.at_sec, stop.finished_sec)}</dd>
         <dt>Địa điểm</dt>
         <dd><EnvironmentOutlined /> {stop.location_name}</dd>
         <dt>Số kiện</dt>
@@ -455,7 +449,7 @@ function TimelineTrack({
                     key={`${stop.order_id}-${stop.stop_type}-${idx}`}
                     className={[
                       'demo-tl-stop-marker',
-                      `is-${stop.stop_type.toLowerCase()}`,
+                      stopToneClass(stop),
                       isEmphasized ? 'is-emphasized' : '',
                       isA1 ? 'is-a1' : '',
                     ].filter(Boolean).join(' ')}
@@ -578,8 +572,8 @@ function DriverItineraryColumn({
                                 const isChanged = !dayClosed && emphasizedOrderIds.has(stop.order_id);
                                 return (
                                   <li key={`${stop.order_id}-${stop.stop_type}-${idx}`} className={isChanged ? 'is-changed' : undefined}>
-                                    <span className={`demo-tl-stop-pill is-${stop.stop_type.toLowerCase()}`}>
-                                      {stop.stop_type === 'PICKUP' ? 'Lấy hàng' : 'Giao hàng'}
+                                    <span className={`demo-tl-stop-pill ${stopToneClass(stop)}`}>
+                                      {stopActionLabel(stop)}
                                     </span>
                                     <time>{clockTime(stop.at_sec)}–{clockTime(stop.finished_sec)}</time>
                                     <div className="demo-tl-detail-stop__info">
@@ -615,7 +609,7 @@ function DriverItineraryColumn({
   );
 }
 
-export default function DriverScheduleDemoTimeline({
+function DriverScheduleDemoTimeline({
   drivers,
   orders,
   primaryPlan,
@@ -628,12 +622,27 @@ export default function DriverScheduleDemoTimeline({
   focusDay,
   closedThrough,
   emphasizedOrderIds,
+  focusedOrderId = null,
+  focusedOrderCode = null,
+  onClearFocus,
 }: DriverScheduleDemoTimelineProps) {
   const compareMode = Boolean(comparePlan && compareDay);
   const [scope, setScope] = useState<TimelineScope>('ALL_DAYS');
   const [filterMode, setFilterMode] = useState<DriverFilterMode>('ALL');
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(PAGE_STEP);
+
+  const prevFocusedCodeRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (focusedOrderCode !== null) {
+      setSearch(focusedOrderCode);
+      setFilterMode('ALL');
+      setScope('ALL_DAYS');
+    } else if (prevFocusedCodeRef.current !== null) {
+      setSearch('');
+    }
+    prevFocusedCodeRef.current = focusedOrderCode;
+  }, [focusedOrderCode]);
   const [expandedDriverIds, setExpandedDriverIds] = useState<Set<string>>(() => new Set());
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
   const [compareModal, setCompareModal] = useState<{
@@ -644,13 +653,19 @@ export default function DriverScheduleDemoTimeline({
   const fallbackCoords = useMemo(() => {
     const byOrderStop = new Map<string, [number, number]>();
     const byLocationName = new Map<string, [number, number]>();
+    for (const handoff of [...(primaryPlan.handoffs ?? []), ...(comparePlan?.handoffs ?? [])]) {
+      const hubCoord: [number, number] = [handoff.warehouse_longitude, handoff.warehouse_latitude];
+      byOrderStop.set(`${handoff.order_id}:DELIVERY:HANDOFF_OUT`, hubCoord);
+      byOrderStop.set(`${handoff.order_id}:PICKUP:HANDOFF_IN`, hubCoord);
+      byLocationName.set(handoff.warehouse_name, hubCoord);
+    }
     for (const shift of [...primaryPlan.shifts, ...(comparePlan?.shifts ?? [])]) {
       if (shift.depot_name && shift.depot_longitude !== undefined && shift.depot_latitude !== undefined) {
         byLocationName.set(shift.depot_name, [shift.depot_longitude, shift.depot_latitude]);
       }
       for (const stop of shift.stops ?? []) {
         if (stop.longitude !== undefined && stop.latitude !== undefined) {
-          byOrderStop.set(`${stop.order_id}:${stop.stop_type}`, [stop.longitude, stop.latitude]);
+          byOrderStop.set(stopLookupKey(stop), [stop.longitude, stop.latitude]);
           byLocationName.set(stop.location_name, [stop.longitude, stop.latitude]);
         }
       }
@@ -685,17 +700,23 @@ export default function DriverScheduleDemoTimeline({
       setCompareModal({
         driverName: driver.name,
         beforeShift: clickedShift,
-        afterShift: findPeerShift(clickedShift, driver.secondary),
+        afterShift: findPeerShift(clickedShift, driver.secondary.filter(s => !standaloneTrips.has(s))),
       });
     } else if (variant === 'after') {
       setCompareModal({
         driverName: driver.name,
-        beforeShift: findPeerShift(clickedShift, driver.primary),
+        beforeShift: standaloneTrips.has(clickedShift) ? undefined : findPeerShift(clickedShift, driver.primary),
+        afterShift: clickedShift,
+      });
+    } else if (standaloneTrips.has(clickedShift)) {
+      setCompareModal({
+        driverName: driver.name,
+        beforeShift: undefined,
         afterShift: clickedShift,
       });
     } else {
       const fromPrimary = driver.primary.find(s => s.id === clickedShift.id) ?? findPeerShift(clickedShift, driver.primary);
-      const fromSecondary = driver.secondary.find(s => s.id === clickedShift.id) ?? findPeerShift(clickedShift, driver.secondary);
+      const fromSecondary = driver.secondary.find(s => s.id === clickedShift.id) ?? findPeerShift(clickedShift, driver.secondary.filter(s => !standaloneTrips.has(s)));
       setCompareModal({
         driverName: driver.name,
         beforeShift: fromPrimary,
@@ -780,6 +801,12 @@ export default function DriverScheduleDemoTimeline({
   const axisEnd = scope === 'ALL_DAYS' ? maxDay * DAY : focusDay * DAY;
   const totalSpan = Math.max(1, axisEnd - axisStart);
 
+  const pastCheckpointSec = useMemo(() => {
+    if (compareMode && primaryDay >= 1) return primaryDay * DAY;
+    if (closedThrough > 0) return closedThrough * DAY;
+    return null;
+  }, [compareMode, primaryDay, closedThrough]);
+
   const checkpointSec = useMemo(() => {
     if (compareMode && compareDay && compareDay > 1) return (compareDay - 1) * DAY;
     if (closedThrough > 0) return closedThrough * DAY;
@@ -821,14 +848,16 @@ export default function DriverScheduleDemoTimeline({
       const primary = shiftsByDriverPrimary.get(driver.id) ?? [];
       const secondary = shiftsByDriverCompare.get(driver.id) ?? [];
       const multiDay = isDriverMultiDay(primary) || isDriverMultiDay(secondary);
-      const ranges = compareMode ? comparisonRanges(primary, secondary, orders, standaloneTrips, maxDay, checkpointSec) : [];
+      const ranges = compareMode ? comparisonRanges(primary, secondary, orders, standaloneTrips, maxDay, pastCheckpointSec) : [];
       const changed = ranges.some(range => range.kind === 'changed');
       const hasStandaloneTrip = secondary.some(shift => standaloneTrips.has(shift));
       const summary = buildDriverSummary(compareMode ? secondary : primary, orders);
       const orderCodes = new Set<string>();
+      const orderIds = new Set<string>();
       for (const shift of [...primary, ...secondary]) {
         for (const stop of getShiftStops(shift, orders)) {
           orderCodes.add(stop.orderCode.toLocaleLowerCase('vi'));
+          orderIds.add(stop.order_id);
         }
       }
       return {
@@ -841,9 +870,10 @@ export default function DriverScheduleDemoTimeline({
         ranges,
         summary,
         orderCodes,
+        orderIds,
       };
     });
-  }, [drivers, shiftsByDriverPrimary, shiftsByDriverCompare, compareMode, standaloneTrips, orders, maxDay, checkpointSec]);
+  }, [drivers, shiftsByDriverPrimary, shiftsByDriverCompare, compareMode, standaloneTrips, orders, maxDay, pastCheckpointSec]);
 
   const counts = useMemo(() => ({
     all: enrichedDrivers.length,
@@ -853,12 +883,20 @@ export default function DriverScheduleDemoTimeline({
 
   const effectiveFilter: DriverFilterMode = !compareMode && filterMode === 'CHANGED' ? 'ALL' : filterMode;
 
+  const focusedNormalizedCode = focusedOrderCode?.trim().toLocaleLowerCase('vi') ?? null;
+  const isStrictFocusedOrder = Boolean(
+    focusedOrderId && focusedNormalizedCode && search.trim().toLocaleLowerCase('vi') === focusedNormalizedCode,
+  );
+
   const filteredDrivers = useMemo(() => {
     const q = search.trim().toLocaleLowerCase('vi');
     return enrichedDrivers
       .filter(driver => {
         if (effectiveFilter === 'MULTI_DAY' && !driver.multiDay) return false;
         if (effectiveFilter === 'CHANGED' && !driver.changed) return false;
+        if (isStrictFocusedOrder && focusedOrderId) {
+          return driver.orderIds.has(focusedOrderId);
+        }
         if (!q) return true;
         if (driver.name.toLocaleLowerCase('vi').includes(q)) return true;
         for (const code of driver.orderCodes) {
@@ -874,7 +912,7 @@ export default function DriverScheduleDemoTimeline({
         }
         return a.name.localeCompare(b.name, 'vi');
       });
-  }, [enrichedDrivers, effectiveFilter, search, compareMode]);
+  }, [enrichedDrivers, effectiveFilter, search, compareMode, isStrictFocusedOrder, focusedOrderId]);
 
   const toggleExpand = (driverId: string) => {
     setExpandedDriverIds(prev => {
@@ -897,8 +935,12 @@ export default function DriverScheduleDemoTimeline({
             placeholder="Tìm tài xế hoặc mã đơn…"
             aria-label="Tìm tài xế"
             onChange={event => {
-              setSearch(event.target.value);
+              const nextVal = event.target.value;
+              setSearch(nextVal);
               setLimit(PAGE_STEP);
+              if (!nextVal && focusedOrderCode) {
+                onClearFocus?.();
+              }
             }}
             style={{ width: 220 }}
           />
@@ -971,6 +1013,9 @@ export default function DriverScheduleDemoTimeline({
         <li><span className="demo-tl-swatch is-route" />Chuyến di chuyển</li>
         <li><span className="demo-tl-swatch is-pickup" />Lấy hàng</li>
         <li><span className="demo-tl-swatch is-delivery" />Giao hàng</li>
+        {((primaryPlan.handoffs?.length ?? 0) > 0 || (comparePlan?.handoffs?.length ?? 0) > 0) && (
+          <li><span className="demo-tl-swatch is-transfer" />Trung chuyển tại kho</li>
+        )}
         <li><span className="demo-tl-swatch is-carryover" />Chuyển tiếp / Đã chốt</li>
         {compareMode && <li><span className="demo-tl-swatch is-changed" />Mới / Tối ưu lại</li>}
         <li className="demo-tl-legend__hint">Rê chuột vào ô màu để xem đơn · Bấm thanh chuyến để mở bản đồ so sánh · Bấm tên tài xế để xổ chi tiết</li>
@@ -1001,7 +1046,7 @@ export default function DriverScheduleDemoTimeline({
                       const dEnd = Math.min(axisEnd, day * DAY);
                       const left = ((dStart - axisStart) / totalSpan) * 100;
                       const width = ((dEnd - dStart) / totalSpan) * 100;
-                      const isClosedDay = closedThrough >= day || (compareMode && compareDay !== null && compareDay !== undefined && day < compareDay);
+                      const isClosedDay = closedThrough >= day || (compareMode && day <= primaryDay);
                       const isFocusDay = day === focusDay;
                       return (
                         <div
@@ -1044,7 +1089,7 @@ export default function DriverScheduleDemoTimeline({
               </div>
 
               <div className="demo-tl-body">
-                {filteredDrivers.slice(0, limit).map(driver => {
+                {filteredDrivers.slice(0, isStrictFocusedOrder ? filteredDrivers.length : limit).map(driver => {
                   const isExpanded = expandedDriverIds.has(driver.id);
                   const firstVisibleDay = dayNumber(axisStart);
                   const lastVisibleDay = dayNumber(axisEnd - 1);
@@ -1191,11 +1236,17 @@ export default function DriverScheduleDemoTimeline({
 
                           {compareMode ? driver.ranges.map(({ startDay, endDay, kind }) => {
                             const period = startDay === endDay ? `Ngày ${startDay}` : `Ngày ${startDay}–${endDay}`;
+                            const rangeStartSec = (startDay - 1) * DAY;
+                            const rangeEndSec = endDay * DAY;
+                            const primaryInRange = driver.primary.some(s => s.start_sec < rangeEndSec && s.end_sec > rangeStartSec);
+                            const standaloneInRange = driver.secondary.some(
+                              s => standaloneTrips.has(s) && s.start_sec < rangeEndSec && s.end_sec > rangeStartSec,
+                            );
                             return (
                               <div key={startDay} className={`demo-tl-detail-grid ${kind === 'changed' ? 'has-two' : ''}`}>
                                 <DriverItineraryColumn
                                   title={`${period} · ${kind === 'past' ? 'Đã chốt' : kind === 'same'
-                                    ? (driver.primary.length > 0 ? 'Giữ nguyên' : driver.hasStandaloneTrip ? 'Chuyến mới' : 'Không có chuyến')
+                                    ? (primaryInRange ? 'Giữ nguyên' : standaloneInRange ? 'Chuyến mới' : 'Không có chuyến')
                                     : primaryLabel}`}
                                   badgeTone={kind === 'changed' ? 'before' : kind === 'past' ? 'past' : 'primary'}
                                   shifts={kind === 'same' ? driver.secondary : driver.primary}
@@ -1288,18 +1339,22 @@ export default function DriverScheduleDemoTimeline({
         </Popover>
       )}
 
-      <DriverScheduleCompareModal
-        open={compareModal !== null}
-        onClose={() => setCompareModal(null)}
-        driverName={compareModal?.driverName ?? ''}
-        beforeShift={compareModal?.beforeShift}
-        afterShift={compareModal?.afterShift}
-        beforeLabel={primaryLabel}
-        afterLabel={compareLabel ?? (compareDay ? (isPreview ? `Đề xuất ngày ${compareDay}` : `Lịch ngày ${compareDay}`) : primaryLabel)}
-        orders={orders}
-        checkpointSec={checkpointSec}
-        fallbackCoords={fallbackCoords}
-      />
+      {compareModal !== null && (
+        <DriverScheduleCompareModal
+          open
+          onClose={() => setCompareModal(null)}
+          driverName={compareModal.driverName}
+          beforeShift={compareModal.beforeShift}
+          afterShift={compareModal.afterShift}
+          beforeLabel={primaryLabel}
+          afterLabel={compareLabel ?? (compareDay ? (isPreview ? `Đề xuất ngày ${compareDay}` : `Lịch ngày ${compareDay}`) : primaryLabel)}
+          orders={orders}
+          checkpointSec={checkpointSec}
+          fallbackCoords={fallbackCoords}
+        />
+      )}
     </div>
   );
 }
+
+export default memo(DriverScheduleDemoTimeline);

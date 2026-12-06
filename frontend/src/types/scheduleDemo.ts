@@ -6,7 +6,10 @@ export interface ScheduleDemoOrder {
   window_end_sec: number;
   is_new: boolean;
   package_count: number;
+  total_weight_kg?: number;
 }
+
+export type ScheduleDemoTransferRole = 'HANDOFF_OUT' | 'HANDOFF_IN';
 
 export interface ScheduleDemoStop {
   stop_type: 'PICKUP' | 'DELIVERY';
@@ -17,6 +20,28 @@ export interface ScheduleDemoStop {
   package_count: number;
   latitude?: number;
   longitude?: number;
+  transfer_role?: ScheduleDemoTransferRole;
+}
+
+export interface ScheduleDemoHandoff {
+  order_id: string;
+  package_count: number;
+  package_ids?: string[];
+  warehouse_id: string;
+  warehouse_name: string;
+  warehouse_latitude: number;
+  warehouse_longitude: number;
+  inbound_route_id: string;
+  outbound_route_id: string;
+  inbound_driver_id: string;
+  outbound_driver_id: string;
+  inbound_vehicle_plate?: string;
+  outbound_vehicle_plate?: string;
+  received_sec: number;
+  ready_sec: number;
+  outbound_pickup_sec: number;
+  delivered_sec: number;
+  fee_vnd?: number;
 }
 
 export interface ScheduleDemoShift {
@@ -40,6 +65,7 @@ export interface ScheduleDemoShift {
 
 export interface ScheduleDemoPlan {
   shifts: ScheduleDemoShift[];
+  handoffs?: ScheduleDemoHandoff[];
 }
 
 export interface ScheduleDemoResult {
@@ -92,15 +118,29 @@ export const demoCostLabels = {
   cargo_holding_cost_vnd: 'Chi phí giữ hàng trên xe',
   late_delivery_penalty_vnd: 'Phạt giao trễ tính vào chi phí',
   weight_balance_penalty_vnd: 'Điểm phạt mất cân bằng tải quy đổi',
+  transfer_fee_vnd: 'Phí trung chuyển qua kho',
 };
 
 export type DemoCost = Partial<Record<keyof typeof demoCostLabels, number>>;
 type DemoObjective = { driver_idle_salary_allocation_vnd: number; operational_late_penalty_vnd: number; selection_score_vnd: number };
 
+const REQUIRED_COST_KEYS = (Object.keys(demoCostLabels) as (keyof typeof demoCostLabels)[])
+  .filter(key => key !== 'transfer_fee_vnd');
+
 function parseDemoCost(value: unknown): DemoCost | undefined {
   if (!isRecord(value)) return undefined;
-  const entries = Object.keys(demoCostLabels).map(key => [key, value[key]]);
-  return entries.every(([, amount]) => seconds(amount)) ? Object.fromEntries(entries) : undefined;
+  if (!REQUIRED_COST_KEYS.every(key => seconds(value[key]))) return undefined;
+  if (value.transfer_fee_vnd !== undefined && value.transfer_fee_vnd !== null && !seconds(value.transfer_fee_vnd)) {
+    return undefined;
+  }
+  const result: DemoCost = {};
+  for (const key of REQUIRED_COST_KEYS) {
+    result[key] = value[key] as number;
+  }
+  if (seconds(value.transfer_fee_vnd)) {
+    result.transfer_fee_vnd = value.transfer_fee_vnd;
+  }
+  return result;
 }
 
 function parseDemoObjective(value: unknown): DemoObjective | undefined {
@@ -114,7 +154,8 @@ export interface ScheduleDemoJob {
   id: string;
   status: typeof JOB_STATUSES[number];
   candidates: { number: number; trip_count: number; driver_count: number; orders_day_one: number; cost_vnd: number;
-    scheduled_order_count?: number; cost_breakdown?: DemoCost; planning_objective?: DemoObjective }[];
+    scheduled_order_count?: number; transfer_order_count?: number;
+    cost_breakdown?: DemoCost; planning_objective?: DemoObjective }[];
 }
 
 export function parseScheduleDemoReplanJob(value: unknown) {
@@ -140,6 +181,7 @@ export function parseScheduleDemoJob(value: unknown): ScheduleDemoJob {
     return { number: item.number, trip_count: item.trip_count, driver_count: item.driver_count,
       orders_day_one: item.orders_day_one, cost_vnd: item.cost_vnd,
       scheduled_order_count: seconds(item.scheduled_order_count) ? item.scheduled_order_count : undefined,
+      transfer_order_count: seconds(item.transfer_order_count) ? item.transfer_order_count : undefined,
       cost_breakdown: parseDemoCost(item.cost_breakdown), planning_objective: parseDemoObjective(item.planning_objective) };
   });
   if (!status || (status === 'SUCCEEDED' && !candidates.length)) throw new Error('Lượt tối ưu không hợp lệ.');
@@ -148,9 +190,12 @@ export function parseScheduleDemoJob(value: unknown): ScheduleDemoJob {
 const isDriver = (item: unknown): item is ScheduleDemoResult['drivers'][number] =>
   isRecord(item) && nonempty(item.id) && nonempty(item.name);
 const isOrder = (item: unknown): item is ScheduleDemoOrder =>
-  isRecord(item) && nonempty(item.id) && nonempty(item.code) && nonempty(item.destination) && seconds(item.package_count) &&
+  isRecord(item) && nonempty(item.id) && nonempty(item.code) && nonempty(item.destination) &&
+  seconds(item.package_count) && item.package_count >= 1 &&
   seconds(item.window_start_sec) && seconds(item.window_end_sec) && item.window_start_sec <= item.window_end_sec &&
-  typeof item.is_new === 'boolean';
+  typeof item.is_new === 'boolean' &&
+  (item.total_weight_kg === undefined || item.total_weight_kg === null ||
+    (typeof item.total_weight_kg === 'number' && Number.isFinite(item.total_weight_kg) && item.total_weight_kg >= 0));
 
 export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
   if (!isRecord(value) || !seconds(value.day) || value.day < 1 || value.day > 7 ||
@@ -168,10 +213,13 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
   }
   const driverIds = new Set(drivers.map(item => item.id));
   const orderIds = new Set(orders.map(item => item.id));
-  if (drivers.length !== driverIds.size || orders.length !== orderIds.size || catalog.length !== new Set(catalog.map(item => item.id)).size ||
-      !value.completed_order_ids.every(id => orderIds.has(id))) throw new Error('Danh sách đơn hoặc tài xế mẫu bị trùng.');
-  const pending: unknown = value.pending_order_ids;
   const completedIds = new Set(value.completed_order_ids);
+  if (drivers.length !== driverIds.size || orders.length !== orderIds.size || catalog.length !== new Set(catalog.map(item => item.id)).size ||
+      completedIds.size !== value.completed_order_ids.length ||
+      !value.completed_order_ids.every(id => typeof id === 'string' && orderIds.has(id))) {
+    throw new Error('Danh sách đơn hoặc tài xế mẫu bị trùng.');
+  }
+  const pending: unknown = value.pending_order_ids;
   if (value.daily_dispatch === true && (!Array.isArray(pending) || new Set(pending).size !== pending.length ||
       !pending.every(id => typeof id === 'string' && orderIds.has(id) && !completedIds.has(id)))) {
     throw new Error('Danh sách đơn chờ phân của demo không hợp lệ.');
@@ -180,12 +228,49 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
   const orderMap = new Map(orders.map(item => [item.id, item]));
 
   const finiteCoord = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-  const optionalNumber = (v: unknown) => v === undefined || v === null || finiteCoord(v);
+  const validLatLngPair = (lat: unknown, lng: unknown): boolean => {
+    const latMissing = lat === undefined || lat === null;
+    const lngMissing = lng === undefined || lng === null;
+    if (latMissing && lngMissing) return true;
+    if (latMissing !== lngMissing) return false;
+    return finiteCoord(lat) && finiteCoord(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+  };
   const optionalSeconds = (v: unknown) => v === undefined || v === null || seconds(v);
   const optionalString = (v: unknown) => v === undefined || v === null || typeof v === 'string';
 
+  const isValidTransferRoleForStop = (role: unknown, stopType: unknown): boolean => {
+    if (role === undefined || role === null) return true;
+    if (role === 'HANDOFF_OUT') return stopType === 'DELIVERY';
+    if (role === 'HANDOFF_IN') return stopType === 'PICKUP';
+    return false;
+  };
+
+  function readHandoff(item: unknown): item is ScheduleDemoHandoff {
+    if (!isRecord(item)) return false;
+    if (!nonempty(item.order_id) || !orderIds.has(item.order_id) || !seconds(item.package_count) || item.package_count < 1) return false;
+    if (item.package_ids !== undefined) {
+      if (!Array.isArray(item.package_ids) || !item.package_ids.every(nonempty)) return false;
+      if (new Set(item.package_ids).size !== item.package_ids.length) return false;
+      if (item.package_ids.length > 0 && item.package_ids.length !== item.package_count) return false;
+    }
+    if (!nonempty(item.warehouse_id) || !nonempty(item.warehouse_name) ||
+        !finiteCoord(item.warehouse_latitude) || !finiteCoord(item.warehouse_longitude) ||
+        !validLatLngPair(item.warehouse_latitude, item.warehouse_longitude)) return false;
+    if (!nonempty(item.inbound_route_id) || !nonempty(item.outbound_route_id) ||
+        !nonempty(item.inbound_driver_id) || !driverIds.has(item.inbound_driver_id) ||
+        !nonempty(item.outbound_driver_id) || !driverIds.has(item.outbound_driver_id)) return false;
+    if (!optionalString(item.inbound_vehicle_plate) || !optionalString(item.outbound_vehicle_plate)) return false;
+    if (!seconds(item.received_sec) || !seconds(item.ready_sec) ||
+        !seconds(item.outbound_pickup_sec) || !seconds(item.delivered_sec)) return false;
+    if (item.received_sec > item.ready_sec || item.ready_sec > item.outbound_pickup_sec ||
+        item.outbound_pickup_sec > item.delivered_sec) return false;
+    if (!optionalSeconds(item.fee_vnd)) return false;
+    return true;
+  }
+
   function readPlan(plan: unknown): plan is ScheduleDemoPlan {
     if (!isRecord(plan) || !Array.isArray(plan.shifts)) return false;
+    if (plan.handoffs !== undefined && (!Array.isArray(plan.handoffs) || !plan.handoffs.every(readHandoff))) return false;
     const listed = new Set<string>();
     return (plan.shifts as unknown[]).every(shift => {
       if (!isRecord(shift) || !nonempty(shift.id) || !nonempty(shift.driver_id) || !driverIds.has(shift.driver_id) ||
@@ -194,14 +279,14 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
       if (shift.total_driving_sec !== undefined && !seconds(shift.total_driving_sec)) return false;
       if (!optionalSeconds(shift.total_distance_meters) || !optionalSeconds(shift.cost_vnd)) return false;
       if (!optionalString(shift.vehicle_plate) || !optionalString(shift.depot_name)) return false;
-      if (!optionalNumber(shift.depot_latitude) || !optionalNumber(shift.depot_longitude)) return false;
+      if (!validLatLngPair(shift.depot_latitude, shift.depot_longitude)) return false;
       listed.add(shift.id);
       const start = shift.start_sec;
       const end = shift.end_sec;
       if (end <= start) return false;
       const deliveriesValid = (shift.deliveries as unknown[]).every(delivery => {
         if (!isRecord(delivery) || !nonempty(delivery.order_id) || !orderIds.has(delivery.order_id) ||
-            !seconds(delivery.at_sec) || !seconds(delivery.finished_sec) || !seconds(delivery.package_count) ||
+            !seconds(delivery.at_sec) || !seconds(delivery.finished_sec) || !seconds(delivery.package_count) || delivery.package_count < 1 ||
             delivery.at_sec < start || delivery.finished_sec < delivery.at_sec || delivery.finished_sec > end) return false;
         return true;
       });
@@ -211,8 +296,9 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
         const stopsValid = (shift.stops as unknown[]).every(stop => {
           if (!isRecord(stop) || (stop.stop_type !== 'PICKUP' && stop.stop_type !== 'DELIVERY') ||
               !nonempty(stop.order_id) || !orderIds.has(stop.order_id) || !nonempty(stop.location_name) ||
-              !seconds(stop.at_sec) || !seconds(stop.finished_sec) || !seconds(stop.package_count) ||
-              !optionalNumber(stop.latitude) || !optionalNumber(stop.longitude) ||
+              !seconds(stop.at_sec) || !seconds(stop.finished_sec) || !seconds(stop.package_count) || stop.package_count < 1 ||
+              !validLatLngPair(stop.latitude, stop.longitude) ||
+              !isValidTransferRoleForStop(stop.transfer_role, stop.stop_type) ||
               stop.at_sec < start || stop.finished_sec < stop.at_sec || stop.finished_sec > end) return false;
           return true;
         });
@@ -224,6 +310,20 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
   if (!readPlan(value.plan)) {
     throw new Error('Phương án demo thiếu lịch giao hợp lệ.');
   }
+  const normalizedOrders: ScheduleDemoOrder[] = orders.map(order => ({
+    ...order,
+    total_weight_kg: typeof order.total_weight_kg === 'number' ? order.total_weight_kg : undefined,
+  }));
+  const normalizedCatalog: ScheduleDemoOrder[] = catalog.map(order => ({
+    ...order,
+    total_weight_kg: typeof order.total_weight_kg === 'number' ? order.total_weight_kg : undefined,
+  }));
+  const normalizedHandoffs: ScheduleDemoHandoff[] | undefined = value.plan.handoffs?.map(handoff => ({
+    ...handoff,
+    inbound_vehicle_plate: typeof handoff.inbound_vehicle_plate === 'string' && handoff.inbound_vehicle_plate ? handoff.inbound_vehicle_plate : undefined,
+    outbound_vehicle_plate: typeof handoff.outbound_vehicle_plate === 'string' && handoff.outbound_vehicle_plate ? handoff.outbound_vehicle_plate : undefined,
+    fee_vnd: typeof handoff.fee_vnd === 'number' ? handoff.fee_vnd : undefined,
+  }));
   const normalizedShifts: ScheduleDemoShift[] = value.plan.shifts.map(shift => ({
     ...shift,
     total_driving_sec: shift.total_driving_sec ?? 0,
@@ -239,6 +339,7 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
         ...stop,
         latitude: finiteCoord(stop.latitude) ? stop.latitude : undefined,
         longitude: finiteCoord(stop.longitude) ? stop.longitude : undefined,
+        transfer_role: stop.transfer_role === 'HANDOFF_OUT' || stop.transfer_role === 'HANDOFF_IN' ? stop.transfer_role : undefined,
       }))
       : shift.deliveries.map(delivery => ({
         stop_type: 'DELIVERY' as const,
@@ -251,10 +352,11 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
   }));
   return { day: value.day, snapshot_id: value.snapshot_id,
     dataset_name: value.dataset_name, package_count: value.package_count,
-    replan_candidate_count: value.replan_candidate_count, drivers, orders, catalog,
-    plan: { shifts: normalizedShifts },
+    replan_candidate_count: value.replan_candidate_count, drivers,
+    orders: normalizedOrders, catalog: normalizedCatalog,
+    plan: { shifts: normalizedShifts, ...(normalizedHandoffs ? { handoffs: normalizedHandoffs } : {}) },
     completed_order_ids: value.completed_order_ids,
     ...(value.daily_dispatch === true ? { daily_dispatch: true,
-      pending_order_ids: orders.filter(order => Array.isArray(pending) && pending.includes(order.id)).map(order => order.id),
+      pending_order_ids: normalizedOrders.filter(order => Array.isArray(pending) && pending.includes(order.id)).map(order => order.id),
       dispatch_status: DISPATCH_STATUSES.find(status => status === value.dispatch_status) } : {}) };
 }

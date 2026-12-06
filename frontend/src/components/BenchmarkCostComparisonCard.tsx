@@ -970,7 +970,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
           showIcon
           style={{ marginBottom: 16, borderRadius: 8 }}
           message="Kiểm chứng thực nghiệm độc lập theo kịch bản T21-T27"
-          description="Cả 4 thuật toán đều được kiểm định bằng SpatialValidator sản xuất: bảo toàn 100% ràng buộc cấm xếp chồng, hành lang dỡ hàng LIFO thông suốt ra cửa sau/hông và tải trọng trục xe."
+          description="Cả 4 thuật toán đều được kiểm định bằng SpatialValidator sản xuất: bảo toàn 100% ràng buộc xếp chồng 3D động nhiều tầng (hoặc 2D khi tắt tường minh), hành lang dỡ hàng LIFO thông suốt ra cửa sau/hông và tải trọng trục xe."
         />
 
         <Table

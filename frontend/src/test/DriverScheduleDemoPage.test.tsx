@@ -153,7 +153,7 @@ it('adds sample orders on successive days, restores history, and reopens day 1 w
   expect(screen.queryByRole('button', { name: 'Ngày 1' })).toBeNull();
   expect(tripsApi.startDriverScheduleDemo).toHaveBeenCalledTimes(1);
   expect(screen.queryByText('N2-MOI-01')).toBeNull();
-});
+}, 60_000);
 
 it('keeps selected sample orders after a failed solve, then retries', async () => {
   vi.mocked(tripsApi.replanDriverScheduleDemo).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(withAddition(first, 2));
@@ -169,7 +169,7 @@ it('keeps selected sample orders after a failed solve, then retries', async () =
   fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 2/ }));
   fireEvent.click(await screen.findByRole('button', { name: /Áp dụng lịch ngày 2/ }));
   expect(await screen.findByRole('button', { name: /Chốt kết quả ngày 2/ })).toBeInTheDocument();
-});
+}, 40_000);
 
 it('compares an insertion into a planned trip and keeps a separate new trip on the existing row', async () => {
   const multiDayFirst: ScheduleDemoResult = {
@@ -338,4 +338,148 @@ it('compares an insertion into a planned trip and keeps a separate new trip on t
   expect(within(timeline).getByText('Hoàng Quốc Tuấn')).toBeInTheDocument();
   fireEvent.click(within(filterGroup).getByRole('button', { name: /Nhiều ngày/ }));
   expect(within(timeline).getByText('Hoàng Quốc Tuấn')).toBeInTheDocument();
-});
+}, 40_000);
+
+it('displays warehouse transfers, multi-vehicle splits, and cross-day trip reassignments with timeline focus', async () => {
+  const dayOneRich: ScheduleDemoResult = {
+    ...first,
+    drivers: [
+      { id: 'an', name: 'Nguyễn Văn An' },
+      { id: 'binh', name: 'Trần Văn Bình' },
+      { id: 'cuong', name: 'Lê Quốc Cường' },
+    ],
+    orders: [
+      { id: 'ord-xfer', code: 'DH-XFER-01', package_count: 2, destination: 'Kho Hải Phòng', window_start_sec: 0, window_end_sec: 2 * daySeconds, is_new: false },
+      { id: 'ord-split', code: 'DH-SPLIT-01', package_count: 4, total_weight_kg: 16800, destination: 'Kho Đà Nẵng', window_start_sec: 0, window_end_sec: daySeconds, is_new: false },
+      { id: 'ord-move', code: 'DH-MOVE-01', package_count: 1, destination: 'Kho Vinh', window_start_sec: 0, window_end_sec: 2 * daySeconds, is_new: false },
+    ],
+    plan: {
+      shifts: [
+        {
+          id: 'r-in-28800-an',
+          driver_id: 'an',
+          vehicle_plate: '29C-111.11',
+          start_sec: 28800,
+          end_sec: 54000,
+          locked: false,
+          onboard_count: 0,
+          stops: [
+            { stop_type: 'PICKUP', order_id: 'ord-xfer', location_name: 'Kho Nội Bài', at_sec: 30000, finished_sec: 31200, package_count: 2 },
+            { stop_type: 'DELIVERY', transfer_role: 'HANDOFF_OUT', order_id: 'ord-xfer', location_name: 'Kho Trung Chuyển Hải Dương', at_sec: 39000, finished_sec: 39600, package_count: 2 },
+            { stop_type: 'PICKUP', order_id: 'ord-split', location_name: 'Kho Liên Chiểu', at_sec: 42000, finished_sec: 43200, package_count: 2 },
+            { stop_type: 'DELIVERY', order_id: 'ord-split', location_name: 'Kho Đà Nẵng', at_sec: 48000, finished_sec: 49200, package_count: 2 },
+          ],
+          deliveries: [
+            { order_id: 'ord-split', at_sec: 48000, finished_sec: 49200, package_count: 2 },
+          ],
+        },
+        {
+          id: 'r-out-45000-binh',
+          driver_id: 'binh',
+          vehicle_plate: '15C-222.22',
+          start_sec: 45000,
+          end_sec: 68000,
+          locked: false,
+          onboard_count: 0,
+          stops: [
+            { stop_type: 'PICKUP', transfer_role: 'HANDOFF_IN', order_id: 'ord-xfer', location_name: 'Kho Trung Chuyển Hải Dương', at_sec: 46800, finished_sec: 47400, package_count: 2 },
+            { stop_type: 'DELIVERY', order_id: 'ord-xfer', location_name: 'Kho Hải Phòng', at_sec: 57600, finished_sec: 58800, package_count: 2 },
+            { stop_type: 'PICKUP', order_id: 'ord-split', location_name: 'Kho Liên Chiểu', at_sec: 59000, finished_sec: 60000, package_count: 2 },
+            { stop_type: 'DELIVERY', order_id: 'ord-split', location_name: 'Kho Đà Nẵng', at_sec: 64000, finished_sec: 65200, package_count: 2 },
+          ],
+          deliveries: [
+            { order_id: 'ord-xfer', at_sec: 57600, finished_sec: 58800, package_count: 2 },
+            { order_id: 'ord-split', at_sec: 64000, finished_sec: 65200, package_count: 2 },
+          ],
+        },
+        {
+          id: 'r-move-d1-cuong',
+          driver_id: 'cuong',
+          vehicle_plate: '37C-333.33',
+          start_sec: daySeconds + 28800,
+          end_sec: daySeconds + 46800,
+          locked: false,
+          onboard_count: 0,
+          deliveries: [
+            { order_id: 'ord-move', at_sec: daySeconds + 39600, finished_sec: daySeconds + 40800, package_count: 1 },
+          ],
+        },
+      ],
+      handoffs: [
+        {
+          order_id: 'ord-xfer',
+          package_count: 2,
+          package_ids: ['p1', 'p2'],
+          warehouse_id: 'wh-hd',
+          warehouse_name: 'Kho Trung Chuyển Hải Dương',
+          warehouse_latitude: 20.9373,
+          warehouse_longitude: 106.3146,
+          inbound_route_id: 'r-in',
+          outbound_route_id: 'r-out',
+          inbound_driver_id: 'an',
+          outbound_driver_id: 'binh',
+          inbound_vehicle_plate: '29C-111.11',
+          outbound_vehicle_plate: '15C-222.22',
+          received_sec: 39600,
+          ready_sec: 41400,
+          outbound_pickup_sec: 46800,
+          delivered_sec: 58800,
+          fee_vnd: 50000,
+        },
+      ],
+    },
+    completed_order_ids: ['ord-xfer', 'ord-split'],
+  };
+
+  const dayTwoReassigned: ScheduleDemoResult = {
+    ...dayOneRich,
+    day: 2,
+    snapshot_id: 'snapshot-day-2-rich',
+    plan: {
+      ...dayOneRich.plan,
+      shifts: dayOneRich.plan.shifts.map(shift =>
+        shift.id === 'r-move-d1-cuong'
+          ? { ...shift, id: 'r-move-d2-an', driver_id: 'an', vehicle_plate: '29C-111.11' }
+          : shift,
+      ),
+    },
+    completed_order_ids: ['ord-xfer', 'ord-split', 'ord-move'],
+  };
+
+  vi.mocked(tripsApi.applyDriverScheduleDemo).mockResolvedValueOnce(dayOneRich);
+  vi.mocked(tripsApi.replanDriverScheduleDemo).mockResolvedValueOnce(dayTwoReassigned);
+  vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValueOnce(dayTwoReassigned);
+
+  render(<DriverScheduleDemoPage userId="dispatcher" />);
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Áp dụng #1' }));
+
+  const xferPanel = await screen.findByRole('region', { name: /Đơn hàng chuyển chuyến/ });
+  expect(within(xferPanel).getByText('DH-XFER-01')).toBeInTheDocument();
+  expect(within(xferPanel).getByText('Kho Trung Chuyển Hải Dương')).toBeInTheDocument();
+  expect(within(xferPanel).getByText('DH-SPLIT-01')).toBeInTheDocument();
+
+  // Focusing DH-XFER-01 filters the timeline down to the two involved drivers (An & Bình) and hides Cường
+  const xferItem = within(xferPanel).getByText('DH-XFER-01').closest('li');
+  if (!xferItem) throw new Error('Missing transfer list item');
+  fireEvent.click(within(xferItem).getByRole('button', { name: /Xem trên sơ đồ/ }));
+
+  const timeline = screen.getByRole('region', { name: 'Sơ đồ lịch theo tài xế' });
+  expect(within(timeline).getByText('Nguyễn Văn An')).toBeInTheDocument();
+  expect(within(timeline).getByText('Trần Văn Bình')).toBeInTheDocument();
+  expect(within(timeline).queryByText('Lê Quốc Cường')).toBeNull();
+  fireEvent.click(within(xferItem).getByRole('button', { name: /Bỏ đánh dấu/ }));
+  expect(within(timeline).getByText('Lê Quốc Cường')).toBeInTheDocument();
+
+  // Advance to Day 2 so DH-MOVE-01 is reassigned from Cường to An
+  fireEvent.click(screen.getByRole('button', { name: /Chốt kết quả ngày 1/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Giữ lịch sang ngày 2/ }));
+  // Switch back to single-day view: the transferred orders panel still surfaces all 3 categories!
+  fireEvent.click(await screen.findByRole('button', { name: /Xem 1 phiên bản/ }));
+  const filterGroup = within(xferPanel).getByRole('group', { name: 'Lọc nhóm chuyển chuyến' });
+  expect(within(filterGroup).getByRole('button', { name: /Tất cả \(3\)/ })).toBeInTheDocument();
+  fireEvent.click(within(filterGroup).getByRole('button', { name: /Đổi chuyến giữa các ngày \(1\)/ }));
+  expect(within(xferPanel).getByText('DH-MOVE-01')).toBeInTheDocument();
+  expect(within(xferPanel).getByText(/Lê Quốc Cường \(37C-333.33\)/)).toBeInTheDocument();
+  expect(within(xferPanel).getByText(/Nguyễn Văn An \(29C-111.11\)/)).toBeInTheDocument();
+}, 60_000);

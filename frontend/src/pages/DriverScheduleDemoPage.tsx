@@ -1,18 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Empty, Skeleton, Tag } from 'antd';
 import {
   ArrowRightOutlined, CalendarOutlined, CheckCircleOutlined,
   HistoryOutlined, PlusOutlined, ReloadOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
-import { isAxiosError } from 'axios';
+import { isAxiosError, isCancel } from 'axios';
 import { tripsApi } from '../api/client';
 import DriverScheduleDemoTimeline from '../components/DriverScheduleDemoTimeline';
+import DriverScheduleTransferredOrders from '../components/DriverScheduleTransferredOrders';
 import { demoCostLabels, parseScheduleDemo, type ScheduleDemoInput, type ScheduleDemoJob, type ScheduleDemoPlan, type ScheduleDemoResult } from '../types/scheduleDemo';
+import { clockTime, formatDayClock, formatVnd } from '../utils/scheduleDemoFormat';
+import { buildTransferredOrdersSummary } from '../utils/scheduleDemoTransfers';
 import './DriverScheduleDemoPage.css';
 
-const DAY = 86_400;
 const LAST_DAY = 7;
-const formatVnd = (amount: number) => `${amount.toLocaleString('vi-VN')} đ`;
 const EMPTY_STATE: DemoState = { days: [], selected: [], jobId: null, closedThrough: 0 };
 
 type DemoState = { days: ScheduleDemoResult[]; selected: string[]; jobId: string | null; closedThrough: number };
@@ -38,16 +39,20 @@ function readProgress(key: string): DemoState | null {
   }
 }
 
-function clockTime(seconds: number) {
-  const minutes = Math.floor((seconds % DAY) / 60);
-  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-}
-
-const dayNumber = (seconds: number) => 1 + Math.floor(seconds / DAY);
-const shortTime = (seconds: number) => `Ngày ${dayNumber(seconds)} · ${clockTime(seconds)}`;
+const shortTime = formatDayClock;
 
 function deliveryIndex(plan?: ScheduleDemoPlan | null) {
   const visits = new Map<string, { driverId: string; at: number; finished: number; packages: number }[]>();
+  const inboundByOrder = new Map<string, { driverId: string; receivedSec: number; warehouseId: string }[]>();
+  for (const handoff of plan?.handoffs ?? []) {
+    const list = inboundByOrder.get(handoff.order_id) ?? [];
+    list.push({
+      driverId: handoff.inbound_driver_id,
+      receivedSec: handoff.received_sec,
+      warehouseId: handoff.warehouse_id,
+    });
+    inboundByOrder.set(handoff.order_id, list);
+  }
   for (const shift of plan?.shifts ?? []) {
     for (const delivery of shift.deliveries) {
       const entry = visits.get(delivery.order_id) ?? [];
@@ -58,9 +63,19 @@ function deliveryIndex(plan?: ScheduleDemoPlan | null) {
   const map = new Map<string, DeliverySlot>();
   for (const [orderId, deliveries] of visits) {
     const ordered = deliveries.sort((a, b) => a.at - b.at || a.driverId.localeCompare(b.driverId) || a.packages - b.packages);
-    map.set(orderId, { driverIds: [...new Set(ordered.map(visit => visit.driverId))].sort(),
-      at: Math.max(...ordered.map(visit => visit.at)), finished: Math.max(...ordered.map(visit => visit.finished)),
-      signature: JSON.stringify(ordered) });
+    const handoffLegs = inboundByOrder.get(orderId) ?? [];
+    const allDrivers = [
+      ...new Set([
+        ...handoffLegs.map(leg => leg.driverId),
+        ...ordered.map(visit => visit.driverId),
+      ]),
+    ];
+    map.set(orderId, {
+      driverIds: allDrivers,
+      at: Math.max(...ordered.map(visit => visit.at)),
+      finished: Math.max(...ordered.map(visit => visit.finished)),
+      signature: JSON.stringify({ ordered, handoffLegs }),
+    });
   }
   return map;
 }
@@ -73,8 +88,13 @@ const changedDriver = (before?: DeliverySlot, after?: DeliverySlot) => before?.d
 
 export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
   const storageKey = `tms.driver-schedule-demo.v4.${userId}`;
-  const [state, setState] = useState<DemoState>(EMPTY_STATE);
-  const [resume, setResume] = useState(() => readProgress(storageKey));
+  const initialProgress = useMemo(() => readProgress(storageKey), [storageKey]);
+  const [state, setState] = useState<DemoState>(() =>
+    initialProgress && !initialProgress.days.length && initialProgress.jobId ? initialProgress : EMPTY_STATE,
+  );
+  const [resume, setResume] = useState<DemoState | null>(() =>
+    initialProgress && initialProgress.days.length > 0 ? initialProgress : null,
+  );
   const [input, setInput] = useState<ScheduleDemoInput | null>(null);
   const [job, setJob] = useState<ScheduleDemoJob | null>(null);
   const [pollAttempt, retryPoll] = useState(0);
@@ -83,10 +103,13 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
   const requestId = useRef<string | null>(null);
   const replanRequest = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState<'start' | 'cancel' | 'apply' | 'advance' | 'apply-day' | null>(null);
+  const [applyingCandidate, setApplyingCandidate] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [viewDay, setViewDay] = useState<number | null>(null);
   const [compareDays, setCompareDays] = useState<{ older: number; newer: number } | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [focusedOrderId, setFocusedOrderId] = useState<string | null>(null);
+  const scheduleSectionRef = useRef<HTMLElement>(null);
   const { days, selected, jobId, closedThrough } = state;
   const current = days[days.length - 1];
   const viewed = days.find(item => item.day === viewDay) ?? current;
@@ -165,16 +188,54 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
   const changes = useMemo(
     () =>
       afterResult?.orders.filter(
-        order => (!before.has(order.id) && after.has(order.id)) || differs(before.get(order.id), after.get(order.id)),
+        order =>
+          (!before.has(order.id) && after.has(order.id)) ||
+          (before.has(order.id) && !after.has(order.id)) ||
+          differs(before.get(order.id), after.get(order.id)),
       ) ?? [],
     [afterResult, before, after],
   );
-  const emphasized = useMemo(() => new Set(changes.map(order => order.id)), [changes]);
+  const emphasized = useMemo(() => {
+    const ids = new Set(changes.map(order => order.id));
+    if (focusedOrderId) ids.add(focusedOrderId);
+    return ids;
+  }, [changes, focusedOrderId]);
+  const activeInspectResult = afterResult ?? viewed;
+  const versionTimeline = useMemo(() => {
+    if (!activeInspectResult) return [];
+    if (isProposalCompare && proposal) {
+      return [...days, proposal];
+    }
+    return days.filter(item => item.day <= activeInspectResult.day);
+  }, [activeInspectResult, days, isProposalCompare, proposal]);
+  const transferredSummary = useMemo(
+    () =>
+      activeInspectResult
+        ? buildTransferredOrdersSummary({
+            activeResult: activeInspectResult,
+            versionTimeline,
+            isProposalPreview: isProposalCompare,
+            driverNames: names,
+            ordersById: orders,
+          })
+        : null,
+    [activeInspectResult, versionTimeline, isProposalCompare, names, orders],
+  );
+
+  const handleFocusOrder = useCallback((orderId: string | null) => {
+    setFocusedOrderId(orderId);
+    if (orderId) {
+      scheduleSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }
+  }, []);
+
+  const handleClearFocus = useCallback(() => setFocusedOrderId(null), []);
 
   function openDay(day: number) {
     setViewDay(day);
     setCompareDays(null);
     setShowHistory(false);
+    setFocusedOrderId(null);
   }
 
   function advanceTo(result: ScheduleDemoResult) {
@@ -184,12 +245,17 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
   }
 
   function reset() {
+    replanRequest.current?.abort();
+    replanRequest.current = null;
     setState(EMPTY_STATE);
     setResume(null);
     setError(null);
     setJob(null);
     setProposal(null);
     setPollFailed(false);
+    setFocusedOrderId(null);
+    setBusy(null);
+    setApplyingCandidate(null);
     requestId.current = null;
     openDay(1);
     try { localStorage.removeItem(storageKey); } catch { /* unavailable storage */ }
@@ -198,6 +264,9 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
   async function run(action: 'start' | 'cancel' | 'apply' | 'advance' | 'apply-day', candidateNumber?: number) {
     if (busy) return;
     setBusy(action);
+    if (action === 'apply' && candidateNumber !== undefined) {
+      setApplyingCandidate(candidateNumber);
+    }
     setError(null);
     try {
       if (action === 'start') {
@@ -226,10 +295,12 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
         setProposal(null);
       }
     } catch (cause) {
+      if (isCancel(cause)) return;
       const message = isAxiosError<{ message?: unknown }>(cause) ? cause.response?.data?.message : undefined;
       setError(typeof message === 'string' ? message : 'Không thể tính lịch demo. Bạn có thể thử lại.');
     } finally {
       if (action === 'advance') replanRequest.current = null;
+      setApplyingCandidate(null);
       setBusy(null);
     }
   }
@@ -267,15 +338,19 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
           {!jobId && <p>Bắt đầu với ca ngày 1. Đơn chưa xếp sẽ được xét lại ở các ngày sau.</p>}
           {jobRunning && <div className="demo-initial-progress" role="status">
             <Skeleton active title={false} paragraph={{ rows: 1 }} />
-            {pollFailed ? 'Chưa lấy được trạng thái lượt tối ưu.' : job?.status === 'CANCEL_REQUESTED' ? 'Đang dừng lượt tối ưu…' : `Đang tối ưu ${input?.order_count ?? 500} đơn và kiểm tra xếp dỡ. Quá trình này có thể mất vài phút.`}
+            {pollFailed ? 'Chưa lấy được trạng thái lượt tối ưu.' : job?.status === 'CANCEL_REQUESTED' ? 'Đang dừng lượt tối ưu…' : `Đang tối ưu ${input ? `${input.order_count} đơn` : 'các đơn'} và kiểm tra xếp dỡ. Quá trình này có thể mất vài phút.`}
           </div>}
           {job?.status === 'SUCCEEDED' && <ul className="demo-initial-candidates">
             {job.candidates.map(candidate => <li key={candidate.number}>
-              <div><strong>Phương án #{candidate.number}</strong><small>{candidate.trip_count} chuyến · {candidate.driver_count} tài xế · dự kiến giao {candidate.orders_day_one} đơn trong ngày 1</small>
-                {candidate.scheduled_order_count !== undefined && <small>Đã phân {candidate.scheduled_order_count}/{input?.order_count ?? 500} đơn trong đợt ngày 1</small>}
+              <div><strong>Phương án #{candidate.number}</strong><small>{candidate.trip_count} chuyến · {candidate.driver_count} tài xế · dự kiến giao {candidate.orders_day_one} đơn trong ngày 1{candidate.transfer_order_count ? ` · ${candidate.transfer_order_count} đơn trung chuyển kho` : ''}</small>
+                {candidate.scheduled_order_count !== undefined && <small>Đã phân {candidate.scheduled_order_count}{input ? `/${input.order_count}` : ''} đơn trong đợt ngày 1</small>}
                 <small>{formatVnd(candidate.cost_vnd)} chi phí vận hành dự kiến</small></div>
-              <Button type={candidate.number === 1 ? 'primary' : 'default'} loading={busy === 'apply'}
-                onClick={() => void run('apply', candidate.number)}>Áp dụng #{candidate.number}</Button>
+              <Button
+                type={candidate.number === 1 ? 'primary' : 'default'}
+                loading={busy === 'apply' && applyingCandidate === candidate.number}
+                disabled={busy === 'apply' && applyingCandidate !== candidate.number}
+                onClick={() => void run('apply', candidate.number)}
+              >Áp dụng #{candidate.number}</Button>
               <details className="demo-candidate-cost">
                 <summary>Chi tiết chi phí<span className="demo-candidate-sr"> phương án #{candidate.number}</span></summary>
                 {candidate.cost_breakdown ? <dl>
@@ -317,7 +392,12 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
           </div>
           {days.length > 1 && !isProposalCompare && (
             <Button icon={<HistoryOutlined />} aria-pressed={Boolean(compareDays)} onClick={() => {
-              setCompareDays(compareDays ? null : { older: current.day - 1, newer: current.day });
+              if (compareDays) {
+                setCompareDays(null);
+              } else {
+                setCompareDays({ older: current.day - 1, newer: current.day });
+                setViewDay(current.day);
+              }
             }}>{compareDays ? 'Xem 1 phiên bản' : 'So sánh hai ngày'}</Button>
           )}
         </section>
@@ -342,8 +422,11 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
               <ul className="demo-order-list">
                 {current.catalog.map(order => {
                   const staged = selected.includes(order.id);
+                  const weightLabel = order.total_weight_kg && order.total_weight_kg > 15_000
+                    ? ` · ${(order.total_weight_kg / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} tấn (tách xe)`
+                    : '';
                   return <li key={order.id} className={staged ? 'is-staged' : undefined}>
-                    <span className="demo-order-list__item"><strong>{order.code}</strong><span>{order.destination}</span><small>{order.package_count} kiện</small></span>
+                    <span className="demo-order-list__item"><strong>{order.code}</strong><span>{order.destination}</span><small>{order.package_count} kiện{weightLabel}</small></span>
                     <Button size="small" type={staged ? 'default' : 'primary'} disabled={!!busy} aria-label={`${staged ? 'Bỏ' : 'Thêm'} ${order.code}`} onClick={() => toggleOrder(order.id)}>
                       {staged ? 'Bỏ' : 'Thêm'}
                     </Button>
@@ -371,11 +454,11 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
                   return <li key={id}><span><strong>{orders.get(id)?.code}</strong><small>{orders.get(id)?.destination}</small>{slot && <small>{showDriverNames(slot)}</small>}</span><time>{slot ? clockTime(slot.finished) : '—'}</time></li>;
                 })}
               </ul> : <p>Chưa có đơn hoàn tất trong ngày này.</p>}
-              {history.length > 5 && <Button type="link" className="demo-history-toggle" onClick={() => setShowHistory(open => !open)}>{showHistory ? 'Thu gọn' : `Xem ${history.length} đơn đã giao`}</Button>}
+              {history.length > 5 && <Button type="link" className="demo-history-toggle" onClick={() => setShowHistory(open => !open)}>{showHistory ? 'Thu gọn' : `Xem ${history.length} đơn ${completed ? 'đã giao' : 'dự kiến giao'}`}</Button>}
             </section>
           </aside>
 
-          <section className="demo-panel driver-demo__schedule" aria-labelledby="driver-demo-schedule" aria-busy={busy === 'advance'}>
+          <section ref={scheduleSectionRef} className="demo-panel driver-demo__schedule" aria-labelledby="driver-demo-schedule" aria-busy={busy === 'advance'}>
             <div className="driver-demo__section-head">
               <div>
                 <h2 id="driver-demo-schedule">Sơ đồ lịch theo tài xế</h2>
@@ -417,10 +500,22 @@ export default function DriverScheduleDemoPage({ userId }: { userId: string }) {
                 focusDay={afterResult?.day ?? viewed.day}
                 closedThrough={closedThrough}
                 emphasizedOrderIds={emphasized}
+                focusedOrderId={focusedOrderId}
+                focusedOrderCode={focusedOrderId ? (orders.get(focusedOrderId)?.code ?? focusedOrderId) : null}
+                onClearFocus={handleClearFocus}
               />
             )}
           </section>
         </div>
+
+        {transferredSummary && activeInspectResult && (
+          <DriverScheduleTransferredOrders
+            summary={transferredSummary}
+            dayLabel={afterResult ? afterHeaderLabel : beforeHeaderLabel}
+            focusedOrderId={focusedOrderId}
+            onFocusOrder={handleFocusOrder}
+          />
+        )}
 
         {compare && beforeResult && afterResult && <section className="demo-panel driver-demo__changes" aria-labelledby="driver-demo-changes">
           <div className="driver-demo__section-head"><div><h2 id="driver-demo-changes">Đơn mới và đơn đổi lịch</h2><p>Tài xế và giờ giao trong {beforeHeaderLabel.toLowerCase()} và {afterHeaderLabel.toLowerCase()}.</p></div></div>
