@@ -2981,7 +2981,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     seq_delta = self._estimate_insertion_delta_km(idx, route, order, len(route), len(route) + 1)
                     seq_cost = round(seq_delta * (fuel_per_km + 1_200.0))
                     sequential_candidates.append((seq_cost, seq_delta, -len(route), idx))
-                    if active_checked >= 24:
+                    max_active_check = 12 if len(self.orders) >= 150 else 24
+                    if active_checked >= max_active_check:
                         continue
                     active_checked += 1
                     last_pickup = max((i for i, s in enumerate(route) if s.stop_type == "PICKUP"), default=0)
@@ -3002,8 +3003,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
 
                 active_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
                 spatial_checks = 0
-                for _, _, _, idx, p_pos, d_pos in active_candidates[:16]:
-                    if time.perf_counter() >= deadline or spatial_checks >= 4:
+                max_spatial_checks = 2 if len(self.orders) >= 150 else 4
+                cand_slice = 10 if len(self.orders) >= 150 else 16
+                for _, _, _, idx, p_pos, d_pos in active_candidates[:cand_slice]:
+                    if time.perf_counter() >= deadline or spatial_checks >= max_spatial_checks:
                         break
                     ok, stops = self._can_insert_order(idx, routes[idx], order, p_pos, d_pos, check_packing=False)
                     if not ok:
@@ -3028,7 +3031,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
 
                 if not assigned and sequential_candidates:
                     seq_spatially_checked: Set[Tuple[Any, ...]] = set()
-                    for _, _, _, idx in sorted(sequential_candidates):
+                    seq_list = sorted(sequential_candidates)
+                    if len(self.orders) >= 150:
+                        seq_list = seq_list[:10]
+                    for _, _, _, idx in seq_list:
                         if time.perf_counter() >= deadline:
                             break
                         route = routes[idx]
@@ -4387,7 +4393,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 effective_build_deadline = max(t_start + 0.2, hard_search_deadline - ortools_reserve)
                 build_total = max(0.2, effective_build_deadline - t_start)
                 if len(self.orders) >= 80 and build_total >= 10.0:
-                    savings_budget = min(22.0, build_total * 0.72)
+                    savings_cap = 28.0 if len(self.orders) >= 200 and build_total >= 34.0 else 22.0
+                    savings_budget = min(savings_cap, build_total * 0.75)
                 else:
                     savings_budget = min(12.0, build_total * 0.42) if build_total >= 4.0 else 0.0
                 savings_routes = None
@@ -4430,22 +4437,43 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     append_now = time.perf_counter()
                     append_deadline = min(
                         effective_build_deadline,
-                        append_now + max(0.2, (effective_build_deadline - append_now) * 0.45),
+                        append_now + max(0.2, (effective_build_deadline - append_now) * (0.70 if len(self.orders) >= 200 and savings_missing else 0.45)),
                     )
-                    use_append_economy = bool(
-                        savings_routes is not None
+                    if (
+                        len(self.orders) >= 200
+                        and savings_routes is not None
                         and any(savings_routes)
-                        and not savings_missing
-                        and (self.random_seed % 2 == 0 or self.diversification_mode == "economic_diverse")
-                    )
-                    pending = self._append_delivery_cycles(
-                        routes_a,
-                        original_vehicle_indices,
-                        append_deadline,
-                        allow_overlap=True,
-                        cross_day_economy=use_append_economy,
-                    )
-                    unassigned_a = pending
+                        and savings_missing
+                        and len(savings_missing) <= len(self.orders) * 0.70
+                    ):
+                        routes_a = copy.deepcopy(savings_routes)
+                        missing_orders_objs = [self.order_by_id[oid] for oid in savings_missing if oid in self.order_by_id]
+                        pending = self._append_delivery_cycles(
+                            routes_a,
+                            original_vehicle_indices,
+                            append_deadline,
+                            allow_overlap=True,
+                            orders_override=missing_orders_objs,
+                            cross_day_economy=True,
+                        )
+                        unassigned_a = pending
+                        savings_routes = routes_a
+                        savings_missing = pending
+                    else:
+                        use_append_economy = bool(
+                            savings_routes is not None
+                            and any(savings_routes)
+                            and not savings_missing
+                            and (self.random_seed % 2 == 0 or self.diversification_mode == "economic_diverse")
+                        )
+                        pending = self._append_delivery_cycles(
+                            routes_a,
+                            original_vehicle_indices,
+                            append_deadline,
+                            allow_overlap=True,
+                            cross_day_economy=use_append_economy,
+                        )
+                        unassigned_a = pending
                 if savings_routes is not None and any(savings_routes):
                     if not need_append_baseline:
                         routes_a = savings_routes
@@ -5234,8 +5262,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 capped_adaptive = min(capped_adaptive, time.perf_counter() + available_search * construction_share)
             construction_deadline = capped_adaptive
         elif len(self.orders) >= 12 and available_search >= 8.0:
-            # Reserve at least 50% of >=45s search budgets (40% for shorter runs) for ALNS & cross-exchange.
-            construction_deadline = time.perf_counter() + available_search * construction_share
+            # Reserve sufficient budget for main ALNS iterations & cross-exchange, capping construction on 120+ batches.
+            if len(self.orders) >= 120 and available_search >= 45.0:
+                construction_deadline = time.perf_counter() + min(available_search * 0.44, 65.0)
+            else:
+                construction_deadline = time.perf_counter() + available_search * construction_share
         initial_solution = self._build_hybrid_initial_solution(
             vehicles,
             drivers,

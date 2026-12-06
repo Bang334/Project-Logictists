@@ -7,7 +7,7 @@ jest.mock('axios');
 describe('TripsService driver schedule demo settings', () => {
   afterEach(() => jest.clearAllMocks());
 
-  it.each([[0, null], [180, 120]])('uses company optimization settings for all demo days (budget %s)', async (budget, expected) => {
+  it.each([[0, 76], [180, 76]])('derives driver schedule demo search budget from company maxTimeSeconds ceiling (legacy stored budget %s)', async (budget, expectedDerivedSec) => {
     const resolveEffectiveSettings = jest.fn().mockResolvedValue({
       optimization: {
         ...COMPANY_SETTING_DEFAULTS.optimization,
@@ -22,9 +22,9 @@ describe('TripsService driver schedule demo settings', () => {
     );
     (axios.get as jest.Mock).mockResolvedValue({ data: { order_count: 267, search_budget_sec: 132 } });
     (axios.post as jest.Mock).mockResolvedValue({ data: {} });
-    const solverSettings = { search_time_seconds: expected, max_time_seconds: 120, hybrid_seed_count: 3, early_stop_patience: 7 };
+    const solverSettings = { search_time_seconds: null, max_time_seconds: 120, hybrid_seed_count: 3, early_stop_patience: 7 };
 
-    await expect(service.requestDriverScheduleDemo()).resolves.toEqual({ order_count: 267, search_budget_sec: expected ?? 0 });
+    await expect(service.requestDriverScheduleDemo()).resolves.toEqual({ order_count: 267, search_budget_sec: expectedDerivedSec });
     await service.requestDriverScheduleDemo('/jobs', { owner_id: 'user' });
     expect(axios.post).toHaveBeenLastCalledWith(expect.stringContaining('/driver-schedule/jobs'),
       { owner_id: 'user', solver_settings: solverSettings }, { timeout: 90_000 });
@@ -309,7 +309,7 @@ describe('TripsService.runDemoOptimization road geometry', () => {
       demo_stacking_max_tiers: 4,
       demo_stacking_lift_clearance_cm: 6.5,
       demo_stacking_max_top_load_percent: 40,
-      time_budget_seconds: 60,
+      time_budget_seconds: 151,
       max_time_seconds: 240,
       early_stop_patience: 15,
       hybrid_seed_count: 2,
@@ -324,6 +324,6 @@ describe('TripsService.runDemoOptimization road geometry', () => {
         max_routes_per_day: 3,
       },
     });
-    expect(response.searchBudgetSeconds).toBe(60);
+    expect(response.searchBudgetSeconds).toBe(151);
   });
 });

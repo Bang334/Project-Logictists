@@ -127,3 +127,76 @@ def test_transfer_keeps_control_if_storage_expires_or_transfer_is_more_expensive
         result, reason = evaluate_transfer(request, base, move, perf_counter() + 3)
         assert result is None
         assert reason == expected
+
+
+def test_transfer_resolves_receiver_vehicle_depot_when_route_depot_is_omitted():
+    origin = LocationPoint(id="origin", name="Origin", latitude=10, longitude=106)
+    hub = LocationPoint(
+        id="hub", name="Hub", latitude=10, longitude=107,
+        operating_windows=[WarehouseOperatingWindow(start_sec=0, end_sec=86400)],
+    )
+    near_hub = LocationPoint(id="near-hub", name="Near Hub", latitude=10.02, longitude=107.02)
+    customer = LocationPoint(id="customer", name="Customer", latitude=10, longitude=108)
+    orders = [
+        OrderPair(
+            id="A", order_number="A", pickup_location=origin, delivery_location=customer,
+            service_time_sec=120,
+            items=[CargoItem(id="item-A", order_id="A", length_cm=100, width_cm=100, height_cm=100, weight_kg=100)],
+        ),
+        OrderPair(
+            id="B", order_number="B", pickup_location=near_hub, delivery_location=customer,
+            service_time_sec=120,
+            items=[CargoItem(id="item-B", order_id="B", length_cm=100, width_cm=100, height_cm=100, weight_kg=100)],
+        ),
+    ]
+    vehicles = [
+        FleetVehicle(
+            id="V0", plate_number="V0", depot=origin, service_day_index=0,
+            available_start_sec=0, available_end_sec=86400,
+            length_cm=500, width_cm=220, height_cm=250, payload_limit_kg=1000,
+            fuel_consumption_liters_per_100_km=10, fixed_operating_cost_vnd=0,
+        ),
+        FleetVehicle(
+            id="V1", plate_number="V1", depot=hub, service_day_index=1,
+            available_start_sec=86400, available_end_sec=172800,
+            length_cm=500, width_cm=220, height_cm=250, payload_limit_kg=1000,
+            fuel_consumption_liters_per_100_km=10, fixed_operating_cost_vnd=0,
+        ),
+    ]
+    drivers = [
+        DriverOption(
+            id=f"D{day}", full_name=f"D{day}", service_day_index=day,
+            fixed_salary_monthly_vnd=0, trip_base_pay_vnd=0, per_km_pay_vnd=0,
+        )
+        for day in range(2)
+    ]
+    km = [0, 5, 0, 50, 6, 50]
+    request = FleetOptimizationRequest(
+        job_id="trial-depot-fallback", vehicles=vehicles, drivers=drivers, orders=orders,
+        policy=CostPolicy(fuel_price_per_liter_vnd=22000, monthly_working_minutes=10000),
+        distance_matrix_meters=[[abs(a - b) * 1000 for b in km] for a in km],
+        duration_matrix_seconds=[[abs(a - b) * 60 for b in km] for a in km],
+    )
+    engine = ALNSFleetOptimizer(request, should_split_orders=False)
+    routes = [
+        engine.audit_pool_route_stub(i, [_stop_for(o, "PICKUP"), _stop_for(o, "DELIVERY")]).model_copy(
+            update={"depot": None}
+        )
+        for i, o in enumerate(orders)
+    ]
+    DriverMatcher(request).assign_drivers_to_routes(routes)
+    base = FleetOptimizationResponse(
+        job_id=request.job_id, status="SUCCESS", routes=routes,
+        total_cost_vnd=sum(route.cost.total_cost_vnd for route in routes),
+    )
+    apply_planning_objective(request, base)
+    warehouse = TrialWarehouse(
+        location=hub, unload_seconds=60, load_seconds=60, processing_seconds=300,
+        max_dwell_seconds=2 * 86400, fee_per_order_vnd=1500, curfews=(),
+    )
+
+    transfer, outcomes = search_transfers(request, base, [warehouse], perf_counter() + 3, 5)
+
+    assert transfer is not None, outcomes
+    assert len(transfer.handoffs) == 1
+    assert transfer.handoffs[0].warehouse_id == "hub"

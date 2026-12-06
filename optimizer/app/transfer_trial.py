@@ -423,7 +423,7 @@ def evaluate_transfer(
         next_route = min((
             route for route in plan.routes
             if route.service_day_index > replacement.service_day_index
-            and (route.vehicle_id == replacement.vehicle_id or route.driver_id == replacement.driver_id)
+            and route.vehicle_id == replacement.vehicle_id
         ), key=lambda route: route.start_time_sec, default=None)
         if next_route is not None and location_identity(replacement.end_location) != location_identity(next_route.depot):
             return None, "next_vehicle_location"
@@ -469,7 +469,7 @@ def search_transfers(
             path.append(ends[slot])
         route_paths[idx] = path
         visited = set()
-        depot = location_identity(route.depot)
+        depot = location_identity(route.depot or request.vehicles[slot].depot)
         if depot in by_warehouse:
             receivers.append((idx, by_warehouse[depot], slot, path, None))
             visited.add(depot)

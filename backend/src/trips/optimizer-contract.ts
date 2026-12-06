@@ -184,6 +184,7 @@ export type CandidateCostBreakdown = {
   driverCostVnd: number;
   cargoHoldingCostVnd: number;
   lateDeliveryPenaltyVnd: number;
+  tollCostVnd?: number;
   overnightAllowanceVnd?: number;
   weightBalancePenaltyVnd?: number;
 };
@@ -308,6 +309,7 @@ export function parseCandidateCostBreakdown(
   }
   const holding = raw.cargoHoldingCostVnd ?? raw.cargo_holding_cost_vnd;
   const latePenalty = raw.lateDeliveryPenaltyVnd ?? raw.late_delivery_penalty_vnd;
+  const toll = raw.tollCostVnd ?? raw.toll_cost_vnd;
   const overnight = raw.overnightAllowanceVnd ?? raw.overnight_allowance_vnd;
   const weightBalance = raw.weightBalancePenaltyVnd ?? raw.weight_balance_penalty_vnd;
   return {
@@ -316,6 +318,7 @@ export function parseCandidateCostBreakdown(
     driverCostVnd: driver,
     cargoHoldingCostVnd: isFiniteNumber(holding) ? holding : 0,
     lateDeliveryPenaltyVnd: isFiniteNumber(latePenalty) ? latePenalty : 0,
+    ...(isFiniteNumber(toll) ? { tollCostVnd: toll } : {}),
     ...(isFiniteNumber(overnight) ? { overnightAllowanceVnd: overnight } : {}),
     ...(isFiniteNumber(weightBalance) ? { weightBalancePenaltyVnd: weightBalance } : {}),
   };
@@ -332,18 +335,21 @@ export function extractCandidateCostBreakdown(
   const fromBenchmark = parseCandidateCostBreakdown(result.benchmarks?.or_tools);
   if (fromBenchmark) {
     if (Array.isArray(result.routes) && result.routes.length > 0) {
+      let tollCostVnd = 0;
       let overnightAllowanceVnd = 0;
       let weightBalancePenaltyVnd = 0;
       let hasRouteCost = false;
       for (const route of result.routes) {
         if (!route?.cost || typeof route.cost !== 'object') continue;
         hasRouteCost = true;
+        tollCostVnd += Number(route.cost.toll_cost_vnd ?? 0);
         overnightAllowanceVnd += Number(route.cost.overnight_allowance_vnd ?? 0);
         weightBalancePenaltyVnd += Number(route.cost.weight_balance_penalty_vnd ?? 0);
       }
       if (hasRouteCost) {
         return {
           ...fromBenchmark,
+          tollCostVnd: fromBenchmark.tollCostVnd ?? tollCostVnd,
           overnightAllowanceVnd: fromBenchmark.overnightAllowanceVnd ?? overnightAllowanceVnd,
           weightBalancePenaltyVnd: fromBenchmark.weightBalancePenaltyVnd ?? weightBalancePenaltyVnd,
         };
@@ -359,6 +365,9 @@ export function extractCandidateCostBreakdown(
   let driverCostVnd = 0;
   let cargoHoldingCostVnd = 0;
   let lateDeliveryPenaltyVnd = 0;
+  let tollCostVnd = 0;
+  let overnightAllowanceVnd = 0;
+  let weightBalancePenaltyVnd = 0;
   let hasAnyRouteCost = false;
   for (const route of result.routes) {
     if (!route?.cost || typeof route.cost !== 'object') continue;
@@ -369,6 +378,9 @@ export function extractCandidateCostBreakdown(
       driver_trip_pay_vnd: tripPay,
       cargo_holding_cost_vnd: holding,
       late_delivery_penalty_vnd: latePenalty,
+      toll_cost_vnd: toll,
+      overnight_allowance_vnd: overnight,
+      weight_balance_penalty_vnd: weightBalance,
     } = route.cost;
     if (!isFiniteNumber(fuel) || !isFiniteNumber(fixed)) continue;
     hasAnyRouteCost = true;
@@ -379,6 +391,9 @@ export function extractCandidateCostBreakdown(
       (isFiniteNumber(tripPay) ? tripPay : 0);
     cargoHoldingCostVnd += isFiniteNumber(holding) ? holding : 0;
     lateDeliveryPenaltyVnd += isFiniteNumber(latePenalty) ? latePenalty : 0;
+    tollCostVnd += isFiniteNumber(toll) ? toll : 0;
+    overnightAllowanceVnd += isFiniteNumber(overnight) ? overnight : 0;
+    weightBalancePenaltyVnd += isFiniteNumber(weightBalance) ? weightBalance : 0;
   }
   if (!hasAnyRouteCost) return undefined;
   return {
@@ -387,6 +402,9 @@ export function extractCandidateCostBreakdown(
     driverCostVnd,
     cargoHoldingCostVnd,
     lateDeliveryPenaltyVnd,
+    tollCostVnd,
+    overnightAllowanceVnd,
+    weightBalancePenaltyVnd,
   };
 }
 

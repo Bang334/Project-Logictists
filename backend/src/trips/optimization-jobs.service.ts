@@ -17,6 +17,7 @@ import { RunAutomaticOptimizationDto } from './dto/run-automatic-optimization.dt
 import { TripsService } from './trips.service';
 import { OutboxService } from '../common/services/outbox.service';
 import { SettingsService } from '../settings/settings.service';
+import { deriveSearchBudgetSeconds } from '../settings/settings.types';
 import { EventsGateway } from '../events/events.gateway';
 import { OptimizationJobControlService } from './optimization-job-control.service';
 import * as ExcelJS from 'exceljs';
@@ -126,8 +127,9 @@ export class OptimizationJobsService {
       : null;
     const effectiveSearchBudget =
       dto.searchBudgetSeconds ??
-      effectiveSettings?.optimization.defaultSearchBudgetSeconds ??
-      null;
+      (effectiveSettings
+        ? deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)
+        : null);
     const request = {
       ...(dto.deliveryBatchId ? { deliveryBatchId: dto.deliveryBatchId } : {}),
       ...(dto.replanWithFleet ? { replanWithFleet: true } : {}),
@@ -380,6 +382,13 @@ export class OptimizationJobsService {
             'driverCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'driver_cost_vnd',
             'cargoHoldingCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'cargo_holding_cost_vnd',
             'lateDeliveryPenaltyVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'late_delivery_penalty_vnd',
+            'tollCostVnd', CASE
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN (
+                SELECT COALESCE(SUM(COALESCE((rt->'cost'->>'toll_cost_vnd')::bigint, 0)), 0)
+                FROM jsonb_array_elements(r."resultSnapshot"->'proposal'->'result'->'routes') rt
+              )
+              ELSE NULL
+            END,
             'overnightAllowanceVnd', CASE
               WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN (
                 SELECT COALESCE(SUM(COALESCE((rt->'cost'->>'overnight_allowance_vnd')::bigint, 0)), 0)
@@ -693,7 +702,7 @@ export class OptimizationJobsService {
     if (!job) throw new NotFoundException(`Không tìm thấy optimization job ${id}`);
     if (this.isCompanyJob(job.parameters)) assertCompanyPermission(user, 'trips.plan');
     if (!hasPermission(user, 'trips.plan', job.branchId)) {
-      throw new ForbiddenException('KhÃ´ng cÃ³ quyá»n truy cáº­p job ngoÃ i chi nhÃ¡nh');
+      throw new ForbiddenException('Không có quyền truy cập job ngoài chi nhánh');
     }
     return job;
   }

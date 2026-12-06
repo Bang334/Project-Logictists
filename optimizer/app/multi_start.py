@@ -1589,7 +1589,12 @@ class MultiStartFleetOptimizer:
                         budget,
                         max(min_bootstrap, min(search_budget_seconds, equal_seed_budget) * 0.85),
                     )
-                    refine_budget = budget - bootstrap_budget if adaptive_search else 0
+                    use_checkpoint_split = adaptive_search or (
+                        len(self.request.orders) >= 120
+                        and budget >= 60.0
+                        and not self.request.early_stop_patience
+                    )
+                    refine_budget = budget - bootstrap_budget if use_checkpoint_split else 0
                     extra_pool_args = (
                         (pool_wall_deadline,)
                         if hybrid_pool_callable is _run_hybrid_pool_worker

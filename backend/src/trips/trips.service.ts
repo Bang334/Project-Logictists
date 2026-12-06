@@ -1,7 +1,7 @@
 import { assertDispatchableOrder } from '../orders/order-contract';
 import { isFloorRotationLocked } from '../orders/package-orientations';
 import { assertNoDeliveryOrderHold, assertNoDeliveryResourceHold, DeliveryWindowConstraint, resolveDeliveryWindowConstraints } from './delivery-planning.rules';
-import { Principal, tripFilter, requireBranch, assertCompanyPermission, assertPermission } from '../auth/access';
+import { Principal, tripFilter, requireBranch, assertCompanyPermission, assertPermission, hasPermission } from '../auth/access';
 import { ResourceAccess } from '../auth/resource-access.service';
 import { ZonesService } from '../zones/zones.service';
 import { expandZoneCurfewsRelativeToEpoch, ZoneCurfewRecord } from '../zones/geo.utils';
@@ -11,6 +11,7 @@ import {
   ConflictException,
   ForbiddenException,
   GatewayTimeoutException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
@@ -54,7 +55,7 @@ import { findActiveTripStop } from './active-trip-stop';
 import { approveActiveTripSuffix, prepareActiveTripSuffixes } from './active-trip-suffix';
 import { assertDemoStackSupports, matchesDemoStackingPolicy, readDemoStackingPolicy } from './demo-stacking';
 import { SettingsService } from '../settings/settings.service';
-import { COMPANY_SETTING_DEFAULTS } from '../settings/settings.types';
+import { COMPANY_SETTING_DEFAULTS, deriveSearchBudgetSeconds } from '../settings/settings.types';
 import { toResolvedStackingPolicy } from '../settings/settings.helpers';
 import { resolveAutomaticOptimizationBudget } from './optimization-budget';
 import {
@@ -423,7 +424,22 @@ export class TripsService {
     user: Principal,
   ) {
     const trip = await this.findOne(tripId, user);
-    this.assertTripAccess(trip, user);
+    const scopeBranch = trip.managingBranchId ?? trip.vehicle.homeBranchId;
+    if (hasPermission(user, 'driver.assignments.read', scopeBranch)) {
+      const assigned = await this.prisma.driverAssignment.findFirst({
+        where: {
+          tripId,
+          status: { in: ['OFFERED', 'ACCEPTED'] },
+          driver: { userId: user.id },
+        },
+        select: { id: true },
+      });
+      if (!assigned) {
+        throw new ForbiddenException('Bạn không được phân công vào chuyến này');
+      }
+    } else {
+      this.assertTripAccess(trip, user);
+    }
     const loadPlan = await this.prisma.loadPlan.findFirst({
       where: { tripId },
       orderBy: { revision: 'desc' },
@@ -1648,7 +1664,7 @@ export class TripsService {
       const currentWeightKg = Number(weightG) / 1000, currentVolumeM3 = Number(volumeMm3) / 1e9;
       return { stopIndex: stopIndex + 1, stopAddress: stop.address, stopType: stop.stopType, action: stop.stopType === 'PICKUP' ? 'LOAD' : 'UNLOAD', deltaWeightKg: Number(deltaG) / 1000, deltaVolumeM3: Number(deltaMm3) / 1e9, currentWeightKg, currentVolumeM3, weightUtilizationPercent: currentWeightKg / trip.vehicle.payloadCapacityKg * 100, volumeUtilizationPercent: currentVolumeM3 / trip.vehicle.volumeCapacityM3 * 100 };
     });
-    const errors = maxWeightG > BigInt(Math.floor(trip.vehicle.payloadCapacityKg * 1000)) || maxVolumeMm3 > BigInt(Math.floor(trip.vehicle.volumeCapacityM3 * 1e9)) ? ['Tải vượt giới hạn xe'] : [];
+    const errors = maxWeightG > BigInt(Math.round(trip.vehicle.payloadCapacityKg * 1000)) || maxVolumeMm3 > BigInt(Math.round(trip.vehicle.volumeCapacityM3 * 1e9)) ? ['Tải vượt giới hạn xe'] : [];
     return { isValid: !errors.length, errors, loadProfile, maxWeightKg: Number(maxWeightG) / 1000, maxVolumeM3: Number(maxVolumeMm3) / 1e9 };
   }
 
@@ -2109,8 +2125,7 @@ export class TripsService {
         planningStart: resolveVehiclePlanningStart(vehicle),
       }));
 
-    const resolvedSearchBudget =
-      searchBudgetSeconds ?? effectiveSettings?.optimization.defaultSearchBudgetSeconds;
+    const resolvedSearchBudget = searchBudgetSeconds;
     const effectiveMaxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 120;
     const earlyStopPatience = effectiveSettings?.optimization.earlyStopPatience ?? 0;
     // Use a bounded estimate for departure preparation; cap the solver budget again once sized.
@@ -2575,17 +2590,42 @@ export class TripsService {
         ...(effectiveSettings?.optimization.hybridSeedCount
           ? { hybrid_seed_count: effectiveSettings.optimization.hybridSeedCount }
           : {}),
-        ...(boundedSearchBudgetSeconds !== undefined
-          ? { search_time_seconds: useRemainingBudget ? remainingSeconds : Math.min(remainingSeconds, boundedSearchBudgetSeconds) }
-          : {}),
+        ...(useRemainingBudget
+          ? { search_time_seconds: remainingSeconds }
+          : boundedSearchBudgetSeconds !== undefined
+            ? { search_time_seconds: Math.min(remainingSeconds, boundedSearchBudgetSeconds) }
+            : {}),
       };
       if (!snapshot.vehicles.length || !snapshot.drivers.length) return null;
       if (rollingDispatch) {
         const firstDayEnd = departureDays[0].endSec;
         if (!rollingPool) {
-          const sizing = sizeRollingDispatch(optimizerOrders, snapshot.vehicles.map(vehicle => ({
-            ...vehicle, available_end_sec: Math.min(vehicle.available_end_sec, firstDayEnd),
-          })), snapshot.drivers, replacementOrderIds);
+          const effectiveRollingSearchSec =
+            boundedSearchBudgetSeconds ?? deriveSearchBudgetSeconds(effectiveMaxTimeSeconds);
+          const rollingMaxPackages = Math.min(
+            4_000,
+            Math.max(600, Math.floor(effectiveRollingSearchSec * 17)),
+          );
+          const sizing = sizeRollingDispatch(
+            optimizerOrders,
+            snapshot.vehicles,
+            snapshot.drivers,
+            replacementOrderIds,
+            {
+              maxPackages: rollingMaxPackages,
+              shiftEndSec: firstDayEnd,
+              ...(serviceDays[1] ? { nextDispatchSec: serviceDays[1].startSec } : {}),
+              ...(drivingRestPolicy?.enabled
+                ? {
+                    maxDailyDrivingSec: drivingRestPolicy.max_daily_driving_sec,
+                    maxWeeklyDrivingSec: drivingRestPolicy.max_weekly_driving_sec ?? null,
+                  }
+                : {}),
+              deliveryGraceDays: snapshot.policy.delivery_grace_days,
+              lateDeliveryPenaltyMode: snapshot.policy.late_delivery_penalty_mode,
+              lateDeliveryPenaltyValue: snapshot.policy.late_delivery_penalty_value,
+            },
+          );
           const selected = new Set(sizing.orderIds);
           if ([...replacementOrderIds].some(id => !selected.has(id))) {
             throw new ConflictException('Ca hoặc giới hạn dữ liệu không đủ để xếp lại toàn bộ đơn đã có lịch. Lịch hiện hành vẫn có hiệu lực.');
@@ -2616,7 +2656,7 @@ export class TripsService {
           .map(order => ({ ...order, pickup_window_end_sec: Math.min(order.pickup_window_end_sec, firstDayEnd) }));
       }
       if (!demoStacking) snapshot.orders = splitOversizedOrdersAcrossFleet(snapshot.orders, baseVehicles);
-      if (rollingDispatch) {
+      if (rollingDispatch && !useRemainingBudget) {
         snapshot.search_time_seconds = resolveAutomaticOptimizationBudget({
           orderCount: orders.length,
           itemCount: snapshot.orders.reduce((sum, order) => sum + order.items.length, 0),
@@ -3821,6 +3861,10 @@ export class TripsService {
             service_sec: orderStop.serviceDurationMinutes * 60,
           })),
           latest_end_sec: (end.getTime() - startMs) / 1000,
+          start_time_of_day_sec:
+            (readPart('hour') % 24) * 3600 +
+            readPart('minute') * 60 +
+            readPart('second'),
           initial_daily_driving_sec: dailySeconds,
           initial_weekly_driving_sec: weeklySeconds,
           driving_rest_policy: policy,
@@ -5032,6 +5076,7 @@ export class TripsService {
       const trip = await tx.trip.findUnique({
         where: { id: tripId },
         include: {
+          vehicle: { select: { homeBranchId: true } },
           stops: {
             include: {
               tasks: {
@@ -5051,9 +5096,7 @@ export class TripsService {
       if (!trip) {
         throw new NotFoundException(`Không tìm thấy chuyến đi [${tripId}]`);
       }
-      if (trip.managingBranchId) {
-        resolveBranchScope(user, trip.managingBranchId);
-      }
+      resolveBranchScope(user, trip.managingBranchId ?? trip.vehicle.homeBranchId);
       if (trip.version !== dto.expectedVersion) {
         throw new ConflictException(
           'Phiên bản chuyến đã thay đổi; hãy tải lại trước khi tách đơn.',
@@ -5066,6 +5109,10 @@ export class TripsService {
         throw new ConflictException(
           'Chỉ tách đơn chưa lấy trên chuyến đang điều phối hoặc đang chạy.',
         );
+      }
+
+      if (orderIds.length > 0 && typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM orders WHERE id IN (${Prisma.join(orderIds)}) FOR UPDATE`;
       }
 
       const targetAllocs = await tx.allocation.findMany({
@@ -5112,16 +5159,20 @@ export class TripsService {
       if (packageIds.length > 0) {
         await tx.package.updateMany({
           where: { id: { in: packageIds } },
-          data: { status: PackageStatus.READY },
+          data: { status: PackageStatus.READY, version: { increment: 1 } },
         });
       }
 
+      const skippedStopIds = new Set<string>();
       for (const stop of trip.stops) {
-        const belongs = stop.tasks.some((t) => {
-          const oid = t.orderId ?? t.allocation?.orderItem.orderId;
-          return oid ? orderIds.includes(oid) : false;
-        });
-        if (belongs && stop.status === 'PENDING') {
+        const allTasksDetached =
+          stop.tasks.length > 0 &&
+          stop.tasks.every((t) => {
+            const oid = t.orderId ?? t.allocation?.orderItem.orderId;
+            return oid ? orderIds.includes(oid) : false;
+          });
+        if (allTasksDetached && stop.status === 'PENDING') {
+          skippedStopIds.add(stop.id);
           await tx.tripStop.update({
             where: { id: stop.id },
             data: {
@@ -5163,7 +5214,7 @@ export class TripsService {
         if (!stillAllocated && pkgs.some((p) => p.status === PackageStatus.READY)) {
           await tx.order.update({
             where: { id: orderId },
-            data: { status: OrderStatus.CONFIRMED },
+            data: { status: OrderStatus.CONFIRMED, version: { increment: 1 } },
           });
           await tx.orderEvent.create({
             data: {
@@ -5184,9 +5235,37 @@ export class TripsService {
         }
       }
 
+      const remainingActionStops = trip.stops.filter(
+        (stop) =>
+          (stop.stopType === StopType.PICKUP || stop.stopType === StopType.DELIVERY) &&
+          stop.status !== 'SKIPPED' &&
+          !skippedStopIds.has(stop.id),
+      );
+      const shouldCancelEmptyDispatched =
+        trip.status === TripStatus.DISPATCHED && remainingActionStops.length === 0;
+      if (shouldCancelEmptyDispatched) {
+        await tx.resourceReservation?.updateMany?.({
+          where: {
+            tripId,
+            status: { in: [ReservationStatus.HELD, ReservationStatus.ACTIVE] },
+          },
+          data: { status: ReservationStatus.RELEASED },
+        });
+        await tx.driverAssignment?.updateMany?.({
+          where: {
+            tripId,
+            status: { in: ['OFFERED', 'ACCEPTED'] },
+          },
+          data: { status: 'CANCELLED', version: { increment: 1 } },
+        });
+      }
+
       const updatedTrip = await tx.trip.update({
         where: { id: tripId },
-        data: { version: { increment: 1 } },
+        data: {
+          ...(shouldCancelEmptyDispatched ? { status: TripStatus.CANCELLED } : {}),
+          version: { increment: 1 },
+        },
         select: { id: true, version: true, status: true },
       });
       await this.outbox.enqueue(
@@ -5412,9 +5491,7 @@ export class TripsService {
       ? (await this.settingsService?.resolveEffectiveSettings(null))?.optimization ?? COMPANY_SETTING_DEFAULTS.optimization
       : undefined;
     const solverSettings = optimization && {
-      search_time_seconds: optimization.defaultSearchBudgetSeconds === 0
-        ? null
-        : Math.min(optimization.defaultSearchBudgetSeconds, optimization.maxTimeSeconds),
+      search_time_seconds: null,
       max_time_seconds: optimization.maxTimeSeconds,
       hybrid_seed_count: optimization.hybridSeedCount,
       early_stop_patience: optimization.earlyStopPatience,
@@ -5428,7 +5505,9 @@ export class TripsService {
         return data;
       }
       const { data } = await axios.get(url, { params, timeout: 25_000 });
-      return optimization ? { ...data, search_budget_sec: solverSettings?.search_time_seconds ?? 0 } : data;
+      return optimization
+        ? { ...data, search_budget_sec: deriveSearchBudgetSeconds(optimization.maxTimeSeconds) }
+        : data;
     } catch (error) {
       if (axios.isAxiosError(error)) {
         const status = error.response?.status;
@@ -5452,8 +5531,20 @@ export class TripsService {
 
   async getDemoCases() {
     try {
-      const res = await axios.get(`${this.optimizerUrl}/demo/cases`, { timeout: 10000 });
-      return res.data;
+      const [baseRes, interRes] = await Promise.all([
+        axios.get(`${this.optimizerUrl}/demo/cases`, { timeout: 10000 }),
+        axios
+          .get(`${this.optimizerUrl}/demo/interprovincial/cases`, { timeout: 10000 })
+          .catch(() => null),
+      ]);
+      const baseCases = Array.isArray(baseRes.data) ? baseRes.data : [];
+      const interCases = Array.isArray(interRes?.data) ? interRes.data : [];
+      if (!interCases.length) return baseRes.data;
+      const seenIds = new Set(baseCases.map((item: any) => item?.id));
+      return [
+        ...baseCases,
+        ...interCases.filter((item: any) => item?.id && !seenIds.has(item.id)),
+      ];
     } catch (err: any) {
       throw new ServiceUnavailableException(
         `Không thể kết nối tới Optimizer Service để lấy danh sách demo: ${err.message}`,
@@ -5487,10 +5578,13 @@ export class TripsService {
       ? (dto.demoStackingOwnerMode ?? effectiveSettings?.stacking.ownerMode)
       : effectiveSettings?.stacking.ownerMode;
     const maxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 600;
+    const derivedBudget = effectiveSettings
+      ? deriveSearchBudgetSeconds(maxTimeSeconds)
+      : 60;
     const resolvedBudget =
-      dto.timeBudgetSeconds ??
-      effectiveSettings?.optimization.defaultSearchBudgetSeconds ??
-      60;
+      allowDemoOverride && dto.timeBudgetSeconds !== undefined
+        ? dto.timeBudgetSeconds
+        : derivedBudget;
     const earlyStopPatience = effectiveSettings?.optimization.earlyStopPatience ?? 0;
     const hasExplicitDemoBudget = resolvedBudget > 0;
     const timeBudgetSeconds = hasExplicitDemoBudget
@@ -5548,10 +5642,9 @@ export class TripsService {
       // Thẩm định và sinh hình tuyến đường bộ thực tế cho từng tuyến xe
       const requireRoadGeometry = dto.caseId === 'transfer_workshop_60';
       const routeGeometryCache = new Map<string, any>();
-      for (const candidate of batch.candidates || []) {
-        if (!candidate.result?.routes) continue;
+      const enrichRouteSet = async (routes: any[]) => {
         await Promise.all(
-          candidate.result.routes.map(async (route: any) => {
+          routes.map(async (route: any) => {
             const waypoints: [number, number][] = [];
             if (route.depot) {
               waypoints.push([route.depot.longitude, route.depot.latitude]);
@@ -5605,6 +5698,11 @@ export class TripsService {
             }
           }),
         );
+      };
+
+      for (const candidate of batch.candidates || []) {
+        if (!candidate.result?.routes) continue;
+        await enrichRouteSet(candidate.result.routes);
       }
 
       const candidates = (batch.candidates || []).map((c: any, index: number) => {
@@ -5681,7 +5779,7 @@ export class TripsService {
         } } : {}),
       };
     } catch (err: any) {
-      if (err instanceof BadRequestException) throw err;
+      if (err instanceof HttpException) throw err;
       throw new ServiceUnavailableException(
         `Không thể thực thi tối ưu demo: ${err.response?.data?.detail || err.message}`,
       );

@@ -1553,6 +1553,26 @@ describe('TripsService automatic optimization search budget', () => {
 
     expect(axiosPost.mock.calls[0][1]).toMatchObject({
       max_time_seconds: 240,
+    });
+    expect((axiosPost.mock.calls[0][1] as { search_time_seconds?: number }).search_time_seconds).toBeUndefined();
+
+    axiosPost.mockRejectedValueOnce(new Error('stop after explicit floor check'));
+    await expect(
+      service.executeAutomaticOptimization(
+        {
+          ...user,
+          grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] }],
+        },
+        {
+          idempotencyKey: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          companyWide: true,
+          searchBudgetSeconds: 30,
+        },
+      ),
+    ).rejects.toThrow('stop after explicit floor check');
+
+    expect(axiosPost.mock.calls[1][1]).toMatchObject({
+      max_time_seconds: 240,
       search_time_seconds: 132,
     });
   });

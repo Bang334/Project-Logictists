@@ -230,6 +230,7 @@ export class TripsController {
   }
 
   @Get(':id/load-plan')
+  @RequirePermission('authenticated')
   @Roles(Role.ADMIN, Role.DISPATCHER, Role.DRIVER)
   getLoadPlan(
     @Req() req: AuthRequest,

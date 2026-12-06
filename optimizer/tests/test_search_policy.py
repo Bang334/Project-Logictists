@@ -47,7 +47,7 @@ def test_search_budget_increases_with_complexity_and_is_capped_at_two_minutes():
     assert small.time_budget_seconds < medium.time_budget_seconds < large.time_budget_seconds
     assert medium.time_budget_seconds == 49
     assert medium.strategy_count >= 3
-    assert large.time_budget_seconds == 120
+    assert large.time_budget_seconds == 76
     assert large.strategy_count == 6
     assert small.routing_budget_share < medium.routing_budget_share < large.routing_budget_share
     for policy in (small, medium, large):
@@ -75,12 +75,21 @@ def test_nha_trang_two_orders_with_nine_packages_gets_more_validation_budget():
 
 
 def test_package_heavy_job_scales_all_search_phases_from_complexity():
-    policy = calculate_search_policy(
+    capped_120 = calculate_search_policy(
         order_count=16,
         item_count=297,
         physical_vehicle_count=3,
         virtual_vehicle_count=21,
         requested_max_time_seconds=120,
+    )
+    assert capped_120.time_budget_seconds == 76
+
+    policy = calculate_search_policy(
+        order_count=16,
+        item_count=297,
+        physical_vehicle_count=3,
+        virtual_vehicle_count=21,
+        requested_max_time_seconds=180,
     )
 
     assert policy.time_budget_seconds == 92
@@ -155,7 +164,7 @@ def test_large_adaptive_cap_preserves_headroom_and_auto_convergence_scales():
         virtual_vehicle_count=336,
         requested_max_time_seconds=240,
     )
-    assert 156 <= large_240.time_budget_seconds <= 185
+    assert large_240.time_budget_seconds == 151
 
     tiny_thresholds = resolve_auto_convergence_thresholds(
         order_count=4, item_count=8, time_limit_seconds=30.0

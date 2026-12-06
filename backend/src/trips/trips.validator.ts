@@ -116,14 +116,14 @@ export class TripsValidator {
         Math.round((currentVolume / capacity.volumeCapacityM3) * 1000) / 10;
 
       // Kiểm tra vi phạm tải trọng
-      if (currentWeightG > BigInt(Math.floor(capacity.payloadCapacityKg * 1000))) {
+      if (currentWeightG > BigInt(Math.round(capacity.payloadCapacityKg * 1000))) {
         errors.push(
           `Vi phạm tải trọng tại Điểm ${index + 1} (${stop.orderStop.address}): Tải trên xe đạt ${currentWeight} kg, vượt quá tải trọng cho phép của xe ${vehicle.plateNumber} (${capacity.payloadCapacityKg} kg)!`,
         );
       }
 
       // Kiểm tra vi phạm thể tích
-      if (currentVolumeMm3 > BigInt(Math.floor(capacity.volumeCapacityM3 * 1e9))) {
+      if (currentVolumeMm3 > BigInt(Math.round(capacity.volumeCapacityM3 * 1e9))) {
         errors.push(
           `Vi phạm thể tích tại Điểm ${index + 1} (${stop.orderStop.address}): Thể tích hàng ${currentVolume} m³, vượt quá dung tích thùng xe ${vehicle.plateNumber} (${capacity.volumeCapacityM3} m³)!`,
         );

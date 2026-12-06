@@ -1,4 +1,11 @@
-export const MAX_SEARCH_BUDGET_SECONDS = 3600;
+import {
+  DERIVED_SEARCH_BUDGET_RATIO,
+  deriveSearchBudgetSeconds,
+  MAX_OPTIMIZATION_CEILING_SECONDS,
+} from '../settings/settings.types';
+
+export const MAX_SEARCH_BUDGET_SECONDS = MAX_OPTIMIZATION_CEILING_SECONDS;
+export { DERIVED_SEARCH_BUDGET_RATIO, deriveSearchBudgetSeconds };
 
 export interface OptimizationBudgetInput {
   orderCount: number;
@@ -53,16 +60,20 @@ export function estimateAdaptiveSearchBudgetSeconds(
     safePhysicalVehicleCount * 0.75 +
     safeVirtualVehicleCount * 0.1;
 
-  const desiredBudget = isTiny
-    ? 3
-    : isSmallFast
-      ? Math.min(7, Math.max(4, Math.ceil(2.5 + safeOrderCount * 0.45 + safeItemCount * 0.06)))
-      : Math.ceil(5 + complexityScore * 1.3);
-  const adaptiveCap =
-    safeOrderCount >= 50 && callerCap >= 150
-      ? Math.max(Math.floor(callerCap * 0.65), callerCap - 55)
-      : callerCap;
+  if (isTiny) {
+    return Math.min(callerCap, 3);
+  }
+  if (isSmallFast) {
+    const desiredSmall = Math.min(
+      7,
+      Math.max(4, Math.ceil(2.5 + safeOrderCount * 0.45 + safeItemCount * 0.06)),
+    );
+    const smallCap = callerCap < 12 ? callerCap : deriveSearchBudgetSeconds(callerCap);
+    return Math.min(smallCap, desiredSmall);
+  }
 
+  const desiredBudget = Math.ceil(5 + complexityScore * 1.3);
+  const adaptiveCap = deriveSearchBudgetSeconds(callerCap);
   return Math.min(adaptiveCap, Math.max(1, desiredBudget));
 }
 

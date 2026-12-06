@@ -212,14 +212,31 @@ def build_savings_routes(
 
     total_budget = max(0.2, deadline - now)
     is_large_batch = len(engine.orders) >= 80 and total_budget >= 8.0
-    fit_ratio, fit_cap, fit_min = (0.18, 4.0, 0.35) if is_large_batch else (0.14, 2.0, 0.35)
-    merge_ratio, merge_cap, merge_min = (0.34, 6.5, 0.55) if is_large_batch else (0.24, 2.4, 0.55)
-    assign_ratio, assign_cap, assign_min = (0.55, 10.0, 0.75) if is_large_batch else (0.34, 3.4, 0.75)
+    is_very_large_batch = len(engine.orders) >= 200 and total_budget >= 18.0
+    if is_very_large_batch:
+        fit_ratio, fit_cap, fit_min = (0.14, 3.5, 0.5)
+        merge_ratio, merge_cap, merge_min = (0.34, 8.0, 1.0)
+        assign_ratio, assign_cap, assign_min = (0.52, 12.0, 1.5)
+    elif is_large_batch:
+        fit_ratio, fit_cap, fit_min = (0.18, 4.0, 0.35)
+        merge_ratio, merge_cap, merge_min = (0.34, 6.5, 0.55)
+        assign_ratio, assign_cap, assign_min = (0.55, 10.0, 0.75)
+    else:
+        fit_ratio, fit_cap, fit_min = (0.14, 2.0, 0.35)
+        merge_ratio, merge_cap, merge_min = (0.24, 2.4, 0.55)
+        assign_ratio, assign_cap, assign_min = (0.34, 3.4, 0.75)
     fit_deadline = min(deadline, now + min(fit_cap, max(fit_min, total_budget * fit_ratio)))
     merge_deadline = min(deadline, now + min(merge_cap, max(merge_min, total_budget * merge_ratio)))
     assign_deadline = min(deadline, now + min(assign_cap, max(assign_min, total_budget * assign_ratio)))
 
-    # 1. Seed each order onto its earliest feasible day & best capacity/cost prototype.
+    distinct_proto_depots = {
+        (round(engine.vehicles[vi].depot.latitude, 5), round(engine.vehicles[vi].depot.longitude, 5))
+        for d in sorted_days
+        for vi in protos_by_day[d]
+    }
+    has_multi_depot_protos = len(distinct_proto_depots) > 1
+
+    # 1. Seed each order onto its earliest feasible day & best depot/capacity/cost prototype.
     chains: Dict[int, _Chain] = {}
     order_to_chain: Dict[str, int] = {}
     unassignable: List[str] = []
@@ -240,9 +257,33 @@ def build_savings_routes(
         base_stops = [p_tpl.model_copy(), d_tpl.model_copy()]
         placed_chain = False
         w_o = engine._order_weight_by_id[order.id]
+        p_node_o, d_node_o = engine.order_node_indices[order.id]
         for d in sorted_days:
             spatially_checked: Set[Tuple[Any, ...]] = set()
-            for v_idx in protos_by_day[d]:
+            day_protos = (
+                sorted(
+                    protos_by_day[d],
+                    key=lambda vi: (
+                        round(
+                            (
+                                float(dist_m[vi][p_node_o])
+                                + (
+                                    0.0
+                                    if end_node_by_vehicle[vi] is None
+                                    else float(dist_m[d_node_o][end_node_by_vehicle[vi]]) * 0.25
+                                )
+                            )
+                            / 25_000.0
+                        ),
+                        -engine.vehicles[vi].payload_limit_kg,
+                        -(engine.vehicles[vi].length_cm * engine.vehicles[vi].width_cm),
+                        _vehicle_base_operating_score(engine, vi),
+                    ),
+                )
+                if has_multi_depot_protos
+                else protos_by_day[d]
+            )
+            for v_idx in day_protos:
                 v = engine.vehicles[v_idx]
                 if not engine._order_allows_vehicle(order, v):
                     continue
@@ -364,8 +405,33 @@ def build_savings_routes(
     edges.sort(key=lambda e: e[0], reverse=True)
     max_orders_per_chain = 14
 
-    def _find_common_proto(day_idx: int, orders_in_chain: List[OrderPair], peak_w: float) -> Optional[int]:
-        for cand_v in protos_by_day[day_idx]:
+    def _find_common_proto(
+        day_idx: int,
+        orders_in_chain: List[OrderPair],
+        peak_w: float,
+        preferred_v_idx: Optional[int] = None,
+    ) -> Optional[int]:
+        if preferred_v_idx is not None:
+            vp = engine.vehicles[preferred_v_idx]
+            if peak_w <= vp.payload_limit_kg + 0.01 and all(
+                engine._order_allows_vehicle(o, vp) for o in orders_in_chain
+            ):
+                return preferred_v_idx
+        first_p_node = engine.order_node_indices[orders_in_chain[0].id][0]
+        cand_list = (
+            sorted(
+                protos_by_day[day_idx],
+                key=lambda vi: (
+                    round(float(dist_m[vi][first_p_node]) / 25_000.0),
+                    -engine.vehicles[vi].payload_limit_kg,
+                    -(engine.vehicles[vi].length_cm * engine.vehicles[vi].width_cm),
+                    _vehicle_base_operating_score(engine, vi),
+                ),
+            )
+            if has_multi_depot_protos
+            else protos_by_day[day_idx]
+        )
+        for cand_v in cand_list:
             v = engine.vehicles[cand_v]
             if peak_w > v.payload_limit_kg + 0.01:
                 continue
@@ -400,7 +466,9 @@ def build_savings_routes(
                 continue
             combined_orders = [engine.order_by_id[oid] for oid in ch_a.order_ids + ch_b.order_ids]
             peak_w = max(ch_a.peak_weight_kg, ch_b.peak_weight_kg)
-            common_v = _find_common_proto(ch_a.day_index, combined_orders, peak_w)
+            common_v = _find_common_proto(
+                ch_a.day_index, combined_orders, peak_w, preferred_v_idx=ch_a.proto_v_idx
+            )
             if common_v is None:
                 continue
             merged_stops = ch_a.stops + ch_b.stops
@@ -438,7 +506,9 @@ def build_savings_routes(
                 continue
             combined_orders = [engine.order_by_id[oid] for oid in ch_a.order_ids + ch_b.order_ids]
             combined_w = ch_a.peak_weight_kg + ch_b.peak_weight_kg
-            common_v = _find_common_proto(ch_a.day_index, combined_orders, combined_w)
+            common_v = _find_common_proto(
+                ch_a.day_index, combined_orders, combined_w, preferred_v_idx=ch_a.proto_v_idx
+            )
             if common_v is None:
                 continue
             ovl_checks += 1
