@@ -57,15 +57,18 @@ export function isWarehouseGrant(grant: AccessGrant): boolean {
 export const activeLoginScope: Prisma.UserRoleScopeWhereInput = {
   active: true,
   OR: [
-    { scopeType: 'COMPANY', branchId: null, role: { code: 'ADMIN', active: true } },
-    { scopeType: 'BRANCH', role: { code: { in: [...BRANCH_WEB_ROLES] }, active: true }, branch: { active: true } },
+    { scopeType: 'COMPANY', branchId: null, role: { code: 'ADMIN', active: true }, user: { role: { not: 'DRIVER' } } },
+    { scopeType: 'BRANCH', role: { code: { in: [...BRANCH_WEB_ROLES] }, active: true }, branch: { active: true }, user: { role: { not: 'DRIVER' } } },
+    { scopeType: 'BRANCH', role: { code: 'DRIVER', active: true }, branch: { active: true }, user: { role: 'DRIVER', driver: { isNot: null } } },
     { scopeType: 'LOCATION', role: { code: 'WAREHOUSE_OPERATOR', active: true }, branch: { active: true },
-      location: { active: true, type: 'CENTRAL_WAREHOUSE' } },
+      location: { active: true, type: 'CENTRAL_WAREHOUSE' }, user: { role: { not: 'DRIVER' } } },
   ],
 };
 export function grantAllows(grant: AccessGrant, permission: string): boolean {
   if (!grant.permissions.includes(permission)) return false;
   if (grant.role === 'ADMIN') return grant.scopeType === 'COMPANY' && grant.branchId === null && !permission.startsWith('driver.') && permission !== 'trips.approve' && permission !== 'trips.publish';
+  if (grant.role === 'DRIVER') return grant.scopeType === 'BRANCH' && !!grant.branchId && !grant.locationId &&
+    DRIVER_PERMISSIONS.some(code => code === permission);
   if (isWarehouseGrant(grant)) return WAREHOUSE_PERMISSIONS.some(code => code === permission);
   return isBranchWebRole(grant.role) && grant.scopeType === 'BRANCH' && !!grant.branchId &&
     BRANCH_ROLE_PERMISSIONS[grant.role].some(code => code === permission);

@@ -56,6 +56,11 @@ export class AuthService {
       if (rows[0].password !== user.password) throw new UnauthorizedException({ code: 'INVALID_CREDENTIALS', message: 'Thông tin đăng nhập đã thay đổi. Vui lòng đăng nhập lại' });
       const grants = await this.loadGrants(user.id, tx);
       if (!grants.length) throw new ForbiddenException({ code: 'NO_SCOPE', message: 'Tài khoản chưa được cấp vai trò và phạm vi đang áp dụng' });
+      if (grants.every(grant => grant.role === 'DRIVER') && !await tx.driverAssignment.findFirst({
+        where: { role: 'PRIMARY', status: { in: ['ASSIGNED', 'ACCEPTED'] }, actualEndTime: null,
+          driver: { userId: user.id }, trip: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } },
+        select: { id: true },
+      })) throw new ForbiddenException({ code: 'NO_SCOPE', message: 'Tài xế chưa có phân công đang hiệu lực.' });
       if (requiredRole && !grants.some(grant => grant.role === requiredRole)) throw new ForbiddenException('Tài khoản không có vai trò demo được yêu cầu.');
       return { grants, session: await tx.authSession.create({ data: { userId: user.id, expiresAt } }) };
     });
@@ -85,9 +90,11 @@ export class AuthService {
   private async loadGrants(userId: string, db: Prisma.TransactionClient = this.prisma): Promise<AccessGrant[]> {
     const scopes = await db.userRoleScope.findMany({
       where: { userId, ...activeLoginScope },
-      include: { role: { include: { permissions: { include: { permission: true } } } }, location: { select: { managingBranchId: true } } },
+      include: { role: { include: { permissions: { include: { permission: true } } } }, location: { select: { managingBranchId: true } },
+        user: { select: { driver: { select: { homeBranchId: true } } } } },
     });
     return scopes.filter(s => s.scopeType !== 'LOCATION' || s.location?.managingBranchId === s.branchId)
+      .filter(s => s.role.code !== 'DRIVER' || s.user.driver?.homeBranchId === s.branchId)
       .map(s => {
         const grant: AccessGrant = { role: s.role.code, scopeType: s.scopeType, branchId: s.branchId, ...(s.locationId ? { locationId: s.locationId } : {}), permissions: s.role.permissions.map(p => p.permission.code) };
         return { ...grant, permissions: grant.permissions.filter(permission => grantAllows(grant, permission)) };

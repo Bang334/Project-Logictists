@@ -58,7 +58,11 @@ import {
 import { OptimizeTripDto } from "./dto/optimize-trip.dto";
 import { packagesToCargoUnits, splitOversizedOrdersAcrossFleet } from "./optimizer-payload";
 import { findReplaceableTripPlans, retainCompleteTripReplacements } from './remaining-trip-plans';
-import { findActiveTripStop } from './active-trip-stop';
+import {
+  ACTIVE_DRIVER_ASSIGNMENT_STATUSES,
+  DRIVER_VISIBLE_TRIP_STATUSES,
+  findActiveTripStop,
+} from './active-trip-stop';
 import { approveActiveTripSuffix, prepareActiveTripSuffixes } from './active-trip-suffix';
 import { assertDemoStackSupports, matchesDemoStackingPolicy, readDemoStackingPolicy } from './demo-stacking';
 import { SettingsService } from '../settings/settings.service';
@@ -441,43 +445,98 @@ export class TripsService {
     tripId: string,
     user: Principal,
   ) {
-    const trip = await this.findOne(tripId, user);
-    const scopeBranch = trip.managingBranchId ?? trip.vehicle.homeBranchId;
-    if (hasPermission(user, 'driver.assignments.read', scopeBranch)) {
-      const assigned = await this.prisma.driverAssignment.findFirst({
+    const canReadBranchTrips = hasPermission(user, 'trips.read');
+    if (!canReadBranchTrips && !hasPermission(user, 'driver.assignments.read')) {
+      assertPermission(user, 'trips.read');
+    }
+
+    const executeRead = async (db: Prisma.TransactionClient | PrismaService) => {
+      let tripNumber: string;
+      if (canReadBranchTrips) {
+        const trip = await this.findOneAuthorized(tripId, user);
+        tripNumber = trip.tripNumber;
+      } else {
+        const driver = await db.driver.findUnique({
+          where: { userId: user.id },
+          select: { id: true, homeBranchId: true },
+        });
+        if (!driver) {
+          throw new ForbiddenException({
+            code: 'DRIVER_NOT_LINKED',
+            message: 'Tài khoản chưa liên kết hồ sơ tài xế',
+          });
+        }
+        assertPermission(user, 'driver.assignments.read', driver.homeBranchId);
+        const [trip, assigned] = await Promise.all([
+          db.trip.findUnique({
+            where: { id: tripId },
+            select: { id: true, tripNumber: true, status: true },
+          }),
+          db.driverAssignment.findFirst({
+            where: {
+              tripId,
+              driverId: driver.id,
+              role: 'PRIMARY',
+              status: { in: [...ACTIVE_DRIVER_ASSIGNMENT_STATUSES] },
+            },
+            select: { id: true },
+          }),
+        ]);
+        if (!trip) {
+          throw new NotFoundException(`Không tìm thấy chuyến đi [${tripId}]`);
+        }
+        if (!assigned) {
+          throw new ForbiddenException('Bạn không được phân công vào chuyến này');
+        }
+        if (!DRIVER_VISIBLE_TRIP_STATUSES.includes(trip.status)) {
+          throw new ForbiddenException(
+            'Chuyến đi chưa được phát hành nên tài xế chưa thể xem Load Plan',
+          );
+        }
+        tripNumber = trip.tripNumber;
+      }
+
+      const loadPlan = await db.loadPlan.findFirst({
         where: {
           tripId,
-          status: { in: ['OFFERED', 'ACCEPTED'] },
-          driver: { userId: user.id },
+          ...(!canReadBranchTrips
+            ? { validationStatus: LoadValidationStatus.VALID }
+            : {}),
         },
-        select: { id: true },
-      });
-      if (!assigned) {
-        throw new ForbiddenException('Bạn không được phân công vào chuyến này');
-      }
-    } else {
-      this.assertTripAccess(trip, user);
-    }
-    const loadPlan = await this.prisma.loadPlan.findFirst({
-      where: { tripId },
-      orderBy: { revision: 'desc' },
-      include: {
-        steps: {
-          orderBy: { stepNumber: 'asc' },
-          include: {
-            tasks: { select: { id: true, orderId: true, packageId: true, orderStopId: true, action: true } },
-            placements: {
-              include: { package: true },
-              orderBy: { packageId: 'asc' },
+        orderBy: { revision: 'desc' },
+        include: {
+          steps: {
+            orderBy: { stepNumber: 'asc' },
+            include: {
+              tasks: {
+                select: {
+                  id: true,
+                  orderId: true,
+                  packageId: true,
+                  orderStopId: true,
+                  action: true,
+                },
+              },
+              placements: {
+                include: { package: true },
+                orderBy: { packageId: 'asc' },
+              },
             },
           },
         },
-      },
-    });
-    if (!loadPlan) {
-      throw new NotFoundException(`Chuyến ${trip.tripNumber} chưa có Load Plan`);
+      });
+      if (!loadPlan) {
+        throw new NotFoundException(`Chuyến ${tripNumber} chưa có Load Plan`);
+      }
+      return loadPlan;
+    };
+
+    if (!canReadBranchTrips && typeof this.prisma.$transaction === 'function') {
+      return this.prisma.$transaction((tx) => executeRead(tx), {
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+      });
     }
-    return loadPlan;
+    return executeRead(this.prisma);
   }
 
   /**
@@ -5340,7 +5399,7 @@ export class TripsService {
         await tx.driverAssignment?.updateMany?.({
           where: {
             tripId,
-            status: { in: ['OFFERED', 'ACCEPTED'] },
+            status: { in: [...ACTIVE_DRIVER_ASSIGNMENT_STATUSES] },
           },
           data: { status: 'CANCELLED', version: { increment: 1 } },
         });

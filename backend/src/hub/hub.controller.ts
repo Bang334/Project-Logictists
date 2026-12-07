@@ -85,8 +85,6 @@ export class HubExecutionController {
   constructor(private readonly service: HubExecutionService) {}
   @Get() @RequirePermission('driver.assignments.read') list(@Req() req: AuthRequest, @Query() query: HubPageDto) { return this.service.list(req.user, query); }
   @Get(':id') @RequirePermission('driver.trips.execute') detail(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.detail(req.user, id); }
-  @Post(':id/stops/:stopId/arrive') @RequirePermission('driver.trips.execute') arrive(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('stopId', ParseUUIDPipe) stopId: string, @Body() dto: HubVersionDto, @Headers('idempotency-key') key?: string) { return this.service.arrive(req.user, id, stopId, dto.version, key); }
-  @Post(':id/stops/:stopId/depart') @RequirePermission('driver.trips.execute') depart(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('stopId', ParseUUIDPipe) stopId: string, @Body() dto: HubVersionDto, @Headers('idempotency-key') key?: string) { return this.service.depart(req.user, id, stopId, dto.version, key); }
   @Post(':id/finish') @RequirePermission('driver.trips.execute') finish(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: HubVersionDto, @Headers('idempotency-key') key?: string) { return this.service.finish(req.user, id, dto.version, key); }
   @Post(':id/complete')
   @RequirePermission('trips.publish')

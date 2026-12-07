@@ -95,6 +95,11 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
     assert.equal(response.status, expected, path + ' ' + JSON.stringify(result.message ?? result.code ?? ''));
     return result;
   }
+  // The warehouse-only fixture does not log in to the Driver app.
+  const acceptFixtureAssignment = tripId => db.driverAssignment.updateMany({
+    where: { tripId, role: 'PRIMARY', status: 'ASSIGNED' },
+    data: { status: 'ACCEPTED', respondedAt: new Date() },
+  });
   const login = async username => (await call('/auth/login', null, { username, password }, 200)).accessToken;
   try {
     // Login attempt counters are shared by IP. Serialize fixture logins so the
@@ -231,6 +236,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           assert.equal(frozen.estimate.revision, costs.estimate.revision);
           assert.deepEqual(frozen.estimate.costDetails, costs.estimate.costDetails);
           const published = await call('/trips/' + trip.id + '/publish', dispatcher, { expectedVersion: trip.version }, 200, randomUUID(), 'PATCH');
+          await acceptFixtureAssignment(trip.id);
           let version = published.version;
           for (const stop of trip.stops) {
             assert.ok([source.id, destination.id].includes(stop.locationId));
@@ -300,6 +306,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         const release = async (trip, approver, dispatcher, intake, intakeToken, deliveryLoc, deliveryToken, items) => {
           await call('/trips/' + trip.id + '/approve', approver, { expectedVersion: trip.version }, 200, randomUUID(), 'PATCH');
           const published = await call('/trips/' + trip.id + '/publish', dispatcher, { expectedVersion: trip.version }, 200, randomUUID(), 'PATCH');
+          await acceptFixtureAssignment(trip.id);
           const [start, pickup, delivery] = ['DEPOT_START', 'PICKUP', 'DELIVERY'].map(type => trip.stops.find(s => s.stopType === type));
           const milestone = (loc, token, stop, action, version) => call('/warehouses/' + loc.id + '/trips/' + trip.id + '/stops/' + stop.id + '/' + action, token, { version }, 201);
           const arrived = await milestone(intake, intakeToken, start, 'arrive', published.version);
@@ -430,6 +437,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         await call('/trips/' + trip.id + '/approve', lead, { expectedVersion: 1 }, 200, randomUUID(), 'PATCH');
       }
       const published = await call('/trips/' + trip.id + '/publish', dispatcher, { expectedVersion: 1 }, 200, randomUUID(), 'PATCH');
+      await acceptFixtureAssignment(trip.id);
       assert.equal(published.status, 'DISPATCHED');
       const load = '/warehouses/' + source.id + '/stops/' + pickup.id + '/load';
       const visit = (location, stop, action, token, version, expected = 201, key) => call(
@@ -506,6 +514,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           const replacement = await createLeg(source, { vehicle, driver }, date, dispatcher, false, 201, true);
           await call('/trips/' + replacement.id + '/approve', lead, { expectedVersion: replacement.version }, 200, randomUUID(), 'PATCH');
           await call('/trips/' + replacement.id + '/publish', dispatcher, { expectedVersion: replacement.version }, 200, randomUUID(), 'PATCH');
+          await acceptFixtureAssignment(replacement.id);
           assert.equal(await db.allocation.count({ where: { tripId: replacement.id, releasedAt: null } }), 2);
           assert.equal(await db.allocation.count({ where: { packageId: packages[2].id, releasedAt: null } }), 1);
         }
@@ -798,7 +807,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       assert.deepEqual(finishes[0], finishes[1]);
       assert.equal(finishes[0].status, 'COMPLETED');
       assert.equal(await db.resourceReservation.count({ where: { tripId: trip.id, status: 'RELEASED' } }), 2);
-      assert.equal(await db.executionEvent.count({ where: { tripId: trip.id, eventType: 'dispatcher.hub.finished', actorUserId: f.users.transport.id } }), 1);
+      assert.equal(await db.executionEvent.count({ where: { tripId: trip.id, eventType: 'TRIP_COMPLETED', actorUserId: f.users.transport.id } }), 1);
     });
   } finally { await app.close(); }
 });

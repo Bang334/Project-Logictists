@@ -44,9 +44,16 @@ async function executeSql(db, sql) {
   }, { timeout: 30000 });
 }
 function roleMigration() { return readFileSync(join(__dirname, '../prisma/migrations/20261122100000_three_branch_roles/migration.sql'), 'utf8'); }
-async function fixtures(db) {
+async function fixtures(db, { hubGeography = false } = {}) {
   const branches = [];
-  for (const code of ['ROLE-A', 'ROLE-B']) branches.push(await db.branch.upsert({ where: { code }, update: {}, create: { code, name: 'Chi nhánh ' + code, address: 'Test', latitude: 10, longitude: 106 } }));
+  const branchCodes = hubGeography ? ['BRANCH-HAN', 'BRANCH-SGN'] : ['ROLE-A', 'ROLE-B'];
+  for (const [index, code] of branchCodes.entries()) {
+    const regionCode = ['NORTH', 'SOUTH'][index];
+    const region = hubGeography ? await db.region.upsert({ where: { code: regionCode }, update: {}, create: { code: regionCode, name: regionCode } }) : undefined;
+    branches.push(await db.branch.upsert({ where: { code }, update: {}, create: { code, name: 'Chi nhánh ' + code,
+      address: 'Test', latitude: 10, longitude: 106, regionId: region?.id,
+    } }));
+  }
   const roles = {};
   for (const code of ['ADMIN', 'DRIVER', 'BRANCH_DISPATCH_LEAD', 'RESOURCE_MANAGER', 'TRANSPORT_DISPATCHER', 'ORDER_SCHEDULER']) roles[code] = await db.accessRole.upsert({ where: { code }, update: { active: true }, create: { code, name: code } });
   const hash = await bcrypt.hash(password, 4);
@@ -67,7 +74,11 @@ async function fixtures(db) {
   const type = await db.vehicleType.upsert({ where: { code: 'ROLE-TYPE' }, update: {}, create: { code: 'ROLE-TYPE', name: 'Role test truck', lengthCm: 300, widthCm: 200, heightCm: 200, payloadCapacityKg: 1000, volumeCapacityM3: 12 } });
   const vehicles = [], drivers = [], customers = [], orders = [], trips = [], locations = [];
   for (const [i, branch] of branches.entries()) {
-    locations.push(await db.location.upsert({ where: { code: 'ROLE-LOCATION-' + i }, update: {}, create: { code: 'ROLE-LOCATION-' + i, name: 'Role location ' + i, type: 'CENTRAL_WAREHOUSE', managingBranchId: branch.id, address: 'Test', latitude: 10, longitude: 106 } }));
+    const locationCode = hubGeography ? 'HUB-ROLE-LOCATION-' + i : 'ROLE-LOCATION-' + i;
+    locations.push(await db.location.upsert({ where: { code: locationCode }, update: {}, create: { code: locationCode,
+      name: 'Role location ' + i, type: 'CENTRAL_WAREHOUSE', managingBranchId: branch.id, address: 'Test', latitude: 10, longitude: 106,
+      provinceCode: hubGeography ? ['HN', 'SG'][i] : undefined,
+    } }));
     const employee = await db.employee.upsert({ where: { employeeCode: 'ROLE-EMP-' + i }, update: {}, create: { employeeCode: 'ROLE-EMP-' + i, branchId: branch.id, fullName: 'Driver ' + i, citizenId: 'ROLE-EMP-CIT-' + i, phone: '000', joinedOn: new Date('2026-01-01') } });
     const vehicle = await db.vehicle.upsert({ where: { plateNumber: 'ROLE-VEH-' + i }, update: {}, create: { plateNumber: 'ROLE-VEH-' + i, model: 'Test', vehicleTypeId: type.id, homeBranchId: branch.id } }); vehicles.push(vehicle);
     const driver = await db.driver.upsert({ where: { citizenId: 'ROLE-CIT-' + i }, update: {}, create: { fullName: 'Driver ' + i, citizenId: 'ROLE-CIT-' + i, phone: '000', licenseNumber: 'ROLE-LIC-' + i, licenseClass: 'C', licenseExpiry: new Date('2035-12-31'), homeBranchId: branch.id, employeeId: employee.id } }); drivers.push(driver);
