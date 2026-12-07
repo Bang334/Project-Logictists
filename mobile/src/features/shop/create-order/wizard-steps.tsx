@@ -104,12 +104,12 @@ const fields = [
 
 export function PackageStep({ lines, manifest, showErrors, onChange, onRemove, onAdd, onSamples }: {
   lines: readonly DraftLineInput[]; manifest?: readonly NormalizedLine[]; showErrors: boolean;
-  onChange: (line: DraftLineInput) => void; onRemove: (id: string) => void; onAdd: () => void; onSamples: () => void;
+  onChange: (line: DraftLineInput) => void; onRemove: (id: string) => void; onAdd: () => void; onSamples?: () => void;
 }) {
   return <>
-    <Text style={styles.meta}>Giới hạn QA · {limits.lines} dòng, {limits.quantity} kiện mỗi dòng, {limits.dimensionCm} cm mỗi chiều và {limits.weightKg} kg mỗi kiện.</Text>
+    <Text style={styles.meta}>Giới hạn khai báo · {limits.lines} dòng, {limits.quantity} kiện mỗi dòng, {limits.dimensionCm} cm mỗi chiều và {limits.weightKg} kg mỗi kiện.</Text>
     <ShopButton label="Thêm dòng khai báo" onPress={onAdd} disabled={lines.length >= limits.lines} />
-    {!lines.length && <ShopButton label="Nạp 3 dòng mẫu" onPress={onSamples} />}
+    {!lines.length && onSamples && <ShopButton label="Nạp 3 dòng mẫu" onPress={onSamples} />}
     {showErrors && !lines.length && <ScreenMessage message="Thêm ít nhất một dòng khai báo." />}
     {lines.map((line, index) => {
       const issues = normalizeLine(line).issues;

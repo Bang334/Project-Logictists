@@ -106,6 +106,14 @@ export function createDriverHubAdapter(transport: HubTransport) {
       ensure(session.user.id === wire.ownerId, "WRONG_OWNER");
       return confirmAssignment(await transport.command(session, wire), wire);
     },
+    async explicitStart(session: HubSession, tripId: string, assignmentId: string, expectedTripVersion: number, expectedAssignmentVersion: number, key: string) {
+      requireDriver(session);
+      await transport.command(session, { method: "POST", path: "/hub/driver/assignments/" +
+        encodeURIComponent(tripId) + "/" + encodeURIComponent(assignmentId) + "/explicit-start",
+        key, body: JSON.stringify({ expectedTripVersion, expectedAssignmentVersion }) });
+      // The current endpoint has no durable execution authorization response.
+      throw new Error("EXECUTION_UNVERIFIED");
+    },
     async incidents(session: HubSession, tripId: string) {
       requireDriver(session);
       return list(await transport.get(session, "/hub/driver/assignments/" + encodeURIComponent(tripId) + "/package-incidents"), raw => {
