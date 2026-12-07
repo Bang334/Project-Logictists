@@ -1,0 +1,55 @@
+import { Prisma } from '@prisma/client';
+
+export const assignmentSelect = {
+  id: true, driverId: true, role: true, status: true, version: true, offeredAt: true,
+  respondedAt: true, rejectionReason: true, startTime: true, endTime: true, actualEndTime: true, completionEventId: true,
+} satisfies Prisma.DriverAssignmentSelect;
+
+export const tripSelect = {
+  id: true, tripNumber: true, status: true, version: true, plannedStartTime: true,
+  plannedEndTime: true, actualStartTime: true, actualEndTime: true,
+} satisfies Prisma.TripSelect;
+
+export const stopSelect = {
+  id: true, sequence: true, locationId: true, status: true, stopType: true,
+  plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
+  tasks: {
+    where: { cancelledAt: null },
+    orderBy: [{ operationSequence: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true, action: true, orderId: true, plannedQuantity: true, actualQuantity: true,
+      package: { select: { id: true, packageCode: true, status: true } },
+      allocation: { select: { id: true, tripId: true, packageId: true } },
+    },
+  },
+  warehouseReceipts: {
+    where: { status: 'CONFIRMED', receiptType: 'FROM_TRIP' },
+    orderBy: { id: 'asc' },
+    select: {
+      id: true, locationId: true, receivedAt: true, version: true,
+      items: { select: { packageId: true, result: true, condition: true } },
+    },
+  },
+} satisfies Prisma.TripStopSelect;
+
+type StopRow = Prisma.TripStopGetPayload<{ select: typeof stopSelect }>;
+
+export function projectStop(row: StopRow, tripId: string) {
+  const { tasks, warehouseReceipts, ...stop } = row;
+  const safeTasks = tasks.map(({ allocation, ...task }) => ({
+    ...task,
+    allocation: allocation?.tripId === tripId && (!task.package || allocation.packageId === task.package.id)
+      ? { id: allocation.id, packageId: allocation.packageId }
+      : null,
+  }));
+  const packages = new Set(safeTasks.flatMap(task => task.action === 'UNLOAD'
+    ? [task.package?.id ?? task.allocation?.packageId].filter(Boolean)
+    : []));
+  const receipts = warehouseReceipts.flatMap(({ locationId, items, ...receipt }) => {
+    const matched = items.filter(item => packages.has(item.packageId));
+    return stop.locationId !== null && locationId === stop.locationId && receipt.receivedAt && matched.length
+      ? [{ ...receipt, items: matched }]
+      : [];
+  });
+  return { ...stop, tasks: safeTasks, warehouseReceipts: receipts };
+}

@@ -1,0 +1,27 @@
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { Principal } from '../auth/access';
+import { hubExecutionTripFilter } from '../hub/hub-access';
+
+export const primary = { role: 'PRIMARY' } as const;
+
+export async function driverIdentity(db: Prisma.TransactionClient, actor: Principal) {
+  if (actor.role !== 'DRIVER' || !actor.sessionId) throw new ForbiddenException();
+  const driver = await db.driver.findUnique({
+    where: { userId: actor.id, user: { active: true, role: 'DRIVER' } },
+    select: { id: true, fullName: true },
+  });
+  if (!driver) throw new ForbiddenException();
+  return driver;
+}
+
+export function singleOwner<T extends { driverId: string }>(assignments: T[], driverId: string): T {
+  if (assignments.length !== 1 || assignments[0].driverId !== driverId) {
+    throw new NotFoundException({ code: 'ASSIGNMENT_NOT_FOUND' });
+  }
+  return assignments[0];
+}
+
+export function hubTripWhere(actor: Principal, tripId?: string): Prisma.TripWhereInput {
+  return { AND: [hubExecutionTripFilter, { id: tripId, managingBranchId: actor.selectedBranchId }] };
+}
