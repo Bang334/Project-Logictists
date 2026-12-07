@@ -15,11 +15,13 @@ export async function driverIdentity(db: Prisma.TransactionClient, actor: Princi
   return driver;
 }
 
-export function singleOwner<T extends { driverId: string }>(assignments: T[], driverId: string): T {
-  if (assignments.length !== 1 || assignments[0].driverId !== driverId) {
+export function singleOwner<T extends { driverId: string; status?: string }>(assignments: T[], driverId: string): T {
+  const active = assignments.filter(row => row.status !== 'REJECTED');
+  const candidates = active.length ? active : assignments;
+  if (candidates.length !== 1 || candidates[0].driverId !== driverId) {
     throw new NotFoundException({ code: 'ASSIGNMENT_NOT_FOUND' });
   }
-  return assignments[0];
+  return candidates[0];
 }
 
 export function hubTripWhere(actor: Principal, tripId?: string): Prisma.TripWhereInput {
