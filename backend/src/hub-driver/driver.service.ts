@@ -7,6 +7,8 @@ import { AssignmentResponseDto, DriverPageDto, DriverVersionDto } from './driver
 import { assignmentSelect, projectStop, stopSelect, tripSelect } from './driver.projection';
 import { driverIdentity, hubTripWhere, primary, singleOwner } from './driver.scope';
 
+import { releaseRejectedDriverReservation } from './driver-reservation';
+
 const responseCommand = 'HUB_DRIVER_ASSIGNMENT_RESPONSE';
 const snapshot = { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead } as const;
 
@@ -26,7 +28,7 @@ export class HubDriverService {
     const driver = await driverIdentity(db, actor);
     const trip = await db.trip.findFirst({
       where: hubTripWhere(actor, tripId),
-      select: { ...tripSelect, assignments: { where: primary, take: 2, select: assignmentSelect } },
+      select: { ...tripSelect, assignments: { where: primary, select: assignmentSelect } },
     });
     if (!trip) throw new NotFoundException({ code: 'ASSIGNMENT_NOT_FOUND' });
     const { assignments, ...projection } = trip;
@@ -39,13 +41,15 @@ export class HubDriverService {
       const rows = await tx.trip.findMany({
         where: { AND: [hubTripWhere(actor), { assignments: { some: { ...primary, driverId: driver.id } } }] },
         skip: query.offset, take: query.limit + 1, orderBy: [{ plannedStartTime: 'asc' }, { id: 'asc' }],
-        select: { ...tripSelect, assignments: { where: primary, take: 2, select: assignmentSelect } },
+        select: { ...tripSelect, assignments: { where: primary, select: assignmentSelect } },
       });
-      const items = rows.slice(0, query.limit).flatMap(({ assignments, ...trip }) =>
-        assignments.length === 1 && assignments[0].driverId === driver.id
-          ? [{ trip, assignment: assignments[0] }]
-          : [],
-      );
+      const items = rows.slice(0, query.limit).flatMap(({ assignments, ...trip }) => {
+        try { return [{ trip, assignment: singleOwner(assignments, driver.id) }]; }
+        catch (error) {
+          if (!(error instanceof NotFoundException)) throw error;
+          return [];
+        }
+      });
       return { driver, items, nextOffset: rows.length > query.limit ? query.offset + query.limit : null };
     }, snapshot);
   }
@@ -101,6 +105,10 @@ export class HubDriverService {
         },
       });
       if (write.count !== 1) throw new ConflictException({ code: 'VERSION_CONFLICT' });
+      if (dto.decision === 'REJECT') {
+        await releaseRejectedDriverReservation(tx, { tripId, driverId: data.driver.id,
+          startTime: data.assignment.startTime, endTime: data.assignment.endTime });
+      }
       const assignment = await tx.driverAssignment.findUniqueOrThrow({ where: { id: assignmentId }, select: assignmentSelect });
       return hubJson({ commandId, trip: data.trip, assignment });
     });
