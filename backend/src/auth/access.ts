@@ -56,6 +56,7 @@ export function isWarehouseGrant(grant: AccessGrant): boolean {
 }
 export const activeLoginScope: Prisma.UserRoleScopeWhereInput = {
   active: true,
+  NOT: { user: { role: 'CUSTOMER' } },
   OR: [
     { scopeType: 'COMPANY', branchId: null, role: { code: 'ADMIN', active: true }, user: { role: { not: 'DRIVER' } } },
     { scopeType: 'BRANCH', role: { code: { in: [...BRANCH_WEB_ROLES] }, active: true }, branch: { active: true }, user: { role: { not: 'DRIVER' } } },

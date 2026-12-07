@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { Principal, assertPermission, branchFilter, grantAllows, isWarehouseGrant } from '../auth/access';
+import { customerAccountFilter } from '../auth/customer-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
 import { CreateOrderDto } from '../orders/dto/create-order.dto';
@@ -22,7 +23,7 @@ export class HubOrdersService {
 
   private filter(user: Principal, permission: 'orders.read' | 'orders.write'): Prisma.OrderWhereInput {
     return { transportMode: 'HUB_TO_HUB', ...(user.role === 'CUSTOMER'
-      ? { customer: { OR: [{ userId: user.id }, { userAccounts: { some: { userId: user.id, active: true } } }] } }
+      ? { customer: customerAccountFilter(user.id) }
       : { branchId: branchFilter(user, permission) }) };
   }
   async list(user: Principal, query: HubOrderQueryDto) {
@@ -57,7 +58,7 @@ export class HubOrdersService {
     if (user.role !== 'CUSTOMER') assertPermission(user, 'orders.write', source.managingBranchId);
     const customer = await tx.customer.findFirst({ where: { id: input.customerId,
       branches: { some: { branchId: source.managingBranchId } },
-      ...(user.role === 'CUSTOMER' ? { OR: [{ userId: user.id }, { userAccounts: { some: { userId: user.id, active: true } } }] } : {}) } });
+      ...(user.role === 'CUSTOMER' ? customerAccountFilter(user.id) : {}) } });
     if (!customer) throw new NotFoundException('Khách hàng không thuộc phạm vi phục vụ được cấp.');
     const contacts = [input.sender, input.recipient];
     const dto: CreateOrderDto = { customerId: customer.id, branchId: source.managingBranchId, items: input.items, notes: input.notes,

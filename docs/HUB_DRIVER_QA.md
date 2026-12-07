@@ -23,6 +23,14 @@ Gói `TMS-Web-Admin-QA-215d070.zip` chứa schema public và 60 bản ghi ledger
 
 Backend dùng chung cung cấp ràng buộc lưu trữ, quyền và completion. Các writer Explicit Start, GPS, ảnh và báo sự cố, tác vụ retention và adapter Mobile thuộc nhánh TV3.
 
+## Auth Shop
+
+`GET /auth/profile` trả `customers: [{ id, code, name }]`. `POST /auth/login` và `POST /auth/refresh` trả cùng danh sách tại `user.customers`. Nguồn là hồ sơ liên kết trực tiếp qua `Customer.userId` và liên kết `CustomerUser.active` của tài khoản `CUSTOMER`. Nếu cả hai liên kết cùng trỏ tới một hồ sơ, API chỉ trả hồ sơ đó một lần. Vai trò khác nhận danh sách rỗng.
+
+Shop dùng `id` để lọc hoặc gửi đơn. Khi danh sách có một hồ sơ, Mobile có thể chọn hồ sơ đó. Khi có nhiều hồ sơ, hiển thị tên và mã để khách chọn. Backend đọc lại quyền liên kết khi xác thực phiên và kiểm ownership trên từng yêu cầu đơn hoặc tracking. Nếu mất liên kết cuối cùng, đăng nhập trả `403 NO_SCOPE` và phiên cũ trả `401 NO_SCOPE`. Customer binding cấp quyền cho luồng Shop và không cấp các grants văn phòng hoặc kho.
+
 ## Chạy hồi quy
 
 Chạy `npm run prisma:generate` và `npm run build` trong `backend`. Cấu hình `DATABASE_URL` tạm thời cho DB QA riêng tại `localhost:55432/tms_roles_test` rồi chạy `node --test backend/tests/hub-driver-completion.integration.cjs` từ repo. Test tạo fixture và một trigger thử nghiệm để tái hiện rollback trên DB riêng. Bộ test kiểm quyền Driver và Kho, hai request mở lease đồng thời, trùng mẫu GPS, receipt và outbox khi rollback/replay, actor khi hoàn tất và thu hồi quyền GPS.
+
+Chạy `node --test backend/tests/hub-shop-auth.integration.cjs` trên cùng loại DB QA để kiểm projection lúc login, profile, refresh, truy cập chéo và thu hồi quyền.

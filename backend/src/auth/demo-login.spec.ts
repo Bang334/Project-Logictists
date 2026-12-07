@@ -14,7 +14,7 @@ describe('demo authentication', () => {
   const create = jest.fn();
   const tx = {
     $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql.join('').includes('RETURNING attempts')
-      ? [{ attempts: 1 }] : [{ active: true, password: 'stored-hash' }]),
+      ? [{ attempts: 1 }] : [{ active: true, password: 'stored-hash', role: 'ADMIN' }]),
     authLoginLimit: { deleteMany: jest.fn() },
     userRoleScope: { findMany: scopes },
     authSession: { create },
@@ -53,10 +53,10 @@ describe('demo authentication', () => {
     expect(create).not.toHaveBeenCalled();
   });
   it('checks the account status again while holding the user lock', async () => {
-    tx.$queryRaw.mockImplementation(async sql => sql.join('').includes('RETURNING attempts') ? [{ attempts: 1 }] : [{ active: false, password: 'stored-hash' }]);
+    tx.$queryRaw.mockImplementation(async sql => sql.join('').includes('RETURNING attempts') ? [{ attempts: 1 }] : [{ active: false, password: 'stored-hash', role: 'ADMIN' }]);
     await expect(service.loginDemo('ADMIN', '127.0.0.1')).rejects.toThrow('Tài khoản đã bị khóa');
     expect(create).not.toHaveBeenCalled();
-    tx.$queryRaw.mockImplementation(async sql => sql.join('').includes('RETURNING attempts') ? [{ attempts: 1 }] : [{ active: true, password: 'stored-hash' }]);
+    tx.$queryRaw.mockImplementation(async sql => sql.join('').includes('RETURNING attempts') ? [{ attempts: 1 }] : [{ active: true, password: 'stored-hash', role: 'ADMIN' }]);
   });
   it('rejects arbitrary demo roles at the DTO boundary', async () => {
     const dto = new DemoLoginDto();
