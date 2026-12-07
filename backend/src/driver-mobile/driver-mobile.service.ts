@@ -5,19 +5,18 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { Prisma, TripStatus } from "@prisma/client";
+import { LoadValidationStatus, Prisma, TripStatus } from "@prisma/client";
 import { createHash, randomUUID } from "crypto";
 import { AuthService } from "../auth/auth.service";
 import { assertPermission, PermissionCode, Principal } from "../auth/access";
 import { PrismaService } from "../prisma/prisma.service";
-import { findActiveTripStop } from "../trips/active-trip-stop";
+import {
+  DRIVER_VISIBLE_TRIP_STATUSES,
+  findActiveTripStop,
+} from "../trips/active-trip-stop";
 import { AssignmentQuery, AssignmentResponseDto } from "./driver-mobile.dto";
 
-const visibleStatuses: TripStatus[] = [
-  "DISPATCHED",
-  "IN_PROGRESS",
-  "COMPLETED",
-];
+const visibleStatuses: TripStatus[] = [...DRIVER_VISIBLE_TRIP_STATUSES];
 const assignmentFields = {
   id: true,
   status: true,
@@ -191,6 +190,7 @@ export class DriverMobileService {
             trip: {
               select: {
                 ...tripFields,
+                routeGeometry: true,
                 stops: {
                   orderBy: { sequence: "asc" },
                   select: {
@@ -244,25 +244,80 @@ export class DriverMobileService {
           throw new NotFoundException("Không tìm thấy phân công");
         const activeStop = await findActiveTripStop(tx, assignment.trip.id);
         const plan = await tx.loadPlan.findFirst({
-          where: { tripId: assignment.trip.id },
-          orderBy: { revision: 'desc' },
-          select: { validatorVersion: true, steps: { select: { operationType: true, validationResult: true, tasks: { select: { id: true, packageId: true } } } } },
+          where: {
+            tripId: assignment.trip.id,
+            validationStatus: LoadValidationStatus.VALID,
+          },
+          orderBy: { revision: "desc" },
+          select: {
+            id: true,
+            revision: true,
+            validatorVersion: true,
+            geometrySnapshot: true,
+            steps: {
+              orderBy: { stepNumber: "asc" },
+              select: {
+                stepNumber: true,
+                operationType: true,
+                stopTaskId: true,
+                validationResult: true,
+                tasks: {
+                  orderBy: { id: "asc" },
+                  select: { id: true, packageId: true },
+                },
+                placements: {
+                  orderBy: { packageId: "asc" },
+                  select: {
+                    packageId: true,
+                    xMm: true,
+                    yMm: true,
+                    zMm: true,
+                    orientation: true,
+                    effectiveLengthMm: true,
+                    effectiveWidthMm: true,
+                    effectiveHeightMm: true,
+                  },
+                },
+              },
+            },
+          },
         });
         const handlingOrder = new Map<string, number>();
-        if (plan?.validatorVersion === 'spatial-demo-stacking-v1') {
+        if (plan?.validatorVersion === "spatial-demo-stacking-v1") {
           for (const step of plan.steps) {
             const state = step.validationResult;
-            const records = state && typeof state === 'object' && !Array.isArray(state) ? state : {};
-            const sequence = step.operationType === 'DELIVERY' ? records.unload_sequence : records.placed_items;
-            const ids = Array.isArray(sequence) ? sequence.flatMap(entry => {
-              if (typeof entry === 'string') return [entry];
-              if (entry && typeof entry === 'object' && !Array.isArray(entry) && typeof entry.item_id === 'string') return [entry.item_id];
-              return [];
-            }) : [];
-            const rankByPackage = new Map(ids.map((packageId, rank) => [packageId, rank]));
+            const records =
+              state && typeof state === "object" && !Array.isArray(state)
+                ? state
+                : {};
+            const sequence =
+              step.operationType === "DELIVERY"
+                ? records.unload_sequence
+                : records.placed_items;
+            const ids = Array.isArray(sequence)
+              ? sequence.flatMap((entry) => {
+                  if (typeof entry === "string") return [entry];
+                  if (
+                    entry &&
+                    typeof entry === "object" &&
+                    !Array.isArray(entry) &&
+                    typeof entry.item_id === "string"
+                  )
+                    return [entry.item_id];
+                  return [];
+                })
+              : [];
+            const rankByPackage = new Map(
+              ids.map((packageId, rank) => [packageId, rank]),
+            );
             for (const task of step.tasks) {
-              const rank = task.packageId ? rankByPackage.get(task.packageId) : undefined;
-              if (rank === undefined) throw new ConflictException('Thiếu thứ tự thao tác trong phương án xếp chồng');
+              const rank = task.packageId
+                ? rankByPackage.get(task.packageId)
+                : undefined;
+              if (rank === undefined)
+                throw new ConflictException(
+                  "Thiếu thứ tự thao tác trong phương án xếp chồng",
+                );
               handlingOrder.set(task.id, rank);
             }
           }
@@ -271,6 +326,21 @@ export class DriverMobileService {
           ...assignment,
           trip: {
             ...assignment.trip,
+            routeGeometry: assignment.trip.routeGeometry ?? null,
+            loadPlan: plan
+              ? {
+                  id: plan.id,
+                  revision: plan.revision,
+                  validatorVersion: plan.validatorVersion,
+                  cargoBay: extractCargoBayDimensions(plan.geometrySnapshot),
+                  steps: plan.steps.map((step) => ({
+                    stepNumber: step.stepNumber,
+                    operationType: step.operationType,
+                    taskIds: collectLoadStepTaskIds(step),
+                    placements: step.placements,
+                  })),
+                }
+              : null,
             activeStopId: activeStop?.id ?? null,
             stops: assignment.trip.stops.map((stop) => ({
               ...stop,
@@ -468,4 +538,40 @@ function tripFieldsForList<T extends { stops: unknown }>(
 ): Omit<T, "stops"> {
   const { stops: _stops, ...fields } = trip;
   return fields;
+}
+
+function extractCargoBayDimensions(snapshot: Prisma.JsonValue | null) {
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
+    return null;
+  }
+  const record = snapshot as Record<string, Prisma.JsonValue | undefined>;
+  const { lengthMm, widthMm, heightMm, doorPosition } = record;
+  if (
+    typeof lengthMm !== "number" ||
+    typeof widthMm !== "number" ||
+    typeof heightMm !== "number" ||
+    lengthMm <= 0 ||
+    widthMm <= 0 ||
+    heightMm <= 0
+  ) {
+    return null;
+  }
+  return {
+    lengthMm: Math.round(lengthMm),
+    widthMm: Math.round(widthMm),
+    heightMm: Math.round(heightMm),
+    doorPosition: typeof doorPosition === "string" ? doorPosition : "REAR",
+  };
+}
+
+function collectLoadStepTaskIds(step: {
+  stopTaskId: string | null;
+  tasks: ReadonlyArray<{ id: string }>;
+}): string[] {
+  return Array.from(
+    new Set([
+      ...(step.stopTaskId ? [step.stopTaskId] : []),
+      ...step.tasks.map((task) => task.id),
+    ]),
+  );
 }

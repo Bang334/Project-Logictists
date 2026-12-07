@@ -1,6 +1,18 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, TripStatus } from '@prisma/client';
 
 export const STOP_EN_ROUTE = 'STOP_EN_ROUTE';
+
+export const DRIVER_VISIBLE_TRIP_STATUSES: readonly TripStatus[] = [
+  TripStatus.DISPATCHED,
+  TripStatus.IN_PROGRESS,
+  TripStatus.COMPLETED,
+];
+
+export const ACTIVE_DRIVER_ASSIGNMENT_STATUSES = [
+  'ASSIGNED',
+  'OFFERED',
+  'ACCEPTED',
+] as const;
 
 export async function findActiveTripStop(tx: Prisma.TransactionClient, tripId: string) {
   const latest = await tx.executionEvent.findFirst({

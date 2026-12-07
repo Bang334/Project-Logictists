@@ -434,3 +434,75 @@ test('pending task command key is regenerated when trip version advances or afte
   });
   expect(pickupCalls[0][1]?.headers).not.toEqual(pickupCalls[1][1]?.headers);
 });
+
+test("detail parses published routeGeometry and 3D loadPlan revision and rejects malformed loadPlan", async () => {
+  const h = harness("token-a");
+  await h.store.restore();
+
+  const publishedDetail = {
+    ...detail,
+    trip: {
+      ...detail.trip,
+      routeGeometry: JSON.stringify({
+        type: "LineString",
+        coordinates: [
+          [105.85, 21.03],
+          [105.86, 21.04],
+        ],
+        waypoint_indices: [0, 1],
+      }),
+      loadPlan: {
+        id: "lp-rev-2",
+        revision: 2,
+        validatorVersion: "spatial-demo-stacking-v1",
+        cargoBay: {
+          lengthMm: 4200,
+          widthMm: 1850,
+          heightMm: 1900,
+          doorPosition: "REAR",
+        },
+        steps: [
+          {
+            stepNumber: 1,
+            operationType: "PICKUP",
+            taskIds: ["task"],
+            placements: [
+              {
+                packageId: "parcel",
+                xMm: 0,
+                yMm: 0,
+                zMm: 200,
+                orientation: "DEFAULT",
+                effectiveLengthMm: 200,
+                effectiveWidthMm: 200,
+                effectiveHeightMm: 200,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+
+  h.fetcher.mockResolvedValueOnce(reply(publishedDetail));
+  await h.store.open("a");
+  expect(h.store.snapshot().error).toBeNull();
+  expect(h.store.snapshot().detail?.trip.loadPlan?.revision).toBe(2);
+  expect(
+    h.store.snapshot().detail?.trip.loadPlan?.steps[0]?.placements[0]?.zMm,
+  ).toBe(200);
+  expect(h.store.snapshot().detail?.trip.routeGeometry).toContain("LineString");
+
+  h.fetcher.mockResolvedValueOnce(
+    reply({
+      ...publishedDetail,
+      trip: {
+        ...publishedDetail.trip,
+        loadPlan: { ...publishedDetail.trip.loadPlan, revision: 0 },
+      },
+    }),
+  );
+  await h.store.open("a");
+  expect(h.store.snapshot().detail).toBeNull();
+  expect(h.store.snapshot().error).toBeTruthy();
+});
