@@ -12,6 +12,7 @@ import type { Branch, Order } from '../types';
 import type { OrderInput, OrderLineInput, StopInput } from '../types/orders';
 import PackageFields, { blankPackage } from '../components/PackageFields';
 import { isFloorRotationLocked } from '../utils/weightBalance';
+import { isCompanyAdmin } from '../utils/navigationAccess';
 import { MapLocationPickerModal } from '../components/MapLocationPickerModal';
 import { OrderDetailDrawer } from '../components/OrderDetailDrawer';
 import { CancelOrderModal } from '../components/CancelOrderModal';
@@ -42,6 +43,7 @@ function showFieldErrors(error: unknown, form: FormInstance<FormValues>) {
 const OrdersPage: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) => {
   const { message, modal } = App.useApp();
   const { can, user, branchId, setBranchId } = useAuth();
+  const adminLookup = readOnly && isCompanyAdmin(user);
   const [rows, setRows] = useState<Order[]>([]), [total, setTotal] = useState(0);
   const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(25);
   const [search, setSearch] = useState(''), [status, setStatus] = useState<string>();
@@ -138,8 +140,8 @@ const OrdersPage: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) => {
   const canEdit = (o: Order) => !readOnly && o.transportMode !== 'HUB_TO_HUB' && can('orders.write') && ['DRAFT', 'CONFIRMED'].includes(o.status);
   if (!can('orders.read')) return <Alert type="warning" showIcon message="Bạn không có quyền xem đơn hàng" />;
   return <Space direction="vertical" size="middle" style={{ width: '100%', padding: 16, boxSizing: 'border-box' }}>
-    <Typography.Title level={2}>Quản lý đơn hàng</Typography.Title>
-    <Typography.Text>Quản lý từng kiện; lịch giao do điều phối tối ưu. Phạt trễ tính từ ngày đặt theo cấu hình chi nhánh.</Typography.Text>
+    <Typography.Title level={2}>{adminLookup ? 'Tra cứu đơn vận tải' : 'Quản lý đơn hàng'}</Typography.Title>
+    {!adminLookup && <Typography.Text>Quản lý từng kiện; lịch giao do điều phối tối ưu. Phạt trễ tính từ ngày đặt theo cấu hình chi nhánh.</Typography.Text>}
     <Space wrap>
       {!readOnly && can('orders.write') && <Button type="primary" onClick={beginCreate}>Tạo đơn nháp</Button>}
       <Button onClick={() => void fetchRows()} loading={loading}>Tải lại</Button>

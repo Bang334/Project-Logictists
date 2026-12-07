@@ -33,15 +33,22 @@ describe('role-based navigation', () => {
     for (const tab of ['accounts','dispatch-auto','dispatch-manual','dispatch-publish','hub-orders']) expect(canOpenTab(profile, tab, can, 'a')).toBe(false);
     expect(canOpenTab(profile, 'warehouses', can, 'b')).toBe(false);
   });
-  it('rejects the CUSTOMER inbox and keeps ADMIN account administration', () => {
+  it('rejects the CUSTOMER inbox and limits the company ADMIN workspace to oversight and administration', () => {
     const customer = { ...user('CUSTOMER', []), role: 'CUSTOMER' as const };
     expect(defaultTab(customer, () => false)).toBe('');
     expect(canOpenTab(customer, 'delivery-appointments', () => true)).toBe(false);
-    const permissions = ['users.read', 'orders.read', 'trips.plan'];
+    const permissions = ['users.read', 'orders.read', 'orders.write', 'trips.read', 'trips.plan',
+      'trips.publish', 'branches.read', 'branches.manage', 'warehouses.read', 'warehouses.receive',
+      'vehicles.read', 'customers.read', 'settings.read'];
     const admin: User = { ...user('ADMIN', permissions), role: 'ADMIN', companyScope: true, grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions }] };
     const can = (permission: string) => permissions.includes(permission);
-    expect(canOpenTab(admin, 'accounts', can)).toBe(true);
-    expect(canOpenTab(admin, 'dispatch-publish', can)).toBe(false);
+    for (const tab of ['accounts', 'dashboard', 'orders', 'trips', 'branches', 'branch-detail', 'warehouses', 'fleet', 'customers', 'settings']) {
+      expect(canOpenTab(admin, tab, can, 'a')).toBe(true);
+    }
+    for (const tab of ['hub-orders', 'dispatch', 'dispatch-manual', 'dispatch-auto', 'dispatch-publish', 'tracking-demo']) {
+      expect(canOpenTab(admin, tab, can, 'a')).toBe(false);
+    }
+    expect(canOpenTab(admin, 'branches', p => p === 'branches.read')).toBe(false);
     expect(defaultTab(admin, can, 'a')).toBe('dashboard');
   });
 });

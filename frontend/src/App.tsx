@@ -1,7 +1,7 @@
 import { canOpenTab, defaultTab } from './utils/navigationAccess';
 import React, { useEffect, useState, lazy, Suspense } from 'react';
 import AccountsPage from './pages/AccountsPage';
-import { Layout, ConfigProvider, theme, App as AntdApp, Spin, Alert, Button, Result } from 'antd';
+import { Layout, ConfigProvider, theme, App as AntdApp, Spin, Alert, Button, Result, Typography } from 'antd';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import LoginPage from './pages/LoginPage';
 import Navbar from './components/Navbar';
@@ -10,6 +10,7 @@ import Sidebar from './components/Sidebar';
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage'));
 const BranchDetailPage = lazy(() => import('./pages/BranchDetailPage'));
+const BranchAdminPanel = lazy(() => import('./components/BranchAdminPanel'));
 const TripMonitoringPage = lazy(() => import('./pages/TripMonitoringPage'));
 const OrdersPage = lazy(() => import('./pages/OrdersPage'));
 const HubOrdersPage = lazy(() => import('./pages/HubOrdersPage'));
@@ -54,6 +55,10 @@ const MainLayout: React.FC = () => {
       case 'warehouses': return <WarehousesPage />;
       case 'accounts': return <AccountsPage />;
       case 'audit-logs': return <AuditLogsPage />;
+      case 'branches': return <main id="main-content" className="tms-page">
+        <Typography.Title level={2}>Quản lý chi nhánh</Typography.Title>
+        <BranchAdminPanel />
+      </main>;
       case 'branch-detail': return <BranchDetailPage />;
       case 'trips':
         return <TripMonitoringPage />;

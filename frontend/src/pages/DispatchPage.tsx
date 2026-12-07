@@ -47,6 +47,7 @@ import { readyWarehouseLabel } from '../components/HubReadyOrderDrawer';
 import MapboxMap, { type MapMarker } from '../components/MapboxMap';
 import FloorPackingVisualizer from '../components/FloorPackingVisualizer';
 import WarehouseSelect from '../components/WarehouseSelect';
+import TripCosts from '../components/TripCosts';
 import { formatDecimal } from '../utils/format';
 import { ResourceAvailabilityNotice } from '../components/ResourceAvailabilityNotice';
 import { buildRouteProfile, calculateStopMilestonesKm, getStepIndexForDistance } from '../utils/geoSimulation';
@@ -355,11 +356,11 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     }
   };
 
-  const handleApproveTrip = async () => {
+  const handleApproveTrip = async (costRevision?: string) => {
     if (!activeTrip) return;
     try {
       setSubmitting(true);
-      await tripsApi.approve(activeTrip.id, activeTrip.version);
+      await tripsApi.approve(activeTrip.id, activeTrip.version, costRevision);
       message.success('Đã duyệt phiên bản kế hoạch');
       void fetchData();
     } catch (error) {
@@ -1095,9 +1096,6 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                     {canLoadPlanningInputs && !activeTrip.hubRelayLeg && !activeTrip.planningSnapshot?.hubPartialRecovery && ['DRAFT', 'PLANNED'].includes(activeTrip.status) && (
                       <Button size="small" onClick={() => handleStartEdit(activeTrip)}>Chỉnh sửa kế hoạch</Button>
                     )}
-                    {!publishView && activeTrip.status === 'PLANNED' && can('trips.approve') && activeTrip.approvedPlanVersion !== activeTrip.version && (
-                      <Button size="small" loading={submitting} onClick={handleApproveTrip}>Duyệt kế hoạch</Button>
-                    )}
                     {publishView && activeTrip.status === 'PLANNED' && can('trips.publish') && (
                       <Button
                         type="primary"
@@ -1118,6 +1116,14 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
             className="card-elevation"
             style={{ marginBottom: '20px' }}
           >
+            {!hasDraft && activeTrip && <TripCosts
+              key={`${activeTrip.id}:${activeTrip.version}`}
+              tripId={activeTrip.id} version={activeTrip.version} mode="plan"
+              canEstimate={!publishView && canPlan && can('trips.publish') && ['DRAFT', 'PLANNED'].includes(activeTrip.status) &&
+                activeTrip.approvedPlanVersion !== activeTrip.version}
+              approve={!publishView && activeTrip.status === 'PLANNED' && can('trips.approve') &&
+                activeTrip.approvedPlanVersion !== activeTrip.version ? handleApproveTrip : undefined}
+            />}
             {draftRouteError && chosenOrders.length > 0 && (
               <Alert
                 type="error"

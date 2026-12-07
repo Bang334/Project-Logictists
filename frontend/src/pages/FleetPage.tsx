@@ -12,6 +12,7 @@ import { EditVehicleModal } from '../components/EditVehicleModal';
 import { EditBranchModal } from '../components/EditBranchModal';
 import { CreateFleetModal } from '../components/CreateFleetModal';
 import { FleetSchedulePanel, pickerUtc } from '../components/FleetSchedulePanel';
+import { isCompanyAdmin } from '../utils/navigationAccess';
 const reasons: Record<string, string> = { EMPLOYEE_LINK_MISSING: 'Chưa liên kết Employee', EMPLOYEE_BRANCH_MISMATCH: 'Chi nhánh Employee chưa khớp', PROFILE_NOT_ACTIVE: 'Hồ sơ chưa sẵn sàng', VEHICLE_PROFILE_INCOMPLETE: 'Thiếu cấu hình/điểm xuất phát', DOOR_AND_OBSTACLE_DATA_UNVERIFIED: 'Cửa/vật cản chưa được kiểm chứng', SHIFT_NOT_COVERING_INTERVAL: 'Ca chưa phủ toàn khoảng', EMPLOYEE_LEAVE: 'Có lịch nghỉ', VEHICLE_UNAVAILABILITY: 'Có lịch xe không khả dụng', RESERVED_OR_ASSIGNED: 'Đã giữ lịch/phân công', LICENSE_EXPIRES_BEFORE_WORK_END: 'Bằng hết hạn trước khi kết thúc' };
 const label = (r: FleetProfile) => r.plateNumber ?? r.fullName ?? r.id;
 export default function FleetPage() {
@@ -50,7 +51,8 @@ export default function FleetPage() {
       {tab !== 'branches' && can(`${kind}.manage`) && <Button type="primary" onClick={() => setCreating(true)}>Tạo {kind === 'vehicles' ? 'xe' : 'tài xế'}</Button>}
     </Space>
     {error && <Alert style={{ marginBottom: 12 }} type="error" message={error} action={<Button onClick={() => void fetchRows()}>Thử lại</Button>} />}
-    <Card><Tabs activeKey={tab} onChange={v => { setTab(v); if (v !== 'branches') setKind(v as FleetKind); setPage(1); setSearch(''); setStatus(undefined); setSelected(null); setRows([]); }} items={[{ key: 'vehicles', label: 'Xe' }, { key: 'drivers', label: 'Tài xế' }, { key: 'branches', label: 'Chi nhánh' }]} />
+    <Card><Tabs activeKey={tab} onChange={v => { setTab(v); if (v !== 'branches') setKind(v as FleetKind); setPage(1); setSearch(''); setStatus(undefined); setSelected(null); setRows([]); }}
+      items={[{ key: 'vehicles', label: 'Xe' }, { key: 'drivers', label: 'Tài xế' }, ...(!isCompanyAdmin(user) ? [{ key: 'branches', label: 'Chi nhánh' }] : [])]} />
       {tab === 'branches' ? (can('branches.manage') ? <BranchAdminPanel /> : <Table<Branch> rowKey="id" dataSource={branches} scroll={{ x: 500 }} columns={[{ title: 'Mã', dataIndex: 'code' }, { title: 'Tên', dataIndex: 'name' }, { title: 'Địa chỉ quản lý', dataIndex: 'address' }, { title: 'Thao tác', render: (_, b) => can('branches.manage') && <Button onClick={() => setEditB(b)}>Sửa</Button> }]} />) : <>
         <Space wrap style={{ marginBottom: 12 }}><Input.Search aria-label="Tìm hồ sơ" placeholder={kind === 'vehicles' ? 'Biển số, dòng xe' : 'Tên, điện thoại'} allowClear onSearch={s => { setSearch(s); setPage(1); }} style={{ width: 240 }} />
           <Select aria-label="Trạng thái" allowClear placeholder="Tất cả trạng thái" value={status} style={{ width: 190 }} onChange={v => { setStatus(v); setPage(1); }} options={(kind === 'vehicles' ? ['AVAILABLE', 'ON_TRIP', 'MAINTENANCE', 'DECOMMISSIONED'] : ['AVAILABLE', 'ON_DUTY', 'ON_LEAVE', 'RESTING']).map(s => ({ value: s, label: s }))} />

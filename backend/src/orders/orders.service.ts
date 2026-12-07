@@ -230,7 +230,7 @@ export class OrdersService {
     const id = order.id;
     const packages: Prisma.PackageWhereInput = { OR: [{ orderItem: { orderId: id } }, { orderId: id }] };
     const tasks: Prisma.StopTaskWhereInput = { OR: [{ orderId: id }, { orderStop: { orderId: id } }, { package: packages }, { allocation: { orderItem: { orderId: id } } }] };
-    const [execution, assignment, task, history, inconsistent, orderHistory, legacyItems, deliveryHold] = await Promise.all([
+    const [execution, assignment, task, history, inconsistent, orderHistory, legacyItems] = await Promise.all([
       tx.package.findFirst({ where: { AND: [packages, { OR: [{ deliveryResults: { some: {} } }, { arrivedAtPickupPointAt: { not: null } }, { releasedAt: { not: null } }] }] }, select: { id: true } }),
       tx.allocation.findFirst({ where: { OR: [{ orderItem: { orderId: id } }, { package: packages }] }, select: { id: true } }),
       tx.stopTask.findFirst({ where: tasks, select: { id: true, actualQuantity: true, _count: { select: { executionEvents: true, deliveryResults: true } } } }),
@@ -238,11 +238,9 @@ export class OrdersService {
       tx.package.findFirst({ where: { AND: [packages, { OR: [{ orderItemId: null }, { orderItem: { orderId: { not: id } } }, { orderId: { not: id } }, { holdingSlot: { not: null } }, { items: { some: {} } }] }] }, select: { id: true } }),
       tx.orderEvent.findFirst({ where: { orderId: id, OR: [{ eventType: { notIn: ['CREATED', 'UPDATED', 'PACKAGES_RECONCILED', 'CONFIRMED'] } }, { fromStatus: { notIn: ['DRAFT', 'CONFIRMED'] } }, { toStatus: { notIn: ['DRAFT', 'CONFIRMED'] } }] }, select: { id: true } }),
       tx.packageItem.findFirst({ where: { orderItem: { orderId: id } }, select: { id: true } }),
-      tx.deliveryAppointment.findFirst({ where: { orderId: id, OR: [{ status: 'CONFIRMED' }, { status: 'PENDING', expiresAt: { gt: new Date() } }] }, select: { id: true } }),
     ]);
     if (execution || (task && (task.actualQuantity !== null || task._count.executionEvents || task._count.deliveryResults))) return { code: 'ORDER_EXECUTION_EXISTS', message: 'Đơn/kiện có bằng chứng thực thi; không thể hủy trước phân công' };
     if (assignment || task) return { code: 'ORDER_ASSIGNMENT_EXISTS', message: 'Đơn/kiện có phân công hoặc tác vụ vận chuyển; không thể hủy' };
-    if (deliveryHold) return { code: 'ORDER_DELIVERY_HOLD_EXISTS', message: '??n ?ang c? l?ch h?n giao hi?u l?c; c?n x? l? ??t h?n tr??c khi h?y' };
     const expectedPackageStatus = order.status === 'DRAFT' ? 'DRAFT' : 'READY';
     if (history || inconsistent || orderHistory || legacyItems || order.allocatedSourceId || order.selectedPickupPointId || order.packageDataStatus !== 'COMPLETE'
       || !order.items.length || order.items.some(i => i.quantity !== i.packages.length || !i.packages.length || i.packages.some(p => p.status !== expectedPackageStatus))) {

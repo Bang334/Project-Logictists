@@ -3,6 +3,7 @@ import { TripsService } from './trips.service';
 import { TripsController } from './trips.controller';
 import { MapboxModule } from '../mapbox/mapbox.module';
 import { SettingsModule } from '../settings/settings.module';
+import { ZonesModule } from '../zones/zones.module';
 import { BullModule } from '@nestjs/bullmq';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { OptimizationJobsService, OPTIMIZATION_QUEUE } from './optimization-jobs.service';
@@ -11,6 +12,8 @@ import { OptimizationProcessor } from './optimization.processor';
 import { OptimizationRecoveryService } from './optimization-recovery.service';
 import { OptimizationJobMetricsService } from './optimization-job-metrics.service';
 import { OptimizationJobMetricsController } from './optimization-job-metrics.controller';
+import { TripCostController, TripCostOptionController } from './trip-cost.controller';
+import { TripCostService } from './trip-cost.service';
 
 function redisConnection(urlValue: string | undefined) {
   const url = new URL(urlValue || 'redis://127.0.0.1:6379');
@@ -31,6 +34,7 @@ function redisConnection(urlValue: string | undefined) {
   imports: [
     MapboxModule,
     SettingsModule,
+    ZonesModule,
     BullModule.registerQueueAsync({
       name: OPTIMIZATION_QUEUE,
       imports: [ConfigModule],
@@ -42,13 +46,14 @@ function redisConnection(urlValue: string | undefined) {
   ],
   providers: [
     TripsService,
+    TripCostService,
     OptimizationJobControlService,
     OptimizationJobsService,
     OptimizationProcessor,
     OptimizationRecoveryService,
     OptimizationJobMetricsService,
   ],
-  controllers: [TripsController, OptimizationJobMetricsController],
+  controllers: [TripsController, OptimizationJobMetricsController, TripCostController, TripCostOptionController],
   exports: [TripsService, OptimizationJobsService],
 })
 export class TripsModule {}

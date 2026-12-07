@@ -15,6 +15,10 @@ export class DashboardController {
   }
   @Get('summary') @Header('Cache-Control', 'private, no-store')
   summary(@Req() req: AuthRequest, @Query() q: DashboardQuery) { return this.service.summary(this.principal(req), q); }
+  @Get('branch-performance') @Header('Cache-Control', 'private, no-store')
+  branchPerformance(@Req() req: AuthRequest, @Query() q: DashboardQuery) {
+    return this.service.branchPerformance(this.principal(req), q);
+  }
   @Get('operations') @Header('Cache-Control', 'private, no-store')
   operations(@Req() req: AuthRequest, @Query() q: DashboardOperationsQuery) { return this.service.operations(this.principal(req), q); }
   @Get('items') @Header('Cache-Control', 'private, no-store')

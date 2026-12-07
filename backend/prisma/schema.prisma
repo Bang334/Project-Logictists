@@ -479,6 +479,7 @@ model Trip {
   incidents        Incident[]
   notifications    Notification[]
   costEntries      CostEntry[]
+  costEstimates    TripCostEstimate[]
   driverActivities DriverActivityEvent[]
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
@@ -851,7 +852,8 @@ model OrderEvent {
   payload     Json?
   occurredAt  DateTime @default(now()) @db.Timestamptz(3)
 
-  @@unique([commandId])
+  // A trip command can record one event for each affected order.
+  @@unique([commandId, orderId])
   @@index([orderId, occurredAt])
   @@map("order_status_events")
   @@index([occurredAt, id], map: "order_events_time_id_idx")
@@ -1209,6 +1211,7 @@ model CostEntry {
   basis           String
   approvalStatus  ApprovalStatus @default(DRAFT)
   sourceReference String?
+  reviewReason    String?
   receiptImageUrl String?
   occurredAt      DateTime       @db.Timestamptz(3)
 
@@ -1218,6 +1221,22 @@ model CostEntry {
   @@index([tripId, occurredAt])
   @@index([approvalStatus, occurredAt])
   @@map("cost_entries")
+}
+
+model TripCostEstimate {
+  tripId          String
+  trip            Trip      @relation(fields: [tripId], references: [id], onDelete: Restrict)
+  planVersion     Int
+  revision        String    @default(uuid())
+  amountVnd       Decimal   @db.Decimal(20, 4)
+  source          String
+  sourceReference String?
+  breakdown       Json?
+  approvedAt      DateTime? @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@id([tripId, planVersion])
+  @@map("trip_cost_estimates")
 }
 
 model OrderCharge {

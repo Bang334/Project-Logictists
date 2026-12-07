@@ -69,7 +69,51 @@ function parseOperations(v: unknown) {
 export type DashboardSummary = ReturnType<typeof parseSummary>;
 export type DashboardItems = ReturnType<typeof parseItems>;
 export type DashboardItem = DashboardItems['items'][number];
+
+export const branchOrderStatusLabels: Record<string, string> = {
+  DRAFT: 'Nháp / chờ xử lý', CONFIRMED: 'Đã xác nhận / chờ điều phối', ASSIGNED: 'Đã phân chuyến',
+  IN_TRANSIT: 'Đang vận chuyển', COMPLETED: 'Đã giao', CANCELLED: 'Đã hủy',
+};
+function parseFinanceRows(value: unknown) {
+  if (!Array.isArray(value)) throw new Error('Contract Dashboard: thiếu bảng thu chi');
+  return value.map(item => {
+    const row = record(item);
+    const amount = text(row.amount);
+    if (!/^-?\d+(?:\.\d{1,4})?$/.test(amount)) throw new Error('Contract Dashboard: số tiền không hợp lệ');
+    return { currency: text(row.currency), amount, records: count(row.records) };
+  });
+}
+function parseBranchMetrics(value: unknown) {
+  const r = record(value), orders = record(r.orders), finance = record(r.finance);
+  if (!Array.isArray(orders.byStatus)) throw new Error('Contract Dashboard: thiếu thống kê đơn theo trạng thái');
+  return {
+    orders: { total: count(orders.total), byStatus: orders.byStatus.map(value => {
+      const row = record(value);
+      return { status: text(row.status), count: count(row.count) };
+    }) },
+    finance: {
+      budget: parseFinanceRows(finance.budget), expenses: parseFinanceRows(finance.expenses),
+      receipts: parseFinanceRows(finance.receipts), variance: parseFinanceRows(finance.variance),
+    },
+  };
+}
+export function parseBranchPerformance(value: unknown) {
+  const r = record(value);
+  if (!Array.isArray(r.branches)) throw new Error('Contract Dashboard: thiếu thống kê chi nhánh');
+  return {
+    branchId: r.branchId === null ? null : text(r.branchId), fetchedAt: text(r.fetchedAt),
+    totals: parseBranchMetrics(r.totals),
+    branches: r.branches.map(value => {
+      const branch = record(value);
+      return { id: text(branch.id), code: text(branch.code), name: text(branch.name), ...parseBranchMetrics(branch) };
+    }),
+  };
+}
+export type BranchPerformance = ReturnType<typeof parseBranchPerformance>;
+
 export const dashboardApi = {
+  branchPerformance: async (params: { from: string; to: string; branchId?: string }) =>
+    parseBranchPerformance((await apiClient.get<unknown>('/dashboard/branch-performance', { params, timeout: 12000 })).data),
   operations: async (params: { from: string; to: string; branchId?: string; incidents: 'open' | 'overdue'; page: number }) =>
     parseOperations((await apiClient.get<unknown>('/dashboard/operations', { params, timeout: 12000 })).data),
   summary: async (params: { from: string; to: string; branchId?: string }) => parseSummary((await apiClient.get<unknown>('/dashboard/summary', { params, timeout: 12000 })).data),

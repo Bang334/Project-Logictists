@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Collapse, Descriptions, Empty, Input, Modal, Pagination, Popconfirm, Select, Space, Spin, Table, Tag, Typography } from 'antd';
 import { useAuth } from '../context/AuthContext';
+import { canOpenTab, isCompanyAdmin } from '../utils/navigationAccess';
 import { apiErrorMessage } from '../api/client';
 import { hubApi } from '../api/hub';
 import { useHubMutation } from '../utils/useHubResource';
 import { getRealtimeSocket } from '../api/realtime';
 import { monitoringApi, MonitoringDetail, MonitoringEvents, MonitoringPage, MonitoringPod, MonitoringRow } from '../api/monitoring';
 import HubMonitoringEvidence from '../components/HubMonitoringEvidence';
+import TripCosts from '../components/TripCosts';
 import MapboxMap from '../components/MapboxMap';
 import axios from 'axios';
 
@@ -55,6 +57,7 @@ function ResourceFilter({ kind, value, onChange }: { kind: 'vehicleId' | 'driver
 
 export default function TripMonitoringPage() {
   const { user, branchId, can } = useAuth();
+  const operationalView = !isCompanyAdmin(user);
   const completion = useHubMutation();
   const [query, setQuery] = useState(queryFromUrl);
   const [data, setData] = useState<MonitoringPage | null>(null);
@@ -75,7 +78,7 @@ export default function TripMonitoringPage() {
   const detail = loadedDetail?.id === tripId ? loadedDetail : null;
   const tripCancellation = useHubMutation();
   const [cancelReason, setCancelReason] = useState<string>();
-  const canCancel = detail?.executionSource === 'HUB_WAREHOUSE' && ['DRAFT', 'PLANNED', 'DISPATCHED', 'IN_PROGRESS'].includes(detail.status)
+  const canCancel = operationalView && detail?.executionSource === 'HUB_WAREHOUSE' && ['DRAFT', 'PLANNED', 'DISPATCHED', 'IN_PROGRESS'].includes(detail.status)
     && !!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id })
     && !detail.stops.some(stop => stop.tasks.some(task => (task.actualQuantity ?? 0) > 0));
   const impactedOrders = [...new Set(detail?.stops.flatMap(stop => stop.tasks.flatMap(task =>
@@ -87,7 +90,7 @@ export default function TripMonitoringPage() {
       key => hubApi.cancelTrip(detail.id, detail.version, reason, key));
     if (result.ok) { setCancelReason(undefined); setRefresh(n => n + 1); }
   };
-  const canComplete = detail?.executionSource === 'HUB_WAREHOUSE' && detail.status === 'IN_PROGRESS' &&
+  const canComplete = operationalView && detail?.executionSource === 'HUB_WAREHOUSE' && detail.status === 'IN_PROGRESS' &&
     !!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id });
   const executableStops = detail?.stops.filter(stop => stop.status !== 'SKIPPED' || stop.tasks.some(task => !task.cancelledAt));
   const finalStop = executableStops?.[executableStops.length - 1];
@@ -219,7 +222,7 @@ export default function TripMonitoringPage() {
           Kế hoạch: {time(a.startTime)} → {time(a.endTime)}. Phản hồi: {time(a.respondedAt)}. Kết thúc thực tế: {time(a.actualEndTime)}. {a.rejectionReason}
           <Button onClick={() => navigate('driverId', a.driver.id)}>Lọc theo tài xế này</Button>
         </Card>)}
-        {can('trips.plan') && <a href="/dispatch-manual">Mở bàn điều phối</a>}
+        {can('trips.plan') && canOpenTab(user, 'dispatch-manual', can, branchId) && <a href="/dispatch-manual">Mở bàn điều phối</a>}
         {canCancel && <div style={{ marginTop: 12 }}>
           <Button danger onClick={() => { tripCancellation.clearError(); setCancelReason(''); }}>Hủy chuyến</Button>
           <Modal title={`Hủy chuyến ${detail.tripNumber}`} open={cancelReason !== undefined}
@@ -275,6 +278,11 @@ export default function TripMonitoringPage() {
         </Card>)}
       </> }; })} />
       {detail.executionSource === 'HUB_WAREHOUSE' && <HubMonitoringEvidence key={detail.id} detail={detail} reload={() => setRefresh(x => x + 1)} openPod={setPod} />}
+      <TripCosts key={`${detail.id}:${detail.version}`} tripId={detail.id} version={detail.version} mode="monitor"
+        canRecord={operationalView && !!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id }) &&
+          (['DISPATCHED', 'IN_PROGRESS', 'COMPLETED'].includes(detail.status) || !!detail.actualStartTime)}
+        canReview={operationalView && !!detail.managingBranch && can('trips.approve', { branchId: detail.managingBranch.id })}
+      />
       <Typography.Title level={3}>Load Plan đã lưu</Typography.Title>
       {detail.loadPlan ? <Collapse items={detail.loadPlan.steps.map(step => ({ key: step.id, label: `Revision ${detail.loadPlan?.revision} · Bước ${step.stepNumber} · ${step.operationType} · ${detail.loadPlan?.validationStatus}`, children: <><p>Task: {step.tasks.map(t => t.id).join(', ')}</p><Table rowKey="packageId" size="small" pagination={false} dataSource={step.placements} scroll={{ x: 650 }} columns={[{ title: 'Package ID', dataIndex: 'packageId' }, { title: 'Vị trí x,y,z (mm)', render: (_, r) => `${r.xMm}, ${r.yMm}, ${r.zMm}` }, { title: 'Kích thước hiệu dụng (mm)', render: (_, r) => `${r.effectiveLengthMm} × ${r.effectiveWidthMm} × ${r.effectiveHeightMm}` }, { title: 'Hướng', dataIndex: 'orientation' }]} /></> }))} /> : <Empty description="Chưa có Load Plan đã lưu" />}
       <Typography.Title level={3}>Lịch sử thực thi</Typography.Title>

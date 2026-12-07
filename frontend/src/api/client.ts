@@ -201,8 +201,8 @@ export const tripsApi = {
     orderedStopIds: string[];
     notes?: string;
   }) => apiClient.patch<Trip>(`/trips/${id}/plan`, data),
-  approve: (id: string, expectedVersion: number) =>
-    apiClient.patch(`/trips/${id}/approve`, { expectedVersion }),
+  approve: (id: string, expectedVersion: number, expectedCostRevision?: string) =>
+    apiClient.patch(`/trips/${id}/approve`, { expectedVersion, expectedCostRevision }),
   publish: (id: string, expectedVersion: number) =>
     apiClient.patch<Trip>(`/trips/${id}/publish`, { expectedVersion }),
   getLoadProfile: (id: string) =>
@@ -247,10 +247,10 @@ export const tripsApi = {
       `/trips/automatic-optimization/jobs/${jobId}/export`,
       { responseType: 'blob' },
     ),
-  applyAutomaticOptimization: (jobId: string, candidateNumber: number) =>
+  applyAutomaticOptimization: (jobId: string, candidateNumber: number, costSelectionReason?: string) =>
     apiClient.post<ApplyOptimizationResponseUI>(
-      `/trips/automatic-optimization/jobs/${jobId}/apply`,
-      { candidateNumber },
+      `/trip-costs/optimization-jobs/${jobId}/apply`,
+      { candidateNumber, costSelectionReason },
     ),
   getDemoCases: () => apiClient.get<DemoCaseSummaryUI[]>('/trips/demo/cases'),
   getDemoCasePayload: (caseId: string) => apiClient.get<any>(`/trips/demo/cases/${caseId}`),

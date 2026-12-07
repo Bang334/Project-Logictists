@@ -8,13 +8,25 @@ const branchPages: Record<string, readonly string[]> = {
   WAREHOUSE_OPERATOR: ['warehouses'],
 };
 
+const adminPages = new Set([
+  'dashboard', 'orders', 'trips', 'branches', 'branch-detail', 'warehouses',
+  'fleet', 'customers', 'accounts', 'settings', 'audit-logs',
+]);
+
+export function isCompanyAdmin(user: User | null | undefined): boolean {
+  return Boolean(user?.companyScope && user.grants.some(grant =>
+    grant.role === 'ADMIN' && grant.scopeType === 'COMPANY' && grant.branchId === null));
+}
+
 export function canOpenTab(user: User | null, tab: string, can: (permission: string) => boolean, branchId?: string): boolean {
   if (!user) return false;
   if (tab === 'dispatch') tab = 'dispatch-manual';
+  if (isCompanyAdmin(user) && !adminPages.has(tab)) return false;
   if (!user.companyScope && !user.grants.some(grant =>
     (grant.scopeType === 'BRANCH' || grant.scopeType === 'LOCATION') && (!branchId || grant.branchId === branchId) &&
     branchPages[grant.role]?.includes(tab))) return false;
   if (tab === 'audit-logs') return canReadAudit(user);
+  if (tab === 'branches') return can('branches.manage');
   if (tab === 'branch-detail') return can('branches.read');
   if (tab === 'accounts') return canManageAccounts(user);
   if (tab === 'customers') return can('customers.read');
@@ -33,6 +45,6 @@ export function defaultTab(user: User, can: (permission: string) => boolean, bra
   const roleHome: Record<string, string> = { ADMIN: 'dashboard', BRANCH_DISPATCH_LEAD: 'dispatch-manual', TRANSPORT_DISPATCHER: 'hub-orders', WAREHOUSE_OPERATOR: 'warehouses' };
   const preferred = user.grants.filter(g => g.scopeType === 'COMPANY' || !branchId || g.branchId === branchId).map(g => roleHome[g.role]).find(tab => tab && canOpenTab(user, tab, can, branchId));
   if (preferred) return preferred;
-  return ['hub-orders', 'warehouses', 'dashboard', 'dispatch-manual', 'dispatch-publish', 'dispatch-auto', 'fleet', 'orders', 'trips', 'accounts', 'customers', 'settings', 'audit-logs']
+  return ['hub-orders', 'warehouses', 'dashboard', 'dispatch-manual', 'dispatch-publish', 'dispatch-auto', 'fleet', 'orders', 'trips', 'accounts', 'customers', 'settings', 'audit-logs', 'branches']
     .find(tab => canOpenTab(user, tab, can, branchId)) ?? '';
 }

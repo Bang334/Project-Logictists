@@ -5,6 +5,7 @@ import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
 import { IncidentAction, MonitoringDetail, MonitoringIncident, monitoringApi } from '../api/monitoring';
 import { useAuth } from '../context/AuthContext';
+import { isCompanyAdmin } from '../utils/navigationAccess';
 import { useHubMutation, useHubResource } from '../utils/useHubResource';
 
 dayjs.extend(utc);
@@ -37,8 +38,9 @@ export default function HubIncidentsPanel({ detail, openReceipt }: { detail: Mon
   const history = useHubResource(loadHistory);
   useEffect(() => { reload(); }, [detail.fetchedAt, reload]);
   const tripScope = { branchId: detail.managingBranch?.id };
-  const dispatcher = !!detail.managingBranch && can('trips.publish', tripScope);
-  const lead = !!detail.managingBranch && can('trips.approve', tripScope);
+  const operationalView = !isCompanyAdmin(user);
+  const dispatcher = operationalView && !!detail.managingBranch && can('trips.publish', tripScope);
+  const lead = operationalView && !!detail.managingBranch && can('trips.approve', tripScope);
   const returnApproved = selected?.returnApprovedPlanVersion != null;
   const returnAvailable = detail.status === 'IN_PROGRESS' && !!selected?.package.currentTrip && ['REJECTED', 'BREAKDOWN'].includes(selected.kind);
   const pickedUp = new Set(detail.stops.flatMap(stop => stop.tasks.filter(task => task.action === 'LOAD' && task.actualQuantity === 1).map(task => task.package?.id)));

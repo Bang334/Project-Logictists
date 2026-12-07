@@ -105,7 +105,7 @@ function makeCompanyResponse(overrides: Partial<ScopedSettingsResponse['company'
       defaultSearchBudgetSeconds: 10,
       maxTimeSeconds: 120,
       hybridSeedCount: 0,
-        dispatchPreparationMinutes: 20,
+      dispatchPreparationMinutes: 20,
       earlyStopPatience: 30,
       unassignedOrderPenaltyVnd: 1_000_000_000,
       maxRoutesPerDay: null,
@@ -114,11 +114,9 @@ function makeCompanyResponse(overrides: Partial<ScopedSettingsResponse['company'
     costPenalty: {
       fuelPricePerLiter: 23_500,
       monthlyWorkingMinutes: 10_560,
-      cargoHoldingCostVndPerTonHour: 0,
       workStartTime: '08:00',
       workEndTime: '17:00',
       deliveryGraceDays: 2,
-      lateDeliveryPenaltyMode: 'NONE' as const,
       lateDeliveryPenaltyValue: 0,
     },
     ...overrides,
@@ -201,11 +199,11 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
       ownerMode: 'ANY_CUSTOMER',
       maxTiers: 2,
       liftClearanceMm: 50,
-      maxTopLoadPercent: 30,
+      maxTopLoadPercent: 45,
     },
     optimization: {
       ...makeCompanyResponse().company.optimization,
-      hybridSeedCount: 20,
+      hybridSeedCount: 3,
       maxTimeSeconds: 1000,
       earlyStopPatience: 35,
     },
@@ -223,10 +221,8 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
   fireEvent.change(screen.getByLabelText('Tỷ lệ tải đè tối đa lên kiện dưới'), {
     target: { value: '45' },
   });
-  const seedCount = screen.getByLabelText('Số seed Hybrid ALNS', { selector: 'input' });
-  fireEvent.mouseDown(seedCount);
-  fireEvent.change(seedCount, { target: { value: '20' } });
-  fireEvent.click(await screen.findByText('20 seed'));
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Số seed Hybrid ALNS' }));
+  fireEvent.click(await screen.findByText('3 seed', { exact: true }));
   fireEvent.change(screen.getByLabelText('Trần thời gian tối ưu tối đa'), {
     target: { value: '1000' },
   });
@@ -242,19 +238,18 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
       expect.objectContaining({
         expectedVersion: 1,
         stacking: expect.objectContaining({ enabled: true, maxTopLoadPercent: 45 }),
-        optimization: expect.objectContaining({ hybridSeedCount: 20, maxTimeSeconds: 1000, earlyStopPatience: 35 }),
+        optimization: expect.objectContaining({ hybridSeedCount: 3, maxTimeSeconds: 1000, earlyStopPatience: 35 }),
       }),
     ),
   );
   await waitFor(() => expect(screen.getByText('company:v2')).toBeInTheDocument());
 }, 15_000);
 
-it('lưu hạn giao và tỷ lệ phạt theo ngày', async () => {
+it('lưu số ngày ân hạn và mức phạt cố định bằng đồng mỗi ngày trễ', async () => {
   const costPenalty = {
     ...makeCompanyResponse().company.costPenalty,
     deliveryGraceDays: 14,
-    lateDeliveryPenaltyMode: 'PERCENT_ORDER_VALUE_PER_DAY' as const,
-    lateDeliveryPenaltyValue: 1.5,
+    lateDeliveryPenaltyValue: 50_000,
   };
   vi.mocked(settingsApi.updateCompany).mockResolvedValue({
     ...axiosMeta,
@@ -264,16 +259,15 @@ it('lưu hạn giao và tỷ lệ phạt theo ngày', async () => {
   render(<App><SettingsPage /></App>);
   const deadline = await screen.findByLabelText('Số ngày ân hạn giao hàng');
   fireEvent.change(deadline, { target: { value: '14' } });
-  fireEvent.mouseDown(screen.getByLabelText('Hình thức phạt giao trễ', { selector: 'input' }));
-  fireEvent.click(await screen.findByText('Phần trăm giá trị đơn mỗi ngày trễ'));
-  fireEvent.change(screen.getByLabelText('Tỷ lệ phạt mỗi ngày trễ'), {
-    target: { value: '1.5' },
+  fireEvent.change(screen.getByLabelText('Mức phạt mỗi ngày trễ'), {
+    target: { value: '50,000' },
   });
   fireEvent.click(screen.getByText('Lưu thay đổi'));
 
   await waitFor(() => expect(settingsApi.updateCompany).toHaveBeenCalledWith(
-    expect.objectContaining({ costPenalty }),
+    expect.objectContaining({ expectedVersion: 1, costPenalty }),
   ));
+  expect(await screen.findByText('company:v2')).toBeInTheDocument();
 }, 15_000);
 
 it('hiển thị cảnh báo xung đột phiên bản 409 Conflict khi có người cập nhật trước', async () => {

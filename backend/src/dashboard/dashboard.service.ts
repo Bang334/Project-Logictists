@@ -1,12 +1,13 @@
-import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { Principal, branchFilter, hasCompanyPermission, hasPermission, tripFilter } from '../auth/access';
+import { Principal, branchFilter, grantAllows, hasCompanyPermission, hasPermission, tripFilter } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { newDispatchOrderWhere } from '../orders/order-contract';
 import { minimumLicenseDate } from '../fleet/availability';
 import { monitoringScope } from '../trip-monitoring/monitoring-scope';
 import { DashboardItemsQuery, DashboardOperationsQuery, DashboardQuery, DetailMetric } from './dashboard.dto';
 import { hubExecutionTripFilter } from '../hub/hub-access';
+import { readBranchPerformance } from './dashboard-branch-performance';
 
 const readPermissions = ['orders.read', 'trips.read', 'vehicles.read', 'drivers.read'] as const;
 const reviewOrders: Prisma.OrderWhereInput = { orderType: 'B2B_TRANSPORT', OR: [
@@ -30,6 +31,36 @@ export class DashboardService {
   constructor(private readonly db: PrismaService) {}
   private access(user: Principal, branchId?: string) {
     if (!readPermissions.some(p => hasPermission(user, p, branchId || user.selectedBranchId))) throw new ForbiddenException('Không có quyền xem Dashboard trong phạm vi này');
+  }
+  async branchPerformance(user: Principal, q: DashboardQuery) {
+    const period = dashboardPeriod(q);
+    const company = hasCompanyPermission(user, 'orders.read') && hasCompanyPermission(user, 'trips.read');
+    const leadBranches = [...new Set(user.grants.flatMap(grant =>
+      grant.role === 'BRANCH_DISPATCH_LEAD' && grant.branchId && grantAllows(grant, 'orders.read') &&
+      grantAllows(grant, 'trips.read') && grantAllows(grant, 'trips.approve') ? [grant.branchId] : []))];
+    if (!company && !leadBranches.length) throw new ForbiddenException('Không có quyền xem báo cáo chi nhánh.');
+    const requested = q.branchId ?? user.selectedBranchId;
+    if ((q.branchId && user.selectedBranchId && q.branchId !== user.selectedBranchId) ||
+        (!company && requested && !leadBranches.includes(requested))) {
+      throw new ForbiddenException('Không có quyền xem báo cáo chi nhánh này.');
+    }
+    const selected = requested ?? (company ? undefined : leadBranches[0]);
+    if (!company && !requested && leadBranches.length > 1) {
+      throw new BadRequestException('Hãy chọn chi nhánh để xem báo cáo.');
+    }
+    return this.db.$transaction(async tx => {
+      const branches = await tx.branch.findMany({
+        where: { active: true, ...(selected ? { id: selected } : {}) },
+        select: { id: true, code: true, name: true },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      });
+      if (selected && !branches.length) throw new NotFoundException('Không tìm thấy chi nhánh đang hoạt động.');
+      const performance = await readBranchPerformance(tx, branches.map(branch => branch.id), period);
+      return {
+        branchId: selected ?? null, fetchedAt: new Date(), totals: performance.totals,
+        branches: branches.map((branch, index) => ({ ...branch, ...performance.branches[index] })),
+      };
+    }, { isolationLevel: 'RepeatableRead' });
   }
   async summary(user: Principal, q: DashboardQuery) {
     this.access(user, q.branchId);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, App, Button, Card, Col, Empty, Form, Input, InputNumber, Modal, Popconfirm, Row, Space, Spin, Table, Tabs, Tag, Typography, Select } from 'antd';
+import { Alert, App, Button, Card, Col, Descriptions, Empty, Form, Input, InputNumber, Modal, Popconfirm, Row, Space, Spin, Table, Tabs, Tag, Typography, Select } from 'antd';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
@@ -10,6 +10,7 @@ import { getRealtimeSocket } from '../api/realtime';
 import { useAuth } from '../context/AuthContext';
 import { HubDoorType, HubPage, InboundOrder, Receipt, ServiceRoute, Warehouse, WarehousePackage, WarehouseStop } from '../types/hub';
 import { useHubMutation, useHubResource } from '../utils/useHubResource';
+import { isCompanyAdmin } from '../utils/navigationAccess';
 import WarehouseReceiptForm, { ReceiptContext } from '../components/WarehouseReceiptForm';
 import WarehouseSelect from '../components/WarehouseSelect';
 
@@ -206,22 +207,36 @@ export default function WarehousesPage() {
   const warehouseGrants = user?.grants.filter(g => g.permissions.includes('warehouses.read') &&
     (g.scopeType === 'COMPANY' || !branchId || g.branchId === branchId)) ?? [];
   const locationOnly = warehouseGrants.length > 0 && warehouseGrants.every(g => g.scopeType === 'LOCATION');
-  const operating = can('warehouses.receive') || can('warehouses.release');
+  const admin = isCompanyAdmin(user);
+  const operating = !admin && (can('warehouses.receive') || can('warehouses.release'));
   const warehouseIds = new Set(warehouseGrants.map(g => g.locationId));
-  const singleWarehouse = locationOnly && warehouseIds.size === 1;
+  const singleWarehouse = !admin && locationOnly && warehouseIds.size === 1;
   const assignedWarehouse = singleWarehouse ? r.data?.items.find(w => warehouseIds.has(w.id) && w.active !== false) : undefined;
   return <main id="main-content" className="tms-page" style={{ padding: 20 }}>
-    <Typography.Title level={2}>{operating ? 'Kho & giao nhận kiện' : 'Tra cứu kho'}</Typography.Title>
+    <Typography.Title level={2}>{admin ? 'Kho và tuyến phục vụ' : operating ? 'Kho & giao nhận kiện' : 'Tra cứu kho'}</Typography.Title>
     {singleWarehouse ? <>
       <ResourceError error={r.error} reload={r.reload} />
       {r.loading && !assignedWarehouse && <Spin aria-label="Đang tải kho được cấp" />}
       {!r.loading && !r.error && !assignedWarehouse && <Empty description="Chưa có kho được cấp đang hoạt động" />}
       {assignedWarehouse && <WarehouseOperations key={assignedWarehouse.id} warehouse={assignedWarehouse} />}
     </> :
-    <Tabs items={[{ key: 'operations', label: 'Kho vận hành', children: <>
+    <Tabs items={[{ key: 'operations', label: admin ? 'Danh sách kho' : 'Kho vận hành', children: <>
       <Space><Button onClick={r.reload} loading={r.loading}>Tải lại danh sách kho</Button>{can('warehouses.manage') && <Button type="primary" onClick={() => { form.resetFields(); setOpen(true); mutation.clearError(); }}>Thêm kho vận tải</Button>}</Space>
-      <ResourceError error={r.error || mutation.error} reload={r.reload} /><Table<Warehouse> rowKey="id" loading={r.loading} dataSource={r.data?.items ?? []} pagination={paging(page, r.data, setPage)} scroll={{ x: 750 }} columns={[{ title: 'Mã kho', dataIndex: 'code' }, { title: 'Tên kho', dataIndex: 'name' }, { title: 'Địa chỉ', dataIndex: 'address' }, { title: 'Mã tỉnh', dataIndex: 'provinceCode' }, { title: 'Trạng thái', render: (_, w) => <Tag>{w.active === false ? 'Ngừng hoạt động' : 'Hoạt động'}</Tag> }, { title: 'Vận hành', render: (_, w) => <Button disabled={w.active === false} onClick={() => setSelected(w)}>Mở kho</Button> }]} />
-      {selected && <WarehouseOperations key={selected.id} warehouse={selected} />}
+      <ResourceError error={r.error || mutation.error} reload={r.reload} />
+      <Table<Warehouse> rowKey="id" loading={r.loading} dataSource={r.data?.items ?? []} pagination={paging(page, r.data, setPage)} scroll={{ x: 750 }} columns={[
+        { title: 'Mã kho', dataIndex: 'code' }, { title: 'Tên kho', dataIndex: 'name' }, { title: 'Địa chỉ', dataIndex: 'address' },
+        { title: 'Mã tỉnh', dataIndex: 'provinceCode' }, { title: 'Trạng thái', render: (_, w) => <Tag>{w.active === false ? 'Ngừng hoạt động' : 'Hoạt động'}</Tag> },
+        { title: admin ? 'Cấu hình' : 'Vận hành', render: (_, w) =>
+          <Button disabled={!admin && w.active === false} onClick={() => setSelected(w)}>{admin ? 'Xem cấu hình kho' : 'Mở kho'}</Button> },
+      ]} />
+      {selected && (admin ? <Card size="small" title={`${selected.code} — ${selected.name}`} extra={<Button onClick={() => setSelected(undefined)}>Đóng</Button>}>
+        <Descriptions size="small" column={{ xs: 1, md: 2 }} items={[
+          { key: 'branch', label: 'Chi nhánh quản lý', children: user?.branches.find(branch => branch.id === selected.managingBranchId)?.name ?? '—' },
+          { key: 'address', label: 'Địa chỉ', children: selected.address },
+          { key: 'hours', label: 'Giờ phục vụ', children: selected.workStartTime && selected.workEndTime ? `${selected.workStartTime} – ${selected.workEndTime}` : 'Chưa ghi nhận' },
+          { key: 'coordinates', label: 'Tọa độ', children: `${selected.latitude}, ${selected.longitude}` },
+        ]} />
+      </Card> : <WarehouseOperations key={selected.id} warehouse={selected} />)}
     </> }, ...(!locationOnly ? [{ key: 'routes', label: 'Tuyến phục vụ toàn mạng', children: <ServiceRoutes /> }] : []), ...(can('warehouses.manage') ? [{ key: 'doors', label: 'Cửa xe & xếp dỡ', children: <VehicleDoorSettings /> }] : []), ...(can('warehouses.manage') && can('branches.manage') ? [{ key: 'network-config', label: 'Miền & mã tỉnh', children: <HubNetworkConfig /> }] : [])]} />}
     <Modal title="Thêm kho vận tải" open={open} footer={null} onCancel={() => { if (!mutation.saving) setOpen(false); }}><ResourceError error={mutation.error} reload={r.reload} /><Form form={form} layout="vertical" disabled={mutation.saving} onFinish={async v => {
       const result = await mutation.run('create-warehouse', v, key => hubApi.createWarehouse(v, key)); if (result.ok) { setOpen(false); setSelected(result.value); r.reload(); }

@@ -48,7 +48,6 @@ export async function findReplaceableTripPlans(
     where: {
       id: { in: orderIds }, branchId: scope, status: OrderStatus.ASSIGNED,
       orderType: 'B2B_TRANSPORT', packageDataStatus: 'COMPLETE', hubCancelReason: null,
-      deliveryAppointments: { none: { status: { in: ['PENDING', 'CONFIRMED', 'CHANGE_REQUESTED', 'SCHEDULED'] } } },
     },
     select: {
       id: true,

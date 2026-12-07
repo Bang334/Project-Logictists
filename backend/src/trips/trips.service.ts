@@ -1,5 +1,6 @@
 import { licenseValidUntilExclusive, minimumLicenseDate } from '../fleet/availability';
 import { calendarSnapshot } from '../fleet/calendar-snapshot';
+import { findTripCostDraft } from './trip-cost-estimate';
 import { assertPlanningCalendar } from './planning-calendar';
 import { driverArrivalEvidence, assertDriverArrivalCurrent, parseDriverArrivalEvidence } from './driver-readiness';
 import { assertDispatchableOrder, newDispatchOrderWhere } from '../orders/order-contract';
@@ -1513,14 +1514,28 @@ export class TripsService {
       });
       await this.requireValidatedTripLoadPlan(tx, id, trip.version, trip.stops, hub > 0);
       if (trip.approvedPlanVersion === dto.expectedVersion) return tx.trip.findUniqueOrThrow({ where: { id } });
+      const estimate = await findTripCostDraft(tx, trip);
+      if ((dto.expectedCostRevision !== undefined && estimate?.revision !== dto.expectedCostRevision) ||
+          (estimate?.source === 'MANUAL' && !dto.expectedCostRevision)) {
+        throw new ConflictException('Dự toán đã thay đổi. Hãy tải lại và xem dự toán trước khi duyệt.');
+      }
+      const approvedAt = new Date();
       const result = await tx.trip.updateMany({
         where: { id, managingBranchId: trip.managingBranchId, version: dto.expectedVersion, status: TripStatus.PLANNED, OR: [{ approvedPlanVersion: null }, { approvedPlanVersion: { not: dto.expectedVersion } }] },
-        data: { approvedPlanVersion: dto.expectedVersion, approvedPlanById: user.id, approvedPlanAt: new Date() },
+        data: { approvedPlanVersion: dto.expectedVersion, approvedPlanById: user.id, approvedPlanAt: approvedAt },
       });
       if (!result.count) {
         throw new ConflictException('Kế hoạch đã thay đổi hoặc chưa sẵn sàng để duyệt');
       }
-      await tx.auditLog.create({ data: { entityType: 'Trip', entityId: id, action: 'TRIP_PLAN_APPROVED', performedBy: user.id, actorUserId: user.id, changeSummary: { version: dto.expectedVersion, branchId: trip.managingBranchId } } });
+      if (estimate) {
+        const { tripId, planVersion, revision, amountVnd, source, sourceReference, breakdown } = estimate;
+        await tx.tripCostEstimate.upsert({
+          where: { tripId_planVersion: { tripId, planVersion } },
+          create: { tripId, planVersion, revision, amountVnd, source, sourceReference, breakdown: breakdown ?? Prisma.DbNull, approvedAt },
+          update: { approvedAt },
+        });
+      }
+      await tx.auditLog.create({ data: { entityType: 'Trip', entityId: id, action: 'TRIP_PLAN_APPROVED', performedBy: user.id, actorUserId: user.id, changeSummary: { version: dto.expectedVersion, branchId: trip.managingBranchId, costEstimateVnd: estimate?.amountVnd.toFixed(4) ?? null } } });
       return tx.trip.findUniqueOrThrow({ where: { id } });
     });
   }
@@ -2530,9 +2545,7 @@ export class TripsService {
     const runHorizon = async (dayCount: number, remainingSeconds: number, useRemainingBudget = false) => {
       let serviceDays: ServiceDayWindow[];
       try {
-        serviceDays = hubMode ? [{ serviceDayIndex: 0, startsAt: effectiveStartTime ?? planningEpoch,
-          endsAt: new Date(planningEpoch.getTime() + dayCount * 86400000),
-          startSec: Math.max(0, Math.ceil(((effectiveStartTime ?? planningEpoch).getTime() - planningEpoch.getTime()) / 1000)), endSec: dayCount * 86400 }] : buildServiceDayWindows(
+        serviceDays = buildServiceDayWindows(
           planningEpoch,
           branch.timezone,
           effectiveWorkStartTime,

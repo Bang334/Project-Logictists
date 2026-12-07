@@ -1,9 +1,10 @@
-import { canOpenTab } from '../utils/navigationAccess';
+import { canOpenTab, isCompanyAdmin } from '../utils/navigationAccess';
 
 import React from 'react';
 import { Drawer, Grid, Layout, Menu } from 'antd';
 import {
   CarOutlined,
+  BankOutlined,
   CheckCircleOutlined,
   CompassOutlined,
   DashboardOutlined,
@@ -30,7 +31,24 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, 
   const screens = Grid.useBreakpoint();
   const approvalDesk = can('trips.approve') && !can('trips.plan');
   const warehouseOperations = can('warehouses.receive') || can('warehouses.release');
-  const groups = [
+  const groups = isCompanyAdmin(user) ? [
+    { label: 'Tổng quan & giám sát', items: [
+      { key: 'dashboard', icon: <DashboardOutlined />, label: 'Tổng quan công ty' },
+      { key: 'orders', icon: <InboxOutlined />, label: 'Tra cứu đơn vận tải' },
+      { key: 'trips', icon: <CarOutlined />, label: 'Giám sát chuyến' },
+    ] },
+    { label: 'Danh mục & mạng lưới', items: [
+      { key: 'branches', icon: <BankOutlined />, label: 'Quản lý chi nhánh' },
+      { key: 'warehouses', icon: <DatabaseOutlined />, label: 'Kho và tuyến phục vụ' },
+      { key: 'fleet', icon: <CarOutlined />, label: 'Xe và tài xế' },
+      { key: 'customers', icon: <UserOutlined />, label: 'Khách hàng vận tải' },
+    ] },
+    { label: 'Quản trị hệ thống', items: [
+      { key: 'accounts', icon: <UserOutlined />, label: 'Quản lý tài khoản' },
+      { key: 'settings', icon: <SettingOutlined />, label: can('settings.manage') ? 'Cấu hình hệ thống' : 'Cấu hình áp dụng' },
+      { key: 'audit-logs', icon: <DatabaseOutlined />, label: 'Nhật ký thao tác' },
+    ] },
+  ] : [
     { label: 'Vận hành', items: [
       { key: 'dashboard', icon: <DashboardOutlined />, label: 'Tổng quan vận hành' },
       { key: 'hub-orders', icon: <InboxOutlined />, label: 'Yêu cầu liên kho' },

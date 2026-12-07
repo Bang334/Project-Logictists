@@ -1,21 +1,12 @@
-import React from 'react';
-import { App as AntdApp } from 'antd';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { App as AntdApp, ConfigProvider } from 'antd';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import OrdersPage from '../pages/OrdersPage';
 
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ can: () => true, branchId: 'branch-1' }) }));
 vi.mock('../api/client', () => ({
   branchesApi: { getAll: async () => ({ data: [{ id: 'branch-1', name: 'Chi nhánh thử' }] }) },
-  customersApi: { getAll: async () => ({ data: [] }) },
-  locationsApi: {
-    getNetwork: async () => ({
-      data: [
-        { id: 'wh-1', code: 'KHO-1', name: 'Kho nguồn', address: '123 Đường A', latitude: 10.7, longitude: 106.6 },
-        { id: 'wh-2', code: 'KHO-2', name: 'Kho đích', address: '456 Đường B', latitude: 10.8, longitude: 106.7 },
-      ],
-    }),
-  },
+  customersApi: { lookup: async () => ({ items: [], total: 0, page: 1, pageSize: 25 }) },
   ordersApi: { list: async () => ({ items: [], total: 0 }) },
   apiErrorMessage: () => 'Lỗi thử',
 }));
@@ -31,17 +22,27 @@ beforeAll(() => {
 });
 afterEach(cleanup);
 
+async function openOrderDraft() {
+  render(<ConfigProvider theme={{ token: { motion: false } }}><AntdApp><OrdersPage /></AntdApp></ConfigProvider>);
+  const createDraft = (await screen.findByText('Tạo đơn nháp')).closest('button');
+  if (!createDraft) throw new Error('Thiếu nút tạo đơn nháp');
+  expect(createDraft).toHaveAccessibleName('Tạo đơn nháp');
+  fireEvent.click(createDraft);
+  const modal = await screen.findByRole('dialog', { name: 'Tạo đơn nháp' });
+  await waitFor(() => expect(modal).toBeVisible());
+  return within(modal);
+}
+
 it('form đơn không yêu cầu hạn giao và vẫn có thời lượng lấy/giao', async () => {
-  render(<AntdApp><OrdersPage /></AntdApp>);
-  fireEvent.click(await screen.findByText('Tạo đơn nháp'));
-  const explanation = await screen.findByText(/Kho giao hàng: Hệ thống tự kiểm tra/);
-  const modal = explanation.closest('.ant-modal-content');
-  if (!modal) throw new Error('Thiếu form tạo đơn');
-  const dialog = within(modal as HTMLElement);
-  expect(dialog.getByText(/Kho giao hàng: Hệ thống tự kiểm tra/)).toBeInTheDocument();
-  expect(dialog.queryByLabelText(/khung giờ giao|khung giờ lấy/i)).not.toBeInTheDocument();
-  expect(dialog.getAllByLabelText('Thời gian phục vụ cơ bản (phút)')).toHaveLength(2);
-  expect(dialog.getByText('Lưu nháp')).toBeInTheDocument();
+  const dialog = await openOrderDraft();
+  expect(dialog.getByText(/Không cần chọn hạn giao/)).toBeVisible();
+  expect(dialog.queryByLabelText(/hạn giao|khung giờ giao|khung giờ lấy/i)).not.toBeInTheDocument();
+  const serviceDurations = dialog.getAllByLabelText('Thời gian phục vụ (phút)', { selector: 'input' });
+  expect(serviceDurations).toHaveLength(2);
+  for (const duration of serviceDurations) expect(duration).toBeEnabled();
+  const saveDraft = dialog.getByText('Lưu nháp').closest('button');
+  expect(saveDraft).toHaveAccessibleName('Lưu nháp');
+  expect(saveDraft).toBeEnabled();
   const cargoKind = dialog.getByLabelText('Loại hàng');
   expect(dialog.getByLabelText('Được đặt ở tầng trên')).toBeChecked();
   expect(dialog.getByLabelText('Khách yêu cầu không đặt hàng lên trên')).not.toBeChecked();
@@ -54,12 +55,7 @@ it('form đơn không yêu cầu hạn giao và vẫn có thời lượng lấy/
 }, 30000);
 
 it('hiển thị checkbox khóa xoay 90° trên sàn cho mọi loại hàng và cho phép bật/tắt', async () => {
-  render(<AntdApp><OrdersPage /></AntdApp>);
-  fireEvent.click(await screen.findByText('Tạo đơn nháp'));
-  const explanation = await screen.findByText(/Kho giao hàng: Hệ thống tự kiểm tra/);
-  const modal = explanation.closest('.ant-modal-content');
-  if (!modal) throw new Error('Thiếu form tạo đơn');
-  const dialog = within(modal as HTMLElement);
+  const dialog = await openOrderDraft();
 
   const lockCheckbox = dialog.getByLabelText('Khóa xoay 90° trên sàn (chỉ đặt đúng chiều dài × rộng)');
   expect(lockCheckbox).not.toBeChecked();
@@ -68,5 +64,7 @@ it('hiển thị checkbox khóa xoay 90° trên sàn cho mọi loại hàng và 
 
   fireEvent.mouseDown(dialog.getByLabelText('Loại hàng'));
   fireEvent.click(await screen.findByText('Dễ vỡ'));
-  expect(dialog.getByLabelText('Khóa xoay 90° trên sàn (chỉ đặt đúng chiều dài × rộng)')).toBeChecked();
+  expect(lockCheckbox).toBeChecked();
+  fireEvent.click(lockCheckbox);
+  expect(lockCheckbox).not.toBeChecked();
 }, 30000);

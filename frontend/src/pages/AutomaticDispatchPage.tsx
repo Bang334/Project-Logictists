@@ -10,6 +10,8 @@ import {
   Col,
   Collapse,
   Empty,
+  Input,
+  Modal,
   Row,
   Select,
   Space,
@@ -159,6 +161,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const [submittingOptimization, setSubmittingOptimization] = useState<'BATCH' | 'ALL' | null>(null);
   const [requestingCancellation, setRequestingCancellation] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [costReasonPrompt, setCostReasonPrompt] = useState<{ jobId: string; candidateNumber: number; amount: number } | null>(null);
+  const [costReason, setCostReason] = useState('');
   const [appliedTripCount, setAppliedTripCount] = useState<number | null>(null);
   const [selectedVehicleForMap, setSelectedVehicleForMap] = useState<string | 'ALL'>('ALL');
   const [expandedRouteKeys, setExpandedRouteKeys] = useState<string[]>([]);
@@ -607,7 +611,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     }
   };
 
-  const applyOptimization = async () => {
+  const applyOptimization = async (reason?: string) => {
     if (!optimization || selectedCandidateNumber === DIRECT_COMPARISON) return;
     if (optimization.branchId !== selectedBranchId) {
       message.error(
@@ -616,12 +620,19 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       setOptimization(null);
       return;
     }
+    if (higherCostDelta > 0 && !reason) {
+      setCostReason('');
+      setCostReasonPrompt({ jobId: optimization.id, candidateNumber: selectedCandidateNumber, amount: higherCostDelta });
+      return;
+    }
     try {
       setApplying(true);
       const response = await tripsApi.applyAutomaticOptimization(
         optimization.id,
         selectedCandidateNumber,
+        reason,
       );
+      setCostReasonPrompt(null);
       const tripCount = response.data.trips.length;
       setAppliedTripCount(tripCount);
 
@@ -820,6 +831,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     deliveryVisitCount: directRoutes.reduce((total, route) => total + route.stops.filter(stop => stop.stop_type === 'DELIVERY').length, 0),
     unassignedOrderCount: 0,
   } : undefined;
+  const completeCandidates = optimization?.candidates.filter(candidate =>
+    candidate.unassignedOrderCount === 0 && !candidate.deferredOrderCount && Number.isFinite(candidate.totalCostVnd)) ?? [];
+  const comparableCandidate = completeCandidates.find(candidate => candidate.candidateNumber === selectedCandidateNumber);
+  const higherCostDelta = comparableCandidate
+    ? comparableCandidate.totalCostVnd - Math.min(...completeCandidates.map(candidate => candidate.totalCostVnd))
+    : 0;
   const displayedCandidateNumber =
     selectedCandidateNumber === DIRECT_COMPARISON
       ? lastNonDirectCandidateNumber
@@ -2960,7 +2977,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   isApplied ||
                   starting
                 }
-                onClick={applyOptimization}
+                onClick={() => void applyOptimization()}
               >
                 {showingDirect
                   ? 'Chuyến đơn lẻ · Chỉ xem'
@@ -2972,6 +2989,18 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       ? `Thay lịch chưa phát hành · #${selectedCandidateNumber}`
                       : `Áp dụng phương án #${selectedCandidateNumber}`}
               </Button>
+              <Modal title="Lý do chọn phương án có chi phí cao hơn" open={!!costReasonPrompt}
+                okText="Áp dụng phương án" cancelText="Quay lại" confirmLoading={applying}
+                okButtonProps={{ disabled: !costReason.trim() || costReasonPrompt?.jobId !== optimization?.id ||
+                  costReasonPrompt?.candidateNumber !== selectedCandidateNumber }}
+                onCancel={() => { if (!applying) setCostReasonPrompt(null); }}
+                onOk={() => void applyOptimization(costReason.trim())}>
+                {costReasonPrompt && <Typography.Paragraph>
+                  Chênh {currency.format(costReasonPrompt.amount)} so với phương án đủ đơn có chi phí chạy chuyến thấp nhất trong cùng lượt tối ưu.
+                </Typography.Paragraph>}
+                <Input.TextArea aria-label="Lý do chọn phương án" value={costReason} maxLength={500}
+                  onChange={event => setCostReason(event.target.value)} />
+              </Modal>
               {isApplied && (
                 <>
                   {Boolean(result?.routes.length) && <Button
@@ -3439,7 +3468,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   type="success"
                   showIcon
                   message={`Đã ghi lại ${optimization.candidates.length} phương án tối ưu giao đủ 100% đơn`}
-                  description="Khi có lịch giao đủ với số ngày khác nhau, bảng giữ các lựa chọn để so sánh. Chi phí toàn đội gồm chi phí vận hành, lương lịch và điểm phạt vận hành do trễ."
+                  description="Khi có lịch giao đủ với số ngày khác nhau, bảng giữ các lựa chọn để so sánh. Điểm xếp hạng gồm chi phí chạy chuyến, lương chờ lịch và điểm phạt vận hành do trễ."
                   style={{ marginBottom: 12 }}
                 />
               )}
@@ -3515,7 +3544,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     ),
                   },
                   {
-                    title: 'Chi phí toàn đội',
+                    title: 'Điểm chi phí xếp hạng',
                     dataIndex: 'solverObjective',
                     render: (value: number, candidate) => (
                       <Tooltip
@@ -3531,6 +3560,17 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                         </Space>
                       </Tooltip>
                     ),
+                  },
+                  {
+                    title: 'Chênh dự toán so với chạy từng đơn',
+                    render: (_, candidate) => {
+                      if (!directCandidate || result.rolling_dispatch || candidate.candidateNumber === DIRECT_COMPARISON ||
+                          candidate.unassignedOrderCount || candidate.deferredOrderCount) return '—';
+                      const difference = candidate.totalCostVnd - directCandidate.totalCostVnd;
+                      return <Tooltip title="So sánh tổng dự toán tuyến do optimizer trả về, trên cùng tập đơn giao đủ.">
+                        <span>{difference > 0 ? `+${currency.format(difference)}` : currency.format(difference)}</span>
+                      </Tooltip>;
+                    },
                   },
                   {
                     title: 'Chênh với #1',

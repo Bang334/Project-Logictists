@@ -114,7 +114,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       sourceLocationId: source.id, destinationLocationId: destination.id, effectiveFrom: new Date(Date.now() - 60000),
     } });
     await db.warehouseServiceRoute.create({ data: { sourceLocationId: destination.id, destinationLocationId: relayFinal.id, effectiveFrom: new Date(Date.now() - 60000) } });
-    for (const mode of ['spatial', 'routing', 'cancel-ready', 'cancel-assigned', 'cancel-loaded', 'cancel-shared', 'cancel-race', 'cancel-trip', 'cancel-trip-race', 'cancel-trip-split', 'relay', 'recovery-rejection', 'recovery-breakdown']) await t.test(mode, async () => {
+    for (const mode of ['automatic-shared', 'departure-shared', 'spatial', 'routing', 'cancel-ready', 'cancel-assigned', 'cancel-loaded', 'cancel-shared', 'cancel-race', 'cancel-trip', 'cancel-trip-race', 'cancel-trip-split', 'relay', 'recovery-rejection', 'recovery-breakdown']) await t.test(mode, async () => {
       const employee = await db.employee.create({ data: {
         employeeCode: randomUUID(), branchId: source.managingBranchId, fullName: 'Driver fixture', citizenId: randomUUID(), phone: '000', joinedOn: new Date(),
       } });
@@ -122,8 +122,11 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         fullName: employee.fullName, citizenId: employee.citizenId, phone: employee.phone, licenseNumber: randomUUID(),
         licenseClass: 'C', licenseExpiry: new Date('2035-12-31'), homeBranchId: source.managingBranchId, employeeId: employee.id,
       } });
-      const date = new Date(Date.now() + (mode === 'spatial' ? 1 : 2) * 86400000);
-      const end = new Date(date.getTime() + 3600000);
+      const { getNextDayPlanningEpoch } = require('../dist/src/trips/service-day');
+      const date = mode === 'automatic-shared'
+        ? new Date(+getNextDayPlanningEpoch([], 'Asia/Ho_Chi_Minh') + 8 * 3600000)
+        : new Date(Date.now() + (mode === 'spatial' ? 1 : 2) * 86400000);
+      const end = new Date(date.getTime() + (mode === 'automatic-shared' ? 8 : 1) * 3600000);
       const shift = await db.driverShift.create({ data: {
         driverId: driver.id, startsAt: date, endsAt: end, readyAt: date, readyAddress: source.address,
         readyLatitude: source.latitude, readyLongitude: source.longitude, reason: 'Isolated handoff test', recordedById: f.users.admin.id,
@@ -149,7 +152,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         lengthMm: 1000, widthMm: 1000, heightMm: 250, weightG, measurementSource: 'CUSTOMER_DECLARED',
         declaredLengthMm: 1000, declaredWidthMm: 1000, declaredHeightMm: 250, declaredWeightG: weightG,
       } })));
-      const sharedOrder = mode === 'cancel-shared' ? await makeOrder() : null;
+      const sharedOrder = ['automatic-shared', 'cancel-shared', 'departure-shared'].includes(mode) ? await makeOrder() : null;
       if (sharedOrder) {
         const sharedLine = await db.orderItem.create({ data: { orderId: sharedOrder.id, description: 'Top package', quantity: 1, weightKg: 5, volumeM3: 0.25 } });
         packages[2] = await db.package.update({ where: { id: packages[2].id }, data: { orderId: sharedOrder.id, orderItemId: sharedLine.id } });
@@ -164,6 +167,98 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       }, 201);
       await call(originPath + '/' + originReceipt.id + '/confirm', sourceToken, { version: 1 }, 201);
       assert.equal(await db.package.count({ where: { id: { in: packages.map(p => p.id) }, status: 'READY', currentLocationId: source.id } }), 3);
+      if (mode === 'automatic-shared') {
+        const axios = require('axios');
+        const { OutboxWorkerService } = require('../dist/src/common/services/outbox-worker.service');
+        const worker = app.get(OutboxWorkerService);
+        const requests = [];
+        const observer = axios.interceptors.request.use(config => {
+          if (config.url === optimizer + '/optimize-fleet/candidates') requests.push(config.data.calendar_work_minutes_by_day);
+          return config;
+        });
+        await db.driver.update({ where: { id: f.drivers[0].id }, data: { status: 'ON_LEAVE' } });
+        try {
+          const job = await call('/trips/automatic-optimization', dispatcher, {
+            branchId: source.managingBranchId, transportMode: 'HUB_TO_HUB', idempotencyKey: randomUUID(),
+            scheduleMode: 'CURRENT_TIME', customStartTime: date.toISOString(), searchBudgetSeconds: 8,
+          }, 201);
+          const jobPath = '/trips/automatic-optimization/jobs/' + job.id;
+          let result = job;
+          const until = Date.now() + 45_000;
+          while (['PENDING', 'RUNNING', 'RETRYING'].includes(result.status) && Date.now() < until) {
+            await worker.processBatch();
+            await new Promise(resolve => setTimeout(resolve, 300));
+            result = await call(jobPath, dispatcher, undefined, 200, undefined, 'GET');
+          }
+          assert.ok(requests.length && requests.every(days => Object.keys(days).length >= 7 &&
+            Object.values(days).every(minutes => minutes > 0 && minutes <= 1440)), JSON.stringify(requests));
+          assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+          assert.equal(result.result.routes.length, 1);
+          assert.deepEqual(new Set(result.result.routes[0].stops.map(stop => stop.order_id)), new Set([order.id, sharedOrder.id]));
+          assert.equal(result.result.unassigned_orders.length, 0);
+          const costSelectionReason = 'Đối chiếu tổng chi phí và hạn giao';
+          const { trips: [created] } = await call('/trip-costs/optimization-jobs/' + job.id + '/apply', dispatcher, { candidateNumber: 1, costSelectionReason }, 201);
+          const trip = await db.trip.findUniqueOrThrow({ where: { id: created.id },
+            include: { stops: { orderBy: { sequence: 'asc' }, include: { tasks: true } }, assignments: true } });
+          const packing = await db.loadPlan.findFirstOrThrow({ where: { tripId: trip.id }, include: { steps: { include: { placements: true } } } });
+          assert.equal(trip.vehicleId, vehicle.id);
+          assert.equal(trip.assignments[0].driverId, driver.id);
+          assert.equal(packing.validationStatus, 'VALID');
+          assert.ok(packing.steps.some(step => step.placements.filter(p => p.zMm > 0 && p.supportPackageId).length === 2));
+          const costPath = '/trips/' + trip.id + '/costs';
+          const costs = await call(costPath, lead, undefined, 200, randomUUID(), 'GET');
+          assert.equal(costs.selectionReason, costSelectionReason);
+          assert.equal(costs.estimate?.source, 'OPTIMIZER');
+          assert.equal(costs.estimate?.approvedAt, null);
+          assert.equal(Number(costs.estimate.amountVnd), Object.values(costs.estimate.breakdown).reduce((sum, amount) => sum + amount, 0));
+          const routeCost = result.result.routes[0].cost;
+          assert.deepEqual(costs.estimate.costDetails, {
+            components: {
+              FUEL_BASE: routeCost.base_fuel_cost_vnd,
+              FUEL_LOAD_SURCHARGE: routeCost.load_fuel_surcharge_vnd,
+              DRIVER_FIXED_SALARY: routeCost.driver_fixed_salary_allocation_vnd,
+              DRIVER_TRIP_PAY: routeCost.driver_trip_pay_vnd,
+            },
+            modelAdjustments: {
+              CARGO_HOLDING: routeCost.cargo_holding_cost_vnd,
+              LATE_DELIVERY: routeCost.late_delivery_penalty_vnd,
+              WEIGHT_BALANCE: routeCost.weight_balance_penalty_vnd ?? null,
+            },
+          });
+          await call('/trips/' + trip.id + '/approve', lead, { expectedVersion: trip.version, expectedCostRevision: costs.estimate.revision }, 200, randomUUID(), 'PATCH');
+          const frozen = await call(costPath, lead, undefined, 200, randomUUID(), 'GET');
+          assert.ok(frozen.estimate.approvedAt);
+          assert.equal(frozen.estimate.revision, costs.estimate.revision);
+          assert.deepEqual(frozen.estimate.costDetails, costs.estimate.costDetails);
+          const published = await call('/trips/' + trip.id + '/publish', dispatcher, { expectedVersion: trip.version }, 200, randomUUID(), 'PATCH');
+          let version = published.version;
+          for (const stop of trip.stops) {
+            assert.ok([source.id, destination.id].includes(stop.locationId));
+            const token = stop.locationId === source.id ? sourceToken : destToken;
+            const warehouse = '/warehouses/' + stop.locationId;
+            const visit = warehouse + '/trips/' + trip.id + '/stops/' + stop.id;
+            version = (await call(visit + '/arrive', token, { version }, 201)).version;
+            if (stop.tasks.some(task => task.action === 'LOAD')) {
+              version = (await call(warehouse + '/stops/' + stop.id + '/load', token, { expectedTripVersion: version }, 201)).version;
+            }
+            const unloaded = stop.tasks.filter(task => task.action === 'UNLOAD');
+            if (unloaded.length) {
+              const receipt = await call(warehouse + '/receipts', token, { receiptType: 'FROM_TRIP', tripStopId: stop.id,
+                items: unloaded.map(task => ({ packageId: task.packageId, result: 'RECEIVED', condition: 'GOOD' })) }, 201);
+              await call(warehouse + '/receipts/' + receipt.id + '/confirm', token, { version: 1 }, 201);
+              version = (await db.trip.findUniqueOrThrow({ where: { id: trip.id } })).version;
+            }
+            if (stop.stopType !== 'DEPOT_END') version = (await call(visit + '/depart', token, { version }, 201)).version;
+          }
+          assert.equal((await call('/hub/trips/' + trip.id + '/complete', dispatcher, { version }, 201)).status, 'COMPLETED');
+          assert.equal(await db.order.count({ where: { id: { in: [order.id, sharedOrder.id] }, status: 'COMPLETED' } }), 2);
+          assert.equal(await db.package.count({ where: { id: { in: packages.map(pkg => pkg.id) }, status: 'DELIVERED', currentLocationId: destination.id } }), 3);
+        } finally {
+          axios.interceptors.request.eject(observer);
+          await db.driver.update({ where: { id: f.drivers[0].id }, data: { status: f.drivers[0].status } });
+        }
+        return;
+      }
       const cancelOrder = sharedOrder ?? order;
       const cancelPath = '/hub/orders/' + cancelOrder.id + '/cancel';
       const cancelBody = async (id = cancelOrder.id) => ({ version: (await db.order.findUniqueOrThrow({ where: { id } })).version, reason: 'Customer cancelled before warehouse departure' });
@@ -319,7 +414,21 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.equal(await db.stopTask.count({ where: { orderId: order.id, cancelledAt: { not: null } } }), 6);
         return;
       }
-      await call('/trips/' + trip.id + '/approve', lead, { expectedVersion: 1 }, 200, randomUUID(), 'PATCH');
+      if (mode === 'departure-shared') {
+        const tripPath = '/trips/' + trip.id;
+        const costPath = tripPath + '/costs';
+        const draft = { planVersion: 1, amountVnd: '100000.2500', sourceReference: 'Định mức chuyến thử' };
+        await call(costPath, outsideDispatcher, undefined, 404, randomUUID(), 'GET');
+        await call(costPath, sourceToken, undefined, 403, randomUUID(), 'GET');
+        await call(costPath + '/estimate', lead, draft, 403, randomUUID(), 'PUT');
+        const saved = await call(costPath + '/estimate', dispatcher, draft, 200, randomUUID(), 'PUT');
+        const revised = await call(costPath + '/estimate', dispatcher, { ...draft, amountVnd: '110000.2500', expectedRevision: saved.revision }, 200, randomUUID(), 'PUT');
+        await call(tripPath + '/approve', lead, { expectedVersion: 1, expectedCostRevision: saved.revision }, 409, randomUUID(), 'PATCH');
+        await call(tripPath + '/approve', lead, { expectedVersion: 1, expectedCostRevision: revised.revision }, 200, randomUUID(), 'PATCH');
+        await call(costPath + '/estimate', dispatcher, { ...draft, expectedRevision: revised.revision }, 409, randomUUID(), 'PUT');
+      } else {
+        await call('/trips/' + trip.id + '/approve', lead, { expectedVersion: 1 }, 200, randomUUID(), 'PATCH');
+      }
       const published = await call('/trips/' + trip.id + '/publish', dispatcher, { expectedVersion: 1 }, 200, randomUUID(), 'PATCH');
       assert.equal(published.status, 'DISPATCHED');
       const load = '/warehouses/' + source.id + '/stops/' + pickup.id + '/load';
@@ -339,6 +448,33 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       assert.deepEqual(arrivals[0], arrivals[1]);
       assert.equal(await db.executionEvent.count({ where: { tripStopId: startStop.id, eventType: 'warehouse.hub.arrived', actorUserId: accounts[0].id } }), 1);
       const started = await visit(source, startStop, 'depart', sourceToken, arrivals[0].version);
+      if (mode === 'departure-shared') {
+        const costPath = '/trips/' + trip.id + '/costs';
+        const body = { commandId: randomUUID(), category: 'TOLL', amountVnd: '125000.1250',
+          occurredAt: new Date(Date.now() - 2 * 86400000).toISOString(), sourceReference: 'COST-TEST-1' };
+        await call(costPath + '/actual', outsideDispatcher, body, 404);
+        await call(costPath + '/actual', admin, body, 403);
+        await call(costPath + '/actual', dispatcher, { ...body, amountVnd: '0' }, 400);
+        await call(costPath + '/actual', dispatcher, { ...body, occurredAt: '2026-01-01T01:00:00' }, 400);
+        const [first, retry] = await Promise.all([0, 1].map(() => call(costPath + '/actual', dispatcher, body, 201)));
+        assert.deepEqual(first, retry);
+        await call(costPath + '/actual', dispatcher, { ...body, amountVnd: '1' }, 409);
+        const reviewPath = costPath + '/actual/' + first.id;
+        await call(reviewPath, dispatcher, { decision: 'APPROVED' }, 403, randomUUID(), 'PATCH');
+        await call(reviewPath, lead, { decision: 'REJECTED' }, 400, randomUUID(), 'PATCH');
+        const other = await call(costPath + '/actual', dispatcher, { ...body, commandId: randomUUID(), amountVnd: '999', sourceReference: 'COST-TEST-2' }, 201);
+        await call(costPath + '/actual/' + other.id, lead, { decision: 'REJECTED', reason: 'Chứng từ chưa khớp' }, 200, randomUUID(), 'PATCH');
+        await Promise.all([0, 1].map(() => call(reviewPath, lead, { decision: 'APPROVED' }, 200, randomUUID(), 'PATCH')));
+        await call(reviewPath, lead, { decision: 'REJECTED', reason: 'Không ghi đè quyết định' }, 409, randomUUID(), 'PATCH');
+        const ledger = await call(costPath, admin, undefined, 200, randomUUID(), 'GET');
+        assert.equal(ledger.estimate.amountVnd, '110000.25');
+        assert.equal(ledger.estimate.planVersion, 1);
+        assert.equal(ledger.count, 2);
+        assert.equal(ledger.entries.find(row => row.id === other.id).reviewReason, 'Chứng từ chưa khớp');
+        assert.deepEqual(ledger.approved, [{ currency: 'VND', amount: '125000.1250', count: 1 }]);
+        assert.equal(ledger.differenceVnd, '14999.8750');
+        assert.equal(await db.auditLog.count({ where: { entityId: trip.id, action: 'TRIP_ACTUAL_COST_REVIEWED' } }), 2);
+      }
       const atPickup = await visit(source, pickup, 'arrive', sourceToken, started.version);
       await visit(source, pickup, 'depart', sourceToken, atPickup.version, 409);
       if (mode === 'cancel-trip' || mode === 'cancel-trip-race' || split) {
@@ -451,7 +587,26 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         }
         return;
       }
-      const departed = await visit(source, pickup, 'depart', sourceToken, results[0].version);
+      const departureKey = randomUUID();
+      const depart = () => visit(source, pickup, 'depart', sourceToken, results[0].version, 201, departureKey);
+      const [departed, repeatedDeparture] = mode === 'departure-shared'
+        ? await Promise.all([depart(), depart()]) : [await depart()];
+      if (mode === 'departure-shared' && sharedOrder) {
+        assert.deepEqual(repeatedDeparture, departed);
+        await visit(source, pickup, 'depart', sourceToken, results[0].version, 409);
+        const command = await db.processedCommand.findUniqueOrThrow({ where: { actorUserId_commandType_idempotencyKey: {
+          actorUserId: accounts[0].id, commandType: 'HUB_WAREHOUSE_DEPART', idempotencyKey: departureKey,
+        } } });
+        const events = await db.orderEvent.findMany({ where: { commandId: command.id } });
+        assert.deepEqual(new Set(events.map(event => event.orderId)), new Set([order.id, sharedOrder.id]));
+        assert.equal(events.length, 2);
+        assert.ok(events.every(event => event.eventType === 'HUB_DEPARTED' && event.actorUserId === accounts[0].id && event.payload.stopId === pickup.id));
+        assert.equal(await db.packageEvent.count({ where: { tripId: trip.id, eventType: 'DEPARTED' } }), 3);
+        assert.equal(await db.order.count({ where: { id: { in: [order.id, sharedOrder.id] }, status: 'IN_TRANSIT' } }), 2);
+        await assert.rejects(db.orderEvent.create({ data: {
+          orderId: order.id, commandId: command.id, eventType: 'HUB_DEPARTED',
+        } }), { code: 'P2002' });
+      }
       const afterDeparture = await call(cancelPath, dispatcher, await cancelBody(), 409);
       assert.equal(afterDeparture.code, 'HUB_ORDER_ALREADY_DEPARTED');
       const path = '/warehouses/' + destination.id + '/receipts';
@@ -558,11 +713,15 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       assert.equal(first.status, 'CONFIRMED');
       assert.equal(await db.packageEvent.count({ where: { tripId: trip.id, eventType: { in: ['WAREHOUSE_RECEIVED', 'WAREHOUSE_DISCREPANCY'] } } }), 3);
       const cargo = await Promise.all(packages.map(({ id }) => db.package.findUniqueOrThrow({ where: { id } })));
-      assert.deepEqual(cargo.map(p => [p.status, p.currentLocationId, p.currentTripId]), mode === 'routing'
+      const allDelivered = mode === 'routing' || mode === 'departure-shared';
+      assert.deepEqual(cargo.map(p => [p.status, p.currentLocationId, p.currentTripId]), allDelivered
         ? packages.map(() => ['DELIVERED', destination.id, null])
         : [['DELIVERED', destination.id, null], ['LOADED', null, trip.id], ['DAMAGED', destination.id, null]]);
-      assert.equal((await db.tripStop.findUniqueOrThrow({ where: { id: delivery.id } })).status, mode === 'routing' ? 'COMPLETED' : 'ARRIVED');
-      assert.equal((await db.order.findUniqueOrThrow({ where: { id: order.id } })).status, mode === 'routing' ? 'COMPLETED' : 'IN_TRANSIT');
+      assert.equal((await db.tripStop.findUniqueOrThrow({ where: { id: delivery.id } })).status, allDelivered ? 'COMPLETED' : 'ARRIVED');
+      assert.equal((await db.order.findUniqueOrThrow({ where: { id: order.id } })).status, allDelivered ? 'COMPLETED' : 'IN_TRANSIT');
+      if (mode === 'departure-shared' && sharedOrder) {
+        assert.equal((await db.order.findUniqueOrThrow({ where: { id: sharedOrder.id } })).status, 'COMPLETED');
+      }
       const current = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
       const incidents = '/hub/trips/' + trip.id + '/incidents';
       const get = (path, token, expected = 200) => call(path, token, undefined, expected, undefined, 'GET');

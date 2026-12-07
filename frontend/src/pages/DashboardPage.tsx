@@ -1,12 +1,16 @@
 import NetworkDashboardPage from './NetworkDashboardPage';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Col, Empty, Input, Row, Select, Space, Statistic, Table, Tag, Tabs, Typography } from 'antd';
+import { Alert, Button, Card, Col, Collapse, Empty, Input, Row, Select, Space, Statistic, Table, Tag, Tabs, Typography } from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { apiErrorMessage } from '../api/client';
 import { dashboardApi, DashboardItem, incidentLabels, ItemMetric, issueLabels, Metric, metricLabels } from '../api/dashboard';
 import { monitoringApi, MonitoringRow } from '../api/monitoring';
 import { getRealtimeSocket } from '../api/realtime';
+import BranchPerformance from '../components/BranchPerformance';
+import { isCompanyAdmin } from '../utils/navigationAccess';
+import './Dashboard.css';
 
 const time = (v: string | null) => v ? new Date(v).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }) : 'Chưa ghi nhận';
 const labels: Record<string, string> = { DRAFT: 'Nháp', PLANNED: 'Đã lập kế hoạch', DISPATCHED: 'Đã phát hành', IN_PROGRESS: 'Đang thực hiện', COMPLETED: 'Hoàn tất', CANCELLED: 'Đã hủy' };
@@ -43,6 +47,7 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
   const [refresh, setRefresh] = useState(0), [securityEpoch, setSecurityEpoch] = useState(0);
   const [connected, setConnected] = useState(false), [paused, setPaused] = useState(false);
   const [blocked, setBlocked] = useState(false);
+  const [openSections, setOpenSections] = useState<string[]>([]);
   const failures = useRef(0);
   const from = query.get('from') || '', to = query.get('to') || '';
   const validRange = Number.isFinite(Date.parse(from)) && Number.isFinite(Date.parse(to)) && Date.parse(from) < Date.parse(to) && Date.parse(to) - Date.parse(from) <= 366 * 86400000;
@@ -69,6 +74,15 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
   const incidentPage = page('incidentPage');
   const operations = useSnapshot(`${scope}:${from}:${to}:${incidentFilter}:${incidentPage}`, refresh,
     () => dashboardApi.operations({ from, to, branchId, incidents: incidentFilter, page: incidentPage }), !blocked && validRange && can('trips.read'));
+  const admin = isCompanyAdmin(user);
+  const companyReport = admin && can('orders.read') && can('trips.read');
+  const leadReport = Boolean(can('orders.read') && can('trips.read') && can('trips.approve') &&
+    user?.grants.some(grant => grant.role === 'BRANCH_DISPATCH_LEAD' && grant.scopeType === 'BRANCH' &&
+      (!branchId || branchId === grant.branchId)));
+  const reportView = companyReport || leadReport;
+  const showBranchReport = reportView && !blocked && validRange;
+  const branchPerformance = useSnapshot(`${scope}:${from}:${to}`, refresh,
+    () => dashboardApi.branchPerformance({ from, to, branchId }), showBranchReport);
   const navigate = (changes: Record<string, string | undefined>) => {
     const next = new URLSearchParams(query);
     for (const [key, value] of Object.entries(changes)) { if (value) next.set(key, value); else next.delete(key); }
@@ -111,11 +125,14 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
     return () => { disposed = true; clearTimeout(timer); socket.off('connect', join); socket.off('disconnect', offline); socket.off('trip:updated', changed); socket.off('scope:revoked', revoke); window.removeEventListener('tms:forbidden', revoke); };
   }, [branchId, scopeVersion, user?.id, canReadTrips]);
   const choose = (metric: Metric) => {
-    if (metric.endsWith('Trips')) {
+    const isTripMetric = metric.endsWith('Trips');
+    const target = isTripMetric ? 'trips' : 'resources';
+    if (reportView) setOpenSections(sections => sections.includes(target) ? sections : [...sections, target]);
+    if (isTripMetric) {
       navigate({ tripMode: metric === 'departedTrips' ? 'departed' : metric === 'completedTrips' ? 'completed' : 'current',
         status: ({ plannedTrips: 'PLANNED', dispatchedTrips: 'DISPATCHED', activeTrips: 'IN_PROGRESS' } as Record<string, string>)[metric], tripPage: undefined });
-      document.getElementById('dashboard-trips')?.scrollIntoView({ block: 'start' });
     } else navigate({ metric, itemPage: undefined });
+    requestAnimationFrame(() => document.getElementById(isTripMetric ? 'dashboard-trips' : 'dashboard-resources')?.scrollIntoView({ block: 'start' }));
   };
   const openItem = (r: DashboardItem) => onNavigate(r.kind === 'order' ? 'orders?order=' + r.id : 'fleet?kind=' + (r.kind === 'vehicle' ? 'vehicles' : 'drivers') + '&resource=' + r.id);
   const error = (text?: string, stale = false) => text && <Alert type="error" showIcon message={`${stale ? 'Dữ liệu cũ — ' : ''}${text}`} action={<Button onClick={reload}>Thử lại</Button>} />;
@@ -125,20 +142,9 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
     { title: 'Căn cứ', dataIndex: 'evidence' },
     { title: 'Thời điểm căn cứ', dataIndex: 'evidenceAt', render: time },
   ];
-  return <main id="main-content" style={{ padding: 20, minWidth: 0 }}>
-    <Typography.Title level={2}>Dashboard vận hành vận tải</Typography.Title>
-    <Space wrap style={{ marginBottom: 16 }}>
-      {(user?.companyScope || (user?.branches.length ?? 0) > 1) && <Select aria-label="Chi nhánh Dashboard" value={branchId || 'ALL'} style={{ width: 250, maxWidth: '100%' }} onChange={v => setBranchId(v === 'ALL' ? undefined : v)} options={[{ value: 'ALL', label: 'Tất cả chi nhánh được cấp' }, ...(user?.branches || []).map(b => ({ value: b.id, label: b.name }))]} />}
-      <label>Từ (gồm)<Input aria-label="Từ ngày giờ" type="datetime-local" value={localTime(from)} onChange={e => { if (e.target.value) navigate({ from: new Date(e.target.value + '+07:00').toISOString(), tripPage: undefined }); }} /></label>
-      <label>Đến (không gồm)<Input aria-label="Đến ngày giờ" type="datetime-local" value={localTime(to)} onChange={e => { if (e.target.value) navigate({ to: new Date(e.target.value + '+07:00').toISOString(), tripPage: undefined }); }} /></label>
-      <Button onClick={reload} loading={summary.busy || trips.busy}>Làm mới</Button>
-    </Space>
-    <Typography.Paragraph>Giờ vận hành: Asia/Ho_Chi_Minh (UTC+7). Kỳ lọc tối đa 366 ngày. Các chỉ số hiện tại không lọc ngày tạo.</Typography.Paragraph>
-    {!validRange && <Alert type="error" message="Khoảng ngày giờ không hợp lệ: cần từ < đến, tối đa 366 ngày." />}
-    {blocked && <Alert type="error" message="Quyền truy cập đã thay đổi. Dữ liệu đã được xóa; đang xác minh lại phạm vi." />}
+  const summaryPanel = <>
     <Alert type="info" message={connected ? 'Đã kết nối thông báo chuyến; API là nguồn dữ liệu. Hồ sơ/đơn được tải lại định kỳ.' : 'Snapshot từ server; tự tải lại mỗi 30–60 giây khi trang hiển thị.'} description="Chưa tích hợp nguồn mobile, GPS và tổng kết kết thúc chuyến hiện hành. Số liệu actual chỉ phản ánh mốc đã lưu; Trip hoàn tất không chứng minh mọi kiện đã giao." />
-    {paused && <Alert type="warning" message="Đã dừng tự thử sau 3 lần lỗi. Chọn Làm mới để tiếp tục." />}
-    <Typography.Title level={3}>Tổng quan</Typography.Title>
+    {!reportView && <Typography.Title level={3}>Tổng quan</Typography.Title>}
     {error(summary.error, !!summary.data)}
     <Typography.Paragraph>{summary.data ? `Cập nhật tổng hợp: ${time(summary.data.fetchedAt)}` : 'Chưa có snapshot tổng hợp'}</Typography.Paragraph>
     <Row gutter={[12, 12]}>
@@ -152,7 +158,8 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
       </Col>)}
     </Row>
     {!!summary.data?.missingCompletionTime && <Alert style={{ marginTop: 12 }} type="warning" message={`${summary.data.missingCompletionTime} chuyến hoàn tất thiếu thời điểm kết thúc thực tế trong toàn phạm vi hiện tại; chưa xác định thuộc kỳ nào, không tính vào số hoàn tất trong kỳ.`} />}
-    {canReadTrips && validRange && !blocked && <Card style={{ marginTop: 20 }} title="Sự cố liên kho và tổng kết vận hành">
+  </>;
+  const incidentsPanel = canReadTrips && validRange && !blocked && <Card bordered={!reportView} className="dashboard-detail-card" title={reportView ? undefined : 'Sự cố liên kho và tổng kết vận hành'}>
       {error(operations.error, !!operations.data)}
       <Space wrap style={{ marginBottom: 12 }}>
         <Button type={incidentFilter === 'open' ? 'primary' : 'default'} onClick={() => navigate({ incidentFilter: 'open', incidentPage: undefined })}>Đang mở ({operations.data?.openCount ?? '—'})</Button>
@@ -176,27 +183,27 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
           <li>Điểm lấy/giao đến đúng mốc kế hoạch {operations.data.observedStops
             ? `${operations.data.observedStops - operations.data.lateStops}/${operations.data.observedStops} có giờ đến thực tế` : '· Chưa có mốc đến đủ dữ liệu'}</li>
           <li>Km rỗng thực tế · Chưa có dữ liệu quãng đường theo chặng và trạng thái tải</li>
-          {operations.data.actualCosts && <li>Chi phí thực tế đã duyệt {operations.data.actualCosts.length
+          {!branchPerformance.data && operations.data.actualCosts && <li>Chi phí thực tế đã duyệt {operations.data.actualCosts.length
             ? operations.data.actualCosts.map(row => `${row.amount ?? '—'} ${row.currency} (${row.entries} bản ghi)`).join(' · ') : '· Chưa có bản ghi'}</li>}
         </ul>
       </>}
-    </Card>}
-    <Card style={{ marginTop: 20 }} title="Đối chiếu đơn / tài nguyên">
+    </Card>;
+  const resourcesPanel = <Card id="dashboard-resources" bordered={!reportView} className="dashboard-detail-card" title={reportView ? undefined : 'Đối chiếu đơn / tài nguyên'}>
       <Select aria-label="Danh sách đối chiếu" value={itemMetric} style={{ width: '100%', maxWidth: 420, marginBottom: 12 }} onChange={metric => navigate({ metric, itemPage: undefined })} options={(['candidateOrders', 'availableVehicles', 'availableDrivers'] as const).map(value => ({ value, label: metricLabels[value] }))} />
       {error(details.error, !!details.data)}
       {!can(permission(itemMetric)) ? <Empty description="Không có quyền xem danh sách này" /> : <>
         <Typography.Paragraph>Snapshot: {details.data ? time(details.data.fetchedAt) : 'Chưa có'} · Tổng: {details.data?.total ?? '—'}</Typography.Paragraph>
         <Table rowKey="id" loading={details.busy} dataSource={details.data?.items} columns={itemColumns} scroll={{ x: 800 }} locale={{ emptyText: details.error ? 'Không tải được dữ liệu' : 'Không có đối tượng trong phạm vi' }} pagination={{ current: page('itemPage'), total: details.data?.total || 0, pageSize: 20, showSizeChanger: false, onChange: p => navigate({ itemPage: String(p) }) }} />
       </>}
-    </Card>
-    <Card style={{ marginTop: 20 }} title="Vấn đề cần xem xét — hiện tại">
+    </Card>;
+  const issuesPanel = <Card bordered={!reportView} className="dashboard-detail-card" title={reportView ? undefined : 'Vấn đề cần xem xét — hiện tại'}>
       <Space wrap>{(Object.keys(issueLabels) as Array<keyof typeof issueLabels>).map(value => <Button key={value} style={{ whiteSpace: 'normal', height: 'auto' }} type={issue === value ? 'primary' : 'default'} disabled={!can(permission(value))} onClick={() => navigate({ issue: value, issuePage: undefined })}>{issueLabels[value]}: {summary.data?.issues[value] ?? '—'}</Button>)}</Space>
       <Typography.Paragraph style={{ marginTop: 12 }}>Căn cứ hồ sơ/lịch đã lưu; không suy nguy cơ thành vi phạm thực tế. Chưa có nguồn kết luận xung đột chuyến, giao thất bại chưa xử lý hoặc GPS cũ.</Typography.Paragraph>
       {error(issues.error, !!issues.data)}
       <Typography.Paragraph>Snapshot: {issues.data ? time(issues.data.fetchedAt) : 'Chưa có'} · Tổng: {issues.data?.total ?? '—'}</Typography.Paragraph>
       {can(permission(issue)) ? <Table rowKey="id" loading={issues.busy} dataSource={issues.data?.items} columns={itemColumns} scroll={{ x: 800 }} locale={{ emptyText: issues.error ? 'Không tải được dữ liệu' : 'Không có vấn đề thuộc nhóm này' }} pagination={{ current: page('issuePage'), total: issues.data?.total || 0, pageSize: 20, showSizeChanger: false, onChange: p => navigate({ issuePage: String(p) }) }} /> : <Empty description="Không có quyền xem nhóm này" />}
-    </Card>
-    <Card id="dashboard-trips" style={{ marginTop: 20 }} title="Chuyến vận hành">
+    </Card>;
+  const tripsPanel = <Card id="dashboard-trips" bordered={!reportView} className="dashboard-detail-card" title={reportView ? undefined : 'Chuyến vận hành'}>
       <Space wrap style={{ marginBottom: 12 }}>
         <Select aria-label="Mốc lọc chuyến" value={tripMode} style={{ width: 275, maxWidth: '100%' }} onChange={v => navigate({ tripMode: v, tripPage: undefined, status: undefined })} options={[{ value: 'current', label: 'Trạng thái hiện tại — không lọc kỳ' }, { value: 'planned', label: 'Khởi hành kế hoạch trong kỳ' }, { value: 'departed', label: 'Khởi hành thực tế trong kỳ' }, { value: 'completed', label: 'COMPLETED + kết thúc thực tế trong kỳ' }]} />
         <Select aria-label="Trạng thái chuyến Dashboard" allowClear disabled={tripMode === 'completed'} placeholder="Mọi trạng thái" value={tripMode === 'completed' ? 'COMPLETED' : tripStatus} style={{ width: 210 }} options={Object.entries(labels).map(([value, label]) => ({ value, label }))} onChange={v => navigate({ status: v, tripPage: undefined })} />
@@ -212,12 +219,46 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
         { title: 'Tiến độ đã ghi nhận', render: (_, r) => <>{r.stopCount ? `${r.completedStopCount}/${r.stopCount} điểm hoàn tất` : 'Chưa có điểm dừng'}<br />{r.packageCount ? `${r.deliveredCount}/${r.packageCount} kiện có ghi nhận đã giao` : 'Chưa có danh sách kiện'}</> },
         { title: 'Cập nhật chuyến', dataIndex: 'updatedAt', render: time },
       ]} />}
-    </Card>
+    </Card>;
+  return <main id="main-content" className={`tms-page dashboard-page${reportView ? ' dashboard-page--report' : ''}`}>
+    <header className="dashboard-toolbar">
+      <div className="dashboard-toolbar-title">
+        <Typography.Title level={2}>{reportView ? 'Dashboard vận hành' : 'Dashboard vận hành vận tải'}</Typography.Title>
+        <span>{branchPerformance.data ? `Cập nhật ${time(branchPerformance.data.fetchedAt)}` : 'Múi giờ Việt Nam (UTC+7)'}</span>
+      </div>
+      <div className="dashboard-filter">
+        {!admin && (user?.companyScope || (user?.branches.length ?? 0) > 1) && <Select aria-label="Chi nhánh Dashboard" value={branchId || 'ALL'} style={{ width: 250, maxWidth: '100%' }} onChange={v => setBranchId(v === 'ALL' ? undefined : v)} options={[{ value: 'ALL', label: 'Tất cả chi nhánh được cấp' }, ...(user?.branches || []).map(b => ({ value: b.id, label: b.name }))]} />}
+        <label>Từ ngày giờ<Input aria-label="Từ ngày giờ" type="datetime-local" value={localTime(from)} onChange={e => { if (e.target.value) navigate({ from: new Date(e.target.value + '+07:00').toISOString(), tripPage: undefined }); }} /></label>
+        <label>Đến trước<Input aria-label="Đến ngày giờ" type="datetime-local" value={localTime(to)} onChange={e => { if (e.target.value) navigate({ to: new Date(e.target.value + '+07:00').toISOString(), tripPage: undefined }); }} /></label>
+        <Button icon={<ReloadOutlined />} onClick={reload} loading={summary.busy || trips.busy || branchPerformance.busy}>Làm mới</Button>
+      </div>
+    </header>
+    {!validRange && <Alert type="error" message="Khoảng ngày giờ không hợp lệ: cần từ < đến, tối đa 366 ngày." />}
+    {blocked && <Alert type="error" message="Quyền truy cập đã thay đổi. Dữ liệu đã được xóa; đang xác minh lại phạm vi." />}
+    {paused && <Alert type="warning" message="Đã dừng tự thử sau 3 lần lỗi. Chọn Làm mới để tiếp tục." />}
+    {showBranchReport && <>
+      {error(branchPerformance.error, !!branchPerformance.data)}
+      {branchPerformance.data ? <BranchPerformance report={branchPerformance.data}
+        onOpenBranch={companyReport ? setBranchId : undefined}
+        onBack={companyReport ? () => setBranchId(undefined) : undefined} /> :
+        branchPerformance.busy && <Card loading aria-label="Đang tải thống kê chi nhánh" />}
+    </>}
+    {reportView ? <section className="dashboard-operational-details" aria-label="Chi tiết vận hành">
+      <Typography.Title level={4}>Chi tiết vận hành</Typography.Title>
+      <Collapse activeKey={openSections} onChange={setOpenSections} items={[
+        { key: 'summary', label: 'Chỉ số vận hành', children: summaryPanel },
+        ...(incidentsPanel ? [{ key: 'incidents', label: 'Sự cố liên kho', children: incidentsPanel }] : []),
+        { key: 'trips', label: 'Chuyến vận hành', children: tripsPanel },
+        { key: 'resources', label: 'Đối chiếu đơn và tài nguyên', children: resourcesPanel },
+        { key: 'issues', label: 'Vấn đề cần xem xét', children: issuesPanel },
+      ]} />
+    </section> : <>{summaryPanel}{incidentsPanel}{resourcesPanel}{issuesPanel}{tripsPanel}</>}
   </main>;
 }
 
 export default function DashboardPage(props: { onNavigate: (tab: string) => void }) {
   const { user, branchId, scopeVersion } = useAuth();
+  if (isCompanyAdmin(user)) return <OperationalDashboard {...props} />;
   return <Tabs destroyOnHidden items={[
     { key: 'operations', label: 'Vận hành', children: <OperationalDashboard {...props} /> },
     { key: 'network', label: 'Mạng lưới chi nhánh', children: <NetworkDashboardPage key={`${user?.id}:${branchId}:${scopeVersion}`} {...props} /> },

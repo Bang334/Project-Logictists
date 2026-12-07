@@ -502,7 +502,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     const approve = await screen.findByRole('button', { name: /Áp dụng phương án #1/ });
     expect(approve).toBeEnabled();
     fireEvent.click(approve);
-    expect(tripsApi.applyAutomaticOptimization).toHaveBeenCalledWith(job.id, 1);
+    expect(tripsApi.applyAutomaticOptimization).toHaveBeenCalledExactlyOnceWith(job.id, 1, undefined);
     expect(await screen.findByText('Đã duyệt phương án sau điểm hiện tại')).toBeInTheDocument();
     expect(screen.queryByText('Mở Bàn điều phối để Phát hành')).toBeNull();
   });

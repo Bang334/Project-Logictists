@@ -1,3 +1,5 @@
+> **Cập nhật 07/12/2026 — xác nhận rời kho khi xe chở nhiều đơn (§6.12).** Một lần xác nhận ghi một sự kiện cho mỗi đơn đang trên xe. Tất cả sự kiện giữ cùng mã lệnh để truy vết, và mỗi cặp mã lệnh–đơn chỉ ghi được một lần. Migration bổ sung thay ràng buộc duy nhất và giữ dữ liệu sự kiện đã lưu. Muốn khôi phục ràng buộc cũ sau khi đã phát sinh lệnh nhiều đơn cần xử lý riêng để bảo toàn lịch sử. [Migration](backend/prisma/migrations/20261207110000_order_event_command_per_order/migration.sql).
+
 > **Cập nhật 06/12/2026 — thực hiện phương án sự cố liên kho và tổng kết vận hành (§6.10, §6.12–6.13).** Khi kho từ chối kiện hoặc xe gặp sự cố, Điều phối viên trình phương án giữ kiện tại kho dỡ của kiện theo kế hoạch đã duyệt. Trưởng chi nhánh duyệt hoặc thu hồi phương án. Sau khi xe đến, Nhân viên kho xác nhận trên phiếu kiểm đếm và ghi người bàn giao. TMS lưu vị trí kiện, tình trạng thực nhận, người thao tác và lịch sử quyết định. Kiện giữ tại kho chờ đối soát tiếp, đơn vẫn có thể còn chưa hoàn tất khi chuyến kết thúc. Chuyển tải, thay xe và giữ tại kho ngoài kế hoạch cần phương án xếp dỡ, bàn giao và lập lại phần tuyến còn lại.
 >
 > Giám sát chuyến phân biệt đến trễ có mốc thực tế, dự kiến đến trễ và quá mốc kế hoạch đang chờ xác nhận. ETA dùng mốc rời kho mới nhất cùng thời gian còn lại theo kế hoạch, hết hiệu lực khi quá giờ dự kiến mà chưa có xác nhận tiếp theo. Tổng quan lọc sự cố đang mở hoặc quá hạn theo phạm vi chi nhánh và tổng kết số điểm lấy/giao đến đúng kế hoạch có đủ mốc trong kỳ. Báo cáo chi phí chỉ cộng khoản thực tế đã duyệt theo đơn vị tiền, dành cho Quản trị viên hoặc Trưởng chi nhánh trong phạm vi. Km rỗng thực tế chờ nguồn đo quãng đường và trạng thái tải theo chặng.
@@ -196,6 +198,8 @@ flowchart LR
 | Nhân viên chi phí | Nhập và xác nhận chi phí; không mặc định có quyền đổi route |
 
 Phân công hiện hành có mobile khách hàng do Người 2 phụ trách; thiết kế database v0.2 đã có customer_users. Phạm vi hành động trên mobile khách hàng còn cần chốt, không tự thêm một web portal riêng. Cần chốt ai được xem dữ liệu liên chi nhánh và ai được điều xe/tài xế thuộc chi nhánh khác. Kiểm tra quyền tại API và kênh Socket.IO, không chỉ ẩn nút trên UI.
+
+**Đã chốt menu Admin web.** Tổng quan & giám sát gồm Dashboard công ty, tra cứu đơn và giám sát chuyến. Danh mục & mạng lưới gồm chi nhánh, kho và tuyến, xe và tài xế, khách hàng. Quản trị hệ thống gồm tài khoản, cấu hình và nhật ký. Giao diện Admin dùng màn hình tra cứu cho đơn, chuyến và chi phí, màn cấu hình cho kho và tuyến. Phạm vi thay đổi là điều hướng và nút thao tác trên web. Quyền backend tiếp tục kiểm theo chính sách hiện hành.
 
 ## 6. Đặc tả nghiệp vụ đề xuất
 
@@ -397,6 +401,16 @@ Tracking nền cần quyền và cấu hình ứng dụng; phải thử nghiệm
 **Cập nhật cùng phiên bản backend.** Migration `20261205200000_hub_incident_workflow` tạo bảng và nhập chênh lệch từ phiếu lịch sử. Tạm dừng xác nhận phiếu nhận từ chuyến trong khoảng áp migration và đổi sang backend mới để mỗi phiếu đều được ghi vào hồ sơ. Các hồ sơ nhập từ dữ liệu cũ bắt đầu ở trạng thái **Mới ghi nhận** để điều phối viên đối soát, kể cả khi đã có phiếu bổ sung.
 
 ### 6.13. Chi phí và hiệu quả
+
+**Web admin.** Dùng định mức trong Cấu hình hiện có. Điều phối viên xem dự toán theo phương án hoặc nhập dự toán thủ công có căn cứ. Duyệt chuyến lưu dự toán theo phiên bản kế hoạch, cùng giao dịch duyệt. Chuyến cũ hoặc phiên bản thiếu dữ liệu hiển thị chưa đủ dữ liệu tính. Dự toán từng chuyến dùng các khoản vận hành có trong kết quả đã lưu. Điểm xếp hạng và chi phí giữ hàng của mô hình tiếp tục hiển thị ở màn điều phối tự động.
+
+Mục **Chi tiết chi phí tối ưu** trong thẻ **Dự toán chuyến** hiển thị số tiền và căn cứ của từng khoản trước khi duyệt. Nhiên liệu tách phần nền và phụ trội theo tải. Chi phí tài xế tách lương cố định phân bổ và thù lao chuyến. Chi phí giữ hàng, trễ giao và mất cân bằng tải được trình bày ở nhóm mô hình tối ưu, bên ngoài tổng dự toán vận hành. Khi duyệt, lưu cả chi tiết cùng phiên bản kế hoạch. Bản đã duyệt từ trước hiển thị theo mức chi tiết đã lưu.
+
+Trong Giám sát chuyến, Điều phối viên ghi khoản thực tế bằng VND và mã chứng từ hoặc căn cứ phát sinh. Trưởng chi nhánh xác nhận hoặc trả lại có lý do. Admin tra cứu và số liệu Tổng quan chỉ cộng khoản đã xác nhận. Chênh lệch so với dự toán đã duyệt phản ánh các khoản đã xác nhận đến thời điểm tra cứu. Nhân viên kho tiếp tục dùng phiếu và mốc tại kho để cung cấp bằng chứng bàn giao. Chưa đặt ngưỡng vượt dự toán tự động.
+
+**Dashboard chi nhánh.** Trưởng chi nhánh xem số liệu chi nhánh được cấp. Admin xem tổng công ty và mở cùng màn chi tiết theo từng chi nhánh đang hoạt động, giữ kỳ lọc. Số đơn căn cứ ngày đặt đơn vận tải và chi nhánh quản lý đơn. Đơn trung chuyển được đếm một lần, còn chi phí từng chuyến thuộc chi nhánh quản lý chuyến.
+
+Dự toán tối ưu dùng phiên bản hiện hành đã duyệt theo ngày duyệt trong kỳ. Chi phí thực tế dùng các khoản đã duyệt theo ngày phát sinh trong kỳ. Chênh lệch VND chỉ tính trên chuyến có đủ hai số liệu trong kỳ. Tiền thực thu dùng giao dịch thu hoàn tất theo ngày thanh toán và chỉ cộng phần phân bổ vào hóa đơn còn hiệu lực của chi nhánh. Mỗi loại tiền được tổng hợp riêng. Chưa có bản ghi phù hợp được hiển thị là **Chưa có dữ liệu**.
 
 - Tách dự toán, chi phí thực tế và khoản đã xác nhận.
 - Nhóm chi phí: nhiên liệu, cầu đường, thời gian tài xế, tăng ca, ca đêm, lưu trú, phát sinh, chuyển tải và chạy rỗng.
