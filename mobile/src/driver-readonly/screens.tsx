@@ -1,0 +1,247 @@
+import { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, Text, TextInput, View } from "react-native";
+import type { State } from "../store";
+import type { AssignmentDetail } from "../contracts";
+import { FullScreenLoader } from "../shared/components/FullScreenLoader";
+import { ScreenMessage } from "../shared/components/ScreenMessage";
+import {
+  assignmentCard, assignmentOnDay, assignmentOverview, displayDay,
+  displayTime, driverDay, shiftDriverDay, stopStatusLabel, stopTypeLabel, type AssignmentCard,
+} from "./model";
+import { Action, AssignmentTile, Card, Screen, StatusLabels, styles } from "./ui";
+
+export function LoginScreen({ state, onLogin, onRestore, onLogout }: {
+  state: State;
+  onLogin: (username: string, password: string) => void;
+  onRestore: () => void;
+  onLogout: () => void;
+}) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  if (state.restoring || state.profile) return <FullScreenLoader />;
+  const submit = () => {
+    onLogin(username, password);
+    setPassword("");
+  };
+  return (
+    <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <Screen title="Smart TMS Driver">
+        {state.error && <ScreenMessage message={state.error} />}
+        {state.notice && <Text style={styles.meta}>{state.notice}</Text>}
+        <Card>
+          {state.authenticated ? (
+            <>
+              <Text style={styles.heading}>Phiên chưa được xác minh</Text>
+              <Action label="Kiểm tra lại phiên" onPress={onRestore} disabled={state.busy} primary />
+              <Action label="Đăng xuất" onPress={onLogout} disabled={state.busy} />
+            </>
+          ) : (
+            <>
+              <Text accessibilityRole="header" style={styles.heading}>Đăng nhập</Text>
+              <Text style={styles.body}>Tên đăng nhập</Text>
+              <TextInput
+                accessibilityLabel="Tên đăng nhập" style={styles.input} value={username}
+                autoCapitalize="none" autoCorrect={false} autoComplete="username"
+                onChangeText={setUsername} editable={!state.busy} maxLength={100}
+              />
+              <Text style={styles.body}>Mật khẩu</Text>
+              <TextInput
+                accessibilityLabel="Mật khẩu" style={styles.input} value={password}
+                secureTextEntry autoComplete="current-password" editable={!state.busy}
+                onChangeText={setPassword} maxLength={72} onSubmitEditing={submit}
+              />
+              <Action label={state.busy ? "Đang đăng nhập…" : "Đăng nhập"} onPress={submit} disabled={state.busy} primary />
+            </>
+          )}
+        </Card>
+      </Screen>
+    </KeyboardAvoidingView>
+  );
+}
+
+type AssignmentScreenProps = {
+  state: State;
+  onPage: (page: number) => void;
+  onOpen: (assignmentId: string) => void;
+};
+
+function AssignmentPage({ state, onPage, onOpen, items, empty, calendar = false }: AssignmentScreenProps & {
+  items: AssignmentCard[];
+  empty: string;
+  calendar?: boolean;
+}) {
+  const list = state.list;
+  const page = list?.page ?? 1;
+  return (
+    <>
+      {state.error && <ScreenMessage message={state.error} />}
+      <Action
+        label={state.error ? "Thử tải lại" : "Tải lại danh sách"}
+        onPress={() => onPage(page)} disabled={state.loadingList || state.busy}
+      />
+      {state.loadingList && <ActivityIndicator accessibilityLabel="Đang tải phân công" />}
+      {items.map((item) => (
+        <AssignmentTile key={item.assignmentId} item={item} onOpen={onOpen} showAssignmentTime={calendar} />
+      ))}
+      {list && !state.loadingList && !state.error && items.length === 0 && (
+        <Card><Text style={styles.body}>{empty}</Text></Card>
+      )}
+      {list && (
+        <View style={styles.row}>
+          <Action label="Trang trước" onPress={() => onPage(page - 1)} disabled={page <= 1 || state.loadingList || state.busy} />
+          <Text style={styles.meta}>Trang {page} · {list.total} phân công</Text>
+          <Action
+            label="Trang sau" onPress={() => onPage(page + 1)}
+            disabled={page * list.limit >= list.total || state.loadingList || state.busy}
+          />
+        </View>
+      )}
+    </>
+  );
+}
+
+export function HomeScreen(props: AssignmentScreenProps & {
+  onSchedule: () => void;
+  onAccount: () => void;
+  onLogout: () => void;
+}) {
+  const { state, onOpen } = props;
+  const items = state.list?.data.map(assignmentCard) ?? [];
+  const active = items.filter((item) => item.tripStatus === "IN_PROGRESS" && item.assignmentStatus === "ACCEPTED");
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const clock = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(clock);
+  }, []);
+  const upcoming = items.filter((item) =>
+    item.tripStatus === "DISPATCHED" && item.assignmentStatus !== "REJECTED" &&
+    Date.parse(item.plannedStartTime) >= now,
+  ).sort((left, right) => Date.parse(left.plannedStartTime) - Date.parse(right.plannedStartTime))[0];
+  const featured = active.length === 1 ? active[0] : active.length === 0 ? upcoming : undefined;
+  if (!state.profile) return <FullScreenLoader />;
+  return (
+    <Screen title="Chuyến của tôi" page={state.list?.page} refreshing={state.loadingList} onRefresh={() => props.onPage(state.list?.page ?? 1)}>
+      <Card>
+        <Text style={styles.heading}>{state.profile.fullName}</Text>
+        <Text style={styles.meta}>{state.profile.homeBranch.name}</Text>
+        <View style={styles.row}>
+          <Action label="Lịch phân công" onPress={props.onSchedule} />
+          <Action label="Tài khoản" onPress={props.onAccount} />
+          <Action label="Đăng xuất" onPress={props.onLogout} disabled={state.busy} />
+        </View>
+      </Card>
+      {featured && (
+        <>
+          <Text accessibilityRole="header" style={styles.heading}>
+            {active.length ? "Đang thực hiện trên trang này" : "Sắp tới trên trang này"}
+          </Text>
+          <AssignmentTile item={featured} onOpen={onOpen} />
+        </>
+      )}
+      {active.length > 1 && <Text style={styles.meta}>Trang này có nhiều chuyến đang thực hiện.</Text>}
+      <Text accessibilityRole="header" style={styles.heading}>Danh sách phân công</Text>
+      <AssignmentPage
+        {...props} items={items.filter((item) => item.assignmentId !== featured?.assignmentId)}
+        empty={featured ? "Trang này không có phân công khác." : "Chưa có phân công."}
+      />
+    </Screen>
+  );
+}
+
+export function ScheduleScreen(props: AssignmentScreenProps & { onBack: () => void }) {
+  const [weekStart, setWeekStart] = useState(() => driverDay(new Date()));
+  const [selectedDay, setSelectedDay] = useState(weekStart);
+  const dateStrip = useRef<ScrollView>(null);
+  const items = (props.state.list?.data.map(assignmentCard) ?? [])
+    .filter((item) => assignmentOnDay(item, selectedDay));
+  function moveWeek(days: number) {
+    const next = shiftDriverDay(weekStart, days);
+    setWeekStart(next);
+    setSelectedDay(next);
+    dateStrip.current?.scrollTo({ x: 0, animated: false });
+  }
+  if (!props.state.profile) return <FullScreenLoader />;
+  return (
+    <Screen title="Lịch phân công" refreshing={props.state.loadingList} onRefresh={() => props.onPage(props.state.list?.page ?? 1)}>
+      <Action label="Về danh sách" onPress={props.onBack} />
+      <Card>
+        <Text style={styles.meta}>Giờ Việt Nam (UTC+7) · Lọc trên trang phân công đang tải</Text>
+        <View style={styles.row}>
+          <Action label="7 ngày trước" onPress={() => moveWeek(-7)} />
+          <Action label="7 ngày sau" onPress={() => moveWeek(7)} />
+        </View>
+        <ScrollView ref={dateStrip} horizontal contentContainerStyle={styles.dateStrip} accessibilityLabel="Bộ chọn ngày">
+          {Array.from({ length: 7 }, (_, index) => shiftDriverDay(weekStart, index)).map((day) => (
+            <Action label={displayDay(day)} selected={day === selectedDay} primary={day === selectedDay} key={day} onPress={() => setSelectedDay(day)} />
+          ))}
+        </ScrollView>
+      </Card>
+      <AssignmentPage {...props} items={items} empty="Trang này không có phân công trong ngày đã chọn." calendar />
+    </Screen>
+  );
+}
+
+export function OverviewScreen({ detail, loading, error, onBack, onRetry, onExecution }: {
+  detail: AssignmentDetail | null;
+  loading: boolean;
+  error: string | null;
+  onBack: () => void;
+  onRetry: () => void;
+  onExecution: () => void;
+}) {
+  const trip = detail && assignmentOverview(detail);
+  return (
+    <Screen title="Chi tiết chuyến">
+      <Action label="Về danh sách" onPress={onBack} />
+      {loading && <ActivityIndicator accessibilityLabel="Đang tải chi tiết" />}
+      {error && <ScreenMessage message={error} />}
+      {!trip && !loading && <Action label="Thử tải lại" onPress={onRetry} />}
+      {trip && (
+        <>
+          <Card>
+            <Text accessibilityRole="header" style={styles.heading}>{trip.tripNumber}</Text>
+            <StatusLabels assignmentStatus={trip.assignmentStatus} tripStatus={trip.tripStatus} />
+            <Text style={styles.body}>Xe {trip.vehicle.plateNumber} · {trip.vehicle.model}</Text>
+            <Text style={styles.meta}>{displayTime(trip.plannedStartTime)} → {displayTime(trip.plannedEndTime)}</Text>
+            <Text style={styles.meta}>Kế hoạch v{trip.tripVersion} · Phân công v{trip.assignmentVersion}</Text>
+            <Text style={styles.body}>{trip.stops.length === 0 ? "Chưa có điểm dừng." :
+              trip.unknownStopCount > 0 ? trip.completedStopCount + " điểm đã hoàn thành · Có điểm chưa rõ trạng thái" :
+              trip.completedStopCount + "/" + trip.stops.length + " điểm đã hoàn thành"}</Text>
+            <Action label="Mở màn thực thi" onPress={onExecution} primary />
+          </Card>
+          {trip.stops.map((stop) => (
+            <Card key={stop.stopId}>
+              <Text accessibilityRole="header" style={styles.heading}>{stop.sequence}. {stop.address}</Text>
+              <Text style={styles.meta}>{stopTypeLabel(stop.stopType)} · {stopStatusLabel(stop.status)}</Text>
+              {stop.plannedArrivalTime && <Text style={styles.meta}>Đến dự kiến · {displayTime(stop.plannedArrivalTime)}</Text>}
+              {stop.tasks.length === 0 && <Text style={styles.meta}>Chưa có thao tác.</Text>}
+              {stop.tasks.map((task) => (
+                <View key={task.taskId}>
+                  <Text style={styles.body}>{task.action === "LOAD" ? "Lấy" : "Giao"} · {task.packageCode ?? "Chưa có mã kiện"}</Text>
+                  {task.orderNumber && <Text style={styles.meta}>Đơn {task.orderNumber}</Text>}
+                  <Text style={styles.meta}>Dự kiến {task.plannedQuantity} · Thực tế {task.actualQuantity ?? "Chưa ghi nhận"}</Text>
+                  {task.retainedOnVehicle && <Text style={styles.meta}>Kiện còn trên xe</Text>}
+                </View>
+              ))}
+            </Card>
+          ))}
+        </>
+      )}
+    </Screen>
+  );
+}
+
+export function AccountScreen({ state, onBack, onLogout }: { state: State; onBack: () => void; onLogout: () => void }) {
+  if (!state.profile) return <FullScreenLoader />;
+  return (
+    <Screen title="Tài khoản tài xế">
+      <Action label="Về danh sách" onPress={onBack} />
+      <Card>
+        <Text style={styles.heading}>{state.profile.fullName}</Text>
+        <Text style={styles.body}>{state.profile.homeBranch.name} · {state.profile.homeBranch.code}</Text>
+        {state.profile.phone && <Text style={styles.body}>Điện thoại · {state.profile.phone}</Text>}
+      </Card>
+      <Action label="Đăng xuất" onPress={onLogout} disabled={state.busy} />
+    </Screen>
+  );
+}

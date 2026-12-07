@@ -1,0 +1,134 @@
+import Constants from "expo-constants";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { Component, lazy, Suspense, useCallback, useState, type PropsWithChildren } from "react";
+import { Platform, ScrollView, StyleSheet, Text, TurboModuleRegistry, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { displayTime } from "../../../driver-readonly/model";
+import { Action, Card, styles as ui } from "../../../driver-readonly/ui";
+import { driverTheme } from "../../../shared/theme/driver-theme";
+import { fixtureMode } from "../../fixture-mode";
+import { gpsDeviceStore } from "../gps/native-store";
+import { FixtureError, type Session } from "../repository";
+import { useDriverV2Session } from "../session";
+import { readDriverMap } from "./read-map";
+import { canLoadMapRenderer } from "./renderer-gate";
+
+const NativeMap = lazy(() => import("./native-map"));
+type Projection = Awaited<ReturnType<typeof readDriverMap>>;
+type ReadState = { session: Session; id: string; refresh: number; projection?: Projection; error?: string; telemetryUnavailable?: boolean };
+const routeLabels = { READY: "Tuyến đã công bố", STALE: "Tuyến cần cập nhật",
+  INVALID: "Hình học tuyến không hợp lệ", MISSING: "Chưa có hình học tuyến đã công bố" };
+const gpsLabels = { FRESH: "GPS mới", STALE: "GPS đã cũ", MISSING: "Chưa có GPS",
+  INVALID: "Mẫu GPS không hợp lệ", FUTURE: "Thời điểm đo GPS không hợp lệ", WRONG_SCOPE: "Không có GPS đúng chuyến" };
+const stopLabels = { COMPLETED: "Đã rời điểm", CURRENT: "Điểm hiện tại", REMAINING: "Chưa hoàn tất" };
+
+class RendererBoundary extends Component<PropsWithChildren, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    return this.state.failed
+      ? <Text accessibilityRole="alert" style={ui.body}>Không mở được MapLibre. Xem danh sách điểm dừng bên dưới.</Text>
+      : this.props.children;
+  }
+}
+
+export function DriverMapScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const router = useRouter();
+  const { session, repository, isCurrent } = useDriverV2Session();
+  const [state, setState] = useState<ReadState>();
+  const [refresh, setRefresh] = useState(0);
+  const [selected, setSelected] = useState<{ revision: number; id: string }>();
+  const refreshRoute = () => setRefresh(value => value + 1);
+
+  useFocusEffect(useCallback(() => {
+    if (!session || typeof id !== "string") return;
+    let active = true;
+    let busy = false;
+    async function read(owner: Session, assignmentId: string) {
+      if (busy || !active) return;
+      busy = true;
+      let telemetryUnavailable = false;
+      try {
+        const projection = await readDriverMap(repository, owner, assignmentId, isCurrent, async scope => {
+          if (Platform.OS !== "android") return [];
+          try { return await (await gpsDeviceStore()).list(scope); }
+          catch { telemetryUnavailable = true; return []; }
+        });
+        if (active && isCurrent(owner)) setState({ session: owner, id: assignmentId, refresh, projection, telemetryUnavailable });
+      } catch (error) {
+        if (active && isCurrent(owner)) setState({ session: owner, id: assignmentId, refresh,
+          error: error instanceof FixtureError ? "Không có quyền xem bản đồ chuyến này." : "Không đọc được bản đồ chuyến." });
+      } finally { busy = false; }
+    }
+    void read(session, id);
+    const timer = setInterval(() => void read(session, id), 3000);
+    return () => { active = false; clearInterval(timer); };
+  }, [id, isCurrent, refresh, repository, session]));
+
+  const visible = session && isCurrent(session) && session === state?.session && state?.id === id && state.refresh === refresh ? state : undefined;
+  const projection = visible?.projection;
+  const nativeAvailable = Boolean(projection) && canLoadMapRenderer({
+    driverFixture: fixtureMode() === "DRIVER_V2", android: Platform.OS === "android",
+    storeClient: Constants.executionEnvironment === "storeClient", applicationId: Constants.expoConfig?.android?.package,
+    hasNativeMap: () => Boolean(TurboModuleRegistry.get("MLRNMapViewModule")),
+  });
+  const selectedStop = selected?.revision === projection?.revision
+    ? projection?.stops.find(stop => stop.id === selected?.id) : undefined;
+  const current = selectedStop ?? projection?.stops.find(stop => stop.status === "CURRENT");
+  const selectStop = (stopId: string) => {
+    if (projection?.stops.some(stop => stop.id === stopId)) setSelected({ revision: projection.revision, id: stopId });
+  };
+  const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
+
+  return <SafeAreaView style={styles.screen}>
+    <View style={styles.header}>
+      <Text accessibilityRole="header" style={ui.title}>Bản đồ chuyến</Text>
+      <Action label="Quay lại" onPress={back} />
+    </View>
+    {!projection ? <View style={styles.feedback}>
+      <Text accessibilityLiveRegion="polite" style={ui.body}>{visible?.error ??
+        (typeof id === "string" && session ? "Đang đọc bản đồ chuyến…" : "Không tìm thấy chuyến.")}</Text>
+      {visible?.error && <Action label="Thử lại" onPress={refreshRoute} />}
+    </View> : <>
+      <View style={styles.summary}>
+        <Text style={ui.heading}>{projection.tripNumber}</Text>
+        <Text style={ui.meta}>{routeLabels[projection.route.state]}{projection.route.state === "READY"
+          ? " · Phiên bản " + projection.route.revision : ""}</Text>
+        <Text style={ui.meta}>{visible.telemetryUnavailable ? "Không đọc được GPS đã lưu" : gpsLabels[projection.gps.state]}
+          {projection.gps.measuredAt !== undefined ? " · " + displayTime(new Date(projection.gps.measuredAt).toISOString()) +
+            " · " + (projection.gps.delivery === "PENDING" ? "Đã lưu · Chờ gửi" : "Đã ACK") : ""}</Text>
+      </View>
+      <View style={styles.viewport}>
+        {nativeAvailable ? <RendererBoundary key={projection.tripId + ":" + projection.revision}>
+          <Suspense fallback={<Text style={ui.meta}>Đang mở MapLibre…</Text>}>
+            <NativeMap projection={projection} selectedId={current?.id} selectStop={selectStop} />
+          </Suspense>
+        </RendererBoundary> : <Text style={ui.body}>MapLibre không khả dụng trên bản này. Xem điểm dừng bên dưới.</Text>}
+      </View>
+      <ScrollView style={styles.stops} contentContainerStyle={styles.stopContent}>
+        <Action label="Cập nhật tuyến" onPress={refreshRoute} />
+        <Card>
+          <Text style={ui.heading}>{current ? current.sequence + ". " + current.address : "Điểm dừng"}</Text>
+          {current?.plannedArrivalTime && <Text style={ui.meta}>Dự kiến theo kế hoạch · {displayTime(current.plannedArrivalTime)}</Text>}
+          {current?.actualArrivalAt !== undefined && <Text style={ui.meta}>Đã đến · {displayTime(new Date(current.actualArrivalAt).toISOString())}</Text>}
+          <Text style={ui.meta}>Chưa có ETA dự báo.</Text>
+        </Card>
+        {projection.stops.map(stop => <Action key={stop.id} selected={stop.id === current?.id}
+          label={stop.sequence + ". " + stop.address + " · " + stopLabels[stop.status] +
+            (stop.position ? "" : " · Chưa có tọa độ")} onPress={() => selectStop(stop.id)} />)}
+      </ScrollView>
+    </>}
+  </SafeAreaView>;
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: driverTheme.colors.background },
+  header: { paddingHorizontal: 12, flexDirection: "row", flexWrap: "wrap", alignItems: "center",
+    justifyContent: "space-between", gap: 4 },
+  summary: { paddingHorizontal: 12, paddingBottom: 6 },
+  viewport: { flex: 3, minHeight: 258, paddingHorizontal: 12 },
+  stops: { flex: 2 },
+  stopContent: { padding: 12, gap: 8 },
+  feedback: { padding: 16, gap: 8 },
+});
