@@ -14,10 +14,12 @@ export function HubLiveRoot({transport}: {transport: HubTransport}) {
   const running = useRef(false);
   const [error, setError] = useState<string>();
   const epoch = useRef(0);
+  const active = useRef<HubSession | undefined>(undefined);
 
   const onError = useCallback((reason: unknown) => {
     if (reason instanceof HubHttpError && reason.status === 401) {
       epoch.current++;
+      active.current = undefined;
       setCurrent(undefined);
       setError(liveError(reason));
     }
@@ -38,6 +40,7 @@ export function HubLiveRoot({transport}: {transport: HubTransport}) {
     setError(undefined);
     try {
       if (kind === "logout" && current) {
+        active.current = undefined;
         setCurrent(undefined);
         await transport.logout(current.session);
         return;
@@ -45,9 +48,20 @@ export function HubLiveRoot({transport}: {transport: HubTransport}) {
       const next = kind === "refresh" && current ? await transport.refresh(current.session) : await transport.login(user.trim(), password);
       if (next.user.role !== "DRIVER" && next.user.role !== "CUSTOMER") throw new HubHttpError(403, "NO_SCOPE");
       const profile = await transport.profile(next);
-      if (request === epoch.current) setCurrent({ session: next, name: profile.name });
+      if (request === epoch.current) {
+        const session = { ...next, user: { ...next.user, customers: profile.customers } };
+        active.current = session;
+        setCurrent({ session, name: profile.name });
+      }
     } catch (reason) {
-      if (request === epoch.current) { onError(reason); setError(liveError(reason)); }
+      if (request === epoch.current) {
+        if (reason instanceof Error && ["INVALID_CUSTOMER_BINDING", "WRONG_OWNER"].includes(reason.message)) {
+          active.current = undefined;
+          setCurrent(undefined);
+        }
+        onError(reason);
+        setError(liveError(reason));
+      }
     } finally {
       running.current = false;
       setPassword("");
@@ -55,6 +69,10 @@ export function HubLiveRoot({transport}: {transport: HubTransport}) {
     }
   }
 
+  const scopedError = useCallback((reason: unknown) => {
+    if (active.current === current?.session) onError(reason);
+  }, [current, onError]);
+  const isCurrent = useCallback((session: HubSession) => active.current === session, []);
   if (!current) return <LivePage title="Đăng nhập Hub">
     <ShopCard>
       <LiveField label="Tài khoản" value={user} onChange={setUser} />
@@ -68,7 +86,7 @@ export function HubLiveRoot({transport}: {transport: HubTransport}) {
     {error && <Text accessibilityRole="alert">{error}</Text>}
     <ShopButton label="Xác thực lại phiên" disabled={busy} onPress={() => void act("refresh")} />
     <ShopButton label="Đăng xuất" disabled={busy} onPress={() => void act("logout")} /></ShopCard>;
-  const props = { transport, session: current.session, onError, account };
+  const props = { transport, session: current.session, onError: scopedError, isCurrent, account };
   return current.session.user.role === "DRIVER"
     ? <LiveDriver key={current.session.user.id} {...props} />
     : <LiveShop key={current.session.user.id} {...props} />;

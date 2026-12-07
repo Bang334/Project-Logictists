@@ -1,4 +1,4 @@
-import { authResponse, refreshedSession } from "./auth";
+import { authResponse, customerBindings, refreshedSession } from "./auth";
 import { ensure, object, text } from "./checks";
 
 export type HubSession = ReturnType<typeof authResponse>;
@@ -41,13 +41,15 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     return dto;
   }
   return {
+    authority: root,
     async login(username: string, password: string) {
       return authResponse(await send("/auth/login", "POST", undefined, JSON.stringify({ username, password })));
     },
     async profile(session: HubSession) {
       const dto = object(await send("/auth/profile", "GET", session));
       ensure(dto.id === session.user.id && dto.role === session.user.role, "WRONG_OWNER");
-      return { id: session.user.id, role: session.user.role, name: text(dto.fullName) };
+      return { id: session.user.id, role: session.user.role, name: text(dto.fullName),
+        customers: dto.customers === undefined ? [] : customerBindings(dto.customers) };
     },
     async refresh(session: HubSession) {
       const next = refreshedSession(session, await send("/auth/refresh", "POST", session));

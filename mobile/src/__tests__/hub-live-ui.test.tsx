@@ -74,7 +74,8 @@ test("Shop live connects to customer-scoped list, order detail and tracking", as
   const order = { id: "order", customerId: "12345678-1234-1234-1234-123456789abc", orderNumber: "QA-ORDER",
     version: 1, status: "DRAFT", reviewStatus: null, serviceConfirmedAt: null, protectionFeeVnd: 0,
     packageDataStatus: "READY", items: [] };
-  const customer = { ...verified, user: { ...verified.user, role: "CUSTOMER" } };
+  const customer = { ...verified, user: { ...verified.user, role: "CUSTOMER",
+    customers: [{ id: order.customerId, code: "QA-A", name: "Shop A" }] } };
   const requests = jest.fn(async (url: string) => {
     const target = new URL(url);
     if (target.pathname === "/auth/login") return result(customer);
@@ -90,8 +91,7 @@ test("Shop live connects to customer-scoped list, order detail and tracking", as
   });
   const ui = render(<HubLiveRoot transport={createHubTransport("http://127.0.0.1:4005", requests as unknown as typeof fetch)} />);
   login(ui);
-  fireEvent.changeText(await ui.findByLabelText("Mã khách hàng Hub"), order.customerId);
-  fireEvent.press(ui.getByText("Mở đơn của khách hàng"));
+  expect(ui.queryByLabelText("Mã khách hàng Hub")).toBeNull();
   fireEvent.press(await ui.findByText("Mở QA-ORDER"));
   expect(await ui.findByText("Trạng thái đơn DRAFT")).toBeTruthy();
   expect(await ui.findByText("Chưa có hành trình được phân công.")).toBeTruthy();

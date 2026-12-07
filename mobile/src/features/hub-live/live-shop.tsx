@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text } from "react-native";
 import { randomUUID } from "expo-crypto";
 import { blankLine, normalizeManifest, setDraftLine, type DraftLineInput } from "../shop/create-order/draft";
@@ -11,47 +11,68 @@ import type { HubSession, HubTransport } from "./transport";
 
 type Adapter = ReturnType<typeof createShopHubAdapter>;
 type Props = { api: Adapter; session: HubSession; customerId: string; onError(error: unknown): void; onBack(): void };
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type CustomerBinding = NonNullable<HubSession["user"]["customers"]>[number];
+
+export function reconcileCustomer(previous: string | null | undefined, customers: readonly CustomerBinding[]) {
+  if (previous === undefined) return customers.length === 1 ? customers[0].id : null;
+  return customers.some(customer => customer.id === previous) ? previous : null;
+}
 
 export function LiveShop({transport, session, onError, account}: {
   transport: HubTransport; session: HubSession; onError(error: unknown): void; account: ReactNode;
 }) {
   const api = useMemo(() => createShopHubAdapter(transport), [transport]);
-  const [input, setInput] = useState("");
-  const [customerId, setCustomerId] = useState("");
+  const customers = session.user.customers;
+  const [selection, setSelection] = useState<{ customers: typeof customers; id: string | null }>(() =>
+    ({ customers, id: reconcileCustomer(undefined, customers ?? []) }));
+  const drafts = useRef(new Map<string, DraftCache>());
+  useEffect(() => {
+    const authorized = new Set(customers?.map(item => item.id));
+    for (const id of drafts.current.keys()) if (!authorized.has(id)) drafts.current.delete(id);
+  }, [customers]);
+  const customerId = selection.customers === customers ? selection.id : reconcileCustomer(selection.id, customers ?? []);
+  if (selection.customers !== customers) setSelection({ customers, id: customerId });
+  const picker = <ShopCard><Text style={styles.heading}>Hồ sơ khách hàng</Text>
+    {!customers?.length && <Text accessibilityRole="alert">Tài khoản chưa được cấp hồ sơ khách hàng trên Hub.</Text>}
+    {customers?.map(customer => <ShopButton key={customer.id} primary={customer.id === customerId}
+      label={customer.name + " · " + customer.code} onPress={() => setSelection({ customers, id: customer.id })} />)}
+  </ShopCard>;
+  if (!customerId) return <LivePage title="Chọn hồ sơ Shop">{picker}{account}</LivePage>;
+  return <CustomerOrders key={customerId} session={session} customerId={customerId} api={api} onError={onError}
+    account={<>{picker}{account}</>} readDraft={() => drafts.current.get(customerId)}
+    writeDraft={draft => { if (draft) drafts.current.set(customerId, draft); else drafts.current.delete(customerId); }} />;
+}
+
+function CustomerOrders({api, session, customerId, onError, account, readDraft, writeDraft}: Omit<Props, "onBack"> & {
+  account: ReactNode; readDraft(): DraftCache | undefined; writeDraft(draft?: DraftCache): void;
+}) {
   const [selected, select] = useState<string>();
   const [creating, setCreating] = useState(false);
   const [showAccount, toggleAccount] = useState(false);
   const [page, setPage] = useState(1);
-  const query = useLiveQuery(useCallback(() => customerId ? api.list(session, customerId, page) :
-    Promise.resolve({ items: [], total: 0, page: 1, pageSize: 25 }), [api, session, customerId, page]), onError);
+  const query = useLiveQuery(useCallback(() => api.list(session, customerId, page), [api, session, customerId, page]), onError);
   const back = () => { setCreating(false); select(undefined); query.refresh(); };
   const props = { api, session, customerId, onError, onBack: back };
-  if (creating) return <LiveCreate key={customerId} {...props} onCreated={id => { setCreating(false); select(id); }} />;
+  if (creating) return <LiveCreate {...props} readDraft={readDraft} writeDraft={writeDraft}
+    onCreated={id => { writeDraft(); setCreating(false); select(id); }} />;
   if (selected) return <LiveOrder key={selected} id={selected} {...props} />;
   return <LivePage title="Đơn hàng Shop">
     <ShopButton label={showAccount ? "Về đơn hàng" : "Tài khoản"} onPress={() => toggleAccount(!showAccount)} />
     {showAccount ? account : <>
-      <ShopCard><LiveField label="Mã khách hàng Hub" value={input} onChange={setInput} />
-        <Text style={styles.meta}>Dùng mã khách hàng do điều phối cung cấp. Máy chủ kiểm tra quyền của tài khoản.</Text>
-        <ShopButton label="Mở đơn của khách hàng" disabled={!uuid.test(input.trim())}
-          onPress={() => { setCustomerId(input.trim().toLowerCase()); setPage(1); query.refresh(); }} />
-      </ShopCard>
-      {customerId && <>
-        <ShopButton label="Tạo đơn" primary onPress={() => setCreating(true)} />
-        <QueryState query={query}>{data => <>
-          {!data.items.length && <Text>Chưa có đơn hàng trong trang này.</Text>}
-          {data.items.map(order => <ShopCard key={order.id}>
-            <Text style={styles.heading}>{order.orderNumber}</Text><Text>{order.status}</Text>
-            <ShopButton label={"Mở " + order.orderNumber} onPress={() => select(order.id)} />
-          </ShopCard>)}
-          {page > 1 && <ShopButton label="Trang trước" onPress={() => setPage(page - 1)} />}
-          {data.page * data.pageSize < data.total && <ShopButton label="Trang tiếp" onPress={() => setPage(page + 1)} />}
-        </>}</QueryState>
-      </>}
+      <ShopButton label="Tạo đơn" primary onPress={() => setCreating(true)} />
+      <QueryState query={query}>{data => <>
+        {!data.items.length && <Text>Chưa có đơn hàng trong trang này.</Text>}
+        {data.items.map(order => <ShopCard key={order.id}>
+          <Text style={styles.heading}>{order.orderNumber}</Text><Text>{order.status}</Text>
+          <ShopButton label={"Mở " + order.orderNumber} onPress={() => select(order.id)} />
+        </ShopCard>)}
+        {page > 1 && <ShopButton label="Trang trước" onPress={() => setPage(page - 1)} />}
+        {data.page * data.pageSize < data.total && <ShopButton label="Trang tiếp" onPress={() => setPage(page + 1)} />}
+      </>}</QueryState>
     </>}
   </LivePage>;
 }
+
 
 function LiveOrder({api, session, customerId, id, onError, onBack}: Props & {id: string}) {
   const query = useLiveQuery(useCallback(() => api.detail(session, customerId, id), [api, session, customerId, id]), onError);
@@ -93,16 +114,28 @@ function LiveOrder({api, session, customerId, id, onError, onBack}: Props & {id:
   </LivePage>;
 }
 
-function LiveCreate({api, session, customerId, onError, onBack, onCreated}: Props & {onCreated(id: string): void}) {
+type DraftCache = {
+  names: { sender: string; senderPhone: string; recipient: string; recipientPhone: string };
+  route?: { sourceId: string; destinationId: string };
+  times: { pickup: string; delivery: string };
+  packageType: string;
+  lines: readonly DraftLineInput[];
+};
+
+function LiveCreate({api, session, customerId, onError, onBack, onCreated, readDraft, writeDraft}: Props & {
+  onCreated(id: string): void; readDraft(): DraftCache | undefined; writeDraft(draft?: DraftCache): void;
+}) {
+  const [initial] = useState(readDraft);
   const [step, setStep] = useState(0);
-  const sequence = useRef(0);
-  const [names, setNames] = useState({ sender: "", senderPhone: "", recipient: "", recipientPhone: "" });
+  const sequence = useRef(Math.max(0, ...(initial?.lines.map(line => Number(line.id)) ?? [])));
+  const [names, setNames] = useState(initial?.names ?? { sender: "", senderPhone: "", recipient: "", recipientPhone: "" });
   const [page, setPage] = useState(1);
   const [observedAt] = useState(() => new Date().toISOString());
-  const [route, setRoute] = useState<{ sourceId: string; destinationId: string }>();
-  const [times, setTimes] = useState({ pickup: "0", delivery: "0" });
-  const [packageType, setPackageType] = useState("");
-  const [lines, setLines] = useState<readonly DraftLineInput[]>([]);
+  const [route, setRoute] = useState<DraftCache["route"]>(initial?.route);
+  const [times, setTimes] = useState(initial?.times ?? { pickup: "0", delivery: "0" });
+  const [packageType, setPackageType] = useState(initial?.packageType ?? "");
+  const [lines, setLines] = useState<readonly DraftLineInput[]>(initial?.lines ?? []);
+  useEffect(() => { writeDraft({ names, route, times, packageType, lines }); }, [writeDraft, names, route, times, packageType, lines]);
   const manifest = normalizeManifest(lines);
   const catalog = useLiveQuery(useCallback(() => api.catalog(session, page), [api, session, page]), onError);
   const routes = useLiveQuery(useCallback(() => api.routes(session, observedAt, page), [api, session, observedAt, page]), onError);

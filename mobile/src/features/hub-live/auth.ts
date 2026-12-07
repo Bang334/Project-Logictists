@@ -1,10 +1,27 @@
 import { choices, ensure, list, nullable, object, text, time } from "./checks";
 
+export function customerBindings(value: unknown) {
+  ensure(Array.isArray(value), "INVALID_CUSTOMER_BINDING");
+  const ids = new Set<string>();
+  return value.map((raw: unknown) => {
+    ensure(raw !== null && typeof raw === "object" && !Array.isArray(raw), "INVALID_CUSTOMER_BINDING");
+    const { id: rawId, code, name } = raw as Record<string, unknown>;
+    ensure(typeof rawId === "string" && typeof code === "string" && typeof name === "string", "INVALID_CUSTOMER_BINDING");
+    const id = rawId.toLowerCase();
+    ensure(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) && !ids.has(id) &&
+      code.trim().length > 0 && name.trim().length > 0 && code.trim() === code && name.trim() === name,
+    "INVALID_CUSTOMER_BINDING");
+    ids.add(id);
+    return { id, code, name };
+  });
+}
+
 export function authResponse(value: unknown) {
   const dto = object(value), user = object(dto.user);
   return {
     accessToken: text(dto.accessToken), expiresAt: time(dto.expiresAt),
-    user: { id: text(user.id), role: nullable(user.role ?? null, text), grants: list(user.grants, v => {
+    user: { id: text(user.id), role: nullable(user.role ?? null, text),
+      ...(user.customers === undefined ? {} : { customers: customerBindings(user.customers) }), grants: list(user.grants, v => {
       const g = object(v);
       const scope = choices(g.scopeType, ["COMPANY", "BRANCH", "LOCATION"]);
       const branchId = nullable(g.branchId, text), locationId = nullable(g.locationId ?? null, text);
