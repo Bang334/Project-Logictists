@@ -1,0 +1,60 @@
+import { createShopHubAdapter } from "../features/hub-live/shop-adapter";
+import { assignmentWire, confirmAssignment, createDriverHubAdapter, driverLifecycle } from "../features/hub-live/driver-adapter";
+import { createHubTransport, responseAction, type HubSession } from "../features/hub-live/transport";
+
+const command = assignmentWire({ key: "key-for-test-00000", ownerId: "u", driverId: "d", tripId: "t", assignmentId: "a",
+  expectedAssignmentVersion: 1, expectedTripVersion: 3, decision: "ACCEPT" });
+const date = "2026-12-07T10:00:00Z";
+const receipt = { commandId: "c", trip: { id: "t", tripNumber: "trip", status: "DISPATCHED", version: 3, actualStartTime: null,
+  actualEndTime: null, plannedStartTime: date, plannedEndTime: date },
+  assignment: { id: "a", driverId: "d", role: "PRIMARY", status: "ACCEPTED", version: 2, respondedAt: date, offeredAt: date,
+    actualEndTime: null, completionEventId: null } };
+const session = { user: { id: "u", role: "DRIVER", grants: [] }, accessToken: "test-only", expiresAt: "2099-01-01T00:00:00Z" } satisfies HubSession;
+
+test("validates durable assignment receipts and rejects wrong owner or version", () => {
+  expect(confirmAssignment(receipt, command).assignment.version).toBe(2);
+  expect(() => confirmAssignment({ ...receipt, assignment: { ...receipt.assignment, driverId: "other" } }, command)).toThrow("WRONG_DRIVER_SCOPE");
+  expect(() => confirmAssignment({ ...receipt, trip: { ...receipt.trip, version: 4 } }, command)).toThrow("BAD_ASSIGNMENT_RECEIPT");
+});
+
+test("HTTP 201 with missing receipt is unconfirmed and leaves the immutable wire unchanged", async () => {
+  const fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+  const client = createDriverHubAdapter(createHubTransport("http://127.0.0.1:4005", fetch));
+  await expect(client.respond(session, command)).rejects.toThrow();
+  expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:4005" + command.path, expect.objectContaining({ body: command.body,
+    headers: expect.objectContaining({ "Idempotency-Key": command.key }) }));
+  expect(Object.isFrozen(command)).toBe(true);
+  expect(responseAction(409, "VERSION_CONFLICT")).toBe("REFRESH_KEEP_ORIGINAL");
+});
+
+test("isolates owner and surfaces server auth failure without fallback", async () => {
+  const fetch = jest.fn().mockResolvedValue({ ok: false, status: 403, json: async () => ({ code: "NO_SCOPE" }) });
+  const client = createDriverHubAdapter(createHubTransport("http://127.0.0.1:4005", fetch));
+  await expect(client.respond({ ...session, user: { ...session.user, id: "b" } }, command)).rejects.toThrow("WRONG_OWNER");
+  expect(fetch).not.toHaveBeenCalled();
+  await expect(client.list(session)).rejects.toMatchObject({ status: 403, code: "NO_SCOPE" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test("keeps Explicit Start, Warehouse Depart and durable completion distinct", () => {
+  const state = { assignment: "ACCEPTED", tripStatus: "DISPATCHED", authorizedTracking: false,
+    warehouseAcceptancePending: false, finishPending: false, authoritativeCompletion: false };
+  expect(driverLifecycle(state)).toBe("ACCEPTED_NOT_STARTED");
+  expect(driverLifecycle({ ...state, authorizedTracking: true })).toBe("AWAITING_WAREHOUSE_DEPART");
+  expect(driverLifecycle({ ...state, tripStatus: "IN_PROGRESS", warehouseAcceptancePending: true })).toBe("AWAITING_WAREHOUSE_ACCEPTANCE");
+  expect(driverLifecycle({ ...state, tripStatus: "COMPLETED", finishPending: true })).toBe("FINISH_PENDING");
+  expect(driverLifecycle({ ...state, tripStatus: "COMPLETED", authoritativeCompletion: true })).toBe("COMPLETE_CONFIRMED");
+});
+
+
+test("Shop selects a customer page and rejects a mismatched backend owner", async () => {
+  const row = { id: "order-1", orderNumber: "QA-1", customerId: "cust-a", version: 1,
+    status: "DRAFT", reviewStatus: null, serviceConfirmedAt: null, protectionFeeVnd: 0, packageDataStatus: "READY", items: [] };
+  const fetch = jest.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ items: [row], total: 1, page: 2, pageSize: 10 }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ ...row, customerId: "cust-b" }) });
+  const client = createShopHubAdapter(createHubTransport("http://127.0.0.1:4005", fetch));
+  const shopSession = { ...session, user: { ...session.user, role: "CUSTOMER" } };
+  await expect(client.list(shopSession, "cust-a", 2, 10)).resolves.toMatchObject({ items: [{ id: "order-1" }] });
+  expect(fetch.mock.calls[0][0]).toContain("/hub/orders?page=2&pageSize=10&customerId=cust-a");
+  await expect(client.detail(shopSession, "cust-a", "order-1")).rejects.toThrow("WRONG_OWNER");
+});
