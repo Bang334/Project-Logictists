@@ -4,8 +4,8 @@ import { driverTheme } from "../../shared/theme/driver-theme";
 
 const { colors, spacing, radius, type } = driverTheme;
 
-export function ShopPage({ title, children, testID, onRefresh, refreshing = false }: PropsWithChildren<{
-  title: string; testID?: string; onRefresh?: () => void; refreshing?: boolean;
+export function ShopPage({ title, children, testID, onRefresh, refreshing = false, authority = "FIXTURE QA" }: PropsWithChildren<{
+  title: string; testID?: string; onRefresh?: () => void; refreshing?: boolean; authority?: "FIXTURE QA" | "HUB LIVE";
 }>) {
   return <ScrollView style={styles.screen} contentContainerStyle={styles.content}
     keyboardShouldPersistTaps="handled" testID={testID}
@@ -13,7 +13,7 @@ export function ShopPage({ title, children, testID, onRefresh, refreshing = fals
     <View style={styles.header}>
       <Text style={styles.brand}>SMART TMS SHOP</Text>
       <Text accessibilityRole="header" style={styles.title}>{title}</Text>
-      <Text style={styles.badge}>FIXTURE QA</Text>
+      <Text style={styles.badge}>{authority}</Text>
     </View>
     {children}
   </ScrollView>;

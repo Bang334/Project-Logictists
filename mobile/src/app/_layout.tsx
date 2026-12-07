@@ -31,6 +31,7 @@ function SessionNavigator({ store }: { store: DriverStore }) {
         <Stack.Protected guard={false}>
           <Stack.Screen name="shop" />
           <Stack.Screen name="driver-v2" />
+          <Stack.Screen name="hub-live" />
         </Stack.Protected>
       </Stack>
     </DriverContext.Provider>
@@ -69,6 +70,7 @@ export default function RootLayout() {
     <SafeAreaView edges={["top", "left", "right"]} style={{ flex: 1, backgroundColor: "#F8FAFC" }}>
       <Stack screenOptions={{ headerShown: false, animation: "none" }}>
         <Stack.Screen name="index" />
+        <Stack.Protected guard={mode === "HUB_LIVE"}><Stack.Screen name="hub-live" /></Stack.Protected>
         <Stack.Protected guard={mode === "SHOP"}><Stack.Screen name="shop" /></Stack.Protected>
         <Stack.Protected guard={mode === "DRIVER_V2"}><Stack.Screen name="driver-v2" /></Stack.Protected>
         <Stack.Protected guard={false}>
