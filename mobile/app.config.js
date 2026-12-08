@@ -1,4 +1,7 @@
+const withQaAndroidRelease = require("./with-qa-android-release");
+
 module.exports = ({ config }) => {
+  if (process.env.SMART_TMS_ANDROID_QA_ROLE !== undefined) return withQaAndroidRelease(config);
   if (process.env.SMART_TMS_DV5B_NATIVE_BUILD !== "1") return config;
   return {
     ...config,

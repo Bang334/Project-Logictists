@@ -6,6 +6,7 @@ import * as TaskManager from "expo-task-manager";
 import { PermissionsAndroid, Platform } from "react-native";
 import { BackgroundCapture } from "./background-capture";
 import { productBackgroundEnabled } from "./background-mode";
+import { androidQaReleaseMode } from "../../fixture-mode";
 import { locationPermission, supportsSyntheticAndroid, toCoordinates } from "./expo-foreground";
 import type { Eligibility, Scope } from "./lifecycle";
 import { gpsDeviceStore } from "./native-store";
@@ -30,7 +31,8 @@ async function cleanupOrphanedTracking() {
 async function available() {
   return (supportsSyntheticAndroid() || (productBackgroundEnabled() && Platform.OS === "android")) &&
     Constants.executionEnvironment !== "storeClient" &&
-    Constants.expoConfig?.android?.package === "com.smarttms.driver.dv5qa" && await TaskManager.isAvailableAsync();
+    (Constants.expoConfig?.android?.package === "com.smarttms.driver.dv5qa" || androidQaReleaseMode() === "DRIVER_LIVE") &&
+    await TaskManager.isAvailableAsync();
 }
 
 async function initializeForeground() {

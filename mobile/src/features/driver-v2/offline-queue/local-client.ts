@@ -106,6 +106,7 @@ export function createLocalQueueClient(session: Session, username: string, activ
   return {
     transport, sessionAdapter,
     async signIn() {
+      if (!__DEV__) throw new FixtureError("FORBIDDEN");
       const data = z.object({ token: z.string(), driverId: z.string() })
         .parse(await request("/session", { username, password: "fixture" }));
       if (data.driverId !== session.driverId) throw new FixtureError("FORBIDDEN");

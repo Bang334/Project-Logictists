@@ -83,6 +83,7 @@ export function createShopFixtureRepository({
 
   return {
     async signIn(username: string, password: string): Promise<ShopFixtureSession> {
+      if (!__DEV__) throw new ShopFixtureError("NO_SHOP_ACCESS");
       await wait();
       const name = username.trim();
       if (!["shop.qa", "shop.b", "shop.empty", "shop.error", "shop.expired", "shop.denied", "shop.uncertain", "shop.list-error", "shop.detail-error",

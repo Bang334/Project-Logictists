@@ -118,16 +118,20 @@ test("logout while telemetry is being read discards the result", async () => {
 });
 
 
-test("native renderer probes only the approved Android development app in Driver V2 mode", () => {
+test("native renderer probes only the approved Android development and verified Driver QA release apps", () => {
   const hasNativeMap = jest.fn(() => true);
   const qa = { driverFixture: true, android: true, storeClient: false,
     applicationId: "com.smarttms.driver.dv5qa", hasNativeMap };
   for (const context of [{ driverFixture: false }, { android: false }, { storeClient: true },
-    { applicationId: "com.smarttms.app" }]) {
+    { applicationId: "com.smarttms.app" }, { applicationId: "com.smarttms.driver.releaseqa" },
+    { driverQaRelease: true, applicationId: "com.smarttms.shop.releaseqa" }]) {
     expect(canLoadMapRenderer({ ...qa, ...context })).toBe(false);
   }
   expect(hasNativeMap).not.toHaveBeenCalled();
   expect(canLoadMapRenderer(qa)).toBe(true);
+  const release = { ...qa, driverFixture: false, driverQaRelease: true, applicationId: "com.smarttms.driver.releaseqa" };
+  expect(canLoadMapRenderer(release)).toBe(true);
   hasNativeMap.mockReturnValue(false);
   expect(canLoadMapRenderer(qa)).toBe(false);
+  expect(canLoadMapRenderer(release)).toBe(false);
 });

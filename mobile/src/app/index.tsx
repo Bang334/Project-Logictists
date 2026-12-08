@@ -10,7 +10,9 @@ export default function LoginRoute() {
   if (mode === "HUB_LIVE") return <Redirect href="/hub-live" />;
   if (mode === "SHOP" || mode === "SHOP_LIVE") return <Redirect href="/shop/login" />;
   if (mode === "DRIVER_V2" || mode === "DRIVER_LIVE") return <Redirect href="/driver-v2" />;
-  if (mode === "CONFLICT") return <Text accessibilityRole="alert">{process.env.EXPO_PUBLIC_HUB_LIVE === "1"
+  if (mode === "CONFLICT") return <Text accessibilityRole="alert">{process.env.EXPO_PUBLIC_ANDROID_QA_ROLE !== undefined
+    ? "Cấu hình bản Android QA không hợp lệ."
+    : process.env.EXPO_PUBLIC_HUB_LIVE === "1"
     ? "Chỉ bật một chế độ Hub live, Shop fixture hoặc Driver fixture."
     : "Tắt một trong hai cờ fixture Shop và Driver V2."}</Text>;
   return <DriverLoginRoute />;

@@ -346,6 +346,7 @@ export function createDriverV2Repository({
       return plan;
     },
     signIn(username: string): Session {
+      if (!__DEV__) throw new FixtureError("FORBIDDEN");
       const accounts: Record<string, string> = {
         "dv1.qa": "driver-a", "dv1.uncertain": "driver-a", "dv1.offline": "driver-a",
         "dv1.expired": "driver-a", "dv1.other": "driver-b", "dv3.uncertain": "driver-a",

@@ -41,6 +41,7 @@ function useLocalSession() {
   }, [session, logout]);
 
   async function login(username: string, password: string) {
+    if (!__DEV__) return;
     if (active.current || connecting.current) return;
     connecting.current = true;
     try {

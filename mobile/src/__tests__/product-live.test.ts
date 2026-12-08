@@ -1,4 +1,4 @@
-import { selectFixtureMode } from "../features/fixture-mode";
+import { selectAndroidQaRelease, selectFixtureMode } from "../features/fixture-mode";
 import { projectPublishedPlan } from "../features/driver-v2/loading-plan/product-plan";
 import type { createDriverHubAdapter } from "../features/hub-live/driver-adapter";
 import { createShopProductRepository } from "../features/shop/product-repository";
@@ -11,6 +11,20 @@ it("keeps product, fixture and diagnostic modes mutually exclusive", () => {
   expect(selectFixtureMode(true, undefined, undefined, undefined, undefined, "1")).toBe("DRIVER_LIVE");
   expect(selectFixtureMode(true, undefined, "1", undefined, "1")).toBe("CONFLICT");
   expect(selectFixtureMode(true, undefined, undefined, undefined, "1", "1")).toBe("CONFLICT");
+});
+
+it("binds the Android QA release to its embedded role, package and loopback API", () => {
+  const origin = "http://127.0.0.1:4000";
+  expect(selectAndroidQaRelease(false, "shop", "shop", "com.smarttms.shop.releaseqa", origin, origin)).toBe("SHOP_LIVE");
+  expect(selectAndroidQaRelease(false, "driver", "driver", "com.smarttms.driver.releaseqa", origin, origin)).toBe("DRIVER_LIVE");
+  expect(selectAndroidQaRelease(true, "driver", "driver", "com.smarttms.driver.releaseqa", origin, origin)).toBe("CONFLICT");
+  expect(selectAndroidQaRelease(false, "shop", "driver", "com.smarttms.driver.releaseqa", origin, origin)).toBe("CONFLICT");
+  expect(selectAndroidQaRelease(false, "shop", "shop", "com.smarttms.driver.releaseqa", origin, origin)).toBe("CONFLICT");
+  expect(selectAndroidQaRelease(false, undefined, "shop", "com.smarttms.shop.releaseqa", origin, origin)).toBe("CONFLICT");
+  expect(selectAndroidQaRelease(false, "shop", "shop", "com.smarttms.shop.releaseqa", origin, "http://127.0.0.1:4005")).toBe("CONFLICT");
+  expect(selectAndroidQaRelease(false, "driver", "driver", "com.smarttms.driver.releaseqa",
+    "https://example.com", "https://example.com")).toBe("CONFLICT");
+  expect(selectAndroidQaRelease(false, undefined, undefined, "com.smarttms.driver.dv5qa", origin, undefined)).toBeUndefined();
 });
 
 it("does not fall back to a fixture for a live account without a customer binding", async () => {

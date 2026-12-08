@@ -6,7 +6,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { displayTime } from "../../../driver-readonly/model";
 import { Action, Card, styles as ui } from "../../../driver-readonly/ui";
 import { driverTheme } from "../../../shared/theme/driver-theme";
-import { fixtureMode } from "../../fixture-mode";
+import { androidQaReleaseMode, fixtureMode } from "../../fixture-mode";
 import { gpsDeviceStore } from "../gps/native-store";
 import { FixtureError, type Session } from "../repository";
 import { useDriverV2Session } from "../session";
@@ -133,8 +133,11 @@ function MapWorkspace({ visible, loading, refreshRoute, live = false }: {
   const [selected, setSelected] = useState<{ revision: number; id: string }>();
   const [showStops, setShowStops] = useState(false);
   const projection = visible?.projection;
+  const mode = fixtureMode();
   const nativeAvailable = Boolean(projection) && canLoadMapRenderer({
-    driverFixture: ["DRIVER_V2", "DRIVER_LIVE"].includes(fixtureMode()), android: Platform.OS === "android",
+    driverFixture: mode === "DRIVER_V2" || mode === "DRIVER_LIVE",
+    driverQaRelease: mode === "DRIVER_LIVE" && androidQaReleaseMode() === "DRIVER_LIVE",
+    android: Platform.OS === "android",
     storeClient: Constants.executionEnvironment === "storeClient", applicationId: Constants.expoConfig?.android?.package,
     hasNativeMap: () => Boolean(TurboModuleRegistry.get("MLRNMapViewModule")),
   });

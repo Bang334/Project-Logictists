@@ -4,6 +4,7 @@ import type { Ack, Row, Sample, TelemetryTransport } from "./telemetry";
 
 const acknowledgements = z.array(z.object({ id: z.string(), receivedAt: z.number().int().nonnegative() }));
 export function gpsFixtureClient(username: string, scope: Scope, current: () => boolean) {
+  if (!__DEV__) throw new Error("FIXTURE_GPS_UNAVAILABLE");
   const base = "http://127.0.0.1:4008";
   let token: string | undefined;
   async function call(path: string, body: object) {

@@ -1,4 +1,4 @@
-import { fixtureMode, selectFixtureMode } from "../../fixture-mode";
+import { androidQaReleaseMode, fixtureMode, selectFixtureMode } from "../../fixture-mode";
 
 export function selectBackgroundQa(development: boolean, enabled?: string, shop?: string, driver?: string) {
   return enabled === "1" && selectFixtureMode(development, shop, driver) === "DRIVER_V2";
@@ -10,5 +10,5 @@ export function backgroundQaEnabled() {
 }
 
 export function productBackgroundEnabled() {
-  return __DEV__ && fixtureMode() === "DRIVER_LIVE";
+  return fixtureMode() === "DRIVER_LIVE" && (__DEV__ || androidQaReleaseMode() === "DRIVER_LIVE");
 }
