@@ -203,10 +203,19 @@ test("SQLite schema, duplicate/owner filtering, atomic ack and reload on the sam
     expect(await store.append(sample("p1"))).toBe(true);
     expect(await store.append(sample("p2"))).toBe(false);
     await store.append(sample("b1", now, other));
+    await store.append(sample("rejected", now - 1));
     await store.acknowledge(scope, [{ id: "b1", receivedAt: now }, { id: "p1", receivedAt: now + 1 }]);
+    await store.quarantine(other, "rejected", "INVALID_GPS_SAMPLE");
+    const pending = await store.list(scope, true);
+    expect(pending).toHaveLength(1);
+    await store.quarantine(scope, "rejected", "INVALID_GPS_SAMPLE");
     const reopened = await openTelemetryStore(database);
     expect((await reopened.list(scope))[0]).toMatchObject({ sequence: 1, sample: sample("p1"), receivedAt: now + 1 });
     expect(await reopened.list(other, true)).toHaveLength(1);
+    expect(await reopened.list(scope, true)).toEqual([]);
+    expect(await reopened.quarantineCount(scope)).toBe(1);
+    expect(await reopened.quarantineCount(other)).toBe(0);
+    expect((await reopened.list(scope))[1]).toEqual(pending[0]);
   } finally { db.close(); }
 });
 

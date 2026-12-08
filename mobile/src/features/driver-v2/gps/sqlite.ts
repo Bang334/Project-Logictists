@@ -7,11 +7,14 @@ const keys = (scope: Scope) => [scope.ownerId, scope.assignmentId, scope.tripId,
 const where = "owner_id = ? AND assignment_id = ? AND trip_id = ? AND execution_id = ?";
 
 export type BackgroundLease = Readonly<{ id: string; scope: Scope; startsAt: number; expiresAt: number }>;
+export type GpsRejection = "INVALID_GPS_SAMPLE" | "VALIDATION_ERROR" | "GPS_SEQUENCE_CONFLICT";
 export interface BackgroundTelemetryStore extends TelemetryStore {
   revokeOrphanedBackground(): Promise<void>;
   armBackground(lease: BackgroundLease): Promise<void>;
   revokeBackground(id: string): Promise<void>;
   appendBackground(sample: Sample, lease: BackgroundLease, authorized: () => boolean): Promise<boolean>;
+  quarantine(scope: Scope, sampleId: string, reason: GpsRejection): Promise<void>;
+  quarantineCount(scope: Scope): Promise<number>;
 }
 const scopeKey = (scope: Scope) => JSON.stringify([...keys(scope), scope.generation]);
 const insert = `INSERT INTO driver_gps
@@ -34,6 +37,10 @@ export async function openTelemetryStore(database: QueueDatabase): Promise<Backg
         UNIQUE (owner_id, assignment_id, trip_id, execution_id, measured_at)
       );
       CREATE INDEX IF NOT EXISTS driver_gps_scope_seq ON driver_gps(owner_id, assignment_id, trip_id, execution_id, seq);
+      CREATE TABLE IF NOT EXISTS driver_gps_quarantine (
+        seq INTEGER PRIMARY KEY REFERENCES driver_gps(seq) ON DELETE CASCADE,
+        reason TEXT NOT NULL CHECK(reason IN ('INVALID_GPS_SAMPLE', 'VALIDATION_ERROR', 'GPS_SEQUENCE_CONFLICT'))
+      );
       PRAGMA user_version = 1;
     `);
   });
@@ -78,10 +85,22 @@ export async function openTelemetryStore(database: QueueDatabase): Promise<Backg
     },
     async list(scope, pendingOnly = false) {
       const rows = await database.all<SqlRow>(`SELECT seq, payload, received_at FROM driver_gps
-        WHERE ${where} ${pendingOnly ? "AND received_at IS NULL" : ""} ORDER BY seq`, ...keys(scope));
+        WHERE ${where} ${pendingOnly ? "AND received_at IS NULL AND seq NOT IN (SELECT seq FROM driver_gps_quarantine)" : ""} ORDER BY seq`, ...keys(scope));
       return rows.map((row): Row => ({
         sample: JSON.parse(row.payload), sequence: row.seq, receivedAt: row.received_at ?? undefined,
       }));
+    },
+    async quarantine(scope, sampleId, reason) {
+      await database.transaction(async tx => {
+        await tx.run(`INSERT OR IGNORE INTO driver_gps_quarantine (seq, reason)
+          SELECT seq, ? FROM driver_gps WHERE ${where} AND sample_id = ? AND received_at IS NULL`,
+        reason, ...keys(scope), sampleId);
+      });
+    },
+    async quarantineCount(scope) {
+      const [row] = await database.all<{ count: number }>(`SELECT COUNT(*) AS count FROM driver_gps
+        WHERE ${where} AND seq IN (SELECT seq FROM driver_gps_quarantine)`, ...keys(scope));
+      return row.count;
     },
     async acknowledge(scope, acknowledgements) {
       await database.transaction(async tx => {

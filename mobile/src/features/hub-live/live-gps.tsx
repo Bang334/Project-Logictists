@@ -9,7 +9,7 @@ import { productBackgroundEnabled } from "../driver-v2/gps/background-mode";
 import { Action, Card } from "../../driver-readonly/ui";
 import { HubHttpError, type HubSession } from "./transport";
 import type { LiveExecution, createDriverHubAdapter } from "./driver-adapter";
-import { persistedGpsSample } from "./gps-sequence";
+import { dueGpsRows, persistedGpsSample, sendGpsRows } from "./gps-sequence";
 
 export function LiveGps({ api, authority, session, execution, assignmentVersion, isCurrent, onError, onExpired, onRenew,
   allowBackground = false, visible = true }: {
@@ -22,6 +22,7 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
   const [message, setMessage] = useState<string>();
   const [position, setPosition] = useState<Awaited<ReturnType<typeof api.latestGps>>>();
   const [pending, setPending] = useState(0);
+  const [quarantined, setQuarantined] = useState(0);
   const [now, setNow] = useState(Date.now);
   const latestLease = useRef(execution);
   useEffect(() => { latestLease.current = execution; }, [execution]);
@@ -76,26 +77,38 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
         if (sending || !active() || !foreground()) return;
         sending = true;
         try {
-          const rows = (await store.list(scope, true)).slice(0, 20);
+          const rows = await store.list(scope, true);
+          const rejected = await store.quarantineCount(scope);
           if (!active() || !foreground()) return;
           setPending(rows.length);
-          if (!rows.length) return;
-          const samples = rows.map(row => {
-            const sample = persistedGpsSample(row, scope);
-            return { sequence: sample.sequence, measuredAt: sample.measuredAt,
-              latitude: Number(sample.latitude.toFixed(7)), longitude: Number(sample.longitude.toFixed(7)),
-              ...(sample.accuracyM === null ? {} : { accuracyM: Number(sample.accuracyM.toFixed(2)) }) };
-          });
-          const ack = await api.uploadGps(session, lease, samples, randomUUID());
-          if (!active()) return;
-          const ids = new Map(samples.map((sample, index) => [sample.sequence, rows[index].sample.id]));
-          await store.acknowledge(scope, ack.map(entry => {
-            const id = ids.get(entry.sequence);
-            if (!id) throw new Error("GPS_ACK_SCOPE");
-            return { id, receivedAt: Date.parse(entry.receivedAt) };
-          }));
+          setQuarantined(rejected);
+          const ready = dueGpsRows(rows, Date.now());
+          if (!ready.length) return;
+          await sendGpsRows(ready, async batch => {
+            const samples = batch.map(row => {
+              const sample = persistedGpsSample(row, scope);
+              return { sequence: sample.sequence, measuredAt: sample.measuredAt,
+                latitude: Number(sample.latitude.toFixed(7)), longitude: Number(sample.longitude.toFixed(7)),
+                ...(sample.accuracyM === null ? {} : { accuracyM: Number(sample.accuracyM.toFixed(2)) }) };
+            });
+            const ack = await api.uploadGps(session, lease, samples, randomUUID());
+            if (!active()) return;
+            const ids = new Map(samples.map((sample, index) => [sample.sequence, batch[index].sample.id]));
+            await store.acknowledge(scope, ack.map(entry => {
+              const id = ids.get(entry.sequence);
+              if (!id) throw new Error("GPS_ACK_SCOPE");
+              return { id, receivedAt: Date.parse(entry.receivedAt) };
+            }));
+          }, (row, reason) => store.quarantine(scope, row.sample.id, reason), () => active() && foreground());
+          if (!active() || !foreground()) return;
           const next = await api.latestGps(session, lease);
-          if (active()) { setPosition(next); setNow(Date.now()); setPending((await store.list(scope, true)).length); }
+          const [remaining, quarantinedCount] = await Promise.all([store.list(scope, true), store.quarantineCount(scope)]);
+          if (active()) {
+            setPosition(next);
+            setNow(Date.now());
+            setPending(remaining.length);
+            setQuarantined(quarantinedCount);
+          }
         } catch (error) { failed(error); }
         finally { sending = false; }
       };
@@ -177,6 +190,7 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
     {position && <Text>{position.freshness === "FRESH" && evaluateFreshness(Date.parse(position.measuredAt), now) === "FRESH"
       ? "Vị trí đã đồng bộ" : "Vị trí có thể đã cũ"} · {new Date(position.measuredAt).toLocaleTimeString("vi-VN")}</Text>}
     {pending > 0 && <Text>{pending} mẫu đang chờ đồng bộ.</Text>}
+    {quarantined > 0 && <Text accessibilityRole="alert">{quarantined} mẫu GPS bị từ chối, đã lưu để đối soát.</Text>}
     <Action label={mode !== "OFF" ? "Dừng GPS trên thiết bị" : "Bật GPS tiền cảnh"}
       onPress={() => { setMessage(undefined); setMode(mode === "OFF" ? "FOREGROUND" : "OFF"); }} />
     {mode === "OFF" && allowBackground && productBackgroundEnabled() && <Action label="Bật thu GPS nền"
