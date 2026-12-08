@@ -109,6 +109,7 @@ export function createDriverHubAdapter(transport: HubTransport) {
             address: stop.address === undefined ? undefined : text(stop.address),
             latitude: stop.latitude === undefined ? undefined : finite(stop.latitude, 90),
             longitude: stop.longitude === undefined ? undefined : finite(stop.longitude, 180),
+            arrivedAt: stop.actualArrivalTime === undefined ? null : nullable(stop.actualArrivalTime, time),
             plannedArrivalTime: stop.plannedArrivalTime === undefined ? null : nullable(stop.plannedArrivalTime, time),
             plannedDepartureTime: stop.plannedDepartureTime === undefined ? null : nullable(stop.plannedDepartureTime, time),
             locationId: nullable(stop.locationId, text), departedAt: nullable(stop.actualDepartureTime, time),

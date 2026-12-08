@@ -11,6 +11,7 @@ import { gpsDeviceStore } from "../gps/native-store";
 import { FixtureError, type Session } from "../repository";
 import { useDriverV2Session } from "../session";
 import { readDriverMap } from "./read-map";
+import { useDriverProduct } from "../product-read";
 import { canLoadMapRenderer } from "./renderer-gate";
 
 const NativeMap = lazy(() => import("./native-map"));
@@ -33,12 +34,36 @@ class RendererBoundary extends Component<PropsWithChildren, { failed: boolean }>
 }
 
 export function DriverMapScreen() {
+  const product = useDriverProduct();
+  return product ? <ProductMap read={product.readMap} report={product.handleExecutionError} /> : <FixtureMap />;
+}
+
+function ProductMap({ read, report }: {
+  read: NonNullable<ReturnType<typeof useDriverProduct>>["readMap"];
+  report(error: unknown): void;
+}) {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const router = useRouter();
+  const [result, setResult] = useState<{ id: string; attempt: number; projection?: Projection; error?: string }>();
+  const [attempt, setAttempt] = useState(0);
+  useFocusEffect(useCallback(() => {
+    if (typeof id !== "string") return;
+    let active = true;
+    void read(id).then(projection => {
+      if (active) setResult({ id, attempt, projection });
+    }, error => {
+      if (active) { setResult({ id, attempt, error: "Không đọc được bản đồ chuyến." }); report(error); }
+    });
+    return () => { active = false; };
+  }, [attempt, id, read, report]));
+  const visible = result?.id === id && result.attempt === attempt ? result : undefined;
+  return <MapWorkspace visible={visible} loading={Boolean(id)} refreshRoute={() => setAttempt(n => n + 1)} />;
+}
+
+function FixtureMap() {
+  const { id } = useLocalSearchParams<{ id: string }>();
   const { session, repository, isCurrent } = useDriverV2Session();
   const [state, setState] = useState<ReadState>();
   const [refresh, setRefresh] = useState(0);
-  const [selected, setSelected] = useState<{ revision: number; id: string }>();
   const refreshRoute = () => setRefresh(value => value + 1);
 
   useFocusEffect(useCallback(() => {
@@ -67,9 +92,18 @@ export function DriverMapScreen() {
   }, [id, isCurrent, refresh, repository, session]));
 
   const visible = session && isCurrent(session) && session === state?.session && state?.id === id && state.refresh === refresh ? state : undefined;
+  return <MapWorkspace visible={visible} loading={typeof id === "string" && Boolean(session)} refreshRoute={refreshRoute} />;
+}
+
+function MapWorkspace({ visible, loading, refreshRoute }: {
+  visible?: Pick<ReadState, "projection" | "error" | "telemetryUnavailable">;
+  loading: boolean; refreshRoute(): void;
+}) {
+  const router = useRouter();
+  const [selected, setSelected] = useState<{ revision: number; id: string }>();
   const projection = visible?.projection;
   const nativeAvailable = Boolean(projection) && canLoadMapRenderer({
-    driverFixture: fixtureMode() === "DRIVER_V2", android: Platform.OS === "android",
+    driverFixture: ["DRIVER_V2", "DRIVER_LIVE"].includes(fixtureMode()), android: Platform.OS === "android",
     storeClient: Constants.executionEnvironment === "storeClient", applicationId: Constants.expoConfig?.android?.package,
     hasNativeMap: () => Boolean(TurboModuleRegistry.get("MLRNMapViewModule")),
   });
@@ -88,7 +122,7 @@ export function DriverMapScreen() {
     </View>
     {!projection ? <View style={styles.feedback}>
       <Text accessibilityLiveRegion="polite" style={ui.body}>{visible?.error ??
-        (typeof id === "string" && session ? "Đang đọc bản đồ chuyến…" : "Không tìm thấy chuyến.")}</Text>
+        (loading ? "Đang đọc bản đồ chuyến…" : "Không tìm thấy chuyến.")}</Text>
       {visible?.error && <Action label="Thử lại" onPress={refreshRoute} />}
     </View> : <>
       <View style={styles.summary}>

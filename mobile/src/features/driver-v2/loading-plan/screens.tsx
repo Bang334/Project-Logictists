@@ -68,7 +68,8 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
   const [zoom, setZoom] = useState(1);
   const current = useMemo(() => loadStep(plan, stepId), [plan, stepId]);
   const selectedBox = current.scene.boxes.find(box => box.packageId === selected);
-  const parcel = plan.parcels.find(row => row.id === selected);
+  const parcels = useMemo(() => new Map(plan.parcels.map(row => [row.id, row])), [plan.parcels]);
+  const parcel = selected ? parcels.get(selected) : undefined;
   const placement = current.step.placements.find(row => row.packageId === selected);
   const list = useRef<FlatList<(typeof current.scene.boxes)[number]>>(null);
   const changeStep = (id: string) => {
@@ -105,8 +106,8 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
       </View>
       <Text style={styles.heading}>{current.scene.boxes.length} kiện · {current.totalKg} kg</Text>
       {selectedBox && parcel && placement && <Card>
-        <Text style={styles.heading}>{selectedBox.packageId}</Text>
-        <Text style={styles.body}>Đơn {parcel.orderId} · {parcel.weightG / 1000} kg</Text>
+        <Text style={styles.heading}>{parcel.code ?? selectedBox.packageId}</Text>
+        <Text style={styles.body}>Đơn {parcel.orderNumber ?? parcel.orderId} · {parcel.weightG / 1000} kg</Text>
         <Text style={styles.body}>Kích thước gốc · {dimensions(selectedBox.originalCm)}</Text>
         <Text style={styles.body}>Kích thước xếp · {dimensions(selectedBox.effectiveCm)}</Text>
         <Text style={styles.body}>X/Y/Z · {dimensions(selectedBox.originCm)} · {selectedBox.orientation === "ROTATED_90" ? "Xoay 90°" : "Giữ hướng gốc"}</Text>
@@ -116,18 +117,18 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
           <Text key={task.id} style={styles.meta}>{task.stop} · {task.action} · {task.id}</Text>)}
       </Card>}
       <Text style={styles.meta}>Chọn kiện trong danh sách, kể cả kiện bị che trên hình.</Text>
-    </> : <Sequence plan={plan} action={panel} onOpen={id => { changeStep(id); setPanel("viewer"); }} />}
+    </> : <Sequence plan={plan} parcelCode={id => parcels.get(id)?.code ?? id} action={panel} onOpen={id => { changeStep(id); setPanel("viewer"); }} />}
   </>;
   return <FlatList ref={list} style={styles.screen} contentContainerStyle={styles.content}
     data={panel === "viewer" ? current.scene.boxes : []} keyExtractor={box => box.packageId}
     ListHeaderComponent={header}
-    renderItem={({ item }) => <Action label={"Chọn kiện " + item.packageId}
+    renderItem={({ item }) => <Action label={"Chọn kiện " + (parcels.get(item.packageId)?.code ?? item.packageId)}
       selected={selected === item.packageId} primary={selected === item.packageId}
       onPress={() => { setSelected(item.packageId); list.current?.scrollToOffset({ offset: 0, animated: true }); }} />} />;
 }
 
-function Sequence({ plan, action, onOpen }: {
-  plan: LoadingPlan; action: "LOAD" | "UNLOAD"; onOpen: (id: string) => void;
+function Sequence({ plan, action, onOpen, parcelCode }: {
+  plan: LoadingPlan; parcelCode: (id: string) => string; action: "LOAD" | "UNLOAD"; onOpen: (id: string) => void;
 }) {
   const sequence = sequenceFor(plan, action);
   return <>
@@ -148,7 +149,7 @@ function Sequence({ plan, action, onOpen }: {
         <Text style={styles.heading}>Bước {number} · {step.id} · {action}</Text>
         {[...byStop].map(([stopId, group]) => <View key={stopId}>
           <Text style={styles.body}>{group.stop}</Text>
-          <Text style={styles.body}>{action === "LOAD" ? "Kiện cần xếp" : "Kiện cần dỡ"} · {group.packageIds.join(", ")}</Text>
+          <Text style={styles.body}>{action === "LOAD" ? "Kiện cần xếp" : "Kiện cần dỡ"} · {group.packageIds.map(parcelCode).join(", ")}</Text>
         </View>)}
         {action === "UNLOAD" && <Text style={styles.body}>Còn lại sau bước · {remaining.join(", ") || "0 kiện"}</Text>}
         {action === "UNLOAD" && laterStops.size > 0 && <Text style={styles.body}>Điểm sau · {remaining.filter(id => laterStops.has(id)).join(", ")}</Text>}

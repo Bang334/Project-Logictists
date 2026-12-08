@@ -1,13 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Redirect, Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
-import { Text, TextInput } from "react-native";
+import { TextInput } from "react-native";
 import type { AssignmentDetail, AssignmentList } from "../../contracts";
 import type { DriverViewState } from "../../driver-readonly/screens";
 import { AccountScreen, HomeScreen, LoginScreen, OverviewScreen, ScheduleScreen } from "../../driver-readonly/screens";
-import { Action, Card, Screen, styles } from "../../driver-readonly/ui";
+import { Action, Screen, styles } from "../../driver-readonly/ui";
 import { assignmentWire, createDriverHubAdapter } from "../hub-live/driver-adapter";
 import { createHubTransport, HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
+import { ProductTripExecution } from "./product-execution";
+import { object, integer, time } from "../hub-live/checks";
+import { projectRoute, projectStops } from "./map/model";
 import { projectPublishedPlan } from "./loading-plan/product-plan";
 import { sendLiveAssignment } from "../hub-live/assignment-recovery";
 import type { CommandScope } from "../hub-live/command-journal";
@@ -159,7 +162,40 @@ function useProductController(transport: HubTransport) {
     }
   }, [adapter, logout, transport]);
 
-  return { state, login, logout, showPage, read, readPlan, assignmentOperation };
+  const readExecution = useCallback(async (tripId: string) => {
+    const current = active.current;
+    if (!current) throw new HubHttpError(401, "SESSION_EXPIRED");
+    const detail = await adapter.detail(current.auth, tripId, current.driverId);
+    if (active.current !== current) throw new HubHttpError(401, "SESSION_EXPIRED");
+    return { detail, session: current.auth };
+  }, [adapter]);
+
+  const readMap = useCallback(async (id: string) => {
+    const { detail, session } = await readExecution(id);
+    const dto = object(await transport.get(session, "/hub/driver/assignments/" + encodeURIComponent(id) + "/published-plan"));
+    if (active.current?.auth !== session || dto.tripId !== detail.trip.id) throw new Error("WRONG_MAP_SCOPE");
+    const plan = dto.plan === null ? null : object(dto.plan);
+    const revision = plan ? integer(plan.revision, 1) : 0;
+    const scope = { assignmentId: detail.assignment.id, tripId: id, tripVersion: detail.trip.version };
+    const route = projectRoute(scope, plan?.route ? { ...scope, publication: "PUBLISHED", routeId: String(plan.id), revision,
+      snapshotAt: Date.parse(time(plan.publishedAt)), geometry: plan.route } : undefined, revision);
+    const actual = Object.fromEntries(detail.stops.map(stop => [stop.id, {
+      ...(stop.arrivedAt ? { arrivedAt: Date.parse(stop.arrivedAt) } : {}),
+      ...(stop.departedAt ? { departedAt: Date.parse(stop.departedAt) } : {}),
+    }]));
+    const current = detail.stops.find(stop => !stop.departedAt);
+    const stops = projectStops(detail.stops.map(stop => ({ ...stop, address: stop.address ?? "Điểm dừng",
+      latitude: stop.latitude ?? null, longitude: stop.longitude ?? null })), actual, current?.id);
+    return { ...scope, tripNumber: detail.trip.tripNumber, revision, route, stops, gps: { state: "MISSING" as const } };
+  }, [readExecution, transport]);
+
+  const isCurrent = useCallback((session: HubSession) => active.current?.auth === session, []);
+  const handleExecutionError = useCallback((error: unknown) => {
+    if (error instanceof HubHttpError && error.status === 401) logout("Phiên đã hết hạn. Đăng nhập lại.");
+  }, [logout]);
+
+  return { state, login, logout, showPage, read, readPlan, assignmentOperation, readExecution,
+    adapter, authority: transport.authority, isCurrent, handleExecutionError, readMap };
 }
 
 const Context = createContext<ReturnType<typeof useProductController> | null>(null);
@@ -173,10 +209,10 @@ function ProductRoutes({ transport }: { transport: HubTransport }) {
       <Stack.Protected guard={controller.state.authenticated}>
         <Stack.Screen name="index" /><Stack.Screen name="schedule" /><Stack.Screen name="account" />
         <Stack.Screen name="assignments/[id]" /><Stack.Screen name="execution/[id]" />
-        <Stack.Screen name="loading-plan/[id]" />
+        <Stack.Screen name="loading-plan/[id]" /><Stack.Screen name="map/[id]" />
       </Stack.Protected>
       <Stack.Protected guard={false}>
-        <Stack.Screen name="queue" /><Stack.Screen name="map/[id]" />
+        <Stack.Screen name="queue" />
         <Stack.Screen name="evidence/[id]" /><Stack.Screen name="incidents/[id]" />
       </Stack.Protected>
     </Stack>
@@ -223,7 +259,7 @@ export function DriverProductAssignment({ product, execution }: {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ id: string; attempt: number; detail: AssignmentDetail | null; error: string | null }>();
   useFocusEffect(useCallback(() => {
-    if (typeof id !== "string" || !authenticated) return;
+    if (typeof id !== "string" || !authenticated || execution) return;
     let current = true;
     void read(id).then(detail => {
       if (current) setResult({ id, attempt, detail, error: !detail ? "Không có phân công." : null });
@@ -233,15 +269,13 @@ export function DriverProductAssignment({ product, execution }: {
           ? "Không có quyền xem chuyến này." : "Chưa tải được chi tiết chuyến." });
     });
     return () => { current = false; };
-  }, [id, attempt, authenticated, read]));
+  }, [id, attempt, authenticated, execution, read]));
   if (typeof id !== "string") return <Redirect href="/driver-v2" />;
   const outcome = result?.id === id && result.attempt === attempt ? result : undefined;
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
-  if (execution) return <Screen title="Thực thi chuyến">
-    <Action label="Quay lại" onPress={back} />
-    <Card><Text style={styles.body}>Các thao tác thực thi chưa sẵn sàng trong bản tích hợp này.</Text></Card>
-  </Screen>;
-  return <OverviewScreen detail={outcome?.detail ?? null} loading={!outcome} error={outcome?.error ?? null}
+  if (execution) return <ProductTripExecution key={id} tripId={id} read={product.readExecution} adapter={product.adapter}
+    authority={product.authority} isCurrent={product.isCurrent} onError={product.handleExecutionError} onBack={back} />;
+  return <OverviewScreen detail={outcome?.detail ?? null} loading={!outcome} error={outcome?.error ?? null} tripVersionLabel="Chuyến"
     onBack={back} onRetry={() => setAttempt(n => n + 1)}
     onExecution={() => router.push({ pathname: "/driver-v2/execution/[id]", params: { id } })}
     tripActions={<>
@@ -249,7 +283,8 @@ export function DriverProductAssignment({ product, execution }: {
         onPress={() => router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id } })} />}
       {outcome?.detail && <AssignmentActions detail={outcome.detail} operate={product.assignmentOperation}
         refresh={() => setAttempt(n => n + 1)} />}
-      <Text style={styles.meta}>Bản đồ tuyến chưa khả dụng trên màn này.</Text>
+      {outcome?.detail?.status !== "REJECTED" && <Action label="Bản đồ chuyến"
+        onPress={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })} />}
     </>} />;
 }
 

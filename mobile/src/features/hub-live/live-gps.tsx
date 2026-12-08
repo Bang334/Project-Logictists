@@ -5,7 +5,7 @@ import { TrackingCollector } from "../driver-v2/gps/collector";
 import { liveNativeForeground, locationPermission } from "../driver-v2/gps/expo-foreground";
 import { gpsDeviceStore } from "../driver-v2/gps/native-store";
 import type { Eligibility, Permission } from "../driver-v2/gps/lifecycle";
-import { ShopButton, ShopCard } from "../shop/shop-ui";
+import { Action, Card } from "../../driver-readonly/ui";
 import { HubHttpError, type HubSession } from "./transport";
 import type { LiveExecution, createDriverHubAdapter } from "./driver-adapter";
 import { persistedGpsSample } from "./gps-sequence";
@@ -127,11 +127,11 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
     };
   }, [api, authority, session, executionId, assignmentId, tripId, assignmentVersion, isCurrent, onError, onExpired, onRenew, enabled]);
 
-  return <ShopCard>
+  return <Card>
     <Text>{message ?? "Có phiên GPS được máy chủ xác nhận."}</Text>
     {position && <Text>{position.freshness === "FRESH" && heartbeatAt - Date.parse(position.measuredAt) <= 120_000
       ? "Vị trí đã đồng bộ" : "Vị trí có thể đã cũ"} · {new Date(position.measuredAt).toLocaleTimeString("vi-VN")}</Text>}
     {pending > 0 && <Text>{pending} mẫu đang chờ đồng bộ.</Text>}
-    <ShopButton label={enabled ? "Dừng GPS trên thiết bị" : "Bật GPS tiền cảnh"} onPress={() => { setMessage(undefined); enable(!enabled); }} />
-  </ShopCard>;
+    <Action label={enabled ? "Dừng GPS trên thiết bị" : "Bật GPS tiền cảnh"} onPress={() => { setMessage(undefined); enable(!enabled); }} />
+  </Card>;
 }

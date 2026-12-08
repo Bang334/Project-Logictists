@@ -3,7 +3,7 @@ import { randomUUID } from "expo-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Image, Text } from "react-native";
 import { deleteCameraDraft } from "../driver-v2/evidence/native-camera-draft";
-import { ShopButton, ShopCard, styles } from "../shop/shop-ui";
+import { Action, Card, styles } from "../../driver-readonly/ui";
 import type { LiveExecution, LiveTarget, LiveVersions, createDriverHubAdapter } from "./driver-adapter";
 import { LiveField, QueryState, liveError, useLiveQuery, useOnlineCommand } from "./live-controls";
 import { HubHttpError, type HubSession } from "./transport";
@@ -120,24 +120,24 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
     });
   }
 
-  return <ShopCard>
+  return <Card>
     <Text style={styles.heading}>{target.label}</Text>
     <QueryState query={photos}>{() => <Text>{activeProof ? "Ảnh đã được máy chủ xác minh" : "Chưa có ảnh đã xác minh"}</Text>}</QueryState>
     {message && <Text accessibilityRole="alert">{message}</Text>}
     {previewCamera && <>
       <CameraView ref={camera} style={{ height: 220 }} onCameraReady={() => setCameraReady(true)} onMountError={() => setMessage("Không thể mở máy ảnh.")} />
-      <ShopButton label="Chụp ảnh" disabled={!cameraReady || busy} onPress={() => void capture()} />
+      <Action label="Chụp ảnh" disabled={!cameraReady || busy} onPress={() => void capture()} />
     </>}
     {draft && <Image source={{ uri: draft.uri }} accessibilityLabel="Ảnh kiện hàng vừa chụp" style={{ height: 180, width: "100%" }} resizeMode="contain" />}
-    {(previewCamera || draft) && <ShopButton label="Hủy ảnh nháp" disabled={busy} onPress={discardDraft} />}
+    {(previewCamera || draft) && <Action label="Hủy ảnh nháp" disabled={busy} onPress={discardDraft} />}
     <QueryState query={pending}>{row => row
-      ? <ShopButton label="Gửi lại ảnh đã lưu" disabled={busy} onPress={() => void send()} />
+      ? <Action label="Gửi lại ảnh đã lưu" disabled={busy} onPress={() => void send()} />
       : !photos.loading && !photos.error && !previewCamera && (draft
-        ? <ShopButton label="Xác nhận tải ảnh" disabled={busy} onPress={() => void send()} />
-        : <ShopButton label={activeProof ? "Chụp ảnh thay thế" : "Mở máy ảnh"} disabled={busy} onPress={() => void prepare()} />)
+        ? <Action label="Xác nhận tải ảnh" disabled={busy} onPress={() => void send()} />
+        : <Action label={activeProof ? "Chụp ảnh thay thế" : "Mở máy ảnh"} disabled={busy} onPress={() => void prepare()} />)
     }</QueryState>
     <LiveField label="Mô tả kiện hư hỏng" value={note} onChange={setNote} />
-    <ShopButton label="Báo kiện hư hỏng" disabled={!note.trim() || note.length > 2000 || incident.locked} onPress={() => {
+    <Action label="Báo kiện hư hỏng" disabled={!note.trim() || note.length > 2000 || incident.locked} onPress={() => {
       if (!guard()) return;
       const key = randomUUID();
       const body = { ...versions, observedAt: new Date().toISOString(), note: note.trim(), expectedIncidentVersion: incidentVersion,
@@ -145,6 +145,6 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
       incident.start({ key, send: () => api.reportIncident(session, execution, scope.target, body, key) });
     }} />
     {incident.state.message && <Text accessibilityRole="alert">{incident.state.message}</Text>}
-    {incident.state.phase === "UNCERTAIN" && <ShopButton label="Đối soát báo cáo sự cố" onPress={incident.retry} />}
-  </ShopCard>;
+    {incident.state.phase === "UNCERTAIN" && <Action label="Đối soát báo cáo sự cố" onPress={incident.retry} />}
+  </Card>;
 }

@@ -18,6 +18,7 @@ export interface Parcel {
   id: string;
   code?: string;
   orderId: string;
+  orderNumber?: string;
   weightG: number;
 }
 export interface PlannedPlacement extends Placement {

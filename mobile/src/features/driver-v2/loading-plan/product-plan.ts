@@ -29,7 +29,8 @@ export function projectPublishedPlan(value: unknown, detail: Detail): LoadingPla
     if (prior) ensure(prior.orderId === task.order.id && size.every((side, i) => side === parcelDimensions.get(pkg.id)?.[i]),
       "PACKAGE_PLAN_CONFLICT");
     else {
-      parcels.set(pkg.id, { id: pkg.id, code: pkg.code, orderId: task.order.id, weightG: integer(Number(pkg.weightG)) });
+      parcels.set(pkg.id, { id: pkg.id, code: pkg.code, orderId: task.order.id, orderNumber: task.order.orderNumber,
+        weightG: integer(Number(pkg.weightG)) });
       parcelDimensions.set(pkg.id, size);
     }
   }

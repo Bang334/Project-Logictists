@@ -185,7 +185,7 @@ export function ScheduleScreen(props: AssignmentScreenProps & { onBack: () => vo
   );
 }
 
-export function OverviewScreen({ detail, loading, error, onBack, onRetry, onExecution, tripActions }: {
+export function OverviewScreen({ detail, loading, error, onBack, onRetry, onExecution, tripActions, tripVersionLabel = "Kế hoạch" }: {
   detail: AssignmentDetail | null;
   loading: boolean;
   error: string | null;
@@ -193,6 +193,7 @@ export function OverviewScreen({ detail, loading, error, onBack, onRetry, onExec
   onRetry: () => void;
   onExecution?: () => void;
   tripActions?: React.ReactNode;
+  tripVersionLabel?: string;
 }) {
   const trip = detail && assignmentOverview(detail);
   return (
@@ -208,7 +209,7 @@ export function OverviewScreen({ detail, loading, error, onBack, onRetry, onExec
             <StatusLabels assignmentStatus={trip.assignmentStatus} tripStatus={trip.tripStatus} />
             <Text style={styles.body}>Xe {trip.vehicle.plateNumber} · {trip.vehicle.model}</Text>
             <Text style={styles.meta}>{displayTime(trip.plannedStartTime)} → {displayTime(trip.plannedEndTime)}</Text>
-            <Text style={styles.meta}>Kế hoạch v{trip.tripVersion} · Phân công v{trip.assignmentVersion}</Text>
+            <Text style={styles.meta}>{tripVersionLabel} v{trip.tripVersion} · Phân công v{trip.assignmentVersion}</Text>
             <Text style={styles.body}>{trip.stops.length === 0 ? "Chưa có điểm dừng." :
               trip.unknownStopCount > 0 ? trip.completedStopCount + " điểm đã hoàn thành · Có điểm chưa rõ trạng thái" :
               trip.completedStopCount + "/" + trip.stops.length + " điểm đã hoàn thành"}</Text>
