@@ -1,10 +1,11 @@
 import React from "react";
-import { fireEvent, render } from "@testing-library/react-native";
+import { act, fireEvent, render, renderHook, waitFor } from "@testing-library/react-native";
 import { HubLiveRoot } from "../features/hub-live/live-root";
-import { persistedGpsSample } from "../features/hub-live/gps-sequence";
+import { dueGpsRows, persistedGpsSample, sendGpsRows } from "../features/hub-live/gps-sequence";
 import { selectFixtureMode } from "../features/fixture-mode";
 import type { Row } from "../features/driver-v2/gps/telemetry";
-import { createHubTransport } from "../features/hub-live/transport";
+import { createHubTransport, HubHttpError } from "../features/hub-live/transport";
+import { useOnlineCommand } from "../features/hub-live/live-controls";
 
 jest.mock("expo-crypto", () => ({ randomUUID: () => "qa-command-0000001" }));
 
@@ -67,6 +68,45 @@ test("DV5 wire uses only persisted scoped sequence and does not renumber on retr
     measuredAt: "1970-01-01T00:00:01.000Z", capturedAt: "1970-01-01T00:00:02.000Z", receivedAt: "1970-01-01T00:00:03.000Z" });
   expect(() => persistedGpsSample(saved, {...scope, executionId: "new"})).toThrow("WRONG_GPS_EXECUTION");
   expect(() => persistedGpsSample({...saved, sequence: Number.MAX_SAFE_INTEGER + 1}, scope)).toThrow("UNSAFE_PERSISTED_SEQUENCE");
+});
+
+test("old-enough GPS samples retain wire identity when isolating a rejected sample", async () => {
+  const scope = { ownerId: "u", assignmentId: "a", tripId: "t", executionId: "e", generation: 1 };
+  const rows: Row[] = [1, 2, 3, 4].map(sequence => ({ sequence, sample: {
+    scope, id: String(sequence), measuredAt: sequence * 1_000, capturedAt: sequence * 1_000,
+    latitude: 1, longitude: 2, accuracy: 4, speed: null, heading: null, assignmentVersion: 1, tripVersion: 1,
+  } }));
+  const sent: number[][] = [];
+  const quarantine = jest.fn();
+  const send = async (batch: readonly Row[]) => {
+    batch.forEach(row => expect(row).toBe(rows[row.sequence - 1]));
+    sent.push(batch.map(row => row.sequence));
+    if (batch.includes(rows[1])) throw new HubHttpError(400, "INVALID_GPS_SAMPLE");
+  };
+  await sendGpsRows(dueGpsRows(rows, 8_000), send, quarantine, () => true);
+  expect(sent).toEqual([[1, 2, 3], [1], [2, 3], [2], [3]]);
+  expect(quarantine).toHaveBeenCalledTimes(1);
+  expect(quarantine).toHaveBeenCalledWith(rows[1], "INVALID_GPS_SAMPLE");
+  const unavailable = new HubHttpError(403, "TRACKING_SCOPE_DENIED");
+  await expect(sendGpsRows(rows, async () => { throw unavailable; }, quarantine, () => true)).rejects.toBe(unavailable);
+  expect(quarantine).toHaveBeenCalledTimes(1);
+});
+
+test("online command exposes conflict to refresh without making it a confirmation or retrying the rejected wire", async () => {
+  const error = new HubHttpError(409, "VERSION_CONFLICT");
+  const rejected = jest.fn().mockRejectedValue(error);
+  const changed = jest.fn();
+  const hook = renderHook(() => useOnlineCommand(jest.fn(), changed));
+  act(() => hook.result.current.start({ key: "original", send: rejected }));
+  await waitFor(() => expect(hook.result.current.state.phase).toBe("CONFLICT"));
+  expect(changed.mock.calls).toEqual([[error]]);
+  expect(hook.result.current.conflicts).toEqual(["original"]);
+  act(() => hook.result.current.retry());
+  expect(rejected).toHaveBeenCalledTimes(1);
+  const reviewed = jest.fn().mockResolvedValue(undefined);
+  act(() => hook.result.current.start({ key: "reviewed", send: reviewed }));
+  await waitFor(() => expect(hook.result.current.state.phase).toBe("CONFIRMED"));
+  expect(changed.mock.calls).toEqual([[error], []]);
 });
 
 

@@ -14,10 +14,11 @@ type DriverApi = ReturnType<typeof createDriverHubAdapter>;
 type Draft = { uri: string; capturedAt: string };
 
 export function LiveEvidence({ api, authority, session, execution, target, versions, incidentVersion, isCurrent, onError, onIncident,
-  section = "BOTH" }: {
+  onIncidentVersionConflict, section = "BOTH" }: {
   api: DriverApi; authority: string; session: HubSession; execution: LiveExecution; target: LiveTarget & { label: string };
   versions: LiveVersions; incidentVersion: number; isCurrent(session: HubSession): boolean;
   onError(error: unknown): void; onIncident(): void;
+  onIncidentVersionConflict?(): void;
   section?: "PHOTO" | "INCIDENT" | "BOTH";
 }) {
   const camera = useRef<CameraView>(null);
@@ -41,7 +42,11 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
     return { row: await store.pending(scope), prior: await store.hasPendingFromPriorExecution(scope) };
   }, [scope]), onError);
   const activeProof = photos.data?.find(proof => proof.taskId === target.taskId && proof.packageId === target.packageId && proof.allocationId === target.allocationId);
-  const incident = useOnlineCommand(onError, () => { setNote(""); onIncident(); });
+  const incident = useOnlineCommand(onError, conflict => {
+    setNote("");
+    if (conflict?.code === "VERSION_CONFLICT" && onIncidentVersionConflict) onIncidentVersionConflict();
+    else onIncident();
+  });
 
   const discardDraft = useCallback(() => {
     if (currentDraft.current) deleteCameraDraft(currentDraft.current.uri);

@@ -22,6 +22,7 @@ export function liveError(error: unknown) {
     if (error.code === "NO_SCOPE") return "Tài khoản chưa được cấp quyền trên Hub.";
     if (error.code === "TRACKING_SESSION_STORAGE_REQUIRED") return "Máy chủ chưa hỗ trợ lưu phiên theo dõi. GPS chưa được bật.";
     if (error.code === "VERSION_CONFLICT") return "Phiên bản đã đổi. Đọc dữ liệu mới trước khi gửi thao tác khác.";
+    if (error.code === "INVALID_INCIDENT_TIME") return "Máy chủ từ chối thời điểm báo sự cố. Kiểm tra ngày giờ tự động của thiết bị rồi tạo báo cáo mới.";
     if (error.code === "EXECUTION_ALREADY_ACTIVE") return "Phiên thực hiện trước vẫn còn hiệu lực. Chờ phiên đó hết hạn rồi thử lại.";
     if (error.code === "START_SESSION_CHANGED") return "Lệnh bắt đầu đang chờ thuộc phiên đăng nhập trước. Liên hệ điều phối để đối soát.";
     if (error.code === "DRIVER_RESERVATION_UNRESOLVED") return "Không xác định được lượt giữ lịch tài xế. Liên hệ điều phối.";
@@ -58,7 +59,7 @@ export function QueryState<T>({query, children}: {query: ReturnType<typeof useLi
   return query.data !== undefined ? children(query.data) : null;
 }
 
-export function useOnlineCommand<T>(onError: (error: unknown) => void, onChange: () => void) {
+export function useOnlineCommand<T>(onError: (error: unknown) => void, onChange: (conflict?: HubHttpError) => void) {
   const pending = useRef<{ send: () => Promise<T>; key: string } | null>(null);
   const mounted = useRef(true);
   const executing = useRef(false);
@@ -90,7 +91,7 @@ export function useOnlineCommand<T>(onError: (error: unknown) => void, onChange:
       set({ phase: conflict ? "CONFLICT" : denied ? "ERROR" : "UNCERTAIN", key: command.key, message: liveError(error) });
       if (conflict) {
         setConflicts(keys => [...keys, command.key]);
-        onChange();
+        onChange(error);
       }
     } finally {
       executing.current = false;

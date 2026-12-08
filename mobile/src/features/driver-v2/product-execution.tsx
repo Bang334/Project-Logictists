@@ -53,6 +53,7 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
   const { detail, session } = query.data ?? {};
   const [renewed, setRenewed] = useState<LiveExecution>();
   const [targetId, setTargetId] = useState<string>();
+  const [incidentConflictTarget, setIncidentConflictTarget] = useState<string>();
   const [panel, setPanel] = useState<Panel>("WORK");
   const scroll = useRef<ScrollView>(null);
   const openPanel = useCallback((next: Panel) => {
@@ -82,6 +83,7 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
   }, [openJournal, scope]), onError);
   const lease = detail?.tracking && (renewed?.id === detail.tracking.id &&
     Date.parse(renewed.expiresAt) > Date.parse(detail.tracking.expiresAt) ? renewed : detail.tracking);
+  const executionId = lease?.id;
   const targets = useMemo(() => detail?.stops.flatMap(stop => stop.tasks.flatMap(task =>
     task.package && task.allocation?.packageId === task.package.id ?
       [{ stopId: stop.id, taskId: task.id, packageId: task.package.id, allocationId: task.allocation.id,
@@ -90,9 +92,9 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
   )) ?? [], [detail]);
   const target = targets.find(row => row.taskId === targetId);
   const incidents = useLiveQuery(useCallback(async () => {
-    if (!session || !target || !lease) return [];
+    if (!session || !target || !executionId) return [];
     return adapter.incidents(session, tripId);
-  }, [adapter, lease, session, target, tripId]), onError);
+  }, [adapter, executionId, session, target, tripId]), onError);
   const reported = target && incidents.data?.find(row =>
     row.stopId === target.stopId && row.packageId === target.packageId && row.kind === "DAMAGED");
 
@@ -226,11 +228,15 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
       {panel === "INCIDENT" && reported && <Card>
         <Text accessibilityLiveRegion="polite" style={styles.body}>Máy chủ đã ghi nhận báo cáo kiện hư hỏng.</Text>
       </Card>}
+      {panel === "INCIDENT" && target && incidentConflictTarget === target.taskId &&
+        <ScreenMessage message="Chuyến vừa thay đổi. Kiểm tra dữ liệu mới rồi nhập và gửi báo cáo mới nếu vẫn cần." />}
       {focused && target && incidents.data && <LiveEvidence key={lease.id + "/" + target.taskId} api={adapter} authority={authority}
         session={session} execution={lease} target={target} section={panel}
         versions={{ expectedTripVersion: detail.trip.version, expectedAssignmentVersion: detail.assignment.version }}
         incidentVersion={incidents.data.find(row => row.stopId === target.stopId && row.packageId === target.packageId)?.version ?? 0}
-        isCurrent={isCurrent} onError={onError} onIncident={incidents.refresh} />}
+        isCurrent={isCurrent} onError={onError}
+        onIncident={() => { setIncidentConflictTarget(undefined); incidents.refresh(); }}
+        onIncidentVersionConflict={() => { setIncidentConflictTarget(target.taskId); refresh(); }} />}
       {target && incidents.error && <Card><ScreenMessage message={incidents.error} />
         <Action label="Thử tải lại kiện" onPress={incidents.refresh} /></Card>}
     </> : <Card><Text style={styles.body}>Phiên thực hiện đã đóng hoặc chưa được xác nhận.</Text></Card>)}
