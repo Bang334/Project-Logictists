@@ -223,6 +223,9 @@ model Vehicle {
   currentLatitude                       Float?
   currentLongitude                      Float?
   lastLocationAt                        DateTime?     @db.Timestamptz(3)
+  warehousePresenceLocationId           String?
+  warehousePresenceLocation             Location?     @relation("VehicleWarehousePresence", fields: [warehousePresenceLocationId], references: [id], onDelete: Restrict)
+  warehousePresentSince                 DateTime?     @db.Timestamptz(3)
   trips                                 Trip[]
 
   trackingDevices TrackingDevice[]
@@ -241,6 +244,7 @@ model Vehicle {
   homeDepotLocationId                   String?
   homeDepotLocation                     Location?               @relation("VehicleHomeDepots", fields: [homeDepotLocationId], references: [id], onDelete: Restrict)
   @@index([homeDepotLocationId])
+  @@index([warehousePresenceLocationId, warehousePresentSince])
   returnToDepot                         Boolean                 @default(true)
   endDepotLocationId                    String?
   endDepotLocation                      Location?               @relation("VehicleEndDepots", fields: [endDepotLocationId], references: [id], onDelete: Restrict)
@@ -1459,6 +1463,7 @@ model Location {
   sourceTransferShipments TransferShipment[]     @relation("SourceTransferShipments")
   destTransferShipments   TransferShipment[]     @relation("DestTransferShipments")
   depotVehicles           Vehicle[]              @relation("VehicleHomeDepots")
+  presentVehicles         Vehicle[]              @relation("VehicleWarehousePresence")
   maxDeliveryDistanceKm   Int?                   @default(100)
   createdAt               DateTime               @default(now()) @db.Timestamptz(3)
   updatedAt               DateTime               @updatedAt @db.Timestamptz(3)

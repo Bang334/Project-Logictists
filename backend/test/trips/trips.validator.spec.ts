@@ -22,6 +22,8 @@ describe('TripsValidator - TMS Invariants', () => {
     currentLatitude: null,
     currentLongitude: null,
     lastLocationAt: null,
+    warehousePresenceLocationId: null,
+    warehousePresentSince: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   };

@@ -58,11 +58,6 @@ export class AuthService {
       const role = rows[0].role;
       const grants = await this.sessionGrants({ id: user.id, role }, tx);
       if (!grants) throw new ForbiddenException({ code: 'NO_SCOPE', message: 'Tài khoản chưa được cấp vai trò và phạm vi đang áp dụng' });
-      if (role === 'DRIVER' && !await tx.driverAssignment.findFirst({
-        where: { role: 'PRIMARY', status: { in: ['ASSIGNED', 'ACCEPTED'] }, actualEndTime: null,
-          driver: { userId: user.id }, trip: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } },
-        select: { id: true },
-      })) throw new ForbiddenException({ code: 'NO_SCOPE', message: 'Tài xế chưa có phân công đang hiệu lực.' });
       if (requiredRole && !grants.some(grant => grant.role === requiredRole)) throw new ForbiddenException('Tài khoản không có vai trò demo được yêu cầu.');
       return { grants, role, session: await tx.authSession.create({ data: { userId: user.id, expiresAt } }) };
     });

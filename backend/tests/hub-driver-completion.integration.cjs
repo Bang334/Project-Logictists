@@ -87,14 +87,17 @@ test('Hub Driver scope, GPS lease and completion evidence on PostgreSQL', { time
   try {
     const a = await makeDriver('driver-a');
     const b = await makeDriver('driver-b');
-    await login(a.user.username, 403);
-    const first = await makeTrip(a.driver);
+    const aToken = (await login(a.user.username)).accessToken;
+    assert.deepEqual(await request('/hub/trips', aToken, undefined, 200), { total: 0, items: [], page: 1, pageSize: 25 });
     const second = await makeTrip(b.driver);
+    assert.equal((await request('/hub/trips', aToken, undefined, 200)).total, 0);
+    await request('/hub/trips/' + second.trip.id, aToken, undefined, 404);
+    await request('/hub/trips/' + second.trip.id + '/finish', aToken, { version: second.trip.version }, 404);
+    const first = await makeTrip(a.driver);
     await assert.rejects(db.driverAssignment.create({ data: {
       tripId: first.trip.id, driverId: b.driver.id, role: 'PRIMARY', status: 'ASSIGNED',
       startTime: endTime, endTime: new Date(+endTime + 60000),
     } }), { code: 'P2002' });
-    const aToken = (await login(a.user.username)).accessToken;
     const bToken = (await login(b.user.username)).accessToken;
     const dispatcher = (await login('roles_test_transport')).accessToken;
     const otherDispatcher = (await login('roles_test_other')).accessToken;
