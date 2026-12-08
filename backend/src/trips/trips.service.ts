@@ -1844,6 +1844,7 @@ export class TripsService {
             branchId: trip.managingBranchId ?? trip.vehicle.homeBranchId,
             publishedBy: user.id,
             loadPlanId: loadPlan.id,
+            routeGeometrySha256: trip.routeGeometry ? createHash("sha256").update(trip.routeGeometry).digest("hex") : null,
           },
         },
         tx,

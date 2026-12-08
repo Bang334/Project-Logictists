@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Prisma, TripStatus } from '@prisma/client';
 
 export function approvedDriverRevision(trip: { status: TripStatus; approvedPlanVersion: number | null },
@@ -7,13 +8,26 @@ export function approvedDriverRevision(trip: { status: TripStatus; approvedPlanV
     plan?.id === publishedPlanId && plan.validationStatus === 'VALID' && plan.sourceTripVersion === trip.approvedPlanVersion);
 }
 
+export function publishedRoute(value: string | null, digest: Prisma.JsonValue | undefined) {
+  if (!value || typeof digest !== 'string' || createHash('sha256').update(value).digest('hex') !== digest) return null;
+  try {
+    const geometry: unknown = JSON.parse(value);
+    if (!geometry || typeof geometry !== 'object' || !('type' in geometry) || geometry.type !== 'LineString' ||
+        !('coordinates' in geometry) || !Array.isArray(geometry.coordinates) || geometry.coordinates.length < 2 ||
+        !geometry.coordinates.every(point => Array.isArray(point) && point.length === 2 &&
+          typeof point[0] === 'number' && Number.isFinite(point[0]) && Math.abs(point[0]) <= 180 &&
+          typeof point[1] === 'number' && Number.isFinite(point[1]) && Math.abs(point[1]) <= 90)) return null;
+    return { type: 'LineString' as const, coordinates: geometry.coordinates as [number, number][] };
+  } catch { return null; }
+}
+
 export async function readDriverPublishedPlan(tx: Prisma.TransactionClient, tripId: string) {
   const trip = await tx.trip.findUniqueOrThrow({ where: { id: tripId }, select: {
-    status: true, approvedPlanVersion: true,
+    status: true, approvedPlanVersion: true, routeGeometry: true,
   } });
   if (trip.approvedPlanVersion === null) return null;
   const publication = await tx.outboxEvent.findFirst({ where: { aggregateType: 'Trip', aggregateId: tripId,
-    aggregateVersion: trip.approvedPlanVersion + 1, eventType: 'TRIP_PUBLISHED' }, select: { payload: true } });
+    aggregateVersion: trip.approvedPlanVersion + 1, eventType: 'TRIP_PUBLISHED' }, select: { payload: true, createdAt: true } });
   const evidence = publication?.payload;
   const publishedId = evidence && typeof evidence === 'object' && !Array.isArray(evidence) && evidence.tripId === tripId &&
     typeof evidence.loadPlanId === 'string' ? evidence.loadPlanId : null;
@@ -37,6 +51,9 @@ export async function readDriverPublishedPlan(tx: Prisma.TransactionClient, trip
       typeof heightMm !== 'number' || !Number.isFinite(heightMm) || heightMm <= 0 || !plan.steps.length) return null;
   if (plan.steps.some(step => step.stopTaskId && !step.tasks.some(task => task.id === step.stopTaskId))) return null;
   return { id: plan.id, revision: plan.revision, sourceTripVersion: plan.sourceTripVersion, validatorVersion: plan.validatorVersion,
+    route: evidence && typeof evidence === 'object' && !Array.isArray(evidence)
+      ? publishedRoute(trip.routeGeometry, evidence.routeGeometrySha256) : null,
+    publishedAt: publication?.createdAt,
     cargoBay: { lengthMm, widthMm, heightMm, doorPosition: typeof doorPosition === 'string' ? doorPosition : null },
     steps: plan.steps.map(step => ({ stepNumber: step.stepNumber, operationType: step.operationType,
       taskIds: step.tasks.map(task => task.id), placements: step.placements })),
