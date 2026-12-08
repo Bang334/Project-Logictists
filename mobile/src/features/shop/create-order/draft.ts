@@ -9,6 +9,7 @@ export interface AddressInput {
 export interface DraftLineInput {
   readonly id: string;
   readonly name: string;
+  readonly packageType?: string;
   readonly quantity: string;
   readonly length: string;
   readonly width: string;
@@ -27,6 +28,12 @@ export interface ShopDraft {
   readonly buyer: AddressInput;
   readonly selection?: HubSelection;
   readonly lines: readonly DraftLineInput[];
+  readonly pickupMinutes?: string;
+  readonly deliveryMinutes?: string;
+}
+
+export function serviceMinutes(input?: string) {
+  return input !== undefined && /^\d{1,4}$/.test(input) && Number(input) <= 1440 ? Number(input) : undefined;
 }
 
 export const limits = { lines: 10, quantity: 20, dimensionCm: 300, weightKg: 100 } as const;

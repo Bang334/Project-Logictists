@@ -94,7 +94,16 @@ export function order(value: unknown, authorizedCustomerId: string) {
   return { id: text(dto.id), orderNumber: text(dto.orderNumber), version: integer(dto.version, 1), customerId: authorizedCustomerId,
     status: choices(dto.status, orderStatuses), review: nullable(dto.reviewStatus, x => choices(x, reviewStatuses)),
     serviceConfirmedAt: nullable(dto.serviceConfirmedAt, time), protectionFeeVnd: integer(dto.protectionFeeVnd),
-    manifestState: text(dto.packageDataStatus), items };
+    manifestState: text(dto.packageDataStatus), items,
+    createdAt: dto.createdAt === undefined ? undefined : time(dto.createdAt),
+    updatedAt: dto.updatedAt === undefined ? undefined : time(dto.updatedAt),
+    reviewedAt: dto.reviewedAt === undefined ? null : nullable(dto.reviewedAt, time),
+    stops: dto.stops === undefined ? [] : list(dto.stops, value => {
+      const stop = object(value);
+      return { type: text(stop.type), locationId: nullable(stop.locationId, text), address: text(stop.address),
+        contact: text(stop.contactName), phone: text(stop.contactPhone) };
+    }),
+  };
 }
 export const orderPage = (value: unknown, customerId: string) => page(value, item => order(item, customerId));
 function location(value: unknown) {
@@ -102,7 +111,8 @@ function location(value: unknown) {
 }
 function event(value: unknown) {
   const obj = object(value);
-  return { id: text(obj.id), type: text(obj.eventType), at: time(obj.occurredAt) };
+  return { id: text(obj.id), type: text(obj.eventType), at: time(obj.occurredAt),
+    location: obj.location === undefined ? null : location(obj.location) };
 }
 export function tracking(value: unknown, expected: { id: string; customerId: string }, authorizedCustomerId: string) {
   const dto = object(value);

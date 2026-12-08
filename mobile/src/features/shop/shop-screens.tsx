@@ -16,11 +16,16 @@ const metrics: OrderStage[] = ["REVIEW", "RECEIPT", "RECEIVED", "PLANNING", "IN_
   "DRIVER_REPORTED", "PARTIALLY_ACCEPTED", "COMPLETED", "EXCEPTION"];
 
 export function ShopLoginScreen() {
-  const { state, signIn } = useShopFixture();
+  const { state, signIn, chooseShop, logout, repository } = useShopFixture();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [inputError, setInputError] = useState<string>();
   if (state.phase === "SIGNING_IN") return <FullScreenLoader />;
+  if (state.phase === "CHOOSE_SHOP") return <ShopPage title="Chọn cửa hàng">
+    {state.selection.customers.map(customer => <ShopButton key={customer.id}
+      label={customer.name + " · " + customer.code} onPress={() => chooseShop(customer.id)} />)}
+    <ShopButton label="Quay lại đăng nhập" onPress={logout} />
+  </ShopPage>;
 
   function submit() {
     const name = username.trim();
@@ -43,7 +48,7 @@ export function ShopLoginScreen() {
       {inputError || (state.phase === "ANONYMOUS" && state.message)
         ? <ScreenMessage message={inputError ?? (state.phase === "ANONYMOUS" ? state.message ?? "" : "")} /> : null}
       <ShopCard>
-        <Text style={styles.body}>Dùng tài khoản mẫu để xem dữ liệu Shop QA trên thiết bị này.</Text>
+        {!repository.live && <Text style={styles.body}>Dùng tài khoản mẫu để xem dữ liệu Shop QA trên thiết bị này.</Text>}
         <Text style={styles.meta}>Tên đăng nhập</Text>
         <TextInput value={username} onChangeText={setUsername} style={styles.input} accessibilityLabel="Tên đăng nhập"
           autoComplete="off" autoCapitalize="none" autoCorrect={false} maxLength={100} />
@@ -83,7 +88,7 @@ export function ShopHomeScreen() {
   const loaded = result?.session === session && result.attempt === attempt ? result : undefined;
   return <ShopPage title="Trang chủ">
     <ShopCard>
-      <Text style={styles.badge}>Mã Shop · {session.member.shop.id}</Text>
+      <Text style={styles.badge}>Mã Shop · {session.member.shop.code ?? session.member.shop.id}</Text>
       <Text style={styles.heading}>{session.member.shop.name}</Text>
     </ShopCard>
     <View style={styles.hero}>
@@ -123,8 +128,8 @@ function HomeOrders({ data, onOpenOrders, onOpenDetail }: {
         const totals = summarizePackages(order.packages);
         const timing = orderTimingLabel(order.timing);
         return <ShopCard key={order.id} testID={"shop-order-" + order.id}>
-          <Text style={styles.heading}>{order.id}</Text>
-          <Text style={styles.badge}>{orderLabels[orderLifecycle(order)]}</Text>
+          <Text style={styles.heading}>{order.number ?? order.id}</Text>
+          <Text style={styles.badge}>{order.live?.label ?? orderLabels[orderLifecycle(order)]}</Text>
           <View style={styles.timeline}>
             <Text style={styles.body}>Kho nguồn · {order.source.name}</Text>
             <Text style={styles.body}>Kho đích · {order.destination.name}</Text>
@@ -132,7 +137,7 @@ function HomeOrders({ data, onOpenOrders, onOpenDetail }: {
           <Text style={styles.meta}>{totals.quantity} kiện · {vnNumber.format(totals.weightKg)} kg · {vnNumber.format(totals.volumeM3)} m³</Text>
           {timing && <Text style={styles.meta}>{timing}</Text>}
           {order.exception && <Text style={styles.meta}>Có ngoại lệ</Text>}
-          <ShopButton label={"Chi tiết " + order.id} onPress={() => onOpenDetail(order.id)} />
+          <ShopButton label={"Chi tiết " + (order.number ?? order.id)} onPress={() => onOpenDetail(order.id)} />
         </ShopCard>;
       })}
       {data.total > 0 && <ShopButton label="Xem tất cả đơn hàng" onPress={onOpenOrders} />}
@@ -148,14 +153,14 @@ export function ShopAccountScreen() {
     <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>{member.fullName}</Text>
       <Text style={styles.body}>{member.username}</Text>
-      <Text style={styles.meta}>{member.email}</Text>
+      {member.email ? <Text style={styles.meta}>{member.email}</Text> : null}
     </ShopCard>
     <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>{member.shop.name}</Text>
-      <Text style={styles.body}>Mã Shop · {member.shop.id}</Text>
+      <Text style={styles.body}>Mã Shop · {member.shop.code ?? member.shop.id}</Text>
       <Text style={styles.body}>{member.membershipLabel}</Text>
-      <Text style={styles.meta}>Liên hệ Shop · {member.shop.contact}</Text>
-      <Text style={styles.meta}>Phạm vi · Chỉ dữ liệu mẫu của {member.shop.id}</Text>
+      {member.shop.contact ? <Text style={styles.meta}>Liên hệ Shop · {member.shop.contact}</Text> : null}
+      {!member.shop.code && <Text style={styles.meta}>Phạm vi · Chỉ dữ liệu mẫu của {member.shop.id}</Text>}
     </ShopCard>
     <ShopButton label="Đăng xuất" onPress={logout} />
   </ShopPage>;

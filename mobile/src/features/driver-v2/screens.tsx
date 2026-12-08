@@ -15,6 +15,8 @@ import { FixtureError, type Command, type View as AssignmentView } from "./repos
 import type { CommandType, Failure } from "./policy";
 import { useDriverV2Session } from "./session";
 
+import { DriverProductAssignment, DriverProductLogin, DriverProductWorkspace, useDriverProduct } from "./product-read";
+
 const messages: Record<Failure, string> = {
   SESSION_EXPIRED: "Phiên fixture đã hết hạn.",
   NOT_FOUND: "Không tìm thấy phân công.",
@@ -34,6 +36,11 @@ const messages: Record<Failure, string> = {
 const failure = (error: unknown): Failure => error instanceof FixtureError ? error.code : "INVALID_INPUT";
 
 export function DriverV2Login() {
+  const product = useDriverProduct();
+  return product ? <DriverProductLogin product={product} /> : <FixtureDriverLogin />;
+}
+
+function FixtureDriverLogin() {
   const { login, error } = useDriverV2Session();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -54,6 +61,11 @@ export function DriverV2Login() {
 }
 
 export function DriverV2Workspace({ pageKind }: { pageKind: "home" | "schedule" | "account" }) {
+  const product = useDriverProduct();
+  return product ? <DriverProductWorkspace product={product} kind={pageKind} /> : <FixtureDriverWorkspace pageKind={pageKind} />;
+}
+
+function FixtureDriverWorkspace({ pageKind }: { pageKind: "home" | "schedule" | "account" }) {
   const { session, repository, logout } = useDriverV2Session();
   const router = useRouter();
   const [page, setPage] = useState(1);
@@ -79,6 +91,11 @@ export function DriverV2Workspace({ pageKind }: { pageKind: "home" | "schedule" 
 }
 
 export function DriverV2Assignment({ execution = false }: { execution?: boolean }) {
+  const product = useDriverProduct();
+  return product ? <DriverProductAssignment product={product} execution={execution} /> : <FixtureDriverAssignment execution={execution} />;
+}
+
+function FixtureDriverAssignment({ execution }: { execution: boolean }) {
   const { id } = useLocalSearchParams();
   const { session } = useDriverV2Session();
   return <AssignmentContent key={session?.generation + ":" + String(id)} id={id} execution={execution} />;

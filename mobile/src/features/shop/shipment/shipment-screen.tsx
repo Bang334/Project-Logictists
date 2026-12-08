@@ -1,3 +1,4 @@
+import { stopStatusLabel, stopTypeLabel } from "../../../driver-readonly/model";
 import { useCallback, useState } from "react";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } from "react-native";
@@ -81,7 +82,7 @@ export function ShopShipmentScreen() {
 function ShipmentContent({ shipment, view }: { shipment: Shipment; view: ShipmentView }) {
   return <>
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>{shipment.id}</Text>
+      <Text accessibilityRole="header" style={styles.heading}>{shipment.number ?? shipment.id}</Text>
       <Text style={styles.body}>{shipment.source.name} → {shipment.destination.name}</Text>
       <Text style={styles.meta}>{shipment.totals.quantity} kiện · {orderNumber.format(shipment.totals.weightKg)} kg · {orderNumber.format(shipment.totals.volumeM3)} m³</Text>
     </ShopCard>
@@ -119,20 +120,28 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
   return <>
     <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>Chuyến của đơn</Text>
-      <View style={local.choices}>{shipment.trips.map(item => <Choice key={item.tripId} label={item.tripId}
+      <View style={local.choices}>{shipment.trips.map(item => <Choice key={item.tripId} label={item.number ?? item.tripId}
         selected={trip.tripId === item.tripId} onPress={() => setTripId(item.tripId)} />)}</View>
       <Text style={styles.badge}>{trip.status ? tripLabels[trip.status] : "Chưa có trạng thái chuyến"}</Text>
       {trip.status === "COMPLETED" && !shipment.completed &&
         <Text style={styles.meta}>Chuyến đã kết thúc. Đơn còn chờ xác nhận hoàn thành.</Text>}
-      {!etaOnly && <RouteDiagram shipment={shipment} routeState={trip.routeState} />}
+      {!etaOnly && (shipment.live ? trip.stops?.map(stop => <View key={stop.id} style={styles.timeline}>
+        <Text style={styles.body}>{stop.sequence}. {stop.location ?? stopTypeLabel(stop.type)}</Text>
+        <Text style={styles.meta}>{stopStatusLabel(stop.status)}</Text>
+        {(stop.actualArrival || stop.plannedArrival) && <Text style={styles.meta}>
+          {stop.actualArrival ? "Đã đến" : "Dự kiến theo lịch"} · {formatOrderTime(stop.actualArrival ?? stop.plannedArrival)}
+        </Text>}
+      </View>) : <RouteDiagram shipment={shipment} routeState={trip.routeState} />)}
     </ShopCard>
-    <EtaSummary trip={trip} expanded={etaOnly} />
+    {shipment.live ? <ShopCard><Text style={styles.body}>Chưa có ETA động và vị trí GPS cho chuyến này.</Text></ShopCard>
+      : <EtaSummary trip={trip} expanded={etaOnly} />}
     {!etaOnly && <>
       <ShopCard>
-        <Text accessibilityRole="header" style={styles.heading}>Kiện trên {trip.tripId}</Text>
+        <Text accessibilityRole="header" style={styles.heading}>Kiện trên {trip.number ?? trip.tripId}</Text>
         {shipment.packages.filter(item => trip.packageIds.includes(item.packageId)).map(item => (
           <View key={item.packageId} style={styles.timeline}>
-            <Text style={styles.body}>{item.packageId} · {item.name}</Text>
+            <Text style={styles.body}>{item.code ?? item.packageId} · {item.name}</Text>
+            {item.custody && <Text style={styles.meta}>Kho đang giữ kiện · {item.custody}</Text>}
             <Text style={styles.meta}>{item.acceptedAt ? "Kho đích đã thực nhận" :
               item.reportedAt ? "Tài xế đã báo bàn giao · Chờ kho đích" :
                 item.receiptAt ? "Kho nguồn đã tiếp nhận" : "Chưa xác nhận tiếp nhận"}</Text>
@@ -182,10 +191,10 @@ function Timeline({ shipment }: { shipment: Shipment }) {
       <Text accessibilityRole="header" style={styles.heading}>Phạm vi mốc vận chuyển</Text>
       <View style={local.choices}>
         <Choice label="Toàn đơn" selected={!tripId && !packageId} onPress={() => { setTripId(undefined); setPackageId(undefined); }} />
-        {shipment.trips.map(trip => <Choice key={trip.tripId} label={trip.tripId} selected={trip.tripId === tripId}
+        {shipment.trips.map(trip => <Choice key={trip.tripId} label={trip.number ?? trip.tripId} selected={trip.tripId === tripId}
           onPress={() => { setTripId(trip.tripId); setPackageId(undefined); }} />)}
       </View>
-      <View style={local.choices}>{packages.map(item => <Choice key={item.packageId} label={item.packageId}
+      <View style={local.choices}>{packages.map(item => <Choice key={item.packageId} label={item.code ?? item.packageId}
         selected={item.packageId === packageId} onPress={() => setPackageId(item.packageId === packageId ? undefined : item.packageId)} />)}</View>
     </ShopCard>
     {events.length === 0 && <ShopCard><Text style={styles.meta}>Chưa có mốc xác nhận trong phạm vi này.</Text></ShopCard>}
@@ -209,7 +218,7 @@ function Receipt({ shipment }: { shipment: Shipment }) {
         "Chưa đủ kiện để lập kế hoạch theo luồng liên kho."}</Text>
     </ShopCard>
     {shipment.packages.map(item => <ShopCard key={item.packageId}>
-      <Text style={styles.heading}>{item.packageId}</Text>
+      <Text style={styles.heading}>{item.code ?? item.packageId}</Text>
       <Text style={styles.body}>{item.name}</Text>
       <Text style={styles.meta}>{item.dimensionsCm.join(" × ")} cm · {orderNumber.format(item.weightKg)} kg · Khai báo</Text>
       <Text style={styles.meta}>{item.receiptAt ? "Đã tiếp nhận · " + formatOrderTime(item.receiptAt) : "Chưa tiếp nhận"}</Text>
@@ -235,7 +244,7 @@ function Handover({ shipment }: { shipment: Shipment }) {
       <View style={local.choices}>
         <Choice label="Toàn đơn" selected={!tripId && !packageId} onPress={() => setTripId(undefined)} />
         {shipment.trips.filter(trip => !packageId || trip.packageIds.includes(packageId)).map(trip =>
-          <Choice key={trip.tripId} label={trip.tripId} selected={trip.tripId === tripId}
+          <Choice key={trip.tripId} label={trip.number ?? trip.tripId} selected={trip.tripId === tripId}
             onPress={() => setTripId(trip.tripId)} />)}
       </View>
       <Text style={styles.body}>Kho đích thực nhận {accepted.length}/{packages.length} kiện trong phạm vi</Text>
@@ -245,7 +254,7 @@ function Handover({ shipment }: { shipment: Shipment }) {
         <Text style={styles.meta}>Hoàn thành · {formatOrderTime(shipment.completionAt)}</Text>}
     </ShopCard>
     {packages.map(item => <ShopCard key={item.packageId}>
-      <Text style={styles.heading}>{item.packageId}</Text>
+      <Text style={styles.heading}>{item.code ?? item.packageId}</Text>
       <Text style={styles.body}>{item.name}</Text>
       <Text style={styles.meta}>{item.reportedAt ? "Tài xế báo bàn giao · " + formatOrderTime(item.reportedAt) : "Chưa có báo cáo của tài xế"}</Text>
       <Text style={styles.meta}>{item.acceptedAt ? "Kho đích đã thực nhận · " + formatOrderTime(item.acceptedAt) : "Chưa xác nhận thực nhận"}</Text>
@@ -253,7 +262,7 @@ function Handover({ shipment }: { shipment: Shipment }) {
     </ShopCard>)}
     <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>Chứng từ bàn giao</Text>
-      {!evidence.length && !restricted && <Text style={styles.meta}>Chưa có chứng từ trong dữ liệu mẫu.</Text>}
+      {!evidence.length && !restricted && <Text style={styles.meta}>{shipment.live ? "Chưa có chứng từ cho phép hiển thị." : "Chưa có chứng từ trong dữ liệu mẫu."}</Text>}
       {restricted && <Text style={styles.meta}>Có chứng từ giới hạn quyền xem.</Text>}
       {evidence.map(item =>
         <View key={item.id} style={styles.timeline}>

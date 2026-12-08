@@ -2,9 +2,10 @@ import { StyleSheet, Text, TextInput, View } from "react-native";
 import { driverTheme } from "../../../shared/theme/driver-theme";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { ShopButton, ShopCard, styles } from "../shop-ui";
-import { addressIssues, limits, manifestTotals, normalizeLine } from "./draft";
+import { addressIssues, limits, manifestTotals, normalizeLine, serviceMinutes } from "./draft";
 import type { AddressInput, DraftLineInput, NormalizedLine, ShopDraft } from "./draft";
 import { addressSamples, availablePairs, hubName, recommendForDraft } from "./hub-fixture";
+import type { HubCatalog } from "./hub-fixture";
 import type { Pair } from "./hub-core";
 
 const { colors, spacing, radius, type } = driverTheme;
@@ -30,18 +31,19 @@ function Field({ label, value, onChange, error, keyboardType, maxLength }: {
   </View>;
 }
 
-export function AddressStep({ draft, showErrors, onChange }: {
-  draft: ShopDraft; showErrors: boolean; onChange: (side: "sender" | "buyer", address: AddressInput) => void;
+export function AddressStep({ draft, showErrors, live, onChange, onServiceChange }: {
+  draft: ShopDraft; showErrors: boolean; live?: boolean;
+  onServiceChange: (field: "pickupMinutes" | "deliveryMinutes", value: string) => void; onChange: (side: "sender" | "buyer", address: AddressInput) => void;
 }) {
   return <>
-    <Text style={styles.meta}>Hai địa chỉ chỉ dùng để đề xuất kho. Vận chuyển bắt đầu tại kho nguồn và kết thúc tại kho đích.</Text>
+    <Text style={styles.meta}>{live ? "Chuyến bắt đầu ở kho nguồn và kết thúc ở kho đích. Địa chỉ ngoài kho chỉ dùng để tham khảo trên biểu mẫu." : "Hai địa chỉ chỉ dùng để đề xuất kho. Vận chuyển bắt đầu tại kho nguồn và kết thúc tại kho đích."}</Text>
     {(["sender", "buyer"] as const).map(side => {
       const value = draft[side], issues = addressIssues(value);
       const title = side === "sender" ? "Địa chỉ gửi" : "Địa chỉ người mua";
       const sample = addressSamples[side].find(item => item.sampleId === value.sampleId && item.address === value.address.trim());
       return <ShopCard key={side}>
         <Text accessibilityRole="header" style={styles.heading}>{title}</Text>
-        {addressSamples[side].map(item => <ShopButton key={item.sampleId}
+        {!live && addressSamples[side].map(item => <ShopButton key={item.sampleId}
           label={"Dùng mẫu " + item.address}
           onPress={() => onChange(side, { sampleId: item.sampleId, address: item.address, contact: item.contact, phone: item.phone })} />)}
         <Field label={title} value={value.address} onChange={address => onChange(side, { ...value, address, sampleId: undefined })}
@@ -51,37 +53,46 @@ export function AddressStep({ draft, showErrors, onChange }: {
         <Field label={side === "sender" ? "Điện thoại người gửi" : "Điện thoại người mua"} value={value.phone}
           onChange={phone => onChange(side, { ...value, phone })} error={showErrors ? issues.phone : undefined}
           maxLength={16} keyboardType="phone-pad" />
-        <Text style={styles.meta}>{sample ? "Tọa độ từ bộ địa chỉ mẫu" : "Chưa xác minh tọa độ"}</Text>
+        {!live && <Text style={styles.meta}>{sample ? "Tọa độ từ bộ địa chỉ mẫu" : "Chưa xác minh tọa độ"}</Text>}
       </ShopCard>;
     })}
+    {live && <ShopCard>
+      <Text style={styles.heading}>Thời lượng phục vụ tại kho</Text>
+      {(["pickupMinutes", "deliveryMinutes"] as const).map((field, index) => <Field key={field}
+        label={index === 0 ? "Thời gian xử lý tại kho nguồn (phút)" : "Thời gian xử lý tại kho đích (phút)"}
+        value={draft[field] ?? ""} onChange={value => onServiceChange(field, value)} maxLength={4} keyboardType="number-pad"
+        error={showErrors && serviceMinutes(draft[field]) === undefined ? "Nhập số phút từ 0 đến 1440." : undefined} />)}
+    </ShopCard>}
   </>;
 }
 
-export function HubStep({ draft, result, usable, onSelect, onEdit, onRetry }: {
-  draft: ShopDraft; result: ReturnType<typeof recommendForDraft>; usable: boolean;
+export function HubStep({ draft, result, usable, catalog, loading, onSelect, onEdit, onRetry }: {
+  draft: ShopDraft; catalog: HubCatalog; loading: boolean; result: ReturnType<typeof recommendForDraft>; usable: boolean;
   onSelect: (pair: Pair) => void; onEdit: () => void; onRetry: () => void;
 }) {
   const pairs = availablePairs(result);
+  const live = catalog.source === "LIVE";
+  if (loading) return <Text accessibilityLiveRegion="polite" style={styles.meta}>Đang tải danh mục kho…</Text>;
   return <>
-    <Text style={styles.meta}>Cặp kho trực tiếp được lọc theo dữ liệu QA hiện có. Năng lực sẽ được kiểm tra lại sau khi khai kiện.</Text>
+    <Text style={styles.meta}>{live ? "Chọn cặp kho có tuyến phục vụ trực tiếp." : "Cặp kho trực tiếp được lọc theo dữ liệu QA hiện có. Năng lực sẽ được kiểm tra lại sau khi khai kiện."}</Text>
     {draft.selection && !usable && <ScreenMessage message="Cặp Hub đã chọn cần xác minh lại. Hãy chọn một cặp hợp lệ." />}
     {result.status === "NO_ELIGIBLE_PAIR" && <ShopCard>
       <Text style={styles.heading}>Chưa tìm thấy cặp kho phù hợp</Text>
-      <Text style={styles.body}>Không có cặp kho trực tiếp hợp lệ trong bộ dữ liệu mẫu cho yêu cầu này.</Text>
-      <ShopButton label="Sửa địa chỉ" onPress={onEdit} />
+      <Text style={styles.body}>{live ? "Chưa có cặp kho trực tiếp khả dụng." : "Không có cặp kho trực tiếp hợp lệ trong bộ dữ liệu mẫu cho yêu cầu này."}</Text>
+      {live ? <ShopButton label="Tải lại danh mục" onPress={onRetry} /> : <ShopButton label="Sửa địa chỉ" onPress={onEdit} />}
     </ShopCard>}
     {result.status === "INVALID_CATALOG" && <ShopCard>
-      <ScreenMessage message="Danh mục Hub mẫu không đồng nhất. Vui lòng thử lại." />
+      <ScreenMessage message={live ? "Danh mục kho chưa sẵn sàng. Vui lòng thử lại." : "Danh mục Hub mẫu không đồng nhất. Vui lòng thử lại."} />
       <ShopButton label="Thử lại danh mục" onPress={onRetry} />
     </ShopCard>}
-    {result.status === "RANKING_UNAVAILABLE" && <ShopCard>
+    {!live && result.status === "RANKING_UNAVAILABLE" && <ShopCard>
       <Text style={styles.heading}>Chưa xác minh tọa độ</Text>
       <Text style={styles.body}>Không thể xếp hạng theo khoảng cách. Bạn có thể chọn một cặp mẫu đã được xác minh hoặc sửa địa chỉ.</Text>
       <ShopButton label="Sửa địa chỉ" onPress={onEdit} />
     </ShopCard>}
     {pairs.map((pair, index) => {
       const chosen = usable && pair.sourceId === draft.selection?.pair.sourceId && pair.destinationId === draft.selection?.pair.destinationId;
-      const title = hubName(pair.sourceId) + " → " + hubName(pair.destinationId);
+      const title = hubName(pair.sourceId, catalog) + " → " + hubName(pair.destinationId, catalog);
       return <ShopCard key={pair.sourceId + ":" + pair.destinationId}>
         <Text style={styles.badge}>{result.status !== "RANKED" ? "Cặp hợp lệ · Chưa xếp hạng" : index === 0 ? "Đề xuất" : "Phương án thay thế"}</Text>
         <Text style={styles.heading}>{title}</Text>
@@ -102,8 +113,8 @@ const fields = [
   { key: "weight", label: "Kg mỗi kiện", length: 10, keyboard: "decimal-pad" },
 ] as const;
 
-export function PackageStep({ lines, manifest, showErrors, onChange, onRemove, onAdd, onSamples }: {
-  lines: readonly DraftLineInput[]; manifest?: readonly NormalizedLine[]; showErrors: boolean;
+export function PackageStep({ lines, manifest, showErrors, live, onChange, onRemove, onAdd, onSamples }: {
+  lines: readonly DraftLineInput[]; live?: boolean; manifest?: readonly NormalizedLine[]; showErrors: boolean;
   onChange: (line: DraftLineInput) => void; onRemove: (id: string) => void; onAdd: () => void; onSamples?: () => void;
 }) {
   return <>
@@ -118,6 +129,9 @@ export function PackageStep({ lines, manifest, showErrors, onChange, onRemove, o
         {fields.slice(0, 2).map(field => <Field key={field.key} label={field.label + ", dòng " + (index + 1)}
           value={line[field.key]} onChange={value => onChange({ ...line, [field.key]: value })}
           error={showErrors ? issues[field.key] : undefined} maxLength={field.length} keyboardType={field.keyboard} />)}
+        {live && <Field label={"Kiểu đóng gói, dòng " + (index + 1)} value={line.packageType ?? ""}
+          onChange={packageType => onChange({ ...line, packageType })} maxLength={50}
+          error={showErrors && !line.packageType?.trim() ? "Nhập kiểu đóng gói." : undefined} />}
         <View style={local.fieldsGrid}>
           {fields.slice(2).map(field => <View key={field.key} style={local.numericField}>
             <Field label={field.label + ", dòng " + (index + 1)} value={line[field.key]}
@@ -132,8 +146,8 @@ export function PackageStep({ lines, manifest, showErrors, onChange, onRemove, o
   </>;
 }
 
-export function ReviewStep({ draft, manifest, onEdit, locked }: {
-  draft: ShopDraft; manifest?: readonly NormalizedLine[];
+export function ReviewStep({ draft, manifest, catalog, onEdit, locked }: {
+  draft: ShopDraft; catalog: HubCatalog; manifest?: readonly NormalizedLine[];
   onEdit: (step: "ADDRESS" | "HUBS" | "PACKAGES") => void; locked: boolean;
 }) {
   return <>
@@ -147,7 +161,7 @@ export function ReviewStep({ draft, manifest, onEdit, locked }: {
     </ShopCard>
     <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>Cặp Hub trực tiếp</Text>
-      {draft.selection && <Text style={styles.body}>{hubName(draft.selection.pair.sourceId)} → {hubName(draft.selection.pair.destinationId)}</Text>}
+      {draft.selection && <Text style={styles.body}>{hubName(draft.selection.pair.sourceId, catalog)} → {hubName(draft.selection.pair.destinationId, catalog)}</Text>}
       {!locked && <ShopButton label="Sửa cặp Hub" onPress={() => onEdit("HUBS")} />}
     </ShopCard>
     <ShopCard>

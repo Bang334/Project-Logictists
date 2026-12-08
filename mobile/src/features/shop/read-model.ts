@@ -3,6 +3,7 @@ export interface ShopIdentity {
   id: string;
   name: string;
   contact: string;
+  code?: string;
 }
 export interface ShopMember {
   userId: string;
@@ -24,11 +25,15 @@ export interface DraftLine {
 }
 export interface PackageDeclaration extends DraftLine {
   packageId: string;
+  code?: string;
+  custody?: string;
 }
 export interface TripAllocation {
   tripId: string;
   packageIds: readonly string[];
   status?: "DISPATCHED" | "IN_PROGRESS" | "COMPLETED";
+  number?: string;
+  stops?: readonly { id: string; sequence: number; location?: string; type: string; status: string; plannedArrival?: string; actualArrival?: string }[];
 }
 export interface ActualEvent {
   at: string;
@@ -73,6 +78,8 @@ export interface ShopOrder {
   destinationAcceptances: readonly (PackageEvent & { hubId?: string; outcome?: "ACCEPTED" | "REJECTED" })[];
   exception?: { packageId: string; message: string };
   timing?: Timing;
+  number?: string;
+  live?: { stage: OrderLifecycle; label: string; version: number; serviceFeeVnd: number; canConfirmService: boolean };
 }
 
 export type OrderStage = "REVIEW" | "RECEIPT" | "RECEIVED" | "PLANNING" | "IN_TRANSIT" |
@@ -123,6 +130,7 @@ export function orderProgress(order: ShopOrder) {
 }
 
 export function orderLifecycle(order: ShopOrder): OrderLifecycle {
+  if (order.live) return order.live.stage;
   const { received, accepted, reported, allAccepted, completed } = orderProgress(order);
   if (completed) return "COMPLETED";
   if (allAccepted) return "AWAITING_COMPLETION";

@@ -47,7 +47,7 @@ export const defaultHubCatalog: HubCatalog = {
     { sourceId: "HUB-CN", destinationId: "HUB-UNKNOWN" },
   ] },
 };
-export type HubCatalog = { catalog: { version: string; hubs: readonly NamedHub[] }; allowlist: Input["allowlist"] };
+export type HubCatalog = { source?: "LIVE"; catalog: { version: string; hubs: readonly NamedHub[] }; allowlist: Input["allowlist"] };
 type Addresses = Pick<ShopDraft, "sender" | "buyer">;
 const samePair = (a: Pair, b: Pair) => a.sourceId === b.sourceId && a.destinationId === b.destinationId;
 
@@ -60,10 +60,10 @@ export function addressesKey(input: Addresses) {
 }
 
 export function recommendForDraft(draft: Addresses, manifest?: readonly NormalizedLine[], source = defaultHubCatalog) {
-  const sender = sampleFor(draft.sender, "sender");
-  const buyer = sampleFor(draft.buyer, "buyer");
+  const sender = source.source === "LIVE" ? undefined : sampleFor(draft.sender, "sender");
+  const buyer = source.source === "LIVE" ? undefined : sampleFor(draft.buyer, "buyer");
   const sourceCapabilities = ["SEND"], destinationCapabilities = ["RECEIVE"];
-  if (manifest?.some(line => line.weightG > 30_000)) {
+  if (source.source !== "LIVE" && manifest?.some(line => line.weightG > 30_000)) {
     sourceCapabilities.push(heavy);
     destinationCapabilities.push(heavy);
   }
@@ -109,6 +109,6 @@ export function validateDraft(draft: ShopDraft, source = defaultHubCatalog):
   return from && to ? { manifest, from, to } : { error: "HUB_PAIR_STALE" } as const;
 }
 
-export function hubName(id: string) {
-  return defaultHubCatalog.catalog.hubs.find(hub => hub.id === id)?.name ?? id;
+export function hubName(id: string, catalog = defaultHubCatalog) {
+  return catalog.catalog.hubs.find(hub => hub.id === id)?.name ?? (catalog.source === "LIVE" ? "Kho chưa có thông tin" : id);
 }

@@ -2,6 +2,8 @@ import { Redirect, Stack } from "expo-router";
 import { fixtureMode } from "../../features/fixture-mode";
 import { DriverV2SessionProvider, useDriverV2Session } from "../../features/driver-v2/session";
 
+import { DriverProductLayout } from "../../features/driver-v2/product-read";
+
 function Routes() {
   const { session } = useDriverV2Session();
   return <Stack screenOptions={{ headerShown: false, animation: "none" }}>
@@ -22,6 +24,7 @@ function Routes() {
 }
 
 export default function DriverV2Layout() {
+  if (fixtureMode() === "DRIVER_LIVE") return <DriverProductLayout />;
   if (fixtureMode() !== "DRIVER_V2") return <Redirect href="/" />;
   return <DriverV2SessionProvider><Routes /></DriverV2SessionProvider>;
 }

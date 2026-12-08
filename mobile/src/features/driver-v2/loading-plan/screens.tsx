@@ -56,11 +56,11 @@ export function LoadingPlanScreen() {
     <Action label="Quay lại" onPress={back} />
     <Card><PlanStatus read={read} /></Card>
   </Screen>;
-  return <Viewer key={plan.id + ":" + plan.publishedVersion} plan={plan} back={back} />;
+  return <LoadingPlanViewer key={plan.id + ":" + plan.publishedVersion} plan={plan} back={back} />;
 }
 
 type Panel = "viewer" | "LOAD" | "UNLOAD";
-function Viewer({ plan, back }: { plan: LoadingPlan; back: () => void }) {
+export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; back: () => void; live?: boolean }) {
   const [panel, setPanel] = useState<Panel>("viewer");
   const [camera, setCamera] = useState<Camera>("iso");
   const [stepId, setStep] = useState(plan.steps[0].id);
@@ -80,7 +80,7 @@ function Viewer({ plan, back }: { plan: LoadingPlan; back: () => void }) {
   const header = <>
     <Action label="Quay lại" onPress={back} />
     <Text accessibilityRole="header" style={styles.title}>Kế hoạch xếp hàng</Text>
-    <Text style={styles.meta}>Fixture QA · Đã công bố · Bản {plan.revision} · Chỉ xem</Text>
+    <Text style={styles.meta}>{live ? "" : "Fixture QA · "}Đã công bố · Bản {plan.revision} · Chỉ xem</Text>
     <View style={styles.row}>
       <Action label="Mô hình" selected={panel === "viewer"} primary={panel === "viewer"} onPress={() => setPanel("viewer")} />
       <Action label="Trình tự xếp" selected={panel === "LOAD"} primary={panel === "LOAD"} onPress={() => setPanel("LOAD")} />

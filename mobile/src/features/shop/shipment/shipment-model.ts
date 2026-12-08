@@ -192,9 +192,9 @@ export function projectShipment(rawOrder: ShopOrder, snapshot: ShipmentSnapshot 
   const evidenceInScope = (item: { tripId: string; packageId: string }) =>
     matchesTrip(item.tripId) && matchesPackage(item.packageId);
   return {
-    id: detail.id, source: detail.source, destination: detail.destination, totals: detail.totals,
+    id: detail.id, number: detail.number, live: Boolean(detail.live), source: detail.source, destination: detail.destination, totals: detail.totals,
     asOfMs, approved: detail.approved,
-    trips: trips.filter(trip => matchesTrip(trip.tripId) && trip.packageIds.some(matchesPackage))
+    trips: trips.filter(trip => matchesTrip(trip.tripId) && (!selectedPackageId || trip.packageIds.some(matchesPackage)))
       .map(trip => ({ ...trip, packageIds: trip.packageIds.filter(matchesPackage),
         estimate: trip.estimate && matchesPackage(trip.estimate.scope.packageId) ? trip.estimate : undefined,
         deadline: trip.deadline && matchesPackage(trip.deadline.scope.packageId) ? trip.deadline : undefined,

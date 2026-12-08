@@ -16,6 +16,7 @@ export interface ManifestTask {
 }
 export interface Parcel {
   id: string;
+  code?: string;
   orderId: string;
   weightG: number;
 }

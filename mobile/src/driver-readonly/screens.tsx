@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, Text, TextInput, View } from "react-native";
 import type { State } from "../store";
-import type { AssignmentDetail } from "../contracts";
+import type { AssignmentDetail, AssignmentList } from "../contracts";
 import { FullScreenLoader } from "../shared/components/FullScreenLoader";
 import { ScreenMessage } from "../shared/components/ScreenMessage";
 import {
@@ -10,8 +10,12 @@ import {
 } from "./model";
 import { Action, AssignmentTile, Card, Screen, StatusLabels, styles } from "./ui";
 
+export type DriverViewState = Omit<State, "list"> & {
+  list: (Omit<AssignmentList, "total"> & { total?: number; hasNext?: boolean }) | null;
+};
+
 export function LoginScreen({ state, onLogin, onRestore, onLogout }: {
-  state: State;
+  state: DriverViewState;
   onLogin: (username: string, password: string) => void;
   onRestore: () => void;
   onLogout: () => void;
@@ -60,7 +64,7 @@ export function LoginScreen({ state, onLogin, onRestore, onLogout }: {
 }
 
 type AssignmentScreenProps = {
-  state: State;
+  state: DriverViewState;
   onPage: (page: number) => void;
   onOpen: (assignmentId: string) => void;
 };
@@ -89,10 +93,10 @@ function AssignmentPage({ state, onPage, onOpen, items, empty, calendar = false 
       {list && (
         <View style={styles.row}>
           <Action label="Trang trước" onPress={() => onPage(page - 1)} disabled={page <= 1 || state.loadingList || state.busy} />
-          <Text style={styles.meta}>Trang {page} · {list.total} phân công</Text>
+          <Text style={styles.meta}>Trang {page}{list.total !== undefined && " · " + list.total + " phân công"}</Text>
           <Action
             label="Trang sau" onPress={() => onPage(page + 1)}
-            disabled={page * list.limit >= list.total || state.loadingList || state.busy}
+            disabled={(list.total !== undefined ? page * list.limit >= list.total : !list.hasNext) || state.loadingList || state.busy}
           />
         </View>
       )}
@@ -181,13 +185,14 @@ export function ScheduleScreen(props: AssignmentScreenProps & { onBack: () => vo
   );
 }
 
-export function OverviewScreen({ detail, loading, error, onBack, onRetry, onExecution }: {
+export function OverviewScreen({ detail, loading, error, onBack, onRetry, onExecution, tripActions }: {
   detail: AssignmentDetail | null;
   loading: boolean;
   error: string | null;
   onBack: () => void;
   onRetry: () => void;
-  onExecution: () => void;
+  onExecution?: () => void;
+  tripActions?: React.ReactNode;
 }) {
   const trip = detail && assignmentOverview(detail);
   return (
@@ -207,7 +212,8 @@ export function OverviewScreen({ detail, loading, error, onBack, onRetry, onExec
             <Text style={styles.body}>{trip.stops.length === 0 ? "Chưa có điểm dừng." :
               trip.unknownStopCount > 0 ? trip.completedStopCount + " điểm đã hoàn thành · Có điểm chưa rõ trạng thái" :
               trip.completedStopCount + "/" + trip.stops.length + " điểm đã hoàn thành"}</Text>
-            <Action label="Mở màn thực thi" onPress={onExecution} primary />
+            {onExecution && <Action label="Mở màn thực thi" onPress={onExecution} primary />}
+            {tripActions}
           </Card>
           {trip.stops.map((stop) => (
             <Card key={stop.stopId}>
@@ -231,7 +237,7 @@ export function OverviewScreen({ detail, loading, error, onBack, onRetry, onExec
   );
 }
 
-export function AccountScreen({ state, onBack, onLogout }: { state: State; onBack: () => void; onLogout: () => void }) {
+export function AccountScreen({ state, onBack, onLogout }: { state: DriverViewState; onBack: () => void; onLogout: () => void }) {
   if (!state.profile) return <FullScreenLoader />;
   return (
     <Screen title="Tài khoản tài xế">

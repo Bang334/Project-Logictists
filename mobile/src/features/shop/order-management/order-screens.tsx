@@ -1,9 +1,11 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { randomUUID } from "expo-crypto";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { driverTheme } from "../../../shared/theme/driver-theme";
+import { ShopFixtureError } from "../fixture-repository";
 import type { ShopFixtureSession } from "../fixture-repository";
 import { orderLabels } from "../read-model";
 import { useShopFixture } from "../shop-session";
@@ -19,7 +21,7 @@ const { colors, radius, spacing, touchTarget } = driverTheme;
 
 function Status({ order }: { order: ShopOrderList["items"][number] }) {
   return <View style={local.badges}>
-    <Text style={styles.badge}>{order.lifecycle === "COMPLETED" ? "Hoàn thành" : orderLabels[order.lifecycle]}</Text>
+    <Text style={styles.badge}>{order.live?.label ?? (order.lifecycle === "COMPLETED" ? "Hoàn thành" : orderLabels[order.lifecycle])}</Text>
     {order.hasException && <Text style={[styles.badge, local.warning]}>Có ngoại lệ</Text>}
   </View>;
 }
@@ -71,7 +73,7 @@ export function ShopOrderListScreen() {
         const created = formatOrderTime(order.createdAt), updated = formatOrderTime(order.updatedAt);
         const timing = orderTimingLabel(order.timing);
         return <ShopCard key={order.id} testID={"order-row-" + order.id}>
-          <Text accessibilityRole="header" style={styles.heading}>{order.id}</Text>
+          <Text accessibilityRole="header" style={styles.heading}>{order.number ?? order.id}</Text>
           <Status order={order} /><HubPair order={order} />
           <Text style={styles.body}>{order.totals.quantity} kiện · {orderNumber.format(order.totals.weightKg)} kg</Text>
           {order.received > 0 && <Text style={styles.meta}>Kho nguồn nhận {order.received}/{order.totals.quantity} kiện</Text>}
@@ -79,7 +81,7 @@ export function ShopOrderListScreen() {
           {created && <Text style={styles.meta}>Tạo · {created}</Text>}
           {updated && <Text style={styles.meta}>Cập nhật · {updated}</Text>}
           {timing && <Text style={styles.meta}>{timing}</Text>}
-          <ShopButton label={"Chi tiết " + order.id} onPress={() => router.push({
+          <ShopButton label={"Chi tiết " + (order.number ?? order.id)} onPress={() => router.push({
             pathname: "/shop/orders/[orderId]", params: { orderId: order.id },
           })} />
         </ShopCard>;
@@ -124,12 +126,40 @@ export function ShopOrderDetailScreen() {
       <ScreenMessage message={outcome.message} />
       {!outcome.notFound && <ShopButton label="Thử tải lại" onPress={reload} />}
     </>}
-    {order && <DetailContent order={order} />}
+    {order && <DetailContent key={order.id} order={order} reload={reload} />}
   </ShopPage></SafeAreaView>;
 }
 
-function DetailContent({ order }: { order: ShopOrderDetail }) {
+function DetailContent({ order, reload }: { order: ShopOrderDetail; reload: () => void }) {
   const router = useRouter();
+  const { state, repository, expire } = useShopFixture();
+  const [confirming, setConfirming] = useState(false);
+  const [confirmationError, setConfirmationError] = useState("");
+  const confirmation = useRef<{ version: number; fee: number; key: string } | undefined>(undefined);
+  const sending = useRef(false);
+
+  async function confirm() {
+    if (sending.current || state.phase !== "ACTIVE" || !order.live?.canConfirmService || !repository.confirmService) return;
+    const { session } = state;
+    const { version, serviceFeeVnd: fee } = order.live;
+    if (confirmation.current && (confirmation.current.version !== version || confirmation.current.fee !== fee)) {
+      confirmation.current = undefined;
+    }
+    const request = confirmation.current ??= { version, fee, key: randomUUID() };
+    sending.current = true;
+    setConfirming(true);
+    setConfirmationError("");
+    try {
+      await repository.confirmService(session, order.id, request.version, request.fee, request.key);
+      reload();
+    } catch (error) {
+      if (error instanceof ShopFixtureError && error.code === "SESSION_EXPIRED") expire(session);
+      else setConfirmationError("Chưa xác nhận được dịch vụ. Tải lại đơn để kiểm tra hoặc bấm thử lại.");
+    } finally {
+      sending.current = false;
+      setConfirming(false);
+    }
+  }
   const updated = formatOrderTime(order.updatedAt), completion = formatOrderTime(order.completionAt);
   const timing = orderTimingLabel(order.timing);
   const views: ShipmentView[] = ["tracking", "timeline"];
@@ -139,12 +169,20 @@ function DetailContent({ order }: { order: ShopOrderDetail }) {
   if (order.hasException) views.push("exceptions");
   return <>
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>{order.id}</Text>
+      <Text accessibilityRole="header" style={styles.heading}>{order.number ?? order.id}</Text>
       <Status order={order} /><HubPair order={order} />
       <Text style={styles.body}>{order.totals.quantity} kiện · {orderNumber.format(order.totals.weightKg)} kg · {orderNumber.format(order.totals.volumeM3)} m³</Text>
       {updated && <Text style={styles.meta}>Cập nhật · {updated}</Text>}
       {timing && <Text style={styles.meta}>{timing}</Text>}
     </ShopCard>
+    {order.live?.canConfirmService && repository.confirmService && <ShopCard>
+      <Text accessibilityRole="header" style={styles.heading}>Xác nhận dịch vụ</Text>
+      <Text style={styles.body}>Phí bảo vệ hàng · {orderNumber.format(order.live.serviceFeeVnd)} ₫</Text>
+      {confirmationError && <ScreenMessage message={confirmationError} />}
+      <ShopButton label={confirming ? "Đang xác nhận…" : "Đồng ý phí và xác nhận dịch vụ"} disabled={confirming}
+        onPress={() => void confirm()} primary />
+      {confirmationError && <ShopButton label="Tải lại đơn" onPress={reload} />}
+    </ShopCard>}
     <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>Theo dõi tiến độ</Text>
       {views.map(view => <ShopButton key={view} label={shipmentViews[view]} primary={view === "tracking"}
@@ -162,7 +200,7 @@ function DetailContent({ order }: { order: ShopOrderDetail }) {
         <Text style={styles.meta}>{order.request.sender.contact} · {order.request.sender.phone}</Text>
         <Text style={styles.body}>Địa chỉ người mua · {order.request.buyer.address}</Text>
         <Text style={styles.meta}>{order.request.buyer.contact} · {order.request.buyer.phone}</Text>
-      </> : <Text style={styles.meta}>Chưa có thông tin địa chỉ trong dữ liệu mẫu.</Text>}
+      </> : <Text style={styles.meta}>{order.live ? "API chưa cung cấp địa chỉ ngoài kho cho đơn này." : "Chưa có thông tin địa chỉ trong dữ liệu mẫu."}</Text>}
       <Text style={styles.meta}>Địa chỉ khai báo chỉ phục vụ đề xuất kho. Hành trình vận chuyển bắt đầu tại kho nguồn và kết thúc tại kho đích.</Text>
     </ShopCard>
     <ShopCard>
@@ -175,8 +213,9 @@ function DetailContent({ order }: { order: ShopOrderDetail }) {
     </ShopCard>
     <Text accessibilityRole="header" style={styles.heading}>Danh sách kiện hàng</Text>
     {order.packages.map(item => <ShopCard key={item.packageId} testID={"package-" + item.packageId}>
-      <Text style={styles.heading}>{item.packageId}</Text>
+      <Text style={styles.heading}>{item.code ?? item.packageId}</Text>
       <Text style={styles.body}>{item.name}</Text>
+      {item.custody && <Text style={styles.meta}>Kho đang giữ kiện · {item.custody}</Text>}
       <Text style={styles.meta}>{item.dimensionsCm.map(value => orderNumber.format(value)).join(" × ")} cm · {orderNumber.format(item.weightKg)} kg</Text>
       <Text style={styles.meta}>{item.received ? "Kho nguồn đã nhận" : "Chưa ghi nhận tiếp nhận tại kho nguồn"}</Text>
       <Text style={styles.meta}>{item.tripIds.length ? "Chuyến · " + item.tripIds.join(", ") : "Chưa phân chuyến"}</Text>
@@ -187,9 +226,10 @@ function DetailContent({ order }: { order: ShopOrderDetail }) {
     <Text accessibilityRole="header" style={styles.heading}>Chuyến vận chuyển liên quan</Text>
     {order.trips.length === 0 && <ShopCard><Text style={styles.meta}>Đơn chưa có chuyến.</Text></ShopCard>}
     {order.trips.map(trip => <ShopCard key={trip.tripId}>
-      <Text style={styles.heading}>{trip.tripId}</Text>
+      <Text style={styles.heading}>{trip.number ?? trip.tripId}</Text>
       {trip.status && <Text style={styles.meta}>{tripLabels[trip.status]}</Text>}
-      <Text style={styles.body}>Kiện của đơn · {trip.packageIds.join(", ")}</Text>
+      <Text style={styles.body}>{order.live ? (trip.packageIds.length ? "Kiện gắn với chuyến · " + trip.packageIds.length
+        : "API chưa xác nhận kiện nào thuộc chuyến này.") : "Kiện của đơn · " + trip.packageIds.join(", ")}</Text>
     </ShopCard>)}
     <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>Mốc đã ghi nhận</Text>

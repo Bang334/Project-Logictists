@@ -32,6 +32,8 @@ function summary(order: ShopOrder) {
   const progress = orderProgress(order);
   return {
     id: order.id,
+    number: order.number,
+    live: order.live,
     source: order.source,
     destination: order.destination,
     createdAt: validDate(order.createdAt) ? order.createdAt : undefined,
@@ -49,7 +51,7 @@ export function projectOrderList(ownedOrders: readonly ShopOrder[], query: Order
   const term = query.search.trim().toUpperCase();
   return {
     total: ownedOrders.length,
-    items: ownedOrders.filter(order => order.id.toUpperCase().includes(term))
+    items: ownedOrders.filter(order => (order.number ?? order.id).toUpperCase().includes(term))
       .sort(compareOrders)
       .map(order => ({ order, row: summary(order) }))
       .filter(({ order, row }) => matches(order, row.lifecycle, query.filter))
@@ -60,19 +62,19 @@ export function projectOrderList(ownedOrders: readonly ShopOrder[], query: Order
 export function projectOrderDetail(order: ShopOrder) {
   const progress = orderProgress(order);
   const known = new Set(order.packages.map(item => item.packageId));
-  const byTrip = new Map<string, { status?: TripAllocation["status"]; packages: Set<string> }>();
+  const byTrip = new Map<string, { status?: TripAllocation["status"]; number?: string; stops?: TripAllocation["stops"]; packages: Set<string> }>();
   for (const allocation of order.allocations) {
     const packageIds = allocation.packageIds.filter(id => known.has(id));
-    if (!allocation.tripId || !packageIds.length) continue;
+    if (!allocation.tripId || (!packageIds.length && !order.live)) continue;
     const previous = byTrip.get(allocation.tripId);
     if (previous) for (const id of packageIds) previous.packages.add(id);
-    else byTrip.set(allocation.tripId, { status: allocation.status, packages: new Set(packageIds) });
+    else byTrip.set(allocation.tripId, { status: allocation.status, number: allocation.number, stops: allocation.stops, packages: new Set(packageIds) });
   }
   const trips = [...byTrip].map(([tripId, entry]) => ({
-    tripId, status: entry.status, packageIds: [...entry.packages],
+    tripId, status: entry.status, number: entry.number, stops: entry.stops, packageIds: [...entry.packages],
   }));
-  const packages = order.packages.map(({ packageId, name, dimensionsCm, weightKg }) => ({
-    packageId, name, dimensionsCm, weightKg,
+  const packages = order.packages.map(({ packageId, code, custody, name, dimensionsCm, weightKg }) => ({
+    packageId, code, custody, name, dimensionsCm, weightKg,
     received: progress.received.has(packageId),
     reported: progress.reported.has(packageId),
     accepted: progress.accepted.has(packageId),
@@ -100,4 +102,4 @@ export function projectOrderDetail(order: ShopOrder) {
 export type ShopOrderList = ReturnType<typeof projectOrderList>;
 export type ShopOrderDetail = ReturnType<typeof projectOrderDetail>;
 export const validOrderId = (id: unknown): id is string =>
-  typeof id === "string" && /^[A-Z0-9][A-Z0-9-]{0,63}$/.test(id);
+  typeof id === "string" && (/^[A-Z0-9][A-Z0-9-]{0,63}$/.test(id) || /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id));

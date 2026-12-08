@@ -7,21 +7,35 @@ import type { ShopFixtureRepository, ShopFixtureSession } from "./fixture-reposi
 type SessionState =
   | { phase: "ANONYMOUS"; message?: string }
   | { phase: "SIGNING_IN" }
+  | { phase: "CHOOSE_SHOP"; selection: ShopSelection }
   | { phase: "ACTIVE"; session: ShopFixtureSession };
+export type ShopSelection = {
+  customers: readonly { id: string; code: string; name: string }[];
+  choose(id: string): ShopFixtureSession;
+  cancel(): void;
+};
+export type ShopRepository = Omit<ShopFixtureRepository, "signIn"> & {
+  signIn(username: string, password: string): Promise<ShopFixtureSession | ShopSelection>;
+  live?: true;
+  refreshCatalog?(session: ShopFixtureSession): Promise<ReturnType<ShopFixtureRepository["hubCatalog"]>>;
+  confirmService?(session: ShopFixtureSession, orderId: string, version: number, fee: number, key: string): Promise<void>;
+};
 interface ShopSessionValue {
   state: SessionState;
-  repository: ShopFixtureRepository;
+  repository: ShopRepository;
   signIn(username: string, password: string): Promise<void>;
+  chooseShop(id: string): void;
   logout(): void;
   expire(session: ShopFixtureSession): void;
 }
 const ShopSessionContext = createContext<ShopSessionValue | null>(null);
 
-export function ShopFixtureProvider({ children, repository }: PropsWithChildren<{ repository?: ShopFixtureRepository }>) {
+export function ShopFixtureProvider({ children, repository }: PropsWithChildren<{ repository?: ShopRepository }>) {
   const [fixture] = useState(() => repository ?? createShopFixtureRepository());
   const [state, setState] = useState<SessionState>({ phase: "ANONYMOUS" });
   const active = useRef<ShopFixtureSession | null>(null);
   const signingIn = useRef(false);
+  const choice = useRef<ShopSelection | null>(null);
   const generation = useRef(0);
   const expire = useCallback((session: ShopFixtureSession) => {
     if (session !== active.current) return;
@@ -34,6 +48,7 @@ export function ShopFixtureProvider({ children, repository }: PropsWithChildren<
     generation.current++;
     signingIn.current = false;
     if (active.current) fixture.logout(active.current);
+    choice.current?.cancel();
     active.current = null;
   }, [fixture]);
 
@@ -51,19 +66,25 @@ export function ShopFixtureProvider({ children, repository }: PropsWithChildren<
   }, [expire, session]);
 
   async function signIn(username: string, password: string) {
-    if (signingIn.current || active.current) return;
+    if (signingIn.current || active.current || choice.current) return;
     signingIn.current = true;
     const request = ++generation.current;
     setState({ phase: "SIGNING_IN" });
     try {
       const signedIn = await fixture.signIn(username, password);
+      if ("choose" in signedIn) {
+        if (generation.current !== request) { signedIn.cancel(); return; }
+        choice.current = signedIn;
+        setState({ phase: "CHOOSE_SHOP", selection: signedIn });
+        return;
+      }
       if (generation.current !== request) { fixture.logout(signedIn); return; }
       active.current = signedIn;
       setState({ phase: "ACTIVE", session: signedIn });
     } catch (error) {
       if (generation.current === request) setState({
         phase: "ANONYMOUS",
-        message: error instanceof ShopFixtureError ? error.message : "Không thể kiểm tra phiên fixture.",
+        message: error instanceof ShopFixtureError ? error.message : "Không thể xác thực phiên Shop. Vui lòng thử lại.",
       });
     } finally {
       if (generation.current === request) signingIn.current = false;
@@ -74,11 +95,24 @@ export function ShopFixtureProvider({ children, repository }: PropsWithChildren<
     generation.current++;
     signingIn.current = false;
     if (active.current) fixture.logout(active.current);
+    choice.current?.cancel();
+    choice.current = null;
     active.current = null;
     setState({ phase: "ANONYMOUS" });
   }
 
-  return <ShopSessionContext.Provider value={{ state, repository: fixture, signIn, logout, expire }}>
+  function chooseShop(id: string) {
+    const selected = choice.current;
+    if (!selected) return;
+    try {
+      const next = selected.choose(id);
+      choice.current = null;
+      active.current = next;
+      setState({ phase: "ACTIVE", session: next });
+    } catch { logout(); }
+  }
+
+  return <ShopSessionContext.Provider value={{ state, repository: fixture, signIn, chooseShop, logout, expire }}>
     {children}
   </ShopSessionContext.Provider>;
 }
@@ -87,4 +121,8 @@ export function useShopFixture() {
   const context = useContext(ShopSessionContext);
   if (!context) throw new Error("Shop fixture provider is missing");
   return context;
+}
+
+export function useOptionalShopRepository() {
+  return useContext(ShopSessionContext)?.repository;
 }

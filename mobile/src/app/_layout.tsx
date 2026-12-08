@@ -71,8 +71,8 @@ export default function RootLayout() {
       <Stack screenOptions={{ headerShown: false, animation: "none" }}>
         <Stack.Screen name="index" />
         <Stack.Protected guard={mode === "HUB_LIVE"}><Stack.Screen name="hub-live" /></Stack.Protected>
-        <Stack.Protected guard={mode === "SHOP"}><Stack.Screen name="shop" /></Stack.Protected>
-        <Stack.Protected guard={mode === "DRIVER_V2"}><Stack.Screen name="driver-v2" /></Stack.Protected>
+        <Stack.Protected guard={mode === "SHOP" || mode === "SHOP_LIVE"}><Stack.Screen name="shop" /></Stack.Protected>
+        <Stack.Protected guard={mode === "DRIVER_V2" || mode === "DRIVER_LIVE"}><Stack.Screen name="driver-v2" /></Stack.Protected>
         <Stack.Protected guard={false}>
           <Stack.Screen name="account" />
           <Stack.Screen name="schedule" />

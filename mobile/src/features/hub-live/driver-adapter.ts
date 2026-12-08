@@ -5,7 +5,11 @@ const readTrip = (value: unknown) => {
   const t = object(value);
   return { id: text(t.id), tripNumber: text(t.tripNumber), status: choices(t.status, tripStatuses),
     version: integer(t.version, 1), actualStartTime: nullable(t.actualStartTime, time), actualEndTime: nullable(t.actualEndTime, time),
-    plannedStartTime: time(t.plannedStartTime), plannedEndTime: time(t.plannedEndTime) };
+    plannedStartTime: time(t.plannedStartTime), plannedEndTime: time(t.plannedEndTime),
+    ...(t.vehicle === undefined ? {} : { vehicle: (() => {
+      const row = object(t.vehicle);
+      return { id: text(row.id), plateNumber: text(row.plateNumber), model: text(row.model) };
+    })() }) };
 };
 
 function readAssignment(value: unknown, driverId: string) {
@@ -13,7 +17,10 @@ function readAssignment(value: unknown, driverId: string) {
   ensure(a.role === "PRIMARY" && a.driverId === driverId, "WRONG_DRIVER_SCOPE");
   return { id: text(a.id), driverId, status: choices(a.status, ["ASSIGNED", "ACCEPTED", "REJECTED"]),
     version: integer(a.version, 1), offeredAt: time(a.offeredAt), respondedAt: nullable(a.respondedAt, time),
-    actualEndTime: nullable(a.actualEndTime, time), completionEventId: nullable(a.completionEventId, text) };
+    actualEndTime: nullable(a.actualEndTime, time), completionEventId: nullable(a.completionEventId, text),
+    startTime: a.startTime === undefined ? undefined : time(a.startTime),
+    endTime: a.endTime === undefined ? undefined : time(a.endTime),
+    rejectionReason: a.rejectionReason === undefined ? null : nullable(a.rejectionReason, text) };
 }
 
 function readExecution(value: unknown, tripId: string, assignmentId: string) {
@@ -76,7 +83,9 @@ export function createDriverHubAdapter(transport: HubTransport) {
       requireDriver(session);
       const dto = object(await transport.get(session, "/hub/driver/assignments?offset=" + integer(offset, 0, 100000)));
       const driver = object(dto.driver), driverId = text(driver.id);
-      return { driver: { id: driverId, fullName: text(driver.fullName) }, nextOffset: nullable(dto.nextOffset, integer),
+      const branch = driver.homeBranch === undefined ? undefined : object(driver.homeBranch);
+      return { driver: { id: driverId, fullName: text(driver.fullName),
+        homeBranch: branch && { id: text(branch.id), code: text(branch.code), name: text(branch.name) } }, nextOffset: nullable(dto.nextOffset, integer),
         items: unique(list(dto.items, row => {
           const item = object(row);
           return { trip: readTrip(item.trip), assignment: readAssignment(item.assignment, driverId) };
@@ -97,13 +106,25 @@ export function createDriverHubAdapter(transport: HubTransport) {
         stops: unique(list(dto.stops, raw => {
           const stop = object(raw);
           return { id: text(stop.id), sequence: integer(stop.sequence, 1), stopType: text(stop.stopType), status: text(stop.status),
+            address: stop.address === undefined ? undefined : text(stop.address),
+            latitude: stop.latitude === undefined ? undefined : finite(stop.latitude, 90),
+            longitude: stop.longitude === undefined ? undefined : finite(stop.longitude, 180),
+            plannedArrivalTime: stop.plannedArrivalTime === undefined ? null : nullable(stop.plannedArrivalTime, time),
+            plannedDepartureTime: stop.plannedDepartureTime === undefined ? null : nullable(stop.plannedDepartureTime, time),
             locationId: nullable(stop.locationId, text), departedAt: nullable(stop.actualDepartureTime, time),
             tasks: unique(list(stop.tasks, rawTask => {
               const t = object(rawTask);
               return { id: text(t.id), action: choices(t.action, ["LOAD", "UNLOAD"]), plannedQuantity: integer(t.plannedQuantity),
-                actualQuantity: nullable(t.actualQuantity, integer), package: nullable(t.package, value => {
+                actualQuantity: nullable(t.actualQuantity, integer), order: t.order === undefined ? null : nullable(t.order, raw => {
+                  const item = object(raw);
+                  return { id: text(item.id), orderNumber: text(item.orderNumber) };
+                }), package: nullable(t.package, value => {
                   const pkg = object(value);
-                  return { id: text(pkg.id), code: text(pkg.packageCode), status: text(pkg.status) };
+                  return { id: text(pkg.id), code: text(pkg.packageCode), status: text(pkg.status),
+                    lengthMm: pkg.lengthMm === undefined ? null : nullable(pkg.lengthMm, integer),
+                    widthMm: pkg.widthMm === undefined ? null : nullable(pkg.widthMm, integer),
+                    heightMm: pkg.heightMm === undefined ? null : nullable(pkg.heightMm, integer),
+                    weightG: pkg.weightG === undefined ? null : nullable(pkg.weightG, text) };
                 }), allocation: nullable(t.allocation, value => {
                   const a = object(value);
                   return { id: text(a.id), packageId: nullable(a.packageId, text) };
