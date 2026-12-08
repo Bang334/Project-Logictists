@@ -14,6 +14,7 @@ import { readDriverMap } from "./read-map";
 import { useDriverProduct } from "../product-read";
 import { canLoadMapRenderer } from "./renderer-gate";
 import { DriverEntry, DriverHeader, DriverSection } from "../product-ui";
+import { StitchIcon } from "../../../shared/components/StitchIcon";
 
 const NativeMap = lazy(() => import("./native-map"));
 type Projection = Awaited<ReturnType<typeof readDriverMap>>;
@@ -157,11 +158,14 @@ function MapWorkspace({ visible, loading, refreshRoute, live = false }: {
     </View> : <>
       <View style={styles.summary}>
         {!live && <Text style={ui.heading}>{projection.tripNumber}</Text>}
-        <Text style={ui.meta}>{routeLabels[projection.route.state]}{projection.route.state === "READY"
+        <View style={styles.chips}>
+        <View style={styles.statusChip}><StitchIcon name="map" size={15} /><Text style={styles.chipText}>{routeLabels[projection.route.state]}{projection.route.state === "READY"
           ? " · Phiên bản " + projection.route.revision : ""}</Text>
-        <Text style={ui.meta}>{visible.telemetryUnavailable ? "Vị trí GPS hiện không khả dụng" : gpsLabels[projection.gps.state]}
+        </View>
+        <View style={styles.statusChip}><StitchIcon name="pin" size={15} /><Text style={styles.chipText}>{visible.telemetryUnavailable ? "Vị trí GPS hiện không khả dụng" : gpsLabels[projection.gps.state]}
           {projection.gps.measuredAt !== undefined ? " · " + displayTime(new Date(projection.gps.measuredAt).toISOString()) +
-            " · " + (projection.gps.delivery === "PENDING" ? "Đã lưu · Chờ gửi" : "Đã ACK") : ""}</Text>
+            " · " + (projection.gps.delivery === "PENDING" ? "Đã lưu · Chờ gửi" : "Đã đồng bộ") : ""}</Text></View>
+        </View>
       </View>
       <View style={[styles.viewport, !live && styles.fixtureViewport]}>
         {nativeAvailable ? <RendererBoundary key={projection.tripId + ":" + projection.revision}>
@@ -179,7 +183,7 @@ function MapWorkspace({ visible, loading, refreshRoute, live = false }: {
           {!live && <Text style={ui.meta}>Chưa có ETA dự báo.</Text>}
         </Card>}
         {live && <DriverSection title="Hành trình">
-          <DriverEntry title={showStops ? "Thu gọn điểm dừng" : "Xem điểm dừng"} detail={projection.stops.length + " điểm"} symbol="≡"
+          <DriverEntry title={showStops ? "Thu gọn điểm dừng" : "Xem điểm dừng"} detail={projection.stops.length + " điểm"} icon="orders"
             onPress={() => setShowStops(value => !value)} />
         </DriverSection>}
         {(!live || showStops) && projection.stops.map(stop => <Action key={stop.id} selected={stop.id === current?.id}
@@ -196,6 +200,10 @@ const styles = StyleSheet.create({
   header: { paddingHorizontal: 12, flexDirection: "row", flexWrap: "wrap", alignItems: "center",
     justifyContent: "space-between", gap: 4 },
   summary: { paddingHorizontal: 12, paddingVertical: 6 },
+  chips: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
+  statusChip: { flexDirection: "row", alignItems: "center", gap: 4, maxWidth: "100%",
+    paddingVertical: 4, paddingHorizontal: 8, backgroundColor: "#E8EDFF", borderRadius: 12 },
+  chipText: { ...driverTheme.type.label, flexShrink: 1, color: driverTheme.colors.primary },
   viewport: { flex: 1, minHeight: 0, paddingHorizontal: 12 },
   fixtureViewport: { flex: 3, minHeight: 258 },
   stops: { flex: 2 },

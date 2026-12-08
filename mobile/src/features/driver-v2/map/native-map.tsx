@@ -81,7 +81,7 @@ export default function NativeDriverMap({ projection, selectedId, selectStop, al
   useEffect(() => { onMapFailure.current = handleMapFailure; }, [handleMapFailure]);
   useEffect(() => {
     if (state !== "LOADING") return;
-    const timeout = setTimeout(() => onMapFailure.current(), allowRouteFallback ? 10_000 : 20_000);
+    const timeout = setTimeout(() => onMapFailure.current(), 20_000);
     return () => clearTimeout(timeout);
   }, [allowRouteFallback, attempt, publishedOnly, state]);
 
