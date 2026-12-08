@@ -22,6 +22,7 @@ export function liveError(error: unknown) {
     if (error.code === "TRACKING_SESSION_STORAGE_REQUIRED") return "Máy chủ chưa hỗ trợ lưu phiên theo dõi. GPS chưa được bật.";
     if (error.code === "VERSION_CONFLICT") return "Phiên bản đã đổi. Đọc dữ liệu mới trước khi gửi thao tác khác.";
     if (error.code === "EXECUTION_ALREADY_ACTIVE") return "Phiên thực hiện trước vẫn còn hiệu lực. Chờ phiên đó hết hạn rồi thử lại.";
+    if (error.code === "START_SESSION_CHANGED") return "Lệnh bắt đầu đang chờ thuộc phiên đăng nhập trước. Liên hệ điều phối để đối soát.";
     if (error.code === "DRIVER_RESERVATION_UNRESOLVED") return "Không xác định được lượt giữ lịch tài xế. Liên hệ điều phối.";
     if (error.status === 401) return "Phiên đã hết hạn. Hãy đăng nhập lại.";
     if (error.status === 403) return "Tài khoản không có quyền thực hiện.";

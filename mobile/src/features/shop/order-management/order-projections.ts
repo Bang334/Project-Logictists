@@ -73,8 +73,8 @@ export function projectOrderDetail(order: ShopOrder) {
   const trips = [...byTrip].map(([tripId, entry]) => ({
     tripId, status: entry.status, number: entry.number, stops: entry.stops, packageIds: [...entry.packages],
   }));
-  const packages = order.packages.map(({ packageId, code, custody, name, dimensionsCm, weightKg }) => ({
-    packageId, code, custody, name, dimensionsCm, weightKg,
+  const packages = order.packages.map(({ packageId, code, custody, currentTripId, name, dimensionsCm, weightKg }) => ({
+    packageId, code, custody, currentTripId, name, dimensionsCm, weightKg,
     received: progress.received.has(packageId),
     reported: progress.reported.has(packageId),
     accepted: progress.accepted.has(packageId),

@@ -33,7 +33,8 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
   const photos = useLiveQuery(useCallback(() => api.proofs(session, execution), [api, session, execution]), onError);
   const pending = useLiveQuery(useCallback(async () => {
     const { livePhotoStore } = await import("./native-live-photo");
-    return (await livePhotoStore()).pending(scope);
+    const store = await livePhotoStore();
+    return { row: await store.pending(scope), prior: await store.hasPendingFromPriorExecution(scope) };
   }, [scope]), onError);
   const activeProof = photos.data?.find(proof => proof.taskId === target.taskId && proof.packageId === target.packageId && proof.allocationId === target.allocationId);
   const incident = useOnlineCommand(onError, () => { setNote(""); onIncident(); });
@@ -98,7 +99,8 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
     return withPhotoTask(async () => {
       const { livePhotoStore } = await import("./native-live-photo");
       const store = await livePhotoStore();
-      const row = pending.data ?? (draft ? await store.stage(scope, versions, draft, guard, activeProof?.id) : null);
+      if (!pending.data || pending.data.prior) return;
+      const row = pending.data.row ?? (draft ? await store.stage(scope, versions, draft, guard, activeProof?.id) : null);
       if (!row || !guard()) return;
       discardDraft();
       try {
@@ -130,9 +132,10 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
     </>}
     {draft && <Image source={{ uri: draft.uri }} accessibilityLabel="Ảnh kiện hàng vừa chụp" style={{ height: 180, width: "100%" }} resizeMode="contain" />}
     {(previewCamera || draft) && <Action label="Hủy ảnh nháp" disabled={busy} onPress={discardDraft} />}
-    <QueryState query={pending}>{row => row
-      ? <Action label="Gửi lại ảnh đã lưu" disabled={busy} onPress={() => void send()} />
-      : !photos.loading && !photos.error && !previewCamera && (draft
+    <QueryState query={pending}>{({ row, prior }) => prior
+      ? <Text accessibilityRole="alert">Còn ảnh chờ gửi của phiên thực hiện trước. Ảnh vẫn được giữ trên thiết bị; liên hệ điều phối để đối soát.</Text>
+      : row ? <Action label="Gửi lại ảnh đã lưu" disabled={busy} onPress={() => void send()} />
+        : !photos.loading && !photos.error && !previewCamera && (draft
         ? <Action label="Xác nhận tải ảnh" disabled={busy} onPress={() => void send()} />
         : <Action label={activeProof ? "Chụp ảnh thay thế" : "Mở máy ảnh"} disabled={busy} onPress={() => void prepare()} />)
     }</QueryState>

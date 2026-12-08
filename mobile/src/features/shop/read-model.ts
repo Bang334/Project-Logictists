@@ -27,13 +27,15 @@ export interface PackageDeclaration extends DraftLine {
   packageId: string;
   code?: string;
   custody?: string;
+  currentTripId?: string;
 }
 export interface TripAllocation {
   tripId: string;
   packageIds: readonly string[];
   status?: "DISPATCHED" | "IN_PROGRESS" | "COMPLETED";
   number?: string;
-  stops?: readonly { id: string; sequence: number; location?: string; type: string; status: string; plannedArrival?: string; actualArrival?: string }[];
+  stops?: readonly { id: string; sequence: number; location?: string; type: string; status: string;
+    plannedArrival?: string; actualArrival?: string; actualDeparture?: string }[];
 }
 export interface ActualEvent {
   at: string;

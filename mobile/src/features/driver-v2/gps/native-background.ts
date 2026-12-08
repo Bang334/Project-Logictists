@@ -5,6 +5,7 @@ import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
 import { PermissionsAndroid, Platform } from "react-native";
 import { BackgroundCapture } from "./background-capture";
+import { productBackgroundEnabled } from "./background-mode";
 import { locationPermission, supportsSyntheticAndroid, toCoordinates } from "./expo-foreground";
 import type { Eligibility, Scope } from "./lifecycle";
 import { gpsDeviceStore } from "./native-store";
@@ -27,7 +28,8 @@ async function cleanupOrphanedTracking() {
 }
 
 async function available() {
-  return supportsSyntheticAndroid() && Constants.executionEnvironment !== "storeClient" &&
+  return (supportsSyntheticAndroid() || (productBackgroundEnabled() && Platform.OS === "android")) &&
+    Constants.executionEnvironment !== "storeClient" &&
     Constants.expoConfig?.android?.package === "com.smarttms.driver.dv5qa" && await TaskManager.isAvailableAsync();
 }
 
@@ -61,10 +63,11 @@ const source = {
   },
   async begin() {
     await stopNative();
+    const product = productBackgroundEnabled();
     await Location.startLocationUpdatesAsync(task, {
       accuracy: Location.Accuracy.High,
-      timeInterval: 1000,
-      distanceInterval: 0,
+      timeInterval: product ? 5000 : 1000,
+      distanceInterval: product ? 5 : 0,
       foregroundService: {
         notificationTitle: "Smart TMS · Theo dõi vị trí QA",
         notificationBody: "Đang thu vị trí cho chuyến được phân công.",
@@ -109,8 +112,8 @@ export const backgroundLocation = {
     const owner = await initializeForeground();
     return owner ? owner.start(eligibility) : false;
   },
-  async stop() {
-    try { await capture?.stop(); } finally { notify(); }
+  async stop(scope?: Scope) {
+    try { await capture?.stop(scope); } finally { notify(); }
   },
   async reconcile() { return await capture?.reconcile() ?? false; },
   isTracking(scope: Scope) { return capture?.isTracking(scope) ?? false; },

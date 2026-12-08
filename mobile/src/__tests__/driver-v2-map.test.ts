@@ -1,6 +1,6 @@
 import { canLoadMapRenderer } from "../features/driver-v2/map/renderer-gate";
 import { cameraMode, fitBounds } from "../features/driver-v2/map/camera";
-import { projectGps, projectRoute, projectStops, type PublishedRoute } from "../features/driver-v2/map/model";
+import { projectGps, projectLiveGps, projectRoute, projectStops, type PublishedRoute } from "../features/driver-v2/map/model";
 import { normalizeGeometry } from "../features/driver-v2/map/route-geometry";
 import { readDriverMap } from "../features/driver-v2/map/read-map";
 import { createDriverV2Repository } from "../features/driver-v2/repository";
@@ -21,6 +21,15 @@ const row: Row = { sequence: 2, sample: {
 test("normalizes GeoJSON without joining separated segments", () => {
   expect(projectRoute(scope, route, 1)).toMatchObject({ state: "READY", geometry: route.geometry });
   expect(normalizeGeometry({ type: "LineString", coordinates: [[106, 10], [107, 11]] })).toBeDefined();
+});
+
+test("live marker uses measured time and preserves server stale state", () => {
+  const live = { longitude: 106, latitude: 10, measuredAt: new Date(timestamp).toISOString(), freshness: "FRESH" as const };
+  expect(projectLiveGps(live, timestamp + 120_000)).toMatchObject({ state: "FRESH", position: [106, 10], delivery: "SYNCED" });
+  expect(projectLiveGps(live, timestamp + 120_001)).toMatchObject({ state: "STALE", measuredAt: timestamp });
+  expect(projectLiveGps({ ...live, freshness: "STALE" }, timestamp).state).toBe("STALE");
+  expect(projectLiveGps({ ...live, latitude: 100 }, timestamp)).toEqual({ state: "INVALID" });
+  expect(projectLiveGps(null, timestamp)).toEqual({ state: "MISSING" });
 });
 
 test.each([[], [[[105, 20]]], [[[20, 105], [106, 20]]], [[[NaN, 20], [106, 20]]]]

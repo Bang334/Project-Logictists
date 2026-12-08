@@ -1,7 +1,7 @@
 import Constants from "expo-constants";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { Component, lazy, Suspense, useCallback, useState, type PropsWithChildren } from "react";
-import { Platform, ScrollView, StyleSheet, Text, TurboModuleRegistry, View } from "react-native";
+import { AppState, Platform, ScrollView, StyleSheet, Text, TurboModuleRegistry, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { displayTime } from "../../../driver-readonly/model";
 import { Action, Card, styles as ui } from "../../../driver-readonly/ui";
@@ -35,16 +35,18 @@ class RendererBoundary extends Component<PropsWithChildren, { failed: boolean }>
 
 export function DriverMapScreen() {
   const product = useDriverProduct();
-  return product ? <ProductMap read={product.readMap} report={product.handleExecutionError} /> : <FixtureMap />;
+  return product ? <ProductMap read={product.readMap} readPosition={product.readMapPosition} report={product.handleExecutionError} /> : <FixtureMap />;
 }
 
-function ProductMap({ read, report }: {
+function ProductMap({ read, readPosition, report }: {
   read: NonNullable<ReturnType<typeof useDriverProduct>>["readMap"];
+  readPosition: NonNullable<ReturnType<typeof useDriverProduct>>["readMapPosition"];
   report(error: unknown): void;
 }) {
   const { id } = useLocalSearchParams<{ id: string }>();
   const [result, setResult] = useState<{ id: string; attempt: number; projection?: Projection; error?: string }>();
   const [attempt, setAttempt] = useState(0);
+  const [position, setPosition] = useState<{ id: string; readback?: Awaited<ReturnType<typeof readPosition>> }>();
   useFocusEffect(useCallback(() => {
     if (typeof id !== "string") return;
     let active = true;
@@ -55,8 +57,33 @@ function ProductMap({ read, report }: {
     });
     return () => { active = false; };
   }, [attempt, id, read, report]));
+  useFocusEffect(useCallback(() => {
+    if (typeof id !== "string") return;
+    let active = true, busy = false;
+    setPosition(undefined);
+    async function update(tripId: string) {
+      if (!active || busy || AppState.currentState !== "active") return;
+      busy = true;
+      try {
+        const readback = await readPosition(tripId);
+        if (active) setPosition({ id: tripId, readback });
+      } catch (error) {
+        if (active) { setPosition({ id: tripId }); report(error); }
+      } finally { busy = false; }
+    }
+    void update(id);
+    const timer = setInterval(() => void update(id), 10_000);
+    const app = AppState.addEventListener("change", state => { if (state === "active") void update(id); });
+    return () => { active = false; clearInterval(timer); app.remove(); };
+  }, [id, readPosition, report]));
   const visible = result?.id === id && result.attempt === attempt ? result : undefined;
-  return <MapWorkspace visible={visible} loading={Boolean(id)} refreshRoute={() => setAttempt(n => n + 1)} />;
+  const projection = visible?.projection;
+  const gps = position?.id === id ? position?.readback : undefined;
+  const scoped = projection && gps && gps.tripId === projection.tripId && gps.assignmentId === projection.assignmentId;
+  return <MapWorkspace visible={visible && { ...visible,
+    projection: scoped ? { ...projection, gps: gps.gps } : projection,
+    telemetryUnavailable: position?.id === id && !gps,
+  }} loading={Boolean(id)} refreshRoute={() => setAttempt(n => n + 1)} />;
 }
 
 function FixtureMap() {
@@ -129,7 +156,7 @@ function MapWorkspace({ visible, loading, refreshRoute }: {
         <Text style={ui.heading}>{projection.tripNumber}</Text>
         <Text style={ui.meta}>{routeLabels[projection.route.state]}{projection.route.state === "READY"
           ? " · Phiên bản " + projection.route.revision : ""}</Text>
-        <Text style={ui.meta}>{visible.telemetryUnavailable ? "Không đọc được GPS đã lưu" : gpsLabels[projection.gps.state]}
+        <Text style={ui.meta}>{visible.telemetryUnavailable ? "Vị trí GPS hiện không khả dụng" : gpsLabels[projection.gps.state]}
           {projection.gps.measuredAt !== undefined ? " · " + displayTime(new Date(projection.gps.measuredAt).toISOString()) +
             " · " + (projection.gps.delivery === "PENDING" ? "Đã lưu · Chờ gửi" : "Đã ACK") : ""}</Text>
       </View>

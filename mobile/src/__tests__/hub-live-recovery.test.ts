@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { sendLiveAssignment } from "../features/hub-live/assignment-recovery";
+import { executionWire, sendLiveExecution } from "../features/hub-live/execution-recovery";
 import { openLiveCommandStore } from "../features/hub-live/command-journal";
 import { assignmentWire } from "../features/hub-live/driver-adapter";
 import { HubHttpError } from "../features/hub-live/transport";
@@ -111,4 +112,48 @@ test("server VERSION_CONFLICT is terminal and preserves immutable bytes and key"
   expect(await store.pending(scope)).toBeUndefined();
   expect(database.prepare("SELECT state,command_key,body,receipt FROM hub_live_command").get())
     .toMatchObject({ state: "CONFLICT", command_key: wire.key, body: wire.body, receipt: null });
+});
+
+test.each(["START", "FINISH"] as const)("%s persists before send and restores the original request after SQLite reopen", async kind => {
+  let store = await openLiveCommandStore(connection(), kind);
+  const authBinding = kind === "START" ? await fingerprint("original test session") : null;
+  const command = executionWire(scope, { ...versions, kind, key: "execution-retry-00001",
+    executionId: kind === "FINISH" ? "lease" : null, authBinding });
+  const send = jest.fn(async () => {
+    expect(await store.pending(scope)).toMatchObject({ state: "SENT_UNCERTAIN", attempts: 1, wire: JSON.stringify(command) });
+    throw new Error("socket closed after commit");
+  });
+  const deps = { store, kind, authBinding, fingerprint, verifyCurrent: async () => versions, request: send,
+    isCurrent: () => true, now: () => 7 };
+  await expect(sendLiveExecution(scope, command, deps)).rejects.toThrow("socket closed after commit");
+  database.close(); database = new DatabaseSync(filename);
+  store = await openLiveCommandStore(connection(), kind);
+  expect(await store.pending({ ...scope, ownerId: "other" })).toBeUndefined();
+  const pending = await store.pending(scope);
+  if (!pending) throw new Error("Missing pending command");
+  const replay = jest.fn().mockResolvedValue({ id: "durable receipt" });
+  if (kind === "START") {
+    await expect(sendLiveExecution(scope, pending, { ...deps, store, request: replay,
+      authBinding: await fingerprint("fresh login") })).rejects.toMatchObject({ code: "START_SESSION_CHANGED" });
+    expect(await store.pending(scope)).toEqual(pending);
+  }
+  expect(replay).not.toHaveBeenCalled();
+  await sendLiveExecution(scope, pending, { ...deps, store, request: replay,
+    verifyCurrent: async () => ({ expectedAssignmentVersion: 3, expectedTripVersion: 9 }) });
+  expect(replay).toHaveBeenCalledWith(command);
+  expect(await store.pending(scope)).toBeUndefined();
+});
+
+test("revoked ownership and stale versions cannot send a new Finish or change the wire", async () => {
+  const store = await openLiveCommandStore(connection(), "FINISH");
+  const command = executionWire(scope, { ...versions, kind: "FINISH", key: "execution-retry-00001", executionId: "lease", authBinding: null });
+  const request = jest.fn();
+  const deps = { store, kind: "FINISH" as const, authBinding: null, fingerprint, request, isCurrent: () => true, now: () => 2 };
+  await expect(sendLiveExecution(scope, command, { ...deps, verifyCurrent: async () => { throw new HubHttpError(403, "WRONG_DRIVER_SCOPE"); } }))
+    .rejects.toMatchObject({ status: 403 });
+  expect(await store.pending(scope)).toBeUndefined();
+  await expect(sendLiveExecution(scope, command, { ...deps, verifyCurrent: async () => ({ ...versions, expectedTripVersion: 9 }) }))
+    .rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+  expect(request).not.toHaveBeenCalled();
+  expect(database.prepare("SELECT state, body FROM hub_live_finish").get()).toEqual({ state: "CONFLICT", body: command.body });
 });

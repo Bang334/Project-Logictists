@@ -1,11 +1,26 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react-native";
 import { renderRouter } from "expo-router/testing-library";
+import { DatabaseSync } from "node:sqlite";
 import { ProductTripExecution } from "../features/driver-v2/product-execution";
 import { authResponse } from "../features/hub-live/auth";
+import { openLiveCommandStore, type CommandJournalKind } from "../features/hub-live/command-journal";
 import type { createDriverHubAdapter } from "../features/hub-live/driver-adapter";
 import { HubHttpError } from "../features/hub-live/transport";
 
-jest.mock("expo-crypto", () => ({ randomUUID: () => "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }));
+jest.mock("expo-crypto", () => ({
+  randomUUID: () => "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+  digestStringAsync: async (_: string, value: string) => jest.requireActual<typeof import("node:crypto")>("node:crypto").createHash("sha256").update(value).digest("hex"),
+}));
+function makeJournal() {
+  const connection = new DatabaseSync(":memory:");
+  type Args = (string | number | null)[];
+  const port = {
+    async all<T>(sql: string, ...args: Args) { return connection.prepare(sql).all(...args) as T[]; },
+    async run(sql: string, ...args: Args) { return { changes: Number(connection.prepare(sql).run(...args).changes) }; },
+    async exec(sql: string) { connection.exec(sql); },
+  };
+  return (kind: CommandJournalKind) => openLiveCommandStore({ ...port, transaction: work => work(port) }, kind);
+}
 
 type Adapter = ReturnType<typeof createDriverHubAdapter>;
 type Detail = Awaited<ReturnType<Adapter["detail"]>>;
@@ -25,8 +40,9 @@ function workspace(status: "DISPATCHED" | "IN_PROGRESS", permissions = ["driver.
   const explicitStart = jest.fn();
   const finish = jest.fn();
   const adapter = { explicitStart, finish } as unknown as Adapter;
+  const openJournal = makeJournal();
   renderRouter({ index: () => <ProductTripExecution tripId="trip" read={read} adapter={adapter} authority="http://127.0.0.1:4000"
-    isCurrent={candidate => candidate === session} onError={() => {}} onBack={() => {}} /> });
+    isCurrent={candidate => candidate === session} onError={() => {}} onBack={() => {}} openJournal={openJournal} /> });
   return { read, detail, session, explicitStart, finish };
 }
 

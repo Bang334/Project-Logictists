@@ -131,6 +131,7 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
         {(stop.actualArrival || stop.plannedArrival) && <Text style={styles.meta}>
           {stop.actualArrival ? "Đã đến" : "Dự kiến theo lịch"} · {formatOrderTime(stop.actualArrival ?? stop.plannedArrival)}
         </Text>}
+        {stop.actualDeparture && <Text style={styles.meta}>Đã rời kho · {formatOrderTime(stop.actualDeparture)}</Text>}
       </View>) : <RouteDiagram shipment={shipment} routeState={trip.routeState} />)}
     </ShopCard>
     {shipment.live ? <ShopCard><Text style={styles.body}>Chưa có ETA động và vị trí GPS cho chuyến này.</Text></ShopCard>
@@ -143,7 +144,8 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
             <Text style={styles.body}>{item.code ?? item.packageId} · {item.name}</Text>
             {item.custody && <Text style={styles.meta}>Kho đang giữ kiện · {item.custody}</Text>}
             <Text style={styles.meta}>{item.acceptedAt ? "Kho đích đã thực nhận" :
-              item.reportedAt ? "Tài xế đã báo bàn giao · Chờ kho đích" :
+              item.currentTripId === trip.tripId ? "Kiện đang trên xe · Chờ kho đích tiếp nhận" :
+                item.reportedAt ? "Tài xế đã báo bàn giao · Chờ kho đích" :
                 item.receiptAt ? "Kho nguồn đã tiếp nhận" : "Chưa xác nhận tiếp nhận"}</Text>
           </View>
         ))}

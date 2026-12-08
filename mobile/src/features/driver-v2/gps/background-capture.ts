@@ -92,7 +92,8 @@ export class BackgroundCapture {
     }
   }
 
-  stop() {
+  stop(scope?: BackgroundLease["scope"]) {
+    if (scope && (!this.grant || !sameScope(scope, this.grant.lease.scope))) return Promise.resolve();
     this.generation++;
     const grant = this.grant;
     if (grant) grant.active = false;

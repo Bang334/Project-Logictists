@@ -65,3 +65,14 @@ export function projectGps(scope: Scope | undefined, rows: readonly Row[], now: 
     delivery: latest.receivedAt === undefined ? "PENDING" : "SYNCED",
   } as const;
 }
+
+export function projectLiveGps(reading: { latitude: number; longitude: number; measuredAt: string; freshness: "FRESH" | "STALE" } | null, now: number): ReturnType<typeof projectGps> {
+  if (!reading) return { state: "MISSING" };
+  const position: Position = [reading.longitude, reading.latitude];
+  if (!isPosition(position)) return { state: "INVALID" };
+  const measuredAt = Date.parse(reading.measuredAt);
+  const state = evaluateFreshness(measuredAt, now);
+  if (state !== "FRESH" && state !== "STALE") return { state: "INVALID" };
+  return { state: reading.freshness === "STALE" ? "STALE" : state, position, measuredAt,
+    heading: null, accuracy: null, delivery: "SYNCED" };
+}

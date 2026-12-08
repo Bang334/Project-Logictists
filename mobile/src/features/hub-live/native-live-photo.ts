@@ -40,6 +40,16 @@ async function openStore() {
       const row = await db.getFirstAsync<{ metadata: string }>("SELECT metadata FROM live_photo WHERE scope=? AND state='PENDING'", scopeKey(scope));
       return row ? JSON.parse(row.metadata) : null;
     },
+    async hasPendingFromPriorExecution(scope: PhotoScope) {
+      const { authority, ownerId, execution, target } = scope;
+      const row = await db.getFirstAsync<{ found: number }>(`SELECT 1 AS found FROM live_photo
+        WHERE state='PENDING' AND json_extract(scope,'$[0]')=? AND json_extract(scope,'$[1]')=?
+          AND json_extract(scope,'$[2]')=? AND json_extract(scope,'$[3]')=? AND json_extract(scope,'$[4]')<>?
+          AND json_extract(scope,'$[5]')=? AND json_extract(scope,'$[6]')=? AND json_extract(scope,'$[7]')=?
+          AND json_extract(scope,'$[8]')=? LIMIT 1`, authority, ownerId, execution.tripId, execution.assignmentId, execution.id,
+        target.stopId, target.taskId, target.packageId, target.allocationId);
+      return Boolean(row);
+    },
     async stage(scope: PhotoScope, versions: LiveVersions, draft: { uri: string; capturedAt: string }, guard: () => boolean, replacesId?: string) {
       ensure(guard(), "PHOTO_SCOPE_CHANGED");
       const source = cameraDraftFile(draft.uri);

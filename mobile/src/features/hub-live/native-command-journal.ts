@@ -1,6 +1,6 @@
 import { openDatabaseAsync, type SQLiteDatabase } from "expo-sqlite";
 import type { SqlConnection } from "../driver-v2/offline-queue/sqlite-store";
-import { openLiveCommandStore } from "./command-journal";
+import { openLiveCommandStore, type CommandJournalKind } from "./command-journal";
 
 export const liveCommandDatabaseName = "smart-tms-hub-live-v1.db";
 function connection(database: SQLiteDatabase): SqlConnection {
@@ -11,11 +11,14 @@ function connection(database: SQLiteDatabase): SqlConnection {
   };
 }
 
-let store: ReturnType<typeof openLiveCommandStore> | undefined;
-export function liveCommandStore() {
-  store ??= openDatabaseAsync(liveCommandDatabaseName).then(database => {
+let opening: Promise<Parameters<typeof openLiveCommandStore>[0]> | undefined;
+const stores = new Map<CommandJournalKind, ReturnType<typeof openLiveCommandStore>>();
+export function liveCommandStore(kind: CommandJournalKind = "ASSIGNMENT") {
+  const existing = stores.get(kind);
+  if (existing) return existing;
+  opening ??= openDatabaseAsync(liveCommandDatabaseName).then(database => {
     let tail = Promise.resolve();
-    return openLiveCommandStore({
+    const port: Parameters<typeof openLiveCommandStore>[0] = {
       ...connection(database),
       transaction<T>(work: (tx: SqlConnection) => Promise<T>) {
         const task = tail.then(async () => {
@@ -26,7 +29,10 @@ export function liveCommandStore() {
         tail = task.then(() => undefined, () => undefined);
         return task;
       },
-    });
-  }).catch(error => { store = undefined; throw error; });
+    };
+    return port;
+  }).catch(error => { opening = undefined; throw error; });
+  const store = opening.then(database => openLiveCommandStore(database, kind)).catch(error => { stores.delete(kind); throw error; });
+  stores.set(kind, store);
   return store;
 }

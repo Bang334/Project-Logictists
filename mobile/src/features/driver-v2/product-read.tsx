@@ -10,10 +10,12 @@ import { assignmentWire, createDriverHubAdapter } from "../hub-live/driver-adapt
 import { createHubTransport, HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
 import { ProductTripExecution } from "./product-execution";
 import { object, integer, time } from "../hub-live/checks";
-import { projectRoute, projectStops } from "./map/model";
+import { projectLiveGps, projectRoute, projectStops } from "./map/model";
 import { projectPublishedPlan } from "./loading-plan/product-plan";
+import { productBackgroundEnabled } from "./gps/background-mode";
 import { sendLiveAssignment } from "../hub-live/assignment-recovery";
 import type { CommandScope } from "../hub-live/command-journal";
+import type { ExecutionKind } from "../hub-live/execution-recovery";
 import { ScreenMessage } from "../../shared/components/ScreenMessage";
 
 type Adapter = ReturnType<typeof createDriverHubAdapter>;
@@ -21,6 +23,9 @@ type Listed = Awaited<ReturnType<Adapter["list"]>>["items"][number];
 type Detail = Awaited<ReturnType<Adapter["detail"]>>;
 const initial: DriverViewState = { authenticated: false, busy: false, restoring: false, loadingList: false, loadingDetail: false,
   profile: null, list: null, detail: null, error: null, notice: null, intent: null };
+async function openExecutionJournal(kind: ExecutionKind) {
+  return (await import("../hub-live/native-command-journal")).liveCommandStore(kind);
+}
 
 function projectAssignment({ trip, assignment }: Listed): AssignmentList["data"][number] {
   if (!trip.vehicle || !assignment.startTime || !assignment.endTime ||
@@ -189,13 +194,20 @@ function useProductController(transport: HubTransport) {
     return { ...scope, tripNumber: detail.trip.tripNumber, revision, route, stops, gps: { state: "MISSING" as const } };
   }, [readExecution, transport]);
 
+  const readMapPosition = useCallback(async (id: string) => {
+    const { detail, session } = await readExecution(id);
+    const latest = detail.tracking ? await adapter.latestGps(session, detail.tracking) : null;
+    if (active.current?.auth !== session) throw new HubHttpError(401, "SESSION_EXPIRED");
+    return { tripId: detail.trip.id, assignmentId: detail.assignment.id, gps: projectLiveGps(latest, Date.now()) };
+  }, [adapter, readExecution]);
+
   const isCurrent = useCallback((session: HubSession) => active.current?.auth === session, []);
   const handleExecutionError = useCallback((error: unknown) => {
     if (error instanceof HubHttpError && error.status === 401) logout("Phiên đã hết hạn. Đăng nhập lại.");
   }, [logout]);
 
   return { state, login, logout, showPage, read, readPlan, assignmentOperation, readExecution,
-    adapter, authority: transport.authority, isCurrent, handleExecutionError, readMap };
+    adapter, authority: transport.authority, isCurrent, handleExecutionError, readMap, readMapPosition };
 }
 
 const Context = createContext<ReturnType<typeof useProductController> | null>(null);
@@ -203,6 +215,11 @@ export function useDriverProduct() { return useContext(Context); }
 
 function ProductRoutes({ transport }: { transport: HubTransport }) {
   const controller = useProductController(transport);
+  useEffect(() => {
+    if (!productBackgroundEnabled()) return;
+    void import("./gps/native-background").then(({ backgroundLocation }) => backgroundLocation.initializeForeground())
+      .catch(() => undefined);
+  }, []);
   return <Context.Provider value={controller}>
     <Stack screenOptions={{ headerShown: false, animation: "none" }}>
       <Stack.Protected guard={!controller.state.authenticated}><Stack.Screen name="login" /></Stack.Protected>
@@ -274,10 +291,12 @@ export function DriverProductAssignment({ product, execution }: {
   const outcome = result?.id === id && result.attempt === attempt ? result : undefined;
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
   if (execution) return <ProductTripExecution key={id} tripId={id} read={product.readExecution} adapter={product.adapter}
-    authority={product.authority} isCurrent={product.isCurrent} onError={product.handleExecutionError} onBack={back} />;
+    authority={product.authority} isCurrent={product.isCurrent} onError={product.handleExecutionError} onBack={back}
+    openJournal={openExecutionJournal} onMap={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })} />;
   return <OverviewScreen detail={outcome?.detail ?? null} loading={!outcome} error={outcome?.error ?? null} tripVersionLabel="Chuyến"
     onBack={back} onRetry={() => setAttempt(n => n + 1)}
-    onExecution={() => router.push({ pathname: "/driver-v2/execution/[id]", params: { id } })}
+    onExecution={outcome?.detail && outcome.detail.status !== "REJECTED"
+      ? () => router.push({ pathname: "/driver-v2/execution/[id]", params: { id } }) : undefined}
     tripActions={<>
       {outcome?.detail?.status !== "REJECTED" && <Action label="Kế hoạch xếp hàng"
         onPress={() => router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id } })} />}
