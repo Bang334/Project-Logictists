@@ -5,11 +5,12 @@ import { randomUUID } from "expo-crypto";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { driverTheme } from "../../../shared/theme/driver-theme";
+import { compactReference } from "../../../shared/format-reference";
 import { ShopFixtureError } from "../fixture-repository";
 import type { ShopFixtureSession } from "../fixture-repository";
 import { orderLabels } from "../read-model";
 import { useShopFixture } from "../shop-session";
-import { ShopButton, ShopCard, ShopPage, styles } from "../shop-ui";
+import { ShopButton, ShopCard, ShopPage, ShopReference, styles } from "../shop-ui";
 import { orderFilters } from "./order-projections";
 import type { OrderFilter, ShopOrderDetail, ShopOrderList } from "./order-projections";
 import { formatOrderTime, orderNumber, orderTimingLabel } from "./order-format";
@@ -73,7 +74,7 @@ export function ShopOrderListScreen() {
         const created = formatOrderTime(order.createdAt), updated = formatOrderTime(order.updatedAt);
         const timing = orderTimingLabel(order.timing);
         return <ShopCard key={order.id} testID={"order-row-" + order.id}>
-          <Text accessibilityRole="header" style={styles.heading}>{order.number ?? order.id}</Text>
+          <ShopReference code={order.number ?? order.id} />
           <Status order={order} /><HubPair order={order} />
           <Text style={styles.body}>{order.totals.quantity} kiện · {orderNumber.format(order.totals.weightKg)} kg</Text>
           {order.received > 0 && <Text style={styles.meta}>Kho nguồn nhận {order.received}/{order.totals.quantity} kiện</Text>}
@@ -81,7 +82,7 @@ export function ShopOrderListScreen() {
           {created && <Text style={styles.meta}>Tạo · {created}</Text>}
           {updated && <Text style={styles.meta}>Cập nhật · {updated}</Text>}
           {timing && <Text style={styles.meta}>{timing}</Text>}
-          <ShopButton label={"Chi tiết " + (order.number ?? order.id)} onPress={() => router.push({
+          <ShopButton label={"Chi tiết " + (order.number ?? order.id)} displayLabel="Xem chi tiết đơn" onPress={() => router.push({
             pathname: "/shop/orders/[orderId]", params: { orderId: order.id },
           })} />
         </ShopCard>;
@@ -169,7 +170,7 @@ function DetailContent({ order, reload }: { order: ShopOrderDetail; reload: () =
   if (order.hasException) views.push("exceptions");
   return <>
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>{order.number ?? order.id}</Text>
+      <ShopReference code={order.number ?? order.id} />
       <Status order={order} /><HubPair order={order} />
       <Text style={styles.body}>{order.totals.quantity} kiện · {orderNumber.format(order.totals.weightKg)} kg · {orderNumber.format(order.totals.volumeM3)} m³</Text>
       {updated && <Text style={styles.meta}>Cập nhật · {updated}</Text>}
@@ -195,6 +196,8 @@ function DetailContent({ order, reload }: { order: ShopOrderDetail; reload: () =
     </ShopCard>}
     <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>Thông tin yêu cầu</Text>
+      {compactReference(order.number ?? order.id) !== (order.number ?? order.id) &&
+        <Text selectable style={styles.meta}>Mã đầy đủ · {order.number ?? order.id}</Text>}
       {order.request ? <>
         <Text style={styles.body}>Địa chỉ gửi · {order.request.sender.address}</Text>
         <Text style={styles.meta}>{order.request.sender.contact} · {order.request.sender.phone}</Text>
@@ -213,12 +216,14 @@ function DetailContent({ order, reload }: { order: ShopOrderDetail; reload: () =
     </ShopCard>
     <Text accessibilityRole="header" style={styles.heading}>Danh sách kiện hàng</Text>
     {order.packages.map(item => <ShopCard key={item.packageId} testID={"package-" + item.packageId}>
-      <Text style={styles.heading}>{item.code ?? item.packageId}</Text>
+      <ShopReference code={item.code ?? item.packageId} />
       <Text style={styles.body}>{item.name}</Text>
       {item.custody && <Text style={styles.meta}>Kho đang giữ kiện · {item.custody}</Text>}
       <Text style={styles.meta}>{item.dimensionsCm.map(value => orderNumber.format(value)).join(" × ")} cm · {orderNumber.format(item.weightKg)} kg</Text>
       <Text style={styles.meta}>{item.received ? "Kho nguồn đã nhận" : "Chưa ghi nhận tiếp nhận tại kho nguồn"}</Text>
-      <Text style={styles.meta}>{item.tripIds.length ? "Chuyến · " + item.tripIds.join(", ") : "Chưa phân chuyến"}</Text>
+      <Text style={styles.meta}>{item.tripIds.length
+        ? "Chuyến · " + item.tripIds.map(id => compactReference(order.trips.find(trip => trip.tripId === id)?.number ?? id)).join(", ")
+        : "Chưa phân chuyến"}</Text>
       {item.reported && <Text style={styles.meta}>Tài xế báo bàn giao kiện</Text>}
       <Text style={styles.meta}>{item.accepted ? "Kho đích đã xác nhận kiện" : "Chưa có xác nhận của kho đích"}</Text>
       {item.exception && <Text style={local.warningText}>{item.exception}</Text>}
@@ -226,7 +231,7 @@ function DetailContent({ order, reload }: { order: ShopOrderDetail; reload: () =
     <Text accessibilityRole="header" style={styles.heading}>Chuyến vận chuyển liên quan</Text>
     {order.trips.length === 0 && <ShopCard><Text style={styles.meta}>Đơn chưa có chuyến.</Text></ShopCard>}
     {order.trips.map(trip => <ShopCard key={trip.tripId}>
-      <Text style={styles.heading}>{trip.number ?? trip.tripId}</Text>
+      <Text style={styles.heading} accessibilityLabel={trip.number ?? trip.tripId}>{compactReference(trip.number ?? trip.tripId)}</Text>
       {trip.status && <Text style={styles.meta}>{tripLabels[trip.status]}</Text>}
       <Text style={styles.body}>{order.live ? (trip.packageIds.length ? "Kiện gắn với chuyến · " + trip.packageIds.length
         : "API chưa xác nhận kiện nào thuộc chuyến này.") : "Kiện của đơn · " + trip.packageIds.join(", ")}</Text>

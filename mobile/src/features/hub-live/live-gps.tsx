@@ -12,10 +12,11 @@ import type { LiveExecution, createDriverHubAdapter } from "./driver-adapter";
 import { persistedGpsSample } from "./gps-sequence";
 
 export function LiveGps({ api, authority, session, execution, assignmentVersion, isCurrent, onError, onExpired, onRenew,
-  allowBackground = false }: {
+  allowBackground = false, visible = true }: {
   api: ReturnType<typeof createDriverHubAdapter>; session: HubSession; execution: LiveExecution; assignmentVersion: number;
   authority: string; isCurrent(session: HubSession): boolean; onError(error: unknown): void; onExpired(): void; onRenew(execution: LiveExecution): void;
   allowBackground?: boolean;
+  visible?: boolean;
 }) {
   const [mode, setMode] = useState<"OFF" | "FOREGROUND" | "BACKGROUND">("OFF");
   const [message, setMessage] = useState<string>();
@@ -170,6 +171,7 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
     };
   }, [api, authority, session, executionId, assignmentId, tripId, assignmentVersion, isCurrent, onError, onExpired, onRenew, mode]);
 
+  if (!visible) return null;
   return <Card>
     <Text>{message ?? "Có phiên GPS được máy chủ xác nhận."}</Text>
     {position && <Text>{position.freshness === "FRESH" && evaluateFreshness(Date.parse(position.measuredAt), now) === "FRESH"

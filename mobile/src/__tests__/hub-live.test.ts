@@ -36,6 +36,23 @@ test("isolates owner and surfaces server auth failure without fallback", async (
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+test("a stalled read ends with a retryable timeout and aborts the transport", async () => {
+  jest.useFakeTimers();
+  try {
+    const request = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+      .mockImplementationOnce(() => new Promise<Response>(() => {}))
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ id: "trip" }) } as Response);
+    const client = createHubTransport("http://127.0.0.1:4005", request);
+    const timedOut = expect(client.get(session, "/hub/trips/trip")).rejects.toMatchObject({ status: 408, code: "READ_TIMEOUT" });
+    jest.advanceTimersByTime(12_000);
+    await timedOut;
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await expect(client.get(session, "/hub/trips/trip")).resolves.toEqual({ id: "trip" });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test("keeps Explicit Start, Warehouse Depart and durable completion distinct", () => {
   const state = { assignment: "ACCEPTED", tripStatus: "DISPATCHED", authorizedTracking: false,
     warehouseAcceptancePending: false, finishPending: false, authoritativeCompletion: false };

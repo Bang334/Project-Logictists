@@ -68,6 +68,8 @@ test("finish shows completion only after the assignment event and timestamps agr
   const app = workspace("IN_PROGRESS");
   app.finish.mockResolvedValue(undefined);
   fireEvent.press(await screen.findByRole("button", { name: "Hoàn thành chuyến" }));
+  await screen.findByText("Có thao tác cần đối soát");
+  fireEvent.press(screen.getByRole("button", { name: "Đồng bộ chuyến" }));
   const retry = await screen.findByRole("button", { name: "Đối soát yêu cầu hoàn thành" });
   expect(screen.queryByText("Máy chủ đã xác nhận hoàn thành chuyến.")).toBeNull();
   app.read.mockResolvedValue({ session: app.session, detail: { ...app.detail,

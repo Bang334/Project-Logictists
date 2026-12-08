@@ -1,14 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Redirect, Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
-import { TextInput } from "react-native";
+import { Text, TextInput, View } from "react-native";
 import type { AssignmentDetail, AssignmentList } from "../../contracts";
 import type { DriverViewState } from "../../driver-readonly/screens";
-import { AccountScreen, HomeScreen, LoginScreen, OverviewScreen, ScheduleScreen } from "../../driver-readonly/screens";
+import { AccountScreen, HomeScreen, LoginScreen, ScheduleScreen } from "../../driver-readonly/screens";
 import { Action, Screen, styles } from "../../driver-readonly/ui";
 import { assignmentWire, createDriverHubAdapter } from "../hub-live/driver-adapter";
 import { createHubTransport, HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
 import { ProductTripExecution } from "./product-execution";
+import { ProductTripOverview } from "./product-overview";
+import { DriverSection, DriverWorkspaceNav, type WorkspaceTab } from "./product-ui";
 import { object, integer, time } from "../hub-live/checks";
 import { projectLiveGps, projectRoute, projectStops } from "./map/model";
 import { projectPublishedPlan } from "./loading-plan/product-plan";
@@ -99,9 +101,11 @@ function useProductController(transport: HubTransport) {
       setState({ ...initial, authenticated: true, list,
         profile: { id: result.driver.id, fullName: result.driver.fullName, phone: "",
           homeBranch: result.driver.homeBranch, homeBranchId: result.driver.homeBranch.id } });
-    } catch {
+    } catch (error) {
       if (auth) void transport.logout(auth).catch(() => undefined);
-      if (mounted.current) setState({ ...initial, error: "Không xác thực được tài khoản tài xế hoặc phạm vi phân công." });
+      if (mounted.current) setState({ ...initial, error: error instanceof HubHttpError && error.status === 429
+        ? "Bạn đã thử đăng nhập nhiều lần. Vui lòng chờ rồi thử lại."
+        : "Không xác thực được tài khoản tài xế hoặc phạm vi phân công." });
     } finally {
       loginBusy.current = false;
     }
@@ -252,7 +256,7 @@ export function DriverProductLogin({ product }: { product: NonNullable<ReturnTyp
 }
 
 export function DriverProductWorkspace({ product, kind }: {
-  product: NonNullable<ReturnType<typeof useDriverProduct>>; kind: "home" | "schedule" | "account";
+  product: NonNullable<ReturnType<typeof useDriverProduct>>; kind: WorkspaceTab;
 }) {
   const router = useRouter();
   const { state, showPage, logout } = product;
@@ -261,10 +265,15 @@ export function DriverProductWorkspace({ product, kind }: {
     const row = state.list?.data.find(item => item.id === assignmentId);
     if (row) router.push({ pathname: "/driver-v2/assignments/[id]", params: { id: row.trip.id } });
   };
-  if (kind === "schedule") return <ScheduleScreen state={state} onOpen={open} onPage={showPage} onBack={back} />;
-  if (kind === "account") return <AccountScreen state={state} onBack={back} onLogout={() => logout()} />;
-  return <HomeScreen state={state} onOpen={open} onPage={showPage} onSchedule={() => router.push("/driver-v2/schedule")}
-    onAccount={() => router.push("/driver-v2/account")} onLogout={() => logout()} />;
+  const paths = { home: "/driver-v2", schedule: "/driver-v2/schedule", account: "/driver-v2/account" } as const;
+  const navigate = (tab: WorkspaceTab) => { if (tab !== kind) router.navigate(paths[tab]); };
+  return <View style={styles.screen}>
+    {kind === "schedule" ? <ScheduleScreen product state={state} onOpen={open} onPage={showPage} onBack={back} />
+      : kind === "account" ? <AccountScreen product state={state} onBack={back} onLogout={() => logout()} />
+      : <HomeScreen product state={state} onOpen={open} onPage={showPage} onSchedule={() => navigate("schedule")}
+        onAccount={() => navigate("account")} onLogout={() => logout()} />}
+    <DriverWorkspaceNav selected={kind} onSelect={navigate} />
+  </View>;
 }
 
 export function DriverProductAssignment({ product, execution }: {
@@ -283,7 +292,8 @@ export function DriverProductAssignment({ product, execution }: {
     }, error => {
       if (current) setResult({ id, attempt, detail: null,
         error: error instanceof HubHttpError && [403, 404].includes(error.status)
-          ? "Không có quyền xem chuyến này." : "Chưa tải được chi tiết chuyến." });
+          ? "Không có quyền xem chuyến này." : error instanceof HubHttpError && error.code === "READ_TIMEOUT"
+            ? "Máy chủ phản hồi quá lâu. Kiểm tra kết nối rồi thử lại." : "Chưa tải được chi tiết chuyến." });
     });
     return () => { current = false; };
   }, [id, attempt, authenticated, execution, read]));
@@ -293,18 +303,14 @@ export function DriverProductAssignment({ product, execution }: {
   if (execution) return <ProductTripExecution key={id} tripId={id} read={product.readExecution} adapter={product.adapter}
     authority={product.authority} isCurrent={product.isCurrent} onError={product.handleExecutionError} onBack={back}
     openJournal={openExecutionJournal} onMap={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })} />;
-  return <OverviewScreen detail={outcome?.detail ?? null} loading={!outcome} error={outcome?.error ?? null} tripVersionLabel="Chuyến"
+  return <ProductTripOverview key={id} detail={outcome?.detail ?? null} loading={!outcome} error={outcome?.error}
     onBack={back} onRetry={() => setAttempt(n => n + 1)}
-    onExecution={outcome?.detail && outcome.detail.status !== "REJECTED"
+    onExecution={outcome?.detail?.status === "ACCEPTED"
       ? () => router.push({ pathname: "/driver-v2/execution/[id]", params: { id } }) : undefined}
-    tripActions={<>
-      {outcome?.detail?.status !== "REJECTED" && <Action label="Kế hoạch xếp hàng"
-        onPress={() => router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id } })} />}
-      {outcome?.detail && <AssignmentActions detail={outcome.detail} operate={product.assignmentOperation}
-        refresh={() => setAttempt(n => n + 1)} />}
-      {outcome?.detail?.status !== "REJECTED" && <Action label="Bản đồ chuyến"
-        onPress={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })} />}
-    </>} />;
+    onPlan={() => router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id } })}
+    onMap={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })}
+    response={outcome?.detail && <AssignmentActions detail={outcome.detail} operate={product.assignmentOperation}
+      refresh={() => setAttempt(n => n + 1)} />} />;
 }
 
 
@@ -351,17 +357,25 @@ function AssignmentActions({ detail, operate, refresh }: {
     }
   }
 
-  return <>
+  const offered = availability?.allowed && status === "ASSIGNED" && trip.status === "DISPATCHED";
+  if (!offered && !availability?.pending && !message) return null;
+  return <DriverSection title={availability?.pending ? "Đồng bộ phản hồi chuyến" : "Xác nhận phân công"}>
+    <View style={{ padding: 12, gap: 8 }}>
     {message && <ScreenMessage message={message} />}
     {message && <Action label="Tải lại phân công" onPress={refresh} disabled={busy} />}
     {availability?.pending ? <Action label="Đối soát thao tác đã lưu" onPress={() => void send("RETRY")} disabled={busy} /> :
-      availability?.allowed && status === "ASSIGNED" && trip.status === "DISPATCHED" && <>
-        <Action label="Nhận chuyến" onPress={() => void send("ACCEPT")} disabled={busy} primary />
+      offered && <>
         {showReason ? <>
+          <Text style={styles.body}>Lý do từ chối chuyến</Text>
           <TextInput style={styles.input} accessibilityLabel="Lý do từ chối chuyến" value={reason} onChangeText={setReason}
             maxLength={1000} editable={!busy} multiline />
-          <Action label="Xác nhận từ chối" onPress={() => void send("REJECT")} disabled={busy || !reason.trim()} />
-        </> : <Action label="Từ chối chuyến" onPress={() => setShowReason(true)} disabled={busy} />}
+          <Action label="Xác nhận từ chối" onPress={() => void send("REJECT")} disabled={busy || !reason.trim()} danger />
+          <Action label="Hủy từ chối" onPress={() => setShowReason(false)} disabled={busy} />
+        </> : <>
+          <Action label="Nhận chuyến" onPress={() => void send("ACCEPT")} disabled={busy} primary />
+          <Action label="Từ chối chuyến" onPress={() => setShowReason(true)} disabled={busy} />
+        </>}
       </>}
-  </>;
+    </View>
+  </DriverSection>;
 }

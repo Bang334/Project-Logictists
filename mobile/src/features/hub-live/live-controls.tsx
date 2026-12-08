@@ -18,6 +18,7 @@ export function LiveField({label, value, onChange, secret = false}: {
 
 export function liveError(error: unknown) {
   if (error instanceof HubHttpError) {
+    if (error.code === "READ_TIMEOUT") return "Máy chủ phản hồi quá lâu. Kiểm tra kết nối rồi thử lại.";
     if (error.code === "NO_SCOPE") return "Tài khoản chưa được cấp quyền trên Hub.";
     if (error.code === "TRACKING_SESSION_STORAGE_REQUIRED") return "Máy chủ chưa hỗ trợ lưu phiên theo dõi. GPS chưa được bật.";
     if (error.code === "VERSION_CONFLICT") return "Phiên bản đã đổi. Đọc dữ liệu mới trước khi gửi thao tác khác.";

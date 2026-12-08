@@ -13,6 +13,7 @@ import { useDriverV2Session } from "../session";
 import { readDriverMap } from "./read-map";
 import { useDriverProduct } from "../product-read";
 import { canLoadMapRenderer } from "./renderer-gate";
+import { DriverEntry, DriverHeader, DriverSection } from "../product-ui";
 
 const NativeMap = lazy(() => import("./native-map"));
 type Projection = Awaited<ReturnType<typeof readDriverMap>>;
@@ -83,7 +84,7 @@ function ProductMap({ read, readPosition, report }: {
   return <MapWorkspace visible={visible && { ...visible,
     projection: scoped ? { ...projection, gps: gps.gps } : projection,
     telemetryUnavailable: position?.id === id && !gps,
-  }} loading={Boolean(id)} refreshRoute={() => setAttempt(n => n + 1)} />;
+  }} live loading={Boolean(id)} refreshRoute={() => setAttempt(n => n + 1)} />;
 }
 
 function FixtureMap() {
@@ -122,12 +123,14 @@ function FixtureMap() {
   return <MapWorkspace visible={visible} loading={typeof id === "string" && Boolean(session)} refreshRoute={refreshRoute} />;
 }
 
-function MapWorkspace({ visible, loading, refreshRoute }: {
+function MapWorkspace({ visible, loading, refreshRoute, live = false }: {
   visible?: Pick<ReadState, "projection" | "error" | "telemetryUnavailable">;
   loading: boolean; refreshRoute(): void;
+  live?: boolean;
 }) {
   const router = useRouter();
   const [selected, setSelected] = useState<{ revision: number; id: string }>();
+  const [showStops, setShowStops] = useState(false);
   const projection = visible?.projection;
   const nativeAvailable = Boolean(projection) && canLoadMapRenderer({
     driverFixture: ["DRIVER_V2", "DRIVER_LIVE"].includes(fixtureMode()), android: Platform.OS === "android",
@@ -142,42 +145,47 @@ function MapWorkspace({ visible, loading, refreshRoute }: {
   };
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
 
-  return <SafeAreaView style={styles.screen}>
-    <View style={styles.header}>
+  return <SafeAreaView style={styles.screen} edges={["bottom", "left", "right"]}>
+    {live ? <DriverHeader title="Bản đồ chuyến" reference={projection?.tripNumber} onBack={back} /> : <View style={styles.header}>
       <Text accessibilityRole="header" style={ui.title}>Bản đồ chuyến</Text>
       <Action label="Quay lại" onPress={back} />
-    </View>
+    </View>}
     {!projection ? <View style={styles.feedback}>
       <Text accessibilityLiveRegion="polite" style={ui.body}>{visible?.error ??
         (loading ? "Đang đọc bản đồ chuyến…" : "Không tìm thấy chuyến.")}</Text>
       {visible?.error && <Action label="Thử lại" onPress={refreshRoute} />}
     </View> : <>
       <View style={styles.summary}>
-        <Text style={ui.heading}>{projection.tripNumber}</Text>
+        {!live && <Text style={ui.heading}>{projection.tripNumber}</Text>}
         <Text style={ui.meta}>{routeLabels[projection.route.state]}{projection.route.state === "READY"
           ? " · Phiên bản " + projection.route.revision : ""}</Text>
         <Text style={ui.meta}>{visible.telemetryUnavailable ? "Vị trí GPS hiện không khả dụng" : gpsLabels[projection.gps.state]}
           {projection.gps.measuredAt !== undefined ? " · " + displayTime(new Date(projection.gps.measuredAt).toISOString()) +
             " · " + (projection.gps.delivery === "PENDING" ? "Đã lưu · Chờ gửi" : "Đã ACK") : ""}</Text>
       </View>
-      <View style={styles.viewport}>
+      <View style={[styles.viewport, !live && styles.fixtureViewport]}>
         {nativeAvailable ? <RendererBoundary key={projection.tripId + ":" + projection.revision}>
           <Suspense fallback={<Text style={ui.meta}>Đang mở MapLibre…</Text>}>
-            <NativeMap projection={projection} selectedId={current?.id} selectStop={selectStop} />
+            <NativeMap projection={projection} selectedId={current?.id} selectStop={selectStop} allowRouteFallback={live} />
           </Suspense>
         </RendererBoundary> : <Text style={ui.body}>MapLibre không khả dụng trên bản này. Xem điểm dừng bên dưới.</Text>}
       </View>
-      <ScrollView style={styles.stops} contentContainerStyle={styles.stopContent}>
-        <Action label="Cập nhật tuyến" onPress={refreshRoute} />
-        <Card>
+      <ScrollView style={live ? styles.liveStops : styles.stops} contentContainerStyle={styles.stopContent}>
+        {!live && <Action label="Cập nhật tuyến" onPress={refreshRoute} />}
+        {(!live || current) && <Card>
           <Text style={ui.heading}>{current ? current.sequence + ". " + current.address : "Điểm dừng"}</Text>
           {current?.plannedArrivalTime && <Text style={ui.meta}>Dự kiến theo kế hoạch · {displayTime(current.plannedArrivalTime)}</Text>}
           {current?.actualArrivalAt !== undefined && <Text style={ui.meta}>Đã đến · {displayTime(new Date(current.actualArrivalAt).toISOString())}</Text>}
-          <Text style={ui.meta}>Chưa có ETA dự báo.</Text>
-        </Card>
-        {projection.stops.map(stop => <Action key={stop.id} selected={stop.id === current?.id}
+          {!live && <Text style={ui.meta}>Chưa có ETA dự báo.</Text>}
+        </Card>}
+        {live && <DriverSection title="Hành trình">
+          <DriverEntry title={showStops ? "Thu gọn điểm dừng" : "Xem điểm dừng"} detail={projection.stops.length + " điểm"} symbol="≡"
+            onPress={() => setShowStops(value => !value)} />
+        </DriverSection>}
+        {(!live || showStops) && projection.stops.map(stop => <Action key={stop.id} selected={stop.id === current?.id}
           label={stop.sequence + ". " + stop.address + " · " + stopLabels[stop.status] +
             (stop.position ? "" : " · Chưa có tọa độ")} onPress={() => selectStop(stop.id)} />)}
+        {live && showStops && <Action label="Cập nhật tuyến" onPress={refreshRoute} />}
       </ScrollView>
     </>}
   </SafeAreaView>;
@@ -187,9 +195,11 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: driverTheme.colors.background },
   header: { paddingHorizontal: 12, flexDirection: "row", flexWrap: "wrap", alignItems: "center",
     justifyContent: "space-between", gap: 4 },
-  summary: { paddingHorizontal: 12, paddingBottom: 6 },
-  viewport: { flex: 3, minHeight: 258, paddingHorizontal: 12 },
+  summary: { paddingHorizontal: 12, paddingVertical: 6 },
+  viewport: { flex: 1, minHeight: 0, paddingHorizontal: 12 },
+  fixtureViewport: { flex: 3, minHeight: 258 },
   stops: { flex: 2 },
+  liveStops: { flexGrow: 0, flexShrink: 0, maxHeight: "32%" },
   stopContent: { padding: 12, gap: 8 },
   feedback: { padding: 16, gap: 8 },
 });

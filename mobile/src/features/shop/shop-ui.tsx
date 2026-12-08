@@ -2,6 +2,7 @@ import type { PropsWithChildren } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useOptionalShopRepository } from "./shop-session";
 import { driverTheme } from "../../shared/theme/driver-theme";
+import { compactReference } from "../../shared/format-reference";
 
 const { colors, spacing, radius, type } = driverTheme;
 
@@ -25,13 +26,19 @@ export function ShopCard({ children, testID }: PropsWithChildren<{ testID?: stri
   return <View style={styles.card} testID={testID}>{children}</View>;
 }
 
-export function ShopButton({ label, onPress, disabled = false, primary = false }: {
-  label: string; onPress: () => void; disabled?: boolean; primary?: boolean;
+export function ShopReference({ code, prefix = "" }: { code: string; prefix?: string }) {
+  return <Text accessibilityRole="header" accessibilityLabel={prefix + code} style={styles.heading}>
+    {prefix + compactReference(code)}
+  </Text>;
+}
+
+export function ShopButton({ label, displayLabel = label, onPress, disabled = false, primary = false }: {
+  label: string; displayLabel?: string; onPress: () => void; disabled?: boolean; primary?: boolean;
 }) {
-  return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled}
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled}
     onPress={onPress} style={({ pressed }) => [styles.action, primary && styles.primary,
       disabled && styles.disabled, pressed && styles.pressed]}>
-    <Text style={[styles.actionText, primary && styles.primaryText]}>{label}</Text>
+    <Text style={[styles.actionText, primary && styles.primaryText]}>{displayLabel}</Text>
   </Pressable>;
 }
 

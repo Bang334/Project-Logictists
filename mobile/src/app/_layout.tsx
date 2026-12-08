@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useSyncExternalStore } from "react";
 import { AppState, Text, View } from "react-native";
 import { Stack, usePathname, useRouter } from "expo-router";
+import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { DriverContext } from "../DriverContext";
 import { createStore } from "../runtime";
@@ -68,6 +69,7 @@ export default function RootLayout() {
   if (mode === "LEGACY") return <DriverRootLayout />;
   return <SafeAreaProvider>
     <SafeAreaView edges={["top", "left", "right"]} style={{ flex: 1, backgroundColor: "#F8FAFC" }}>
+      {(mode === "DRIVER_LIVE" || mode === "SHOP_LIVE") && <StatusBar style="dark" />}
       <Stack screenOptions={{ headerShown: false, animation: "none" }}>
         <Stack.Screen name="index" />
         <Stack.Protected guard={mode === "HUB_LIVE"}><Stack.Screen name="hub-live" /></Stack.Protected>

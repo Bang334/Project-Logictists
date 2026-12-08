@@ -11,10 +11,12 @@ import { HubHttpError, type HubSession } from "./transport";
 type DriverApi = ReturnType<typeof createDriverHubAdapter>;
 type Draft = { uri: string; capturedAt: string };
 
-export function LiveEvidence({ api, authority, session, execution, target, versions, incidentVersion, isCurrent, onError, onIncident }: {
+export function LiveEvidence({ api, authority, session, execution, target, versions, incidentVersion, isCurrent, onError, onIncident,
+  section = "BOTH" }: {
   api: DriverApi; authority: string; session: HubSession; execution: LiveExecution; target: LiveTarget & { label: string };
   versions: LiveVersions; incidentVersion: number; isCurrent(session: HubSession): boolean;
   onError(error: unknown): void; onIncident(): void;
+  section?: "PHOTO" | "INCIDENT" | "BOTH";
 }) {
   const camera = useRef<CameraView>(null);
   const mounted = useRef(true);
@@ -125,6 +127,7 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
   return <Card>
     <Text style={styles.heading}>{target.label}</Text>
     <QueryState query={photos}>{() => <Text>{activeProof ? "Ảnh đã được máy chủ xác minh" : "Chưa có ảnh đã xác minh"}</Text>}</QueryState>
+    {section !== "INCIDENT" && <>
     {message && <Text accessibilityRole="alert">{message}</Text>}
     {previewCamera && <>
       <CameraView ref={camera} style={{ height: 220 }} onCameraReady={() => setCameraReady(true)} onMountError={() => setMessage("Không thể mở máy ảnh.")} />
@@ -139,6 +142,8 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
         ? <Action label="Xác nhận tải ảnh" disabled={busy} onPress={() => void send()} />
         : <Action label={activeProof ? "Chụp ảnh thay thế" : "Mở máy ảnh"} disabled={busy} onPress={() => void prepare()} />)
     }</QueryState>
+    </>}
+    {section !== "PHOTO" && <>
     <LiveField label="Mô tả kiện hư hỏng" value={note} onChange={setNote} />
     <Action label="Báo kiện hư hỏng" disabled={!note.trim() || note.length > 2000 || incident.locked} onPress={() => {
       if (!guard()) return;
@@ -149,5 +154,6 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
     }} />
     {incident.state.message && <Text accessibilityRole="alert">{incident.state.message}</Text>}
     {incident.state.phase === "UNCERTAIN" && <Action label="Đối soát báo cáo sự cố" onPress={incident.retry} />}
+    </>}
   </Card>;
 }

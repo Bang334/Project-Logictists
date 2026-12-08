@@ -5,12 +5,13 @@ import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } fro
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { driverTheme } from "../../../shared/theme/driver-theme";
+import { compactReference } from "../../../shared/format-reference";
 import type { ShopFixtureSession } from "../fixture-repository";
 import { formatOrderTime, orderNumber } from "../order-management/order-format";
 import { validOrderId } from "../order-management/order-projections";
 import { useOrderRead } from "../order-management/use-order-read";
 import { useShopFixture } from "../shop-session";
-import { ShopButton, ShopCard, ShopPage, styles } from "../shop-ui";
+import { ShopButton, ShopCard, ShopPage, ShopReference, styles } from "../shop-ui";
 import { isShipmentView, shipmentViews } from "./shipment-model";
 import type { Shipment, ShipmentView } from "./shipment-model";
 
@@ -82,7 +83,7 @@ export function ShopShipmentScreen() {
 function ShipmentContent({ shipment, view }: { shipment: Shipment; view: ShipmentView }) {
   return <>
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>{shipment.number ?? shipment.id}</Text>
+      <ShopReference code={shipment.number ?? shipment.id} />
       <Text style={styles.body}>{shipment.source.name} → {shipment.destination.name}</Text>
       <Text style={styles.meta}>{shipment.totals.quantity} kiện · {orderNumber.format(shipment.totals.weightKg)} kg · {orderNumber.format(shipment.totals.volumeM3)} m³</Text>
     </ShopCard>
@@ -94,9 +95,9 @@ function ShipmentContent({ shipment, view }: { shipment: Shipment; view: Shipmen
 }
 
 function Choice({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
-  return <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress}
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected }} onPress={onPress}
     style={[local.choice, selected && local.selected]}>
-    <Text style={[styles.meta, selected && local.selectedText]}>{label}</Text>
+    <Text style={[styles.meta, selected && local.selectedText]}>{compactReference(label)}</Text>
   </Pressable>;
 }
 
@@ -138,10 +139,10 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
       : <EtaSummary trip={trip} expanded={etaOnly} />}
     {!etaOnly && <>
       <ShopCard>
-        <Text accessibilityRole="header" style={styles.heading}>Kiện trên {trip.number ?? trip.tripId}</Text>
+        <ShopReference prefix="Kiện trên " code={trip.number ?? trip.tripId} />
         {shipment.packages.filter(item => trip.packageIds.includes(item.packageId)).map(item => (
           <View key={item.packageId} style={styles.timeline}>
-            <Text style={styles.body}>{item.code ?? item.packageId} · {item.name}</Text>
+            <Text style={styles.body}>{compactReference(item.code ?? item.packageId)} · {item.name}</Text>
             {item.custody && <Text style={styles.meta}>Kho đang giữ kiện · {item.custody}</Text>}
             <Text style={styles.meta}>{item.acceptedAt ? "Kho đích đã thực nhận" :
               item.currentTripId === trip.tripId ? "Kiện đang trên xe · Chờ kho đích tiếp nhận" :
@@ -202,8 +203,8 @@ function Timeline({ shipment }: { shipment: Shipment }) {
     {events.length === 0 && <ShopCard><Text style={styles.meta}>Chưa có mốc xác nhận trong phạm vi này.</Text></ShopCard>}
     {events.map(event => <ShopCard key={event.id}>
       <Text style={styles.heading}>{event.label}</Text>
-      {event.tripId && <Text style={styles.meta}>Chuyến · {event.tripId}</Text>}
-      {event.packageId && <Text style={styles.meta}>Kiện · {event.packageId}</Text>}
+      {event.tripId && <Text style={styles.meta}>Chuyến · {compactReference(shipment.trips.find(item => item.tripId === event.tripId)?.number ?? event.tripId)}</Text>}
+      {event.packageId && <Text style={styles.meta}>Kiện · {compactReference(shipment.packages.find(item => item.packageId === event.packageId)?.code ?? event.packageId)}</Text>}
       <Text style={styles.meta}>{formatOrderTime(event.at)}</Text>
     </ShopCard>)}
   </>;
@@ -220,7 +221,7 @@ function Receipt({ shipment }: { shipment: Shipment }) {
         "Chưa đủ kiện để lập kế hoạch theo luồng liên kho."}</Text>
     </ShopCard>
     {shipment.packages.map(item => <ShopCard key={item.packageId}>
-      <Text style={styles.heading}>{item.code ?? item.packageId}</Text>
+      <ShopReference code={item.code ?? item.packageId} />
       <Text style={styles.body}>{item.name}</Text>
       <Text style={styles.meta}>{item.dimensionsCm.join(" × ")} cm · {orderNumber.format(item.weightKg)} kg · Khai báo</Text>
       <Text style={styles.meta}>{item.receiptAt ? "Đã tiếp nhận · " + formatOrderTime(item.receiptAt) : "Chưa tiếp nhận"}</Text>

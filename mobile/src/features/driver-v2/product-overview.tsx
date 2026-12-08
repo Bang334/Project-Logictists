@@ -1,0 +1,109 @@
+import { useState, type ReactNode } from "react";
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
+import type { AssignmentDetail } from "../../contracts";
+import { assignmentOverview, displayTime, stopStatusLabel, stopTypeLabel } from "../../driver-readonly/model";
+import { Action, Card, StatusLabels, styles as ui } from "../../driver-readonly/ui";
+import { ScreenMessage } from "../../shared/components/ScreenMessage";
+import { compactReference } from "../../shared/format-reference";
+import { driverTheme } from "../../shared/theme/driver-theme";
+import { DriverActionBar, DriverEntry, DriverHeader, DriverSection } from "./product-ui";
+
+const { colors, spacing, radius, type } = driverTheme;
+
+export function ProductTripOverview({ detail, loading, error, onBack, onRetry, onExecution, onPlan, onMap, response }: {
+  detail: AssignmentDetail | null; loading: boolean; error?: string | null; onBack: () => void; onRetry: () => void;
+  onExecution?: () => void; onPlan: () => void; onMap: () => void; response?: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const trip = detail && assignmentOverview(detail);
+  const activeStop = trip?.tripStatus !== "COMPLETED"
+    ? trip?.stops.find(stop => stop.status === "ARRIVED") ??
+      trip?.stops.find(stop => stop.status === "PENDING")
+    : undefined;
+  const mayOpenTools = trip?.assignmentStatus !== "REJECTED";
+  const executionLabel = trip?.tripStatus === "COMPLETED" ? "Xem thực thi chuyến" : "Mở màn thực thi";
+
+  return <View style={ui.screen}>
+    <DriverHeader title="Chi tiết chuyến" reference={trip?.tripNumber} backLabel="Về danh sách" onBack={onBack} />
+    <ScrollView style={ui.screen} contentContainerStyle={ui.content} keyboardShouldPersistTaps="handled">
+      {loading && <ActivityIndicator accessibilityLabel="Đang tải chi tiết" color={colors.primary} />}
+      {error && <ScreenMessage message={error} />}
+      {!trip && !loading && <Action label="Thử tải lại" onPress={onRetry} />}
+      {trip && <>
+        <Card>
+          <StatusLabels assignmentStatus={trip.assignmentStatus} tripStatus={trip.tripStatus} />
+          <Text style={ui.heading}>{trip.vehicle.plateNumber}</Text>
+          <Text style={ui.meta}>{trip.vehicle.model}</Text>
+          <Text style={ui.meta}>{displayTime(trip.plannedStartTime)} → {displayTime(trip.plannedEndTime)}</Text>
+          <View style={styles.progressTitle}>
+            <Text style={ui.body}>Tiến độ hành trình</Text>
+            <Text style={styles.progressValue}>{trip.completedStopCount}/{trip.stops.length} điểm</Text>
+          </View>
+          {trip.stops.length > 0 && <View accessibilityRole="progressbar"
+            accessibilityLabel="Điểm đã hoàn thành" accessibilityValue={{ min: 0, max: trip.stops.length, now: trip.completedStopCount }}
+            style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: `${trip.completedStopCount / trip.stops.length * 100}%` }]} />
+          </View>}
+          {trip.unknownStopCount > 0 && <Text style={ui.meta}>Có điểm chưa rõ trạng thái.</Text>}
+        </Card>
+        {response}
+        {mayOpenTools && <View style={styles.plan}>
+          <Text style={styles.planTitle}>Sơ đồ xếp hàng 3D</Text>
+          <Text style={styles.planBody}>Mở phương án xếp hàng đã công bố theo từng điểm dừng.</Text>
+          <Action label="Kế hoạch xếp hàng" displayLabel="Mở sơ đồ xếp hàng 3D" onPress={onPlan} />
+        </View>}
+        {activeStop && <DriverSection title="Điểm tiếp theo">
+          <View style={styles.stop}>
+            <Text style={styles.sequence}>{activeStop.sequence}</Text>
+            <View style={styles.stopText}>
+              <Text style={ui.heading}>{activeStop.address}</Text>
+              <Text style={ui.meta}>{stopTypeLabel(activeStop.stopType)} · {stopStatusLabel(activeStop.status)}</Text>
+              {activeStop.plannedArrivalTime && <Text style={ui.meta}>Dự kiến {displayTime(activeStop.plannedArrivalTime)}</Text>}
+            </View>
+          </View>
+        </DriverSection>}
+        <DriverSection title="Hành trình">
+          {mayOpenTools && <DriverEntry title="Bản đồ chuyến" detail="Tuyến và vị trí đã xác nhận" symbol="⌖" onPress={onMap} />}
+          <DriverEntry title={expanded ? "Thu gọn điểm dừng và mã chuyến" : "Xem điểm dừng và mã chuyến"}
+            detail={trip.stops.length + " điểm dừng"} symbol="≡" onPress={() => setExpanded(current => !current)} />
+          {expanded && <View style={styles.details}>
+            <Text selectable style={ui.meta}>Mã chuyến đầy đủ {trip.tripNumber}</Text>
+            <Text style={ui.meta}>Chuyến v{trip.tripVersion} · Phân công v{trip.assignmentVersion}</Text>
+            {trip.stops.map(stop => <View style={styles.stop} key={stop.stopId}>
+              <Text style={styles.sequence}>{stop.sequence}</Text>
+              <View style={styles.stopText}>
+                <Text style={ui.body}>{stop.address}</Text>
+                <Text style={ui.meta}>{stopTypeLabel(stop.stopType)} · {stopStatusLabel(stop.status)}</Text>
+                {stop.tasks.map(task => <View key={task.taskId}>
+                  <Text style={ui.body} accessibilityLabel={task.packageCode ?? undefined}>
+                    {task.action === "LOAD" ? "Xếp" : "Dỡ"} · {task.packageCode ? compactReference(task.packageCode) : "Chưa có mã kiện"}
+                  </Text>
+                  {task.orderNumber && <Text accessibilityLabel={task.orderNumber} style={ui.meta}>Đơn {compactReference(task.orderNumber)}</Text>}
+                  <Text style={ui.meta}>Dự kiến {task.plannedQuantity} · Thực tế {task.actualQuantity ?? "Chưa ghi nhận"}</Text>
+                </View>)}
+              </View>
+            </View>)}
+          </View>}
+        </DriverSection>
+      </>}
+    </ScrollView>
+    {trip && onExecution && <DriverActionBar>
+      <Action label={executionLabel} onPress={onExecution} primary />
+    </DriverActionBar>}
+  </View>;
+}
+
+const styles = StyleSheet.create({
+  plan: { backgroundColor: colors.primary, borderRadius: radius.card, padding: spacing.md, gap: spacing.sm },
+  planTitle: { ...type.heading, color: colors.surface },
+  planBody: { ...type.meta, color: colors.infoSurface },
+  progressTitle: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: spacing.xs },
+  progressValue: { ...type.meta, color: colors.primary, fontWeight: "700" },
+  progressTrack: { backgroundColor: colors.infoSurface, borderRadius: radius.pill, height: 7 },
+  progressFill: { backgroundColor: colors.focus, borderRadius: radius.pill, height: 7 },
+  details: { padding: spacing.md, gap: spacing.sm },
+  stop: { flexDirection: "row", gap: spacing.sm, padding: spacing.sm },
+  stopText: { flex: 1, minWidth: 0, gap: spacing.xs },
+  sequence: { ...type.strong, color: colors.primary, backgroundColor: colors.infoSurface,
+    borderRadius: radius.control, alignSelf: "flex-start", padding: spacing.xs },
+});

@@ -1,6 +1,7 @@
 import { useEffect, useRef, type PropsWithChildren } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { driverTheme } from "../shared/theme/driver-theme";
+import { compactReference } from "../shared/format-reference";
 import { assignmentStatusLabel, displayTime, tripStatusLabel, type AssignmentCard } from "./model";
 
 const { colors, radius, spacing, touchTarget, type } = driverTheme;
@@ -37,13 +38,15 @@ export function Card({ children }: PropsWithChildren) {
   return <View style={styles.card}>{children}</View>;
 }
 
-export function Action({ label, onPress, disabled = false, primary = false, selected, danger = false }: {
+export function Action({ label, displayLabel = label, onPress, disabled = false, primary = false, selected, danger = false, segment = false }: {
   label: string;
+  displayLabel?: string;
   onPress: () => void;
   disabled?: boolean;
   primary?: boolean;
   selected?: boolean;
   danger?: boolean;
+  segment?: boolean;
 }) {
   return (
     <Pressable
@@ -54,12 +57,13 @@ export function Action({ label, onPress, disabled = false, primary = false, sele
       onPress={onPress}
       style={({ pressed }) => [
         styles.action,
+        segment && styles.segment,
         primary && styles.primaryAction,
         danger && styles.dangerAction,
         (disabled || pressed) && styles.dimmed,
       ]}
     >
-      <Text style={[styles.actionLabel, (primary || danger) && styles.primaryLabel]}>{label}</Text>
+      <Text style={[styles.actionLabel, (primary || danger) && styles.primaryLabel]}>{displayLabel}</Text>
     </Pressable>
   );
 }
@@ -79,14 +83,17 @@ export function StatusLabels({ assignmentStatus, tripStatus }: Pick<AssignmentCa
   );
 }
 
-export function AssignmentTile({ item, onOpen, showAssignmentTime = false }: {
+export function AssignmentTile({ item, onOpen, showAssignmentTime = false, compact = false }: {
   item: AssignmentCard;
   onOpen: (assignmentId: string) => void;
   showAssignmentTime?: boolean;
+  compact?: boolean;
 }) {
   return (
     <Card>
-      <Text style={styles.heading}>{item.tripNumber}</Text>
+      <Text style={styles.heading} accessibilityLabel={compact ? item.tripNumber : undefined}>
+        {compact ? compactReference(item.tripNumber) : item.tripNumber}
+      </Text>
       <StatusLabels assignmentStatus={item.assignmentStatus} tripStatus={item.tripStatus} />
       <Text style={styles.body}>{item.vehicle.plateNumber} · {item.vehicle.model}</Text>
       <Text style={styles.meta}>
@@ -97,7 +104,7 @@ export function AssignmentTile({ item, onOpen, showAssignmentTime = false }: {
       </Text>
       {item.start && <Text style={styles.meta}>Điểm đầu · {item.start.address}</Text>}
       {item.end && <Text style={styles.meta}>Điểm cuối · {item.end.address}</Text>}
-      <Action label={"Xem " + item.tripNumber} onPress={() => onOpen(item.assignmentId)} />
+      <Action label={"Xem " + item.tripNumber} displayLabel={compact ? "Xem chuyến" : undefined} onPress={() => onOpen(item.assignmentId)} />
     </Card>
   );
 }
@@ -118,6 +125,7 @@ export const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   primaryAction: { backgroundColor: colors.primary, borderColor: colors.primary },
+  segment: { flex: 1, minWidth: 0, paddingHorizontal: spacing.xs },
   dangerAction: { backgroundColor: colors.danger, borderColor: colors.danger },
   actionLabel: { ...type.strong, color: colors.primary, textAlign: "center" },
   primaryLabel: { color: colors.surface },

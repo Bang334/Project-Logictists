@@ -11,6 +11,8 @@ export class HubHttpError extends Error {
   }
 }
 
+const readTimeoutMs = 12_000;
+
 export const responseAction = (status: number, code: string) => {
   if (code === "VERSION_CONFLICT") return "REFRESH_KEEP_ORIGINAL" as const;
   if (status === 401) return "AUTH_PAUSED" as const;
@@ -24,14 +26,15 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     (base.protocol === "https:" || (base.protocol === "http:" && ["127.0.0.1", "10.0.2.2", "localhost"].includes(base.hostname))), "UNSAFE_HUB_ORIGIN");
   const conflictAudit = new WeakMap<HubSession, readonly Wire[]>();
   const root = base.href.replace(/\/$/, "");
-  async function send(path: string, method: "GET" | "POST", session?: HubSession, body?: string | FormData, key?: string) {
+  async function send(path: string, method: "GET" | "POST", session?: HubSession, body?: string | FormData, key?: string,
+    signal?: AbortSignal) {
     if (session && Date.parse(session.expiresAt) <= Date.now()) throw new HubHttpError(401, "SESSION_EXPIRED");
     const response = await request(root + path, {
       method, redirect: "error", headers: {
         Accept: "application/json", ...(session ? { Authorization: "Bearer " + session.accessToken } : {}),
         ...(typeof body === "string" ? { "Content-Type": "application/json" } : {}),
         ...(key ? { "Idempotency-Key": key } : {}),
-      }, body,
+      }, body, ...(signal ? { signal } : {}),
     });
     const dto: unknown = await response.json().catch(() => null);
     if (!response.ok) {
@@ -40,13 +43,30 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     }
     return dto;
   }
+  async function read(path: string, session: HubSession) {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        send(path, "GET", session, undefined, undefined, controller.signal),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(new HubHttpError(408, "READ_TIMEOUT"));
+            controller.abort();
+          }, readTimeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   return {
     authority: root,
     async login(username: string, password: string) {
       return authResponse(await send("/auth/login", "POST", undefined, JSON.stringify({ username, password })));
     },
     async profile(session: HubSession) {
-      const dto = object(await send("/auth/profile", "GET", session));
+      const dto = object(await read("/auth/profile", session));
       ensure(dto.id === session.user.id && dto.role === session.user.role, "WRONG_OWNER");
       return { id: session.user.id, role: session.user.role, name: text(dto.fullName),
         customers: dto.customers === undefined ? [] : customerBindings(dto.customers) };
@@ -63,7 +83,7 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     },
     get(session: HubSession, path: string) {
       ensure(path.startsWith("/hub/") || path.startsWith("/warehouses/"), "INVALID_HUB_PATH");
-      return send(path, "GET", session);
+      return read(path, session);
     },
     uploadPhoto(session: HubSession, path: string, body: FormData, key: string) {
       ensure(path.startsWith("/hub/driver/") && /^[a-zA-Z0-9_-]{16,100}$/.test(key), "INVALID_HUB_WIRE");

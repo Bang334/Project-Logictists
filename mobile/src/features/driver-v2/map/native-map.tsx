@@ -1,5 +1,5 @@
 import { Camera, GeoJSONSource, Layer, Map as MapView, type CameraRef } from "@maplibre/maplibre-react-native";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { Action, styles as ui } from "../../../driver-readonly/ui";
 import { driverTheme } from "../../../shared/theme/driver-theme";
@@ -10,15 +10,22 @@ import type { Position } from "./route-geometry";
 type Projection = Awaited<ReturnType<typeof readDriverMap>>;
 const basemap = "https://tiles.openfreemap.org/styles/liberty";
 const { colors } = driverTheme;
+const publishedRouteStyle: ComponentProps<typeof MapView>["mapStyle"] = {
+  version: 8,
+  sources: {},
+  layers: [{ id: "published-route-background", type: "background", paint: { "background-color": "#E9F0F6" } }],
+};
 
-export default function NativeDriverMap({ projection, selectedId, selectStop }: {
+export default function NativeDriverMap({ projection, selectedId, selectStop, allowRouteFallback = false }: {
   projection: Projection;
   selectedId?: string;
   selectStop: (id: string) => void;
+  allowRouteFallback?: boolean;
 }) {
   const camera = useRef<CameraRef>(null);
   const [mode, setMode] = useState<CameraMode>("FIT");
   const [attempt, retry] = useState(0);
+  const [publishedOnly, setPublishedOnly] = useState(false);
   const [state, setState] = useState<"LOADING" | "READY" | "ERROR">("LOADING");
   const { route, gps, stops } = projection;
   const geometry = route.state === "READY" ? route.geometry : undefined;
@@ -64,21 +71,37 @@ export default function NativeDriverMap({ projection, selectedId, selectStop }: 
       camera.current?.easeTo({ center: [gpsLongitude, gpsLatitude], duration: 250 });
     }
   }, [gpsLatitude, gpsLongitude, mode, state]);
+  const handleMapFailure = useCallback(() => {
+    if (allowRouteFallback && !publishedOnly && (geometry || markers.length > 0 || gpsPosition)) {
+      setState("LOADING");
+      setPublishedOnly(true);
+    } else setState("ERROR");
+  }, [allowRouteFallback, geometry, gpsPosition, markers.length, publishedOnly]);
+  const onMapFailure = useRef(handleMapFailure);
+  useEffect(() => { onMapFailure.current = handleMapFailure; }, [handleMapFailure]);
   useEffect(() => {
     if (state !== "LOADING") return;
-    const timeout = setTimeout(() => setState("ERROR"), 20_000);
+    const timeout = setTimeout(() => onMapFailure.current(), allowRouteFallback ? 10_000 : 20_000);
     return () => clearTimeout(timeout);
-  }, [attempt, state]);
+  }, [allowRouteFallback, attempt, publishedOnly, state]);
+
+  function retryBasemap() {
+    setPublishedOnly(false);
+    setState("LOADING");
+    retry(value => value + 1);
+  }
 
   if (state === "ERROR") return <View style={styles.feedback}>
     <Text accessibilityRole="alert" style={ui.body}>Không tải được bản đồ nền. Bạn vẫn có thể xem danh sách điểm dừng.</Text>
-    <Action label="Thử lại bản đồ" onPress={() => { setState("LOADING"); retry(value => value + 1); }} />
+    <Action label="Thử lại bản đồ" onPress={retryBasemap} />
   </View>;
 
   return <>
-    <MapView key={attempt} style={styles.map} mapStyle={basemap} androidView="texture" attribution
+    <MapView key={attempt + ":" + publishedOnly} style={styles.map} mapStyle={publishedOnly ? publishedRouteStyle : basemap}
+      androidView="texture" attribution={!publishedOnly}
       onDidFinishRenderingMapFully={() => setState(current => current === "LOADING" ? "READY" : current)}
-      onDidFailLoadingMap={() => setState("ERROR")}
+      onDidFinishLoadingStyle={publishedOnly ? () => setState(current => current === "LOADING" ? "READY" : current) : undefined}
+      onDidFailLoadingMap={handleMapFailure}
       onRegionWillChange={event => {
         if (event.nativeEvent.userInteraction) setMode(current => cameraMode(current, "PAN", Boolean(gpsPosition)));
       }}>
@@ -95,9 +118,9 @@ export default function NativeDriverMap({ projection, selectedId, selectStop }: 
         <Layer id="dv6-stop-circle" type="circle" paint={{
           "circle-color": ["get", "color"], "circle-radius": 11, "circle-stroke-color": "#fff", "circle-stroke-width": 2,
         }} />
-        <Layer id="dv6-stop-sequence" type="symbol" layout={{
+        {!publishedOnly && <Layer id="dv6-stop-sequence" type="symbol" layout={{
           "text-field": ["get", "sequence"], "text-font": ["Noto Sans Regular"], "text-size": 12, "text-allow-overlap": true,
-        }} paint={{ "text-color": "#fff" }} />
+        }} paint={{ "text-color": "#fff" }} />}
       </GeoJSONSource>
       {gpsPosition && <GeoJSONSource id="dv6-gps" data={{ type: "Point", coordinates: gpsPosition }}>
         <Layer id="dv6-gps-point" type="circle" paint={{
@@ -107,20 +130,27 @@ export default function NativeDriverMap({ projection, selectedId, selectStop }: 
       </GeoJSONSource>}
     </MapView>
     {state === "LOADING" && <Text accessibilityLiveRegion="polite" style={ui.meta}>Đang tải bản đồ…</Text>}
+    {publishedOnly && state === "READY" && <Text accessibilityLiveRegion="polite" style={ui.meta}>
+      Không có bản đồ nền · Hiển thị dữ liệu chuyến.
+    </Text>}
     <View style={styles.actions}>
-      <Action label="Vừa tuyến" disabled={!bounds || state !== "READY"} onPress={() => { setMode("FIT"); fit(); }} />
-      <Action label="Về vị trí GPS" disabled={!gpsPosition || state !== "READY"} onPress={() => {
+      <Action label="Vừa tuyến" segment={allowRouteFallback} disabled={!bounds || state !== "READY"} onPress={() => { setMode("FIT"); fit(); }} />
+      <Action label="Về vị trí GPS" displayLabel={allowRouteFallback ? "Vị trí GPS" : undefined}
+        segment={allowRouteFallback} disabled={!gpsPosition || state !== "READY"} onPress={() => {
         setMode("EXPLORE");
         if (gpsPosition) camera.current?.easeTo({ center: gpsPosition satisfies Position, zoom: 13 });
       }} />
-      <Action label="Theo dõi GPS" selected={mode === "FOLLOW"} disabled={!gpsPosition || state !== "READY"}
+      <Action label="Theo dõi GPS" displayLabel={allowRouteFallback ? "Theo GPS" : undefined}
+        segment={allowRouteFallback} selected={mode === "FOLLOW"} disabled={!gpsPosition || state !== "READY"}
         onPress={() => setMode(current => current === "FOLLOW" ? "EXPLORE" : cameraMode(current, "FOLLOW", Boolean(gpsPosition)))} />
+      {publishedOnly && state === "READY" && <Action label="Tải lại bản đồ nền" displayLabel="Tải nền"
+        segment={allowRouteFallback} onPress={retryBasemap} />}
     </View>
   </>;
 }
 
 const styles = StyleSheet.create({
-  map: { flex: 1, minHeight: 160, backgroundColor: colors.neutralSurface },
+  map: { flex: 1, backgroundColor: colors.neutralSurface },
   feedback: { flex: 1, justifyContent: "center", gap: 8, padding: 12 },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 6, paddingVertical: 4 },
 });

@@ -4,12 +4,13 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { FullScreenLoader } from "../../shared/components/FullScreenLoader";
 import { ScreenMessage } from "../../shared/components/ScreenMessage";
 import { driverTheme } from "../../shared/theme/driver-theme";
+import { compactReference } from "../../shared/format-reference";
 import { ShopFixtureError, fixtureErrorText } from "./fixture-repository";
 import type { ShopFixtureSession } from "./fixture-repository";
 import { orderLifecycle, orderLabels, summarizePackages } from "./read-model";
 import type { OrderStage, ShopHomeReadModel } from "./read-model";
 import { useShopFixture } from "./shop-session";
-import { ShopButton, ShopCard, ShopPage, styles } from "./shop-ui";
+import { ShopButton, ShopCard, ShopPage, ShopReference, styles } from "./shop-ui";
 import { orderNumber as vnNumber, orderTimingLabel } from "./order-management/order-format";
 
 const metrics: OrderStage[] = ["REVIEW", "RECEIPT", "RECEIVED", "PLANNING", "IN_TRANSIT",
@@ -88,7 +89,9 @@ export function ShopHomeScreen() {
   const loaded = result?.session === session && result.attempt === attempt ? result : undefined;
   return <ShopPage title="Trang chủ">
     <ShopCard>
-      <Text style={styles.badge}>Mã Shop · {session.member.shop.code ?? session.member.shop.id}</Text>
+      <Text style={styles.badge} accessibilityLabel={session.member.shop.code ?? session.member.shop.id}>
+        Mã Shop · {compactReference(session.member.shop.code ?? session.member.shop.id)}
+      </Text>
       <Text style={styles.heading}>{session.member.shop.name}</Text>
     </ShopCard>
     <View style={styles.hero}>
@@ -128,7 +131,7 @@ function HomeOrders({ data, onOpenOrders, onOpenDetail }: {
         const totals = summarizePackages(order.packages);
         const timing = orderTimingLabel(order.timing);
         return <ShopCard key={order.id} testID={"shop-order-" + order.id}>
-          <Text style={styles.heading}>{order.number ?? order.id}</Text>
+          <ShopReference code={order.number ?? order.id} />
           <Text style={styles.badge}>{order.live?.label ?? orderLabels[orderLifecycle(order)]}</Text>
           <View style={styles.timeline}>
             <Text style={styles.body}>Kho nguồn · {order.source.name}</Text>
@@ -137,7 +140,7 @@ function HomeOrders({ data, onOpenOrders, onOpenDetail }: {
           <Text style={styles.meta}>{totals.quantity} kiện · {vnNumber.format(totals.weightKg)} kg · {vnNumber.format(totals.volumeM3)} m³</Text>
           {timing && <Text style={styles.meta}>{timing}</Text>}
           {order.exception && <Text style={styles.meta}>Có ngoại lệ</Text>}
-          <ShopButton label={"Chi tiết " + (order.number ?? order.id)} onPress={() => onOpenDetail(order.id)} />
+          <ShopButton label={"Chi tiết " + (order.number ?? order.id)} displayLabel="Xem chi tiết đơn" onPress={() => onOpenDetail(order.id)} />
         </ShopCard>;
       })}
       {data.total > 0 && <ShopButton label="Xem tất cả đơn hàng" onPress={onOpenOrders} />}
