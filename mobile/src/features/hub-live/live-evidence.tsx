@@ -1,12 +1,14 @@
 import { Camera, CameraView } from "expo-camera";
 import { randomUUID } from "expo-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Image, Text } from "react-native";
+import { AppState, Image, StyleSheet, Text, View } from "react-native";
 import { deleteCameraDraft } from "../driver-v2/evidence/native-camera-draft";
 import { Action, Card, styles } from "../../driver-readonly/ui";
 import type { LiveExecution, LiveTarget, LiveVersions, createDriverHubAdapter } from "./driver-adapter";
 import { LiveField, QueryState, liveError, useLiveQuery, useOnlineCommand } from "./live-controls";
 import { HubHttpError, type HubSession } from "./transport";
+import { StitchIcon } from "../../shared/components/StitchIcon";
+import { driverTheme } from "../../shared/theme/driver-theme";
 
 type DriverApi = ReturnType<typeof createDriverHubAdapter>;
 type Draft = { uri: string; capturedAt: string };
@@ -125,27 +127,43 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
   }
 
   return <Card>
+    <View style={visual.titleRow}>
+      <View style={visual.icon}><StitchIcon name={section === "INCIDENT" ? "alert" : "photo"} /></View>
+      <View style={visual.titleText}>
+      <Text style={styles.meta}>{section === "INCIDENT" ? "SỰ CỐ KIỆN HÀNG" : "BẰNG CHỨNG ẢNH"}</Text>
     <Text style={styles.heading}>{target.label}</Text>
-    <QueryState query={photos}>{() => <Text>{activeProof ? "Ảnh đã được máy chủ xác minh" : "Chưa có ảnh đã xác minh"}</Text>}</QueryState>
+      </View>
+    </View>
+    <QueryState query={photos}>{() => <Text style={[visual.proof, activeProof && visual.verified]}>
+      {activeProof ? "Ảnh đã được máy chủ xác minh" : "Chưa có ảnh đã xác minh"}
+    </Text>}</QueryState>
     {section !== "INCIDENT" && <>
     {message && <Text accessibilityRole="alert">{message}</Text>}
     {previewCamera && <>
-      <CameraView ref={camera} style={{ height: 220 }} onCameraReady={() => setCameraReady(true)} onMountError={() => setMessage("Không thể mở máy ảnh.")} />
-      <Action label="Chụp ảnh" disabled={!cameraReady || busy} onPress={() => void capture()} />
+      <View style={visual.frame}>
+        <CameraView ref={camera} style={visual.camera} facing="back"
+          onCameraReady={() => setCameraReady(true)} onMountError={() => setMessage("Không thể mở máy ảnh.")} />
+      </View>
+      <Action label="Chụp ảnh" primary disabled={!cameraReady || busy} onPress={() => void capture()} />
     </>}
-    {draft && <Image source={{ uri: draft.uri }} accessibilityLabel="Ảnh kiện hàng vừa chụp" style={{ height: 180, width: "100%" }} resizeMode="contain" />}
+    {draft && <>
+      <Text style={styles.meta}>Xem lại ảnh kiện hàng</Text>
+      <View style={visual.frame}>
+        <Image source={{ uri: draft.uri }} accessibilityLabel="Ảnh kiện hàng vừa chụp" style={visual.camera} resizeMode="contain" />
+      </View>
+    </>}
     {(previewCamera || draft) && <Action label="Hủy ảnh nháp" disabled={busy} onPress={discardDraft} />}
     <QueryState query={pending}>{({ row, prior }) => prior
       ? <Text accessibilityRole="alert">Còn ảnh chờ gửi của phiên thực hiện trước. Ảnh vẫn được giữ trên thiết bị; liên hệ điều phối để đối soát.</Text>
-      : row ? <Action label="Gửi lại ảnh đã lưu" disabled={busy} onPress={() => void send()} />
+      : row ? <Action label="Gửi lại ảnh đã lưu" primary disabled={busy} onPress={() => void send()} />
         : !photos.loading && !photos.error && !previewCamera && (draft
-        ? <Action label="Xác nhận tải ảnh" disabled={busy} onPress={() => void send()} />
-        : <Action label={activeProof ? "Chụp ảnh thay thế" : "Mở máy ảnh"} disabled={busy} onPress={() => void prepare()} />)
+        ? <Action label="Xác nhận tải ảnh" primary disabled={busy} onPress={() => void send()} />
+        : <Action label={activeProof ? "Chụp ảnh thay thế" : "Mở máy ảnh"} primary disabled={busy} onPress={() => void prepare()} />)
     }</QueryState>
     </>}
     {section !== "PHOTO" && <>
     <LiveField label="Mô tả kiện hư hỏng" value={note} onChange={setNote} />
-    <Action label="Báo kiện hư hỏng" disabled={!note.trim() || note.length > 2000 || incident.locked} onPress={() => {
+    <Action label="Báo kiện hư hỏng" danger disabled={!note.trim() || note.length > 2000 || incident.locked} onPress={() => {
       if (!guard()) return;
       const key = randomUUID();
       const body = { ...versions, observedAt: new Date().toISOString(), note: note.trim(), expectedIncidentVersion: incidentVersion,
@@ -157,3 +175,15 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
     </>}
   </Card>;
 }
+
+const { colors, radius, spacing, type } = driverTheme;
+const visual = StyleSheet.create({
+  titleRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+  titleText: { flex: 1, minWidth: 0, gap: spacing.xs },
+  icon: { width: 44, height: 44, borderRadius: radius.control, backgroundColor: colors.infoSurface,
+    alignItems: "center", justifyContent: "center" },
+  proof: { ...type.meta, color: colors.info, padding: spacing.sm, borderRadius: radius.control, backgroundColor: colors.infoSurface },
+  verified: { color: colors.success, backgroundColor: colors.successSurface },
+  frame: { overflow: "hidden", borderRadius: radius.control, backgroundColor: "#131B2E", minHeight: 230 },
+  camera: { height: 230, width: "100%" },
+});
