@@ -8,17 +8,20 @@ export const assignmentSelect = {
 export const tripSelect = {
   id: true, tripNumber: true, status: true, version: true, plannedStartTime: true,
   plannedEndTime: true, actualStartTime: true, actualEndTime: true,
+  vehicle: { select: { id: true, plateNumber: true, model: true } },
 } satisfies Prisma.TripSelect;
 
 export const stopSelect = {
-  id: true, sequence: true, locationId: true, status: true, stopType: true,
+  id: true, sequence: true, locationId: true, status: true, stopType: true, address: true,
+  latitude: true, longitude: true,
   plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
   tasks: {
     where: { cancelledAt: null },
     orderBy: [{ operationSequence: 'asc' }, { id: 'asc' }],
     select: {
       id: true, action: true, orderId: true, plannedQuantity: true, actualQuantity: true,
-      package: { select: { id: true, packageCode: true, status: true } },
+      order: { select: { id: true, orderNumber: true } },
+      package: { select: { id: true, packageCode: true, status: true, lengthMm: true, widthMm: true, heightMm: true, weightG: true } },
       allocation: { select: { id: true, tripId: true, packageId: true } },
     },
   },
@@ -38,6 +41,7 @@ export function projectStop(row: StopRow, tripId: string) {
   const { tasks, warehouseReceipts, ...stop } = row;
   const safeTasks = tasks.map(({ allocation, ...task }) => ({
     ...task,
+    package: task.package && { ...task.package, weightG: task.package.weightG?.toString() ?? null },
     allocation: allocation?.tripId === tripId && (!task.package || allocation.packageId === task.package.id)
       ? { id: allocation.id, packageId: allocation.packageId }
       : null,

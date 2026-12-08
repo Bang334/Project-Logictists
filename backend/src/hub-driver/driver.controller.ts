@@ -20,6 +20,12 @@ export class HubDriverController {
     return this.driver.detail(req.user, tripId);
   }
 
+  @Get('assignments/:tripId/published-plan')
+  @Header('Cache-Control', 'private, no-store')
+  publishedPlan(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string) {
+    return this.driver.publishedPlan(req.user, tripId);
+  }
+
   @Post('assignments/:tripId/:assignmentId/response')
   respond(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
     @Param('assignmentId', ParseUUIDPipe) assignmentId: string,

@@ -10,7 +10,7 @@ export async function driverIdentity(db: Prisma.TransactionClient, actor: Princi
   assertPermission(actor, permission);
   const driver = await db.driver.findUnique({
     where: { userId: actor.id, user: { active: true, role: 'DRIVER' } },
-    select: { id: true, fullName: true },
+    select: { id: true, fullName: true, homeBranch: { select: { id: true, code: true, name: true } } },
   });
   if (!driver) throw new ForbiddenException();
   return driver;

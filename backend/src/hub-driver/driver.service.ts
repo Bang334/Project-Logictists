@@ -13,6 +13,7 @@ import { releaseRejectedDriverReservation } from './driver-reservation';
 import { GpsBatchDto, GpsSample, normalizeGpsBatch } from './gps.boundary';
 import { verifyPhoto } from './photo-validation';
 import { PrivateDriverProofStorage } from './private-proof-storage';
+import { readDriverPublishedPlan } from './published-plan';
 
 const responseCommand = 'HUB_DRIVER_ASSIGNMENT_RESPONSE';
 const startCommand = 'HUB_DRIVER_EXPLICIT_START';
@@ -84,6 +85,14 @@ export class HubDriverService {
         ...scoped, stops: stops.map(stop => projectStop(stop, tripId)),
         tracking: await this.tracking(tx, actor, scoped),
       };
+    }, snapshot);
+  }
+
+  async publishedPlan(actor: Principal, tripId: string) {
+    return this.prisma.$transaction(async tx => {
+      const data = await this.scope(tx, actor, tripId);
+      if (data.assignment.status === 'REJECTED') throw new NotFoundException({ code: 'ASSIGNMENT_NOT_FOUND' });
+      return { tripId, plan: await readDriverPublishedPlan(tx, tripId) };
     }, snapshot);
   }
 
