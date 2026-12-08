@@ -14,7 +14,7 @@ export class GpsSampleDto {
 }
 
 export class GpsBatchDto {
-  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(50)
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(20)
   @ValidateNested({ each: true }) @Type(() => GpsSampleDto)
   samples!: GpsSampleDto[];
 }
@@ -45,6 +45,7 @@ export interface GpsRepository {
   persistAuthorized(scope: TrackingScope, samples: readonly GpsSample[]): Promise<readonly {
     sequence: string;
     outcome: 'STORED' | 'DUPLICATE';
+    receivedAt?: Date;
   }[]>;
   // Scope and read must share a consistent snapshot.
   latestAuthorized(scope: TrackingScope): Promise<GpsSample | null>;
@@ -54,24 +55,7 @@ export class ScopedGpsService {
   constructor(private readonly repository: GpsRepository) {}
 
   ingest(scope: TrackingScope, lease: TrackingAuthorization, batch: GpsBatchDto, now: Date) {
-    if (scope.ownerId !== lease.ownerId || scope.sessionId !== lease.sessionId ||
-        scope.assignmentId !== lease.assignmentId || scope.tripId !== lease.tripId ||
-        scope.executionId !== lease.executionId || lease.revokedAt || lease.expiresAt <= now) {
-      throw new ForbiddenException({ code: 'TRACKING_SCOPE_DENIED' });
-    }
-    const seen = new Set<bigint>();
-    const samples = batch.samples.map(({ sequence: raw, measuredAt, ...sample }) => {
-      if (!/^(0|[1-9][0-9]{0,18})$/.test(raw)) throw new BadRequestException({ code: 'INVALID_GPS_SAMPLE' });
-      const sequence = BigInt(raw);
-      const measured = new Date(measuredAt);
-      if (sequence > 9223372036854775807n || seen.has(sequence) || !Number.isFinite(measured.getTime()) ||
-          measured < lease.startedAt || measured > now) {
-        throw new BadRequestException({ code: 'INVALID_GPS_SAMPLE' });
-      }
-      seen.add(sequence);
-      return { ...sample, sequence, measuredAt: measured, receivedAt: now };
-    });
-    return this.repository.persistAuthorized(scope, samples);
+    return this.repository.persistAuthorized(scope, normalizeGpsBatch(scope, lease, batch, now));
   }
 
   async latest(scope: TrackingScope, now: Date, freshnessMs: number) {
@@ -80,4 +64,24 @@ export class ScopedGpsService {
     const ageMs = Math.max(0, now.getTime() - sample.measuredAt.getTime());
     return { ...sample, sequence: sample.sequence.toString(), freshness: ageMs <= freshnessMs ? 'FRESH' : 'STALE' };
   }
+}
+
+export function normalizeGpsBatch(scope: TrackingScope, lease: TrackingAuthorization, batch: GpsBatchDto, now: Date): GpsSample[] {
+  if (scope.ownerId !== lease.ownerId || scope.sessionId !== lease.sessionId ||
+      scope.assignmentId !== lease.assignmentId || scope.tripId !== lease.tripId ||
+      scope.executionId !== lease.executionId || lease.revokedAt || lease.expiresAt <= now) {
+    throw new ForbiddenException({ code: 'TRACKING_SCOPE_DENIED' });
+  }
+  const seen = new Set<bigint>();
+  return batch.samples.map(({ sequence: raw, measuredAt, ...sample }) => {
+    if (!/^(0|[1-9][0-9]{0,18})$/.test(raw)) throw new BadRequestException({ code: 'INVALID_GPS_SAMPLE' });
+    const sequence = BigInt(raw);
+    const measured = new Date(measuredAt);
+    if (sequence > 9223372036854775807n || seen.has(sequence) || !Number.isFinite(measured.getTime()) ||
+        measured < lease.startedAt || measured > now || now.getTime() - measured.getTime() > 86_400_000) {
+      throw new BadRequestException({ code: 'INVALID_GPS_SAMPLE' });
+    }
+    seen.add(sequence);
+    return { ...sample, sequence, measuredAt: measured, receivedAt: now };
+  });
 }

@@ -4,10 +4,11 @@ import { HubCommandService } from '../hub/hub-command.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { HubDriverController } from './driver.controller';
 import { HubDriverService } from './driver.service';
+import { PrivateDriverProofStorage } from './private-proof-storage';
 
 @Module({
   imports: [AuthModule, PrismaModule],
   controllers: [HubDriverController],
-  providers: [HubDriverService, HubCommandService],
+  providers: [HubDriverService, HubCommandService, PrivateDriverProofStorage],
 })
 export class HubDriverModule {}

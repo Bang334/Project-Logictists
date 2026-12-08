@@ -1,7 +1,9 @@
-import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Query, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Header, Headers, Param, ParseUUIDPipe, Post, Query, Req, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { AuthRequest, RequirePermission } from '../auth/access';
-import { AssignmentResponseDto, DriverPageDto, DriverVersionDto } from './driver.dto';
+import { AssignmentResponseDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPageDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
 import { HubDriverService } from './driver.service';
+import { GpsBatchDto } from './gps.boundary';
 
 @Controller('hub/driver')
 @RequirePermission('authenticated')
@@ -27,8 +29,58 @@ export class HubDriverController {
 
   @Post('assignments/:tripId/:assignmentId/explicit-start')
   start(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
-    @Param('assignmentId', ParseUUIDPipe) assignmentId: string, @Body() body: DriverVersionDto) {
-    return this.driver.start(req.user, tripId, assignmentId, body);
+    @Param('assignmentId', ParseUUIDPipe) assignmentId: string,
+    @Headers('idempotency-key') key: string | undefined, @Body() body: DriverVersionDto) {
+    return this.driver.start(req.user, tripId, assignmentId, body, key);
+  }
+
+  @Post('assignments/:tripId/executions/:executionId/renew')
+  renew(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('executionId', ParseUUIDPipe) executionId: string) {
+    return this.driver.renew(req.user, tripId, executionId);
+  }
+
+  @Post('assignments/:tripId/executions/:executionId/gps')
+  ingest(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('executionId', ParseUUIDPipe) executionId: string, @Body() body: GpsBatchDto) {
+    return this.driver.ingest(req.user, tripId, executionId, body);
+  }
+
+  @Get('assignments/:tripId/executions/:executionId/gps/latest')
+  latest(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('executionId', ParseUUIDPipe) executionId: string) {
+    return this.driver.latestPosition(req.user, tripId, executionId);
+  }
+
+  @Post('assignments/:tripId/executions/:executionId/proofs')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: maxDriverPhotoBytes, fields: 12, files: 1, fieldSize: 8192 } }))
+  photo(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('executionId', ParseUUIDPipe) executionId: string, @Headers('idempotency-key') key: string | undefined,
+    @Body() body: DriverPackagePhotoDto, @UploadedFile() file?: Express.Multer.File) {
+    if (!file || file.mimetype !== body.mime) throw new BadRequestException({ code: 'INVALID_PHOTO_BYTES' });
+    return this.driver.photo(req.user, tripId, executionId, body, file.buffer, key);
+  }
+
+  @Get('assignments/:tripId/executions/:executionId/proofs/:proofId')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async proof(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('executionId', ParseUUIDPipe) executionId: string, @Param('proofId', ParseUUIDPipe) proofId: string) {
+    const { bytes, mime } = await this.driver.readProof(req.user, tripId, executionId, proofId);
+    return new StreamableFile(bytes, { type: mime, disposition: 'attachment', length: bytes.length });
+  }
+
+  @Get('assignments/:tripId/executions/:executionId/proofs')
+  listProofs(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('executionId', ParseUUIDPipe) executionId: string) {
+    return this.driver.listProofs(req.user, tripId, executionId);
+  }
+
+  @Post('assignments/:tripId/executions/:executionId/package-incidents')
+  reportIncident(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('executionId', ParseUUIDPipe) executionId: string, @Headers('idempotency-key') key: string | undefined,
+    @Body() body: DriverPackageIncidentDto) {
+    return this.driver.reportIncident(req.user, tripId, executionId, body, key);
   }
 
   @Get('assignments/:tripId/package-incidents')

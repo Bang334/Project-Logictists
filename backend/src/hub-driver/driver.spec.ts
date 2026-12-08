@@ -9,12 +9,14 @@ import { ScopedPhotoService } from './photo.boundary';
 import { verifyPhoto } from './photo-validation';
 import { projectStop } from './driver.projection';
 
-const actor = { id: 'u', sessionId: 's', username: 'driver', fullName: 'Driver', role: 'DRIVER' as const, grants: [] };
+const actor = { id: 'u', sessionId: 's', username: 'driver', fullName: 'Driver', role: 'DRIVER' as const,
+  grants: [{ role: 'DRIVER', scopeType: 'BRANCH' as const, branchId: 'b', permissions: ['driver.assignments.read'] }] };
 const scope = { ownerId: 'u', sessionId: 's', assignmentId: 'a', tripId: 't', executionId: 'x' };
 const now = new Date('2026-12-07T10:00:10Z');
 const lease: TrackingAuthorization = { ...scope, startedAt: new Date('2026-12-07T10:00:00Z'),
   expiresAt: new Date('2026-12-07T10:01:00Z'), revokedAt: null };
 const sample = { sequence: '1', measuredAt: '2026-12-07T10:00:01Z', latitude: 10.1, longitude: 106.1 };
+const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/ZFoAAAAASUVORK5CYII=', 'base64');
 
 describe('Hub Driver independent scope', () => {
   it('fails closed for missing, wrong-owner and ambiguous PRIMARY', () => {
@@ -45,7 +47,8 @@ describe('Hub Driver independent scope', () => {
     const findFirst = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ result: { commandId: 'c' } });
     const db = { processedCommand: { findFirst } } as unknown as ConstructorParameters<typeof HubDriverService>[0];
     const commands = { run: jest.fn().mockResolvedValue({ commandId: 'c' }) } as unknown as ConstructorParameters<typeof HubDriverService>[1];
-    const service = new HubDriverService(db, commands);
+    const service = new HubDriverService(db, commands, {} as ConstructorParameters<typeof HubDriverService>[2],
+      {} as ConstructorParameters<typeof HubDriverService>[3]);
     const dto = { decision: 'ACCEPT' as const, expectedAssignmentVersion: 1, expectedTripVersion: 2 };
     await expect(service.respond(actor, 't', 'a', dto, 'repeat-key-00000000')).rejects.toBeInstanceOf(ServiceUnavailableException);
     await expect(service.respond(actor, 't', 'a', dto, 'repeat-key-00000000')).resolves.toEqual({ commandId: 'c' });
@@ -95,11 +98,11 @@ describe('Hub Driver GPS and PHOTO validation boundaries', () => {
   });
 
   it('checks bytes, byte count, MIME, SHA-256 and size cap before any storage operation', () => {
-    const buffer = Buffer.from([0xff, 0xd8, 0xff, 0x01, 0xff, 0xd9]);
-    const claim = { mime: 'image/jpeg', size: buffer.length, sha256: createHash('sha256').update(buffer).digest('hex') };
+    const buffer = photo;
+    const claim = { mime: 'image/png', size: buffer.length, sha256: createHash('sha256').update(buffer).digest('hex') };
     expect(verifyPhoto(buffer, claim, 100)).toEqual(claim);
     expect(() => verifyPhoto(buffer, { ...claim, sha256: '0'.repeat(64) }, 100)).toThrow(BadRequestException);
-    expect(() => verifyPhoto(buffer, { ...claim, mime: 'image/png' }, 100)).toThrow(BadRequestException);
+    expect(() => verifyPhoto(buffer, { ...claim, mime: 'image/jpeg' }, 100)).toThrow(BadRequestException);
     expect(() => verifyPhoto(buffer, { ...claim, size: 1 }, 100)).toThrow(BadRequestException);
     expect(() => verifyPhoto(buffer, claim, 1)).toThrow(BadRequestException);
   });
@@ -110,8 +113,8 @@ describe('Scoped PHOTO workflow boundary', () => {
   it('skips storage on authoritative exact replay and surfaces finalize failure', async () => {
     const target = { ...scope, stopId: 'stop', taskId: 'task', packageId: 'package', allocationId: 'allocation',
       expectedTripVersion: 1, expectedAssignmentVersion: 1 };
-    const bytes = Buffer.from([0xff, 0xd8, 0xff, 0x01, 0xff, 0xd9]);
-    const claim = { mime: 'image/jpeg', size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+    const bytes = photo;
+    const claim = { mime: 'image/png', size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
     const receipt = { evidenceId: 'proof', verifiedAt: now.toISOString(), sha256: claim.sha256 };
     const proofs = { checkUpload: jest.fn().mockResolvedValueOnce(receipt).mockResolvedValueOnce(null),
       finalizeVerified: jest.fn().mockRejectedValue(new Error('COMMIT_NOT_CONFIRMED')) };
