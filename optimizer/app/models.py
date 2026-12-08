@@ -215,7 +215,7 @@ class CostPolicy(StrictContractModel):
     _resolved_average_daily_distance_km: Optional[float] = PrivateAttr(default=None)
     late_delivery_penalty_mode: Literal["NONE", "FIXED_PER_DAY"] = "NONE"
     late_delivery_penalty_value: float = Field(default=0, ge=0)
-    max_routes_per_day: Optional[int] = Field(default=None, ge=1, le=500)
+    max_routes_per_day: Optional[int] = Field(default=None, ge=1, le=10_000)
     driving_rest_policy: Optional[DrivingRestPolicy] = None
     weight_balance_penalty_vnd_per_percent: int = Field(default=0, ge=0)
     enforce_weight_balance: bool = False
@@ -554,7 +554,7 @@ class FleetOptimizationRequest(StrictContractModel):
         ),
     )
     rolling_next_dispatch_sec: Optional[int] = Field(default=None, ge=1)
-    rolling_required_order_ids: List[str] = Field(default_factory=list, max_length=500)
+    rolling_required_order_ids: List[str] = Field(default_factory=list, max_length=10_000)
     early_stop_patience: int = Field(default=0, ge=0, le=1000)
     hybrid_seed_count: int = Field(default=0, ge=0, le=20)
     calendar_work_minutes_by_day: Dict[int, Annotated[float, Field(ge=0, le=1440)]] = Field(default_factory=dict)

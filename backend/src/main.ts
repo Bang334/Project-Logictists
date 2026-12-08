@@ -28,6 +28,12 @@ async function bootstrap() {
     origin: allowedOrigins,
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
     credentials: false,
+    exposedHeaders: [
+      'X-Total-Count',
+      'X-Total-Packages',
+      'X-Total-Weight-Kg',
+      'X-Total-Volume-M3',
+    ],
   });
 
   // Gắn Correlation ID Interceptor tự động cho mọi request

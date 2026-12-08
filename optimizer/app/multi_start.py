@@ -57,6 +57,7 @@ from .planning_objective import (
     route_schedule_span_days,
 )
 from .baseline_calculator import BaselineCostCalculator
+from .fleet_sharding import should_shard_fleet_request, solve_sharded_fleet
 from .spatial_cache import scoped_spatial_cache
 from .route_costing import bind_request_grace_context, calculate_late_delivery_penalty
 
@@ -1067,22 +1068,36 @@ class MultiStartFleetOptimizer:
         request: FleetOptimizationRequest,
         strategies: Optional[List[SearchStrategy]] = None,
         cancel_event: Optional[Any] = None,
+        *,
+        _allow_sharding: bool = True,
+        _allow_process_pool: bool = True,
+        _skip_preprocessing: bool = False,
+        _include_benchmarks: bool = True,
     ):
         self._created_at = time.perf_counter()
         self.cancel_event = cancel_event
-        pruned_request, self.pruned_virtual_vehicle_count = (
-            prune_unserviceable_virtual_resources(request)
-        )
-        split_deadline = self._created_at + (
-            derive_search_policy(pruned_request).time_budget_seconds
-            * ORDER_SPLIT_BUDGET_SHARE
-        )
-        split_outcome = split_orders_within_deadline(
-            pruned_request, deadline=split_deadline
-        )
-        self.request = split_outcome.request
-        self.split_order_count = split_outcome.split_order_count
-        self.unchecked_split_order_count = split_outcome.unchecked_order_count
+        self._allow_sharding = _allow_sharding
+        self._allow_process_pool = _allow_process_pool
+        self._include_benchmarks = _include_benchmarks
+        if _skip_preprocessing:
+            self.request = request
+            self.pruned_virtual_vehicle_count = 0
+            self.split_order_count = 0
+            self.unchecked_split_order_count = 0
+        else:
+            pruned_request, self.pruned_virtual_vehicle_count = (
+                prune_unserviceable_virtual_resources(request)
+            )
+            split_deadline = self._created_at + (
+                derive_search_policy(pruned_request).time_budget_seconds
+                * ORDER_SPLIT_BUDGET_SHARE
+            )
+            split_outcome = split_orders_within_deadline(
+                pruned_request, deadline=split_deadline
+            )
+            self.request = split_outcome.request
+            self.split_order_count = split_outcome.split_order_count
+            self.unchecked_split_order_count = split_outcome.unchecked_order_count
         self.last_cross_seed_telemetry: Optional[Dict[str, Any]] = None
         self._solve_ceiling_deadline: Optional[float] = None
         self.objective_request = (
@@ -1313,6 +1328,14 @@ class MultiStartFleetOptimizer:
             return self._solve_with_cache(max_candidates=max_candidates)
 
     def _solve_with_cache(self, max_candidates: int = 3) -> FleetOptimizationBatchResponse:
+        if (
+            getattr(self, "_allow_sharding", True)
+            and PackingAwareHybridALNSOptimizer is _REAL_HYBRID_OPTIMIZER
+            and should_shard_fleet_request(self.request)
+        ):
+            sharded_batch = solve_sharded_fleet(self, max_candidates=max_candidates)
+            if sharded_batch is not None:
+                return sharded_batch
         job_started_at = getattr(self, "_created_at", time.perf_counter())
         search_budget_seconds = float(self.policy.time_budget_seconds)
         adaptive_search = self.request.early_stop_patience > 0
@@ -1434,7 +1457,8 @@ class MultiStartFleetOptimizer:
             )
         )
         run_concurrent_ils = (
-            not is_mocked
+            getattr(self, "_allow_process_pool", True)
+            and not is_mocked
             and _run_hybrid_seed_worker is _REAL_HYBRID_WORKER
             and PackingAwareILSOptimizer is _REAL_ILS_OPTIMIZER
             and len(self.request.orders) >= 4
@@ -1447,7 +1471,8 @@ class MultiStartFleetOptimizer:
         # Windows ProcessPoolExecutor spawn + OR-Tools import takes ~2.5-4s; stay in-process on tight short runs.
         allow_windows_spawn = os.name != "nt" or pool_mocked or max_ceiling_rem >= 10.5 or run_concurrent_ils
         use_process_pool = (
-            (
+            getattr(self, "_allow_process_pool", True)
+            and (
                 adaptive_search
                 or len(hybrid_seeds) > 1
                 or run_concurrent_ils
@@ -2492,7 +2517,11 @@ class MultiStartFleetOptimizer:
             driver_by_id=self_drv_map,
         )
 
-        if calculator is None and any(candidate.result.routes for candidate in candidates):
+        if (
+            getattr(self, "_include_benchmarks", True)
+            and calculator is None
+            and any(candidate.result.routes for candidate in candidates)
+        ):
             calculator, direct_metric = self._direct_benchmark()
         if calculator is not None and direct_metric is not None:
             for candidate in candidates:

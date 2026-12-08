@@ -145,13 +145,37 @@ export const driversApi = {
     apiClient.patch<Driver>(`/drivers/${id}`, data),
 };
 
+export interface AvailableDispatchOrdersSummary {
+  totalOrders: number;
+  totalPackages: number;
+  totalWeightKg: number;
+  totalVolumeM3: number;
+}
+
 export const ordersApi = {
   list: async (params: OrderQuery = {}) => parseOrderPage((await client.get<unknown>('/orders', { params })).data),
   getOne: async (id: string) => parseOrder((await client.get<unknown>(`/orders/${id}`)).data),
-  getAvailableForDispatch: async (branchId?: string) => {
-    const res = await client.get<unknown>('/orders/available-for-dispatch', { params: { branchId } });
+  getAvailableForDispatch: async (branchId?: string, paging?: { limit?: number; offset?: number }) => {
+    const res = await client.get<unknown>('/orders/available-for-dispatch', { params: { branchId, ...paging } });
     if (!Array.isArray(res.data)) throw new Error('Danh sách điều phối không hợp lệ');
-    return { ...res, data: res.data.map(parseOrder) };
+    const parsed = res.data.map(parseOrder);
+    const readHeaderNumber = (headerName: string): number | null => {
+      const raw = res.headers?.[headerName];
+      const num = typeof raw === 'string' || typeof raw === 'number' ? Number(raw) : NaN;
+      return Number.isFinite(num) && num >= 0 ? num : null;
+    };
+    const summary: AvailableDispatchOrdersSummary = {
+      totalOrders: readHeaderNumber('x-total-count') ?? parsed.length,
+      totalPackages: readHeaderNumber('x-total-packages') ?? parsed.reduce((sum, o) => sum + o.totalPackages, 0),
+      totalWeightKg: readHeaderNumber('x-total-weight-kg') ?? parsed.reduce((sum, o) => sum + (Number(o.totalWeightKg) || 0), 0),
+      totalVolumeM3: readHeaderNumber('x-total-volume-m3') ?? parsed.reduce((sum, o) => sum + (Number(o.totalVolumeM3) || 0), 0),
+    };
+    const responseWithSummary: typeof res & { data: typeof parsed; summary?: AvailableDispatchOrdersSummary } = {
+      ...res,
+      data: parsed,
+      summary,
+    };
+    return responseWithSummary;
   },
   create: async (data: OrderInput, key: string) => parseOrder((await client.post<unknown>('/orders', data, { headers: { 'Idempotency-Key': key }, timeout: 25000 })).data),
   update: async (id: string, data: OrderInput & { version: number }, key: string) => parseOrder((await client.patch<unknown>(`/orders/${id}`, data, { headers: { 'Idempotency-Key': key }, timeout: 25000 })).data),

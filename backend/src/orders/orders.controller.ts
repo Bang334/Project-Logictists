@@ -1,6 +1,7 @@
-﻿import { Body, Controller, Get, Param, Patch, Post, Query, Req, Headers, ParseEnumPipe, ParseUUIDPipe, DefaultValuePipe, ParseIntPipe, BadRequestException } from '@nestjs/common';
+﻿import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res, Headers, ParseEnumPipe, ParseUUIDPipe, DefaultValuePipe, ParseIntPipe, BadRequestException } from '@nestjs/common';
+import type { Response } from 'express';
 import { OrderStatus } from '@prisma/client';
-import { OrdersService } from './orders.service';
+import { DEFAULT_DISPATCH_PREVIEW_LIMIT, MAX_DISPATCH_PREVIEW_LIMIT, OrdersService } from './orders.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto, ConfirmOrderDto } from './dto/update-order.dto';
 import { AuthRequest, RequirePermission } from '../auth/access';
@@ -15,7 +16,23 @@ export class OrdersController {
   }
   @RequirePermission('orders.read')
   @Get('available-for-dispatch')
-  available(@Req() req: AuthRequest, @Query('branchId') branchId?: string) { return this.service.getAvailableForDispatch(req.user, branchId); }
+  async available(
+    @Req() req: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Query('branchId') branchId?: string,
+    @Query('limit', new DefaultValuePipe(DEFAULT_DISPATCH_PREVIEW_LIMIT), ParseIntPipe) limit = DEFAULT_DISPATCH_PREVIEW_LIMIT,
+    @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset = 0,
+  ) {
+    if (limit < 1 || limit > MAX_DISPATCH_PREVIEW_LIMIT || offset < 0) {
+      throw new BadRequestException('Tham số phân trang danh sách điều phối không hợp lệ');
+    }
+    const summary = await this.service.getAvailableForDispatchWithSummary(req.user, branchId, limit, offset);
+    res.setHeader('X-Total-Count', String(summary.totalCount));
+    res.setHeader('X-Total-Packages', String(summary.totalPackages));
+    res.setHeader('X-Total-Weight-Kg', String(summary.totalWeightKg));
+    res.setHeader('X-Total-Volume-M3', String(summary.totalVolumeM3));
+    return summary.items;
+  }
   @RequirePermission('orders.read')
   @Get(':id')
   findOne(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.findOne(id, req.user); }

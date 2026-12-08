@@ -1,4 +1,5 @@
-import { sizeRollingDispatch } from '../../src/trips/rolling-dispatch';
+import { computeFleetScaledRollingCaps, sizeRollingDispatch } from '../../src/trips/rolling-dispatch';
+import { OrdersService } from '../../src/orders/orders.service';
 import { retainCompleteTripReplacements } from '../../src/trips/remaining-trip-plans';
 
 describe('rolling dispatch search pool', () => {
@@ -106,6 +107,219 @@ describe('rolling dispatch search pool', () => {
 
     expect(overnightScoped.estimatedOrderCount).toBeGreaterThan(dayScoped.estimatedOrderCount);
     expect(overnightScoped.orderIds).toContain('lh-12');
+  });
+
+  it('scales candidate orders and packages beyond 500/4000 for a 500-vehicle fleet and rescues deep SLA-urgent orders', () => {
+    const hubs = [
+      { id: 'hn', latitude: 21.03, longitude: 105.85 },
+      { id: 'hp', latitude: 20.84, longitude: 106.68 },
+      { id: 'dad', latitude: 16.05, longitude: 108.2 },
+      { id: 'nt', latitude: 12.24, longitude: 109.19 },
+      { id: 'hcm', latitude: 10.89, longitude: 106.75 },
+      { id: 'ct', latitude: 10.03, longitude: 105.78 },
+    ];
+    const largeFleetVehicles = Array.from({ length: 500 }, (_, i) => ({
+      depot: hubs[i % hubs.length],
+      payload_limit_kg: 8_000,
+      available_start_sec: 0,
+      available_end_sec: 36_000,
+    }));
+    const largeFleetDrivers = Array.from({ length: 500 }, () => ({
+      license_class: 'C',
+      available_end_sec: 36_000,
+    }));
+    const sixItems = Array.from({ length: 6 }, () => ({ weight_kg: 120 }));
+    const largeBacklog = Array.from({ length: 3_000 }, (_, idx) => {
+      const fromHub = hubs[idx % hubs.length];
+      const toHub = hubs[(idx + 1) % hubs.length];
+      return {
+        id: `big-${idx + 1}`,
+        ordered_at_sec: idx === 1_849 ? -10 * 86_400 : idx * 10,
+        pickup_location: fromHub,
+        delivery_location: toHub,
+        pickup_service_time_sec: 600,
+        delivery_service_time_sec: 600,
+        items: sixItems,
+      };
+    });
+
+    const caps = computeFleetScaledRollingCaps({
+      matchedCrewCount: 500,
+      estimatedOrderCount: 1_100,
+      effectiveSearchSeconds: 120,
+      routingProvider: 'VALHALLA',
+    });
+    expect(caps.shardScale).toBe(10);
+    expect(caps.maxOrderCeiling).toBe(5_000);
+    expect(caps.orderCap).toBe(2_200);
+    expect(caps.packageCap).toBe(20_400);
+
+    const sized = sizeRollingDispatch(largeBacklog, largeFleetVehicles, largeFleetDrivers, new Set(), {
+      effectiveSearchSeconds: 120,
+      routingProvider: 'VALHALLA',
+      nextDispatchSec: 86_400,
+      deliveryGraceDays: 3,
+      lateDeliveryPenaltyMode: 'FIXED_PER_DAY',
+      lateDeliveryPenaltyValue: 100_000,
+    });
+    expect(sized.orderIds.length).toBeGreaterThan(500);
+    expect(sized.orderIds.length * 6).toBeGreaterThan(4_000);
+    // Deep SLA-urgent order at index #1850 is no longer truncated by a blind 500-order pre-filter
+    expect(sized.orderIds).toContain('big-1850');
+  });
+});
+
+describe('dispatch available orders listing (> 500 orders)', () => {
+  it('returns > 500 confirmed dispatchable orders without throwing DISPATCH_SELECTION_TOO_LARGE and aggregates totals when paged', async () => {
+    const makeRow = (index: number) => ({
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      orderNumber: `ORD-${index + 1}`,
+      orderType: 'B2B_TRANSPORT',
+      customerId: 'cust-1',
+      branchId: 'branch-1',
+      status: 'CONFIRMED',
+      packageDataStatus: 'COMPLETE',
+      notes: null,
+      version: 1,
+      orderedAt: new Date('2026-12-01T00:00:00Z'),
+      createdAt: new Date('2026-12-01T00:00:00Z'),
+      updatedAt: new Date('2026-12-01T00:00:00Z'),
+      branch: { id: 'branch-1', code: 'HN', name: 'Hà Nội' },
+      customer: { id: 'cust-1', code: 'C1', name: 'Khách 1', phone: '0900000000' },
+      charges: [],
+      stops: [
+        {
+          id: `stop-p-${index}`,
+          orderId: `ord-${index}`,
+          sequence: 1,
+          type: 'PICKUP',
+          locationId: 'wh-1',
+          address: 'Kho A',
+          latitude: 21.0,
+          longitude: 105.8,
+          contactName: 'A',
+          contactPhone: '090',
+          windowBasis: 'SERVICE_START',
+          windowStart: new Date('2026-12-01T08:00:00Z'),
+          windowEnd: new Date('2026-12-01T17:00:00Z'),
+          serviceDurationMinutes: 15,
+        },
+        {
+          id: `stop-d-${index}`,
+          orderId: `ord-${index}`,
+          sequence: 2,
+          type: 'DELIVERY',
+          locationId: 'wh-2',
+          address: 'Kho B',
+          latitude: 20.8,
+          longitude: 106.6,
+          contactName: 'B',
+          contactPhone: '091',
+          windowBasis: 'SERVICE_START',
+          windowStart: new Date('2026-12-01T08:00:00Z'),
+          windowEnd: new Date('2026-12-02T17:00:00Z'),
+          serviceDurationMinutes: 15,
+        },
+      ],
+      items: [
+        {
+          id: `item-${index}`,
+          orderId: `ord-${index}`,
+          sku: null,
+          description: 'Thùng hàng',
+          packageType: 'CARTON',
+          quantity: 2,
+          weightKg: 20,
+          lengthCm: 50,
+          widthCm: 40,
+          heightCm: 30,
+          volumeM3: 0.12,
+          createdAt: new Date('2026-12-01T00:00:00Z'),
+          packages: [
+            {
+              id: `pkg-${index}-1`,
+              packageCode: `PKG-${index}-1`,
+              lengthMm: 500,
+              widthMm: 400,
+              heightMm: 300,
+              weightG: 10_000n,
+              cargoKind: 'STANDARD',
+              allowUpperTier: true,
+              noTopLoadRequested: false,
+              maxTopLoadG: null,
+              allowedOrientations: null,
+              requiredTemperature: null,
+              cargoGroup: null,
+              incompatibleCargoGroups: [],
+              requiresLiftEquipment: false,
+              status: 'READY',
+              custodyLocation: null,
+            },
+            {
+              id: `pkg-${index}-2`,
+              packageCode: `PKG-${index}-2`,
+              lengthMm: 500,
+              widthMm: 400,
+              heightMm: 300,
+              weightG: 10_000n,
+              cargoKind: 'STANDARD',
+              allowUpperTier: true,
+              noTopLoadRequested: false,
+              maxTopLoadG: null,
+              allowedOrientations: null,
+              requiredTemperature: null,
+              cargoGroup: null,
+              incompatibleCargoGroups: [],
+              requiresLiftEquipment: false,
+              status: 'READY',
+              custodyLocation: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    const allRows = Array.from({ length: 650 }, (_, idx) => makeRow(idx));
+    const mockPrisma = {
+      order: {
+        findMany: jest.fn(async ({ skip = 0, take = 2000 }: { skip?: number; take?: number }) =>
+          allRows.slice(skip, skip + take),
+        ),
+        count: jest.fn(async () => allRows.length),
+      },
+      orderItem: {
+        aggregate: jest.fn(async () => ({
+          _sum: { quantity: 1_300, weightKg: 13_000, volumeM3: 78 },
+        })),
+      },
+    };
+    const service = new OrdersService(mockPrisma as never, {} as never);
+    const user = {
+      id: 'u-1',
+      username: 'admin',
+      email: 'admin@tms.local',
+      grants: [
+        {
+          role: 'ADMIN',
+          scopeType: 'COMPANY',
+          branchId: null,
+          permissions: ['orders.read'],
+        },
+      ],
+    };
+
+    const fullBatch = await service.getAvailableForDispatchWithSummary(user as never, 'branch-1');
+    expect(fullBatch.items).toHaveLength(650);
+    expect(fullBatch.totalCount).toBe(650);
+    expect(fullBatch.totalPackages).toBe(1_300);
+    expect(mockPrisma.order.count).not.toHaveBeenCalled();
+
+    const pagedBatch = await service.getAvailableForDispatchWithSummary(user as never, 'branch-1', 200, 0);
+    expect(pagedBatch.items).toHaveLength(200);
+    expect(pagedBatch.totalCount).toBe(650);
+    expect(pagedBatch.totalPackages).toBe(1_300);
+    expect(pagedBatch.totalWeightKg).toBe(13_000);
+    expect(mockPrisma.order.count).toHaveBeenCalledTimes(1);
   });
 });
 

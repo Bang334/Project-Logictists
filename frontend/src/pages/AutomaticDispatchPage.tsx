@@ -55,7 +55,7 @@ import {
   SettingOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
-import { branchesApi, driversApi, mapboxApi, ordersApi, settingsApi, tripsApi, vehiclesApi, zonesApi } from '../api/client';
+import { branchesApi, driversApi, mapboxApi, ordersApi, settingsApi, tripsApi, vehiclesApi, zonesApi, type AvailableDispatchOrdersSummary } from '../api/client';
 import { getRealtimeSocket } from '../api/realtime';
 import MapboxMap, { MAP_ROUTE_COLORS, MapMarker, type MapSimulationControls, type SimulationPositionSource } from '../components/MapboxMap';
 import FloorPackingVisualizer from '../components/FloorPackingVisualizer';
@@ -148,6 +148,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const isRestoredFromStorage = false;
   const [loadingBranches, setLoadingBranches] = useState(true);
   const [counts, setCounts] = useState({ orders: 0, vehicles: 0, drivers: 0, packages: 0 });
+  const [orderCargoTotals, setOrderCargoTotals] = useState<{ weightKg: number; volumeM3: number } | null>(null);
   const [availableOrders, setAvailableOrders] = useState<Order[]>([]);
   const [availableVehicles, setAvailableVehicles] = useState<Vehicle[]>([]);
   const [availableDrivers, setAvailableDrivers] = useState<Driver[]>([]);
@@ -303,13 +304,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     const request = ++countRequest.current;
     const current = () => request === countRequest.current && isCurrent();
     setLoadingCounts({ orders: true, vehicles: true, drivers: true });
-    async function load<T,>(
+    async function load<T>(
       key: 'orders' | 'vehicles' | 'drivers', label: string,
-      fetch: Promise<{ data: T[] }>, update: (rows: T[]) => void,
+      fetch: Promise<{ data: T[]; summary?: AvailableDispatchOrdersSummary }>,
+      update: (rows: T[], summary?: AvailableDispatchOrdersSummary) => void,
     ) {
       try {
-        const { data } = await fetch;
-        if (current()) update(data);
+        const response = await fetch;
+        if (current()) update(response.data, response.summary);
       } catch {
         if (current()) message.error(`Không tải được ${label} cho tối ưu tự động`);
       } finally {
@@ -317,11 +319,17 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       }
     }
     await Promise.all([
-      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId), rows => {
+      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId), (rows, summary) => {
         setAvailableOrders(rows);
+        setOrderCargoTotals(
+          summary
+            ? { weightKg: summary.totalWeightKg, volumeM3: summary.totalVolumeM3 }
+            : null,
+        );
         setCounts(previous => ({
-          ...previous, orders: rows.length,
-          packages: rows.reduce((sum, order) => sum + order.totalPackages, 0)
+          ...previous,
+          orders: summary ? summary.totalOrders : rows.length,
+          packages: summary ? summary.totalPackages : rows.reduce((sum, order) => sum + order.totalPackages, 0),
         }));
       }),
       load('vehicles', 'danh sách xe', vehiclesApi.getAvailable(branchId), rows => {
@@ -2355,6 +2363,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     const previewVehicles = isDemoPreview ? (demoPreviewResources?.vehicles ?? []) : availableVehicles;
     const previewDrivers = isDemoPreview ? (demoPreviewResources?.drivers ?? []) : availableDrivers;
     const previewPackageCount = isDemoPreview ? (demoPreviewResources?.packageCount ?? 0) : counts.packages;
+    const previewOrderCount = isDemoPreview ? previewOrders.length : (counts.orders || previewOrders.length);
 
     if (
       isDemoPreview &&
@@ -2365,8 +2374,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       return null;
     }
 
-    const totalOrderWeight = previewOrders.reduce((sum, o) => sum + (Number(o.totalWeightKg) || 0), 0);
-    const totalOrderVolume = previewOrders.reduce((sum, o) => sum + (Number(o.totalVolumeM3) || 0), 0);
+    const totalOrderWeight = isDemoPreview
+      ? previewOrders.reduce((sum, o) => sum + (Number(o.totalWeightKg) || 0), 0)
+      : (orderCargoTotals?.weightKg ?? previewOrders.reduce((sum, o) => sum + (Number(o.totalWeightKg) || 0), 0));
+    const totalOrderVolume = isDemoPreview
+      ? previewOrders.reduce((sum, o) => sum + (Number(o.totalVolumeM3) || 0), 0)
+      : (orderCargoTotals?.volumeM3 ?? previewOrders.reduce((sum, o) => sum + (Number(o.totalVolumeM3) || 0), 0));
     const totalVehicleCapacityKg = previewVehicles.reduce((sum, v) => sum + (Number(v.payloadCapacityKg) || 0), 0);
     const totalVehicleCapacityM3 = previewVehicles.reduce((sum, v) => sum + (Number(v.volumeCapacityM3) || 0), 0);
 
@@ -2506,7 +2519,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               key: 'orders',
               label: (
                 <span style={{ fontWeight: 600 }}>
-                  <InboxOutlined /> Đơn hàng sẵn sàng ({previewOrders.length})
+                  <InboxOutlined /> Đơn hàng sẵn sàng ({previewOrderCount})
                 </span>
               ),
               children: (

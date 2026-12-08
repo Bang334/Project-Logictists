@@ -115,7 +115,10 @@ import {
   estimateAssignmentDrivingSeconds,
   WorkPolicyRow,
 } from './interprovincial-policy';
-import { MAX_ROLLING_CANDIDATES, sizeRollingDispatch } from './rolling-dispatch';
+import {
+  estimateMaxRollingCandidateCeiling,
+  sizeRollingDispatch,
+} from './rolling-dispatch';
 import { OptimizationProgressReporter } from './optimization-progress';
 import {
   flattenVehicleType,
@@ -2181,8 +2184,13 @@ export class TripsService {
 
     const resolvedSearchBudget = searchBudgetSeconds;
     const effectiveMaxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 120;
-    // Use a bounded estimate for departure preparation; cap the solver budget again once sized.
-    const planningOrders = rollingDispatch ? orders.slice(0, MAX_ROLLING_CANDIDATES) : orders;
+    const usableCrewEstimate = Math.max(1, Math.min(candidateVehicles.length, drivers.length));
+    const initialRollingCeiling = estimateMaxRollingCandidateCeiling(
+      usableCrewEstimate,
+      replacementOrderIds.size,
+    );
+    // Use a fleet-scaled bounded estimate for departure preparation; cap the solver budget again once sized.
+    const planningOrders = rollingDispatch ? orders.slice(0, initialRollingCeiling) : orders;
     const totalItemCount = planningOrders.reduce(
       (sum, order) =>
         sum +
@@ -2586,17 +2594,14 @@ export class TripsService {
         if (!rollingPool) {
           const effectiveRollingSearchSec =
             boundedSearchBudgetSeconds ?? deriveSearchBudgetSeconds(effectiveMaxTimeSeconds);
-          const rollingMaxPackages = Math.min(
-            4_000,
-            Math.max(600, Math.floor(effectiveRollingSearchSec * 17)),
-          );
           const sizing = sizeRollingDispatch(
             optimizerOrders,
             snapshot.vehicles,
             snapshot.drivers,
             replacementOrderIds,
             {
-              maxPackages: rollingMaxPackages,
+              effectiveSearchSeconds: effectiveRollingSearchSec,
+              routingProvider: this.mapboxService.routingSource?.provider,
               shiftEndSec: firstDayEnd,
               ...(serviceDays[1] ? { nextDispatchSec: serviceDays[1].startSec } : {}),
               ...(drivingRestPolicy?.enabled

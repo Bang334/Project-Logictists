@@ -15,12 +15,54 @@ from .route_costing import calculate_late_delivery_penalty
 
 DEFAULT_HUB_RADIUS_SEC = 4_500.0
 AGE_PRIORITY_BUCKET_SEC = 7_200
+BASE_SHARD_CREW_COUNT = 50
+BASE_SHARD_MAX_CANDIDATES = 500
+HARD_MAX_ROLLING_CANDIDATES = 10_000
+BASE_SHARD_MAX_PACKAGES = 4_000
+HARD_MAX_ROLLING_PACKAGES = 80_000
 
 
-def _group_locations_into_hubs(
+def compute_fleet_scaled_rolling_caps(
+    *,
+    matched_crew_count: int,
+    estimated_order_count: int,
+    required_order_count: int = 0,
+    effective_search_seconds: float | int | None = None,
+    candidate_multiplier: float = 3.0,
+    add_required_on_top: bool = True,
+) -> tuple[int, int]:
+    """Scale rolling candidate `(order_cap, package_cap)` with matched fleet crews."""
+    safe_crews = max(1, int(matched_crew_count))
+    safe_required = max(0, int(required_order_count))
+    shard_scale = max(1.0, safe_crews / BASE_SHARD_CREW_COUNT)
+    max_order_ceiling = min(
+        HARD_MAX_ROLLING_CANDIDATES,
+        max(
+            BASE_SHARD_MAX_CANDIDATES,
+            math.ceil(BASE_SHARD_MAX_CANDIDATES * shard_scale),
+            safe_required,
+        ),
+    )
+    raw_target = math.ceil(max(1, int(estimated_order_count)) * candidate_multiplier) + (
+        safe_required if add_required_on_top else 0
+    )
+    order_cap = max(safe_required, min(max_order_ceiling, raw_target))
+    per_shard_pkg = (
+        min(BASE_SHARD_MAX_PACKAGES, max(600, int(float(effective_search_seconds) * 17)))
+        if effective_search_seconds is not None
+        else BASE_SHARD_MAX_PACKAGES
+    )
+    package_cap = min(
+        HARD_MAX_ROLLING_PACKAGES,
+        math.ceil(per_shard_pkg * shard_scale),
+    )
+    return order_cap, package_cap
+
+
+def group_locations_into_hubs(
     loc_rep_node: dict[str, int],
     durations: Sequence[Sequence[float]],
-    hub_radius_sec: float,
+    hub_radius_sec: float = DEFAULT_HUB_RADIUS_SEC,
 ) -> dict[str, str]:
     """Cluster nearby warehouses within `hub_radius_sec` road travel via Union-Find."""
     loc_keys = list(loc_rep_node.keys())
@@ -101,7 +143,7 @@ def select_rolling_dispatch_candidates(
         loc_rep_node.setdefault(pickup_key, pickup_node)
         loc_rep_node.setdefault(delivery_key, pickup_node + 1)
 
-    hub_of = _group_locations_into_hubs(loc_rep_node, durations, hub_radius_sec)
+    hub_of = group_locations_into_hubs(loc_rep_node, durations, hub_radius_sec)
     hub_vehicles: Counter[str] = Counter()
     for depot_key, count in depot_vehicle_count.items():
         hub_vehicles[hub_of[depot_key]] += count
