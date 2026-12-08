@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, StyleSheet, Text, View } from "react-native";
+import { FlatList, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Action, Card, Screen, styles } from "../../../driver-readonly/ui";
 import type { Camera } from "./geometry";
@@ -65,6 +65,8 @@ export function LoadingPlanScreen() {
 
 type Panel = "viewer" | "LOAD" | "UNLOAD";
 export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; back: () => void; live?: boolean }) {
+  const { width, fontScale } = useWindowDimensions();
+  const cameraRows = live && width / fontScale < 320 ? [cameras.slice(0, 2), cameras.slice(2)] : [cameras];
   const [panel, setPanel] = useState<Panel>("viewer");
   const [camera, setCamera] = useState<Camera>("iso");
   const [stepId, setStep] = useState(() => (live ? plan.steps.find(step => step.placements.length > 0) : undefined)?.id ?? plan.steps[0].id);
@@ -105,10 +107,12 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
         selected={panel === "UNLOAD"} primary={panel === "UNLOAD"} onPress={() => setPanel("UNLOAD")} />
     </View>
     {panel === "viewer" ? <>
-      <View style={styles.row}>
-        {cameras.map(option => <Action key={option.id} label={option.label} segment={live}
-          displayLabel={live ? ({ iso: "3D", top: "Từ trên", side: "Ngang", rear: "Cửa sau" })[option.id] : undefined}
-          selected={camera === option.id} primary={camera === option.id} onPress={() => setCamera(option.id)} />)}
+      <View style={planStyles.cameraGroups}>
+        {cameraRows.map(row => <View key={row[0].id} style={styles.row}>
+          {row.map(option => <Action key={option.id} label={option.label} segment={live}
+            displayLabel={live ? ({ iso: "3D", top: "Từ trên", side: "Ngang", rear: "Cửa sau" })[option.id] : undefined}
+            selected={camera === option.id} primary={camera === option.id} onPress={() => setCamera(option.id)} />)}
+        </View>)}
       </View>
       {live && <View style={planStyles.legend}>
         <Text style={planStyles.legendText}>{camera === "rear" ? "NHÌN TỪ CỬA SAU" : "CABIN · X = 0"}</Text>
@@ -167,6 +171,7 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
 }
 
 const planStyles = StyleSheet.create({
+  cameraGroups: { gap: driverTheme.spacing.sm },
   metrics: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   metric: { flexGrow: 1, flexBasis: 85, padding: 8, borderRadius: 10, backgroundColor: "#F2F3FF", gap: 2 },
   legend: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 4,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, BackHandler, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, BackHandler, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { driverTheme } from "../../../shared/theme/driver-theme";
@@ -30,6 +30,8 @@ export default function CreateOrderScreen() {
 
 function Wizard({ session }: { session: ShopFixtureSession }) {
   const router = useRouter();
+  const { width, fontScale } = useWindowDimensions();
+  const wrapSteps = width / fontScale < 320;
   const { repository, expire } = useShopFixture();
   const [draft, setDraft] = useState(() => repository.createDraft(session));
   const [catalog, setCatalog] = useState(() => repository.hubCatalog(session));
@@ -191,8 +193,8 @@ function Wizard({ session }: { session: ShopFixtureSession }) {
       {confirmed ? <Receipt receipt={confirmed} live={repository.live} onRestart={beginAgain}
         onOpenOrder={orderId => router.push({ pathname: "/shop/orders/[orderId]", params: { orderId } })} /> : <>
         <Text style={styles.meta}>Bước {position + 1}/4 · {names[step]}</Text>
-        <View style={local.stepper}>
-          {steps.map((value, index) => <View key={value} style={local.stepItem}>
+        <View style={[local.stepper, wrapSteps && local.stepperWrapped]}>
+          {steps.map((value, index) => <View key={value} style={[local.stepItem, wrapSteps && local.stepItemWrapped]}>
             <View style={[local.stepDot, index <= position && local.stepOn]}>
               {index < position ? <StitchIcon name="check" size={14} color={colors.surface} /> :
                 <Text style={[styles.meta, index === position && local.stepOnText]}>{index + 1}</Text>}
@@ -259,12 +261,14 @@ function Receipt({ receipt, live, onRestart, onOpenOrder }: {
 
 const local = StyleSheet.create({
   stepper: { flexDirection: "row", backgroundColor: "#F2F3FF", borderRadius: driverTheme.radius.control, padding: 8, gap: 4 },
+  stepperWrapped: { flexWrap: "wrap", justifyContent: "space-between", rowGap: 8 },
   stepItem: { flex: 1, minWidth: 0, alignItems: "center", gap: 4 },
+  stepItemWrapped: { flex: 0, width: "48%", flexDirection: "row", gap: 8, paddingHorizontal: 4 },
   stepDot: { minWidth: 24, minHeight: 24, paddingHorizontal: 4, alignItems: "center", justifyContent: "center",
     borderRadius: 24, backgroundColor: "#DAE2FD" },
   stepOn: { backgroundColor: driverTheme.colors.primary },
   stepOnText: { color: driverTheme.colors.surface },
-  stepLabel: { ...driverTheme.type.label, textAlign: "center", color: driverTheme.colors.textMuted },
+  stepLabel: { ...driverTheme.type.label, flexShrink: 1, textAlign: "center", color: driverTheme.colors.textMuted },
   stepActive: { color: driverTheme.colors.primary, fontWeight: "700" },
   receiptHero: { alignItems: "center", paddingVertical: 12, gap: 8 },
   receiptMark: { width: 56, height: 56, borderRadius: 28, alignItems: "center", justifyContent: "center",
