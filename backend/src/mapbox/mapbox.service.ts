@@ -1,3 +1,4 @@
+import { ValhallaRouting } from './valhalla-routing';
 import { repairParetoDominatedMatrixPairs } from './road-matrix-repair';
 import {
   BadGatewayException,
@@ -98,9 +99,17 @@ type RedisMatrixClient = {
 
 @Injectable()
 export class MapboxService {
-  get routingSource(): { provider: 'MAPBOX'; profile: string } { return { provider: 'MAPBOX', profile: 'mapbox/driving' }; }
-
   private readonly logger = new Logger(MapboxService.name);
+  private readonly valhalla = process.env.VALHALLA_URL?.trim()
+    ? new ValhallaRouting(process.env.VALHALLA_URL.trim())
+    : undefined;
+
+  get routingSource(): { provider: 'VALHALLA' | 'MAPBOX'; profile: string } {
+    return this.valhalla
+      ? { provider: 'VALHALLA', profile: this.valhalla.profile }
+      : { provider: 'MAPBOX', profile: 'mapbox/driving' };
+  }
+
   private readonly accessToken = process.env.MAPBOX_ACCESS_TOKEN || '';
   private readonly baseUrl = 'https://api.mapbox.com';
   private matrixQueue: Promise<unknown> = Promise.resolve();
@@ -377,11 +386,12 @@ export class MapboxService {
       };
     }
 
-    if (coordinates.length > 25) {
+    const routeLimit = this.valhalla ? 20 : 25;
+    if (coordinates.length > routeLimit) {
       const parts: DirectionsResult[] = [];
-      for (let start = 0; start < coordinates.length - 1; start += 24) {
+      for (let start = 0; start < coordinates.length - 1; start += routeLimit - 1) {
         if (signal?.aborted) throw createAbortError();
-        parts.push(await this.getRoute(coordinates.slice(start, start + 25), options));
+        parts.push(await this.getRoute(coordinates.slice(start, start + routeLimit), options));
       }
       return {
         distanceKm: Math.round(parts.reduce((sum, part) => sum + part.distanceKm, 0) * 10) / 10,
@@ -400,6 +410,8 @@ export class MapboxService {
         waypoints: parts.flatMap((part, index) => index === 0 ? part.waypoints : part.waypoints.slice(1)),
       };
     }
+
+    if (this.valhalla) return this.valhalla.route(coordinates, signal);
 
     try {
       // Coordinates format for Mapbox: lng,lat;lng,lat;...
@@ -458,7 +470,7 @@ export class MapboxService {
       throw createAbortError();
     }
     this.assertCoordinates(coordinates);
-    if (!this.accessToken) {
+    if (!this.valhalla && !this.accessToken) {
       throw new ServiceUnavailableException('Thiếu MAPBOX_ACCESS_TOKEN cho Matrix API');
     }
     if (coordinates.length === 0) {
@@ -488,6 +500,7 @@ export class MapboxService {
       };
     }
 
+    if (this.valhalla) return this.valhalla.matrix(coordinates, signal);
     const n = coordinates.length;
     const coordKeys = coordinates.map((coord) => this.coordCacheKey(coord));
     const fullDistances: number[][] = Array.from({ length: n }, () => Array(n).fill(0));
@@ -690,6 +703,20 @@ export class MapboxService {
         `Mapbox Matrix không khả dụng: ${error.response?.data?.message || error.message}`,
       );
     }
+  }
+
+  async extendRoadMatrix(
+    baseCoordinates: [number, number][],
+    extraCoordinates: [number, number][],
+    base: RoadMatrixResult,
+    options?: MapboxRequestOptions,
+  ): Promise<RoadMatrixResult> {
+    if (options?.signal?.aborted) throw createAbortError();
+    if (!extraCoordinates.length) return base;
+    const coordinates = [...baseCoordinates, ...extraCoordinates];
+    if (!this.valhalla) return this.getRoadMatrix(coordinates, options);
+    this.assertCoordinates(extraCoordinates);
+    return this.valhalla.matrix(coordinates, options?.signal, base);
   }
 
   private assertCoordinates(coordinates: [number, number][]) {
