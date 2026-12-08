@@ -32,7 +32,7 @@ flowchart TD
     ILS --> Audit
     Warm --> Audit
     Audit --> Check{"Co it nhat 1 phuong an giao du 100% don?"}
-    Check -- Khong --> Fallback["8. Chay 1 luot OR-Tools Fallback"]
+    Check -- Khong --> Fallback["8. Chay Du phong kha thi Direct (Safety Net)"]
     Check -- Co --> Rank["9. Cham diem 4 bac & Tra Top phuong an khac biet"]
     Fallback --> Rank
 ```
@@ -156,13 +156,13 @@ Ngoài ra:
 
 ---
 
-### Bước 6: Packing-aware ILS song song & OR-Tools Fallback (`ils_engine.py`, `routing_solver.py`)
+### Bước 6: Packing-aware ILS song song & Dự phòng khả thi Direct (`ils_engine.py`, `multi_start.py`)
 
 - **Packing-aware ILS (`PackingAwareILSOptimizer`):**
   Chạy trên 1 tiến trình riêng song song với Hybrid ALNS. Khác với ALNS (phá nhiều đơn bằng 9 toán tử rồi dựng lại bằng Regret), **ILS thiên về tìm kiếm cục bộ sâu (Best-Improvement)**: liên tục vét `_best_relocation`, `_try_route_elimination`, `_try_order_swap_1_1` và `_try_vehicle_reassignment`; chỉ khi kẹt cực trị địa phương mới phá ngẫu nhiên 15%–40% số đơn rồi leo dốc lại.
   -> Đây là lý do ở các bài toán 20–50 đơn có cấu trúc tuyến gọn, `ILS` đôi khi tìm ra nghiệm rẻ hơn hoặc ít xe vật lý hơn `ALNS`.
-- **OR-Tools Fallback:**
-  Chỉ kích hoạt **tối đa 1 lượt** khi *không có bất kỳ luồng Hybrid hay ILS nào* phục vụ đủ 100% đơn hàng (`not any(is_fully_served(...))`). Nếu cả fallback vẫn thiếu đơn hoặc hết ngân sách, hệ thống trả về `NO_COMPLETE_PLAN` hoặc `TIMEOUT` kèm chẩn đoán rõ ràng (không âm thầm trả nghiệm thiếu đơn như hợp lệ).
+- **Dự phòng khả thi Direct (Safety Net):**
+  Khi *không có bất kỳ luồng Hybrid hay ILS nào* phục vụ đủ 100% đơn hàng (`not any(is_fully_served(...))`), hệ thống đi thẳng sang dựng phương án đơn lẻ/tuần tự đã kiểm chứng 100% 3D, tải trọng và giờ nghỉ lái trong phần thời gian còn lại tới trần `max_time_seconds` (không còn chạy nhánh OR-Tools Routing fallback `< 40` đơn). Nếu vẫn thiếu đơn hoặc hết ngân sách, hệ thống trả về `NO_COMPLETE_PLAN` hoặc `TIMEOUT` kèm chẩn đoán rõ ràng (không âm thầm trả nghiệm thiếu đơn như hợp lệ).
 
 ---
 

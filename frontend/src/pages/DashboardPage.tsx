@@ -257,7 +257,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
       render: (_: unknown, r: Trip) => `${r.stops?.length || 0} điểm dừng`,
     },
     {
-      title: 'Cự Ly (Mapbox)',
+      title: 'Cự Ly (Valhalla)',
       dataIndex: 'totalDistanceKm',
       key: 'totalDistanceKm',
       render: (km: number) => <strong>{formatDecimal(km, 1)} km</strong>,

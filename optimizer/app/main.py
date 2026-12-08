@@ -136,7 +136,7 @@ def health():
     return {
         "status": "ok",
         "service": "optimizer",
-        "engine": "Packing-aware Hybrid ALNS + bounded OR-Tools fallback + Dynamic 3D/2D Spatial Validator",
+        "engine": "Packing-aware Hybrid ALNS + OR-Tools CP-SAT + Dynamic 3D/2D Spatial Validator",
     }
 
 @app.post("/validate-spatial", response_model=SpatialValidationResult)
@@ -280,7 +280,7 @@ async def optimize_fleet(request: FleetOptimizationRequest, raw_request: Request
 
 @app.post("/optimize-fleet/candidates", response_model=FleetOptimizationBatchResponse)
 async def optimize_fleet_candidates(request: FleetOptimizationRequest, raw_request: Request):
-    """Chạy Hybrid-first, OR-Tools fallback và trả tối đa 3 phương án đã kiểm chứng."""
+    """Chạy Hybrid-first, ghép chéo CP-SAT, dự phòng Direct khả thi và trả tối đa 3 phương án đã kiểm chứng."""
     return await _run_cancellable_fleet_solve(raw_request, request, max_candidates=3)
 
 if __name__ == "__main__":

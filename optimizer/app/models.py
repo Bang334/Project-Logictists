@@ -120,28 +120,34 @@ def can_driver_drive_vehicle(
     driver_license: str, payload_limit_kg: float, vehicle_type: str = ""
 ) -> bool:
     """
-    Quy định tương thích GPLX theo Luật Giao thông đường bộ Việt Nam:
-    - B2: Chỉ điều khiển xe ô tô tải có trọng tải thiết kế <= 3.500 kg.
-    - C: Điều khiển xe ô tô tải > 3.500 kg (lên đến 16.000 kg) và toàn bộ xe của B2.
-    - FC: Điều khiển xe đầu kéo rơ-moóc / Container và toàn bộ xe của C, B2.
+    Quy định tương thích GPLX theo Luật Trật tự, an toàn giao thông đường bộ 2024
+    (hiệu lực từ 01/01/2025) và tương thích bằng cấp cũ còn hạn:
+    - B (mới) / B2 (cũ): Điều khiển xe ô tô tải có tải trọng thiết kế <= 3.500 kg.
+    - C1 (mới): Điều khiển xe ô tô tải <= 7.500 kg và toàn bộ xe của hạng B/B2.
+    - C: Điều khiển xe ô tô tải > 7.500 kg và toàn bộ xe tải đơn (C1, B/B2).
+    - CE (mới) / FC (cũ): Điều khiển xe đầu kéo, sơ-mi rơ-moóc / Container và mọi xe tải.
     """
     lic = (driver_license or "C").strip().upper()
     v_type = (vehicle_type or "").lower()
 
-    # Xe đầu kéo hoặc container bắt buộc bằng FC
+    # Xe đầu kéo hoặc container bắt buộc bằng CE (hoặc FC cũ còn hạn)
     if any(keyword in v_type for keyword in ["container", "đầu kéo", "sơ mi", "rơ moóc"]):
-        return lic in ["FC", "CE"]
+        return lic in ["CE", "FC"]
 
-    # Hạng FC điều khiển được mọi dòng xe tải
-    if lic in ["FC", "CE"]:
+    # Hạng CE / FC điều khiển được mọi dòng xe tải
+    if lic in ["CE", "FC"]:
         return True
 
-    # Hạng C điều khiển được xe tải trên 3.5T và xe tải nhẹ <= 3.5T
+    # Hạng C điều khiển được xe tải đơn mọi tải trọng (> 7.5T, C1, B)
     if lic == "C":
         return True
 
-    # Hạng B2 chỉ được điều khiển xe tải có tải trọng thiết kế <= 3.500 kg
-    if lic == "B2":
+    # Hạng C1 điều khiển được xe tải có tải trọng thiết kế <= 7.500 kg
+    if lic == "C1":
+        return payload_limit_kg <= 7500.0
+
+    # Hạng B (mới) / B2 (cũ còn hạn) chỉ điều khiển xe tải <= 3.500 kg
+    if lic in ["B", "B2"]:
         return payload_limit_kg <= 3500.0
 
     return False

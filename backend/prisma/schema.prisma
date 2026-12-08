@@ -242,7 +242,7 @@ model Driver {
   citizenId     String   @unique
   phone         String
   licenseNumber String   @unique
-  licenseClass  String // B2, C, D, E, FC...
+  licenseClass  String // B, C1, C, CE (hệ thống 2025) & B2, FC (cũ còn hạn)
   licenseExpiry DateTime @db.Date
   homeBranchId  String
   homeBranch    Branch   @relation(fields: [homeBranchId], references: [id])

@@ -1,4 +1,5 @@
 import { useAuth } from '../context/AuthContext';
+import { getDriverLicenseMeta } from '../utils/driverLicense';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Table,
@@ -291,17 +292,23 @@ const FleetPage: React.FC = () => {
       title: 'Giấy Phép Lái Xe',
       key: 'license',
       width: 180,
-      render: (_: any, r: Driver) => (
-        <div>
-          <Tag color="blue">Hạng {r.licenseClass}</Tag>
-          <span style={{ fontSize: '12px', color: '#64748b', marginLeft: '4px' }}>
-            {r.licenseNumber}
-          </span>
-          <div style={{ fontSize: '11px', color: '#94a3b8' }}>
-            Hết hạn: {r.licenseExpiry ? new Date(r.licenseExpiry).toLocaleDateString('vi-VN') : '—'}
+      render: (_: any, r: Driver) => {
+        const licMeta = getDriverLicenseMeta(r.licenseClass);
+        return (
+          <div>
+            <Tag color={licMeta.color} style={{ fontWeight: 600 }}>{licMeta.label}</Tag>
+            <span style={{ fontSize: '12px', color: '#64748b', marginLeft: '4px' }}>
+              {r.licenseNumber}
+            </span>
+            <div style={{ fontSize: '11px', color: '#64748b', marginTop: 2 }}>
+              {licMeta.scopeText}
+            </div>
+            <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+              Hết hạn: {r.licenseExpiry ? new Date(r.licenseExpiry).toLocaleDateString('vi-VN') : '—'}
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       title: 'Chi Nhánh Trực Thuộc',

@@ -1,8 +1,9 @@
-"""Hybrid-first fleet optimization with a bounded OR-Tools fallback.
+"""Hybrid-first fleet optimization with Direct feasible safety net.
 
 Tiny problems use exhaustive search. Larger problems spend their selected
-budget on independent packing-aware Hybrid ALNS seeds, validate every result,
-and invoke one OR-Tools search only when Hybrid cannot produce any route.
+budget on independent packing-aware Hybrid ALNS seeds (with optional parallel
+ILS and CP-SAT cross-seed recombination), validate every result, and fall back
+to the Direct feasible safety net if no complete plan is found.
 """
 
 import concurrent.futures
@@ -41,7 +42,6 @@ from .search_strategies import (
     DEFAULT_SEARCH_STRATEGY,
     SEARCH_STRATEGIES,
     SearchStrategy,
-    find_search_strategy,
 )
 from .hybrid_alns_engine import PackingAwareHybridALNSOptimizer
 from .ils_engine import PackingAwareILSOptimizer
@@ -722,39 +722,6 @@ def _run_direct_span_worker(
         return target_days, None, None, str(exc)
 
 
-def _run_search_worker(
-    payload_dict: dict,
-    strategy_key: str,
-    time_budget_seconds: float,
-    stagnation_seconds: float,
-    routing_budget_share: float,
-    validation_budget_share: float,
-    consolidation_budget_share: float,
-) -> Tuple[str, str, Optional[dict], int, Optional[str]]:
-    """Top-level worker function compatible with Windows multiprocessing spawn."""
-    try:
-        strategy = find_search_strategy(strategy_key)
-        request = FleetOptimizationRequest(**payload_dict)
-        solver = FleetRoutingSolver(
-            request,
-            search_strategy=strategy,
-            time_budget_seconds=time_budget_seconds,
-            stagnation_seconds=stagnation_seconds,
-            routing_budget_share=routing_budget_share,
-            validation_budget_share=validation_budget_share,
-            consolidation_budget_share=consolidation_budget_share,
-            # This worker is the final OR-Tools fallback. It must not recursively
-            # invoke Hybrid again after the Hybrid-first phase has already failed.
-            enable_hybrid_fallback=False,
-            should_split_orders=False,
-            include_benchmarks=False,
-        )
-        plan, objective = solver.solve_with_objective()
-        return strategy.key, strategy.label, plan.model_dump(), objective, None
-    except Exception as exc:
-        return strategy_key, strategy_key, None, 0, str(exc)
-
-
 def _plan_signature(plan: FleetOptimizationResponse) -> Tuple:
     """Distinct structural signature to deduplicate identical routes."""
     return tuple(
@@ -1093,7 +1060,7 @@ def select_ranked_candidates(
 
 
 class MultiStartFleetOptimizer:
-    """Manages Hybrid seed runs, validation, ranking, and OR-Tools fallback."""
+    """Manages Hybrid seed runs, ILS, CP-SAT recombination, validation, ranking, and Direct safety net."""
 
     def __init__(
         self,
@@ -2114,8 +2081,6 @@ class MultiStartFleetOptimizer:
                 diagnostics=rolling_diagnostics,
             )
 
-        ortools_fallback_used = False
-
         def _has_complete_candidate() -> bool:
             return any(
                 is_fully_served(
@@ -2132,39 +2097,8 @@ class MultiStartFleetOptimizer:
             )
 
         if not _has_complete_candidate():
-            remaining_fallback = job_deadline - time.perf_counter()
-            fallback_strategy = (
-                self.strategies[0]
-                if self.strategies
-                else DEFAULT_SEARCH_STRATEGY
-            )
-            plan_dict = None
-            error: Optional[str] = None
-            if remaining_fallback >= 1.5 and (len(self.request.orders) < 40 or is_mocked):
-                _, _, plan_dict, _, error = _run_search_worker(
-                    request_dict,
-                    fallback_strategy.key,
-                    min(search_budget_seconds, remaining_fallback),
-                    self.policy.stagnation_seconds,
-                    self.policy.routing_budget_share,
-                    self.policy.validation_budget_share,
-                    self.policy.consolidation_budget_share,
-                )
-                if error is None and plan_dict is not None:
-                    fallback_plan = FleetOptimizationResponse(**plan_dict)
-                    fallback_objective = apply_planning_objective(
-                        self.objective_request, fallback_plan
-                    )
-                    evaluated_runs.append(
-                        (
-                            fallback_strategy,
-                            fallback_plan,
-                            fallback_objective.selection_score_vnd,
-                        )
-                    )
-                    ortools_fallback_used = True
-
-            if not _has_complete_candidate() and not is_mocked and not self._is_cancelled():
+            remaining_search = job_deadline - time.perf_counter()
+            if not is_mocked and not self._is_cancelled():
                 ceiling_deadline = self._solve_ceiling_deadline or job_deadline
                 remaining_ceiling = ceiling_deadline - time.perf_counter()
                 if remaining_ceiling >= 1.0:
@@ -2215,7 +2149,7 @@ class MultiStartFleetOptimizer:
             if not _has_complete_candidate():
                 if (
                     timed_out_seed_plan is not None
-                    or remaining_fallback < 1.5
+                    or remaining_search < 1.5
                     or (
                         direct_metric is not None
                         and any(v.startswith("TIMEOUT:") for v in direct_metric.violations)
@@ -2247,9 +2181,9 @@ class MultiStartFleetOptimizer:
                             *self._preprocessing_timeout_notes(),
                         ],
                     )
-                details = "; ".join(search_errors + ([error] if error else []))
+                details = "; ".join(search_errors)
                 raise RuntimeError(
-                    "Hybrid-first và OR-Tools fallback đều không trả được nghiệm: "
+                    "Hybrid-first không trả được nghiệm: "
                     + details
                 )
 
@@ -2606,11 +2540,6 @@ class MultiStartFleetOptimizer:
             batch_diagnostics.append(
                 f"Ngưỡng {self.request.early_stop_patience} phương án hợp lệ không cải thiện "
                 "được áp dụng riêng cho từng seed."
-            )
-        if ortools_fallback_used:
-            batch_diagnostics.append(
-                "Hybrid chưa giao đủ toàn bộ đơn; "
-                "đã chạy đúng 1 lượt OR-Tools fallback."
             )
         if exhaustive_fallback_diagnostic:
             batch_diagnostics.append(exhaustive_fallback_diagnostic)

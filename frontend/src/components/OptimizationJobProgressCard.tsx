@@ -1,11 +1,12 @@
-import { ClockCircleOutlined, SyncOutlined } from '@ant-design/icons';
-import { Alert, Card, Space, Steps, Tag, Typography } from 'antd';
+import { CheckOutlined, ClockCircleOutlined, SyncOutlined } from '@ant-design/icons';
+import { Alert, Progress, Tag, Typography } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import { AutomaticOptimizationResponseUI } from '../types';
 import {
   buildOptimizationProgressView,
   formatElapsedTime,
 } from '../utils/optimizationJobProgress';
+import './DemoProgressCard.css';
 
 const { Text } = Typography;
 
@@ -46,6 +47,16 @@ export function OptimizationJobProgressCard({ job }: Props) {
       : 0;
   }, [job.completedAt, job.createdAt, job.startedAt, now]);
 
+  const stageElapsedSeconds = useMemo(() => {
+    const stageStart = job.progress?.updatedAt
+      ? Date.parse(job.progress.updatedAt)
+      : Date.parse(job.startedAt ?? job.createdAt);
+    const end = job.completedAt ? Date.parse(job.completedAt) : now;
+    return Number.isFinite(stageStart) && Number.isFinite(end)
+      ? Math.max(0, Math.floor((end - stageStart) / 1000))
+      : elapsedSeconds;
+  }, [elapsedSeconds, job.completedAt, job.createdAt, job.progress?.updatedAt, job.startedAt, now]);
+
   if (!isActive) {
     const missingResult = job.status === 'SUCCEEDED' && !job.result;
     return (
@@ -59,72 +70,99 @@ export function OptimizationJobProgressCard({ job }: Props) {
     );
   }
 
-  const view = buildOptimizationProgressView(job);
+  const view = buildOptimizationProgressView({
+    status: job.status,
+    progress: job.progress,
+    elapsedSeconds,
+    stageElapsedSeconds,
+    searchBudgetSeconds: job.searchBudgetSeconds,
+  });
   const updatedAt = job.progress?.updatedAt
     ? new Date(job.progress.updatedAt).toLocaleTimeString('vi-VN')
     : null;
 
   return (
-    <Card
-      size="small"
+    <div
+      className="demo-live-progress"
+      role="status"
       aria-live="polite"
-      style={{ marginBottom: 16, borderColor: '#91caff', background: '#f8fbff' }}
-      styles={{ body: { padding: '16px 18px' } }}
+      style={{ marginBottom: 16 }}
     >
-      <Space direction="vertical" size={14} style={{ width: '100%' }}>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'flex-start',
-            gap: 12,
-            flexWrap: 'wrap',
-          }}
-        >
-          <Space align="start">
-            <SyncOutlined spin style={{ color: '#1677ff', fontSize: 18, marginTop: 3 }} />
-            <div>
-              <Text strong style={{ display: 'block', fontSize: 16 }}>
-                {view.title}
-              </Text>
-              <Text type="secondary">{view.message}</Text>
-            </div>
-          </Space>
-          <Space wrap>
-            <Tag icon={<ClockCircleOutlined />} color="processing">
-              Đã chạy {formatElapsedTime(elapsedSeconds)}
+      <div className="demo-live-progress__head">
+        <div className="demo-live-progress__title-group">
+          <SyncOutlined spin className="demo-live-progress__spinner" />
+          <div>
+            <strong className="demo-live-progress__title">
+              Bước {view.currentStep + 1}/{STEP_ITEMS.length} · {view.title}
+            </strong>
+            <p className="demo-live-progress__detail">{view.message}</p>
+          </div>
+        </div>
+        <div className="demo-live-progress__badges">
+          <Tag icon={<ClockCircleOutlined />} color="processing">
+            Đã chạy {formatElapsedTime(elapsedSeconds)}
+          </Tag>
+          {view.maxSolverSeconds !== undefined && (
+            <Tag color="blue">
+              {view.searchBudgetSeconds !== undefined
+                ? `Tìm kiếm ~${view.searchBudgetSeconds}s · Trần ${view.maxSolverSeconds}s`
+                : `Trần ${view.maxSolverSeconds}s`}
             </Tag>
-            <Tag>Job #{job.id.slice(0, 8)}</Tag>
-            {job.attemptCount > 1 && <Tag color="orange">Lần thử {job.attemptCount}</Tag>}
-          </Space>
+          )}
+          <Tag>Job #{job.id.slice(0, 8)}</Tag>
+          {job.attemptCount > 1 && <Tag color="orange">Lần thử {job.attemptCount}</Tag>}
         </div>
+      </div>
 
-        <Steps
-          size="small"
-          responsive
-          current={view.currentStep}
-          items={STEP_ITEMS}
-        />
+      <Progress
+        percent={view.percent}
+        status={job.status === 'CANCEL_REQUESTED' ? 'normal' : 'active'}
+        strokeColor={{ from: '#1677ff', to: '#076d65' }}
+        size={['100%', 10]}
+      />
 
-        <div
-          style={{
-            borderRadius: 8,
-            border: '1px solid #dbeafe',
-            background: '#ffffff',
-            padding: '10px 12px',
-          }}
-        >
-          <Text style={{ display: 'block' }}>
-            {updatedAt ? `${updatedAt} · ` : ''}{view.title}
-          </Text>
-          <Text type="secondary" style={{ display: 'block', marginTop: 2 }}>
-            Chỉ công bố phương án sau khi kiểm tra tải, thứ tự lấy–giao và khả năng xếp/dỡ.
-          </Text>
-          <Text type="secondary" style={{ display: 'block', marginTop: 2 }}>
-            Bạn có thể tải lại trang; tiến độ và kết quả đều được đọc lại từ server.
-          </Text>
-        </div>
-      </Space>
-    </Card>
+      <ol className="demo-live-steps demo-live-steps--5" aria-label="Các bước tiến trình tối ưu">
+        {STEP_ITEMS.map((step, idx) => {
+          const stateClass =
+            idx < view.currentStep
+              ? 'is-done'
+              : idx === view.currentStep
+                ? 'is-active'
+                : 'is-pending';
+          return (
+            <li
+              key={step.title}
+              className={`demo-live-steps__item ${stateClass}`}
+              aria-current={idx === view.currentStep ? 'step' : undefined}
+            >
+              <span className="demo-live-steps__badge" aria-hidden="true">
+                {idx < view.currentStep ? <CheckOutlined /> : idx + 1}
+              </span>
+              <span className="demo-live-steps__label">{step.title}</span>
+            </li>
+          );
+        })}
+      </ol>
+
+      <div
+        style={{
+          borderRadius: 8,
+          border: '1px solid #dbeafe',
+          background: '#ffffff',
+          padding: '10px 12px',
+          fontSize: 12,
+        }}
+      >
+        <Text style={{ display: 'block', fontSize: 12.5 }}>
+          {updatedAt ? `${updatedAt} · ` : ''}{view.title}
+        </Text>
+        <Text type="secondary" style={{ display: 'block', marginTop: 2, fontSize: 12 }}>
+          Chỉ công bố phương án sau khi kiểm tra tải, thứ tự lấy–giao và khả năng xếp/dỡ 3D.
+        </Text>
+        <Text type="secondary" style={{ display: 'block', marginTop: 2, fontSize: 12 }}>
+          Bạn có thể tải lại trang; tiến độ và kết quả đều được đọc lại từ server.
+        </Text>
+      </div>
+    </div>
   );
 }

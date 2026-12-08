@@ -9,6 +9,9 @@ from app.demo import (
     list_demo_cases,
     get_demo_case_payload,
     run_demo_case,
+    start_demo_case_job,
+    get_demo_case_job,
+    cancel_demo_case_job,
     DemoRunRequest,
 )
 
@@ -261,3 +264,36 @@ def test_bulky_danang_case_has_nearby_delivery_points():
         delivery_node = vehicles + 2 * index + 1
         assert payload["distance_matrix_meters"][0][delivery_node] <= 12300
         assert payload["distance_matrix_meters"][delivery_node][0] <= 12300
+
+
+def test_async_demo_case_job_reports_progress_and_completes():
+    import time
+    from uuid import uuid4
+
+    job = start_demo_case_job(
+        DemoRunRequest(case_id="demo_3d_danang_complex", time_budget_seconds=4.0, max_time_seconds=8)
+    )
+    assert job.status in ("RUNNING", "SUCCEEDED")
+    assert job.progress.order_count == 8
+    assert job.progress.vehicle_count == 1
+    assert 0 <= job.progress.progress_percent <= 100
+    assert 0 <= job.progress.step_index <= 3
+
+    deadline = time.monotonic() + 20.0
+    latest = job
+    while latest.status == "RUNNING" and time.monotonic() < deadline:
+        time.sleep(0.15)
+        latest = get_demo_case_job(job.id)
+    assert latest.status == "SUCCEEDED"
+    assert latest.result is not None
+    assert latest.result.candidates
+    assert latest.result.candidates[0].result.status == "SUCCESS"
+    assert latest.progress.step_index == 3
+
+    with pytest.raises(HTTPException) as missing:
+        get_demo_case_job(uuid4())
+    assert missing.value.status_code == 404
+
+    with pytest.raises(HTTPException) as missing_cancel:
+        cancel_demo_case_job(uuid4())
+    assert missing_cancel.value.status_code == 404

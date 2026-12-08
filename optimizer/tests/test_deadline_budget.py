@@ -83,12 +83,16 @@ def test_multi_start_returns_timeout_batch_instead_of_raising_when_budget_expire
                 diagnostics=["Expired before auditing"],
             )
 
-    def fail_if_fallback_called(*_args, **_kwargs):
-        raise AssertionError("OR-Tools fallback should not run after budget is exhausted")
+    def fail_if_ortools_routing_called(*_args, **_kwargs):
+        raise AssertionError("OR-Tools Routing fallback must not run")
 
     monkeypatch.setattr(multi_start_module, "PackingAwareHybridALNSOptimizer", FakeTimedOutHybrid)
     monkeypatch.setattr(multi_start_module, "_REAL_HYBRID_OPTIMIZER", FakeTimedOutHybrid)
-    monkeypatch.setattr(multi_start_module, "_run_search_worker", fail_if_fallback_called)
+    monkeypatch.setattr(
+        multi_start_module.FleetRoutingSolver,
+        "solve_with_objective",
+        fail_if_ortools_routing_called,
+    )
 
     optimizer = MultiStartFleetOptimizer(request)
     # Force job_deadline to appear nearly exhausted.
@@ -125,11 +129,14 @@ def test_multi_start_uses_direct_safety_net_when_hybrid_times_out_with_ceiling_h
             diagnostics=["Simulated Hybrid timeout"],
         )
 
+    def fail_if_ortools_routing_called(*_args, **_kwargs):
+        raise AssertionError("OR-Tools Routing fallback must not run before Direct safety net")
+
     monkeypatch.setattr(PackingAwareHybridALNSOptimizer, "solve", timed_out_solve)
     monkeypatch.setattr(
-        multi_start_module,
-        "_run_search_worker",
-        lambda *_a, **_k: ("fallback", 0, None, None, "TIMEOUT"),
+        multi_start_module.FleetRoutingSolver,
+        "solve_with_objective",
+        fail_if_ortools_routing_called,
     )
 
     batch = MultiStartFleetOptimizer(request).solve(max_candidates=3)

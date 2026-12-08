@@ -23,6 +23,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { driversApi, locationsApi } from '../api/client';
+import { DRIVER_LICENSE_SELECT_OPTIONS } from '../utils/driverLicense';
 import { Driver, Branch, Location } from '../types';
 
 interface EditDriverModalProps {
@@ -382,13 +383,11 @@ export const EditDriverModal: React.FC<EditDriverModalProps> = ({
               label="Hạng Bằng Lái"
               rules={[{ required: true, message: 'Chọn hạng bằng' }]}
             >
-              <Select placeholder="Chọn hạng bằng" style={{ width: '100%' }}>
-                <Select.Option value="B2">Hạng B2 (Xe dưới 3.5T)</Select.Option>
-                <Select.Option value="C">Hạng C (Xe tải từ 3.5T trở lên)</Select.Option>
-                <Select.Option value="D">Hạng D (Xe khách 10-30 chỗ)</Select.Option>
-                <Select.Option value="E">Hạng E (Xe khách trên 30 chỗ)</Select.Option>
-                <Select.Option value="FC">Hạng FC (Đầu kéo, Container)</Select.Option>
-              </Select>
+              <Select
+                placeholder="Chọn hạng bằng"
+                style={{ width: '100%' }}
+                options={DRIVER_LICENSE_SELECT_OPTIONS}
+              />
             </Form.Item>
           </Col>
           <Col span={8}>
