@@ -7,7 +7,8 @@ import { ShopFixtureError, fixtureErrorText } from "../fixture-repository";
 import type { ShopFixtureReceipt, ShopFixtureSession } from "../fixture-repository";
 import { summarizePackages } from "../read-model";
 import { useShopFixture } from "../shop-session";
-import { ShopButton, ShopCard, styles } from "../shop-ui";
+import { ShopButton, ShopCard, ShopHeader, ShopReference, ShopRoute, styles } from "../shop-ui";
+import { StitchIcon } from "../../../shared/components/StitchIcon";
 import { blankLine, normalizeManifest, sampleLines, serviceMinutes, setDraftLine, validAddress } from "./draft";
 import type { ShopDraft } from "./draft";
 import { pairStillValid, recommendForDraft, selectHubPair, validateDraft } from "./hub-fixture";
@@ -78,7 +79,7 @@ function Wizard({ session }: { session: ShopFixtureSession }) {
     } else if (position > 0) {
       setStep(steps[position - 1]);
     } else if (draft.sender.address || draft.buyer.address || draft.lines.length) {
-      Alert.alert("Thoát bản nháp?", "Bạn có thể tiếp tục chỉnh sửa hoặc bỏ bản nháp mẫu.",
+      Alert.alert("Thoát bản nháp?", "Bạn có thể tiếp tục chỉnh sửa hoặc bỏ bản nháp.",
         [{ text: "Tiếp tục", style: "cancel" }, {
           text: "Bỏ bản nháp", style: "destructive", onPress: () => { beginAgain(); router.navigate("/shop"); },
         }]);
@@ -182,18 +183,23 @@ function Wizard({ session }: { session: ShopFixtureSession }) {
   const confirmed = submission.state === "CONFIRMED" ? submission.receipt : undefined;
 
   return <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <ShopHeader title={confirmed ? "Đã gửi yêu cầu vận chuyển" : step === "REVIEW" ? "Xem lại yêu cầu" : "Tạo yêu cầu vận chuyển"}
+      onBack={locked ? undefined : back} />
     <ScrollView key={confirmed ? "receipt" : step} style={styles.screen}
       contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      <View style={styles.header}>
-        {!repository.live && <Text style={styles.badge}>FIXTURE QA</Text>}
-        <Text accessibilityRole="header" style={styles.title}>{confirmed ? "Đã gửi yêu cầu vận chuyển" : "Tạo yêu cầu vận chuyển"}</Text>
-      </View>
+      {!repository.live && <Text style={styles.badge}>FIXTURE QA</Text>}
       {confirmed ? <Receipt receipt={confirmed} live={repository.live} onRestart={beginAgain}
         onOpenOrder={orderId => router.push({ pathname: "/shop/orders/[orderId]", params: { orderId } })} /> : <>
         <Text style={styles.meta}>Bước {position + 1}/4 · {names[step]}</Text>
         <View style={local.stepper}>
-          {steps.map((value, index) => <Text key={value} style={[local.stepLabel, index <= position && local.stepActive]}
-            accessibilityState={{ selected: value === step }}>{index + 1}. {names[value]}</Text>)}
+          {steps.map((value, index) => <View key={value} style={local.stepItem}>
+            <View style={[local.stepDot, index <= position && local.stepOn]}>
+              {index < position ? <StitchIcon name="check" size={14} color={colors.surface} /> :
+                <Text style={[styles.meta, index === position && local.stepOnText]}>{index + 1}</Text>}
+            </View>
+            <Text style={[local.stepLabel, index === position && local.stepActive]}
+              accessibilityState={{ selected: value === step }}>{names[value]}</Text>
+          </View>)}
         </View>
         {notice && <ScreenMessage message={notice} />}
         {failed && <ScreenMessage message={fixtureErrorText[failed]} />}
@@ -219,7 +225,6 @@ function Wizard({ session }: { session: ShopFixtureSession }) {
     </ScrollView>
     <View style={[local.footer, { backgroundColor: colors.surface }]}>
       {confirmed ? <ShopButton label="Về trang chủ" onPress={() => router.navigate("/shop")} primary /> : <>
-        <ShopButton label="Quay lại" onPress={back} disabled={locked} />
         {step !== "REVIEW" ? <ShopButton label="Tiếp tục" onPress={next} disabled={step === "HUBS" && (!hubValid || catalogLoading)} primary />
           : failed === "HUB_PAIR_STALE" ? <ShopButton label="Chọn lại cặp Hub" onPress={() => edit("HUBS")} primary />
           : <ShopButton label={submission.state === "SUBMITTING" ? "Đang gửi…" : submission.state === "SENT_UNCERTAIN"
@@ -237,11 +242,14 @@ function Receipt({ receipt, live, onRestart, onOpenOrder }: {
   const { order } = receipt;
   const totals = summarizePackages(order.packages);
   return <>
+    <View style={local.receiptHero}>
+      <View style={local.receiptMark}><StitchIcon name="check" size={29} color={driverTheme.colors.success} /></View>
+      <ShopReference code={order.number ?? order.id} />
+      <Text style={styles.badge}>{order.live?.label ?? "Chờ duyệt"}</Text>
+    </View>
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>{order.number ?? order.id}</Text>
-      <Text style={styles.badge}>Chờ duyệt</Text>
-      <Text style={styles.body}>{order.source.name} → {order.destination.name}</Text>
-      <Text style={styles.body}>{totals.quantity} kiện</Text>
+      <ShopRoute source={order.source.name} destination={order.destination.name} />
+      <Text style={styles.body}>{totals.quantity} kiện · {totals.weightKg} kg</Text>
       <Text style={styles.meta}>{live ? "Yêu cầu đã được gửi để điều phối duyệt." : "Yêu cầu mẫu đã được lưu. Kho nguồn chưa tiếp nhận và đơn chưa được phân chuyến."}</Text>
     </ShopCard>
     <ShopButton label="Xem chi tiết đơn" onPress={() => onOpenOrder(order.id)} primary />
@@ -250,11 +258,18 @@ function Receipt({ receipt, live, onRestart, onOpenOrder }: {
 }
 
 const local = StyleSheet.create({
-  stepper: { flexDirection: "row", flexWrap: "wrap", gap: driverTheme.spacing.xs },
-  stepLabel: { ...driverTheme.type.label, flexGrow: 1, color: driverTheme.colors.textMuted,
-    padding: driverTheme.spacing.xs, borderBottomWidth: 2, borderColor: driverTheme.colors.border },
-  stepActive: { color: driverTheme.colors.primary, borderColor: driverTheme.colors.focus, fontWeight: "700" },
-  footer: { flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: driverTheme.spacing.sm,
+  stepper: { flexDirection: "row", backgroundColor: "#F2F3FF", borderRadius: driverTheme.radius.control, padding: 8, gap: 4 },
+  stepItem: { flex: 1, minWidth: 0, alignItems: "center", gap: 4 },
+  stepDot: { minWidth: 24, minHeight: 24, paddingHorizontal: 4, alignItems: "center", justifyContent: "center",
+    borderRadius: 24, backgroundColor: "#DAE2FD" },
+  stepOn: { backgroundColor: driverTheme.colors.primary },
+  stepOnText: { color: driverTheme.colors.surface },
+  stepLabel: { ...driverTheme.type.label, textAlign: "center", color: driverTheme.colors.textMuted },
+  stepActive: { color: driverTheme.colors.primary, fontWeight: "700" },
+  receiptHero: { alignItems: "center", paddingVertical: 12, gap: 8 },
+  receiptMark: { width: 56, height: 56, borderRadius: 28, alignItems: "center", justifyContent: "center",
+    backgroundColor: driverTheme.colors.successSurface },
+  footer: { gap: driverTheme.spacing.sm,
     paddingHorizontal: driverTheme.spacing.md, paddingVertical: driverTheme.spacing.sm,
     borderTopWidth: 1, borderColor: driverTheme.colors.border },
 });

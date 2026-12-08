@@ -61,7 +61,7 @@ export function addressIssues(input: AddressInput) {
       : "Nhập địa chỉ từ 5 đến 160 ký tự.",
     contact: input.contact.trim().length >= 2 && input.contact.trim().length <= 80 ? ""
       : "Nhập tên liên hệ từ 2 đến 80 ký tự.",
-    phone: /^\+?[0-9]{9,15}$/.test(input.phone.trim()) ? "" : "Nhập số điện thoại mẫu từ 9 đến 15 chữ số.",
+    phone: /^\+?[0-9]{9,15}$/.test(input.phone.trim()) ? "" : "Nhập số điện thoại từ 9 đến 15 chữ số.",
   };
 }
 

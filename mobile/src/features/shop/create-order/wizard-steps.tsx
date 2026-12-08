@@ -1,7 +1,7 @@
 import { StyleSheet, Text, TextInput, View } from "react-native";
 import { driverTheme } from "../../../shared/theme/driver-theme";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
-import { ShopButton, ShopCard, styles } from "../shop-ui";
+import { ShopButton, ShopCard, ShopHeading, ShopRoute, styles } from "../shop-ui";
 import { addressIssues, limits, manifestTotals, normalizeLine, serviceMinutes } from "./draft";
 import type { AddressInput, DraftLineInput, NormalizedLine, ShopDraft } from "./draft";
 import { addressSamples, availablePairs, hubName, recommendForDraft } from "./hub-fixture";
@@ -42,7 +42,7 @@ export function AddressStep({ draft, showErrors, live, onChange, onServiceChange
       const title = side === "sender" ? "Địa chỉ gửi" : "Địa chỉ người mua";
       const sample = addressSamples[side].find(item => item.sampleId === value.sampleId && item.address === value.address.trim());
       return <ShopCard key={side}>
-        <Text accessibilityRole="header" style={styles.heading}>{title}</Text>
+        <ShopHeading icon="pin" title={title} />
         {!live && addressSamples[side].map(item => <ShopButton key={item.sampleId}
           label={"Dùng mẫu " + item.address}
           onPress={() => onChange(side, { sampleId: item.sampleId, address: item.address, contact: item.contact, phone: item.phone })} />)}
@@ -95,7 +95,7 @@ export function HubStep({ draft, result, usable, catalog, loading, onSelect, onE
       const title = hubName(pair.sourceId, catalog) + " → " + hubName(pair.destinationId, catalog);
       return <ShopCard key={pair.sourceId + ":" + pair.destinationId}>
         <Text style={styles.badge}>{result.status !== "RANKED" ? "Cặp hợp lệ · Chưa xếp hạng" : index === 0 ? "Đề xuất" : "Phương án thay thế"}</Text>
-        <Text style={styles.heading}>{title}</Text>
+        <ShopRoute source={hubName(pair.sourceId, catalog)} destination={hubName(pair.destinationId, catalog)} />
         {"accessMeters" in pair && typeof pair.accessMeters === "number" &&
           <Text style={styles.meta}>Khoảng cách địa lý tiếp cận ước tính · {nf.format(pair.accessMeters / 1000)} km</Text>}
         <ShopButton label={chosen ? "Đã chọn" : "Chọn " + title} onPress={() => onSelect(pair)} primary={chosen} disabled={chosen} />
@@ -125,7 +125,7 @@ export function PackageStep({ lines, manifest, showErrors, live, onChange, onRem
     {lines.map((line, index) => {
       const issues = normalizeLine(line).issues;
       return <ShopCard key={line.id}>
-        <Text accessibilityRole="header" style={styles.heading}>Dòng {index + 1}</Text>
+        <ShopHeading icon="parcel" title={"Dòng " + (index + 1)} />
         {fields.slice(0, 2).map(field => <Field key={field.key} label={field.label + ", dòng " + (index + 1)}
           value={line[field.key]} onChange={value => onChange({ ...line, [field.key]: value })}
           error={showErrors ? issues[field.key] : undefined} maxLength={field.length} keyboardType={field.keyboard} />)}
@@ -152,7 +152,7 @@ export function ReviewStep({ draft, manifest, catalog, onEdit, locked }: {
 }) {
   return <>
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>Địa chỉ đề xuất kho</Text>
+      <ShopHeading icon="pin" title="Địa chỉ đề xuất kho" />
       <Text style={styles.body}>Gửi · {draft.sender.address}</Text>
       <Text style={styles.meta}>{draft.sender.contact} · {draft.sender.phone}</Text>
       <Text style={styles.body}>Người mua · {draft.buyer.address}</Text>
@@ -160,12 +160,13 @@ export function ReviewStep({ draft, manifest, catalog, onEdit, locked }: {
       {!locked && <ShopButton label="Sửa địa chỉ" onPress={() => onEdit("ADDRESS")} />}
     </ShopCard>
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>Cặp Hub trực tiếp</Text>
-      {draft.selection && <Text style={styles.body}>{hubName(draft.selection.pair.sourceId, catalog)} → {hubName(draft.selection.pair.destinationId, catalog)}</Text>}
+      <ShopHeading icon="hub" title="Cặp Hub trực tiếp" />
+      {draft.selection && <ShopRoute source={hubName(draft.selection.pair.sourceId, catalog)}
+        destination={hubName(draft.selection.pair.destinationId, catalog)} />}
       {!locked && <ShopButton label="Sửa cặp Hub" onPress={() => onEdit("HUBS")} />}
     </ShopCard>
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>Khai báo kiện hàng</Text>
+      <ShopHeading icon="parcel" title="Khai báo kiện hàng" />
       {manifest?.map(line => <View key={line.id}>
         <Text style={styles.body}>{line.name} · {line.quantity} kiện</Text>
         <Text style={styles.meta}>{line.dimensionsMm.map(n => nf.format(n / 10)).join(" × ")} cm · {nf.format(line.weightG / 1000)} kg/kiện</Text>

@@ -163,7 +163,8 @@ test("S2 edit address and packages from review, back preserves draft, receipt up
   fireEvent.press(screen.getByRole("button", { name: "Xóa dòng 4" }));
   fireEvent.press(screen.getByRole("button", { name: "Tiếp tục" }));
   expect(await screen.findByText("4 kiện · 66,5 kg · 0,275 m³")).toBeTruthy();
-  expect(screen.getByText("Hub Cầu Giấy → Hub Sóng Thần")).toBeTruthy();
+  expect(screen.getByText("Hub Cầu Giấy")).toBeTruthy();
+  expect(screen.getByText("Hub Sóng Thần")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Quay lại" }));
   expect(screen.getByDisplayValue("2")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Tiếp tục" }));

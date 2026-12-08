@@ -5,12 +5,13 @@ import { FullScreenLoader } from "../../shared/components/FullScreenLoader";
 import { ScreenMessage } from "../../shared/components/ScreenMessage";
 import { driverTheme } from "../../shared/theme/driver-theme";
 import { compactReference } from "../../shared/format-reference";
+import { StitchIcon } from "../../shared/components/StitchIcon";
 import { ShopFixtureError, fixtureErrorText } from "./fixture-repository";
 import type { ShopFixtureSession } from "./fixture-repository";
 import { orderLifecycle, orderLabels, summarizePackages } from "./read-model";
 import type { OrderStage, ShopHomeReadModel } from "./read-model";
 import { useShopFixture } from "./shop-session";
-import { ShopButton, ShopCard, ShopPage, ShopReference, styles } from "./shop-ui";
+import { ShopButton, ShopCard, ShopHeading, ShopPage, ShopReference, ShopRoute, styles } from "./shop-ui";
 import { orderNumber as vnNumber, orderTimingLabel } from "./order-management/order-format";
 
 const metrics: OrderStage[] = ["REVIEW", "RECEIPT", "RECEIVED", "PLANNING", "IN_TRANSIT",
@@ -87,14 +88,19 @@ export function ShopHomeScreen() {
 
   if (!session) return null;
   const loaded = result?.session === session && result.attempt === attempt ? result : undefined;
-  return <ShopPage title="Trang chủ">
+  return <ShopPage title="Trang chủ" onAccount={() => router.navigate("/shop/account")}
+    onRefresh={() => setAttempt(value => value + 1)} refreshing={!loaded}>
     <ShopCard>
+      <ShopHeading icon="hub" title={session.member.shop.name} />
       <Text style={styles.badge} accessibilityLabel={session.member.shop.code ?? session.member.shop.id}>
         Mã Shop · {compactReference(session.member.shop.code ?? session.member.shop.id)}
       </Text>
-      <Text style={styles.heading}>{session.member.shop.name}</Text>
     </ShopCard>
     <View style={styles.hero}>
+      <View style={styles.headingRow}>
+        <StitchIcon name="truck" size={25} color="#93CCFF" />
+        <Text style={[styles.eyebrow, { color: "#CCECFF" }]}>VẬN CHUYỂN LIÊN KHO</Text>
+      </View>
       <Text accessibilityRole="header" style={styles.heroTitle}>Gửi hàng liên kho</Text>
       <Text style={styles.heroText}>Ký gửi tại kho nguồn và nhận tại kho đích.</Text>
       <ShopButton label="Bắt đầu tạo yêu cầu" onPress={() => router.navigate("/shop/create")} />
@@ -104,19 +110,21 @@ export function ShopHomeScreen() {
       : "message" in loaded ? <ShopCard><ScreenMessage message={loaded.message} />
         <ShopButton label="Thử tải lại" onPress={() => setAttempt(value => value + 1)} /></ShopCard>
       : <HomeOrders data={loaded.data} onOpenOrders={() => router.navigate("/shop/orders")}
+        live={repository.live}
         onOpenDetail={orderId => router.push({ pathname: "/shop/orders/[orderId]", params: { orderId } })} />}
   </ShopPage>;
 }
 
-function HomeOrders({ data, onOpenOrders, onOpenDetail }: {
-  data: ShopHomeReadModel; onOpenOrders: () => void; onOpenDetail: (orderId: string) => void;
+function HomeOrders({ data, onOpenOrders, onOpenDetail, live }: {
+  data: ShopHomeReadModel; onOpenOrders: () => void; onOpenDetail: (orderId: string) => void; live?: boolean;
 }) {
+  const displayedMetrics = live ? (["REVIEW", "RECEIPT", "IN_TRANSIT", "COMPLETED", "EXCEPTION"] as const) : metrics;
   return <>
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>Theo dõi vận hành</Text>
+      <ShopHeading icon="orders" title="Theo dõi vận hành" />
       <Text style={styles.meta}>Tổng số đơn · {data.total}</Text>
       {data.total > 0 && <View style={styles.metricGrid}>
-        {metrics.map(key => <View key={key} style={[styles.metric, key === "IN_TRANSIT" && styles.metricHighlight]}
+        {displayedMetrics.map(key => <View key={key} style={[styles.metric, key === "IN_TRANSIT" && styles.metricHighlight]}
           accessible accessibilityLabel={orderLabels[key] + ": " + data.metrics[key] + " đơn"}>
           <Text style={styles.meta}>{orderLabels[key]}</Text>
           <Text style={styles.metricValue}>{data.metrics[key]}</Text>
@@ -130,17 +138,19 @@ function HomeOrders({ data, onOpenOrders, onOpenDetail }: {
       {data.recent.map(order => {
         const totals = summarizePackages(order.packages);
         const timing = orderTimingLabel(order.timing);
-        return <ShopCard key={order.id} testID={"shop-order-" + order.id}>
-          <ShopReference code={order.number ?? order.id} />
-          <Text style={styles.badge}>{order.live?.label ?? orderLabels[orderLifecycle(order)]}</Text>
-          <View style={styles.timeline}>
-            <Text style={styles.body}>Kho nguồn · {order.source.name}</Text>
-            <Text style={styles.body}>Kho đích · {order.destination.name}</Text>
+        return <ShopCard key={order.id} testID={"shop-order-" + order.id}
+          label={"Chi tiết " + (order.number ?? order.id)} onPress={live ? () => onOpenDetail(order.id) : undefined}>
+          <View style={styles.headingRow}>
+            <View style={styles.iconTile}><StitchIcon name="parcel" /></View>
+            <View style={styles.headerText}><ShopReference code={order.number ?? order.id} /></View>
+            {live && <StitchIcon name="chevron" size={15} />}
           </View>
+          <Text style={styles.badge}>{order.live?.label ?? orderLabels[orderLifecycle(order)]}</Text>
+          <ShopRoute source={order.source.name} destination={order.destination.name} />
           <Text style={styles.meta}>{totals.quantity} kiện · {vnNumber.format(totals.weightKg)} kg · {vnNumber.format(totals.volumeM3)} m³</Text>
           {timing && <Text style={styles.meta}>{timing}</Text>}
           {order.exception && <Text style={styles.meta}>Có ngoại lệ</Text>}
-          <ShopButton label={"Chi tiết " + (order.number ?? order.id)} displayLabel="Xem chi tiết đơn" onPress={() => onOpenDetail(order.id)} />
+          {!live && <ShopButton label={"Chi tiết " + (order.number ?? order.id)} displayLabel="Xem chi tiết đơn" onPress={() => onOpenDetail(order.id)} />}
         </ShopCard>;
       })}
       {data.total > 0 && <ShopButton label="Xem tất cả đơn hàng" onPress={onOpenOrders} />}
@@ -149,21 +159,20 @@ function HomeOrders({ data, onOpenOrders, onOpenDetail }: {
 }
 
 export function ShopAccountScreen() {
-  const { state, logout } = useShopFixture();
+  const { state, logout, repository } = useShopFixture();
   if (state.phase !== "ACTIVE") return null;
   const { member } = state.session;
   return <ShopPage title="Tài khoản">
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>{member.fullName}</Text>
-      <Text style={styles.body}>{member.username}</Text>
+      <ShopHeading icon="account" title={member.fullName} detail={member.username} />
       {member.email ? <Text style={styles.meta}>{member.email}</Text> : null}
     </ShopCard>
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>{member.shop.name}</Text>
-      <Text style={styles.body}>Mã Shop · {member.shop.code ?? member.shop.id}</Text>
+      <ShopHeading icon="hub" title={member.shop.name} />
+      {member.shop.code && <Text style={styles.badge}>Mã Shop · {compactReference(member.shop.code)}</Text>}
       <Text style={styles.body}>{member.membershipLabel}</Text>
       {member.shop.contact ? <Text style={styles.meta}>Liên hệ Shop · {member.shop.contact}</Text> : null}
-      {!member.shop.code && <Text style={styles.meta}>Phạm vi · Chỉ dữ liệu mẫu của {member.shop.id}</Text>}
+      {!member.shop.code && !repository.live && <Text style={styles.meta}>Phạm vi · Chỉ dữ liệu mẫu của {member.shop.id}</Text>}
     </ShopCard>
     <ShopButton label="Đăng xuất" onPress={logout} />
   </ShopPage>;

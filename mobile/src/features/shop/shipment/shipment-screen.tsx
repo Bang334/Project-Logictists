@@ -6,12 +6,13 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { driverTheme } from "../../../shared/theme/driver-theme";
 import { compactReference } from "../../../shared/format-reference";
+import { StitchIcon } from "../../../shared/components/StitchIcon";
 import type { ShopFixtureSession } from "../fixture-repository";
 import { formatOrderTime, orderNumber } from "../order-management/order-format";
 import { validOrderId } from "../order-management/order-projections";
 import { useOrderRead } from "../order-management/use-order-read";
 import { useShopFixture } from "../shop-session";
-import { ShopButton, ShopCard, ShopPage, ShopReference, styles } from "../shop-ui";
+import { ShopButton, ShopCard, ShopHeading, ShopPage, ShopReference, ShopRoute, styles } from "../shop-ui";
 import { isShipmentView, shipmentViews } from "./shipment-model";
 import type { Shipment, ShipmentView } from "./shipment-model";
 
@@ -68,8 +69,8 @@ export function ShopShipmentScreen() {
   }, [router, fallback]));
 
   return <SafeAreaView edges={["bottom"]} style={styles.screen}>
-    <ShopPage title={validView ? shipmentViews[validView] : "Tiến độ đơn hàng"}>
-      <ShopButton label="Quay lại" onPress={() => router.canGoBack() ? router.back() : fallback()} />
+    <ShopPage title={validView ? shipmentViews[validView] : "Tiến độ đơn hàng"}
+      onBack={() => router.canGoBack() ? router.back() : fallback()}>
       {loading && <ActivityIndicator accessibilityLabel="Đang tải tiến độ" color={colors.primary} />}
       {!loading && outcome && "message" in outcome && <>
         <ScreenMessage message={outcome.message} />
@@ -84,7 +85,7 @@ function ShipmentContent({ shipment, view }: { shipment: Shipment; view: Shipmen
   return <>
     <ShopCard>
       <ShopReference code={shipment.number ?? shipment.id} />
-      <Text style={styles.body}>{shipment.source.name} → {shipment.destination.name}</Text>
+      <ShopRoute source={shipment.source.name} destination={shipment.destination.name} />
       <Text style={styles.meta}>{shipment.totals.quantity} kiện · {orderNumber.format(shipment.totals.weightKg)} kg · {orderNumber.format(shipment.totals.volumeM3)} m³</Text>
     </ShopCard>
     {view === "tracking" || view === "eta" ? <Tracking shipment={shipment} etaOnly={view === "eta"} /> :
@@ -120,22 +121,24 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
 
   return <>
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>Chuyến của đơn</Text>
+      <ShopHeading icon="truck" title="Chuyến của đơn" />
       <View style={local.choices}>{shipment.trips.map(item => <Choice key={item.tripId} label={item.number ?? item.tripId}
         selected={trip.tripId === item.tripId} onPress={() => setTripId(item.tripId)} />)}</View>
       <Text style={styles.badge}>{trip.status ? tripLabels[trip.status] : "Chưa có trạng thái chuyến"}</Text>
       {trip.status === "COMPLETED" && !shipment.completed &&
         <Text style={styles.meta}>Chuyến đã kết thúc. Đơn còn chờ xác nhận hoàn thành.</Text>}
-      {!etaOnly && (shipment.live ? trip.stops?.map(stop => <View key={stop.id} style={styles.timeline}>
-        <Text style={styles.body}>{stop.sequence}. {stop.location ?? stopTypeLabel(stop.type)}</Text>
+      {!etaOnly && (shipment.live ? trip.stops?.map((stop, index, stops) => <TrackingMilestone key={stop.id}
+        number={stop.sequence} done={stop.status === "COMPLETED"} last={index === stops.length - 1}>
+        <Text style={styles.heading}>{stop.location ?? stopTypeLabel(stop.type)}</Text>
         <Text style={styles.meta}>{stopStatusLabel(stop.status)}</Text>
         {(stop.actualArrival || stop.plannedArrival) && <Text style={styles.meta}>
           {stop.actualArrival ? "Đã đến" : "Dự kiến theo lịch"} · {formatOrderTime(stop.actualArrival ?? stop.plannedArrival)}
         </Text>}
         {stop.actualDeparture && <Text style={styles.meta}>Đã rời kho · {formatOrderTime(stop.actualDeparture)}</Text>}
-      </View>) : <RouteDiagram shipment={shipment} routeState={trip.routeState} />)}
+      </TrackingMilestone>) : <RouteDiagram shipment={shipment} routeState={trip.routeState} />)}
     </ShopCard>
-    {shipment.live ? <ShopCard><Text style={styles.body}>Chưa có ETA động và vị trí GPS cho chuyến này.</Text></ShopCard>
+    {shipment.live ? <ShopCard><ShopHeading icon="clock" title="ETA và vị trí GPS"
+      detail="Chưa có ETA động và vị trí GPS cho chuyến này." /></ShopCard>
       : <EtaSummary trip={trip} expanded={etaOnly} />}
     {!etaOnly && <>
       <ShopCard>
@@ -201,13 +204,28 @@ function Timeline({ shipment }: { shipment: Shipment }) {
         selected={item.packageId === packageId} onPress={() => setPackageId(item.packageId === packageId ? undefined : item.packageId)} />)}</View>
     </ShopCard>
     {events.length === 0 && <ShopCard><Text style={styles.meta}>Chưa có mốc xác nhận trong phạm vi này.</Text></ShopCard>}
-    {events.map(event => <ShopCard key={event.id}>
-      <Text style={styles.heading}>{event.label}</Text>
-      {event.tripId && <Text style={styles.meta}>Chuyến · {compactReference(shipment.trips.find(item => item.tripId === event.tripId)?.number ?? event.tripId)}</Text>}
-      {event.packageId && <Text style={styles.meta}>Kiện · {compactReference(shipment.packages.find(item => item.packageId === event.packageId)?.code ?? event.packageId)}</Text>}
-      <Text style={styles.meta}>{formatOrderTime(event.at)}</Text>
-    </ShopCard>)}
+    {events.length > 0 && <ShopCard>
+      {events.map((event, index) => <TrackingMilestone key={event.id} number={index + 1} done last={index === events.length - 1}>
+        <Text style={styles.heading}>{event.label}</Text>
+        {event.tripId && <Text style={styles.meta}>Chuyến · {compactReference(shipment.trips.find(item => item.tripId === event.tripId)?.number ?? event.tripId)}</Text>}
+        {event.packageId && <Text style={styles.meta}>Kiện · {compactReference(shipment.packages.find(item => item.packageId === event.packageId)?.code ?? event.packageId)}</Text>}
+        <Text style={styles.meta}>{formatOrderTime(event.at)}</Text>
+      </TrackingMilestone>)}
+    </ShopCard>}
   </>;
+}
+
+function TrackingMilestone({ number, done, last, children }: React.PropsWithChildren<{ number: number; done: boolean; last: boolean }>) {
+  return <View style={local.milestone}>
+    <View style={local.markerColumn}>
+      <View style={[local.marker, done && local.markerDone]}>
+        {done ? <StitchIcon name="check" size={14} color={colors.success} /> :
+          <Text style={styles.eyebrow}>{number}</Text>}
+      </View>
+      {!last && <View style={local.milestoneLine} />}
+    </View>
+    <View style={local.milestoneBody}>{children}</View>
+  </View>;
 }
 
 function Receipt({ shipment }: { shipment: Shipment }) {
@@ -293,6 +311,12 @@ function Exceptions({ shipment }: { shipment: Shipment }) {
 }
 
 const local = StyleSheet.create({
+  milestone: { flexDirection: "row", gap: spacing.sm, minHeight: 37 },
+  markerColumn: { width: 30, alignItems: "center" },
+  marker: { width: 28, minHeight: 28, alignItems: "center", justifyContent: "center", borderRadius: 16, backgroundColor: "#DAE2FD" },
+  markerDone: { backgroundColor: colors.successSurface },
+  milestoneLine: { flex: 1, width: 2, backgroundColor: "#DAE2FD" },
+  milestoneBody: { flex: 1, minWidth: 0, paddingBottom: spacing.md, gap: spacing.xs },
   choices: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
   choice: { minHeight: touchTarget, minWidth: touchTarget, justifyContent: "center",
     borderWidth: 1, borderColor: colors.border, borderRadius: radius.control, padding: spacing.sm },

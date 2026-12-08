@@ -6,11 +6,12 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { driverTheme } from "../../../shared/theme/driver-theme";
 import { compactReference } from "../../../shared/format-reference";
+import { StitchIcon } from "../../../shared/components/StitchIcon";
 import { ShopFixtureError } from "../fixture-repository";
 import type { ShopFixtureSession } from "../fixture-repository";
 import { orderLabels } from "../read-model";
 import { useShopFixture } from "../shop-session";
-import { ShopButton, ShopCard, ShopPage, ShopReference, styles } from "../shop-ui";
+import { ShopButton, ShopCard, ShopHeading, ShopPage, ShopReference, ShopRoute, styles } from "../shop-ui";
 import { orderFilters } from "./order-projections";
 import type { OrderFilter, ShopOrderDetail, ShopOrderList } from "./order-projections";
 import { formatOrderTime, orderNumber, orderTimingLabel } from "./order-format";
@@ -21,17 +22,16 @@ import type { ShipmentView } from "../shipment/shipment-model";
 const { colors, radius, spacing, touchTarget } = driverTheme;
 
 function Status({ order }: { order: ShopOrderList["items"][number] }) {
+  const tone = order.lifecycle === "COMPLETED" ? local.success : order.lifecycle === "REVIEW" || order.lifecycle === "RECEIPT"
+    ? local.waiting : undefined;
   return <View style={local.badges}>
-    <Text style={styles.badge}>{order.live?.label ?? (order.lifecycle === "COMPLETED" ? "Hoàn thành" : orderLabels[order.lifecycle])}</Text>
+    <Text style={[styles.badge, tone]}>{order.live?.label ?? (order.lifecycle === "COMPLETED" ? "Hoàn thành" : orderLabels[order.lifecycle])}</Text>
     {order.hasException && <Text style={[styles.badge, local.warning]}>Có ngoại lệ</Text>}
   </View>;
 }
 
 function HubPair({ order }: { order: ShopOrderList["items"][number] }) {
-  return <View style={styles.timeline}>
-    <Text style={styles.body}>Kho nguồn · {order.source.name}</Text>
-    <Text style={styles.body}>Kho đích · {order.destination.name}</Text>
-  </View>;
+  return <ShopRoute source={order.source.name} destination={order.destination.name} />;
 }
 
 export function ShopOrderListScreen() {
@@ -47,8 +47,13 @@ export function ShopOrderListScreen() {
 
   return <ShopPage title="Đơn hàng" testID="shop-orders-scroll" onRefresh={reload}
     refreshing={loading && Boolean(result)}>
-    <TextInput accessibilityLabel="Tìm mã đơn" placeholder="Tìm mã đơn" style={styles.input}
-      maxLength={64} value={search} onChangeText={setSearch} autoCapitalize="characters" autoCorrect={false} />
+    <View style={local.search}>
+      <StitchIcon name="search" />
+      <TextInput accessibilityLabel="Tìm mã đơn" placeholder="Tìm mã đơn" style={local.searchInput}
+        returnKeyType="search" maxLength={64} value={search} onChangeText={setSearch} autoCapitalize="characters" autoCorrect={false} />
+      {search.length > 0 && <Pressable accessibilityRole="button" accessibilityLabel="Xóa tìm kiếm"
+        onPress={() => setSearch("")} style={local.searchClear}><Text style={styles.heading}>×</Text></Pressable>}
+    </View>
     <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
       contentContainerStyle={local.filters}>
       {orderFilters.map(option => <Pressable key={option.id} accessibilityRole="button"
@@ -73,18 +78,22 @@ export function ShopOrderListScreen() {
       {result.items.map(order => {
         const created = formatOrderTime(order.createdAt), updated = formatOrderTime(order.updatedAt);
         const timing = orderTimingLabel(order.timing);
-        return <ShopCard key={order.id} testID={"order-row-" + order.id}>
-          <ShopReference code={order.number ?? order.id} />
+        const open = () => router.push({ pathname: "/shop/orders/[orderId]", params: { orderId: order.id } });
+        const label = "Chi tiết " + (order.number ?? order.id);
+        return <ShopCard key={order.id} testID={"order-row-" + order.id} label={label} onPress={repository.live ? open : undefined}>
+          <View style={styles.headingRow}>
+            <View style={styles.iconTile}><StitchIcon name="orders" /></View>
+            <View style={styles.headerText}><ShopReference code={order.number ?? order.id} /></View>
+            {repository.live && <StitchIcon name="chevron" size={16} />}
+          </View>
           <Status order={order} /><HubPair order={order} />
           <Text style={styles.body}>{order.totals.quantity} kiện · {orderNumber.format(order.totals.weightKg)} kg</Text>
           {order.received > 0 && <Text style={styles.meta}>Kho nguồn nhận {order.received}/{order.totals.quantity} kiện</Text>}
           {order.accepted > 0 && <Text style={styles.meta}>Kho đích nhận {order.accepted}/{order.totals.quantity} kiện</Text>}
-          {created && <Text style={styles.meta}>Tạo · {created}</Text>}
+          {created && !repository.live && <Text style={styles.meta}>Tạo · {created}</Text>}
           {updated && <Text style={styles.meta}>Cập nhật · {updated}</Text>}
           {timing && <Text style={styles.meta}>{timing}</Text>}
-          <ShopButton label={"Chi tiết " + (order.number ?? order.id)} displayLabel="Xem chi tiết đơn" onPress={() => router.push({
-            pathname: "/shop/orders/[orderId]", params: { orderId: order.id },
-          })} />
+          {!repository.live && <ShopButton label={label} displayLabel="Xem chi tiết đơn" onPress={open} />}
         </ShopCard>;
       })}
     </>}
@@ -120,8 +129,7 @@ export function ShopOrderDetailScreen() {
     else router.replace("/shop/orders");
   }
 
-  return <SafeAreaView edges={["bottom"]} style={styles.screen}><ShopPage title="Chi tiết đơn hàng">
-    <ShopButton label="Quay lại" onPress={back} />
+  return <SafeAreaView edges={["bottom"]} style={styles.screen}><ShopPage title="Chi tiết đơn hàng" onBack={back}>
     {loading && !order && <ActivityIndicator accessibilityLabel="Đang tải chi tiết đơn" color={colors.primary} />}
     {!loading && outcome && "message" in outcome && <>
       <ScreenMessage message={outcome.message} />
@@ -185,7 +193,7 @@ function DetailContent({ order, reload }: { order: ShopOrderDetail; reload: () =
       {confirmationError && <ShopButton label="Tải lại đơn" onPress={reload} />}
     </ShopCard>}
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>Theo dõi tiến độ</Text>
+      <ShopHeading icon="map" title="Theo dõi tiến độ" />
       {views.map(view => <ShopButton key={view} label={shipmentViews[view]} primary={view === "tracking"}
         onPress={() => router.push({ pathname: "/shop/orders/[orderId]/[view]", params: { orderId: order.id, view } })} />)}
     </ShopCard>
@@ -207,7 +215,7 @@ function DetailContent({ order, reload }: { order: ShopOrderDetail; reload: () =
       <Text style={styles.meta}>Địa chỉ khai báo chỉ phục vụ đề xuất kho. Hành trình vận chuyển bắt đầu tại kho nguồn và kết thúc tại kho đích.</Text>
     </ShopCard>
     <ShopCard>
-      <Text accessibilityRole="header" style={styles.heading}>Tiến độ tiếp nhận</Text>
+      <ShopHeading icon="hub" title="Tiến độ tiếp nhận" />
       <Text style={styles.body}>{order.approved ? "Admin đã duyệt" : "Chờ Admin duyệt"}</Text>
       <Text style={styles.body}>Kho nguồn đã nhận {order.received}/{order.totals.quantity} kiện</Text>
       {order.lifecycle === "PLANNING" && <Text style={styles.meta}>Đã nhận đủ · Chờ phân chuyến</Text>}
@@ -248,6 +256,12 @@ function DetailContent({ order, reload }: { order: ShopOrderDetail; reload: () =
 const local = StyleSheet.create({
   badges: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
   warning: { color: colors.warning, backgroundColor: colors.warningSurface },
+  waiting: { color: colors.warning, backgroundColor: colors.warningSurface },
+  success: { color: colors.success, backgroundColor: colors.successSurface },
+  search: { flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingLeft: spacing.md,
+    backgroundColor: colors.surface, borderRadius: radius.control, borderWidth: 1, borderColor: colors.border },
+  searchInput: { flex: 1, minWidth: 0, minHeight: touchTarget, color: colors.text, fontSize: 15, paddingVertical: spacing.sm },
+  searchClear: { minHeight: touchTarget, minWidth: touchTarget, alignItems: "center", justifyContent: "center" },
   warningText: { ...driverTheme.type.meta, color: colors.warning },
   filters: { gap: spacing.xs },
   filter: { minHeight: touchTarget, justifyContent: "center", borderWidth: 1, borderColor: colors.border,
