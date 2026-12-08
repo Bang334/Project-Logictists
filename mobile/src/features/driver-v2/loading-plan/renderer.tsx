@@ -8,7 +8,7 @@ const shades = [[82, 188, 230], [71, 203, 157], [251, 180, 87], [149, 156, 239]]
 const width = 480;
 const height = 330;
 
-export function paintScene(scene: Scene, camera: Camera, zoom: number, selected?: string) {
+export function paintScene(scene: Scene, camera: Camera, zoom: number, selected?: string, grid = false) {
   const [l, w, h] = scene.vehicleCm;
   const corners: Vector[] = [[0, 0, 0], [l, 0, 0], [l, w, 0], [0, w, 0],
     [0, 0, h], [l, 0, h], [l, w, h], [0, w, h]];
@@ -23,6 +23,24 @@ export function paintScene(scene: Scene, camera: Camera, zoom: number, selected?
     ({ x: width / 2 + (point.x - midX) * scale, y: height / 2 + (point.y - midY) * scale });
   const points = projected.map(screenPoint);
   const raster = createRaster(width, height, [15, 23, 42]);
+  if (grid) {
+    const draw = (from: Vector, to: Vector) =>
+      raster.line(screenPoint(projectPoint(from, camera)), screenPoint(projectPoint(to, camera)), [44, 65, 96]);
+    const divide = (length: number) => Math.min(14, Math.ceil(length / 25));
+    const plane = (first: number, second: number, vector: (a: number, b: number) => Vector) => {
+      for (let i = 0; i <= divide(first); i++) {
+        const distance = i * first / divide(first);
+        draw(vector(distance, 0), vector(distance, second));
+      }
+      for (let i = 0; i <= divide(second); i++) {
+        const distance = i * second / divide(second);
+        draw(vector(0, distance), vector(first, distance));
+      }
+    };
+    if (camera === "rear") plane(w, h, (y, z) => [l, y, z]);
+    else if (camera === "side") plane(l, h, (x, z) => [x, 0, z]);
+    else plane(l, w, (x, y) => [x, y, 0]);
+  }
   for (const [a, b] of [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]]) {
     raster.line(points[a], points[b], [112, 137, 172]);
   }
@@ -43,10 +61,11 @@ export function paintScene(scene: Scene, camera: Camera, zoom: number, selected?
   return raster.png();
 }
 
-export const LoadingPlanRenderer = memo(function LoadingPlanRenderer({ scene, camera, zoom, selected }: {
+export const LoadingPlanRenderer = memo(function LoadingPlanRenderer({ scene, camera, zoom, selected, grid = false }: {
   scene: Scene; camera: Camera; zoom: number; selected?: string;
+  grid?: boolean;
 }) {
-  const uri = useMemo(() => paintScene(scene, camera, zoom, selected), [scene, camera, zoom, selected]);
+  const uri = useMemo(() => paintScene(scene, camera, zoom, selected, grid), [scene, camera, zoom, selected, grid]);
   return <View style={styles.viewport}>
     <Image testID="loading-plan-canvas" accessibilityLabel="Hình chiếu thùng xe và các kiện hàng"
       source={{ uri }} style={styles.image} resizeMode="contain" fadeDuration={0} />

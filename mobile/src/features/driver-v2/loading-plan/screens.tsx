@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Text, View } from "react-native";
+import { FlatList, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Action, Card, Screen, styles } from "../../../driver-readonly/ui";
 import type { Camera } from "./geometry";
@@ -9,6 +9,7 @@ import { LoadingPlanRenderer } from "./renderer";
 import { useLoadingPlan } from "./use-loading-plan";
 import { compactReference } from "../../../shared/format-reference";
 import { DriverHeader } from "../product-ui";
+import { driverTheme } from "../../../shared/theme/driver-theme";
 
 const cameras: readonly { id: Camera; label: string }[] = [
   { id: "iso", label: "Phối cảnh" }, { id: "top", label: "Nhìn từ trên" },
@@ -87,8 +88,14 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
       <Text accessibilityRole="header" style={styles.title}>Kế hoạch xếp hàng</Text></>}
     {live ? <Card>
       <Text style={styles.meta}>Đã công bố · Bản {plan.revision} · Chỉ xem</Text>
-      <Text style={styles.heading}>{current.scene.boxes.length} kiện · {current.totalKg} kg</Text>
-      <Text style={styles.meta}>Thùng xe {dimensions(current.scene.vehicleCm)}</Text>
+      <View style={planStyles.metrics}>
+        <View style={planStyles.metric}><Text style={styles.meta}>KIỆN TRONG KHOANG</Text><Text style={styles.heading}>{current.scene.boxes.length}</Text></View>
+        <View style={planStyles.metric}><Text style={styles.meta}>KHỐI LƯỢNG</Text><Text style={styles.heading}>{current.totalKg} kg</Text></View>
+        <View style={planStyles.metric}><Text style={styles.meta}>THỂ TÍCH KIỆN</Text><Text style={styles.heading}>
+          {current.totalM3.toLocaleString("vi-VN", { maximumFractionDigits: 3 })} m³
+        </Text></View>
+      </View>
+      <Text style={styles.meta}>Khoang xe · {dimensions(current.scene.vehicleCm)}</Text>
     </Card> : <Text style={styles.meta}>Fixture QA · Đã công bố · Bản {plan.revision} · Chỉ xem</Text>}
     <View style={styles.row}>
       <Action label="Mô hình" segment={live} selected={panel === "viewer"} primary={panel === "viewer"} onPress={() => setPanel("viewer")} />
@@ -103,7 +110,15 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
           displayLabel={live ? ({ iso: "3D", top: "Từ trên", side: "Ngang", rear: "Cửa sau" })[option.id] : undefined}
           selected={camera === option.id} primary={camera === option.id} onPress={() => setCamera(option.id)} />)}
       </View>
-      <LoadingPlanRenderer scene={current.scene} camera={camera} zoom={zoom} selected={selected} />
+      {live && <View style={planStyles.legend}>
+        <Text style={planStyles.legendText}>{camera === "rear" ? "NHÌN TỪ CỬA SAU" : "CABIN · X = 0"}</Text>
+        {camera !== "rear" && <Text style={planStyles.legendText}>CỬA SAU · X = {current.scene.vehicleCm[0]} cm</Text>}
+      </View>}
+      <LoadingPlanRenderer scene={current.scene} camera={camera} zoom={zoom} selected={selected} grid={live} />
+      {live && <View style={planStyles.legend}>
+        <Text style={planStyles.legendText}>◇ Kiện trong kế hoạch</Text>
+        <Text style={planStyles.highlight}>● Kiện đang chọn</Text>
+      </View>}
       <Text style={styles.meta}>{camera === "rear" ? "Y · Ngang xe / Z · Cao từ sàn · Nhìn từ cửa sau" :
         "X · Cabin 0 → Cửa sau " + current.scene.vehicleCm[0] + " cm"}</Text>
       <View style={styles.row}>
@@ -150,6 +165,15 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
     {content}
   </SafeAreaView> : content;
 }
+
+const planStyles = StyleSheet.create({
+  metrics: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  metric: { flexGrow: 1, flexBasis: 85, padding: 8, borderRadius: 10, backgroundColor: "#F2F3FF", gap: 2 },
+  legend: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 4,
+    borderRadius: 8, padding: 7, backgroundColor: "#0F172A" },
+  legendText: { ...driverTheme.type.label, color: "#C5D6F1" },
+  highlight: { ...driverTheme.type.label, color: "#FEF08A" },
+});
 
 function Sequence({ plan, action, onOpen, parcelCode }: {
   plan: LoadingPlan; parcelCode: (id: string) => string; action: "LOAD" | "UNLOAD"; onOpen: (id: string) => void;

@@ -1,10 +1,11 @@
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useRef, useState } from "react";
-import { BackHandler, ScrollView, Text, View } from "react-native";
+import { BackHandler, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Action, Card, StatusLabels, styles } from "../../driver-readonly/ui";
 import { compactReference } from "../../shared/format-reference";
 import { DriverActionBar, DriverEntry, DriverHeader, DriverSection } from "./product-ui";
+import { driverTheme } from "../../shared/theme/driver-theme";
 import { stopStatusLabel, tripStatusLabel } from "../../driver-readonly/model";
 import { ScreenMessage } from "../../shared/components/ScreenMessage";
 import { type LiveExecution, type createDriverHubAdapter } from "../hub-live/driver-adapter";
@@ -183,26 +184,33 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
       <Text style={styles.meta}>{stopStatusLabel(nextStop.status)}</Text>
     </Card>}
     <DriverSection title="Công cụ chuyến">
-      <DriverEntry title="Điểm dừng" detail={detail.stops.length + " điểm theo kế hoạch"} symbol="≡" onPress={() => openPanel("STOPS")} />
-      {onMap && <DriverEntry title="Bản đồ chuyến" symbol="⌖" onPress={onMap} />}
+      <DriverEntry title="Điểm dừng" detail={detail.stops.length + " điểm theo kế hoạch"} icon="orders" onPress={() => openPanel("STOPS")} />
+      {onMap && <DriverEntry title="Bản đồ chuyến" icon="map" onPress={onMap} />}
       <DriverEntry title="Theo dõi GPS" detail={canUseLease ? "Phiên đã xác nhận" : "Chưa có phiên theo dõi đang mở"}
-        symbol="◉" onPress={() => openPanel("GPS")} />
+        icon="pin" onPress={() => openPanel("GPS")} />
       {canUseLease && <>
-        <DriverEntry title="Ảnh kiện hàng" symbol="▣" onPress={() => openPanel("PHOTO")} />
-        <DriverEntry title="Báo sự cố" symbol="!" onPress={() => openPanel("INCIDENT")} />
+        <DriverEntry title="Ảnh kiện hàng" icon="parcel" onPress={() => openPanel("PHOTO")} />
+        <DriverEntry title="Báo sự cố" icon="alert" onPress={() => openPanel("INCIDENT")} />
       </>}
       {access && <DriverEntry title="Đồng bộ chuyến" detail={pendingStart || pendingFinish ? "Có thao tác cần đối soát" : undefined}
-        symbol="↻" onPress={() => openPanel("SYNC")} />}
+        icon="sync" onPress={() => openPanel("SYNC")} />}
     </DriverSection>
     <Action label="Tải lại trạng thái chuyến" onPress={refresh} disabled={Boolean(busy)} />
     </>}
-    {panel === "STOPS" && detail.stops.map(stop => <Card key={stop.id}>
-      <Text style={styles.heading}>{stop.sequence}. {stop.address ?? "Điểm dừng"}</Text>
+    {panel === "STOPS" && <DriverSection title="Thứ tự đã công bố">
+      {detail.stops.length === 0 && <Text style={local.stop}>Chưa có điểm dừng.</Text>}
+      {detail.stops.map(stop => <View style={local.stop} key={stop.id}>
+      <View style={[local.stopIndex, nextStop?.id === stop.id && local.current]}>
+        <Text style={[local.indexText, nextStop?.id === stop.id && local.currentText]}>{stop.sequence}</Text>
+      </View>
+      <View style={local.stopBody}>
+      <Text style={styles.heading}>{stop.address ?? "Điểm dừng"}</Text>
       <Text style={styles.meta}>{stopStatusLabel(stop.status)}</Text>
       {stop.tasks.map(task => <Text key={task.id} style={styles.meta} accessibilityLabel={task.package?.code}>
         {task.action === "LOAD" ? "Xếp" : "Dỡ"} · {task.package ? compactReference(task.package.code) : "Kiện hàng"} · {task.actualQuantity ?? "Chưa ghi nhận"}/{task.plannedQuantity}
       </Text>)}
-    </Card>)}
+      </View>
+    </View>)}</DriverSection>}
     {panel === "GPS" && !canUseLease && <Card><Text style={styles.body}>Chưa có phiên theo dõi đang mở.</Text></Card>}
     {canUseLease && <LiveGps key={lease.id} allowBackground visible={panel === "GPS"}
         api={adapter} authority={authority} session={session} execution={lease} assignmentVersion={detail.assignment.version}
@@ -212,7 +220,7 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
       <DriverSection title="Kiện hàng">
         {target ? <Action label="Chọn kiện khác" onPress={() => setTargetId(undefined)} /> :
           targets.map(item => <DriverEntry key={item.taskId} title={item.label} accessibilityLabel={item.fullLabel}
-            symbol="▣" onPress={() => setTargetId(item.taskId)} />)}
+            icon="parcel" onPress={() => setTargetId(item.taskId)} />)}
         {targets.length === 0 && <Text style={styles.body}>Chưa có kiện hàng để chọn.</Text>}
       </DriverSection>
       {panel === "INCIDENT" && reported && <Card>
@@ -243,3 +251,14 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
     </DriverActionBar>}
   </View>;
 }
+
+const local = StyleSheet.create({
+  stop: { flexDirection: "row", alignItems: "flex-start", padding: 12, gap: 10,
+    borderTopWidth: StyleSheet.hairlineWidth, borderColor: driverTheme.colors.border },
+  stopIndex: { width: 38, minHeight: 38, alignItems: "center", justifyContent: "center",
+    borderRadius: 10, backgroundColor: "#E8EDFF" },
+  indexText: { ...driverTheme.type.strong, color: driverTheme.colors.primary },
+  current: { backgroundColor: driverTheme.colors.primary },
+  currentText: { color: driverTheme.colors.surface },
+  stopBody: { flex: 1, minWidth: 0, gap: 4 },
+});

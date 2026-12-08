@@ -7,6 +7,7 @@ import { ScreenMessage } from "../../shared/components/ScreenMessage";
 import { compactReference } from "../../shared/format-reference";
 import { driverTheme } from "../../shared/theme/driver-theme";
 import { DriverActionBar, DriverEntry, DriverHeader, DriverSection } from "./product-ui";
+import { StitchIcon } from "../../shared/components/StitchIcon";
 
 const { colors, spacing, radius, type } = driverTheme;
 
@@ -48,7 +49,10 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
         </Card>
         {response}
         {mayOpenTools && <View style={styles.plan}>
-          <Text style={styles.planTitle}>Sơ đồ xếp hàng 3D</Text>
+          <View style={styles.planHeading}>
+            <StitchIcon name="parcel" size={29} color={colors.infoSurface} />
+            <Text style={styles.planTitle}>Sơ đồ xếp hàng 3D</Text>
+          </View>
           <Text style={styles.planBody}>Mở phương án xếp hàng đã công bố theo từng điểm dừng.</Text>
           <Action label="Kế hoạch xếp hàng" displayLabel="Mở sơ đồ xếp hàng 3D" onPress={onPlan} />
         </View>}
@@ -63,9 +67,9 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
           </View>
         </DriverSection>}
         <DriverSection title="Hành trình">
-          {mayOpenTools && <DriverEntry title="Bản đồ chuyến" detail="Tuyến và vị trí đã xác nhận" symbol="⌖" onPress={onMap} />}
+          {mayOpenTools && <DriverEntry title="Bản đồ chuyến" detail="Tuyến và vị trí đã xác nhận" icon="map" onPress={onMap} />}
           <DriverEntry title={expanded ? "Thu gọn điểm dừng và mã chuyến" : "Xem điểm dừng và mã chuyến"}
-            detail={trip.stops.length + " điểm dừng"} symbol="≡" onPress={() => setExpanded(current => !current)} />
+            detail={trip.stops.length + " điểm dừng"} icon="orders" onPress={() => setExpanded(current => !current)} />
           {expanded && <View style={styles.details}>
             <Text selectable style={ui.meta}>Mã chuyến đầy đủ {trip.tripNumber}</Text>
             <Text style={ui.meta}>Chuyến v{trip.tripVersion} · Phân công v{trip.assignmentVersion}</Text>
@@ -95,7 +99,8 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
 
 const styles = StyleSheet.create({
   plan: { backgroundColor: colors.primary, borderRadius: radius.card, padding: spacing.md, gap: spacing.sm },
-  planTitle: { ...type.heading, color: colors.surface },
+  planHeading: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+  planTitle: { ...type.heading, flex: 1, color: colors.surface },
   planBody: { ...type.meta, color: colors.infoSurface },
   progressTitle: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: spacing.xs },
   progressValue: { ...type.meta, color: colors.primary, fontWeight: "700" },

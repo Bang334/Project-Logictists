@@ -2,6 +2,7 @@ import { useEffect, useRef, type PropsWithChildren } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { driverTheme } from "../shared/theme/driver-theme";
 import { compactReference } from "../shared/format-reference";
+import { StitchIcon } from "../shared/components/StitchIcon";
 import { assignmentStatusLabel, displayTime, tripStatusLabel, type AssignmentCard } from "./model";
 
 const { colors, radius, spacing, touchTarget, type } = driverTheme;
@@ -89,11 +90,32 @@ export function AssignmentTile({ item, onOpen, showAssignmentTime = false, compa
   showAssignmentTime?: boolean;
   compact?: boolean;
 }) {
+  if (compact) {
+    return <Pressable style={({ pressed }) => [styles.card, styles.productCard, pressed && styles.dimmed]}
+      accessibilityRole="button" accessibilityLabel={"Xem " + item.tripNumber} onPress={() => onOpen(item.assignmentId)}>
+      <View style={styles.row}>
+        <View style={styles.productIcon}><StitchIcon name="truck" /></View>
+        <View style={styles.productStack}>
+          <Text style={styles.heading}>{compactReference(item.tripNumber)}</Text>
+          <Text style={styles.meta}>{item.vehicle.plateNumber} · {item.vehicle.model}</Text>
+        </View>
+        <StitchIcon name="chevron" size={16} />
+      </View>
+      <StatusLabels assignmentStatus={item.assignmentStatus} tripStatus={item.tripStatus} />
+      <View style={styles.row}><StitchIcon name="clock" size={16} />
+        <Text style={[styles.meta, styles.productStack]}>
+          {displayTime(showAssignmentTime ? item.startTime : item.plannedStartTime)}
+          {" → "}
+          {displayTime(showAssignmentTime ? item.endTime : item.plannedEndTime)}
+        </Text>
+      </View>
+      {item.start && <Text style={styles.meta}>Điểm đầu · {item.start.address}</Text>}
+      {item.end && <Text style={styles.meta}>Điểm cuối · {item.end.address}</Text>}
+    </Pressable>;
+  }
   return (
     <Card>
-      <Text style={styles.heading} accessibilityLabel={compact ? item.tripNumber : undefined}>
-        {compact ? compactReference(item.tripNumber) : item.tripNumber}
-      </Text>
+      <Text style={styles.heading}>{item.tripNumber}</Text>
       <StatusLabels assignmentStatus={item.assignmentStatus} tripStatus={item.tripStatus} />
       <Text style={styles.body}>{item.vehicle.plateNumber} · {item.vehicle.model}</Text>
       <Text style={styles.meta}>
@@ -104,7 +126,7 @@ export function AssignmentTile({ item, onOpen, showAssignmentTime = false, compa
       </Text>
       {item.start && <Text style={styles.meta}>Điểm đầu · {item.start.address}</Text>}
       {item.end && <Text style={styles.meta}>Điểm cuối · {item.end.address}</Text>}
-      <Action label={"Xem " + item.tripNumber} displayLabel={compact ? "Xem chuyến" : undefined} onPress={() => onOpen(item.assignmentId)} />
+      <Action label={"Xem " + item.tripNumber} onPress={() => onOpen(item.assignmentId)} />
     </Card>
   );
 }
@@ -119,6 +141,9 @@ export const styles = StyleSheet.create({
   card: { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: radius.card, padding: spacing.md, gap: spacing.sm },
   dateStrip: { gap: spacing.sm, paddingBottom: spacing.xs },
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: spacing.sm },
+  productCard: { borderLeftWidth: 3, borderLeftColor: colors.focus, borderColor: "#E2E7F5" },
+  productIcon: { width: 36, height: 36, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: "#E8EDFF" },
+  productStack: { flex: 1, minWidth: 0 },
   action: {
     minHeight: touchTarget, maxWidth: "100%", justifyContent: "center", paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm, borderWidth: 1, borderColor: colors.border, borderRadius: radius.control,
