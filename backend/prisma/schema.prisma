@@ -115,6 +115,7 @@ enum PaymentStatus {
 }
 
 model User {
+  approvedHubVehicleUses HubVehicleUseApproval[]
   assignedHubIncidents HubIncident[] @relation("HubIncidentAssignee")
   hubIncidentEvents HubIncidentEvent[] @relation("HubIncidentActor")
   warehouseReceipts WarehouseReceipt[] @relation("ReceiptReceiver")
@@ -167,6 +168,8 @@ model User {
 }
 
 model Branch {
+  approvedOutboundVehicleUses HubVehicleUseApproval[] @relation("VehicleUseOwner")
+  approvedInboundVehicleUses HubVehicleUseApproval[] @relation("VehicleUseRecipient")
   regionId String?
   region Region? @relation(fields: [regionId], references: [id], onDelete: Restrict)
   @@index([regionId])
@@ -212,6 +215,7 @@ model Branch {
 }
 
 model Vehicle {
+  hubUseApprovals                       HubVehicleUseApproval[]
   id                                    String        @id @default(uuid())
   plateNumber                           String        @unique
   model                                 String
@@ -248,6 +252,27 @@ model Vehicle {
   returnToDepot                         Boolean                 @default(true)
   endDepotLocationId                    String?
   endDepotLocation                      Location?               @relation("VehicleEndDepots", fields: [endDepotLocationId], references: [id], onDelete: Restrict)
+}
+
+model HubVehicleUseApproval {
+  id                 String   @id @default(uuid())
+  vehicleId          String
+  vehicle            Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  ownerBranchId      String
+  ownerBranch        Branch   @relation("VehicleUseOwner", fields: [ownerBranchId], references: [id], onDelete: Restrict)
+  recipientBranchId  String
+  recipientBranch    Branch   @relation("VehicleUseRecipient", fields: [recipientBranchId], references: [id], onDelete: Restrict)
+  locationId         String
+  location           Location @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  warehousePresentSince DateTime @db.Timestamptz(3)
+  approvedById       String
+  approvedBy         User     @relation(fields: [approvedById], references: [id], onDelete: Restrict)
+  approvedAt         DateTime @default(now()) @db.Timestamptz(3)
+  tripId             String?  @unique
+  trip               Trip?    @relation(fields: [tripId], references: [id], onDelete: Restrict)
+
+  @@index([vehicleId, locationId, warehousePresentSince], map: "hub_vehicle_use_vehicle_location_since_idx")
+  @@map("hub_vehicle_use_approvals")
 }
 
 model Driver {
@@ -444,6 +469,7 @@ model OrderItem {
 }
 
 model Trip {
+  hubVehicleUseApproval HubVehicleUseApproval?
   driverExecutionSessions DriverExecutionSession[]
   hubRelayLeg String?
   currentPackages Package[] @relation("PackageCurrentTrip")
@@ -1427,6 +1453,7 @@ enum PackageEventType {
 }
 
 model Location {
+  hubVehicleUseApprovals HubVehicleUseApproval[]
   hubRelayOrders Order[] @relation("HubRelayOrderLocation")
   provinceCode String?
   tripStops TripStop[]

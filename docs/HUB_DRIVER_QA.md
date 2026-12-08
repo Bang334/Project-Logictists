@@ -6,11 +6,28 @@ Gói `TMS-Web-Admin-QA-215d070.zip` chứa schema public và 60 bản ghi ledger
 
 - Dùng snapshot để dựng DB kiểm thử riêng. Không replay các migration lịch sử vào snapshot, thay checksum trong ledger hoặc dùng `prisma db push`.
 - Kiểm tra schema đích có trigger `trip_completion_evidence` dạng deferred, trigger `driver_assignment_completion_guard`, và các cột phản hồi/completion của assignment. Kiểm tra các chuyến đang có hơn một assignment `PRIMARY` chưa kết thúc với trạng thái `ASSIGNED` hoặc `ACCEPTED` trước khi áp unique index. Nếu có dữ liệu xung đột, đối soát từng chuyến trước khi rollout.
-- Thứ tự tích hợp trên bản sao QA từ snapshot 60 migration là `20261208100000_vehicle_warehouse_presence`, rồi `20261208110000_hub_driver_execution`. Dùng `psql -X -v ON_ERROR_STOP=1 -f` với từng file SQL theo thứ tự. Mỗi file chạy trong một transaction.
+- Để nâng bản sao QA từ 60 lên 62 migration, áp dụng `20261208100000_vehicle_warehouse_presence`, rồi `20261208110000_hub_driver_execution`. Dùng `psql -X -v ON_ERROR_STOP=1 -f` với từng file SQL theo thứ tự. Mỗi file chạy trong một transaction.
 - Với bản sao đã có `vehicle_warehouse_presence` trong ledger, đối chiếu checksum và hai cột hiện diện trước khi chỉ áp dụng `hub_driver_execution`. Sau mỗi bước SQL đã kiểm chứng, dùng `npx prisma migrate resolve --applied <migration_name>` trong `backend` với URL của đúng bản sao để ghi nhận riêng migration vừa chạy. Giữ nguyên các dòng lịch sử. Bộ lịch sử Prisma từ database trống vẫn cần owner đối soát các file còn thiếu và file Appointments khác nội dung trước khi bật `migrate deploy` toàn bộ.
 - Nếu bản QA thử trước đã có `hub_driver_execution` và còn thiếu `vehicle_warehouse_presence`, có thể áp dụng riêng migration còn thiếu. Dùng bản restore mới để nghiệm thu đúng thứ tự tích hợp.
 
-Checkpoint này mang DDL và Prisma của `vehicle_warehouse_presence` để đồng bộ baseline. Luồng duyệt xe liên chi nhánh tiếp tục trên nhánh Web Admin.
+### Nâng PostgreSQL QA từ 62 lên 63 migration
+
+Bản QA đang giữ Order đã nhận tại kho có thể nâng tại chỗ. Kiểm tra ledger có đúng 62 bản ghi, cả `20261208100000_vehicle_warehouse_presence` và `20261208110000_hub_driver_execution` đã hoàn tất, và `20261208120000_hub_vehicle_use_approval` chưa có trong ledger. Xác nhận `to_regclass('public.hub_vehicle_use_approvals')` trả `NULL` trước khi chạy SQL.
+
+Từ thư mục gốc repo, cấu hình kết nối `psql` và hai biến `DATABASE_URL`, `DIRECT_URL` của Prisma cùng trỏ tới PostgreSQL QA. Dùng role sở hữu schema/table trên bản QA.
+
+```text
+psql -X -v ON_ERROR_STOP=1 -f backend/prisma/migrations/20261208120000_hub_vehicle_use_approval/migration.sql
+```
+
+Sau khi SQL commit, kiểm tra bảng `public.hub_vehicle_use_approvals` và trigger `trip_completion_evidence` vẫn bật. Ghi nhận đúng migration vừa chạy và sinh lại Prisma Client trong `backend`.
+
+```text
+npx prisma migrate resolve --applied 20261208120000_hub_vehicle_use_approval
+npm run prisma:generate
+```
+
+Xác nhận ledger có 63 bản ghi và migration mới có `finished_at`, `rolled_back_at IS NULL`. Migration thêm bảng phê duyệt và cho phép trạng thái `CANCELLED` trên assignment theo các constraint hiện có. Các dòng Order, Package, Trip và ledger cũ được giữ lại. Nếu SQL lỗi, giao dịch DDL rollback. Nếu bước ghi ledger lỗi sau khi DDL đã commit, đối chiếu schema rồi chạy lại riêng bước ghi ledger. Phần xử lý và giao diện duyệt xe liên chi nhánh tiếp tục trên nhánh Web Admin.
 
 ### Role khi chạy PostgreSQL QA
 
