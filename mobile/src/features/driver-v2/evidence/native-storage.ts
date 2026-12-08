@@ -5,21 +5,8 @@ import { EvidenceError, scopeKey, type EvidenceScope, type TransferIdentity } fr
 import type { IncidentRequest } from "../incidents/fixture-authority";
 import { boundedSize, createEvidenceStore, opaqueFileRef, type EvidenceMetadata, type LocalRow } from "./persistence";
 import { createUploader, type Attempt, type History } from "./upload";
-
-function draftFile(uri: string) {
-  const root = Paths.cache.uri.replace(/\/$/, "") + "/";
-  const relative = uri.startsWith(root) ? uri.slice(root.length) : "";
-  if (!/^Camera\/[A-Za-z0-9_-]+\.(?:jpe?g|png)$/i.test(relative)) throw new EvidenceError("INVALID");
-  return new File(Paths.cache, ...relative.split("/"));
-}
-export function deleteCameraDraft(uri: string) {
-  try {
-    const file = draftFile(uri);
-    if (file.exists) file.delete();
-  } catch {
-    // Camera cache cleanup is best effort and never touches persisted evidence.
-  }
-}
+import { cameraDraftFile } from "./native-camera-draft";
+export { deleteCameraDraft } from "./native-camera-draft";
 
 const folder = () => new Directory(Paths.document, "driver-v2-dv7-evidence");
 const privateFile = (id: string) => new File(folder(), opaqueFileRef(id) + ".photo");
@@ -124,7 +111,7 @@ async function openStore() {
     },
   };
   const persistence = createEvidenceStore({
-    readDraft: uri => boundedRead(draftFile(uri)),
+    readDraft: uri => boundedRead(cameraDraftFile(uri)),
     async writePrivate(ref, bytes) {
       folder().create({ idempotent: true, intermediates: true });
       const file = privateFile(ref);

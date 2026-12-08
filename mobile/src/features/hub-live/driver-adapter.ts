@@ -1,4 +1,4 @@
-import { choices, ensure, integer, list, nullable, object, text, time, tripStatuses, unique } from "./checks";
+import { choices, ensure, finite, integer, list, nullable, object, text, time, tripStatuses, unique } from "./checks";
 import type { HubSession, HubTransport, Wire } from "./transport";
 
 const readTrip = (value: unknown) => {
@@ -15,6 +15,20 @@ function readAssignment(value: unknown, driverId: string) {
     version: integer(a.version, 1), offeredAt: time(a.offeredAt), respondedAt: nullable(a.respondedAt, time),
     actualEndTime: nullable(a.actualEndTime, time), completionEventId: nullable(a.completionEventId, text) };
 }
+
+function readExecution(value: unknown, tripId: string, assignmentId: string) {
+  const e = object(value);
+  const startedAt = time(e.startedAt), expiresAt = time(e.expiresAt);
+  ensure(e.tripId === tripId && e.assignmentId === assignmentId && Date.parse(expiresAt) > Date.parse(startedAt), "WRONG_EXECUTION_SCOPE");
+  return { id: text(e.id), tripId, assignmentId, tripVersion: integer(e.tripVersion, 1), startedAt, expiresAt };
+}
+
+export type LiveExecution = ReturnType<typeof readExecution>;
+export type LiveTarget = { stopId: string; taskId: string; packageId: string; allocationId: string };
+export type LiveVersions = { expectedTripVersion: number; expectedAssignmentVersion: number };
+
+const assignmentPath = (id: string) => "/hub/driver/assignments/" + encodeURIComponent(id);
+const executionPath = (e: LiveExecution) => assignmentPath(e.tripId) + "/executions/" + encodeURIComponent(e.id);
 
 export function driverLifecycle(state: { assignment: string; tripStatus: string; authorizedTracking: boolean;
   warehouseAcceptancePending: boolean; finishPending: boolean; authoritativeCompletion: boolean }) {
@@ -73,9 +87,13 @@ export function createDriverHubAdapter(transport: HubTransport) {
       const dto = object(await transport.get(session, "/hub/driver/assignments/" + encodeURIComponent(tripId)));
       const trip = readTrip(dto.trip);
       ensure(trip.id === tripId && object(dto.driver).id === driverId, "WRONG_DRIVER_SCOPE");
+      const assignment = readAssignment(dto.assignment, driverId);
       const tracking = object(dto.tracking);
-      ensure(tracking.availability === "BLOCKED_BY_SCHEMA" && tracking.session === null, "UNKNOWN_TRACKING_AUTHORITY");
-      return { trip, assignment: readAssignment(dto.assignment, driverId),
+      choices(tracking.availability, ["ACTIVE", "INACTIVE", "BLOCKED_BY_SCHEMA"]);
+      ensure(tracking.availability === "ACTIVE" ? tracking.session !== null && assignment.status === "ACCEPTED" &&
+        ["DISPATCHED", "IN_PROGRESS"].includes(trip.status) : tracking.session === null, "UNKNOWN_TRACKING_AUTHORITY");
+      const execution = nullable(tracking.session, value => readExecution(value, tripId, assignment.id));
+      return { trip, assignment,
         stops: unique(list(dto.stops, raw => {
           const stop = object(raw);
           return { id: text(stop.id), sequence: integer(stop.sequence, 1), stopType: text(stop.stopType), status: text(stop.status),
@@ -99,7 +117,7 @@ export function createDriverHubAdapter(transport: HubTransport) {
                   return { packageId: text(item.packageId), result: text(item.result), condition: nullable(item.condition, text) };
                 }) };
             }), r => r.id) };
-        }), stop => stop.id), tracking: null, publishedPlan: null };
+        }), stop => stop.id), tracking: execution, publishedPlan: null };
     },
     async respond(session: HubSession, wire: ScopedAssignmentWire) {
       requireDriver(session);
@@ -108,11 +126,70 @@ export function createDriverHubAdapter(transport: HubTransport) {
     },
     async explicitStart(session: HubSession, tripId: string, assignmentId: string, expectedTripVersion: number, expectedAssignmentVersion: number, key: string) {
       requireDriver(session);
-      await transport.command(session, { method: "POST", path: "/hub/driver/assignments/" +
-        encodeURIComponent(tripId) + "/" + encodeURIComponent(assignmentId) + "/explicit-start",
-        key, body: JSON.stringify({ expectedTripVersion, expectedAssignmentVersion }) });
-      // The current endpoint has no durable execution authorization response.
-      throw new Error("EXECUTION_UNVERIFIED");
+      const result = object(await transport.command(session, { method: "POST", path: assignmentPath(tripId) +
+        "/" + encodeURIComponent(assignmentId) + "/explicit-start", key,
+        body: JSON.stringify({ expectedTripVersion, expectedAssignmentVersion }) }));
+      text(result.commandId);
+      return readExecution(result.execution, tripId, assignmentId);
+    },
+    async renew(session: HubSession, execution: LiveExecution, key: string) {
+      requireDriver(session);
+      const next = readExecution(await transport.command(session, { method: "POST", path: executionPath(execution) + "/renew",
+        body: "{}", key }), execution.tripId, execution.assignmentId);
+      ensure(next.id === execution.id && next.startedAt === execution.startedAt && next.tripVersion === execution.tripVersion, "WRONG_EXECUTION_SCOPE");
+      return next;
+    },
+    async uploadGps(session: HubSession, execution: LiveExecution, samples: readonly { sequence: string }[], key: string) {
+      requireDriver(session);
+      const result = object(await transport.command(session, { method: "POST", path: executionPath(execution) + "/gps",
+        body: JSON.stringify({ samples }), key }));
+      ensure(result.executionId === execution.id, "WRONG_EXECUTION_SCOPE");
+      const ack = unique(list(result.samples, raw => {
+        const a = object(raw);
+        choices(a.outcome, ["STORED", "DUPLICATE"]);
+        return { sequence: text(a.sequence), receivedAt: time(a.receivedAt) };
+      }), a => a.sequence);
+      ensure(ack.length === samples.length && ack.every(a => samples.some(s => a.sequence === s.sequence)), "BAD_GPS_RECEIPT");
+      return ack;
+    },
+    async latestGps(session: HubSession, execution: LiveExecution) {
+      requireDriver(session);
+      const result = object(await transport.get(session, executionPath(execution) + "/gps/latest"));
+      ensure(result.executionId === execution.id, "WRONG_EXECUTION_SCOPE");
+      return nullable(result.position, raw => {
+        const position = object(raw);
+        return { latitude: finite(position.latitude, 90), longitude: finite(position.longitude, 180), measuredAt: time(position.measuredAt),
+          freshness: choices(position.freshness, ["FRESH", "STALE"]) };
+      });
+    },
+    async photo(session: HubSession, execution: LiveExecution, target: LiveTarget, claim: { sha256: string; size: number; mime: string }, body: FormData, key: string) {
+      requireDriver(session);
+      const r = object(await transport.uploadPhoto(session, executionPath(execution) + "/proofs", body, key));
+      ensure(r.executionId === execution.id && r.stopTaskId === target.taskId && r.packageId === target.packageId &&
+        r.allocationId === target.allocationId && r.sha256 === claim.sha256 && r.size === claim.size && r.mime === claim.mime, "BAD_PROOF_RECEIPT");
+      return { id: text(r.evidenceId), verifiedAt: time(r.verifiedAt), replacesId: nullable(r.replacesId, text) };
+    },
+    async proofs(session: HubSession, execution: LiveExecution) {
+      requireDriver(session);
+      return unique(list(await transport.get(session, executionPath(execution) + "/proofs"), value => {
+        const r = object(value);
+        return { id: text(r.id), taskId: text(r.stopTaskId), packageId: text(r.packageId), allocationId: text(r.allocationId),
+          verifiedAt: time(r.uploadedAt) };
+      }), row => row.taskId + "/" + row.packageId + "/" + row.allocationId);
+    },
+    async reportIncident(session: HubSession, execution: LiveExecution, target: LiveTarget,
+      body: LiveVersions & { observedAt: string; note: string; expectedIncidentVersion: number; proofId?: string }, key: string) {
+      requireDriver(session);
+      const r = object(await transport.command(session, { method: "POST", path: executionPath(execution) + "/package-incidents",
+        body: JSON.stringify({ ...target, ...body, kind: "DAMAGED" }), key }));
+      ensure(r.stopId === target.stopId && r.packageId === target.packageId && r.version === body.expectedIncidentVersion + 1, "BAD_INCIDENT_RECEIPT");
+      return { incidentId: text(r.incidentId), eventId: text(r.eventId), occurredAt: time(r.occurredAt) };
+    },
+    async finish(session: HubSession, tripId: string, version: number, key: string) {
+      requireDriver(session);
+      const r = object(await transport.command(session, { method: "POST", path: "/hub/trips/" + encodeURIComponent(tripId) + "/finish",
+        body: JSON.stringify({ version }), key }));
+      ensure(r.id === tripId && r.status === "COMPLETED" && r.version === version + 1, "BAD_FINISH_RECEIPT");
     },
     async incidents(session: HubSession, tripId: string) {
       requireDriver(session);

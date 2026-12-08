@@ -32,3 +32,13 @@ export const nativeForeground: NativeCollector = {
     return () => subscription.remove();
   },
 };
+
+export const liveNativeForeground: NativeCollector = {
+  async watch(mode, receive) {
+    if (mode !== "FOREGROUND" || Platform.OS !== "android") throw new Error("UNSUPPORTED_LOCATION_RUNTIME");
+    const subscription = await Location.watchPositionAsync({
+      accuracy: Location.Accuracy.High, timeInterval: 5000, distanceInterval: 5,
+    }, location => receive(toCoordinates(location)));
+    return () => subscription.remove();
+  },
+};

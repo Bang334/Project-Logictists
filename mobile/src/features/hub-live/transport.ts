@@ -24,12 +24,12 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     (base.protocol === "https:" || (base.protocol === "http:" && ["127.0.0.1", "10.0.2.2", "localhost"].includes(base.hostname))), "UNSAFE_HUB_ORIGIN");
   const conflictAudit = new WeakMap<HubSession, readonly Wire[]>();
   const root = base.href.replace(/\/$/, "");
-  async function send(path: string, method: "GET" | "POST", session?: HubSession, body?: string, key?: string) {
+  async function send(path: string, method: "GET" | "POST", session?: HubSession, body?: string | FormData, key?: string) {
     if (session && Date.parse(session.expiresAt) <= Date.now()) throw new HubHttpError(401, "SESSION_EXPIRED");
     const response = await request(root + path, {
       method, redirect: "error", headers: {
         Accept: "application/json", ...(session ? { Authorization: "Bearer " + session.accessToken } : {}),
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(typeof body === "string" ? { "Content-Type": "application/json" } : {}),
         ...(key ? { "Idempotency-Key": key } : {}),
       }, body,
     });
@@ -64,6 +64,10 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     get(session: HubSession, path: string) {
       ensure(path.startsWith("/hub/") || path.startsWith("/warehouses/"), "INVALID_HUB_PATH");
       return send(path, "GET", session);
+    },
+    uploadPhoto(session: HubSession, path: string, body: FormData, key: string) {
+      ensure(path.startsWith("/hub/driver/") && /^[a-zA-Z0-9_-]{16,100}$/.test(key), "INVALID_HUB_WIRE");
+      return send(path, "POST", session, body, key);
     },
     conflicts(session: HubSession) {
       return conflictAudit.get(session) ?? [];

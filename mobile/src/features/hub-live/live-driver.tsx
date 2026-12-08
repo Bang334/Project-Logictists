@@ -1,13 +1,15 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text } from "react-native";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import { ShopButton, ShopCard, styles } from "../shop/shop-ui";
-import { assignmentWire, createDriverHubAdapter, driverLifecycle } from "./driver-adapter";
+import { assignmentWire, createDriverHubAdapter, driverLifecycle, type LiveExecution, type LiveTarget } from "./driver-adapter";
 import { LiveField, LivePage, QueryState, useLiveQuery, useOnlineCommand } from "./live-controls";
 import { HubHttpError, type HubSession, type HubTransport } from "./transport";
 
 import type { CommandScope, LiveCommandRow } from "./command-journal";
 import { sendLiveAssignment } from "./assignment-recovery";
+import { LiveGps } from "./live-gps";
+import { LiveEvidence } from "./live-evidence";
 
 interface LiveProps { transport: HubTransport; session: HubSession; onError(error: unknown): void; account: ReactNode; isCurrent(session: HubSession): boolean }
 type Adapter = ReturnType<typeof createDriverHubAdapter>;
@@ -91,16 +93,29 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
   const [reason, setReason] = useState("");
   const [starting, setStarting] = useState(false);
   const [startNotice, setStartNotice] = useState<string>();
+  const [renewed, setRenewed] = useState<LiveExecution>();
+  const [pickedTask, pickTask] = useState<string>();
+  const startRequest = useRef<{ assignmentId: string; tripVersion: number; assignmentVersion: number; key: string } | null>(null);
+  const finishAction = useOnlineCommand(onError, query.refresh);
   async function start(detail: Detail) {
+    if (starting) return;
     setStarting(true);
     setStartNotice(undefined);
+    const request = startRequest.current ??= { assignmentId: detail.assignment.id, tripVersion: detail.trip.version,
+      assignmentVersion: detail.assignment.version, key: randomUUID() };
     try {
-      await api.explicitStart(session, tripId, detail.assignment.id, detail.trip.version, detail.assignment.version, randomUUID());
+      await api.explicitStart(session, tripId, request.assignmentId, request.tripVersion, request.assignmentVersion, request.key);
+      startRequest.current = null;
+      if (isCurrent(session)) query.refresh();
     } catch (failure) {
+      if (!isCurrent(session)) return;
       onError(failure);
       setStartNotice(failure instanceof HubHttpError && failure.code === "TRACKING_SESSION_STORAGE_REQUIRED"
         ? "Máy chủ chưa lưu được phiên thực hiện. GPS chưa được bật."
         : "Máy chủ chưa xác nhận phiên thực hiện. GPS chưa được bật.");
+      if (failure instanceof HubHttpError && failure.status >= 400 && failure.status < 500 && ![408, 429].includes(failure.status)) {
+        startRequest.current = null;
+      }
       if (failure instanceof HubHttpError && failure.status === 409) query.refresh();
     } finally { setStarting(false); }
   }
@@ -111,7 +126,7 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
     action.start({ key: wire.key, send: () => send(wire) });
   }
   return <LivePage title="Chi tiết phân công">
-    <ShopButton label="Về danh sách" disabled={action.state.phase === "SENDING" || starting} onPress={onBack} />
+    <ShopButton label="Về danh sách" disabled={action.state.phase === "SENDING" || finishAction.state.phase === "SENDING" || starting} onPress={onBack} />
     {action.state.message && <Text accessibilityRole="alert">{action.state.message}</Text>}
     {action.conflicts.map(key => <Text key={key} style={styles.meta}>Mã thao tác cần đối soát {key}</Text>)}
     {action.state.phase === "UNCERTAIN" && <ShopButton label="Thử lại cùng thao tác" onPress={action.retry} />}
@@ -119,8 +134,40 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
     {recovery.data && !action.locked && <ShopButton label="Đối soát và gửi lại thao tác gốc"
       onPress={() => { const row = recovery.data; if (row) action.start({ key: row.key, send: () => send(row) }); }} />}
     {startNotice && <Text accessibilityRole="alert">{startNotice}</Text>}
-    <QueryState query={query}>{detail => <Board detail={detail} locked={action.locked || starting || recovery.loading || Boolean(recovery.data || recovery.error)} reason={reason}
-      onReason={setReason} onRespond={decision => respond(detail, decision)} onStart={() => void start(detail)} startLocked={action.locked || starting} />}</QueryState>
+    {finishAction.state.phase !== "CONFIRMED" && finishAction.state.message && <Text accessibilityRole="alert">{finishAction.state.message}</Text>}
+    {finishAction.state.phase === "UNCERTAIN" && <ShopButton label="Đối soát yêu cầu hoàn thành" onPress={finishAction.retry} />}
+    <QueryState query={query}>{detail => {
+      const lease = detail.tracking && renewed?.id === detail.tracking.id && Date.parse(renewed.expiresAt) > Date.parse(detail.tracking.expiresAt)
+        ? renewed : detail.tracking;
+      const targets = detail.stops.flatMap(stop => stop.tasks.flatMap(task => {
+        const packageId = task.package?.id ?? task.allocation?.packageId;
+        return packageId && task.allocation && task.allocation.packageId === packageId
+          ? [{ stopId: stop.id, taskId: task.id, packageId, allocationId: task.allocation.id,
+            label: `${task.package?.code ?? "Kiện hàng"} · Điểm ${stop.sequence}` }] satisfies (LiveTarget & { label: string })[] : [];
+      }));
+      const target = targets.find(row => row.taskId === pickedTask);
+      return <>
+      <Board detail={detail} locked={action.locked || starting || recovery.loading || Boolean(recovery.data || recovery.error)} reason={reason}
+        onReason={setReason} onRespond={decision => respond(detail, decision)} onStart={() => void start(detail)} startLocked={action.locked || starting} />
+      {lease && !finishAction.locked && <>
+        <LiveGps key={lease.id} api={api} authority={transport.authority} session={session} execution={lease}
+          assignmentVersion={detail.assignment.version} isCurrent={isCurrent} onError={onError} onExpired={query.refresh} onRenew={setRenewed} />
+        {target ? <>
+          <ShopButton label="Đổi kiện hàng" onPress={() => pickTask(undefined)} />
+          <LiveEvidence key={lease.id + "/" + target.taskId} api={api} authority={transport.authority} session={session} execution={lease}
+            target={target} versions={{ expectedTripVersion: detail.trip.version, expectedAssignmentVersion: detail.assignment.version }}
+            incidentVersion={incidents.data?.find(row => row.stopId === target.stopId && row.packageId === target.packageId)?.version ?? 0}
+            isCurrent={isCurrent} onError={onError} onIncident={incidents.refresh} />
+        </> : targets.map(row => <ShopButton key={row.taskId} label={"Ảnh và sự cố · " + row.label} onPress={() => pickTask(row.taskId)} />)}
+      </>}
+      <ShopButton label="Tải trạng thái chuyến" onPress={query.refresh} />
+      {detail.trip.status === "IN_PROGRESS" && detail.assignment.status === "ACCEPTED" && <ShopButton label="Hoàn thành chuyến"
+        disabled={finishAction.locked || starting} onPress={() => {
+          const key = randomUUID();
+          finishAction.start({ key, send: () => api.finish(session, tripId, detail.trip.version, key) });
+        }} />}
+      </>;
+    }}</QueryState>
     <Text style={styles.heading}>Sự cố kiện hàng</Text>
     <QueryState query={incidents}>{rows => rows.length ? rows.map(row => <ShopCard key={row.id}>
       <Text>{row.packageId} · {row.kind} · {row.status}</Text>
@@ -138,7 +185,7 @@ function Board({detail, locked, reason, onReason, onRespond, onStart, startLocke
       receipt.items.some(item => item.packageId === packageId && item.result === "RECEIVED"));
   }));
   const state = driverLifecycle({ assignment: assignment.status, tripStatus: trip.status,
-    authorizedTracking: false, warehouseAcceptancePending: pending, finishPending: false, authoritativeCompletion: confirmedCompletion(detail) });
+    authorizedTracking: detail.tracking !== null, warehouseAcceptancePending: pending, finishPending: false, authoritativeCompletion: confirmedCompletion(detail) });
   return <>
     <ShopCard><Text style={styles.heading}>{trip.tripNumber}</Text><Text>{labels[state]}</Text>
       <Text>Phiên bản chuyến {trip.version} · Phân công {assignment.version}</Text>
@@ -147,7 +194,8 @@ function Board({detail, locked, reason, onReason, onRespond, onStart, startLocke
         {!locked && <LiveField label="Lý do từ chối" value={reason} onChange={onReason} />}
         <ShopButton label="Từ chối chuyến" disabled={locked || !reason.trim() || reason.trim().length > 1000} onPress={() => onRespond("REJECT")} />
       </>}
-      {state === "ACCEPTED_NOT_STARTED" && <ShopButton label="Bắt đầu phiên thực hiện" disabled={startLocked} onPress={onStart} />}
+      {assignment.status === "ACCEPTED" && ["DISPATCHED", "IN_PROGRESS"].includes(trip.status) && !detail.tracking &&
+        <ShopButton label="Bắt đầu phiên thực hiện" disabled={startLocked} onPress={onStart} />}
     </ShopCard>
     {stops.map(stop => <ShopCard key={stop.id}>
       <Text style={styles.heading}>Điểm {stop.sequence} · {stop.stopType}</Text>

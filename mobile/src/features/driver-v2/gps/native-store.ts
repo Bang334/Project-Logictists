@@ -11,7 +11,7 @@ function connection(db: SQLiteDatabase): SqlConnection {
 }
 let store: ReturnType<typeof openTelemetryStore> | undefined;
 export function gpsDeviceStore() {
-  store ??= import("expo-sqlite").then(({ openDatabaseAsync }) => openDatabaseAsync("driver-v2-dv5-telemetry.db")).then(db => {
+  store ??= import("./native-database").then(({ openDatabaseAsync }) => openDatabaseAsync("driver-v2-dv5-telemetry.db")).then(db => {
     let tail = Promise.resolve();
     return openTelemetryStore({
       ...connection(db),
