@@ -41,6 +41,7 @@ function readModel(order: Order, catalog: HubCatalog, tracking?: Tracking): Shop
     draftLineId: item.id, name: item.description,
     dimensionsCm: [pkg.lengthMm / 10, pkg.widthMm / 10, pkg.heightMm / 10] as const, weightKg: Number(pkg.weightG) / 1_000 })));
   const handled = order.items.flatMap(item => item.packages);
+  const manifestIds = new Set(handled.map(pkg => pkg.id));
   const status = tracking?.status ?? order.status;
   const review = tracking?.review ?? order.review;
   const received = trackedReceipts(tracking, pickup.locationId);
@@ -56,9 +57,10 @@ function readModel(order: Order, catalog: HubCatalog, tracking?: Tracking): Shop
     const trip = route[0]?.trip;
     return trip && ["DISPATCHED", "IN_PROGRESS", "COMPLETED"].includes(trip.status) ? [{
       tripId: trip.id, number: trip.number, status: trip.status as "DISPATCHED" | "IN_PROGRESS" | "COMPLETED",
-      packageIds: tracking.packages.filter(pkg => pkg.trip?.id === trip.id).map(pkg => pkg.id),
-      stops: route.map(stop => ({ id: stop.id, sequence: stop.sequence, type: stop.type, status: stop.status,
-        location: stop.location?.name, plannedArrival: stop.plannedArrival ?? undefined,
+      packageIds: tracking.packages.filter(pkg => pkg.trip?.id === trip.id && manifestIds.has(pkg.id)).map(pkg => pkg.id),
+      stops: [...route].sort((a, b) => a.sequence - b.sequence).map(stop => ({
+        id: stop.id, sequence: stop.sequence, type: stop.type, status: stop.status,
+        locationId: stop.location?.id, location: stop.location?.name, plannedArrival: stop.plannedArrival ?? undefined,
         actualArrival: stop.actualArrival ?? undefined, actualDeparture: stop.actualDeparture ?? undefined })),
     }] : [];
   }) ?? [];

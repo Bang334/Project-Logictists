@@ -34,7 +34,7 @@ export interface TripAllocation {
   packageIds: readonly string[];
   status?: "DISPATCHED" | "IN_PROGRESS" | "COMPLETED";
   number?: string;
-  stops?: readonly { id: string; sequence: number; location?: string; type: string; status: string;
+  stops?: readonly { id: string; sequence: number; locationId?: string; location?: string; type: string; status: string;
     plannedArrival?: string; actualArrival?: string; actualDeparture?: string }[];
 }
 export interface ActualEvent {

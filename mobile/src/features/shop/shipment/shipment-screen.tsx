@@ -131,14 +131,12 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
         number={stop.sequence} done={stop.status === "COMPLETED"} last={index === stops.length - 1}>
         <Text style={styles.heading}>{stop.location ?? stopTypeLabel(stop.type)}</Text>
         <Text style={styles.meta}>{stopStatusLabel(stop.status)}</Text>
-        {(stop.actualArrival || stop.plannedArrival) && <Text style={styles.meta}>
-          {stop.actualArrival ? "Đã đến" : "Dự kiến theo lịch"} · {formatOrderTime(stop.actualArrival ?? stop.plannedArrival)}
-        </Text>}
+        {stop.plannedArrival && <Text style={styles.meta}>Dự kiến theo lịch · {formatOrderTime(stop.plannedArrival)}</Text>}
+        {stop.actualArrival && <Text style={styles.meta}>Đã đến · {formatOrderTime(stop.actualArrival)}</Text>}
         {stop.actualDeparture && <Text style={styles.meta}>Đã rời kho · {formatOrderTime(stop.actualDeparture)}</Text>}
       </TrackingMilestone>) : <RouteDiagram shipment={shipment} routeState={trip.routeState} />)}
     </ShopCard>
-    {shipment.live ? <ShopCard><ShopHeading icon="clock" title="ETA và vị trí GPS"
-      detail="Chưa có ETA động và vị trí GPS cho chuyến này." /></ShopCard>
+    {shipment.live ? <LiveArrivalSummary trip={trip} expanded={etaOnly} />
       : <EtaSummary trip={trip} expanded={etaOnly} />}
     {!etaOnly && <>
       <ShopCard>
@@ -162,6 +160,23 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
       })} />
     </>}
   </>;
+}
+
+function LiveArrivalSummary({ trip, expanded }: { trip: Shipment["trips"][number]; expanded: boolean }) {
+  return <ShopCard>
+    <ShopHeading icon="clock" title="ETA và vị trí GPS" />
+    {expanded && <>
+      {trip.destinationArrivals.length === 0 && <Text style={styles.meta}>Chưa có mốc đến kho đích trong phạm vi này.</Text>}
+      {trip.destinationArrivals.map(arrival => <View key={arrival.stopId} style={styles.timeline}>
+        <Text style={styles.heading}>Điểm {arrival.sequence} · Đến kho đích</Text>
+        <Text style={styles.body}>Theo kế hoạch · {formatOrderTime(arrival.plannedAt) ?? "Chưa có"}</Text>
+        <Text style={styles.body}>Thực tế · {formatOrderTime(arrival.actualAt) ?? "Chưa ghi nhận"}</Text>
+      </View>)}
+    </>}
+    <Text style={styles.meta}>Vị trí GPS · Chưa có dữ liệu</Text>
+    <Text style={styles.meta}>ETA dự báo · Chưa có dữ liệu</Text>
+    {expanded && <Text style={styles.meta}>Hạn cam kết · Chưa có dữ liệu để đánh giá nguy cơ trễ</Text>}
+  </ShopCard>;
 }
 
 function EtaSummary({ trip, expanded }: { trip: Shipment["trips"][number]; expanded: boolean }) {

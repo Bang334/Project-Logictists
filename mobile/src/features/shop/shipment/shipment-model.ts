@@ -141,15 +141,24 @@ export function projectShipment(rawOrder: ShopOrder, snapshot: ShipmentSnapshot 
   const events = [...uniqueEvents.values()]
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
   const trips = detail.trips.map(trip => {
-    const data = snapshot?.tracking?.find(row => row.tripId === trip.tripId &&
+    const scopedTracking = snapshot?.tracking?.filter(row => row.tripId === trip.tripId &&
       row.input.scope.tripId === trip.tripId && row.input.scope.orderId === detail.id &&
-      trip.packageIds.includes(row.input.scope.packageId));
+      trip.packageIds.includes(row.input.scope.packageId) &&
+      (!requestedPackage || row.input.scope.packageId === requestedPackage.packageId));
+    const data = scopedTracking?.length === 1 ? scopedTracking[0] : undefined;
     const input = data && { ...data.input, tripState: trip.status === "IN_PROGRESS" ? "RUNNING" as const
       : trip.status === "COMPLETED" ? "COMPLETED" as const : "NOT_STARTED" as const,
       packageCompleted: progress.accepted.has(data.input.scope.packageId) };
     const estimate = input && estimateEta(input, { nowMs: () => asOfMs }, limits);
     const deadline = estimate && validateDeadline(estimate, data?.deadline) ? data?.deadline : undefined;
-    return { ...trip, plannedAtMs: input?.plannedAtMs, estimate, deadline,
+    // The live itinerary establishes Order-to-Stop scope, but carries no per-package task mapping.
+    const destinationArrivals = order.live && !requestedPackage
+      ? (trip.stops ?? []).filter(stop => stop.type === "DELIVERY" && stop.locationId === order.destination.id && stop.status !== "SKIPPED")
+        .map(stop => ({ stopId: stop.id, sequence: stop.sequence,
+          plannedAt: validDate(stop.plannedArrival) ? stop.plannedArrival : undefined,
+          actualAt: afterRequest(stop.actualArrival) ? stop.actualArrival : undefined }))
+      : [];
+    return { ...trip, destinationArrivals, plannedAtMs: input?.plannedAtMs, estimate, deadline,
       measuredAtMs: input?.gps && input.gps.tripId === trip.tripId &&
         (estimate?.freshness === "FRESH" || estimate?.freshness === "STALE") ? input.gps.measuredAtMs : undefined,
       routeState: !input?.route ? "MISSING" as const
@@ -195,12 +204,7 @@ export function projectShipment(rawOrder: ShopOrder, snapshot: ShipmentSnapshot 
     id: detail.id, number: detail.number, live: Boolean(detail.live), source: detail.source, destination: detail.destination, totals: detail.totals,
     asOfMs, approved: detail.approved,
     trips: trips.filter(trip => matchesTrip(trip.tripId) && (!selectedPackageId || trip.packageIds.some(matchesPackage)))
-      .map(trip => ({ ...trip, packageIds: trip.packageIds.filter(matchesPackage),
-        estimate: trip.estimate && matchesPackage(trip.estimate.scope.packageId) ? trip.estimate : undefined,
-        deadline: trip.deadline && matchesPackage(trip.deadline.scope.packageId) ? trip.deadline : undefined,
-        plannedAtMs: selectedPackageId && selectedPackageId !== trip.estimate?.scope.packageId ? undefined : trip.plannedAtMs,
-        risk: selectedPackageId && selectedPackageId !== trip.estimate?.scope.packageId ? "UNKNOWN" as const : trip.risk,
-      })),
+      .map(trip => ({ ...trip, packageIds: trip.packageIds.filter(matchesPackage) })),
     events: events.filter(event => matchesTrip(event.tripId) && matchesPackage(event.packageId)),
     packages: visiblePackages, evidence: evidence.filter(evidenceInScope),
     restrictedEvidence: restrictedEvidence.filter(evidenceInScope),
