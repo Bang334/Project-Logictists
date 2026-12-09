@@ -68,11 +68,17 @@ it("projects real Shop itinerary timestamps without guessing a package arrival o
       { id: pack.id, status: "LOADED", packageCode: pack.packageCode, currentLocation: null, currentTrip: trip, events: [] },
       { id: "other-order-package", status: "LOADED", packageCode: "OTHER", currentLocation: null, currentTrip: trip, events: [] },
     ] };
+  const liveTracking = { asOf: actual, trips: [{ tripId: trip.id, packageIds: [pack.id], freshness: "FRESH",
+    position: { longitude: 106.8, latitude: 10.9, measuredAt: actual },
+    arrivals: [{ stopId: "later", sequence: 3, packageIds: [pack.id], milestone: "ARRIVAL",
+      plannedAt: planned, predictedAt: "2026-12-01T04:10:00.000Z", actualAt: null,
+      deadlineAt: null, predictionSource: "VALHALLA_PUBLISHED_PLAN", risk: "UNKNOWN" }] }] };
+  let includeLive = true;
   const auth = { user: { id: "user", role: "CUSTOMER" }, expiresAt: new Date(Date.now() + 60000).toISOString() };
   const get = jest.fn(async (_owner: unknown, path: string) => {
     if (path.startsWith("/warehouses/")) return { pageSize: 50, total: 0, items: [] };
     if (path === "/hub/orders/" + orderId) return consolidated;
-    if (path === "/hub/orders/" + orderId + "/tracking") return tracked;
+    if (path === "/hub/orders/" + orderId + "/tracking") return { ...tracked, ...(includeLive ? { liveTracking } : {}) };
     throw Error(path);
   });
   const repository = createShopProductRepository({
@@ -84,6 +90,7 @@ it("projects real Shop itinerary timestamps without guessing a package arrival o
   const result = await repository.shipment(session, orderId, "eta", { tripId: trip.id });
   expect(result.trips[0]).toMatchObject({
     packageIds: [pack.id],
+    liveTracking: { ...liveTracking.trips[0], asOf: actual },
     destinationArrivals: [
       { stopId: "destination", sequence: 2, plannedAt: planned, actualAt: actual },
       { stopId: "later", sequence: 3, plannedAt: undefined, actualAt: undefined },
@@ -94,6 +101,8 @@ it("projects real Shop itinerary timestamps without guessing a package arrival o
   expect((await repository.shipment(session, orderId, "eta", { packageId: pack.id })).trips[0].destinationArrivals).toEqual([]);
   await expect(repository.shipment(session, orderId, "eta", { packageId: "other-order-package" }))
     .rejects.toMatchObject({ code: "ORDER_NOT_FOUND" });
+  includeLive = false;
+  expect((await repository.shipment(session, orderId, "tracking", { tripId: trip.id })).trips[0].liveTracking).toBeUndefined();
   expect(get.mock.calls.some(([, path]) => path.startsWith("/hub/driver/"))).toBe(false);
 });
 

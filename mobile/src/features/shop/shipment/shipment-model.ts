@@ -158,7 +158,11 @@ export function projectShipment(rawOrder: ShopOrder, snapshot: ShipmentSnapshot 
           plannedAt: validDate(stop.plannedArrival) ? stop.plannedArrival : undefined,
           actualAt: afterRequest(stop.actualArrival) ? stop.actualArrival : undefined }))
       : [];
-    return { ...trip, destinationArrivals, plannedAtMs: input?.plannedAtMs, estimate, deadline,
+    const active = trip.liveTracking;
+    const liveTracking = active && (!requestedPackage || active.packageIds.includes(requestedPackage.packageId))
+      ? { ...active, arrivals: active.arrivals.filter(arrival => !requestedPackage || arrival.packageIds.includes(requestedPackage.packageId)) }
+      : undefined;
+    return { ...trip, liveTracking, destinationArrivals, plannedAtMs: input?.plannedAtMs, estimate, deadline,
       measuredAtMs: input?.gps && input.gps.tripId === trip.tripId &&
         (estimate?.freshness === "FRESH" || estimate?.freshness === "STALE") ? input.gps.measuredAtMs : undefined,
       routeState: !input?.route ? "MISSING" as const

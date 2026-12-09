@@ -1,3 +1,4 @@
+import type { ShopLiveTracking } from "../hub-live/shop";
 // Fixture projections. These types are not backend DTOs.
 export interface ShopIdentity {
   id: string;
@@ -31,6 +32,7 @@ export interface PackageDeclaration extends DraftLine {
 }
 export interface TripAllocation {
   tripId: string;
+  liveTracking?: ShopLiveTracking["trips"][number] & { asOf: string };
   packageIds: readonly string[];
   status?: "DISPATCHED" | "IN_PROGRESS" | "COMPLETED";
   number?: string;

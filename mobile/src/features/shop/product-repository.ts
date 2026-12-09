@@ -53,10 +53,14 @@ function readModel(order: Order, catalog: HubCatalog, tracking?: Tracking): Shop
     review === "NEEDS_INFORMATION" ? "Cần bổ sung thông tin" : review === "SUBMITTED" ? "Chờ điều phối duyệt" : "Đơn nháp",
   CONFIRMED: waiting ? "Kiện đã sẵn sàng lập chuyến" : "Đã xác nhận dịch vụ", ASSIGNED: "Đã lập chuyến",
   IN_TRANSIT: "Đang vận chuyển", COMPLETED: "Đã hoàn thành", CANCELLED: "Đã hủy" } as const;
-  const allocations = tracking?.trips.flatMap(route => {
+  const live = tracking?.liveTracking;
+  const liveByTrip = new Map(live?.trips.flatMap(row =>
+    row.packageIds.every(id => manifestIds.has(id)) ? [[row.tripId, { ...row, asOf: live.asOf }] as const] : []));
+  const allocations: ShopOrder["allocations"][number][] = tracking?.trips.flatMap(route => {
     const trip = route[0]?.trip;
     return trip && ["DISPATCHED", "IN_PROGRESS", "COMPLETED"].includes(trip.status) ? [{
       tripId: trip.id, number: trip.number, status: trip.status as "DISPATCHED" | "IN_PROGRESS" | "COMPLETED",
+      liveTracking: trip.status === "IN_PROGRESS" ? liveByTrip.get(trip.id) : undefined,
       packageIds: tracking.packages.filter(pkg => pkg.trip?.id === trip.id && manifestIds.has(pkg.id)).map(pkg => pkg.id),
       stops: [...route].sort((a, b) => a.sequence - b.sequence).map(stop => ({
         id: stop.id, sequence: stop.sequence, type: stop.type, status: stop.status,
@@ -64,6 +68,12 @@ function readModel(order: Order, catalog: HubCatalog, tracking?: Tracking): Shop
         actualArrival: stop.actualArrival ?? undefined, actualDeparture: stop.actualDeparture ?? undefined })),
     }] : [];
   }) ?? [];
+  for (const liveTracking of liveByTrip.values()) {
+    if (allocations.some(row => row.tripId === liveTracking.tripId)) continue;
+    const trip = tracking?.packages.find(pkg => pkg.trip?.id === liveTracking.tripId)?.trip;
+    if (trip) allocations.push({ tripId: trip.id, number: trip.number, status: "IN_PROGRESS",
+      packageIds: liveTracking.packageIds, liveTracking });
+  }
   return { id: order.id, number: order.orderNumber, shopId: order.customerId, createdAt: order.createdAt, updatedAt: order.updatedAt,
     source: endpoint(pickup.locationId, pickup.address), destination: endpoint(dropoff.locationId, dropoff.address),
     request: { sender: pickup, buyer: dropoff }, packages, allocations, approved: review === "APPROVED", approvedAt: order.reviewedAt ?? undefined,
