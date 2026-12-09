@@ -14,12 +14,14 @@ export class PackageInputDto {
   @IsOptional() @IsInt() @Min(1) @Max(2147483647) maxTopLoadG?: number | null;
   @IsOptional() @IsArray() @ArrayMinSize(1) @ArrayMaxSize(2) @IsIn(['LWH', 'WLH', 'DEFAULT'], { each: true }) allowedOrientations?: string[] | null;
 }
+export const MAX_PACKAGES_PER_ORDER_ITEM = 5_000;
+
 export class CreateOrderItemDto {
   @IsOptional() @IsUUID() id?: string;
   @IsOptional() @IsString() @MaxLength(100) sku?: string;
   @IsString() @IsNotEmpty() @MaxLength(500) description: string;
   @IsString() @IsNotEmpty() @MaxLength(50) packageType: string;
-  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => PackageInputDto)
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(MAX_PACKAGES_PER_ORDER_ITEM) @ValidateNested({ each: true }) @Type(() => PackageInputDto)
   packages: PackageInputDto[];
 }
 export class CreateOrderStopDto {

@@ -570,12 +570,15 @@ export function canDriverDriveVehicle(
       normalizedType.includes(kw),
     )
   ) {
-    return lic === 'FC' || lic === 'CE';
+    return lic === 'CE' || lic === 'FC';
   }
-  if (lic === 'FC' || lic === 'CE' || lic === 'C') {
+  if (lic === 'CE' || lic === 'FC' || lic === 'C') {
     return true;
   }
-  if (lic === 'B2') {
+  if (lic === 'C1') {
+    return payloadLimitKg <= 7500;
+  }
+  if (lic === 'B' || lic === 'B2') {
     return payloadLimitKg <= 3500;
   }
   return false;

@@ -1,6 +1,7 @@
-﻿import { Body, Controller, Get, Param, Patch, Post, Query, Req, Headers, ParseEnumPipe, ParseUUIDPipe, DefaultValuePipe, ParseIntPipe, BadRequestException } from '@nestjs/common';
+﻿import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res, Headers, ParseEnumPipe, ParseUUIDPipe, DefaultValuePipe, ParseIntPipe, BadRequestException } from '@nestjs/common';
+import type { Response } from 'express';
 import { OrderStatus, TransportMode } from '@prisma/client';
-import { OrdersService } from './orders.service';
+import { DEFAULT_DISPATCH_PREVIEW_LIMIT, MAX_DISPATCH_PREVIEW_LIMIT, OrdersService } from './orders.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto, ConfirmOrderDto } from './dto/update-order.dto';
 import { AuthRequest, RequirePermission } from '../auth/access';
@@ -16,7 +17,32 @@ export class OrdersController {
   }
   @RequirePermission('orders.read')
   @Get('available-for-dispatch')
-  available(@Req() req: AuthRequest, @Query('branchId') branchId?: string, @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode) { return this.service.getAvailableForDispatch(req.user, branchId, transportMode); }
+  async available(
+    @Req() req: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Query('branchId') branchId?: string,
+    @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    if (limit === undefined && offset === undefined) {
+      return this.service.getAvailableForDispatch(req.user, branchId, transportMode);
+    }
+    const pageSize = limit === undefined ? DEFAULT_DISPATCH_PREVIEW_LIMIT : Number(limit);
+    const pageOffset = offset === undefined ? 0 : Number(offset);
+    if ([limit, offset].some(value => value !== undefined && !/^\d+$/.test(value)) ||
+      !Number.isSafeInteger(pageOffset) || pageSize < 1 || pageSize > MAX_DISPATCH_PREVIEW_LIMIT) {
+      throw new BadRequestException('Tham số phân trang danh sách điều phối không hợp lệ');
+    }
+    const summary = transportMode === TransportMode.HUB_TO_HUB
+      ? await this.service.getAvailableHubDispatchPreview(req.user, branchId, pageSize, pageOffset)
+      : await this.service.getAvailableForDispatchWithSummary(req.user, branchId, pageSize, pageOffset);
+    res.setHeader('X-Total-Count', String(summary.totalCount));
+    res.setHeader('X-Total-Packages', String(summary.totalPackages));
+    res.setHeader('X-Total-Weight-Kg', String(summary.totalWeightKg));
+    res.setHeader('X-Total-Volume-M3', String(summary.totalVolumeM3));
+    return summary.items;
+  }
   @RequirePermission('orders.read')
   @Get(':id')
   findOne(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.findOne(id, req.user); }

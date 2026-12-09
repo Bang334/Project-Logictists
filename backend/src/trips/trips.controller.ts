@@ -72,6 +72,36 @@ export class TripsController {
     return this.tripsService.runDemoOptimization(body);
   }
 
+  @Post('demo/run/jobs')
+  @HttpCode(202)
+  @RequirePermission('trips.plan')
+  startDemoOptimizationJob(
+    @Req() req: AuthRequest,
+    @Body() body: RunDemoOptimizationDto,
+  ) {
+    return this.tripsService.startDemoOptimizationJob(body, req.user);
+  }
+
+  @Get('demo/run/jobs/:id')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('trips.plan')
+  getDemoOptimizationJob(
+    @Req() req: AuthRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.tripsService.getDemoOptimizationJob(id, req.user);
+  }
+
+  @Post('demo/run/jobs/:id/cancel')
+  @HttpCode(200)
+  @RequirePermission('trips.plan')
+  cancelDemoOptimizationJob(
+    @Req() req: AuthRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.tripsService.cancelDemoOptimizationJob(id, req.user);
+  }
+
   @Get('demo/driver-schedule')
   @Header('Cache-Control', 'no-store')
   @RequirePermission('trips.plan')

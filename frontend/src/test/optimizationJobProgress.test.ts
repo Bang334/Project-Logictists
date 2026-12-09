@@ -37,8 +37,51 @@ describe('optimization job progress view', () => {
     ).toBe('Đang chờ thử lại an toàn');
   });
 
-  it('formats elapsed time without inventing a completion percentage', () => {
+  it('formats elapsed time cleanly', () => {
     expect(formatElapsedTime(8)).toBe('8 giây');
     expect(formatElapsedTime(72)).toBe('1 phút 12 giây');
+  });
+
+  it('computes monotonic stage-based percentage from backend stages and search budget', () => {
+    const queued = buildOptimizationProgressView({ status: 'PENDING', progress: null });
+    const matrix = buildOptimizationProgressView({
+      status: 'RUNNING',
+      progress: { stage: 'BUILDING_MATRIX', updatedAt: null, details: { routingProvider: 'VALHALLA' } },
+      stageElapsedSeconds: 5,
+    });
+    const searchStart = buildOptimizationProgressView({
+      status: 'RUNNING',
+      progress: {
+        stage: 'SEARCHING_SOLUTIONS',
+        updatedAt: null,
+        details: { searchBudgetSeconds: 100, maxSolverSeconds: 160 },
+      },
+      stageElapsedSeconds: 0,
+    });
+    const searchMid = buildOptimizationProgressView({
+      status: 'RUNNING',
+      progress: {
+        stage: 'SEARCHING_SOLUTIONS',
+        updatedAt: null,
+        details: { searchBudgetSeconds: 100, maxSolverSeconds: 160 },
+      },
+      stageElapsedSeconds: 50,
+    });
+    const geom = buildOptimizationProgressView({
+      status: 'RUNNING',
+      progress: { stage: 'BUILDING_ROUTE_GEOMETRY', updatedAt: null, details: { candidateCount: 2 } },
+      stageElapsedSeconds: 4,
+    });
+    const saving = buildOptimizationProgressView({
+      status: 'RUNNING',
+      progress: { stage: 'SAVING_RESULTS', updatedAt: null, details: {} },
+    });
+
+    expect(queued.percent).toBeLessThan(matrix.percent);
+    expect(matrix.percent).toBeLessThan(searchStart.percent);
+    expect(searchStart.percent).toBeLessThan(searchMid.percent);
+    expect(searchMid.percent).toBeLessThan(geom.percent);
+    expect(geom.percent).toBeLessThan(saving.percent);
+    expect(saving.percent).toBe(96);
   });
 });

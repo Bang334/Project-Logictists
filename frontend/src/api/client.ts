@@ -4,7 +4,7 @@ import { BranchInput, parseBranchPage, parseManagedBranch } from '../types/branc
 import { OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../types/orders';
 import { hubRecord, parseHubReadyOrder } from '../types/hub';
 import { CustomerInput, CustomerQuery, parseCustomer, parseChoice, parsePage, parseCustomerOrder } from '../types/customers';
-import axios, { CanceledError, InternalAxiosRequestConfig } from 'axios';
+import axios, { type AxiosResponse, CanceledError, InternalAxiosRequestConfig } from 'axios';
 import { AccountQuery, CreateAccount, parseAccountDetail, parseAccount, parseAccountList } from '../types/accounts';
 import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, parseScheduleDemoReplanJob, type ScheduleDemoReplanJob, type ScheduleDemoStep } from '../types/scheduleDemo';
 import {
@@ -31,6 +31,8 @@ import {
   HubVehicleUseCandidate,
   DemoCaseSummaryUI,
   DemoOptimizationResponseUI,
+  DemoRunJobResponseUI,
+  DemoRunProgressUI,
   RunDemoOptimizationPayloadUI,
 } from '../types';
 
@@ -214,14 +216,38 @@ export const driversApi = {
     apiClient.patch<Driver>(`/drivers/${id}`, data),
 };
 
+export interface AvailableDispatchOrdersSummary {
+  totalOrders: number;
+  totalPackages: number;
+  totalWeightKg: number;
+  totalVolumeM3: number;
+}
+
 export const ordersApi = {
   cancel: async (id: string, version: number, reason: string, key: string) => parseOrder((await client.post<unknown>(`/orders/${id}/cancel`, { version, reason }, { headers: { 'Idempotency-Key': key }, timeout: 25000 })).data),
   list: async (params: OrderQuery = {}) => parseOrderPage((await client.get<unknown>('/orders', { params })).data),
   getOne: async (id: string) => parseOrder((await client.get<unknown>(`/orders/${id}`)).data),
-  getAvailableForDispatch: async (branchId: string | undefined, transportMode: 'HUB_TO_HUB') => {
-    const res = await client.get<unknown>('/orders/available-for-dispatch', { params: { branchId, transportMode } });
+  getAvailableForDispatch: async (branchId: string | undefined, transportMode: 'HUB_TO_HUB', paging?: { limit?: number; offset?: number }) => {
+    const res = await client.get<unknown>('/orders/available-for-dispatch', { params: { branchId, transportMode, ...paging } });
     if (!Array.isArray(res.data)) throw new Error('Danh sách điều phối không hợp lệ');
-    return { ...res, data: res.data.map(parseHubReadyOrder) };
+    const parsed = res.data.map(parseHubReadyOrder);
+    const readHeaderNumber = (headerName: string): number | null => {
+      const raw = res.headers?.[headerName];
+      const num = typeof raw === 'string' || typeof raw === 'number' ? Number(raw) : NaN;
+      return Number.isFinite(num) && num >= 0 ? num : null;
+    };
+    const summary: AvailableDispatchOrdersSummary = {
+      totalOrders: readHeaderNumber('x-total-count') ?? parsed.length,
+      totalPackages: readHeaderNumber('x-total-packages') ?? parsed.reduce((sum, o) => sum + o.totalPackages, 0),
+      totalWeightKg: readHeaderNumber('x-total-weight-kg') ?? parsed.reduce((sum, o) => sum + (Number(o.totalWeightKg) || 0), 0),
+      totalVolumeM3: readHeaderNumber('x-total-volume-m3') ?? parsed.reduce((sum, o) => sum + (Number(o.totalVolumeM3) || 0), 0),
+    };
+    const responseWithSummary: typeof res & { data: typeof parsed; summary?: AvailableDispatchOrdersSummary } = {
+      ...res,
+      data: parsed,
+      summary,
+    };
+    return responseWithSummary;
   },
   create: async (data: OrderInput, key: string) => parseOrder((await client.post<unknown>('/orders', data, { headers: { 'Idempotency-Key': key }, timeout: 25000 })).data),
   update: async (id: string, data: OrderInput & { version: number }, key: string) => parseOrder((await client.patch<unknown>(`/orders/${id}`, data, { headers: { 'Idempotency-Key': key }, timeout: 25000 })).data),
@@ -310,8 +336,87 @@ export const tripsApi = {
     ),
   getDemoCases: () => apiClient.get<DemoCaseSummaryUI[]>('/trips/demo/cases'),
   getDemoCasePayload: (caseId: string) => apiClient.get<any>(`/trips/demo/cases/${caseId}`),
-  runDemoOptimization: (data: RunDemoOptimizationPayloadUI) =>
-    apiClient.post<DemoOptimizationResponseUI>('/trips/demo/run', data),
+  cancelDemoOptimizationJob: (jobId: string) =>
+    apiClient.post<DemoRunJobResponseUI>(`/trips/demo/run/jobs/${encodeURIComponent(jobId)}/cancel`),
+  runDemoOptimization: async (
+    data: RunDemoOptimizationPayloadUI,
+    options?: {
+      signal?: AbortSignal;
+      onJobId?: (jobId: string) => void;
+      onProgress?: (progress: DemoRunProgressUI) => void;
+      onPollError?: (failed: boolean) => void;
+    },
+  ): Promise<AxiosResponse<DemoOptimizationResponseUI>> => {
+    const path = '/trips/demo/run/jobs';
+    const session = abort.signal;
+    const signal = options?.signal;
+    const requestConfig = signal ? { timeout: 30_000, signal } : { timeout: 30_000 };
+
+    const startRes = await apiClient.post<DemoRunJobResponseUI>(path, data, requestConfig);
+    let job = startRes.data;
+    let lastRes: AxiosResponse<DemoRunJobResponseUI> = startRes;
+    options?.onJobId?.(job.id);
+    if (job.progress) {
+      options?.onProgress?.(job.progress);
+    }
+
+    let consecutivePollErrors = 0;
+    while (job.status === 'RUNNING' || job.status === 'CANCEL_REQUESTED') {
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 1200);
+        signal?.addEventListener(
+          'abort',
+          () => {
+            window.clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      if (signal?.aborted || session.aborted) {
+        void apiClient
+          .post(`/trips/demo/run/jobs/${encodeURIComponent(job.id)}/cancel`)
+          .catch(() => undefined);
+        throw new CanceledError();
+      }
+      try {
+        lastRes = await apiClient.get<DemoRunJobResponseUI>(
+          `${path}/${encodeURIComponent(job.id)}`,
+          requestConfig,
+        );
+        job = lastRes.data;
+        consecutivePollErrors = 0;
+        options?.onPollError?.(false);
+        if (job.progress) {
+          options?.onProgress?.(job.progress);
+        }
+      } catch (err) {
+        if (signal?.aborted || session.aborted || axios.isCancel(err)) {
+          throw new CanceledError();
+        }
+        if (axios.isAxiosError(err) && err.response && err.response.status >= 400 && err.response.status < 500) {
+          throw err;
+        }
+        consecutivePollErrors += 1;
+        options?.onPollError?.(true);
+        if (consecutivePollErrors >= 5) {
+          throw err;
+        }
+      }
+    }
+
+    if (signal?.aborted || session.aborted || job.status === 'CANCELLED') {
+      throw new CanceledError();
+    }
+    if (job.status === 'FAILED' || !job.result) {
+      throw new Error(job.error || 'Không thể chạy tối ưu demo');
+    }
+
+    return {
+      ...lastRes,
+      data: job.result,
+    };
+  },
   getDriverScheduleDemo: async (signal?: AbortSignal) =>
     parseScheduleDemoInput((await apiClient.get<unknown>('/trips/demo/driver-schedule', { signal })).data),
   startDriverScheduleDemo: async (requestId: string) =>

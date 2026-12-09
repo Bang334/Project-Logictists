@@ -56,7 +56,10 @@ from .models import (
 from .multi_start import MultiStartFleetOptimizer
 from .packing_rules import build_weight_balance_metrics, resolve_weight_balance_thresholds, weight_balance_exceeds_limit
 from .planning_objective import plan_objective_first_key
-from .rolling_candidate_selector import select_rolling_dispatch_candidates
+from .rolling_candidate_selector import (
+    compute_fleet_scaled_rolling_caps,
+    select_rolling_dispatch_candidates,
+)
 from .route_costing import bind_request_grace_context, build_route_cost_breakdown
 from .search_policy import derive_search_seconds_from_ceiling
 from .schedule_demo_transfers import (
@@ -2124,16 +2127,22 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
             workloads.append(min(crew_work))
     if not workloads:
         return None
-    # Allow alternatives for combining loads while limiting the pool by available crew hours
-    # and a 3D-audit package cap scaled to the configured search time budget.
+    # Allow alternatives for combining loads while scaling the candidate pool with available
+    # crew count and the per-shard 3D-audit package budget.
     estimated = max(1, int(crew_seconds * len(workloads) / sum(workloads)))
-    cap = max(len(required), min(500, 3 * estimated + len(required)))
     effective_search_sec = (
         settings.search_time_seconds
         if settings.search_time_seconds is not None
         else derive_search_seconds_from_ceiling(settings.max_time_seconds)
     )
-    package_cap = min(4_000, max(600, int(effective_search_sec * 17)))
+    cap, package_cap = compute_fleet_scaled_rolling_caps(
+        matched_crew_count=len(matched_vehicles),
+        estimated_order_count=estimated,
+        required_order_count=len(required),
+        effective_search_seconds=effective_search_sec,
+        candidate_multiplier=3.0,
+        add_required_on_top=True,
+    )
     bind_request_grace_context(original)
     selected = select_rolling_dispatch_candidates(
         waiting,

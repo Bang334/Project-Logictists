@@ -13,6 +13,7 @@ import { EditBranchModal } from '../components/EditBranchModal';
 import { CreateFleetModal } from '../components/CreateFleetModal';
 import { FleetSchedulePanel, pickerUtc } from '../components/FleetSchedulePanel';
 import { isCompanyAdmin } from '../utils/navigationAccess';
+import { getDriverLicenseMeta } from '../utils/driverLicense';
 const reasons: Record<string, string> = { EMPLOYEE_LINK_MISSING: 'Chưa liên kết Employee', EMPLOYEE_BRANCH_MISMATCH: 'Chi nhánh Employee chưa khớp', PROFILE_NOT_ACTIVE: 'Hồ sơ chưa sẵn sàng', VEHICLE_PROFILE_INCOMPLETE: 'Thiếu cấu hình/điểm xuất phát', DOOR_AND_OBSTACLE_DATA_UNVERIFIED: 'Cửa/vật cản chưa được kiểm chứng', SHIFT_NOT_COVERING_INTERVAL: 'Ca chưa phủ toàn khoảng', EMPLOYEE_LEAVE: 'Có lịch nghỉ', VEHICLE_UNAVAILABILITY: 'Có lịch xe không khả dụng', RESERVED_OR_ASSIGNED: 'Đã giữ lịch/phân công', LICENSE_EXPIRES_BEFORE_WORK_END: 'Bằng hết hạn trước khi kết thúc' };
 const label = (r: FleetProfile) => r.plateNumber ?? r.fullName ?? r.id;
 export default function FleetPage() {
@@ -62,7 +63,11 @@ export default function FleetPage() {
         <Table<FleetProfile> rowKey="id" loading={loading} dataSource={rows} scroll={{ x: 780 }} pagination={{ current: page, total, pageSize: 20, onChange: setPage, showSizeChanger: false }} columns={[
           { title: kind === 'vehicles' ? 'Xe' : 'Tài xế', render: (_, r) => <Button type="link" onClick={() => void open(r)}>{label(r)}</Button> },
           { title: 'Chi nhánh quản lý', render: (_, r) => r.homeBranch?.name },
-          { title: kind === 'vehicles' ? 'Cấu hình' : 'Giấy phép', render: (_, r) => kind === 'vehicles' ? `${r.payloadCapacityKg} kg · ${r.lengthCm} × ${r.widthCm} × ${r.heightCm} cm` : <>{r.licenseClass} · {r.licenseExpiry?.slice(0, 10)}{!r.employeeId && <Tag color="orange">Thiếu Employee</Tag>}</> },
+          { title: kind === 'vehicles' ? 'Cấu hình' : 'Giấy phép', render: (_, r) => {
+            if (kind === 'vehicles') return `${r.payloadCapacityKg} kg · ${r.lengthCm} × ${r.widthCm} × ${r.heightCm} cm`;
+            const license = r.licenseClass ? getDriverLicenseMeta(r.licenseClass) : null;
+            return <>{license && <Tag color={license.color} title={license.scopeText}>{license.label}</Tag>} {r.licenseExpiry?.slice(0, 10)}{!r.employeeId && <Tag color="orange">Thiếu Employee</Tag>}</>;
+          } },
           { title: 'Trạng thái hồ sơ', dataIndex: 'status' },
           ...(availabilityMode ? [{ title: 'Kết quả tra cứu', render: (_: unknown, r: FleetProfile) => { const a = availability.find(item => item.resourceId === r.id); return a ? <Space direction="vertical"><span>Hồ sơ: {a.profileActive ? 'sẵn sàng' : 'chưa sẵn sàng'} · Dữ liệu: {a.dataComplete ? 'có trường cơ bản' : 'thiếu'}</span><span>Ca: {a.scheduleCovered === null ? 'không áp dụng cho xe' : a.scheduleCovered ? 'phủ khoảng' : 'chưa phủ'}</span>{a.reasons.map(reason => <Tag key={reason} color="orange">{reasons[reason] ?? reason}</Tag>)}{a.affectedTrips.map(t => <span key={t.id}>Chuyến {t.tripNumber} ({t.status})</span>)}</Space> : null; } }] : []),
           { title: 'Thao tác', render: (_, r) => <Space><Button onClick={() => void open(r)}>Chi tiết / lịch</Button>{can(`${kind}.manage`) && <Button onClick={() => void open(r, true)}>Sửa</Button>}</Space> },

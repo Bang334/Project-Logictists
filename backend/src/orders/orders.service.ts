@@ -23,6 +23,17 @@ function canonical(value: unknown): string {
   if (value && typeof value === 'object') return '{' + Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => JSON.stringify(k) + ':' + canonical(v)).join(',') + '}';
   return JSON.stringify(value);
 }
+export const DEFAULT_DISPATCH_PREVIEW_LIMIT = 2_000;
+export const MAX_DISPATCH_PREVIEW_LIMIT = 5_000;
+
+export interface AvailableDispatchOrdersResult {
+  items: ReturnType<typeof serializeOrder>[];
+  totalCount: number;
+  totalPackages: number;
+  totalWeightKg: number;
+  totalVolumeM3: number;
+}
+
 @Injectable()
 export class OrdersService {
   constructor(private prisma: PrismaService, private access: ResourceAccess) {}
@@ -87,6 +98,77 @@ export class OrdersService {
       }),
     ].sort((a, b) => a.row.createdAt.getTime() - b.row.createdAt.getTime() || a.row.id.localeCompare(b.row.id))
       .map(entry => entry.data);
+  }
+  async getAvailableForDispatchWithSummary(
+    user: Principal,
+    branchId?: string,
+    limit = DEFAULT_DISPATCH_PREVIEW_LIMIT,
+    offset = 0,
+  ): Promise<AvailableDispatchOrdersResult> {
+    const safeLimit = Math.max(1, Math.min(Math.trunc(limit), MAX_DISPATCH_PREVIEW_LIMIT));
+    const safeOffset = Math.max(0, Math.trunc(offset));
+    const where: Prisma.OrderWhereInput = {
+      ...newDispatchOrderWhere,
+      transportMode: null,
+      branchId: branchFilter(user, 'orders.read', branchId),
+      items: {
+        some: { packages: { some: { status: PackageStatus.READY } } },
+        none: { allocations: { some: { releasedAt: null } } },
+      },
+    };
+    const rows = await this.prisma.order.findMany({
+      where,
+      include: orderInclude,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      skip: safeOffset,
+      take: safeLimit,
+    });
+    rows.forEach(assertDispatchableOrder);
+    const items = rows.map(serializeOrder);
+    if (safeOffset === 0 && items.length < safeLimit) {
+      return {
+        items,
+        totalCount: items.length,
+        totalPackages: items.reduce((sum, order) => sum + order.totalPackages, 0),
+        totalWeightKg: items.reduce((sum, order) => sum + Number(order.totalWeightKg || 0), 0),
+        totalVolumeM3: items.reduce((sum, order) => sum + Number(order.totalVolumeM3 || 0), 0),
+      };
+    }
+    const [totalCount, itemTotals] = await Promise.all([
+      this.prisma.order.count({ where }),
+      this.prisma.orderItem.aggregate({
+        where: { order: where },
+        _sum: { quantity: true, weightKg: true, volumeM3: true },
+      }),
+    ]);
+    return {
+      items,
+      totalCount,
+      totalPackages: itemTotals._sum.quantity ?? 0,
+      totalWeightKg: itemTotals._sum.weightKg ?? 0,
+      totalVolumeM3: itemTotals._sum.volumeM3 ?? 0,
+    };
+  }
+  async getAvailableHubDispatchPreview(user: Principal, branchId: string | undefined, limit: number, offset: number) {
+    const orderBranch = branchFilter(user, 'orders.read', branchId);
+    const where: Prisma.OrderWhereInput = {
+      AND: [newDispatchOrderWhere, {
+        transportMode: 'HUB_TO_HUB',
+        hubRelayLocationId: null,
+        ...(hasPermission(user, 'trips.plan', branchId) ? {} : { branchId: orderBranch }),
+      }],
+    };
+    const [rows, totals] = await this.prisma.$transaction([
+      this.prisma.order.findMany({ where, select: hubReadyOrderSelect, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], skip: offset, take: limit }),
+      this.prisma.order.aggregate({ where, _count: { _all: true }, _sum: { totalPackages: true, totalWeightKg: true, totalVolumeM3: true } }),
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    return {
+      items: rows.map(row => serializeHubReadyOrder(row)),
+      totalCount: totals._count._all,
+      totalPackages: totals._sum.totalPackages ?? 0,
+      totalWeightKg: totals._sum.totalWeightKg ?? 0,
+      totalVolumeM3: totals._sum.totalVolumeM3 ?? 0,
+    };
   }
   private async command(user: Principal, kind: string, key: string | undefined, payload: unknown, write: (tx: Prisma.TransactionClient, commandId: string) => Promise<string>) {
     if (!key || !/^[a-zA-Z0-9_-]{16,100}$/.test(key)) throw new BadRequestException({ code: 'IDEMPOTENCY_KEY_REQUIRED', message: 'Cần Idempotency-Key từ 16 đến 100 ký tự' });

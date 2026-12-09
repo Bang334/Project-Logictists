@@ -3,6 +3,7 @@ import { Button, Progress, Tag } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import type { ScheduleDemoProgress } from '../types/scheduleDemo';
 import { formatElapsedTime } from '../utils/optimizationJobProgress';
+import './DemoProgressCard.css';
 
 const INITIAL_STEPS = [
   { title: 'Chọn tập đơn' },

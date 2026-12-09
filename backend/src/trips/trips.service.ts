@@ -59,7 +59,11 @@ import {
 import { OptimizeTripDto } from "./dto/optimize-trip.dto";
 import { packagesToCargoUnits, splitOversizedOrdersAcrossFleet } from "./optimizer-payload";
 import { findReplaceableTripPlans, retainCompleteTripReplacements } from './remaining-trip-plans';
-import { findActiveTripStop } from './active-trip-stop';
+import {
+  ACTIVE_DRIVER_ASSIGNMENT_STATUSES,
+  DRIVER_VISIBLE_TRIP_STATUSES,
+  findActiveTripStop,
+} from './active-trip-stop';
 import { approveActiveTripSuffix, prepareActiveTripSuffixes } from './active-trip-suffix';
 import { assertDemoStackSupports, matchesDemoStackingPolicy, readDemoStackingPolicy } from './demo-stacking';
 import { SettingsService } from '../settings/settings.service';
@@ -122,7 +126,10 @@ import {
   estimateAssignmentDrivingSeconds,
   WorkPolicyRow,
 } from './interprovincial-policy';
-import { MAX_ROLLING_CANDIDATES, sizeRollingDispatch } from './rolling-dispatch';
+import {
+  estimateMaxRollingCandidateCeiling,
+  sizeRollingDispatch,
+} from './rolling-dispatch';
 import { OptimizationProgressReporter } from './optimization-progress';
 import {
   flattenVehicleType,
@@ -244,6 +251,21 @@ export type StoredOptimizationCandidateBatch = {
 @Injectable()
 export class TripsService {
   private readonly logger = new Logger(TripsService.name);
+  private readonly demoRunJobs = new Map<
+    string,
+    {
+      ownerId: string;
+      dto: RunDemoOptimizationDto;
+      hasExplicitDemoBudget: boolean;
+      timeBudgetSeconds: number;
+      maxTimeSeconds: number;
+      createdAtMs: number;
+      lastProgress: Record<string, any> | null;
+      finalizedResult?: Record<string, any>;
+      finalizeError?: string;
+      finalizingPromise?: Promise<void>;
+    }
+  >();
 
   constructor(
     private prisma: PrismaService,
@@ -446,43 +468,97 @@ export class TripsService {
     tripId: string,
     user: Principal,
   ) {
-    const trip = await this.findOne(tripId, user);
-    const scopeBranch = trip.managingBranchId ?? trip.vehicle.homeBranchId;
-    if (hasPermission(user, 'driver.assignments.read', scopeBranch)) {
-      const assigned = await this.prisma.driverAssignment.findFirst({
+    const canReadBranchTrips = hasPermission(user, 'trips.read');
+    if (!canReadBranchTrips && !hasPermission(user, 'driver.assignments.read')) {
+      assertPermission(user, 'trips.read');
+    }
+
+    const executeRead = async (db: Prisma.TransactionClient | PrismaService) => {
+      let tripNumber: string;
+      if (canReadBranchTrips) {
+        const trip = await this.findOneAuthorized(tripId, user);
+        tripNumber = trip.tripNumber;
+      } else {
+        const driver = await db.driver.findUnique({
+          where: { userId: user.id },
+          select: { id: true, homeBranchId: true },
+        });
+        if (!driver) {
+          throw new ForbiddenException({
+            code: 'DRIVER_NOT_LINKED',
+            message: 'Tài khoản chưa liên kết hồ sơ tài xế',
+          });
+        }
+        assertPermission(user, 'driver.assignments.read', driver.homeBranchId);
+        const [trip, assigned] = await Promise.all([
+          db.trip.findUnique({
+            where: { id: tripId },
+            select: { id: true, tripNumber: true, status: true },
+          }),
+          db.driverAssignment.findFirst({
+            where: {
+              tripId,
+              driverId: driver.id,
+              status: { in: [...ACTIVE_DRIVER_ASSIGNMENT_STATUSES] },
+            },
+            select: { id: true },
+          }),
+        ]);
+        if (!trip) {
+          throw new NotFoundException(`Không tìm thấy chuyến đi [${tripId}]`);
+        }
+        if (!assigned) {
+          throw new ForbiddenException('Bạn không được phân công vào chuyến này');
+        }
+        if (!DRIVER_VISIBLE_TRIP_STATUSES.includes(trip.status)) {
+          throw new ForbiddenException(
+            'Chuyến đi chưa được phát hành nên tài xế chưa thể xem Load Plan',
+          );
+        }
+        tripNumber = trip.tripNumber;
+      }
+
+      const loadPlan = await db.loadPlan.findFirst({
         where: {
           tripId,
-          status: { in: ['OFFERED', 'ACCEPTED'] },
-          driver: { userId: user.id },
+          ...(!canReadBranchTrips
+            ? { validationStatus: LoadValidationStatus.VALID }
+            : {}),
         },
-        select: { id: true },
-      });
-      if (!assigned) {
-        throw new ForbiddenException('Bạn không được phân công vào chuyến này');
-      }
-    } else {
-      this.assertTripAccess(trip, user);
-    }
-    const loadPlan = await this.prisma.loadPlan.findFirst({
-      where: { tripId },
-      orderBy: { revision: 'desc' },
-      include: {
-        steps: {
-          orderBy: { stepNumber: 'asc' },
-          include: {
-            tasks: { select: { id: true, orderId: true, packageId: true, orderStopId: true, action: true } },
-            placements: {
-              include: { package: true },
-              orderBy: { packageId: 'asc' },
+        orderBy: { revision: 'desc' },
+        include: {
+          steps: {
+            orderBy: { stepNumber: 'asc' },
+            include: {
+              tasks: {
+                select: {
+                  id: true,
+                  orderId: true,
+                  packageId: true,
+                  orderStopId: true,
+                  action: true,
+                },
+              },
+              placements: {
+                include: { package: true },
+                orderBy: { packageId: 'asc' },
+              },
             },
           },
         },
-      },
-    });
-    if (!loadPlan) {
-      throw new NotFoundException(`Chuyến ${trip.tripNumber} chưa có Load Plan`);
+      });
+      if (!loadPlan) {
+        throw new NotFoundException(`Chuyến ${tripNumber} chưa có Load Plan`);
+      }
+      return loadPlan;
+    };
+
+    if (!canReadBranchTrips && typeof this.prisma.$transaction === 'function') {
+      return this.prisma.$transaction((tx) => executeRead(tx), {
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+      });
     }
-    return loadPlan;
+    return executeRead(this.prisma);
   }
 
   /**
@@ -2346,8 +2422,13 @@ export class TripsService {
 
     const resolvedSearchBudget = searchBudgetSeconds;
     const effectiveMaxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 120;
-    // Use a bounded estimate for departure preparation; cap the solver budget again once sized.
-    const planningOrders = rollingDispatch ? orders.slice(0, MAX_ROLLING_CANDIDATES) : orders;
+    const usableCrewEstimate = Math.max(1, Math.min(eligibleVehicles.length, drivers.length));
+    const initialRollingCeiling = estimateMaxRollingCandidateCeiling(
+      usableCrewEstimate,
+      replacementOrderIds.size,
+    );
+    // Use a fleet-scaled bounded estimate for departure preparation; cap the solver budget again once sized.
+    const planningOrders = rollingDispatch ? orders.slice(0, initialRollingCeiling) : orders;
     const totalItemCount = planningOrders.reduce(
       (sum, order) =>
         sum +
@@ -2765,17 +2846,14 @@ export class TripsService {
         if (!rollingPool) {
           const effectiveRollingSearchSec =
             boundedSearchBudgetSeconds ?? deriveSearchBudgetSeconds(effectiveMaxTimeSeconds);
-          const rollingMaxPackages = Math.min(
-            4_000,
-            Math.max(600, Math.floor(effectiveRollingSearchSec * 17)),
-          );
           const sizing = sizeRollingDispatch(
             optimizerOrders,
             snapshot.vehicles,
             snapshot.drivers,
             replacementOrderIds,
             {
-              maxPackages: rollingMaxPackages,
+              effectiveSearchSeconds: effectiveRollingSearchSec,
+              routingProvider: this.mapboxService.routingSource?.provider,
               shiftEndSec: firstDayEnd,
               ...(serviceDays[1] ? { nextDispatchSec: serviceDays[1].startSec } : {}),
               ...(drivingRestPolicy?.enabled
@@ -5432,7 +5510,7 @@ export class TripsService {
         await tx.driverAssignment?.updateMany?.({
           where: {
             tripId,
-            status: { in: ['OFFERED', 'ACCEPTED'] },
+            status: { in: [...ACTIVE_DRIVER_ASSIGNMENT_STATUSES] },
           },
           data: { status: 'CANCELLED', version: { increment: 1 } },
         });
@@ -5739,7 +5817,24 @@ export class TripsService {
     }
   }
 
-  async runDemoOptimization(dto: RunDemoOptimizationDto) {
+  private pruneDemoRunJobs() {
+    const now = Date.now();
+    for (const [id, entry] of this.demoRunJobs.entries()) {
+      if (now - entry.createdAtMs > OPTIMIZATION_PROPOSAL_TTL_MS) {
+        this.demoRunJobs.delete(id);
+      }
+    }
+    if (this.demoRunJobs.size > 32) {
+      const oldest = [...this.demoRunJobs.entries()].sort(
+        (a, b) => a[1].createdAtMs - b[1].createdAtMs,
+      );
+      for (const [id] of oldest.slice(0, this.demoRunJobs.size - 32)) {
+        this.demoRunJobs.delete(id);
+      }
+    }
+  }
+
+  private async buildDemoOptimizerContext(dto: RunDemoOptimizationDto) {
     if (!dto.caseId && !dto.customRequest) {
       throw new BadRequestException('Cần cung cấp caseId hoặc customRequest để chạy demo');
     }
@@ -5770,187 +5865,422 @@ export class TripsService {
     );
     const demoLatePenaltyVnd = effectiveSettings?.costPenalty.lateDeliveryPenaltyValue ?? 0;
     const policyOverrides = effectiveSettings
-        ? {
-            fuel_price_per_liter_vnd: effectiveSettings.costPenalty.fuelPricePerLiter,
-            monthly_working_minutes: effectiveSettings.costPenalty.monthlyWorkingMinutes,
-            cargo_detour_fixed_vnd_per_km: DEFAULT_CARGO_DETOUR_FIXED_VND_PER_KM,
-            cargo_detour_value_rate_per_km: DEFAULT_CARGO_DETOUR_VALUE_RATE_PER_KM,
+      ? {
+          fuel_price_per_liter_vnd: effectiveSettings.costPenalty.fuelPricePerLiter,
+          monthly_working_minutes: effectiveSettings.costPenalty.monthlyWorkingMinutes,
+          cargo_detour_fixed_vnd_per_km: DEFAULT_CARGO_DETOUR_FIXED_VND_PER_KM,
+          cargo_detour_value_rate_per_km: DEFAULT_CARGO_DETOUR_VALUE_RATE_PER_KM,
           unassigned_order_penalty_vnd: DEFAULT_UNASSIGNED_ORDER_PENALTY_VND,
           delivery_grace_days: effectiveSettings.costPenalty.deliveryGraceDays,
           late_delivery_penalty_mode: resolveLatePenaltyModeFromVnd(demoLatePenaltyVnd),
           late_delivery_penalty_value: demoLatePenaltyVnd,
         }
       : undefined;
-    try {
-      const res = await axios.post(
-        `${this.optimizerUrl}/demo/run`,
-        {
-          case_id: dto.caseId,
-          demo_stacking_enabled: demoStackingEnabled,
-          demo_stacking_owner_mode: demoStackingOwnerMode,
-          ...(effectiveSettings?.stacking.maxTiers != null
-            ? { demo_stacking_max_tiers: effectiveSettings.stacking.maxTiers }
-            : {}),
-          ...(effectiveSettings?.stacking.liftClearanceMm != null
-            ? { demo_stacking_lift_clearance_cm: effectiveSettings.stacking.liftClearanceMm / 10 }
-            : {}),
-          ...(effectiveSettings?.stacking.maxTopLoadPercent != null
-            ? { demo_stacking_max_top_load_percent: effectiveSettings.stacking.maxTopLoadPercent }
-            : {}),
-          ...(hasExplicitDemoBudget ? { time_budget_seconds: timeBudgetSeconds } : {}),
-          ...(effectiveSettings ? { max_time_seconds: maxTimeSeconds } : {}),
-          hybrid_seed_count: effectiveSettings?.optimization.hybridSeedCount ?? 0,
-          ...(policyOverrides ? { policy_overrides: policyOverrides } : {}),
-          custom_request: dto.customRequest,
-        },
-        { timeout: timeoutMs },
-      );
-      const batch = res.data;
-      assertFleetOptimizationBatchResult(batch);
 
-      // Thẩm định và sinh hình tuyến đường bộ thực tế cho từng tuyến xe
-      const requireRoadGeometry = dto.caseId === 'transfer_workshop_60';
-      const routeGeometryCache = new Map<string, any>();
-      const enrichRouteSet = async (routes: any[]) => {
-        await Promise.all(
-          routes.map(async (route: any) => {
-            const waypoints: [number, number][] = [];
-            if (route.depot) {
-              waypoints.push([route.depot.longitude, route.depot.latitude]);
-            }
-            (route.stops || []).forEach((stop: any) => {
-              waypoints.push([stop.longitude, stop.latitude]);
-            });
-            const endPoint = route.end_location ?? route.depot;
-            if (endPoint) {
-              const last = waypoints[waypoints.length - 1];
-              if (!last || last[0] !== endPoint.longitude || last[1] !== endPoint.latitude) {
-                waypoints.push([endPoint.longitude, endPoint.latitude]);
-              }
-            }
+    const optimizerBody = {
+      case_id: dto.caseId,
+      demo_stacking_enabled: demoStackingEnabled,
+      demo_stacking_owner_mode: demoStackingOwnerMode,
+      ...(effectiveSettings?.stacking.maxTiers != null
+        ? { demo_stacking_max_tiers: effectiveSettings.stacking.maxTiers }
+        : {}),
+      ...(effectiveSettings?.stacking.liftClearanceMm != null
+        ? { demo_stacking_lift_clearance_cm: effectiveSettings.stacking.liftClearanceMm / 10 }
+        : {}),
+      ...(effectiveSettings?.stacking.maxTopLoadPercent != null
+        ? { demo_stacking_max_top_load_percent: effectiveSettings.stacking.maxTopLoadPercent }
+        : {}),
+      ...(hasExplicitDemoBudget ? { time_budget_seconds: timeBudgetSeconds } : {}),
+      ...(effectiveSettings ? { max_time_seconds: maxTimeSeconds } : {}),
+      hybrid_seed_count: effectiveSettings?.optimization.hybridSeedCount ?? 0,
+      ...(policyOverrides ? { policy_overrides: policyOverrides } : {}),
+      custom_request: dto.customRequest,
+    };
 
-            if (waypoints.length >= 2) {
-              const cacheKey = JSON.stringify(waypoints);
-              try {
-                if (requireRoadGeometry || this.mapboxService.routingSource?.provider === 'VALHALLA' || process.env.MAPBOX_ACCESS_TOKEN) {
-                  let geometry = routeGeometryCache.get(cacheKey);
-                  if (!geometry) {
-                    const routeDetails = await this.mapboxService.getRoute(waypoints);
-                    geometry = routeDetails?.geometry;
-                    if (geometry) {
-                      routeGeometryCache.set(cacheKey, geometry);
-                    }
-                  }
+    return {
+      optimizerBody,
+      hasExplicitDemoBudget,
+      timeBudgetSeconds,
+      maxTimeSeconds,
+      timeoutMs,
+    };
+  }
+
+  private async finalizeDemoOptimizationBatch(
+    dto: RunDemoOptimizationDto,
+    batch: any,
+    options: { hasExplicitDemoBudget: boolean; timeBudgetSeconds: number },
+  ) {
+    assertFleetOptimizationBatchResult(batch);
+
+    // Thẩm định và sinh hình tuyến đường bộ thực tế cho từng tuyến xe
+    const requireRoadGeometry = dto.caseId === 'transfer_workshop_60';
+    const routeGeometryCache = new Map<string, any>();
+    const enrichRouteSet = async (routes: any[]) => {
+      await Promise.all(
+        routes.map(async (route: any) => {
+          const waypoints: [number, number][] = [];
+          if (route.depot) {
+            waypoints.push([route.depot.longitude, route.depot.latitude]);
+          }
+          (route.stops || []).forEach((stop: any) => {
+            waypoints.push([stop.longitude, stop.latitude]);
+          });
+          const endPoint = route.end_location ?? route.depot;
+          if (endPoint) {
+            const last = waypoints[waypoints.length - 1];
+            if (!last || last[0] !== endPoint.longitude || last[1] !== endPoint.latitude) {
+              waypoints.push([endPoint.longitude, endPoint.latitude]);
+            }
+          }
+
+          if (waypoints.length >= 2) {
+            const cacheKey = JSON.stringify(waypoints);
+            try {
+              if (requireRoadGeometry || this.mapboxService.routingSource?.provider === 'VALHALLA' || process.env.MAPBOX_ACCESS_TOKEN) {
+                let geometry = routeGeometryCache.get(cacheKey);
+                if (!geometry) {
+                  const routeDetails = await this.mapboxService.getRoute(waypoints);
+                  geometry = routeDetails?.geometry;
                   if (geometry) {
-                    route.route_geometry = geometry;
-                  } else if (requireRoadGeometry) {
-                    throw new BadGatewayException('Dịch vụ tính đường chưa trả hình tuyến.');
+                    routeGeometryCache.set(cacheKey, geometry);
                   }
                 }
-              } catch (mapErr: any) {
-                if (requireRoadGeometry) {
-                  throw new BadGatewayException('Không tải được tuyến đường bộ cho kịch bản trung chuyển.');
+                if (geometry) {
+                  route.route_geometry = geometry;
+                } else if (requireRoadGeometry) {
+                  throw new BadGatewayException('Dịch vụ tính đường chưa trả hình tuyến.');
                 }
-                this.logger.warn(
-                  `Không lấy được hình tuyến cho demo (${dto.caseId || 'custom'}): ${mapErr?.message || mapErr}`,
-                );
               }
-              if (!route.route_geometry) {
-                if (requireRoadGeometry) {
-                  throw new BadGatewayException('Dịch vụ tính đường chưa trả hình tuyến cho kịch bản trung chuyển.');
-                }
-                route.route_geometry = {
-                  type: 'LineString',
-                  coordinates: waypoints,
-                };
+            } catch (mapErr: any) {
+              if (requireRoadGeometry) {
+                throw new BadGatewayException('Không tải được tuyến đường bộ cho kịch bản trung chuyển.');
               }
+              this.logger.warn(
+                `Không lấy được hình tuyến cho demo (${dto.caseId || 'custom'}): ${mapErr?.message || mapErr}`,
+              );
             }
-          }),
-        );
-      };
+            if (!route.route_geometry) {
+              if (requireRoadGeometry) {
+                throw new BadGatewayException('Dịch vụ tính đường chưa trả hình tuyến cho kịch bản trung chuyển.');
+              }
+              route.route_geometry = {
+                type: 'LineString',
+                coordinates: waypoints,
+              };
+            }
+          }
+        }),
+      );
+    };
 
-      for (const candidate of batch.candidates || []) {
-        if (!candidate.result?.routes) continue;
-        await enrichRouteSet(candidate.result.routes);
-      }
+    for (const candidate of batch.candidates || []) {
+      if (!candidate.result?.routes) continue;
+      await enrichRouteSet(candidate.result.routes);
+    }
 
-      const candidates = (batch.candidates || []).map((c: any, index: number) => {
-        const costBreakdown = extractCandidateCostBreakdown(c.result);
-        return {
-          candidateNumber: index + 1,
-          rank: c.rank ?? index + 1,
-          searchStrategy: c.search_strategy || `Phương án ${index + 1}`,
-          improvementSequence: index + 1,
-          solverObjective:
-            c.result?.planning_objective?.selection_score_vnd ??
-            c.solver_objective ??
-            0,
-          planningSpanDays: c.result?.planning_objective?.planning_span_days ?? 1,
-          driverCalendarSalaryVnd:
-            c.result?.planning_objective?.driver_calendar_salary_vnd ?? 0,
-          driverIdleSalaryAllocationVnd:
-            c.result?.planning_objective?.driver_idle_salary_allocation_vnd ?? 0,
-          operationalLatePenaltyVnd:
-            c.result?.planning_objective?.operational_late_penalty_vnd ?? 0,
-          physicalVehicleCount:
-            c.result?.planning_objective?.physical_vehicle_count ??
-            c.result?.routes?.length ??
-            0,
-          activeRouteCount:
-            c.result?.planning_objective?.active_route_count ??
-            c.result?.routes?.length ??
-            0,
-          isBestFound: c.is_best_found ?? (index === 0),
-          feasibilityStatus: c.result?.status ?? 'SUCCESS',
-          totalCostVnd: c.result?.total_cost_vnd ?? 0,
-          totalDistanceKm: c.result?.total_distance_km ?? 0,
-          totalDurationMinutes: c.result?.total_duration_minutes ?? 0,
-          routeCount: c.result?.routes?.length ?? 0,
-          unassignedOrderCount: c.result?.unassigned_orders?.length ?? 0,
-          ...(costBreakdown ? { costBreakdown } : {}),
-        };
-      });
-
-      const candidateResults: Record<number, any> = {};
-      (batch.candidates || []).forEach((c: any, idx: number) => {
-        candidateResults[idx + 1] = c.result;
-      });
-
-      const demoJobId = `demo-${dto.caseId || 'custom'}-${Date.now()}`;
-      const bestCandidate = batch.candidates?.[0]?.result ?? null;
-      const comparison = batch.transfer_comparison;
-
+    const candidates = (batch.candidates || []).map((c: any, index: number) => {
+      const costBreakdown = extractCandidateCostBreakdown(c.result);
       return {
-        id: demoJobId,
-        branchId: 'demo-branch',
-        status: bestCandidate?.status === 'SUCCESS' ? 'SUCCEEDED' : (bestCandidate?.status || 'TIMEOUT'),
-        schemaVersion: '1.0',
-        planningEpochIso: new Date().toISOString(),
-        scheduleMode: 'CURRENT_TIME',
-        searchBudgetSeconds: hasExplicitDemoBudget ? timeBudgetSeconds : null,
-        progress: null,
-        result: bestCandidate,
-        candidates,
-        candidateResults,
-        error: bestCandidate ? null : { code: "NO_COMPLETE_PLAN", message: "Chưa tìm được lịch giao đủ toàn bộ đơn và kiện." },
-        attemptCount: 1,
-        startedAt: new Date().toISOString(),
-        completedAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        isDemo: true,
-        ...(comparison ? { transferComparison: {
+        candidateNumber: index + 1,
+        rank: c.rank ?? index + 1,
+        searchStrategy: c.search_strategy || `Phương án ${index + 1}`,
+        improvementSequence: index + 1,
+        solverObjective:
+          c.result?.planning_objective?.selection_score_vnd ??
+          c.solver_objective ??
+          0,
+        planningSpanDays: c.result?.planning_objective?.planning_span_days ?? 1,
+        driverCalendarSalaryVnd:
+          c.result?.planning_objective?.driver_calendar_salary_vnd ?? 0,
+        driverIdleSalaryAllocationVnd:
+          c.result?.planning_objective?.driver_idle_salary_allocation_vnd ?? 0,
+        operationalLatePenaltyVnd:
+          c.result?.planning_objective?.operational_late_penalty_vnd ?? 0,
+        physicalVehicleCount:
+          c.result?.planning_objective?.physical_vehicle_count ??
+          c.result?.routes?.length ??
+          0,
+        activeRouteCount:
+          c.result?.planning_objective?.active_route_count ??
+          c.result?.routes?.length ??
+          0,
+        isBestFound: c.is_best_found ?? (index === 0),
+        feasibilityStatus: c.result?.status ?? 'SUCCESS',
+        totalCostVnd: c.result?.total_cost_vnd ?? 0,
+        totalDistanceKm: c.result?.total_distance_km ?? 0,
+        totalDurationMinutes: c.result?.total_duration_minutes ?? 0,
+        routeCount: c.result?.routes?.length ?? 0,
+        unassignedOrderCount: c.result?.unassigned_orders?.length ?? 0,
+        ...(costBreakdown ? { costBreakdown } : {}),
+      };
+    });
+
+    const candidateResults: Record<number, any> = {};
+    (batch.candidates || []).forEach((c: any, idx: number) => {
+      candidateResults[idx + 1] = c.result;
+    });
+
+    const demoJobId = `demo-${dto.caseId || 'custom'}-${Date.now()}`;
+    const bestCandidate = batch.candidates?.[0]?.result ?? null;
+    const comparison = batch.transfer_comparison;
+
+    return {
+      id: demoJobId,
+      branchId: 'demo-branch',
+      status: bestCandidate?.status === 'SUCCESS' ? 'SUCCEEDED' : (bestCandidate?.status || 'TIMEOUT'),
+      schemaVersion: '1.0',
+      planningEpochIso: new Date().toISOString(),
+      scheduleMode: 'CURRENT_TIME',
+      searchBudgetSeconds: options.hasExplicitDemoBudget ? options.timeBudgetSeconds : null,
+      progress: null,
+      result: bestCandidate,
+      candidates,
+      candidateResults,
+      error: bestCandidate ? null : { code: 'NO_COMPLETE_PLAN', message: 'Chưa tìm được lịch giao đủ toàn bộ đơn và kiện.' },
+      attemptCount: 1,
+      startedAt: new Date().toISOString(),
+      completedAt: new Date().toISOString(),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      isDemo: true,
+      ...(comparison ? {
+        transferComparison: {
           directCostVnd: comparison.direct_cost_vnd,
           selectedCostVnd: comparison.selected_cost_vnd,
           handoffCount: comparison.handoff_count,
           transferredPackageCount: comparison.transferred_package_count,
           ...(comparison.schedule ? { schedule: comparison.schedule } : {}),
-        } } : {}),
-      };
+        },
+      } : {}),
+    };
+  }
+
+  async runDemoOptimization(dto: RunDemoOptimizationDto) {
+    const ctx = await this.buildDemoOptimizerContext(dto);
+    try {
+      const res = await axios.post(
+        `${this.optimizerUrl}/demo/run`,
+        ctx.optimizerBody,
+        { timeout: ctx.timeoutMs },
+      );
+      return await this.finalizeDemoOptimizationBatch(dto, res.data, ctx);
     } catch (err: any) {
       if (err instanceof HttpException) throw err;
       throw new ServiceUnavailableException(
         `Không thể thực thi tối ưu demo: ${err.response?.data?.detail || err.message}`,
+      );
+    }
+  }
+
+  async startDemoOptimizationJob(dto: RunDemoOptimizationDto, actor: Principal) {
+    const ctx = await this.buildDemoOptimizerContext(dto);
+    try {
+      const res = await axios.post(
+        `${this.optimizerUrl}/demo/run/jobs`,
+        ctx.optimizerBody,
+        { timeout: 30000 },
+      );
+      const data = res.data;
+      this.pruneDemoRunJobs();
+      this.demoRunJobs.set(data.id, {
+        ownerId: actor.id,
+        dto,
+        hasExplicitDemoBudget: ctx.hasExplicitDemoBudget,
+        timeBudgetSeconds: ctx.timeBudgetSeconds,
+        maxTimeSeconds: ctx.maxTimeSeconds,
+        createdAtMs: Date.now(),
+        lastProgress: data.progress ?? null,
+      });
+      return {
+        id: data.id,
+        status: data.status,
+        progress: data.progress ?? null,
+      };
+    } catch (err: any) {
+      if (err instanceof HttpException) throw err;
+      throw new ServiceUnavailableException(
+        `Không thể khởi chạy tối ưu demo: ${err.response?.data?.detail || err.message}`,
+      );
+    }
+  }
+
+  async getDemoOptimizationJob(jobId: string, actor: Principal) {
+    this.pruneDemoRunJobs();
+    const entry = this.demoRunJobs.get(jobId);
+    if (!entry || entry.ownerId !== actor.id) {
+      throw new NotFoundException('Không tìm thấy lượt tối ưu demo');
+    }
+
+    if (entry.finalizedResult) {
+      return {
+        id: jobId,
+        status: 'SUCCEEDED',
+        progress: {
+          ...(entry.lastProgress ?? {}),
+          step_index: 3,
+          progress_percent: 100,
+          stage_title: 'Hoàn tất tối ưu kịch bản demo',
+          stage_detail: 'Đã dựng xong tuyến đường bộ và sẵn sàng hiển thị kết quả.',
+        },
+        result: entry.finalizedResult,
+      };
+    }
+
+    if (entry.finalizeError) {
+      return {
+        id: jobId,
+        status: 'FAILED',
+        progress: entry.lastProgress,
+        error: entry.finalizeError,
+      };
+    }
+
+    if (entry.finalizingPromise) {
+      return {
+        id: jobId,
+        status: 'RUNNING',
+        progress: {
+          ...(entry.lastProgress ?? {}),
+          elapsed_sec: Math.max(
+            entry.lastProgress?.elapsed_sec ?? 0,
+            Math.floor((Date.now() - entry.createdAtMs) / 1000),
+          ),
+          step_index: 3,
+          progress_percent: 95,
+          stage_title: 'Bước 4/4 · Dựng hình tuyến đường bộ & tổng hợp phương án',
+          stage_detail: 'Đang lấy hình tuyến đường bộ thực tế và hoàn thiện bảng phương án…',
+        },
+      };
+    }
+
+    try {
+      const res = await axios.get(`${this.optimizerUrl}/demo/run/jobs/${jobId}`, {
+        timeout: 20000,
+      });
+      const data = res.data;
+      entry.lastProgress = data.progress ?? entry.lastProgress;
+
+      if (data.status === 'RUNNING' || data.status === 'CANCEL_REQUESTED') {
+        return {
+          id: jobId,
+          status: data.status,
+          progress: data.progress ?? null,
+        };
+      }
+
+      if (data.status === 'CANCELLED' || data.status === 'FAILED') {
+        return {
+          id: jobId,
+          status: data.status,
+          progress: data.progress ?? null,
+          error: data.error ?? null,
+        };
+      }
+
+      if (data.status === 'SUCCEEDED' && data.result) {
+        entry.finalizingPromise = this.finalizeDemoOptimizationBatch(
+          entry.dto,
+          data.result,
+          {
+            hasExplicitDemoBudget: entry.hasExplicitDemoBudget,
+            timeBudgetSeconds: entry.timeBudgetSeconds,
+          },
+        )
+          .then((finalized) => {
+            entry.finalizedResult = finalized;
+          })
+          .catch((finalizeErr: any) => {
+            entry.finalizeError =
+              finalizeErr instanceof HttpException
+                ? finalizeErr.message
+                : finalizeErr?.message || 'Không thể hoàn thiện hình tuyến kết quả demo';
+          })
+          .finally(() => {
+            entry.finalizingPromise = undefined;
+          });
+
+        // Allow very fast geometry enrichment to complete inline; otherwise stream Step 4 live.
+        await Promise.race([
+          entry.finalizingPromise,
+          new Promise<void>((resolve) => setTimeout(resolve, 250)),
+        ]);
+
+        if (entry.finalizedResult) {
+          return {
+            id: jobId,
+            status: 'SUCCEEDED',
+            progress: {
+              ...(entry.lastProgress ?? {}),
+              step_index: 3,
+              progress_percent: 100,
+              stage_title: 'Hoàn tất tối ưu kịch bản demo',
+              stage_detail: 'Đã dựng xong tuyến đường bộ và sẵn sàng hiển thị kết quả.',
+            },
+            result: entry.finalizedResult,
+          };
+        }
+        if (entry.finalizeError) {
+          return {
+            id: jobId,
+            status: 'FAILED',
+            progress: entry.lastProgress,
+            error: entry.finalizeError,
+          };
+        }
+
+        return {
+          id: jobId,
+          status: 'RUNNING',
+          progress: {
+            ...(entry.lastProgress ?? {}),
+            step_index: 3,
+            progress_percent: 94,
+            stage_title: 'Bước 4/4 · Dựng hình tuyến đường bộ & tổng hợp phương án',
+            stage_detail: 'Đang lấy hình tuyến đường bộ thực tế và hoàn thiện bảng phương án…',
+          },
+        };
+      }
+
+      return {
+        id: jobId,
+        status: 'FAILED',
+        progress: data.progress ?? null,
+        error: 'Máy chủ tối ưu trả về trạng thái không hợp lệ',
+      };
+    } catch (err: any) {
+      if (err instanceof HttpException) throw err;
+      if (err?.response?.status === 404) {
+        this.demoRunJobs.delete(jobId);
+        throw new NotFoundException('Lượt tối ưu demo không còn tồn tại');
+      }
+      throw new ServiceUnavailableException(
+        `Không thể đọc trạng thái tối ưu demo: ${err.response?.data?.detail || err.message}`,
+      );
+    }
+  }
+
+  async cancelDemoOptimizationJob(jobId: string, actor: Principal) {
+    const entry = this.demoRunJobs.get(jobId);
+    if (!entry || entry.ownerId !== actor.id) {
+      throw new NotFoundException('Không tìm thấy lượt tối ưu demo');
+    }
+    try {
+      const res = await axios.post(
+        `${this.optimizerUrl}/demo/run/jobs/${jobId}/cancel`,
+        undefined,
+        { timeout: 10000 },
+      );
+      entry.lastProgress = res.data?.progress ?? entry.lastProgress;
+      return {
+        id: jobId,
+        status: res.data?.status ?? 'CANCEL_REQUESTED',
+        progress: res.data?.progress ?? entry.lastProgress,
+      };
+    } catch (err: any) {
+      if (err instanceof HttpException) throw err;
+      throw new ServiceUnavailableException(
+        `Không thể dừng lượt tối ưu demo: ${err.response?.data?.detail || err.message}`,
       );
     }
   }

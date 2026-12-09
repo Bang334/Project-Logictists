@@ -23,6 +23,7 @@ import {
 import dayjs from 'dayjs';
 import { driversApi } from '../api/client';
 import { Driver, Branch } from '../types';
+import { DRIVER_LICENSE_SELECT_OPTIONS } from '../utils/driverLicense';
 
 interface EditDriverModalProps {
   open: boolean;
@@ -343,7 +344,13 @@ export const EditDriverModal: React.FC<EditDriverModalProps> = ({
               label="Hạng Bằng Lái"
               rules={[{ required: true, message: 'Chọn hạng bằng' }]}
             >
-              <Input placeholder="Hạng ghi trên giấy phép" maxLength={30} />
+              <Select
+                placeholder="Chọn hạng bằng"
+                style={{ width: '100%' }}
+                options={driver?.licenseClass && !DRIVER_LICENSE_SELECT_OPTIONS.some(group => group.options.some(option => option.value === driver.licenseClass))
+                  ? [...DRIVER_LICENSE_SELECT_OPTIONS, { label: 'Bằng hiện tại', options: [{ value: driver.licenseClass, label: driver.licenseClass }] }]
+                  : DRIVER_LICENSE_SELECT_OPTIONS}
+              />
             </Form.Item>
           </Col>
           <Col span={8}>

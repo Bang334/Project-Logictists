@@ -3,7 +3,10 @@ from time import monotonic
 
 from app import schedule_demo
 from app.models import CargoItem, CostPolicy, LocationPoint, OrderPair
-from app.rolling_candidate_selector import select_rolling_dispatch_candidates
+from app.rolling_candidate_selector import (
+    group_locations_into_hubs,
+    select_rolling_dispatch_candidates,
+)
 from app.search_policy import derive_search_policy
 from test_benchmark_contract import comparison_request
 
@@ -220,3 +223,109 @@ def test_corridor_selector_keeps_age_order_on_short_lanes_and_guards_expiring_pi
     selected_ids = [order.id for order in selected]
     # day2-only is skipped for Day 1; expiring-day1-pickup is rescued; short lane keeps oldest-small (1 pkg) over newer-heavy (2 pkgs)!
     assert selected_ids == ['hub-a-seed', 'short-oldest-small', 'expiring-day1-pickup']
+
+
+def test_group_locations_into_hubs_avoids_transitive_chaining():
+    # 5 stops spaced 50 min (3,000s) apart along a 200-min (12,000s) corridor.
+    # Every adjacent pair is <= 75 min (4,500s), so Union-Find collapsed all 5 into 1 hub.
+    # Bounded-radius medoid clustering must keep far ends in distinct hubs with radius <= 4,500s.
+    loc_rep_node = {f'wh-{i}': i for i in range(5)}
+    durations = [[abs(i - j) * 3_000.0 for j in range(5)] for i in range(5)]
+    hub_of = group_locations_into_hubs(loc_rep_node, durations, hub_radius_sec=4_500.0)
+
+    assert len(set(hub_of.values())) >= 2
+    assert hub_of['wh-0'] != hub_of['wh-4']
+    for loc_key, center_key in hub_of.items():
+        assert durations[loc_rep_node[loc_key]][loc_rep_node[center_key]] <= 4_500.0
+
+
+def test_interleaved_backhaul_prevents_unrelated_hub_from_starving_return_cargo():
+    base = comparison_request()
+    template = base.orders[0]
+    hub_hcm = LocationPoint(id='wh-hcm', name='Kho HCM', latitude=10.89, longitude=106.75)
+    hub_dad = LocationPoint(id='wh-dad', name='Kho Da Nang', latitude=16.05, longitude=108.20)
+    hub_hn = LocationPoint(id='wh-hn', name='Kho Ha Noi', latitude=21.03, longitude=105.85)
+    hub_ct = LocationPoint(id='wh-ct', name='Kho Can Tho', latitude=10.03, longitude=105.78)
+    hub_ag = LocationPoint(id='wh-ag', name='Kho An Giang', latitude=10.38, longitude=105.43)
+
+    veh_hcm = base.vehicles[0].model_copy(update={'id': 'v-hcm', 'depot': hub_hcm, 'payload_limit_kg': 10_000})
+    veh_dad = base.vehicles[0].model_copy(update={'id': 'v-dad', 'depot': hub_dad, 'payload_limit_kg': 10_000})
+    veh_ct = base.vehicles[0].model_copy(update={'id': 'v-ct', 'depot': hub_ct, 'payload_limit_kg': 10_000})
+
+    orders = [
+        _make_order(template, 'hcm-dad-1', hub_hcm, hub_dad, ordered_at_sec=100, item_count=5),
+        _make_order(template, 'hcm-dad-2', hub_hcm, hub_dad, ordered_at_sec=110, item_count=5),
+        _make_order(template, 'dad-hn', hub_dad, hub_hn, ordered_at_sec=200, item_count=8),
+        _make_order(template, 'dad-backhaul-hcm', hub_dad, hub_hcm, ordered_at_sec=210, item_count=6),
+        _make_order(template, 'ct-ag-1', hub_ct, hub_ag, ordered_at_sec=10_000, item_count=5),
+        _make_order(template, 'ct-ag-2', hub_ct, hub_ag, ordered_at_sec=10_010, item_count=5),
+    ]
+    node_coords = [
+        veh_hcm.depot, veh_dad.depot, veh_ct.depot,
+        *(pt for order in orders for pt in (order.pickup_location, order.delivery_location)),
+    ]
+    durations = [[0.0 if a.id == b.id else 20_000.0 for b in node_coords] for a in node_coords]
+    indexes = {order.id: 3 + 2 * idx for idx, order in enumerate(orders)}
+
+    selected = select_rolling_dispatch_candidates(
+        orders,
+        set(),
+        [(0, veh_hcm), (1, veh_dad), (2, veh_ct)],
+        durations,
+        indexes,
+        base.policy,
+        next_dispatch_sec=86_400,
+        package_cap=20,
+        order_cap=10,
+    )
+    chosen = {order.id for order in selected}
+    assert {'hcm-dad-1', 'hcm-dad-2', 'dad-backhaul-hcm'}.issubset(chosen)
+    assert 'ct-ag-1' not in chosen
+
+
+def test_oversized_oldest_hub_soft_splits_by_lane_instead_of_starving_behind_smaller_hubs():
+    base = comparison_request()
+    template = base.orders[0]
+    hub_hcm = LocationPoint(id='wh-hcm', name='Kho HCM', latitude=10.89, longitude=106.75)
+    hub_dad = LocationPoint(id='wh-dad', name='Kho Da Nang', latitude=16.05, longitude=108.20)
+    hub_hn = LocationPoint(id='wh-hn', name='Kho Ha Noi', latitude=21.03, longitude=105.85)
+    hub_ct = LocationPoint(id='wh-ct', name='Kho Can Tho', latitude=10.03, longitude=105.78)
+    hub_nt = LocationPoint(id='wh-nt', name='Kho Nha Trang', latitude=12.24, longitude=109.19)
+
+    veh_hcm = base.vehicles[0].model_copy(update={'id': 'v-hcm', 'depot': hub_hcm, 'payload_limit_kg': 10_000})
+    veh_dad = base.vehicles[0].model_copy(update={'id': 'v-dad', 'depot': hub_dad, 'payload_limit_kg': 10_000})
+    veh_ct = base.vehicles[0].model_copy(update={'id': 'v-ct', 'depot': hub_ct, 'payload_limit_kg': 10_000})
+    veh_nt = base.vehicles[0].model_copy(update={'id': 'v-nt', 'depot': hub_nt, 'payload_limit_kg': 10_000})
+
+    # Giant HCM has 26 pkgs (> package_cap=20) with local fleet and oldest timestamps;
+    # newer smaller hubs CT (8 pkgs) + NT (8 pkgs) = 16 pkgs (80% >= 60%) must NOT jump ahead and starve HCM.
+    orders = [
+        _make_order(template, 'hcm-dad-1', hub_hcm, hub_dad, ordered_at_sec=100, item_count=6),
+        _make_order(template, 'hcm-dad-2', hub_hcm, hub_dad, ordered_at_sec=110, item_count=6),
+        _make_order(template, 'hcm-hn-1', hub_hcm, hub_hn, ordered_at_sec=120, item_count=7),
+        _make_order(template, 'hcm-hn-2', hub_hcm, hub_hn, ordered_at_sec=130, item_count=7),
+        _make_order(template, 'dad-backhaul-hcm', hub_dad, hub_hcm, ordered_at_sec=500, item_count=6),
+        _make_order(template, 'dad-to-hn', hub_dad, hub_hn, ordered_at_sec=510, item_count=10),
+        _make_order(template, 'ct-small', hub_ct, hub_nt, ordered_at_sec=20_000, item_count=8),
+        _make_order(template, 'nt-small', hub_nt, hub_ct, ordered_at_sec=20_010, item_count=8),
+    ]
+    node_coords = [
+        veh_hcm.depot, veh_dad.depot, veh_ct.depot, veh_nt.depot,
+        *(pt for order in orders for pt in (order.pickup_location, order.delivery_location)),
+    ]
+    durations = [[0.0 if a.id == b.id else 20_000.0 for b in node_coords] for a in node_coords]
+    indexes = {order.id: 4 + 2 * idx for idx, order in enumerate(orders)}
+
+    selected = select_rolling_dispatch_candidates(
+        orders,
+        set(),
+        [(0, veh_hcm), (1, veh_dad), (2, veh_ct), (3, veh_nt)],
+        durations,
+        indexes,
+        base.policy,
+        next_dispatch_sec=None,
+        package_cap=20,
+        order_cap=10,
+    )
+    chosen = {order.id for order in selected}
+    assert {'hcm-dad-1', 'hcm-dad-2', 'dad-backhaul-hcm'}.issubset(chosen)

@@ -59,7 +59,7 @@ import {
   SettingOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
-import { branchesApi, driversApi, mapboxApi, ordersApi, settingsApi, tripsApi, vehiclesApi, zonesApi } from '../api/client';
+import { branchesApi, driversApi, mapboxApi, ordersApi, settingsApi, tripsApi, vehiclesApi, zonesApi, type AvailableDispatchOrdersSummary } from '../api/client';
 import { getRealtimeSocket } from '../api/realtime';
 import MapboxMap, { MAP_ROUTE_COLORS, MapMarker, type MapSimulationControls, type SimulationPositionSource } from '../components/MapboxMap';
 import FloorPackingVisualizer from '../components/FloorPackingVisualizer';
@@ -70,10 +70,13 @@ import { HubReadyOrderDrawer, HubReadyPackageTable, readyWarehouseLabel } from '
 import type { HubReadyOrder } from '../types/hub';
 import { ExpandableText } from '../components/ExpandableText';
 import { OptimizationJobProgressCard } from '../components/OptimizationJobProgressCard';
+import DemoOptimizationProgressCard from '../components/DemoOptimizationProgressCard';
 import { DemoScenarioControlCard } from '../components/DemoScenarioControlCard';
+import { mapDemoDatasetToPreDispatchResources } from '../utils/demoPreviewAdapter';
 import { HubTransferSummaryCard } from '../components/HubTransferSummaryCard';
 import {
   AutomaticOptimizationResponseUI,
+  DemoRunProgressUI,
   RunDemoOptimizationPayloadUI,
   Branch,
   Driver,
@@ -106,6 +109,7 @@ import {
   saveLastSelectedBranch,
 } from '../utils/autoDispatchStorage';
 import { buildDriverSchedule } from '../utils/driverSchedule';
+import { getDriverLicenseMeta } from '../utils/driverLicense';
 import { buildRouteStopLabels } from '../utils/routeStopLabels';
 import { summarizeDriverActivity } from '../utils/dispatchDriverActivity';
 import { formatDecimal } from '../utils/format';
@@ -158,6 +162,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const isRestoredFromStorage = false;
   const [loadingBranches, setLoadingBranches] = useState(true);
   const [counts, setCounts] = useState({ orders: 0, vehicles: 0, drivers: 0, packages: 0 });
+  const [orderCargoTotals, setOrderCargoTotals] = useState<{ weightKg: number; volumeM3: number } | null>(null);
   const [availableOrders, setAvailableOrders] = useState<HubReadyOrder[]>([]);
   const [availableVehicles, setAvailableVehicles] = useState<Vehicle[]>([]);
   const [availableDrivers, setAvailableDrivers] = useState<Driver[]>([]);
@@ -214,8 +219,17 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const [restrictedZones, setRestrictedZones] = useState<import('../types').LoadRestrictionZone[]>([]);
   const [demoCandidatesMap, setDemoCandidatesMap] = useState<Record<number, FleetOptimizationResultUI> | null>(null);
   const [runningDemo, setRunningDemo] = useState<boolean>(false);
+  const [demoProgress, setDemoProgress] = useState<DemoRunProgressUI | null>(null);
+  const [demoPollFailed, setDemoPollFailed] = useState<boolean>(false);
+  const [demoCanceling, setDemoCanceling] = useState<boolean>(false);
+  const demoRunAbortRef = useRef<AbortController | null>(null);
+  const demoRunJobIdRef = useRef<string | null>(null);
   const [customDemoJson, setCustomDemoJson] = useState<any | null>(null);
   const [customDemoFileName, setCustomDemoFileName] = useState<string>('');
+
+  useEffect(() => () => {
+    demoRunAbortRef.current?.abort();
+  }, []);
 
   // Modal chỉnh sửa tài xế, xe và xem đơn hàng
   const [selectedDriverForEdit, setSelectedDriverForEdit] = useState<Driver | null>(null);
@@ -305,13 +319,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     const request = ++countRequest.current;
     const current = () => request === countRequest.current && isCurrent();
     setLoadingCounts({ orders: true, vehicles: true, drivers: true });
-    async function load<T,>(
+    async function load<T>(
       key: 'orders' | 'vehicles' | 'drivers', label: string,
-      fetch: Promise<{ data: T[] }>, update: (rows: T[]) => void,
+      fetch: Promise<{ data: T[]; summary?: AvailableDispatchOrdersSummary }>,
+      update: (rows: T[], summary?: AvailableDispatchOrdersSummary) => void,
     ) {
       try {
-        const { data } = await fetch;
-        if (current()) update(data);
+        const response = await fetch;
+        if (current()) update(response.data, response.summary);
       } catch {
         if (current()) message.error(`Không tải được ${label} cho tối ưu tự động`);
       } finally {
@@ -319,12 +334,19 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       }
     }
     await Promise.all([
-      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB'), rows => {
+      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB', { limit: 2000 }), (rows, summary) => {
         const direct = rows.filter(order => !order.hubRelayLeg && !order.hubPartialRecovery);
         setAvailableOrders(direct);
+        if (direct.length !== rows.length) summary = undefined;
+        setOrderCargoTotals(
+          summary
+            ? { weightKg: summary.totalWeightKg, volumeM3: summary.totalVolumeM3 }
+            : null,
+        );
         setCounts(previous => ({
-          ...previous, orders: direct.length,
-          packages: direct.reduce((sum, order) => sum + order.totalPackages, 0)
+          ...previous,
+          orders: summary ? summary.totalOrders : direct.length,
+          packages: summary ? summary.totalPackages : direct.reduce((sum, order) => sum + order.totalPackages, 0),
         }));
       }),
       load('vehicles', 'danh sách xe', vehiclesApi.getAvailable(branchId, 'HUB_TO_HUB'), rows => {
@@ -709,6 +731,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const changeScopeSelection = (nextScope: string) => {
     restoreRequestIdRef.current += 1;
     setOptimization(null);
+    demoRunAbortRef.current?.abort();
+    demoRunAbortRef.current = null;
+    demoRunJobIdRef.current = null;
+    setRunningDemo(false);
+    setDemoProgress(null);
+    setDemoPollFailed(false);
+    setDemoCanceling(false);
     setSelectedCandidateNumber(1);
     setLastNonDirectCandidateNumber(1);
     setSelectedCandidateResult(null);
@@ -740,6 +769,24 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     saveLastSelectedBranch(nextScope);
   };
 
+  const cancelDemoOptimization = async () => {
+    if (!runningDemo || demoCanceling) return;
+    setDemoCanceling(true);
+    const activeJobId = demoRunJobIdRef.current;
+    if (activeJobId && typeof tripsApi.cancelDemoOptimizationJob === 'function') {
+      try {
+        const res = await tripsApi.cancelDemoOptimizationJob(activeJobId);
+        if (res.data?.progress) {
+          setDemoProgress(res.data.progress);
+        }
+        return;
+      } catch {
+        // Fall back to client-side abort if cancel endpoint fails
+      }
+    }
+    demoRunAbortRef.current?.abort();
+  };
+
   const startDemoOptimization = async () => {
     const selectedDemo = demoScenarios.find(demo => demo.summary.id === selectedDemoCaseId);
     if (!isCustomDemoUpload && !selectedDemo) {
@@ -750,8 +797,17 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       message.warning('Vui lòng nạp file JSON kịch bản riêng');
       return;
     }
+    demoRunAbortRef.current?.abort();
+    const controller = new AbortController();
+    demoRunAbortRef.current = controller;
+    demoRunJobIdRef.current = null;
     try {
       setRunningDemo(true);
+      setDemoProgress(null);
+      setDemoPollFailed(false);
+      setDemoCanceling(false);
+      setOptimization(null);
+      setDemoCandidatesMap(null);
       setSelectedCandidateResult(null);
       setLoadedCandidateResults({});
       setSelectedCandidateNumber(1);
@@ -767,7 +823,25 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           : selectedDemo?.useServerCatalog ? undefined : selectedDemo?.request,
       };
 
-      const res = await tripsApi.runDemoOptimization(payload);
+      const res = await tripsApi.runDemoOptimization(payload, {
+        signal: controller.signal,
+        onJobId: (jobId) => {
+          if (demoRunAbortRef.current === controller) {
+            demoRunJobIdRef.current = jobId;
+          }
+        },
+        onProgress: (nextProgress) => {
+          if (demoRunAbortRef.current === controller) {
+            setDemoProgress(nextProgress);
+          }
+        },
+        onPollError: (failed) => {
+          if (demoRunAbortRef.current === controller) {
+            setDemoPollFailed(failed);
+          }
+        },
+      });
+      if (demoRunAbortRef.current !== controller) return;
       setOptimization(res.data);
       if (res.data.candidateResults) {
         setDemoCandidatesMap(res.data.candidateResults);
@@ -777,14 +851,33 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         : (demoCases.find((c) => c.id === selectedDemoCaseId)?.name || selectedDemoCaseId);
       message.success(`Đã tối ưu thành công kịch bản: ${caseName}`);
     } catch (err: any) {
-      message.error(err.response?.data?.message || err.message || 'Không thể chạy tối ưu demo');
+      if (demoRunAbortRef.current !== controller) return;
+      if (axios.isCancel(err)) {
+        message.info('Đã dừng lượt tối ưu demo');
+      } else {
+        message.error(err.response?.data?.message || err.message || 'Không thể chạy tối ưu demo');
+      }
     } finally {
-      setRunningDemo(false);
+      if (demoRunAbortRef.current === controller) {
+        demoRunAbortRef.current = null;
+        demoRunJobIdRef.current = null;
+        setRunningDemo(false);
+        setDemoCanceling(false);
+        setDemoPollFailed(false);
+        setDemoProgress(null);
+      }
     }
   };
 
   const clearDemoOptimization = () => {
     setOptimization(null);
+    demoRunAbortRef.current?.abort();
+    demoRunAbortRef.current = null;
+    demoRunJobIdRef.current = null;
+    setRunningDemo(false);
+    setDemoProgress(null);
+    setDemoPollFailed(false);
+    setDemoCanceling(false);
     setSelectedCandidateNumber(1);
     setLastNonDirectCandidateNumber(1);
     setSelectedCandidateResult(null);
@@ -1421,16 +1514,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
             </div>
           </div>
           <Tag
-            color={
-              route.driver_license_class === 'B2'
-                ? 'green'
-                : route.driver_license_class === 'FC'
-                  ? 'magenta'
-                  : 'orange'
-            }
+            color={getDriverLicenseMeta(d?.licenseClass || route.driver_license_class).color}
             style={{ margin: 0, fontWeight: 700 }}
           >
-            Hạng {d?.licenseClass || route.driver_license_class || 'C'}
+            {getDriverLicenseMeta(d?.licenseClass || route.driver_license_class).label}
           </Tag>
         </div>
 
@@ -1456,11 +1543,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           <Col span={12}>
             <div style={{ color: '#64748b', fontSize: 11 }}>Phạm vi lái xe:</div>
             <div style={{ color: '#0369a1', fontWeight: 500 }}>
-              {d?.licenseClass === 'B2'
-                ? 'Xe ≤ 3.5T'
-                : d?.licenseClass === 'FC'
-                  ? 'Đầu kéo, Container'
-                  : 'Xe > 3.5T'}
+              {getDriverLicenseMeta(d?.licenseClass || route.driver_license_class).shortScopeText}
             </div>
           </Col>
           <Col span={12}>
@@ -1632,13 +1715,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     </span>
                     {route.driver_license_class && (
                       <Tag
-                        color={
-                          route.driver_license_class === 'B2'
-                            ? 'green'
-                            : route.driver_license_class === 'FC'
-                              ? 'magenta'
-                              : 'orange'
-                        }
+                        color={getDriverLicenseMeta(route.driver_license_class).color}
                         style={{
                           margin: 0,
                           fontSize: 10,
@@ -1648,7 +1725,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           fontWeight: 700,
                         }}
                       >
-                        Hạng {route.driver_license_class}
+                        {getDriverLicenseMeta(route.driver_license_class).label}
                       </Tag>
                     )}
                     <InfoCircleOutlined style={{ fontSize: 11, color: '#94a3b8', opacity: 0.7 }} />
@@ -2301,11 +2378,39 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     );
   };
 
+  const demoPreviewResources = useMemo(() => {
+    if (pageMode !== 'DEMO') return null;
+    const rawDataset = isCustomDemoUpload
+      ? customDemoJson
+      : (demoScenarios.find((d) => d.summary.id === selectedDemoCaseId)?.request as any);
+    return mapDemoDatasetToPreDispatchResources(rawDataset);
+  }, [pageMode, isCustomDemoUpload, customDemoJson, selectedDemoCaseId]);
+
   const renderPreDispatchResourcePreview = () => {
-    const totalOrderWeight = availableOrders.reduce((sum, o) => sum + (Number(o.totalWeightKg) || 0), 0);
-    const totalOrderVolume = availableOrders.reduce((sum, o) => sum + (Number(o.totalVolumeM3) || 0), 0);
-    const totalVehicleCapacityKg = availableVehicles.reduce((sum, v) => sum + (Number(v.payloadCapacityKg) || 0), 0);
-    const totalVehicleCapacityM3 = availableVehicles.reduce((sum, v) => sum + (Number(v.volumeCapacityM3) || 0), 0);
+    const isDemoPreview = pageMode === 'DEMO';
+    const previewOrders = isDemoPreview ? (demoPreviewResources?.orders ?? []) : availableOrders;
+    const previewVehicles = isDemoPreview ? (demoPreviewResources?.vehicles ?? []) : availableVehicles;
+    const previewDrivers = isDemoPreview ? (demoPreviewResources?.drivers ?? []) : availableDrivers;
+    const previewPackageCount = isDemoPreview ? (demoPreviewResources?.packageCount ?? 0) : counts.packages;
+    const previewOrderCount = isDemoPreview ? previewOrders.length : (counts.orders || previewOrders.length);
+
+    if (
+      isDemoPreview &&
+      previewOrders.length === 0 &&
+      previewVehicles.length === 0 &&
+      previewDrivers.length === 0
+    ) {
+      return null;
+    }
+
+    const totalOrderWeight = isDemoPreview
+      ? previewOrders.reduce((sum, o) => sum + (Number(o.totalWeightKg) || 0), 0)
+      : (orderCargoTotals?.weightKg ?? previewOrders.reduce((sum, o) => sum + (Number(o.totalWeightKg) || 0), 0));
+    const totalOrderVolume = isDemoPreview
+      ? previewOrders.reduce((sum, o) => sum + (Number(o.totalVolumeM3) || 0), 0)
+      : (orderCargoTotals?.volumeM3 ?? previewOrders.reduce((sum, o) => sum + (Number(o.totalVolumeM3) || 0), 0));
+    const totalVehicleCapacityKg = previewVehicles.reduce((sum, v) => sum + (Number(v.payloadCapacityKg) || 0), 0);
+    const totalVehicleCapacityM3 = previewVehicles.reduce((sum, v) => sum + (Number(v.volumeCapacityM3) || 0), 0);
 
     const weightRatio = totalVehicleCapacityKg > 0 ? (totalOrderWeight / totalVehicleCapacityKg) * 100 : 0;
     const volumeRatio = totalVehicleCapacityM3 > 0 ? (totalOrderVolume / totalVehicleCapacityM3) * 100 : 0;
@@ -2343,7 +2448,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               <Text strong style={{ fontSize: 16, color: '#0369a1' }}>
                 Tổng Hợp Nguồn Lực Chuẩn Bị Tối Ưu
               </Text>
-              {selectedBranch && <Tag color="blue">{selectedBranch.code}</Tag>}
+              {isDemoPreview ? (
+                <Tag color="purple">DEMO</Tag>
+              ) : (
+                selectedBranch && <Tag color="blue">{selectedBranch.code}</Tag>
+              )}
               <Tag color={isWeightSafe && isVolumeSafe ? 'success' : 'warning'} icon={isWeightSafe && isVolumeSafe ? <CheckCircleOutlined /> : <InfoCircleOutlined />} style={{ marginLeft: 4 }}>
                 {isWeightSafe && isVolumeSafe ? 'CÂN ĐỐI TẢI TRỌNG AN TOÀN' : 'CÓ NGUY CƠ VƯỢT TẢI'}
               </Tag>
@@ -2439,7 +2548,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               key: 'orders',
               label: (
                 <span style={{ fontWeight: 600 }}>
-                  <InboxOutlined /> Đơn hàng sẵn sàng ({availableOrders.length})
+                  <InboxOutlined /> Đơn hàng sẵn sàng ({previewOrderCount})
                 </span>
               ),
               children: (
@@ -2448,10 +2557,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     <Text type="secondary" style={{ fontSize: 13 }}>
                       Bấm vào biểu tượng <Text strong style={{ color: '#2563eb' }}>[+]</Text> đầu mỗi dòng để xem chi tiết kích thước từng kiện hàng vật lý.
                     </Text>
-                    <Tag color="blue">Tổng cộng: {counts.packages} kiện hàng</Tag>
+                    <Tag color="blue">Tổng cộng: {previewPackageCount} kiện hàng</Tag>
                   </div>
                   <Table<HubReadyOrder>
-                    dataSource={availableOrders}
+                    dataSource={previewOrders}
                     rowKey="id"
                     pagination={{ pageSize: 5, showSizeChanger: true, pageSizeOptions: ['5', '10', '20'] }}
                     size="middle"
@@ -2561,12 +2670,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               key: 'vehicles',
               label: (
                 <span style={{ fontWeight: 600 }}>
-                  <CarOutlined /> Đội xe tải khả dụng ({availableVehicles.length})
+                  <CarOutlined /> Đội xe tải khả dụng ({previewVehicles.length})
                 </span>
               ),
               children: (
                 <Table<Vehicle>
-                  dataSource={availableVehicles}
+                  dataSource={previewVehicles}
                   rowKey="id"
                   pagination={false}
                   size="middle"
@@ -2599,13 +2708,28 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       key: 'payload',
                       width: 175,
                       render: (val, r) => {
-                        const isSmall = r.payloadCapacityKg <= 3500;
+                        const vType = (r.vehicleType || r.model || '').toLowerCase();
+                        const isTractor = ['container', 'đầu kéo', 'sơ mi', 'rơ moóc'].some((kw) => vType.includes(kw));
+                        const reqLabel = isTractor
+                          ? 'Yêu cầu CE'
+                          : r.payloadCapacityKg <= 3500
+                            ? 'Yêu cầu B+'
+                            : r.payloadCapacityKg <= 7500
+                              ? 'Yêu cầu C1+'
+                              : 'Yêu cầu C+';
+                        const reqColor = isTractor
+                          ? 'magenta'
+                          : r.payloadCapacityKg <= 3500
+                            ? 'green'
+                            : r.payloadCapacityKg <= 7500
+                              ? 'gold'
+                              : 'orange';
                         return (
                           <div>
                             <strong style={{ color: '#166534', fontSize: 13 }}>{val?.toLocaleString()} kg</strong>
                             <div style={{ marginTop: 3 }}>
-                              <Tag color={isSmall ? 'green' : 'orange'} style={{ fontSize: 11, margin: 0 }}>
-                                {isSmall ? 'Yêu cầu B2+' : 'Yêu cầu C+'}
+                              <Tag color={reqColor} style={{ fontSize: 11, margin: 0 }}>
+                                {reqLabel}
                               </Tag>
                             </div>
                           </div>
@@ -2659,7 +2783,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           type="primary"
                           ghost
                           size="small"
-                          icon={<EditOutlined />}
+                          disabled={isDemoPreview || !can('vehicles.manage')} icon={<EditOutlined />}
                           onClick={() => {
                             setSelectedVehicleForEdit(record);
                             setIsEditVehicleModalOpen(true);
@@ -2677,12 +2801,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               key: 'drivers',
               label: (
                 <span style={{ fontWeight: 600 }}>
-                  <UserOutlined /> Đội ngũ tài xế ({availableDrivers.length})
+                  <UserOutlined /> Đội ngũ tài xế ({previewDrivers.length})
                 </span>
               ),
               children: (
                 <Table<Driver>
-                  dataSource={availableDrivers}
+                  dataSource={previewDrivers}
                   rowKey="id"
                   pagination={false}
                   size="middle"
@@ -2725,16 +2849,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       title: 'Hạng GPLX',
                       dataIndex: 'licenseClass',
                       key: 'licenseClass',
-                      width: 140,
+                      width: 160,
                       render: (val) => {
-                        const isB2 = val === 'B2';
-                        const isFC = val === 'FC';
-                        const color = isB2 ? 'green' : isFC ? 'magenta' : 'orange';
-                        const scopeText = isB2 ? 'Lái xe ≤ 3.5T' : isFC ? 'Lái mọi xe & Cont' : 'Lái xe > 3.5T';
+                        const licMeta = getDriverLicenseMeta(val);
                         return (
                           <div>
-                            <Tag color={color} style={{ fontWeight: 700, margin: 0 }}>Hạng {val}</Tag>
-                            <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>{scopeText}</div>
+                            <Tag color={licMeta.color} style={{ fontWeight: 700, margin: 0 }}>{licMeta.label}</Tag>
+                            <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>{licMeta.scopeText}</div>
                           </div>
                         );
                       },
@@ -2773,7 +2894,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           type="primary"
                           ghost
                           size="small"
-                          icon={<EditOutlined />}
+                          disabled={isDemoPreview || !can('drivers.manage')} icon={<EditOutlined />}
                           onClick={() => {
                             setSelectedDriverForEdit(record);
                             setIsEditDriverModalOpen(true);
@@ -3145,6 +3266,36 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           showIcon
           message="Tài khoản chưa có chi nhánh khả dụng để điều phối"
           style={{ marginBottom: 16 }}
+        />
+      )}
+
+      {pageMode === 'DEMO' && runningDemo && (
+        <DemoOptimizationProgressCard
+          caseName={
+            isCustomDemoUpload
+              ? customDemoFileName || 'JSON tùy chỉnh'
+              : (demoCases.find((c) => c.id === selectedDemoCaseId)?.name || selectedDemoCaseId)
+          }
+          progress={demoProgress}
+          fallbackMaxTimeSec={effectiveSettings?.optimization.maxTimeSeconds ?? 200}
+          fallbackSearchBudgetSec={
+            effectiveSettings
+              ? deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)
+              : 126
+          }
+          ordersCount={
+            isCustomDemoUpload
+              ? (Array.isArray(customDemoJson?.orders) ? customDemoJson.orders.length : undefined)
+              : demoCases.find((c) => c.id === selectedDemoCaseId)?.orders_count
+          }
+          vehiclesCount={
+            isCustomDemoUpload
+              ? (Array.isArray(customDemoJson?.vehicles) ? customDemoJson.vehicles.length : undefined)
+              : demoCases.find((c) => c.id === selectedDemoCaseId)?.vehicles_count
+          }
+          isCanceling={demoCanceling}
+          pollFailed={demoPollFailed}
+          onCancel={() => void cancelDemoOptimization()}
         />
       )}
 
@@ -3707,7 +3858,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   <Space wrap size={[6, 6]} style={{ paddingBlock: 2 }}>
                     <NodeIndexOutlined style={{ color: '#1677ff', fontSize: 16 }} />
                     <span>Bản đồ lộ trình</span>
-                    {showingDirect && <Tag color="blue" style={{ margin: 0 }}>Chuyến đơn lẻ · Tuyến đường thực tế</Tag>}
+                    {showingDirect && <Tag color="blue" style={{ margin: 0 }}>Chuyến đơn lẻ · Tuyến đường Valhalla</Tag>}
                     {optimization?.scheduleMode === 'CURRENT_TIME' ? (
                       <Tag color="cyan" icon={<ClockCircleOutlined />} style={{ margin: 0 }}>
                         Khởi hành theo giờ yêu cầu và ca làm việc
@@ -3791,7 +3942,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
 
                 {!selectedRouteInfo && <Alert type="info" showIcon message="Chọn một tuyến xe để xem sơ đồ xếp dỡ và mô phỏng." />}
                 {showingDirect && currentDirectRoad?.coordinates === null && (
-                  <Alert type="error" showIcon message="Không tải được tuyến đường thực tế."
+                  <Alert type="error" showIcon message="Không tải được tuyến đường từ Valhalla."
                     action={<Button size="small" onClick={() => setDirectRoadAttempt(attempt => attempt + 1)}>Thử lại</Button>} />
                 )}
 
@@ -4093,7 +4244,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
             />
           )}
         </>
-      ) : !optimization && pageMode === 'BRANCH' ? (
+      ) : !optimization ? (
         renderPreDispatchResourcePreview()
       ) : null}
 
