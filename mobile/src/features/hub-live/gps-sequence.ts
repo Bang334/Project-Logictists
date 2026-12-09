@@ -20,9 +20,9 @@ export function persistedGpsSample(row: Row, expected: Scope) {
   });
 }
 
-export function dueGpsRows(rows: readonly Row[], now: number) {
-  // Give each persisted fix one collection interval before sending. Keep its original measuredAt.
-  return rows.filter(row => Math.max(row.sample.capturedAt, row.sample.measuredAt) <= now - 5_000).slice(0, 20);
+export function dueGpsRows(rows: readonly Row[], now: number, minAgeMs = 5_000) {
+  // Future fixes wait for device time to catch up, including on a native upload trigger.
+  return rows.filter(row => Math.max(row.sample.capturedAt, row.sample.measuredAt) <= now - minAgeMs).slice(0, 20);
 }
 
 export async function sendGpsRows(rows: readonly Row[], send: (batch: readonly Row[]) => Promise<void>,
@@ -50,8 +50,9 @@ export async function sendGpsRows(rows: readonly Row[], send: (batch: readonly R
 
 export const gpsUploadInFlight = new Set<string>();
 
-export function batchUploadAllowed(app: string | null, mode: "OFF" | "FOREGROUND" | "BACKGROUND", allowBackground: boolean) {
-  return mode !== "OFF" && (app === "active" || (app === "background" && mode === "BACKGROUND" && allowBackground));
+export function batchUploadAllowed(app: string | null, mode: "OFF" | "FOREGROUND" | "BACKGROUND", allowBackground: boolean, nativeSample = false) {
+  return mode !== "OFF" && (app === "active" || (mode === "BACKGROUND" && allowBackground &&
+    (app === "background" || nativeSample)));
 }
 
 export function temporaryGpsError(error: unknown) {

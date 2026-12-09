@@ -7,6 +7,9 @@ describe("product GPS transport policy", () => {
     expect(batchUploadAllowed("background", "BACKGROUND", false)).toBe(false);
     expect(batchUploadAllowed("background", "FOREGROUND", true)).toBe(false);
     expect(batchUploadAllowed("inactive", "BACKGROUND", true)).toBe(false);
+    expect(batchUploadAllowed(null, "BACKGROUND", true, true)).toBe(true);
+    expect(batchUploadAllowed(null, "BACKGROUND", false, true)).toBe(false);
+    expect(batchUploadAllowed(null, "FOREGROUND", true, true)).toBe(false);
     expect(batchUploadAllowed("active", "FOREGROUND", false)).toBe(true);
     expect(batchUploadAllowed("active", "OFF", true)).toBe(false);
   });

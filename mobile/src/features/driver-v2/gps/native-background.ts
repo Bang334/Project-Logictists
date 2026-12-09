@@ -14,8 +14,8 @@ import { gpsDeviceStore } from "./native-store";
 const task = "smart-tms-driver-v2-dv5-background";
 let capture: BackgroundCapture | undefined;
 let initialization: Promise<BackgroundCapture> | undefined;
-const listeners = new Set<() => void | Promise<void>>();
-async function notify() { await Promise.allSettled([...listeners].map(async listener => listener())); }
+const listeners = new Set<(sampleCount: number) => void | Promise<void>>();
+async function notify(sampleCount = 0) { await Promise.allSettled([...listeners].map(async listener => listener(sampleCount))); }
 
 async function stopNative() {
   if (await Location.hasStartedLocationUpdatesAsync(task)) await Location.stopLocationUpdatesAsync(task);
@@ -85,17 +85,18 @@ if (!TaskManager.isTaskDefined(task)) {
     // A headless runtime without the live owner has no write authority.
     const owner = capture;
     if (!owner) return;
+    let count = 0;
     try {
       if (error) { await owner.stop(); return; }
       if (!Array.isArray(data?.locations)) return;
       const callbackAt = Date.now();
-      const count = await owner.receive(data.locations.map(toCoordinates));
+      count = await owner.receive(data.locations.map(toCoordinates));
       if (count > 0) console.info("DV5B_QA persisted", callbackAt, Date.now(), count);
     } catch {
       console.warn("DV5B_QA callback could not persist samples");
       await owner.stop().catch(() => undefined);
     } finally {
-      await notify();
+      await notify(count);
     }
   });
 }
@@ -122,7 +123,7 @@ export const backgroundLocation = {
   async canUpload(scope: Scope) {
     return capture?.isTracking(scope) === true && await source.authorized() && capture?.isTracking(scope) === true;
   },
-  subscribe(listener: () => void | Promise<void>) {
+  subscribe(listener: (sampleCount: number) => void | Promise<void>) {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   },
