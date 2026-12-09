@@ -75,3 +75,11 @@ test("Shop selects a customer page and rejects a mismatched backend owner", asyn
   expect(fetch.mock.calls[0][0]).toContain("/hub/orders?page=2&pageSize=10&customerId=cust-a");
   await expect(client.detail(shopSession, "cust-a", "order-1")).rejects.toThrow("WRONG_OWNER");
 });
+it("bypasses Android's conditional cache for authenticated reads", async () => {
+  const request = jest.fn(async () => ({ ok: true, json: async () => ({ ok: true }) }) as Response);
+  const client = createHubTransport("http://127.0.0.1:4005", request);
+  await expect(client.get(session, "/hub/orders")).resolves.toEqual({ ok: true });
+  expect(request).toHaveBeenCalledWith("http://127.0.0.1:4005/hub/orders", expect.objectContaining({
+    method: "GET", headers: expect.objectContaining({ "Cache-Control": "no-cache, no-store" }),
+  }));
+});

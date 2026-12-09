@@ -32,6 +32,7 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     const response = await request(root + path, {
       method, redirect: "error", headers: {
         Accept: "application/json", ...(session ? { Authorization: "Bearer " + session.accessToken } : {}),
+        ...(session && method === "GET" ? { "Cache-Control": "no-cache, no-store" } : {}),
         ...(typeof body === "string" ? { "Content-Type": "application/json" } : {}),
         ...(key ? { "Idempotency-Key": key } : {}),
       }, body, ...(signal ? { signal } : {}),
