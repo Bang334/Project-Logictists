@@ -10,7 +10,7 @@ import { assignmentSelect, projectStop, stopSelect, tripSelect } from './driver.
 import { driverIdentity, hubTripWhere, primary, singleOwner } from './driver.scope';
 
 import { releaseRejectedDriverReservation } from './driver-reservation';
-import { GpsBatchDto, GpsSample, normalizeGpsBatch } from './gps.boundary';
+import { driverTimestampFutureToleranceMs, GpsBatchDto, GpsSample, normalizeGpsBatch } from './gps.boundary';
 import { verifyPhoto } from './photo-validation';
 import { PrivateDriverProofStorage } from './private-proof-storage';
 import { readDriverPublishedPlan } from './published-plan';
@@ -383,7 +383,8 @@ export class HubDriverService {
         const { data, lease, now } = await authorize(tx, current);
         this.verifyVersions(data, lease.assignmentId, dto);
         const observedAt = new Date(dto.observedAt);
-        if (!Number.isFinite(+observedAt) || observedAt < lease.startedAt || observedAt > now) {
+        if (!Number.isFinite(+observedAt) || observedAt < lease.startedAt ||
+            observedAt.getTime() > now.getTime() + driverTimestampFutureToleranceMs) {
           throw new BadRequestException({ code: 'INVALID_INCIDENT_TIME' });
         }
         if (dto.proofId && !await tx.driverPackageProof.findFirst({ where: { id: dto.proofId, stopTaskId: dto.taskId,

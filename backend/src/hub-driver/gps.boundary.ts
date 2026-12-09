@@ -2,6 +2,8 @@ import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsISO8601, IsNumber, IsOptional, Matches, Max, Min, ValidateNested } from 'class-validator';
 
+export const driverTimestampFutureToleranceMs = 5_000;
+
 export class GpsSampleDto {
   @Matches(/^(0|[1-9][0-9]{0,18})$/) sequence!: string;
   @IsISO8601({ strict: true, strictSeparator: true })
@@ -73,12 +75,13 @@ export function normalizeGpsBatch(scope: TrackingScope, lease: TrackingAuthoriza
     throw new ForbiddenException({ code: 'TRACKING_SCOPE_DENIED' });
   }
   const seen = new Set<bigint>();
+  const latestMeasuredAt = now.getTime() + driverTimestampFutureToleranceMs;
   return batch.samples.map(({ sequence: raw, measuredAt, ...sample }) => {
     if (!/^(0|[1-9][0-9]{0,18})$/.test(raw)) throw new BadRequestException({ code: 'INVALID_GPS_SAMPLE' });
     const sequence = BigInt(raw);
     const measured = new Date(measuredAt);
     if (sequence > 9223372036854775807n || seen.has(sequence) || !Number.isFinite(measured.getTime()) ||
-        measured < lease.startedAt || measured > now || now.getTime() - measured.getTime() > 86_400_000) {
+        measured < lease.startedAt || measured.getTime() > latestMeasuredAt || now.getTime() - measured.getTime() > 86_400_000) {
       throw new BadRequestException({ code: 'INVALID_GPS_SAMPLE' });
     }
     seen.add(sequence);
