@@ -83,12 +83,12 @@ export async function openTelemetryStore(database: QueueDatabase): Promise<Backg
         return (await tx.run(insert, ...parameters(sample))).changes === 1;
       });
     },
-    async list(scope, pendingOnly = false) {
-      const rows = await database.all<SqlRow>(`SELECT seq, payload, received_at FROM driver_gps
-        WHERE ${where} ${pendingOnly ? "AND received_at IS NULL AND seq NOT IN (SELECT seq FROM driver_gps_quarantine)" : ""} ORDER BY seq`, ...keys(scope));
-      return rows.map((row): Row => ({
-        sample: JSON.parse(row.payload), sequence: row.seq, receivedAt: row.received_at ?? undefined,
-      }));
+    list(scope, pendingOnly) {
+      return database.all<SqlRow>(`SELECT seq, payload, received_at FROM driver_gps
+        WHERE ${where} ${pendingOnly ? "AND received_at IS NULL AND seq NOT IN (SELECT seq FROM driver_gps_quarantine)" : ""} ORDER BY seq`, ...keys(scope))
+        .then(rows => rows.map((row): Row => ({
+          sample: JSON.parse(row.payload), sequence: row.seq, receivedAt: row.received_at ?? undefined,
+        })));
     },
     async quarantine(scope, sampleId, reason) {
       await database.transaction(async tx => {
