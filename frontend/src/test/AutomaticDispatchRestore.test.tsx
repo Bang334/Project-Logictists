@@ -137,7 +137,7 @@ function makeJob(overrides: Partial<AutomaticOptimizationResponseUI> = {}): Auto
     total_duration_minutes: 60,
   };
   return {
-    id: 'job-dad-1',
+    id: 'job-dad-1', transportMode: 'HUB_TO_HUB',
     branchId: 'branch-dad',
     status: 'SUCCEEDED',
     schemaVersion: '2',
@@ -198,7 +198,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
     render(<App><AutomaticDispatchPage /></App>);
     await waitFor(() => expect(screen.getAllByText(/29H-987\.65/).length).toBeGreaterThan(0));
-    expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('ALL');
+    expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('ALL', 'HUB_TO_HUB');
     expect(screen.getAllByText(/43C-123\.45/).length).toBeGreaterThan(0);
     expect(tripsApi.runAutomaticOptimization).not.toHaveBeenCalled();
   }, 20_000);
@@ -258,12 +258,9 @@ describe('AutomaticDispatchPage reload restore', () => {
       .mockRejectedValueOnce(new Error('Network timeout'))
       .mockResolvedValueOnce(axiosResponse(replanned));
     vi.mocked(ordersApi.getAvailableForDispatch).mockResolvedValueOnce(axiosResponse([{
-      id: 'order-1', orderNumber: 'ORDER-1', customerId: 'customer-1', branchId: 'branch-dad',
-      customer: { id: 'customer-1', code: 'CUSTOMER-1', name: 'Test customer' },
-      status: 'CONFIRMED', totalWeightKg: 1, totalVolumeM3: 1, totalPackages: 1, version: 1,
-      packageDataStatus: 'COMPLETE', totalWeightG: '1000', totalVolumeMm3: '1000000000',
-      operationalTimezone: 'Asia/Bangkok', orderedAt: running.createdAt, totalAmount: '0',
-      stops: [], items: [], createdAt: running.createdAt,
+      id: 'order-1', orderNumber: 'ORDER-1', branchId: 'branch-dad',
+      totalWeightKg: 1, totalVolumeM3: 0.001, totalPackages: 1,
+      stops: [], packages: [{ id: 'p1', packageCode: 'PKG-1', lengthMm: 100, widthMm: 100, heightMm: 100, weightG: '1000' }],
     }]));
 
     render(<App><AutomaticDispatchPage /></App>);
@@ -393,7 +390,7 @@ describe('AutomaticDispatchPage reload restore', () => {
       expect(screen.getAllByText(/43C-123\.45/).length).toBeGreaterThan(0);
     });
     expect(screen.queryByText('Đã khôi phục từ phiên trước')).not.toBeInTheDocument();
-    expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('branch-dad');
+    expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('branch-dad', 'HUB_TO_HUB');
     expect(getAutoDispatchState('branch-dad')?.optimizationJobId).toBe('job-dad-1');
   });
 
@@ -414,7 +411,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     render(<App><AutomaticDispatchPage /></App>);
 
     await waitFor(() => {
-      expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('branch-dad');
+      expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('branch-dad', 'HUB_TO_HUB');
     });
     expect(getAutoDispatchState('branch-dad')?.optimizationJobId).toBe('job-dad-1');
 
@@ -435,7 +432,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     render(<App><AutomaticDispatchPage /></App>);
 
     await waitFor(() => {
-      expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('branch-dad');
+      expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('branch-dad', 'HUB_TO_HUB');
     });
     expect(screen.queryByText('Đã khôi phục từ phiên trước')).not.toBeInTheDocument();
     expect(screen.queryByText(/43C-123\.45/)).not.toBeInTheDocument();
@@ -464,7 +461,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     render(<App><AutomaticDispatchPage /></App>);
 
     await waitFor(() => {
-      expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('branch-dad');
+      expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalledWith('branch-dad', 'HUB_TO_HUB');
     });
     expect(getAutoDispatchState('branch-dad')).toBeNull();
   });
@@ -505,7 +502,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     const approve = await screen.findByRole('button', { name: /Áp dụng phương án #1/ });
     expect(approve).toBeEnabled();
     fireEvent.click(approve);
-    expect(tripsApi.applyAutomaticOptimization).toHaveBeenCalledWith(job.id, 1);
+    expect(tripsApi.applyAutomaticOptimization).toHaveBeenCalledExactlyOnceWith(job.id, 1, undefined);
     expect(await screen.findByText('Đã duyệt phương án sau điểm hiện tại')).toBeInTheDocument();
     expect(screen.queryByText('Mở Bàn điều phối để Phát hành')).toBeNull();
   });

@@ -1,0 +1,213 @@
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { FlatList, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { Action, Card, Screen, styles } from "../../../driver-readonly/ui";
+import type { Camera } from "./geometry";
+import { loadStep, sequenceFor, type LoadingPlan } from "./model";
+import { LoadingPlanRenderer } from "./renderer";
+import { useLoadingPlan } from "./use-loading-plan";
+import { compactReference } from "../../../shared/format-reference";
+import { DriverHeader } from "../product-ui";
+import { driverTheme } from "../../../shared/theme/driver-theme";
+
+const cameras: readonly { id: Camera; label: string }[] = [
+  { id: "iso", label: "Phối cảnh" }, { id: "top", label: "Nhìn từ trên" },
+  { id: "side", label: "Nhìn ngang" }, { id: "rear", label: "Nhìn cửa sau" },
+];
+const dimensions = (values: readonly number[]) => values.join(" × ") + " cm";
+
+function PlanStatus({ read }: { read: ReturnType<typeof useLoadingPlan> }) {
+  return <>
+    <Text accessibilityLiveRegion="polite" style={styles.body}>{read.state?.message ?? "Đang tải kế hoạch…"}</Text>
+    {read.state?.retry && <Action label="Làm mới kế hoạch" onPress={read.refresh} />}
+  </>;
+}
+
+export function LoadingPlanEntry({ assignmentId, tripId, versionKey, onPlanReady }: {
+  assignmentId: string; tripId: string; versionKey: string; onPlanReady?: () => void;
+}) {
+  const router = useRouter();
+  const read = useLoadingPlan(assignmentId, tripId, versionKey);
+  const plan = read.state?.plan;
+  useEffect(() => {
+    if (plan) onPlanReady?.();
+  }, [plan, onPlanReady]);
+  const summary = useMemo(() => plan && loadStep(plan, plan.steps[0].id), [plan]);
+  return <Card>
+    <Text style={styles.heading}>Kế hoạch xếp hàng</Text>
+    {plan && summary ? <>
+      <Text style={styles.meta}>Fixture QA · Đã công bố · Bản {plan.revision}</Text>
+      <Text style={styles.body}>Thùng xe · {dimensions(summary.scene.vehicleCm)}</Text>
+      <Text style={styles.body}>{summary.scene.boxes.length} kiện · {summary.totalKg} kg · Bước {summary.step.id}</Text>
+      <Text style={styles.meta}>Thể tích kiện · {summary.totalM3.toLocaleString("vi-VN", { maximumFractionDigits: 3 })} m³</Text>
+      <Action label="Xem kế hoạch xếp hàng" primary onPress={() =>
+        router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id: assignmentId } })} />
+    </> : <PlanStatus read={read} />}
+  </Card>;
+}
+
+export function LoadingPlanScreen() {
+  const { id } = useLocalSearchParams();
+  const assignmentId = typeof id === "string" ? id : undefined;
+  const read = useLoadingPlan(assignmentId);
+  const router = useRouter();
+  const back = () => router.canGoBack() ? router.back() : assignmentId ?
+    router.replace({ pathname: "/driver-v2/assignments/[id]", params: { id: assignmentId } }) :
+    router.replace("/driver-v2");
+  const plan = read.state?.plan;
+  if (!plan) return <Screen title="Kế hoạch xếp hàng">
+    <Action label="Quay lại" onPress={back} />
+    <Card><PlanStatus read={read} /></Card>
+  </Screen>;
+  return <LoadingPlanViewer key={plan.id + ":" + plan.publishedVersion} plan={plan} back={back} />;
+}
+
+type Panel = "viewer" | "LOAD" | "UNLOAD";
+export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; back: () => void; live?: boolean }) {
+  const { width, fontScale } = useWindowDimensions();
+  const cameraRows = live && width / fontScale < 320 ? [cameras.slice(0, 2), cameras.slice(2)] : [cameras];
+  const [panel, setPanel] = useState<Panel>("viewer");
+  const [camera, setCamera] = useState<Camera>("iso");
+  const [stepId, setStep] = useState(() => (live ? plan.steps.find(step => step.placements.length > 0) : undefined)?.id ?? plan.steps[0].id);
+  const [selected, setSelected] = useState<string>();
+  const [zoom, setZoom] = useState(1);
+  const [showReference, setShowReference] = useState(false);
+  const current = useMemo(() => loadStep(plan, stepId), [plan, stepId]);
+  const selectedBox = current.scene.boxes.find(box => box.packageId === selected);
+  const parcels = useMemo(() => new Map(plan.parcels.map(row => [row.id, row])), [plan.parcels]);
+  const parcel = selected ? parcels.get(selected) : undefined;
+  const placement = current.step.placements.find(row => row.packageId === selected);
+  const list = useRef<FlatList<(typeof current.scene.boxes)[number]>>(null);
+  const changeStep = (id: string) => {
+    setStep(id);
+    if (!plan.steps.find(step => step.id === id)?.placements.some(box => box.packageId === selected)) {
+      setSelected(undefined);
+    }
+  };
+  const header = <>
+    {!live && <><Action label="Quay lại" onPress={back} />
+      <Text accessibilityRole="header" style={styles.title}>Kế hoạch xếp hàng</Text></>}
+    {live ? <Card>
+      <Text style={styles.meta}>Đã công bố · Bản {plan.revision} · Chỉ xem</Text>
+      <View style={planStyles.metrics}>
+        <View style={planStyles.metric}><Text style={styles.meta}>KIỆN TRONG KHOANG</Text><Text style={styles.heading}>{current.scene.boxes.length}</Text></View>
+        <View style={planStyles.metric}><Text style={styles.meta}>KHỐI LƯỢNG</Text><Text style={styles.heading}>{current.totalKg} kg</Text></View>
+        <View style={planStyles.metric}><Text style={styles.meta}>THỂ TÍCH KIỆN</Text><Text style={styles.heading}>
+          {current.totalM3.toLocaleString("vi-VN", { maximumFractionDigits: 3 })} m³
+        </Text></View>
+      </View>
+      <Text style={styles.meta}>Khoang xe · {dimensions(current.scene.vehicleCm)}</Text>
+    </Card> : <Text style={styles.meta}>Fixture QA · Đã công bố · Bản {plan.revision} · Chỉ xem</Text>}
+    <View style={styles.row}>
+      <Action label="Mô hình" segment={live} selected={panel === "viewer"} primary={panel === "viewer"} onPress={() => setPanel("viewer")} />
+      <Action label="Trình tự xếp" segment={live} displayLabel={live ? "Xếp hàng" : undefined}
+        selected={panel === "LOAD"} primary={panel === "LOAD"} onPress={() => setPanel("LOAD")} />
+      <Action label="Trình tự dỡ" segment={live} displayLabel={live ? "Dỡ hàng" : undefined}
+        selected={panel === "UNLOAD"} primary={panel === "UNLOAD"} onPress={() => setPanel("UNLOAD")} />
+    </View>
+    {panel === "viewer" ? <>
+      <View style={planStyles.cameraGroups}>
+        {cameraRows.map(row => <View key={row[0].id} style={styles.row}>
+          {row.map(option => <Action key={option.id} label={option.label} segment={live}
+            displayLabel={live ? ({ iso: "3D", top: "Từ trên", side: "Ngang", rear: "Cửa sau" })[option.id] : undefined}
+            selected={camera === option.id} primary={camera === option.id} onPress={() => setCamera(option.id)} />)}
+        </View>)}
+      </View>
+      {live && <View style={planStyles.legend}>
+        <Text style={planStyles.legendText}>{camera === "rear" ? "NHÌN TỪ CỬA SAU" : "CABIN · X = 0"}</Text>
+        {camera !== "rear" && <Text style={planStyles.legendText}>CỬA SAU · X = {current.scene.vehicleCm[0]} cm</Text>}
+      </View>}
+      <LoadingPlanRenderer scene={current.scene} camera={camera} zoom={zoom} selected={selected} grid={live} />
+      {live && <View style={planStyles.legend}>
+        <Text style={planStyles.legendText}>◇ Kiện trong kế hoạch</Text>
+        <Text style={planStyles.highlight}>● Kiện đang chọn</Text>
+      </View>}
+      <Text style={styles.meta}>{camera === "rear" ? "Y · Ngang xe / Z · Cao từ sàn · Nhìn từ cửa sau" :
+        "X · Cabin 0 → Cửa sau " + current.scene.vehicleCm[0] + " cm"}</Text>
+      <View style={styles.row}>
+        <Action label="Thu nhỏ" disabled={zoom <= 0.5} onPress={() => setZoom(value => Math.max(0.5, value - 0.25))} />
+        <Action label="Phóng to" disabled={zoom >= 2} onPress={() => setZoom(value => Math.min(2, value + 0.25))} />
+        <Action label="Vừa khung" onPress={() => setZoom(1)} />
+      </View>
+      <View style={styles.row}>
+        {plan.steps.map(step => <Action key={step.id} label={"Bước " + step.id} selected={stepId === step.id}
+          primary={stepId === step.id} onPress={() => changeStep(step.id)} />)}
+      </View>
+      {!live && <Text style={styles.heading}>{current.scene.boxes.length} kiện · {current.totalKg} kg</Text>}
+      {selectedBox && parcel && placement && <Card>
+        <Text style={styles.heading} accessibilityLabel={parcel.code ?? selectedBox.packageId}>
+          {compactReference(parcel.code ?? selectedBox.packageId)}
+        </Text>
+        <Text style={styles.body}>Đơn {compactReference(parcel.orderNumber ?? parcel.orderId)} · {parcel.weightG / 1000} kg</Text>
+        <Text style={styles.body}>Kích thước gốc · {dimensions(selectedBox.originalCm)}</Text>
+        <Text style={styles.body}>Kích thước xếp · {dimensions(selectedBox.effectiveCm)}</Text>
+        <Text style={styles.body}>X/Y/Z · {dimensions(selectedBox.originCm)} · {selectedBox.orientation === "ROTATED_90" ? "Xoay 90°" : "Giữ hướng gốc"}</Text>
+        {placement.supportedBy && <Text style={styles.body}>Kiện đỡ theo kế hoạch · {compactReference(parcels.get(placement.supportedBy)?.code ?? placement.supportedBy)}</Text>}
+        <Text style={styles.meta}>Vị trí tại bước {current.step.id}</Text>
+        {plan.tasks.filter(task => task.packageId === selected && current.step.taskIds.includes(task.id)).map(task =>
+          <Text key={task.id} style={styles.meta}>{task.stop} · {task.action === "LOAD" ? "Xếp" : "Dỡ"}</Text>)}
+        {live && <Action label={showReference ? "Ẩn mã đầy đủ" : "Xem mã đầy đủ"} onPress={() => setShowReference(value => !value)} />}
+        {live && showReference && <>
+          <Text selectable style={styles.meta}>Kiện {parcel.code ?? parcel.id}</Text>
+          <Text selectable style={styles.meta}>Đơn {parcel.orderNumber ?? parcel.orderId}</Text>
+        </>}
+      </Card>}
+      <Text style={styles.meta}>Chọn kiện trong danh sách, kể cả kiện bị che trên hình.</Text>
+    </> : <Sequence plan={plan} parcelCode={id => compactReference(parcels.get(id)?.code ?? id)}
+      action={panel} onOpen={id => { changeStep(id); setPanel("viewer"); }} />}
+  </>;
+  const content = <FlatList ref={list} style={styles.screen} contentContainerStyle={styles.content}
+    data={panel === "viewer" ? current.scene.boxes : []} keyExtractor={box => box.packageId}
+    ListHeaderComponent={header}
+    renderItem={({ item }) => <Action label={"Chọn kiện " + (parcels.get(item.packageId)?.code ?? item.packageId)}
+      displayLabel={live ? "Chọn kiện " + compactReference(parcels.get(item.packageId)?.code ?? item.packageId) : undefined}
+      selected={selected === item.packageId} primary={selected === item.packageId}
+      onPress={() => { setSelected(item.packageId); setShowReference(false); list.current?.scrollToOffset({ offset: 0, animated: true }); }} />} />;
+  return live ? <SafeAreaView edges={["bottom"]} style={styles.screen}>
+    <DriverHeader title="Kế hoạch xếp hàng 3D" onBack={back} />
+    {content}
+  </SafeAreaView> : content;
+}
+
+const planStyles = StyleSheet.create({
+  cameraGroups: { gap: driverTheme.spacing.sm },
+  metrics: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  metric: { flexGrow: 1, flexBasis: 85, padding: 8, borderRadius: 10, backgroundColor: "#F2F3FF", gap: 2 },
+  legend: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 4,
+    borderRadius: 8, padding: 7, backgroundColor: "#0F172A" },
+  legendText: { ...driverTheme.type.label, color: "#C5D6F1" },
+  highlight: { ...driverTheme.type.label, color: "#FEF08A" },
+});
+
+function Sequence({ plan, action, onOpen, parcelCode }: {
+  plan: LoadingPlan; parcelCode: (id: string) => string; action: "LOAD" | "UNLOAD"; onOpen: (id: string) => void;
+}) {
+  const sequence = sequenceFor(plan, action);
+  return <>
+    <Text accessibilityRole="header" style={styles.heading}>{action === "LOAD" ? "Trình tự xếp hàng" : "Trình tự dỡ hàng"}</Text>
+    <Text style={styles.meta}>Các bước theo kế hoạch. Trạng thái hàng thực tế xem trong màn thực thi.</Text>
+    {!sequence.length && <Text style={styles.body}>Chưa có dữ liệu trình tự.</Text>}
+    {sequence.map(({ step, number, tasks }) => {
+      const byStop = new Map<string, { stop: string; packageIds: string[] }>();
+      for (const task of tasks) {
+        const group = byStop.get(task.stopId);
+        if (group) group.packageIds.push(task.packageId);
+        else byStop.set(task.stopId, { stop: task.stop, packageIds: [task.packageId] });
+      }
+      const remaining = step.placements.map(box => box.packageId);
+      const laterStops = new Set(sequence.filter(next => next.number > number)
+        .flatMap(next => next.tasks.map(task => task.packageId)));
+      return <Card key={step.id}>
+        <Text style={styles.heading}>Bước {number} · {action === "LOAD" ? "Xếp hàng" : "Dỡ hàng"}</Text>
+        {[...byStop].map(([stopId, group]) => <View key={stopId}>
+          <Text style={styles.body}>{group.stop}</Text>
+          <Text style={styles.body}>{action === "LOAD" ? "Kiện cần xếp" : "Kiện cần dỡ"} · {group.packageIds.map(parcelCode).join(", ")}</Text>
+        </View>)}
+        {action === "UNLOAD" && <Text style={styles.body}>Còn lại sau bước · {remaining.map(parcelCode).join(", ") || "0 kiện"}</Text>}
+        {action === "UNLOAD" && laterStops.size > 0 && <Text style={styles.body}>Điểm sau · {remaining.filter(id => laterStops.has(id)).map(parcelCode).join(", ")}</Text>}
+        <Action label={"Xem bố trí sau " + step.id} onPress={() => onOpen(step.id)} />
+      </Card>;
+    })}
+  </>;
+}

@@ -17,13 +17,14 @@ export async function findReplaceableTripPlans(
     where: {
       ...(tripIds ? { id: { in: tripIds } } : {}),
       managingBranchId: scope,
+      hubRelayLeg: null,
       status: { in: [TripStatus.DRAFT, TripStatus.PLANNED] },
       plannedStartTime: { gte: start },
       actualStartTime: null,
       actualEndTime: null,
       executionEvents: { none: {} },
       transferAssignments: { none: {} },
-      stops: { every: { status: 'PENDING', actualArrivalTime: null, actualDepartureTime: null } },
+      stops: { every: { status: { in: ['PENDING', 'SKIPPED'] }, actualArrivalTime: null, actualDepartureTime: null } },
       assignments: { some: { role: 'PRIMARY' }, every: { status: 'ASSIGNED', respondedAt: null } },
       reservations: { none: { status: { in: [ReservationStatus.ACTIVE, ReservationStatus.COMMITTED] } } },
     },
@@ -46,7 +47,7 @@ export async function findReplaceableTripPlans(
   const orders = await db.order.findMany({
     where: {
       id: { in: orderIds }, branchId: scope, status: OrderStatus.ASSIGNED,
-      orderType: 'B2B_TRANSPORT', packageDataStatus: 'COMPLETE',
+      orderType: 'B2B_TRANSPORT', packageDataStatus: 'COMPLETE', hubCancelReason: null,
     },
     select: {
       id: true,

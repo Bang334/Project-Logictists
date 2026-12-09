@@ -66,13 +66,14 @@ export class Api {
         const error = z
           .object({
             code: z.string().optional(),
+            errorCode: z.string().optional(),
             message: z.union([z.string(), z.array(z.string())]).optional(),
           })
           .safeParse(data);
         const message = error.success ? error.data.message : undefined;
         throw new ApiError(
           response.status,
-          error.success ? (error.data.code ?? "API_ERROR") : "API_ERROR",
+          error.success ? (error.data.code ?? error.data.errorCode ?? "API_ERROR") : "API_ERROR",
           Array.isArray(message)
             ? message.join("\n")
             : (message ?? "Yêu cầu thất bại"),

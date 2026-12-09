@@ -1,0 +1,115 @@
+import { resolveStep, validatePlan, type Placement, type Plan } from "./geometry";
+
+export interface Scope {
+  driverId: string;
+  assignmentId: string;
+  assignmentVersion: number;
+  tripId: string;
+  tripVersion: number;
+}
+export interface ManifestTask {
+  id: string;
+  stopId: string;
+  stop: string;
+  action: "LOAD" | "UNLOAD";
+  packageId: string;
+}
+export interface Parcel {
+  id: string;
+  code?: string;
+  orderId: string;
+  orderNumber?: string;
+  weightG: number;
+}
+export interface PlannedPlacement extends Placement {
+  id: string;
+  supportedBy?: string;
+}
+export interface PlannedStep {
+  id: string;
+  placements: readonly PlannedPlacement[];
+  taskIds: readonly string[];
+}
+export interface LoadingPlan extends Plan {
+  id: string;
+  scope: Scope;
+  publishedRevision: number;
+  publishedVersion: number;
+  steps: readonly PlannedStep[];
+  parcels: readonly Parcel[];
+  tasks: readonly ManifestTask[];
+}
+export type PlanError = "STALE" | "UNAVAILABLE" | "INVALID";
+export class LoadingPlanError extends Error {
+  constructor(readonly code: PlanError) { super(code); }
+}
+
+export function validateProjection(plan: LoadingPlan, scope: Scope, revision: number) {
+  if (Object.keys(scope).some(key => plan.scope[key as keyof Scope] !== scope[key as keyof Scope])) {
+    throw new LoadingPlanError("UNAVAILABLE");
+  }
+  if (plan.revision !== revision || plan.publishedRevision !== revision) throw new LoadingPlanError("STALE");
+  try {
+    if (!plan.id || !Number.isSafeInteger(plan.publishedVersion) || plan.publishedVersion < 1 || !plan.steps.length) {
+      throw new Error("Invalid publication");
+    }
+    validatePlan(plan, { ...scope, revision });
+    const parcels = new Map(plan.parcels.map(parcel => [parcel.id, parcel]));
+    const tasks = new Map(plan.tasks.map(task => [task.id, task]));
+    if (parcels.size !== plan.parcels.length || tasks.size !== plan.tasks.length ||
+      plan.parcels.some(parcel => !parcel.id || !Number.isSafeInteger(parcel.weightG) || parcel.weightG < 0) ||
+      plan.tasks.some(task => !task.id || !task.stopId || !parcels.has(task.packageId))) throw new Error("Invalid manifest");
+    const placementIds = new Set<string>();
+    const usedTasks = new Set<string>();
+    for (const [index, step] of plan.steps.entries()) {
+      const current = new Set(step.placements.map(placement => placement.packageId));
+      const previous = new Set(plan.steps[index - 1]?.placements.map(placement => placement.packageId));
+      for (const id of step.taskIds) {
+        const task = tasks.get(id);
+        if (!task || usedTasks.has(id) ||
+          (task.action === "LOAD" ? !current.has(task.packageId) || previous.has(task.packageId) :
+            current.has(task.packageId) || !previous.has(task.packageId))) throw new Error("Invalid step binding");
+        usedTasks.add(id);
+      }
+      for (const placement of step.placements) {
+        if (!placement.id || !parcels.has(placement.packageId) || placementIds.has(placement.id)) {
+          throw new Error("Invalid placement binding");
+        }
+        placementIds.add(placement.id);
+        if (placement.supportedBy) {
+          const support = step.placements.find(box => box.packageId === placement.supportedBy);
+          if (!support || support.originMm[2] + support.effectiveMm[2] !== placement.originMm[2] ||
+            ![0, 1].every(axis =>
+              support.originMm[axis] < placement.originMm[axis] + placement.effectiveMm[axis] &&
+              placement.originMm[axis] < support.originMm[axis] + support.effectiveMm[axis])) {
+            throw new Error("Invalid support reference");
+          }
+        }
+      }
+    }
+    return plan;
+  } catch {
+    throw new LoadingPlanError("INVALID");
+  }
+}
+export function loadStep(plan: LoadingPlan, stepId: string) {
+  const step = plan.steps.find(candidate => candidate.id === stepId);
+  const scene = resolveStep(plan, plan, stepId);
+  if (!step || !scene) throw new LoadingPlanError("INVALID");
+  const current = new Set(step.placements.map(box => box.packageId));
+  return {
+    step, scene,
+    tasks: step.taskIds.map(id => plan.tasks.find(task => task.id === id)).filter(task => task !== undefined),
+    totalM3: scene.boxes.reduce((volume, box) => {
+      const [l, w, h] = box.effectiveCm;
+      return volume + l * w * h;
+    }, 0) / 1_000_000,
+    totalKg: plan.parcels.reduce((grams, parcel) => grams + (current.has(parcel.id) ? parcel.weightG : 0), 0) / 1000,
+  };
+}
+export function sequenceFor(plan: LoadingPlan, action: ManifestTask["action"]) {
+  return plan.steps.flatMap((step, index) => {
+    const tasks = plan.tasks.filter(task => step.taskIds.includes(task.id) && task.action === action);
+    return tasks.length ? [{ step, number: index + 1, tasks }] : [];
+  });
+}

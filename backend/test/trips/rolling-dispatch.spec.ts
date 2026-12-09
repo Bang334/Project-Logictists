@@ -295,6 +295,7 @@ describe('dispatch available orders listing (> 500 orders)', () => {
       branch: { id: 'branch-1', code: 'HN', name: 'Hà Nội' },
       customer: { id: 'cust-1', code: 'C1', name: 'Khách 1', phone: '0900000000' },
       charges: [],
+      events: [],
       stops: [
         {
           id: `stop-p-${index}`,

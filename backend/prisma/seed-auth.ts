@@ -1,7 +1,7 @@
 import * as dotenv from 'dotenv';
 import { PrismaClient, Branch, User } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
-import { PERMISSIONS, DISPATCHER_PERMISSIONS } from '../src/auth/access';
+import { PERMISSIONS, BRANCH_ROLE_PERMISSIONS, WAREHOUSE_PERMISSIONS } from '../src/auth/access';
 
 export function requiredDemoPassword(): string {
   const value = process.env.AUTH_DEMO_PASSWORD;
@@ -13,17 +13,16 @@ export async function seedAuth(prisma: PrismaClient) {
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(260926, 1)`;
     const roles: Record<string, string> = {};
-    for (const code of ['ADMIN', 'DISPATCHER'] as const) {
-      const role = await tx.accessRole.upsert({ where: { code }, update: {}, create: { code, name: code, description: 'TMS MVP role' } });
+    const branches: Branch[] = [];
+    for (const [code, permissions] of Object.entries({ ADMIN: PERMISSIONS, ...BRANCH_ROLE_PERMISSIONS, WAREHOUSE_OPERATOR: WAREHOUSE_PERMISSIONS })) {
+      const role = await tx.accessRole.upsert({ where: { code }, update: {}, create: { code, name: code } });
       roles[code] = role.id;
-      // users.read/create/lock are ADMIN-only; the live username gate is enforced by hasPermission.
-      // Upserting grants on roles does not add COMPANY scopes to any existing account.
-      for (const permission of (code === 'ADMIN' ? PERMISSIONS : DISPATCHER_PERMISSIONS)) {
+      if (code === 'BRANCH_DISPATCH_LEAD') await tx.rolePermission.deleteMany({ where: { roleId: role.id, permission: { code: 'trips.plan' } } });
+      for (const permission of permissions) {
         const p = await tx.permission.upsert({ where: { code: permission }, update: {}, create: { code: permission, description: permission } });
         await tx.rolePermission.upsert({ where: { roleId_permissionId: { roleId: role.id, permissionId: p.id } }, update: {}, create: { roleId: role.id, permissionId: p.id } });
       }
     }
-    const branches: Branch[] = [];
     for (const letter of ['A', 'B']) {
       const code = 'DEMO-AUTH-' + letter;
       const existing = await tx.branch.findUnique({ where: { code } });
@@ -44,13 +43,14 @@ export async function seedAuth(prisma: PrismaClient) {
       users.push(user);
       // Existing accounts are never silently reactivated or given revoked scopes on a rerun.
       if (!existing && (role === 'ADMIN' || branchIndex !== null)) {
-        await tx.userRoleScope.create({ data: { userId: user.id, roleId: roles[role], scopeType: role === 'ADMIN' ? 'COMPANY' : 'BRANCH', branchId: branchIndex === null ? null : branches[branchIndex].id } });
+        await tx.userRoleScope.create({ data: { userId: user.id, roleId: roles[role === 'ADMIN' ? 'ADMIN' : 'TRANSPORT_DISPATCHER'], scopeType: role === 'ADMIN' ? 'COMPANY' : 'BRANCH', branchId: branchIndex === null ? null : branches[branchIndex].id } });
       }
     }
     for (let i = 0; i < branches.length; i++) {
       const branch = branches[i];
       const label = i === 0 ? 'A' : 'B';
       const customer = await tx.customer.upsert({ where: { code: 'DEMO-AUTH-CUSTOMER-' + label }, update: {}, create: { code: 'DEMO-AUTH-CUSTOMER-' + label, name: '[DEMO AUTH] Khách ' + label, address: 'Địa chỉ demo', contactPerson: 'Demo', phone: '000000000' + i } });
+      await tx.customerBranch.upsert({ where: { customerId_branchId: { customerId: customer.id, branchId: branch.id } }, update: {}, create: { customerId: customer.id, branchId: branch.id } });
       const vehicleType = await tx.vehicleType.upsert({ where: { code: 'DEMO-AUTH' }, update: {}, create: { code: 'DEMO-AUTH', name: 'Demo', payloadCapacityKg: 1000, volumeCapacityM3: 10, lengthCm: 400, widthCm: 200, heightCm: 200 } });
       const vehicle = await tx.vehicle.upsert({ where: { plateNumber: 'DEMO-AUTH-' + label }, update: {}, create: { plateNumber: 'DEMO-AUTH-' + label, model: '[DEMO AUTH]', vehicleTypeId: vehicleType.id, homeBranchId: branch.id } });
       const driver = await tx.driver.upsert({ where: { citizenId: 'DEMO-AUTH-' + label }, update: {}, create: { citizenId: 'DEMO-AUTH-' + label, fullName: '[DEMO AUTH] Tài xế ' + label, phone: '0000000000', licenseNumber: 'DEMO-AUTH-' + label, licenseClass: 'C', licenseExpiry: new Date('2035-01-01'), homeBranchId: branch.id } });

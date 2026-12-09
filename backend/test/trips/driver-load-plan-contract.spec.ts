@@ -35,7 +35,7 @@ describe('Published LoadPlan & routeGeometry contract for Driver', () => {
     branchId: 'branch-1',
     grants: [
       {
-        role: 'DISPATCHER',
+        role: 'TRANSPORT_DISPATCHER',
         scopeType: 'BRANCH',
         branchId: 'branch-1',
         permissions: ['trips.read', 'trips.plan', 'trips.publish'],

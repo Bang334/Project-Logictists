@@ -12,6 +12,8 @@ import { OptimizationProcessor } from './optimization.processor';
 import { OptimizationRecoveryService } from './optimization-recovery.service';
 import { OptimizationJobMetricsService } from './optimization-job-metrics.service';
 import { OptimizationJobMetricsController } from './optimization-job-metrics.controller';
+import { TripCostController, TripCostOptionController } from './trip-cost.controller';
+import { TripCostService } from './trip-cost.service';
 
 function redisConnection(urlValue: string | undefined) {
   const url = new URL(urlValue || 'redis://127.0.0.1:6379');
@@ -44,13 +46,14 @@ function redisConnection(urlValue: string | undefined) {
   ],
   providers: [
     TripsService,
+    TripCostService,
     OptimizationJobControlService,
     OptimizationJobsService,
     OptimizationProcessor,
     OptimizationRecoveryService,
     OptimizationJobMetricsService,
   ],
-  controllers: [TripsController, OptimizationJobMetricsController],
+  controllers: [TripsController, OptimizationJobMetricsController, TripCostController, TripCostOptionController],
   exports: [TripsService, OptimizationJobsService],
 })
 export class TripsModule {}

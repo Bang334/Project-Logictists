@@ -1,10 +1,8 @@
 import type { Order } from './index';
+export type { Order };
+export type CargoKind = 'STANDARD' | 'FRAGILE' | 'FROZEN';
 export const cargoKindLabels = { UNCLASSIFIED: 'Chưa phân loại', STANDARD: 'Thông thường', FRAGILE: 'Dễ vỡ' } as const;
 export interface PackageHandling {
-  requiredTemperature?: 'DRY' | 'CHILLED' | 'FROZEN' | null;
-  cargoGroup?: string | null;
-  incompatibleCargoGroups?: string[];
-  requiresLiftEquipment?: boolean;
   cargoKind?: keyof typeof cargoKindLabels;
   allowUpperTier?: boolean;
   noTopLoadRequested?: boolean;
@@ -14,7 +12,7 @@ export interface PackageHandling {
 export interface PackageInput extends PackageHandling { id?: string; lengthMm: number; widthMm: number; heightMm: number; weightG: string }
 export interface OrderLineInput { id?: string; description: string; packageType: string; sku?: string; packages: PackageInput[] }
 export interface StopInput {
-  id?: string; locationId?: string | null; type: 'PICKUP' | 'DELIVERY'; address: string; latitude: number; longitude: number;
+  id?: string; type: 'PICKUP' | 'DELIVERY'; address: string; latitude: number; longitude: number;
   contactName: string; contactPhone: string; windowStart?: string | null; windowEnd?: string | null; serviceDurationMinutes: number;
 }
 export interface OrderInput { branchId: string; customerId: string; notes?: string; stops: StopInput[]; items: OrderLineInput[] }
@@ -24,6 +22,11 @@ function object(x: unknown): x is Record<string, unknown> { return !!x && typeof
 function numeric(x: unknown): x is number { return typeof x === 'number' && Number.isFinite(x); }
 function nullableString(x: unknown) { return x === null || typeof x === 'string'; }
 function assertOrder(x: unknown): asserts x is Order {
+  if (object(x) && x.cancellationAllowed !== undefined && typeof x.cancellationAllowed !== 'boolean') throw new Error('Điều kiện hủy đơn không hợp lệ');
+  if (object(x) && x.cancellation !== undefined && x.cancellation !== null) {
+    const c = x.cancellation;
+    if (!object(c) || !nullableString(c.reason) || !nullableString(c.actorName) || !nullableString(c.actorUserId) || typeof c.occurredAt !== 'string' || !Number.isFinite(Date.parse(c.occurredAt))) throw new Error('Thông tin hủy đơn không hợp lệ');
+  }
   if (!object(x) || typeof x.id !== 'string' || typeof x.orderNumber !== 'string' || typeof x.customerId !== 'string' || typeof x.branchId !== 'string'
     || !numeric(x.version) || !numeric(x.totalPackages) || !numeric(x.totalWeightKg) || !numeric(x.totalVolumeM3)
     || (x.protectionFeeVnd !== undefined && (!numeric(x.protectionFeeVnd) || !Number.isSafeInteger(x.protectionFeeVnd) || x.protectionFeeVnd < 0))

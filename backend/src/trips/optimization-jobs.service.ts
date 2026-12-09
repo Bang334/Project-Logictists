@@ -125,6 +125,7 @@ export class OptimizationJobsService {
         ? deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)
         : null);
     const request = {
+      ...(dto.transportMode ? { transportMode: dto.transportMode } : {}),
       ...(dto.rollingDispatch ? { rollingDispatch: true } : {}),
       ...(dto.reoptimizeRemaining ? { reoptimizeRemaining: true } : {}),
       ...(companyWide ? { companyWide: true } : {}),
@@ -315,7 +316,7 @@ export class OptimizationJobsService {
     return job;
   }
 
-  async getLatestRestorable(user: JobUser, branchId?: string) {
+  async getLatestRestorable(user: JobUser, branchId?: string, transportMode?: 'HUB_TO_HUB') {
     const companyWide = branchId === 'ALL';
     if (companyWide) assertCompanyPermission(user, 'trips.plan');
     const scope = companyWide
@@ -323,6 +324,7 @@ export class OptimizationJobsService {
       : Prisma.sql`j."branchId" = ${resolveBranchScope(user, branchId)} AND j.parameters->'companyWide' IS DISTINCT FROM 'true'::jsonb`;
     return this.readPublicJob(user, Prisma.sql`
       WHERE ${scope}
+        ${transportMode ? Prisma.sql`AND COALESCE(j."requestSnapshot"->>'transportMode', j.parameters->>'transportMode') = ${transportMode}` : Prisma.empty}
         AND j.status IN ('PENDING','RUNNING','RETRYING','CANCEL_REQUESTED','SUCCEEDED','APPLIED')
       ORDER BY j."createdAt" DESC, j.id DESC LIMIT 1
     `);
@@ -338,6 +340,7 @@ export class OptimizationJobsService {
         j."errorCode", j."errorMessage", j."attemptCount", j."startedAt", j."completedAt",
         j."createdAt", j."updatedAt",
         jsonb_build_object(
+          'transportMode', j."requestSnapshot"->'transportMode',
           'planningEpochIso', j."requestSnapshot"->'planningEpochIso',
           'earliestDepartureAt', j."requestSnapshot"->'earliestDepartureAt',
           'scheduleMode', j."requestSnapshot"->'scheduleMode',
@@ -712,6 +715,7 @@ export class OptimizationJobsService {
     const stored = job.result as unknown as StoredJobResult | null;
     const proposal = stored?.proposal as { result?: unknown } | undefined;
     const snapshot = job.requestSnapshot as {
+      transportMode?: unknown;
       planningEpochIso?: unknown;
       earliestDepartureAt?: unknown;
       scheduleMode?: unknown;
@@ -742,6 +746,7 @@ export class OptimizationJobsService {
       : 'QUEUED';
     return {
       id: job.id,
+      transportMode: snapshot.transportMode === 'HUB_TO_HUB' || parameters.transportMode === 'HUB_TO_HUB' ? 'HUB_TO_HUB' : null,
       branchId: this.isCompanyJob(job.parameters) ? 'ALL' : job.branchId,
       status: job.status,
       schemaVersion: job.schemaVersion,

@@ -1,0 +1,97 @@
+import { CryptoDigestAlgorithm, digest, randomUUID } from "expo-crypto";
+import { Directory, File, Paths } from "expo-file-system";
+import { openDatabaseAsync } from "expo-sqlite";
+import { boundedSize } from "../driver-v2/evidence/persistence";
+import { cameraDraftFile } from "../driver-v2/evidence/native-camera-draft";
+import { ensure } from "./checks";
+import type { LiveExecution, LiveTarget, LiveVersions } from "./driver-adapter";
+
+export type PhotoScope = { authority: string; ownerId: string; execution: LiveExecution; target: LiveTarget };
+export type PendingPhoto = LiveVersions & { key: string; capturedAt: string; sha256: string; size: number; mime: string; replacesId?: string };
+const scopeKey = ({ authority, ownerId, execution, target }: PhotoScope) =>
+  JSON.stringify([authority, ownerId, execution.tripId, execution.assignmentId, execution.id, target.stopId, target.taskId, target.packageId, target.allocationId]);
+const folder = () => new Directory(Paths.document, "hub-live-photos");
+const privateFile = (key: string) => {
+  ensure(/^[a-f0-9-]{36}$/.test(key), "INVALID_PHOTO_KEY");
+  return new File(folder(), key + ".jpg");
+};
+
+async function fingerprint(file: File) {
+  const size = boundedSize(file.size);
+  const handle = file.open();
+  let bytes: Uint8Array;
+  try { bytes = handle.readBytes(size + 1); }
+  finally { handle.close(); }
+  ensure(bytes.length === size && bytes[0] === 255 && bytes[1] === 216 && bytes.at(-2) === 255 && bytes.at(-1) === 217, "INVALID_PHOTO_BYTES");
+  const hash = await digest(CryptoDigestAlgorithm.SHA256, Uint8Array.from(bytes));
+  return { bytes, size, sha256: Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("") };
+}
+
+async function openStore() {
+  const db = await openDatabaseAsync("smart-tms-hub-live-photos-v1.db");
+  await db.execAsync(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;
+    CREATE TABLE IF NOT EXISTS live_photo (
+      key TEXT PRIMARY KEY, scope TEXT NOT NULL, metadata TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('PENDING','REVIEW','CONFIRMED')),
+      receipt TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS live_photo_pending ON live_photo(scope) WHERE state='PENDING';`);
+  return {
+    async pending(scope: PhotoScope): Promise<PendingPhoto | null> {
+      const row = await db.getFirstAsync<{ metadata: string }>("SELECT metadata FROM live_photo WHERE scope=? AND state='PENDING'", scopeKey(scope));
+      return row ? JSON.parse(row.metadata) : null;
+    },
+    async hasPendingFromPriorExecution(scope: PhotoScope) {
+      const { authority, ownerId, execution, target } = scope;
+      const row = await db.getFirstAsync<{ found: number }>(`SELECT 1 AS found FROM live_photo
+        WHERE state='PENDING' AND json_extract(scope,'$[0]')=? AND json_extract(scope,'$[1]')=?
+          AND json_extract(scope,'$[2]')=? AND json_extract(scope,'$[3]')=? AND json_extract(scope,'$[4]')<>?
+          AND json_extract(scope,'$[5]')=? AND json_extract(scope,'$[6]')=? AND json_extract(scope,'$[7]')=?
+          AND json_extract(scope,'$[8]')=? LIMIT 1`, authority, ownerId, execution.tripId, execution.assignmentId, execution.id,
+        target.stopId, target.taskId, target.packageId, target.allocationId);
+      return Boolean(row);
+    },
+    async stage(scope: PhotoScope, versions: LiveVersions, draft: { uri: string; capturedAt: string }, guard: () => boolean, replacesId?: string) {
+      ensure(guard(), "PHOTO_SCOPE_CHANGED");
+      const source = cameraDraftFile(draft.uri);
+      const { bytes, ...claim } = await fingerprint(source);
+      ensure(guard(), "PHOTO_SCOPE_CHANGED");
+      const key = randomUUID();
+      const file = privateFile(key);
+      const row = { ...versions, ...claim, key, capturedAt: draft.capturedAt, mime: "image/jpeg", replacesId };
+      folder().create({ idempotent: true, intermediates: true });
+      try {
+        file.create();
+        file.write(bytes);
+        const check = await fingerprint(privateFile(key));
+        ensure(check.size === claim.size && check.sha256 === claim.sha256 && guard(), "PHOTO_SCOPE_CHANGED");
+        await db.runAsync("INSERT INTO live_photo(key,scope,metadata,state) VALUES(?,?,?,'PENDING')", key, scopeKey(scope), JSON.stringify(row));
+        return row;
+      } catch (error) {
+        if (file.exists) file.delete();
+        throw error;
+      }
+    },
+    async form(scope: PhotoScope, row: PendingPhoto) {
+      const saved = await this.pending(scope);
+      ensure(saved && JSON.stringify(saved) === JSON.stringify(row), "PHOTO_SCOPE_CHANGED");
+      const file = privateFile(row.key);
+      const checked = await fingerprint(file);
+      ensure(checked.size === row.size && checked.sha256 === row.sha256, "INVALID_PHOTO_BYTES");
+      const form = new FormData();
+      const { key: _key, ...fields } = row;
+      for (const [name, value] of Object.entries({ ...scope.target, ...fields })) if (value !== undefined) form.append(name, String(value));
+      form.append("file", file, "proof.jpg");
+      return form;
+    },
+    async settle(scope: PhotoScope, key: string, receipt: string | null) {
+      await db.runAsync("UPDATE live_photo SET state=?,receipt=? WHERE key=? AND scope=? AND state='PENDING'",
+        receipt ? "CONFIRMED" : "REVIEW", receipt, key, scopeKey(scope));
+    },
+  };
+}
+
+let opening: ReturnType<typeof openStore> | undefined;
+export function livePhotoStore() {
+  opening ??= openStore().catch(error => { opening = undefined; throw error; });
+  return opening;
+}

@@ -197,24 +197,25 @@ export const EditDriverModal: React.FC<EditDriverModalProps> = ({
         strictHomeLocation: driver.strictHomeLocation ?? false,
         allowsOvernight: driver.allowsOvernight ?? false,
         status: driver.status,
-        fixedSalaryMonthly: Number(driver.fixedSalaryMonthly) || 12000000,
-        tripBasePay: Number(driver.tripBasePay) || 180000,
-        perKmPay: Number(driver.perKmPay) || 1200,
+        fixedSalaryMonthly: driver.fixedSalaryMonthly == null ? undefined : Number(driver.fixedSalaryMonthly),
+        tripBasePay: driver.tripBasePay == null ? undefined : Number(driver.tripBasePay),
+        perKmPay: driver.perKmPay == null ? undefined : Number(driver.perKmPay),
       });
     }
   }, [open, driver, form]);
 
   const handleFinish = async (values: any) => {
-    if (!driver) return;
+    if (!driver || submitting) return;
     try {
       setSubmitting(true);
       await driversApi.update(driver.id, {
+        expectedUpdatedAt: driver.updatedAt,
         fullName: values.fullName,
         phone: values.phone,
         citizenId: values.citizenId,
         licenseNumber: values.licenseNumber,
         licenseClass: values.licenseClass,
-        licenseExpiry: values.licenseExpiry ? values.licenseExpiry.toISOString() : undefined,
+        licenseExpiry: values.licenseExpiry ? values.licenseExpiry.format('YYYY-MM-DD') : undefined,
         homeBranchId: values.homeBranchId,
         homeLocationId: values.homeLocationId ?? null,
         homeProvinceCode: values.homeProvinceCode?.trim() || null,
@@ -227,6 +228,7 @@ export const EditDriverModal: React.FC<EditDriverModalProps> = ({
       });
       message.success(`Đã cập nhật hồ sơ tài xế [${values.fullName}] thành công!`);
       onSuccess();
+      onCancel();
     } catch (err: any) {
       message.error(err.response?.data?.message || 'Có lỗi xảy ra khi cập nhật thông tin tài xế');
     } finally {

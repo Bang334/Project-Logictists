@@ -444,7 +444,7 @@ export class MapboxService {
         geometry = { type: 'LineString', coordinates: points, waypoint_indices: waypointIndices };
       }
       const distanceKm = Math.round((route.distance / 1000) * 10) / 10;
-      const durationMinutes = Math.round(route.duration / 60);
+      const durationMinutes = route.duration / 60;
 
       return {
         distanceKm,

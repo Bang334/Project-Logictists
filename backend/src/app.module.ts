@@ -1,5 +1,8 @@
 import { Module } from '@nestjs/common';
-import { DriverMobileModule } from './driver-mobile/driver-mobile.module';
+import { AuditModule } from './audit-logs/audit.module';
+import { DashboardModule } from './dashboard/dashboard.module';
+import { MonitoringModule } from './trip-monitoring/monitoring.module';
+import { FleetModule } from './fleet/fleet.module';
 import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
@@ -17,9 +20,12 @@ import { CommonModule } from './common/common.module';
 import { LocationsModule } from './locations/locations.module';
 import { SettingsModule } from './settings/settings.module';
 import { ZonesModule } from './zones/zones.module';
+import { HubModule } from './hub/hub.module';
+import { HubDriverModule } from './hub-driver/driver.module';
 
 @Module({
   imports: [
+    AuditModule,
     ConfigModule.forRoot({
       isGlobal: true,
       validate: (config: Record<string, unknown>) => {
@@ -75,7 +81,6 @@ import { ZonesModule } from './zones/zones.module';
       },
     }),
     PrismaModule,
-    DriverMobileModule,
     CommonModule,
     LocationsModule,
     MapboxModule,
@@ -86,10 +91,15 @@ import { ZonesModule } from './zones/zones.module';
     SettingsModule,
     ZonesModule,
     VehiclesModule,
+    FleetModule,
     DriversModule,
     CustomersModule,
     OrdersModule,
+    HubModule,
+    HubDriverModule,
     TripsModule,
+    MonitoringModule,
+    DashboardModule,
   ],
 })
 export class AppModule {}

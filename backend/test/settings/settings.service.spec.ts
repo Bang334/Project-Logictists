@@ -58,7 +58,7 @@ function makeDispatcher(branchId: string): Principal {
     branchId,
     grants: [
       {
-        role: Role.DISPATCHER,
+        role: 'TRANSPORT_DISPATCHER',
         scopeType: 'BRANCH',
         branchId,
         // Even if .manage accidentally appeared in a raw grant row, access.ts blocks .manage for DISPATCHER
@@ -495,6 +495,10 @@ describe('SettingsService & TMS DB Policy Integration', () => {
           findFirst: jest.fn().mockResolvedValue(branch),
         },
         resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
+        $transaction: jest.fn(async (callback: (client: Record<string, unknown>) => unknown) => callback(prisma)),
+        driverShift: { findMany: jest.fn().mockResolvedValue([]) },
+        employeeLeave: { findMany: jest.fn().mockResolvedValue([]) },
+        vehicleUnavailability: { findMany: jest.fn().mockResolvedValue([]) },
         vehicle: {
           findMany: jest.fn().mockResolvedValue([
             {
@@ -761,6 +765,7 @@ describe('SettingsService & TMS DB Policy Integration', () => {
     const syncBranchCostOverrideFromBranchUpdate = jest.fn().mockResolvedValue(undefined);
     const updatedBranch = {
       id: 'branch-1',
+      updatedAt: new Date('2026-11-01T00:00:00.000Z'),
       deliveryGraceDays: 5,
       lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY,
       lateDeliveryPenaltyValue: 150_000,
@@ -771,13 +776,17 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       workEndTime: '17:00',
     };
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      auditLog: { create: jest.fn() },
       branch: {
         update: jest.fn().mockResolvedValue(updatedBranch),
+        findUniqueOrThrow: jest.fn().mockResolvedValue(updatedBranch),
       },
     };
     const prisma = {
       branch: {
         findUnique: jest.fn().mockResolvedValue(updatedBranch),
+        findUniqueOrThrow: jest.fn().mockResolvedValue(updatedBranch),
       },
       $transaction: jest.fn((fn: (client: typeof tx) => unknown) => fn(tx)),
     };
@@ -790,7 +799,12 @@ describe('SettingsService & TMS DB Policy Integration', () => {
 
     await branchesService.update(
       'branch-1',
-      { deliveryGraceDays: 5, lateDeliveryPenaltyValue: 150_000 },
+      {
+        expectedUpdatedAt: updatedBranch.updatedAt.toISOString(),
+        deliveryGraceDays: 5,
+        lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY,
+        lateDeliveryPenaltyValue: 150_000,
+      },
       admin,
     );
 
@@ -835,6 +849,7 @@ describe('SettingsService & TMS DB Policy Integration', () => {
           tripNumber: 'TRIP-1',
           status: TripStatus.PLANNED,
           version: 2,
+          approvedPlanVersion: 2,
           managingBranchId: 'branch-1',
           vehicleId: 'vehicle-1',
           plannedStartTime: new Date('2026-11-15T01:00:00.000Z'),
@@ -886,12 +901,19 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       driver: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'driver-1',
+          employeeId: 'employee-1',
+          homeBranchId: 'branch-1',
+          employee: { employmentStatus: 'ACTIVE', branchId: 'branch-1' },
           status: DriverStatus.AVAILABLE,
           licenseExpiry: new Date('2027-01-01T00:00:00.000Z'),
           updatedAt: new Date('2026-11-14T00:00:00.000Z'),
         }),
       },
+      driverShift: { findMany: jest.fn().mockResolvedValue([{ startsAt: new Date('2026-11-15T01:00:00.000Z'), endsAt: new Date('2026-11-15T03:00:00.000Z') }]) },
+      employeeLeave: { findFirst: jest.fn().mockResolvedValue(null) },
+      vehicleUnavailability: { findFirst: jest.fn().mockResolvedValue(null) },
       resourceReservation: {
+        findFirst: jest.fn().mockResolvedValue(null),
         findMany: jest.fn().mockResolvedValue([
           { vehicleId: 'vehicle-1', driverId: null, status: 'HELD' },
           { vehicleId: null, driverId: 'driver-1', status: 'HELD' },
@@ -938,7 +960,7 @@ describe('SettingsService & TMS DB Policy Integration', () => {
           role: Role.DISPATCHER,
           grants: [
             {
-              role: Role.DISPATCHER,
+              role: 'TRANSPORT_DISPATCHER',
               scopeType: 'BRANCH',
               branchId: 'branch-1',
               permissions: ['trips.read', 'trips.plan', 'trips.publish'],

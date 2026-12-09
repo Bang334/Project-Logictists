@@ -1,15 +1,21 @@
 import { canOpenTab, defaultTab } from './utils/navigationAccess';
-import React, { useEffect, useRef, useState, lazy, Suspense } from 'react';
+import React, { useEffect, useState, lazy, Suspense } from 'react';
 import AccountsPage from './pages/AccountsPage';
-import { canManageAccounts } from './types/accounts';
-import { Layout, ConfigProvider, theme, App as AntdApp, Spin, Alert, Button, Result } from 'antd';
+import { Layout, ConfigProvider, theme, App as AntdApp, Spin, Alert, Button, Result, Typography } from 'antd';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import LoginPage from './pages/LoginPage';
 import Navbar from './components/Navbar';
 import Sidebar from './components/Sidebar';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage'));
+const BranchDetailPage = lazy(() => import('./pages/BranchDetailPage'));
+const BranchAdminPanel = lazy(() => import('./components/BranchAdminPanel'));
+const TripMonitoringPage = lazy(() => import('./pages/TripMonitoringPage'));
 const OrdersPage = lazy(() => import('./pages/OrdersPage'));
+const HubOrdersPage = lazy(() => import('./pages/HubOrdersPage'));
+const WarehousesPage = lazy(() => import('./pages/WarehousesPage'));
+const CustomersPage = lazy(() => import('./pages/CustomersPage'));
 const FleetPage = lazy(() => import('./pages/FleetPage'));
 const DispatchPage = lazy(() => import('./pages/DispatchPage'));
 const AutomaticDispatchPage = lazy(() => import('./pages/AutomaticDispatchPage'));
@@ -20,30 +26,17 @@ const { Content } = Layout;
 
 
 const MainLayout: React.FC = () => {
-  const { user, token, loading, error, retry, logout, scopeVersion, can } = useAuth();
-  const [currentTab, setTab] = useState(() => window.location.pathname.slice(1) || 'dashboard');
-  const redirectedUserIdRef = useRef<string | null>(null);
-  const setCurrentTab = (tab: string) => {
-    setTab(tab);
-    window.history.pushState(null, '', tab === 'dashboard' ? '/' : '/' + tab);
-  };
+  const { user, token, loading, error, retry, logout, scopeVersion, can, branchId } = useAuth();
+  const [requestedTab, setTab] = useState(() => window.location.pathname.slice(1));
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const homeTab = user ? defaultTab(user, can, branchId) : '';
+  const currentTab = requestedTab || homeTab;
+  const setCurrentTab = (tab: string) => { setTab(tab.split('?')[0]); setMobileMenuOpen(false); window.history.pushState(null, '', '/' + tab); };
   useEffect(() => {
-    const pop = () => setTab(window.location.pathname.slice(1) || 'dashboard');
+    const pop = () => setTab(window.location.pathname.slice(1));
     window.addEventListener('popstate', pop);
     return () => window.removeEventListener('popstate', pop);
   }, []);
-
-  useEffect(() => {
-    if (!user) {
-      redirectedUserIdRef.current = null;
-      return;
-    }
-    if (redirectedUserIdRef.current === user.id) return;
-    redirectedUserIdRef.current = user.id;
-    if (window.location.pathname === '/' && defaultTab(user) !== 'dashboard') {
-      setCurrentTab(defaultTab(user));
-    }
-  }, [user]);
 
   if (loading) {
     return <Spin fullscreen aria-label="Đang kiểm tra phiên" />;
@@ -55,18 +48,33 @@ const MainLayout: React.FC = () => {
   }
 
   const renderContent = () => {
-    if (currentTab === 'accounts') return canManageAccounts(user) ? <AccountsPage /> : <Result status="403" title="Không có quyền truy cập" subTitle="Bạn không được phép quản lý tài khoản." />;
-    if (!canOpenTab(user, currentTab, can)) return <Result status="403" title="Không có quyền truy cập" />;
+    if (!homeTab && !currentTab) return <Result status="403" title="Tài khoản chưa được cấp trang làm việc" />;
+    if (!canOpenTab(user, currentTab, can, branchId)) return <Result status="403" title="Không có quyền truy cập trong phạm vi đang chọn" extra={homeTab && <Button onClick={() => setCurrentTab('')}>Về trang làm việc</Button>} />;
     switch (currentTab) {
+      case 'hub-orders': return <HubOrdersPage />;
+      case 'warehouses': return <WarehousesPage />;
+      case 'accounts': return <AccountsPage />;
+      case 'audit-logs': return <AuditLogsPage />;
+      case 'branches': return <main id="main-content" className="tms-page">
+        <Typography.Title level={2}>Quản lý chi nhánh</Typography.Title>
+        <BranchAdminPanel />
+      </main>;
+      case 'branch-detail': return <BranchDetailPage />;
+      case 'trips':
+        return <TripMonitoringPage />;
       case 'dashboard':
         return <DashboardPage onNavigate={setCurrentTab} />;
       case 'orders':
-        return <OrdersPage />;
+        return <OrdersPage readOnly />;
+      case 'customers':
+        return <CustomersPage />;
       case 'fleet':
         return <FleetPage />;
       case 'dispatch':
       case 'dispatch-manual':
-        return <DispatchPage />;
+        return <DispatchPage key="planning" />;
+      case 'dispatch-publish':
+        return <DispatchPage key="publishing" publishView />;
       case 'dispatch-auto':
       case 'tracking-demo':
         return <AutomaticDispatchPage onNavigate={setCurrentTab} />;
@@ -82,14 +90,11 @@ const MainLayout: React.FC = () => {
   return (
     <Layout className="tms-app">
       <a className="skip-link" href="#main-content">Bỏ qua menu, tới nội dung chính</a>
-      <Navbar />
+      <Navbar onOpenMenu={() => setMobileMenuOpen(true)} onLogout={() => { setCurrentTab(''); void logout(); }} />
       <Layout>
-        <Sidebar currentTab={currentTab} onSelectTab={setCurrentTab} />
-        <Content
-          className="tms-content"
-          key={`${user.id}:${scopeVersion}`}
-          style={{ minWidth: 0, flex: 1, minHeight: 'calc(100vh - 64px)', background: '#f8fafc' }}
-        >
+        <Sidebar currentTab={currentTab === 'dispatch' ? 'dispatch-manual' : currentTab} onSelectTab={setCurrentTab}
+          mobileOpen={mobileMenuOpen} onCloseMenu={() => setMobileMenuOpen(false)} />
+        <Content key={`${user.id}:${scopeVersion}`} style={{ minHeight: 'calc(100vh - 64px)', background: '#f8fafc' }}>
           {error && <Alert type="warning" showIcon message={error} />}
           <Suspense fallback={<Spin />}>{renderContent()}</Suspense>
         </Content>

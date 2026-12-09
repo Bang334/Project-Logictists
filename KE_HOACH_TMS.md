@@ -1,6 +1,48 @@
+> **Cập nhật 07/12/2026 — xác nhận rời kho khi xe chở nhiều đơn (§6.12).** Một lần xác nhận ghi một sự kiện cho mỗi đơn đang trên xe. Tất cả sự kiện giữ cùng mã lệnh để truy vết, và mỗi cặp mã lệnh–đơn chỉ ghi được một lần. Migration bổ sung thay ràng buộc duy nhất và giữ dữ liệu sự kiện đã lưu. Muốn khôi phục ràng buộc cũ sau khi đã phát sinh lệnh nhiều đơn cần xử lý riêng để bảo toàn lịch sử. [Migration](backend/prisma/migrations/20261207110000_order_event_command_per_order/migration.sql).
+
+> **Cập nhật 06/12/2026 — thực hiện phương án sự cố liên kho và tổng kết vận hành (§6.10, §6.12–6.13).** Khi kho từ chối kiện hoặc xe gặp sự cố, Điều phối viên trình phương án giữ kiện tại kho dỡ của kiện theo kế hoạch đã duyệt. Trưởng chi nhánh duyệt hoặc thu hồi phương án. Sau khi xe đến, Nhân viên kho xác nhận trên phiếu kiểm đếm và ghi người bàn giao. TMS lưu vị trí kiện, tình trạng thực nhận, người thao tác và lịch sử quyết định. Kiện giữ tại kho chờ đối soát tiếp, đơn vẫn có thể còn chưa hoàn tất khi chuyến kết thúc. Chuyển tải, thay xe và giữ tại kho ngoài kế hoạch cần phương án xếp dỡ, bàn giao và lập lại phần tuyến còn lại.
+>
+> Giám sát chuyến phân biệt đến trễ có mốc thực tế, dự kiến đến trễ và quá mốc kế hoạch đang chờ xác nhận. ETA dùng mốc rời kho mới nhất cùng thời gian còn lại theo kế hoạch, hết hiệu lực khi quá giờ dự kiến mà chưa có xác nhận tiếp theo. Tổng quan lọc sự cố đang mở hoặc quá hạn theo phạm vi chi nhánh và tổng kết số điểm lấy/giao đến đúng kế hoạch có đủ mốc trong kỳ. Báo cáo chi phí chỉ cộng khoản thực tế đã duyệt theo đơn vị tiền, dành cho Quản trị viên hoặc Trưởng chi nhánh trong phạm vi. Km rỗng thực tế chờ nguồn đo quãng đường và trạng thái tải theo chặng.
+
+> **Chốt và triển khai 05/12/2026 — xác nhận mốc vận hành liên kho trên web:** Nhân viên kho xác nhận xe thực tế đến và rời điểm dừng tại kho được cấp. Điều phối viên đối soát và kết thúc chuyến thuộc chi nhánh quản lý khi đã đủ bằng chứng. API kiểm tra phạm vi, phiên bản và thứ tự điểm dừng, ghi người xác nhận cùng thời điểm thực tế, chặn rời điểm khi còn nhiệm vụ bàn giao chưa hoàn tất và chặn kết thúc khi còn hàng trên xe hoặc chưa xác nhận đến điểm kết thúc. Kết thúc chuyến và hoàn tất đơn là hai quyết định riêng. [Ca kiểm thử HTTP trên PostgreSQL](backend/tests/hub-handoff.integration.cjs).
+
+> **Chốt tiếp 05/12/2026 — đăng nhập demo một chạm:** Người dùng xác nhận đang dùng bản demo và yêu cầu nhấn tài khoản là đăng nhập, không nhập mật khẩu. Đã bật riêng `TMS_DEMO_LOGIN_ENABLED=true` trong môi trường cục bộ. Backend chỉ cho chọn bốn tài khoản cố định, tạo phiên thật, kiểm tra trạng thái/quyền hiện hành; không gửi mật khẩu xuống giao diện. Đã cấp `hcm_warehouse` theo phạm vi kho WH-SGN-01 thuộc chi nhánh HCM. Các tài khoản `admin`, `hcm_lead`, `hcm_transport` giữ nguyên mật khẩu và quyền. Cờ mặc định tắt nếu không cấu hình; form đăng nhập thông thường vẫn dùng được.
+
+> **Cập nhật 05/12/2026 — gộp trang đăng nhập:** Theo yêu cầu người dùng, trang chính và giao diện chọn bốn vai trò dùng chung một trang tại cổng 5173. Không còn liên kết sang trang demo 5182. Chế độ một chạm được bổ sung theo xác nhận tiếp theo ở trên.
+
+> **Chốt 05/12/2026 — vai trò đăng nhập:** Giữ Quản trị viên, Trưởng chi nhánh, Điều phối viên vận tải và Nhân viên kho. Quản trị viên có phạm vi công ty, Trưởng chi nhánh và Điều phối viên theo phạm vi chi nhánh, Nhân viên kho theo kho được cấp. Quyết định này thay danh sách vai trò đăng nhập cũ bên dưới. Giữ lịch sử cấp quyền và hồ sơ tài xế, khách hàng. Phần dùng trang demo riêng trước đây được thay bằng cập nhật gộp trang ở trên.
+
+> **Cập nhật 01/12/2026 — API web admin liên kho:** đã bổ sung bảo vệ tỉnh–miền–chi nhánh, bộ lọc đơn, đổi hiệu lực tuyến và nhánh theo dõi bằng chứng kho. Người dùng đã áp dụng migration `20261201050000_hub_geography_guards` trên Supabase; 137 kho và 4 phép thử ràng buộc đạt. Phân biệt kiểm thử mock/UI với nghiệm thu tích hợp thật; xem [hợp đồng và giới hạn](docs/HUB_ADMIN_API_UPDATE.md).
+
+> **Chốt tiếp 01/12/2026 — cấu hình mạng:** ba chi nhánh hoạt động HAN/Bắc, DAD/Trung, SGN/Nam; hợp nhất vận hành NTR về DAD, giữ lịch sử. Mỗi kho thuộc chi nhánh miền tương ứng; Lâm Đồng/Đà Lạt thuộc miền Trung. Kiểm thử WH-SGN-01 ↔ WH-LDG-01, giữ mã tỉnh nội bộ và chưa khóa một kho/tỉnh. Schema Supabase còn chênh lệch, đang đối soát trước khi chuyển cấu hình. [Chi tiết](docs/HUB_NETWORK_SETUP.md).
+
+> **Chốt 01/12/2026 — phạm vi tiếp tục:** hoàn tất backend + web admin trước, chưa khôi phục mobile. Màn hình liên kho và quyền kho đã được bổ sung; người dùng xác nhận đã áp dụng migration quyền; nghiệm thu tích hợp còn chặn. [Trạng thái và kiểm chứng](docs/HUB_WEB_ADMIN.md).
+
+> **Cập nhật 30/11/2026 — phạm vi liên kho:** Người dùng xác nhận chỉ lấy/giao tại kho, giữ lập kế hoạch tự động và xếp/dỡ 3D không bị kiện khác che lối. Đã cho phép thêm/sửa cấu trúc database và yêu cầu giữ nguyên mọi bảng hiện có. Migration bổ sung đã được áp dụng lên Supabase sau yêu cầu triển khai trực tiếp của người dùng; đã kiểm chứng rollback và bảo toàn dữ liệu. Các mô tả lấy/giao tận địa chỉ và hẹn giao khách cũ không phải phạm vi mục tiêu mới; chính sách giờ vận tải nội thành cũ không tự áp dụng cho chuyến liên tỉnh. [Chi tiết cấu trúc và chuyển đổi](docs/HUB_DATABASE_FOUNDATION.md). Chưa coi vai trò, API/UI kho mới hoặc các đề xuất khác là đã triển khai hoàn chỉnh.
+
+> **Chốt tiếp phần backend liên kho:** Điều phối viên lập kế hoạch/phát hành, Trưởng chi nhánh duyệt; Điều phối viên được xem và xếp đơn liên kho READY toàn mạng. Quyền sửa/duyệt đơn gốc và nhận hàng vẫn thuộc chi nhánh/kho tương ứng. Đã bổ sung mã backend theo quyết định này; migration quyền mới, kiểm thử PostgreSQL và luồng tích hợp còn giới hạn được ghi rõ tại [HUB_BACKEND.md](docs/HUB_BACKEND.md). Quyết định này thay mô tả Trưởng chi nhánh lập kế hoạch bên dưới.
+
 # KẾ HOẠCH XÂY DỰNG LOGISTICS / TRANSPORTATION MANAGEMENT SYSTEM
 
-Ngày lập: 09/09/2026 · Phiên bản: 0.3 · Trạng thái: Bản nháp để phản hồi. Đã duyệt MapLibre, OpenFreeMap và Valhalla cho bản đồ và tính đường.
+> **Chốt 22/11/2026 — phân quyền:** web quản lý dùng ba vai trò chi nhánh: Trưởng chi nhánh, Quản lý tài nguyên, Điều phối viên vận tải. Điều phối viên tiếp nhận nghiệp vụ Xử lý đơn; quyền duyệt vẫn thuộc Trưởng chi nhánh và phát hành thuộc Điều phối viên. Nhóm lập kế hoạch, điều phối thủ công/tự động và tối ưu do Người 1 xây dựng trên web admin thuộc chức năng của Trưởng chi nhánh; người phát triển không phải vai trò sử dụng. [Phạm vi và giới hạn triển khai](docs/PHAN_QUYEN_BA_VAI_TRO.md).
+
+> **Chốt 19/11/2026 — khách đặt đơn vận tải:** áp dụng [quy tắc đặt, sửa và hủy đơn vận tải](#quy-tac-dat-sua-va-huy-don-van-tai) cho thao tác của khách hàng.
+
+> **Cập nhật 19/11/2026 — điều phối tài xế:** xem [lịch ca tuần, phân xe và lịch chuyến đầu ca](#lich-ca-tuan-va-lich-chuyen-dau-ca) để áp dụng giờ ca và quy trình chốt lịch ngày.
+
+> **Chốt 05/11/2026 — tra cứu nhật ký quản trị:** chỉ ADMIN có grant COMPANY hiện hành được xem, gồm nhật ký tài khoản/quyền/đổi mật khẩu; không trả giá trị mật khẩu. DISPATCHER không có quyền đọc audit. Quyền xem đối tượng đích được kiểm tra riêng. Xem [nguồn dữ liệu và contract](docs/WEB_ADMIN.md#audit-log-survey).
+
+> **Chốt 03/11/2026 — hủy đơn trước phân công (POL02):** Người dùng xác nhận toàn bộ đề xuất: ADMIN/DISPATCHER dùng `orders.write` theo scope; hủy DRAFT/CONFIRMED chưa phân công/lịch sử vận chuyển; lý do bắt buộc; Order/Package sang CANCELLED, giữ ID/lịch sử, không phục hồi. Lệnh hủy mới cho đơn đã hủy trả 409; retry cùng key/payload trả kết quả cũ sau kiểm tra quyền. Đơn đã phân công/thực thi bị chặn, không sửa chuyến. [Contract và kiểm chứng](docs/WEB_ADMIN.md#huy-don-van-tai).
+
+> **Cập nhật 03/11/2026 — quản trị tài khoản/chi nhánh:** Người dùng đã cho phép triển khai và chốt một ADMIN cao nhất, cấp/khóa DRIVER và DISPATCHER; đổi mật khẩu cá nhân cần mật khẩu hiện tại và thu hồi mọi phiên; chưa reset bởi quản trị. Có tạo/ngừng/kích hoạt lại chi nhánh, chặn mọi Driver còn gắn và các liên kết hiệu lực, không tự chuyển dữ liệu; giữ việc loại scope chi nhánh ngừng. Xem [hành vi, API, kiểm chứng và giới hạn triển khai](docs/WEB_ADMIN.md#account-branch-admin). Chưa áp các migration này lên database thật.
+
+> **Chốt 17/10/2026 — hồ sơ và lịch tài nguyên:** Người dùng cho phép triển khai và thay quyết định ca cố định 11/10 bằng ca riêng ngày–giờ, có thể qua đêm, không lặp. ADMIN quản lý, DISPATCHER đọc; tài xế mới chọn Employee có sẵn, User không bắt buộc; tài xế cũ liên kết thủ công. Khoảng [bắt đầu,kết thúc), tiếp giáp được phép, chồng cùng loại bị từ chối. Nghỉ/bảo dưỡng hiệu lực ngay và không được xung đột chuyến; hỏng xe thực tế vẫn lưu, hiện chuyến bị ảnh hưởng, không tự sửa chuyến. Không chuyển chi nhánh khi còn chuyến/reservation hiệu lực. Biển số so trùng bằng viết hoa/bỏ khoảng trắng, chấm, gạch ngang. Bằng có hiệu lực hết ngày hết hạn theo Asia/Ho_Chi_Minh; chưa chốt thêm quy tắc hạng bằng/giờ nghỉ. Xem [contract và kiểm chứng](docs/WEB_ADMIN.md#doi-xe). Chưa được phép áp dụng migration này lên database thật.
+
+> **Cập nhật 17/10/2026 — khách hàng vận tải:** Người dùng đã cho phép triển khai riêng chức năng này và chốt một hồ sơ được cấp nhiều chi nhánh, quyền ADMIN/DISPATCHER, backfill theo đơn vận tải cũ và cho phép trùng điện thoại. Xem [quyết định, API và kiểm chứng](docs/WEB_ADMIN.md#khach-hang). Quyền triển khai này không mở rộng sang các phần còn đề xuất trong kế hoạch. Migration đã áp dụng lên database thật sau xác nhận riêng; xem [biên bản](docs/WEB_ADMIN.md#database-khach-hang).
+
+> **Cập nhật 16/10/2026:** Theo yêu cầu người dùng, mã nguồn app mobile và API thực thi riêng của Người 3 đã được gỡ, gồm phần chưa commit. Nội dung mobile bên dưới là tài liệu lịch sử/yêu cầu, không mô tả chức năng hiện có. Schema và migration được giữ để bảo toàn lịch sử dữ liệu.
+
+Ngày lập: 09/09/2026 · Phiên bản: 0.3 · Trạng thái: Bản nháp để phản hồi; đã chốt Mapbox và quy tắc xếp/dỡ hàng động, không xếp chồng
 
 **Cập nhật thiết kế ngày 23/09/2026:** người dùng yêu cầu chốt cấu trúc database chung. [THIET_KE_DATABASE.md v0.2](THIET_KE_DATABASE.md) là nguồn chuẩn cho bảng/quan hệ, nguồn dữ liệu nhân sự–lương–bảo dưỡng–thanh toán và ràng buộc Order–Package–TripPlan–Reservation. Các mô tả schema khái niệm cũ bên dưới được đọc theo bản này khi có khác biệt. Công thức, định mức, quyền nghiệp vụ chi tiết và các mục POL01–POL08 vẫn cần chốt; không suy việc chốt thiết kế là cho phép viết code/chạy migration.
 
@@ -52,7 +94,7 @@ Quy ước:
 4. Không mặc định điểm bắt đầu bằng điểm kết thúc hoặc xe phải chạy rỗng về chi nhánh gốc.
 5. Không tự thêm nghiệp vụ lớn ngoài phạm vi vận tải.
 6. Công nghệ cố định theo mục 3; lựa chọn NestJS/Express còn cần chốt.
-7. Người dùng duyệt MapLibre + OpenFreeMap cho bản đồ hiển thị và Valhalla tự chạy cho ma trận/hình tuyến. Tra địa chỉ dùng tích hợp Mapbox riêng.
+7. Người dùng đã chọn Mapbox vì có key. Chưa nhận hoặc kiểm tra token; quyền API và cấu hình tích hợp sẽ được kiểm chứng khi triển khai.
 8. Một xe được chở nhiều kiện/hàng cùng lúc, với điều kiện xếp và dỡ không bị vướng nhau. Không được xếp hàng chồng lên hàng khác.
 9. Sau khi dỡ, phần không gian vừa trống được tái sử dụng cho hàng lấy ở các điểm tiếp theo nếu bố trí và thao tác hợp lệ.
 10. Tối ưu chuyến phải tính đồng thời thứ tự lấy/giao, bố trí hàng không chồng, khả năng xếp/dỡ và tái sử dụng không gian theo từng bước. Không chỉ tối ưu route rồi bỏ qua khả năng thực hiện việc xếp/dỡ.
@@ -87,7 +129,7 @@ Theo phân công hiện hành và bản thiết kế database v0.2, Người 3 p
 | Lớp | Công nghệ đã chốt | Phương án cụ thể đề xuất |
 |---|---|---|
 | Web | React + TypeScript, Ant Design | SPA phục vụ quản trị và điều phối; bảng dữ liệu, bộ lọc, biểu mẫu, bản đồ |
-| Bản đồ và tính đường | MapLibre + OpenFreeMap, Valhalla | Hiển thị nền, tính ma trận và dựng hình tuyến. Mapbox phục vụ tra địa chỉ |
+| Bản đồ | Mapbox — đã chốt | Dùng Mapbox cho bản đồ và các API địa lý phù hợp; lớp adapter cho geocoding, matrix và directions |
 | Backend | Node.js + NestJS/Express | Chọn NestJS, có thể sử dụng Express adapter; không duy trì hai backend nghiệp vụ song song |
 | Database | PostgreSQL | Nguồn dữ liệu nghiệp vụ chính; transaction, khóa và ràng buộc dữ liệu |
 | Cache và tác vụ | Redis | Cache có thời hạn, điều phối tác vụ nền và phân phối sự kiện realtime |
@@ -110,7 +152,7 @@ flowchart LR
     API --> DB[(PostgreSQL)]
     API --> R[(Redis)]
     API --> F[Object storage - đề xuất]
-    API --> MAP[Valhalla]
+    API --> MAP[Mapbox]
     API --> O[FastAPI - Optimization jobs]
     O --> P[Python worker / OR-Tools]
     P --> O
@@ -157,6 +199,8 @@ flowchart LR
 
 Phân công hiện hành có mobile khách hàng do Người 2 phụ trách; thiết kế database v0.2 đã có customer_users. Phạm vi hành động trên mobile khách hàng còn cần chốt, không tự thêm một web portal riêng. Cần chốt ai được xem dữ liệu liên chi nhánh và ai được điều xe/tài xế thuộc chi nhánh khác. Kiểm tra quyền tại API và kênh Socket.IO, không chỉ ẩn nút trên UI.
 
+**Đã chốt menu Admin web.** Tổng quan & giám sát gồm Dashboard công ty, tra cứu đơn và giám sát chuyến. Danh mục & mạng lưới gồm chi nhánh, kho và tuyến, xe và tài xế, khách hàng. Quản trị hệ thống gồm tài khoản, cấu hình và nhật ký. Giao diện Admin dùng màn hình tra cứu cho đơn, chuyến và chi phí, màn cấu hình cho kho và tuyến. Phạm vi thay đổi là điều hướng và nút thao tác trên web. Quyền backend tiếp tục kiểm theo chính sách hiện hành.
+
 ## 6. Đặc tả nghiệp vụ đề xuất
 
 ### 6.1. Đơn hàng
@@ -168,7 +212,7 @@ Phân công hiện hành có mobile khách hàng do Người 2 phụ trách; thi
 - Pickup/delivery có cửa sổ thời gian, thời gian phục vụ dự kiến và deadline nếu khác cửa sổ nhận hàng.
 - Phải chốt deadline áp dụng cho lúc đến hay lúc hoàn tất bốc/dỡ. Đề xuất dùng thời điểm hoàn tất giao hàng; UI diễn đạt rõ.
 - Trạng thái dự kiến: nháp → đã xác nhận → đã phân công → đang vận chuyển → hoàn tất. Giao một phần, giao thất bại và sự cố được ghi theo phần hàng/lần giao để tránh mất thông tin.
-- Hủy đơn trước pickup được xét theo trạng thái và quyền hạn. Sau pickup cần phương án trả hàng/chuyển giao; không chỉ đổi sang “đã hủy”.
+- Đơn chỉ được hủy khi xe chưa rời kho xuất hàng của đơn và đáp ứng điều kiện về trạng thái, thời hạn và quyền hạn. Nếu kiện đã xuất lên xe còn tại kho, kho phải xác nhận dỡ và nhận lại kiện trước khi hoàn tất hủy. Sau khi xe rời kho xuất hàng, yêu cầu phát sinh được xử lý qua quy trình sự cố hoặc hoàn hàng.
 - Sửa đơn đã phân công tạo phiên bản mới; nếu ảnh hưởng tải, điểm dừng hoặc thời gian thì cần cập nhật kế hoạch liên quan.
 
 **Cần chốt:** nhiều điểm lấy/giao; ai xác nhận dữ liệu; ưu tiên; đơn vị đo; COD có nằm trong scope không; quyền hủy và phí hủy.
@@ -180,15 +224,18 @@ Phân công hiện hành có mobile khách hàng do Người 2 phụ trách; thi
 - Nếu cần chứng từ vận chuyển/gom hàng độc lập, Shipment sẽ là nhóm phần hàng có vòng đời riêng; phải chốt trước khi thêm entity.
 - Một Trip có thể chở nhiều Order nếu tương thích hàng, tải và thời gian.
 - Đã chốt cho phép chủ động chia một Order có nhiều Package qua nhiều xe khi toàn bộ Order không vừa một xe. Mỗi phần đi thẳng từ pickup đến delivery trên xe đã nhận; thay đổi này không mặc định cho phép chuyển tải giữa xe hoặc chia nhiều chặng.
+- Đã chốt luồng trung chuyển qua một kho khác chi nhánh, chọn khi khai báo đơn và kiểm tra hiệu lực cả hai tuyến. Mỗi chặng có kế hoạch xe, tài xế và lịch riêng. Phiếu nhận từ chặng vào chỉ đưa kiện nguyên vẹn vào hàng chờ của chi nhánh kho trung chuyển. Nếu nhận 11/12 kiện, có thể lập chặng đi tiếp cho 11 kiện; kiện thiếu vẫn theo dõi trên đơn và chuyến gốc. Mã đơn và mã kiện giữ xuyên suốt. Chỉ ghi đã giao khi kho đích cuối xác nhận.
+- Bàn điều phối thủ công hiển thị từng chặng. Chặng trung chuyển của mỗi đơn dùng một chuyến riêng. Có thể lập chuyến đi tiếp bổ sung khi kho tìm thấy và xác nhận nhận tốt kiện còn thiếu. Màn **Hành trình trung chuyển** theo dõi các chuyến của đơn và nơi ghi nhận từng kiện.
 - Việc chia Package phải dùng số xe ít nhất tìm được theo ràng buộc tổng hợp, ưu tiên lấp các xe đã dùng trước khi mở xe mới nhưng vẫn cho phép quay lui để tránh nghiệm tham lam sai. Phần tải và sàn còn trống không bị giữ riêng cho Order đã chia; optimizer có thể ghép Package của Order khác vào cùng xe sau khi kiểm tra đầy đủ tải từng chặng và bố trí động.
 - Phương án chỉ được áp dụng khi mọi Package của Order đều được phân công đúng một lần. Trạng thái Order chuyển sang đã phân công sau khi toàn bộ Trip, StopTask và Package liên quan được lưu thành công trong cùng transaction.
 - Không chia một kiện vật lý bằng cách giảm khối lượng trong dữ liệu để solver tìm được lời giải.
 
-**Cần chốt:** giao thiếu có được khách chấp nhận; quy trình chuyển tải giữa xe/nhiều chặng; đơn vị quản lý tối thiểu ngoài Package hiện tại có cần pallet hay số lượng hàng.
+**Cần chốt:** giao thiếu có được khách chấp nhận; chuyển xe khẩn cấp, bàn giao trực tiếp giữa xe và tuyến qua nhiều kho trung chuyển; đơn vị quản lý tối thiểu ngoài Package hiện tại có cần pallet hay số lượng hàng.
 
 ### 6.3. Chi nhánh và vị trí
 
 - Chi nhánh có tên, địa chỉ, tọa độ, giờ hoạt động và phạm vi điều phối.
+- **Đã chốt:** mỗi chi nhánh tương ứng với một thành phố trên bản đồ Việt Nam. Trưởng điều phối là Trưởng chi nhánh và phụ trách lập, chốt lịch chuyến thường ngày hôm sau. Nhân viên Quản lý tài nguyên phụ trách xếp ca tuần cho tài xế của chi nhánh.
 - Home Branch là nơi quản lý xe/tài xế; Current Branch chỉ có giá trị khi thực tế đang ở chi nhánh.
 - Current Location là vị trí có nguồn và thời điểm; khi xe đang trên đường không ép gán vào một chi nhánh.
 - Điều xe/tài xế liên chi nhánh phải xét quyền, lịch và chi phí di chuyển đến nơi nhận việc.
@@ -271,6 +318,7 @@ Tổng thể tích nhỏ hơn thể tích thùng **không chứng minh** xếp v
 - Có thể khóa xe, tài xế, đơn hoặc đoạn tuyến trong lần tối ưu tiếp theo.
 - Đơn đã nằm trên xe chỉ được chuyển vật lý qua quy trình bàn giao có người xác nhận.
 - Thay đổi khi đang chạy chỉ tác động phần chưa thực hiện; lưu phiên bản và thông báo tài xế nhận kế hoạch mới.
+- Điều phối viên được hủy cả chuyến liên kho khi chuyến chưa bàn giao kiện. Xe đã chạy rỗng phải có mốc xác nhận hiện đang ở kho trước khi giải phóng lịch. Lệnh ghi lý do và giữ kế hoạch, mốc vận hành cũ để tra cứu; chỉ giải phóng phân bổ của chuyến bị hủy.
 - Cần quy định khi tài xế chưa nhận bản mới: bản đang có hiệu lực, phần thao tác được phép và cách điều phối liên hệ.
 
 ### 6.10. Tracking và ETA
@@ -314,7 +362,55 @@ Tracking nền cần quyền và cấu hình ứng dụng; phải thử nghiệm
 | Hàng hỏng/thiếu | Ghi số lượng và bằng chứng; không tự ghi đủ số lượng đã giao |
 | Hàng không vừa | Ghi số đo thực tế; kiểm tra lại xe khác hoặc tách phần hàng nếu policy cho phép |
 
+#### 6.12.1. Sự cố tại kho trên màn hình Giám sát chuyến
+
+**Phạm vi đã chốt.** Theo dõi thiếu kiện, kiện hỏng và kho từ chối nhận từ phiếu `FROM_TRIP` đã xác nhận. Hồ sơ sự cố bổ sung người phụ trách, hạn xử lý, trạng thái và quyết định tiếp theo vào luồng ghi nhận kết quả từng kiện. Ngoại lệ khi nhập hàng từ người gửi ở kho nguồn cần phạm vi tra cứu riêng vì chưa có chuyến.
+
+**Ghi nhận và đối soát**
+
+- Mỗi kiện có tối đa một hồ sơ đang mở tại cùng điểm bàn giao của chuyến. Xác nhận lại cùng phiếu trả về kết quả cũ. Phiếu bổ sung tạo bằng chứng mới và liên kết với hồ sơ hiện có. Tạo hồ sơ và ghi bằng chứng trong cùng giao dịch xác nhận phiếu.
+- Hồ sơ liên kết kiện, đơn, chuyến, điểm dừng, kho và từng dòng phiếu. Hiển thị kết quả, lý do, người xác nhận, thời gian thực tế và vị trí hoặc bên giữ kiện được ghi nhận gần nhất. Với kiện thiếu, ghi rõ vị trí **cần xác minh** dù hệ thống đang theo dõi trách nhiệm bàn giao trên chuyến.
+- Thiếu kiện cần đối chiếu phiếu xuất và nhiệm vụ dỡ. Khi tìm thấy, kho dùng phiếu nhận bổ sung. Nếu còn nhiều kiện cần dỡ tại điểm đó, phiếu vẫn phải kiểm đếm đủ danh sách còn lại theo quy tắc kho hiện hành.
+- Kiện hỏng được ghi tại kho đích khi kho thực nhận. Sự cố vẫn mở cho đến khi có bằng chứng xử lý. Kiện bị từ chối giữ thông tin bên đang giữ theo lần bàn giao gần nhất, rồi tiếp nhận lại, đổi kho hoặc trả hàng theo quyết định được phép.
+
+**Phạm vi thao tác**
+
+| Vai trò | Thao tác trong phạm vi được cấp |
+|---|---|
+| Nhân viên kho | Ghi nhận thực tế và lập phiếu bổ sung qua luồng tại kho được cấp. |
+| Điều phối viên | Tiếp nhận sự cố theo chi nhánh quản lý chuyến, ghi kết quả đối chiếu và bước tiếp theo, đặt hạn cho từng hồ sơ, trình duyệt phương án nếu ảnh hưởng đến kế hoạch đã phát hành. |
+| Trưởng chi nhánh | Xem sự cố và duyệt hoặc trả lại phương án của chuyến do chi nhánh mình quản lý. Quyết định gắn với phiên bản kế hoạch và phiên bản phương án được trình. |
+| Quản trị viên | Tra cứu sự cố và lịch sử xử lý trong phạm vi công ty. |
+
+**Vòng đời.** Hồ sơ bắt đầu ở **Mới ghi nhận**, sang **Đang xử lý** khi Điều phối viên tiếp nhận. Phương án ảnh hưởng đến chuyến đã phát hành đưa hồ sơ sang **Chờ duyệt**. Sau khi duyệt hoặc trả lại, hồ sơ quay về **Đang xử lý** để thực hiện hoặc điều chỉnh. Nếu phiên bản kế hoạch hoặc phương án đã thay đổi, cần trình lại. Chuyển sang **Đã xử lý** khi có kết quả được phép và bằng chứng tương ứng. Mỗi lần đổi trạng thái giữ người thao tác, thời điểm, lý do và tham chiếu chứng từ.
+
+**Hành vi trang web.** Trong chi tiết chuyến, mục **Sự cố cần xử lý** hiển thị loại sự cố, kiện, vị trí ghi nhận gần nhất, người phụ trách, hạn và trạng thái. Lọc theo trạng thái, mở được phiếu liên quan và xem lịch sử quyết định. Trạng thái **Quá hạn** tính từ hạn đã nhập cho hồ sơ. Hồ sơ chưa có hạn hiển thị **Chưa đặt hạn**.
+
+**Điều kiện nghiệm thu**
+
+1. Một phiếu có kiện A nhận tốt, B nhận hỏng và C báo thiếu tạo hai hồ sơ đúng kiện. Lặp xác nhận phiếu vẫn chỉ có hai hồ sơ. B hiển thị tại kho đích, C hiển thị dấu vết trên chuyến và cần xác minh.
+2. Kho tìm thấy C và xác nhận phiếu bổ sung. Hồ sơ C truy được cả hai phiếu. Hồ sơ B vẫn chờ xử lý và nguyên nhân đơn chưa hoàn tất còn hiển thị.
+3. Kho ngoài phạm vi, Điều phối viên chi nhánh khác và tài khoản thiếu quyền bị chặn cả khi gọi trực tiếp API. Hai thao tác cập nhật cùng phiên bản chỉ một thao tác được ghi.
+4. Phương án thay đổi chuyến đã phát hành được trình đúng Trưởng chi nhánh. Duyệt phương án chỉ ghi kết quả duyệt. Đổi xe, chuyển kiện hoặc trả hàng cần lệnh nghiệp vụ có bằng chứng riêng.
+5. Hồ sơ đóng vẫn tra cứu được sau khi tải lại. Kết thúc sự cố không tự đánh dấu đơn đã giao hoặc giải phóng chuyến đang giữ hàng.
+
+**Chính sách cần chốt riêng.** Hạn mặc định và quy tắc nhắc việc theo loại sự cố. Điều kiện kết thúc đơn khi vẫn còn kiện thiếu, hỏng hoặc bị từ chối. Phạm vi đề xuất trước mắt dùng hạn do người phụ trách nhập cho từng hồ sơ và giữ quy tắc hoàn tất đơn hiện có.
+
+**Cách ghi bằng chứng đóng hồ sơ.** Điều phối viên ghi kết quả đối soát và dùng phiếu nhận bổ sung nguyên vẹn hoặc nhập mã chứng từ đã đối soát. Mã nhập tay được lưu trong lịch sử để tra cứu. Khi phiếu mới xác nhận lại chênh lệch tại cùng điểm bàn giao, hệ thống mở lại hồ sơ đã đóng và giữ các quyết định trước đó.
+
+**Cập nhật cùng phiên bản backend.** Migration `20261205200000_hub_incident_workflow` tạo bảng và nhập chênh lệch từ phiếu lịch sử. Tạm dừng xác nhận phiếu nhận từ chuyến trong khoảng áp migration và đổi sang backend mới để mỗi phiếu đều được ghi vào hồ sơ. Các hồ sơ nhập từ dữ liệu cũ bắt đầu ở trạng thái **Mới ghi nhận** để điều phối viên đối soát, kể cả khi đã có phiếu bổ sung.
+
 ### 6.13. Chi phí và hiệu quả
+
+**Web admin.** Dùng định mức trong Cấu hình hiện có. Điều phối viên xem dự toán theo phương án hoặc nhập dự toán thủ công có căn cứ. Duyệt chuyến lưu dự toán theo phiên bản kế hoạch, cùng giao dịch duyệt. Chuyến cũ hoặc phiên bản thiếu dữ liệu hiển thị chưa đủ dữ liệu tính. Dự toán từng chuyến dùng các khoản vận hành có trong kết quả đã lưu. Điểm xếp hạng và chi phí giữ hàng của mô hình tiếp tục hiển thị ở màn điều phối tự động.
+
+Mục **Chi tiết chi phí tối ưu** trong thẻ **Dự toán chuyến** hiển thị số tiền và căn cứ của từng khoản trước khi duyệt. Nhiên liệu tách phần nền và phụ trội theo tải. Chi phí tài xế tách lương cố định phân bổ và thù lao chuyến. Chi phí giữ hàng, trễ giao và mất cân bằng tải được trình bày ở nhóm mô hình tối ưu, bên ngoài tổng dự toán vận hành. Khi duyệt, lưu cả chi tiết cùng phiên bản kế hoạch. Bản đã duyệt từ trước hiển thị theo mức chi tiết đã lưu.
+
+Trong Giám sát chuyến, Điều phối viên ghi khoản thực tế bằng VND và mã chứng từ hoặc căn cứ phát sinh. Trưởng chi nhánh xác nhận hoặc trả lại có lý do. Admin tra cứu và số liệu Tổng quan chỉ cộng khoản đã xác nhận. Chênh lệch so với dự toán đã duyệt phản ánh các khoản đã xác nhận đến thời điểm tra cứu. Nhân viên kho tiếp tục dùng phiếu và mốc tại kho để cung cấp bằng chứng bàn giao. Chưa đặt ngưỡng vượt dự toán tự động.
+
+**Dashboard chi nhánh.** Trưởng chi nhánh xem số liệu chi nhánh được cấp. Admin xem tổng công ty và mở cùng màn chi tiết theo từng chi nhánh đang hoạt động, giữ kỳ lọc. Số đơn căn cứ ngày đặt đơn vận tải và chi nhánh quản lý đơn. Đơn trung chuyển được đếm một lần, còn chi phí từng chuyến thuộc chi nhánh quản lý chuyến.
+
+Dự toán tối ưu dùng phiên bản hiện hành đã duyệt theo ngày duyệt trong kỳ. Chi phí thực tế dùng các khoản đã duyệt theo ngày phát sinh trong kỳ. Chênh lệch VND chỉ tính trên chuyến có đủ hai số liệu trong kỳ. Tiền thực thu dùng giao dịch thu hoàn tất theo ngày thanh toán và chỉ cộng phần phân bổ vào hóa đơn còn hiệu lực của chi nhánh. Mỗi loại tiền được tổng hợp riêng. Chưa có bản ghi phù hợp được hiển thị là **Chưa có dữ liệu**.
 
 - Tách dự toán, chi phí thực tế và khoản đã xác nhận.
 - Nhóm chi phí: nhiên liệu, cầu đường, thời gian tài xế, tăng ca, ca đêm, lưu trú, phát sinh, chuyển tải và chạy rỗng.
@@ -347,7 +443,7 @@ Các rule BR23–BR26 ghi nhận yêu cầu người dùng đã chốt về xế
 | BR11 | Kế hoạch được phát hành chỉ khi còn hợp lệ với phiên bản dữ liệu hiện tại |
 | BR12 | Hàng đã pickup không được chuyển xe chỉ bằng đổi khóa ngoại |
 | BR13 | Giao một phần phải bảo toàn số lượng và xác định nơi giữ phần còn lại |
-| BR14 | Hủy sau pickup phải có phương án xử lý hàng |
+| BR14 | Chỉ hủy đơn trước khi xe rời kho xuất hàng. Kiện đã lên xe phải được kho xác nhận nhận lại trước khi hoàn tất hủy |
 | BR15 | Kết thúc Trip không đồng nghĩa mọi Order đã hoàn tất |
 | BR16 | Lệnh gửi lại do retry không được tạo giao hàng, chi phí hoặc sự cố trùng |
 | BR17 | Sự kiện GPS cũ không ghi đè vị trí mới; thiết bị offline phải được hiển thị rõ |
@@ -525,13 +621,13 @@ Thông báo chẩn đoán đề xuất: không có xe đủ tải, không có t�
 
 Cho phép người dùng thu hẹp tập đơn, thêm tài nguyên, nới ràng buộc mềm hoặc điều phối thủ công có kiểm tra. Không tự nới ràng buộc an toàn.
 
-### 10.7. Bản đồ và tính đường
+### 10.7. Mapbox — provider đã chốt, tích hợp cần kiểm chứng
 
-- MapLibre hiển thị bản đồ nền OpenFreeMap. Valhalla chạy bằng Docker với dữ liệu đường Việt Nam để tính ma trận và hình tuyến. Kiểm chứng tuyến liên tỉnh và lô toàn công ty bằng dữ liệu thực.
+- Mapbox đã được người dùng chọn; không còn bước so sánh để chọn provider. Kiểm chứng địa chỉ/tuyến thực tế, geocoding, matrix, traffic, quyền API, quota và chi phí theo khối lượng thử nghiệm.
 - Hiển thị bản đồ, tính directions và tính matrix là các nhu cầu khác nhau; lựa chọn SDK hiển thị không tự bảo đảm đủ dữ liệu tối ưu.
 - Xác minh điều kiện lưu/cache và attribution của từng API Mapbox trước triển khai; chưa chốt chính sách cache.
 - Cấu hình token qua môi trường theo thành phần sử dụng; chỉ đưa token dành cho client với quyền phù hợp vào web/mobile, không đưa token bí mật của server vào bundle hoặc tài liệu. Không coi việc đã có key là bằng chứng mọi API đã sử dụng được.
-- Valhalla cung cấp dữ liệu đường bộ. Python + FastAPI + Google OR-Tools lập phương án điều phối và kiểm chứng ràng buộc TMS.
+- Mapbox cung cấp dữ liệu bản đồ/hành trình; Python + FastAPI + Google OR-Tools vẫn là Optimization Engine đã chốt. Không tự thay bằng Mapbox Optimization API.
 - Không mặc định tuyến ô tô là tuyến hợp lệ cho tải trọng, chiều cao hoặc giờ cấm xe tải. Thiếu dữ liệu phải có cảnh báo và quy trình xác nhận tuyến.
 - Matrix phải xử lý lỗi từng cặp điểm, không thay bằng quãng đường thẳng như một tuyến chắc chắn đi được.
 
@@ -589,7 +685,7 @@ UI không thể hiện màu xanh “hợp lệ” nếu chưa kiểm tra đủ t
 | T06 | Thể tích đủ nhưng kiện không qua cửa | Bị loại hoặc yêu cầu sửa dữ liệu/phương án |
 | T07 | Các kiện riêng lẻ vừa nhưng không bố trí chung không chồng/không cản được | Validator chặn phương án; không dùng tổng thể tích hoặc xác nhận thủ công để bỏ qua |
 | T08 | Khách nhận một phần rồi từ chối phần còn lại | Bảo toàn số lượng, ghi phần còn lại đang ở đâu |
-| T09 | Hủy đơn khi hàng đã lên xe | Có quy trình giải quyết hàng và lịch sử |
+| T09 | Hủy đơn khi hàng đã lên xe và xe còn tại kho xuất | Kho xác nhận nhận lại đủ kiện cần hủy, có lịch sử và chặn hủy từ thời điểm xe rời kho |
 | T10 | Đổi tài xế giữa đường | Đủ lịch, bằng lái, thời gian đến điểm đổi và bàn giao |
 | T11 | GPS trùng, sai thứ tự, lệch giờ thiết bị | Không nhảy lùi vị trí mới nhất; giữ dấu chất lượng dữ liệu |
 | T12 | Offline rồi gửi lại POD/lệnh giao | Không tạo kết quả trùng; UI biết trạng thái server |
@@ -685,10 +781,10 @@ Nếu ưu tiên đồ án thể hiện thuật toán, có thể đẩy P3 lên t
 | D11 | Đã chốt nhiều hàng/xe, không chồng, xếp/dỡ không cản, tái sử dụng vùng trống; kiện chữ nhật được xoay trên mặt sàn theo bội số 90° nhưng không lật; optimizer phải xét tất cả | Còn chốt hình học không chữ nhật/khoảng hở/thiết bị; kiểm tra bố trí động bắt buộc trong P3, không để tới P5 |
 | D12 | Tự publish hay dispatcher duyệt | Dispatcher duyệt, mọi bản chỉnh phải validate |
 | D13 | GPS, thiết bị, tần suất và lưu trữ | Điện thoại trước, benchmark pin/nền/mạng |
-| D14 | POD bắt buộc và giao một phần | Policy theo loại đơn, có bằng chứng và phần hàng còn lại |
+| D14 | POD bắt buộc và giao một phần | Đã chốt cho delivery từng Package: tên người nhận + ít nhất một ảnh hàng/biên nhận, không chữ ký/OTP; chung POD trong cùng lần bàn giao. Cho kết thúc thiếu/không giao kèm lý do, giữ hàng trên xe chờ điều phối. Tách dỡ/bàn giao; còn hàng đã dỡ thì phải bàn giao hoặc xếp lại có kiểm chứng trước khi kết thúc. Chi tiết và giới hạn: [MOBILE_DRIVER_DELIVERY_POD.md](MOBILE_DRIVER_DELIVERY_POD.md). Không suy đã chốt policy khác theo loại đơn. |
 | D15 | Điểm cuối, tài xế về nhà và backhaul | Policy riêng cho xe/tài xế, tính cả thời gian và chi phí |
 | D16 | Trễ mềm/cứng và penalty | Tách cam kết vận hành, trọng số solver và phạt tài chính |
-| D17 | Thông báo khách và cổng khách | Chốt kênh/phạm vi; không tự thêm portal |
+| D17 | Thông báo khách và cổng khách | Đã chốt một số thao tác đặt, sửa và hủy đơn vận tải tại mục cập nhật 19/11/2026. Kênh thông báo và phạm vi giao diện còn cần chốt. |
 | D18 | Giá cước, chi phí và lợi nhuận | Xác định nguồn doanh thu và phương pháp phân bổ trước |
 | D19 | Quy mô và ngân sách hạ tầng | Dùng workload thực để tính GPS, matrix, storage và worker |
 | D20 | Android/iOS, dẫn đường trong app | Chốt thiết bị mục tiêu và phạm vi dẫn đường trước mobile |
@@ -714,3 +810,84 @@ Việc duyệt/chỉnh tài liệu chưa đồng nghĩa cho phép triển khai. 
 Trong phiên triển khai, người dùng đã xác nhận số đo **mỗi kiện**, nhập nhanh rồi sửa riêng; khung giờ **bắt đầu phục vụ**, bắt buộc khi xác nhận, UTC/Asia/Ho_Chi_Minh, cho phép qua ngày/chồng nhau; lưu **DRAFT → CONFIRMED**, chỉ sửa hàng/điểm/giờ khi chưa có phân công hay lịch sử tham chiếu. MVP một lấy–một giao theo thiết kế hiện hành. Đơn cũ không tự chia khối lượng hoặc tạo kiện suy đoán.
 
 Chi tiết triển khai, giới hạn migration, hợp đồng với Người 1 và bằng chứng kiểm thử: [ORDERS_PACKAGES.md](ORDERS_PACKAGES.md). Đây chỉ là phần POL02 liên quan nhiệm vụ này; không chốt thêm chia đơn, mở kiện, giao thiếu, hủy sau lấy. POL03 về hình học/hướng xoay/khoảng hở/thiết bị vẫn còn mở; không thêm quyền xoay hoặc xếp chồng.
+
+## Phân quyền web quản lý và duyệt kế hoạch chuyến (14/11/2026)
+
+Cập nhật quyết định 22/11/2026: Web quản lý có Admin và ba vai trò theo chi nhánh: Trưởng điều phối (Trưởng chi nhánh), Quản lý tài nguyên và Điều phối viên vận tải. Điều phối viên tiếp nhận quyền xử lý đơn/lịch hẹn của vai trò Xử lý đơn cũ. Mã ORDER_SCHEDULER được ngừng và có migration đối soát sang TRANSPORT_DISPATCHER; không tự suy vai trò từ DISPATCHER cũ. Admin dùng trang Tài khoản để gán vai trò quản lý và chi nhánh. Tài khoản quản lý cũ cần được gán vai trò mới trước khi có thể làm việc theo chính sách này. DRIVER phục vụ mobile và CUSTOMER tiếp tục dùng lịch hẹn giao hiện hành.
+
+Bộ tối ưu hoặc Trưởng điều phối lập kế hoạch. Trưởng điều phối duyệt phiên bản cụ thể trong chi nhánh quản lý. Điều phối viên vận tải phát hành phiên bản đó. Chỉnh sửa tăng version và làm mất hiệu lực duyệt cho phiên bản hiện hành. Khi phát hành, API tiếp tục kiểm tra tải, phương án xếp/dỡ, xe, tài xế và reservation trong transaction.
+
+Migration thêm cột duyệt nullable và danh mục vai trò. Chuyến đã phát hành giữ lịch sử. Kế hoạch cũ còn chờ phát hành cần được duyệt theo luồng mới. Không tự gán quyền từ tài khoản cũ. Việc gán vai trò thu hồi phiên cũ để áp dụng quyền mới.
+
+### Chính sách vận hành chi nhánh bổ sung (16/11/2026)
+
+- Chi nhánh hoạt động cả tuần từ 07:00 đến 17:00 theo giờ Việt Nam, trong phạm vi thành phố. Trưởng điều phối mở thẳng chi nhánh được gán, mặc định xem hôm nay. Mỗi tài khoản có một vai trò và một chi nhánh. Khi giao việc, gợi ý nhân viên cùng chi nhánh có vai trò phù hợp.
+- Chuyến bình thường lấy và giao vào các ngày khác nhau theo kế hoạch đã duyệt, có thể cách nhiều ngày. Đến 17:00 xe tập kết về kho của chi nhánh. Mỗi chi nhánh có ít nhất một kho tập kết xe và hàng. Hàng qua đêm có thể nằm trên xe hoặc trong kho, cần ghi nhận vị trí lưu thực tế.
+- Hỏa tốc là cam kết của chuyến, lấy và giao trong ngày. Điều phối viên kiểm tra phương án khả dụng trước khi nhận đơn phát sinh. Dùng xe đang rảnh hoặc bố trí sau các lượt giao bình thường đã lên lịch, với điều kiện còn giao kịp trước 17:00.
+- Một đơn có thể có nhiều kiện. Kiện đông lạnh đi xe đông lạnh và không ghép chung đơn với kiện thuộc loại hàng khác. Phân loại kiện dùng CargoKind: STANDARD, FRAGILE và FROZEN. UNCLASSIFIED giữ cho dữ liệu chưa phân loại. Quy tắc xếp chồng sẽ được xem xét riêng ở phần kế hoạch.
+- Trưởng điều phối xử lý đổi lịch chuyến đang chạy. Với hàng hỏa tốc đã lấy nhưng chưa giao được, nếu xe chỉ có đơn đó thì có thể giữ hàng trên xe và thử giao lại trong ngày. Nếu xe còn đơn khác, tiếp tục lịch rồi quay lại giao hỏa tốc trước 17:00. Nếu hết giờ vẫn không giao được do người nhận không nhận và đơn bị hủy, tính phí phát sinh cho người gửi. Nếu tài xế không giao kịp, đưa hàng về kho để trưởng điều phối xếp ngày giao lại.
+
+<a id="quy-tac-dat-sua-va-huy-don-van-tai"></a>
+## Quy tắc đặt, sửa và hủy đơn vận tải (19/11/2026)
+
+Các quyết định dưới đây áp dụng cho đơn vận tải do khách đặt. Mục này cập nhật hành vi của khách ở §6.1 và mốc cho phép hủy theo BR14/T09. Với đơn hỏa tốc do khách đặt, quy tắc xuất phát ngay bên dưới thay thế phương án chờ sau các lượt giao thường ở mục 16/11/2026.
+
+### Đã chốt
+
+- **Điểm 1 — Đặt và thanh toán đơn hỏa tốc.** Sau **16:00 giờ Việt Nam**, hệ thống ngừng nhận đơn hỏa tốc mới. Trong giờ nhận đơn, kiểm tra khả năng phục vụ, giữ xe và tài xế, rồi cho khách thanh toán. Thời lượng giữ tài nguyên là **15 phút**. Khách phải thanh toán trong **10 phút kể từ lúc đặt đơn**. Hết 10 phút mà chưa thanh toán, hệ thống tự hủy đơn và giải phóng ngay cả xe lẫn tài xế đang giữ.
+- **Điểm 2 — Tài xế phản hồi đơn hỏa tốc.** Xe và tài xế được chọn theo luồng kiểm tra và giữ tài nguyên ở điểm 1. Tài xế có **30 giây từ lúc nhận thông báo của hệ thống** để phản hồi. Mỗi tài xế khởi đầu với **10 điểm** và bị trừ điểm khi chủ động từ chối.
+- **Điểm 3 — Điều phối đơn thường.** Áp dụng các mốc nhận đơn, lập kế hoạch và gửi lịch tại mục [lịch ca tuần, phân xe và lịch chuyến đầu ca](#lich-ca-tuan-va-lich-chuyen-dau-ca).
+- **Điểm 4 — Hủy đơn thường.** Khách được tự hủy trong vòng **24 giờ kể từ lúc đặt đơn** nếu tài xế chưa lấy hàng và xe chưa rời kho xuất hàng của đơn. Nếu đã lấy hàng ngay trong ngày đặt và xe còn tại kho xuất, khách gọi **tổng đài** để tiếp nhận yêu cầu, kể cả khi vẫn còn trong 24 giờ đầu. Khi xe đã rời kho xuất, yêu cầu hủy đơn bị chặn.
+- **Điểm 5 — Sửa đơn thường.** Khách còn được sửa giờ gửi nếu đơn chưa thuộc kế hoạch đã duyệt và chưa thuộc chuyến đã phát hành. Khi đơn thuộc một trong hai trường hợp đó, toàn bộ thông tin đơn bị khóa với khách. Muốn thay đổi, khách phải hủy theo quy trình áp dụng cho đơn rồi đặt đơn mới.
+- **Điểm 6 — Giờ lấy và giao của đơn hỏa tốc.** Khi đơn được xác nhận để thực hiện, tài xế xuất phát ngay đi lấy hàng. Khách không chọn giờ gửi hoặc giờ nhận.
+- **Điểm 7 — Nhận lại hàng khi hủy đơn.** Với kiện đã lên xe còn tại kho xuất, kho xác nhận dỡ và nhận lại từng kiện trước khi hoàn tất hủy. Khách tự liên hệ và đến kho nhận lại hàng, hoặc chọn giao trả tận nhà có tính thêm phí dịch vụ. Nếu xe đã rời kho xuất, việc đưa hàng về kho thuộc quy trình hoàn hàng có quyết định và bằng chứng bàn giao riêng.
+
+### Cần chốt
+
+- **Xử lý ngoại lệ hỏa tốc.** Cần chốt số điểm trừ mỗi lần từ chối, cách xử lý khi tài xế không phản hồi trong 30 giây và cách bố trí lại nếu tài xế từ chối. Hạn thanh toán ở điểm 1 là quy tắc tự hủy khi chưa thanh toán. Điều kiện khách chủ động hủy hỏa tốc vẫn cần chốt.
+- **Xử lý hủy và trả hàng.** Cần chốt cách tiếp nhận yêu cầu hủy đơn thường sau 24 giờ nếu hàng chưa được lấy và xe chưa rời kho xuất, kênh tiếp nhận nếu hàng được lấy vào ngày khác ngày đặt và xe còn tại kho xuất, mức phí giao trả và chính sách hoàn tiền.
+
+### Tiêu chí nghiệm thu khi triển khai
+
+- Đơn hỏa tốc quá hạn thanh toán tự hủy và giải phóng cả hai tài nguyên ngay ở hạn 10 phút. Kiểm tra thanh toán đồng thời với hết hạn để tránh đơn đã hủy nhưng vẫn xác nhận vận chuyển hoặc giữ tài nguyên.
+- Hạn phản hồi được tính từ lúc tài xế nhận thông báo. Một lần từ chối được ghi nhận và trừ điểm một lần dù phản hồi bị gửi lại.
+- Đơn thường chưa lấy trong 24 giờ cho phép tự hủy khi xe chưa rời kho xuất. Với đơn lấy ngay trong ngày đặt và xe còn tại kho xuất, việc xác nhận pickup chặn tự hủy và hướng khách gọi tổng đài. Với đơn chia qua nhiều xe, xe chở bất kỳ kiện nào của đơn đã rời kho xuất thì chặn hủy toàn đơn.
+- Kiểm tra quyền sửa giờ gửi trước duyệt/phát hành và khóa mọi chỉnh sửa của khách sau mỗi mốc. Form hỏa tốc bỏ chọn giờ gửi/nhận.
+- Với kiện đã lên xe, kiểm tra đồng thời yêu cầu hủy và xác nhận rời kho. Nếu đã xác nhận rời kho, chặn hủy. Nếu đã tiếp nhận hủy, xử lý dỡ và xác nhận đủ kiện liên quan tại kho trước khi hoàn tất hủy hoặc cho chuyến rời kho. Tiếp tục ghi kết quả bàn giao khi khách nhận tại kho hoặc được giao trả tận nhà.
+
+**Thao tác hủy đơn liên kho trên web-admin.** Điều phối viên vào **Đơn liên kho → Hủy đơn**. Nếu hàng đã lên xe nhưng xe còn tại kho xuất, đơn hiển thị **Chờ kho nhận lại kiện**. Nhân viên kho vào **Kho → Chuyến tại kho → Nhận lại kiện** và đối chiếu thứ tự dỡ trước khi xác nhận. Khi dỡ an toàn, hệ thống giữ kiện đã hủy tại kho để đối soát, lưu lịch sử, giải phóng phân bổ của đơn và bỏ qua các điểm chưa ghé chỉ còn nhiệm vụ đã hủy. Nếu cần di chuyển hàng khác để dỡ hoặc thay đổi cách đỡ, cân bằng tải, thao tác hủy yêu cầu phương án xếp dỡ hợp lệ khác.
+
+<a id="lich-ca-tuan-va-lich-chuyen-dau-ca"></a>
+## Lịch ca tuần, phân xe và lịch chuyến đầu ca (19/11/2026)
+
+### Đã chốt
+
+- **Ca vận tải từ 07:30 đến 17:00 theo giờ Việt Nam.** Mốc 07:30 thay cho 07:00 đã ghi ở mục 16/11/2026 đối với ca vận tải. Nhân viên Quản lý tài nguyên phân lịch ca theo tuần, xác định tài xế đi làm và nhóm nhiệm vụ theo từng ngày. Ví dụ, một ngày có 10 tài xế đi làm có thể bố trí 7 người chạy đơn thường và 3 người trực hỏa tốc.
+- **Mỗi tài xế phụ trách một xe công ty cố định.** Cặp tài xế–xe là cơ sở xếp chuyến. Tài xế theo dõi tình trạng, báo sự cố và nhu cầu bảo dưỡng của xe mình phụ trách. Khi lập lịch vẫn phải kiểm tra ca, nghỉ, bảo dưỡng và khả năng phục vụ thực tế của cả hai.
+- **Đơn thường đặt trước 17:00 và hẹn lấy ngày mai được đưa vào danh sách xếp lịch ngày mai.** Sau 17:00, Trưởng chi nhánh bắt đầu lập và chốt lịch chuyến thường ngày mai dựa trên lịch ca do Quản lý tài nguyên bố trí. Việc xếp chuyến phụ thuộc vào khung giờ, xe, tài xế và khả năng phục vụ thực tế.
+- **Gửi lịch lúc 07:30 ngày chạy.** Hệ thống gửi cho từng tài xế lịch chuyến thường đã chốt và phát hành. Tài xế trực hỏa tốc vào ca ở nhóm chờ điều phối và nhận chuyến phát sinh theo quy tắc hỏa tốc.
+
+### Trình tự vận hành
+
+| Mốc (giờ Việt Nam) | Việc cần làm |
+|---|---|
+| Khi lập lịch tuần | Quản lý tài nguyên xếp người đi làm và nhóm chạy thường/trực hỏa tốc từng ngày. |
+| Sau 16:00 | Hệ thống ngừng nhận đơn hỏa tốc mới. Đơn thường hẹn lấy ngày mai vẫn có thể vào danh sách xếp lịch nếu khách đặt trước 17:00. |
+| Sau 17:00 ngày trước | Trưởng chi nhánh lập và chốt lịch chuyến thường cho ngày mai, gồm cả phần việc ngày mai của chuyến đang tiếp diễn. Trưởng chi nhánh duyệt phiên bản kế hoạch. Điều phối viên vận tải phát hành phiên bản đã duyệt trong ngày trước ngày chạy theo phân quyền hiện hành. |
+| 07:30 ngày chạy | Hệ thống gửi thông báo và app hiển thị lịch trong mục Hôm nay. Với chuyến nhiều ngày, lịch đầu ca hiển thị phần việc của ngày đó. Nhóm hỏa tốc thấy trạng thái trực. Khi thiết bị mất mạng, lịch được tải lại khi kết nối. |
+
+- Đề xuất dùng trạng thái **Đã xem** để điều phối biết tài xế đã mở lịch. Quy trình nhận hoặc từ chối chuyến trong 30 giây áp dụng cho hỏa tốc theo điểm 2.
+- Nếu sau khi phát hành có tài xế báo nghỉ, xe báo hỏng hoặc dữ liệu thay đổi, điều phối xử lý phần việc bị ảnh hưởng và phát hành phiên bản cập nhật sau khi kiểm tra lại. Thông báo cập nhật cho đúng tài xế, giữ phần công việc và bàn giao đã thực hiện.
+- Nếu lịch ngày mai chưa được duyệt hoặc phát hành sau phiên lập lịch buổi tối, cảnh báo cho người phụ trách xử lý. Đến 07:30 chỉ gửi phiên bản đã phát hành.
+
+### Cần chốt
+
+- Có cần tài xế bấm xác nhận lịch thường hay chỉ ghi nhận đã xem.
+- Cách cấp xe thay thế khi xe cố định hỏng hoặc bảo dưỡng, và quyền điều động tài xế giữa hai nhóm trong ngày.
+
+### Tiêu chí nghiệm thu khi triển khai
+
+- Đơn thường đặt lúc 16:20 và hẹn lấy ngày mai được đưa vào danh sách xếp lịch ngày mai. Cùng thời điểm đó, hệ thống từ chối tạo đơn hỏa tốc mới. Kiểm tra mốc trước 17:00 cho đơn thường và quy tắc bắt đầu lập lịch sau 17:00.
+- Kiểm tra Quản lý tài nguyên xếp ca tuần và Trưởng chi nhánh lập, chốt lịch chuyến thường ngày mai trong phạm vi chi nhánh quản lý.
+- Kiểm tra lịch tuần mẫu có 7 tài xế chạy thường và 3 tài xế trực hỏa tốc. Đúng 07:30, hệ thống gửi nội dung theo nhóm và mỗi tài xế chỉ xem lịch của mình. Chuyến mới ở bản nháp hoặc mới duyệt chưa được gửi thành lịch chạy.
+- Kiểm tra một chuyến kéo dài nhiều ngày, tài xế mất mạng lúc 07:30, thay đổi sau phát hành, ca nghỉ và xe bảo dưỡng. App tải đúng phiên bản có hiệu lực, việc phát hành lại giữ lịch sử và không tạo phân công trùng.

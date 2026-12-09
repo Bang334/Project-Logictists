@@ -3,9 +3,32 @@ import { Alert, App, Button, Form, Input, Modal, Popconfirm, Select, Space, Tabl
 import axios from 'axios';
 import { accountsApi, apiErrorMessage } from '../api/client';
 import { useAuth } from '../context/AuthContext';
-import { Account, AccountList, AccountQuery, canManageAccounts, CreateAccount } from '../types/accounts';
+import { Account, AccountDetail, AccountList, AccountQuery, canManageAccounts, CreateAccount, branchRoleLabels, isBranchAccountRole, roleLabel } from '../types/accounts';
+import WarehouseSelect from '../components/WarehouseSelect';
+
+const webRoles = Object.entries(branchRoleLabels).map(([value, label]) => ({ value, label }));
 
 type FormValues = CreateAccount & { confirmPassword: string };
+type EditValues = { fullName: string; branchIds: string[]; roleCode?: keyof typeof branchRoleLabels; locationId?: string };
+
+function editValues(account: AccountDetail): EditValues {
+  const scope = account.roleScopes.find(item => isBranchAccountRole(item.role.code));
+  const code = scope?.role.code;
+  const branchIds = scope?.branch ? [scope.branch.id] : [...new Set(account.scopeHistory.flatMap(
+    item => item.active && item.branch?.active ? [item.branch.id] : [],
+  ))];
+  return {
+    fullName: account.fullName,
+    roleCode: code && isBranchAccountRole(code) ? code : undefined,
+    locationId: scope?.locationId ?? undefined,
+    branchIds: branchIds.length === 1 ? branchIds : [],
+  };
+}
+
+function canLockAccount(account: Account): boolean {
+  return account.role !== 'ADMIN' && !account.roleScopes.some(scope => scope.role.code === 'ADMIN') &&
+    (account.role === 'DISPATCHER' || (account.role === 'STAFF' && account.roleScopes.some(scope => isBranchAccountRole(scope.role.code))));
+}
 
 export default function AccountsPage() {
   const { user } = useAuth();
@@ -20,9 +43,45 @@ export default function AccountsPage() {
   const [formError, setFormError] = useState<string>();
   const [locking, setLocking] = useState<string>();
   const savingRef = useRef(false);
+  const createKey = useRef(crypto.randomUUID());
   const lockingRef = useRef(false);
   const mounted = useRef(true);
   const [form] = Form.useForm<FormValues>();
+  const [editing, setEditing] = useState<AccountDetail>();
+  const canEditTarget = !!editing && editing.id !== user?.id && ['DISPATCHER', 'STAFF'].includes(editing.role) && !editing.scopeHistory.some(scope => scope.role.code === 'ADMIN') && canManageAccounts(user, 'users.create');
+  const [editForm] = Form.useForm<EditValues>();
+  const createBranches: string[] | undefined = Form.useWatch('branchIds', form);
+  const editBranches: string[] | undefined = Form.useWatch('branchIds', editForm);
+  const editRole: string | undefined = Form.useWatch('roleCode', editForm);
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('account');
+    let live = true;
+    if (id) void accountsApi.detail(id).then(fresh => {
+      if (!live) return;
+      setEditing(fresh); editForm.setFieldsValue(editValues(fresh));
+    }).catch(e => { if (live) setError(apiErrorMessage(e)); });
+    return () => { live = false; };
+  }, [editForm]);
+  const openEdit = async (account: Account) => {
+    try { const fresh = await accountsApi.detail(account.id); setEditing(fresh); setFormError(undefined); editForm.setFieldsValue(editValues(fresh)); }
+    catch (e) { setError(apiErrorMessage(e)); }
+  };
+  const edit = async (values: EditValues) => {
+    if (!editing || !canEditTarget || savingRef.current) return;
+    savingRef.current = true; setSaving(true); setFormError(undefined);
+    try {
+      await accountsApi.update(editing.id, { fullName: values.fullName, expectedUpdatedAt: editing.updatedAt, branchIds: values.branchIds, roleCode: values.roleCode, ...(values.roleCode === 'WAREHOUSE_OPERATOR' ? { locationId: values.locationId } : {}) });
+      setEditing(undefined); setRevision(v => v + 1);
+    } catch (e) { setFormError(apiErrorMessage(e)); }
+    finally { savingRef.current = false; setSaving(false); }
+  };
+  const unlock = async (account: Account) => {
+    if (lockingRef.current) return; lockingRef.current = true; setLocking(account.id);
+    try { await accountsApi.unlock(account.id, account.updatedAt); setRevision(v => v + 1); }
+    catch (e) { setError(apiErrorMessage(e)); }
+    finally { lockingRef.current = false; setLocking(undefined); }
+  };
+  const roleCode = Form.useWatch('roleCode', form);
   const branchOptions = user?.branches.map(b => ({ value: b.id, label: `${b.code} — ${b.name}` })) ?? [];
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
@@ -38,7 +97,7 @@ export default function AccountsPage() {
     if (savingRef.current) return;
     savingRef.current = true; setSaving(true); setFormError(undefined);
     try {
-      await accountsApi.create({ username: values.username.trim(), fullName: values.fullName.trim(), password: values.password, roleCode: values.roleCode, branchIds: values.branchIds });
+      await accountsApi.create({ username: values.username.trim(), fullName: values.fullName.trim(), password: values.password, roleCode: values.roleCode, branchIds: values.branchIds, ...(values.roleCode === 'WAREHOUSE_OPERATOR' ? { locationId: values.locationId } : {}) }, createKey.current);
       if (!mounted.current) return;
       setOpen(false); form.resetFields(); setQuery(q => ({ ...q, page: 1 }));
       void message.success('Đã tạo tài khoản');
@@ -55,7 +114,7 @@ export default function AccountsPage() {
     if (lockingRef.current) return;
     lockingRef.current = true; setLocking(account.id); setError(undefined);
     try {
-      await accountsApi.lock(account.id);
+      await accountsApi.lock(account.id, account.updatedAt);
       if (!mounted.current) return;
       setRevision(r => r + 1); void message.success('Đã khóa tài khoản và thu hồi các phiên');
     } catch (e) { if (mounted.current && !axios.isCancel(e)) setError(apiErrorMessage(e)); }
@@ -80,24 +139,42 @@ export default function AccountsPage() {
       columns={[
         { title: 'Username', dataIndex: 'username' },
         { title: 'Họ tên', dataIndex: 'fullName' },
-        { title: 'Vai trò', render: (_, a) => [...new Set(a.roleScopes.map(s => s.role.code))].join(', ') || 'Chưa có vai trò hoạt động' },
+        { title: 'Vai trò', render: (_, a) => [...new Set(a.roleScopes.map(s => roleLabel(s.role.code)))].join(', ') || 'Chưa có vai trò hoạt động' },
         { title: 'Chi nhánh', render: (_, a) => a.roleScopes.some(s => s.scopeType === 'COMPANY') ? 'Toàn công ty' : [...new Set(a.roleScopes.flatMap(s => s.branch ? [s.branch.name] : []))].join(', ') || 'Chưa có phạm vi' },
-        { title: 'Trạng thái', render: (_, a) => <Tag color={a.active ? 'green' : 'default'}>{a.active ? 'Đang hoạt động' : 'Đã khóa'}</Tag> },
+        { title: 'Trạng thái', render: (_, a) => <Tag color={a.active && a.roleScopes.length ? 'green' : 'default'}>{!a.active ? 'Đã khóa' : a.roleScopes.length ? 'Đang hoạt động' : 'Chưa có quyền đăng nhập'}</Tag> },
         { title: 'Ngày tạo', render: (_, a) => new Date(a.createdAt).toLocaleString('vi-VN') },
-        { title: 'Thao tác', render: (_, a) => a.active && a.id !== user?.id && canManageAccounts(user, 'users.lock') && <Popconfirm title={`Khóa tài khoản ${a.username}?`} description="Mọi phiên đang hoạt động sẽ bị thu hồi." okText="Xác nhận khóa" cancelText="Hủy" onConfirm={() => lock(a)}>
+        { title: 'Hồ sơ', render: (_, a) => <Space>
+          <Button onClick={() => void openEdit(a)}>Chi tiết / sửa</Button>
+          {!a.active && a.roleScopes.length > 0 && a.id !== user?.id && canLockAccount(a) && canManageAccounts(user, 'users.lock') && <Popconfirm title="Mở khóa tài khoản?" description="Các phiên cũ vẫn bị thu hồi; người dùng phải đăng nhập lại." onConfirm={() => unlock(a)}><Button disabled={!!locking}>Mở khóa</Button></Popconfirm>}
+        </Space> },
+        { title: 'Thao tác', render: (_, a) => a.active && a.id !== user?.id && canLockAccount(a) && canManageAccounts(user, 'users.lock') && <Popconfirm title={`Khóa tài khoản ${a.username}?`} description="Mọi phiên đang hoạt động sẽ bị thu hồi." okText="Xác nhận khóa" cancelText="Hủy" onConfirm={() => lock(a)}>
           <Button danger disabled={!!locking} loading={locking === a.id}>Khóa</Button>
         </Popconfirm> },
       ]} />
-    <Modal title="Tạo tài khoản DISPATCHER" open={open} destroyOnHidden maskClosable={!saving} closable={!saving} onCancel={() => { if (!saving) { setOpen(false); form.resetFields(); } }} footer={null}>
+    <Modal title="Tạo tài khoản" open={open} destroyOnClose maskClosable={!saving} closable={!saving} onCancel={() => { if (!saving) { setOpen(false); form.resetFields(); } }} footer={null}>
       {formError && <Alert type="error" showIcon message={formError} style={{ marginBottom: 16 }} />}
-      <Form form={form} layout="vertical" onFinish={create} disabled={saving} requiredMark>
+      <Form form={form} layout="vertical" onFinish={create} onValuesChange={changed => { createKey.current = crypto.randomUUID(); if ('branchIds' in changed) form.setFieldValue('locationId', undefined); }} disabled={saving} requiredMark>
         <Form.Item name="username" label="Username" rules={[{ required: true, whitespace: true, message: 'Nhập username' }, { max: 100, message: 'Username tối đa 100 ký tự' }]}><Input autoComplete="off" /></Form.Item>
         <Form.Item name="fullName" label="Họ tên" rules={[{ required: true, whitespace: true, message: 'Nhập họ tên' }, { max: 200, message: 'Họ tên tối đa 200 ký tự' }]}><Input autoComplete="off" /></Form.Item>
         <Form.Item name="password" label="Mật khẩu" rules={[{ required: true, message: 'Nhập mật khẩu' }, { validator: (_, value: unknown) => typeof value === 'string' && new TextEncoder().encode(value).length >= 12 && new TextEncoder().encode(value).length <= 72 ? Promise.resolve() : Promise.reject(new Error('Mật khẩu phải có từ 12 đến 72 byte UTF-8')) }]}><Input.Password autoComplete="new-password" /></Form.Item>
         <Form.Item name="confirmPassword" label="Xác nhận mật khẩu" dependencies={['password']} rules={[{ required: true, message: 'Xác nhận mật khẩu' }, { validator: (_, value: unknown) => value === form.getFieldValue('password') ? Promise.resolve() : Promise.reject(new Error('Mật khẩu xác nhận không khớp')) }]}><Input.Password autoComplete="new-password" /></Form.Item>
-        <Form.Item name="roleCode" label="Vai trò" rules={[{ required: true, message: 'Chọn vai trò' }]}><Select options={[{ value: 'DISPATCHER', label: 'DISPATCHER' }]} placeholder="Chọn vai trò" /></Form.Item>
-        <Form.Item name="branchIds" label="Chi nhánh được cấp" rules={[{ required: true, type: 'array', min: 1, message: 'Chọn ít nhất một chi nhánh' }]}><Select mode="multiple" options={branchOptions} optionFilterProp="label" placeholder="Chọn một hoặc nhiều chi nhánh" /></Form.Item>
+        <Form.Item name="roleCode" label="Vai trò" rules={[{ required: true, message: 'Chọn vai trò' }]}><Select virtual={false} onChange={() => form.setFieldsValue({ branchIds: [], locationId: undefined })} options={webRoles} placeholder="Chọn vai trò" /></Form.Item>
+        <Form.Item name="branchIds" label="Chi nhánh được cấp" rules={[{ required: true, type: 'array', min: 1, message: 'Chọn ít nhất một chi nhánh' }]}><Select maxCount={1} mode="multiple" options={branchOptions} optionFilterProp="label" placeholder="Chọn một chi nhánh" /></Form.Item>
+        {roleCode === 'WAREHOUSE_OPERATOR' && <Form.Item name="locationId" label="Kho được cấp" rules={[{ required: true, message: 'Chọn kho thuộc chi nhánh' }]}><WarehouseSelect label="Kho được cấp" branchId={createBranches?.[0]} disabled={!createBranches?.length} /></Form.Item>}
         <Button type="primary" htmlType="submit" loading={saving}>Lưu tài khoản</Button>
+      </Form>
+    </Modal>
+    <Modal title="Chi tiết và phạm vi tài khoản" open={!!editing} footer={null} closable={!saving} maskClosable={!saving} onCancel={() => { if (!saving) setEditing(undefined); }}>
+      <Typography.Paragraph>{editing?.username} — {editing?.roleScopes.map(scope => scope.role.code).filter((value, index, values) => values.indexOf(value) === index).join(', ')}</Typography.Paragraph>
+      {canEditTarget && <Alert type="warning" message="Lưu thay đổi sẽ thu hồi phiên hiện tại của tài khoản." />}
+      {editing?.scopeHistory.map((scope, index) => <div key={index}>{roleLabel(scope.role.code)} — {scope.branch?.name ?? 'Toàn công ty'} <Tag>{!scope.active ? 'Đã thu hồi' : !scope.role.active || (scope.role.code !== 'ADMIN' && !isBranchAccountRole(scope.role.code)) ? 'Vai trò đã ngừng' : editing.roleScopes.some(current => current.role.code === scope.role.code && current.branch?.id === scope.branch?.id && current.locationId === scope.locationId) ? 'Đang được cấp' : 'Phạm vi đã ngừng'}</Tag></div>)}
+      {formError && <Alert type="error" message={formError} />}
+      <Form form={editForm} layout="vertical" onFinish={edit} onValuesChange={changed => { if ('roleCode' in changed || 'branchIds' in changed) editForm.setFieldValue('locationId', undefined); }} disabled={saving || !canEditTarget}>
+        <Form.Item name="fullName" label="Tên hiển thị" rules={[{ required: true, whitespace: true }, { max: 200 }]}><Input /></Form.Item>
+        {editing && editing.role !== 'DRIVER' && <Form.Item name="roleCode" label="Vai trò quản lý" rules={[{ required: true }]}><Select virtual={false} options={webRoles} /></Form.Item>}
+        {editing && editing.role !== 'DRIVER' && <Form.Item name="branchIds" label="Phạm vi chi nhánh" rules={[{ required: true, type: 'array', min: 1 }]}><Select maxCount={1} mode="multiple" options={[...branchOptions, ...editing.scopeHistory.flatMap(scope => scope.active && scope.branch && !scope.branch.active ? [{ value: scope.branch.id, label: `${scope.branch.name} (đã ngừng)`, disabled: true }] : [])]} /></Form.Item>}
+        {editRole === 'WAREHOUSE_OPERATOR' && <Form.Item name="locationId" label="Kho được cấp" rules={[{ required: true, message: 'Chọn kho được cấp' }]}><WarehouseSelect label="Kho được cấp khi sửa" branchId={editBranches?.[0]} disabled={!editBranches?.length} selectedLabel={editing?.roleScopes.find(s => s.scopeType === 'LOCATION')?.location?.name} /></Form.Item>}
+        {canEditTarget && <Button type="primary" htmlType="submit" loading={saving}>Xác nhận lưu thay đổi</Button>}
       </Form>
     </Modal>
   </section>;

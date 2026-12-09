@@ -254,6 +254,7 @@ export function mapDemoDatasetToPreDispatchResources(
 
     vehicles.push({
       id: v.id || `demo-veh-${idx + 1}`,
+      updatedAt: '',
       plateNumber: v.plate_number || v.id || `XE-DEMO-${idx + 1}`,
       model: v.model || vehicleTypeName,
       vehicleType: vehicleTypeName,
@@ -281,6 +282,7 @@ export function mapDemoDatasetToPreDispatchResources(
     seenDrivers.add(physicalKey);
     drivers.push({
       id: d.id || `demo-drv-${idx + 1}`,
+      updatedAt: '',
       fullName: d.full_name || d.id || `Tài xế Demo ${idx + 1}`,
       citizenId: '—',
       phone: d.phone || '—',

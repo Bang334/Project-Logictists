@@ -1,0 +1,273 @@
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { Principal, assertPermission, grantAllows, isWarehouseGrant, tripFilter } from '../auth/access';
+import { PrismaService } from '../prisma/prisma.service';
+import { OutboxService } from '../common/services/outbox.service';
+import { HubCommandService, hubJson } from './hub-command.service';
+import { hubExecutionTripFilter, requireWarehouse } from './hub-access';
+import { assertHubPackingState, hubStopPlan } from './hub-packing';
+import { HubCancelDto, HubPageDto } from './hub.dto';
+import { activeHubTask, executableHubStop } from './hub-order-cancellation';
+
+type ExecutionScope = 'driver' | 'dispatcher' | { locationId: string; stopId: string };
+const currentPrimaryAssignment = { role: 'PRIMARY', status: { in: ['ASSIGNED', 'ACCEPTED'] }, actualEndTime: null } satisfies Prisma.DriverAssignmentWhereInput;
+function driverTripScope(userId: string): Prisma.TripWhereInput {
+  return {
+    status: { in: ['DISPATCHED', 'IN_PROGRESS', 'COMPLETED'] },
+    assignments: { some: { role: 'PRIMARY', status: { in: ['ASSIGNED', 'ACCEPTED'] }, driver: { userId } } },
+  };
+}
+
+@Injectable()
+export class HubExecutionService {
+  constructor(private readonly prisma: PrismaService, private readonly commands: HubCommandService, private readonly outbox: OutboxService) {}
+
+  async list(user: Principal, page: HubPageDto) {
+    assertPermission(user, 'driver.assignments.read');
+    const where: Prisma.TripWhereInput = { ...hubExecutionTripFilter, ...driverTripScope(user.id) };
+    const [total, items] = await this.prisma.$transaction([this.prisma.trip.count({ where }), this.prisma.trip.findMany({ where, orderBy: [{ plannedStartTime: 'desc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize })]);
+    return { total, items, page: page.page, pageSize: page.pageSize };
+  }
+  async detail(user: Principal, id: string) {
+    assertPermission(user, 'driver.trips.execute');
+    const trip = await this.prisma.trip.findFirst({
+      where: { id, AND: [hubExecutionTripFilter, driverTripScope(user.id)] },
+      include: {
+        stops: { orderBy: { sequence: 'asc' }, include: { tasks: { where: activeHubTask, include: { package: true } } } },
+        LoadPlan: { where: { validationStatus: 'VALID' }, orderBy: { revision: 'desc' }, take: 1, include: {
+          steps: { orderBy: { stepNumber: 'asc' }, include: { placements: true, tasks: { select: { id: true } } } },
+        } },
+      },
+    });
+    if (!trip) throw new NotFoundException('Không tìm thấy chuyến liên kho được phân công.');
+    return hubJson(trip);
+  }
+
+  private async event(tx: Prisma.TransactionClient, commandId: string, user: Principal, tripId: string, tripStopId: string | undefined, eventType: string) {
+    const trip = await tx.trip.update({ where: { id: tripId }, data: { version: { increment: 1 } } });
+    await tx.executionEvent.create({ data: { tripId, tripStopId, eventType, occurredAt: new Date(), actorUserId: user.id, commandId, payload: { version: trip.version } } });
+    await this.publishTripUpdate(tx, trip, eventType.startsWith('warehouse.') || eventType === 'dispatcher.hub.cancelled');
+    return trip;
+  }
+
+  private async publishTripUpdate(tx: Prisma.TransactionClient, trip: { id: string; version: number }, notifyWarehouses: boolean) {
+    await this.outbox.enqueue({ aggregateType: 'Trip', aggregateId: trip.id, aggregateVersion: trip.version, eventType: 'HUB_TRIP_UPDATED', payload: { tripId: trip.id } }, tx);
+    if (notifyWarehouses) {
+      const locations = await tx.tripStop.findMany({ where: { tripId: trip.id, locationId: { not: null } }, select: { locationId: true }, distinct: ['locationId'] });
+      await this.outbox.enqueue({ aggregateType: 'Trip', aggregateId: trip.id, aggregateVersion: trip.version,
+        eventType: 'WAREHOUSE_UPDATED', payload: { locationIds: locations.flatMap(s => s.locationId ? [s.locationId] : []) } }, tx);
+    }
+  }
+  async load(user: Principal, locationId: string, stopId: string, expectedTripVersion: number, key?: string) {
+    return this.commands.run(user, 'HUB_WAREHOUSE_LOAD', key, { locationId, stopId, expectedTripVersion }, async (tx, current) => {
+      await requireWarehouse(tx, current, locationId, 'warehouses.release');
+      if (!await tx.tripStop.findFirst({ where: { id: stopId, locationId }, select: { id: true } })) throw new NotFoundException('Điểm dừng không thuộc kho.');
+    }, async (tx, commandId, current) => {
+      const ref = await tx.tripStop.findUniqueOrThrow({ where: { id: stopId }, select: { tripId: true } });
+      await tx.$queryRaw`SELECT id FROM trips WHERE id=${ref.tripId} FOR UPDATE`;
+      const stop = await tx.tripStop.findUniqueOrThrow({ where: { id: stopId } });
+      const trip = await tx.trip.findUniqueOrThrow({ where: { id: stop.tripId } });
+      if (!['DISPATCHED', 'IN_PROGRESS'].includes(trip.status) || trip.version !== expectedTripVersion || !stop.actualArrivalTime || stop.actualDepartureTime) throw new ConflictException('Chuyến chưa phát hành, chưa đến kho hoặc phiên bản đã thay đổi.');
+      await this.assertNoPendingCancellation(tx, trip.id);
+      if (await tx.tripStop.findFirst({ where: { ...executableHubStop, tripId: trip.id, sequence: { lt: stop.sequence }, stopType: { in: ['PICKUP', 'DELIVERY'] }, status: { not: 'COMPLETED' } }, select: { id: true } })) throw new ConflictException('Phải hoàn tất điểm dừng trước.');
+      const { step, tasks, cargo } = await hubStopPlan(tx, trip, stopId);
+      const loads = tasks.filter(t => t.action === 'LOAD');
+      if (!loads.length || loads.some(t => t.actualQuantity !== null) || tasks.some(t => t.action === 'UNLOAD' && t.actualQuantity !== 1)) throw new ConflictException('Nhiệm vụ lấy hàng đã xử lý hoặc chưa dỡ xong hàng cần giao.');
+      const packageIds = loads.map(t => t.packageId ?? t.allocation?.packageId);
+      if (packageIds.some(id => !id)) throw new ConflictException('Nhiệm vụ thiếu kiện vật lý.');
+      const ids = packageIds.filter((id): id is string => !!id).sort();
+      const packageRows = await tx.package.findMany({ where: { id: { in: ids } }, select: { orderId: true } });
+      const orderIds = [...new Set(packageRows.flatMap(p => p.orderId ? [p.orderId] : []))].sort();
+      if (orderIds.length) await tx.$queryRaw(Prisma.sql`SELECT id FROM orders WHERE id IN (${Prisma.join(orderIds)}) ORDER BY id FOR UPDATE`);
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM packages WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`);
+      const packages = await tx.package.findMany({ where: { id: { in: ids } }, include: { order: true } });
+      if (packages.length !== ids.length || packages.some(p => p.order?.transportMode !== 'HUB_TO_HUB' || p.status !== 'ALLOCATED' || p.currentLocationId !== locationId || p.currentTripId)) throw new ConflictException('Kiện thực tế không sẵn sàng ở kho này.');
+      assertHubPackingState(step.placements, [...cargo, ...packages], step.validationResult);
+      const now = new Date();
+      for (const pkg of packages) {
+        await tx.package.update({ where: { id: pkg.id }, data: { status: 'LOADED', currentLocationId: null, currentTripId: trip.id, positionObservedAt: now, version: { increment: 1 } } });
+        await tx.packageEvent.create({ data: { packageId: pkg.id, eventType: 'HANDED_OVER', locationId, tripId: trip.id, actorUserId: current.id, occurredAt: now, metadata: { commandId, stopId } } });
+      }
+      for (const orderId of orderIds) {
+        const order = await tx.order.update({ where: { id: orderId }, data: { version: { increment: 1 } } });
+        await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: orderId, aggregateVersion: order.version, eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: order.customerId, locationIds: [locationId] } }, tx);
+      }
+      await tx.stopTask.updateMany({ where: { id: { in: loads.map(t => t.id) } }, data: { actualQuantity: 1 } });
+      await tx.tripStop.update({ where: { id: stopId }, data: { status: 'COMPLETED', actualArrivalTime: stop.actualArrivalTime ?? now } });
+      return hubJson(await this.event(tx, commandId, current, trip.id, stopId, 'warehouse.packages.loaded'));
+    });
+  }
+  private async executionTrip(tx: Prisma.TransactionClient, user: Principal, id: string, scope: ExecutionScope) {
+    let access: Prisma.TripWhereInput;
+    if (scope === 'driver') {
+      assertPermission(user, 'driver.trips.execute');
+      access = driverTripScope(user.id);
+    } else if (scope === 'dispatcher') {
+      access = tripFilter(user, 'trips.publish');
+    } else {
+      const warehouse = await requireWarehouse(tx, user, scope.locationId, 'warehouses.release');
+      if (!user.grants.some(g => isWarehouseGrant(g) && g.locationId === warehouse.id &&
+        g.branchId === warehouse.managingBranchId && grantAllows(g, 'warehouses.release'))) {
+        throw new ForbiddenException('Chỉ nhân viên được cấp kho mới có quyền xác nhận xe đến hoặc rời.');
+      }
+      access = { stops: { some: { id: scope.stopId, locationId: scope.locationId } } };
+    }
+    const trip = await tx.trip.findFirst({ where: { id, AND: [access, hubExecutionTripFilter] } });
+    if (!trip) throw new NotFoundException('Không tìm thấy chuyến liên kho tại điểm dừng hoặc trong phạm vi được cấp.');
+    return trip;
+  }
+  async arrive(user: Principal, tripId: string, stopId: string, version: number, key: string | undefined, locationId: string) {
+    const scope = { locationId, stopId };
+    const authorize = (tx: Prisma.TransactionClient, current: Principal) => this.executionTrip(tx, current, tripId, scope);
+    return this.commands.run(user, 'HUB_WAREHOUSE_ARRIVE', key, { tripId, stopId, version, locationId }, async (tx, current) => { await authorize(tx, current); }, async (tx, commandId, current) => {
+      await tx.$queryRaw`SELECT id FROM trips WHERE id=${tripId} FOR UPDATE`;
+      const trip = await authorize(tx, current);
+      const stop = await tx.tripStop.findFirst({ where: { id: stopId, tripId }, include: { tasks: { where: activeHubTask } } });
+      if (!stop?.locationId || stop.status === 'SKIPPED' || stop.actualArrivalTime || trip.version !== version || !['DISPATCHED', 'IN_PROGRESS'].includes(trip.status)) throw new ConflictException('Điểm dừng không thể xác nhận đến hoặc chuyến đã thay đổi.');
+      if (await tx.tripStop.count({ where: { ...executableHubStop, tripId, sequence: { lt: stop.sequence }, OR: [{ status: { not: 'COMPLETED' } }, { actualDepartureTime: null }] } })) throw new ConflictException('Phải hoàn tất và rời điểm dừng trước.');
+      if (stop.stopType === 'DEPOT_END' && await tx.package.count({ where: { currentTripId: tripId } })) throw new ConflictException('Còn hàng chưa bàn giao trên xe.');
+      const now = new Date();
+      await tx.tripStop.update({ where: { id: stopId }, data: { status: stop.tasks.length ? 'ARRIVED' : 'COMPLETED', actualArrivalTime: now } });
+      const updated = await this.event(tx, commandId, current, tripId, stopId, 'warehouse.hub.arrived');
+      return hubJson({ id: updated.id, version: updated.version, status: updated.status });
+    });
+  }
+  async depart(user: Principal, tripId: string, stopId: string, version: number, key: string | undefined, locationId: string) {
+    const scope = { locationId, stopId };
+    const authorize = (tx: Prisma.TransactionClient, current: Principal) => this.executionTrip(tx, current, tripId, scope);
+    return this.commands.run(user, 'HUB_WAREHOUSE_DEPART', key, { tripId, stopId, version, locationId }, async (tx, current) => { await authorize(tx, current); }, async (tx, commandId, current) => {
+      await tx.$queryRaw`SELECT id FROM trips WHERE id=${tripId} FOR UPDATE`;
+      const trip = await authorize(tx, current);
+      const stop = await tx.tripStop.findFirst({ where: { id: stopId, tripId, locationId: { not: null } }, include: { tasks: { where: activeHubTask } } });
+      if (!stop || stop.stopType === 'DEPOT_END' || stop.status !== 'COMPLETED' || !stop.actualArrivalTime || stop.actualDepartureTime || trip.version !== version || !['DISPATCHED', 'IN_PROGRESS'].includes(trip.status)) throw new ConflictException('Chưa hoàn tất bàn giao hoặc chuyến đã thay đổi.');
+      await this.assertNoPendingCancellation(tx, tripId);
+      if (stop.tasks.some(task => task.actualQuantity !== task.plannedQuantity)) throw new ConflictException('Còn kiện chưa bàn giao tại điểm dừng.');
+      if (await tx.tripStop.findFirst({ where: { ...executableHubStop, tripId, sequence: { lt: stop.sequence }, OR: [{ status: { not: 'COMPLETED' } }, { actualDepartureTime: null }] } })) throw new ConflictException('Chưa rời điểm dừng trước.');
+      const assignment = await tx.driverAssignment.findFirst({ where: { tripId, ...currentPrimaryAssignment } });
+      if (!assignment) throw new ConflictException({ code: 'HUB_PRIMARY_DRIVER_REQUIRED', message: 'Cần có tài xế chính hợp lệ trước khi xe rời kho.' });
+      const now = new Date();
+      await tx.tripStop.update({ where: { id: stopId }, data: { actualDepartureTime: now } });
+      await tx.trip.update({ where: { id: tripId }, data: { status: 'IN_PROGRESS', actualStartTime: trip.actualStartTime ?? now } });
+      await tx.vehicle.update({ where: { id: trip.vehicleId }, data: { status: 'ON_TRIP' } });
+      await tx.driver.update({ where: { id: assignment.driverId }, data: { status: 'ON_DUTY' } });
+      const cargo = await tx.package.findMany({ where: { currentTripId: tripId } });
+      const orderIds = [...new Set(cargo.flatMap(p => p.orderId ? [p.orderId] : []))].sort();
+      for (const orderId of orderIds) {
+        const order = await tx.order.update({ where: { id: orderId }, data: { status: 'IN_TRANSIT', version: { increment: 1 } } });
+        await tx.orderEvent.create({ data: { orderId, commandId, actorUserId: current.id, eventType: 'HUB_DEPARTED', toStatus: order.status, payload: { tripId, stopId, auditBranchIds: [order.branchId] } } });
+        await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: orderId, aggregateVersion: order.version, eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: order.customerId, locationIds: [stop.locationId] } }, tx);
+      }
+      for (const pkg of cargo) await tx.packageEvent.create({ data: { packageId: pkg.id, eventType: 'DEPARTED', tripId, locationId: stop.locationId, actorUserId: current.id, occurredAt: now, metadata: { commandId } } });
+      const updated = await this.event(tx, commandId, current, tripId, stopId, 'warehouse.hub.departed');
+      return hubJson({ id: updated.id, version: updated.version, status: updated.status });
+    });
+  }
+  private async assertNoPendingCancellation(tx: Prisma.TransactionClient, tripId: string) {
+    if (await tx.stopTask.count({ where: { tripStop: { tripId }, ...activeHubTask, order: { hubCancelReason: { not: null } } } })) {
+      throw new ConflictException({ code: 'HUB_CANCEL_UNLOAD_PENDING', message: 'Chờ kho xác nhận nhận lại kiện của đơn đang yêu cầu hủy.' });
+    }
+  }
+
+  async cancel(user: Principal, tripId: string, dto: HubCancelDto, key?: string) {
+    const authorize = async (tx: Prisma.TransactionClient, current: Principal) => {
+      const trip = await tx.trip.findFirst({
+        where: { id: tripId, AND: [tripFilter(current, 'trips.publish'), hubExecutionTripFilter] },
+      });
+      if (!trip) throw new NotFoundException('Không tìm thấy chuyến liên kho trong phạm vi được cấp.');
+      return trip;
+    };
+    return this.commands.run(user, 'HUB_TRIP_CANCEL', key, { tripId, ...dto }, async (tx, current) => {
+      await authorize(tx, current);
+    }, async (tx, commandId, current) => {
+      await tx.$queryRaw`SELECT id FROM trips WHERE id=${tripId} FOR UPDATE`;
+      const trip = await authorize(tx, current);
+      if (!['DRAFT', 'PLANNED', 'DISPATCHED', 'IN_PROGRESS'].includes(trip.status) || trip.version !== dto.version) {
+        throw new ConflictException('Chuyến đã thay đổi hoặc không ở trạng thái có thể hủy.');
+      }
+      await this.assertNoPendingCancellation(tx, tripId);
+      const [move, loadedTask, custody, event] = await Promise.all([
+        tx.tripStop.findFirst({ where: { tripId, OR: [{ actualArrivalTime: { not: null } }, { actualDepartureTime: { not: null } }] }, orderBy: { sequence: 'desc' } }),
+        tx.stopTask.count({ where: { tripStop: { tripId }, actualQuantity: { gt: 0 } } }),
+        tx.package.count({ where: { currentTripId: tripId } }),
+        tx.packageEvent.findFirst({ where: { tripId, eventType: { in: ['HANDED_OVER', 'DEPARTED', 'WAREHOUSE_RECEIVED', 'WAREHOUSE_DISCREPANCY'] } }, select: { id: true } }),
+      ]);
+      if (loadedTask || custody || event) throw new ConflictException({ code: 'HUB_TRIP_ALREADY_HANDLED', message: 'Chuyến đã bàn giao kiện. Cần xử lý hàng thực tế trước khi thay đổi chuyến.' });
+      if ((trip.actualStartTime || trip.status === 'IN_PROGRESS') && (!move?.locationId || !move.actualArrivalTime || move.actualDepartureTime)) {
+        throw new ConflictException({ code: 'HUB_EMPTY_VEHICLE_MOVING', message: 'Xe đang di chuyển. Cần xác nhận xe tại kho trước khi hủy và giải phóng lịch.' });
+      }
+      const allocations = await tx.allocation.findMany({ where: { tripId, releasedAt: null }, select: {
+        id: true, packageId: true, orderItem: { select: { orderId: true } },
+      } });
+      const packageIds = [...new Set(allocations.flatMap(a => a.packageId ? [a.packageId] : []))].sort();
+      const orderIds = [...new Set(allocations.map(a => a.orderItem.orderId))].sort();
+      if (packageIds.length !== allocations.length) throw new ConflictException('Phân bổ chuyến chưa đối soát đủ kiện.');
+      if (orderIds.length) await tx.$queryRaw(Prisma.sql`SELECT id FROM orders WHERE id IN (${Prisma.join(orderIds)}) ORDER BY id FOR UPDATE`);
+      if (packageIds.length) await tx.$queryRaw(Prisma.sql`SELECT id FROM packages WHERE id IN (${Prisma.join(packageIds)}) ORDER BY id FOR UPDATE`);
+      const now = new Date();
+      const restored = await tx.package.updateMany({
+        where: { id: { in: packageIds }, currentTripId: null, currentLocationId: { not: null }, status: 'ALLOCATED',
+          allocations: { none: { tripId: { not: tripId }, releasedAt: null } } },
+        data: { status: 'READY', version: { increment: 1 } },
+      });
+      if (restored.count !== packageIds.length) throw new ConflictException('Vị trí hoặc phân bổ kiện đã thay đổi. Hãy đối soát trước khi hủy.');
+      await tx.stopTask.updateMany({ where: { ...activeHubTask, tripStop: { tripId } }, data: { cancelledAt: now } });
+      await tx.allocation.updateMany({ where: { id: { in: allocations.map(a => a.id) } }, data: { status: 'RELEASED', releasedAt: now } });
+      await tx.resourceReservation.updateMany({ where: { tripId, status: { in: ['HELD', 'ACTIVE', 'COMMITTED'] } }, data: { status: 'RELEASED' } });
+      await tx.trip.update({ where: { id: tripId }, data: { status: 'CANCELLED', ...(trip.actualStartTime ? { actualEndTime: now } : {}) } });
+      await tx.driverExecutionSession.updateMany({ where: { tripId, revokedAt: null }, data: { revokedAt: now } });
+      if (trip.actualStartTime && move?.actualArrivalTime) {
+        await tx.vehicle.update({ where: { id: trip.vehicleId }, data: { status: 'AVAILABLE', currentLatitude: move.latitude, currentLongitude: move.longitude, lastLocationAt: move.actualArrivalTime } });
+        await tx.driver.updateMany({ where: { assignments: { some: { tripId, role: 'PRIMARY' } } }, data: { status: 'AVAILABLE' } });
+      }
+      for (const orderId of orderIds) {
+        const active = await tx.allocation.count({ where: { orderItem: { orderId }, releasedAt: null } });
+        const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, include: { stops: { select: { locationId: true } } } });
+        const updated = await tx.order.update({ where: { id: orderId }, data: { version: { increment: 1 },
+          ...(!active && order.status === 'ASSIGNED' ? { status: 'CONFIRMED' } : {}),
+        } });
+        await tx.orderEvent.create({ data: { orderId, commandId, actorUserId: current.id, eventType: 'HUB_TRIP_CANCELLED',
+          fromStatus: order.status, toStatus: updated.status, payload: { tripId, reason: dto.reason.trim(), auditBranchIds: [order.branchId] } } });
+        await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: orderId, aggregateVersion: updated.version,
+          eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: updated.customerId, locationIds: order.stops.flatMap(s => s.locationId ? [s.locationId] : []) } }, tx);
+      }
+      await tx.auditLog.create({ data: { entityType: 'Trip', entityId: tripId, action: 'HUB_TRIP_CANCELLED',
+        actorUserId: current.id, performedBy: current.id, changeSummary: { commandId, reason: dto.reason.trim(), orderIds, packageIds, branchId: trip.managingBranchId } } });
+      const updated = await this.event(tx, commandId, current, tripId, undefined, 'dispatcher.hub.cancelled');
+      return hubJson({ id: tripId, version: updated.version, status: updated.status });
+    });
+  }
+
+  async finish(user: Principal, tripId: string, version: number, key?: string, scope: 'driver' | 'dispatcher' = 'driver') {
+    const authorize = (tx: Prisma.TransactionClient, current: Principal) => this.executionTrip(tx, current, tripId, scope);
+    return this.commands.run(user, scope === 'dispatcher' ? 'HUB_DISPATCHER_FINISH' : 'HUB_DRIVER_FINISH', key, { tripId, version }, async (tx, current) => { await authorize(tx, current); }, async (tx, commandId, current) => {
+      await tx.$queryRaw`SELECT id FROM trips WHERE id=${tripId} FOR UPDATE`;
+      const trip = await authorize(tx, current);
+      if (trip.status !== 'IN_PROGRESS' || trip.version !== version || !trip.actualStartTime) throw new ConflictException('Chuyến chưa chạy hoặc đã thay đổi.');
+      const [pending, cargo] = await Promise.all([tx.tripStop.count({ where: { ...executableHubStop, tripId, stopType: { not: 'DEPOT_END' }, OR: [{ status: { not: 'COMPLETED' } }, { actualDepartureTime: null }] } }), tx.package.count({ where: { currentTripId: tripId } })]);
+      if (pending || cargo) throw new ConflictException({ code: 'HUB_TRIP_NOT_FINISHED', message: 'Còn điểm dừng chưa xử lý hoặc hàng trên xe.' });
+      const end = await tx.tripStop.findFirst({ where: { ...executableHubStop, tripId }, orderBy: { sequence: 'desc' } });
+      if (end?.stopType !== 'DEPOT_END' || end.status !== 'COMPLETED' || !end.actualArrivalTime || !end.locationId) {
+        throw new ConflictException('Chưa xác nhận đến điểm kết thúc đã lập kế hoạch.');
+      }
+      const assignment = await tx.driverAssignment.findFirst({ where: { tripId, ...currentPrimaryAssignment, status: 'ACCEPTED',
+        ...(scope === 'driver' ? { driver: { userId: current.id } } : {}),
+      } });
+      if (!assignment) throw new ConflictException({ code: 'HUB_PRIMARY_DRIVER_NOT_ACCEPTED', message: 'Cần phân công tài xế chính đã nhận chuyến để ghi bằng chứng kết thúc.' });
+      const now = new Date();
+      const updated = await tx.trip.update({ where: { id: tripId }, data: { status: 'COMPLETED', actualEndTime: now, version: { increment: 1 } } });
+      const completion = await tx.executionEvent.create({ data: { tripId, eventType: 'TRIP_COMPLETED', occurredAt: now,
+        actorUserId: current.id, commandId, payload: { assignmentId: assignment.id, version: updated.version },
+      } });
+      await tx.driverAssignment.update({ where: { id: assignment.id }, data: { actualEndTime: now, completionEventId: completion.id, version: { increment: 1 } } });
+      await tx.driverExecutionSession.updateMany({ where: { tripId, revokedAt: null }, data: { revokedAt: now } });
+      await tx.resourceReservation.updateMany({ where: { tripId, status: { in: ['HELD', 'ACTIVE', 'COMMITTED'] } }, data: { status: 'RELEASED' } });
+      await tx.allocation.updateMany({ where: { tripId, releasedAt: null }, data: { releasedAt: now, status: 'RELEASED' } });
+      await tx.vehicle.update({ where: { id: trip.vehicleId }, data: { status: 'AVAILABLE', currentLatitude: end.latitude, currentLongitude: end.longitude, lastLocationAt: end.actualArrivalTime } });
+      await tx.driver.update({ where: { id: assignment.driverId }, data: { status: 'AVAILABLE' } });
+      await this.publishTripUpdate(tx, updated, true);
+      // Surface a deferred evidence violation before the command result can be returned.
+      await tx.$executeRaw`SET CONSTRAINTS trip_completion_evidence IMMEDIATE`;
+      return hubJson(scope === 'dispatcher' ? { id: updated.id, version: updated.version, status: updated.status } : updated);
+    });
+  }
+}

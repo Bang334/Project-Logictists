@@ -3,6 +3,8 @@ import {
   IsNotEmpty,
   IsArray,
   IsDateString,
+  IsIn,
+  IsBoolean,
   IsOptional,
   IsUUID,
   IsLatitude,
@@ -12,6 +14,7 @@ import {
 import { Type } from 'class-transformer';
 
 export class TripEndpointDto {
+  @IsOptional() @IsUUID() locationId?: string;
   @IsString()
   @IsNotEmpty()
   address: string;
@@ -34,6 +37,10 @@ export class TripStopInputDto {
 }
 
 export class CreateTripDto {
+  @IsOptional() @IsIn(['OUTBOUND'])
+  hubRelayLeg?: 'OUTBOUND';
+  @IsOptional() @IsBoolean()
+  hubPartialRecovery?: boolean;
   @IsOptional()
   @IsUUID()
   branchId?: string;

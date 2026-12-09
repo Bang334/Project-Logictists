@@ -1,29 +1,120 @@
+name: project-logictists
+
 services:
-  valhalla:
-    image: ghcr.io/valhalla/valhalla-scripted@sha256:ef30a71658c1b372d301153c35cf31fccaf90d817e7815d12200b6354fb4f805
-    profiles: ["routing"]
-    entrypoint: ["/bin/bash", "-ec"]
-    command:
-      - |
-        serve_tiles=False /valhalla/scripts/docker-entrypoint.sh build_tiles
-        config=/custom_files/valhalla.json
-        jq '.service_limits.auto.max_matrix_distance = 3000000 |
-            .service_limits.auto.max_matrix_location_pairs = 10000' "$$config" > "$$config.tmp"
-        mv "$$config.tmp" "$$config"
-        exec valhalla_service "$$config" "$$server_threads"
+  backend:
+    image: tms-backend:local
+    build:
+      context: ./backend
+      dockerfile_inline: |
+        FROM node:22-bookworm-slim AS base
+        RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+          && rm -rf /var/lib/apt/lists/*
+        WORKDIR /app
+
+        FROM base AS build
+        COPY package.json package-lock.json ./
+        RUN npm ci
+        COPY prisma ./prisma
+        RUN npm run prisma:generate
+        COPY nest-cli.json tsconfig.json tsconfig.build.json ./
+        COPY src ./src
+        RUN npm run build && npm prune --omit=dev && test -f dist/src/main.js
+
+        FROM base AS runtime
+        ENV NODE_ENV=production
+        COPY --from=build /app/node_modules ./node_modules
+        COPY --from=build /app/dist ./dist
+        RUN install -d -o node -g node /app/uploads
+        USER node
+        CMD ["node", "dist/src/main.js"]
+    env_file:
+      - ./backend/.env
     environment:
-      tile_urls: https://download.geofabrik.de/asia/vietnam/vietnam-latest.osm.pbf
-      server_threads: "4"
+      PORT: "4000"
+      REDIS_URL: redis://redis:6379
+      OPTIMIZER_URL: http://optimizer:8000
+      STORAGE_ROOT: /app/uploads
     ports:
-      - "127.0.0.1:8002:8002"
+      - "127.0.0.1:${TMS_BACKEND_PORT:-4000}:4000"
     volumes:
-      - tms_valhalla_data:/custom_files
+      - ${TMS_BACKEND_UPLOADS:-./backend/.data/uploads}:/app/uploads
+    depends_on:
+      redis:
+        condition: service_healthy
+      optimizer:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8002/status"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
-      timeout: 3s
-      start_period: 10m
-      retries: 6
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    init: true
+    restart: unless-stopped
+
+  frontend:
+    image: tms-frontend:local
+    build:
+      context: ./frontend
+      additional_contexts:
+        demo_assets: ./optimizer/benchmarks/demo
+        case_assets: ./optimizer/benchmarks/cases
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:4000}
+        VITE_SOCKET_URL: ${VITE_SOCKET_URL:-http://localhost:4000}
+        VITE_MAPBOX_TOKEN: ${VITE_MAPBOX_TOKEN:-}
+      dockerfile_inline: |
+        FROM node:22-bookworm-slim
+        WORKDIR /app
+        COPY package.json package-lock.json ./
+        RUN npm ci
+        COPY . .
+        COPY --from=demo_assets . /optimizer/benchmarks/demo
+        COPY --from=case_assets . /optimizer/benchmarks/cases
+        ARG VITE_API_URL
+        ARG VITE_SOCKET_URL
+        ARG VITE_MAPBOX_TOKEN
+        RUN npm run build
+        RUN install -d -o node -g node /app/node_modules/.vite-temp
+        USER node
+        CMD ["node", "node_modules/vite/bin/vite.js", "preview", "--host", "0.0.0.0", "--port", "5173", "--strictPort"]
+    ports:
+      - "127.0.0.1:${TMS_FRONTEND_PORT:-5173}:5173"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    init: true
+    restart: unless-stopped
+
+  optimizer:
+    image: tms-optimizer:local
+    build:
+      context: ./optimizer
+      dockerfile_inline: |
+        FROM python:3.12-slim-bookworm
+        WORKDIR /app
+        COPY requirements.txt docker-constraints.txt ./
+        RUN pip install --no-cache-dir -r requirements.txt -c docker-constraints.txt
+        COPY app ./app
+        COPY benchmarks/cases ./benchmarks/cases
+        COPY benchmarks/demo ./benchmarks/demo
+        RUN useradd --create-home appuser
+        USER appuser
+        CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:${TMS_OPTIMIZER_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    init: true
     restart: unless-stopped
 
   redis:
@@ -40,6 +131,6 @@ services:
       retries: 10
     restart: unless-stopped
 
+
 volumes:
   tms_redis_data:
-  tms_valhalla_data:

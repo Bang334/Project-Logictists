@@ -1,0 +1,199 @@
+import { randomUUID } from "expo-crypto";
+import { useEffect, useRef, useState } from "react";
+import { AppState, Text } from "react-native";
+import { TrackingCollector } from "../driver-v2/gps/collector";
+import { liveNativeForeground, locationPermission } from "../driver-v2/gps/expo-foreground";
+import { gpsDeviceStore } from "../driver-v2/gps/native-store";
+import { evaluateFreshness, type Eligibility, type Permission } from "../driver-v2/gps/lifecycle";
+import { productBackgroundEnabled } from "../driver-v2/gps/background-mode";
+import { Action, Card } from "../../driver-readonly/ui";
+import { HubHttpError, type HubSession } from "./transport";
+import type { LiveExecution, createDriverHubAdapter } from "./driver-adapter";
+import { dueGpsRows, persistedGpsSample, sendGpsRows } from "./gps-sequence";
+
+export function LiveGps({ api, authority, session, execution, assignmentVersion, isCurrent, onError, onExpired, onRenew,
+  allowBackground = false, visible = true }: {
+  api: ReturnType<typeof createDriverHubAdapter>; session: HubSession; execution: LiveExecution; assignmentVersion: number;
+  authority: string; isCurrent(session: HubSession): boolean; onError(error: unknown): void; onExpired(): void; onRenew(execution: LiveExecution): void;
+  allowBackground?: boolean;
+  visible?: boolean;
+}) {
+  const [mode, setMode] = useState<"OFF" | "FOREGROUND" | "BACKGROUND">("OFF");
+  const [message, setMessage] = useState<string>();
+  const [position, setPosition] = useState<Awaited<ReturnType<typeof api.latestGps>>>();
+  const [pending, setPending] = useState(0);
+  const [quarantined, setQuarantined] = useState(0);
+  const [now, setNow] = useState(Date.now);
+  const latestLease = useRef(execution);
+  useEffect(() => { latestLease.current = execution; }, [execution]);
+  const { id: executionId, assignmentId, tripId } = execution;
+
+  useEffect(() => {
+    const scope = { ownerId: JSON.stringify([authority, session.user.id]), assignmentId, tripId, executionId, generation: 0 };
+    let lease = latestLease.current;
+    let running = true, allowed = true, sending = false, renewing = false;
+    let permission: Permission = "UNREQUESTED";
+    let collector: TrackingCollector | undefined;
+    let native: typeof import("../driver-v2/gps/native-background")["backgroundLocation"] | undefined;
+    let unsubscribe: (() => void) | undefined;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    const active = () => running && allowed && isCurrent(session) && Date.parse(lease.expiresAt) > Date.now();
+    const foreground = () => AppState.currentState === "active";
+    const state = (): Eligibility | undefined => active() ? { active: true, actor: "PRIMARY", primaryCount: 1,
+      accepted: true, start: "CONFIRMED", complete: "NONE", expiresAt: Date.parse(lease.expiresAt), scope,
+      versions: { assignmentVersion, tripVersion: lease.tripVersion } } : undefined;
+    const stop = () => {
+      allowed = false;
+      void collector?.close();
+      void native?.stop(scope).catch(() => undefined);
+      if (running && isCurrent(session)) onExpired();
+    };
+    const resetExpiry = () => {
+      clearTimeout(expiryTimer);
+      expiryTimer = setTimeout(stop, Math.max(0, Date.parse(lease.expiresAt) - Date.now()));
+    };
+    const failed = (error: unknown) => {
+      if (!running || !isCurrent(session)) return;
+      if (error instanceof HubHttpError && [401, 403, 404].includes(error.status)) {
+        onError(error);
+        stop();
+      } else setMessage("GPS chưa đồng bộ. Các mẫu vẫn được giữ trên thiết bị.");
+    };
+    let flush = async () => {};
+    const initial = async () => {
+      if (!active() || !foreground()) return;
+      try { permission = await locationPermission(true); }
+      catch { if (active()) setMessage("Không thể kiểm tra quyền GPS trên thiết bị."); return; }
+      if (!active()) return;
+      if (permission !== "FOREGROUND") {
+        setMessage("Cần bật dịch vụ vị trí và cấp quyền khi dùng ứng dụng.");
+        setMode("OFF");
+        return;
+      }
+      const store = await gpsDeviceStore().catch(() => null);
+      if (!store) { if (active()) setMessage("Không mở được bộ nhớ SQLite GPS trên thiết bị."); return; }
+      if (!active()) return;
+      flush = async () => {
+        if (sending || !active() || !foreground()) return;
+        sending = true;
+        try {
+          const rows = await store.list(scope, true);
+          const rejected = await store.quarantineCount(scope);
+          if (!active() || !foreground()) return;
+          setPending(rows.length);
+          setQuarantined(rejected);
+          const ready = dueGpsRows(rows, Date.now());
+          if (!ready.length) return;
+          await sendGpsRows(ready, async batch => {
+            const samples = batch.map(row => {
+              const sample = persistedGpsSample(row, scope);
+              return { sequence: sample.sequence, measuredAt: sample.measuredAt,
+                latitude: Number(sample.latitude.toFixed(7)), longitude: Number(sample.longitude.toFixed(7)),
+                ...(sample.accuracyM === null ? {} : { accuracyM: Number(sample.accuracyM.toFixed(2)) }) };
+            });
+            const ack = await api.uploadGps(session, lease, samples, randomUUID());
+            if (!active()) return;
+            const ids = new Map(samples.map((sample, index) => [sample.sequence, batch[index].sample.id]));
+            await store.acknowledge(scope, ack.map(entry => {
+              const id = ids.get(entry.sequence);
+              if (!id) throw new Error("GPS_ACK_SCOPE");
+              return { id, receivedAt: Date.parse(entry.receivedAt) };
+            }));
+          }, (row, reason) => store.quarantine(scope, row.sample.id, reason), () => active() && foreground());
+          if (!active() || !foreground()) return;
+          const next = await api.latestGps(session, lease);
+          const [remaining, quarantinedCount] = await Promise.all([store.list(scope, true), store.quarantineCount(scope)]);
+          if (active()) {
+            setPosition(next);
+            setNow(Date.now());
+            setPending(remaining.length);
+            setQuarantined(quarantinedCount);
+          }
+        } catch (error) { failed(error); }
+        finally { sending = false; }
+      };
+      if (mode === "BACKGROUND") {
+        const { backgroundLocation } = await import("../driver-v2/gps/native-background");
+        native = backgroundLocation;
+        const granted = await native.requestPermission();
+        if (!active()) return;
+        if (!granted || !await native.start(state)) {
+          if (active()) { setMode("OFF"); setMessage("Chưa thể thu vị trí nền. Kiểm tra quyền vị trí luôn cho phép và thông báo."); }
+          return;
+        }
+        if (!active()) { await native.stop(scope); return; }
+        unsubscribe = native.subscribe(() => { void flush(); });
+        setMessage("Đang thu vị trí nền. Vị trí chờ sẽ gửi khi ứng dụng ở tiền cảnh.");
+        void flush();
+        return;
+      }
+      const source = { watch: (mode: "FOREGROUND" | "BACKGROUND", receive: Parameters<typeof liveNativeForeground.watch>[1]) =>
+        liveNativeForeground.watch(mode, sample => {
+          if (sample.measuredAt >= Date.parse(lease.startedAt) && sample.measuredAt <= Date.now()) receive(sample);
+        }) };
+      collector = new TrackingCollector(source, store, () => ({ eligibility: state(), permission,
+        now: Date.now(), runtime: "FOREGROUND", foreground: foreground() }), randomUUID, () => { void flush(); },
+      () => { if (active()) setMessage("Không thể thu hoặc lưu vị trí GPS."); });
+      await collector.reconcile();
+      if (active()) setMessage("Đang thu vị trí khi mở màn hình chuyến.");
+    };
+    const app = AppState.addEventListener("change", next => {
+      if (next !== "active") { void collector?.reconcile(); return; }
+      if (!active()) { stop(); return; }
+      setNow(Date.now());
+      const backgroundWasRunning = native?.isTracking(scope);
+      if (native && backgroundWasRunning) void native.reconcile().then(kept => {
+        if (active() && !kept) { setMode("OFF"); setMessage("Quyền thu vị trí nền đã bị thu hồi."); }
+      }).catch(failed);
+      if (collector) void locationPermission().then(current => {
+        if (!active()) return;
+        permission = current;
+        return collector?.reconcile();
+      }).catch(failed);
+      void flush();
+    });
+    const heartbeat = setInterval(() => {
+      if (!active() || !foreground() || renewing) return;
+      renewing = true;
+      void api.renew(session, lease, randomUUID()).then(async next => {
+        if (!active()) return;
+        const extendBackground = foreground() && native?.isTracking(scope);
+        lease = next;
+        onRenew(next);
+        resetExpiry();
+        if (extendBackground && native && await native.reconcile()) {
+          // Only a foreground server renewal may authorize the next local collection window.
+          await native.stop(scope);
+          if (active() && foreground()) await native.start(state);
+        }
+        void flush();
+      }).catch(failed).finally(() => { renewing = false; });
+    }, 60_000);
+    const uploader = setInterval(() => { if (foreground()) setNow(Date.now()); void flush(); }, 10_000);
+    resetExpiry();
+    if (mode !== "OFF") void initial().catch(failed);
+    return () => {
+      running = false;
+      clearInterval(heartbeat);
+      clearInterval(uploader);
+      clearTimeout(expiryTimer);
+      app.remove();
+      unsubscribe?.();
+      void native?.stop(scope).catch(() => undefined);
+      void collector?.close();
+    };
+  }, [api, authority, session, executionId, assignmentId, tripId, assignmentVersion, isCurrent, onError, onExpired, onRenew, mode]);
+
+  if (!visible) return null;
+  return <Card>
+    <Text>{message ?? "Có phiên GPS được máy chủ xác nhận."}</Text>
+    {position && <Text>{position.freshness === "FRESH" && evaluateFreshness(Date.parse(position.measuredAt), now) === "FRESH"
+      ? "Vị trí đã đồng bộ" : "Vị trí có thể đã cũ"} · {new Date(position.measuredAt).toLocaleTimeString("vi-VN")}</Text>}
+    {pending > 0 && <Text>{pending} mẫu đang chờ đồng bộ.</Text>}
+    {quarantined > 0 && <Text accessibilityRole="alert">{quarantined} mẫu GPS bị từ chối, đã lưu để đối soát.</Text>}
+    <Action label={mode !== "OFF" ? "Dừng GPS trên thiết bị" : "Bật GPS tiền cảnh"}
+      onPress={() => { setMessage(undefined); setMode(mode === "OFF" ? "FOREGROUND" : "OFF"); }} />
+    {mode === "OFF" && allowBackground && productBackgroundEnabled() && <Action label="Bật thu GPS nền"
+      onPress={() => { setMessage(undefined); setMode("BACKGROUND"); }} />}
+  </Card>;
+}

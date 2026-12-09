@@ -1,0 +1,86 @@
+{
+  "actorUsername": "DIEN_TEN_DANG_NHAP_ADMIN_HIEN_CO",
+  "batchKey": "master-data-20261201-001",
+  "regions": [
+    { "code": "NORTH", "name": "Miền Bắc" },
+    { "code": "CENTRAL", "name": "Miền Trung" },
+    { "code": "SOUTH", "name": "Miền Nam" }
+  ],
+  "branches": [],
+  "warehouses": [
+    {
+      "code": "DIEN_MA_KHO_MOI",
+      "name": "DIEN_TEN_KHO",
+      "branchCode": "BRANCH-SGN",
+      "address": "DIEN_DIA_CHI_KHO",
+      "provinceCode": "DIEN_MA_TINH_NOI_BO",
+      "latitude": null,
+      "longitude": null,
+      "workStartTime": null,
+      "workEndTime": null
+    }
+  ],
+  "serviceRoutes": [
+    { "sourceCode": "WH-SGN-01", "destinationCode": "WH-LDG-01", "effectiveFrom": null, "effectiveTo": null },
+    { "sourceCode": "WH-LDG-01", "destinationCode": "WH-SGN-01", "effectiveFrom": null, "effectiveTo": null }
+  ],
+  "employees": [
+    {
+      "employeeCode": "DIEN_MA_NV_MOI",
+      "branchCode": "BRANCH-SGN",
+      "fullName": "DIEN_HO_TEN",
+      "phone": "DIEN_SO_DIEN_THOAI",
+      "citizenId": "DIEN_CCCD",
+      "joinedOn": null,
+      "baseSalary": null
+    }
+  ],
+  "vehicleTypes": [
+    {
+      "code": "DIEN_MA_LOAI_XE_MOI",
+      "name": "DIEN_TEN_LOAI_XE",
+      "payloadCapacityKg": null,
+      "volumeCapacityM3": null,
+      "lengthCm": null,
+      "widthCm": null,
+      "heightCm": null,
+      "rearDoorWidthMm": null,
+      "rearDoorHeightMm": null,
+      "fuelConsumptionLitersPer100Km": null,
+      "fixedOperatingCostPerTrip": null,
+      "loadFuelSurchargePercentAtFullPayload": null
+    }
+  ],
+  "vehicles": [
+    {
+      "plateNumber": "DIEN_BIEN_SO_XE_MOI",
+      "model": "DIEN_DONG_XE",
+      "branchCode": "BRANCH-SGN",
+      "homeDepotCode": "WH-SGN-01",
+      "vehicleTypeCode": "DIEN_MA_LOAI_XE_MOI",
+      "status": null
+    }
+  ],
+  "drivers": [
+    {
+      "employeeCode": "DIEN_MA_NV_MOI",
+      "licenseNumber": "DIEN_SO_BANG_LAI",
+      "licenseClass": "DIEN_HANG_BANG_LAI",
+      "licenseExpiry": null,
+      "status": null,
+      "fixedSalaryMonthly": null,
+      "tripBasePay": null,
+      "perKmPay": null
+    }
+  ],
+  "accounts": [
+    {
+      "username": "DIEN_TEN_TAI_KHOAN_MOI",
+      "fullName": "DIEN_HO_TEN",
+      "passwordHash": "TAO_HASH_BANG_SCRIPT_HASH_IMPORT_PASSWORD",
+      "roleCode": "WAREHOUSE_OPERATOR",
+      "branchCode": "BRANCH-SGN",
+      "warehouseCode": "WH-SGN-01"
+    }
+  ]
+}

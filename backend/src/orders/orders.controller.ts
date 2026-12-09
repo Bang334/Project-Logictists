@@ -1,10 +1,11 @@
-﻿import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res, Headers, ParseEnumPipe, ParseUUIDPipe, DefaultValuePipe, ParseIntPipe, BadRequestException } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res, Headers, ParseEnumPipe, ParseUUIDPipe, DefaultValuePipe, ParseIntPipe, BadRequestException } from '@nestjs/common';
 import type { Response } from 'express';
-import { OrderStatus } from '@prisma/client';
+import { OrderStatus, TransportMode } from '@prisma/client';
 import { DEFAULT_DISPATCH_PREVIEW_LIMIT, MAX_DISPATCH_PREVIEW_LIMIT, OrdersService } from './orders.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto, ConfirmOrderDto } from './dto/update-order.dto';
 import { AuthRequest, RequirePermission } from '../auth/access';
+import { CancelOrderDto } from './dto/cancel-order.dto';
 @Controller('orders')
 export class OrdersController {
   constructor(private readonly service: OrdersService) {}
@@ -22,11 +23,12 @@ export class OrdersController {
     @Query('branchId') branchId?: string,
     @Query('limit', new DefaultValuePipe(DEFAULT_DISPATCH_PREVIEW_LIMIT), ParseIntPipe) limit = DEFAULT_DISPATCH_PREVIEW_LIMIT,
     @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset = 0,
+    @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode,
   ) {
     if (limit < 1 || limit > MAX_DISPATCH_PREVIEW_LIMIT || offset < 0) {
       throw new BadRequestException('Tham số phân trang danh sách điều phối không hợp lệ');
     }
-    const summary = await this.service.getAvailableForDispatchWithSummary(req.user, branchId, limit, offset);
+    const summary = await this.service.getAvailableForDispatchWithSummary(req.user, branchId, limit, offset, transportMode);
     res.setHeader('X-Total-Count', String(summary.totalCount));
     res.setHeader('X-Total-Packages', String(summary.totalPackages));
     res.setHeader('X-Total-Weight-Kg', String(summary.totalWeightKg));
@@ -42,6 +44,9 @@ export class OrdersController {
   @RequirePermission('orders.write')
   @Post(':id/confirm')
   confirm(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ConfirmOrderDto, @Headers('idempotency-key') key?: string) { return this.service.confirm(id, dto, req.user, key); }
+  @RequirePermission('orders.write')
+  @Post(':id/cancel')
+  cancel(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CancelOrderDto, @Headers('idempotency-key') key?: string) { return this.service.cancel(id, dto, req.user, key); }
   @RequirePermission('orders.write')
   @Patch(':id')
   update(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateOrderDto, @Headers('idempotency-key') key?: string) { return this.service.update(id, dto, req.user, key); }

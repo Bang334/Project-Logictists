@@ -17,8 +17,8 @@ import {
   Table,
   Spin,
   Alert,
+  Input,
   DatePicker,
-  Popconfirm,
   App as AntdApp,
 } from 'antd';
 import {
@@ -32,51 +32,45 @@ import {
   ArrowDownOutlined,
   PlayCircleOutlined,
   PauseCircleOutlined,
-  EnvironmentOutlined,
 } from '@ant-design/icons';
-import { apiErrorMessage, vehiclesApi, driversApi, ordersApi, tripsApi, mapboxApi } from '../api/client';
+import { apiErrorMessage, branchesApi, vehiclesApi, driversApi, ordersApi, tripsApi } from '../api/client';
 import {
   Vehicle,
   Driver,
-  Order,
   Trip,
+  Branch,
   LoadProfileResult,
   OptimizationResultUI,
 } from '../types';
+import type { HubReadyOrder } from '../types/hub';
+import { readyWarehouseLabel } from '../components/HubReadyOrderDrawer';
 import MapboxMap, { type MapMarker } from '../components/MapboxMap';
 import FloorPackingVisualizer from '../components/FloorPackingVisualizer';
-import { MapLocationPickerModal } from '../components/MapLocationPickerModal';
+import WarehouseSelect from '../components/WarehouseSelect';
+import TripCosts from '../components/TripCosts';
 import { formatDecimal } from '../utils/format';
+import { ResourceAvailabilityNotice } from '../components/ResourceAvailabilityNotice';
 import { buildRouteProfile, calculateStopMilestonesKm, getStepIndexForDistance } from '../utils/geoSimulation';
 
 const { Title, Text } = Typography;
 
-function resolveEffectiveOrderStop(
-  order: Order,
-  stop: Order['stops'][number],
-) {
-  if (stop.type !== 'PICKUP') return stop;
-  const hub = order.items
-    ?.flatMap((i) => i.packages)
-    .find((p) => p.status === 'READY' && p.custodyLocation)?.custodyLocation;
-  if (!hub) return stop;
-  return {
-    ...stop,
-    address: `${hub.name} — ${hub.address}`,
-    latitude: hub.latitude,
-    longitude: hub.longitude,
-  };
-}
-
-const DispatchPage: React.FC = () => {
+const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false }) => {
   const createCommandRef = useRef<{ payloadHash: string; key: string } | null>(null);
   const { message } = AntdApp.useApp();
-  const { user, can, branchId, setBranchId } = useAuth();
+  const { can, branchId } = useAuth();
+  const canPlan = !publishView && can('trips.plan');
+  const approvalOnly = !publishView && !canPlan && can('trips.approve');
+  const canLoadPlanningInputs = canPlan && Boolean(branchId);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
-  const [orders, setOrders] = useState<Order[]>([]);
+  const [orders, setOrders] = useState<HubReadyOrder[]>([]);
   const [trips, setTrips] = useState<Trip[]>([]);
   const [loading, setLoading] = useState(false);
+  const dataRequest = useRef(0);
+  const [loadError, setLoadError] = useState('');
+  const [mapBranch, setMapBranch] = useState<Branch | null>(null);
+  const [branchMapError, setBranchMapError] = useState('');
+  const [branchMapRetry, setBranchMapRetry] = useState(0);
   const [submitting, setSubmitting] = useState(false);
 
   // Form State
@@ -88,16 +82,17 @@ const DispatchPage: React.FC = () => {
     dayjs().add(8, 'hour'),
   ]);
   const [startLocation, setStartLocation] = useState<{
+    locationId?: string;
     address: string;
     latitude: number;
     longitude: number;
   } | null>(null);
   const [endLocation, setEndLocation] = useState<{
+    locationId?: string;
     address: string;
     latitude: number;
     longitude: number;
   } | null>(null);
-  const [locationPickerTarget, setLocationPickerTarget] = useState<'START' | 'END' | null>(null);
 
   // Selected Trip & Active Analysis State
   const [activeTrip, setActiveTrip] = useState<Trip | null>(null);
@@ -123,18 +118,25 @@ const DispatchPage: React.FC = () => {
   }, [optimizationInputKey]);
 
   const fetchData = async () => {
+    const request = ++dataRequest.current;
     try {
       setLoading(true);
+      setLoadError('');
       const [vRes, dRes, oRes, tRes] = await Promise.all([
-        vehiclesApi.getAvailable(),
-        driversApi.getAvailable(),
-        ordersApi.getAvailableForDispatch(),
-        tripsApi.getAll(),
+        canLoadPlanningInputs ? vehiclesApi.getAvailable() : { data: [] },
+        canLoadPlanningInputs ? driversApi.getAvailable() : { data: [] },
+        canLoadPlanningInputs ? ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB') : { data: [] },
+        tripsApi.getAll(publishView || approvalOnly ? 'PLANNED' : undefined),
       ]);
+      if (request !== dataRequest.current) return;
       setVehicles(vRes.data);
       setDrivers(dRes.data);
       setOrders(oRes.data);
-      setTrips(tRes.data);
+      const visibleTrips = publishView || approvalOnly
+        ? tRes.data.filter(trip => trip.status === 'PLANNED' &&
+            (publishView ? trip.approvedPlanVersion === trip.version : trip.approvedPlanVersion !== trip.version))
+        : tRes.data;
+      setTrips(visibleTrips);
 
       if (vRes.data.length > 0 && !selectedVehicleId) {
         setSelectedVehicleId(vRes.data[0].id);
@@ -142,44 +144,66 @@ const DispatchPage: React.FC = () => {
       if (dRes.data.length > 0 && !selectedDriverId) {
         setSelectedDriverId(dRes.data[0].id);
       }
-      if (tRes.data.length > 0 && !activeTrip) {
-        setActiveTrip(tRes.data[0]);
-        fetchLoadProfile(tRes.data[0].id);
+      const selected = visibleTrips.find(trip => trip.id === activeTrip?.id) ?? visibleTrips[0];
+      setActiveTrip(selected ?? null);
+      if (selected) {
+        fetchLoadProfile(selected.id);
+      } else {
+        profileRequest.current++;
+        setLoadProfile(null);
+        setLoadProfileError('');
+        setProfileLoading(false);
       }
-    } catch {
+    } catch (error) {
+      if (request !== dataRequest.current) return;
+      setLoadError(apiErrorMessage(error));
       message.error('Lỗi khi tải dữ liệu điều phối');
     } finally {
-      setLoading(false);
+      if (request === dataRequest.current) setLoading(false);
     }
   };
 
   useEffect(() => {
+    const requests = dataRequest;
+    const profiles = profileRequest;
     fetchData();
+    return () => { requests.current++; profiles.current++; };
     // Initial load only; later refreshes are triggered explicitly after mutations.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
+    let live = true;
+    setMapBranch(null);
+    setBranchMapError('');
+    if (!branchId) return;
+    void branchesApi.getById(branchId).then(({ data }) => {
+      if (!Number.isFinite(data.latitude) || !Number.isFinite(data.longitude)
+        || Math.abs(data.latitude) > 90 || Math.abs(data.longitude) > 180) {
+        throw new Error('Chi nhánh chưa có tọa độ hợp lệ.');
+      }
+      if (live) setMapBranch(data);
+    }).catch(error => { if (live) setBranchMapError(apiErrorMessage(error)); });
+    return () => { live = false; };
+  }, [branchId, branchMapRetry]);
+
+  const refreshDataRef = useRef(fetchData);
+  refreshDataRef.current = fetchData;
+  useEffect(() => {
     const socket = getRealtimeSocket();
     if (!socket) return;
-    let request = 0;
-    const refreshTrips = async () => {
-      const current = ++request;
-      try {
-        const response = await tripsApi.getAll();
-        if (current === request) setTrips(response.data);
-      } catch {
-        if (current === request) message.error('Lỗi khi cập nhật chuyến đi');
-      }
-    };
+    const refreshTrips = () => { void refreshDataRef.current(); };
     socket.on('trip:updated', refreshTrips);
+    socket.on('hub:order-updated', refreshTrips);
+    socket.on('hub:planning-queue-updated', refreshTrips);
     socket.on('connect', refreshTrips);
     return () => {
-      request++;
       socket.off('trip:updated', refreshTrips);
+      socket.off('hub:order-updated', refreshTrips);
+      socket.off('hub:planning-queue-updated', refreshTrips);
       socket.off('connect', refreshTrips);
     };
-  }, [branchId, message]);
+  }, [branchId]);
 
   const fetchLoadProfile = async (tripId: string) => {
     const request = ++profileRequest.current;
@@ -221,12 +245,14 @@ const DispatchPage: React.FC = () => {
         .filter((stopId): stopId is string => Boolean(stopId)),
     );
     setPlannedTimes([dayjs(trip.plannedStartTime), dayjs(trip.plannedEndTime)]);
-    setStartLocation(trip.planningSnapshot?.startLocation ?? (startStop ? {
+    setStartLocation(trip.planningSnapshot?.startLocation ? { ...trip.planningSnapshot.startLocation, locationId: trip.planningSnapshot.startLocation.locationId ?? startStop?.locationId ?? undefined } : (startStop ? {
+      locationId: startStop.locationId ?? undefined,
       address: startStop.address,
       latitude: startStop.latitude,
       longitude: startStop.longitude,
     } : null));
-    setEndLocation(trip.planningSnapshot?.endLocation ?? (endStop ? {
+    setEndLocation(trip.planningSnapshot?.endLocation ? { ...trip.planningSnapshot.endLocation, locationId: trip.planningSnapshot.endLocation.locationId ?? endStop?.locationId ?? undefined } : (endStop ? {
+      locationId: endStop.locationId ?? undefined,
       address: endStop.address,
       latitude: endStop.latitude,
       longitude: endStop.longitude,
@@ -264,7 +290,7 @@ const DispatchPage: React.FC = () => {
   };
 
   const handleCreateTrip = async () => {
-    if (!branchId) return message.warning('Vui lòng chọn chi nhánh điều phối');
+    if (!branchId) return message.warning('Hãy chọn chi nhánh làm việc trên thanh điều hướng');
     if (!selectedVehicleId) {
       return message.warning('Vui lòng chọn xe tải thực hiện chuyến đi');
     }
@@ -281,6 +307,9 @@ const DispatchPage: React.FC = () => {
       return message.warning('Thời gian bắt đầu phải trước thời gian kết thúc');
     }
 
+    const selectedOrder = orders.find(order => selectedOrderIds.includes(order.id));
+    const relayLeg = selectedOrder?.hubRelayLeg;
+    const partialRecovery = selectedOrder?.hubPartialRecovery;
     const payloadHash = JSON.stringify({
       selectedVehicleId,
       selectedDriverId,
@@ -290,6 +319,8 @@ const DispatchPage: React.FC = () => {
       plannedEndTime: plannedTimes[1].toISOString(),
       startLocation,
       endLocation,
+      relayLeg,
+      partialRecovery,
     });
     if (createCommandRef.current?.payloadHash !== payloadHash) {
       createCommandRef.current = { payloadHash, key: crypto.randomUUID() };
@@ -306,8 +337,10 @@ const DispatchPage: React.FC = () => {
         startLocation,
         endLocation,
         orderIds: selectedOrderIds,
+        ...(relayLeg === 'OUTBOUND' ? { hubRelayLeg: relayLeg } : {}),
+        ...(partialRecovery ? { hubPartialRecovery: true } : {}),
         orderedStopIds,
-        notes: 'Chuyến ghép đơn điều phối thủ công ',
+        notes: 'Chuyến ghép đơn điều phối thủ công qua Mapbox',
       });
 
       message.success(`Đã tạo thành công chuyến đi ${res.data.tripNumber}!`);
@@ -318,6 +351,20 @@ const DispatchPage: React.FC = () => {
       fetchData();
     } catch (err: any) {
       message.error(err.response?.data?.message || 'Không thể tạo chuyến đi do vi phạm quy tắc');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleApproveTrip = async (costRevision?: string) => {
+    if (!activeTrip) return;
+    try {
+      setSubmitting(true);
+      await tripsApi.approve(activeTrip.id, activeTrip.version, costRevision);
+      message.success('Đã duyệt phiên bản kế hoạch');
+      void fetchData();
+    } catch (error) {
+      message.error(apiErrorMessage(error));
     } finally {
       setSubmitting(false);
     }
@@ -338,32 +385,16 @@ const DispatchPage: React.FC = () => {
     }
   };
 
-  const handleDetachUnpicked = async (trip: Trip, orderId: string) => {
-    try {
-      setSubmitting(true);
-      await tripsApi.detachUnpicked(trip.id, {
-        expectedVersion: trip.version,
-        orderIds: [orderId],
-        reason: 'Điều phối viên tách đơn chưa lấy cho xe rảnh',
-      });
-      message.success('Đã tách đơn chưa lấy về hàng chờ để bố trí xe rảnh!');
-      const updated = await tripsApi.getOne(trip.id);
-      setActiveTrip(updated.data);
-      await fetchData();
-    } catch (err: any) {
-      message.error(err.response?.data?.message || 'Không thể tách đơn chưa lấy');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const handleRunOptimization = async () => {
-    if (!branchId) return message.warning('Vui lòng chọn chi nhánh điều phối');
+    if (!branchId) return message.warning('Hãy chọn chi nhánh làm việc trên thanh điều hướng');
     if (!selectedVehicleId) {
       return message.warning('Vui lòng chọn xe tải để tối ưu tuyến');
     }
     if (selectedOrderIds.length === 0) {
       return message.warning('Vui lòng chọn ít nhất 1 đơn hàng để tối ưu');
+    }
+    if (orders.some(order => (order.hubRelayLeg || order.hubPartialRecovery) && selectedOrderIds.includes(order.id))) {
+      return message.info('Dùng Lập chuyến để chọn xe, tài xế và lịch cho chặng này.');
     }
 
     try {
@@ -387,8 +418,13 @@ const DispatchPage: React.FC = () => {
     }
   };
 
-  const handleOrderToggle = (order: Order, checked: boolean) => {
+  const handleOrderToggle = (order: HubReadyOrder, checked: boolean) => {
     if (checked) {
+      if (selectedOrderIds.length && (order.hubRelayLeg || order.hubPartialRecovery
+        || orders.some(row => selectedOrderIds.includes(row.id) && (row.hubRelayLeg || row.hubPartialRecovery)))) {
+        void message.warning('Chặng trung chuyển hoặc phần kiện cần xếp lại phải lập chuyến riêng.');
+        return;
+      }
       setSelectedOrderIds((current) => [...current, order.id]);
       setOrderedStopIds((current) => [
         ...current,
@@ -420,19 +456,10 @@ const DispatchPage: React.FC = () => {
 
   useEffect(() => {
     if (editingTripId) return;
-    if (
-      selectedVehicle?.currentLatitude != null &&
-      selectedVehicle.currentLongitude != null
-    ) {
-      setStartLocation({
-        address: `Vị trí hiện tại xe ${selectedVehicle.plateNumber}`,
-        latitude: selectedVehicle.currentLatitude,
-        longitude: selectedVehicle.currentLongitude,
-      });
-    } else {
-      setStartLocation(null);
-    }
-  }, [editingTripId, selectedVehicle?.currentLatitude, selectedVehicle?.currentLongitude, selectedVehicle?.plateNumber]);
+    const depot = selectedVehicle?.homeDepotLocation;
+    setStartLocation(depot ? { locationId: depot.id, address: depot.address, latitude: depot.latitude, longitude: depot.longitude } : null);
+    setEndLocation(null);
+  }, [editingTripId, selectedVehicle?.homeDepotLocation]);
 
   // Tính tổng trọng tải tạm tính của các đơn đang chọn
   const chosenOrders = useMemo(
@@ -446,6 +473,7 @@ const DispatchPage: React.FC = () => {
     const map = new Map<string, {
       id: string;
       type: 'PICKUP' | 'DELIVERY';
+      locationId?: string | null;
       address: string;
       latitude: number;
       longitude: number;
@@ -453,7 +481,7 @@ const DispatchPage: React.FC = () => {
     }>(
       chosenOrders.flatMap((order) =>
         order.stops.map((stop) => ({
-          ...resolveEffectiveOrderStop(order, stop),
+          ...stop,
           orderNumber: order.orderNumber,
         })),
       ).map((stop) => [stop.id, stop]),
@@ -489,6 +517,7 @@ const DispatchPage: React.FC = () => {
       return;
     }
 
+    const token = import.meta.env.VITE_MAPBOX_TOKEN;
     const rawCoords: [number, number][] = [];
 
     if (selectedVehicle?.currentLongitude != null && selectedVehicle.currentLatitude != null) {
@@ -523,30 +552,44 @@ const DispatchPage: React.FC = () => {
       return;
     }
 
-    const controller = new AbortController();
+    let isMounted = true;
 
     const fetchRoute = async () => {
+      if (!token) {
+        if (isMounted) {
+          setDraftRouteGeometry(null);
+          setDraftRouteStats(null);
+          setDraftRouteError('Thiếu Mapbox token; chưa thể kiểm chứng tuyến đường');
+        }
+        return;
+      }
+
       try {
-        const road = await mapboxApi.getDrivingRouteThrough(coords, controller.signal);
-        if (!controller.signal.aborted) {
-          if (road) {
-            setDraftRouteGeometry({ type: 'LineString', coordinates: road.coordinates });
+        const coordsString = coords.map((c) => `${c[0]},${c[1]}`).join(';');
+        const res = await fetch(
+          `https://api.mapbox.com/directions/v5/mapbox/driving/${coordsString}?geometries=geojson&overview=full&access_token=${token}`,
+        );
+        const data = await res.json();
+        if (isMounted) {
+          if (data.routes && data.routes.length > 0) {
+            const r = data.routes[0];
+            setDraftRouteGeometry(r.geometry);
             setDraftRouteStats({
-              distanceKm: Math.round((road.distanceMeters / 1000) * 10) / 10,
-              durationMinutes: Math.round(road.durationSeconds / 60),
+              distanceKm: Math.round((r.distance / 1000) * 10) / 10,
+              durationMinutes: Math.round(r.duration / 60),
             });
             setDraftRouteError(null);
           } else {
             setDraftRouteGeometry(null);
             setDraftRouteStats(null);
-            setDraftRouteError('Dịch vụ tính đường không trả tuyến khả dụng cho các điểm đã chọn');
+            setDraftRouteError('Mapbox không trả tuyến khả dụng cho các điểm đã chọn');
           }
         }
       } catch {
-        if (!controller.signal.aborted) {
+        if (isMounted) {
           setDraftRouteGeometry(null);
           setDraftRouteStats(null);
-          setDraftRouteError('Không thể tải tuyến đường bộ; vui lòng thử lại');
+          setDraftRouteError('Không thể tải tuyến Mapbox; vui lòng thử lại');
         }
       }
     };
@@ -554,7 +597,7 @@ const DispatchPage: React.FC = () => {
     fetchRoute();
 
     return () => {
-      controller.abort();
+      isMounted = false;
     };
   }, [
     chosenOrders,
@@ -615,11 +658,7 @@ const DispatchPage: React.FC = () => {
           type: 'DEPOT',
         });
       }
-      const stopById = new Map(
-        chosenOrders.flatMap((order) =>
-          order.stops.map((stop) => resolveEffectiveOrderStop(order, stop)),
-        ).map((stop) => [stop.id, stop]),
-      );
+      const stopById = new Map(chosenOrders.flatMap((order) => order.stops).map((stop) => [stop.id, stop]));
       orderedStopIds.forEach((stopId, index) => {
         const stop = stopById.get(stopId);
         if (!stop) return;
@@ -715,42 +754,33 @@ const DispatchPage: React.FC = () => {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: '60vh', gap: '16px' }}>
         <Spin size="large" />
-        <Text type="secondary">Đang tải bàn điều phối...</Text>
+        <Text type="secondary">Đang tải Bàn điều phối Mapbox...</Text>
       </div>
     );
   }
 
   return (
     <div className="tms-page">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: '20px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
         <div>
           <Title level={4} style={{ margin: 0 }}>
             <CompassOutlined style={{ color: '#1d4ed8', marginRight: '8px' }} />
-            Điều Phối Thủ Công
+            {approvalOnly ? 'Duyệt kế hoạch liên kho' : publishView ? 'Phát hành chuyến' : 'Lập kế hoạch liên kho'}
           </Title>
           <Text type="secondary">
-            Chọn đơn ngay trên danh sách/bản đồ, sắp thứ tự điểm dừng, gán xe và tài xế trước khi phát hành
+            {approvalOnly
+              ? 'Kiểm tra tuyến và phương án xếp/dỡ trước khi duyệt kế hoạch của Điều phối viên.'
+              : publishView ? 'Kiểm tra tuyến và phương án xếp/dỡ của kế hoạch đã duyệt trước khi phát hành.'
+              : 'Chọn đơn, sắp thứ tự điểm dừng, gán xe và tài xế để lập kế hoạch.'}
           </Text>
         </div>
-        {(user?.branches?.length ?? 0) > 0 && (
-          <Select
-            aria-label="Chọn chi nhánh điều phối thủ công"
-            placeholder="Chọn chi nhánh"
-            style={{ minWidth: 260 }}
-            value={branchId || 'ALL'}
-            onChange={(value) => setBranchId(value === 'ALL' ? undefined : value)}
-            options={[
-              { value: 'ALL', label: user?.companyScope ? 'Toàn công ty' : 'Các chi nhánh được cấp' },
-              ...(user?.branches || []).map((b) => ({ value: b.id, label: b.name })),
-            ]}
-          />
-        )}
       </div>
 
       <Row gutter={[20, 20]}>
         {/* CỘT TRÁI: BÀN LẬP CHUYẾN & DANH SÁCH ĐƠN HÀNG */}
         <Col xs={24} xl={10}>
-          <Card
+          {canPlan && !branchId && <Alert type="info" showIcon message="Chọn chi nhánh làm việc để lập kế hoạch." style={{ marginBottom: 20 }} />}
+          {canLoadPlanningInputs && <Card
             title="1. Thiết Lập Chuyến Đi Mới"
             variant="borderless"
             className="card-elevation"
@@ -812,31 +842,10 @@ const DispatchPage: React.FC = () => {
               />
             </div>
 
+            <ResourceAvailabilityNotice vehicleId={selectedVehicleId} driverId={selectedDriverId} startsAt={plannedTimes[0].toISOString()} endsAt={plannedTimes[1].toISOString()} />
             <Row gutter={8} style={{ marginBottom: 16 }}>
-              <Col span={12}>
-                <Button
-                  block
-                  icon={<EnvironmentOutlined />}
-                  onClick={() => setLocationPickerTarget('START')}
-                >
-                  Chọn điểm đầu
-                </Button>
-                <Text type={startLocation ? 'secondary' : 'danger'} ellipsis>
-                  {startLocation?.address || 'Chưa có vị trí xe hợp lệ'}
-                </Text>
-              </Col>
-              <Col span={12}>
-                <Button
-                  block
-                  icon={<EnvironmentOutlined />}
-                  onClick={() => setLocationPickerTarget('END')}
-                >
-                  Chọn điểm cuối
-                </Button>
-                <Text type={endLocation ? 'secondary' : 'danger'} ellipsis>
-                  {endLocation?.address || 'Chưa chọn điểm cuối'}
-                </Text>
-              </Col>
+              <Col xs={24} sm={12}><Text strong>Kho xuất phát</Text><Input value={startLocation?.address ?? ''} readOnly placeholder="Chọn xe đã có kho đỗ" /><Text type="secondary">Kho đỗ của xe; cần kho xác nhận xe thực sự có mặt trước khi lập kế hoạch.</Text></Col>
+              <Col xs={24} sm={12}><Text strong>Kho kết thúc</Text><WarehouseSelect label="Kho kết thúc chuyến" value={endLocation?.locationId} selectedLabel={endLocation?.address} onWarehouse={w => setEndLocation({ locationId: w.id, address: w.address, latitude: w.latitude, longitude: w.longitude })} /></Col>
             </Row>
 
             <Divider style={{ margin: '16px 0' }} />
@@ -882,22 +891,14 @@ const DispatchPage: React.FC = () => {
                       >
                         <div>
                           <strong style={{ color: '#0284c7' }}>{o.orderNumber}</strong>
+                          {o.hubRelayLeg && <Tag color="blue" style={{ marginLeft: 8 }}>{o.hubRelayLeg === 'INBOUND' ? 'Chặng đến kho trung chuyển' : 'Chặng từ kho trung chuyển'}</Tag>}
+                          {o.hubPartialRecovery && <Tag color="blue" style={{ marginLeft: 8 }}>Kiện cần xếp lại</Tag>}
                           <span style={{ marginLeft: '8px', color: '#475569', fontSize: '12px' }}>
-                            {o.customer.name}
+                            {o.stops.map(readyWarehouseLabel).join(' → ')}
                           </span>
-                          {(() => {
-                            const hub = o.items
-                              ?.flatMap((i) => i.packages)
-                              .find((p) => p.status === 'READY' && p.custodyLocation)?.custodyLocation;
-                            return hub ? (
-                              <Tag color="cyan" style={{ marginLeft: 8 }}>
-                                Lấy từ kho: {hub.name}
-                              </Tag>
-                            ) : null;
-                          })()}
                         </div>
                         <div style={{ fontSize: '11px', color: '#64748b' }}>
-                          {o.totalPackages} kiện · {o.totalWeightKg} kg · {o.totalVolumeM3} m³ ({o.items.length} loại hàng)
+                          {o.totalPackages} kiện · {o.totalWeightKg} kg · {o.totalVolumeM3} m³
                         </div>
                       </Checkbox>
                     </div>
@@ -1001,11 +1002,17 @@ const DispatchPage: React.FC = () => {
                 </Button>
               )}
             </Space>
-          </Card>
+          </Card>}
 
           {/* DANH SÁCH CÁC CHUYẾN ĐI ĐÃ TẠO */}
-          <Card title="Danh Sách Chuyến Đi Đang Quản Lý" variant="borderless" className="card-elevation">
+          <Card title={publishView ? 'Kế hoạch chờ phát hành' : approvalOnly ? 'Kế hoạch chờ duyệt' : 'Chuyến đi đang quản lý'}
+            extra={<Button onClick={() => void fetchData()} loading={loading}>Tải lại</Button>} variant="borderless" className="card-elevation">
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {loadError ? <Alert type="error" showIcon message="Không tải được danh sách chuyến" description={loadError}
+                action={<Button onClick={() => void fetchData()}>Thử lại</Button>} />
+                : !loading && !trips.length && <Text type="secondary">{publishView
+                  ? 'Chưa có kế hoạch đã duyệt chờ phát hành.'
+                  : approvalOnly ? 'Chưa có kế hoạch chờ duyệt.' : 'Chưa có chuyến đi.'}</Text>}
               {trips.map((t) => (
                 <div
                   key={t.id}
@@ -1021,7 +1028,9 @@ const DispatchPage: React.FC = () => {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <strong style={{ color: '#1d4ed8', fontSize: '14px' }}>{t.tripNumber}</strong>
-                    <Tag color={t.status === 'DISPATCHED' ? 'cyan' : 'gold'}>{t.status}</Tag>
+                    <Tag color={t.status === 'DISPATCHED' ? 'cyan' : 'gold'}>{t.status === 'PLANNED'
+                      ? t.approvedPlanVersion === t.version ? 'Đã duyệt' : 'Chờ duyệt'
+                      : t.status}</Tag>
                   </div>
                   {t.stops.some((stop) => stop.deliveryAttempts?.length) && (
                     <Tag color="volcano">Chờ điều phối · Có kiện giao chưa thành công còn trên xe</Tag>
@@ -1031,7 +1040,7 @@ const DispatchPage: React.FC = () => {
                     <strong>{t.assignments[0]?.driver.fullName}</strong>
                   </div>
                   <div style={{ display: 'flex', gap: '16px', fontSize: '12px', color: '#64748b', marginTop: '6px' }}>
-                    <span>Cự ly đường bộ: <strong>{formatDecimal(t.totalDistanceKm)} km</strong></span>
+                    <span>Cự ly Mapbox: <strong>{formatDecimal(t.totalDistanceKm)} km</strong></span>
                     <span>Thời gian: <strong>{formatDecimal(t.totalDurationMinutes)} phút</strong></span>
                     <span>Số chặng: <strong>{t.stops.length} điểm</strong></span>
                   </div>
@@ -1070,7 +1079,7 @@ const DispatchPage: React.FC = () => {
               ) : activeTrip ? (
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                   <span>
-                    Bản Đồ Lộ Trình — Chuyến <strong>{activeTrip.tripNumber}</strong>
+                    Bản Đồ Lộ Trình Mapbox — Chuyến <strong>{activeTrip.tripNumber}</strong>
                   </span>
                   <Space wrap>
                     <Tag color="blue">{formatDecimal(activeTrip.totalDistanceKm)} km</Tag>
@@ -1084,15 +1093,15 @@ const DispatchPage: React.FC = () => {
                     >
                       {isSimulating ? 'Dừng mô phỏng' : 'Mô phỏng xe'}
                     </Button>
-                    {['DRAFT', 'PLANNED'].includes(activeTrip.status) && (
-                      <Button size="small" disabled={!can('trips.plan')} onClick={() => handleStartEdit(activeTrip)}>Chỉnh sửa kế hoạch</Button>
+                    {canLoadPlanningInputs && !activeTrip.hubRelayLeg && !activeTrip.planningSnapshot?.hubPartialRecovery && ['DRAFT', 'PLANNED'].includes(activeTrip.status) && (
+                      <Button size="small" onClick={() => handleStartEdit(activeTrip)}>Chỉnh sửa kế hoạch</Button>
                     )}
-                    {activeTrip.status === 'PLANNED' && (
+                    {publishView && activeTrip.status === 'PLANNED' && can('trips.publish') && (
                       <Button
                         type="primary"
                         size="small"
                         icon={<CheckCircleOutlined />}
-                        disabled={!can('trips.publish')} onClick={handlePublishTrip}
+                        disabled={activeTrip.approvedPlanVersion !== activeTrip.version} onClick={handlePublishTrip}
                         loading={submitting}
                         style={{ background: '#059669', borderColor: '#059669' }}
                       >
@@ -1101,12 +1110,20 @@ const DispatchPage: React.FC = () => {
                     )}
                   </Space>
                 </div>
-              ) : 'Bản Đồ Lộ Trình'
+              ) : 'Bản đồ chi nhánh — chưa chọn chuyến'
             }
             variant="borderless"
             className="card-elevation"
             style={{ marginBottom: '20px' }}
           >
+            {!hasDraft && activeTrip && <TripCosts
+              key={`${activeTrip.id}:${activeTrip.version}`}
+              tripId={activeTrip.id} version={activeTrip.version} mode="plan"
+              canEstimate={!publishView && canPlan && can('trips.publish') && ['DRAFT', 'PLANNED'].includes(activeTrip.status) &&
+                activeTrip.approvedPlanVersion !== activeTrip.version}
+              approve={!publishView && activeTrip.status === 'PLANNED' && can('trips.approve') &&
+                activeTrip.approvedPlanVersion !== activeTrip.version ? handleApproveTrip : undefined}
+            />}
             {draftRouteError && chosenOrders.length > 0 && (
               <Alert
                 type="error"
@@ -1115,7 +1132,20 @@ const DispatchPage: React.FC = () => {
                 style={{ marginBottom: 12 }}
               />
             )}
-            <MapboxMap
+            {!hasDraft && !activeTrip && <Alert type="info" showIcon
+              message="Chưa có tuyến chuyến để hiển thị"
+              description={mapBranch && mapBranch.id === branchId
+                ? `Bản đồ đang hiển thị khu vực ${mapBranch.name}. Khi chọn kế hoạch, bản đồ sẽ hiển thị các điểm lấy/giao và tuyến của chuyến đó.`
+                : 'Chọn kế hoạch trong danh sách bên trái để xem tuyến chuyến.'}
+              style={{ marginBottom: 12 }} />}
+            {!hasDraft && !activeTrip && branchMapError ? <Alert type="warning" showIcon
+              message="Không tải được vị trí chi nhánh" description={branchMapError}
+              action={<Button onClick={() => setBranchMapRetry(value => value + 1)}>Thử lại</Button>} />
+              : !hasDraft && !activeTrip && (!mapBranch || mapBranch.id !== branchId)
+                ? (branchId ? <Spin aria-label="Đang tải vị trí chi nhánh" /> : <Text type="secondary">Chọn chi nhánh để xem khu vực trên bản đồ.</Text>)
+                : <MapboxMap
+              key={hasDraft || activeTrip ? 'trip-map' : `branch-map-${branchId}`}
+              emptyCenter={mapBranch && mapBranch.id === branchId ? [mapBranch.longitude, mapBranch.latitude] : undefined}
               markers={mapMarkers}
               routeGeometry={routeGeometry}
               height={460}
@@ -1127,7 +1157,7 @@ const DispatchPage: React.FC = () => {
                 : activeTrip?.assignments.find(assignment => assignment.role === 'PRIMARY')?.driver.fullName}
               onSimulationProgress={syncPackingStep}
               onSimulationStop={stopSimulation}
-            />
+            />}
           </Card>
 
           {/* KẾT QUẢ TỐI ƯU TUYẾN & MÔ PHỎNG XẾP DỠ MẶT SÀN 2D (HYBRID ALNS / DYNAMIC 2D SPATIAL VALIDATOR) */}
@@ -1157,95 +1187,12 @@ const DispatchPage: React.FC = () => {
             <Alert
               type="warning"
               showIcon
-              style={{ marginBottom: 16 }}
-              message="Có kiện giao chưa thành công đang giữ trên xe"
-              description={
-                <div>
-                  {retainedStops.map((stop) => (
-                    <div key={stop.id} style={{ marginBottom: 4 }}>
-                      <strong>{stop.address}</strong> · {stop.deliveryAttempts?.length} kiện còn trên xe
-                      {stop.deliveryAttempts?.[0]?.failureCategory && (
-                        <Tag color="orange" style={{ marginLeft: 8 }}>
-                          {stop.deliveryAttempts[0].failureCategory}
-                        </Tag>
-                      )}
-                      {stop.deliveryAttempts?.[0]?.failureReason && (
-                        <span style={{ color: '#475569', marginLeft: 6 }}>
-                          ({stop.deliveryAttempts[0].failureReason})
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                  {(() => {
-                    const skippedStops = activeTrip?.stops.filter((s) => s.status === 'SKIPPED') ?? [];
-                    const hubReturnStop = activeTrip?.stops.find(
-                      (s) => s.stopType === 'DEPOT_END' && s.hubLocation,
-                    );
-                    const unpickedPending = activeTrip?.stops.filter(
-                      (s) =>
-                        s.stopType === 'PICKUP' &&
-                        s.status === 'PENDING' &&
-                        s.tasks.some((t) => (t.actualQuantity ?? 0) === 0),
-                    ) ?? [];
-                    const pendingOrdersMap = new Map<string, { id: string; orderNumber: string }>();
-                    unpickedPending.forEach((s) =>
-                      s.tasks.forEach((t) => {
-                        if (t.orderId && !pendingOrdersMap.has(t.orderId)) {
-                          pendingOrdersMap.set(t.orderId, {
-                            id: t.orderId,
-                            orderNumber: t.order?.orderNumber ?? t.orderId.slice(0, 8),
-                          });
-                        }
-                      }),
-                    );
-                    return (
-                      <div style={{ marginTop: 8 }}>
-                        {skippedStops.length > 0 && (
-                          <div style={{ marginBottom: 4 }}>
-                            {skippedStops.map((s) => (
-                              <Tag key={s.id} color="volcano" style={{ marginBottom: 4 }}>
-                                Bỏ qua chặng #{s.sequence} ({s.address}):{' '}
-                                {s.skipReason === 'BLOCKED_BY_RETAINED_CARGO'
-                                  ? 'Bị hàng hoàn chắn lối/đè tầng 3D · Chở về kho'
-                                  : s.skipReason === 'OUTSIDE_SHIFT_WINDOW'
-                                  ? 'Không kịp giờ ca'
-                                  : 'Đã tách cho xe rảnh'}
-                              </Tag>
-                            ))}
-                          </div>
-                        )}
-                        {hubReturnStop?.hubLocation && (
-                          <div style={{ marginBottom: 6 }}>
-                            <Tag color="cyan">
-                              Điểm hoàn hàng về kho: {hubReturnStop.hubLocation.name} ({hubReturnStop.hubLocation.address})
-                            </Tag>
-                          </div>
-                        )}
-                        {activeTrip &&
-                          pendingOrdersMap.size > 0 &&
-                          ['DISPATCHED', 'IN_PROGRESS'].includes(activeTrip.status) && (
-                            <Space wrap style={{ marginTop: 4 }}>
-                              {[...pendingOrdersMap.values()].map((ord) => (
-                                <Popconfirm
-                                  key={ord.id}
-                                  title={`Tách đơn chưa lấy ${ord.orderNumber} khỏi chuyến?`}
-                                  description="Đơn sẽ quay về hàng chờ CONFIRMED để bố trí ngay cho xe rảnh khác."
-                                  okText="Tách đơn"
-                                  cancelText="Đóng"
-                                  onConfirm={() => void handleDetachUnpicked(activeTrip, ord.id)}
-                                >
-                                  <Button size="small" danger disabled={!can('trips.plan')} loading={submitting}>
-                                    Tách đơn chưa lấy ({ord.orderNumber}) cho xe rảnh
-                                  </Button>
-                                </Popconfirm>
-                              ))}
-                            </Space>
-                          )}
-                      </div>
-                    );
-                  })()}
+              message="Chờ điều phối"
+              description={retainedStops.map((stop) => (
+                <div key={stop.id}>
+                  {stop.address} · {stop.deliveryAttempts?.length} kiện còn trên xe
                 </div>
-              }
+              ))}
             />
           )}
           {retainedStops.length === 0 && loadProfileError && <Alert type="warning" showIcon message={loadProfileError} action={<Button onClick={() => activeTrip && void fetchLoadProfile(activeTrip.id)}>Thử lại</Button>} />}
@@ -1286,17 +1233,7 @@ const DispatchPage: React.FC = () => {
           )}
         </Col>
       </Row>
-      <MapLocationPickerModal
-        open={locationPickerTarget !== null}
-        title={locationPickerTarget === 'START' ? 'Chọn điểm bắt đầu chuyến' : 'Chọn điểm kết thúc chuyến'}
-        initialLocation={locationPickerTarget === 'START' ? startLocation ?? undefined : endLocation ?? undefined}
-        onCancel={() => setLocationPickerTarget(null)}
-        onSelectLocation={(location) => {
-          if (locationPickerTarget === 'START') setStartLocation(location);
-          if (locationPickerTarget === 'END') setEndLocation(location);
-          setLocationPickerTarget(null);
-        }}
-      />
+
     </div>
   );
 };

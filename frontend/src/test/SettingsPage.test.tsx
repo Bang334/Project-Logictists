@@ -2,7 +2,7 @@ import { App } from 'antd';
 import { AxiosHeaders } from 'axios';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { branchesApi, settingsApi, transportSettingsApi } from '../api/client';
+import { branchesApi, settingsApi } from '../api/client';
 import SettingsPage from '../pages/SettingsPage';
 import { canOpenTab } from '../utils/navigationAccess';
 import type { ScopedSettingsResponse, SettingAuditLogsResponse } from '../types/settings';
@@ -36,13 +36,6 @@ vi.mock('../api/client', async (importOriginal) => {
       updateBranch: vi.fn(),
       resetBranchOverrides: vi.fn(),
       getAuditLogs: vi.fn(),
-    },
-    transportSettingsApi: {
-      ...original.transportSettingsApi,
-      list: vi.fn(),
-      create: vi.fn(),
-      update: vi.fn(),
-      remove: vi.fn(),
     },
   };
 });
@@ -92,6 +85,7 @@ const sampleBranches: Branch[] = [
     phone: '028123456',
     timezone: 'Asia/Ho_Chi_Minh',
     deliveryGraceDays: 2,
+    lateDeliveryPenaltyMode: 'NONE',
     lateDeliveryPenaltyValue: '0',
   },
 ];
@@ -191,10 +185,6 @@ beforeEach(() => {
     ...axiosMeta,
     data: sampleAuditLogs,
   });
-  vi.mocked(transportSettingsApi.list).mockResolvedValue({
-    ...axiosMeta,
-    data: [],
-  });
 });
 
 it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty', async () => {
@@ -205,12 +195,13 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
       ownerMode: 'ANY_CUSTOMER',
       maxTiers: 2,
       liftClearanceMm: 50,
-      maxTopLoadPercent: 30,
+      maxTopLoadPercent: 45,
     },
     optimization: {
       ...makeCompanyResponse().company.optimization,
       hybridSeedCount: 3,
       maxTimeSeconds: 1000,
+      dispatchPreparationMinutes: 30,
     },
   });
   vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
@@ -220,6 +211,12 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
   await waitFor(() => expect(screen.getByLabelText('Bật xếp chồng hàng hóa')).toBeInTheDocument());
   expect(screen.getByText('Quyền chỉnh sửa (Admin)')).toBeInTheDocument();
   expect(screen.getByText('Lưu thay đổi').closest('button')).toBeDisabled();
+
+  const stackSwitch = screen.getByLabelText('Bật xếp chồng hàng hóa');
+  fireEvent.click(stackSwitch);
+  fireEvent.change(screen.getByLabelText('Tỷ lệ tải đè tối đa lên kiện dưới'), {
+    target: { value: '45' },
+  });
   expect(screen.queryByLabelText('Ngưỡng dừng sớm')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Phạt đơn không thể xếp chuyến')).not.toBeInTheDocument();
   expect(screen.queryByText('Giới hạn số chuyến tối đa / ngày')).not.toBeInTheDocument();
@@ -227,15 +224,8 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
   expect(screen.queryByLabelText('Cho phép ghi đè trong màn hình Demo')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Phí lưu hàng trên xe')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Hình thức phạt giao trễ')).not.toBeInTheDocument();
-
-  const stackSwitch = screen.getByLabelText('Bật xếp chồng hàng hóa');
-  fireEvent.click(stackSwitch);
-  fireEvent.change(screen.getByLabelText('Tỷ lệ tải đè tối đa lên kiện dưới'), {
-    target: { value: '45' },
-  });
-  const seedCount = screen.getByLabelText('Số seed Hybrid ALNS', { selector: 'input' });
-  fireEvent.mouseDown(seedCount);
-  fireEvent.click(await screen.findByText('3 seed'));
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Số seed Hybrid ALNS' }));
+  fireEvent.click(await screen.findByText('3 seed', { exact: true }));
   fireEvent.change(screen.getByLabelText('Trần thời gian tối ưu tối đa'), {
     target: { value: '1000' },
   });
@@ -262,11 +252,11 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
   await waitFor(() => expect(screen.getByText('company:v2')).toBeInTheDocument());
 }, 15_000);
 
-it('lưu hạn giao và mức phạt tiền cố định mỗi ngày trễ (VNĐ / ngày)', async () => {
+it('lưu số ngày ân hạn và mức phạt cố định bằng đồng mỗi ngày trễ', async () => {
   const costPenalty = {
     ...makeCompanyResponse().company.costPenalty,
     deliveryGraceDays: 14,
-    lateDeliveryPenaltyValue: 150_000,
+    lateDeliveryPenaltyValue: 50_000,
   };
   vi.mocked(settingsApi.updateCompany).mockResolvedValue({
     ...axiosMeta,
@@ -277,13 +267,14 @@ it('lưu hạn giao và mức phạt tiền cố định mỗi ngày trễ (VNĐ
   const deadline = await screen.findByLabelText('Số ngày ân hạn giao hàng');
   fireEvent.change(deadline, { target: { value: '14' } });
   fireEvent.change(screen.getByLabelText('Mức phạt mỗi ngày trễ'), {
-    target: { value: '150000' },
+    target: { value: '50,000' },
   });
   fireEvent.click(screen.getByText('Lưu thay đổi'));
 
   await waitFor(() => expect(settingsApi.updateCompany).toHaveBeenCalledWith(
-    expect.objectContaining({ costPenalty }),
+    expect.objectContaining({ expectedVersion: 1, costPenalty }),
   ));
+  expect(await screen.findByText('company:v2')).toBeInTheDocument();
 }, 15_000);
 
 it('hiển thị cảnh báo xung đột phiên bản 409 Conflict khi có người cập nhật trước', async () => {
@@ -322,15 +313,31 @@ it('hiển thị chế độ chỉ xem cho Điều phối viên và không hiệ
     role: 'DISPATCHER',
     companyScope: false,
     branches: [{ id: 'branch-hcm', code: 'HCM', name: 'Chi nhánh TP.HCM' }],
-    grants: [],
+    grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-hcm', permissions: ['settings.read'] }],
     permissions: ['settings.read'],
   };
+  const response = makeCompanyResponse();
+  vi.mocked(settingsApi.getBranch).mockResolvedValue({
+    ...axiosMeta,
+    data: {
+      ...response,
+      branch: {
+        branchId: 'branch-hcm', branchCode: 'HCM', branchName: 'Chi nhánh TP.HCM',
+        version: 0, updatedAt: null, overrides: response.effective.overrides,
+        stacking: {}, optimization: {}, costPenalty: {},
+      },
+      effective: { ...response.effective, scopeType: 'BRANCH', branchId: 'branch-hcm', branchCode: 'HCM', branchName: 'Chi nhánh TP.HCM' },
+    },
+  });
 
   render(<App><SettingsPage /></App>);
   await waitFor(() => expect(screen.getByText('Bạn đang ở chế độ chỉ xem')).toBeInTheDocument());
 
+  expect(settingsApi.getCompany).not.toHaveBeenCalled();
+  expect(settingsApi.getBranch).toHaveBeenCalledWith('branch-hcm');
+  expect(screen.queryByLabelText('Chọn phạm vi cấu hình')).not.toBeInTheDocument();
   expect(screen.queryByText('Lưu thay đổi')).not.toBeInTheDocument();
-  expect(screen.getByLabelText('Bật xếp chồng hàng hóa')).toBeDisabled();
+  expect(await screen.findByLabelText('Bật xếp chồng hàng hóa')).toBeDisabled();
   expect(screen.getByText('Cập nhật mặc định công ty')).toBeInTheDocument();
   expect(screen.getByText(/Cho phép kiện khác khách hàng/)).toBeInTheDocument();
 }, 15_000);
@@ -339,72 +346,3 @@ it('kiểm tra quyền điều hướng tab settings cho tài khoản có settin
   expect(canOpenTab(mockUser, 'settings', (p) => p === 'settings.read')).toBe(true);
   expect(canOpenTab(mockUser, 'settings', () => false)).toBe(false);
 });
-
-it('ẩn ô ngân sách khởi đầu thủ công và tự suy diễn ~63% theo trần thời gian tối đa', async () => {
-  const saved = makeCompanyResponse({
-    version: 2,
-    optimization: {
-      ...makeCompanyResponse().company.optimization,
-      defaultSearchBudgetSeconds: 113,
-      maxTimeSeconds: 180,
-    },
-  });
-  vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
-
-  render(<App><SettingsPage /></App>);
-  await waitFor(() => expect(screen.getByLabelText('Trần thời gian tối ưu tối đa')).toBeInTheDocument());
-  expect(screen.queryByLabelText('Ngân sách tìm kiếm mặc định')).not.toBeInTheDocument();
-
-  fireEvent.change(screen.getByLabelText('Trần thời gian tối ưu tối đa'), {
-    target: { value: '180' },
-  });
-  expect(screen.getByText(/Tự động phân bổ tối đa 113 giây \(~63%\)/)).toBeInTheDocument();
-
-  await waitFor(() => expect(screen.getByText('Lưu thay đổi').closest('button')).not.toBeDisabled());
-  fireEvent.click(screen.getByText('Lưu thay đổi'));
-
-  await waitFor(() =>
-    expect(settingsApi.updateCompany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        expectedVersion: 1,
-        optimization: expect.objectContaining({
-          defaultSearchBudgetSeconds: 113,
-          maxTimeSeconds: 180,
-        }),
-      }),
-    ),
-  );
-}, 15_000);
-
-it('cho phép Admin lưu trần thời gian tối đa lên tới 3600 giây với ngân sách tìm kiếm suy diễn 2268 giây', async () => {
-  const saved = makeCompanyResponse({
-    version: 2,
-    optimization: {
-      ...makeCompanyResponse().company.optimization,
-      defaultSearchBudgetSeconds: 2268,
-      maxTimeSeconds: 3600,
-    },
-  });
-  vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
-
-  render(<App><SettingsPage /></App>);
-  await waitFor(() => expect(screen.getByLabelText('Trần thời gian tối ưu tối đa')).toBeInTheDocument());
-
-  fireEvent.change(screen.getByLabelText('Trần thời gian tối ưu tối đa'), {
-    target: { value: '3600' },
-  });
-  await waitFor(() => expect(screen.getByText('Lưu thay đổi').closest('button')).not.toBeDisabled());
-  fireEvent.click(screen.getByText('Lưu thay đổi'));
-
-  await waitFor(() =>
-    expect(settingsApi.updateCompany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        expectedVersion: 1,
-        optimization: expect.objectContaining({
-          defaultSearchBudgetSeconds: 2268,
-          maxTimeSeconds: 3600,
-        }),
-      }),
-    ),
-  );
-}, 15_000);

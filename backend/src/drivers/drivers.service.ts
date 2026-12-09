@@ -1,28 +1,26 @@
-import { Principal, branchFilter, assertPermission, tripFilter } from '../auth/access';
+import { Principal, branchFilter, assertPermission, tripFilter, hasPermission } from '../auth/access';
 import {
-  BadRequestException,
   Injectable,
   NotFoundException,
+  ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { DriverStatus, LocationType } from '@prisma/client';
+import { DriverStatus } from '@prisma/client';
+import { EventsGateway } from '../events/events.gateway';
 import { UpdateDriverDto } from './dto/update-driver.dto';
-
-const DRIVER_HOME_LOCATION_SELECT = {
-  id: true,
-  code: true,
-  name: true,
-  provinceCode: true,
-  provinceName: true,
-  warehouseRole: true,
-} as const;
+import { minimumLicenseDate } from '../fleet/availability';
+import { assertProfileVersion, assertStatusChangeAllowed, lockResourceProfile, nextProfileTimestamp } from '../vehicles/resource-profile';
+function listDriver<T extends { citizenId: string; licenseNumber: string; userId: string | null }>(row: T) {
+  const { citizenId: _citizen, licenseNumber: _license, userId: _user, ...summary } = row;
+  return { ...summary, eligibilityChecked: false };
+}
 
 @Injectable()
 export class DriversService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private events: EventsGateway) {}
 
   async findAll(user: Principal, branchId?: string, status?: DriverStatus) {
-    return this.prisma.driver.findMany({
+    const rows = await this.prisma.driver.findMany({
       where: {
         homeBranchId: branchFilter(user, 'drivers.read', branchId),
         ...(status ? { status } : {}),
@@ -31,10 +29,10 @@ export class DriversService {
         homeBranch: {
           select: { id: true, code: true, name: true },
         },
-        homeLocation: { select: DRIVER_HOME_LOCATION_SELECT },
       },
       orderBy: { fullName: 'asc' },
     });
+    return rows.map(listDriver);
   }
 
   async findOne(id: string, user: Principal) {
@@ -42,7 +40,6 @@ export class DriversService {
       where: { id, homeBranchId: branchFilter(user, 'drivers.read') },
       include: {
         homeBranch: true,
-        homeLocation: { select: DRIVER_HOME_LOCATION_SELECT },
         assignments: {
           where: { trip: tripFilter(user) },
           take: 5,
@@ -52,21 +49,21 @@ export class DriversService {
       },
     });
     if (!result) throw new NotFoundException('Tài nguyên không tồn tại hoặc ngoài phạm vi được cấp');
-    return result;
+    return hasPermission(user, 'drivers.manage', result.homeBranchId) ? result : listDriver(result);
   }
 
   async getAvailable(user: Principal, branchId?: string) {
-    return this.prisma.driver.findMany({
+    const rows = await this.prisma.driver.findMany({
       where: {
         status: DriverStatus.AVAILABLE,
-        licenseExpiry: { gt: new Date() }, // Bằng lái còn hạn
+        licenseExpiry: { gte: minimumLicenseDate(new Date()) },
         homeBranchId: branchFilter(user, 'drivers.read', branchId),
       },
       include: {
         homeBranch: true,
-        homeLocation: { select: DRIVER_HOME_LOCATION_SELECT },
       },
     });
+    return rows.map(listDriver);
   }
 
   async update(
@@ -74,69 +71,90 @@ export class DriversService {
     dto: UpdateDriverDto,
     user: Principal,
   ) {
-    const driver = await this.prisma.driver.findUnique({
-      where: { id },
-    });
-
-    if (!driver) {
-      throw new NotFoundException(`Không tìm thấy tài xế với ID ${id}`);
-    }
-
     assertPermission(user, 'drivers.manage');
-    let resolvedHomeProvince =
-      dto.homeProvinceCode !== undefined
-        ? dto.homeProvinceCode?.trim().toUpperCase() || null
-        : undefined;
-    if (dto.homeLocationId !== undefined && dto.homeLocationId !== null) {
-      const homeLoc = await this.prisma.location.findUnique({
-        where: { id: dto.homeLocationId },
-        select: { id: true, type: true, active: true, provinceCode: true },
+    const result = await this.prisma.$transaction(async tx => {
+      await lockResourceProfile(tx, 'driver', id);
+      const driver = await tx.driver.findUnique({
+        where: { id },
       });
-      if (!homeLoc || !homeLoc.active || homeLoc.type !== LocationType.CENTRAL_WAREHOUSE) {
-        throw new BadRequestException(
-          'Kho đỗ gốc của tài xế phải là kho trung tâm đang hoạt động',
-        );
+
+      if (!driver) {
+        throw new NotFoundException(`Không tìm thấy tài xế với ID ${id}`);
       }
-      if (resolvedHomeProvince === undefined && homeLoc.provinceCode) {
-        resolvedHomeProvince = homeLoc.provinceCode.trim().toUpperCase();
+
+      assertPermission(user, 'drivers.manage', driver.homeBranchId);
+      assertProfileVersion(driver.updatedAt, dto.expectedUpdatedAt);
+      if (dto.homeBranchId !== undefined) {
+        if (dto.homeBranchId !== driver.homeBranchId) await assertStatusChangeAllowed(tx, 'driver', id);
+        assertPermission(user, 'drivers.manage', dto.homeBranchId);
+        if (!await tx.branch.findFirst({ where: { id: dto.homeBranchId, active: true } })) throw new NotFoundException('Chi nhánh không tồn tại hoặc đã ngừng hoạt động');
       }
-    }
-    return this.prisma.driver.update({
-      where: { id },
-      data: {
-        ...(dto.fullName ? { fullName: dto.fullName.trim() } : {}),
-        ...(dto.phone ? { phone: dto.phone.trim() } : {}),
-        ...(dto.citizenId ? { citizenId: dto.citizenId.trim() } : {}),
-        ...(dto.licenseNumber ? { licenseNumber: dto.licenseNumber.trim() } : {}),
-        ...(dto.licenseClass ? { licenseClass: dto.licenseClass.trim() } : {}),
-        ...(dto.licenseExpiry ? { licenseExpiry: new Date(dto.licenseExpiry) } : {}),
-        ...(dto.homeBranchId ? { homeBranchId: dto.homeBranchId } : {}),
-        ...(dto.homeLocationId !== undefined ? { homeLocationId: dto.homeLocationId } : {}),
-        ...(resolvedHomeProvince !== undefined ? { homeProvinceCode: resolvedHomeProvince } : {}),
-        ...(dto.strictHomeLocation !== undefined
-          ? { strictHomeLocation: dto.strictHomeLocation }
-          : {}),
-        ...(dto.allowsOvernight !== undefined
-          ? { allowsOvernight: dto.allowsOvernight }
-          : {}),
-        ...(dto.fixedSalaryMonthly !== undefined
-          ? { fixedSalaryMonthly: dto.fixedSalaryMonthly }
-          : {}),
-        ...(dto.tripBasePay !== undefined
-          ? { tripBasePay: dto.tripBasePay }
-          : {}),
-        ...(dto.perKmPay !== undefined
-          ? { perKmPay: dto.perKmPay }
-          : {}),
-        ...(dto.status ? { status: dto.status } : {}),
-      },
-      include: {
-        homeBranch: {
-          select: { id: true, code: true, name: true },
+      if (dto.status !== undefined && dto.status !== driver.status) await assertStatusChangeAllowed(tx, 'driver', id);
+      if (driver.userId && dto.homeBranchId && dto.homeBranchId !== driver.homeBranchId) {
+        await tx.$queryRaw`SELECT id FROM users WHERE id = ${driver.userId} FOR UPDATE`;
+        const account = await tx.user.findUniqueOrThrow({ where: { id: driver.userId } });
+        const scopes = await tx.userRoleScope.findMany({ where: { userId: driver.userId, scopeType: 'BRANCH', branchId: driver.homeBranchId, active: true, role: { code: 'DRIVER' } } });
+        // Transfer only a currently granted scope. A previously revoked grant stays revoked.
+        for (const scope of scopes) {
+          await tx.userRoleScope.update({ where: { id: scope.id }, data: { active: false } });
+          await tx.userRoleScope.upsert({ where: { userId_roleId_scopeType_branchId: { userId: driver.userId, roleId: scope.roleId, scopeType: 'BRANCH', branchId: dto.homeBranchId } },
+            create: { userId: driver.userId, roleId: scope.roleId, scopeType: 'BRANCH', branchId: dto.homeBranchId }, update: { active: true } });
+        }
+        await tx.user.update({ where: { id: driver.userId }, data: { updatedAt: nextProfileTimestamp(account.updatedAt) } });
+        await tx.authSession.updateMany({ where: { userId: driver.userId, revokedAt: null }, data: { revokedAt: new Date() } });
+        await tx.auditLog.create({ data: { entityType: 'User', entityId: driver.userId, action: 'DRIVER_SCOPE_TRANSFERRED', performedBy: user.id, actorUserId: user.id, changeSummary: { fromBranchId: driver.homeBranchId, toBranchId: dto.homeBranchId, transferredScopes: scopes.length } } });
+      }
+      if (driver.employeeId && [dto.fullName, dto.phone, dto.citizenId, dto.homeBranchId].some(value => value !== undefined)) {
+        await tx.$queryRaw`SELECT id FROM employees WHERE id = ${driver.employeeId} FOR UPDATE`;
+        const employee = await tx.employee.findUniqueOrThrow({ where: { id: driver.employeeId } });
+        if ((dto.fullName !== undefined && employee.fullName !== driver.fullName) ||
+            (dto.phone !== undefined && employee.phone !== driver.phone) ||
+            (dto.citizenId !== undefined && employee.citizenId !== driver.citizenId) ||
+            (dto.homeBranchId !== undefined && employee.branchId !== driver.homeBranchId)) {
+          throw new ConflictException({ code: 'EMPLOYEE_PROFILE_CONFLICT', message: 'Hồ sơ nhân viên và tài xế chưa đồng nhất. Cần đối chiếu Employee trước khi sửa.' });
+        }
+        await tx.employee.update({ where: { id: driver.employeeId }, data: {
+          ...(dto.fullName ? { fullName: dto.fullName.trim() } : {}),
+          ...(dto.phone ? { phone: dto.phone.trim() } : {}),
+          ...(dto.citizenId ? { citizenId: dto.citizenId.trim() } : {}),
+          ...(dto.homeBranchId ? { branchId: dto.homeBranchId } : {}),
+          version: { increment: 1 },
+        } });
+      }
+      const updated = await tx.driver.update({
+        where: { id },
+        data: {
+          updatedAt: nextProfileTimestamp(driver.updatedAt),
+          ...(dto.fullName ? { fullName: dto.fullName.trim() } : {}),
+          ...(dto.phone ? { phone: dto.phone.trim() } : {}),
+          ...(dto.citizenId ? { citizenId: dto.citizenId.trim() } : {}),
+          ...(dto.licenseNumber ? { licenseNumber: dto.licenseNumber.trim() } : {}),
+          ...(dto.licenseClass ? { licenseClass: dto.licenseClass.trim() } : {}),
+          ...(dto.licenseExpiry ? { licenseExpiry: new Date(dto.licenseExpiry) } : {}),
+          ...(dto.homeBranchId ? { homeBranchId: dto.homeBranchId } : {}),
+          ...(dto.fixedSalaryMonthly !== undefined
+            ? { fixedSalaryMonthly: dto.fixedSalaryMonthly }
+            : {}),
+          ...(dto.tripBasePay !== undefined
+            ? { tripBasePay: dto.tripBasePay }
+            : {}),
+          ...(dto.perKmPay !== undefined
+            ? { perKmPay: dto.perKmPay }
+            : {}),
+          ...(dto.status ? { status: dto.status } : {}),
         },
-        homeLocation: { select: DRIVER_HOME_LOCATION_SELECT },
-      },
+        include: {
+          homeBranch: {
+            select: { id: true, code: true, name: true },
+          },
+        },
+      });
+      await tx.auditLog.create({ data: { entityType: 'Driver', entityId: id, action: 'UPDATE', performedBy: user.id, actorUserId: user.id,
+        changeSummary: { auditBranchIds: [...new Set([driver.homeBranchId, updated.homeBranchId])], fields: Object.keys(dto).filter(key => key !== 'expectedUpdatedAt'), fromVersion: driver.updatedAt.toISOString(), toVersion: updated.updatedAt.toISOString() } } });
+      return { updated, disconnectUserId: dto.homeBranchId && dto.homeBranchId !== driver.homeBranchId ? driver.userId : null };
     });
+    if (result.disconnectUserId) this.events.disconnectUser(result.disconnectUserId);
+    return result.updated;
   }
 }
 

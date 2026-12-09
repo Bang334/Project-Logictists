@@ -1,5 +1,26 @@
 # Hợp đồng Package / khung giờ sau merge
 
+> **Chốt 03/11/2026 — hủy trước phân công:** ADMIN/DISPATCHER có `orders.write` trong scope được hủy DRAFT/CONFIRMED chưa có phân công/lịch sử vận chuyển, bắt buộc lý do. `POST /orders/:id/cancel` nhận `{version, reason}` và `Idempotency-Key`; thành công đổi Order và mọi Package của dòng hàng sang CANCELLED, tăng version, giữ ID/quan hệ và ghi OrderEvent. Lệnh mới cho đơn đã hủy trả 409; cùng key/payload trả kết quả cũ sau kiểm tra quyền/scope hiện hành. Không phục hồi đơn đã hủy. Chi tiết API, khóa, kiểm thử và giới hạn: [Hủy đơn vận tải](WEB_ADMIN.md#huy-don-van-tai).
+
+`cancellation` trong response đơn là `{reason, actorUserId, actorName, occurredAt}` hoặc null nếu chưa có sự kiện; không suy diễn metadata cho đơn cũ. Chi tiết và response lệnh mới có `cancellationAllowed` theo quyền và quan hệ hiện tại. Đây là gợi ý UI; lệnh hủy luôn kiểm tra lại sau khóa. Cached response idempotent có thể chứa trạng thái cũ; GET chi tiết để xem hiện trạng.
+
+Consumer điều phối giữ nguyên `newDispatchOrderWhere` (chỉ CONFIRMED). Create thủ công và apply tự động khóa Order bằng `FOR UPDATE`, rồi đọc lại status/version/quan hệ trong transaction. Hủy dùng chính khóa row này, không lấy thêm khóa xe/tài xế sau đó. Job đang tính không cấm hủy, không bị hủy dây chuyền; proposal cũ bị chặn khi apply kiểm tra lại status/version. Không thay optimizer hoặc validator.
+
+API bán lẻ `POST /sales-orders/:id/cancel` từ chối B2B_TRANSPORT (404), kể cả ADMIN, để không đi vòng qua version/khóa/kiểm tra lịch sử của lệnh vận tải.
+
+> **Nghiệm thu 18/10/2026:** form sửa giữ nguyên mili giây của khung giờ; đơn/kiện có tác vụ hoặc lịch sử (kể cả StopTask chỉ liên kết Package) bị chặn sửa và loại khỏi danh sách chờ điều phối mới. Không đổi response hay thêm policy hủy. Ma trận kiểm thử, hai lỗi tái hiện và giới hạn tích hợp: [Nghiệm thu đơn–kiện](WEB_ADMIN.md#don-kien).
+
+> **Cập nhật 16/10/2026:** Theo yêu cầu người dùng, mã nguồn app mobile và API thực thi riêng của Người 3 đã được gỡ, gồm phần chưa commit. Nội dung mobile bên dưới là tài liệu lịch sử/yêu cầu, không mô tả chức năng hiện có. Schema và migration được giữ để bảo toàn lịch sử dữ liệu.
+
+## Bổ sung thực thi delivery ngày 12/10/2026
+
+- QR xác định một Package tại task UNLOAD của assignment/stop tài xế đang thực thi. Quét không ghi dỡ hoặc giao; không dùng mã Order để đánh dấu cả lô.
+- Tách PACKAGE_UNLOADED (tài xế giữ tại điểm), PACKAGE_RELOADED (xếp lại vị trí cố định trên cùng xe) và PACKAGE_DELIVERED (bàn giao người nhận có tên + ảnh POD đã xác minh). Không thêm PickupResult cho reload; không đổi LoadPlan.
+- Custody = PickupResult gắn snapshot/xe + DriverDeliveryState/ExecutionEvent. Package.status LOADED không chứng minh còn trên xe: phải loại UNLOADED/DELIVERED, giữ ON_VEHICLE/FAILED khi tính tải/vật cản. Consumer pickup đã áp dụng.
+- DeliveryResult DELIVERED/FAILED/NOT_COLLECTED riêng từng kiện. NOT_COLLECTED không phải giao thất bại. ActualQuantity UNLOAD=1 chỉ khi bàn giao, =0 khi kết thúc chưa giao/chưa pickup. Không tự đổi Order/Allocation/Assignment.status hoặc hoàn tất Trip.
+- Consumer UNLOAD gọi adapter `/validate-execution-path` của SpatialValidator dùng chung, tập kiện thực tế/vị trí cố định, context hash/version; chặn khi plan/custody đổi hoặc không có đường. Giới hạn cửa sau/hướng cố định/64 kiện; không chạy optimizer/replan.
+- Contract endpoint, POD private, migrations, policy đã chốt và giới hạn nghiệm thu: [MOBILE_DRIVER_DELIVERY_POD.md](../MOBILE_DRIVER_DELIVERY_POD.md). Người 1 review validator; Người 2 review schema/storage/auth/outbox. POD không dùng URL có hạn làm định danh bền vững.
+
 ## Nguồn dữ liệu
 
 Order là đơn B2B; OrderItem là dòng hàng; mỗi Package là một kiện vật lý có UUID ổn định. `items[].packages[]` là nguồn tải duy nhất cho đơn B2B có `packageDataStatus=COMPLETE`. `OrderItem.quantity` và tổng đơn là dữ liệu tổng hợp do server tính, không nhân thêm vào danh sách Package. Package bán lẻ dùng PackageItem là mô hình riêng, không tự chuyển thành kiện B2B.

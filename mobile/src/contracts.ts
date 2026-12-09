@@ -44,41 +44,8 @@ export const listSchema = z.object({
   page: z.number().int().positive(),
   limit: z.number().int().positive(),
 });
-const loadPlacementSchema = z.object({
-  packageId: z.string(),
-  xMm: z.number().int(),
-  yMm: z.number().int(),
-  zMm: z.number().int(),
-  orientation: z.string(),
-  effectiveLengthMm: z.number().int().positive(),
-  effectiveWidthMm: z.number().int().positive(),
-  effectiveHeightMm: z.number().int().positive(),
-});
-const loadPlanCargoBaySchema = z.object({
-  lengthMm: z.number().int().positive(),
-  widthMm: z.number().int().positive(),
-  heightMm: z.number().int().positive(),
-  doorPosition: z.string(),
-});
-export const loadPlanSchema = z.object({
-  id: z.string(),
-  revision: z.number().int().positive(),
-  validatorVersion: z.string(),
-  cargoBay: loadPlanCargoBaySchema.nullable(),
-  steps: z.array(
-    z.object({
-      stepNumber: z.number().int().nonnegative(),
-      operationType: z.string(),
-      taskIds: z.array(z.string()),
-      placements: z.array(loadPlacementSchema),
-    }),
-  ),
-});
 export const detailSchema = assignment.extend({
   trip: trip.extend({
-    activeStopId: z.string().nullable().optional(),
-    routeGeometry: z.string().nullable().optional(),
-    loadPlan: loadPlanSchema.nullable().optional(),
     stops: z.array(
       z.object({
         id: z.string(),
@@ -148,11 +115,6 @@ export const responseSchema = z.object({
   tripId: z.string(),
   tripVersion: z.number(),
   respondedAt: z.string().datetime(),
-});
-
-export const startStopResponseSchema = z.object({
-  stopId: z.string(),
-  tripVersion: z.number().int(),
 });
 
 export const taskConfirmResponseSchema = z.object({

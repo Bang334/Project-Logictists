@@ -2,7 +2,7 @@ import React from 'react';
 import { App as AntdApp } from 'antd';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import DashboardPage from '../pages/DashboardPage';
+import DashboardPage from '../pages/NetworkDashboardPage';
 import {
   branchesApi,
   driversApi,

@@ -191,7 +191,7 @@ export class DriverContinuationService {
       throw new NotFoundException('Không tìm thấy phân công');
     }
 
-    const previous = await tx.executionEvent.findUnique({
+    const previous = await tx.executionEvent.findFirst({
       where: { commandId },
       select: { payload: true },
     });

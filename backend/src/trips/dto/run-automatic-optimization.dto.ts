@@ -2,6 +2,7 @@ import {
   IsBoolean,
   IsEnum,
   IsISO8601,
+  IsIn,
   IsInt,
   IsOptional,
   IsUUID,
@@ -15,6 +16,9 @@ export enum AutomaticDispatchScheduleMode {
 }
 
 export class RunAutomaticOptimizationDto {
+  @IsOptional()
+  @IsIn(['HUB_TO_HUB'])
+  transportMode?: 'HUB_TO_HUB';
   @IsUUID()
   idempotencyKey!: string;
 

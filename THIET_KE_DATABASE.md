@@ -1,4 +1,12 @@
+> **Cập nhật 30/11/2026 — database liên kho:** Schema và migration bổ sung 4 bảng `regions`, `warehouse_service_routes`, `warehouse_receipts`, `warehouse_receipt_items`; thêm liên kết kho, vị trí kiện, bản khai/số đo, metadata duyệt và quan hệ kiện đỡ. Giữ mọi bảng/cột hiện có; chỉ backfill quan hệ đơn–kiện từ FK đã biết. Đã áp dụng migration liên kho lên Supabase theo yêu cầu người dùng, giữ mọi bảng cũ và kiểm tra dữ liệu sau commit. [Nguồn cấu trúc, ràng buộc và kế hoạch chuyển đổi](docs/HUB_DATABASE_FOUNDATION.md). Các số lượng bảng/nhận định hiện trạng trong những bản thiết kế cũ bên dưới là lịch sử, không mô tả schema hiện hành.
+
 # THIẾT KẾ DATABASE TMS — DANH MỤC BẢNG VÀ QUAN HỆ
+
+> **Cập nhật 03/11/2026 — quản trị tài khoản/chi nhánh:** tái sử dụng UserRoleScope, AuthSession, AuditLog, ProcessedCommand và updatedAt; không thêm nguồn quyền mới. Thêm index mã chi nhánh chuẩn hóa và trigger bảo vệ vòng đời/cạnh tranh liên kết. Không cấp lại quyền cho tài khoản cũ, không xóa dữ liệu lịch sử. Ba migration mới đã thử riêng, chưa áp dụng database vận hành; xem [contract và kế hoạch vận hành](docs/WEB_ADMIN.md#account-branch-admin).
+
+> **Chốt 17/10/2026 — lịch tài nguyên:** bổ sung `driver_shifts` (khoảng UTC, có thể qua đêm, không lặp, version, actor, ACTIVE/CANCELLED), thay quyết định chưa tạo ca riêng ngày 11/10. Tái sử dụng EmployeeLeave và VehicleUnavailability, bổ sung version/actor và loại khoảng xe; không đoán actor/lịch cho dữ liệu cũ. Nguồn tên/định danh/chi nhánh của tài xế mới là Employee được chọn có kiểm tra version, không tạo tài khoản. Chuẩn hóa so trùng biển số bằng unique expression index; khoảng cùng loại không chồng, tiếp giáp được phép. Reservation và lịch dùng khóa chung và kiểm tra database. Chi tiết quyết định, migration chưa áp dụng database thật và giới hạn: [hợp đồng đội xe](docs/WEB_ADMIN.md#doi-xe).
+
+> **Bổ sung đã chốt 17/10/2026:** Customer có quan hệ nhiều–nhiều với Branch qua `customer_branches`, version chống ghi đè và `retailPhoneKey` duy nhất riêng cho checkout. Điện thoại liên hệ vận tải không còn duy nhất. Backfill phạm vi từ đơn B2B; khách chưa có phạm vi chỉ ADMIN thấy. Xem [migration và tương thích dữ liệu](docs/WEB_ADMIN.md#khach-hang). Đã thử trên bản sao PostgreSQL và áp dụng lên database thật sau xác nhận riêng; xem [biên bản](docs/WEB_ADMIN.md#database-khach-hang).
 
 Phiên bản 0.2 · Ngày 23/09/2026 · PostgreSQL · Chốt cấu trúc logic và quan hệ làm chuẩn chung; chưa đồng bộ schema/migration, chưa kiểm chứng database thực.
 
@@ -621,7 +629,7 @@ Journey, chuyển tải và nhóm HR mở rộng không tự mở theo bước 4
 | POL05 | Lương theo kỳ/chuyến/km/ca, phụ cấp, tăng ca, khấu trừ, chia đoạn và người duyệt | Tính/duyệt payroll; cấu trúc Employee độc lập vẫn dùng được |
 | POL06 | Giá cước, nguồn doanh thu, chia cước nhiều hóa đơn hay nguyên khoản, phân bổ chi phí, làm tròn, quy trình duyệt/thu chi và chứng từ | Tính tiền, issue invoice, thanh toán; không bịa lợi nhuận |
 | POL07 | Chu kỳ bảo dưỡng, theo ngày/km, điều kiện nghiệm thu/duyệt tiền | Tự nhắc bảo dưỡng và xác nhận nghĩa vụ phải trả |
-| POL08 | POD bắt buộc, lưu GPS/POD, xử lý offline, thiết bị, auth/session và dịch vụ lưu tệp | Mobile và quản lý phiên/tệp; không hứa tracking nền chưa kiểm chứng |
+| POL08 | POD bắt buộc, lưu GPS/POD, xử lý offline, thiết bị, auth/session và dịch vụ lưu tệp | Phần POD từng Package đã được người dùng chốt: tên người nhận + ảnh, tách dỡ/bàn giao, kết quả và custody còn lại theo [MOBILE_DRIVER_DELIVERY_POD.md](MOBILE_DRIVER_DELIVERY_POD.md). Các phần policy khác vẫn cần chốt; không hứa tracking nền chưa kiểm chứng. |
 
 Các bảng mở rộng ở mục 3.8 và 3.13 có cấu trúc tham khảo đầy đủ quan hệ nhưng vẫn cần quyết định bật nghiệp vụ. Một mục policy chưa trả lời không chặn phân tích/thiết kế hoặc phần triển khai độc lập đã được phép.
 

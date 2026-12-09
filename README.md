@@ -1,6 +1,30 @@
+> API web admin cho luồng liên kho: [hợp đồng, migration và kiểm chứng ngày 01/12/2026](docs/HUB_ADMIN_API_UPDATE.md).
+
 # Logistics TMS
 
+> **Đối chiếu cấu hình 01/12/2026:** đã chốt ba chi nhánh HAN/Bắc, DAD/Trung, SGN/Nam; hợp nhất vận hành NTR vào DAD và giữ lịch sử. Danh mục Supabase do người dùng cung cấp cho thấy thiếu `customer_branches` và `driver_shifts` so với backend. Chưa coi database thật đủ điều kiện chạy toàn luồng. Xem [cấu hình mạng và bước đối soát tiếp theo](docs/HUB_NETWORK_SETUP.md).
+
+## Backend liên kho
+
+Đã bổ sung API đơn liên kho, kiểm đếm/xuất nhận kiện, thực thi điểm kho và phân quyền Điều phối viên lập kế hoạch — Trưởng chi nhánh duyệt. Điều phối viên được xếp đơn READY toàn mạng. Người dùng xác nhận migration quyền mới đã áp dụng và kiểm tra thành công trên Supabase ngày 01/12/2026; kiểm thử tích hợp PostgreSQL backend vẫn chưa chạy; web admin đã bổ sung màn hình và contract liên kho; mobile chưa khôi phục theo quyết định hiện tại. Xem [phạm vi web và phần còn chặn](docs/HUB_WEB_ADMIN.md). Xem [API, quy trình, kiểm chứng và giới hạn](docs/HUB_BACKEND.md).
+
+## Database liên kho — 30/11/2026
+
+Đã bổ sung schema/migration cho vận chuyển liên kho, tiếp nhận kiện và quan hệ xếp chồng 3D; giữ mọi bảng hiện có. Đã áp dụng lên Supabase theo yêu cầu người dùng, kiểm chứng rollback và dữ liệu sau commit. Đây là nền tảng database, chưa phải API/UI kho hoàn chỉnh. Xem [phạm vi, kiểm chứng và biên bản triển khai](docs/HUB_DATABASE_FOUNDATION.md).
+
+## Gỡ phần mobile — 16/10/2026
+
+Đã gỡ mã nguồn app `mobile/`, module backend `driver-mobile` (các endpoint `/driver/*`), adapter optimizer `/validate-execution-path` và test/seed/script riêng. Không còn lệnh `driver:*`, `test:driver*` hoặc `start:driver-demo`. Các tài liệu `MOBILE_DRIVER_*.md` chỉ giữ làm lịch sử thiết kế.
+
+Trên workspace cục bộ, dependency/build cũ trong `mobile/node_modules` và `mobile/dist` có thể còn vì công cụ chặn xóa thư mục đệ quy; chúng không thuộc mã nguồn Git và không còn cấu hình app để chạy/build.
+
+Giữ API quản lý tài xế `/drivers`, auth/quyền, điều phối/optimization, web, storage/outbox dùng chung và schema/migration. Outbox vẫn xử lý sự kiện tài xế đã lưu trước khi gỡ để tránh bỏ mất sự kiện đang chờ; không còn API tạo mới các sự kiện này. Không thay đổi database hoặc tệp POD đã lưu.
+
 Hệ thống TMS gồm NestJS/PostgreSQL/Redis, React/Ant Design và Optimization Engine FastAPI + OR-Tools.
+
+## Tài liệu Web Admin
+
+[Xem tài liệu Web Admin TMS](docs/WEB_ADMIN.md): khách hàng, đội xe/lịch, đơn–kiện, giám sát chuyến, Dashboard và các biên bản database liên quan.
 
 ## Chuyển về TMS thuần vận tải
 
@@ -24,17 +48,56 @@ Mô hình giả định cửa sau cao bằng lòng thùng, thiết bị nâng ch
 
 Kịch bản **Xếp chồng cùng khách và khác khách** cho thấy kiện của khách thứ hai nằm trên kiện của khách thứ nhất khi chọn **Cho phép kiện khác khách hàng**. Chọn **Chỉ kiện cùng khách hàng** để xem hai kiện nằm riêng trên sàn trong cùng tuyến.
 
-## Chạy cục bộ
+## Chạy bản chính — một nhóm Docker
 
-Yêu cầu: Node.js 20+, Python 3.11+, PostgreSQL và Redis. `compose.yaml` hiện chỉ khởi tạo Redis; PostgreSQL phải được cung cấp qua `DATABASE_URL`.
+Trang đăng nhập tại **http://localhost:5173** có bốn ô vai trò. Với cấu hình
+`TMS_DEMO_LOGIN_ENABLED=true` trong `backend/.env`, nhấn ô tài khoản là đăng nhập
+ngay bằng phiên thật, không cần nhập mật khẩu: `admin`, `hcm_lead`,
+`hcm_transport`, `hcm_warehouse` (kho WH-SGN-01). Thao tác dùng dữ liệu của
+database trong `.env`. Đổi cờ thành `false` rồi chạy lại Docker để tắt đăng nhập
+một chạm; form tài khoản/mật khẩu vẫn dùng được. Không còn mở trang riêng tại 5182;
+script `backend/tests/start-web-role-demo.cjs` chuyển sang launcher Docker chính.
 
-1. Sao chép `backend/.env.example` thành `backend/.env` và điền cấu hình database test/cục bộ, JWT, Redis và Valhalla.
-2. Sao chép `frontend/.env.example` thành `frontend/.env.local` và điền URL backend. Điền public Mapbox token nếu dùng tra địa chỉ.
-3. Backend: `cd backend`, `npm ci`, `npm run prisma:generate`. Kiểm tra trạng thái schema/migration bằng `npm run auth:preflight` trước khi chạy ứng dụng bằng `npm run start:dev`. Không chạy thẳng `prisma migrate deploy` khi chưa đối chiếu lịch sử `_prisma_migrations`.
-4. Optimizer trên Windows: từ root, tạo venv bằng `py -3.12 -m venv optimizer/.venv` và cài bằng `optimizer/.venv/Scripts/python.exe -m pip install -r optimizer/requirements.txt`. Chạy `powershell -NoProfile -ExecutionPolicy Bypass -File .\start_optimizer.ps1`. `start_tms.bat` cũng dùng Python trong venv này.
-5. Frontend: `cd frontend`, `npm ci`, `npm run dev`.
+**Chỉ dùng `compose.yaml` tại thư mục gốc.** `start_tms.bat` là nút chạy nhanh của cùng file này; `start_tms.ps1` là script nó gọi, không phải một bộ Docker khác.
 
-Redis phải sẵn sàng trước khi tạo optimization job: `docker compose up -d redis`. PostgreSQL là nguồn dữ liệu nghiệp vụ; Redis chỉ giữ queue/cache.
+1. Mở Docker Desktop và chờ Engine sẵn sàng.
+2. Cấu hình trong **`backend/.env`**: PostgreSQL hiện có qua `DATABASE_URL`/`DIRECT_URL`, JWT, Mapbox và CORS. Frontend dùng các biến public `VITE_API_URL`, `VITE_SOCKET_URL`, `VITE_MAPBOX_TOKEN` trong cùng file; token frontend chỉ được dùng loại `pk.`, không dùng secret `sk.`.
+3. Nhấp đúp **`start_tms.bat`**. Lần đầu cần tải image/dependency và build; các lần sau tái sử dụng cache. Script đợi healthcheck rồi mở **http://localhost:5173**.
+4. Trong Docker Desktop chỉ cần tìm nhóm **`project-logictists`**: `frontend`, `backend`, `optimizer`, `redis`. Sau khi đã build, có thể Start/Stop cả nhóm bằng nút của nhóm.
+
+| Dịch vụ chính | Địa chỉ |
+|---|---|
+| Web | http://localhost:5173 |
+| Backend | http://localhost:4000 |
+| Optimizer | http://localhost:8000/health |
+| Redis | localhost:6379; chỉ dùng cho ứng dụng |
+
+Chạy từ PowerShell tại thư mục gốc:
+
+```powershell
+.\start_tms.ps1
+# Không tự mở trình duyệt:
+.\start_tms.ps1 -NoBrowser
+# Dừng, giữ container và dữ liệu:
+.\start_tms.ps1 -Stop
+```
+
+Các lệnh Docker tương ứng đều dùng cùng cấu hình:
+
+```powershell
+docker compose --env-file backend/.env up -d --build --wait
+docker compose --env-file backend/.env ps
+docker compose --env-file backend/.env logs --tail 100 backend
+docker compose --env-file backend/.env stop
+```
+
+Launcher dùng `--env-file backend/.env` để Compose lấy đúng cấu hình cho cả backend lẫn frontend. Sau khi đổi địa chỉ API hoặc public Mapbox token, chạy lại launcher để build frontend. Nếu cổng đang do một bản Node/Python chạy thủ công chiếm, dừng bản đó trong terminal của nó; launcher không tự tắt các tiến trình khác.
+
+PostgreSQL bản chính vẫn là database trong `.env`; không tạo PostgreSQL khác để thay thế, không tự chạy migration, seed, reset hoặc dời ngày đơn. Đọc [hướng dẫn nâng cấp sau merge](MERGE_RECOVERY.md) và đối chiếu lịch sử migration trước khi nâng cấp schema. Các tài khoản `roles_test_*` thuộc database test riêng, không tự được tạo trên bản chính.
+
+Cấu hình Docker chỉ có bốn dịch vụ chính, không còn profile test cũ. Dữ liệu test được lưu trữ riêng; xem [ghi nhận gom Docker và khôi phục](docs/DOCKER_LOCAL.md).
+
+Nếu cần phát triển bằng source ngoài Docker, vẫn có thể chạy `npm run start:dev` trong backend, `npm run dev` trong frontend và `start_optimizer.ps1` cho Python. Chỉ chạy một bản trên mỗi cổng. Hook dời ngày demo chỉ áp dụng ở lệnh source `start:dev`, không chạy qua launcher Docker mới.
 
 ## Kiểm tra
 
@@ -62,8 +125,8 @@ chỉ là phạm vi tài nguyên được đưa vào một lượt tối ưu, kh
 Chuyển ngày lập kế hoạch giữ nguyên tuổi đơn, kể cả khi `orderedAt` trước mốc
 lập kế hoạch. Các cửa sổ giao legacy không được dùng để loại đơn bán hàng.
 
-`npm run start:dev` và `start_tms` tự dời ngày cho đơn seed demo quá hạn,
-chưa phân công và có đủ khung giờ. Hook giữ giờ và
+`npm run start:dev` tự dời ngày cho đơn seed demo quá hạn,
+chưa phân công, chưa có lịch hẹn giao và có đủ khung giờ. Hook giữ giờ và
 khoảng cách giữa các mốc lịch. PostgreSQL từ xa chỉ chạy hook khi
 `ALLOW_TEST_DATA_MUTATION=true`. Production bỏ qua hook.
 
@@ -74,8 +137,4 @@ tính từ ngày đặt gốc.
 
 ## Biến môi trường quan trọng
 
-Backend cần `DATABASE_URL`, `JWT_SECRET`, `REDIS_URL` và `VALHALLA_URL` để tính tuyến bằng Valhalla. Frontend cần `VITE_API_URL` và `VITE_SOCKET_URL`.
-
-Chạy `docker compose up -d valhalla` tại thư mục gốc. Lần đầu container tải dữ liệu OpenStreetMap Việt Nam của Geofabrik và dựng mạng đường trong volume Docker. Khi `http://127.0.0.1:8002/status` phản hồi, backend có thể dùng `VALHALLA_URL=http://127.0.0.1:8002`. Web hiển thị bản đồ nền OpenFreeMap qua MapLibre.
-
-Valhalla cung cấp hình tuyến, thời gian và quãng đường với hồ sơ `auto`, tương ứng hồ sơ driving cũ. TMS tiếp tục áp dụng dữ liệu cấm tải và chính sách chi phí cầu đường đã cấu hình. Tra địa chỉ là tích hợp riêng, hiện dùng `VITE_MAPBOX_TOKEN`. Môi trường còn dùng dịch vụ tính đường Mapbox có thể bỏ `VALHALLA_URL` và cấu hình `MAPBOX_ACCESS_TOKEN`.
+Backend cần `DATABASE_URL`, `JWT_SECRET`, `REDIS_URL`, `MAPBOX_ACCESS_TOKEN`; frontend cần `VITE_API_URL`, `VITE_SOCKET_URL`, `VITE_MAPBOX_TOKEN`. Backend dùng `backend/.env` làm file cấu hình chính; frontend có mẫu tại `frontend/.env.example`.

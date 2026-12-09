@@ -1,27 +1,61 @@
 import { User } from './index';
 
 export function canManageAccounts(user: User | null, permission = 'users.read'): boolean {
-  return !!user && user.username === 'demo_auth_admin' && user.grants.some(g =>
+  return !!user && user.grants.some(g =>
     g.role === 'ADMIN' && g.scopeType === 'COMPANY' && g.branchId === null && g.permissions.includes(permission));
 }
 export interface Account {
   id: string;
   username: string;
   fullName: string;
+  role: string;
   active: boolean;
   createdAt: string;
-  roleScopes: Array<{ scopeType: 'BRANCH' | 'COMPANY'; role: { code: string; name: string }; branch: { id: string; code: string; name: string } | null }>;
+  updatedAt: string;
+  roleScopes: Array<{ scopeType: 'BRANCH' | 'COMPANY' | 'LOCATION'; locationId?: string | null; location?: { id: string; code: string; name: string } | null; role: { code: string; name: string }; branch: { id: string; code: string; name: string } | null }>;
 }
 export interface AccountList { items: Account[]; total: number; page: number; pageSize: number }
+export interface AccountDetail extends Account { scopeHistory: Array<Account['roleScopes'][number] & { active: boolean; role: { code: string; name: string; active: boolean }; branch: { id: string; code: string; name: string; active: boolean } | null }> }
+export function parseAccountDetail(value: unknown): AccountDetail {
+  const account = parseAccount(value);
+  if (!record(value) || !Array.isArray(value.scopeHistory)) throw new Error('Chi tiết phạm vi không hợp lệ');
+  const scopeHistory = value.scopeHistory.map((scope): AccountDetail['scopeHistory'][number] => {
+    parseAccount({ ...account, roleScopes: [scope] });
+    if (!record(scope) || typeof scope.active !== 'boolean' || !record(scope.role) || typeof scope.role.active !== 'boolean' || typeof scope.role.code !== 'string' || typeof scope.role.name !== 'string'
+      || (scope.scopeType !== 'BRANCH' && scope.scopeType !== 'COMPANY' && scope.scopeType !== 'LOCATION')) throw new Error('Chi tiết phạm vi không hợp lệ');
+    let branch: AccountDetail['scopeHistory'][number]['branch'] = null;
+    if (scope.branch !== null) {
+      const source = scope.branch;
+      if (!record(source) || typeof source.active !== 'boolean' || typeof source.id !== 'string' || typeof source.code !== 'string' || typeof source.name !== 'string') throw new Error('Chi tiết chi nhánh không hợp lệ');
+      branch = { id: source.id, code: source.code, name: source.name, active: source.active };
+    }
+    const location = record(scope.location) && typeof scope.location.id === 'string' && typeof scope.location.code === 'string' && typeof scope.location.name === 'string'
+      ? { id: scope.location.id, code: scope.location.code, name: scope.location.name } : null;
+    return { scopeType: scope.scopeType, active: scope.active, role: { code: scope.role.code, name: scope.role.name, active: scope.role.active }, branch, locationId: typeof scope.locationId === 'string' ? scope.locationId : null, location };
+  });
+  return { ...account, scopeHistory };
+}
 export interface AccountQuery { page: number; pageSize: number; search?: string; status?: 'active' | 'locked'; branchId?: string }
-export interface CreateAccount { username: string; fullName: string; password: string; roleCode: 'DISPATCHER'; branchIds: string[] }
+export const branchRoleLabels = {
+  BRANCH_DISPATCH_LEAD: 'Trưởng chi nhánh',
+  TRANSPORT_DISPATCHER: 'Điều phối viên vận tải',
+  WAREHOUSE_OPERATOR: 'Nhân viên kho',
+};
+export function isBranchAccountRole(code: string): code is keyof typeof branchRoleLabels {
+  return Object.prototype.hasOwnProperty.call(branchRoleLabels, code);
+}
+export function roleLabel(code: string): string {
+  const labels: Record<string, string> = { ...branchRoleLabels, ADMIN: 'Quản trị viên', RESOURCE_MANAGER: 'Nhân viên quản lý tài nguyên', DRIVER: 'Tài xế', CUSTOMER: 'Khách hàng', ORDER_SCHEDULER: 'Xử lý đơn' };
+  return labels[code] ?? code;
+}
+export interface CreateAccount { username: string; fullName: string; password: string; roleCode: keyof typeof branchRoleLabels; branchIds: string[]; locationId?: string }
 
 function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object'; }
 export function parseAccount(value: unknown): Account {
   const isAccount = (value: unknown): value is Account => {
-    if (!record(value) || typeof value.id !== 'string' || typeof value.username !== 'string' || typeof value.fullName !== 'string'
-      || typeof value.active !== 'boolean' || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt))
-      || !Array.isArray(value.roleScopes) || !value.roleScopes.every(s => record(s) && ['BRANCH', 'COMPANY'].includes(String(s.scopeType))
+    if (!record(value) || typeof value.id !== 'string' || typeof value.username !== 'string' || typeof value.fullName !== 'string' || typeof value.role !== 'string'
+      || typeof value.active !== 'boolean' || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt)) || typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))
+      || !Array.isArray(value.roleScopes) || !value.roleScopes.every(s => record(s) && ['BRANCH', 'COMPANY', 'LOCATION'].includes(String(s.scopeType))
         && record(s.role) && typeof s.role.code === 'string' && typeof s.role.name === 'string'
         && (s.branch === null || (record(s.branch) && typeof s.branch.id === 'string' && typeof s.branch.code === 'string' && typeof s.branch.name === 'string')))) {
       return false;

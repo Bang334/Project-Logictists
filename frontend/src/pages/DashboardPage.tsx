@@ -1,738 +1,266 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Row,
-  Col,
-  Card,
-  Table,
-  Tag,
-  Typography,
-  Button,
-  Spin,
-  Alert,
-  Input,
-  Empty,
-} from 'antd';
-import {
-  CarOutlined,
-  TeamOutlined,
-  ShoppingOutlined,
-  SendOutlined,
-  RightOutlined,
-  ThunderboltOutlined,
-  CompassOutlined,
-  EditOutlined,
-  EnvironmentOutlined,
-  ApartmentOutlined,
-  ReloadOutlined,
-  SearchOutlined,
-  CloseOutlined,
-} from '@ant-design/icons';
-import {
-  apiErrorMessage,
-  branchesApi,
-  vehiclesApi,
-  driversApi,
-  locationsApi,
-  ordersApi,
-  tripsApi,
-} from '../api/client';
-import { Branch, Vehicle, Driver, Location, Trip } from '../types';
+import NetworkDashboardPage from './NetworkDashboardPage';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Card, Col, Collapse, Empty, Input, Row, Select, Space, Statistic, Table, Tag, Tabs, Typography } from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
+import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
-import { canOpenTab } from '../utils/navigationAccess';
-import { formatDecimal } from '../utils/format';
-import MapboxMap, { MapMarker } from '../components/MapboxMap';
-import { EditBranchModal } from '../components/EditBranchModal';
-import {
-  TripStatusFilter,
-  buildNetworkMarkers,
-  buildNetworkPointItems,
-  computeDashboardKpis,
-  filterDashboardTrips,
-  filterNetworkPointItems,
-  formatTripWindow,
-  getTripStatusPresentation,
-  scopeDashboardEntities,
-} from '../utils/dashboardMap';
+import { apiErrorMessage } from '../api/client';
+import { dashboardApi, DashboardItem, incidentLabels, ItemMetric, issueLabels, Metric, metricLabels } from '../api/dashboard';
+import { monitoringApi, MonitoringRow } from '../api/monitoring';
+import { getRealtimeSocket } from '../api/realtime';
+import BranchPerformance from '../components/BranchPerformance';
+import { isCompanyAdmin } from '../utils/navigationAccess';
+import './Dashboard.css';
 
-const { Title, Text } = Typography;
+const time = (v: string | null) => v ? new Date(v).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }) : 'Chưa ghi nhận';
+const labels: Record<string, string> = { DRAFT: 'Nháp', PLANNED: 'Đã lập kế hoạch', DISPATCHED: 'Đã phát hành', IN_PROGRESS: 'Đang thực hiện', COMPLETED: 'Hoàn tất', CANCELLED: 'Đã hủy' };
+const localTime = (v: string) => Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v) + 7 * 3600000).toISOString().slice(0, 16) : '';
+const initialQuery = () => {
+  const q = new URLSearchParams(window.location.search);
+  const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+  if (!q.has('from')) q.set('from', new Date(today + 'T00:00:00+07:00').toISOString());
+  if (!q.has('to')) q.set('to', new Date(Date.parse(today + 'T00:00:00+07:00') + 86400000).toISOString());
+  return q;
+};
+const message = (e: unknown) => e instanceof Error && e.message.startsWith('Contract') ? e.message : apiErrorMessage(e);
 
-interface DashboardPageProps {
-  onNavigate: (tab: string) => void;
+// Each section fails independently. Keep only same-query data on a transient
+// error; discard previous data on scope/query changes and authorization errors.
+function useSnapshot<T>(key: string, refresh: number, load: () => Promise<T>, enabled = true) {
+  const [state, setState] = useState<{ key: string; data?: T; error?: string; busy: boolean }>({ key, busy: enabled });
+  const loader = useRef(load); loader.current = load;
+  useEffect(() => {
+    let disposed = false;
+    if (!enabled) { setState({ key, busy: false }); return; }
+    setState(old => ({ key, data: old.key === key ? old.data : undefined, error: old.key === key ? old.error : undefined, busy: true }));
+    void loader.current().then(data => { if (!disposed) setState({ key, data, busy: false }); }).catch(e => {
+      if (!disposed) setState(old => ({ key, data: axios.isAxiosError(e) && [401, 403].includes(e.response?.status || 0) ? undefined : old.key === key ? old.data : undefined, error: message(e), busy: false }));
+    });
+    return () => { disposed = true; };
+  }, [key, refresh, enabled]);
+  return state.key === key ? state : { key, busy: enabled };
 }
 
-const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
-  const { user, can, branchId } = useAuth();
-  const [isInitialLoading, setIsInitialLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
-  const hasLoadedOnceRef = useRef(false);
-
-  const [branches, setBranches] = useState<Branch[]>([]);
-  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
-  const [drivers, setDrivers] = useState<Driver[]>([]);
-  const [locations, setLocations] = useState<Location[]>([]);
-  const [pendingOrders, setPendingOrders] = useState(0);
-  const [trips, setTrips] = useState<Trip[]>([]);
-
-  const [pointSearchQuery, setPointSearchQuery] = useState('');
-  const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
-  const [tripStatusFilter, setTripStatusFilter] = useState<TripStatusFilter>('ALL');
-
-  // Modal sửa chi nhánh
-  const [selectedBranchForEdit, setSelectedBranchForEdit] = useState<Branch | null>(null);
-  const [isEditBranchModalOpen, setIsEditBranchModalOpen] = useState(false);
-
-  const canOpenFleet = canOpenTab(user, 'fleet', can);
-  const canOpenOrders = canOpenTab(user, 'orders', can);
-  const canOpenDispatchManual = canOpenTab(user, 'dispatch-manual', can);
-  const canOpenDispatchAuto = canOpenTab(user, 'dispatch-auto', can);
-  const canManageBranches = can('branches.manage');
-
-  const fetchData = useCallback(async () => {
-    try {
-      if (!hasLoadedOnceRef.current) {
-        setIsInitialLoading(true);
-      } else {
-        setIsRefreshing(true);
-      }
-      setLoadError(null);
-
-      const [bRes, vRes, dRes, lRes, oRes, tRes] = await Promise.all([
-        branchesApi.getAll(),
-        vehiclesApi.getAll(branchId),
-        driversApi.getAll(branchId),
-        locationsApi.getAll(),
-        ordersApi.list({ status: 'CONFIRMED', branchId, pageSize: 1 }),
-        tripsApi.getAll(),
-      ]);
-
-      setBranches(bRes.data);
-      setVehicles(vRes.data);
-      setDrivers(dRes.data);
-      setLocations(lRes.data);
-      setPendingOrders(oRes.total);
-      setTrips(tRes.data);
-      hasLoadedOnceRef.current = true;
-      setLastSyncedAt(
-        new Intl.DateTimeFormat('vi-VN', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        }).format(new Date()),
-      );
-    } catch (error) {
-      setLoadError(apiErrorMessage(error));
-    } finally {
-      setIsInitialLoading(false);
-      setIsRefreshing(false);
-    }
-  }, [branchId]);
-
+function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => void }) {
+  const { user, branchId, setBranchId, can, scopeVersion } = useAuth();
+  const [query, setQuery] = useState(initialQuery);
+  const [refresh, setRefresh] = useState(0), [securityEpoch, setSecurityEpoch] = useState(0);
+  const [connected, setConnected] = useState(false), [paused, setPaused] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const [openSections, setOpenSections] = useState<string[]>([]);
+  const failures = useRef(0);
+  const from = query.get('from') || '', to = query.get('to') || '';
+  const validRange = Number.isFinite(Date.parse(from)) && Number.isFinite(Date.parse(to)) && Date.parse(from) < Date.parse(to) && Date.parse(to) - Date.parse(from) <= 366 * 86400000;
+  const scope = `${user?.id}:${scopeVersion}:${branchId}:${securityEpoch}`;
+  const queryKey = query.toString();
+  const itemValue = query.get('metric') || 'candidateOrders';
+  const itemMetric: ItemMetric = ['candidateOrders', 'availableVehicles', 'availableDrivers', ...Object.keys(issueLabels)].includes(itemValue) ? itemValue as ItemMetric : 'candidateOrders';
+  const issueValue = query.get('issue') || 'reviewOrders';
+  const issue: keyof typeof issueLabels = Object.prototype.hasOwnProperty.call(issueLabels, issueValue) ? issueValue as keyof typeof issueLabels : 'reviewOrders';
+  const page = (name: string) => { const n = Number(query.get(name) || 1); return Number.isInteger(n) && n > 0 && n <= 100000 ? n : 1; };
+  const permission = (metric: ItemMetric) => metric.endsWith('Orders') ? 'orders.read' : metric.endsWith('Drivers') ? 'drivers.read' : 'vehicles.read';
+  const tripMode = query.get('tripMode') || 'current';
+  const tripStatus = query.get('status') || undefined;
+  const tripParams = {
+    branchId, page: page('tripPage'), pageSize: 10,
+    status: tripMode === 'completed' ? 'COMPLETED' : tripStatus,
+    ...(tripMode === 'current' ? {} : { from, to, timeBasis: tripMode === 'departed' ? 'actualStartTime' : tripMode === 'completed' ? 'actualEndTime' : 'plannedStartTime' }),
+  };
+  const summary = useSnapshot(`${scope}:${from}:${to}`, refresh, () => dashboardApi.summary({ from, to, branchId }), !blocked && validRange);
+  const details = useSnapshot(`${scope}:${itemMetric}:${page('itemPage')}`, refresh, () => dashboardApi.items({ metric: itemMetric, page: page('itemPage'), branchId }), !blocked && can(permission(itemMetric)));
+  const issues = useSnapshot(`${scope}:${issue}:${page('issuePage')}`, refresh, () => dashboardApi.items({ metric: issue, page: page('issuePage'), branchId }), !blocked && can(permission(issue)));
+  const trips = useSnapshot(`${scope}:${JSON.stringify(tripParams)}`, refresh, () => monitoringApi.list(tripParams), !blocked && can('trips.read') && (tripMode === 'current' || validRange));
+  const incidentFilter = query.get('incidentFilter') === 'overdue' ? 'overdue' : 'open';
+  const incidentPage = page('incidentPage');
+  const operations = useSnapshot(`${scope}:${from}:${to}:${incidentFilter}:${incidentPage}`, refresh,
+    () => dashboardApi.operations({ from, to, branchId, incidents: incidentFilter, page: incidentPage }), !blocked && validRange && can('trips.read'));
+  const admin = isCompanyAdmin(user);
+  const companyReport = admin && can('orders.read') && can('trips.read');
+  const leadReport = Boolean(can('orders.read') && can('trips.read') && can('trips.approve') &&
+    user?.grants.some(grant => grant.role === 'BRANCH_DISPATCH_LEAD' && grant.scopeType === 'BRANCH' &&
+      (!branchId || branchId === grant.branchId)));
+  const reportView = companyReport || leadReport;
+  const showBranchReport = reportView && !blocked && validRange;
+  const branchPerformance = useSnapshot(`${scope}:${from}:${to}`, refresh,
+    () => dashboardApi.branchPerformance({ from, to, branchId }), showBranchReport);
+  const navigate = (changes: Record<string, string | undefined>) => {
+    const next = new URLSearchParams(query);
+    for (const [key, value] of Object.entries(changes)) { if (value) next.set(key, value); else next.delete(key); }
+    window.history.pushState(null, '', window.location.pathname + '?' + next); setQuery(next);
+  };
+  const reload = () => { failures.current = 0; setPaused(false); setBlocked(false); setRefresh(n => n + 1); };
   useEffect(() => {
-    void fetchData();
-  }, [fetchData]);
-
-  const { scopedBranches, scopedTrips } = useMemo(
-    () =>
-      scopeDashboardEntities({
-        branches,
-        locations,
-        trips,
-        branchId,
-      }),
-    [branches, locations, trips, branchId],
-  );
-
-  const activeBranchLabel = useMemo(() => {
-    if (!branchId) {
-      return user?.companyScope ? 'Toàn công ty' : 'Các chi nhánh được cấp';
-    }
-    const found =
-      branches.find((b) => b.id === branchId) ||
-      user?.branches.find((b) => b.id === branchId);
-    return found ? `${found.name} (${found.code})` : 'Chi nhánh đang chọn';
-  }, [branchId, branches, user]);
-
-  const kpis = useMemo(
-    () => computeDashboardKpis(vehicles, drivers, pendingOrders, scopedTrips),
-    [vehicles, drivers, pendingOrders, scopedTrips],
-  );
-
-  const allPointItems = useMemo(
-    () => buildNetworkPointItems(scopedBranches),
-    [scopedBranches],
-  );
-
-  const filteredPointItems = useMemo(
-    () => filterNetworkPointItems(allPointItems, 'ALL', pointSearchQuery),
-    [allPointItems, pointSearchQuery],
-  );
-
-  const networkMarkers = useMemo(
-    () => buildNetworkMarkers(scopedBranches),
-    [scopedBranches],
-  );
-
-  const selectedPoint = useMemo(
-    () => filteredPointItems.find((item) => item.id === selectedPointId) || null,
-    [filteredPointItems, selectedPointId],
-  );
-
-  const filteredTrips = useMemo(
-    () => filterDashboardTrips(scopedTrips, tripStatusFilter),
-    [scopedTrips, tripStatusFilter],
-  );
-
-  const handleMarkerClick = useCallback((marker: MapMarker) => {
-    setSelectedPointId(marker.id);
-  }, []);
-
-  if (isInitialLoading) {
-    return (
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: 'center',
-          alignItems: 'center',
-          height: '60vh',
-          gap: 12,
-        }}
-      >
-        <Spin size="large" />
-        <span style={{ color: '#64748b' }}>Đang tải dữ liệu vận hành TMS...</span>
-      </div>
-    );
-  }
-
-  const tripColumns = [
-    {
-      title: 'Mã Chuyến',
-      dataIndex: 'tripNumber',
-      key: 'tripNumber',
-      render: (text: string) => <strong style={{ color: '#0f5593' }}>{text}</strong>,
-    },
-    {
-      title: 'Phương Tiện Phân Công',
-      key: 'vehicle',
-      render: (_: unknown, r: Trip) => (
-        <span>
-          <Tag color="blue">{r.vehicle?.plateNumber || '—'}</Tag>
-          <Text type="secondary" style={{ fontSize: '12px' }}>
-            {r.vehicle?.model || ''}
-          </Text>
-        </span>
-      ),
-    },
-    {
-      title: 'Tài Xế',
-      key: 'driver',
-      render: (_: unknown, r: Trip) => r.assignments?.[0]?.driver?.fullName || 'Chưa gán',
-    },
-    {
-      title: 'Khung Giờ Dự Kiến',
-      key: 'schedule',
-      render: (_: unknown, r: Trip) => {
-        const schedule = formatTripWindow(
-          r.plannedStartTime,
-          r.plannedEndTime,
-          r.totalDurationMinutes,
-        );
-        return (
-          <div>
-            <div style={{ fontWeight: 600, fontSize: '12px' }}>{schedule.timeRange}</div>
-            {schedule.durationLabel !== '—' && (
-              <Text type="secondary" style={{ fontSize: '11px' }}>
-                Thời lượng: {schedule.durationLabel}
-              </Text>
-            )}
-          </div>
-        );
-      },
-    },
-    {
-      title: 'Số Điểm Dừng',
-      key: 'stops',
-      render: (_: unknown, r: Trip) => `${r.stops?.length || 0} điểm dừng`,
-    },
-    {
-      title: 'Cự Ly (Valhalla)',
-      dataIndex: 'totalDistanceKm',
-      key: 'totalDistanceKm',
-      render: (km: number) => <strong>{formatDecimal(km, 1)} km</strong>,
-    },
-    {
-      title: 'Trạng Thái',
-      dataIndex: 'status',
-      key: 'status',
-      render: (status: Trip['status']) => {
-        const presentation = getTripStatusPresentation(status);
-        return <Tag color={presentation.color}>{presentation.label}</Tag>;
-      },
-    },
+    window.history.replaceState(null, '', window.location.pathname + '?' + queryKey);
+    const back = () => setQuery(initialQuery());
+    window.addEventListener('popstate', back);
+    return () => window.removeEventListener('popstate', back);
+  }, [queryKey]);
+  useEffect(() => {
+    if (blocked) return;
+    if (summary.busy || trips.busy || details.busy || issues.busy) return;
+    if (summary.error || trips.error || details.error || issues.error) failures.current++;
+    else { failures.current = 0; setPaused(false); }
+    if (failures.current >= 3) { setPaused(true); return; }
+    const timer = setTimeout(() => { if (!document.hidden) setRefresh(n => n + 1); }, Math.min(60000, 30000 * 2 ** failures.current));
+    const visible = () => { if (!document.hidden) setRefresh(n => n + 1); };
+    document.addEventListener('visibilitychange', visible);
+    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
+  }, [summary.busy, trips.busy, details.busy, issues.busy, summary.error, trips.error, details.error, issues.error, refresh, blocked]);
+  const canReadTrips = can('trips.read');
+  useEffect(() => {
+    const socket = getRealtimeSocket(); if (!socket) return;
+    let disposed = false; let timer: ReturnType<typeof setTimeout> | undefined;
+    const changed = () => { if (!timer) timer = setTimeout(() => { timer = undefined; setRefresh(n => n + 1); }, 300); };
+    const join = () => {
+      setConnected(false); changed();
+      if (branchId && canReadTrips) socket.timeout(5000).emit('join:branch', branchId, (err: Error | null, response: unknown) => {
+        if (!disposed) setConnected(!err && !!response && typeof response === 'object' && 'ok' in response && response.ok === true);
+      });
+    };
+    const offline = () => setConnected(false);
+    const revoke = () => { setSecurityEpoch(n => n + 1); setBlocked(true); setConnected(false); };
+    socket.on('connect', join); socket.on('disconnect', offline); socket.on('trip:updated', changed); socket.on('scope:revoked', revoke);
+    window.addEventListener('tms:forbidden', revoke);
+    if (socket.connected) join();
+    return () => { disposed = true; clearTimeout(timer); socket.off('connect', join); socket.off('disconnect', offline); socket.off('trip:updated', changed); socket.off('scope:revoked', revoke); window.removeEventListener('tms:forbidden', revoke); };
+  }, [branchId, scopeVersion, user?.id, canReadTrips]);
+  const choose = (metric: Metric) => {
+    const isTripMetric = metric.endsWith('Trips');
+    const target = isTripMetric ? 'trips' : 'resources';
+    if (reportView) setOpenSections(sections => sections.includes(target) ? sections : [...sections, target]);
+    if (isTripMetric) {
+      navigate({ tripMode: metric === 'departedTrips' ? 'departed' : metric === 'completedTrips' ? 'completed' : 'current',
+        status: ({ plannedTrips: 'PLANNED', dispatchedTrips: 'DISPATCHED', activeTrips: 'IN_PROGRESS' } as Record<string, string>)[metric], tripPage: undefined });
+    } else navigate({ metric, itemPage: undefined });
+    requestAnimationFrame(() => document.getElementById(isTripMetric ? 'dashboard-trips' : 'dashboard-resources')?.scrollIntoView({ block: 'start' }));
+  };
+  const openItem = (r: DashboardItem) => onNavigate(r.kind === 'order' ? 'orders?order=' + r.id : 'fleet?kind=' + (r.kind === 'vehicle' ? 'vehicles' : 'drivers') + '&resource=' + r.id);
+  const error = (text?: string, stale = false) => text && <Alert type="error" showIcon message={`${stale ? 'Dữ liệu cũ — ' : ''}${text}`} action={<Button onClick={reload}>Thử lại</Button>} />;
+  const itemColumns = [
+    { title: 'Đối tượng / chi nhánh', key: 'object', render: (_: unknown, r: DashboardItem) => <><Button type="link" onClick={() => openItem(r)}>{r.label}</Button><div>{r.branch}</div></> },
+    { title: 'Trạng thái nguồn', dataIndex: 'status' },
+    { title: 'Căn cứ', dataIndex: 'evidence' },
+    { title: 'Thời điểm căn cứ', dataIndex: 'evidenceAt', render: time },
   ];
-
-  const tripFilterButtons: Array<{ key: TripStatusFilter; label: string; count: number }> = [
-    { key: 'ALL', label: 'Tất cả', count: kpis.trips.total },
-    { key: 'ACTIVE', label: 'Đang chạy', count: kpis.trips.active },
-    { key: 'PLANNED', label: 'Đã lên lịch', count: kpis.trips.planned },
-    { key: 'COMPLETED', label: 'Hoàn thành', count: kpis.trips.completed },
-  ];
-
-  return (
-    <div className="tms-page">
-      {/* 1. Command Header */}
-      <div className="dashboard-page-header">
-        <div>
-          <div className="dashboard-header-badges">
-            <span className="dashboard-live-pill">
-              <span className="tms-status-dot" />
-              Trung tâm điều hành vận tải
-            </span>
-            <span className="dashboard-scope-pill">
-              <EnvironmentOutlined /> Phạm vi: {activeBranchLabel}
-            </span>
-            {lastSyncedAt && (
-              <span className="dashboard-sync-meta">Cập nhật lúc {lastSyncedAt}</span>
-            )}
-          </div>
-          <Title level={3} style={{ margin: 0 }}>
-            Tổng Quan Vận Hành & Mạng Lưới
-          </Title>
-          <Text type="secondary">
-            Giám sát năng lực đội xe, đơn hàng chờ điều phối, sức chứa điểm nhận và tiến độ chuyến đi theo thời gian thực
-          </Text>
-        </div>
-
-        <div className="dashboard-header-actions">
-          <Button
-            icon={<ReloadOutlined />}
-            loading={isRefreshing}
-            onClick={() => void fetchData()}
-          >
-            Làm mới
-          </Button>
-          {canOpenDispatchManual && (
-            <Button
-              className="dashboard-secondary-action"
-              icon={<CompassOutlined />}
-              onClick={() => onNavigate('dispatch-manual')}
-            >
-              Bàn Điều Phối Thủ Công
-            </Button>
-          )}
-          {canOpenDispatchAuto && (
-            <Button
-              className="dashboard-primary-action"
-              type="primary"
-              icon={<ThunderboltOutlined />}
-              onClick={() => onNavigate('dispatch-auto')}
-            >
-              Điều Phối Tự Động & Mô Phỏng
-            </Button>
-          )}
-        </div>
+  const summaryPanel = <>
+    <Alert type="info" message={connected ? 'Đã kết nối thông báo chuyến; API là nguồn dữ liệu. Hồ sơ/đơn được tải lại định kỳ.' : 'Snapshot từ server; tự tải lại mỗi 30–60 giây khi trang hiển thị.'} description="Chưa tích hợp nguồn mobile, GPS và tổng kết kết thúc chuyến hiện hành. Số liệu actual chỉ phản ánh mốc đã lưu; Trip hoàn tất không chứng minh mọi kiện đã giao." />
+    {!reportView && <Typography.Title level={3}>Tổng quan</Typography.Title>}
+    {error(summary.error, !!summary.data)}
+    <Typography.Paragraph>{summary.data ? `Cập nhật tổng hợp: ${time(summary.data.fetchedAt)}` : 'Chưa có snapshot tổng hợp'}</Typography.Paragraph>
+    <Row gutter={[12, 12]}>
+      {(Object.keys(metricLabels) as Metric[]).map(metric => <Col xs={24} sm={12} xl={6} key={metric}>
+        <Card size="small" loading={summary.busy && !summary.data}>
+          <Tag>{['departedTrips', 'completedTrips'].includes(metric) ? 'Trong kỳ lọc' : 'Hiện tại'}</Tag>
+          <Statistic title={metricLabels[metric]} value={summary.data?.metrics[metric] ?? '—'} />
+          <Typography.Paragraph type="secondary">{metric === 'candidateOrders' ? 'Cần kiểm tra kiện, khung giờ và khả năng điều phối.' : metric.includes('available') ? 'Trạng thái quản lý, chưa chứng nhận đủ điều kiện nhận chuyến.' : metric === 'completedTrips' ? 'Đã hoàn tất và có thời điểm kết thúc thực tế trong kỳ.' : metric === 'departedTrips' ? 'Có thời điểm bắt đầu thực tế trong kỳ; mọi trạng thái.' : 'Trạng thái chuyến tại thời điểm cập nhật.'}</Typography.Paragraph>
+          {summary.data?.metrics[metric] === null ? <span>Không có quyền trong phạm vi</span> : <Button style={{ whiteSpace: 'normal', height: 'auto' }} disabled={!summary.data} onClick={() => choose(metric)}>Đối chiếu {metricLabels[metric]}</Button>}
+        </Card>
+      </Col>)}
+    </Row>
+    {!!summary.data?.missingCompletionTime && <Alert style={{ marginTop: 12 }} type="warning" message={`${summary.data.missingCompletionTime} chuyến hoàn tất thiếu thời điểm kết thúc thực tế trong toàn phạm vi hiện tại; chưa xác định thuộc kỳ nào, không tính vào số hoàn tất trong kỳ.`} />}
+  </>;
+  const incidentsPanel = canReadTrips && validRange && !blocked && <Card bordered={!reportView} className="dashboard-detail-card" title={reportView ? undefined : 'Sự cố liên kho và tổng kết vận hành'}>
+      {error(operations.error, !!operations.data)}
+      <Space wrap style={{ marginBottom: 12 }}>
+        <Button type={incidentFilter === 'open' ? 'primary' : 'default'} onClick={() => navigate({ incidentFilter: 'open', incidentPage: undefined })}>Đang mở ({operations.data?.openCount ?? '—'})</Button>
+        <Button type={incidentFilter === 'overdue' ? 'primary' : 'default'} onClick={() => navigate({ incidentFilter: 'overdue', incidentPage: undefined })}>Quá hạn ({operations.data?.overdueCount ?? '—'})</Button>
+        {operations.data && <Typography.Text type="secondary">Cập nhật {time(operations.data.fetchedAt)} · Sự cố hiện tại</Typography.Text>}
+      </Space>
+      <Table rowKey="id" loading={operations.busy} dataSource={operations.data?.incidents} scroll={{ x: 800 }}
+        locale={{ emptyText: operations.error ? 'Chưa tải được sự cố' : 'Chưa có sự cố trong phạm vi' }}
+        pagination={{ current: incidentPage, pageSize: 20, total: (incidentFilter === 'overdue' ? operations.data?.overdueCount : operations.data?.openCount) ?? 0,
+          showSizeChanger: false, onChange: p => navigate({ incidentPage: String(p) }) }}
+        columns={[
+          { title: 'Chuyến / kho', render: (_, row) => <><Button type="link" onClick={() => onNavigate('trips?trip=' + row.tripId)}>{row.tripNumber}</Button><div>{row.branch} · {row.address}</div></> },
+          { title: 'Kiện / sự cố', render: (_, row) => <>{row.packageCode}<div>{incidentLabels[row.kind] ?? row.kind}</div></> },
+          { title: 'Trạng thái', render: (_, row) => incidentLabels[row.status] ?? row.status },
+          { title: 'Phụ trách', render: (_, row) => row.assignee ?? 'Chưa tiếp nhận' },
+          { title: 'Hạn xử lý', render: (_, row) => row.dueAt ? <>{time(row.dueAt)}{operations.data && Date.parse(row.dueAt) < Date.parse(operations.data.fetchedAt) && <Tag color="red">Quá hạn</Tag>}</> : 'Chưa đặt hạn' },
+        ]} />
+      {operations.data && <>
+        <Typography.Title level={4}>Số liệu trong kỳ lọc</Typography.Title>
+        <ul>
+          <li>Điểm lấy/giao đến đúng mốc kế hoạch {operations.data.observedStops
+            ? `${operations.data.observedStops - operations.data.lateStops}/${operations.data.observedStops} có giờ đến thực tế` : '· Chưa có mốc đến đủ dữ liệu'}</li>
+          <li>Km rỗng thực tế · Chưa có dữ liệu quãng đường theo chặng và trạng thái tải</li>
+          {!branchPerformance.data && operations.data.actualCosts && <li>Chi phí thực tế đã duyệt {operations.data.actualCosts.length
+            ? operations.data.actualCosts.map(row => `${row.amount ?? '—'} ${row.currency} (${row.entries} bản ghi)`).join(' · ') : '· Chưa có bản ghi'}</li>}
+        </ul>
+      </>}
+    </Card>;
+  const resourcesPanel = <Card id="dashboard-resources" bordered={!reportView} className="dashboard-detail-card" title={reportView ? undefined : 'Đối chiếu đơn / tài nguyên'}>
+      <Select aria-label="Danh sách đối chiếu" value={itemMetric} style={{ width: '100%', maxWidth: 420, marginBottom: 12 }} onChange={metric => navigate({ metric, itemPage: undefined })} options={(['candidateOrders', 'availableVehicles', 'availableDrivers'] as const).map(value => ({ value, label: metricLabels[value] }))} />
+      {error(details.error, !!details.data)}
+      {!can(permission(itemMetric)) ? <Empty description="Không có quyền xem danh sách này" /> : <>
+        <Typography.Paragraph>Snapshot: {details.data ? time(details.data.fetchedAt) : 'Chưa có'} · Tổng: {details.data?.total ?? '—'}</Typography.Paragraph>
+        <Table rowKey="id" loading={details.busy} dataSource={details.data?.items} columns={itemColumns} scroll={{ x: 800 }} locale={{ emptyText: details.error ? 'Không tải được dữ liệu' : 'Không có đối tượng trong phạm vi' }} pagination={{ current: page('itemPage'), total: details.data?.total || 0, pageSize: 20, showSizeChanger: false, onChange: p => navigate({ itemPage: String(p) }) }} />
+      </>}
+    </Card>;
+  const issuesPanel = <Card bordered={!reportView} className="dashboard-detail-card" title={reportView ? undefined : 'Vấn đề cần xem xét — hiện tại'}>
+      <Space wrap>{(Object.keys(issueLabels) as Array<keyof typeof issueLabels>).map(value => <Button key={value} style={{ whiteSpace: 'normal', height: 'auto' }} type={issue === value ? 'primary' : 'default'} disabled={!can(permission(value))} onClick={() => navigate({ issue: value, issuePage: undefined })}>{issueLabels[value]}: {summary.data?.issues[value] ?? '—'}</Button>)}</Space>
+      <Typography.Paragraph style={{ marginTop: 12 }}>Căn cứ hồ sơ/lịch đã lưu; không suy nguy cơ thành vi phạm thực tế. Chưa có nguồn kết luận xung đột chuyến, giao thất bại chưa xử lý hoặc GPS cũ.</Typography.Paragraph>
+      {error(issues.error, !!issues.data)}
+      <Typography.Paragraph>Snapshot: {issues.data ? time(issues.data.fetchedAt) : 'Chưa có'} · Tổng: {issues.data?.total ?? '—'}</Typography.Paragraph>
+      {can(permission(issue)) ? <Table rowKey="id" loading={issues.busy} dataSource={issues.data?.items} columns={itemColumns} scroll={{ x: 800 }} locale={{ emptyText: issues.error ? 'Không tải được dữ liệu' : 'Không có vấn đề thuộc nhóm này' }} pagination={{ current: page('issuePage'), total: issues.data?.total || 0, pageSize: 20, showSizeChanger: false, onChange: p => navigate({ issuePage: String(p) }) }} /> : <Empty description="Không có quyền xem nhóm này" />}
+    </Card>;
+  const tripsPanel = <Card id="dashboard-trips" bordered={!reportView} className="dashboard-detail-card" title={reportView ? undefined : 'Chuyến vận hành'}>
+      <Space wrap style={{ marginBottom: 12 }}>
+        <Select aria-label="Mốc lọc chuyến" value={tripMode} style={{ width: 275, maxWidth: '100%' }} onChange={v => navigate({ tripMode: v, tripPage: undefined, status: undefined })} options={[{ value: 'current', label: 'Trạng thái hiện tại — không lọc kỳ' }, { value: 'planned', label: 'Khởi hành kế hoạch trong kỳ' }, { value: 'departed', label: 'Khởi hành thực tế trong kỳ' }, { value: 'completed', label: 'COMPLETED + kết thúc thực tế trong kỳ' }]} />
+        <Select aria-label="Trạng thái chuyến Dashboard" allowClear disabled={tripMode === 'completed'} placeholder="Mọi trạng thái" value={tripMode === 'completed' ? 'COMPLETED' : tripStatus} style={{ width: 210 }} options={Object.entries(labels).map(([value, label]) => ({ value, label }))} onChange={v => navigate({ status: v, tripPage: undefined })} />
+      </Space>
+      {error(trips.error, !!trips.data)}
+      <Typography.Paragraph>Snapshot: {trips.data ? time(trips.data.fetchedAt) : 'Chưa có'} · Tổng: {trips.data?.total ?? '—'}</Typography.Paragraph>
+      {!can('trips.read') ? <Empty description="Không có quyền xem chuyến" /> : <Table<MonitoringRow> rowKey="id" loading={trips.busy} dataSource={trips.data?.items} scroll={{ x: 1200 }} pagination={{ current: page('tripPage'), total: trips.data?.total || 0, pageSize: 10, showSizeChanger: false, onChange: p => navigate({ tripPage: String(p) }) }} locale={{ emptyText: trips.error ? 'Không tải được dữ liệu' : 'Không có chuyến khớp bộ lọc' }} columns={[
+        { title: 'Chuyến / chi nhánh', render: (_, r) => <><Button type="link" onClick={() => onNavigate('trips?trip=' + r.id)}>{r.tripNumber}</Button><div>{r.managingBranch?.name || 'Chưa ghi nhận'}</div></> },
+        { title: 'Xe / tài xế', render: (_, r) => <>{r.vehicle.plateNumber}<div>{r.assignments.map(a => a.driver.fullName + ' (' + a.status + ')').join(', ') || 'Chưa phân công'}</div></> },
+        { title: 'Trạng thái', render: (_, r) => labels[r.status] || r.status },
+        { title: 'Kế hoạch bắt đầu / kết thúc', render: (_, r) => <>{time(r.plannedStartTime)}<br />{time(r.plannedEndTime)}</> },
+        { title: 'Thực tế bắt đầu / kết thúc', render: (_, r) => <>{time(r.actualStartTime)}<br />{time(r.actualEndTime)}</> },
+        { title: 'Tiến độ đã ghi nhận', render: (_, r) => <>{r.stopCount ? `${r.completedStopCount}/${r.stopCount} điểm hoàn tất` : 'Chưa có điểm dừng'}<br />{r.packageCount ? `${r.deliveredCount}/${r.packageCount} kiện có ghi nhận đã giao` : 'Chưa có danh sách kiện'}</> },
+        { title: 'Cập nhật chuyến', dataIndex: 'updatedAt', render: time },
+      ]} />}
+    </Card>;
+  return <main id="main-content" className={`tms-page dashboard-page${reportView ? ' dashboard-page--report' : ''}`}>
+    <header className="dashboard-toolbar">
+      <div className="dashboard-toolbar-title">
+        <Typography.Title level={2}>{reportView ? 'Dashboard vận hành' : 'Dashboard vận hành vận tải'}</Typography.Title>
+        <span>{branchPerformance.data ? `Cập nhật ${time(branchPerformance.data.fetchedAt)}` : 'Múi giờ Việt Nam (UTC+7)'}</span>
       </div>
+      <div className="dashboard-filter">
+        {!admin && (user?.companyScope || (user?.branches.length ?? 0) > 1) && <Select aria-label="Chi nhánh Dashboard" value={branchId || 'ALL'} style={{ width: 250, maxWidth: '100%' }} onChange={v => setBranchId(v === 'ALL' ? undefined : v)} options={[{ value: 'ALL', label: 'Tất cả chi nhánh được cấp' }, ...(user?.branches || []).map(b => ({ value: b.id, label: b.name }))]} />}
+        <label>Từ ngày giờ<Input aria-label="Từ ngày giờ" type="datetime-local" value={localTime(from)} onChange={e => { if (e.target.value) navigate({ from: new Date(e.target.value + '+07:00').toISOString(), tripPage: undefined }); }} /></label>
+        <label>Đến trước<Input aria-label="Đến ngày giờ" type="datetime-local" value={localTime(to)} onChange={e => { if (e.target.value) navigate({ to: new Date(e.target.value + '+07:00').toISOString(), tripPage: undefined }); }} /></label>
+        <Button icon={<ReloadOutlined />} onClick={reload} loading={summary.busy || trips.busy || branchPerformance.busy}>Làm mới</Button>
+      </div>
+    </header>
+    {!validRange && <Alert type="error" message="Khoảng ngày giờ không hợp lệ: cần từ < đến, tối đa 366 ngày." />}
+    {blocked && <Alert type="error" message="Quyền truy cập đã thay đổi. Dữ liệu đã được xóa; đang xác minh lại phạm vi." />}
+    {paused && <Alert type="warning" message="Đã dừng tự thử sau 3 lần lỗi. Chọn Làm mới để tiếp tục." />}
+    {showBranchReport && <>
+      {error(branchPerformance.error, !!branchPerformance.data)}
+      {branchPerformance.data ? <BranchPerformance report={branchPerformance.data}
+        onOpenBranch={companyReport ? setBranchId : undefined}
+        onBack={companyReport ? () => setBranchId(undefined) : undefined} /> :
+        branchPerformance.busy && <Card loading aria-label="Đang tải thống kê chi nhánh" />}
+    </>}
+    {reportView ? <section className="dashboard-operational-details" aria-label="Chi tiết vận hành">
+      <Typography.Title level={4}>Chi tiết vận hành</Typography.Title>
+      <Collapse activeKey={openSections} onChange={setOpenSections} items={[
+        { key: 'summary', label: 'Chỉ số vận hành', children: summaryPanel },
+        ...(incidentsPanel ? [{ key: 'incidents', label: 'Sự cố liên kho', children: incidentsPanel }] : []),
+        { key: 'trips', label: 'Chuyến vận hành', children: tripsPanel },
+        { key: 'resources', label: 'Đối chiếu đơn và tài nguyên', children: resourcesPanel },
+        { key: 'issues', label: 'Vấn đề cần xem xét', children: issuesPanel },
+      ]} />
+    </section> : <>{summaryPanel}{incidentsPanel}{resourcesPanel}{issuesPanel}{tripsPanel}</>}
+  </main>;
+}
 
-      {/* Banner cảnh báo lỗi nếu API gặp sự cố */}
-      {loadError && (
-        <Alert
-          className="dashboard-error-banner"
-          type="error"
-          showIcon
-          message="Không thể đồng bộ đầy đủ dữ liệu vận hành"
-          description={loadError}
-          action={
-            <Button size="small" danger onClick={() => void fetchData()}>
-              Thử lại
-            </Button>
-          }
-        />
-      )}
-
-      {/* 2. Dải 4 Thẻ KPI Đa Tầng Có Tương Tác */}
-      <Row gutter={[16, 16]} className="dashboard-kpi-grid">
-        <Col xs={24} sm={12} lg={6}>
-          <Card
-            className={`dashboard-kpi-card dashboard-kpi-blue ${canOpenFleet ? 'dashboard-kpi-clickable' : ''}`}
-            onClick={canOpenFleet ? () => onNavigate('fleet') : undefined}
-          >
-            <div className="dashboard-kpi-top">
-              <div>
-                <span className="dashboard-kpi-label">Xe Tải Sẵn Sàng</span>
-                <div className="dashboard-kpi-value-row">
-                  <span className="dashboard-kpi-main-value">{kpis.vehicles.available}</span>
-                  <span className="dashboard-kpi-suffix">/ {kpis.vehicles.total} xe</span>
-                </div>
-              </div>
-              <span className="dashboard-kpi-icon">
-                <CarOutlined />
-              </span>
-            </div>
-            <div className="dashboard-kpi-progress" aria-hidden="true">
-              <div
-                className="dashboard-kpi-progress-bar"
-                style={{ width: `${kpis.vehicles.availablePercent}%` }}
-              />
-            </div>
-            <div className="dashboard-kpi-footer">
-              <div className="dashboard-kpi-breakdown">
-                <span className="dashboard-kpi-metric-pill">
-                  <i className="dashboard-kpi-dot dashboard-kpi-dot-blue" />
-                  {kpis.vehicles.onTrip} đang chạy
-                </span>
-                <span className="dashboard-kpi-metric-pill">
-                  <i className="dashboard-kpi-dot dashboard-kpi-dot-amber" />
-                  {kpis.vehicles.maintenance} bảo trì
-                </span>
-              </div>
-              {canOpenFleet && (
-                <span className="dashboard-kpi-link">
-                  Đội xe <RightOutlined />
-                </span>
-              )}
-            </div>
-          </Card>
-        </Col>
-
-        <Col xs={24} sm={12} lg={6}>
-          <Card
-            className={`dashboard-kpi-card dashboard-kpi-green ${canOpenFleet ? 'dashboard-kpi-clickable' : ''}`}
-            onClick={canOpenFleet ? () => onNavigate('fleet') : undefined}
-          >
-            <div className="dashboard-kpi-top">
-              <div>
-                <span className="dashboard-kpi-label">Tài Xế Khả Dụng</span>
-                <div className="dashboard-kpi-value-row">
-                  <span className="dashboard-kpi-main-value">{kpis.drivers.available}</span>
-                  <span className="dashboard-kpi-suffix">/ {kpis.drivers.total} tài xế</span>
-                </div>
-              </div>
-              <span className="dashboard-kpi-icon">
-                <TeamOutlined />
-              </span>
-            </div>
-            <div className="dashboard-kpi-progress" aria-hidden="true">
-              <div
-                className="dashboard-kpi-progress-bar"
-                style={{ width: `${kpis.drivers.availablePercent}%` }}
-              />
-            </div>
-            <div className="dashboard-kpi-footer">
-              <div className="dashboard-kpi-breakdown">
-                <span className="dashboard-kpi-metric-pill">
-                  <i className="dashboard-kpi-dot dashboard-kpi-dot-green" />
-                  {kpis.drivers.onDuty} đang chạy ca
-                </span>
-                <span className="dashboard-kpi-metric-pill">
-                  <i className="dashboard-kpi-dot dashboard-kpi-dot-slate" />
-                  {kpis.drivers.restingOrLeave} nghỉ
-                </span>
-              </div>
-              {canOpenFleet && (
-                <span className="dashboard-kpi-link">
-                  Nhân sự <RightOutlined />
-                </span>
-              )}
-            </div>
-          </Card>
-        </Col>
-
-        <Col xs={24} sm={12} lg={6}>
-          <Card
-            className={`dashboard-kpi-card dashboard-kpi-amber ${canOpenOrders ? 'dashboard-kpi-clickable' : ''}`}
-            onClick={canOpenOrders ? () => onNavigate('orders') : undefined}
-          >
-            <div className="dashboard-kpi-top">
-              <div>
-                <span className="dashboard-kpi-label">Đơn Chờ Điều Phối</span>
-                <div className="dashboard-kpi-value-row">
-                  <span className="dashboard-kpi-main-value">{kpis.orders.pendingCount}</span>
-                  <span className="dashboard-kpi-suffix">đơn đã xác nhận</span>
-                </div>
-              </div>
-              <span className="dashboard-kpi-icon">
-                <ShoppingOutlined />
-              </span>
-            </div>
-            <div className="dashboard-kpi-progress" aria-hidden="true">
-              <div
-                className="dashboard-kpi-progress-bar"
-                style={{ width: kpis.orders.pendingCount > 0 ? '100%' : '0%' }}
-              />
-            </div>
-            <div className="dashboard-kpi-footer">
-              <div className="dashboard-kpi-breakdown">
-                <span>Sẵn sàng gom chuyến</span>
-              </div>
-              {canOpenOrders && (
-                <span className="dashboard-kpi-link">
-                  Đơn hàng <RightOutlined />
-                </span>
-              )}
-            </div>
-          </Card>
-        </Col>
-
-        <Col xs={24} sm={12} lg={6}>
-          <Card
-            className={`dashboard-kpi-card dashboard-kpi-violet ${canOpenDispatchManual ? 'dashboard-kpi-clickable' : ''}`}
-            onClick={canOpenDispatchManual ? () => onNavigate('dispatch-manual') : undefined}
-          >
-            <div className="dashboard-kpi-top">
-              <div>
-                <span className="dashboard-kpi-label">Chuyến Đang Thực Hiện</span>
-                <div className="dashboard-kpi-value-row">
-                  <span className="dashboard-kpi-main-value">{kpis.trips.active}</span>
-                  <span className="dashboard-kpi-suffix">/ {kpis.trips.total} chuyến</span>
-                </div>
-              </div>
-              <span className="dashboard-kpi-icon">
-                <SendOutlined />
-              </span>
-            </div>
-            <div className="dashboard-kpi-progress" aria-hidden="true">
-              <div
-                className="dashboard-kpi-progress-bar"
-                style={{ width: `${kpis.trips.activePercent}%` }}
-              />
-            </div>
-            <div className="dashboard-kpi-footer">
-              <div className="dashboard-kpi-breakdown">
-                <span>{kpis.trips.planned} đã lên lịch</span>
-                <span>· {kpis.trips.completed} hoàn thành</span>
-              </div>
-              {canOpenDispatchManual && (
-                <span className="dashboard-kpi-link">
-                  Điều phối <RightOutlined />
-                </span>
-              )}
-            </div>
-          </Card>
-        </Col>
-      </Row>
-
-      {/* 3. Không Gian Bản Đồ Mạng Lưới Mapbox & Inspector Chi Nhánh */}
-      <Row gutter={[16, 16]} className="dashboard-workspace-row">
-        <Col xs={24} lg={15}>
-          <Card className="dashboard-network-card" styles={{ body: { padding: 0 } }}>
-            <div className="dashboard-map-toolbar">
-              <div className="dashboard-map-heading">
-                <div>
-                  <Text className="dashboard-section-kicker">Bản đồ mạng lưới trực tiếp</Text>
-                  <Title level={4}>Mạng Lưới Chi Nhánh Vận Tải</Title>
-                </div>
-                <div className="dashboard-map-legend" aria-label="Chú giải bản đồ">
-                  <Tag color="geekblue">
-                    <ApartmentOutlined /> {scopedBranches.length} chi nhánh
-                  </Tag>
-                  <Tag color="blue">
-                    <CarOutlined /> {kpis.vehicles.total} xe trực thuộc
-                  </Tag>
-                  <Tag color="cyan">
-                    <TeamOutlined /> {kpis.drivers.total} tài xế
-                  </Tag>
-                </div>
-              </div>
-            </div>
-
-            <div className="dashboard-map-frame">
-              <MapboxMap
-                markers={networkMarkers}
-                height={470}
-                onMarkerClick={handleMarkerClick}
-              />
-
-              {selectedPoint && (
-                <div className="dashboard-selected-point-banner">
-                  <div className="dashboard-selected-point-main">
-                    <div className="dashboard-selected-point-title">
-                      <Tag color="geekblue">Chi nhánh</Tag>
-                      <strong>{selectedPoint.name}</strong>
-                      <Text type="secondary">({selectedPoint.code})</Text>
-                    </div>
-                    <div className="dashboard-selected-point-address">
-                      <EnvironmentOutlined /> {selectedPoint.address}
-                    </div>
-                    <div className="dashboard-selected-point-meta">
-                      <span>
-                        <CarOutlined /> {selectedPoint.vehicleCount || 0} xe trực thuộc
-                      </span>
-                      <span>
-                        <TeamOutlined /> {selectedPoint.driverCount || 0} tài xế
-                      </span>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    {selectedPoint.branch && canManageBranches && (
-                      <Button
-                        size="small"
-                        type="primary"
-                        ghost
-                        icon={<EditOutlined />}
-                        onClick={() => {
-                          setSelectedBranchForEdit(selectedPoint.branch || null);
-                          setIsEditBranchModalOpen(true);
-                        }}
-                      >
-                        Sửa địa chỉ
-                      </Button>
-                    )}
-                    <Button
-                      size="small"
-                      type="text"
-                      icon={<CloseOutlined />}
-                      aria-label="Đóng thông tin điểm đang chọn"
-                      onClick={() => setSelectedPointId(null)}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-          </Card>
-        </Col>
-
-        <Col xs={24} lg={9}>
-          <Card
-            title={`Mạng Lưới Chi Nhánh (${filteredPointItems.length}/${allPointItems.length})`}
-            className="dashboard-points-card"
-          >
-            <div className="dashboard-points-toolbar">
-              <Input
-                allowClear
-                prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
-                placeholder="Tìm theo tên, mã chi nhánh hoặc địa chỉ..."
-                value={pointSearchQuery}
-                onChange={(e) => setPointSearchQuery(e.target.value)}
-                aria-label="Tìm kiếm chi nhánh trong mạng lưới"
-              />
-            </div>
-
-            <div className="dashboard-point-list">
-              {filteredPointItems.length === 0 ? (
-                <Empty
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description="Không tìm thấy chi nhánh phù hợp với tìm kiếm"
-                />
-              ) : (
-                filteredPointItems.map((item) => {
-                  const isSelected = item.id === selectedPointId;
-
-                  return (
-                    <div
-                      key={item.id}
-                      className={`dashboard-point-item ${
-                        isSelected ? 'dashboard-point-item-selected' : ''
-                      }`}
-                      onClick={() => setSelectedPointId(item.id)}
-                    >
-                      <div className="dashboard-point-topline">
-                        <span className="dashboard-point-type dashboard-point-type-branch">
-                          <ApartmentOutlined />
-                        </span>
-                        <div className="dashboard-point-copy">
-                          <strong>{item.name}</strong>
-                          <span>
-                            <Tag color="geekblue">Chi nhánh</Tag>
-                            {item.code}
-                          </span>
-                        </div>
-                        {item.branch && canManageBranches && (
-                          <Button
-                            size="small"
-                            type="link"
-                            icon={<EditOutlined />}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              setSelectedBranchForEdit(item.branch || null);
-                              setIsEditBranchModalOpen(true);
-                            }}
-                            aria-label={`Sửa địa chỉ ${item.name}`}
-                          >
-                            Sửa
-                          </Button>
-                        )}
-                      </div>
-
-                      <div className="dashboard-point-address">
-                        <EnvironmentOutlined /> {item.address}
-                      </div>
-
-                      <div className="dashboard-point-meta">
-                        <span>
-                          <CarOutlined /> {item.vehicleCount || 0} xe trực thuộc
-                        </span>
-                        <span>
-                          <TeamOutlined /> {item.driverCount || 0} tài xế
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </Card>
-        </Col>
-      </Row>
-
-      {/* 4. Bảng Giám Sát Chuyến Đi Gần Đây */}
-      <Card
-        title="Danh Sách Chuyến Đi Gần Đây"
-        extra={
-          <div className="dashboard-trips-toolbar">
-            <div className="dashboard-filter-pills" role="tablist" aria-label="Lọc trạng thái chuyến đi">
-              {tripFilterButtons.map((btn) => {
-                const isActive = tripStatusFilter === btn.key;
-                return (
-                  <button
-                    key={btn.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    className={`dashboard-filter-pill ${
-                      isActive ? 'dashboard-filter-pill-active' : ''
-                    }`}
-                    onClick={() => setTripStatusFilter(btn.key)}
-                  >
-                    {btn.label} ({btn.count})
-                  </button>
-                );
-              })}
-            </div>
-            {canOpenDispatchManual && (
-              <Button type="link" onClick={() => onNavigate('dispatch-manual')}>
-                Xem tất cả trên Bàn điều phối <RightOutlined />
-              </Button>
-            )}
-          </div>
-        }
-        variant="borderless"
-        className="dashboard-trips-card"
-      >
-        <Table
-          dataSource={filteredTrips}
-          columns={tripColumns}
-          rowKey="id"
-          pagination={{ pageSize: 5 }}
-          locale={{
-            emptyText: 'Chưa có chuyến vận chuyển nào thuộc bộ lọc hiện tại',
-          }}
-        />
-      </Card>
-
-      {/* Modal Chỉnh Sửa Địa Chỉ & Thông Tin Chi Nhánh */}
-      <EditBranchModal
-        open={isEditBranchModalOpen}
-        branch={selectedBranchForEdit}
-        onCancel={() => {
-          setIsEditBranchModalOpen(false);
-          setSelectedBranchForEdit(null);
-        }}
-        onSuccess={() => void fetchData()}
-      />
-    </div>
-  );
-};
-
-export default DashboardPage;
+export default function DashboardPage(props: { onNavigate: (tab: string) => void }) {
+  const { user, branchId, scopeVersion } = useAuth();
+  if (isCompanyAdmin(user)) return <OperationalDashboard {...props} />;
+  return <Tabs destroyOnHidden items={[
+    { key: 'operations', label: 'Vận hành', children: <OperationalDashboard {...props} /> },
+    { key: 'network', label: 'Mạng lưới chi nhánh', children: <NetworkDashboardPage key={`${user?.id}:${branchId}:${scopeVersion}`} {...props} /> },
+  ]} />;
+}

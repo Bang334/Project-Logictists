@@ -128,6 +128,14 @@ describe('OptimizationProcessor', () => {
       expect.any(Function),
     );
   });
+  it('restores hub mode from the durable request snapshot on worker retries', async () => {
+    prisma.optimizationJob.findUnique.mockResolvedValueOnce({ ...persistedJob('RETRYING'), requestSnapshot: { branchId: 'branch-1', transportMode: 'HUB_TO_HUB', searchBudgetSeconds: 45 } })
+      .mockResolvedValueOnce({ status: 'CANCEL_REQUESTED' });
+    prisma.optimizationJob.updateMany.mockResolvedValue({ count: 1 });
+    trips.executeAutomaticOptimization.mockResolvedValue({ best: { proposal: { result: { status: 'SUCCESS' } }, signature: 'signed' }, candidates: [] });
+    await processor.process(queueJob() as never);
+    expect(trips.executeAutomaticOptimization).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ transportMode: 'HUB_TO_HUB', searchBudgetSeconds: 45 }), 'job-1', expect.any(Function));
+  });
 
   it('discards a solver result that arrives after cancellation', async () => {
     prisma.optimizationJob.findUnique

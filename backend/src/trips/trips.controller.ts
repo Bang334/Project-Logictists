@@ -8,6 +8,7 @@ import {
   Param,
   ParseIntPipe,
   ParseUUIDPipe,
+  ParseEnumPipe,
   Patch,
   Post,
   Query,
@@ -16,7 +17,7 @@ import {
 } from '@nestjs/common';
 import { TripsService } from './trips.service';
 import { CreateTripDto } from './dto/create-trip.dto';
-import { Role, TripStatus } from '@prisma/client';
+import { Role, TripStatus, TransportMode } from '@prisma/client';
 import { OptimizeTripDto } from './dto/optimize-trip.dto';
 import { RunAutomaticOptimizationDto } from './dto/run-automatic-optimization.dto';
 import { RunDemoOptimizationDto } from './dto/run-demo-optimization.dto';
@@ -196,8 +197,9 @@ export class TripsController {
   getLatestAutomaticOptimizationJob(
     @Req() req: AuthRequest,
     @Query('branchId') branchId?: string,
+    @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode,
   ) {
-    return this.optimizationJobs.getLatestRestorable(req.user, branchId);
+    return this.optimizationJobs.getLatestRestorable(req.user, branchId, transportMode);
   }
 
   @Get('automatic-optimization/jobs/:jobId')
@@ -275,6 +277,12 @@ export class TripsController {
     @Param('id') id: string,
   ) {
     return this.tripsService.findOneAuthorized(id, req.user);
+  }
+
+  @Patch(':id/approve')
+  @RequirePermission('trips.approve')
+  approve(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: PublishTripDto) {
+    return this.tripsService.approvePlan(id, body, req.user);
   }
 
   @Patch(':id/publish')

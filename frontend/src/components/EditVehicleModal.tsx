@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   Modal,
-  Checkbox,
   Form,
   Input,
   Select,
@@ -106,7 +105,9 @@ const VehicleStatusSelector: React.FC<{
       {VEHICLE_STATUSES.map((item) => {
         const isSelected = value === item.value;
         return (
-          <div
+          <button
+            type="button"
+            aria-pressed={isSelected}
             key={item.value}
             onClick={() => onChange?.(item.value)}
             style={{
@@ -146,7 +147,7 @@ const VehicleStatusSelector: React.FC<{
             >
               {item.label}
             </span>
-          </div>
+          </button>
         );
       })}
     </div>
@@ -174,7 +175,7 @@ export const EditVehicleModal: React.FC<EditVehicleModalProps> = ({
       Promise.all([locationsApi.getAll(), vehiclesApi.getTypes()])
         .then(([locationsResponse, typesResponse]) => {
           setDepots((locationsResponse.data || []).filter(
-            (loc) => loc.active !== false && loc.type === 'CENTRAL_WAREHOUSE',
+            (loc) => loc.type === 'CENTRAL_WAREHOUSE',
           ));
           setVehicleTypes(typesResponse.data || []);
         })
@@ -192,29 +193,27 @@ export const EditVehicleModal: React.FC<EditVehicleModalProps> = ({
         vehicleTypeId: vehicle.vehicleTypeId,
         homeBranchId: vehicle.homeBranchId,
         homeDepotLocationId: vehicle.homeDepotLocationId || vehicle.homeDepotLocation?.id,
-        returnToDepot: vehicle.returnToDepot ?? true,
-        endDepotLocationId: vehicle.endDepotLocationId ?? undefined,
         status: vehicle.status,
       });
     }
   }, [open, vehicle, form]);
 
   const handleFinish = async (values: any) => {
-    if (!vehicle) return;
+    if (!vehicle || submitting) return;
     try {
       setSubmitting(true);
       await vehiclesApi.update(vehicle.id, {
+        expectedUpdatedAt: vehicle.updatedAt,
         plateNumber: values.plateNumber,
         model: values.model,
         vehicleTypeId: values.vehicleTypeId,
         homeBranchId: values.homeBranchId,
         homeDepotLocationId: values.homeDepotLocationId,
-        returnToDepot: values.returnToDepot,
-        endDepotLocationId: values.endDepotLocationId ?? null,
         status: values.status,
       });
       message.success(`Đã cập nhật thông tin xe tải [${values.plateNumber}] thành công!`);
       onSuccess();
+      onCancel();
     } catch (err: any) {
       message.error(err.response?.data?.message || 'Có lỗi xảy ra khi cập nhật xe tải');
     } finally {
@@ -276,7 +275,7 @@ export const EditVehicleModal: React.FC<EditVehicleModalProps> = ({
         },
       }}
       width={720}
-      destroyOnHidden
+      destroyOnClose
     >
       <Form form={form} layout="vertical" onFinish={handleFinish} style={{ marginTop: 16 }}>
         <Row gutter={[16, 0]}>
@@ -318,7 +317,7 @@ export const EditVehicleModal: React.FC<EditVehicleModalProps> = ({
                 placeholder="Chọn cấu hình loại xe"
                 options={vehicleTypes.map((type) => ({
                   value: type.id,
-                  label: `${type.name} — ${type.payloadCapacityKg.toLocaleString()} kg / ${type.volumeCapacityM3} m³${type.temperatureMode === 'CHILLED' ? ' · Xe lạnh' : type.temperatureMode === 'FROZEN' ? ' · Xe đông lạnh' : ''}`,
+                  label: `${type.name} — ${type.payloadCapacityKg.toLocaleString()} kg / ${type.volumeCapacityM3} m³`,
                 }))}
               />
             </Form.Item>
@@ -361,7 +360,7 @@ export const EditVehicleModal: React.FC<EditVehicleModalProps> = ({
                 </Space>
               }
               rules={[{ required: true, message: 'Vui lòng chọn kho đỗ xuất phát của xe' }]}
-              extra="Khi lập lịch và tối ưu, xe luôn được coi là xuất phát từ kho này. Tọa độ GPS chỉ dùng cho giám sát hành trình."
+              extra="Điểm xuất phát mặc định của kế hoạch; không xác nhận vị trí thực tế hoặc khả năng đến nhận việc."
             >
               <Select placeholder="Chọn kho trung tâm trực thuộc làm điểm đỗ / xuất phát">
                 {depots
@@ -375,16 +374,6 @@ export const EditVehicleModal: React.FC<EditVehicleModalProps> = ({
             </Form.Item>
           </Col>
         </Row>
-
-        <Form.Item name="endDepotLocationId" label="Kho kết thúc chuyến"
-          extra="Khi chọn kho kết thúc, xe sẽ tới kho này sau điểm giao cuối.">
-          <Select allowClear options={depots.map(depot => ({
-            value: depot.id, label: `${depot.name} (${depot.code})`,
-          }))} />
-        </Form.Item>
-        <Form.Item name="returnToDepot" valuePropName="checked">
-          <Checkbox>Về kho xuất phát nếu chưa chọn kho kết thúc</Checkbox>
-        </Form.Item>
 
         <SectionHeader icon={<DashboardOutlined />} title="Trạng Thái Hoạt Động Của Xe" />
 
@@ -406,8 +395,6 @@ export const EditVehicleModal: React.FC<EditVehicleModalProps> = ({
             <Tag color="purple">+{selectedVehicleType.loadFuelSurchargePercentAtFullPayload}% khi đầy tải</Tag>
             <Tag color="orange">{Number(selectedVehicleType.fixedOperatingCostPerTrip).toLocaleString('vi-VN')} VNĐ/chuyến</Tag>
             <Tag color="gold">1 cửa sau</Tag>
-            {selectedVehicleType.hasTailLift && <Tag>Có bửng nâng</Tag>}
-            {selectedVehicleType.temperatureMode === 'HAZMAT' && <Tag>Xe chở hàng nguy hiểm</Tag>}
           </Space>
         )}
       </Form>

@@ -4,6 +4,7 @@ import type {
   OptimizedRouteUI,
   OptimizedStopUI,
   Order,
+  OrderStop,
 } from '../types';
 
 export const deliveryActions = {
@@ -41,7 +42,10 @@ export function indexTransferStops(handoffs: readonly DemoTransferHandoffUI[]) {
 }
 
 export type OrderScheduleInput = Pick<Order, 'id' | 'orderNumber'> &
-  Partial<Pick<Order, 'orderedAt' | 'stops' | 'totalPackages' | 'totalWeightKg'>>;
+  Partial<Pick<Order, 'orderedAt' | 'totalPackages' | 'totalWeightKg'>> & {
+    stops?: readonly (Pick<OrderStop, 'type' | 'address' | 'latitude' | 'longitude'> &
+      Partial<Pick<OrderStop, 'windowEnd'>>)[];
+  };
 
 export type DeliveryEvent = {
   key: string;

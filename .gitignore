@@ -8,7 +8,6 @@ yarn-error.log*
 .env.local
 .env.*.local
 dist/
-backend/dist-watch/
 build/
 *.tsbuildinfo
 

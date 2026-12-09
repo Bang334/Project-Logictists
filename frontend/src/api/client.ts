@@ -1,6 +1,11 @@
-import { OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../types/orders';
+import type { LoadRestrictionZone, CreateLoadRestrictionZonePayload, UpdateLoadRestrictionZonePayload } from '../types';
+import { parseDemoAccounts, type DemoRole } from '../types/demoAuth';
+import { BranchInput, parseBranchPage, parseManagedBranch } from '../types/branches';
+import { Order, OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../types/orders';
+import { parseHubReadyOrder, type HubReadyOrder } from '../types/hub';
+import { CustomerInput, CustomerQuery, parseCustomer, parseChoice, parsePage, parseCustomerOrder } from '../types/customers';
 import axios, { AxiosResponse, CanceledError, InternalAxiosRequestConfig } from 'axios';
-import { AccountQuery, CreateAccount, parseAccount, parseAccountList } from '../types/accounts';
+import { AccountQuery, CreateAccount, parseAccountDetail, parseAccount, parseAccountList } from '../types/accounts';
 import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, parseScheduleDemoReplanJob, type ScheduleDemoStep } from '../types/scheduleDemo';
 import {
   EffectiveSettings,
@@ -17,8 +22,6 @@ import {
   Driver,
   LoadProfileResult,
   Location,
-  WarehouseSummary,
-  TransferReceivingProfile,
   OptimizationResultUI,
   OptimizationCandidateDetailUI,
   RunAutomaticOptimizationPayloadUI,
@@ -30,9 +33,6 @@ import {
   DemoRunJobResponseUI,
   DemoRunProgressUI,
   RunDemoOptimizationPayloadUI,
-  LoadRestrictionZone,
-  CreateLoadRestrictionZonePayload,
-  UpdateLoadRestrictionZonePayload,
 } from '../types';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
@@ -101,27 +101,42 @@ client.interceptors.response.use(response => {
   return Promise.reject(error);
 });
 export const authApi = {
-  login: (username: string, password: string) => client.post('/auth/login', { username, password }, { timeout: 15000 }),
-  getProfile: () => client.get<unknown>('/auth/profile', { timeout: 25000 }),
+  demoAccounts: async (signal?: AbortSignal) => parseDemoAccounts((await client.get<unknown>('/auth/demo-accounts', { signal, timeout: 10000 })).data),
+  demoLogin: (role: DemoRole) => client.post('/auth/demo-login', { role }, { timeout: 10000 }),
+  changePassword: (currentPassword: string, newPassword: string) => client.post('/auth/change-password', { currentPassword, newPassword }, { timeout: 20000 }),
+  login: (username: string, password: string) => client.post('/auth/login', { username, password }, { timeout: 10000 }),
+  getProfile: () => client.get<unknown>('/auth/profile', { timeout: 10000 }),
   refresh: () => client.post<{ accessToken: string; expiresAt: string; user: unknown }>('/auth/refresh', {}, { timeout: 25000 }),
   logout: () => client.post('/auth/logout', {}, { timeout: 10000, headers: { Authorization: `Bearer ${currentToken}` } }),
 };
 
 export const accountsApi = {
+  detail: async (id: string) => parseAccountDetail((await client.get<unknown>(`/users/${id}`)).data),
+  update: async (id: string, body: { fullName: string; branchIds?: string[]; roleCode?: Exclude<CreateAccount['roleCode'], 'DRIVER'>; locationId?: string; expectedUpdatedAt: string }) => parseAccount((await client.patch<unknown>(`/users/${id}`, body)).data),
+  unlock: async (id: string, expectedUpdatedAt: string) => parseAccount((await client.patch<unknown>(`/users/${id}/unlock`, { expectedUpdatedAt })).data),
   list: async (params: AccountQuery) => parseAccountList((await client.get<unknown>('/users', { params, timeout: 10000 })).data),
-  create: async (data: CreateAccount) => parseAccount((await client.post<unknown>('/users', data, { timeout: 15000 })).data),
-  lock: async (id: string) => parseAccount((await client.patch<unknown>(`/users/${id}/lock`, {}, { timeout: 10000 })).data),
+  create: async (data: CreateAccount, key: string) => parseAccount((await client.post<unknown>('/users', data, { timeout: 20000, headers: { 'Idempotency-Key': key } })).data),
+  lock: async (id: string, expectedUpdatedAt: string) => parseAccount((await client.patch<unknown>(`/users/${id}/lock`, { expectedUpdatedAt }, { timeout: 10000 })).data),
 };
 
 export const branchesApi = {
+  listAdmin: async (params: { page: number; search?: string; status?: string }) => parseBranchPage((await client.get<unknown>('/branches/admin-list', { params })).data),
+  create: async (body: BranchInput, key: string) => parseManagedBranch((await client.post<unknown>('/branches', body, { headers: { 'Idempotency-Key': key } })).data),
+  setActive: async (id: string, active: boolean, expectedUpdatedAt: string, key: string) => parseManagedBranch((await client.patch<unknown>(`/branches/${id}/status`, { active, expectedUpdatedAt }, { headers: { 'Idempotency-Key': key } })).data),
   getAll: () => apiClient.get<Branch[]>('/branches'),
   getById: (id: string) => apiClient.get<Branch>(`/branches/${id}`),
-  update: (id: string, data: Partial<Branch>) =>
+  update: (id: string, data: Partial<Omit<Branch, 'lateDeliveryPenaltyValue'>> & { expectedUpdatedAt: string; lateDeliveryPenaltyValue?: number }) =>
     apiClient.patch<Branch>(`/branches/${id}`, data),
 };
 
 export const customersApi = {
   getAll: (branchId?: string) => client.get<Array<{ id: string; code: string; name: string }>>('/customers', { params: { branchId } }),
+  list: async (params: CustomerQuery) => parsePage((await client.get<unknown>('/customers/page', { params })).data, parseCustomer),
+  lookup: async (params: CustomerQuery) => parsePage((await client.get<unknown>('/customers/lookup', { params })).data, parseChoice),
+  getOne: async (id: string, branchId?: string) => parseCustomer((await client.get<unknown>(`/customers/${id}`, { params: { branchId } })).data),
+  orders: async (id: string, params: CustomerQuery) => parsePage((await client.get<unknown>(`/customers/${id}/orders`, { params })).data, parseCustomerOrder),
+  create: async (data: CustomerInput & { branchIds: string[] }, key: string) => parseCustomer((await client.post<unknown>('/customers', data, { headers: { 'Idempotency-Key': key }, timeout: 20000 })).data),
+  update: async (id: string, data: CustomerInput & { version: number }, key: string) => parseCustomer((await client.patch<unknown>(`/customers/${id}`, data, { headers: { 'Idempotency-Key': key }, timeout: 20000 })).data),
 };
 
 export const vehiclesApi = {
@@ -131,7 +146,7 @@ export const vehiclesApi = {
     apiClient.get<Vehicle[]>('/vehicles/available', { params: { branchId } }),
   getTypes: () => apiClient.get<VehicleType[]>('/vehicles/types'),
   getById: (id: string) => apiClient.get<Vehicle>(`/vehicles/${id}`),
-  update: (id: string, data: Partial<Vehicle>) =>
+  update: (id: string, data: Partial<Vehicle> & { expectedUpdatedAt: string }) =>
     apiClient.patch<Vehicle>(`/vehicles/${id}`, data),
 };
 
@@ -141,7 +156,7 @@ export const driversApi = {
   getAvailable: (branchId?: string) =>
     apiClient.get<Driver[]>('/drivers/available', { params: { branchId } }),
   getById: (id: string) => apiClient.get<Driver>(`/drivers/${id}`),
-  update: (id: string, data: Partial<Driver>) =>
+  update: (id: string, data: Partial<Driver> & { expectedUpdatedAt: string }) =>
     apiClient.patch<Driver>(`/drivers/${id}`, data),
 };
 
@@ -152,31 +167,48 @@ export interface AvailableDispatchOrdersSummary {
   totalVolumeM3: number;
 }
 
+async function getAvailableForDispatch(
+  branchId: string | undefined,
+  paging: { limit?: number; offset?: number },
+): Promise<AxiosResponse<Order[]> & { summary?: AvailableDispatchOrdersSummary }>;
+async function getAvailableForDispatch(
+  branchId?: string,
+  transportMode?: 'HUB_TO_HUB',
+): Promise<AxiosResponse<HubReadyOrder[]> & { summary?: AvailableDispatchOrdersSummary }>;
+async function getAvailableForDispatch(
+  branchId?: string,
+  arg2?: 'HUB_TO_HUB' | { limit?: number; offset?: number },
+): Promise<AxiosResponse<Array<Order | HubReadyOrder>> & { summary?: AvailableDispatchOrdersSummary }> {
+  const transportMode = typeof arg2 === 'string' ? arg2 : undefined;
+  const params = typeof arg2 === 'string' ? { branchId, transportMode: arg2 } : { branchId, ...arg2 };
+  const res = await client.get<unknown>('/orders/available-for-dispatch', { params });
+  if (!Array.isArray(res.data)) throw new Error('Danh sách điều phối không hợp lệ');
+  const parsed = transportMode === 'HUB_TO_HUB'
+    ? res.data.map(parseHubReadyOrder)
+    : res.data.map(parseOrder);
+  const readHeaderNumber = (headerName: string): number | null => {
+    const raw = res.headers?.[headerName];
+    const num = typeof raw === 'string' || typeof raw === 'number' ? Number(raw) : NaN;
+    return Number.isFinite(num) && num >= 0 ? num : null;
+  };
+  const summary: AvailableDispatchOrdersSummary = {
+    totalOrders: readHeaderNumber('x-total-count') ?? parsed.length,
+    totalPackages: readHeaderNumber('x-total-packages') ?? parsed.reduce((sum, o) => sum + o.totalPackages, 0),
+    totalWeightKg: readHeaderNumber('x-total-weight-kg') ?? parsed.reduce((sum, o) => sum + (Number(o.totalWeightKg) || 0), 0),
+    totalVolumeM3: readHeaderNumber('x-total-volume-m3') ?? parsed.reduce((sum, o) => sum + (Number(o.totalVolumeM3) || 0), 0),
+  };
+  return {
+    ...res,
+    data: parsed,
+    summary,
+  };
+}
+
 export const ordersApi = {
+  cancel: async (id: string, version: number, reason: string, key: string) => parseOrder((await client.post<unknown>(`/orders/${id}/cancel`, { version, reason }, { headers: { 'Idempotency-Key': key }, timeout: 25000 })).data),
   list: async (params: OrderQuery = {}) => parseOrderPage((await client.get<unknown>('/orders', { params })).data),
   getOne: async (id: string) => parseOrder((await client.get<unknown>(`/orders/${id}`)).data),
-  getAvailableForDispatch: async (branchId?: string, paging?: { limit?: number; offset?: number }) => {
-    const res = await client.get<unknown>('/orders/available-for-dispatch', { params: { branchId, ...paging } });
-    if (!Array.isArray(res.data)) throw new Error('Danh sách điều phối không hợp lệ');
-    const parsed = res.data.map(parseOrder);
-    const readHeaderNumber = (headerName: string): number | null => {
-      const raw = res.headers?.[headerName];
-      const num = typeof raw === 'string' || typeof raw === 'number' ? Number(raw) : NaN;
-      return Number.isFinite(num) && num >= 0 ? num : null;
-    };
-    const summary: AvailableDispatchOrdersSummary = {
-      totalOrders: readHeaderNumber('x-total-count') ?? parsed.length,
-      totalPackages: readHeaderNumber('x-total-packages') ?? parsed.reduce((sum, o) => sum + o.totalPackages, 0),
-      totalWeightKg: readHeaderNumber('x-total-weight-kg') ?? parsed.reduce((sum, o) => sum + (Number(o.totalWeightKg) || 0), 0),
-      totalVolumeM3: readHeaderNumber('x-total-volume-m3') ?? parsed.reduce((sum, o) => sum + (Number(o.totalVolumeM3) || 0), 0),
-    };
-    const responseWithSummary: typeof res & { data: typeof parsed; summary?: AvailableDispatchOrdersSummary } = {
-      ...res,
-      data: parsed,
-      summary,
-    };
-    return responseWithSummary;
-  },
+  getAvailableForDispatch,
   create: async (data: OrderInput, key: string) => parseOrder((await client.post<unknown>('/orders', data, { headers: { 'Idempotency-Key': key }, timeout: 25000 })).data),
   update: async (id: string, data: OrderInput & { version: number }, key: string) => parseOrder((await client.patch<unknown>(`/orders/${id}`, data, { headers: { 'Idempotency-Key': key }, timeout: 25000 })).data),
   confirm: async (id: string, version: number, key: string, acceptedProtectionFeeVnd?: number) => parseOrder((await client.post<unknown>(`/orders/${id}/confirm`, { version, acceptedProtectionFeeVnd }, { headers: { 'Idempotency-Key': key }, timeout: 25000 })).data),
@@ -192,9 +224,11 @@ export const tripsApi = {
     driverId: string;
     plannedStartTime: string;
     plannedEndTime: string;
-    startLocation: { address: string; latitude: number; longitude: number };
-    endLocation: { address: string; latitude: number; longitude: number };
+    startLocation: { locationId?: string; address: string; latitude: number; longitude: number };
+    endLocation: { locationId?: string; address: string; latitude: number; longitude: number };
     orderIds: string[];
+    hubRelayLeg?: 'OUTBOUND';
+    hubPartialRecovery?: boolean;
     orderedStopIds?: string[];
     notes?: string;
   }) => apiClient.post<Trip>('/trips', data),
@@ -204,22 +238,15 @@ export const tripsApi = {
     driverId: string;
     plannedStartTime: string;
     plannedEndTime: string;
-    startLocation: { address: string; latitude: number; longitude: number };
-    endLocation: { address: string; latitude: number; longitude: number };
+    startLocation: { locationId?: string; address: string; latitude: number; longitude: number };
+    endLocation: { locationId?: string; address: string; latitude: number; longitude: number };
     orderedStopIds: string[];
     notes?: string;
   }) => apiClient.patch<Trip>(`/trips/${id}/plan`, data),
+  approve: (id: string, expectedVersion: number, expectedCostRevision?: string) =>
+    apiClient.patch(`/trips/${id}/approve`, { expectedVersion, expectedCostRevision }),
   publish: (id: string, expectedVersion: number) =>
     apiClient.patch<Trip>(`/trips/${id}/publish`, { expectedVersion }),
-  detachUnpicked: (
-    id: string,
-    data: { expectedVersion: number; orderIds: string[]; reason?: string },
-  ) =>
-    apiClient.post<{
-      tripId: string;
-      tripVersion: number;
-      detachedOrderIds: string[];
-    }>(`/trips/${id}/detach-unpicked`, data),
   getLoadProfile: (id: string) =>
     apiClient.get<LoadProfileResult>(`/trips/${id}/load-profile`),
   optimize: (data: { vehicleId: string; orderIds: string[] }) =>
@@ -239,10 +266,10 @@ export const tripsApi = {
     apiClient.get<AutomaticOptimizationResponseUI>(
       `/trips/automatic-optimization/jobs/${jobId}`,
     ),
-  getLatestAutomaticOptimizationJob: (branchId: string) =>
+  getLatestAutomaticOptimizationJob: (branchId: string, transportMode?: 'HUB_TO_HUB') =>
     apiClient.get<AutomaticOptimizationResponseUI | null>(
       '/trips/automatic-optimization/jobs/latest',
-      { params: { branchId } },
+      { params: { branchId, ...(transportMode ? { transportMode } : {}) } },
     ),
   listAutomaticOptimizationJobs: (branchId: string) =>
     apiClient.get<AutomaticOptimizationResponseUI[]>(
@@ -262,10 +289,10 @@ export const tripsApi = {
       `/trips/automatic-optimization/jobs/${jobId}/export`,
       { responseType: 'blob' },
     ),
-  applyAutomaticOptimization: (jobId: string, candidateNumber: number) =>
+  applyAutomaticOptimization: (jobId: string, candidateNumber: number, costSelectionReason?: string) =>
     apiClient.post<ApplyOptimizationResponseUI>(
-      `/trips/automatic-optimization/jobs/${jobId}/apply`,
-      { candidateNumber },
+      `/trip-costs/optimization-jobs/${jobId}/apply`,
+      { candidateNumber, costSelectionReason },
     ),
   getDemoCases: () => apiClient.get<DemoCaseSummaryUI[]>('/trips/demo/cases'),
   getDemoCasePayload: (caseId: string) => apiClient.get<any>(`/trips/demo/cases/${caseId}`),
@@ -390,64 +417,30 @@ export const tripsApi = {
     parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/snapshots/${snapshotId}/apply`)).data),
 };
 
-export const transportSettingsApi = {
-  list: <T = unknown>(kind: 'work-policies' | 'toll-corridors', signal?: AbortSignal) =>
-    apiClient.get<T[]>(`/settings/transport/${kind}`, { signal }),
-  create: <T = unknown>(kind: 'work-policies' | 'toll-corridors', data: unknown) =>
-    apiClient.post<T>(`/settings/transport/${kind}`, data),
-  update: <T = unknown>(kind: 'work-policies' | 'toll-corridors', id: string, data: unknown) =>
-    apiClient.put<T>(`/settings/transport/${kind}/${id}`, data),
-  remove: (kind: 'work-policies' | 'toll-corridors', id: string) =>
-    apiClient.delete(`/settings/transport/${kind}/${id}`),
-};
-
 export const locationsApi = {
   getAll: () => apiClient.get<Location[]>('/locations'),
-  getNetwork: () => apiClient.get<Location[]>('/locations/network'),
-  getWarehouses: (branchId?: string) =>
-    apiClient.get<WarehouseSummary[]>('/locations/warehouses', {
-      params: branchId ? { branchId } : undefined,
-    }),
-  createWarehouse: (data: {
-    code: string;
-    name: string;
-    address: string;
-    latitude: number;
-    longitude: number;
-    managingBranchId: string;
-    active?: boolean;
-    transferReceivingProfile?: TransferReceivingProfile | null;
-  }) => apiClient.post<WarehouseSummary>('/locations/warehouses', data),
-  updateWarehouse: (
-    id: string,
-    data: {
-      name?: string;
-      address?: string;
-      latitude?: number;
-      longitude?: number;
-      managingBranchId?: string;
-      active?: boolean;
-      transferReceivingProfile?: TransferReceivingProfile | null;
-    },
-  ) => apiClient.patch<WarehouseSummary>(`/locations/warehouses/${id}`, data),
 };
 
 async function getDrivingRouteThrough(waypoints: [number, number][], signal?: AbortSignal) {
-  if (waypoints.length < 2 || waypoints.length > 100) return null;
+  const token = import.meta.env.VITE_MAPBOX_TOKEN;
+  if (!token || waypoints.length < 2 || waypoints.length > 25) return null;
+  const path = waypoints.map(([longitude, latitude]) => `${longitude},${latitude}`).join(';');
   try {
-    const response = await apiClient.post<{
-      geometry?: { type?: string; coordinates?: unknown };
-      distanceKm?: number;
-      durationMinutes?: number;
-    }>('/routing/route', { coordinates: waypoints }, { timeout: 45_000, signal });
-    const route = response.data;
+    const response = await axios.get<{
+      routes?: { geometry?: { type?: string; coordinates?: unknown }; distance?: number; duration?: number }[];
+    }>(`https://api.mapbox.com/directions/v5/mapbox/driving/${path}`, {
+      params: { geometries: 'geojson', overview: 'full', access_token: token },
+      timeout: 10_000,
+      signal,
+    });
+    const route = response.data.routes?.[0];
     const coordinates = route?.geometry?.coordinates;
     if (route?.geometry?.type !== 'LineString' || !Array.isArray(coordinates) || coordinates.length < 2
       || !coordinates.every((position): position is [number, number] => Array.isArray(position)
         && position.length === 2 && position.every(value => typeof value === 'number' && Number.isFinite(value)))
-      || typeof route.distanceKm !== 'number' || !Number.isFinite(route.distanceKm)
-      || typeof route.durationMinutes !== 'number' || !Number.isFinite(route.durationMinutes)) return null;
-    return { coordinates, distanceMeters: route.distanceKm * 1000, durationSeconds: route.durationMinutes * 60 };
+      || typeof route.distance !== 'number' || !Number.isFinite(route.distance)
+      || typeof route.duration !== 'number' || !Number.isFinite(route.duration)) return null;
+    return { coordinates, distanceMeters: route.distance, durationSeconds: route.duration };
   } catch {
     return null;
   }
@@ -490,6 +483,17 @@ export const mapboxApi = {
   getDrivingRouteThrough,
   getDrivingRoute: (startLng: number, startLat: number, endLng: number, endLat: number) =>
     getDrivingRouteThrough([[startLng, startLat], [endLng, endLat]]),
+};
+
+export const transportSettingsApi = {
+  list: <T = unknown>(kind: 'work-policies' | 'toll-corridors', signal?: AbortSignal) =>
+    apiClient.get<T[]>(`/settings/transport/${kind}`, { signal }),
+  create: <T = unknown>(kind: 'work-policies' | 'toll-corridors', data: unknown) =>
+    apiClient.post<T>(`/settings/transport/${kind}`, data),
+  update: <T = unknown>(kind: 'work-policies' | 'toll-corridors', id: string, data: unknown) =>
+    apiClient.put<T>(`/settings/transport/${kind}/${id}`, data),
+  remove: (kind: 'work-policies' | 'toll-corridors', id: string) =>
+    apiClient.delete(`/settings/transport/${kind}/${id}`),
 };
 
 export const settingsApi = {

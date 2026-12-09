@@ -41,7 +41,7 @@ test("login, list, detail and accept confirmation through UI", async () => {
       reply({ ...detail, status: "ACCEPTED", version: 2 }),
     );
   fireEvent.press(screen.getByRole("button", { name: "Xác nhận" }));
-  await screen.findByText("Đã nhận");
+  await screen.findByText("Đã nhận chuyến");
   expect(screen.queryByRole("button", { name: "Nhận chuyến" })).toBeNull();
 }, 20000);
 test("reject UI requires reason and confirmed action", async () => {

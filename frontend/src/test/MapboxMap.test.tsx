@@ -126,13 +126,16 @@ const mapboxMocks = vi.hoisted(() => {
   return { mapInstances, markerInstances, popupInstances, MockBounds, MockMap, MockMarker, MockPopup };
 });
 
-vi.mock('maplibre-gl', () => ({
+vi.mock('mapbox-gl', () => ({
+  default: {
   Map: mapboxMocks.MockMap,
   Marker: mapboxMocks.MockMarker,
   Popup: mapboxMocks.MockPopup,
   LngLatBounds: mapboxMocks.MockBounds,
   NavigationControl: class {},
   FullscreenControl: class {},
+    accessToken: '',
+  },
 }));
 
 import MapboxMap, { type MapMarker, type MapSimulationControls } from '../components/MapboxMap';
@@ -200,6 +203,7 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
   });
 
   beforeEach(() => {
+    vi.stubEnv('VITE_MAPBOX_TOKEN', 'test-token');
     mapboxMocks.mapInstances.length = 0;
     mapboxMocks.markerInstances.length = 0;
     mapboxMocks.popupInstances.length = 0;
@@ -210,6 +214,13 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
+  });
+
+  it('keeps the page usable when the public token is absent', () => {
+    vi.stubEnv('VITE_MAPBOX_TOKEN', '');
+    const { getByRole } = render(<MapboxMap />);
+    expect(getByRole('alert')).toHaveTextContent('Bản đồ chưa được cấu hình khóa truy cập Mapbox.');
+    expect(mapboxMocks.mapInstances).toHaveLength(0);
   });
 
   it('shows an error when the basemap fails to load', () => {

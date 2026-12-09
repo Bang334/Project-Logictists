@@ -10,6 +10,8 @@ import {
   Col,
   Collapse,
   Empty,
+  Input,
+  Modal,
   Row,
   Select,
   Space,
@@ -62,7 +64,8 @@ import FloorPackingVisualizer from '../components/FloorPackingVisualizer';
 import { BenchmarkCostComparisonCard } from '../components/BenchmarkCostComparisonCard';
 import { EditDriverModal } from '../components/EditDriverModal';
 import { EditVehicleModal } from '../components/EditVehicleModal';
-import { OrderDetailDrawer } from '../components/OrderDetailDrawer';
+import { HubReadyOrderDrawer, HubReadyPackageTable, readyWarehouseLabel } from '../components/HubReadyOrderDrawer';
+import type { HubReadyOrder, HubReadyPackage } from '../types/hub';
 import { ExpandableText } from '../components/ExpandableText';
 import { OptimizationJobProgressCard } from '../components/OptimizationJobProgressCard';
 import DemoOptimizationProgressCard from '../components/DemoOptimizationProgressCard';
@@ -76,11 +79,11 @@ import {
   RunDemoOptimizationPayloadUI,
   Branch,
   Driver,
+  Order,
   OptimizedRouteUI,
   OptimizationCandidateSummaryUI,
   FleetOptimizationResultUI,
   PlanningObjectiveBreakdownUI,
-  Order,
   RunAutomaticOptimizationPayloadUI,
   Vehicle,
 } from '../types';
@@ -149,7 +152,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const [loadingBranches, setLoadingBranches] = useState(true);
   const [counts, setCounts] = useState({ orders: 0, vehicles: 0, drivers: 0, packages: 0 });
   const [orderCargoTotals, setOrderCargoTotals] = useState<{ weightKg: number; volumeM3: number } | null>(null);
-  const [availableOrders, setAvailableOrders] = useState<Order[]>([]);
+  const [availableOrders, setAvailableOrders] = useState<HubReadyOrder[]>([]);
   const [availableVehicles, setAvailableVehicles] = useState<Vehicle[]>([]);
   const [availableDrivers, setAvailableDrivers] = useState<Driver[]>([]);
   const [loadingCounts, setLoadingCounts] = useState({ orders: true, vehicles: true, drivers: true });
@@ -164,6 +167,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const [submittingOptimization, setSubmittingOptimization] = useState<'BATCH' | 'ALL' | null>(null);
   const [requestingCancellation, setRequestingCancellation] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [costReasonPrompt, setCostReasonPrompt] = useState<{ jobId: string; candidateNumber: number; amount: number } | null>(null);
+  const [costReason, setCostReason] = useState('');
   const [appliedTripCount, setAppliedTripCount] = useState<number | null>(null);
   const [selectedVehicleForMap, setSelectedVehicleForMap] = useState<string | 'ALL'>('ALL');
   const [expandedRouteKeys, setExpandedRouteKeys] = useState<string[]>([]);
@@ -225,8 +230,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const [selectedVehicleForEdit, setSelectedVehicleForEdit] = useState<Vehicle | null>(null);
   const [isEditVehicleModalOpen, setIsEditVehicleModalOpen] = useState<boolean>(false);
 
-  const [selectedOrderForDrawer, setSelectedOrderForDrawer] = useState<Order | null>(null);
-  const [isOrderDetailDrawerOpen, setIsOrderDetailDrawerOpen] = useState<boolean>(false);
+  const [selectedOrderForDrawer, setSelectedOrderForDrawer] = useState<HubReadyOrder | null>(null);
 
   const selectedBranch = useMemo(
     () => branches.find((branch) => branch.id === selectedBranchId),
@@ -247,7 +251,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       if (stored) {
         try {
           const response = await tripsApi.getAutomaticOptimizationJob(stored.optimizationJobId);
-          if (response.data.branchId === branchId && response.data.status !== 'CANCELLED') {
+          if (response.data.branchId === branchId && response.data.transportMode === 'HUB_TO_HUB' && response.data.status !== 'CANCELLED') {
             job = response.data;
           } else {
             storedInvalid = true;
@@ -263,7 +267,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
 
       if (!job) {
         try {
-          const response = await tripsApi.getLatestAutomaticOptimizationJob(branchId);
+          const response = await tripsApi.getLatestAutomaticOptimizationJob(branchId, 'HUB_TO_HUB');
           job = response.data || null;
           if (!job && storedInvalid) {
             clearAutoDispatchState(branchId);
@@ -272,7 +276,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           return false;
         }
       }
-      if (restoreRequestIdRef.current !== reqId || !job || job.branchId !== branchId) return false;
+      if (restoreRequestIdRef.current !== reqId || !job || job.branchId !== branchId || job.transportMode !== 'HUB_TO_HUB') return false;
       const dismissed = isAutoDispatchJobDismissed(branchId, job.createdAt);
       if (dismissed && job.status !== 'CANCEL_REQUESTED') return false;
 
@@ -319,17 +323,21 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       }
     }
     await Promise.all([
-      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId), (rows, summary) => {
-        setAvailableOrders(rows);
+      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB'), (rows, summary) => {
+        const direct = rows.filter(order => !order.hubRelayLeg && !order.hubPartialRecovery);
+        setAvailableOrders(direct);
         setOrderCargoTotals(
-          summary
+          direct.length === rows.length && summary
             ? { weightKg: summary.totalWeightKg, volumeM3: summary.totalVolumeM3 }
-            : null,
+            : {
+                weightKg: direct.reduce((sum, order) => sum + (Number(order.totalWeightKg) || 0), 0),
+                volumeM3: direct.reduce((sum, order) => sum + (Number(order.totalVolumeM3) || 0), 0),
+              },
         );
         setCounts(previous => ({
           ...previous,
-          orders: summary ? summary.totalOrders : rows.length,
-          packages: summary ? summary.totalPackages : rows.reduce((sum, order) => sum + order.totalPackages, 0),
+          orders: direct.length,
+          packages: direct.reduce((sum, order) => sum + order.totalPackages, 0),
         }));
       }),
       load('vehicles', 'danh sách xe', vehiclesApi.getAvailable(branchId), rows => {
@@ -592,6 +600,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         previous.selectedStartTime === selectedStartTime
           ? previous.payload
           : {
+              transportMode: 'HUB_TO_HUB',
               idempotencyKey: crypto.randomUUID(),
               ...(companyWide ? { companyWide: true } : { branchId }),
               ...(rollingDispatch ? { rollingDispatch } : {}),
@@ -627,7 +636,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     }
   };
 
-  const applyOptimization = async () => {
+  const applyOptimization = async (reason?: string) => {
     if (!optimization || selectedCandidateNumber === DIRECT_COMPARISON) return;
     if (optimization.branchId !== selectedBranchId) {
       message.error(
@@ -636,12 +645,19 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       setOptimization(null);
       return;
     }
+    if (higherCostDelta > 0 && !reason) {
+      setCostReason('');
+      setCostReasonPrompt({ jobId: optimization.id, candidateNumber: selectedCandidateNumber, amount: higherCostDelta });
+      return;
+    }
     try {
       setApplying(true);
       const response = await tripsApi.applyAutomaticOptimization(
         optimization.id,
         selectedCandidateNumber,
+        reason,
       );
+      setCostReasonPrompt(null);
       const tripCount = response.data.trips.length;
       setAppliedTripCount(tripCount);
 
@@ -911,6 +927,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     deliveryVisitCount: directRoutes.reduce((total, route) => total + route.stops.filter(stop => stop.stop_type === 'DELIVERY').length, 0),
     unassignedOrderCount: 0,
   } : undefined;
+  const completeCandidates = optimization?.candidates.filter(candidate =>
+    candidate.unassignedOrderCount === 0 && !candidate.deferredOrderCount && Number.isFinite(candidate.totalCostVnd)) ?? [];
+  const comparableCandidate = completeCandidates.find(candidate => candidate.candidateNumber === selectedCandidateNumber);
+  const higherCostDelta = comparableCandidate
+    ? comparableCandidate.totalCostVnd - Math.min(...completeCandidates.map(candidate => candidate.totalCostVnd))
+    : 0;
   const displayedCandidateNumber =
     selectedCandidateNumber === DIRECT_COMPARISON
       ? lastNonDirectCandidateNumber
@@ -1411,7 +1433,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           )}
         </Row>
 
-        {v && (
+        {v && can('vehicles.manage') && (
           <div
             style={{
               marginTop: 10,
@@ -1424,7 +1446,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
             <Button
               type="link"
               size="small"
-              disabled={!can('vehicles.manage')} icon={<EditOutlined />}
+              icon={<EditOutlined />}
               onClick={(e) => {
                 e.stopPropagation();
                 setSelectedVehicleForEdit(v);
@@ -1531,7 +1553,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           </Col>
         </Row>
 
-        {d && (
+        {d && can('drivers.manage') && (
           <div
             style={{
               marginTop: 10,
@@ -1544,7 +1566,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
             <Button
               type="link"
               size="small"
-              disabled={!can('drivers.manage')} icon={<EditOutlined />}
+              icon={<EditOutlined />}
               onClick={(e) => {
                 e.stopPropagation();
                 setSelectedDriverForEdit(d);
@@ -2530,86 +2552,49 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     </Text>
                     <Tag color="blue">Tổng cộng: {previewPackageCount} kiện hàng</Tag>
                   </div>
-                  <Table<Order>
-                    dataSource={previewOrders}
+                  <Table<HubReadyOrder>
+                    dataSource={previewOrders.map((record): HubReadyOrder => {
+                      if ('packages' in record && Array.isArray(record.packages)) return record;
+                      const orderRecord = record as Order;
+                      const pkgs: HubReadyPackage[] = (orderRecord.items ?? []).flatMap((item) =>
+                        (item.packages ?? []).map((p) => ({
+                          id: p.id,
+                          packageCode: p.packageCode,
+                          lengthMm: p.lengthMm,
+                          widthMm: p.widthMm,
+                          heightMm: p.heightMm,
+                          weightG: String(p.weightG),
+                        })),
+                      );
+                      return {
+                        id: orderRecord.id,
+                        orderNumber: orderRecord.orderNumber,
+                        branchId: orderRecord.branchId,
+                        totalPackages: orderRecord.totalPackages,
+                        totalWeightKg: Number(orderRecord.totalWeightKg) || 0,
+                        totalVolumeM3: Number(orderRecord.totalVolumeM3) || 0,
+                        stops: (orderRecord.stops ?? []).map((s, idx) => ({
+                          id: s.id,
+                          type: s.type,
+                          sequence: s.sequence ?? idx + 1,
+                          locationId: s.locationId ?? s.id,
+                          warehouseCode: s.type === 'PICKUP' ? 'PICKUP' : 'DELIVERY',
+                          warehouseName: s.contactName || 'Kho',
+                          address: s.address,
+                          latitude: s.latitude,
+                          longitude: s.longitude,
+                          windowStart: s.windowStart ?? null,
+                          windowEnd: s.windowEnd ?? null,
+                          serviceDurationMinutes: s.serviceDurationMinutes ?? 10,
+                        })),
+                        packages: pkgs,
+                      };
+                    })}
                     rowKey="id"
                     pagination={{ pageSize: 5, showSizeChanger: true, pageSizeOptions: ['5', '10', '20'] }}
                     size="middle"
                     expandable={{
-                      expandedRowRender: (record) => (
-                        <div
-                          style={{
-                            margin: '8px 0',
-                            padding: '14px 18px',
-                            background: '#f8fafc',
-                            borderRadius: 8,
-                            border: '1px solid #e2e8f0',
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                            <Text strong style={{ fontSize: 13, color: '#334155' }}>
-                              Chi tiết các kiện hàng thuộc đơn {record.orderNumber} ({record.items?.length || 0} quy cách kiện):
-                            </Text>
-                            <Tag color="geekblue">
-                              Tổng: {record.items?.reduce((s, it) => s + (it.quantity || 0), 0) || 0} kiện vật lý
-                            </Tag>
-                          </div>
-                          <Table
-                            dataSource={record.items || []}
-                            rowKey="id"
-                            pagination={false}
-                            size="small"
-                            columns={[
-                              {
-                                title: 'Tên / Quy cách kiện',
-                                dataIndex: 'description',
-                                key: 'desc',
-                                render: (val, it) => (
-                                  <div>
-                                    <strong style={{ color: '#1e293b' }}>{val || 'Kiện hàng'}</strong>
-                                    {it.sku && <div style={{ fontSize: 11, color: '#64748b' }}>SKU: {it.sku}</div>}
-                                  </div>
-                                ),
-                              },
-                              {
-                                title: 'Loại đóng gói',
-                                dataIndex: 'packageType',
-                                key: 'type',
-                                width: 120,
-                                render: (val) => <Tag color="blue">{val || 'Thùng carton'}</Tag>,
-                              },
-                              {
-                                title: 'Số lượng',
-                                dataIndex: 'quantity',
-                                key: 'qty',
-                                width: 90,
-                                align: 'center',
-                                render: (val) => <Tag color="purple" style={{ fontWeight: 600 }}>{val} kiện</Tag>,
-                              },
-                              {
-                                title: 'Khối lượng / kiện',
-                                dataIndex: 'weightKg',
-                                key: 'weight',
-                                width: 130,
-                                render: (val) => <span style={{ color: '#0f766e', fontWeight: 600 }}>{val} kg</span>,
-                              },
-                              {
-                                title: 'Kích thước (Dài × Rộng × Cao)',
-                                key: 'dim',
-                                width: 200,
-                                render: (_, it) => it.packages.map(p => `${p.packageCode}: ${p.lengthMm} × ${p.widthMm} × ${p.heightMm} mm`).join('; '),
-                              },
-                              {
-                                title: 'Thể tích / kiện',
-                                dataIndex: 'volumeM3',
-                                key: 'vol',
-                                width: 110,
-                                render: (val) => `${val?.toFixed(3) || '0.000'} m³`,
-                              },
-                            ]}
-                          />
-                        </div>
-                      ),
+                      expandedRowRender: (record) => <HubReadyPackageTable packages={record.packages} />,
                     }}
                     columns={[
                       {
@@ -2624,60 +2609,22 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                         ),
                       },
                       {
-                        title: 'Khách hàng',
-                        dataIndex: ['customer', 'name'],
-                        key: 'customer',
-                        width: 170,
-                        render: (val, r) => (
-                          <ExpandableText
-                            text={val || 'Khách hàng'}
-                            maxChars={20}
-                            strong
-                            maxWidth={160}
-                            subText={
-                              r.customer?.phone ? (
-                                <div style={{ fontSize: 11, color: '#64748b' }}>SĐT: {r.customer.phone}</div>
-                              ) : null
-                            }
-                          />
-                        ),
-                      },
-                      {
                         title: 'Điểm lấy hàng (Pickup)',
                         key: 'pickup',
                         width: 220,
                         render: (_, r) => {
                           const p = r.stops?.find((s) => s.type === 'PICKUP');
-                          const custodyHub = r.items
-                            ?.flatMap((i) => i.packages)
-                            .find((pkg) => pkg.status === 'READY' && pkg.custodyLocation)?.custodyLocation;
                           return (
-                            <div style={{ maxWidth: 215 }}>
-                              {custodyHub ? (
-                                <>
-                                  <Tag color="cyan" style={{ marginBottom: 4 }}>
-                                    Nhận từ kho: {custodyHub.name}
-                                  </Tag>
-                                  <ExpandableText
-                                    text={custodyHub.address}
-                                    maxChars={24}
-                                    maxWidth={210}
-                                    style={{ fontSize: 11, color: '#0e7490', lineHeight: 1.3 }}
-                                  />
-                                </>
-                              ) : (
-                                <>
-                                  <div style={{ fontSize: 12, fontWeight: 500, color: '#166534' }}>
-                                    <EnvironmentOutlined /> {p?.contactName || 'Người gửi'}
-                                  </div>
-                                  <ExpandableText
-                                    text={p?.address || 'Tại chi nhánh / kho'}
-                                    maxChars={24}
-                                    maxWidth={210}
-                                    style={{ fontSize: 11, color: '#64748b', lineHeight: 1.3 }}
-                                  />
-                                </>
-                              )}
+                            <div style={{ maxWidth: 195 }}>
+                              <div style={{ fontSize: 12, fontWeight: 500, color: '#166534' }}>
+                                <EnvironmentOutlined /> {p ? readyWarehouseLabel(p) : 'Kho nguồn'}
+                              </div>
+                              <ExpandableText
+                                text={p?.address || 'Tại chi nhánh / kho'}
+                                maxChars={24}
+                                maxWidth={190}
+                                style={{ fontSize: 11, color: '#64748b', lineHeight: 1.3 }}
+                              />
                             </div>
                           );
                         },
@@ -2691,7 +2638,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           return (
                             <div style={{ maxWidth: 210 }}>
                               <div style={{ fontSize: 12, fontWeight: 500, color: '#c2410c' }}>
-                                🏁 {d?.contactName || 'Người nhận'}
+                                🏁 {d ? readyWarehouseLabel(d) : 'Kho đích'}
                               </div>
                               <ExpandableText
                                 text={d?.address || 'Chưa cập nhật'}
@@ -2737,10 +2684,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                             type="link"
                             size="small"
                             icon={<EyeOutlined />}
-                            onClick={() => {
-                              setSelectedOrderForDrawer(record);
-                              setIsOrderDetailDrawerOpen(true);
-                            }}
+                            onClick={() => setSelectedOrderForDrawer(record)}
                           >
                             Lộ trình
                           </Button>
@@ -2863,7 +2807,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       key: 'actions',
                       width: 100,
                       align: 'center',
-                      render: (_, record) => (
+                      render: (_, record) => can('vehicles.manage') && (
                         <Button
                           type="primary"
                           ghost
@@ -2974,7 +2918,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       key: 'actions',
                       width: 100,
                       align: 'center',
-                      render: (_, record) => (
+                      render: (_, record) => can('drivers.manage') && (
                         <Button
                           type="primary"
                           ghost
@@ -3193,7 +3137,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   isApplied ||
                   starting
                 }
-                onClick={applyOptimization}
+                onClick={() => void applyOptimization()}
               >
                 {showingDirect
                   ? 'Chuyến đơn lẻ · Chỉ xem'
@@ -3205,6 +3149,18 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       ? `Thay lịch chưa phát hành · #${selectedCandidateNumber}`
                       : `Áp dụng phương án #${selectedCandidateNumber}`}
               </Button>
+              <Modal title="Lý do chọn phương án có chi phí cao hơn" open={!!costReasonPrompt}
+                okText="Áp dụng phương án" cancelText="Quay lại" confirmLoading={applying}
+                okButtonProps={{ disabled: !costReason.trim() || costReasonPrompt?.jobId !== optimization?.id ||
+                  costReasonPrompt?.candidateNumber !== selectedCandidateNumber }}
+                onCancel={() => { if (!applying) setCostReasonPrompt(null); }}
+                onOk={() => void applyOptimization(costReason.trim())}>
+                {costReasonPrompt && <Typography.Paragraph>
+                  Chênh {currency.format(costReasonPrompt.amount)} so với phương án đủ đơn có chi phí chạy chuyến thấp nhất trong cùng lượt tối ưu.
+                </Typography.Paragraph>}
+                <Input.TextArea aria-label="Lý do chọn phương án" value={costReason} maxLength={500}
+                  onChange={event => setCostReason(event.target.value)} />
+              </Modal>
               {isApplied && (
                 <>
                   {Boolean(result?.routes.length) && <Button
@@ -3702,7 +3658,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   type="success"
                   showIcon
                   message={`Đã ghi lại ${optimization.candidates.length} phương án tối ưu giao đủ 100% đơn`}
-                  description="Khi có lịch giao đủ với số ngày khác nhau, bảng giữ các lựa chọn để so sánh. Chi phí toàn đội gồm chi phí vận hành, lương lịch và điểm phạt vận hành do trễ."
+                  description="Khi có lịch giao đủ với số ngày khác nhau, bảng giữ các lựa chọn để so sánh. Điểm xếp hạng gồm chi phí chạy chuyến, lương chờ lịch và điểm phạt vận hành do trễ."
                   style={{ marginBottom: 12 }}
                 />
               )}
@@ -3778,7 +3734,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     ),
                   },
                   {
-                    title: 'Chi phí toàn đội',
+                    title: 'Điểm chi phí xếp hạng',
                     dataIndex: 'solverObjective',
                     render: (value: number, candidate) => (
                       <Tooltip
@@ -3794,6 +3750,17 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                         </Space>
                       </Tooltip>
                     ),
+                  },
+                  {
+                    title: 'Chênh dự toán so với chạy từng đơn',
+                    render: (_, candidate) => {
+                      if (!directCandidate || result.rolling_dispatch || candidate.candidateNumber === DIRECT_COMPARISON ||
+                          candidate.unassignedOrderCount || candidate.deferredOrderCount) return '—';
+                      const difference = candidate.totalCostVnd - directCandidate.totalCostVnd;
+                      return <Tooltip title="So sánh tổng dự toán tuyến do optimizer trả về, trên cùng tập đơn giao đủ.">
+                        <span>{difference > 0 ? `+${currency.format(difference)}` : currency.format(difference)}</span>
+                      </Tooltip>;
+                    },
                   },
                   {
                     title: 'Chênh với #1',
@@ -4342,15 +4309,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         }}
       />
 
-      {/* Drawer Chi Tiết & Lộ Trình Đơn Hàng */}
-      <OrderDetailDrawer
-        open={isOrderDetailDrawerOpen}
-        order={selectedOrderForDrawer}
-        onClose={() => {
-          setIsOrderDetailDrawerOpen(false);
-          setSelectedOrderForDrawer(null);
-        }}
-      />
+      <HubReadyOrderDrawer order={selectedOrderForDrawer} onClose={() => setSelectedOrderForDrawer(null)} />
     </main>
   );
 };

@@ -2,7 +2,6 @@ import React, { useEffect, useState, useSyncExternalStore } from "react";
 import {
   ActivityIndicator,
   AppState,
-  Button,
   KeyboardAvoidingView,
   Platform,
   RefreshControl,
@@ -14,12 +13,9 @@ import {
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { DriverStore } from "./store";
+import { assignmentStatusLabel, tripStatusLabel } from "./driver-readonly/model";
+import { Action } from "./driver-readonly/ui";
 
-const labels = {
-  ASSIGNED: "Chờ phản hồi",
-  ACCEPTED: "Đã nhận",
-  REJECTED: "Đã từ chối",
-};
 const time = (value: string | null) =>
   value
     ? new Date(value).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })
@@ -52,28 +48,18 @@ export function DriverApp({
     if (!manageSession) return;
     void store.restore();
     const listener = AppState.addEventListener("change", (next) => {
-      if (next === "active") void store.refreshOnForeground();
+      if (next === "active") void store.restore();
     });
     return () => listener.remove();
   }, [store, manageSession]);
-  useEffect(() => {
-    let prevDetailId = store.snapshot().detail?.id ?? null;
-    return store.subscribe(() => {
-      const snap = store.snapshot();
-      const nextDetailId = snap.detail?.id ?? null;
-      if (!snap.authenticated || nextDetailId !== prevDetailId) {
-        if (!snap.authenticated) setPassword("");
-        setConfirmation(null);
-        setReason("");
-        setFailureDraft(null);
-      }
-      prevDetailId = nextDetailId;
-    });
-  }, [store]);
+  useEffect(() => store.subscribe(() => {
+    if (!store.snapshot().authenticated) {
+      setPassword("");
+      setConfirmation(null);
+      setReason("");
+    }
+  }), [store]);
   const detail = state.detail;
-  const nextStop = detail?.trip.stops.find(stop =>
-    ["PICKUP", "DELIVERY"].includes(stop.stopType) && ["PENDING", "ARRIVED"].includes(stop.status ?? ""),
-  );
   return (
     <KeyboardAvoidingView
       style={s.root}
@@ -129,8 +115,9 @@ export function DriverApp({
               maxLength={72}
               onSubmitEditing={() => void store.login(username, password)}
             />
-            <Button
-              title={state.busy ? "Đang đăng nhập…" : "Đăng nhập"}
+            <Action
+              primary
+              label={state.busy ? "Đang đăng nhập…" : "Đăng nhập"}
               disabled={state.busy}
               onPress={() => void store.login(username, password)}
             />
@@ -141,29 +128,31 @@ export function DriverApp({
               <Text>
                 {state.profile?.fullName ?? "Phiên chưa được xác minh"}
               </Text>
-              <Button
-                title="Đăng xuất"
+              <Action
+                primary
+                label="Đăng xuất"
                 disabled={state.busy}
                 onPress={() => void store.logout()}
               />
             </View>
             {!state.profile ? (
-              <Button
-                title="Kiểm tra lại phiên"
+              <Action
+                primary
+                label="Kiểm tra lại phiên"
                 disabled={state.busy}
                 onPress={() => void store.restore()}
               />
             ) : detail || state.loadingDetail ? (
               <>
-                <Button
-                  title="Về danh sách"
+                <Action
+                  primary
+                  label="Về danh sách"
                   disabled={state.busy || !!state.intent}
                   onPress={() => {
                     if (onBack) onBack();
                     else store.back();
                     setConfirmation(null);
                     setReason("");
-                    setFailureDraft(null);
                   }}
                 />
                 {state.loadingDetail && (
@@ -172,8 +161,8 @@ export function DriverApp({
                 {detail && (
                   <>
                     <Text style={s.title}>{detail.trip.tripNumber}</Text>
-                    <Text style={s.badge}>{labels[detail.status]}</Text>
-                    <Text>Trạng thái chuyến: {detail.trip.status}</Text>
+                    <Text style={s.badge}>{assignmentStatusLabel(detail.status)}</Text>
+                    <Text>Trạng thái chuyến: {tripStatusLabel(detail.trip.status)}</Text>
                     <Text>Xe: {detail.trip.vehicle.plateNumber}</Text>
                     <Text>
                       {time(detail.trip.plannedStartTime)} →{" "}
@@ -195,12 +184,6 @@ export function DriverApp({
                           {stop.latitude}, {stop.longitude}
                         </Text>
                         <Text>Dự kiến: {time(stop.plannedArrivalTime)}</Text>
-                        {detail.trip.activeStopId === stop.id ? (
-                          <Text style={s.badge}>Đang đi tới hoặc phục vụ điểm này</Text>
-                        ) : !detail.trip.activeStopId && nextStop?.id === stop.id &&
-                          detail.role === "PRIMARY" && detail.status === "ACCEPTED" && ["DISPATCHED", "IN_PROGRESS"].includes(detail.trip.status) ? (
-                          <Button title="Đi đến điểm này" disabled={state.busy} onPress={() => void store.startStop(stop.id)} />
-                        ) : null}
                         <Text>
                           Liên hệ: {stop.contactName ?? "Chưa có"} ·{" "}
                           {stop.contactPhone ?? "Chưa có"}
@@ -246,18 +229,15 @@ export function DriverApp({
                                   ? "Đã xác nhận lấy hàng lên xe"
                                   : "Đã giao hàng thành công"}
                               </Text>
-                            ) : detail.role === "PRIMARY" &&
-                              detail.status === "ACCEPTED" &&
-                              (detail.trip.activeStopId
-                                ? detail.trip.activeStopId === stop.id
-                                : !nextStop || nextStop.id === stop.id) &&
+                            ) : detail.status === "ACCEPTED" &&
                               ["DISPATCHED", "IN_PROGRESS"].includes(
                                 detail.trip.status,
                               ) ? (
                               <View style={{ gap: 8 }}>
                                 {task.action === "LOAD" && (
-                                  <Button
-                                    title="Xác nhận đã lấy hàng"
+                                  <Action
+                                    primary
+                                    label="Xác nhận đã lấy hàng"
                                     disabled={state.busy}
                                     onPress={() => void store.confirmPickup(task.id)}
                                   />
@@ -267,13 +247,15 @@ export function DriverApp({
                                   task.package &&
                                   task.allocationId && (
                                     <>
-                                      <Button
-                                        title="Xác nhận đã giao hàng"
+                                      <Action
+                                        primary
+                                        label="Xác nhận đã giao hàng"
                                         disabled={state.busy}
                                         onPress={() => void store.confirmDelivery(task.id)}
                                       />
-                                      <Button
-                                        title="Khách bận / Không thể nhận hàng"
+                                      <Action
+                                        primary
+                                        label="Khách bận / Không thể nhận hàng"
                                         disabled={state.busy}
                                         onPress={() =>
                                           setFailureDraft({
@@ -286,7 +268,7 @@ export function DriverApp({
                                         }
                                       />
                                       {failureDraft?.taskId === task.id && (
-                                        <View style={s.card}>
+                                        <View style={s.task}>
                                           <Text style={s.subtitle}>
                                             Báo giao thất bại ({failureDraft.packageCode})
                                           </Text>
@@ -299,9 +281,10 @@ export function DriverApp({
                                                 ["OTHER", "Khác"],
                                               ] as const
                                             ).map(([cat, label]) => (
-                                              <Button
+                                              <Action
                                                 key={cat}
-                                                title={
+                                                primary
+                                                label={
                                                   failureDraft.category === cat
                                                     ? `[✓] ${label}`
                                                     : label
@@ -339,8 +322,9 @@ export function DriverApp({
                                             placeholder="Nhập chi tiết lý do..."
                                           />
                                           <View style={s.row}>
-                                            <Button
-                                              title="Gửi báo cáo & Tính lộ trình về kho"
+                                            <Action
+                                              primary
+                                              label="Gửi báo cáo & Tính lộ trình về kho"
                                               disabled={
                                                 state.busy ||
                                                 !failureDraft.reason.trim()
@@ -357,8 +341,9 @@ export function DriverApp({
                                                 );
                                               }}
                                             />
-                                            <Button
-                                              title="Đóng"
+                                            <Action
+                                              primary
+                                              label="Đóng"
                                               onPress={() => setFailureDraft(null)}
                                             />
                                           </View>
@@ -371,16 +356,15 @@ export function DriverApp({
                           </View>
                         ))}
                         {stop.stopType === "DEPOT_END" &&
-                          detail.role === "PRIMARY" &&
                           detail.status === "ACCEPTED" &&
-                          !detail.trip.activeStopId &&
                           ["DISPATCHED", "IN_PROGRESS"].includes(
                             detail.trip.status,
                           ) &&
                           stop.status !== "COMPLETED" &&
                           (stop.hubLocation || stop.tasks.length > 0) && (
-                            <Button
-                              title="Xác nhận trả hàng về kho"
+                            <Action
+                              primary
+                              label="Xác nhận trả hàng về kho"
                               disabled={state.busy}
                               onPress={() => void store.confirmReturnToHub(stop.id)}
                             />
@@ -392,15 +376,17 @@ export function DriverApp({
                       !state.intent && (
                         <>
                           <View style={s.row}>
-                            <Button
-                              title="Nhận chuyến"
+                            <Action
+                              primary
+                              label="Nhận chuyến"
                               disabled={state.busy}
                               onPress={() => setConfirmation("accept")}
                             />
-                            <Button
-                              title="Từ chối chuyến"
+                            <Action
+                              primary
+                              label="Từ chối chuyến"
                               disabled={state.busy}
-                              color="#9c2727"
+                              danger
                               onPress={() => setConfirmation("reject")}
                             />
                           </View>
@@ -423,8 +409,9 @@ export function DriverApp({
                                   editable={!state.busy}
                                 />
                               )}
-                              <Button
-                                title="Xác nhận"
+                              <Action
+                                primary
+                                label="Xác nhận"
                                 disabled={
                                   state.busy ||
                                   (confirmation === "reject" && !reason.trim())
@@ -435,8 +422,9 @@ export function DriverApp({
                                   void store.respond(action, reason);
                                 }}
                               />
-                              <Button
-                                title="Quay lại"
+                              <Action
+                                primary
+                                label="Quay lại"
                                 disabled={state.busy}
                                 onPress={() => setConfirmation(null)}
                               />
@@ -454,8 +442,9 @@ export function DriverApp({
                 {state.loadingList && (
                   <ActivityIndicator accessibilityLabel="Đang tải danh sách" />
                 )}
-                <Button
-                  title="Tải lại danh sách"
+                <Action
+                  primary
+                  label="Tải lại danh sách"
                   disabled={state.loadingList}
                   onPress={() => void store.loadList(state.list?.page)}
                 />
@@ -465,7 +454,7 @@ export function DriverApp({
                 {state.list?.data.map((item) => (
                   <View key={item.id} style={s.card}>
                     <Text style={s.subtitle}>{item.trip.tripNumber}</Text>
-                    <Text style={s.badge}>{labels[item.status]}</Text>
+                    <Text style={s.badge}>{assignmentStatusLabel(item.status)}</Text>
                     <Text>
                       {time(item.startTime)} → {time(item.endTime)}
                     </Text>
@@ -474,8 +463,9 @@ export function DriverApp({
                       {item.trip.start?.address ?? "Chưa có điểm đầu"} →{" "}
                       {item.trip.end?.address ?? "Chưa có điểm cuối"}
                     </Text>
-                    <Button
-                      title={`Xem ${item.trip.tripNumber}`}
+                    <Action
+                      primary
+                      label={`Xem ${item.trip.tripNumber}`}
                       disabled={!!state.intent || state.busy}
                       onPress={() => {
                         setConfirmation(null);
@@ -488,8 +478,9 @@ export function DriverApp({
                 ))}
                 {state.list && (
                   <View style={s.row}>
-                    <Button
-                      title="Trang trước"
+                    <Action
+                      primary
+                      label="Trang trước"
                       disabled={state.loadingList || state.list.page <= 1}
                       onPress={() =>
                         void store.loadList((state.list?.page ?? 1) - 1)
@@ -498,8 +489,9 @@ export function DriverApp({
                     <Text>
                       Trang {state.list.page} · {state.list.total} chuyến
                     </Text>
-                    <Button
-                      title="Trang sau"
+                    <Action
+                      primary
+                      label="Trang sau"
                       disabled={
                         state.loadingList ||
                         state.list.page * state.list.limit >= state.list.total
@@ -519,8 +511,9 @@ export function DriverApp({
                   {state.intent.action === "accept" ? "nhận" : "từ chối"} chưa
                   được xác nhận. Thử lại cùng yêu cầu để tránh gửi trùng.
                 </Text>
-                <Button
-                  title="Thử lại phản hồi"
+                <Action
+                  primary
+                  label="Thử lại phản hồi"
                   disabled={state.busy}
                   onPress={() =>
                     void store.respond(state.intent?.action ?? "accept")

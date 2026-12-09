@@ -2,7 +2,7 @@ import { OutboxEventPublisher } from '../../../src/common/services/outbox-event.
 import { EventsGateway } from '../../../src/events/events.gateway';
 
 describe('OutboxEventPublisher', () => {
-  const gateway = { emitToLocations: jest.fn(), emitTripUpdate: jest.fn() } as unknown as EventsGateway;
+  const gateway = { emitToLocations: jest.fn(), emitTripUpdate: jest.fn(), emitDeliveryAppointment: jest.fn(), emitHubOrderUpdate: jest.fn() } as unknown as EventsGateway;
   const optimizationQueue = { add: jest.fn() };
   const publisher = new OutboxEventPublisher(gateway, optimizationQueue as never);
   const baseEvent = {
@@ -14,6 +14,14 @@ describe('OutboxEventPublisher', () => {
   };
 
   beforeEach(() => jest.clearAllMocks());
+  it('dispatches hub invalidations without broadcasting the receipt or package contents', async () => {
+    await publisher.publish({ ...baseEvent, eventType: 'HUB_ORDER_UPDATED', payload: {} });
+    expect(gateway.emitHubOrderUpdate).toHaveBeenCalledWith('order-1', 1);
+    await publisher.publish({ ...baseEvent, eventType: 'WAREHOUSE_UPDATED', payload: { locationIds: ['warehouse'], receiptId: 'receipt', privateData: 'not-broadcast' } });
+    expect(gateway.emitToLocations).toHaveBeenCalledWith(['warehouse'], 'warehouse:updated', { id: 'order-1', version: 1 });
+    await publisher.publish({ ...baseEvent, aggregateId: 'trip', eventType: 'HUB_TRIP_UPDATED', payload: {} });
+    expect(gateway.emitTripUpdate).toHaveBeenCalledWith({ id: 'trip' });
+  });
 
   it.each(['driver.assignment.accepted', 'driver.assignment.rejected'])('delivers %s without leaking manifest/rejection reason', async eventType => {
     await publisher.publish({ ...baseEvent, aggregateType: 'DriverAssignment', aggregateId: 'assignment-1', eventType, payload: { tripId: 'trip-1', assignmentId: 'assignment-1', version: 2 } });
@@ -21,7 +29,7 @@ describe('OutboxEventPublisher', () => {
     expect(gateway.emitToLocations).not.toHaveBeenCalled();
   });
 
-  it.each(['TRIP_CREATED', 'TRIP_PUBLISHED', 'TRIP_PLAN_UPDATED', 'OPTIMIZATION_TRIP_APPLIED'])('delivers %s through the scoped trip gateway', async eventType => {
+  it.each(['TRIP_CREATED', 'TRIP_PUBLISHED', 'TRIP_PLAN_UPDATED', 'TRIP_DELIVERY_FAILED', 'OPTIMIZATION_TRIP_APPLIED', 'driver.trip.started', 'driver.stop.arrived', 'driver.package.loaded', 'driver.pickup.completed', 'driver.delivery.updated'])('delivers %s through the scoped trip gateway', async eventType => {
     await publisher.publish({ ...baseEvent, aggregateType: 'Trip', aggregateId: 'trip-1', eventType, payload: {} });
     expect(gateway.emitTripUpdate).toHaveBeenCalledWith({ id: 'trip-1' });
     expect(gateway.emitToLocations).not.toHaveBeenCalled();

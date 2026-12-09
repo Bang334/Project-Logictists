@@ -17,6 +17,32 @@ export class OutboxEventPublisher {
   ) {}
 
   async publish(event: PublishableOutboxEvent): Promise<void> {
+    if (event.eventType === 'HUB_ORDER_UPDATED') {
+      await this.eventsGateway.emitHubOrderUpdate(event.aggregateId, event.aggregateVersion);
+      return;
+    }
+    if (event.eventType === 'WAREHOUSE_UPDATED') {
+      const payload = this.asObject(event.payload);
+      if (!Array.isArray(payload.locationIds) || payload.locationIds.some(id => typeof id !== 'string')) throw new Error('Warehouse event thiếu scope');
+      await this.eventsGateway.emitToLocations(payload.locationIds.filter((id): id is string => typeof id === 'string'), 'warehouse:updated', { id: event.aggregateId, version: event.aggregateVersion });
+      return;
+    }
+    if (event.eventType === 'HUB_INCIDENT_UPDATED') {
+      const tripId = this.asObject(event.payload).tripId;
+      if (typeof tripId !== 'string') throw new Error('Sự kiện sự cố thiếu mã chuyến.');
+      await this.eventsGateway.emitTripUpdate({ id: tripId });
+      return;
+    }
+    if (event.eventType === 'HUB_TRIP_UPDATED') {
+      await this.eventsGateway.emitTripUpdate({ id: event.aggregateId });
+      return;
+    }
+    if (event.eventType === 'DELIVERY_APPOINTMENT_UPDATED') {
+      const payload = this.asObject(event.payload);
+      if (typeof payload.customerId !== 'string' || typeof payload.appointmentId !== 'string') throw new Error('Delivery event thiếu scope');
+      await this.eventsGateway.emitDeliveryAppointment(payload.customerId, payload.appointmentId, event.aggregateVersion);
+      return;
+    }
     if (['driver.assignment.accepted', 'driver.assignment.rejected'].includes(event.eventType)) {
       const payload = this.asObject(event.payload);
       if (typeof payload.tripId !== 'string') throw new Error('Driver assignment event thiếu tripId');
@@ -24,18 +50,7 @@ export class OutboxEventPublisher {
       await this.eventsGateway.emitTripUpdate({ id: payload.tripId });
       return;
     }
-    if (
-      [
-        'TRIP_CREATED',
-        'TRIP_PUBLISHED',
-        'TRIP_PLAN_UPDATED',
-        'OPTIMIZATION_TRIP_APPLIED',
-        'TRIP_DELIVERY_FAILED',
-        'TRIP_PICKUP_CONFIRMED',
-        'TRIP_DELIVERY_CONFIRMED',
-        'TRIP_RETURNED_TO_HUB',
-      ].includes(event.eventType)
-    ) {
+    if (['TRIP_CREATED', 'TRIP_PUBLISHED', 'TRIP_PLAN_UPDATED', 'TRIP_DELIVERY_FAILED', 'OPTIMIZATION_TRIP_APPLIED', 'driver.trip.started', 'driver.stop.arrived', 'driver.package.loaded', 'driver.pickup.completed', 'driver.delivery.updated'].includes(event.eventType)) {
       await this.eventsGateway.emitTripUpdate({ id: event.aggregateId });
       return;
     }

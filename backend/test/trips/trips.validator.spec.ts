@@ -22,6 +22,8 @@ describe('TripsValidator - TMS Invariants', () => {
     currentLatitude: null,
     currentLongitude: null,
     lastLocationAt: null,
+    warehousePresenceLocationId: null,
+    warehousePresentSince: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -69,8 +71,10 @@ describe('TripsValidator - TMS Invariants', () => {
   it('uses physical grams and mm³, ignores stale projections and rejects a one-gram overload', () => {
     const packages = [1, 2].map(n => ({ id: `pkg-${n}`, orderItemId: 'i1', packageCode: `PKG-${n}`,
       lengthMm: 1, widthMm: 1, heightMm: 1, weightG: 2500000n,
-      cargoKind: 'UNCLASSIFIED' as const, allowUpperTier: false, noTopLoadRequested: false, maxTopLoadG: null,
+      requiredTemperature: null, cargoGroup: null, incompatibleCargoGroups: [], requiresLiftEquipment: false, cargoKind: 'UNCLASSIFIED' as const, allowUpperTier: false, noTopLoadRequested: false, maxTopLoadG: null,
       status: 'READY' as const, version: 1, orderId: null, releasedAt: null, holdingSlot: null, arrivedAtPickupPointAt: null, custodyLocationId: null, returnedToHubAt: null, deliveryAttemptCount: 0, measurementSource: 'USER_DECLARED', measuredAt: null,
+      declaredLengthMm: null, declaredWidthMm: null, declaredHeightMm: null, declaredWeightG: null,
+      currentLocationId: null, currentTripId: null, positionObservedAt: null,
       allowedOrientations: null, fulfillmentGroupId: null, measuredByUserId: null, createdAt: new Date(), updatedAt: new Date() }));
     const order = { ...createMockOrder('ord-1', 'O1', 0, 0, [{ ...sampleItems[0], quantity: 2, weightKg: 0, volumeM3: 0, packages }]), packageDataStatus: 'COMPLETE' };
     const orderStop = { id: 'p1', orderId: order.id, type: StopType.PICKUP, sequence: 1, address: 'test', latitude: 0, longitude: 0, contactName: '', contactPhone: '', windowBasis: null, windowStart: null, windowEnd: null, serviceDurationMinutes: 0, createdAt: new Date() };

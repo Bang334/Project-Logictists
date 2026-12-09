@@ -10,7 +10,8 @@ export interface User {
   id: string;
   username: string;
   fullName: string;
-  grants: Array<{ role: string; scopeType: 'COMPANY' | 'BRANCH'; branchId: string | null; permissions: string[] }>;
+  grants: Array<{ role: string; scopeType: 'COMPANY' | 'BRANCH' | 'LOCATION'; branchId: string | null; locationId?: string | null; permissions: string[] }>;
+  warehouseIds?: string[];
   branches: Array<{ id: string; code: string; name: string }>;
   companyScope: boolean;
   permissions: string[];
@@ -21,11 +22,14 @@ export function parseUser(value: unknown): User {
   const strings = (x: unknown): x is string[] => Array.isArray(x) && x.every(i => typeof i === 'string');
   if (typeof v.id !== 'string' || typeof v.username !== 'string' || typeof v.fullName !== 'string' || typeof v.companyScope !== 'boolean' || !strings(v.permissions)
       || !Array.isArray(v.branches) || !v.branches.every(b => b && typeof b.id === 'string' && typeof b.code === 'string' && typeof b.name === 'string')
-      || !Array.isArray(v.grants) || !v.grants.every(g => g && typeof g.role === 'string' && ['COMPANY', 'BRANCH'].includes(g.scopeType) && (g.branchId === null || typeof g.branchId === 'string') && strings(g.permissions))) throw new Error('Invalid profile');
+      || !Array.isArray(v.grants) || !v.grants.every(g => g && typeof g.role === 'string' && ['COMPANY', 'BRANCH', 'LOCATION'].includes(g.scopeType) && (g.branchId === null || typeof g.branchId === 'string') && strings(g.permissions)
+        && (g.scopeType !== 'LOCATION' || (g.role === 'WAREHOUSE_OPERATOR' && typeof g.locationId === 'string' && !!g.locationId && typeof g.branchId === 'string' && !!g.branchId)))) throw new Error('Invalid profile');
   return value as User;
 }
 
 export interface Branch {
+  active?: boolean;
+  updatedAt?: string;
   id: string;
   code: string;
   name: string;
@@ -37,6 +41,7 @@ export interface Branch {
   fuelPricePerLiter?: string;
   monthlyWorkingMinutes?: number;
   deliveryGraceDays?: number;
+  lateDeliveryPenaltyMode?: 'NONE' | 'FIXED_PER_DAY' | 'PERCENT_ORDER_VALUE_PER_DAY';
   lateDeliveryPenaltyValue?: string;
   _count?: {
     vehicles: number;
@@ -49,20 +54,22 @@ export interface Location {
   code: string;
   name: string;
   type: 'STORE' | 'CENTRAL_WAREHOUSE' | 'PICKUP_POINT';
-  active?: boolean;
   managingBranchId?: string | null;
-  provinceCode?: string | null;
-  provinceName?: string | null;
-  warehouseRole?: string | null;
   address: string;
   latitude: number;
   longitude: number;
   capabilities?: string[] | null;
   totalHoldingSlots: number;
   availableHoldingSlots: number;
+
+active?: boolean;
+provinceCode?: string | null;
+provinceName?: string | null;
+warehouseRole?: string | null;
 }
 
 export interface Vehicle {
+  updatedAt: string;
   id: string;
   plateNumber: string;
   model: string;
@@ -82,11 +89,12 @@ export interface Vehicle {
   status: 'AVAILABLE' | 'MAINTENANCE' | 'ON_TRIP' | 'DECOMMISSIONED';
   homeDepotLocationId?: string;
   homeDepotLocation?: Location;
-  returnToDepot?: boolean;
-  endDepotLocationId?: string | null;
   currentLatitude?: number;
   currentLongitude?: number;
   lastLocationAt?: string;
+
+returnToDepot?: boolean;
+endDepotLocationId?: string | null;
 }
 
 export interface VehicleType {
@@ -103,40 +111,44 @@ export interface VehicleType {
   fixedOperatingCostPerTrip: string;
   requiredLicenseCategory?: string | null;
   handlingCapabilities?: unknown;
-  temperatureMode?: 'DRY' | 'CHILLED' | 'FROZEN' | 'ISOTHERMAL' | 'HAZMAT';
-  hasTailLift?: boolean;
-  tollFactor?: string | number;
   active: boolean;
+
+temperatureMode?: 'DRY' | 'CHILLED' | 'FROZEN' | 'ISOTHERMAL' | 'HAZMAT';
+hasTailLift?: boolean;
+tollFactor?: string | number;
 }
 
 export interface Driver {
+  updatedAt: string;
   id: string;
   fullName: string;
-  citizenId: string;
+  citizenId?: string;
   phone: string;
-  licenseNumber: string;
+  licenseNumber?: string;
   licenseClass: string;
   licenseExpiry: string;
   homeBranchId: string;
   homeBranch?: Branch;
-  homeLocationId?: string | null;
-  homeProvinceCode?: string | null;
-  strictHomeLocation?: boolean;
-  allowsOvernight?: boolean;
   status: 'AVAILABLE' | 'ON_DUTY' | 'ON_LEAVE' | 'RESTING';
   fixedSalaryMonthly?: string;
   tripBasePay?: string;
   perKmPay?: string;
+
+homeLocationId?: string | null;
+homeProvinceCode?: string | null;
+strictHomeLocation?: boolean;
+allowsOvernight?: boolean;
 }
 
 export interface OrderPackage extends PackageHandling {
   id: string; orderId: string; orderItemId: string; packageCode: string;
   lengthMm: number; widthMm: number; heightMm: number; weightG: string;
   pickupStopId: string | null; deliveryStopId: string | null; status: string; version: number;
-  custodyLocationId?: string | null;
-  returnedToHubAt?: string | null;
-  deliveryAttemptCount?: number;
-  custodyLocation?: {
+
+custodyLocationId?: string | null;
+returnedToHubAt?: string | null;
+deliveryAttemptCount?: number;
+custodyLocation?: {
     id: string;
     code: string;
     name: string;
@@ -144,48 +156,6 @@ export interface OrderPackage extends PackageHandling {
     latitude: number;
     longitude: number;
   } | null;
-}
-
-export interface WarehouseCustodyPackage {
-  id: string;
-  packageCode: string;
-  weightKg: number;
-  lengthMm: number;
-  widthMm: number;
-  heightMm: number;
-  cargoKind: string;
-  returnedToHubAt: string | null;
-  deliveryAttemptCount: number;
-  description: string;
-  orderId: string;
-  orderNumber: string;
-  orderStatus: string;
-  customer: { id: string; name: string; phone: string | null } | null;
-  deliveryStop: { id: string; address: string; latitude: number; longitude: number } | null;
-}
-
-export interface TransferReceivingProfile {
-  opensAt: string;
-  closesAt: string;
-  handlingMinutes: number;
-  feeVndPerHandoff: number;
-}
-
-export interface WarehouseSummary {
-  id: string;
-  code: string;
-  name: string;
-  address: string;
-  latitude: number;
-  longitude: number;
-  active: boolean;
-  type: 'CENTRAL_WAREHOUSE';
-  transferReceivingProfile?: TransferReceivingProfile | null;
-  managingBranchId: string | null;
-  managingBranch?: { id: string; code: string; name: string } | null;
-  custodyPackageCount: number;
-  custodyTotalWeightKg: number;
-  custodyPackages: WarehouseCustodyPackage[];
 }
 
 export interface OrderItem {
@@ -203,9 +173,10 @@ export interface OrderItem {
 }
 
 export interface OrderStop {
+  locationId?: string | null;
+  contactEmail?: string | null;
   id: string;
   orderId: string;
-  locationId?: string | null;
   type: 'PICKUP' | 'DELIVERY';
   sequence: number;
   address: string;
@@ -217,9 +188,16 @@ export interface OrderStop {
   windowStart?: string | null;
   windowEnd?: string | null;
   serviceDurationMinutes: number;
+
 }
 
 export interface Order {
+  transportMode?: 'HUB_TO_HUB' | null;
+  reviewStatus?: 'SUBMITTED' | 'NEEDS_INFORMATION' | 'APPROVED' | 'REJECTED' | null;
+  reviewNote?: string | null;
+  serviceConfirmedAt?: string | null;
+  cancellationAllowed?: boolean;
+  cancellation?: { reason: string | null; actorUserId: string | null; actorName: string | null; occurredAt: string } | null;
   protectionFeeVnd?: number;
   id: string;
   orderNumber: string;
@@ -254,15 +232,8 @@ export interface Order {
 }
 
 export interface TripStop {
-  deliveryAttempts?: {
-    id: string;
-    attemptNumber?: number;
-    occurredAt: string;
-    result?: string;
-    failureReason: string | null;
-    failureCategory?: string | null;
-    requestedRedeliveryAt?: string | null;
-  }[];
+  locationId?: string | null;
+  deliveryAttempts?: { id: string; occurredAt: string; failureReason: string | null }[];
   id: string;
   sequence: number;
   stopType: 'DEPOT_START' | 'PICKUP' | 'DELIVERY' | 'DEPOT_END';
@@ -274,14 +245,6 @@ export interface TripStop {
   plannedArrivalTime?: string;
   plannedDepartureTime?: string;
   status: string;
-  skipReason?: string | null;
-  hubLocationId?: string | null;
-  hubLocation?: {
-    id: string;
-    code: string;
-    name: string;
-    address: string;
-  } | null;
   tasks: Array<{
     id: string;
     orderId?: string;
@@ -290,11 +253,21 @@ export interface TripStop {
     plannedQuantity: number;
     actualQuantity?: number;
     order?: Pick<Order, 'id' | 'orderNumber' | 'customer' | 'items'>;
-    deliveryResults?: Array<{ id: string; result: string; packageId: string }>;
   }>;
+
+skipReason?: string | null;
+hubLocationId?: string | null;
+hubLocation?: {
+    id: string;
+    code: string;
+    name: string;
+    address: string;
+  } | null;
 }
 
 export interface Trip {
+  hubRelayLeg?: 'INBOUND' | 'OUTBOUND' | null;
+  approvedPlanVersion?: number | null;
   id: string;
   tripNumber: string;
   version: number;
@@ -308,8 +281,9 @@ export interface Trip {
   routeGeometry?: string;
   notes?: string;
   planningSnapshot?: {
-    startLocation?: { address: string; latitude: number; longitude: number };
-    endLocation?: { address: string; latitude: number; longitude: number };
+    hubPartialRecovery?: boolean;
+    startLocation?: { locationId?: string; address: string; latitude: number; longitude: number };
+    endLocation?: { locationId?: string; address: string; latitude: number; longitude: number };
   };
   stops: TripStop[];
   assignments: Array<{
@@ -450,7 +424,6 @@ export interface RouteCostBreakdownUI {
 }
 
 export interface OptimizedRouteUI {
-  managing_branch_id?: string;
   route_id: string;
   vehicle_id: string;
   service_day_index: number;
@@ -467,14 +440,6 @@ export interface OptimizedRouteUI {
   total_duration_minutes: number;
   return_travel_time_sec?: number;
   return_waiting_time_sec?: number;
-  province_hops?: string[];
-  rest_breaks?: Array<{
-    leg_after_sequence: number;
-    reason: 'CONTINUOUS_DRIVING' | 'DAILY_LIMIT';
-    start_time_sec: number;
-    end_time_sec: number;
-    duration_sec: number;
-  }>;
   depot?: {
     id: string;
     name: string;
@@ -486,6 +451,16 @@ export interface OptimizedRouteUI {
   spatial_validation: SpatialValidationUI;
   cost?: RouteCostBreakdownUI;
   route_geometry?: { type: 'LineString'; coordinates: [number, number][]; waypoint_indices?: number[] };
+
+managing_branch_id?: string;
+province_hops?: string[];
+rest_breaks?: Array<{
+    leg_after_sequence: number;
+    reason: 'CONTINUOUS_DRIVING' | 'DAILY_LIMIT';
+    start_time_sec: number;
+    end_time_sec: number;
+    duration_sec: number;
+  }>;
 }
 
 export interface BenchmarkMetricUI {
@@ -577,6 +552,7 @@ export interface RunAutomaticOptimizationPayloadUI {
   rollingDispatch?: boolean;
   reoptimizeRemaining?: boolean;
   companyWide?: boolean;
+  transportMode?: 'HUB_TO_HUB';
   idempotencyKey: string;
   branchId?: string;
   scheduleMode?: AutomaticDispatchScheduleModeUI;
@@ -585,6 +561,7 @@ export interface RunAutomaticOptimizationPayloadUI {
 }
 
 export interface OptimizationProposalUI {
+  transportMode?: 'HUB_TO_HUB';
   branchId: string;
   planningEpochIso: string;
   scheduleMode?: AutomaticDispatchScheduleModeUI;
@@ -674,12 +651,12 @@ export interface DemoTransferComparisonUI {
 
 export interface AutomaticOptimizationResponseUI {
   transferComparison?: DemoTransferComparisonUI;
+  transportMode?: 'HUB_TO_HUB' | null;
   id: string;
   branchId: string;
   status: OptimizationJobStatusUI;
   schemaVersion: string;
   planningEpochIso: string | null;
-  earliestDepartureAt?: string | null;
   scheduleMode: AutomaticDispatchScheduleModeUI | null;
   searchBudgetSeconds: number | null;
   progress: OptimizationJobProgressUI | null;
@@ -691,6 +668,8 @@ export interface AutomaticOptimizationResponseUI {
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
+
+earliestDepartureAt?: string | null;
 }
 
 export interface CandidateCostBreakdownUI {
@@ -818,9 +797,15 @@ export interface DemoOptimizationResponseUI extends AutomaticOptimizationRespons
   isDemo?: boolean;
 }
 
-export interface CurfewWindowConfig {
-  startTime: string;
-  endTime: string;
+
+export interface CreateLoadRestrictionZonePayload {
+  branchId: string;
+  name: string;
+  description?: string;
+  active?: boolean;
+  maxPayloadKg: number;
+  polygon: number[][][];
+  curfewWindows: CurfewWindowConfig[];
 }
 
 export interface LoadRestrictionZone {
@@ -836,17 +821,51 @@ export interface LoadRestrictionZone {
   updatedAt: string;
 }
 
-export interface CreateLoadRestrictionZonePayload {
-  branchId: string;
-  name: string;
-  description?: string;
-  active?: boolean;
-  maxPayloadKg: number;
-  polygon: number[][][];
-  curfewWindows: CurfewWindowConfig[];
+export interface CurfewWindowConfig {
+  startTime: string;
+  endTime: string;
 }
 
-export type UpdateLoadRestrictionZonePayload = Partial<
-  Omit<CreateLoadRestrictionZonePayload, 'branchId'>
->;
+export interface WarehouseSummary {
+  id: string;
+  code: string;
+  name: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  active: boolean;
+  type: 'CENTRAL_WAREHOUSE';
+  transferReceivingProfile?: TransferReceivingProfile | null;
+  managingBranchId: string | null;
+  managingBranch?: { id: string; code: string; name: string } | null;
+  custodyPackageCount: number;
+  custodyTotalWeightKg: number;
+  custodyPackages: WarehouseCustodyPackage[];
+}
 
+export interface TransferReceivingProfile {
+  opensAt: string;
+  closesAt: string;
+  handlingMinutes: number;
+  feeVndPerHandoff: number;
+}
+
+export interface WarehouseCustodyPackage {
+  id: string;
+  packageCode: string;
+  weightKg: number;
+  lengthMm: number;
+  widthMm: number;
+  heightMm: number;
+  cargoKind: string;
+  returnedToHubAt: string | null;
+  deliveryAttemptCount: number;
+  description: string;
+  orderId: string;
+  orderNumber: string;
+  orderStatus: string;
+  customer: { id: string; name: string; phone: string | null } | null;
+  deliveryStop: { id: string; address: string; latitude: number; longitude: number } | null;
+}
+
+export type UpdateLoadRestrictionZonePayload = Partial<Omit<CreateLoadRestrictionZonePayload, 'branchId'>>;

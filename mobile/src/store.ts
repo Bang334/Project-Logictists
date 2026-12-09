@@ -11,7 +11,6 @@ import {
   profileSchema,
   responseSchema,
   returnToHubResponseSchema,
-  startStopResponseSchema,
   taskConfirmResponseSchema,
 } from "./contracts";
 export interface TokenStorage {
@@ -103,10 +102,6 @@ export class DriverStore {
     this.storageTail = next;
     return next;
   }
-  private clearPendingCommands() {
-    this.taskCommandRequest = undefined;
-    this.deliveryFailureRequest = undefined;
-  }
   private async failure(error: unknown, epoch: number) {
     if (epoch !== this.epoch) return;
     if (error instanceof ApiError && error.status === 401) {
@@ -120,14 +115,12 @@ export class DriverStore {
   async restore() {
     if (this.state.busy || (this.state.restoring && this.token)) return;
     const epoch = ++this.epoch;
-    this.clearPendingCommands();
     this.set({
       restoring: true,
       error: null,
       profile: null,
       list: null,
       detail: null,
-      intent: null,
       loadingDetail: false,
       loadingList: false,
     });
@@ -148,44 +141,6 @@ export class DriverStore {
       if (epoch === this.epoch) this.set({ restoring: false });
     }
   }
-  async refreshOnForeground() {
-    if (this.state.busy || this.state.restoring) return;
-    if (!this.token) {
-      await this.restore();
-      return;
-    }
-    const epoch = ++this.epoch;
-    const token = this.token;
-    const activeDetailId = this.state.detail?.id ?? null;
-    ++this.listRequest;
-    ++this.detailRequest;
-    this.set({ error: null, loadingList: false, loadingDetail: false });
-    try {
-      const profile = await this.api.call("/driver/me", profileSchema, token);
-      if (epoch !== this.epoch) return;
-      this.set({ profile });
-      await this.loadList();
-      if (epoch === this.epoch && activeDetailId) {
-        const freshDetail = await this.api.call(
-          `/driver/assignments/${activeDetailId}`,
-          detailSchema,
-          token,
-        );
-        if (epoch === this.epoch) this.set({ detail: freshDetail });
-      }
-    } catch (e) {
-      if (
-        e instanceof ApiError &&
-        e.status === 404 &&
-        activeDetailId &&
-        epoch === this.epoch
-      ) {
-        this.clearPendingCommands();
-        this.set({ detail: null, intent: null });
-      }
-      await this.failure(e, epoch);
-    }
-  }
   async login(username: string, password: string) {
     if (this.state.busy) return;
     if (!username.trim() || !password) {
@@ -193,7 +148,6 @@ export class DriverStore {
       return;
     }
     const epoch = ++this.epoch;
-    this.clearPendingCommands();
     this.set({ ...initial(), restoring: false, busy: true });
     let issued: string | null = null;
     try {
@@ -226,7 +180,6 @@ export class DriverStore {
     const token = this.token;
     const epoch = ++this.epoch;
     this.token = null;
-    this.clearPendingCommands();
     this.state = { ...initial(), restoring: false, busy: true };
     this.set({});
     let cleared = false;
@@ -234,14 +187,12 @@ export class DriverStore {
       await this.persist(() => this.storage.clear());
       cleared = true;
     } catch {
-      if (epoch === this.epoch) {
-        this.token = token;
+      if (epoch === this.epoch)
         this.set({
           error:
             "Không xóa được phiên an toàn trên thiết bị. Hãy thử đăng xuất lại.",
           authenticated: true,
         });
-      }
     }
     if (remote && token) {
       try {
@@ -283,21 +234,7 @@ export class DriverStore {
       request = ++this.detailRequest,
       token = this.token;
     if (!token) return;
-    if (this.taskCommandRequest && this.taskCommandRequest.assignmentId !== id) {
-      this.taskCommandRequest = undefined;
-    }
-    if (
-      this.deliveryFailureRequest &&
-      this.deliveryFailureRequest.assignmentId !== id
-    ) {
-      this.deliveryFailureRequest = undefined;
-    }
-    this.set({
-      loadingDetail: true,
-      detail: null,
-      error: null,
-      intent: this.state.intent?.id === id ? this.state.intent : null,
-    });
+    this.set({ loadingDetail: true, detail: null, error: null });
     try {
       const detail = await this.api.call(
         `/driver/assignments/${id}`,
@@ -315,19 +252,8 @@ export class DriverStore {
   }
   back() {
     ++this.detailRequest;
-    this.clearPendingCommands();
-    this.set({ detail: null, intent: null, loadingDetail: false, error: null });
+    this.set({ detail: null, loadingDetail: false, error: null });
   }
-  async startStop(stopId: string) {
-    return this.executeTaskCommand(
-      "start-stop",
-      stopId,
-      (assignmentId) => `/driver/assignments/${assignmentId}/stops/${stopId}/start`,
-      startStopResponseSchema,
-      "Đã cập nhật điểm đang đi tới.",
-    );
-  }
-
   async confirmPickup(taskId: string) {
     return this.executeTaskCommand(
       "pickup-confirm",
@@ -357,9 +283,7 @@ export class DriverStore {
     const command =
       prev?.scope === "return-to-hub" &&
       prev.assignmentId === detail.id &&
-      prev.targetId === stopId &&
-      prev.body.expectedVersion === detail.version &&
-      prev.body.expectedTripVersion === detail.trip.version
+      prev.targetId === stopId
         ? prev
         : {
             scope: "return-to-hub",
@@ -414,9 +338,7 @@ export class DriverStore {
     const command =
       prev?.scope === scope &&
       prev.assignmentId === detail.id &&
-      prev.targetId === taskId &&
-      prev.body.expectedVersion === detail.version &&
-      prev.body.expectedTripVersion === detail.trip.version
+      prev.targetId === taskId
         ? prev
         : {
             scope,
@@ -468,16 +390,9 @@ export class DriverStore {
     const epoch = this.epoch;
     const previous = this.deliveryFailureRequest;
     const nextReason = options?.reason?.trim() || "Người nhận không thể nhận hàng";
-    const command =
-      previous?.assignmentId === detail.id &&
-      previous.taskId === taskId &&
-      previous.body.expectedVersion === detail.version &&
-      previous.body.expectedTripVersion === detail.trip.version &&
-      previous.body.reason === nextReason &&
-      previous.body.failureCategory === options?.failureCategory &&
-      previous.body.requestedRedeliveryAt === options?.requestedRedeliveryAt
-        ? previous
-        : {
+    const command = previous?.assignmentId === detail.id && previous.taskId === taskId && previous.body.reason === nextReason && previous.body.failureCategory === options?.failureCategory
+      ? previous
+      : {
           assignmentId: detail.id,
           taskId,
           key: this.uuid(),

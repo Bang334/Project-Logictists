@@ -6,32 +6,42 @@ import { parseAllowedOrientationsInput } from './package-orientations';
 import { TOP_LOAD_PROTECTION_CHARGE } from './top-load-protection';
 
 export const orderInclude = {
+  events: { where: { eventType: 'CANCELLED' }, orderBy: { occurredAt: 'desc' as const }, take: 1,
+    select: { occurredAt: true, actorUserId: true, actorUser: { select: { fullName: true } }, payload: true } },
   branch: { select: { id: true, code: true, name: true } },
   customer: { select: { id: true, code: true, name: true, phone: true } },
   stops: { orderBy: { sequence: 'asc' as const } },
-  items: {
-    include: {
-      packages: {
-        orderBy: { packageCode: 'asc' as const },
-        include: {
-          custodyLocation: {
-            select: {
-              id: true,
-              code: true,
-              name: true,
-              address: true,
-              latitude: true,
-              longitude: true,
-            },
-          },
-        },
-      },
-    },
-    orderBy: { createdAt: 'asc' as const },
-  },
+  items: { include: { packages: { orderBy: { packageCode: 'asc' as const } } }, orderBy: { createdAt: 'asc' as const } },
   charges: { where: { chargeType: TOP_LOAD_PROTECTION_CHARGE, status: { in: ['DRAFT', 'CONFIRMED'] } }, select: { id: true, amount: true, status: true } },
 } satisfies Prisma.OrderInclude;
 export type OrderRecord = Prisma.OrderGetPayload<{ include: typeof orderInclude }>;
+
+// Keep profile editing and all new-dispatch consumers on the same history boundary.
+// A legacy PickupResult requires an allocation and a stop task, and its consistency
+// trigger ties them to the same package. Those retained relations cover pickup
+// history without querying the removed mobile-only pickup_results table.
+export const packageHistory: Prisma.PackageWhereInput = { OR: [
+  { warehouseReceiptItems: { some: {} } },
+  { allocations: { some: {} } }, { StopTask: { some: {} } },
+  { events: { some: {} } }, { deliveryResults: { some: {} } },
+  { loadPlacements: { some: {} } }, { loadPlanSteps: { some: {} } }, { transferShipment: { isNot: null } },
+] };
+export const newDispatchOrderWhere: Prisma.OrderWhereInput = {
+  orderType: 'B2B_TRANSPORT', status: 'CONFIRMED', packageDataStatus: 'COMPLETE',
+  OR: [
+    { transportMode: null, StopTask: { none: {} }, stops: { none: { tasks: { some: {} } } },
+      items: { none: { OR: [{ allocations: { some: {} } }, { packages: { some: packageHistory } }] } } },
+    { transportMode: 'HUB_TO_HUB', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
+      StopTask: { none: { OR: [{ cancelledAt: null }, { tripStop: { trip: { status: { not: 'CANCELLED' } } } }] } },
+      stops: { none: { tasks: { some: { cancelledAt: null } } } },
+      items: { none: { OR: [{ allocations: { some: { OR: [{ releasedAt: null }, { trip: { status: { not: 'CANCELLED' } } }] } } }, { packages: { some: { OR: [
+        { status: { not: 'READY' } }, { currentLocationId: null }, { currentTripId: { not: null } },
+        { warehouseReceiptItems: { none: { result: 'RECEIVED', condition: 'GOOD', receipt: { status: 'CONFIRMED', receiptType: 'FROM_SHIPPER' } } } },
+        { events: { some: { eventType: { notIn: ['WAREHOUSE_RECEIVED', 'WAREHOUSE_DISCREPANCY'] } } } },
+        { deliveryResults: { some: {} } },
+      ] } } }] } } },
+  ],
+};
 
 export function orderFieldError(field: string, message: string): never {
   throw new BadRequestException({ code: 'ORDER_VALIDATION', message, fieldErrors: [{ field, message }] });
@@ -40,11 +50,6 @@ export function orderFieldError(field: string, message: string): never {
 export function validateOrderInput(dto: CreateOrderDto, _confirmed: boolean) {
   if (dto.stops.length !== 2 || dto.stops.filter(s => s.type === 'PICKUP').length !== 1 || dto.stops.filter(s => s.type === 'DELIVERY').length !== 1) {
     orderFieldError('stops', 'Đơn MVP phải có đúng một điểm lấy và một điểm giao');
-  }
-  const pickupStop = dto.stops.find(s => s.type === 'PICKUP');
-  const deliveryStop = dto.stops.find(s => s.type === 'DELIVERY');
-  if (pickupStop?.locationId && deliveryStop?.locationId && pickupStop.locationId === deliveryStop.locationId) {
-    orderFieldError('stops', 'Kho lấy và kho giao không được trùng nhau');
   }
   dto.stops.forEach((stop, i) => {
     for (const field of ['address', 'contactName', 'contactPhone'] as const) if (!stop[field].trim()) orderFieldError(`stops.${i}.${field}`, 'Không được để trống');
@@ -57,6 +62,10 @@ export function validateOrderInput(dto: CreateOrderDto, _confirmed: boolean) {
     if (stop.windowStart && stop.windowEnd && Date.parse(stop.windowStart) > Date.parse(stop.windowEnd)) orderFieldError(`stops.${i}.windowEnd`, 'Kết thúc khung giờ phải bằng hoặc sau bắt đầu');
   });
   const ids = new Set<string>();
+  const cargoKinds = dto.items.flatMap(item => item.packages.map(pkg => pkg.cargoKind));
+  if (cargoKinds.includes('FROZEN') && cargoKinds.some(kind => kind !== 'FROZEN')) {
+    orderFieldError('items', 'Đơn đông lạnh chỉ được chứa kiện đông lạnh');
+  }
   const unique = (id: string | undefined, field: string) => {
     if (id && ids.has(id)) orderFieldError(field, 'ID bị lặp trong yêu cầu');
     if (id) ids.add(id);
@@ -70,10 +79,6 @@ export function validateOrderInput(dto: CreateOrderDto, _confirmed: boolean) {
       if (BigInt(p.weightG) > 9223372036854775807n) orderFieldError(`items.${i}.packages.${j}.weightG`, 'Khối lượng vượt giới hạn lưu trữ gram');
       if (p.cargoKind !== 'STANDARD' && (p.allowUpperTier || p.noTopLoadRequested || p.maxTopLoadG != null)) {
         orderFieldError(`items.${i}.packages.${j}.cargoKind`, 'Chỉ kiện thường mới có thể khai báo tùy chọn xếp chồng');
-      }
-      const selfGroup = p.cargoGroup?.trim().toUpperCase();
-      if (selfGroup && p.incompatibleCargoGroups?.some(g => g.trim().toUpperCase() === selfGroup)) {
-        orderFieldError(`items.${i}.packages.${j}.incompatibleCargoGroups`, 'Nhóm hàng không thể tự xung đột với chính nó');
       }
       try {
         parseAllowedOrientationsInput(p.allowedOrientations);
@@ -98,21 +103,28 @@ export function assertPackageManifest(order: { packageDataStatus: string; items:
 /** Dispatch never repairs an incomplete/advanced manifest implicitly. */
 export function assertDispatchableOrder(order: {
   orderType?: string;
+  transportMode?: string | null; reviewStatus?: string | null; serviceConfirmedAt?: Date | null;
   status: string; packageDataStatus: string;
-  stops: Array<{ type: string; windowBasis: string | null; windowStart: Date | null; windowEnd: Date | null; serviceDurationMinutes: number }>;
-  items: Array<{ quantity: number; packages: Array<{ status: string; lengthMm: number; widthMm: number; heightMm: number; weightG: bigint }> }>;
+  stops: Array<{ type: string; locationId?: string | null; windowBasis: string | null; windowStart: Date | null; windowEnd: Date | null; serviceDurationMinutes: number }>;
+  items: Array<{ quantity: number; packages: Array<{ currentLocationId?: string | null; currentTripId?: string | null; cargoKind?: string; status: string; lengthMm: number; widthMm: number; heightMm: number; weightG: bigint }> }>;
 }) {
   if (order.orderType && order.orderType !== 'B2B_TRANSPORT') {
     throw new ConflictException({ code: 'ORDER_NOT_DISPATCHABLE', message: 'Chỉ điều phối đơn vận chuyển' });
   }
   assertPackageManifest(order);
-  const allPackages = order.items.flatMap((i) => i.packages);
-  const hasReady = allPackages.some((p) => p.status === 'READY');
-  const hasInvalidNonReady = allPackages.some(
-    (p) => p.status !== 'READY' && p.status !== 'DELIVERED',
-  );
-  if (order.status !== 'CONFIRMED' || !hasReady || hasInvalidNonReady) {
-    throw new ConflictException({ code: 'ORDER_NOT_DISPATCHABLE', message: 'Đơn phải được xác nhận và có kiện ở trạng thái READY' });
+  if (order.transportMode === 'HUB_TO_HUB') {
+    const source = order.stops.find(s => s.type === 'PICKUP')?.locationId;
+    const destination = order.stops.find(s => s.type === 'DELIVERY')?.locationId;
+    if (order.reviewStatus !== 'APPROVED' || !order.serviceConfirmedAt || !source || !destination || source === destination
+      || order.items.some(i => i.packages.some(p => p.currentLocationId !== source || p.currentTripId))) {
+      throw new ConflictException({ code: 'HUB_NOT_READY_FOR_DISPATCH', message: 'Yêu cầu phải được duyệt, chốt dịch vụ và mọi kiện đã thực nhận tại kho nguồn.' });
+    }
+  }
+  if (order.items.some(item => item.packages.some(pkg => pkg.cargoKind === 'FROZEN'))) {
+    throw new ConflictException({ code: 'REFRIGERATED_VEHICLE_REQUIRED', message: 'Chưa có cấu hình xe đông lạnh để lập chuyến cho đơn này' });
+  }
+  if (order.status !== 'CONFIRMED' || order.items.some(i => i.packages.some(p => p.status !== 'READY'))) {
+    throw new ConflictException({ code: 'ORDER_NOT_DISPATCHABLE', message: 'Đơn phải được xác nhận và mọi kiện phải ở trạng thái READY' });
   }
   if (order.stops.length !== 2 || order.stops.filter(s => s.type === 'PICKUP').length !== 1 || order.stops.filter(s => s.type === 'DELIVERY').length !== 1) {
     throw new ConflictException({ code: 'ORDER_WINDOWS_INVALID', message: 'Cần đúng một điểm lấy, một điểm giao' });
@@ -128,10 +140,19 @@ export function serializeOrder(order: OrderRecord) {
   if (complete) assertPackageManifest(order);
   const pickup = order.stops.find(s => s.type === StopType.PICKUP);
   const delivery = order.stops.find(s => s.type === StopType.DELIVERY);
-  const { charges, ...record } = order;
+  const { events, charges, hubCancelReason, hubCancelUnload: _unload, ...record } = order;
+  const cancellation = Array.isArray(events) ? events[0] : undefined;
+  const payload = cancellation?.payload;
   return {
     ...record,
+    ...(order.transportMode === 'HUB_TO_HUB' ? { hubCancellationPending: !!hubCancelReason } : {}),
     protectionFeeVnd: Number(charges?.[0]?.amount ?? 0),
+    cancellation: cancellation ? {
+      occurredAt: cancellation.occurredAt,
+      actorUserId: cancellation.actorUserId,
+      actorName: cancellation.actorUser?.fullName ?? null,
+      reason: payload && typeof payload === 'object' && !Array.isArray(payload) && typeof payload.reason === 'string' ? payload.reason : null,
+    } : null,
     ...(complete ? serializePackageTotals(order.items.flatMap(i => i.packages)) : { totalWeightG: null, totalVolumeMm3: null }),
     operationalTimezone: 'Asia/Ho_Chi_Minh',
     items: order.items.map(item => ({ ...item, packages: item.packages.map(p => ({

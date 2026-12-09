@@ -419,4 +419,3 @@ it('nhận diện trung chuyển Hub trực tiếp từ result.transfer_handoffs
   expect(detail.getByText('Bàn giao vào kho · Kho Trung Chuyển Đà Nẵng')).toBeInTheDocument();
   expect(detail.getByText('Nhận hàng tại kho · Kho Trung Chuyển Đà Nẵng')).toBeInTheDocument();
 }, 30_000);
-
