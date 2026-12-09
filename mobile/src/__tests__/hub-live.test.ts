@@ -1,3 +1,4 @@
+import { packageProjection } from "../features/hub-live/shop";
 import { createShopHubAdapter } from "../features/hub-live/shop-adapter";
 import { assignmentWire, confirmAssignment, createDriverHubAdapter, driverLifecycle } from "../features/hub-live/driver-adapter";
 import { createHubTransport, responseAction, type HubSession } from "../features/hub-live/transport";
@@ -82,4 +83,11 @@ it("bypasses Android's conditional cache for authenticated reads", async () => {
   expect(request).toHaveBeenCalledWith("http://127.0.0.1:4005/hub/orders", expect.objectContaining({
     method: "GET", headers: expect.objectContaining({ "Cache-Control": "no-cache, no-store" }),
   }));
+});
+
+it("preserves package weight strings within the signed PostgreSQL bigint range", () => {
+  const pkg = { id: "p", packageCode: "PKG", status: "LOADED", lengthMm: 1, widthMm: 1, heightMm: 1,
+    currentLocationId: null, currentTripId: "trip", positionObservedAt: null };
+  expect(packageProjection({ ...pkg, weightG: "9223372036854775807" }).weightG).toBe("9223372036854775807");
+  expect(() => packageProjection({ ...pkg, weightG: "9223372036854775808" })).toThrow("WEIGHT_RANGE");
 });

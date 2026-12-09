@@ -91,6 +91,10 @@ function trackedReceipts(tracking: Tracking | undefined, hubId: string) {
 
 function translate(error: unknown, action = false): never {
   if (error instanceof ShopFixtureError) throw error;
+  if (process.env.EXPO_PUBLIC_ANDROID_QA_ROLE === "shop" && error instanceof Error && !(error instanceof HubHttpError)) {
+    const code = /^[A-Z][A-Z_]{2,40}$/.test(error.message) ? error.message : error.name;
+    console.warn("Shop QA read validation", code);
+  }
   if (error instanceof HubHttpError) {
     if (error.status === 401) throw new ShopFixtureError("SESSION_EXPIRED");
     if (error.status === 403) throw new ShopFixtureError("NO_SHOP_ACCESS");

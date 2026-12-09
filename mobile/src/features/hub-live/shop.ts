@@ -3,10 +3,10 @@ import { choices, ensure, finite, integer, list, nullable, object, page, stopSta
 const orderStatuses = ["DRAFT", "CONFIRMED", "ASSIGNED", "IN_TRANSIT", "COMPLETED", "CANCELLED"] as const;
 const reviewStatuses = ["SUBMITTED", "NEEDS_INFORMATION", "APPROVED", "REJECTED"] as const;
 const packageStatuses = ["DRAFT", "READY", "ALLOCATED", "LOADED", "DELIVERED", "DAMAGED", "CANCELLED", "RETURN_HELD"] as const;
-function grams(value: unknown): bigint {
+function grams(value: unknown): string {
   const g = text(value);
-  ensure(/^[1-9][0-9]{0,18}$/.test(g) && BigInt(g) <= 9223372036854775807n, "WEIGHT_RANGE");
-  return BigInt(g);
+  ensure(/^[1-9][0-9]{0,18}$/.test(g) && (g.length < 19 || g <= "9223372036854775807"), "WEIGHT_RANGE");
+  return g;
 }
 export function packageProjection(value: unknown) {
   const dto = object(value);
@@ -21,7 +21,7 @@ function scaled(value: number, digits: number): number {
   return integer(Number(whole + fraction.padEnd(digits, "0")), 1);
 }
 function mm(cm: number) { return integer(scaled(cm, 1), 1, 2147483647); }
-function toGrams(kg: number) { return grams(String(scaled(kg, 3))).toString(); }
+function toGrams(kg: number) { return grams(String(scaled(kg, 3))); }
 function bounded(value: unknown, max: number) {
   const input = text(value);
   ensure(input.length <= max, "TEXT_LIMIT");

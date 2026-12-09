@@ -13,7 +13,7 @@ export function persistedGpsSample(row: Row, expected: Scope) {
     scope.tripId === expected.tripId && scope.executionId === expected.executionId &&
     scope.generation === expected.generation, "WRONG_GPS_EXECUTION");
   ensure(Number.isSafeInteger(sequence) && sequence > 0, "UNSAFE_PERSISTED_SEQUENCE");
-  return Object.freeze({ sequence: BigInt(sequence).toString(), sampleId: sample.id,
+  return Object.freeze({ sequence: String(sequence), sampleId: sample.id,
     measuredAt: new Date(sample.measuredAt).toISOString(), capturedAt: new Date(sample.capturedAt).toISOString(),
     receivedAt: row.receivedAt === undefined ? null : new Date(row.receivedAt).toISOString(),
     latitude: sample.latitude, longitude: sample.longitude, accuracyM: sample.accuracy,
