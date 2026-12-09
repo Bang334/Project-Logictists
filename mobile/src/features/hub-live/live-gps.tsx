@@ -150,7 +150,7 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
         }
         if (!active()) { await native.stop(scope); return; }
         unsubscribe = native.subscribe(() => flush());
-        setMessage("Đang thu vị trí nền. Vị trí chờ sẽ gửi khi ứng dụng ở tiền cảnh.");
+        setMessage("Đang thu vị trí nền. Các mẫu sẽ đồng bộ khi phiên GPS còn hiệu lực và có kết nối.");
         void flush();
         return;
       }
