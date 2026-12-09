@@ -50,12 +50,22 @@ export async function sendGpsRows(rows: readonly Row[], send: (batch: readonly R
 
 export const gpsUploadInFlight = new Set<string>();
 
+const retryDelaysMs = [2_000, 4_000, 8_000, 15_000, 30_000];
+
+// Re-evaluated on a native GPS wake, even while Android defers JS timers.
+export function gpsRetryAt(failures: number, now: number) {
+  const delay = retryDelaysMs[failures - 1];
+  return delay === undefined ? Infinity : now + delay;
+}
+
 export function batchUploadAllowed(app: string | null, mode: "OFF" | "FOREGROUND" | "BACKGROUND", allowBackground: boolean, nativeSample = false) {
   return mode !== "OFF" && (app === "active" || (mode === "BACKGROUND" && allowBackground &&
     (app === "background" || nativeSample)));
 }
 
 export function temporaryGpsError(error: unknown) {
-  return error instanceof TypeError || (error instanceof Error && error.name === "AbortError") ||
+  // Expo's Android fetch wraps native I/O errors in an Error subclass rather than a TypeError.
+  return error instanceof TypeError || (error instanceof Error && (error.name === "AbortError" ||
+    (error.message.startsWith("fetch failed: ") && !error.message.includes("Redirect is not allowed")))) ||
     (error instanceof HubHttpError && ([408, 429].includes(error.status) || error.status >= 500));
 }

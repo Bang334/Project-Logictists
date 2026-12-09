@@ -10,7 +10,7 @@ export default function ShopVehicleMap({ position, stale }: {
 }) {
   const [failed, setFailed] = useState(false);
   const center: [number, number] = [position.longitude, position.latitude];
-  return failed ? <Text style={styles.meta}>Kh?ng t?i ???c b?n ?? n?n.</Text> :
+  return failed ? <Text style={styles.meta}>Không tải được bản đồ nền.</Text> :
     <Map style={local.map} mapStyle="https://tiles.openfreemap.org/styles/liberty" androidView="texture"
       onDidFailLoadingMap={() => setFailed(true)}>
       <Camera center={center} zoom={12} />

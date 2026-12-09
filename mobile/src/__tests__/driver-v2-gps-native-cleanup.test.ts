@@ -41,6 +41,7 @@ jest.mock("../features/driver-v2/gps/native-store", () => ({
   gpsDeviceStore: async () => ({
     armBackground: mockArm,
     revokeOrphanedBackground: mockReconcile,
+    revokeBackground: async () => { mockEvents.push("revoke"); },
   }),
 }));
 
@@ -110,4 +111,12 @@ test("a task still registered blocks the bridge and collector", async () => {
   await expect(backgroundLocation.start(eligible)).rejects.toThrow("DV5_LOCATION_TASK_STILL_REGISTERED");
   expect(mockStopService).not.toHaveBeenCalled();
   expect(mockArm).not.toHaveBeenCalled();
+});
+
+test("releases the native service after revoking the live grant and unregistering the task", async () => {
+  const { backgroundLocation } = loadRuntime();
+  await expect(backgroundLocation.start(eligible)).resolves.toBe(true);
+  await backgroundLocation.stop(eligible().scope);
+  expect(backgroundLocation.isTracking(eligible().scope)).toBe(false);
+  expect(mockEvents.slice(-4)).toEqual(["revoke", "unregister", "verify registration", "bridge"]);
 });

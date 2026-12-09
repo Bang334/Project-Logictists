@@ -169,32 +169,32 @@ function LiveArrivalSummary({ trip, expanded }: { trip: Shipment["trips"][number
   const position = tracking?.position;
   const arrivals = tracking?.arrivals ?? [];
   return <ShopCard>
-    <ShopHeading icon="clock" title="ETA v? v? tr? GPS" />
+    <ShopHeading icon="clock" title="ETA và vị trí GPS" />
     <Text style={styles.body}>{freshnessLabels[tracking?.freshness ?? "MISSING"]}</Text>
     {position && tracking && <>
-      <Text style={styles.meta}>GPS ?o l?c {formatOrderTime(position.measuredAt)}</Text>
-      <Text style={styles.meta}>C?p nh?t l?c {formatOrderTime(tracking.asOf)}</Text>
-      {TurboModuleRegistry.get("MLRNMapViewModule") && <Suspense fallback={<Text style={styles.meta}>?ang t?i b?n ???</Text>}>
+      <Text style={styles.meta}>GPS đo lúc {formatOrderTime(position.measuredAt)}</Text>
+      <Text style={styles.meta}>Cập nhật lúc {formatOrderTime(tracking.asOf)}</Text>
+      {TurboModuleRegistry.get("MLRNMapViewModule") && <Suspense fallback={<Text style={styles.meta}>Đang tải bản đồ…</Text>}>
         <VehicleMap key={trip.tripId} position={position} stale={tracking.freshness === "STALE"} />
       </Suspense>}
     </>}
     {arrivals.map(arrival => <View key={arrival.stopId} style={styles.timeline}>
-      <Text style={styles.heading}>?i?m {arrival.sequence} ? ??n kho</Text>
-      <Text style={styles.body}>Theo k? ho?ch ? {formatOrderTime(arrival.plannedAt ?? undefined) ?? "Ch?a c?"}</Text>
+      <Text style={styles.heading}>Điểm {arrival.sequence} · Đến kho</Text>
+      <Text style={styles.body}>Theo kế hoạch · {formatOrderTime(arrival.plannedAt ?? undefined) ?? "Chưa có"}</Text>
       {arrival.actualAt
-        ? <Text style={styles.body}>Th?c t? ? {formatOrderTime(arrival.actualAt)}</Text>
-        : <Text style={styles.body}>D? b?o ? {formatOrderTime(arrival.predictedAt ?? undefined) ?? "Ch?a c?"}</Text>}
-      {arrival.predictionSource && <Text style={styles.meta}>D? b?o theo tuy?n Valhalla, ch?a c? d? li?u giao th?ng tr?c ti?p.</Text>}
-      {expanded && <Text style={styles.meta}>H?n cam k?t ? {formatOrderTime(arrival.deadlineAt ?? undefined) ?? "Ch?a c?"}</Text>}
+        ? <Text style={styles.body}>Thực tế · {formatOrderTime(arrival.actualAt)}</Text>
+        : <Text style={styles.body}>Dự báo · {formatOrderTime(arrival.predictedAt ?? undefined) ?? "Chưa có"}</Text>}
+      {arrival.predictionSource && <Text style={styles.meta}>Dự báo theo tuyến Valhalla, chưa có dữ liệu giao thông trực tiếp.</Text>}
+      {expanded && <Text style={styles.meta}>Hạn cam kết · {formatOrderTime(arrival.deadlineAt ?? undefined) ?? "Chưa có"}</Text>}
       <Text style={styles.badge}>{riskLabels[arrival.risk]}</Text>
     </View>)}
     {expanded && trip.destinationArrivals.filter(arrival => !arrivals.some(row => row.stopId === arrival.stopId))
       .map(arrival => <View key={arrival.stopId} style={styles.timeline}>
-        <Text style={styles.heading}>?i?m {arrival.sequence} ? ??n kho ??ch</Text>
-        <Text style={styles.body}>Theo k? ho?ch ? {formatOrderTime(arrival.plannedAt ?? undefined) ?? "Ch?a c?"}</Text>
-        <Text style={styles.body}>Th?c t? ? {formatOrderTime(arrival.actualAt) ?? "Ch?a ghi nh?n"}</Text>
+        <Text style={styles.heading}>Điểm {arrival.sequence} · Đến kho đích</Text>
+        <Text style={styles.body}>Theo kế hoạch · {formatOrderTime(arrival.plannedAt ?? undefined) ?? "Chưa có"}</Text>
+        <Text style={styles.body}>Thực tế · {formatOrderTime(arrival.actualAt) ?? "Chưa ghi nhận"}</Text>
       </View>)}
-    {!arrivals.length && <Text style={styles.meta}>Ch?a c? d? b?o v? ??nh gi? nguy c? trong ph?m vi n?y.</Text>}
+    {!arrivals.length && <Text style={styles.meta}>Chưa có dự báo và đánh giá nguy cơ trong phạm vi này.</Text>}
   </ShopCard>;
 }
 

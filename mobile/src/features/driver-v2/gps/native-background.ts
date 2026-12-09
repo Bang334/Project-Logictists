@@ -14,8 +14,8 @@ import { gpsDeviceStore } from "./native-store";
 const task = "smart-tms-driver-v2-dv5-background";
 let capture: BackgroundCapture | undefined;
 let initialization: Promise<BackgroundCapture> | undefined;
-const listeners = new Set<(sampleCount: number) => void | Promise<void>>();
-async function notify(sampleCount = 0) { await Promise.allSettled([...listeners].map(async listener => listener(sampleCount))); }
+const listeners = new Set<(fromLocation: boolean) => void | Promise<void>>();
+async function notify(fromLocation = false) { await Promise.allSettled([...listeners].map(async listener => listener(fromLocation))); }
 
 async function stopNative() {
   if (await Location.hasStartedLocationUpdatesAsync(task)) await Location.stopLocationUpdatesAsync(task);
@@ -77,7 +77,7 @@ const source = {
       },
     });
   },
-  stop: stopNative,
+  stop: cleanupOrphanedTracking,
 };
 
 if (!TaskManager.isTaskDefined(task)) {
@@ -85,18 +85,19 @@ if (!TaskManager.isTaskDefined(task)) {
     // A headless runtime without the live owner has no write authority.
     const owner = capture;
     if (!owner) return;
-    let count = 0;
+    let fromLocation = false;
     try {
       if (error) { await owner.stop(); return; }
       if (!Array.isArray(data?.locations)) return;
       const callbackAt = Date.now();
-      count = await owner.receive(data.locations.map(toCoordinates));
+      const count = await owner.receive(data.locations.map(toCoordinates));
+      fromLocation = data.locations.length > 0;
       if (count > 0) console.info("DV5B_QA persisted", callbackAt, Date.now(), count);
     } catch {
       console.warn("DV5B_QA callback could not persist samples");
       await owner.stop().catch(() => undefined);
     } finally {
-      await notify(count);
+      await notify(fromLocation);
     }
   });
 }
@@ -123,7 +124,7 @@ export const backgroundLocation = {
   async canUpload(scope: Scope) {
     return capture?.isTracking(scope) === true && await source.authorized() && capture?.isTracking(scope) === true;
   },
-  subscribe(listener: (sampleCount: number) => void | Promise<void>) {
+  subscribe(listener: (fromLocation: boolean) => void | Promise<void>) {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   },

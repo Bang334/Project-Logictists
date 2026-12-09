@@ -53,7 +53,7 @@ module.exports = config => {
     android: {
       ...config.android,
       package: packages[role],
-      versionCode: 3,
+      versionCode: 4,
       allowBackup: false,
       adaptiveIcon: { foregroundImage: driver ? "./assets/qa-release-driver.png" : "./assets/qa-release-shop.png",
         backgroundColor: driver ? "#172D74" : "#0E5475" },
