@@ -4,7 +4,7 @@ import { canManageAccounts } from '../types/accounts';
 
 const branchPages: Record<string, readonly string[]> = {
   BRANCH_DISPATCH_LEAD: ['dashboard', 'orders', 'hub-orders', 'warehouses', 'dispatch-manual', 'trips', 'fleet', 'settings', 'customers'],
-  TRANSPORT_DISPATCHER: ['dashboard', 'orders', 'hub-orders', 'warehouses', 'customers', 'dispatch-manual', 'dispatch-auto', 'dispatch-publish', 'trips', 'settings', 'fleet'],
+  TRANSPORT_DISPATCHER: ['dashboard', 'orders', 'hub-orders', 'warehouses', 'customers', 'dispatch-manual', 'dispatch-auto', 'demo-lich-tai-xe', 'dispatch-publish', 'trips', 'settings', 'fleet'],
   WAREHOUSE_OPERATOR: ['warehouses'],
 };
 
@@ -37,7 +37,7 @@ export function canOpenTab(user: User | null, tab: string, can: (permission: str
   if (tab === 'fleet') return can('vehicles.read') || can('drivers.read');
   if (tab === 'dispatch-manual') return can('trips.plan') || can('trips.approve');
   if (tab === 'dispatch-publish') return can('trips.publish');
-  const tms: Record<string, string> = { orders: 'orders.read', 'dispatch-auto': 'trips.plan', 'tracking-demo': 'trips.plan', settings: 'settings.read' };
+  const tms: Record<string, string> = { orders: 'orders.read', 'dispatch-auto': 'trips.plan', 'tracking-demo': 'trips.plan', 'demo-lich-tai-xe': 'trips.plan', settings: 'settings.read' };
   if (tms[tab]) return can(tms[tab]);
   return false;
 }

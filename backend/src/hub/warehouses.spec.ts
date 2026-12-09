@@ -72,14 +72,26 @@ describe('warehouse operational reads (repository mocks)', () => {
   function reads() {
     const tx = {
       $queryRaw: jest.fn(),
-      location: { findFirst: jest.fn().mockResolvedValue({ id: 'warehouse', managingBranchId: 'branch' }) },
+      location: { findFirst: jest.fn().mockResolvedValue({ id: 'warehouse', managingBranchId: 'branch', latitude: 10, longitude: 106, timezone: 'Asia/Ho_Chi_Minh' }) },
       order: { count: jest.fn().mockResolvedValue(1), findMany: jest.fn().mockResolvedValue([{ id: 'order', packages: [{ declaredWeightG: 1000n }] }]) },
       vehicle: { count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockResolvedValue([]) },
+      tripStop: { count: jest.fn().mockResolvedValue(1), findMany: jest.fn() },
+      warehouseReceipt: { findFirst: jest.fn() },
       $transaction: jest.fn(async (queries: Promise<unknown>[]) => Promise.all(queries)),
     };
     return { tx, service: new WarehousesService(tx as unknown as PrismaService, {} as HubCommandService, {} as OutboxService) };
   }
   const reader: Principal = { ...actor, grants: [{ ...actor.grants[0], permissions: ['warehouses.read'] }] };
+  it('returns current approved recovery packages when reopening a draft receipt', async () => {
+    const { tx, service } = reads();
+    tx.warehouseReceipt.findFirst.mockResolvedValue({ id: 'receipt', status: 'DRAFT', items: [], tripStop: {
+      trip: { approvedPlanVersion: 4 }, hubIncidents: [{ packageId: 'current', returnApprovedPlanVersion: 4 }, { packageId: 'old', returnApprovedPlanVersion: 3 }],
+    } });
+    expect(await service.receipt(reader, 'warehouse', 'receipt')).toEqual({
+      id: 'receipt', status: 'DRAFT', items: [], recoveryPackageIds: ['current'],
+    });
+    expect(tx.warehouseReceipt.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'receipt', locationId: 'warehouse' } }));
+  });
   it('lists only confirmed source orders with unreceived packages and serializes declared weights', async () => {
     const { tx, service } = reads();
     const result = await service.inbound(reader, 'warehouse', { page: 2, pageSize: 25 });
@@ -89,18 +101,64 @@ describe('warehouse operational reads (repository mocks)', () => {
     expect(result.items).toEqual([{ id: 'order', packages: [{ declaredWeightG: '1000' }] }]);
     expect(tx.location.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ OR: [{ id: 'warehouse', managingBranchId: 'branch' }] }) }));
   });
-  it('exposes only minimal available home-depot vehicles without requiring fleet permissions', async () => {
+  it('exposes minimal available vehicle data for the assigned warehouse', async () => {
     const { tx, service } = reads();
     await service.vehicles(reader, 'warehouse', { page: 1, pageSize: 25 });
-    expect(tx.vehicle.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { homeDepotLocationId: 'warehouse', status: 'AVAILABLE' },
-      select: { id: true, plateNumber: true, updatedAt: true, status: true } }));
+    expect(tx.vehicle.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { status: 'AVAILABLE', trips: { none: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } }, OR: [
+        { homeDepotLocationId: 'warehouse', warehousePresenceLocationId: null },
+        { warehousePresenceLocationId: 'warehouse', currentLatitude: 10, currentLongitude: 106 },
+        { homeDepotLocationId: 'warehouse', warehousePresenceLocationId: 'warehouse' },
+      ] },
+      select: expect.objectContaining({ id: true, plateNumber: true, updatedAt: true, warehousePresentSince: true }),
+    }));
+  });
+  it('offers only one presence action and excludes vehicles assigned to a released trip', async () => {
+    const { tx, service } = reads();
+    const base = { plateNumber: '51C-12345', homeDepotLocationId: 'warehouse', homeBranchId: 'branch', status: 'AVAILABLE',
+      updatedAt: new Date(), currentLatitude: 10, currentLongitude: 106, warehousePresentSince: null, warehousePresenceLocationId: null, trips: [] };
+    const present = { warehousePresenceLocationId: 'warehouse', warehousePresentSince: new Date() };
+    tx.vehicle.findMany.mockResolvedValue([
+      { ...base, id: 'ready' }, { ...base, ...present, id: 'released', trips: [{ id: 'trip' }] },
+      { ...base, id: 'away', warehousePresenceLocationId: 'other' }, { ...base, id: 'maintenance', status: 'MAINTENANCE' },
+      { ...base, ...present, id: 'home' }, { ...base, ...present, id: 'guest', homeDepotLocationId: 'other' },
+    ]);
+    const roster = await service.vehicles(reader, 'warehouse', { page: 1, pageSize: 25, view: 'roster' });
+    expect(roster.items.map(v => [v.id, v.canCheckIn, v.canCheckOut])).toEqual([
+      ['ready', true, false], ['released', false, false], ['away', false, false], ['maintenance', false, false],
+      ['home', false, true], ['guest', false, true],
+    ]);
+    expect(tx.vehicle.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { OR: [
+      { homeDepotLocationId: 'warehouse' },
+      { warehousePresenceLocationId: 'warehouse', currentLatitude: 10, currentLongitude: 106,
+        status: 'AVAILABLE', trips: { none: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } } },
+    ] } }));
+  });
+  it('uses the warehouse day across UTC midnight and shows the endpoint schedule if the stop has no arrival time', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-07T18:00:00Z'));
+    try {
+      const { tx, service } = reads();
+      const end = new Date('2026-12-08T02:00:00Z');
+      tx.tripStop.findMany.mockResolvedValue([{ id: 'stop', stopType: 'DEPOT_END', plannedArrivalTime: null,
+        tasks: [], hubIncidents: [], trip: { plannedEndTime: end, vehicle: { plateNumber: '51C-12345', status: 'ON_TRIP' } } }]);
+      const visits = await service.stops(reader, 'warehouse', { page: 1, pageSize: 25, view: 'today' });
+      const day = { gte: new Date('2026-12-07T17:00:00Z'), lt: new Date('2026-12-08T17:00:00Z') };
+      expect(tx.tripStop.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+        locationId: 'warehouse', OR: [{ plannedArrivalTime: day }, { actualArrivalTime: day }, { actualDepartureTime: day },
+          { plannedArrivalTime: null, stopType: 'DEPOT_START', trip: { plannedStartTime: day } },
+          { plannedArrivalTime: null, stopType: 'DEPOT_END', trip: { plannedEndTime: day } }],
+      }) }));
+      expect(visits.items).toEqual([expect.objectContaining({ plannedArrivalTime: end.toISOString(), trip: { vehicle: { plateNumber: '51C-12345', status: 'ON_TRIP' } } })]);
+    } finally { jest.useRealTimers(); }
   });
   it('rejects an inaccessible warehouse before reading orders or vehicles', async () => {
     const { tx, service } = reads();
     tx.location.findFirst.mockResolvedValue(null);
     await expect(service.inbound(reader, 'other-warehouse', { page: 1, pageSize: 25 })).rejects.toMatchObject({ status: 404 });
     await expect(service.vehicles(reader, 'other-warehouse', { page: 1, pageSize: 25 })).rejects.toMatchObject({ status: 404 });
+    await expect(service.stops(reader, 'other-warehouse', { page: 1, pageSize: 25, view: 'today' })).rejects.toMatchObject({ status: 404 });
     expect(tx.order.findMany).not.toHaveBeenCalled();
     expect(tx.vehicle.findMany).not.toHaveBeenCalled();
+    expect(tx.tripStop.findMany).not.toHaveBeenCalled();
   });
 });

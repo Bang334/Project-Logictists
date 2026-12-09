@@ -1,5 +1,6 @@
 import axios from 'axios';
-import { COMPANY_SETTING_DEFAULTS } from '../../src/settings/settings.types';
+import { buildCompanySeedCreateData } from '../../src/settings/settings.helpers';
+import { SettingsService } from '../../src/settings/settings.service';
 import { TripsService } from '../../src/trips/trips.service';
 
 jest.mock('axios');
@@ -8,22 +9,30 @@ describe('TripsService driver schedule demo settings', () => {
   afterEach(() => jest.clearAllMocks());
 
   it.each([[0, 76], [180, 76]])('derives driver schedule demo search budget from company maxTimeSeconds ceiling (legacy stored budget %s)', async (budget, expectedDerivedSec) => {
-    const resolveEffectiveSettings = jest.fn().mockResolvedValue({
-      optimization: {
-        ...COMPANY_SETTING_DEFAULTS.optimization,
-        defaultSearchBudgetSeconds: budget,
-        maxTimeSeconds: 120,
-        hybridSeedCount: 3,
+    const prisma = {
+      systemSetting: {
+        findFirst: jest.fn().mockResolvedValue({
+          ...buildCompanySeedCreateData(),
+          defaultSearchBudgetSeconds: budget,
+          maxOptimizationTimeSeconds: 120,
+          hybridSeedCount: 3,
+        }),
       },
-    });
+    };
+    const settingsService = new SettingsService(prisma as never);
+    const resolveEffectiveSettings = jest.spyOn(settingsService, 'resolveEffectiveSettings');
     const service = new TripsService(
-      {} as never, {} as never, {} as never, {} as never, { resolveEffectiveSettings } as never,
+      prisma as never, {} as never, {} as never, {} as never, settingsService,
     );
     (axios.get as jest.Mock).mockResolvedValue({ data: { order_count: 267, search_budget_sec: 132 } });
     (axios.post as jest.Mock).mockResolvedValue({ data: {} });
     const solverSettings = { search_time_seconds: null, max_time_seconds: 120, hybrid_seed_count: 3, early_stop_patience: 0 };
 
-    await expect(service.requestDriverScheduleDemo()).resolves.toEqual({ order_count: 267, search_budget_sec: expectedDerivedSec });
+    await expect(service.requestDriverScheduleDemo()).resolves.toEqual({
+      order_count: 267,
+      search_budget_sec: expectedDerivedSec,
+      max_time_sec: 120,
+    });
     await service.requestDriverScheduleDemo('/jobs', { owner_id: 'user' });
     expect(axios.post).toHaveBeenLastCalledWith(expect.stringContaining('/driver-schedule/jobs'),
       { owner_id: 'user', solver_settings: solverSettings }, { timeout: 90_000 });

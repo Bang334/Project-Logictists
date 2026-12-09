@@ -137,6 +137,13 @@ export class TripsController {
     return this.tripsService.requestDriverScheduleDemo(`/replan/jobs/${id}`, undefined, { owner_id: req.user.id });
   }
 
+  @Post('demo/driver-schedule/replan/jobs/:id/cancel')
+  @HttpCode(200)
+  @RequirePermission('trips.plan')
+  cancelDriverScheduleReplan(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.tripsService.requestDriverScheduleDemo(`/replan/jobs/${id}/cancel`, { owner_id: req.user.id });
+  }
+
   @Post('optimize')
   @RequirePermission('trips.plan')
   optimize(@Req() req: AuthRequest, @Body() body: OptimizeTripDto) {

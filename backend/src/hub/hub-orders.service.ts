@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { Principal, assertPermission, branchFilter, grantAllows, isWarehouseGrant } from '../auth/access';
+import { customerAccountFilter } from '../auth/customer-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
 import { CreateOrderDto } from '../orders/dto/create-order.dto';
@@ -22,7 +23,7 @@ export class HubOrdersService {
 
   private filter(user: Principal, permission: 'orders.read' | 'orders.write'): Prisma.OrderWhereInput {
     return { transportMode: 'HUB_TO_HUB', ...(user.role === 'CUSTOMER'
-      ? { customer: { OR: [{ userId: user.id }, { userAccounts: { some: { userId: user.id, active: true } } }] } }
+      ? { customer: customerAccountFilter(user.id) }
       : { branchId: branchFilter(user, permission) }) };
   }
   async list(user: Principal, query: HubOrderQueryDto) {
@@ -47,8 +48,10 @@ export class HubOrdersService {
     return order;
   }
   async get(user: Principal, id: string) { return serializeOrder(await this.detail(this.prisma, user, id)); }
-  private async canonical(tx: Prisma.TransactionClient, user: Principal, input: CreateHubOrderDto): Promise<CreateOrderDto> {
+  private async canonical(tx: Prisma.TransactionClient, user: Principal, input: CreateHubOrderDto, relayId = input.relayLocationId): Promise<CreateOrderDto> {
     if (input.sourceLocationId === input.destinationLocationId) throw new BadRequestException('Kho nguồn và kho đích phải khác nhau.');
+    const locationIds = [...new Set([input.sourceLocationId, input.destinationLocationId, ...(relayId ? [relayId] : [])])];
+    await tx.$queryRaw(Prisma.sql`SELECT id FROM locations WHERE id IN (${Prisma.join(locationIds)}) ORDER BY id FOR SHARE`);
     const locations = await tx.location.findMany({ where: { id: { in: [input.sourceLocationId, input.destinationLocationId] }, active: true,
       type: 'CENTRAL_WAREHOUSE', managingBranch: { active: true } } });
     const source = locations.find(l => l.id === input.sourceLocationId);
@@ -57,7 +60,7 @@ export class HubOrdersService {
     if (user.role !== 'CUSTOMER') assertPermission(user, 'orders.write', source.managingBranchId);
     const customer = await tx.customer.findFirst({ where: { id: input.customerId,
       branches: { some: { branchId: source.managingBranchId } },
-      ...(user.role === 'CUSTOMER' ? { OR: [{ userId: user.id }, { userAccounts: { some: { userId: user.id, active: true } } }] } : {}) } });
+      ...(user.role === 'CUSTOMER' ? customerAccountFilter(user.id) : {}) } });
     if (!customer) throw new NotFoundException('Khách hàng không thuộc phạm vi phục vụ được cấp.');
     const contacts = [input.sender, input.recipient];
     const dto: CreateOrderDto = { customerId: customer.id, branchId: source.managingBranchId, items: input.items, notes: input.notes,
@@ -110,9 +113,9 @@ export class HubOrdersService {
       const old = await this.lock(tx, current, id, input.version);
       if (old.status !== 'DRAFT' || ![null, 'NEEDS_INFORMATION'].includes(old.reviewStatus)) throw new ConflictException('Chỉ sửa bản nháp hoặc yêu cầu cần bổ sung.');
       if (await tx.warehouseReceiptItem.findFirst({ where: { package: { orderId: id } }, select: { id: true } })) throw new ConflictException('Kiện đã có chứng từ kho, không được sửa bản khai.');
-      const dto = await this.canonical(tx, current, input);
-      if (dto.branchId !== old.branchId || dto.customerId !== old.customerId) throw new BadRequestException('Không đổi khách hàng hoặc chi nhánh chủ trì của yêu cầu.');
       const relayId = input.relayLocationId === undefined ? old.hubRelayLocationId : input.relayLocationId;
+      const dto = await this.canonical(tx, current, input, relayId);
+      if (dto.branchId !== old.branchId || dto.customerId !== old.customerId) throw new BadRequestException('Không đổi khách hàng hoặc chi nhánh chủ trì của yêu cầu.');
       if (relayId) await this.servicePath(tx, dto.stops[0].locationId ?? null, dto.stops[1].locationId ?? null, relayId, dto.branchId);
       dto.stops = dto.stops.map(s => ({ ...s, id: old.stops.find(o => o.type === s.type)?.id }));
       this.orders.validateOwnedIds(old, dto);

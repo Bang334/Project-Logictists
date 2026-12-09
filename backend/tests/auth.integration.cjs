@@ -11,6 +11,7 @@ const { AppModule } = require('../dist/src/app.module');
 const { PrismaService } = require('../dist/src/prisma/prisma.service');
 const { AuthService } = require('../dist/src/auth/auth.service');
 const { EventsGateway } = require('../dist/src/events/events.gateway');
+const { BigIntSerializationInterceptor } = require('../dist/src/common/interceptors/bigint-serialization.interceptor');
 const { seedAuth } = require('../dist/prisma/seed-auth');
 
 test('Auth and branch isolation on PostgreSQL', { timeout: 90000 }, async t => {
@@ -18,6 +19,7 @@ test('Auth and branch isolation on PostgreSQL', { timeout: 90000 }, async t => {
   assert.ok(['127.0.0.1', 'localhost'].includes(target.hostname) && ['/tms_auth_test', '/tms_orders_test_v2', '/tms_merge_test_20261005'].includes(target.pathname), 'Refusing non-test database');
   const app = await NestFactory.create(AppModule, { logger: false });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true }));
+  app.useGlobalInterceptors(new BigIntSerializationInterceptor());
   await app.listen(0, '127.0.0.1');
   const db = app.get(PrismaService);
   const base = await app.getUrl();
@@ -36,7 +38,7 @@ test('Auth and branch isolation on PostgreSQL', { timeout: 90000 }, async t => {
     const a = await db.branch.findUniqueOrThrow({ where: { code: 'DEMO-AUTH-A' } });
     const b = await db.branch.findUniqueOrThrow({ where: { code: 'DEMO-AUTH-B' } });
     const ua = await db.user.findUniqueOrThrow({ where: { username: 'demo_auth_a' } });
-    const role = await db.accessRole.findUniqueOrThrow({ where: { code: 'DISPATCHER' } });
+    const role = await db.accessRole.findUniqueOrThrow({ where: { code: 'TRANSPORT_DISPATCHER' } });
     const adminRole = await db.accessRole.findUniqueOrThrow({ where: { code: 'ADMIN' } });
     const adminUser = await db.user.findUniqueOrThrow({ where: { username: 'demo_auth_admin' } });
     const oa = await db.order.findUniqueOrThrow({ where: { orderNumber: 'DEMO-AUTH-ORDER-A' }, include: { stops: true, items: true } });
@@ -76,7 +78,7 @@ test('Auth and branch isolation on PostgreSQL', { timeout: 90000 }, async t => {
     });
     await t.test('company admin sees both branches and all demo resources', async () => {
       for (const endpoint of ['/branches', '/vehicles', '/drivers', '/orders', '/trips', '/customers']) {
-        const response = await request(endpoint, admin); assert.equal(response.status, 200); assert.ok((endpoint === '/orders' ? response.body.total : response.body.length) >= 2, endpoint);
+        const response = await request(endpoint, admin); assert.equal(response.status, 200, `${endpoint}: ${response.body.code ?? ''}`); assert.ok((endpoint === '/orders' ? response.body.total : response.body.length) >= 2, endpoint);
       }
       const currentBranch = await db.branch.findUniqueOrThrow({ where: { id: b.id } });
       assert.equal((await request('/branches/' + b.id, admin, 'PATCH', { phone: '0000000000', expectedUpdatedAt: currentBranch.updatedAt.toISOString() })).status, 200);
@@ -143,10 +145,16 @@ test('Auth and branch isolation on PostgreSQL', { timeout: 90000 }, async t => {
     });
     await t.test('scope revocation, role inactivity and account lock take effect on existing token', async () => {
       await db.userRoleScope.updateMany({ where: { userId: ua.id }, data: { active: false } });
-      try { assert.equal((await request('/orders', tokenA)).status, 403); assert.deepEqual((await request('/auth/profile', tokenA)).body.branches, []); }
+      try {
+        for (const endpoint of ['/orders', '/auth/profile']) {
+          const response = await request(endpoint, tokenA);
+          assert.equal(response.status, 401);
+          assert.equal(response.body.code, 'NO_SCOPE');
+        }
+      }
       finally { await db.userRoleScope.updateMany({ where: { userId: ua.id }, data: { active: true } }); }
       await db.accessRole.update({ where: { id: role.id }, data: { active: false } });
-      try { assert.equal((await request('/orders', tokenA)).status, 403); }
+      try { assert.equal((await request('/orders', tokenA)).status, 401); }
       finally { await db.accessRole.update({ where: { id: role.id }, data: { active: true } }); }
       await db.user.update({ where: { id: ua.id }, data: { active: false } });
       try { assert.equal((await request('/orders', tokenA)).body.code, 'ACCOUNT_DISABLED'); }
@@ -193,8 +201,15 @@ test('Auth and branch isolation on PostgreSQL', { timeout: 90000 }, async t => {
       if (previousWindow === undefined) delete process.env.AUTH_LOGIN_WINDOW_SECONDS; else process.env.AUTH_LOGIN_WINDOW_SECONDS = previousWindow;
       if (previousLimit === undefined) delete process.env.AUTH_LOGIN_MAX_ATTEMPTS; else process.env.AUTH_LOGIN_MAX_ATTEMPTS = previousLimit;
       const username = 'missing-' + randomUUID();
+      const expired = randomUUID(), live = randomUUID();
+      await db.authLoginLimit.createMany({ data: [
+        { key: expired, attempts: 1, expiresAt: new Date(0) },
+        { key: live, attempts: 1, expiresAt: new Date(Date.now() + 60_000) },
+      ] });
       const attempts = await Promise.allSettled(Array.from({ length: 3 }, () => service.login({ username, password: 'wrong' }, 'test-' + username)));
       assert.equal(attempts.filter(x => x.status === 'rejected' && x.reason.getStatus() === 429).length, 1);
+      assert.equal(await db.authLoginLimit.findUnique({ where: { key: expired } }), null);
+      assert.equal((await db.authLoginLimit.findUniqueOrThrow({ where: { key: live } })).attempts, 1);
       await new Promise(resolve => setTimeout(resolve, 1100));
       await assert.rejects(service.login({ username, password: 'wrong' }, 'test-' + username), e => e.getStatus() === 401);
     });

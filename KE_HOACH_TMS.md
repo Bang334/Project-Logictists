@@ -197,7 +197,7 @@ flowchart LR
 | Tài xế | Xem chuyến được giao, nhận chuyến, cập nhật thực hiện, GPS, POD và sự cố |
 | Nhân viên chi phí | Nhập và xác nhận chi phí; không mặc định có quyền đổi route |
 
-Phân công hiện hành có mobile khách hàng do Người 2 phụ trách; thiết kế database v0.2 đã có customer_users. Phạm vi hành động trên mobile khách hàng còn cần chốt, không tự thêm một web portal riêng. Cần chốt ai được xem dữ liệu liên chi nhánh và ai được điều xe/tài xế thuộc chi nhánh khác. Kiểm tra quyền tại API và kênh Socket.IO, không chỉ ẩn nút trên UI.
+Phân công hiện hành có mobile khách hàng do Người 2 phụ trách; thiết kế database v0.2 đã có customer_users. Phạm vi hành động trên mobile khách hàng còn cần chốt, không tự thêm một web portal riêng. Việc sử dụng xe khác chi nhánh cho một chuyến liên kho áp dụng quy tắc tại mục Xác nhận xe có mặt và ưu tiên xe liên kho. Phạm vi điều tài xế khác chi nhánh và quyền xem liên chi nhánh ngoài quy tắc này vẫn cần quyết định riêng. Kiểm tra quyền tại API và kênh Socket.IO, không chỉ ẩn nút trên UI.
 
 **Đã chốt menu Admin web.** Tổng quan & giám sát gồm Dashboard công ty, tra cứu đơn và giám sát chuyến. Danh mục & mạng lưới gồm chi nhánh, kho và tuyến, xe và tài xế, khách hàng. Quản trị hệ thống gồm tài khoản, cấu hình và nhật ký. Giao diện Admin dùng màn hình tra cứu cho đơn, chuyến và chi phí, màn cấu hình cho kho và tuyến. Phạm vi thay đổi là điều hướng và nút thao tác trên web. Quyền backend tiếp tục kiểm theo chính sách hiện hành.
 
@@ -810,6 +810,18 @@ Việc duyệt/chỉnh tài liệu chưa đồng nghĩa cho phép triển khai. 
 Trong phiên triển khai, người dùng đã xác nhận số đo **mỗi kiện**, nhập nhanh rồi sửa riêng; khung giờ **bắt đầu phục vụ**, bắt buộc khi xác nhận, UTC/Asia/Ho_Chi_Minh, cho phép qua ngày/chồng nhau; lưu **DRAFT → CONFIRMED**, chỉ sửa hàng/điểm/giờ khi chưa có phân công hay lịch sử tham chiếu. MVP một lấy–một giao theo thiết kế hiện hành. Đơn cũ không tự chia khối lượng hoặc tạo kiện suy đoán.
 
 Chi tiết triển khai, giới hạn migration, hợp đồng với Người 1 và bằng chứng kiểm thử: [ORDERS_PACKAGES.md](ORDERS_PACKAGES.md). Đây chỉ là phần POL02 liên quan nhiệm vụ này; không chốt thêm chia đơn, mở kiện, giao thiếu, hủy sau lấy. POL03 về hình học/hướng xoay/khoảng hở/thiết bị vẫn còn mở; không thêm quyền xoay hoặc xếp chồng.
+
+## Xác nhận xe có mặt và ưu tiên xe liên kho
+
+Nhân viên kho xác nhận một lần cho mỗi lượt xe có mặt liên tục. Xác nhận lặp tại cùng kho trả về mốc ban đầu. Mốc xe rời chuyến đóng xác nhận có mặt. Khi kho xác nhận xe đến, hệ thống lấy lại mốc đó làm bằng chứng vị trí. Xe đang thực hiện chuyến, kể cả đang giao nhận tại kho trung gian hoặc đã tới điểm kết thúc chờ giải phóng, vẫn thuộc chuyến cũ.
+
+Trong Web Admin, Nhân viên kho dùng **Chuyến tại kho** để ghi nhận đến/rời cho xe đang thực hiện chuyến. Mục **Xe đang đỗ** hiển thị xe có mốc hiện diện thực tế tại kho và đã được giải phóng khỏi chuyến, cùng giờ và nguồn ghi nhận. Nhân viên kho chỉ thao tác khi phát sinh xe rời ngoài chuyến hoặc cần tra biển số để xác nhận xe thực tế có mặt tại kho đỗ đăng ký. Xe đã có chuyến phát hành, đang ghi nhận ở kho khác hoặc chưa đủ điều kiện xác nhận cần điều phối viên đối soát. Tài xế gần nhất là thông tin đối soát.
+
+Mục **Xe đang đỗ** hiển thị thêm xe đăng ký tại kho chưa có mốc hiện diện với nhãn **Chờ xác nhận**. Nguồn đối chiếu là tọa độ lưu trùng kho hoặc hồ sơ kho đỗ đăng ký. Kho thao tác trực tiếp trên dòng xe sau khi kiểm tra thực tế. Xe đã ghi nhận rời kho chỉ trở lại danh sách đối chiếu khi có dữ liệu vị trí mới hoặc được xác nhận lại. Bộ tối ưu dùng mốc hiện diện đã xác nhận.
+
+Điều phối liên kho xét xe khả dụng theo kho đang có xác nhận. Khi các phương án có kết quả tối ưu tương đương và dùng cùng số xe ở từng kho, giờ xác nhận sớm hơn trong ca chỉ được dùng để so xe trong cùng kho. Giữ thứ hạng của bộ tối ưu khi số xe ở các kho khác nhau hoặc khi cách so giờ xác nhận ưu tiên hai phương án khác nhau ở các kho. Xe đã xác nhận và đỗ liên tục từ trước ca được tính từ đầu ca. Các xe vốn chỉ có tọa độ cần xác nhận một lần tại kho đỗ đăng ký.
+
+**Chốt 08/12/2026.** Khi chuyến đã kết thúc, dùng lại giờ đến để chọn xe ở kho đích. Kho đích cùng chi nhánh được chọn xe nếu xe rảnh và lịch hợp lệ. Nếu kho thuộc chi nhánh khác, Trưởng chi nhánh sở hữu duyệt xe cho một chuyến của chi nhánh đang giữ xe. Phê duyệt gắn với kho và mốc có mặt, được giữ riêng cho một kế hoạch ngay khi lưu, rồi được kiểm tra lại khi phát hành. Nếu hủy kế hoạch trước khi xe khởi hành, Trưởng chi nhánh có thể duyệt lại nếu xe vẫn ở cùng kho. Xe giữ nguyên chi nhánh sở hữu. Tài xế được chọn theo chi nhánh lập chuyến và kiểm tra ca, vị trí sẵn sàng riêng.
 
 ## Phân quyền web quản lý và duyệt kế hoạch chuyến (14/11/2026)
 

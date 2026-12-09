@@ -3,6 +3,7 @@ import { Alert, Button, Checkbox, Form, Input, Modal, Select, Space, Table, Tag,
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
+import { apiErrorMessage } from '../api/client';
 import { IncidentAction, MonitoringDetail, MonitoringIncident, monitoringApi } from '../api/monitoring';
 import { useAuth } from '../context/AuthContext';
 import { isCompanyAdmin } from '../utils/navigationAccess';
@@ -26,10 +27,14 @@ export default function HubIncidentsPanel({ detail, openReceipt }: { detail: Mon
   const { can, user } = useAuth();
   const [page, setPage] = useState(1), [filter, setFilter] = useState<string>();
   const [selected, setSelected] = useState<MonitoringIncident>(), [historyPage, setHistoryPage] = useState(1);
+  const [needsRefresh, setNeedsRefresh] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState('');
   const [form] = Form.useForm<FormValues>();
   const [reportsOpen, setReportsOpen] = useState(false);
   const [reportForm] = Form.useForm<BreakdownValues>();
   const action = Form.useWatch('action', form);
+  const draftNote = Form.useWatch('note', { form, preserve: true });
   const mutation = useHubMutation();
   const load = useCallback(() => monitoringApi.incidents(detail.id, page, filter), [detail.id, page, filter]);
   const { data, error, loading, reload } = useHubResource(load);
@@ -66,9 +71,27 @@ export default function HubIncidentsPanel({ detail, openReceipt }: { detail: Mon
       available.push('return');
     }
   }
-  const close = () => { setSelected(undefined); form.resetFields(); mutation.clearError(); };
+  const close = () => {
+    if (refreshing || mutation.saving) return;
+    setSelected(undefined); setNeedsRefresh(false); setRefreshError(''); form.resetFields(); mutation.clearError();
+  };
+  const refreshSelected = async () => {
+    if (!selected || refreshing || mutation.saving) return;
+    setRefreshing(true); setRefreshError('');
+    try {
+      const updated = await monitoringApi.incidentDetail(detail.id, selected.id);
+      const note = form.getFieldValue('note');
+      form.resetFields();
+      form.setFieldsValue({ note, dueAt: updated.dueAt ? dayjs(updated.dueAt).tz(zone).format('YYYY-MM-DDTHH:mm') : undefined });
+      setSelected(updated); setHistoryPage(1); setNeedsRefresh(false); mutation.clearError(); reload();
+    } catch (e) {
+      setRefreshError(apiErrorMessage(e));
+    } finally {
+      setRefreshing(false);
+    }
+  };
   const save = async (values: FormValues) => {
-    if (!selected || !available.includes(values.action)) return;
+    if (!selected || needsRefresh || refreshing || !available.includes(values.action)) return;
     const setsDue = values.action === 'take' || values.action === 'update';
     const body = { action: values.action, version: selected.version, note: values.note,
       ...(setsDue ? { dueAt: values.dueAt ? dayjs.tz(values.dueAt, zone).toISOString() : null } : {}),
@@ -77,6 +100,7 @@ export default function HubIncidentsPanel({ detail, openReceipt }: { detail: Mon
     };
     const result = await mutation.run('hub-incident', { id: selected.id, ...body }, key => monitoringApi.changeIncident(detail.id, selected.id, body, key));
     if (result.ok) { close(); reload(); }
+    else if (result.status === 409) setNeedsRefresh(true);
   };
   const latest = selected?.events[0]?.receiptItem;
   const goodReceipt = latest?.result === 'RECEIVED' && latest.condition === 'GOOD';
@@ -126,16 +150,20 @@ export default function HubIncidentsPanel({ detail, openReceipt }: { detail: Mon
         }}>Mở hồ sơ</Button> },
       ]} />
     <Modal title={selected ? `${kinds[selected.kind]} · ${selected.package.packageCode}` : 'Hồ sơ sự cố'}
-      width={850} open={!!selected} footer={null} onCancel={close} closable={!mutation.saving} maskClosable={!mutation.saving}>
+      width={850} open={!!selected} footer={null} onCancel={close} closable={!mutation.saving && !refreshing} maskClosable={!mutation.saving && !refreshing}>
       {selected && <>
-        <Typography.Paragraph>{selected.stop.address}{latest?.discrepancyReason ? ` · ${latest.discrepancyReason}` : ''}</Typography.Paragraph>
+        <Typography.Paragraph><Tag>{states[selected.status] ?? selected.status}</Tag>{selected.stop.address}{latest?.discrepancyReason ? ` · ${latest.discrepancyReason}` : ''}</Typography.Paragraph>
         {selected.returnRequested && <Alert showIcon type="info" message="Đề xuất giao kiện vào khu vực giữ hàng tại kho ghi trên hồ sơ." />}
         {returnApproved && <Alert showIcon type="info" message="Đã duyệt giữ kiện tại kho" description="Nhân viên kho xác nhận trên phiếu kiểm đếm sau khi xe đến và kiện đã được bàn giao thực tế." />}
         {selected.status === 'PENDING_REVIEW' && selected.proposalTripVersion !== detail.version &&
           <Alert showIcon type="warning" message="Chuyến đã đổi phiên bản. Phương án cần được trả lại để trình lại." />}
         {mutation.error && <Alert showIcon type="error" message={mutation.error}
-          action={<Button onClick={() => { close(); reload(); }}>Tải lại hồ sơ</Button>} />}
-        {available.length > 0 && <Form form={form} layout="vertical" onFinish={save} disabled={mutation.saving}>
+          action={needsRefresh && <Button onClick={refreshSelected} loading={refreshing}>Tải lại hồ sơ</Button>} />}
+        {refreshError && <Alert showIcon type="error" message={refreshError} />}
+        {!available.length && draftNote && <Typography.Paragraph>
+          <label>Nội dung chưa lưu<Input.TextArea value={draftNote} readOnly /></label>
+        </Typography.Paragraph>}
+        {available.length > 0 && <Form form={form} layout="vertical" onFinish={save} disabled={mutation.saving || refreshing || needsRefresh}>
           <Form.Item name="action" label="Thao tác" rules={[{ required: true }]}>
             <Select options={available.map(value => ({ value, label: actions[value] }))} />
           </Form.Item>
@@ -157,7 +185,7 @@ export default function HubIncidentsPanel({ detail, openReceipt }: { detail: Mon
             { title: 'Thời điểm / người ghi nhận', render: (_, event) => <>{dayjs(event.occurredAt).tz(zone).format('DD/MM/YYYY HH:mm')}<br />{event.actor?.fullName ?? 'Chứng từ lịch sử'}</> },
             { title: 'Sự kiện', render: (_, event) => event.receiptItem ? <>{kinds[event.receiptItem.result] ?? event.receiptItem.result}
               {event.receiptItem.condition && ` · ${kinds[event.receiptItem.condition] ?? event.receiptItem.condition}`}<br />
-              <Button type="link" onClick={() => { if (event.receiptItem) { close(); openReceipt(event.receiptItem.receipt.id); } }}>
+              <Button type="link" disabled={refreshing || mutation.saving} onClick={() => { if (event.receiptItem) { close(); openReceipt(event.receiptItem.receipt.id); } }}>
                 {event.receiptItem.receipt.receiptNumber}
               </Button></> : <>{eventLabels[event.action] ?? actions[event.action.toLowerCase() as IncidentAction] ?? event.action}
                 {event.tripVersion !== null && <><br />Phiên bản chuyến {event.tripVersion}</>}</> },

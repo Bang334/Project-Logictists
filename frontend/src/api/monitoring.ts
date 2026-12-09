@@ -86,6 +86,8 @@ export const monitoringApi = {
   },
   incidents: async (tripId: string, page: number, status?: string) => incidentPage((await apiClient.get<unknown>(incidentsPath(tripId),
     { params: { page, pageSize: 20, status } })).data),
+  incidentDetail: async (tripId: string, id: string) => incident((await apiClient.get<unknown>(
+    `${incidentsPath(tripId)}/${encodeURIComponent(id)}`, { timeout: 12000 })).data),
   incidentHistory: async (tripId: string, id: string, page: number) => incidentHistory((await apiClient.get<unknown>(
     `${incidentsPath(tripId)}/${encodeURIComponent(id)}/events`, { params: { page, pageSize: 20 } })).data),
   changeIncident: async (tripId: string, id: string, data: { action: IncidentAction; version: number; note: string; dueAt?: string | null; evidenceRef?: string; returnToWarehouse?: boolean }, key: string) => {

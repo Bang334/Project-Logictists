@@ -28,6 +28,8 @@ import {
   Popconfirm,
 } from 'antd';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import timezone from 'dayjs/plugin/timezone';
 import {
   BranchesOutlined,
   CarOutlined,
@@ -71,7 +73,6 @@ import { OptimizationJobProgressCard } from '../components/OptimizationJobProgre
 import { DemoScenarioControlCard } from '../components/DemoScenarioControlCard';
 import { HubTransferSummaryCard } from '../components/HubTransferSummaryCard';
 import {
-  AutomaticDispatchScheduleModeUI,
   AutomaticOptimizationResponseUI,
   RunDemoOptimizationPayloadUI,
   Branch,
@@ -108,6 +109,17 @@ import { buildDriverSchedule } from '../utils/driverSchedule';
 import { buildRouteStopLabels } from '../utils/routeStopLabels';
 import { summarizeDriverActivity } from '../utils/dispatchDriverActivity';
 import { formatDecimal } from '../utils/format';
+
+dayjs.extend(utc);
+dayjs.extend(timezone);
+const PLANNING_CLOCK_FORMAT = 'YYYY-MM-DDTHH:mm:ss.SSS';
+
+// The picker edits a wall clock. A UTC-backed value keeps its calendar fields
+// independent of the browser's timezone until we interpret them for the branch.
+const planningClock = (instant: dayjs.Dayjs, zone: string) =>
+  dayjs.utc(instant.tz(zone).format(PLANNING_CLOCK_FORMAT));
+const planningInstant = (clock: dayjs.Dayjs, zone: string) =>
+  dayjs.tz(clock.format(PLANNING_CLOCK_FORMAT), zone).toISOString();
 
 const { Text, Title, Paragraph } = Typography;
 const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
@@ -183,11 +195,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   }, [activeStepIndex]);
   const [mapStopSelection, setMapStopSelection] = useState<{ route: OptimizedRouteUI; step: number }>();
   const [mapLayoutMode, setMapLayoutMode] = useState<'HALF' | 'FULL'>('HALF');
-  const [scheduleMode, setScheduleMode] = useState<AutomaticDispatchScheduleModeUI>('CURRENT_TIME');
-  const [customStartTime, setCustomStartTime] = useState<dayjs.Dayjs | null>(() =>
-    dayjs().add(1, 'day').hour(8).minute(0).second(0).millisecond(0),
-  );
-  const [useCustomTime, setUseCustomTime] = useState<boolean>(true);
+  const [customStartTime, setCustomStartTime] = useState<dayjs.Dayjs | null>(null);
+  const editedStartTime = useRef<{ branchId: string | null; value: dayjs.Dayjs }>();
 
   // Phạm vi đang chọn: null = Chi nhánh thực tế / Toàn công ty, 'demo:*' = Chế độ Demo tích hợp
   const [demoScope, setDemoScope] = useState<string | null>(null);
@@ -221,6 +230,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     () => branches.find((branch) => branch.id === selectedBranchId),
     [branches, selectedBranchId],
   );
+  const planningTimezone = selectedBranch?.timezone || (companyWide ? branches[0]?.timezone : undefined) || 'Asia/Ho_Chi_Minh';
+  const requestedStartTime = customStartTime ?? planningClock(dayjs(), planningTimezone).add(1, 'day').startOf('day').hour(8);
 
   const restoreRequestIdRef = useRef<number>(0);
   const optimizationRequestRef = useRef<{
@@ -266,27 +277,28 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       if (dismissed && job.status !== 'CANCEL_REQUESTED') return false;
 
       const preferences = stored?.optimizationJobId === job.id ? stored : null;
-      const restoredScheduleMode = preferences?.scheduleMode ?? job.scheduleMode ?? 'CURRENT_TIME';
-      const restoredCustomStart = preferences?.customStartTimeStr ?? null;
-      const restoredUseCustomTime = preferences?.useCustomTime ?? false;
+      const savedStart = preferences?.useCustomTime && preferences.customStartTimeStr
+        ? dayjs(preferences.customStartTimeStr) : null;
+      const edited = editedStartTime.current;
+      const restoredStart = edited?.branchId === branchId ? edited.value
+        : savedStart?.isValid() && savedStart.isAfter(dayjs())
+          ? planningClock(savedStart, planningTimezone) : null;
       setOptimization(job);
       setAppliedTripCount(preferences?.appliedTripCount ?? null);
-      setScheduleMode(restoredScheduleMode);
-      setUseCustomTime(restoredUseCustomTime);
-      setCustomStartTime(restoredCustomStart ? dayjs(restoredCustomStart) : null);
+      setCustomStartTime(restoredStart);
       if (!dismissed) saveAutoDispatchState({
         branchId,
         optimizationJobId: job.id,
         appliedTripCount: preferences?.appliedTripCount ?? null,
-        scheduleMode: restoredScheduleMode,
-        customStartTimeStr: restoredCustomStart,
-        useCustomTime: restoredUseCustomTime,
+        scheduleMode: 'CURRENT_TIME',
+        customStartTimeStr: restoredStart ? planningInstant(restoredStart, planningTimezone) : null,
+        useCustomTime: restoredStart !== null,
         selectedVehicleForMap: preferences?.selectedVehicleForMap,
         savedAt: new Date().toISOString(),
       });
       return true;
     },
-    [],
+    [planningTimezone],
   );
 
   const loadCounts = useCallback(async (branchId: string, isCurrent: () => boolean) => {
@@ -315,11 +327,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           packages: direct.reduce((sum, order) => sum + order.totalPackages, 0)
         }));
       }),
-      load('vehicles', 'danh sách xe', vehiclesApi.getAvailable(branchId), rows => {
+      load('vehicles', 'danh sách xe', vehiclesApi.getAvailable(branchId, 'HUB_TO_HUB'), rows => {
         setAvailableVehicles(rows);
         setCounts(previous => ({ ...previous, vehicles: rows.length }));
       }),
-      load('drivers', 'danh sách tài xế', driversApi.getAvailable(branchId), rows => {
+      load('drivers', 'danh sách tài xế', driversApi.getAvailable(branchId, 'HUB_TO_HUB'), rows => {
         setAvailableDrivers(rows);
         setCounts(previous => ({ ...previous, drivers: rows.length }));
       }),
@@ -385,6 +397,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   }, [selectedBranchId, companyWide, scopeVersion]);
 
   useEffect(() => {
+    const currentReqId = ++restoreRequestIdRef.current;
+    if (editedStartTime.current?.branchId !== selectedBranchId) {
+      editedStartTime.current = undefined;
+      setCustomStartTime(null);
+    }
     if (!selectedBranchId) {
       ++countRequest.current;
       setLoadingCounts({ orders: false, vehicles: false, drivers: false });
@@ -393,7 +410,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       return;
     }
     saveLastSelectedBranch(selectedBranchId);
-    const currentReqId = ++restoreRequestIdRef.current;
     let active = true;
 
     // Reset sạch sẽ phương án của chi nhánh cũ ngay khi đổi chi nhánh
@@ -420,7 +436,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   );
   const canceling = requestingCancellation || activeOptimizationStatus === 'CANCEL_REQUESTED';
   const optimizationDisabled =
-    !selectedBranchId || loadingCounts.orders || loadingCounts.vehicles || loadingCounts.drivers ||
+    !selectedBranchId || loadingBranches || loadingCounts.orders || loadingCounts.vehicles || loadingCounts.drivers ||
     applying || starting || canceling;
 
   const updateOptimizationSnapshot = useCallback((snapshot: AutomaticOptimizationResponseUI) => {
@@ -565,7 +581,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     try {
       setSubmittingOptimization(mode);
       setAppliedTripCount(null);
-      const selectedStartTime = customStartTime?.toISOString();
+      const selectedStartTime = planningInstant(requestedStartTime, planningTimezone);
       const branchId = companyWide ? undefined : selectedBranchId;
       const rollingDispatch = mode === 'BATCH' ? true : undefined;
       const previous = optimizationRequestRef.current;
@@ -581,7 +597,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               ...(rollingDispatch ? { rollingDispatch } : {}),
               reoptimizeRemaining: true,
               scheduleMode: 'CURRENT_TIME',
-              customStartTime: selectedStartTime ?? dayjs().toISOString(),
+              customStartTime: selectedStartTime,
             };
       optimizationRequestRef.current = { payload, selectedStartTime };
       const response = await tripsApi.runAutomaticOptimization(payload);
@@ -593,12 +609,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         branchId: selectedBranchId,
         optimizationJobId: response.data.id,
         appliedTripCount: null,
-        scheduleMode,
-        customStartTimeStr:
-          scheduleMode === 'CURRENT_TIME' && useCustomTime && customStartTime
-            ? customStartTime.toISOString()
-            : null,
-        useCustomTime,
+        scheduleMode: 'CURRENT_TIME',
+        customStartTimeStr: selectedStartTime,
+        useCustomTime: true,
         selectedVehicleForMap: 'ALL',
         savedAt: new Date().toISOString(),
       });
@@ -641,12 +654,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           branchId: selectedBranchId,
           optimizationJobId: optimization.id,
           appliedTripCount: tripCount,
-          scheduleMode,
-          customStartTimeStr:
-            scheduleMode === 'CURRENT_TIME' && useCustomTime && customStartTime
-              ? customStartTime.toISOString()
-              : null,
-          useCustomTime,
+          scheduleMode: 'CURRENT_TIME',
+          customStartTimeStr: planningInstant(requestedStartTime, planningTimezone),
+          useCustomTime: true,
           selectedVehicleForMap,
           savedAt: new Date().toISOString(),
         });
@@ -2875,35 +2885,39 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           {pageMode === 'BRANCH' && (
             <div>
               <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
-                Ngày, giờ bắt đầu tối ưu
+                Ngày, giờ khởi hành yêu cầu
               </Text>
               <DatePicker
-                aria-label="Ngày, giờ bắt đầu tối ưu"
+                aria-label="Ngày, giờ khởi hành yêu cầu"
                 showTime={{ format: 'HH:mm', minuteStep: 5 }}
                 format="DD/MM/YYYY HH:mm"
                 allowClear={false}
-                value={customStartTime ?? dayjs()}
+                value={requestedStartTime}
                 presets={[
-                  { label: 'Bây giờ', value: () => dayjs() },
+                  { label: 'Bây giờ', value: () => planningClock(dayjs(), planningTimezone) },
                   {
                     label: '08:00 hôm nay',
-                    value: () => dayjs().hour(8).minute(0).second(0).millisecond(0),
+                    value: () => planningClock(dayjs(), planningTimezone).startOf('day').hour(8),
                   },
                   {
                     label: '08:00 ngày mai',
-                    value: () => dayjs().add(1, 'day').hour(8).minute(0).second(0).millisecond(0),
+                    value: () => planningClock(dayjs(), planningTimezone).add(1, 'day').startOf('day').hour(8),
                   },
                 ]}
                 onChange={(value) => {
-                  if (value) {
-                    setScheduleMode('CURRENT_TIME');
-                    setUseCustomTime(true);
-                    setCustomStartTime(value);
-                  }
+                  if (!value) return;
+                  editedStartTime.current = { branchId: selectedBranchId ?? null, value };
+                  setCustomStartTime(value);
                 }}
                 style={{ width: 195 }}
-                disabled={starting || applying}
+                disabled={loadingBranches || starting || applying}
               />
+              <div><Text type="secondary">Múi giờ lập kế hoạch · {planningTimezone}. Hệ thống sẽ đối chiếu với ca làm việc.</Text></div>
+              {optimization?.earliestDepartureAt && (
+                <div><Text strong>Mốc sớm nhất của phương án đang xem · {new Date(optimization.earliestDepartureAt).toLocaleString('vi-VN', {
+                  timeZone: planningTimezone, dateStyle: 'short', timeStyle: 'short',
+                })}</Text></div>
+              )}
             </div>
           )}
         </div>
@@ -3693,10 +3707,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   <Space wrap size={[6, 6]} style={{ paddingBlock: 2 }}>
                     <NodeIndexOutlined style={{ color: '#1677ff', fontSize: 16 }} />
                     <span>Bản đồ lộ trình</span>
-                    {showingDirect && <Tag color="blue" style={{ margin: 0 }}>Chuyến đơn lẻ · Tuyến đường Mapbox</Tag>}
+                    {showingDirect && <Tag color="blue" style={{ margin: 0 }}>Chuyến đơn lẻ · Tuyến đường thực tế</Tag>}
                     {optimization?.scheduleMode === 'CURRENT_TIME' ? (
                       <Tag color="cyan" icon={<ClockCircleOutlined />} style={{ margin: 0 }}>
-                        Khởi hành từ giờ hiện tại
+                        Khởi hành theo giờ yêu cầu và ca làm việc
                       </Tag>
                     ) : optimization?.scheduleMode === 'NEXT_DAY' ? (
                       <Tag color="purple" icon={<ScheduleOutlined />} style={{ margin: 0 }}>
@@ -3777,7 +3791,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
 
                 {!selectedRouteInfo && <Alert type="info" showIcon message="Chọn một tuyến xe để xem sơ đồ xếp dỡ và mô phỏng." />}
                 {showingDirect && currentDirectRoad?.coordinates === null && (
-                  <Alert type="error" showIcon message="Không tải được tuyến đường từ Mapbox."
+                  <Alert type="error" showIcon message="Không tải được tuyến đường thực tế."
                     action={<Button size="small" onClick={() => setDirectRoadAttempt(attempt => attempt + 1)}>Thử lại</Button>} />
                 )}
 

@@ -1,6 +1,6 @@
-import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import { AxiosError, AxiosHeaders, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { apiClient, setApiSession, tripsApi } from '../api/client';
+import { apiClient, mapboxApi, setApiSession, tripsApi } from '../api/client';
 
 const captureRequest = async () => {
   let captured: InternalAxiosRequestConfig | undefined;
@@ -41,6 +41,26 @@ describe('apiClient authentication', () => {
   });
 });
 
+describe('road geometry for Web Admin maps', () => {
+  it('requests the backend road route and converts its distance and duration', async () => {
+    const coordinates: [number, number][] = [[106.70, 10.80], [106.75, 10.85]];
+    const signal = new AbortController().signal;
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({
+      data: { geometry: { type: 'LineString', coordinates }, distanceKm: 12, durationMinutes: 30 },
+    });
+    try {
+      await expect(mapboxApi.getDrivingRouteThrough(coordinates, signal)).resolves.toEqual({
+        coordinates, distanceMeters: 12000, durationSeconds: 1800,
+      });
+      expect(post).toHaveBeenCalledWith('/routing/route', { coordinates }, { timeout: 50000, signal });
+      post.mockRejectedValueOnce(new Error('Routing unavailable'));
+      await expect(mapboxApi.getDrivingRouteThrough(coordinates, signal)).resolves.toBeNull();
+    } finally {
+      post.mockRestore();
+    }
+  });
+});
+
 describe('tripsApi.publish contract', () => {
   it('sends PATCH /trips/:id/publish with expectedVersion payload', async () => {
     let captured: InternalAxiosRequestConfig | undefined;
@@ -72,8 +92,11 @@ describe('tripsApi.publish contract', () => {
 describe('tripsApi driver schedule replan', () => {
   const step = { day: 2, previousSnapshotId: 'day-one', addedOrderIds: ['MOI-01'] };
   const path = '/trips/demo/driver-schedule/replan/jobs';
+  const pollingError = (status: number) => new AxiosError('Error polling replan', undefined, undefined, undefined, {
+    status, statusText: '', data: null, headers: {}, config: { headers: new AxiosHeaders() },
+  });
 
-  it('polls the job and returns the validated day schedule', async () => {
+  it('retries a gateway timeout on the same job and returns the validated day schedule', async () => {
     vi.useFakeTimers();
     const running = { id: 'job-2', status: 'RUNNING' };
     const result = {
@@ -83,19 +106,89 @@ describe('tripsApi driver schedule replan', () => {
         package_count: 1, is_new: true }],
     };
     const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: running });
-    const get = vi.spyOn(apiClient, 'get').mockResolvedValueOnce({ data: running })
+    const get = vi.spyOn(apiClient, 'get').mockRejectedValueOnce(pollingError(504)).mockResolvedValueOnce({ data: running })
       .mockResolvedValueOnce({ data: { ...running, status: 'SUCCEEDED', result } });
     try {
       const pending = tripsApi.replanDriverScheduleDemo(step);
-      await vi.advanceTimersByTimeAsync(3000);
+      await vi.advanceTimersByTimeAsync(6000);
       await expect(pending).resolves.toEqual(result);
       expect(post).toHaveBeenCalledWith(path, step, { timeout: 30_000 });
-      expect(get).toHaveBeenCalledTimes(2);
-      expect(get).toHaveBeenLastCalledWith(`${path}/job-2`, { timeout: 30_000 });
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(get.mock.calls).toEqual(Array.from({ length: 3 }, () => [`${path}/job-2`, { timeout: 30_000 }]));
     } finally {
       post.mockRestore();
       get.mockRestore();
       vi.useRealTimers();
+    }
+  });
+
+  it.each([{ status: 504, attempts: 4, elapsed: 22500 }, { status: 403, attempts: 1, elapsed: 1500 }])(
+    'stops after $attempts status requests when HTTP $status persists', async ({ status, attempts, elapsed }) => {
+      vi.useFakeTimers();
+      const error = pollingError(status);
+      const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { id: 'job-2', status: 'RUNNING' } });
+      const get = vi.spyOn(apiClient, 'get').mockRejectedValue(error);
+      try {
+        const failure = expect(tripsApi.replanDriverScheduleDemo(step)).rejects.toBe(error);
+        await vi.advanceTimersByTimeAsync(elapsed);
+        await failure;
+        expect(post).toHaveBeenCalledTimes(1);
+        expect(get).toHaveBeenCalledTimes(attempts);
+      } finally {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('cancels during backoff before another status request', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { id: 'job-2', status: 'RUNNING' } });
+    const get = vi.spyOn(apiClient, 'get').mockRejectedValue(pollingError(504));
+    try {
+      const canceled = expect(tripsApi.replanDriverScheduleDemo(step, controller.signal)).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+      await vi.advanceTimersByTimeAsync(1500);
+      controller.abort();
+      await canceled;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(get).toHaveBeenCalledTimes(1);
+    } finally {
+      post.mockRestore();
+      get.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps polling after the server acknowledges cancellation', async () => {
+    vi.useFakeTimers();
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { id: 'job-2', status: 'RUNNING' } });
+    const get = vi.spyOn(apiClient, 'get')
+      .mockResolvedValueOnce({ data: { id: 'job-2', status: 'CANCEL_REQUESTED' } })
+      .mockResolvedValueOnce({ data: { id: 'job-2', status: 'CANCELLED' } });
+    const onJob = vi.fn();
+    try {
+      const result = tripsApi.replanDriverScheduleDemo(step, undefined, onJob);
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(result).resolves.toBeNull();
+      expect(onJob.mock.calls.map(([job]) => job.status)).toEqual(['RUNNING', 'CANCEL_REQUESTED', 'CANCELLED']);
+    } finally {
+      post.mockRestore();
+      get.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('resumes a known job by GET without submitting another replan', async () => {
+    const post = vi.spyOn(apiClient, 'post');
+    const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { id: 'job-2', status: 'CANCELLED' } });
+    try {
+      await expect(tripsApi.resumeDriverScheduleDemoReplan('job-2')).resolves.toBeNull();
+      expect(get).toHaveBeenCalledExactlyOnceWith(`${path}/job-2`, { timeout: 30_000 });
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      post.mockRestore();
+      get.mockRestore();
     }
   });
 });

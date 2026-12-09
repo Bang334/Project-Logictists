@@ -29,7 +29,16 @@ const errorMessage = (error: unknown) => {
   }
   return error instanceof Error && /^(Contract|POD:)/.test(error.message) ? error.message : apiErrorMessage(error);
 };
-const queryFromUrl = () => new URLSearchParams(window.location.search);
+const monitoringFilterKeys = ['search', 'status', 'vehicleId', 'driverId', 'from', 'to', 'timeBasis', 'page'] as const;
+const queryFromUrl = () => {
+  const urlQuery = new URLSearchParams(window.location.search);
+  const query = new URLSearchParams();
+  for (const key of ['trip', ...monitoringFilterKeys]) {
+    const value = urlQuery.get(key);
+    if (value) query.set(key, value);
+  }
+  return query;
+};
 const localDate = (value: string | null) => value && Number.isFinite(Date.parse(value)) ? new Date(Date.parse(value) + 7 * 3600000).toISOString().slice(0, 16) : '';
 function routeGeometry(value: string | null): { type: 'LineString'; coordinates: number[][] } | null {
   if (!value) return null;
@@ -92,12 +101,14 @@ export default function TripMonitoringPage() {
   };
   const canComplete = operationalView && detail?.executionSource === 'HUB_WAREHOUSE' && detail.status === 'IN_PROGRESS' &&
     !!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id });
+  const awaitingDriver = detail?.executionSource === 'HUB_WAREHOUSE' && ['DISPATCHED', 'IN_PROGRESS'].includes(detail.status) &&
+    !detail.assignments.some(assignment => assignment.role === 'PRIMARY' && assignment.status === 'ACCEPTED' && !assignment.actualEndTime);
   const executableStops = detail?.stops.filter(stop => stop.status !== 'SKIPPED' || stop.tasks.some(task => !task.cancelledAt));
   const finalStop = executableStops?.[executableStops.length - 1];
   const stopsReady = finalStop?.stopType === 'DEPOT_END' && finalStop.status === 'COMPLETED' && !!finalStop.actualArrivalTime &&
     !!executableStops?.slice(0, -1).every(stop => stop.status === 'COMPLETED' && !!stop.actualDepartureTime);
   const completeTrip = async () => {
-    if (!detail || !canComplete || !stopsReady) return;
+    if (!detail || !canComplete || !stopsReady || awaitingDriver) return;
     const result = await completion.run('complete-trip', { id: detail.id, version: detail.version },
       key => hubApi.completeTrip(detail.id, detail.version, key));
     if (result.ok) setRefresh(n => n + 1);
@@ -128,7 +139,8 @@ export default function TripMonitoringPage() {
           setDetail(current => !current || nextDetail.version >= current.version ? nextDetail : current); setEvents(nextEvents);
           setSubscriptionBranch(nextDetail.managingBranch?.id);
         } else {
-          const params = Object.fromEntries(new URLSearchParams(queryKey));
+          const filters = new URLSearchParams(queryKey);
+          const params = Object.fromEntries(monitoringFilterKeys.map(key => [key, filters.get(key) ?? undefined]));
           const next = await monitoringApi.list({ ...params, branchId, pageSize: 20 });
           if (disposed || seq !== sequence.current) return;
           setData(next);
@@ -236,12 +248,14 @@ export default function TripMonitoringPage() {
             <Input.TextArea aria-label="Lý do hủy chuyến" value={cancelReason} maxLength={2000} onChange={event => setCancelReason(event.target.value)} />
           </Modal>
         </div>}
+        {awaitingDriver && <Alert type="warning" showIcon style={{ marginTop: 12 }}
+          message="Chờ tài xế chính xác nhận nhận chuyến" />}
         {canComplete && <div style={{ marginTop: 12 }}>
           {completion.error && <Alert type="error" showIcon message={completion.error}
             action={<Button onClick={() => { completion.clearError(); setRefresh(n => n + 1); }}>Tải lại chuyến</Button>} />}
           <Popconfirm title="Kết thúc chuyến và giải phóng xe, tài xế?" okText="Xác nhận kết thúc"
-            disabled={completion.saving || !stopsReady} onConfirm={completeTrip}>
-            <Button type="primary" loading={completion.saving} disabled={!stopsReady}>Kết thúc chuyến</Button>
+            disabled={completion.saving || !stopsReady || awaitingDriver} onConfirm={completeTrip}>
+            <Button type="primary" loading={completion.saving} disabled={!stopsReady || awaitingDriver}>Kết thúc chuyến</Button>
           </Popconfirm>
           {!stopsReady && <Typography.Paragraph type="secondary">Cần hoàn tất bàn giao, xác nhận rời từng điểm và đến điểm kết thúc.</Typography.Paragraph>}
         </div>}

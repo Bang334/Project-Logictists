@@ -89,12 +89,24 @@ export interface Vehicle {
   status: 'AVAILABLE' | 'MAINTENANCE' | 'ON_TRIP' | 'DECOMMISSIONED';
   homeDepotLocationId?: string;
   homeDepotLocation?: Location;
+  planningDepotLocation?: Pick<Location, 'id' | 'code' | 'name' | 'address' | 'latitude' | 'longitude'>;
   currentLatitude?: number;
   currentLongitude?: number;
   lastLocationAt?: string;
+  warehousePresentSince?: string | null;
 
 returnToDepot?: boolean;
 endDepotLocationId?: string | null;
+}
+
+export interface HubVehicleUseCandidate {
+  id: string;
+  plateNumber: string;
+  locationId: string;
+  locationName: string;
+  warehousePresentSince: string;
+  approvedAt: string | null;
+  tripNumber: string | null;
 }
 
 export interface VehicleType {

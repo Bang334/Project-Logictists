@@ -2,11 +2,11 @@ import type { LoadRestrictionZone, CreateLoadRestrictionZonePayload, UpdateLoadR
 import { parseDemoAccounts, type DemoRole } from '../types/demoAuth';
 import { BranchInput, parseBranchPage, parseManagedBranch } from '../types/branches';
 import { OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../types/orders';
-import { parseHubReadyOrder } from '../types/hub';
+import { hubRecord, parseHubReadyOrder } from '../types/hub';
 import { CustomerInput, CustomerQuery, parseCustomer, parseChoice, parsePage, parseCustomerOrder } from '../types/customers';
 import axios, { CanceledError, InternalAxiosRequestConfig } from 'axios';
 import { AccountQuery, CreateAccount, parseAccountDetail, parseAccount, parseAccountList } from '../types/accounts';
-import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, parseScheduleDemoReplanJob, type ScheduleDemoStep } from '../types/scheduleDemo';
+import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, parseScheduleDemoReplanJob, type ScheduleDemoReplanJob, type ScheduleDemoStep } from '../types/scheduleDemo';
 import {
   EffectiveSettings,
   ResetBranchOverridesPayload,
@@ -28,6 +28,7 @@ import {
   Trip,
   Vehicle,
   VehicleType,
+  HubVehicleUseCandidate,
   DemoCaseSummaryUI,
   DemoOptimizationResponseUI,
   RunDemoOptimizationPayloadUI,
@@ -75,6 +76,50 @@ function combineAbortSignals(a: AbortSignal, b?: AbortSignal | unknown): AbortSi
     caller.addEventListener('abort', forward, { once: true });
   }
   return merged.signal;
+}
+
+function waitForReplanPoll(delay: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new CanceledError());
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      window.clearTimeout(timer);
+      reject(new CanceledError());
+    };
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    }, delay);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+}
+
+const demoReplanPath = '/trips/demo/driver-schedule/replan/jobs';
+
+async function followDemoReplan(
+  jobId: string, pollingSignal: AbortSignal, signal?: AbortSignal,
+  onJob?: (job: ScheduleDemoReplanJob) => void, initial?: ScheduleDemoReplanJob,
+) {
+  const requestConfig = signal ? { timeout: 30_000, signal } : { timeout: 30_000 };
+  let job = initial;
+  if (job) onJob?.(job);
+  let consecutiveFailures = 0;
+  while (!job || job.status === 'RUNNING' || job.status === 'CANCEL_REQUESTED') {
+    if (job || consecutiveFailures) await waitForReplanPoll(1500 * 2 ** consecutiveFailures, pollingSignal);
+    if (pollingSignal.aborted) throw new CanceledError();
+    try {
+      job = parseScheduleDemoReplanJob((await apiClient.get<unknown>(`${demoReplanPath}/${encodeURIComponent(jobId)}`, requestConfig)).data);
+    } catch (error) {
+      if (pollingSignal.aborted) throw new CanceledError();
+      if (consecutiveFailures >= 3 || !axios.isAxiosError(error) || axios.isCancel(error)
+        || (error.response && ![408, 429, 502, 503, 504].includes(error.response.status))) throw error;
+      consecutiveFailures++;
+      continue;
+    }
+    consecutiveFailures = 0;
+    onJob?.(job);
+  }
+  if (pollingSignal.aborted) throw new CanceledError();
+  return job.status === 'SUCCEEDED' ? job.result : null;
 }
 
 client.interceptors.request.use(config => {
@@ -140,8 +185,19 @@ export const customersApi = {
 export const vehiclesApi = {
   getAll: (branchId?: string, status?: string) =>
     apiClient.get<Vehicle[]>('/vehicles', { params: { branchId, status } }),
-  getAvailable: (branchId?: string) =>
-    apiClient.get<Vehicle[]>('/vehicles/available', { params: { branchId } }),
+  getAvailable: (branchId?: string, transportMode?: 'HUB_TO_HUB') =>
+    apiClient.get<Vehicle[]>('/vehicles/available', { params: { branchId, transportMode } }),
+  getHubUseCandidates: async (branchId: string) => {
+    const { data } = await apiClient.get<unknown>('/vehicles/hub-use-approvals', { params: { branchId } });
+    if (!Array.isArray(data) || !data.every((row): row is HubVehicleUseCandidate => hubRecord(row) &&
+      typeof row.id === 'string' && typeof row.plateNumber === 'string' && typeof row.locationId === 'string' &&
+      typeof row.locationName === 'string' && typeof row.warehousePresentSince === 'string' && Number.isFinite(Date.parse(row.warehousePresentSince)) &&
+      (row.approvedAt === null || (typeof row.approvedAt === 'string' && Number.isFinite(Date.parse(row.approvedAt)))) &&
+      (row.tripNumber === null || typeof row.tripNumber === 'string'))) throw new Error('Danh sách xe chờ duyệt không hợp lệ.');
+    return data;
+  },
+  approveHubUse: (id: string, data: Pick<HubVehicleUseCandidate, 'locationId' | 'warehousePresentSince'>, key: string) =>
+    apiClient.post(`/vehicles/${id}/hub-use-approval`, data, { headers: { 'Idempotency-Key': key } }),
   getTypes: () => apiClient.get<VehicleType[]>('/vehicles/types'),
   getById: (id: string) => apiClient.get<Vehicle>(`/vehicles/${id}`),
   update: (id: string, data: Partial<Vehicle> & { expectedUpdatedAt: string }) =>
@@ -151,8 +207,8 @@ export const vehiclesApi = {
 export const driversApi = {
   getAll: (branchId?: string, status?: string) =>
     apiClient.get<Driver[]>('/drivers', { params: { branchId, status } }),
-  getAvailable: (branchId?: string) =>
-    apiClient.get<Driver[]>('/drivers/available', { params: { branchId } }),
+  getAvailable: (branchId?: string, transportMode?: 'HUB_TO_HUB') =>
+    apiClient.get<Driver[]>('/drivers/available', { params: { branchId, transportMode } }),
   getById: (id: string) => apiClient.get<Driver>(`/drivers/${id}`),
   update: (id: string, data: Partial<Driver> & { expectedUpdatedAt: string }) =>
     apiClient.patch<Driver>(`/drivers/${id}`, data),
@@ -266,32 +322,18 @@ export const tripsApi = {
     parseScheduleDemoJob((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/cancel`)).data),
   applyDriverScheduleDemo: async (jobId: string, candidateNumber: number) =>
     parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/apply`, { candidateNumber })).data),
-  replanDriverScheduleDemo: async (step: ScheduleDemoStep, signal?: AbortSignal) => {
-    const path = '/trips/demo/driver-schedule/replan/jobs';
-    const session = abort.signal;
+  cancelDriverScheduleDemoReplan: async (jobId: string, signal?: AbortSignal) =>
+    parseScheduleDemoReplanJob((await apiClient.post<unknown>(
+      `${demoReplanPath}/${encodeURIComponent(jobId)}/cancel`, {}, { timeout: 30_000, signal },
+    )).data),
+  replanDriverScheduleDemo: async (step: ScheduleDemoStep, signal?: AbortSignal, onJob?: (job: ScheduleDemoReplanJob) => void) => {
+    const pollingSignal = combineAbortSignals(abort.signal, signal);
     const requestConfig = signal ? { timeout: 30_000, signal } : { timeout: 30_000 };
-    const emitProgress = (progress: unknown) => {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('tms:schedule-demo-replan-progress', { detail: progress }));
-      }
-    };
-    let job = parseScheduleDemoReplanJob((await apiClient.post<unknown>(path, step, requestConfig)).data);
-    emitProgress(job.progress);
-    while (job.status === 'RUNNING') {
-      await new Promise<void>(resolve => {
-        const timer = window.setTimeout(resolve, 1500);
-        signal?.addEventListener('abort', () => {
-          window.clearTimeout(timer);
-          resolve();
-        }, { once: true });
-      });
-      if (signal?.aborted || session.aborted) throw new CanceledError();
-      job = parseScheduleDemoReplanJob((await apiClient.get<unknown>(`${path}/${encodeURIComponent(job.id)}`, requestConfig)).data);
-      emitProgress(job.progress);
-    }
-    if (signal?.aborted || session.aborted) throw new CanceledError();
-    return job.result;
+    const job = parseScheduleDemoReplanJob((await apiClient.post<unknown>(demoReplanPath, step, requestConfig)).data);
+    return followDemoReplan(job.id, pollingSignal, signal, onJob, job);
   },
+  resumeDriverScheduleDemoReplan: (jobId: string, signal?: AbortSignal, onJob?: (job: ScheduleDemoReplanJob) => void) =>
+    followDemoReplan(jobId, combineAbortSignals(abort.signal, signal), signal, onJob),
   applyDriverScheduleDemoDay: async (snapshotId: string) =>
     parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/snapshots/${snapshotId}/apply`)).data),
 };
@@ -301,64 +343,24 @@ export const locationsApi = {
 };
 
 async function getDrivingRouteThrough(waypoints: [number, number][], signal?: AbortSignal) {
-  const token = import.meta.env.VITE_MAPBOX_TOKEN;
-  if (!token || waypoints.length < 2 || waypoints.length > 25) return null;
-  const path = waypoints.map(([longitude, latitude]) => `${longitude},${latitude}`).join(';');
+  if (waypoints.length < 2 || waypoints.length > 100) return null;
   try {
-    const response = await axios.get<{
-      routes?: { geometry?: { type?: string; coordinates?: unknown }; distance?: number; duration?: number }[];
-    }>(`https://api.mapbox.com/directions/v5/mapbox/driving/${path}`, {
-      params: { geometries: 'geojson', overview: 'full', access_token: token },
-      timeout: 10_000,
-      signal,
-    });
-    const route = response.data.routes?.[0];
-    const coordinates = route?.geometry?.coordinates;
-    if (route?.geometry?.type !== 'LineString' || !Array.isArray(coordinates) || coordinates.length < 2
+    const { data } = await apiClient.post<{ geometry?: { type?: string; coordinates?: unknown }; distanceKm?: number; durationMinutes?: number }>(
+      '/routing/route', { coordinates: waypoints }, { timeout: 50_000, signal },
+    );
+    const coordinates = data.geometry?.coordinates;
+    if (data.geometry?.type !== 'LineString' || !Array.isArray(coordinates) || coordinates.length < 2
       || !coordinates.every((position): position is [number, number] => Array.isArray(position)
         && position.length === 2 && position.every(value => typeof value === 'number' && Number.isFinite(value)))
-      || typeof route.distance !== 'number' || !Number.isFinite(route.distance)
-      || typeof route.duration !== 'number' || !Number.isFinite(route.duration)) return null;
-    return { coordinates, distanceMeters: route.distance, durationSeconds: route.duration };
+      || typeof data.distanceKm !== 'number' || !Number.isFinite(data.distanceKm)
+      || typeof data.durationMinutes !== 'number' || !Number.isFinite(data.durationMinutes)) return null;
+    return { coordinates, distanceMeters: data.distanceKm * 1000, durationSeconds: data.durationMinutes * 60 };
   } catch {
     return null;
   }
 }
 
 export const mapboxApi = {
-  geocode: async (query: string) => {
-    const token = import.meta.env.VITE_MAPBOX_TOKEN;
-    if (!token || !query.trim()) return [];
-    try {
-      const res = await axios.get(
-        `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(
-          query.trim(),
-        )}.json?access_token=${token}&country=vn&limit=5`,
-      );
-      return (res.data.features || []).map((f: any) => ({
-        address: f.place_name,
-        latitude: f.center[1],
-        longitude: f.center[0],
-      }));
-    } catch {
-      return [];
-    }
-  },
-  reverseGeocode: async (longitude: number, latitude: number) => {
-    const token = import.meta.env.VITE_MAPBOX_TOKEN;
-    if (!token) return null;
-    try {
-      const res = await axios.get(
-        `https://api.mapbox.com/geocoding/v5/mapbox.places/${longitude},${latitude}.json?access_token=${token}&country=vn&limit=1`,
-      );
-      if (res.data.features && res.data.features.length > 0) {
-        return res.data.features[0].place_name as string;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  },
   getDrivingRouteThrough,
   getDrivingRoute: (startLng: number, startLat: number, endLng: number, endLat: number) =>
     getDrivingRouteThrough([[startLng, startLat], [endLng, endLat]]),

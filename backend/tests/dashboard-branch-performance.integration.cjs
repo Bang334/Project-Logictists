@@ -3,24 +3,42 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { configure, fixtures, executeSql, roleMigration, start, password, PrismaClient } = require('./three-roles-app.cjs');
 
-const from = '2031-01-01T17:00:00.000Z';
-const to = '2031-01-02T17:00:00.000Z';
-const during = new Date('2031-01-02T08:00:00.000Z');
+const dayMs = 86_400_000;
 const money = (amount, records = 1, currency = 'VND') => ({ currency, amount, records });
 
 test('branch overview, scoped detail and money sources over HTTP and PostgreSQL', { timeout: 60000 }, async () => {
   configure();
   const setup = new PrismaClient();
   const run = randomUUID();
-  let f, third;
+  let f, third, from, to, followingDayEnd;
   try {
-    f = await fixtures(setup);
+    f = await fixtures(setup, { hubGeography: true });
     await executeSql(setup, roleMigration());
-    third = await setup.branch.create({ data: { code: 'PERF-C-' + run, name: 'PERF Miền Trung', address: 'Test', latitude: 16, longitude: 108 } });
+    const previousRun = await setup.order.findFirst({ where: { orderNumber: { startsWith: 'PERF-RELAY-' } },
+      orderBy: { orderedAt: 'desc' }, select: { orderedAt: true } });
+    const start = previousRun ? previousRun.orderedAt.getTime() + 2 * dayMs : Date.parse('2031-01-04T17:00:00.000Z');
+    from = new Date(start).toISOString();
+    to = new Date(start + dayMs).toISOString();
+    followingDayEnd = new Date(start + 2 * dayMs).toISOString();
+    const during = new Date(start + 15 * 3_600_000);
+    const central = await setup.region.upsert({ where: { code: 'CENTRAL' }, update: {}, create: { code: 'CENTRAL', name: 'Miền Trung' } });
+    third = await setup.branch.upsert({ where: { code: 'BRANCH-DAD' }, update: {}, create: {
+      code: 'BRANCH-DAD', name: 'PERF Miền Trung', address: 'Test', latitude: 16, longitude: 108, regionId: central.id,
+    } });
+    const destination = await setup.location.upsert({ where: { code: 'PERF-DEST-DAD' }, update: {}, create: {
+      code: 'PERF-DEST-DAD', name: 'Kho đích đối soát', address: 'Test', type: 'CENTRAL_WAREHOUSE',
+      managingBranchId: third.id, provinceCode: 'DD', latitude: 16, longitude: 108,
+    } });
     const [north, south] = f.branches;
+    await setup.order.create({ data: {
+      orderNumber: 'PERF-RELAY-' + run, branchId: north.id, customerId: f.customers[0].id, orderType: 'B2B_TRANSPORT',
+      orderedAt: new Date(from), status: 'IN_TRANSIT', transportMode: 'HUB_TO_HUB', hubRelayLocationId: f.locations[1].id,
+      stops: { create: [f.locations[0], destination].map((location, index) => ({
+        type: index === 0 ? 'PICKUP' : 'DELIVERY', sequence: index + 1, locationId: location.id, address: location.address,
+        latitude: location.latitude, longitude: location.longitude, contactName: 'Test', contactPhone: '000',
+      })) },
+    } });
     await setup.order.createMany({ data: [
-      { orderNumber: 'RELAY-' + run, branchId: north.id, customerId: f.customers[0].id, orderType: 'B2B_TRANSPORT',
-        orderedAt: new Date(from), status: 'IN_TRANSIT', transportMode: 'HUB_TO_HUB', hubRelayLocationId: f.locations[1].id },
       { orderNumber: 'DONE-' + run, branchId: north.id, customerId: f.customers[0].id, orderType: 'B2B_TRANSPORT',
         orderedAt: during, status: 'COMPLETED' },
       { orderNumber: 'CANCELLED-' + run, branchId: south.id, customerId: f.customers[1].id, orderType: 'B2B_TRANSPORT',
@@ -31,9 +49,11 @@ test('branch overview, scoped detail and money sources over HTTP and PostgreSQL'
         orderedAt: during, status: 'CONFIRMED' },
     ] });
 
-    const [northTrip, southTrip] = f.trips;
-    await setup.trip.update({ where: { id: northTrip.id }, data: { approvedPlanVersion: 2 } });
-    await setup.trip.update({ where: { id: southTrip.id }, data: { approvedPlanVersion: 1 } });
+    const [northTrip, southTrip] = await Promise.all(f.branches.map((branch, index) => setup.trip.create({ data: {
+      tripNumber: `PERF-${index}-${run}`, vehicleId: f.vehicles[index].id, managingBranchId: branch.id,
+      status: 'DISPATCHED', version: index === 0 ? 2 : 1, approvedPlanVersion: index === 0 ? 2 : 1,
+      plannedStartTime: during, plannedEndTime: new Date(to),
+    } })));
     await setup.tripCostEstimate.createMany({ data: [
       { tripId: northTrip.id, planVersion: 1, amountVnd: '100', source: 'OPTIMIZER', approvedAt: during },
       { tripId: northTrip.id, planVersion: 2, amountVnd: '1000.2500', source: 'OPTIMIZER', approvedAt: during },
@@ -124,7 +144,7 @@ test('branch overview, scoped detail and money sources over HTTP and PostgreSQL'
     assert.equal((await get(route, dispatcher)).status, 403);
     assert.equal((await get(route)).status, 401);
     assert.equal((await get('/dashboard/branch-performance?from=' + encodeURIComponent(to) + '&to=' + encodeURIComponent(from), admin)).status, 400);
-    const empty = await get('/dashboard/branch-performance?' + new URLSearchParams({ from: to, to: '2031-01-03T17:00:00.000Z' }), lead);
+    const empty = await get('/dashboard/branch-performance?' + new URLSearchParams({ from: to, to: followingDayEnd }), lead);
     assert.equal(empty.body.totals.orders.total, 1);
     assert.deepEqual(empty.body.totals.finance.budget, []);
     assert.deepEqual(empty.body.totals.finance.expenses, [money('812.0000')]);

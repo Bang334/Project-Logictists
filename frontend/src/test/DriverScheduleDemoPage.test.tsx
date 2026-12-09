@@ -7,7 +7,8 @@ import { demoCostLabels, parseScheduleDemoJob, type ScheduleDemoJob, type Schedu
 vi.mock('../api/client', () => ({
   tripsApi: {
     getDriverScheduleDemo: vi.fn(), startDriverScheduleDemo: vi.fn(), getDriverScheduleDemoJob: vi.fn(),
-    applyDriverScheduleDemo: vi.fn(), replanDriverScheduleDemo: vi.fn(), applyDriverScheduleDemoDay: vi.fn(),
+    applyDriverScheduleDemo: vi.fn(), replanDriverScheduleDemo: vi.fn(), resumeDriverScheduleDemoReplan: vi.fn(),
+    cancelDriverScheduleDemoReplan: vi.fn(), applyDriverScheduleDemoDay: vi.fn(),
   },
   mapboxApi: {
     getDrivingRouteThrough: vi.fn().mockResolvedValue(null),
@@ -76,10 +77,56 @@ it('optimizes the next day with pending original orders even when no sample is s
   fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 2/ }));
   const apply = await screen.findByRole('button', { name: /Áp dụng lịch ngày 2/ });
   expect(tripsApi.replanDriverScheduleDemo).toHaveBeenCalledWith({ day: 2, previousSnapshotId: first.snapshot_id,
-    addedOrderIds: [] }, expect.any(AbortSignal));
+    addedOrderIds: [] }, expect.any(AbortSignal), expect.any(Function));
   expect(tripsApi.applyDriverScheduleDemoDay).not.toHaveBeenCalled();
   fireEvent.click(apply);
   expect(await screen.findByRole('button', { name: /Chốt kết quả ngày 2/ })).toBeInTheDocument();
+});
+
+it('requests server cancellation and waits for confirmation before returning to the day-one plan', async () => {
+  const dayOne = { ...first, daily_dispatch: true };
+  vi.mocked(tripsApi.applyDriverScheduleDemo).mockResolvedValueOnce(dayOne);
+  let finish: (value: null) => void = () => {};
+  vi.mocked(tripsApi.replanDriverScheduleDemo).mockImplementationOnce((_step, _signal, onJob) => {
+    onJob?.({ id: 'next-job', status: 'RUNNING', progress: undefined });
+    return new Promise(resolve => { finish = resolve; });
+  });
+  vi.mocked(tripsApi.cancelDriverScheduleDemoReplan).mockResolvedValueOnce({
+    id: 'next-job', status: 'CANCEL_REQUESTED', progress: undefined,
+  });
+  render(<DriverScheduleDemoPage userId="dispatcher" />);
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Áp dụng #1' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Chốt kết quả ngày 1/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 2/ }));
+  const cancel = await screen.findByRole('button', { name: /Dừng tính lịch ngày 2/ });
+  fireEvent.click(cancel);
+  expect(tripsApi.cancelDriverScheduleDemoReplan).toHaveBeenCalledWith('next-job', expect.any(AbortSignal));
+  expect(cancel).toBeDisabled();
+  expect(screen.queryByText('Đã dừng tính lịch ngày 2.')).not.toBeInTheDocument();
+  finish(null);
+  expect(await screen.findByText('Đã dừng tính lịch ngày 2.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Tối ưu ngày 2/ })).toBeEnabled();
+  expect(tripsApi.applyDriverScheduleDemoDay).not.toHaveBeenCalled();
+});
+
+it('reattaches to the saved replan after reload and restores its unapplied proposal', async () => {
+  const id = 'edcc1aa8-ea5e-4b47-985c-4d8aca8e9832';
+  const proposal = { ...withAddition(first, 2), daily_dispatch: true, pending_order_ids: [] };
+  localStorage.setItem('tms.driver-schedule-demo.v4.dispatcher', JSON.stringify({
+    days: [{ ...first, daily_dispatch: true, pending_order_ids: [] }], selected: ['MOI-01'], jobId: null, replanJobId: id, closedThrough: 1,
+  }));
+  vi.mocked(tripsApi.resumeDriverScheduleDemoReplan).mockResolvedValue(proposal);
+  vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValue(proposal);
+  render(<DriverScheduleDemoPage userId="dispatcher" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục lượt trước' }));
+  const apply = await screen.findByRole('button', { name: /Áp dụng lịch ngày 2/ });
+  expect(tripsApi.resumeDriverScheduleDemoReplan).toHaveBeenCalledWith(id, expect.any(AbortSignal), expect.any(Function));
+  expect(tripsApi.replanDriverScheduleDemo).not.toHaveBeenCalled();
+  expect(tripsApi.applyDriverScheduleDemoDay).not.toHaveBeenCalled();
+  fireEvent.click(apply);
+  expect(await screen.findByRole('button', { name: /Chốt kết quả ngày 2/ })).toBeInTheDocument();
+  expect(JSON.parse(localStorage.getItem('tms.driver-schedule-demo.v4.dispatcher') ?? '{}').replanJobId).toBeNull();
 });
 
 it('shows the real cost breakdown for each candidate before applying it', async () => {
@@ -138,7 +185,7 @@ it('adds sample orders on successive days, restores history, and reopens day 1 w
     expect(within(changes).getByRole('columnheader', { name: `Lịch ngày ${day - 1}` })).toBeInTheDocument();
     expect(within(changes).getByRole('columnheader', { name: `Lịch ngày ${day}` })).toBeInTheDocument();
     expect(tripsApi.replanDriverScheduleDemo).toHaveBeenLastCalledWith({ day, addedOrderIds: ['MOI-01'],
-      previousSnapshotId: `snapshot-day-${day - 1}` }, expect.any(AbortSignal));
+      previousSnapshotId: `snapshot-day-${day - 1}` }, expect.any(AbortSignal), expect.any(Function));
   }
   expect(screen.getByRole('heading', { name: 'Dự kiến giao ngày 5' })).toBeInTheDocument();
   page.unmount();

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   Alert,
@@ -21,14 +21,14 @@ import {
   InboxOutlined,
   AimOutlined,
 } from '@ant-design/icons';
-import mapboxgl from 'mapbox-gl';
-import 'mapbox-gl/dist/mapbox-gl.css';
+import MapboxMap, { type MapMarker } from './MapboxMap';
 import { Order, OrderItem } from '../types';
 import { cargoKindLabels } from '../types/orders';
 import { isFloorRotationLocked } from '../utils/weightBalance';
 import { mapboxApi } from '../api/client';
 
 const { Text } = Typography;
+type DrivingRoute = NonNullable<Awaited<ReturnType<typeof mapboxApi.getDrivingRouteThrough>>>;
 
 interface OrderDetailDrawerProps {
   open: boolean;
@@ -45,147 +45,28 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
   onEdit,
   onCancelOrder,
 }) => {
-  const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<mapboxgl.Map | null>(null);
-  const [routeInfo, setRouteInfo] = useState<{ distanceKm: string; durationMin: number } | null>(null);
+  const pickupStop = order?.stops?.find(stop => stop.type === 'PICKUP');
+  const deliveryStop = order?.stops?.find(stop => stop.type === 'DELIVERY');
+  const markers = useMemo<MapMarker[]>(() => [pickupStop, deliveryStop].flatMap((stop, index) => {
+    if (!stop || !Number.isFinite(stop.latitude) || !Number.isFinite(stop.longitude) ||
+      Math.abs(stop.latitude) > 90 || Math.abs(stop.longitude) > 180) return [];
+    return [{
+      id: stop.id, type: index === 0 ? 'PICKUP' : 'DELIVERY', title: index === 0 ? 'Lấy hàng' : 'Giao hàng',
+      latitude: stop.latitude, longitude: stop.longitude, subtitle: stop.address, sequence: index + 1,
+    }];
+  }), [pickupStop, deliveryStop]);
 
-  const [mapError, setMapError] = useState('');
-  const pickupStop = order?.stops?.find((s) => s.type === 'PICKUP');
-  const deliveryStop = order?.stops?.find((s) => s.type === 'DELIVERY');
-
-  // Khởi tạo map hiển thị 2 điểm pickup & delivery và đường đi thực tế (Mapbox Directions API)
+  const [loaded, setLoaded] = useState<{ markers: MapMarker[]; route: DrivingRoute | null }>();
+  const route = loaded?.markers === markers ? loaded.route : undefined;
   useEffect(() => {
-    if (!open || !order || !pickupStop || !deliveryStop) return;
-
-    setRouteInfo(null); setMapError('');
-    const token = import.meta.env.VITE_MAPBOX_TOKEN;
-    if (!token) { setMapError('Chưa cấu hình Mapbox để xem bản đồ. Thông tin điểm và kiện đã lưu vẫn hiển thị bên dưới.'); return; }
-    mapboxgl.accessToken = token;
-
-    let isMounted = true;
-
-    const timer = setTimeout(async () => {
-      if (!mapContainerRef.current) return;
-
-      if (mapRef.current) {
-        mapRef.current.remove();
-      }
-
-      const pLng = pickupStop.longitude;
-      const pLat = pickupStop.latitude;
-      const dLng = deliveryStop.longitude;
-      const dLat = deliveryStop.latitude;
-
-      const hasValidCoords = [pLng, pLat, dLng, dLat].every(Number.isFinite);
-
-      const center: [number, number] = hasValidCoords
-        ? [(pLng + dLng) / 2, (pLat + dLat) / 2]
-        : [105.8542, 21.0285];
-
-      const map = new mapboxgl.Map({
-        container: mapContainerRef.current,
-        style: 'mapbox://styles/mapbox/streets-v12',
-        center,
-        zoom: 12,
-      });
-
-      mapRef.current = map;
-      map.on('error', () => { if (isMounted) setMapError('Không tải được bản đồ Mapbox. Kiểm tra kết nối rồi mở lại chi tiết.'); });
-      if (hasValidCoords) {
-        // Marker Pickup (Xanh lá)
-        const pickupEl = document.createElement('div');
-        pickupEl.innerHTML = `
-          <div style="background: #10b981; color: white; padding: 5px 10px; border-radius: 12px; font-weight: 700; font-size: 11px; box-shadow: 0 2px 8px rgba(0,0,0,0.3); border: 2px solid white; display: flex; align-items: center; gap: 4px;">
-            <span>LẤY HÀNG</span>
-          </div>
-        `;
-        new mapboxgl.Marker({ element: pickupEl }).setLngLat([pLng, pLat]).addTo(map);
-
-        // Marker Delivery (Cam)
-        const deliveryEl = document.createElement('div');
-        deliveryEl.innerHTML = `
-          <div style="background: #f59e0b; color: white; padding: 5px 10px; border-radius: 12px; font-weight: 700; font-size: 11px; box-shadow: 0 2px 8px rgba(0,0,0,0.3); border: 2px solid white; display: flex; align-items: center; gap: 4px;">
-            <span>GIAO HÀNG</span>
-          </div>
-        `;
-        new mapboxgl.Marker({ element: deliveryEl }).setLngLat([dLng, dLat]).addTo(map);
-
-        // Lấy lộ trình đường bộ thực tế qua Mapbox Directions API (không dùng đường chim bay)
-        const drivingResult = await mapboxApi.getDrivingRoute(pLng, pLat, dLng, dLat);
-        if (!isMounted) return;
-
-        let routeCoordinates: [number, number][] = [
-          [pLng, pLat],
-          [dLng, dLat],
-        ];
-
-        if (drivingResult && drivingResult.coordinates?.length > 0) {
-          routeCoordinates = drivingResult.coordinates;
-          setRouteInfo({
-            distanceKm: (drivingResult.distanceMeters / 1000).toFixed(1),
-            durationMin: Math.round(drivingResult.durationSeconds / 60),
-          });
-        } else {
-          setRouteInfo(null);
-          setMapError('Chưa lấy được tuyến đường từ Mapbox; chỉ hiển thị các điểm đã lưu.');
-        }
-
-        const renderRouteOnMap = () => {
-          if (drivingResult && !map.getSource('order-road-line')) {
-            map.addSource('order-road-line', {
-              type: 'geojson',
-              data: {
-                type: 'Feature',
-                properties: {},
-                geometry: {
-                  type: 'LineString',
-                  coordinates: routeCoordinates,
-                },
-              },
-            });
-
-            map.addLayer({
-              id: 'order-road-line-layer',
-              type: 'line',
-              source: 'order-road-line',
-              layout: {
-                'line-join': 'round',
-                'line-cap': 'round',
-              },
-              paint: {
-                'line-color': '#2563eb',
-                'line-width': 5,
-                'line-opacity': 0.85,
-              },
-            });
-          }
-
-          // Fit bounds theo toàn bộ lộ trình thực tế
-          const bounds = new mapboxgl.LngLatBounds();
-          routeCoordinates.forEach((c) => bounds.extend(c));
-          map.fitBounds(bounds, { padding: 45, maxZoom: 14 });
-        };
-
-        if (map.isStyleLoaded()) {
-          renderRouteOnMap();
-        } else {
-          map.on('load', renderRouteOnMap);
-        }
-      }
-
-      map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), 'top-right');
-      mapRef.current = map;
-    }, 250);
-
-    return () => {
-      isMounted = false;
-      clearTimeout(timer);
-      if (mapRef.current) {
-        mapRef.current.remove();
-        mapRef.current = null;
-      }
-    };
-  }, [open, order, pickupStop, deliveryStop]);
+    if (!open || markers.length !== 2) return;
+    const controller = new AbortController();
+    const coordinates = markers.map(({ longitude, latitude }): [number, number] => [longitude, latitude]);
+    void mapboxApi.getDrivingRouteThrough(coordinates, controller.signal).then(result => {
+      if (!controller.signal.aborted) setLoaded({ markers, route: result });
+    });
+    return () => controller.abort();
+  }, [open, markers]);
 
   if (!order) return null;
 
@@ -305,7 +186,6 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
         <div>Người hủy: {order.cancellation.actorName ?? order.cancellation.actorUserId ?? 'Chưa có thông tin'}</div>
         <div>Thời điểm: {new Date(order.cancellation.occurredAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })} (UTC+7)</div>
       </> : 'Dữ liệu cũ chưa có thông tin truy vết hủy.'} style={{ marginBottom: 12 }} />}
-      {mapError && <Alert type="warning" showIcon message={mapError} style={{ marginBottom: 12 }} />}
       {/* Thông tin khách hàng & tổng quan */}
       <Card
         size="small"
@@ -400,9 +280,9 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
           <EnvironmentOutlined style={{ color: '#ef4444', marginRight: 6 }} />
           Lộ Trình Lấy & Giao Hàng
         </div>
-        {routeInfo && (
+        {route && (
           <div style={{ fontSize: 12, color: '#0369a1', background: '#e0f2fe', padding: '3px 10px', borderRadius: 6, fontWeight: 600 }}>
-            🚗 Khoảng cách đường bộ thực tế: {routeInfo.distanceKm} km (dự kiến ~{routeInfo.durationMin} phút)
+            Khoảng cách đường bộ {(route.distanceMeters / 1000).toFixed(1)} km, dự kiến {Math.round(route.durationSeconds / 60)} phút
           </div>
         )}
       </div>
@@ -485,18 +365,12 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
         </Col>
       </Row>
 
-      {/* Mini Map trực quan đường bộ thực tế */}
       <div style={{ marginBottom: 18 }}>
-        <div
-          ref={mapContainerRef}
-          style={{
-            width: '100%',
-            height: '280px',
-            borderRadius: '8px',
-            overflow: 'hidden',
-            border: '1px solid #cbd5e1',
-          }}
-        />
+        {markers.length < 2 && <Alert type="info" showIcon message="Cần tọa độ hợp lệ của điểm lấy và điểm giao để tính tuyến." />}
+        {markers.length === 2 && route === undefined && <Text type="secondary" role="status">Đang tải tuyến đường bộ…</Text>}
+        {route === null && <Alert type="warning" showIcon message="Chưa tải được tuyến đường bộ. Bản đồ hiển thị các điểm đã lưu." />}
+        {open && markers.length > 0 && <MapboxMap markers={markers} height={280}
+          routeGeometry={route ? { type: 'LineString', coordinates: route.coordinates } : undefined} />}
       </div>
 
       {/* Bảng danh sách kiện hàng */}

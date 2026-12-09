@@ -1591,6 +1591,7 @@ def _solve_rolling_horizon_pool(
     solver_settings: DemoSolverSettings,
     deadline: float,
     broad_multi_day: bool,
+    cancel_event: Event | None = None,
 ) -> tuple[tuple[ReplayRoute, ...], int] | None:
     """Run MultiStartFleetOptimizer over released post-A1 suffixes + future routes + remaining new orders."""
     original = replay.request
@@ -1854,7 +1855,7 @@ def _solve_rolling_horizon_pool(
     if not _SOLVER_SLOTS.acquire(blocking=False):
         raise HTTPException(429, 'Demo đang bận chạy tối ưu. Vui lòng thử lại.')
     try:
-        batch = MultiStartFleetOptimizer(request).solve(max_candidates=1)
+        batch = MultiStartFleetOptimizer(request, cancel_event=cancel_event).solve(max_candidates=1)
     finally:
         _SOLVER_SLOTS.release()
 
@@ -2161,6 +2162,15 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
 DemoProgressHook = Callable[[int, str, str, int | None], None]
 
 
+class ReplanCancelled(Exception):
+    pass
+
+
+def check_replan_cancelled(cancel_event: Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise ReplanCancelled
+
+
 def _replan_daily(
     replay: Replay,
     previous: DemoSnapshot,
@@ -2168,7 +2178,9 @@ def _replan_daily(
     additions: tuple[DemoAddition, ...],
     settings: DemoSolverSettings,
     progress_hook: DemoProgressHook | None = None,
+    cancel_event: Event | None = None,
 ) -> DemoSnapshot:
+    check_replan_cancelled(cancel_event)
     deadline = monotonic() + settings.max_time_seconds
     all_additions = previous.additions + additions
     base = replay.request
@@ -2253,10 +2265,12 @@ def _replan_daily(
             midpoint = monotonic() + max(0, (solve_deadline - monotonic()) * 0.53)
             baseline_request = _daily_request(replay, day, fixed, catalog, indexes, required, settings, midpoint)
             if baseline_request is not None:
-                batch = MultiStartFleetOptimizer(baseline_request).solve(max_candidates=1)
+                batch = MultiStartFleetOptimizer(baseline_request, cancel_event=cancel_event).solve(max_candidates=1)
+            check_replan_cancelled(cancel_event)
             joint_request = _daily_request(replay, day, joint_fixed, catalog, indexes, required | released,
                                            settings, solve_deadline)
-            joint_batch = MultiStartFleetOptimizer(joint_request).solve(max_candidates=1) if joint_request else None
+            joint_batch = MultiStartFleetOptimizer(joint_request, cancel_event=cancel_event).solve(max_candidates=1) if joint_request else None
+            check_replan_cancelled(cancel_event)
             if joint_batch and joint_batch.candidates:
                 joint_routes = tuple(project_route(route) for route in joint_batch.candidates[0].result.routes)
                 baseline_routes = (tuple(project_route(route) for route in batch.candidates[0].result.routes)
@@ -2278,7 +2292,8 @@ def _replan_daily(
                 request = baseline_request or baseline_request_orig
                 joint_fixed, released = fixed, set()
         elif request is not None:
-            batch = MultiStartFleetOptimizer(request).solve(max_candidates=1)
+            batch = MultiStartFleetOptimizer(request, cancel_event=cancel_event).solve(max_candidates=1)
+        check_replan_cancelled(cancel_event)
         candidates = request.orders if request is not None else []
         if request is not None:
             if batch is not None and batch.candidates:
@@ -2294,7 +2309,9 @@ def _replan_daily(
                         )
                     day_plan, new_handoffs = refine_plan_with_transfers(
                         request, day_plan, budget_seconds=transfer_budget, max_disjoint_pairs=2, max_trials_per_round=32,
+                        cancel_event=cancel_event,
                     )
+                    check_replan_cancelled(cancel_event)
                 optimized = day_plan.routes
                 projected = [project_route(route) for route in optimized]
                 routes = joint_fixed + tuple(projected)
@@ -2321,6 +2338,7 @@ def _replan_daily(
                 if insertion_pool is not None:
                     candidates = insertion_pool.orders
 
+        check_replan_cancelled(cancel_event)
         if insertion_budget:
             if progress_hook is not None:
                 progress_hook(
@@ -2382,6 +2400,7 @@ def _replan_daily(
             routes = tuple(routes_with_insertions)
     finally:
         _SOLVER_SLOTS.release()
+    check_replan_cancelled(cancel_event)
     if progress_hook is not None:
         progress_hook(
             3,
@@ -2417,9 +2436,11 @@ def replan(
     additions: tuple[DemoAddition, ...],
     solver_settings: DemoSolverSettings,
     progress_hook: DemoProgressHook | None = None,
+    cancel_event: Event | None = None,
 ) -> DemoSnapshot:
+    check_replan_cancelled(cancel_event)
     if previous.daily_dispatch:
-        return _replan_daily(replay, previous, day, additions, solver_settings, progress_hook=progress_hook)
+        return _replan_daily(replay, previous, day, additions, solver_settings, progress_hook=progress_hook, cancel_event=cancel_event)
     original = replay.request
     all_additions = previous.additions + additions
     updated_snapshot = {'day': day, 'additions': all_additions, 'replan_candidate_count': 0}
@@ -2446,6 +2467,7 @@ def replan(
     stage1_routes, absorbed_new_ids = _optimize_active_onboard_routes(
         replay, list(previous.routes), day, new_orders_list, order_by_id, order_node_index_by_id, items_by_id, deadline
     )
+    check_replan_cancelled(cancel_event)
     remaining_new_ids = new_ids - absorbed_new_ids
 
     if progress_hook is not None:
@@ -2457,14 +2479,16 @@ def replan(
         )
     solved = _solve_rolling_horizon_pool(
         replay, stage1_routes, day, order_catalog, order_indexes, remaining_new_ids, solver_settings, deadline,
-        broad_multi_day=True,
+        broad_multi_day=True, cancel_event=cancel_event,
     )
+    check_replan_cancelled(cancel_event)
     if solved is None:
         # Both searches share the configured ceiling for this replan.
         solved = _solve_rolling_horizon_pool(
             replay, stage1_routes, day, order_catalog, order_indexes, remaining_new_ids, solver_settings, deadline,
-            broad_multi_day=False,
+            broad_multi_day=False, cancel_event=cancel_event,
         )
+    check_replan_cancelled(cancel_event)
     if solved is None:
         raise HTTPException(409, 'Chưa tìm được lịch giao đủ cho các đơn phát sinh đã chọn.')
 
@@ -2766,7 +2790,10 @@ def _compute_live_progress(
 def _execute_replan_core(
     request: DemoReplanRequest,
     progress_hook: DemoProgressHook | None = None,
+    cancel_event: Event | None = None,
+    begin_commit: Callable[[], None] | None = None,
 ) -> DemoScheduleResult:
+    check_replan_cancelled(cancel_event)
     replay = load_replay()
     previous = read_snapshot(request.previous_snapshot_id, request.owner_id, replay)
     if previous is None or not previous.applied or previous.day + 1 != request.day:
@@ -2782,7 +2809,10 @@ def _execute_replan_core(
             tuple(DemoAddition(day=request.day, code=code) for code in codes),
             settings,
             progress_hook=progress_hook,
+            cancel_event=cancel_event,
         )
+        if begin_commit is not None:
+            begin_commit()
         save_snapshot(snapshot_id, updated.model_copy(update={'applied': not codes and not previous.daily_dispatch}))
         saved = read_snapshot(snapshot_id, request.owner_id, replay)
         if saved is None:
@@ -2796,12 +2826,14 @@ _REPLAN_THREAD_CONTEXT = local()
 @router.post('/replan', response_model=DemoScheduleResult)
 def replan_driver_schedule_demo(request: DemoReplanRequest) -> DemoScheduleResult:
     hook: DemoProgressHook | None = getattr(_REPLAN_THREAD_CONTEXT, 'progress_hook', None)
-    return _execute_replan_core(request, progress_hook=hook)
+    return _execute_replan_core(request, progress_hook=hook,
+        cancel_event=getattr(_REPLAN_THREAD_CONTEXT, 'cancel_event', None),
+        begin_commit=getattr(_REPLAN_THREAD_CONTEXT, 'begin_commit', None))
 
 
 class DemoReplanJobView(StrictContractModel):
     id: UUID
-    status: Literal['RUNNING', 'SUCCEEDED']
+    status: Literal['RUNNING', 'SUCCEEDED', 'CANCEL_REQUESTED', 'CANCELLED']
     result: DemoScheduleResult | None = None
     progress: DemoJobProgress | None = None
 
@@ -2809,6 +2841,7 @@ class DemoReplanJobView(StrictContractModel):
 @dataclass
 class DemoReplanJob:
     owner_id: str
+    snapshot_key: UUID
     day: int = 2
     search_budget_sec: int = 120
     max_time_sec: int = 200
@@ -2820,9 +2853,11 @@ class DemoReplanJob:
     pool_order_count: int | None = None
     result: DemoScheduleResult | None = None
     error: HTTPException | None = None
+    cancel: Event = field(default_factory=Event)
+    committing: bool = False
 
     def running(self) -> bool:
-        return self.result is None and self.error is None
+        return self.finished_at is None
 
     def view(self, job_id: UUID) -> DemoReplanJobView:
         is_running = self.running()
@@ -2839,9 +2874,10 @@ class DemoReplanJob:
             is_running=is_running,
             refined_ratio=0.5 if self.step_index == 2 else 0.0,
         )
+        status = ('CANCEL_REQUESTED' if is_running else 'CANCELLED') if self.cancel.is_set() else ('RUNNING' if is_running else 'SUCCEEDED')
         return DemoReplanJobView(
             id=job_id,
-            status='RUNNING' if is_running else 'SUCCEEDED',
+            status=status,
             result=self.result,
             progress=progress,
         )
@@ -2859,42 +2895,59 @@ def _run_replan_job(request: DemoReplanRequest, job: DemoReplanJob) -> None:
             if pool_count is not None:
                 job.pool_order_count = pool_count
 
+    def begin_commit() -> None:
+        with _JOB_LOCK:
+            check_replan_cancelled(job.cancel)
+            job.committing = True
+
     _REPLAN_THREAD_CONTEXT.progress_hook = update_stage
+    _REPLAN_THREAD_CONTEXT.cancel_event = job.cancel
+    _REPLAN_THREAD_CONTEXT.begin_commit = begin_commit
     try:
         result = replan_driver_schedule_demo(request)
+    except ReplanCancelled:
+        with _JOB_LOCK:
+            job.finished_at = monotonic()
     except HTTPException as error:
         with _JOB_LOCK:
             job.finished_at = monotonic()
-            job.error = HTTPException(error.status_code, error.detail)
+            if not job.cancel.is_set():
+                job.error = HTTPException(error.status_code, error.detail)
     except Exception:
         _LOG.exception('Driver schedule demo replan failed for day %s', request.day)
         with _JOB_LOCK:
             job.finished_at = monotonic()
-            job.error = HTTPException(503, 'Không thể tính lịch demo. Bạn có thể thử lại.')
+            if not job.cancel.is_set():
+                job.error = HTTPException(503, 'Không thể tính lịch demo. Bạn có thể thử lại.')
     else:
         with _JOB_LOCK:
             job.finished_at = monotonic()
-            job.step_index = 3
-            job.result = result
+            if not job.cancel.is_set():
+                job.step_index = 3
+                job.result = result
     finally:
         _REPLAN_THREAD_CONTEXT.progress_hook = None
+        _REPLAN_THREAD_CONTEXT.cancel_event = None
+        _REPLAN_THREAD_CONTEXT.begin_commit = None
 
 
 @router.post('/replan/jobs', response_model=DemoReplanJobView, status_code=202)
 def start_driver_schedule_replan(request: DemoReplanRequest) -> DemoReplanJobView:
-    job_id, settings = replan_snapshot_key(request, load_replay())
+    snapshot_key, settings = replan_snapshot_key(request, load_replay())
     search_sec = settings.search_time_seconds or derive_search_seconds_from_ceiling(settings.max_time_seconds)
     with _JOB_LOCK:
-        previous = _REPLAN_JOBS.get(job_id)
-        if previous is not None and previous.error is None:
-            return previous.view(job_id)
+        for existing_id, previous in reversed(_REPLAN_JOBS.items()):
+            if previous.snapshot_key == snapshot_key and previous.error is None and (previous.running() or not previous.cancel.is_set()):
+                return previous.view(existing_id)
         if sum(job.running() for job in _REPLAN_JOBS.values()) >= 2:
             raise HTTPException(429, 'Demo đang bận chạy tối ưu. Vui lòng thử lại.')
         if len(_REPLAN_JOBS) >= 12:
             finished = next(key for key, job in _REPLAN_JOBS.items() if not job.running())
             del _REPLAN_JOBS[finished]
+        job_id = uuid4()
         job = DemoReplanJob(
             owner_id=request.owner_id,
+            snapshot_key=snapshot_key,
             day=request.day,
             search_budget_sec=search_sec,
             max_time_sec=settings.max_time_seconds,
@@ -2926,6 +2979,19 @@ class DemoInput(StrictContractModel):
 
 class DemoJobCommand(StrictContractModel):
     owner_id: str = Field(min_length=1, max_length=128)
+
+
+@router.post('/replan/jobs/{job_id}/cancel', response_model=DemoReplanJobView)
+def cancel_driver_schedule_replan(job_id: UUID, request: DemoJobCommand) -> DemoReplanJobView:
+    with _JOB_LOCK:
+        job = _REPLAN_JOBS.get(job_id)
+        if job is None or job.owner_id != request.owner_id:
+            raise HTTPException(404, 'Lượt tối ưu lịch demo không còn. Bạn có thể thử lại.')
+        if job.error is not None:
+            raise HTTPException(job.error.status_code, job.error.detail)
+        if job.running() and not job.committing:
+            job.cancel.set()
+        return job.view(job_id)
 
 
 class StartDemoJob(DemoJobCommand):

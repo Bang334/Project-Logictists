@@ -61,6 +61,13 @@ Các file nguồn dưới đây được thay thế bằng mục tương ứng. 
 
 ### Chính sách người dùng đã xác nhận
 
+**Cập nhật phạm vi khóa tài khoản.** Admin toàn công ty có quyền `users.lock`
+được khóa mọi tài khoản cấp dưới, gồm người dùng web, tài xế và khách hàng.
+Lệnh khóa thu hồi phiên và ghi nhật ký. Tài khoản có vai trò hoặc lịch sử cấp
+quyền Admin được bảo vệ. Khi mở khóa, hệ thống kiểm tra phạm vi đăng nhập của
+tài xế và người dùng web, hoặc liên kết hồ sơ khách hàng. Người dùng đăng nhập
+lại bằng phiên mới.
+
 - Một Customer được nhiều chi nhánh phục vụ thông qua `customer_branches`. Quan hệ này là phạm vi phục vụ, không phải quyền sở hữu suy ra từ một đơn.
 - ADMIN toàn công ty đọc/tạo/sửa và quản lý danh sách chi nhánh. DISPATCHER tạo khách trong các chi nhánh có quyền; được sửa hồ sơ khi **tất cả** chi nhánh của hồ sơ nằm trong phạm vi `customers.write` của mình. Hồ sơ chia sẻ ra ngoài phạm vi đó chỉ ADMIN sửa.
 - Chỉ ADMIN thay đổi danh sách chi nhánh của hồ sơ đã tạo. Chi nhánh khác không được thấy/chọn khách nếu chưa được cấp.

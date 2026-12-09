@@ -1,6 +1,7 @@
-import { Principal, branchFilter, assertPermission, tripFilter } from '../auth/access';
+import { Principal, branchFilter, assertPermission, requireBranch, tripFilter } from '../auth/access';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -9,6 +10,9 @@ import { VehicleStatus, LocationType, Prisma } from '@prisma/client';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
 import { flattenVehicleType } from './vehicle-capabilities';
 import { assertProfileVersion, assertStatusChangeAllowed, lockResourceProfile, nextProfileTimestamp } from './resource-profile';
+import { hubDepartureLocation, hubPlanningVehicleWhere, hubVehicleDeparture, hubVehiclePresenceSelect, matchingHubVehicleApproval, vehicleWithoutReleasedHubTrip } from '../hub/hub-planning';
+import { ApproveHubVehicleUseDto } from './dto/approve-hub-vehicle-use.dto';
+import { fleetCommand } from '../fleet/fleet-command';
 
 const HOME_DEPOT_SUMMARY_SELECT = {
   id: true,
@@ -59,18 +63,77 @@ export class VehiclesService {
     return flattenVehicleType(result);
   }
 
-  async getAvailable(user: Principal, branchId?: string) {
+  async getAvailable(user: Principal, branchId?: string, hubOnly = false) {
+    const scope = branchFilter(user, 'vehicles.read', branchId);
     const vehicles = await this.prisma.vehicle.findMany({
-      where: {
-        status: VehicleStatus.AVAILABLE,
-        homeBranchId: branchFilter(user, 'vehicles.read', branchId),
-      },
+      where: hubOnly ? hubPlanningVehicleWhere(scope) : { status: VehicleStatus.AVAILABLE, homeBranchId: scope },
       include: {
         homeBranch: true,
         vehicleTypeRecord: true,
+        homeDepotLocation: { select: { ...HOME_DEPOT_SUMMARY_SELECT, active: true, type: true, managingBranchId: true } },
+        warehousePresenceLocation: { select: hubVehiclePresenceSelect },
+        hubUseApprovals: { where: { tripId: null, ownerBranch: { active: true } } },
       },
+      ...(hubOnly ? { orderBy: [{ warehousePresenceLocation: { code: 'asc' } }, { warehousePresentSince: 'asc' }, { plateNumber: 'asc' }] } : {}),
     });
-    return vehicles.map(flattenVehicleType);
+    return vehicles.flatMap(({ hubUseApprovals, warehousePresenceLocation, ...profile }) => {
+      if (!hubOnly) return [flattenVehicleType(profile)];
+      const vehicle = { ...profile, warehousePresenceLocation };
+      const departure = hubVehicleDeparture(vehicle);
+      if (!departure || (departure.branchId !== vehicle.homeBranchId && !matchingHubVehicleApproval(vehicle, hubUseApprovals))) return [];
+      const { managingBranch: _branch, ...planningDepotLocation } = departure.location;
+      return [{ ...flattenVehicleType(profile), planningDepotLocation }];
+    });
+  }
+
+  async getHubUseApprovals(user: Principal, branchId?: string) {
+    const ownerBranchId = requireBranch(user, 'trips.approve', branchId);
+    const vehicles = await this.prisma.vehicle.findMany({
+      where: { homeBranchId: ownerBranchId, status: 'AVAILABLE', ...vehicleWithoutReleasedHubTrip,
+        warehousePresenceLocation: { ...hubDepartureLocation, managingBranchId: { not: ownerBranchId } } },
+      include: {
+        warehousePresenceLocation: { select: hubVehiclePresenceSelect },
+        hubUseApprovals: { include: { trip: { select: { status: true, actualStartTime: true, tripNumber: true } } }, orderBy: { approvedAt: 'desc' } },
+      },
+      orderBy: { plateNumber: 'asc' },
+    });
+    return vehicles.flatMap(vehicle => {
+      const departure = hubVehicleDeparture(vehicle);
+      if (!departure) return [];
+      const active = matchingHubVehicleApproval(vehicle, vehicle.hubUseApprovals);
+      const assigned = vehicle.hubUseApprovals.find(approval => approval.trip &&
+        (approval.trip.status !== 'CANCELLED' || approval.trip.actualStartTime) && !!matchingHubVehicleApproval(vehicle, [approval], approval.tripId));
+      return [{ id: vehicle.id, plateNumber: vehicle.plateNumber, locationId: departure.location.id,
+        locationName: departure.location.name, warehousePresentSince: departure.since,
+        approvedAt: active?.approvedAt ?? assigned?.approvedAt ?? null, tripNumber: assigned?.trip?.tripNumber ?? null }];
+    });
+  }
+
+  async approveHubUse(user: Principal, id: string, dto: ApproveHubVehicleUseDto, key?: string) {
+    return fleetCommand(this.prisma, user, 'HUB_VEHICLE_USE_APPROVAL', key, { id, ...dto }, async tx => {
+      await lockResourceProfile(tx, 'vehicle', id);
+      const vehicle = await tx.vehicle.findUnique({ where: { id }, include: { warehousePresenceLocation: { select: hubVehiclePresenceSelect } } });
+      if (!vehicle) throw new NotFoundException('Không tìm thấy xe.');
+      assertPermission(user, 'trips.approve', vehicle.homeBranchId);
+      const departure = hubVehicleDeparture(vehicle);
+      if (vehicle.status !== 'AVAILABLE' || !departure || departure.branchId === vehicle.homeBranchId ||
+        departure.location.id !== dto.locationId || departure.since.getTime() !== Date.parse(dto.warehousePresentSince) ||
+        !await tx.vehicle.count({ where: { id, homeBranch: { active: true }, ...vehicleWithoutReleasedHubTrip } })) {
+        throw new ConflictException('Xe đã đổi vị trí hoặc chưa sẵn sàng ở kho khác chi nhánh. Tải lại danh sách.');
+      }
+      const where = { vehicleId: id, ownerBranchId: vehicle.homeBranchId, recipientBranchId: departure.branchId,
+        locationId: departure.location.id, warehousePresentSince: departure.since };
+      const existing = await tx.hubVehicleUseApproval.findFirst({ where: { ...where, OR: [
+        { tripId: null }, { trip: { OR: [{ status: { not: 'CANCELLED' } }, { actualStartTime: { not: null } }] } },
+      ] } });
+      if (existing) return existing.id;
+      const approval = await tx.hubVehicleUseApproval.create({ data: { ...where, approvedById: user.id } });
+      return approval.id;
+    }, async (tx, approvalId) => {
+      const approval = await tx.hubVehicleUseApproval.findUniqueOrThrow({ where: { id: approvalId } });
+      assertPermission(user, 'trips.approve', approval.ownerBranchId);
+      return approval;
+    });
   }
 
   async findTypes() {

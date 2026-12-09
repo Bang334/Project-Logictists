@@ -36,7 +36,7 @@ const mapboxMocks = vi.hoisted(() => {
     easeTo = vi.fn(({ zoom }: { zoom: number }) => { this.zoom = zoom; });
     jumpTo = vi.fn(({ zoom }: { center: [number, number]; zoom?: number }) => { this.zoom = zoom ?? this.zoom; });
 
-    constructor() {
+    constructor(readonly options?: { style?: unknown; accessToken?: string }) {
       mapInstances.push(this);
     }
 
@@ -126,16 +126,14 @@ const mapboxMocks = vi.hoisted(() => {
   return { mapInstances, markerInstances, popupInstances, MockBounds, MockMap, MockMarker, MockPopup };
 });
 
-vi.mock('mapbox-gl', () => ({
-  default: {
+vi.mock('maplibre-gl', () => ({
+  setWorkerUrl: vi.fn(),
   Map: mapboxMocks.MockMap,
   Marker: mapboxMocks.MockMarker,
   Popup: mapboxMocks.MockPopup,
   LngLatBounds: mapboxMocks.MockBounds,
   NavigationControl: class {},
   FullscreenControl: class {},
-    accessToken: '',
-  },
 }));
 
 import MapboxMap, { type MapMarker, type MapSimulationControls } from '../components/MapboxMap';
@@ -203,7 +201,6 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
   });
 
   beforeEach(() => {
-    vi.stubEnv('VITE_MAPBOX_TOKEN', 'test-token');
     mapboxMocks.mapInstances.length = 0;
     mapboxMocks.markerInstances.length = 0;
     mapboxMocks.popupInstances.length = 0;
@@ -216,11 +213,13 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
   });
 
-  it('keeps the page usable when the public token is absent', () => {
-    vi.stubEnv('VITE_MAPBOX_TOKEN', '');
-    const { getByRole } = render(<MapboxMap />);
-    expect(getByRole('alert')).toHaveTextContent('Bản đồ chưa được cấu hình khóa truy cập Mapbox.');
-    expect(mapboxMocks.mapInstances).toHaveLength(0);
+  it('loads the OpenFreeMap basemap without a token', () => {
+    const view = render(<MapboxMap />);
+    expect(view.queryByRole('alert')).not.toBeInTheDocument();
+    expect(mapboxMocks.mapInstances[0].options).toMatchObject({
+      style: 'https://tiles.openfreemap.org/styles/liberty',
+    });
+    expect(mapboxMocks.mapInstances[0].options).not.toHaveProperty('accessToken');
   });
 
   it('shows an error when the basemap fails to load', () => {

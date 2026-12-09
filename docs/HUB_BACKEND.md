@@ -54,12 +54,17 @@ Tiền tố chung theo cấu hình hiện tại của server. `page` mặc đị
 | `POST /warehouses` | ADMIN tạo kho, có chi nhánh, mã tỉnh, tọa độ, giờ mở/đóng |
 | `GET/POST /warehouses/service-routes` | Xem tuyến hiệu lực / ADMIN khai báo cặp kho có hướng và hiệu lực |
 | `GET /warehouses/:id/packages` | Các kiện có vị trí vật lý tại kho |
-| `GET /warehouses/:id/stops` | Chuyến/nhiệm vụ sắp phục vụ hoặc đang phục vụ kho |
+| `GET /warehouses/:id/stops` | Chuyến/nhiệm vụ sắp phục vụ hoặc đang phục vụ kho. Thêm `view=today` để lấy lượt đến/rời theo ngày tại múi giờ kho, gồm điểm dự kiến và mốc đã ghi nhận hôm nay. |
+| `GET /warehouses/:id/vehicles?view=roster` | Xe thuộc kho đỗ và xe rảnh đang đỗ thực tế tại đây. Trả trạng thái, mốc hiện diện và `canCheckIn` / `canCheckOut` cho hai thao tác luân phiên. |
+| `GET /warehouses/:id/vehicles?view=parked` | Chỉ xe có mốc đỗ được ghi nhận tại kho và đã được giải phóng khỏi chuyến. Trả giờ cùng nguồn `TRIP` (khớp mốc đến của điểm dừng) hoặc `WAREHOUSE` (xác nhận tại kho). |
+| `GET /warehouses/:id/vehicles?view=parking-overview` | Màn Xe đang đỗ lấy cả xe có mốc đỗ và xe đăng ký tại kho chưa có mốc hiện diện. Xe chờ xác nhận có `warehousePresentSince: null`, với nguồn `LAST_POSITION` khi tọa độ lưu trùng kho hoặc `REGISTERED_DEPOT` khi chỉ có hồ sơ kho đỗ. Lượt rời kho mới hơn vị trí lưu loại xe khỏi danh sách đối chiếu. |
+| `GET /warehouses/:id/vehicles/lookup?plateNumber=…` | Nhân viên kho tra biển số chính xác sau chuẩn hóa. Chỉ trả định danh và phiên bản xe nếu xe đủ điều kiện xác nhận có mặt. Xe đã có chuyến hoặc ghi nhận ở kho khác trả trạng thái cần đối soát. |
 | `GET/POST /warehouses/:id/receipts` | Danh sách / tạo phiếu nháp kiểm đếm |
 | `GET/PATCH /warehouses/:id/receipts/:receiptId` | Xem / sửa chi tiết phiếu nháp đúng version và cùng ngữ cảnh |
 | `POST /warehouses/:id/receipts/:receiptId/confirm` | Xác nhận kiểm đếm và chuyển vị trí kiện, body `{version}` |
 | `POST /warehouses/:id/receipts/:receiptId/cancel` | Hủy phiếu nháp, giữ chứng từ; body `{version, reason}` |
-| `POST /warehouses/:id/vehicles/:vehicleId/check-in` | Kho xác nhận xe AVAILABLE có mặt tại kho đỗ; dùng `expectedUpdatedAt` |
+| `POST /warehouses/:id/vehicles/:vehicleId/check-in` | Kho xác nhận xe khả dụng có mặt tại kho đỗ; dùng `expectedUpdatedAt` khi ghi nhận lần mới. Xác nhận lặp tại cùng kho trả lại mốc đang có hiệu lực. |
+| `POST /warehouses/:id/vehicles/:vehicleId/check-out` | Nhân viên kho xác nhận xe đang đỗ rời kho ngoài chuyến, dùng `expectedUpdatedAt` và `Idempotency-Key`. Đóng lượt hiện diện, lưu người và giờ xác nhận. Giữ nguyên trạng thái xe. Xe đã có chuyến phát hành ghi nhận rời tại điểm dừng. |
 | `POST /warehouses/:id/stops/:stopId/load` | Xác nhận xuất đủ kiện của nhiệm vụ LOAD; body `{expectedTripVersion}` |
 | `PATCH /hub/vehicle-types/:id/door` | ADMIN cập nhật mm cửa sau, dùng `expectedUpdatedAt`; chặn khi xe đang thực hiện chuyến |
 | `GET /hub/trips` | Danh sách chuyến liên kho tài xế PRIMARY được phân công |
@@ -78,7 +83,11 @@ Tiếp tục dùng pipeline queue Redis/BullMQ → Python/FastAPI + OR-Tools →
 
 Luồng liên kho dùng một khoảng lập lịch liên tục cho chuyến nhiều ngày, không nhân bản xe/tài xế theo ca nội thành mỗi ngày. Khi apply/publish vẫn bắt buộc lịch ca nhân sự/tài nguyên hiện hữu phủ khoảng chuyến; không tự cấp giờ lái/nghỉ pháp lý. Apply lưu bằng chứng Mapbox tài xế đi từ vị trí sẵn sàng riêng đến kho và recheck tại publish. Fingerprint yêu cầu idempotent được giữ nguyên; hash payload solver nằm riêng trong snapshot.
 
-Không giả định Home Branch/Home Depot là vị trí hiện tại. Với luồng tự động hiện tại, cần kho đỗ xác nhận xe thực sự có mặt trước khi lập lịch. Tối ưu tự động hiện tạo vòng đi-về kho xuất phát và đã tính chặng về trong kết quả; backend lưu DEPOT_START/DEPOT_END để thực thi đủ chặng. Có thể ghép các đơn READY chiều về trong cùng vòng. Chưa hỗ trợ tự chèn đơn mới vào chuyến đã khởi hành hoặc tự lập chuyến từ kho khác khi xe chưa quay về; không giả lập xe tự dịch chuyển. Lập kế hoạch thủ công có kho kết thúc riêng, nhưng phải khai báo locationId/tọa độ kho hợp lệ.
+Vị trí xác nhận của xe có kho và thời điểm bắt đầu lần có mặt liên tục. Lượt xe rời điểm dừng xóa xác nhận hiện tại. Sau khi chuyến hoàn tất, dùng lại mốc xe đến tại điểm kết thúc. Xe đang được phát hành hoặc chạy chuyến nằm ngoài danh sách cấp cho chuyến mới. API xe tại kho trả `warehousePresentSince`. API xe khả dụng ở chế độ `transportMode=HUB_TO_HUB` trả `planningDepotLocation` theo kho hiện diện đủ điều kiện, sắp theo kho rồi theo giờ có mặt. Thứ tự xe đầu vào và xếp hạng các phương án tương đương chỉ so giờ có mặt trong cùng kho. Khác số xe ở từng kho hoặc mỗi kho ưu tiên một phương án thì giữ thứ hạng bộ tối ưu.
+
+Tối ưu tự động liên kho tạo vòng đi-về kho xuất phát đã xác nhận và tính chặng về trong kết quả. Backend lưu DEPOT_START/DEPOT_END để thực thi đủ chặng. Có thể ghép các đơn READY chiều về trong cùng vòng. Lập kế hoạch thủ công có kho kết thúc riêng, yêu cầu ID và tọa độ kho hợp lệ.
+
+`GET /vehicles/hub-use-approvals?branchId=…` liệt kê xe thuộc chi nhánh sở hữu đang rảnh ở kho chi nhánh khác. `POST /vehicles/:id/hub-use-approval` nhận `locationId`, `warehousePresentSince` và `Idempotency-Key`. Trưởng chi nhánh sở hữu duyệt một chuyến, chi nhánh đang giữ xe dùng phê duyệt lúc lưu kế hoạch. Tạo thủ công và áp phương án tự động gắn phê duyệt trong transaction lưu chuyến. Phát hành kiểm tra lại vị trí, lượt có mặt, quyền của đúng chuyến và chi nhánh tài xế. Hủy trước xuất phát giải phóng lịch tài xế, giữ lịch sử phê duyệt và cho phép chủ xe duyệt mới. Kế hoạch đã dùng quyền liên chi nhánh cần hủy và lập lại nếu muốn đổi xe.
 
 Giữ chính sách 3D mặc định của project hoặc opt-out 2D tường minh trong cấu hình hiện hữu. Cửa sau cần có số đo; backend gửi chiều rộng cửa và dùng chiều cao cửa làm giới hạn bảo thủ cho solver/validator hiện tại. Do engine hiện có một giới hạn chiều cao, phần thùng cao hơn cửa chưa được tận dụng; không coi khoảng đó là đường nâng hợp lệ. Không thay OR-Tools bằng kiểm tra tổng thể tích. Việc xuất/nhận đối chiếu cargo thực tế với các bước bố trí được duyệt; thiếu hàng còn trên xe sẽ chặn bước tiếp theo thay vì dùng chỗ trống giả.
 
@@ -92,6 +101,23 @@ Outbox bổ sung `HUB_ORDER_UPDATED`, `WAREHOUSE_UPDATED`, `HUB_TRIP_UPDATED`; s
 - Không seed user thực, giờ ca, số đo cửa hoặc check-in xe bằng dữ liệu giả để làm planner chạy được. Quản trị cấp WAREHOUSE_OPERATOR bằng Users API với `roleCode`, một `branchIds` và `locationId` hợp lệ.
 - Địa bàn ba miền có schema/seed từ foundation; chưa áp quy tắc unique một kho/tỉnh hoặc tự gán chi nhánh vào miền. Giờ mở/đóng kho được lưu nhưng chưa được biến thành nhiều cửa sổ phục vụ trong solver. Cần thống nhất chính sách trước khi tuyên bố có tối ưu giờ kho.
 - Hàng hỏng, trả hàng/chuyển tải, xử lý bồi thường và tái lập chuyến đang chạy chưa có luồng xử lý mới. Hệ thống ghi ngoại lệ và chặn thao tác không bảo toàn hàng; không tự coi đã giao xong. Không nhận là đã hoàn thành các nghiệp vụ ngoại lệ này.
+
+## Điều kiện tài xế và hủy lượt tính lịch demo
+
+`GET /drivers/available?transportMode=HUB_TO_HUB` lọc tài xế có tài khoản
+đang hoạt động với quyền đọc, nhận và thực hiện chuyến tại chi nhánh của tài xế.
+Backend kiểm tra điều kiện khi lưu, áp dụng, duyệt và phát hành. Nếu tài khoản
+không đủ điều kiện, API trả HTTP 409 `HUB_DRIVER_ACCOUNT_REQUIRED`.
+Phiên bản kế hoạch chưa duyệt trả HTTP 409 `TRIP_PLAN_APPROVAL_REQUIRED` khi phát hành.
+
+`POST /trips/demo/driver-schedule/replan/jobs/:id/cancel` dừng job của điều phối
+viên đã tạo. `CANCEL_REQUESTED` cho biết bộ giải đang dừng. `CANCELLED`
+xác nhận job đã dừng và không trả phương án. Nếu job đã hoàn tất, API trả lại
+kết quả `SUCCEEDED`.
+
+Phiếu kiểm đếm trả `items[].package` gồm mã kiện và số đo bản khai để đối
+chiếu khi sửa phiếu. API ghi sự kiện cập nhật kho trong cùng transaction khi
+tạo hoặc sửa phiếu nháp để các màn hình đang mở có thể tải lại danh sách.
 
 ## Kiểm chứng và giới hạn nghiệm thu
 
@@ -122,3 +148,15 @@ Suite dùng AuthService và các service thật với PostgreSQL, kiểm tra hai
 Regression optimizer: `optimizer/.venv/Scripts/python.exe -m pytest tests/test_t21_t27.py -q` đạt **8 test**. Suite `test_demo_stacking.py` và `test_stacking_unequal.py` chưa thu thập được vì `.venv` hiện dùng Python <3.11 trong khi ứng dụng yêu cầu Python ≥3.11; Python 3.13 sẵn có chưa cài các dependencies kiểm thử. Không sửa guard phiên bản hoặc đổi môi trường cũ để che lỗi.
 
 Chưa nghiệm thu end-to-end với Supabase/Redis/Mapbox/optimizer và web admin mới. Mobile chưa khôi phục theo quyết định người dùng. Xem [phạm vi web và kiểm chứng](HUB_WEB_ADMIN.md). Trạng thái này phải được giữ rõ khi bàn giao; backend có mã và unit regression không đồng nghĩa toàn hệ thống đã vận hành.
+## Quản trị hồ sơ kho
+
+Admin toàn công ty có quyền `warehouses.manage` cập nhật tên, địa chỉ, tọa độ
+và giờ phục vụ bằng `PATCH /warehouses/:id`. Mã kho, mã tỉnh và chi nhánh quản lý
+tiếp tục theo luồng cấu hình mạng lưới. Đơn và chuyến đã lưu giữ dữ liệu địa chỉ
+và tọa độ đã ghi nhận tại thời điểm lập hồ sơ.
+
+`PATCH /warehouses/:id/deactivate` chuyển kho sang ngừng hoạt động. API trả 409
+khi còn đơn liên kho, điểm dừng của chuyến mở, kiện chưa kết thúc hoặc phiếu nháp.
+Kho đã ngừng vẫn tra cứu được trong danh mục. Danh sách kho và tuyến dùng cho vận
+hành chỉ sử dụng đầu mối hoạt động. Hai lệnh đòi `expectedUpdatedAt` và
+`Idempotency-Key`, đồng thời ghi nhật ký quản trị trong cùng giao dịch.

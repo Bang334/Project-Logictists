@@ -1,4 +1,4 @@
-import { Principal, branchFilter, assertPermission, tripFilter, hasPermission } from '../auth/access';
+import { Principal, branchFilter, assertPermission, tripFilter, hasPermission, driverWithHubAccount } from '../auth/access';
 import {
   Injectable,
   NotFoundException,
@@ -52,12 +52,15 @@ export class DriversService {
     return hasPermission(user, 'drivers.manage', result.homeBranchId) ? result : listDriver(result);
   }
 
-  async getAvailable(user: Principal, branchId?: string) {
+  async getAvailable(user: Principal, branchId?: string, hubOnly = false) {
+    const scope = branchFilter(user, 'drivers.read', branchId);
+    const branches = hubOnly ? await this.prisma.branch.findMany({ where: { id: scope, active: true }, select: { id: true } }) : [];
     const rows = await this.prisma.driver.findMany({
       where: {
         status: DriverStatus.AVAILABLE,
         licenseExpiry: { gte: minimumLicenseDate(new Date()) },
-        homeBranchId: branchFilter(user, 'drivers.read', branchId),
+        homeBranchId: scope,
+        ...(hubOnly ? { OR: branches.map(branch => driverWithHubAccount(branch.id)) } : {}),
       },
       include: {
         homeBranch: true,

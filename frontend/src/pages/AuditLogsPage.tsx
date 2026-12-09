@@ -3,14 +3,15 @@ import { Alert, Button, Descriptions, Drawer, Empty, Form, Input, Select, Space,
 import { apiClient, apiErrorMessage } from '../api/client';
 import { AuditEntry, AuditPage, parseAudit, parseAuditPage } from '../types/audit';
 
-const entities = { Order: 'Đơn vận tải', Customer: 'Khách hàng', Vehicle: 'Xe', Driver: 'Tài xế', VehicleUnavailability: 'Lịch xe', DriverShift: 'Ca tài xế', EmployeeLeave: 'Lịch nghỉ', User: 'Tài khoản', Branch: 'Chi nhánh' };
-const actions = ['CREATE','UPDATE','CANCEL','LINK_EMPLOYEE','TRIP_CONFLICT_RECORDED','CREATED','UPDATED','PACKAGES_RECONCILED','CONFIRMED','CANCELLED','ACCOUNT_CREATED','ACCOUNT_UPDATED','ACCOUNT_LOCKED','ACCOUNT_UNLOCKED','PASSWORD_CHANGED','DRIVER_SCOPE_TRANSFERRED','BRANCH_CREATED','BRANCH_UPDATED','BRANCH_ACTIVATED','BRANCH_DEACTIVATED'];
+const entities = { Order: 'Đơn vận tải', Customer: 'Khách hàng', Vehicle: 'Xe', Driver: 'Tài xế', VehicleUnavailability: 'Lịch xe', DriverShift: 'Ca tài xế', EmployeeLeave: 'Lịch nghỉ', User: 'Tài khoản', Branch: 'Chi nhánh', Location: 'Kho vận tải' };
 const actionLabels: Record<string, string> = {
   CREATE: 'Tạo mới', UPDATE: 'Cập nhật', CANCEL: 'Hủy lịch', LINK_EMPLOYEE: 'Liên kết nhân viên', TRIP_CONFLICT_RECORDED: 'Ghi nhận xung đột chuyến',
   CREATED: 'Tạo đơn', UPDATED: 'Sửa đơn', PACKAGES_RECONCILED: 'Đối soát kiện', CONFIRMED: 'Xác nhận đơn', CANCELLED: 'Hủy đơn',
   ACCOUNT_CREATED: 'Tạo tài khoản', ACCOUNT_UPDATED: 'Sửa tài khoản/phạm vi', ACCOUNT_LOCKED: 'Khóa tài khoản', ACCOUNT_UNLOCKED: 'Mở khóa tài khoản', PASSWORD_CHANGED: 'Đổi mật khẩu', DRIVER_SCOPE_TRANSFERRED: 'Chuyển phạm vi tài xế',
   BRANCH_CREATED: 'Tạo chi nhánh', BRANCH_UPDATED: 'Sửa chi nhánh', BRANCH_ACTIVATED: 'Kích hoạt chi nhánh', BRANCH_DEACTIVATED: 'Ngừng chi nhánh',
+  WAREHOUSE_UPDATED: 'Cập nhật kho', WAREHOUSE_DEACTIVATED: 'Ngừng hoạt động kho',
 };
+const actions = Object.keys(actionLabels);
 const time = (v: string) => new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'medium' }).format(new Date(v));
 const changeValue = (v: string | null) => v === null ? 'Không ghi nhận' : /^\d{4}-\d{2}-\d{2}T/.test(v) && Number.isFinite(Date.parse(v)) ? time(v) : ({ DRAFT: 'Nháp', CONFIRMED: 'Đã xác nhận', CANCELLED: 'Đã hủy' } as Record<string,string>)[v] ?? v;
 const localTime = (v: string) => Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v) + 7 * 3600000).toISOString().slice(0, 16) : '';

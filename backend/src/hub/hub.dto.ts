@@ -24,9 +24,10 @@ export class HubVersionDto { @IsInt() @Min(1) version!: number; }
 export class HubCancelDto extends HubVersionDto {
   @IsString() @Matches(/\S/) @MaxLength(2000) reason!: string;
 }
-export class VehicleCheckInDto {
+export class HubTimestampDto {
   @IsISO8601({ strict: true }) @Matches(/(Z|[+-]\d{2}:\d{2})$/) expectedUpdatedAt!: string;
 }
+export class VehicleCheckInDto extends HubTimestampDto {}
 export class HubVehicleDoorDto extends VehicleCheckInDto {
   @IsInt() @Min(1) @Max(2147483647) rearDoorWidthMm!: number;
   @IsInt() @Min(1) @Max(2147483647) rearDoorHeightMm!: number;
@@ -51,6 +52,15 @@ export class HubPageDto {
   @Type(() => Number) @IsInt() @Min(1) @Max(100000) page = 1;
   @Type(() => Number) @IsInt() @Min(1) @Max(100) pageSize = 25;
 }
+export class WarehouseVehiclesQueryDto extends HubPageDto {
+  @IsOptional() @IsIn(['roster', 'parked', 'parking-overview']) view?: 'roster' | 'parked' | 'parking-overview';
+}
+export class WarehouseVehicleLookupDto {
+  @IsString() @MaxLength(50) @Matches(/^(?=.*[a-z0-9])[a-z0-9 .-]+$/i) plateNumber!: string;
+}
+export class WarehouseStopsQueryDto extends HubPageDto {
+  @IsOptional() @IsIn(['today']) view?: 'today';
+}
 export class HubOrderQueryDto extends HubPageDto {
   @IsOptional() @IsString() @MaxLength(150) search?: string;
   @IsOptional() @IsEnum(OrderStatus) status?: OrderStatus;
@@ -74,16 +84,21 @@ export class UpdateServiceRouteDto extends VehicleCheckInDto {
   @IsOptional() @IsISO8601({ strict: true }) @Matches(/(Z|[+-]\d{2}:\d{2})$/) effectiveTo?: string | null;
   @IsString() @Matches(/\S/) @MaxLength(2000) reason!: string;
 }
-export class CreateWarehouseDto {
-  @IsUUID() branchId!: string;
-  @IsString() @Matches(/^[A-Z0-9_-]{2,40}$/) code!: string;
-  @IsString() @IsNotEmpty() @MaxLength(200) name!: string;
-  @IsString() @IsNotEmpty() @MaxLength(1000) address!: string;
-  @IsString() @IsNotEmpty() @MaxLength(20) provinceCode!: string;
+class WarehouseDetailsDto {
+  @IsString() @Matches(/\S/) @MaxLength(200) name!: string;
+  @IsString() @Matches(/\S/) @MaxLength(1000) address!: string;
   @IsNumber() @Min(-90) @Max(90) latitude!: number;
   @IsNumber() @Min(-180) @Max(180) longitude!: number;
   @IsString() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) workStartTime!: string;
   @IsString() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) workEndTime!: string;
+}
+export class CreateWarehouseDto extends WarehouseDetailsDto {
+  @IsUUID() branchId!: string;
+  @IsString() @Matches(/^[A-Z0-9_-]{2,40}$/) code!: string;
+  @IsString() @IsNotEmpty() @MaxLength(20) provinceCode!: string;
+}
+export class UpdateWarehouseDto extends WarehouseDetailsDto {
+  @IsISO8601({ strict: true }) @Matches(/(Z|[+-]\d{2}:\d{2})$/) expectedUpdatedAt!: string;
 }
 export class CreateServiceRouteDto {
   @IsUUID() sourceLocationId!: string;

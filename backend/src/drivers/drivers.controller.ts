@@ -1,5 +1,5 @@
 ﻿import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Query, Req, ParseEnumPipe } from '@nestjs/common';
-import { DriverStatus } from '@prisma/client';
+import { DriverStatus, TransportMode } from '@prisma/client';
 import { DriversService } from './drivers.service';
 import { UpdateDriverDto } from './dto/update-driver.dto';
 import { AuthRequest, RequirePermission } from '../auth/access';
@@ -14,7 +14,10 @@ export class DriversController {
   }
   @RequirePermission('drivers.read')
   @Get('available')
-  available(@Req() req: AuthRequest, @Query('branchId') branchId?: string) { return this.service.getAvailable(req.user, branchId); }
+  available(@Req() req: AuthRequest, @Query('branchId') branchId?: string,
+    @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode) {
+    return this.service.getAvailable(req.user, branchId, transportMode === 'HUB_TO_HUB');
+  }
   @RequirePermission('drivers.read')
   @Get(':id')
   findOne(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.findOne(id, req.user); }

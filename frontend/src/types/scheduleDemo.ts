@@ -201,13 +201,21 @@ export function parseScheduleDemoProgress(value: unknown): ScheduleDemoProgress 
   };
 }
 
-export function parseScheduleDemoReplanJob(value: unknown) {
+export type ScheduleDemoReplanJob = { id: string; progress?: ScheduleDemoProgress } & (
+  | { status: 'RUNNING' | 'CANCEL_REQUESTED' | 'CANCELLED' }
+  | { status: 'SUCCEEDED'; result: ScheduleDemoResult }
+);
+
+export function parseScheduleDemoReplanJob(value: unknown): ScheduleDemoReplanJob {
   if (!isRecord(value) || !nonempty(value.id)) throw new Error('Lượt tối ưu lại không hợp lệ.');
   const progress = parseScheduleDemoProgress(value.progress);
-  if (value.status === 'RUNNING') return { id: value.id, status: 'RUNNING' as const, progress };
-  if (value.status === 'SUCCEEDED') return { id: value.id, status: 'SUCCEEDED' as const, result: parseScheduleDemo(value.result), progress };
+  if (value.status === 'RUNNING' || value.status === 'CANCEL_REQUESTED' || value.status === 'CANCELLED') {
+    return { id: value.id, status: value.status, progress };
+  }
+  if (value.status === 'SUCCEEDED') return { id: value.id, status: 'SUCCEEDED', result: parseScheduleDemo(value.result), progress };
   throw new Error('Trạng thái tối ưu lại không hợp lệ.');
 }
+
 
 export function parseScheduleDemoInput(value: unknown): ScheduleDemoInput {
   if (!isRecord(value) || !nonempty(value.dataset_name) || !seconds(value.order_count) ||

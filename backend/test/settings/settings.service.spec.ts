@@ -744,12 +744,15 @@ describe('SettingsService & TMS DB Policy Integration', () => {
     expect(demoPayload.policy_overrides.cargo_holding_cost_vnd_per_ton_hour).toBeUndefined();
   });
 
-  it('BranchesService.update syncs late penalty edits into system_settings within transaction', async () => {
+  it.each([
+    { scenario: 'the request supplies a new amount', penaltyEdit: { lateDeliveryPenaltyValue: 180_000 }, expectedAmount: 180_000 },
+    { scenario: 'the request omits the amount', penaltyEdit: {}, expectedAmount: 150_000 },
+  ])('BranchesService.update syncs the branch late penalty in the same transaction when $scenario', async ({ penaltyEdit, expectedAmount }) => {
     const syncBranchCostOverrideFromBranchUpdate = jest.fn().mockResolvedValue(undefined);
-    const updatedBranch = {
+    const currentBranch = {
       id: 'branch-1',
       updatedAt: new Date('2026-11-01T00:00:00.000Z'),
-      deliveryGraceDays: 5,
+      deliveryGraceDays: 3,
       lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY,
       lateDeliveryPenaltyValue: 150_000,
       fuelPricePerLiter: 23_500,
@@ -762,13 +765,13 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       $queryRaw: jest.fn().mockResolvedValue([]),
       auditLog: { create: jest.fn() },
       branch: {
-        findUniqueOrThrow: jest.fn().mockResolvedValue(updatedBranch),
-        update: jest.fn().mockResolvedValue(updatedBranch),
+        findUniqueOrThrow: jest.fn().mockResolvedValue(currentBranch),
+        update: jest.fn(async ({ data }: { data: Partial<typeof currentBranch> }) => ({ ...currentBranch, ...data })),
       },
     };
     const prisma = {
       branch: {
-        findUnique: jest.fn().mockResolvedValue(updatedBranch),
+        findUnique: jest.fn().mockResolvedValue(currentBranch),
       },
       $transaction: jest.fn((fn: (client: typeof tx) => unknown) => fn(tx)),
     };
@@ -779,22 +782,33 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       { syncBranchCostOverrideFromBranchUpdate } as unknown as SettingsService,
     );
 
-    await branchesService.update(
+    const updatedBranch = await branchesService.update(
       'branch-1',
-      { expectedUpdatedAt: updatedBranch.updatedAt.toISOString(), deliveryGraceDays: 5, lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY },
+      {
+        expectedUpdatedAt: currentBranch.updatedAt.toISOString(),
+        deliveryGraceDays: 5,
+        lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY,
+        ...penaltyEdit,
+      },
       admin,
     );
 
     expect(tx.branch.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'branch-1' },
-        data: expect.objectContaining({
+        data: {
+          updatedAt: expect.any(Date),
           deliveryGraceDays: 5,
           lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY,
-          lateDeliveryPenaltyValue: 150_000,
-        }),
+          ...penaltyEdit,
+        },
       }),
     );
+    expect(updatedBranch).toMatchObject({
+      deliveryGraceDays: 5,
+      lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY,
+      lateDeliveryPenaltyValue: expectedAmount,
+    });
     expect(syncBranchCostOverrideFromBranchUpdate).toHaveBeenCalledWith(
       tx,
       'branch-1',

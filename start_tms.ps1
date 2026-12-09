@@ -22,8 +22,6 @@ try {
         exit 0
     }
 
-    $taskPublicToken = Get-Content -LiteralPath $taskEnv | Where-Object { $_ -match '^VITE_MAPBOX_TOKEN\s*=' } | Select-Object -First 1
-    if ($taskPublicToken -match '=\s*["'']?sk\.') { throw 'VITE_MAPBOX_TOKEN must be a public pk. token. Never expose an sk. token in the frontend.' }
     & docker @taskComposeArgs config --quiet
     if ($LASTEXITCODE -ne 0) { throw 'Invalid compose.yaml or backend/.env configuration.' }
 

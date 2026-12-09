@@ -1,24 +1,39 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { Principal, assertPermission, isWarehouseGrant } from '../auth/access';
+import { Principal, assertCompanyPermission, assertPermission, isWarehouseGrant } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { OutboxService } from '../common/services/outbox.service';
 import { packageTotals } from '../orders/package-measurements';
 import { HubCommandService, hubJson } from './hub-command.service';
 import { hubExecutionTripFilter, requireWarehouse, warehouseFilter } from './hub-access';
-import { CreateServiceRouteDto, CreateWarehouseDto, CreateWarehouseReceiptDto, HubCancelDto, HubPageDto, HubRouteQueryDto, HubVehicleDoorDto, ReceiptPackageDto, UpdateServiceRouteDto, UpdateWarehouseReceiptDto, VehicleCheckInDto } from './hub.dto';
+import { CreateServiceRouteDto, CreateWarehouseDto, CreateWarehouseReceiptDto, HubCancelDto, HubPageDto, HubRouteQueryDto, HubTimestampDto, HubVehicleDoorDto, ReceiptPackageDto, UpdateServiceRouteDto, UpdateWarehouseDto, UpdateWarehouseReceiptDto, VehicleCheckInDto, WarehouseVehiclesQueryDto, WarehouseStopsQueryDto } from './hub.dto';
 import { assertHubPackingState, hubStopPlan } from './hub-packing';
 import { recordHubIncidentEvidence } from './hub-incidents.service';
-import { hubVehicleGeometry } from './hub-planning';
+import { confirmedVehiclePresence, hubVehicleGeometry, vehicleWithoutReleasedHubTrip, warehouseArrivalData } from './hub-planning';
 import { assertProvinceBranch } from './hub-geography';
 import { activeHubTask, cancellationInstructions, executableHubStop } from './hub-order-cancellation';
+import { getNextDayPlanningEpoch, getPlanningEpoch } from '../trips/service-day';
+import { lockResourceProfile, nextProfileTimestamp } from '../vehicles/resource-profile';
 
-const receiptInclude = { items: { orderBy: { id: 'asc' as const } }, location: { select: { id: true, name: true } } } satisfies Prisma.WarehouseReceiptInclude;
-const receiptListInclude = { ...receiptInclude, tripStop: { select: {
+const receiptInclude = {
+  items: { orderBy: { id: 'asc' }, include: { package: { select: {
+    id: true, packageCode: true, declaredLengthMm: true, declaredWidthMm: true,
+    declaredHeightMm: true, declaredWeightG: true,
+  } } } },
+  location: { select: { id: true, name: true } },
+} satisfies Prisma.WarehouseReceiptInclude;
+const receiptWithRecoveryInclude = { ...receiptInclude, tripStop: { select: {
   trip: { select: { approvedPlanVersion: true } },
   hubIncidents: { where: { returnApprovedPlanVersion: { not: null } }, select: { packageId: true, returnApprovedPlanVersion: true } },
 } } } satisfies Prisma.WarehouseReceiptInclude;
+
+function receiptWithRecovery({ tripStop, ...receipt }: Prisma.WarehouseReceiptGetPayload<{ include: typeof receiptWithRecoveryInclude }>) {
+  return { ...receipt, recoveryPackageIds: receipt.status === 'DRAFT' && tripStop
+    ? tripStop.hubIncidents.filter(i => i.returnApprovedPlanVersion === tripStop.trip.approvedPlanVersion).map(i => i.packageId) : [] };
+}
+
+const releasedTrip = { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } satisfies Prisma.TripWhereInput;
 
 export function validateReceiptItem(item: ReceiptPackageDto, source: boolean) {
   const dimensions = [item.measuredLengthMm, item.measuredWidthMm, item.measuredHeightMm];
@@ -62,6 +77,54 @@ export class WarehousesService {
       return hubJson(location);
     });
   }
+  private async lockWarehouseForEdit(tx: Prisma.TransactionClient, current: Principal, id: string, version: string) {
+    await tx.$queryRaw`SELECT id FROM locations WHERE id=${id} FOR UPDATE`;
+    const warehouse = await tx.location.findFirst({ where: { ...warehouseFilter(current, 'warehouses.manage'), id, type: 'CENTRAL_WAREHOUSE' } });
+    if (!warehouse) throw new NotFoundException('Không tìm thấy kho trong phạm vi được cấp.');
+    if (warehouse.updatedAt.getTime() !== new Date(version).getTime()) {
+      throw new ConflictException({ code: 'WAREHOUSE_VERSION_CONFLICT', message: 'Kho đã thay đổi. Hãy tải lại danh sách kho.' });
+    }
+    return warehouse;
+  }
+
+  async update(user: Principal, id: string, { expectedUpdatedAt, ...dto }: UpdateWarehouseDto, key?: string) {
+    return this.commands.run(user, 'WAREHOUSE_UPDATE', key, { id, expectedUpdatedAt, ...dto },
+      async (_tx, current) => { assertCompanyPermission(current, 'warehouses.manage'); }, async (tx, commandId, current) => {
+        const warehouse = await this.lockWarehouseForEdit(tx, current, id, expectedUpdatedAt);
+        if (dto.workStartTime === dto.workEndTime) throw new BadRequestException('Giờ mở và đóng kho phải khác nhau.');
+        const profile = { ...dto, name: dto.name.trim(), address: dto.address.trim() };
+        const fields = (Object.keys(profile) as Array<keyof typeof profile>).filter(field => profile[field] !== warehouse[field]);
+        if (!fields.length) return hubJson(warehouse);
+        const updated = await tx.location.update({ where: { id }, data: { ...profile, updatedAt: nextProfileTimestamp(warehouse.updatedAt) } });
+        await tx.auditLog.create({ data: { entityType: 'Location', entityId: id, action: 'WAREHOUSE_UPDATED',
+          actorUserId: current.id, performedBy: current.id, changeSummary: { commandId, auditBranchIds: warehouse.managingBranchId ? [warehouse.managingBranchId] : [], fields } } });
+        return hubJson(updated);
+      });
+  }
+
+  async deactivate(user: Principal, id: string, { expectedUpdatedAt }: HubTimestampDto, key?: string) {
+    return this.commands.run(user, 'WAREHOUSE_DEACTIVATE', key, { id, expectedUpdatedAt },
+      async (_tx, current) => { assertCompanyPermission(current, 'warehouses.manage'); }, async (tx, commandId, current) => {
+        const warehouse = await this.lockWarehouseForEdit(tx, current, id, expectedUpdatedAt);
+        if (!warehouse.active) return hubJson(warehouse);
+        const [order, tripStop, cargo, draftReceipt] = await Promise.all([
+          tx.order.findFirst({ where: { transportMode: 'HUB_TO_HUB', status: { notIn: ['COMPLETED', 'CANCELLED'] },
+            OR: [{ hubRelayLocationId: id }, { stops: { some: { locationId: id } } }] }, select: { id: true } }),
+          tx.tripStop.findFirst({ where: { ...executableHubStop, locationId: id,
+            trip: { status: { notIn: ['COMPLETED', 'CANCELLED'] } } }, select: { id: true } }),
+          tx.package.findFirst({ where: { currentLocationId: id, status: { notIn: ['DELIVERED', 'CANCELLED'] } }, select: { id: true } }),
+          tx.warehouseReceipt.findFirst({ where: { locationId: id, status: 'DRAFT' }, select: { id: true } }),
+        ]);
+        if (order || tripStop || cargo || draftReceipt) {
+          throw new ConflictException({ code: 'WAREHOUSE_IN_USE', message: 'Kho còn đơn, chuyến, kiện hàng hoặc phiếu nháp cần xử lý.' });
+        }
+        const updated = await tx.location.update({ where: { id }, data: { active: false, updatedAt: nextProfileTimestamp(warehouse.updatedAt) } });
+        await tx.auditLog.create({ data: { entityType: 'Location', entityId: id, action: 'WAREHOUSE_DEACTIVATED',
+          actorUserId: current.id, performedBy: current.id, changeSummary: { commandId, auditBranchIds: warehouse.managingBranchId ? [warehouse.managingBranchId] : [], active: false } } });
+        return hubJson(updated);
+      });
+  }
+
   async createRoute(user: Principal, dto: CreateServiceRouteDto, key?: string) {
     return this.commands.run(user, 'WAREHOUSE_ROUTE_CREATE', key, dto, async (_tx, current) => { assertPermission(current, 'warehouses.manage'); }, async (tx, commandId, current) => {
       if (dto.sourceLocationId === dto.destinationLocationId || (dto.effectiveTo && new Date(dto.effectiveTo) <= new Date(dto.effectiveFrom))) throw new BadRequestException('Cặp kho hoặc thời gian hiệu lực không hợp lệ.');
@@ -130,47 +193,157 @@ export class WarehousesService {
           select: { id: true, packageCode: true, declaredLengthMm: true, declaredWidthMm: true, declaredHeightMm: true, declaredWeightG: true } } } })]);
     return { total, items: hubJson(items), page: page.page, pageSize: page.pageSize };
   }
-  async vehicles(user: Principal, locationId: string, page: HubPageDto) {
-    await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
-    const where: Prisma.VehicleWhereInput = { homeDepotLocationId: locationId, status: 'AVAILABLE' };
+  async vehicles(user: Principal, locationId: string, page: WarehouseVehiclesQueryDto) {
+    const location = await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
+    const parkedHere = { warehousePresenceLocationId: locationId, currentLatitude: location.latitude, currentLongitude: location.longitude };
+    const overview = page.view === 'parking-overview';
+    if (page.view === 'parked' || overview) {
+      const parked = { ...parkedHere, warehousePresentSince: { not: null } } satisfies Prisma.VehicleWhereInput;
+      const left = overview ? await this.prisma.$queryRaw<Array<{ id: string }>>`
+        SELECT v.id FROM vehicles v
+        WHERE v."homeDepotLocationId" = ${locationId} AND v."warehousePresenceLocationId" IS NULL
+          AND EXISTS (
+            SELECT 1 FROM audit_logs a
+            WHERE a."entityType" = 'Vehicle' AND a."entityId" = v.id AND a.action = 'WAREHOUSE_CHECK_OUT'
+              AND (v."lastLocationAt" IS NULL OR
+                COALESCE((a."changeSummary"->>'departedAt')::timestamptz, a.timestamp) >= v."lastLocationAt")
+          )
+      ` : [];
+      const where: Prisma.VehicleWhereInput = { status: { not: 'ON_TRIP' }, ...vehicleWithoutReleasedHubTrip,
+        ...(overview ? { OR: [parked, {
+          homeDepotLocationId: locationId, homeBranchId: location.managingBranchId ?? undefined,
+          warehousePresenceLocationId: null, id: { notIn: left.map(vehicle => vehicle.id) }, status: { not: 'DECOMMISSIONED' },
+        }] } : parked),
+      };
+      const orderBy: Prisma.VehicleOrderByWithRelationInput[] = overview
+        ? [{ warehousePresentSince: { sort: 'desc', nulls: 'last' } }, { plateNumber: 'asc' }, { id: 'asc' }]
+        : [{ plateNumber: 'asc' }, { id: 'asc' }];
+      const [total, vehicles] = await this.prisma.$transaction([this.prisma.vehicle.count({ where }), this.prisma.vehicle.findMany({ where,
+        select: { id: true, plateNumber: true, updatedAt: true, status: true, warehousePresentSince: true,
+          currentLatitude: overview, currentLongitude: overview, lastLocationAt: overview },
+        orderBy, skip: (page.page - 1) * page.pageSize, take: page.pageSize,
+      })]);
+      const confirmed = vehicles.filter(vehicle => vehicle.warehousePresentSince !== null);
+      const arrivals = confirmed.length ? await this.prisma.tripStop.findMany({
+        where: { locationId, trip: { vehicleId: { in: confirmed.map(vehicle => vehicle.id) } },
+          actualArrivalTime: { in: confirmed.flatMap(vehicle => vehicle.warehousePresentSince ?? []) } },
+        select: { actualArrivalTime: true, trip: { select: { vehicleId: true } } },
+      }) : [];
+      const tripArrivals = new Set(arrivals.map(stop => `${stop.trip.vehicleId}:${stop.actualArrivalTime?.getTime()}`));
+      return { total, page: page.page, pageSize: page.pageSize, items: vehicles.map(vehicle => {
+        const { id, plateNumber, updatedAt, status, warehousePresentSince } = vehicle;
+        if (warehousePresentSince) {
+          const source = tripArrivals.has(`${id}:${warehousePresentSince.getTime()}`) ? 'TRIP' : 'WAREHOUSE';
+          return { id, plateNumber, updatedAt, status, warehousePresentSince, source };
+        }
+        const matchesStoredPosition = vehicle.currentLatitude === location.latitude && vehicle.currentLongitude === location.longitude;
+        return { id, plateNumber, updatedAt, status, warehousePresentSince,
+          source: matchesStoredPosition ? 'LAST_POSITION' : 'REGISTERED_DEPOT',
+          lastLocationAt: matchesStoredPosition ? vehicle.lastLocationAt : null };
+      }) };
+    }
+    const roster = page.view === 'roster';
+    const where: Prisma.VehicleWhereInput = roster ? { OR: [
+      { homeDepotLocationId: locationId },
+      { ...parkedHere, status: 'AVAILABLE', ...vehicleWithoutReleasedHubTrip },
+    ] } : { status: 'AVAILABLE', ...vehicleWithoutReleasedHubTrip, OR: [
+      { homeDepotLocationId: locationId, warehousePresenceLocationId: null },
+      parkedHere,
+      { homeDepotLocationId: locationId, warehousePresenceLocationId: locationId },
+    ] };
     const [total, items] = await this.prisma.$transaction([this.prisma.vehicle.count({ where }), this.prisma.vehicle.findMany({ where,
       orderBy: [{ plateNumber: 'asc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize,
-      select: { id: true, plateNumber: true, updatedAt: true, status: true } })]);
-    return { total, items, page: page.page, pageSize: page.pageSize };
+      select: { id: true, plateNumber: true, updatedAt: true, status: true,
+        warehousePresenceLocationId: true, warehousePresentSince: true, currentLatitude: true, currentLongitude: true,
+        homeDepotLocationId: roster, homeBranchId: roster,
+        trips: roster ? { where: releasedTrip, take: 1, select: { id: true } } : false,
+      } })]);
+    return { total, items: items.map(vehicle => {
+      const warehousePresentSince = confirmedVehiclePresence(vehicle, { ...location, locationId });
+      const confirmedElsewhere = !!vehicle.warehousePresenceLocationId && vehicle.warehousePresenceLocationId !== locationId;
+      const hasReleasedTrip = !!vehicle.trips?.length;
+      const homeDepot = vehicle.homeDepotLocationId === locationId;
+      const canRecordPresence = vehicle.status === 'AVAILABLE' && !hasReleasedTrip;
+      return { id: vehicle.id, plateNumber: vehicle.plateNumber, updatedAt: vehicle.updatedAt, status: vehicle.status, warehousePresentSince,
+        ...(roster ? { homeDepot, confirmedElsewhere, hasReleasedTrip,
+          canCheckIn: canRecordPresence && homeDepot && vehicle.homeBranchId === location.managingBranchId &&
+            !warehousePresentSince && !confirmedElsewhere,
+          canCheckOut: vehicle.status !== 'ON_TRIP' && !hasReleasedTrip && !!warehousePresentSince } : {}),
+      };
+    }), page: page.page, pageSize: page.pageSize };
+  }
+  private async requireParkingOperator(tx: Prisma.TransactionClient, user: Principal, locationId: string) {
+    const location = await requireWarehouse(tx, user, locationId, 'warehouses.release');
+    if (!user.grants.some(grant => isWarehouseGrant(grant) && grant.locationId === locationId && grant.branchId === location.managingBranchId &&
+      grant.permissions.includes('warehouses.release'))) {
+      throw new ForbiddenException('Chỉ nhân viên kho được cấp quyền tại đây mới có thể đối chiếu xe đang đỗ.');
+    }
+    return location;
+  }
+  async lookupVehicle(user: Principal, locationId: string, plateNumber: string) {
+    const location = await this.requireParkingOperator(this.prisma, user, locationId);
+    const [match] = await this.prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM vehicles
+      WHERE regexp_replace(upper("plateNumber"), '[[:space:].-]', '', 'g') = regexp_replace(upper(${plateNumber}), '[[:space:].-]', '', 'g')
+    `;
+    if (!match) return { state: 'NOT_FOUND' };
+    const vehicle = await this.prisma.vehicle.findUnique({ where: { id: match.id },
+      select: { id: true, plateNumber: true, updatedAt: true, status: true, homeBranchId: true, homeDepotLocationId: true,
+        warehousePresenceLocationId: true, warehousePresentSince: true, currentLatitude: true, currentLongitude: true,
+        trips: { where: releasedTrip, take: 1, select: { id: true } },
+      } });
+    if (!vehicle) return { state: 'NOT_FOUND' };
+    if (vehicle.status === 'ON_TRIP' || vehicle.trips.length) return { state: 'TRIP' };
+    if (vehicle.warehousePresenceLocationId && vehicle.warehousePresenceLocationId !== locationId) return { state: 'OTHER_WAREHOUSE' };
+    if (confirmedVehiclePresence(vehicle, { ...location, locationId })) return { state: 'PARKED' };
+    if (vehicle.homeDepotLocationId !== locationId || vehicle.homeBranchId !== location.managingBranchId) return { state: 'OUTSIDE_HOME_DEPOT' };
+    if (vehicle.status !== 'AVAILABLE') return { state: 'UNAVAILABLE' };
+    return { state: 'CHECK_IN', vehicle: { id: vehicle.id, plateNumber: vehicle.plateNumber, updatedAt: vehicle.updatedAt } };
   }
   async receipts(user: Principal, locationId: string, page: HubPageDto) {
     await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
     const where = { locationId };
     const [total, items] = await this.prisma.$transaction([this.prisma.warehouseReceipt.count({ where }), this.prisma.warehouseReceipt.findMany({ where,
-      include: receiptListInclude, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize })]);
-    return { total, items: hubJson(items.map(({ tripStop, ...receipt }) => ({ ...receipt, recoveryPackageIds: receipt.status === 'DRAFT' && tripStop
-      ? tripStop.hubIncidents.filter(i => i.returnApprovedPlanVersion === tripStop.trip.approvedPlanVersion).map(i => i.packageId) : [] }))), page: page.page, pageSize: page.pageSize };
+      include: receiptWithRecoveryInclude, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize })]);
+    return { total, items: hubJson(items.map(receiptWithRecovery)), page: page.page, pageSize: page.pageSize };
   }
-  async stops(user: Principal, locationId: string, page: HubPageDto) {
-    await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
+  async stops(user: Principal, locationId: string, page: WarehouseStopsQueryDto) {
+    const warehouse = await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
+    const today = page.view === 'today';
+    const now = new Date();
+    const day = today ? { gte: getPlanningEpoch([], warehouse.timezone, now), lt: getNextDayPlanningEpoch([], warehouse.timezone, now) } : null;
     const where: Prisma.TripStopWhereInput = {
-      ...executableHubStop, locationId, trip: { ...hubExecutionTripFilter, status: { in: ['PLANNED', 'DISPATCHED', 'IN_PROGRESS'] } },
+      ...executableHubStop, locationId, trip: { ...hubExecutionTripFilter, status: { in: day
+        ? ['PLANNED', 'DISPATCHED', 'IN_PROGRESS', 'COMPLETED'] : ['PLANNED', 'DISPATCHED', 'IN_PROGRESS'] } },
+      ...(day ? { OR: [
+        { plannedArrivalTime: day }, { actualArrivalTime: day }, { actualDepartureTime: day },
+        { plannedArrivalTime: null, stopType: 'DEPOT_START', trip: { plannedStartTime: day } },
+        { plannedArrivalTime: null, stopType: 'DEPOT_END', trip: { plannedEndTime: day } },
+      ] } : {}),
     };
     const [total, items] = await this.prisma.$transaction([this.prisma.tripStop.count({ where }), this.prisma.tripStop.findMany({ where, orderBy: [{ plannedArrivalTime: 'asc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize,
-      include: { trip: { select: { id: true, tripNumber: true, status: true, version: true, approvedPlanVersion: true, hubRelayLeg: true } },
+      include: { trip: { select: { id: true, tripNumber: true, status: true, version: true, approvedPlanVersion: true, hubRelayLeg: true,
+        plannedStartTime: today, plannedEndTime: today, vehicle: { select: { plateNumber: true, status: today } } } },
         hubIncidents: { where: { returnApprovedPlanVersion: { not: null } }, select: { packageId: true, returnApprovedPlanVersion: true } },
         tasks: { where: activeHubTask, include: { package: true, order: { select: { id: true, orderNumber: true, hubCancelUnload: true } } } } } })]);
     return { total, items: hubJson(items.map(({ tasks, hubIncidents, ...stop }) => {
+      const { plannedStartTime, plannedEndTime, ...trip } = stop.trip;
+      const plannedArrivalTime = stop.plannedArrivalTime ?? (stop.stopType === 'DEPOT_START' ? plannedStartTime : stop.stopType === 'DEPOT_END' ? plannedEndTime : null);
       const cancellations = new Map(tasks.flatMap(task => {
         const order = task.order;
         const row = order && cancellationInstructions(order.hubCancelUnload).find(entry => entry.stopId === stop.id);
         return order && row ? [[order.id, { orderId: order.id, orderNumber: order.orderNumber, packageCodes: row.packageIds.map(id =>
           tasks.find(t => t.packageId === id || t.package?.id === id)?.package?.packageCode ?? id) }] as const] : [];
       }));
-      return { ...stop, tasks: tasks.map(({ order: _order, ...task }) => task), cancellations: [...cancellations.values()],
+      return { ...stop, trip, plannedArrivalTime: plannedArrivalTime ?? null, tasks: tasks.map(({ order: _order, ...task }) => task), cancellations: [...cancellations.values()],
         recoveryPackageIds: hubIncidents.filter(i => i.returnApprovedPlanVersion === stop.trip.approvedPlanVersion).map(i => i.packageId) };
     })), page: page.page, pageSize: page.pageSize };
   }
   async receipt(user: Principal, locationId: string, id: string) {
     await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
-    const receipt = await this.prisma.warehouseReceipt.findFirst({ where: { id, locationId }, include: receiptInclude });
+    const receipt = await this.prisma.warehouseReceipt.findFirst({ where: { id, locationId }, include: receiptWithRecoveryInclude });
     if (!receipt) throw new NotFoundException('Không tìm thấy phiếu tiếp nhận trong kho.');
-    return hubJson(receipt);
+    return hubJson(receiptWithRecovery(receipt));
   }
   async createReceipt(user: Principal, locationId: string, dto: CreateWarehouseReceiptDto, key?: string) {
     if ((dto.receiptType === 'FROM_TRIP') !== !!dto.tripStopId) throw new BadRequestException('Phiếu nhận từ chuyến phải có điểm dừng; phiếu từ người gửi không gắn chuyến.');
@@ -180,6 +353,7 @@ export class WarehousesService {
       const receipt = await tx.warehouseReceipt.create({ data: { receiptNumber: 'WRC-' + randomUUID().toUpperCase(), locationId,
         receiptType: dto.receiptType, tripStopId: dto.tripStopId, handedOverByName: dto.handedOverByName, notes: dto.notes,
         items: { create: dto.items.map(item => ({ ...item, measuredWeightG: item.measuredWeightG ? BigInt(item.measuredWeightG) : undefined })) } }, include: receiptInclude });
+      await this.emit(tx, receipt.id, locationId, receipt.version);
       return hubJson(receipt);
     });
   }
@@ -325,8 +499,10 @@ export class WarehousesService {
       if (!old) throw new NotFoundException('Không tìm thấy phiếu.');
       if (old.status !== 'DRAFT' || old.version !== dto.version || old.receiptType !== dto.receiptType || old.tripStopId !== (dto.tripStopId ?? null)) throw new ConflictException('Chỉ sửa phiếu nháp đúng phiên bản và ngữ cảnh bàn giao.');
       await tx.warehouseReceiptItem.deleteMany({ where: { receiptId: id } });
-      return hubJson(await tx.warehouseReceipt.update({ where: { id }, data: { version: { increment: 1 }, notes: dto.notes ?? null, handedOverByName: dto.handedOverByName ?? null,
-        items: { create: dto.items.map(item => ({ ...item, measuredWeightG: item.measuredWeightG ? BigInt(item.measuredWeightG) : undefined })) } }, include: receiptInclude }));
+      const receipt = await tx.warehouseReceipt.update({ where: { id }, data: { version: { increment: 1 }, notes: dto.notes ?? null, handedOverByName: dto.handedOverByName ?? null,
+        items: { create: dto.items.map(item => ({ ...item, measuredWeightG: item.measuredWeightG ? BigInt(item.measuredWeightG) : undefined })) } }, include: receiptInclude });
+      await this.emit(tx, receipt.id, locationId, receipt.version);
+      return hubJson(receipt);
     });
   }
   async cancelReceipt(user: Principal, locationId: string, id: string, dto: HubCancelDto, key?: string) {
@@ -341,13 +517,45 @@ export class WarehousesService {
   async checkInVehicle(user: Principal, locationId: string, vehicleId: string, dto: VehicleCheckInDto, key?: string) {
     return this.commands.run(user, 'WAREHOUSE_VEHICLE_CHECK_IN', key, { locationId, vehicleId, ...dto }, async (tx, current) => { await requireWarehouse(tx, current, locationId, 'warehouses.release'); }, async (tx, commandId, current) => {
       const location = await requireWarehouse(tx, current, locationId, 'warehouses.release');
-      await tx.$queryRaw`SELECT id FROM vehicles WHERE id=${vehicleId} FOR UPDATE`;
+      await lockResourceProfile(tx, 'vehicle', vehicleId);
       const vehicle = await tx.vehicle.findFirst({ where: { id: vehicleId, homeDepotLocationId: locationId, homeBranchId: location.managingBranchId ?? undefined } });
       if (!vehicle) throw new NotFoundException('Xe không thuộc kho đỗ này.');
-      if (vehicle.status !== 'AVAILABLE' || vehicle.updatedAt.toISOString() !== new Date(dto.expectedUpdatedAt).toISOString()
-        || await tx.trip.count({ where: { vehicleId, status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } })) throw new ConflictException('Xe đã thay đổi hoặc đang thực hiện chuyến.');
-      const result = await tx.vehicle.update({ where: { id: vehicleId }, data: { currentLatitude: location.latitude, currentLongitude: location.longitude, lastLocationAt: new Date() } });
+      if (vehicle.warehousePresenceLocationId && vehicle.warehousePresenceLocationId !== locationId) {
+        throw new ConflictException('Xe đã được xác nhận tại kho khác. Cần ghi nhận xe đến theo chuyến thực tế.');
+      }
+      if (vehicle.status !== 'AVAILABLE' ||
+        await tx.trip.count({ where: { vehicleId, ...releasedTrip } })) throw new ConflictException('Xe không khả dụng hoặc đang thực hiện chuyến.');
+      const position = { ...location, locationId };
+      if (confirmedVehiclePresence(vehicle, position)) return hubJson(vehicle);
+      if (vehicle.updatedAt.toISOString() !== new Date(dto.expectedUpdatedAt).toISOString()) {
+        throw new ConflictException('Dữ liệu xe đã thay đổi. Tải lại danh sách xe.');
+      }
+      const observedAt = nextProfileTimestamp(vehicle.updatedAt);
+      const result = await tx.vehicle.update({ where: { id: vehicleId }, data: { ...warehouseArrivalData(position, observedAt), updatedAt: observedAt } });
       await tx.auditLog.create({ data: { entityType: 'Vehicle', entityId: vehicleId, action: 'WAREHOUSE_CHECK_IN', actorUserId: current.id, performedBy: current.id, changeSummary: { commandId, locationId } } });
+      return hubJson(result);
+    });
+  }
+  async checkOutVehicle(user: Principal, locationId: string, vehicleId: string, dto: VehicleCheckInDto, key?: string) {
+    const authorize = (tx: Prisma.TransactionClient, current: Principal) => this.requireParkingOperator(tx, current, locationId);
+    return this.commands.run(user, 'WAREHOUSE_VEHICLE_CHECK_OUT', key, { locationId, vehicleId, ...dto }, async (tx, current) => { await authorize(tx, current); }, async (tx, commandId, current) => {
+      const location = await authorize(tx, current);
+      await lockResourceProfile(tx, 'vehicle', vehicleId);
+      const vehicle = await tx.vehicle.findUnique({ where: { id: vehicleId } });
+      if (!vehicle || vehicle.warehousePresenceLocationId !== locationId) throw new NotFoundException('Xe không có xác nhận hiện diện tại kho này.');
+      if (vehicle.status === 'ON_TRIP' || await tx.trip.count({ where: { vehicleId, ...releasedTrip } })) {
+        throw new ConflictException('Xe đã có chuyến phát hành hoặc đang đi chuyến. Hãy xác nhận rời tại điểm dừng.');
+      }
+      const since = confirmedVehiclePresence(vehicle, { ...location, locationId });
+      if (!since || vehicle.updatedAt.getTime() !== new Date(dto.expectedUpdatedAt).getTime()) {
+        throw new ConflictException('Dữ liệu xe đã thay đổi. Tải lại danh sách xe.');
+      }
+      const departedAt = nextProfileTimestamp(vehicle.updatedAt);
+      const result = await tx.vehicle.update({ where: { id: vehicleId }, data: {
+        warehousePresenceLocationId: null, warehousePresentSince: null, updatedAt: departedAt,
+      } });
+      await tx.auditLog.create({ data: { entityType: 'Vehicle', entityId: vehicleId, action: 'WAREHOUSE_CHECK_OUT', actorUserId: current.id, performedBy: current.id,
+        changeSummary: { commandId, locationId, departedAt: departedAt.toISOString(), warehousePresentSince: since.toISOString() } } });
       return hubJson(result);
     });
   }

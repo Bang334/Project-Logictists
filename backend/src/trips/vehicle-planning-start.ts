@@ -5,10 +5,7 @@ import {
   InterprovincialLocationPayload,
 } from './interprovincial-policy';
 
-/**
- * Quyết định nghiệp vụ: khi lập lịch, xe luôn xuất phát từ kho đỗ được gán.
- * Vị trí GPS hiện tại chỉ dùng cho theo dõi, không dùng làm điểm xuất phát.
- */
+// The non-hub planner uses the assigned depot. Hub planning supplies its confirmed warehouse.
 export const VEHICLE_HOME_DEPOT_SELECT = {
   id: true,
   code: true,
@@ -53,7 +50,7 @@ export type VehicleWithHomeDepot = {
 };
 
 export type VehiclePlanningStart = {
-  source: 'HOME_DEPOT';
+  source: 'HOME_DEPOT' | 'CONFIRMED_WAREHOUSE';
   locationId: string;
   locationCode: string;
   name: string;
@@ -61,6 +58,18 @@ export type VehiclePlanningStart = {
   longitude: number;
   locationConstraints: InterprovincialLocationPayload;
 };
+
+export function warehousePlanningStart(depot: HomeDepotLocation, source: VehiclePlanningStart['source']): VehiclePlanningStart {
+  return {
+    source,
+    locationId: depot.id,
+    locationCode: depot.code,
+    name: depot.name,
+    latitude: depot.latitude,
+    longitude: depot.longitude,
+    locationConstraints: extractLocationConstraintFields(depot),
+  };
+}
 
 export function resolveVehiclePlanningStart(
   vehicle: VehicleWithHomeDepot,
@@ -81,13 +90,5 @@ export function resolveVehiclePlanningStart(
       `Kho đỗ ${depot.code} không thuộc chi nhánh gốc của xe ${vehicle.plateNumber}`,
     );
   }
-  return {
-    source: 'HOME_DEPOT',
-    locationId: depot.id,
-    locationCode: depot.code,
-    name: depot.name,
-    latitude: depot.latitude,
-    longitude: depot.longitude,
-    locationConstraints: extractLocationConstraintFields(depot),
-  };
+  return warehousePlanningStart(depot, 'HOME_DEPOT');
 }

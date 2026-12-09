@@ -1,19 +1,16 @@
 import { Principal, branchFilter, assertPermission, hasPermission } from '../auth/access';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, Optional } from '@nestjs/common';
-import { LateDeliveryPenaltyMode, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { BranchListDto, BranchStatusDto, CreateBranchDto } from './dto/admin-branch.dto';
 import { PrismaService } from '../prisma/prisma.service';
-import { MapboxService } from '../mapbox/mapbox.service';
 import { SettingsService } from '../settings/settings.service';
-import { resolveLatePenaltyModeFromVnd } from '../settings/settings.types';
 import { UpdateBranchDto } from './dto/update-branch.dto';
 
 @Injectable()
 export class BranchesService {
   constructor(
     private prisma: PrismaService,
-    private mapboxService: MapboxService,
     @Optional() private settingsService?: SettingsService,
   ) {}
 
@@ -126,18 +123,10 @@ export class BranchesService {
       throw new NotFoundException(`Không tìm thấy chi nhánh với ID ${id}`);
     }
 
-    let latitude = dto.latitude;
-    let longitude = dto.longitude;
-
-    // Nếu có cập nhật địa chỉ nhưng chưa có tọa độ GPS, tự động giải mã qua Mapbox
-    if (dto.address && (latitude === undefined || longitude === undefined)) {
-      const geoResults = await this.mapboxService.geocode(dto.address);
-      if (geoResults.length > 0) {
-        latitude = geoResults[0].latitude;
-        longitude = geoResults[0].longitude;
-      } else {
-        throw new BadRequestException(`Không thể định vị tọa độ Mapbox cho địa chỉ chi nhánh: "${dto.address}"`);
-      }
+    const { latitude, longitude } = dto;
+    const addressChanged = dto.address !== undefined && dto.address.trim() !== branch.address.trim();
+    if ((latitude === undefined) !== (longitude === undefined) || (addressChanged && latitude === undefined)) {
+      throw new BadRequestException('Cần xác nhận cả vĩ độ và kinh độ thực tế khi cập nhật địa chỉ chi nhánh.');
     }
 
     return this.prisma.$transaction(async tx => {

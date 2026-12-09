@@ -15,8 +15,7 @@ async function login(page: Page, username: string, secret = password) {
 
 test('branch create/reload/deactivate/reactivate with real backend', async ({ page }) => {
   await login(page, 'demo_auth_admin');
-  await page.getByRole('menuitem', { name: 'Đội Xe & Tài Xế' }).click();
-  await page.getByRole('tab', { name: 'Chi nhánh', exact: true }).click();
+  await page.goto('/branches');
   await page.getByRole('button', { name: 'Tạo chi nhánh', exact: true }).click();
   const code = 'PW-' + randomUUID();
   await page.getByLabel('Mã chi nhánh', { exact: true }).fill(code);
@@ -27,17 +26,23 @@ test('branch create/reload/deactivate/reactivate with real backend', async ({ pa
   await page.getByRole('button', { name: 'Lưu chi nhánh' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.reload();
-  await page.getByRole('tab', { name: 'Chi nhánh', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Tìm chi nhánh' }).fill(code);
   await page.getByRole('searchbox', { name: 'Tìm chi nhánh' }).press('Enter');
   const row = page.getByRole('row').filter({ hasText: code });
   await expect(row).toBeVisible();
   await row.getByRole('button', { name: 'Chi tiết / sửa' }).click();
-  await expect(page.getByText('Tọa độ GPS chi nhánh: 0.00000, 0.00000')).toBeVisible();
+  await expect(page.getByRole('spinbutton', { name: 'Vĩ độ thực tế' })).toHaveValue('0');
+  await expect(page.getByRole('spinbutton', { name: 'Kinh độ thực tế' })).toHaveValue('0');
   await page.getByLabel('Tên Chi Nhánh', { exact: true }).fill('[TEST] Edited ' + code);
+  await page.getByRole('combobox', { name: 'Địa chỉ chi nhánh' }).fill('[TEST] New verified address');
+  await page.getByRole('button', { name: 'Lưu Thay Đổi Chi Nhánh' }).click();
+  await expect(page.getByText('Nhập vĩ độ thực tế từ -90 đến 90.')).toBeVisible();
+  await page.getByRole('spinbutton', { name: 'Vĩ độ thực tế' }).fill('10.8924');
+  await page.getByRole('spinbutton', { name: 'Kinh độ thực tế' }).fill('106.7582');
   await page.getByRole('button', { name: 'Lưu Thay Đổi Chi Nhánh' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(row).toContainText('[TEST] Edited ' + code);
+  await expect(row).toContainText('[TEST] New verified address');
   await row.getByRole('button', { name: 'Ngừng', exact: true }).click();
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
   await expect(row.getByText('Đã ngừng', { exact: true })).toBeVisible();

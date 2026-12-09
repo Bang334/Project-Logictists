@@ -1,5 +1,6 @@
 import { App } from 'antd';
 import { AxiosError, AxiosHeaders } from 'axios';
+import dayjs from 'dayjs';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ordersApi, tripsApi } from '../api/client';
@@ -507,18 +508,24 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(screen.queryByText('Mở Bàn điều phối để Phát hành')).toBeNull();
   });
 
-  it('omits earliestDepartureAt tag when restoring a CURRENT_TIME job', async () => {
+  it('uses tomorrow for a new request and shows the saved job’s effective time separately', async () => {
     const job = makeJob({
       scheduleMode: 'CURRENT_TIME',
       earliestDepartureAt: '2026-11-21T02:22:00.000Z',
     });
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    vi.mocked(tripsApi.runAutomaticOptimization).mockResolvedValue(axiosResponse(job));
 
     render(<App><AutomaticDispatchPage /></App>);
 
-    expect(await screen.findByLabelText('Ngày, giờ bắt đầu tối ưu')).toBeInTheDocument();
-    expect(screen.queryByText(/Xuất phát sớm nhất lúc/)).not.toBeInTheDocument();
-    expect(screen.queryByText('Giờ hiện tại (hôm nay)')).not.toBeInTheDocument();
-    expect(screen.queryByText('Ngày tiếp theo (ca mai)')).not.toBeInTheDocument();
+    expect(await screen.findByText(/Mốc sớm nhất của phương án đang xem/)).toHaveTextContent('09:22');
+    const tomorrow = dayjs().tz('Asia/Ho_Chi_Minh').add(1, 'day').hour(8).minute(0).second(0).millisecond(0);
+    expect(screen.getByLabelText('Ngày, giờ khởi hành yêu cầu')).toHaveValue(tomorrow.format('DD/MM/YYYY HH:mm'));
+    const run = screen.getByRole('button', { name: 'Tối ưu theo đợt' });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(tripsApi.runAutomaticOptimization).toHaveBeenCalledWith(expect.objectContaining({
+      customStartTime: tomorrow.toISOString(), rollingDispatch: true,
+    })));
   });
 });

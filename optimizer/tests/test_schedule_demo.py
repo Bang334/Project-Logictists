@@ -269,6 +269,54 @@ def test_replan_job_can_be_polled_and_retried_without_duplicate_work(tmp_path, m
     assert client.post(path, json=command).json() == view
 
 
+def test_replan_cancel_stays_pending_until_worker_exits_and_can_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv('TMS_SCHEDULE_DEMO_SESSION_DIR', str(tmp_path))
+    client = TestClient(app)
+    first = apply_first_day(client, monkeypatch)
+    released = Event()
+    original_replan = schedule_demo.replan_driver_schedule_demo
+
+    def gated_replan(request):
+        assert released.wait(timeout=5)
+        return original_replan(request)
+
+    monkeypatch.setattr(schedule_demo, 'replan_driver_schedule_demo', gated_replan)
+    path = f'{ENDPOINT}/replan/jobs'
+    command = dict(day=2, owner_id='demo-test', previous_snapshot_id=first['snapshot_id'],
+                   added_order_ids=[], solver_settings=dict(max_time_seconds=51))
+    baseline_snapshots = set(tmp_path.glob('*.json.gz'))
+
+    def wait_for_status(job_path, status):
+        end = monotonic() + 5
+        while monotonic() < end:
+            view = client.get(job_path, params={'owner_id': 'demo-test'}).json()
+            if view['status'] == status:
+                return view
+            sleep(0.02)
+        pytest.fail(f'Expected {status}, received {view}')
+
+    pending = client.post(path, json=command).json()
+    job_path = f'{path}/{pending["id"]}'
+    try:
+        assert pending['status'] == 'RUNNING'
+        assert client.post(job_path + '/cancel', json={'owner_id': 'other'}).status_code == 404
+        for _ in range(2):
+            assert client.post(job_path + '/cancel', json={'owner_id': 'demo-test'}).json()['status'] == 'CANCEL_REQUESTED'
+        assert client.post(path, json=command).json()['id'] == pending['id']
+    finally:
+        released.set()
+    assert wait_for_status(job_path, 'CANCELLED')['result'] is None
+    assert set(tmp_path.glob('*.json.gz')) == baseline_snapshots
+
+    replacement = client.post(path, json=command).json()
+    assert replacement['id'] != pending['id']
+    replacement_path = f'{path}/{replacement["id"]}'
+    finished = wait_for_status(replacement_path, 'SUCCEEDED')
+    assert finished['result']['day'] == 2
+    assert client.post(replacement_path + '/cancel', json={'owner_id': 'demo-test'}).json()['status'] == 'SUCCEEDED'
+    assert client.get(job_path, params={'owner_id': 'demo-test'}).json()['status'] == 'CANCELLED'
+
+
 def test_frozen_onboard_3d_stops_pickup_search_at_deadline(monkeypatch):
     from app import inprogress_evaluator
     from app.models import CargoItem, VehicleFloor

@@ -1,6 +1,16 @@
 import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { MapboxService } from '../mapbox/mapbox.service';
+import { driverWithHubAccount } from '../auth/access';
+
+export async function requireHubDriverAccount(db: Prisma.TransactionClient, driverId: string, branchId: string) {
+  if (!await db.driver.count({ where: { id: driverId, ...driverWithHubAccount(branchId) } })) {
+    throw new ConflictException({
+      code: 'HUB_DRIVER_ACCOUNT_REQUIRED',
+      message: 'Tài xế chính cần tài khoản đang hoạt động và có quyền nhận chuyến tại chi nhánh này.',
+    });
+  }
+}
 
 export async function driverArrivalEvidence(
   db: Prisma.TransactionClient,
@@ -28,7 +38,7 @@ export async function driverArrivalEvidence(
   return { shiftId: shift.id, shiftVersion: shift.version, readyAt: shift.readyAt.toISOString(),
     readyLatitude: shift.readyLatitude, readyLongitude: shift.readyLongitude,
     depotLatitude: depot.latitude, depotLongitude: depot.longitude,
-    travelSeconds, provider: 'MAPBOX', checkedAt: new Date().toISOString() };
+    travelSeconds, provider: mapbox.routingSource?.provider ?? 'MAPBOX', checkedAt: new Date().toISOString() };
 }
 
 export async function assertDriverArrivalCurrent(db: Prisma.TransactionClient,
@@ -48,7 +58,7 @@ export function parseDriverArrivalEvidence(value: unknown): Awaited<ReturnType<t
     || typeof row.readyLatitude !== 'number' || !Number.isFinite(row.readyLatitude) || typeof row.readyLongitude !== 'number' || !Number.isFinite(row.readyLongitude)
     || typeof row.depotLatitude !== 'number' || !Number.isFinite(row.depotLatitude) || typeof row.depotLongitude !== 'number' || !Number.isFinite(row.depotLongitude)
     || typeof row.travelSeconds !== 'number' || !Number.isInteger(row.travelSeconds) || row.travelSeconds < 0
-    || row.provider !== 'MAPBOX' || typeof row.checkedAt !== 'string' || !Number.isFinite(Date.parse(row.checkedAt))) throw new ConflictException('Bằng chứng vị trí sẵn sàng của tài xế không hợp lệ.');
+    || (row.provider !== 'MAPBOX' && row.provider !== 'VALHALLA') || typeof row.checkedAt !== 'string' || !Number.isFinite(Date.parse(row.checkedAt))) throw new ConflictException('Bằng chứng vị trí sẵn sàng của tài xế không hợp lệ.');
   return { shiftId: row.shiftId, shiftVersion: row.shiftVersion, readyAt: row.readyAt, readyLatitude: row.readyLatitude, readyLongitude: row.readyLongitude,
     depotLatitude: row.depotLatitude, depotLongitude: row.depotLongitude, travelSeconds: row.travelSeconds, provider: row.provider, checkedAt: row.checkedAt };
 }

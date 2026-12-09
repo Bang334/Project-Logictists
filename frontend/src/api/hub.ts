@@ -1,10 +1,11 @@
 import { apiClient } from './client';
-import { HubOrderInput, ReceiptInput, parseDoorType, parseHubOrder, parseHubPage, parseHubReadyOrder, parseInbound, parseReceipt, parseServiceRoute, parseWarehouse, parseWarehousePackage, parseWarehouseStop, parseWarehouseVehicle, parseHubRegion, parseHubNetworkBranch } from '../types/hub';
-import { parseHubRelayTracking } from '../types/hub';
+import { HubOrderInput, ReceiptInput, parseDoorType, parseHubOrder, parseHubPage, parseHubReadyOrder, parseInbound, parseReceipt, parseServiceRoute, parseWarehouse, parseWarehousePackage, parseWarehouseStop, parseHubRegion, parseHubNetworkBranch } from '../types/hub';
+import { parseHubRelayTracking, parseParkedWarehouseVehicle, parseWarehouseVehicleLookup } from '../types/hub';
 
 const command = (key: string) => ({ headers: { 'Idempotency-Key': key }, timeout: 25000 });
 export interface HubOrderFilters { search?: string; status?: string; reviewStatus?: string; packageStatus?: string; sourceLocationId?: string; destinationLocationId?: string; customerId?: string; sourceBranchId?: string; createdFrom?: string; createdTo?: string }
 export interface HubRouteFilters { status?: 'current' | 'all' | 'inactive' | 'scheduled' | 'expired'; sourceLocationId?: string; destinationLocationId?: string }
+export interface WarehouseProfile { name: string; address: string; latitude: number; longitude: number; workStartTime: string; workEndTime: string }
 export const hubApi = {
   regions: async () => { const data: unknown = (await apiClient.get<unknown>('/hub/network/regions')).data; if (!Array.isArray(data)) throw new Error('Danh sách miền không hợp lệ'); return data.map(parseHubRegion); },
   networkBranches: async (page = 1) => parseHubPage((await apiClient.get<unknown>('/hub/network/branches', { params: { page, pageSize: 25 } })).data, parseHubNetworkBranch),
@@ -19,15 +20,23 @@ export const hubApi = {
   orderAction: async (id: string, action: 'submit' | 'review' | 'confirm-service' | 'cancel', body: { version: number; decision?: string; note?: string; acceptedProtectionFeeVnd?: number; reason?: string }, key: string) => parseHubOrder((await apiClient.post<unknown>(`/hub/orders/${id}/${action}`, body, command(key))).data),
   warehouses: async (page = 1, pageSize = 25) => parseHubPage((await apiClient.get<unknown>('/warehouses', { params: { page, pageSize } })).data, parseWarehouse),
   network: async (page = 1, pageSize = 25) => parseHubPage((await apiClient.get<unknown>('/warehouses/network', { params: { page, pageSize } })).data, parseWarehouse),
-  createWarehouse: async (body: { branchId: string; code: string; name: string; address: string; provinceCode: string; latitude: number; longitude: number; workStartTime: string; workEndTime: string }, key: string) => parseWarehouse((await apiClient.post<unknown>('/warehouses', body, command(key))).data),
+  createWarehouse: async (body: WarehouseProfile & { branchId: string; code: string; provinceCode: string }, key: string) => parseWarehouse((await apiClient.post<unknown>('/warehouses', body, command(key))).data),
+  updateWarehouse: async (id: string, body: WarehouseProfile & { expectedUpdatedAt: string }, key: string) =>
+    parseWarehouse((await apiClient.patch<unknown>(`/warehouses/${id}`, body, command(key))).data),
+  deactivateWarehouse: async (id: string, expectedUpdatedAt: string, key: string) =>
+    parseWarehouse((await apiClient.patch<unknown>(`/warehouses/${id}/deactivate`, { expectedUpdatedAt }, command(key))).data),
   routes: async (page = 1, filters: HubRouteFilters = {}) => parseHubPage((await apiClient.get<unknown>('/warehouses/service-routes', { params: { ...filters, page, pageSize: 25 } })).data, parseServiceRoute),
   updateRoute: async (id: string, body: { expectedUpdatedAt: string; active?: boolean; effectiveFrom?: string; effectiveTo?: string | null; reason: string }, key: string) => parseServiceRoute((await apiClient.patch<unknown>(`/warehouses/service-routes/${id}`, body, command(key))).data),
   createRoute: async (body: { sourceLocationId: string; destinationLocationId: string; effectiveFrom: string; effectiveTo?: string }, key: string) => parseServiceRoute((await apiClient.post<unknown>('/warehouses/service-routes', body, command(key))).data),
   inventory: async (id: string, page = 1) => parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/packages`, { params: { page, pageSize: 25 } })).data, parseWarehousePackage),
   inbound: async (id: string, page = 1) => parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/inbound-orders`, { params: { page, pageSize: 25 } })).data, parseInbound),
-  warehouseVehicles: async (id: string, page = 1) => parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/vehicles`, { params: { page, pageSize: 25 } })).data, parseWarehouseVehicle),
   doorTypes: async () => { const v: unknown = (await apiClient.get<unknown>('/vehicles/types')).data; if (!Array.isArray(v)) throw new Error('Danh sách loại xe không hợp lệ'); return v.map(parseDoorType); },
   stops: async (id: string, page = 1) => parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/stops`, { params: { page, pageSize: 25 } })).data, parseWarehouseStop),
+  parkedVehicles: async (id: string, page = 1) => parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/vehicles`, { params: { page, pageSize: 25, view: 'parking-overview' } })).data, parseParkedWarehouseVehicle),
+  lookupWarehouseVehicle: async (id: string, plateNumber: string) => parseWarehouseVehicleLookup((await apiClient.get<unknown>(`/warehouses/${id}/vehicles/lookup`, { params: { plateNumber } })).data),
+  recordParking: async (id: string, vehicleId: string, action: 'check-in' | 'check-out', expectedUpdatedAt: string, key: string) => {
+    await apiClient.post<unknown>(`/warehouses/${id}/vehicles/${vehicleId}/${action}`, { expectedUpdatedAt }, command(key));
+  },
   receipts: async (id: string, page = 1) => parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/receipts`, { params: { page, pageSize: 25 } })).data, parseReceipt),
   receipt: async (locationId: string, id: string) => parseReceipt((await apiClient.get<unknown>(`/warehouses/${locationId}/receipts/${id}`)).data),
   createReceipt: async (id: string, body: ReceiptInput, key: string) => parseReceipt((await apiClient.post<unknown>(`/warehouses/${id}/receipts`, body, command(key))).data),
@@ -47,6 +56,5 @@ export const hubApi = {
   cancelTrip: async (tripId: string, version: number, reason: string, key: string) => {
     await apiClient.post<unknown>(`/hub/trips/${tripId}/cancel`, { version, reason }, command(key));
   },
-  checkIn: async (locationId: string, vehicleId: string, expectedUpdatedAt: string, key: string) => { await apiClient.post<unknown>(`/warehouses/${locationId}/vehicles/${vehicleId}/check-in`, { expectedUpdatedAt }, command(key)); },
   door: async (typeId: string, body: { expectedUpdatedAt: string; rearDoorWidthMm: number; rearDoorHeightMm: number }, key: string) => { await apiClient.patch<unknown>(`/hub/vehicle-types/${typeId}/door`, body, command(key)); },
 };

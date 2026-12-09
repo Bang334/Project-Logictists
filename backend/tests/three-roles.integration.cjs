@@ -6,7 +6,7 @@ const { start, fixtures, configure, executeSql, roleMigration, installFleetGuard
 test('Four login roles on real PostgreSQL and HTTP', { timeout: 120000 }, async t => {
   configure();
   const fixtureDb = new PrismaClient();
-  const f = await fixtures(fixtureDb);
+  const f = await fixtures(fixtureDb, { hubGeography: true });
   await installFleetGuards(fixtureDb);
   const oldSession = await fixtureDb.authSession.create({ data: { userId: f.users.legacy.id, expiresAt: new Date(Date.now() + 600000) } });
   // Duplicate target scope on the same branch must merge, preserving the retired history.
@@ -60,7 +60,9 @@ test('Four login roles on real PostgreSQL and HTTP', { timeout: 120000 }, async 
       assert.equal(profiles.legacy.role, 'STAFF');
       const locations = await request('/locations', tokens.legacy);
       assert.equal(locations.status, 200);
-      assert.deepEqual(locations.body.map(location => location.id), [f.locations[0].id]);
+      const branchLocations = await db.location.findMany({ where: { managingBranchId: f.branches[0].id }, select: { id: true } });
+      assert.deepEqual(locations.body.map(location => location.id).sort(), branchLocations.map(location => location.id).sort());
+      assert.ok(locations.body.some(location => location.id === f.locations[0].id));
     });
     await t.test('read endpoints and lookup endpoints enforce roles and branch ownership', async () => {
       assert.equal((await request('/orders', tokens.lead)).status, 200);

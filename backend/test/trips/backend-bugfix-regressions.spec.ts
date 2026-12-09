@@ -79,7 +79,7 @@ describe('Backend bugfix regressions', () => {
       branchId: 'branch-hn',
       grants: [
         {
-          role: 'DISPATCHER',
+          role: 'TRANSPORT_DISPATCHER',
           scopeType: 'BRANCH',
           branchId: 'branch-hn',
           permissions: ['trips.plan', 'trips.read'],
@@ -92,7 +92,7 @@ describe('Backend bugfix regressions', () => {
       branchId: 'branch-dad',
       grants: [
         {
-          role: 'DISPATCHER',
+          role: 'TRANSPORT_DISPATCHER',
           scopeType: 'BRANCH',
           branchId: 'branch-dad',
           permissions: ['trips.plan', 'trips.read'],

@@ -3,28 +3,23 @@ import {
   Modal,
   Form,
   Input,
+  InputNumber,
   Button,
   Space,
   Tag,
-  Typography,
-  AutoComplete,
   App as AntdApp,
   Alert,
 } from 'antd';
 import {
   ApartmentOutlined,
   CompassOutlined,
-  AimOutlined,
-  EnvironmentOutlined,
   SaveOutlined,
 } from '@ant-design/icons';
-import { apiErrorMessage, branchesApi, mapboxApi } from '../api/client';
+import { apiErrorMessage, branchesApi } from '../api/client';
 import { Branch } from '../types';
 import { MapLocationPickerModal } from './MapLocationPickerModal';
 
-const { Text } = Typography;
-type BranchForm = Pick<Branch, 'name' | 'code' | 'address' | 'phone' | 'deliveryGraceDays' | 'lateDeliveryPenaltyMode'> & { lateDeliveryPenaltyValue: number };
-interface AddressOption { value: string; label: string; lat: number; lng: number }
+type BranchForm = Pick<Branch, 'name' | 'code' | 'address' | 'phone'> & { latitude?: number | null; longitude?: number | null };
 
 interface EditBranchModalProps {
   open: boolean;
@@ -43,68 +38,33 @@ export const EditBranchModal: React.FC<EditBranchModalProps> = ({
   const [form] = Form.useForm<BranchForm>();
   const [loading, setLoading] = useState(false);
   const saving = useRef(false);
-  const searchVersion = useRef(0);
   const [error, setError] = useState<string>();
-  const [addressError, setAddressError] = useState<string>();
 
-  // Tọa độ GPS của chi nhánh
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const latitude = Form.useWatch('latitude', form);
+  const longitude = Form.useWatch('longitude', form);
 
-  // Mapbox autocomplete
-  const [addressOptions, setAddressOptions] = useState<AddressOption[]>([]);
-
-  // Modal bản đồ Mapbox
   const [isMapPickerOpen, setIsMapPickerOpen] = useState(false);
 
   useEffect(() => {
     if (open && branch) {
-      setError(undefined); setAddressError(undefined); setAddressOptions([]);
+      setError(undefined);
       form.setFieldsValue({
         name: branch.name,
         code: branch.code,
         phone: branch.phone || '',
         address: branch.address,
+        latitude: branch.latitude,
+        longitude: branch.longitude,
       });
-
-      if (branch.latitude != null && branch.longitude != null) {
-        setCoords({ lat: branch.latitude, lng: branch.longitude });
-      } else {
-        setCoords(null);
-      }
     }
   }, [open, branch, form]);
-
-  const handleSearchAddress = async (query: string) => {
-    const version = ++searchVersion.current;
-    setCoords(null); setAddressOptions([]); setAddressError(undefined);
-    if (!query || query.length < 3) return;
-    try {
-      const results: unknown = await mapboxApi.geocode(query);
-      if (version !== searchVersion.current) return;
-      const options: AddressOption[] = [];
-      if (Array.isArray(results)) for (const result of results) {
-        if (result && typeof result === 'object' && typeof result.address === 'string' && Number.isFinite(result.latitude) && Number.isFinite(result.longitude)) {
-          options.push({ value: result.address, label: result.address, lat: result.latitude, lng: result.longitude });
-        }
-      }
-      setAddressOptions(options);
-      if (!options.length) setAddressError('Chưa lấy được gợi ý địa chỉ. Hãy thử lại hoặc chọn trên bản đồ.');
-    } catch (e) { if (version === searchVersion.current) setAddressError(apiErrorMessage(e)); }
-  };
-
-  const handleSelectSearchResult = (_value: string, option: AddressOption) => {
-    ++searchVersion.current; setAddressError(undefined);
-    setCoords({ lat: option.lat, lng: option.lng });
-  };
 
   const handleSelectFromMap = (result: {
     address: string;
     latitude: number;
     longitude: number;
   }) => {
-    ++searchVersion.current; setAddressError(undefined);
-    form.setFieldsValue({ address: result.address });
-    setCoords({ lat: result.latitude, lng: result.longitude });
+    form.setFieldsValue({ address: result.address, latitude: result.latitude, longitude: result.longitude });
     setIsMapPickerOpen(false);
   };
 
@@ -115,17 +75,12 @@ export const EditBranchModal: React.FC<EditBranchModalProps> = ({
     try {
       saving.current = true; setLoading(true); setError(undefined);
 
-      const matchedOption = addressOptions.find((o) => o.value === values.address);
-      const lat = coords?.lat ?? matchedOption?.lat;
-      const lng = coords?.lng ?? matchedOption?.lng;
-
       const payload = {
         expectedUpdatedAt: branch.updatedAt,
         name: values.name,
-        address: values.address,
+        ...(values.address.trim() !== branch.address.trim() ? { address: values.address.trim() } : {}),
         phone: values.phone,
-        latitude: lat,
-        longitude: lng,
+        ...(values.latitude != null && values.longitude != null ? { latitude: values.latitude, longitude: values.longitude } : {}),
       };
 
       await branchesApi.update(branch.id, payload);
@@ -166,7 +121,9 @@ export const EditBranchModal: React.FC<EditBranchModalProps> = ({
         />
 
         {error && <Alert type="error" showIcon message={error} />}
-        <Form form={form} layout="vertical" onFinish={handleSubmit} disabled={loading}>
+        <Form form={form} layout="vertical" onFinish={handleSubmit} disabled={loading} onValuesChange={changed => {
+          if ('address' in changed) form.setFieldsValue({ latitude: null, longitude: null });
+        }}>
           <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
             <Form.Item
               label="Tên Chi Nhánh"
@@ -194,15 +151,9 @@ export const EditBranchModal: React.FC<EditBranchModalProps> = ({
               <Form.Item
                 name="address"
                 noStyle
-                rules={[{ required: true, message: 'Nhập hoặc chọn địa chỉ chi nhánh' }]}
+                rules={[{ required: true, whitespace: true, message: 'Nhập hoặc chọn địa chỉ chi nhánh' }]}
               >
-                <AutoComplete
-                  options={addressOptions}
-                  onSearch={handleSearchAddress}
-                  onSelect={handleSelectSearchResult}
-                  placeholder="Nhập tên đường, KCN, quận huyện (ví dụ: KCN Sài Đồng B, Long Biên...)"
-                  style={{ width: 'calc(100% - 160px)' }}
-                />
+                <Input aria-label="Địa chỉ chi nhánh" placeholder="Nhập địa chỉ chi nhánh" style={{ width: "calc(100% - 160px)" }} />
               </Form.Item>
               <Button
                 type="primary"
@@ -216,18 +167,18 @@ export const EditBranchModal: React.FC<EditBranchModalProps> = ({
             </Space.Compact>
           </Form.Item>
 
-          {addressError && <Alert type="warning" message={addressError} />}
-          {/* Hiển thị tọa độ GPS */}
-          <div style={{ marginBottom: 20 }}>
-            {coords ? (
-              <Tag color="cyan" icon={<AimOutlined />}>
-                Tọa độ GPS chi nhánh: {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
-              </Tag>
-            ) : (
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                <EnvironmentOutlined /> Chưa có tọa độ GPS (hệ thống sẽ tự động geocode từ địa chỉ qua Mapbox)
-              </Text>
-            )}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            {([{ name: 'latitude', label: 'Vĩ độ thực tế', limit: 90, other: 'longitude' },
+              { name: 'longitude', label: 'Kinh độ thực tế', limit: 180, other: 'latitude' }] as const).map(field => (
+              <Form.Item key={field.name} name={field.name} label={field.label}
+                rules={[({ getFieldValue }) => ({
+                  required: getFieldValue('address')?.trim() !== branch.address.trim() || getFieldValue(field.other) != null,
+                  type: 'number', min: -field.limit, max: field.limit,
+                  message: `Nhập ${field.label.toLowerCase()} từ ${-field.limit} đến ${field.limit}.`,
+                })]}>
+                <InputNumber min={-field.limit} max={field.limit} step={0.0001} style={{ width: '100%' }} />
+              </Form.Item>
+            ))}
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
@@ -244,14 +195,13 @@ export const EditBranchModal: React.FC<EditBranchModalProps> = ({
         </Form>
       </Modal>
 
-      {/* Modal Mapbox Picker cho Chi Nhánh */}
       <MapLocationPickerModal
         open={isMapPickerOpen}
         title={`Chọn Vị Trí Chi Nhánh: ${branch.name}`}
         initialLocation={{
           address: form.getFieldValue('address') || branch.address,
-          latitude: coords?.lat ?? branch.latitude,
-          longitude: coords?.lng ?? branch.longitude,
+          latitude: latitude ?? undefined,
+          longitude: longitude ?? undefined,
         }}
         onCancel={() => setIsMapPickerOpen(false)}
         onSelectLocation={handleSelectFromMap}

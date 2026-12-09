@@ -98,13 +98,13 @@ describe('TripsService.create', () => {
       },
     };
     const service = new TripsService(prisma as never, {} as never, {} as never, { tripInputs: jest.fn() } as never);
-    const user = { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'DISPATCHER' as const, scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] };
+    const user = { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] };
     const dto = {
       idempotencyKey: '0e0b449b-aaaf-41a5-aec2-ab270f247a87',
       vehicleId: 'vehicle-1',
       driverId: 'driver-1',
       plannedStartTime: '2099-01-01T00:00:00.000Z',
-      plannedEndTime: '2099-01-01T04:00:00.000Z',
+      plannedEndTime: '2099-01-02T04:00:00.000Z',
       startLocation: { address: 'Start', latitude: 10.7, longitude: 106.6 },
       endLocation: { address: 'End', latitude: 10.8, longitude: 106.7 },
       orderIds: ['order-1'],

@@ -12,11 +12,10 @@ import ScheduleDemoProgressCard from '../components/ScheduleDemoProgressCard';
 import {
   demoCostLabels,
   parseScheduleDemo,
-  parseScheduleDemoProgress,
   type ScheduleDemoInput,
   type ScheduleDemoJob,
   type ScheduleDemoPlan,
-  type ScheduleDemoProgress,
+  type ScheduleDemoReplanJob,
   type ScheduleDemoResult,
 } from '../types/scheduleDemo';
 import { clockTime, formatDayClock, formatVnd } from '../utils/scheduleDemoFormat';
@@ -24,26 +23,28 @@ import { buildTransferredOrdersSummary } from '../utils/scheduleDemoTransfers';
 import './DriverScheduleDemoPage.css';
 
 const LAST_DAY = 7;
-const EMPTY_STATE: DemoState = { days: [], selected: [], jobId: null, closedThrough: 0 };
+const EMPTY_STATE: DemoState = { days: [], selected: [], jobId: null, replanJobId: null, closedThrough: 0 };
 
-type DemoState = { days: ScheduleDemoResult[]; selected: string[]; jobId: string | null; closedThrough: number };
+type DemoState = { days: ScheduleDemoResult[]; selected: string[]; jobId: string | null; replanJobId: string | null; closedThrough: number };
+const savedJobId = (id: unknown) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id : null;
 type DeliverySlot = { driverIds: string[]; at: number; finished: number; signature: string };
 
 function readProgress(key: string): DemoState | null {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return null;
-    const saved: { days?: unknown; selected?: unknown; jobId?: unknown; closedThrough?: unknown } = JSON.parse(raw);
+    const saved: { days?: unknown; selected?: unknown; jobId?: unknown; replanJobId?: unknown; closedThrough?: unknown } = JSON.parse(raw);
     if (!Array.isArray(saved.days) || saved.days.length > LAST_DAY) return null;
     const days = (saved.days as unknown[]).map(parseScheduleDemo);
-    const jobId = typeof saved.jobId === 'string' && /^[0-9a-f-]{36}$/i.test(saved.jobId) ? saved.jobId : null;
+    const jobId = savedJobId(saved.jobId);
     if ((!days.length && !jobId) || days.some((day, index) => day.day !== index + 1)) return null;
     const available = new Set(days[0]?.catalog.map(order => order.id));
     const selected = Array.isArray(saved.selected)
       ? [...new Set(saved.selected.filter((id): id is string => typeof id === 'string' && available.has(id)))] : [];
     const closedThrough = typeof saved.closedThrough === 'number' && Number.isInteger(saved.closedThrough)
       ? Math.min(days.length, Math.max(0, saved.closedThrough)) : 0;
-    return { days, selected, jobId, closedThrough };
+    const replanJobId = days.length > 0 && closedThrough === days.length ? savedJobId(saved.replanJobId) : null;
+    return { days, selected, jobId, replanJobId, closedThrough };
   } catch {
     return null;
   }
@@ -119,7 +120,10 @@ export default function DriverScheduleDemoPage({
   const [pollAttempt, retryPoll] = useState(0);
   const [pollFailed, setPollFailed] = useState(false);
   const [proposal, setProposal] = useState<ScheduleDemoResult | null>(null);
-  const [replanProgress, setReplanProgress] = useState<ScheduleDemoProgress | undefined>(undefined);
+  const [replanJob, setReplanJob] = useState<ScheduleDemoReplanJob>();
+  const [replanNotice, setReplanNotice] = useState<string | null>(null);
+  const [sendingReplanCancel, setSendingReplanCancel] = useState(false);
+  const cancelingReplan = useRef(false);
   const requestId = useRef<string | null>(null);
   const replanRequest = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState<'start' | 'cancel' | 'apply' | 'advance' | 'apply-day' | null>(null);
@@ -145,16 +149,6 @@ export default function DriverScheduleDemoPage({
   const jobRunning = Boolean(jobId && (!job || job.status === 'RUNNING' || job.status === 'CANCEL_REQUESTED'));
 
   useEffect(() => () => replanRequest.current?.abort(), []);
-
-  useEffect(() => {
-    const onReplanProgress = (event: Event) => {
-      const detail = (event as CustomEvent<unknown>).detail;
-      const parsed = parseScheduleDemoProgress(detail);
-      if (parsed) setReplanProgress(parsed);
-    };
-    window.addEventListener('tms:schedule-demo-replan-progress', onReplanProgress);
-    return () => window.removeEventListener('tms:schedule-demo-replan-progress', onReplanProgress);
-  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -275,7 +269,7 @@ export default function DriverScheduleDemoPage({
   }
 
   function advanceTo(result: ScheduleDemoResult) {
-    setState(previous => ({ ...previous, days: [...previous.days, result], selected: [], jobId: null }));
+    setState(previous => ({ ...previous, days: [...previous.days, result], selected: [], jobId: null, replanJobId: null }));
     openDay(result.day);
     if (result.day > 1) setCompareDays({ older: result.day - 1, newer: result.day });
   }
@@ -286,6 +280,7 @@ export default function DriverScheduleDemoPage({
     setState(EMPTY_STATE);
     setResume(null);
     setError(null);
+    setReplanNotice(null);
     setJob(null);
     setProposal(null);
     setPollFailed(false);
@@ -297,13 +292,35 @@ export default function DriverScheduleDemoPage({
     try { localStorage.removeItem(storageKey); } catch { /* unavailable storage */ }
   }
 
-  async function run(action: 'start' | 'cancel' | 'apply' | 'advance' | 'apply-day', candidateNumber?: number) {
-    if (busy) return;
+  async function cancelReplan() {
+    const controller = replanRequest.current;
+    if (!controller || replanJob?.status !== 'RUNNING' || cancelingReplan.current) return;
+    cancelingReplan.current = true;
+    setSendingReplanCancel(true);
+    setError(null);
+    try {
+      const updated = await tripsApi.cancelDriverScheduleDemoReplan(replanJob.id, controller.signal);
+      if (replanRequest.current === controller) setReplanJob(updated);
+    } catch (cause) {
+      if (!isCancel(cause) && replanRequest.current === controller) {
+        setError('Chưa gửi được yêu cầu dừng. Hệ thống đang tiếp tục theo dõi lượt tính.');
+      }
+    } finally {
+      if (replanRequest.current === controller) {
+        cancelingReplan.current = false;
+        setSendingReplanCancel(false);
+      }
+    }
+  }
+
+  async function run(action: 'start' | 'cancel' | 'apply' | 'advance' | 'apply-day', candidateNumber?: number, progress = state) {
+    if (busy || (action === 'advance' && replanRequest.current)) return;
     setBusy(action);
     if (action === 'apply' && candidateNumber !== undefined) {
       setApplyingCandidate(candidateNumber);
     }
     setError(null);
+    setReplanNotice(null);
     try {
       if (action === 'start') {
         requestId.current ??= crypto.randomUUID();
@@ -318,14 +335,35 @@ export default function DriverScheduleDemoPage({
       } else if (action === 'apply' && job && candidateNumber !== undefined) {
         advanceTo(await tripsApi.applyDriverScheduleDemo(job.id, candidateNumber));
         setJob(null);
-      } else if (action === 'advance' && nextDay && closedThrough >= current.day) {
-        setReplanProgress(undefined);
-        replanRequest.current = new AbortController();
-        const result = await tripsApi.replanDriverScheduleDemo({
-          day: nextDay, previousSnapshotId: current.snapshot_id, addedOrderIds: selected,
-        }, replanRequest.current.signal);
-        if (result.day !== nextDay) throw new Error('Lịch trả về sai ngày demo.');
-        if (selected.length || result.daily_dispatch) setProposal(result);
+      } else if (action === 'advance') {
+        const previous = progress.days[progress.days.length - 1];
+        if (!previous || progress.closedThrough < previous.day || previous.day >= (previous.daily_dispatch ? LAST_DAY : 5)) return;
+        const day = previous.day + 1;
+        setReplanJob(undefined);
+        const controller = new AbortController();
+        replanRequest.current = controller;
+        const onJob = (update: ScheduleDemoReplanJob) => {
+          if (controller.signal.aborted) return;
+          setState(saved => saved.replanJobId === update.id ? saved : { ...saved, replanJobId: update.id });
+          setReplanJob(shown => shown?.id === update.id &&
+            shown.status === 'CANCEL_REQUESTED' && update.status === 'RUNNING' ? shown : update);
+        };
+        const result = progress.replanJobId
+          ? await tripsApi.resumeDriverScheduleDemoReplan(progress.replanJobId, controller.signal, onJob)
+          : await tripsApi.replanDriverScheduleDemo({
+            day, previousSnapshotId: previous.snapshot_id, addedOrderIds: progress.selected,
+          }, controller.signal, onJob);
+        if (controller.signal.aborted) return;
+        if (result === null) {
+          setState(saved => ({ ...saved, replanJobId: null }));
+          setReplanNotice(`Đã dừng tính lịch ngày ${day}.`);
+          return;
+        }
+        if (result.day !== day) {
+          setState(saved => ({ ...saved, replanJobId: null }));
+          throw new Error('Lịch trả về sai ngày demo.');
+        }
+        if (progress.selected.length || result.daily_dispatch) setProposal(result);
         else advanceTo(result);
       } else if (action === 'apply-day' && proposal) {
         advanceTo(await tripsApi.applyDriverScheduleDemoDay(proposal.snapshot_id));
@@ -333,12 +371,17 @@ export default function DriverScheduleDemoPage({
       }
     } catch (cause) {
       if (isCancel(cause)) return;
+      if (action === 'advance' && isAxiosError(cause) && [404, 409].includes(cause.response?.status ?? 0)) {
+        setState(saved => ({ ...saved, replanJobId: null }));
+      }
       const message = isAxiosError<{ message?: unknown }>(cause) ? cause.response?.data?.message : undefined;
       setError(typeof message === 'string' ? message : 'Không thể tính lịch demo. Bạn có thể thử lại.');
     } finally {
       if (action === 'advance') {
         replanRequest.current = null;
-        setReplanProgress(undefined);
+        setReplanJob(undefined);
+        cancelingReplan.current = false;
+        setSendingReplanCancel(false);
       }
       setApplyingCandidate(null);
       setBusy(null);
@@ -348,7 +391,7 @@ export default function DriverScheduleDemoPage({
   function toggleOrder(id: string) {
     setError(null);
     setProposal(null);
-    setState(previous => ({ ...previous, selected: previous.selected.includes(id)
+    setState(previous => ({ ...previous, replanJobId: null, selected: previous.selected.includes(id)
       ? previous.selected.filter(code => code !== id) : [...previous.selected, id] }));
   }
 
@@ -378,6 +421,7 @@ export default function DriverScheduleDemoPage({
         {current && <Button ghost icon={<ReloadOutlined />} disabled={!!busy} onClick={reset}>Lượt demo mới</Button>}
       </header>
 
+      {replanNotice && <Alert type="info" showIcon message={replanNotice} />}
       {error && (
         <Alert
           type="error"
@@ -388,6 +432,10 @@ export default function DriverScheduleDemoPage({
             error === 'Chưa đọc được tệp đầu vào demo.' ? (
               <Button size="small" icon={<ReloadOutlined />} onClick={() => { setError(null); retryInput(v => v + 1); }}>
                 Tải lại
+              </Button>
+            ) : state.replanJobId && !busy && !proposal ? (
+              <Button size="small" onClick={() => void run('advance', undefined, { ...state, replanJobId: null })}>
+                Gửi lại yêu cầu tính lịch
               </Button>
             ) : undefined
           }
@@ -464,7 +512,10 @@ export default function DriverScheduleDemoPage({
             {job?.status === 'SUCCEEDED' && <Button disabled={!!busy} onClick={reset}>Lượt demo mới</Button>}
             {jobRunning && <Button disabled={job?.status === 'CANCEL_REQUESTED'} loading={busy === 'cancel'} onClick={() => void run('cancel')}>Hủy tối ưu</Button>}
             {jobRunning && pollFailed && <Button onClick={() => retryPoll(value => value + 1)}>Kiểm tra trạng thái</Button>}
-            {!jobId && resume && <Button disabled={!!busy} onClick={() => { setState(resume); setResume(null); setError(null); }}>Tiếp tục lượt trước</Button>}
+            {!jobId && resume && <Button disabled={!!busy} onClick={() => {
+              setState(resume); setResume(null); setError(null);
+              if (resume.replanJobId) void run('advance', undefined, resume);
+            }}>Tiếp tục lượt trước</Button>}
           </div>
         </section>
       ) : <>
@@ -514,7 +565,7 @@ export default function DriverScheduleDemoPage({
                     : '';
                   return <li key={order.id} className={staged ? 'is-staged' : undefined}>
                     <span className="demo-order-list__item"><strong>{order.code}</strong><span>{order.destination}</span><small>{order.package_count} kiện{weightLabel}</small></span>
-                    <Button size="small" type={staged ? 'default' : 'primary'} disabled={!!busy} aria-label={`${staged ? 'Bỏ' : 'Thêm'} ${order.code}`} onClick={() => toggleOrder(order.id)}>
+                    <Button size="small" type={staged ? 'default' : 'primary'} disabled={!!busy || (!!state.replanJobId && !proposal)} aria-label={`${staged ? 'Bỏ' : 'Thêm'} ${order.code}`} onClick={() => toggleOrder(order.id)}>
                       {staged ? 'Bỏ' : 'Thêm'}
                     </Button>
                   </li>;
@@ -529,7 +580,8 @@ export default function DriverScheduleDemoPage({
                 </> : <p>Ngày {proposal.day} có phương án giao đủ {proposal.orders.length} đơn của lượt.</p>}
                 <Button type="primary" block icon={<CheckCircleOutlined />} loading={busy === 'apply-day'} onClick={() => void run('apply-day')}>Áp dụng lịch ngày {nextDay}</Button>
               </> : <Button type="primary" block icon={<ThunderboltOutlined />} loading={busy === 'advance'} disabled={!!busy} onClick={() => void run('advance')}>
-                  {selected.length ? `Tối ưu ngày ${nextDay} (${selected.length} đơn mới)` : current.daily_dispatch ? `Tối ưu ngày ${nextDay}` : `Giữ lịch sang ngày ${nextDay}`}
+                  {state.replanJobId ? `Kiểm tra trạng thái ngày ${nextDay}` : selected.length
+                    ? `Tối ưu ngày ${nextDay} (${selected.length} đơn mới)` : current.daily_dispatch ? `Tối ưu ngày ${nextDay}` : `Giữ lịch sang ngày ${nextDay}`}
                 </Button>}
             </section> : <section className="demo-panel driver-demo__checkpoint"><h2>Đã đến hết kỳ demo</h2><p>Các lịch trong lượt vẫn có thể mở lại và so sánh.</p></section>}
 
@@ -576,10 +628,11 @@ export default function DriverScheduleDemoPage({
                 <ScheduleDemoProgressCard
                   mode="replan"
                   day={nextDay}
-                  progress={replanProgress}
+                  progress={replanJob?.progress}
                   fallbackSearchBudgetSec={input?.search_budget_sec}
                   fallbackMaxTimeSec={input?.max_time_sec}
-                  onCancel={() => replanRequest.current?.abort()}
+                  onCancel={replanJob ? () => void cancelReplan() : undefined}
+                  isCanceling={sendingReplanCancel || replanJob?.status === 'CANCEL_REQUESTED' || replanJob?.status === 'CANCELLED'}
                 />
               </div>
             )}

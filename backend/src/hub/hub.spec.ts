@@ -82,9 +82,12 @@ describe('physical warehouse evidence', () => {
   });
   it('never infers current vehicle location from its home assignment', () => {
     const depot = { locationId: 'w', latitude: 11, longitude: 106 };
-    const v = { homeDepotLocationId: 'w', currentLatitude: null, currentLongitude: null, lastLocationAt: null };
+    const v = { homeDepotLocationId: 'w', currentLatitude: 11, currentLongitude: 106,
+      warehousePresenceLocationId: null, warehousePresentSince: null };
     expect(() => assertHubVehicleAtDepot(v, depot)).toThrow(ConflictException);
-    expect(() => assertHubVehicleAtDepot({ ...v, currentLatitude: 11, currentLongitude: 106, lastLocationAt: new Date() }, depot)).not.toThrow();
+    const confirmed = { ...v, warehousePresenceLocationId: depot.locationId, warehousePresentSince: new Date() };
+    expect(() => assertHubVehicleAtDepot(confirmed, depot)).not.toThrow();
+    expect(() => assertHubVehicleAtDepot({ ...confirmed, currentLatitude: 12 }, depot)).toThrow(ConflictException);
   });
   it('limits packing and lifting by the measured rear opening', () => {
     expect(hubVehicleGeometry({ heightCm: 250, widthCm: 200, rearDoorHeightMm: 2200, rearDoorWidthMm: 1800 })).toEqual({ height_cm: 220, door_width_cm: 180 });

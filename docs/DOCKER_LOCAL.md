@@ -1,5 +1,14 @@
 # Docker cục bộ — bản chính
 
+## Bản đồ và định tuyến
+
+Web Admin cổng 5173 và demo cổng 5174 dùng MapLibre GL JS với nền OpenFreeMap
+từ dữ liệu OpenStreetMap. Web lấy hình tuyến và cự ly qua API `/routing/route`.
+Hai API trong nhóm `project-logictists` dùng chung Valhalla ở cổng 8002 và
+volume dữ liệu bản đồ hiện có. Lần đầu trên máy mới có thể cần chờ Valhalla dựng
+chỉ mục đường bộ. Khi sửa địa chỉ chi nhánh, nhập địa chỉ và chọn ghim trên bản
+đồ hoặc điền cặp tọa độ đã xác minh.
+
 ## Đăng nhập demo một chạm
 
 Trang 5173 hỗ trợ nhấn trực tiếp bốn tài khoản khi `TMS_DEMO_LOGIN_ENABLED=true`
@@ -65,16 +74,17 @@ Ngày gom cấu hình: 22/11/2026. Người dùng chọn **bản chính dùng ba
 
 Mở Docker Desktop, rồi nhấp đúp `start_tms.bat` ở thư mục gốc. Script gọi `start_tms.ps1` và dùng duy nhất `compose.yaml` với `--env-file backend/.env`. Không cần chọn từng container. Sau lần build đầu, có thể bật/tắt cả nhóm `project-logictists` trong Docker Desktop.
 
-Nhóm mặc định có bốn dịch vụ:
+Nhóm mặc định có năm dịch vụ:
 
 | Service | Host | Kết nối nội bộ |
 |---|---|---|
 | frontend | localhost:5173 | Gọi API/socket public tại localhost:4000 |
 | backend | localhost:4000 | Dùng PostgreSQL trong .env, Redis và optimizer trong nhóm |
 | optimizer | localhost:8000 | Python/FastAPI/OR-Tools hiện có |
+| demo-valhalla | localhost:8002 | Valhalla dùng chung với API demo |
 | redis | localhost:6379 | Giữ volume project-logictists_tms_redis_data hiện hữu |
 
-Backend chạy trực tiếp `dist/src/main.js`, không chạy hook `start:dev`, migration, seed hay reset ngày đơn. Database vận hành và upload bind mount được giữ. `NODE_ENV` theo backend/.env; không tự đổi chính sách demo trong app. Ba file `.dockerignore` chỉ giới hạn build context, không phải file khởi động; đặc biệt loại .env khỏi image. Frontend chỉ nhận ba biến public VITE_API_URL/VITE_SOCKET_URL/VITE_MAPBOX_TOKEN qua build args, không nhận JWT hoặc DATABASE_URL. Các thư viện optimizer được cố định bằng `optimizer/docker-constraints.txt` lấy từ venv hiện tại; không đổi requirements hoặc logic solver.
+Backend chạy trực tiếp `dist/src/main.js`, không chạy hook `start:dev`, migration, seed hay reset ngày đơn. Database vận hành và upload bind mount được giữ. `NODE_ENV` theo backend/.env. Frontend nhận hai biến public `VITE_API_URL` và `VITE_SOCKET_URL` qua build args. Các thư viện optimizer được cố định trong `optimizer/docker-constraints.txt`.
 
 Nếu cần xem log hoặc dừng:
 

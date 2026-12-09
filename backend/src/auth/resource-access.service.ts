@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { assertCompanyPermission, assertPermission, PermissionCode, Principal, tripFilter, planningOrderScope } from './access';
 import { customerFilter } from './customer-access';
+import { hubPlanningVehicleWhere } from '../hub/hub-planning';
 
 @Injectable()
 export class ResourceAccess {
@@ -35,12 +36,15 @@ export class ResourceAccess {
     const hubIds = [...new Set(input.hubLocationIds ?? [])].sort();
     if (hubIds.length) await db.$queryRaw(Prisma.sql`SELECT id FROM locations WHERE id IN (${Prisma.join(hubIds)}) ORDER BY id FOR SHARE`);
     const [vehicle, driver, orders, hubs] = await Promise.all([
-      db.vehicle.findFirst({ where: { id: input.vehicleId, homeBranchId: branchId } }),
+      db.vehicle.findFirst({ where: { id: input.vehicleId, OR: [{ homeBranchId: branchId }, hubPlanningVehicleWhere(branchId)] } }),
       input.driverId ? db.driver.findFirst({ where: { id: input.driverId, homeBranchId: branchId } }) : Promise.resolve(true),
-      db.order.findMany({ where: { id: { in: input.orderIds }, ...(companyWide ? {} : planningOrderScope(branchId)) }, select: { id: true, stops: { select: { id: true } } } }),
+      db.order.findMany({ where: { id: { in: input.orderIds }, ...(companyWide ? {} : planningOrderScope(branchId)) }, select: { id: true, transportMode: true, stops: { select: { id: true } } } }),
       hubIds.length ? db.location.findMany({ where: { id: { in: hubIds }, type: 'CENTRAL_WAREHOUSE', active: true, managingBranch: { active: true } }, select: { id: true } }) : Promise.resolve([]),
     ]);
     if (!vehicle || !driver || orders.length !== new Set(input.orderIds).size) throw new ForbiddenException('Xe, tài xế hoặc đơn hàng ngoài phạm vi được cấp');
+    if (vehicle.homeBranchId !== branchId && (!orders.length || orders.some(order => order.transportMode !== 'HUB_TO_HUB'))) {
+      throw new ForbiddenException('Chỉ được dùng xe khác chi nhánh cho chuyến liên kho đã được duyệt quyền sử dụng.');
+    }
     if (hubs.length !== hubIds.length) throw new ForbiddenException('Kho trung chuyển không hợp lệ hoặc ngừng hoạt động');
     const stopIds = new Set(orders.flatMap(o => o.stops.map(s => s.id)));
     if (input.orderedStopIds?.some(id => !stopIds.has(id))) throw new ForbiddenException('Điểm dừng không thuộc các đơn được chọn');

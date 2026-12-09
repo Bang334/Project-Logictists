@@ -10,7 +10,7 @@ async function bootstrap() {
   const logger = new Logger('TMS_Bootstrap');
   const app = await NestFactory.create(AppModule);
 
-  if (!process.env.MAPBOX_ACCESS_TOKEN) {
+  if (process.env.TMS_ROUTING_PROVIDER?.trim().toUpperCase() !== 'VALHALLA' && !process.env.MAPBOX_ACCESS_TOKEN) {
     logger.warn('Chưa cấu hình MAPBOX_ACCESS_TOKEN; các tính năng Mapbox sẽ không khả dụng.');
   }
 

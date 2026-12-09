@@ -115,11 +115,11 @@ enum PaymentStatus {
 }
 
 model User {
+  approvedHubVehicleUses HubVehicleUseApproval[]
   assignedHubIncidents HubIncident[] @relation("HubIncidentAssignee")
   hubIncidentEvents HubIncidentEvent[] @relation("HubIncidentActor")
   warehouseReceipts WarehouseReceipt[] @relation("ReceiptReceiver")
   reviewedTransportOrders Order[] @relation("TransportReviewer")
-  deliveryPlanningBatches DeliveryPlanningBatch[]
   recordedShifts DriverShift[]
   recordedLeaves EmployeeLeave[]
   recordedVehicleUnavailability VehicleUnavailability[]
@@ -168,10 +168,11 @@ model User {
 }
 
 model Branch {
+  approvedOutboundVehicleUses HubVehicleUseApproval[] @relation("VehicleUseOwner")
+  approvedInboundVehicleUses HubVehicleUseApproval[] @relation("VehicleUseRecipient")
   regionId String?
   region Region? @relation(fields: [regionId], references: [id], onDelete: Restrict)
   @@index([regionId])
-  deliveryPlanningBatches DeliveryPlanningBatch[]
   customerBranches CustomerBranch[]
   locationScopes UserLocationScope[]
   id                            String          @id @default(uuid())
@@ -214,7 +215,7 @@ model Branch {
 }
 
 model Vehicle {
-  deliveryCapacityHolds DeliveryCapacityHold[]
+  hubUseApprovals                       HubVehicleUseApproval[]
   id                                    String        @id @default(uuid())
   plateNumber                           String        @unique
   model                                 String
@@ -226,6 +227,9 @@ model Vehicle {
   currentLatitude                       Float?
   currentLongitude                      Float?
   lastLocationAt                        DateTime?     @db.Timestamptz(3)
+  warehousePresenceLocationId           String?
+  warehousePresenceLocation             Location?     @relation("VehicleWarehousePresence", fields: [warehousePresenceLocationId], references: [id], onDelete: Restrict)
+  warehousePresentSince                 DateTime?     @db.Timestamptz(3)
   trips                                 Trip[]
 
   trackingDevices TrackingDevice[]
@@ -244,13 +248,34 @@ model Vehicle {
   homeDepotLocationId                   String?
   homeDepotLocation                     Location?               @relation("VehicleHomeDepots", fields: [homeDepotLocationId], references: [id], onDelete: Restrict)
   @@index([homeDepotLocationId])
+  @@index([warehousePresenceLocationId, warehousePresentSince])
   returnToDepot                         Boolean                 @default(true)
   endDepotLocationId                    String?
   endDepotLocation                      Location?               @relation("VehicleEndDepots", fields: [endDepotLocationId], references: [id], onDelete: Restrict)
 }
 
+model HubVehicleUseApproval {
+  id                 String   @id @default(uuid())
+  vehicleId          String
+  vehicle            Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  ownerBranchId      String
+  ownerBranch        Branch   @relation("VehicleUseOwner", fields: [ownerBranchId], references: [id], onDelete: Restrict)
+  recipientBranchId  String
+  recipientBranch    Branch   @relation("VehicleUseRecipient", fields: [recipientBranchId], references: [id], onDelete: Restrict)
+  locationId         String
+  location           Location @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  warehousePresentSince DateTime @db.Timestamptz(3)
+  approvedById       String
+  approvedBy         User     @relation(fields: [approvedById], references: [id], onDelete: Restrict)
+  approvedAt         DateTime @default(now()) @db.Timestamptz(3)
+  tripId             String?  @unique
+  trip               Trip?    @relation(fields: [tripId], references: [id], onDelete: Restrict)
+
+  @@index([vehicleId, locationId, warehousePresentSince], map: "hub_vehicle_use_vehicle_location_since_idx")
+  @@map("hub_vehicle_use_approvals")
+}
+
 model Driver {
-  deliveryCapacityHolds DeliveryCapacityHold[]
   shifts DriverShift[]
   id            String   @id @default(uuid())
   userId        String?  @unique
@@ -291,7 +316,6 @@ model Driver {
 }
 
 model Customer {
-  deliveryAppointments DeliveryAppointment[]
   retailPhoneKey String? @unique
   version       Int @default(1)
   branches      CustomerBranch[]
@@ -344,7 +368,6 @@ model Order {
   reviewNote String?
   serviceConfirmedAt DateTime? @db.Timestamptz(3)
   @@index([branchId, transportMode, reviewStatus])
-  deliveryAppointments DeliveryAppointment[]
   id            String          @id @default(uuid())
   orderNumber   String          @unique
   customerId    String
@@ -446,6 +469,8 @@ model OrderItem {
 }
 
 model Trip {
+  hubVehicleUseApproval HubVehicleUseApproval?
+  driverExecutionSessions DriverExecutionSession[]
   hubRelayLeg String?
   currentPackages Package[] @relation("PackageCurrentTrip")
   packageEvents PackageEvent[]
@@ -537,6 +562,7 @@ model TripStop {
 }
 
 model Allocation {
+  driverPackageProofs DriverPackageProof[]
   pickupResults PickupResult[]
   id                String     @id @default(uuid())
   orderItemId       String
@@ -560,6 +586,7 @@ model Allocation {
 }
 
 model StopTask {
+  driverPackageProofs DriverPackageProof[]
   cancelledAt DateTime? @db.Timestamptz(3)
   // Nullable for legacy plans. A hub plan assigns one order across LOAD and UNLOAD.
   operationSequence Int?
@@ -596,6 +623,7 @@ model StopTask {
 }
 
 model DriverAssignment {
+  executionSessions DriverExecutionSession[]
   actualEndTime DateTime? @db.Timestamptz(3)
   completionEventId String? @unique
   completionEvent ExecutionEvent? @relation("AssignmentCompletion", fields: [completionEventId], references: [id], onDelete: Restrict)
@@ -646,7 +674,6 @@ model AuditLog {
 }
 
 model OptimizationJob {
-  deliveryPlanningBatches DeliveryPlanningBatch[]
   id              String    @id @default(uuid())
   status          String    @default("PENDING")
   branchId        String
@@ -773,6 +800,7 @@ enum CargoKind {
 }
 
 model Package {
+  driverPackageProofs DriverPackageProof[]
   hubIncidents HubIncident[]
   declaredLengthMm Int?
   declaredWidthMm Int?
@@ -1003,6 +1031,8 @@ model TrackingDevice {
 }
 
 model GpsEvent {
+  executionSessionId String?
+  executionSession   DriverExecutionSession? @relation(fields: [executionSessionId], references: [id], onDelete: Restrict)
   id               String         @id @default(uuid())
   trackingDeviceId String?
   trackingDevice   TrackingDevice? @relation(fields: [trackingDeviceId], references: [id], onDelete: Restrict)
@@ -1023,6 +1053,7 @@ model GpsEvent {
   headingDegrees   Decimal?       @db.Decimal(6, 2)
 
   @@unique([trackingDeviceId, deviceSessionId, sequence])
+  @@unique([executionSessionId, sequence])
   @@index([tripId, measuredAt])
   @@index([vehicleId, measuredAt])
   @@index([driverId, measuredAt])
@@ -1342,6 +1373,7 @@ model PaymentAllocation {
 
 // Auth-only sessions; JWT carries this ID, never cached authorization claims.
 model AuthSession {
+  driverExecutionSessions DriverExecutionSession[]
   id        String @id @default(uuid())
   userId    String
   user      User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -1350,6 +1382,27 @@ model AuthSession {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   @@index([userId, expiresAt])
   @@map("auth_sessions")
+}
+
+model DriverExecutionSession {
+  id            String           @id @default(uuid())
+  authSessionId String
+  authSession   AuthSession      @relation(fields: [authSessionId], references: [id], onDelete: Restrict)
+  assignmentId  String
+  assignment    DriverAssignment @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
+  tripId        String
+  trip          Trip             @relation(fields: [tripId], references: [id], onDelete: Restrict)
+  tripVersion   Int
+  startedAt     DateTime         @default(now()) @db.Timestamptz(3)
+  expiresAt     DateTime         @db.Timestamptz(3)
+  revokedAt     DateTime?        @db.Timestamptz(3)
+  gpsEvents     GpsEvent[]
+  packageProofs DriverPackageProof[]
+
+  @@index([authSessionId, revokedAt])
+  @@index([assignmentId])
+  @@index([tripId])
+  @@map("driver_execution_sessions")
 }
 
 model AuthLoginLimit {
@@ -1400,6 +1453,7 @@ enum PackageEventType {
 }
 
 model Location {
+  hubVehicleUseApprovals HubVehicleUseApproval[]
   hubRelayOrders Order[] @relation("HubRelayOrderLocation")
   provinceCode String?
   tripStops TripStop[]
@@ -1436,6 +1490,7 @@ model Location {
   sourceTransferShipments TransferShipment[]     @relation("SourceTransferShipments")
   destTransferShipments   TransferShipment[]     @relation("DestTransferShipments")
   depotVehicles           Vehicle[]              @relation("VehicleHomeDepots")
+  presentVehicles         Vehicle[]              @relation("VehicleWarehousePresence")
   maxDeliveryDistanceKm   Int?                   @default(100)
   createdAt               DateTime               @default(now()) @db.Timestamptz(3)
   updatedAt               DateTime               @updatedAt @db.Timestamptz(3)
@@ -1763,86 +1818,6 @@ model PayrollRun {
   @@unique([payrollPeriodId, runNumber])
   @@index([status, createdAt])
   @@map("payroll_runs")
-}
-
-model DeliveryPlanningBatch {
-  id                    String @id @default(uuid())
-  branchId              String
-  branch                Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  sourceJobId           String
-  sourceJob             OptimizationJob @relation(fields: [sourceJobId], references: [id], onDelete: Restrict)
-  candidateNumber       Int
-  createdById           String
-  createdBy             User @relation(fields: [createdById], references: [id], onDelete: Restrict)
-  idempotencyKey        String
-  requestHash           String
-  status                String @default("OFFERING")
-  version               Int @default(1)
-  windowMinutes         Int
-  expiresAt             DateTime @db.Timestamptz(3)
-  proposal              Json
-  finalOptimizationJobId String? @unique
-  createdAt             DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt             DateTime @updatedAt @db.Timestamptz(3)
-  appointments          DeliveryAppointment[]
-  capacityHolds         DeliveryCapacityHold[]
-
-  @@unique([createdById, idempotencyKey])
-  @@index([branchId, createdAt])
-  @@index([status, expiresAt])
-  @@map("delivery_planning_batches")
-}
-
-model DeliveryAppointment {
-  id             String @id @default(uuid())
-  batchId        String
-  batch          DeliveryPlanningBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
-  orderId        String
-  order          Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  customerId     String
-  customer       Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  windowStart    DateTime @db.Timestamptz(3)
-  windowEnd      DateTime @db.Timestamptz(3)
-  expiresAt      DateTime @db.Timestamptz(3)
-  status         String @default("PENDING")
-  version        Int @default(1)
-  respondedAt    DateTime? @db.Timestamptz(3)
-  responseKey    String?
-  responseHash   String?
-  requestedStart DateTime? @db.Timestamptz(3)
-  requestedEnd   DateTime? @db.Timestamptz(3)
-  responseNote   String?
-  createdAt      DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
-
-  @@unique([batchId, orderId])
-  @@index([customerId, createdAt])
-  @@index([status, expiresAt])
-  @@map("delivery_appointments")
-  recipientPhone String?
-}
-
-model DeliveryCapacityHold {
-  id         String @id @default(uuid())
-  batchId    String
-  batch      DeliveryPlanningBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
-  routeIndex Int
-  vehicleId  String
-  vehicle    Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
-  driverId   String
-  driver     Driver @relation(fields: [driverId], references: [id], onDelete: Restrict)
-  orderIds   String[]
-  startsAt   DateTime @db.Timestamptz(3)
-  endsAt     DateTime @db.Timestamptz(3)
-  expiresAt  DateTime? @db.Timestamptz(3)
-  status     String @default("HELD")
-  createdAt  DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
-
-  @@unique([batchId, routeIndex])
-  @@index([vehicleId, startsAt, endsAt])
-  @@index([driverId, startsAt, endsAt])
-  @@map("delivery_capacity_holds")
 }
 
 model ResourceReservation {
@@ -2262,6 +2237,9 @@ model HubIncident {
 }
 
 model HubIncidentEvent {
+  observedAt DateTime? @db.Timestamptz(3)
+  driverProofId String?
+  driverProof DriverPackageProof? @relation(fields: [driverProofId], references: [id], onDelete: Restrict)
   id String @id @default(uuid())
   incidentId String
   incident HubIncident @relation(fields: [incidentId], references: [id], onDelete: Restrict)
@@ -2277,5 +2255,35 @@ model HubIncidentEvent {
   occurredAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([incidentId, occurredAt, id], map: "hub_incident_events_incident_time_idx")
+  @@index([driverProofId])
   @@map("hub_incident_events")
+}
+
+model DriverPackageProof {
+  id                 String   @id @default(uuid())
+  executionSessionId String
+  executionSession   DriverExecutionSession @relation(fields: [executionSessionId], references: [id], onDelete: Restrict)
+  stopTaskId         String
+  stopTask           StopTask @relation(fields: [stopTaskId], references: [id], onDelete: Restrict)
+  packageId          String
+  package            Package  @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  allocationId       String
+  allocation         Allocation @relation(fields: [allocationId], references: [id], onDelete: Restrict)
+  storageKey         String   @unique
+  sha256             String
+  mediaType          String
+  sizeBytes          Int
+  uploadStatus       UploadStatus @default(PENDING)
+  capturedAt         DateTime @db.Timestamptz(3)
+  uploadedAt         DateTime? @db.Timestamptz(3)
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+  supersedesId       String?  @unique
+  supersedes         DriverPackageProof? @relation("DriverProofReplacement", fields: [supersedesId], references: [id], onDelete: Restrict)
+  replacement        DriverPackageProof? @relation("DriverProofReplacement")
+  incidentEvents     HubIncidentEvent[]
+
+  @@index([executionSessionId, uploadStatus])
+  @@index([stopTaskId, packageId])
+  @@index([allocationId])
+  @@map("driver_package_proofs")
 }

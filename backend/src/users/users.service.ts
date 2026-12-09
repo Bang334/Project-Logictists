@@ -7,6 +7,7 @@ import { AccountVersionDto, CreateUserDto, ListUsersDto, UpdateUserDto } from '.
 import { createHmac } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { activeLoginScope, isAssignableWebRole } from '../auth/access';
+import { customerAccountFilter } from '../auth/customer-access';
 // Allowlist keeps credentials and session IDs out; role describes account type, not authority.
 const userSelect = {
   id: true, username: true, fullName: true, role: true, active: true, createdAt: true, updatedAt: true,
@@ -28,10 +29,12 @@ export class UsersService {
       ...(query.branchId ? { roleScopes: { some: { ...activeLoginScope, branchId: query.branchId } } } : {}),
     };
     const [items, total] = await this.prisma.$transaction([
-      this.prisma.user.findMany({ where, select: userSelect, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
+      this.prisma.user.findMany({ where, select: { ...userSelect, _count: { select: { roleScopes: { where: { role: { code: 'ADMIN' } } } } } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
       this.prisma.user.count({ where }),
     ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    return { items, total, page: query.page, pageSize: query.pageSize };
+    return { items: items.map(({ _count, ...item }) => ({ ...item, lockable: item.role !== 'ADMIN' && _count.roleScopes === 0 })),
+      total, page: query.page, pageSize: query.pageSize };
   }
 
   async detail(id: string) {
@@ -54,7 +57,8 @@ export class UsersService {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${id} FOR UPDATE`;
       const target = await tx.user.findUnique({ where: { id }, include: { roleScopes: { include: { role: true } } } });
       if (!target) throw new NotFoundException('Không tìm thấy tài khoản');
-      if (!['DISPATCHER', 'STAFF'].includes(target.role) || target.roleScopes.some(scope => scope.role.code === 'ADMIN')) throw new ForbiddenException('Không được chỉnh sửa tài khoản này');
+      if (target.role === 'ADMIN' || target.roleScopes.some(scope => scope.role.code === 'ADMIN') ||
+          (!unlock && !['DISPATCHER', 'STAFF'].includes(target.role))) throw new ForbiddenException('Không được chỉnh sửa tài khoản này');
       if (unlock && target.active) return tx.user.findUniqueOrThrow({ where: { id }, select: userSelect });
       if (target.updatedAt.toISOString() !== new Date(dto.expectedUpdatedAt).toISOString()) throw new ConflictException({ code: 'VERSION_CONFLICT', message: 'Tài khoản đã thay đổi. Hãy tải lại' });
       const roleCode = 'roleCode' in dto ? dto.roleCode : undefined;
@@ -85,7 +89,11 @@ export class UsersService {
           await tx.userRoleScope.upsert({ where: { userId_roleId_scopeType_branchId: { userId: id, roleId: role.id, scopeType, branchId } }, create: { userId: id, roleId: role.id, scopeType, branchId, locationId }, update: { active: true, locationId: locationId ?? null } });
         }
       }
-      if (unlock) {
+      if (unlock && target.role === 'CUSTOMER') {
+        if (!await tx.customer.findFirst({ where: customerAccountFilter(id), select: { id: true } })) {
+          throw new ConflictException({ code: 'NO_SCOPE', message: 'Cần liên kết hồ sơ khách hàng hợp lệ trước khi mở khóa.' });
+        }
+      } else if (unlock) {
         const scopes = await tx.userRoleScope.findMany({ where: { userId: id, ...activeLoginScope }, include: { location: true } });
         if (!scopes.some(scope => scope.scopeType !== 'LOCATION' || scope.location?.managingBranchId === scope.branchId)) {
           throw new ConflictException({ code: 'NO_SCOPE', message: 'Cần cấp vai trò và phạm vi hợp lệ trước khi mở khóa tài khoản.' });
@@ -152,9 +160,8 @@ export class UsersService {
       const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM users WHERE id = ${id} FOR UPDATE`;
       if (!rows.length) throw new NotFoundException({ code: 'USER_NOT_FOUND', message: 'Tài khoản không tồn tại' });
       const target = await tx.user.findUniqueOrThrow({ where: { id }, select: { active: true, updatedAt: true, role: true, roleScopes: { select: { role: { select: { code: true } } } } } });
-      const managedStaff = target.role === 'STAFF' && target.roleScopes.some(scope => isAssignableWebRole(scope.role.code) || scope.role.code === 'ORDER_SCHEDULER');
-      if (target.roleScopes.some(scope => scope.role.code === 'ADMIN') || !(target.role === 'DISPATCHER' || managedStaff)) {
-        throw new ForbiddenException({ code: 'ACCOUNT_TARGET_DENIED', message: 'Chỉ được khóa tài khoản vận hành chi nhánh.' });
+      if (target.role === 'ADMIN' || target.roleScopes.some(scope => scope.role.code === 'ADMIN')) {
+        throw new ForbiddenException({ code: 'ACCOUNT_TARGET_DENIED', message: 'Tài khoản có quyền Quản trị viên được bảo vệ.' });
       }
       if (target.active && target.updatedAt.toISOString() !== new Date(expectedUpdatedAt).toISOString()) throw new ConflictException({ code: 'VERSION_CONFLICT', message: 'Tài khoản đã thay đổi. Hãy tải lại' });
       const user = target.active ? await tx.user.update({ where: { id }, data: { active: false, updatedAt: new Date(Math.max(Date.now(), target.updatedAt.getTime() + 1)) }, select: userSelect }) : await tx.user.findUniqueOrThrow({ where: { id }, select: userSelect });

@@ -1,14 +1,12 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Modal, Input, Button, Space, Typography, Card, Spin, AutoComplete, Tag, Row, Col, Alert } from 'antd';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Modal, Input, Button, Space, Typography, Card, Tag, Row, Col, Alert } from 'antd';
 import {
   EnvironmentOutlined,
-  SearchOutlined,
   CheckOutlined,
   InfoCircleOutlined,
 } from '@ant-design/icons';
-import mapboxgl from 'mapbox-gl';
-import 'mapbox-gl/dist/mapbox-gl.css';
-import { mapboxApi } from '../api/client';
+import * as maplibregl from 'maplibre-gl';
+import { OPERATIONS_MAP_STYLE } from '../utils/operationsMap';
 
 const { Text } = Typography;
 
@@ -22,7 +20,6 @@ interface MapLocationPickerModalProps {
     longitude?: number;
   };
   title?: string;
-  manualAddress?: boolean;
 }
 
 export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
@@ -31,71 +28,41 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
   onSelectLocation,
   initialLocation,
   title = 'Chọn Vị Trí Trên Bản Đồ',
-  manualAddress = false,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<mapboxgl.Map | null>(null);
-  const markerRef = useRef<mapboxgl.Marker | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const markerRef = useRef<maplibregl.Marker | null>(null);
 
   const [coords, setCoords] = useState<{ lat: number; lng: number }>({
     lat: initialLocation?.latitude ?? 21.0285,
     lng: initialLocation?.longitude ?? 105.8542,
   });
   const [address, setAddress] = useState<string>(initialLocation?.address || '');
-  const [isGeocoding, setIsGeocoding] = useState<boolean>(false);
-  const [searchOptions, setSearchOptions] = useState<any[]>([]);
-  const [searchValue, setSearchValue] = useState<string>('');
+  const addressId = useId();
 
   const [mapError, setMapError] = useState('');
   const [selected, setSelected] = useState(false);
   const [mapReady, setMapReady] = useState(false);
 
-  // Hàm reverse geocode khi marker đổi tọa độ
-  const reverseGeocodeCoords = useCallback(async (lng: number, lat: number) => {
-    setIsGeocoding(true);
-    try {
-      const resolvedAddress = await mapboxApi.reverseGeocode(lng, lat);
-      if (resolvedAddress) {
-        setAddress(resolvedAddress);
-      }
-    } catch {
-      // Giữ nguyên địa chỉ nếu không giải mã được
-    } finally {
-      setIsGeocoding(false);
-    }
-  }, []);
-
-  // Cập nhật vị trí Marker
-  const setMarkerPosition = useCallback((lng: number, lat: number, shouldGeocode: boolean = true) => {
+  const setMarkerPosition = useCallback((lng: number, lat: number) => {
+    if (!Number.isFinite(lng) || Math.abs(lng) > 180 || !Number.isFinite(lat) || Math.abs(lat) > 90) return;
     setCoords({ lat, lng });
     setSelected(true);
+    markerRef.current?.setLngLat([lng, lat]);
+  }, []);
 
-    if (markerRef.current) {
-      markerRef.current.setLngLat([lng, lat]);
-    }
-
-    if (shouldGeocode && !manualAddress) {
-      void reverseGeocodeCoords(lng, lat);
-    }
-  }, [manualAddress, reverseGeocodeCoords]);
-
-  // Khởi tạo Mapbox Map khi Modal mở
+  const initialLatitude = initialLocation?.latitude;
+  const initialLongitude = initialLocation?.longitude;
+  const initialAddress = initialLocation?.address ?? '';
   useEffect(() => {
     if (!open) return;
 
-    const token = import.meta.env.VITE_MAPBOX_TOKEN;
     setMapError(''); setMapReady(false);
-    setSelected(Number.isFinite(initialLocation?.latitude) && Number.isFinite(initialLocation?.longitude));
-    setAddress(initialLocation?.address || '');
-    if (!token) { setMapError('Chưa cấu hình Mapbox. Đóng bản đồ và nhập tọa độ đã xác minh trên form.'); return; }
-    mapboxgl.accessToken = token;
-
-    const startLng = initialLocation?.longitude ?? 105.8542;
-    const startLat = initialLocation?.latitude ?? 21.0285;
-
+    setSelected(Number.isFinite(initialLatitude) && Number.isFinite(initialLongitude));
+    const startLng = initialLongitude ?? 105.8542;
+    const startLat = initialLatitude ?? 21.0285;
     setCoords({ lat: startLat, lng: startLng });
-    setAddress(initialLocation?.address || '');
-    setSearchValue('');
+    setAddress(initialAddress);
 
     // Đợi Modal render DOM container xong
     const timer = setTimeout(() => {
@@ -105,15 +72,21 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
         mapRef.current.remove();
       }
 
-      const map = new mapboxgl.Map({
-        container: mapContainerRef.current,
-        style: 'mapbox://styles/mapbox/streets-v12',
-        center: [startLng, startLat],
-        zoom: initialLocation?.latitude ? 14 : 11,
-      });
+      let map: maplibregl.Map;
+      try {
+        map = new maplibregl.Map({
+          container: mapContainerRef.current,
+          style: OPERATIONS_MAP_STYLE,
+          center: [startLng, startLat],
+          zoom: initialLatitude === undefined ? 11 : 14,
+        });
+      } catch {
+        setMapError('Không khởi tạo được bản đồ nền.');
+        return;
+      }
 
       map.on('load', () => setMapReady(true));
-      map.on('error', () => setMapError('Không tải được Mapbox. Kiểm tra kết nối hoặc quyền của key rồi mở lại bản đồ.'));
+      map.on('error', () => setMapError('Không tải được bản đồ nền. Kiểm tra kết nối rồi mở lại bản đồ.'));
 
       // Tạo marker có thể kéo thả
       const el = document.createElement('div');
@@ -127,30 +100,26 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
         </div>
       `;
 
-      const marker = new mapboxgl.Marker({ element: el, draggable: true })
+      const marker = new maplibregl.Marker({ element: el, draggable: true })
         .setLngLat([startLng, startLat])
         .addTo(map);
 
       marker.on('dragend', () => {
         const lngLat = marker.getLngLat();
-        setMarkerPosition(lngLat.lng, lngLat.lat, true);
+        setMarkerPosition(lngLat.wrap().lng, lngLat.lat);
       });
 
       // Click vào bất kỳ điểm nào trên bản đồ để chuyển marker
       map.on('click', (e) => {
-        const { lng, lat } = e.lngLat;
-        setMarkerPosition(lng, lat, true);
+        const { lng, lat } = e.lngLat.wrap();
+        setMarkerPosition(lng, lat);
       });
 
-      map.addControl(new mapboxgl.NavigationControl({ showCompass: true }), 'top-right');
+      map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right');
 
       mapRef.current = map;
       markerRef.current = marker;
 
-      // Nếu có sẵn tọa độ ban đầu nhưng chưa có địa chỉ, giải mã thử
-      if (!manualAddress && initialLocation?.latitude && !initialLocation.address) {
-        void reverseGeocodeCoords(startLng, startLat);
-      }
     }, 200);
 
     return () => {
@@ -161,38 +130,11 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
         markerRef.current = null;
       }
     };
-  }, [open, initialLocation, manualAddress, reverseGeocodeCoords, setMarkerPosition]);
-
-  // Tìm kiếm địa chỉ qua Geocoding để nhảy nhanh đến vị trí
-  const handleSearch = async (query: string) => {
-    setSearchValue(query);
-    if (!query || query.length < 3) {
-      setSearchOptions([]);
-      return;
-    }
-    const results = await mapboxApi.geocode(query);
-    setSearchOptions(
-      results.map((r: any) => ({
-        value: r.address,
-        label: r.address,
-        lat: r.latitude,
-        lng: r.longitude,
-      })),
-    );
-  };
-
-  const handleSelectSearchResult = (_value: string, option: any) => {
-    setSearchValue(option.value);
-    setAddress(option.value);
-    if (option.lat && option.lng && mapRef.current) {
-      mapRef.current.flyTo({ center: [option.lng, option.lat], zoom: 15 });
-      setMarkerPosition(option.lng, option.lat, false);
-    }
-  };
+  }, [open, initialAddress, initialLatitude, initialLongitude, setMarkerPosition]);
 
   const handleConfirm = () => {
     onSelectLocation({
-      address: address.trim() || `Tọa độ (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`,
+      address: address.trim(),
       latitude: Number(coords.lat.toFixed(6)),
       longitude: Number(coords.lng.toFixed(6)),
     });
@@ -220,7 +162,7 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
           type="primary"
           icon={<CheckOutlined />}
           onClick={handleConfirm}
-          disabled={!selected || !mapReady || !!mapError || isGeocoding || (manualAddress && !address.trim())}
+          disabled={!selected || !mapReady || !!mapError || !address.trim()}
         >
           Xác nhận vị trí này
         </Button>,
@@ -233,31 +175,16 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
           icon={<InfoCircleOutlined />}
           message={
             <span>
-              <strong>Cách chọn:</strong> Click chuột vào vị trí bất kỳ trên bản đồ hoặc kéo thả ghim màu đỏ đến vị trí kho/điểm nhận hàng chính xác. {manualAddress ? 'Nhập địa chỉ do khách cung cấp bên dưới.' : 'Địa chỉ sẽ được tự động giải mã.'}
+              <strong>Cách chọn:</strong> Bấm bản đồ hoặc kéo ghim đến vị trí thực tế, rồi nhập địa chỉ bên dưới.
             </span>
           }
           style={{ marginBottom: 10 }}
         />
 
-        {/* Ô Tìm kiếm bay nhanh tới địa điểm */}
-        {!manualAddress && <AutoComplete
-          value={searchValue}
-          options={searchOptions}
-          onSearch={handleSearch}
-          onSelect={handleSelectSearchResult}
-          style={{ width: '100%' }}
-        >
-          <Input
-            prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
-            placeholder="Tìm nhanh địa danh, số nhà, khu công nghiệp... (ví dụ: KCN Sài Đồng, Cầu Giấy...)"
-            allowClear
-          />
-        </AutoComplete>}
-        {manualAddress && <><label htmlFor="order-map-address">Địa chỉ điểm đã chọn</label><Input id="order-map-address" value={address} onChange={e => setAddress(e.target.value)} /></>}
         {mapError && <Alert type="error" showIcon message={mapError} />}
       </div>
 
-      {/* Container Bản đồ Mapbox */}
+      {/* Bản đồ chọn tọa độ */}
       <div
         ref={mapContainerRef}
         style={{
@@ -283,14 +210,12 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
       >
         <Row gutter={[16, 8]} align="middle">
           <Col xs={24} md={16}>
-            <Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
-              {manualAddress ? 'Địa chỉ đã nhập:' : '📍 Địa chỉ được giải mã tự động:'}
-            </Text>
+            <Text type="secondary"><label htmlFor={addressId}>Địa chỉ điểm đã chọn</label></Text>
             <Input
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               placeholder="Nhập hoặc chỉnh sửa chi tiết tên công trình, số nhà..."
-              suffix={isGeocoding ? <Spin size="small" /> : null}
+              id={addressId}
             />
           </Col>
           <Col xs={24} md={9} style={{ textAlign: 'right' }}>

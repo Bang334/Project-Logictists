@@ -36,8 +36,8 @@ const FEATURE_HIGHLIGHTS = [
   },
   {
     icon: <EnvironmentOutlined />,
-    title: 'Giám sát Hành trình Live',
-    subtitle: 'Bản đồ Mapbox thời gian thực, cảnh báo ETA & chứng từ POD',
+    title: 'Giám sát chuyến',
+    subtitle: 'Lộ trình, mốc đến và rời kho, tình trạng giao nhận',
   },
 ];
 
@@ -120,7 +120,7 @@ export default function LoginPage() {
           </Typography.Title>
           <Typography.Text className="login-intro-desc">
             Nền tảng điều hành hợp nhất cho trung tâm khai thác vận tải: kết nối phân bổ đơn hàng,
-            kiểm tra hình học thùng xe 3D không chồng kiện và theo dõi tiến độ giao nhận xuyên suốt.
+            kiểm tra bố trí xếp dỡ 3D trong thùng xe và theo dõi tiến độ giao nhận xuyên suốt.
           </Typography.Text>
 
           <div className="login-route-card" aria-label="Trục vận hành liên vùng">
@@ -131,7 +131,6 @@ export default function LoginPage() {
               <div className="login-route-badges">
                 <span className="login-route-badge">OR-Tools + Hybrid ALNS</span>
                 <span className="login-route-badge">3D LIFO Packing</span>
-                <span className="login-route-badge login-route-badge--accent">Mapbox GPS</span>
               </div>
             </div>
 

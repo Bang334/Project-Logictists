@@ -18,6 +18,7 @@ export async function findReplaceableTripPlans(
       ...(tripIds ? { id: { in: tripIds } } : {}),
       managingBranchId: scope,
       hubRelayLeg: null,
+      hubVehicleUseApproval: null,
       status: { in: [TripStatus.DRAFT, TripStatus.PLANNED] },
       plannedStartTime: { gte: start },
       actualStartTime: null,

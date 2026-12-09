@@ -33,7 +33,7 @@ import {
   PlayCircleOutlined,
   PauseCircleOutlined,
 } from '@ant-design/icons';
-import { apiErrorMessage, branchesApi, vehiclesApi, driversApi, ordersApi, tripsApi } from '../api/client';
+import { apiErrorMessage, branchesApi, vehiclesApi, driversApi, ordersApi, tripsApi, mapboxApi } from '../api/client';
 import {
   Vehicle,
   Driver,
@@ -50,6 +50,7 @@ import WarehouseSelect from '../components/WarehouseSelect';
 import TripCosts from '../components/TripCosts';
 import { formatDecimal } from '../utils/format';
 import { ResourceAvailabilityNotice } from '../components/ResourceAvailabilityNotice';
+import { HubVehicleUseApprovals } from '../components/HubVehicleUseApprovals';
 import { buildRouteProfile, calculateStopMilestonesKm, getStepIndexForDistance } from '../utils/geoSimulation';
 
 const { Title, Text } = Typography;
@@ -123,8 +124,8 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       setLoading(true);
       setLoadError('');
       const [vRes, dRes, oRes, tRes] = await Promise.all([
-        canLoadPlanningInputs ? vehiclesApi.getAvailable() : { data: [] },
-        canLoadPlanningInputs ? driversApi.getAvailable() : { data: [] },
+        canLoadPlanningInputs ? vehiclesApi.getAvailable(branchId, 'HUB_TO_HUB') : { data: [] },
+        canLoadPlanningInputs ? driversApi.getAvailable(branchId, 'HUB_TO_HUB') : { data: [] },
         canLoadPlanningInputs ? ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB') : { data: [] },
         tripsApi.getAll(publishView || approvalOnly ? 'PLANNED' : undefined),
       ]);
@@ -138,9 +139,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
         : tRes.data;
       setTrips(visibleTrips);
 
-      if (vRes.data.length > 0 && !selectedVehicleId) {
-        setSelectedVehicleId(vRes.data[0].id);
-      }
+      if (!editingTripId) setSelectedVehicleId(id => vRes.data.some(vehicle => vehicle.id === id) ? id : vRes.data[0]?.id ?? '');
       if (dRes.data.length > 0 && !selectedDriverId) {
         setSelectedDriverId(dRes.data[0].id);
       }
@@ -192,16 +191,24 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
   useEffect(() => {
     const socket = getRealtimeSocket();
     if (!socket) return;
+    let live = true;
     const refreshTrips = () => { void refreshDataRef.current(); };
+    const joinBranch = () => {
+      if (!branchId) { refreshTrips(); return; }
+      // Reload after joining so an approval during reconnect is included in the snapshot.
+      socket.timeout(5000).emit('join:branch', branchId, () => { if (live) refreshTrips(); });
+    };
     socket.on('trip:updated', refreshTrips);
     socket.on('hub:order-updated', refreshTrips);
     socket.on('hub:planning-queue-updated', refreshTrips);
-    socket.on('connect', refreshTrips);
+    socket.on('connect', joinBranch);
+    if (socket.connected) joinBranch();
     return () => {
+      live = false;
       socket.off('trip:updated', refreshTrips);
       socket.off('hub:order-updated', refreshTrips);
       socket.off('hub:planning-queue-updated', refreshTrips);
-      socket.off('connect', refreshTrips);
+      socket.off('connect', joinBranch);
     };
   }, [branchId]);
 
@@ -340,7 +347,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
         ...(relayLeg === 'OUTBOUND' ? { hubRelayLeg: relayLeg } : {}),
         ...(partialRecovery ? { hubPartialRecovery: true } : {}),
         orderedStopIds,
-        notes: 'Chuyến ghép đơn điều phối thủ công qua Mapbox',
+        notes: 'Chuyến ghép đơn điều phối thủ công',
       });
 
       message.success(`Đã tạo thành công chuyến đi ${res.data.tripNumber}!`);
@@ -452,14 +459,17 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     });
   };
 
-  const selectedVehicle = vehicles.find((v) => v.id === selectedVehicleId);
+  const editingVehicle = editingTripId === activeTrip?.id ? activeTrip.vehicle : undefined;
+  const vehicleOptions = editingVehicle && !vehicles.some(vehicle => vehicle.id === editingVehicle.id) ? [editingVehicle, ...vehicles] : vehicles;
+  const selectedVehicle = vehicleOptions.find(v => v.id === selectedVehicleId);
+  const departureDepot = selectedVehicle?.planningDepotLocation;
 
   useEffect(() => {
     if (editingTripId) return;
-    const depot = selectedVehicle?.homeDepotLocation;
+    const depot = departureDepot;
     setStartLocation(depot ? { locationId: depot.id, address: depot.address, latitude: depot.latitude, longitude: depot.longitude } : null);
     setEndLocation(null);
-  }, [editingTripId, selectedVehicle?.homeDepotLocation]);
+  }, [editingTripId, departureDepot]);
 
   // Tính tổng trọng tải tạm tính của các đơn đang chọn
   const chosenOrders = useMemo(
@@ -517,7 +527,6 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       return;
     }
 
-    const token = import.meta.env.VITE_MAPBOX_TOKEN;
     const rawCoords: [number, number][] = [];
 
     if (selectedVehicle?.currentLongitude != null && selectedVehicle.currentLatitude != null) {
@@ -552,53 +561,20 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       return;
     }
 
-    let isMounted = true;
-
-    const fetchRoute = async () => {
-      if (!token) {
-        if (isMounted) {
-          setDraftRouteGeometry(null);
-          setDraftRouteStats(null);
-          setDraftRouteError('Thiếu Mapbox token; chưa thể kiểm chứng tuyến đường');
-        }
+    const controller = new AbortController();
+    void mapboxApi.getDrivingRouteThrough(coords, controller.signal).then(route => {
+      if (controller.signal.aborted) return;
+      if (!route) {
+        setDraftRouteGeometry(null);
+        setDraftRouteStats(null);
+        setDraftRouteError('Không tính được đường qua các điểm đã chọn.');
         return;
       }
-
-      try {
-        const coordsString = coords.map((c) => `${c[0]},${c[1]}`).join(';');
-        const res = await fetch(
-          `https://api.mapbox.com/directions/v5/mapbox/driving/${coordsString}?geometries=geojson&overview=full&access_token=${token}`,
-        );
-        const data = await res.json();
-        if (isMounted) {
-          if (data.routes && data.routes.length > 0) {
-            const r = data.routes[0];
-            setDraftRouteGeometry(r.geometry);
-            setDraftRouteStats({
-              distanceKm: Math.round((r.distance / 1000) * 10) / 10,
-              durationMinutes: Math.round(r.duration / 60),
-            });
-            setDraftRouteError(null);
-          } else {
-            setDraftRouteGeometry(null);
-            setDraftRouteStats(null);
-            setDraftRouteError('Mapbox không trả tuyến khả dụng cho các điểm đã chọn');
-          }
-        }
-      } catch {
-        if (isMounted) {
-          setDraftRouteGeometry(null);
-          setDraftRouteStats(null);
-          setDraftRouteError('Không thể tải tuyến Mapbox; vui lòng thử lại');
-        }
-      }
-    };
-
-    fetchRoute();
-
-    return () => {
-      isMounted = false;
-    };
+      setDraftRouteGeometry({ type: 'LineString', coordinates: route.coordinates });
+      setDraftRouteStats({ distanceKm: Math.round(route.distanceMeters / 100) / 10, durationMinutes: Math.round(route.durationSeconds / 60) });
+      setDraftRouteError(null);
+    });
+    return () => controller.abort();
   }, [
     chosenOrders,
     endLocation,
@@ -754,7 +730,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     return (
       <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: '60vh', gap: '16px' }}>
         <Spin size="large" />
-        <Text type="secondary">Đang tải Bàn điều phối Mapbox...</Text>
+        <Text type="secondary">Đang tải bàn điều phối...</Text>
       </div>
     );
   }
@@ -776,6 +752,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
         </div>
       </div>
 
+      {!publishView && branchId && can('trips.approve') && <HubVehicleUseApprovals branchId={branchId} />}
       <Row gutter={[20, 20]}>
         {/* CỘT TRÁI: BÀN LẬP CHUYẾN & DANH SÁCH ĐƠN HÀNG */}
         <Col xs={24} xl={10}>
@@ -788,23 +765,28 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
           >
             <div style={{ marginBottom: '16px' }}>
               <label style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '13px' }}>
-                <CarOutlined /> Chọn Xe Tải Sẵn Sàng (Available Trucks)
+                <CarOutlined /> Xe đã xác nhận tại kho xuất phát
               </label>
               <Select
                 style={{ width: '100%' }}
                 value={selectedVehicleId}
-                onChange={setSelectedVehicleId}
+                onChange={(id: string) => {
+                  setSelectedVehicleId(id);
+                  const depot = vehicles.find(vehicle => vehicle.id === id)?.planningDepotLocation;
+                  if (editingTripId && depot) setStartLocation({ locationId: depot.id, address: depot.address, latitude: depot.latitude, longitude: depot.longitude });
+                }}
+                disabled={!!editingVehicle && editingVehicle.homeBranchId !== branchId}
                 placeholder="Chọn xe tải"
               >
-                {vehicles.map((v) => (
+                {vehicleOptions.map((v) => (
                   <Select.Option key={v.id} value={v.id}>
-                    {v.plateNumber} — {v.model} ({v.payloadCapacityKg.toLocaleString()} kg / {v.volumeCapacityM3} m³)
+                    {v.plateNumber} — {v.planningDepotLocation?.name ?? v.model} ({v.payloadCapacityKg.toLocaleString()} kg / {v.volumeCapacityM3} m³)
                   </Select.Option>
                 ))}
               </Select>
               {selectedVehicle && (
                 <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
-                  Chi nhánh: {selectedVehicle.homeBranch?.name} | Kích thước thùng: {selectedVehicle.lengthCm}x
+                  Chi nhánh sở hữu: {selectedVehicle.homeBranch?.name} | Kích thước thùng: {selectedVehicle.lengthCm}x
                   {selectedVehicle.widthCm}x{selectedVehicle.heightCm} cm
                 </div>
               )}
@@ -844,7 +826,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
 
             <ResourceAvailabilityNotice vehicleId={selectedVehicleId} driverId={selectedDriverId} startsAt={plannedTimes[0].toISOString()} endsAt={plannedTimes[1].toISOString()} />
             <Row gutter={8} style={{ marginBottom: 16 }}>
-              <Col xs={24} sm={12}><Text strong>Kho xuất phát</Text><Input value={startLocation?.address ?? ''} readOnly placeholder="Chọn xe đã có kho đỗ" /><Text type="secondary">Kho đỗ của xe; cần kho xác nhận xe thực sự có mặt trước khi lập kế hoạch.</Text></Col>
+              <Col xs={24} sm={12}><Text strong>Kho xuất phát</Text><Input value={startLocation?.address ?? ''} readOnly placeholder="Chọn xe đã xác nhận có mặt" /></Col>
               <Col xs={24} sm={12}><Text strong>Kho kết thúc</Text><WarehouseSelect label="Kho kết thúc chuyến" value={endLocation?.locationId} selectedLabel={endLocation?.address} onWarehouse={w => setEndLocation({ locationId: w.id, address: w.address, latitude: w.latitude, longitude: w.longitude })} /></Col>
             </Row>
 
@@ -1040,7 +1022,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                     <strong>{t.assignments[0]?.driver.fullName}</strong>
                   </div>
                   <div style={{ display: 'flex', gap: '16px', fontSize: '12px', color: '#64748b', marginTop: '6px' }}>
-                    <span>Cự ly Mapbox: <strong>{formatDecimal(t.totalDistanceKm)} km</strong></span>
+                    <span>Cự ly tuyến <strong>{formatDecimal(t.totalDistanceKm)} km</strong></span>
                     <span>Thời gian: <strong>{formatDecimal(t.totalDurationMinutes)} phút</strong></span>
                     <span>Số chặng: <strong>{t.stops.length} điểm</strong></span>
                   </div>
@@ -1079,7 +1061,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
               ) : activeTrip ? (
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                   <span>
-                    Bản Đồ Lộ Trình Mapbox — Chuyến <strong>{activeTrip.tripNumber}</strong>
+                    Bản đồ lộ trình chuyến <strong>{activeTrip.tripNumber}</strong>
                   </span>
                   <Space wrap>
                     <Tag color="blue">{formatDecimal(activeTrip.totalDistanceKm)} km</Tag>

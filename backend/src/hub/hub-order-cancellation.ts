@@ -41,11 +41,24 @@ export async function lockHubCancellation(tx: Prisma.TransactionClient, orderId:
     throw cancellationConflict('HUB_CANCEL_ASSIGNMENT_CHANGED', 'Đơn vừa được phân chuyến. Hãy tải lại trước khi hủy.');
   }
   await tx.$queryRaw`SELECT id FROM packages WHERE "orderId"=${orderId} ORDER BY id FOR UPDATE`;
+  // A depot departure can precede the pickup task at the same warehouse.
+  const uncollectedPickups = tripIds.length ? await tx.tripStop.findMany({
+    where: { tripId: { in: tripIds }, stopType: 'PICKUP', locationId: { not: null },
+      tasks: { some: { ...activeHubTask, orderId, action: 'LOAD', OR: [{ actualQuantity: null }, { actualQuantity: 0 }] } } },
+    select: { tripId: true, locationId: true, sequence: true },
+  }) : [];
   if (await tx.packageEvent.findFirst({ where: { package: { orderId }, eventType: 'DEPARTED' }, select: { id: true } })
-    || await tx.tripStop.findFirst({ where: { actualDepartureTime: { not: null }, tasks: {
-      some: { orderId, action: 'LOAD', actualQuantity: { gt: 0 }, ...activeHubTask },
-    } }, select: { id: true } })) {
-    throw cancellationConflict('HUB_ORDER_ALREADY_DEPARTED', 'Xe chở kiện của đơn đã rời kho xuất. Yêu cầu hoàn hàng cần được xử lý riêng.');
+    || await tx.tripStop.findFirst({
+      where: {
+        actualDepartureTime: { not: null },
+        OR: [
+          { tasks: { some: { orderId, action: 'LOAD', ...activeHubTask } } },
+          ...uncollectedPickups.map(({ tripId, locationId, sequence }) => ({ tripId, locationId, sequence: { lt: sequence } })),
+        ],
+      },
+      select: { id: true },
+    })) {
+    throw cancellationConflict('HUB_ORDER_ALREADY_DEPARTED', 'Xe đã rời kho xuất hàng của đơn. Yêu cầu hoàn hàng cần được xử lý riêng.');
   }
   return tripIds;
 }

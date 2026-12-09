@@ -5,6 +5,28 @@ import { MapboxMatrixRateLimitException, MapboxService } from '../../src/mapbox/
 jest.mock('axios');
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 
+it('uses Valhalla and keeps duplicate matrix nodes in order without calling Mapbox', async () => {
+  const env = jest.replaceProperty(process, 'env', { ...process.env, TMS_ROUTING_PROVIDER: 'VALHALLA', VALHALLA_URL: 'http://valhalla:8002' });
+  try {
+    jest.resetAllMocks();
+    const service = new MapboxService();
+    mockedAxios.post.mockResolvedValue({
+      data: { units: 'kilometers', sources_to_targets: { distances: [[0, 1.2], [1.3, 0]], durations: [[0, 25], [30, 0]] } },
+    });
+    expect(service.routingSource).toEqual({ provider: 'VALHALLA', profile: 'auto' });
+    await expect(service.getRoadMatrix([[106, 10], [107, 11], [106, 10]])).resolves.toEqual({
+      distancesMeters: [[0, 1200, 0], [1300, 0, 1300], [0, 1200, 0]],
+      durationsSeconds: [[0, 25, 0], [30, 0, 30], [0, 25, 0]],
+    });
+    expect(mockedAxios.post).toHaveBeenCalledWith('http://valhalla:8002/sources_to_targets',
+      expect.objectContaining({ costing: 'auto', units: 'kilometers', sources: [{ lon: 106, lat: 10 }, { lon: 107, lat: 11 }] }),
+      expect.any(Object));
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+  } finally {
+    env.restore();
+  }
+});
+
 describe('MapboxService road matrix contract', () => {
   let service: MapboxService;
 

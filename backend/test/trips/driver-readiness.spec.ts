@@ -1,4 +1,4 @@
-import { driverArrivalEvidence, assertDriverArrivalCurrent } from '../../src/trips/driver-readiness';
+import { driverArrivalEvidence, assertDriverArrivalCurrent, parseDriverArrivalEvidence } from '../../src/trips/driver-readiness';
 
 describe('driver readiness', () => {
   const departure = new Date('2031-01-01T16:00:00Z');
@@ -18,6 +18,12 @@ describe('driver readiness', () => {
     await expect(driverArrivalEvidence({ driverShift: { findFirst: async () => shift } } as never,
       { getRoute: async () => ({ durationMinutes: 61 / 60 }) } as never,
       'driver', departure, depot)).rejects.toThrow('không đủ thời gian');
+  });
+  it('preserves Valhalla as the source when saving and rechecking driver readiness', async () => {
+    const map = { routingSource: { provider: 'VALHALLA', profile: 'auto' }, getRoute: async () => ({ durationMinutes: 1 }) };
+    const db = { driverShift: { findFirst: async () => shift } };
+    const evidence = await driverArrivalEvidence(db as never, map as never, 'driver', departure, depot);
+    expect(parseDriverArrivalEvidence(evidence).provider).toBe('VALHALLA');
   });
   it('never substitutes depot coordinates for an unknown driver position', async () => {
     const map = { getRoute: jest.fn() };

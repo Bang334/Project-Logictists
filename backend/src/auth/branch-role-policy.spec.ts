@@ -37,12 +37,14 @@ describe('four login roles', () => {
   it.each(['ORDER_SCHEDULER', 'RESOURCE_MANAGER', 'DISPATCHER', 'CUSTOMER'])('rejects retired %s grants even if they contain every permission', role => {
     for (const permission of PERMISSIONS) expect(hasPermission(principal(role), permission)).toBe(false);
   });
-  it('rejects DRIVER permissions after retirement', () => {
+  it('allows only explicit Driver capabilities in the Driver grant', () => {
     const driver = { ...principal('DRIVER'), grants: [{ role: 'DRIVER', scopeType: 'BRANCH' as const, branchId: 'branch-a', permissions: ['driver.profile.read', 'driver.trips.execute', ...PERMISSIONS] }] };
-    expect(hasPermission(driver, 'driver.profile.read', 'branch-a')).toBe(false);
-    expect(hasPermission(driver, 'driver.trips.execute', 'branch-a')).toBe(false);
+    expect(hasPermission(driver, 'driver.profile.read', 'branch-a')).toBe(true);
+    expect(hasPermission(driver, 'driver.trips.execute', 'branch-a')).toBe(true);
     expect(hasPermission(driver, 'driver.profile.read', 'branch-b')).toBe(false);
     expect(hasPermission(driver, 'orders.write')).toBe(false);
+    expect(hasPermission(driver, 'trips.publish')).toBe(false);
+    expect(hasPermission(driver, 'warehouses.release')).toBe(false);
   });
   it('allows creation of the three branch and warehouse roles through account management', async () => {
     const input = { username: 'user', fullName: 'User', password: 'test-password-12345', branchIds: ['00000000-0000-4000-8000-000000000001'] };

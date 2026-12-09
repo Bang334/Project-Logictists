@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Query, Req } from '@nestjs/common';
-import { AuthRequest, RequirePermission } from '../auth/access';
+import { assertCompanyPermission, AuthRequest, RequirePermission } from '../auth/access';
 import { AccountVersionDto, CreateUserDto, ListUsersDto, UpdateUserDto } from './users.dto';
 import { UsersService } from './users.service';
 
@@ -25,9 +25,15 @@ export class UsersController {
 
   @Patch(':id/unlock')
   @RequirePermission('users.lock')
-  unlock(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AccountVersionDto, @Req() req: AuthRequest) { return this.users.edit(id, dto, req.user.id, true); }
+  unlock(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AccountVersionDto, @Req() req: AuthRequest) {
+    assertCompanyPermission(req.user, 'users.lock');
+    return this.users.edit(id, dto, req.user.id, true);
+  }
 
   @Patch(':id/lock')
   @RequirePermission('users.lock')
-  lock(@Param('id', ParseUUIDPipe) id: string, @Req() req: AuthRequest, @Body() dto: AccountVersionDto) { return this.users.lock(id, req.user.id, dto.expectedUpdatedAt); }
+  lock(@Param('id', ParseUUIDPipe) id: string, @Req() req: AuthRequest, @Body() dto: AccountVersionDto) {
+    assertCompanyPermission(req.user, 'users.lock');
+    return this.users.lock(id, req.user.id, dto.expectedUpdatedAt);
+  }
 }

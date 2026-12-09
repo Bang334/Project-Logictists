@@ -1,6 +1,29 @@
 name: project-logictists
 
 services:
+  demo-valhalla:
+    image: ghcr.io/valhalla/valhalla-scripted@sha256:dc1af2bbb61dbc9b8fda66a10cd32eaa85cbf473d19506ff73c542053c479fbc
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        serve_tiles=False /valhalla/scripts/docker-entrypoint.sh build_tiles
+        jq '.service_limits.auto.max_matrix_distance = 2500000' /custom_files/valhalla.json | sponge /custom_files/valhalla.json
+        exec valhalla_service /custom_files/valhalla.json "$$server_threads"
+    environment:
+      tile_urls: https://download.geofabrik.de/asia/vietnam/vietnam-latest.osm.pbf
+      server_threads: "4"
+    ports:
+      - "127.0.0.1:8002:8002"
+    volumes:
+      - thesis_demo_valhalla:/custom_files
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8002/status"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 60s
+    restart: unless-stopped
+
   backend:
     image: tms-backend:local
     build:
@@ -33,12 +56,16 @@ services:
       PORT: "4000"
       REDIS_URL: redis://redis:6379
       OPTIMIZER_URL: http://optimizer:8000
+      TMS_ROUTING_PROVIDER: VALHALLA
+      VALHALLA_URL: http://demo-valhalla:8002
       STORAGE_ROOT: /app/uploads
     ports:
       - "127.0.0.1:${TMS_BACKEND_PORT:-4000}:4000"
     volumes:
       - ${TMS_BACKEND_UPLOADS:-./backend/.data/uploads}:/app/uploads
     depends_on:
+      demo-valhalla:
+        condition: service_healthy
       redis:
         condition: service_healthy
       optimizer:
@@ -62,7 +89,6 @@ services:
       args:
         VITE_API_URL: ${VITE_API_URL:-http://localhost:4000}
         VITE_SOCKET_URL: ${VITE_SOCKET_URL:-http://localhost:4000}
-        VITE_MAPBOX_TOKEN: ${VITE_MAPBOX_TOKEN:-}
       dockerfile_inline: |
         FROM node:22-bookworm-slim
         WORKDIR /app
@@ -73,7 +99,6 @@ services:
         COPY --from=case_assets . /optimizer/benchmarks/cases
         ARG VITE_API_URL
         ARG VITE_SOCKET_URL
-        ARG VITE_MAPBOX_TOKEN
         RUN npm run build
         RUN install -d -o node -g node /app/node_modules/.vite-temp
         USER node
@@ -134,3 +159,4 @@ services:
 
 volumes:
   tms_redis_data:
+  thesis_demo_valhalla:
