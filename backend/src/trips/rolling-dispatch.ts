@@ -30,6 +30,8 @@ type Order = {
 
 export type RollingDispatchSizingOptions = {
   maxPackages?: number;
+  effectiveSearchSeconds?: number;
+  routingProvider?: 'VALHALLA' | 'MAPBOX';
   hubClusterRadiusKm?: number;
   shiftEndSec?: number;
   nextDispatchSec?: number;
@@ -42,14 +44,96 @@ export type RollingDispatchSizingOptions = {
 };
 
 export const ROLLING_CANDIDATE_MULTIPLIER = 2;
+export const BASE_SHARD_CREW_COUNT = 50;
 export const MAX_ROLLING_CANDIDATES = 500;
+export const HARD_MAX_ROLLING_CANDIDATES = 10_000;
 export const MAX_ROLLING_PACKAGES = 4_000;
-const MAX_ROLLING_MATRIX_POINTS = 512;
+export const HARD_MAX_ROLLING_PACKAGES = 80_000;
+const BASE_ROLLING_MATRIX_POINTS = 512;
+const MAX_VALHALLA_ROLLING_MATRIX_POINTS = 2_500;
+const MAX_SCAN_ORDER_GROUPS = 25_000;
 const DEFAULT_HUB_CLUSTER_RADIUS_KM = 45;
 const AGE_BUCKET_SIZE = 24;
 // Used only for sizing the search. Solver travel still comes from the road matrix.
 const SECONDS_PER_STRAIGHT_LINE_KM = 100;
 const EARTH_RADIUS_KM = 6371;
+
+export type FleetScaledRollingCapsInput = {
+  matchedCrewCount: number;
+  estimatedOrderCount: number;
+  requiredOrderCount?: number;
+  candidateMultiplier?: number;
+  effectiveSearchSeconds?: number;
+  explicitMaxPackages?: number;
+  routingProvider?: 'VALHALLA' | 'MAPBOX';
+};
+
+export type FleetScaledRollingCaps = {
+  shardScale: number;
+  maxOrderCeiling: number;
+  orderCap: number;
+  packageCap: number;
+  matrixPointCap: number;
+};
+
+export function estimateMaxRollingCandidateCeiling(
+  usableCrewCount: number,
+  requiredOrderCount = 0,
+): number {
+  const safeCrews = Math.max(1, Math.trunc(usableCrewCount));
+  const shardScale = Math.max(1, safeCrews / BASE_SHARD_CREW_COUNT);
+  return Math.min(
+    HARD_MAX_ROLLING_CANDIDATES,
+    Math.max(
+      MAX_ROLLING_CANDIDATES,
+      Math.ceil(MAX_ROLLING_CANDIDATES * shardScale),
+      Math.max(0, Math.trunc(requiredOrderCount)),
+    ),
+  );
+}
+
+export function computeFleetScaledRollingCaps(
+  input: FleetScaledRollingCapsInput,
+): FleetScaledRollingCaps {
+  const safeCrews = Math.max(1, Math.trunc(input.matchedCrewCount));
+  const shardScale = Math.max(1, safeCrews / BASE_SHARD_CREW_COUNT);
+  const requiredCount = Math.max(0, Math.trunc(input.requiredOrderCount ?? 0));
+  const multiplier = input.candidateMultiplier ?? ROLLING_CANDIDATE_MULTIPLIER;
+  const maxOrderCeiling = estimateMaxRollingCandidateCeiling(safeCrews, requiredCount);
+  const orderCap = Math.min(
+    maxOrderCeiling,
+    Math.max(Math.ceil(input.estimatedOrderCount * multiplier), requiredCount),
+  );
+  const perShardPackageCap =
+    input.effectiveSearchSeconds !== undefined
+      ? Math.min(
+          MAX_ROLLING_PACKAGES,
+          Math.max(600, Math.floor(input.effectiveSearchSeconds * 17)),
+        )
+      : MAX_ROLLING_PACKAGES;
+  const scaledPackageCeiling = Math.min(
+    HARD_MAX_ROLLING_PACKAGES,
+    Math.ceil(perShardPackageCap * shardScale),
+  );
+  const packageCap =
+    input.explicitMaxPackages !== undefined
+      ? Math.min(HARD_MAX_ROLLING_PACKAGES, Math.max(1, Math.trunc(input.explicitMaxPackages)))
+      : scaledPackageCeiling;
+  const matrixPointCap =
+    input.routingProvider === 'MAPBOX'
+      ? BASE_ROLLING_MATRIX_POINTS
+      : Math.min(
+          MAX_VALHALLA_ROLLING_MATRIX_POINTS,
+          Math.ceil(BASE_ROLLING_MATRIX_POINTS * shardScale),
+        );
+  return {
+    shardScale,
+    maxOrderCeiling,
+    orderCap,
+    packageCap,
+    matrixPointCap,
+  };
+}
 
 function distanceKm(from: Point, to: Point): number {
   const radians = Math.PI / 180;
@@ -62,33 +146,69 @@ function distanceKm(from: Point, to: Point): number {
 
 const coordinateKey = (point: Point) => `${point.latitude.toFixed(6)}:${point.longitude.toFixed(6)}`;
 
-function clusterPointsIntoHubs(pointsByKey: Map<string, Point>, radiusKm: number): Map<string, string> {
+function clusterPointsIntoHubs(
+  pointsByKey: Map<string, Point>,
+  radiusKm: number,
+  pointWeights?: ReadonlyMap<string, number>,
+): Map<string, string> {
   const keys = [...pointsByKey.keys()];
-  const parent = new Map<string, string>(keys.map(key => [key, key]));
-  const find = (key: string): string => {
-    let cur = key;
-    while (parent.get(cur) !== cur) {
-      const next = parent.get(cur)!;
-      parent.set(cur, parent.get(next)!);
-      cur = next;
-    }
-    return cur;
-  };
-  const union = (a: string, b: string) => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra !== rb) parent.set(rb, ra);
-  };
-  for (let i = 0; i < keys.length; i++) {
-    const ka = keys[i];
-    const pa = pointsByKey.get(ka)!;
-    for (let j = i + 1; j < keys.length; j++) {
-      const kb = keys[j];
-      const pb = pointsByKey.get(kb)!;
-      if (distanceKm(pa, pb) <= radiusKm) union(ka, kb);
-    }
+  if (radiusKm <= 0 || keys.length <= 1) {
+    return new Map(keys.map(key => [key, key]));
   }
-  return new Map(keys.map(key => [key, find(key)]));
+  // Bounded-radius medoid clustering (no transitive chaining across long corridors):
+  // Anchor hubs on the busiest depots/warehouses first, then assign every point to its nearest center <= radiusKm.
+  const orderedKeys = [...keys].sort((a, b) => {
+    const wDiff = (pointWeights?.get(b) ?? 1) - (pointWeights?.get(a) ?? 1);
+    if (wDiff !== 0) return wDiff;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+
+  const latCellDeg = Math.max(0.05, radiusKm / 110.574);
+  const centers: string[] = [];
+  const centerPoints: Point[] = [];
+  const centerGrid = new Map<string, number[]>();
+
+  const findNearestCenterIndex = (pt: Point): number => {
+    const cLat = Math.floor(pt.latitude / latCellDeg);
+    const cLon = Math.floor(pt.longitude / latCellDeg);
+    const lonSpan = Math.min(6, Math.max(1, Math.ceil(1 / Math.max(0.2, Math.cos((pt.latitude * Math.PI) / 180)))));
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let dLat = -1; dLat <= 1; dLat++) {
+      for (let dLon = -lonSpan; dLon <= lonSpan; dLon++) {
+        const bucket = centerGrid.get(`${cLat + dLat}:${cLon + dLon}`);
+        if (!bucket) continue;
+        for (const cIdx of bucket) {
+          const dist = distanceKm(pt, centerPoints[cIdx]);
+          if (dist <= radiusKm && (dist < bestDist - 1e-9 || (Math.abs(dist - bestDist) <= 1e-9 && (bestIdx === -1 || cIdx < bestIdx)))) {
+            bestDist = dist;
+            bestIdx = cIdx;
+          }
+        }
+      }
+    }
+    return bestIdx;
+  };
+
+  for (const key of orderedKeys) {
+    const pt = pointsByKey.get(key)!;
+    if (findNearestCenterIndex(pt) !== -1) continue;
+    const cIdx = centers.length;
+    centers.push(key);
+    centerPoints.push(pt);
+    const cellKey = `${Math.floor(pt.latitude / latCellDeg)}:${Math.floor(pt.longitude / latCellDeg)}`;
+    const bucket = centerGrid.get(cellKey);
+    if (bucket) bucket.push(cIdx);
+    else centerGrid.set(cellKey, [cIdx]);
+  }
+
+  const assignments = new Map<string, string>();
+  for (const key of keys) {
+    const pt = pointsByKey.get(key)!;
+    const nearestIdx = findNearestCenterIndex(pt);
+    assignments.set(key, nearestIdx !== -1 ? centers[nearestIdx] : key);
+  }
+  return assignments;
 }
 
 type OrderGroupEntry = {
@@ -155,16 +275,29 @@ export function sizeRollingDispatch(
     const id = order.source_order_id ?? order.id;
     const parts = byOrder.get(id);
     if (parts) parts.push(order);
-    else if (byOrder.size < MAX_ROLLING_CANDIDATES) byOrder.set(id, [order]);
+    else if (byOrder.size < MAX_SCAN_ORDER_GROUPS) byOrder.set(id, [order]);
   }
   if (!byOrder.size) return { estimatedOrderCount: 0, orderIds: [] };
 
   const maxPayloadKg = Math.max(...matchedVehicles.map(vehicle => vehicle.payload_limit_kg));
+  const uniqueMatchedDepots = [
+    ...new Map(matchedVehicles.map(vehicle => [coordinateKey(vehicle.depot), vehicle.depot])).values(),
+  ];
   let estimatedSeconds = 0;
   const pointsByKey = new Map<string, Point>();
+  const pointWeights = new Map<string, number>();
+  const addPointWeight = (key: string, weight: number) => {
+    pointWeights.set(key, (pointWeights.get(key) ?? 0) + weight);
+  };
   for (const vehicle of vehicles) {
-    pointsByKey.set(coordinateKey(vehicle.depot), vehicle.depot);
-    if (vehicle.end_depot) pointsByKey.set(coordinateKey(vehicle.end_depot), vehicle.end_depot);
+    const depotKey = coordinateKey(vehicle.depot);
+    pointsByKey.set(depotKey, vehicle.depot);
+    addPointWeight(depotKey, 3);
+    if (vehicle.end_depot) {
+      const endKey = coordinateKey(vehicle.end_depot);
+      pointsByKey.set(endKey, vehicle.end_depot);
+      addPointWeight(endKey, 1);
+    }
   }
 
   const entries: OrderGroupEntry[] = [];
@@ -183,7 +316,7 @@ export function sizeRollingDispatch(
     let isUrgent = Boolean(explicitUrgentIds?.has(id));
     const pointKeys: string[] = [];
     for (const part of parts) {
-      const deadhead = Math.min(...matchedVehicles.map(vehicle => distanceKm(part.pickup_location, vehicle.depot)));
+      const deadhead = Math.min(...uniqueMatchedDepots.map(depot => distanceKm(part.pickup_location, depot)));
       const tripKm = distanceKm(part.pickup_location, part.delivery_location);
       const directSec = Math.ceil(tripKm * SECONDS_PER_STRAIGHT_LINE_KM);
       maxDirectSec = Math.max(maxDirectSec, directSec);
@@ -210,6 +343,8 @@ export function sizeRollingDispatch(
       const dKey = coordinateKey(part.delivery_location);
       pointsByKey.set(pKey, part.pickup_location);
       pointsByKey.set(dKey, part.delivery_location);
+      addPointWeight(pKey, 2);
+      addPointWeight(dKey, 1);
       pointKeys.push(pKey, dKey);
     }
     entries.push({
@@ -227,20 +362,21 @@ export function sizeRollingDispatch(
   }
 
   const estimatedOrderCount = Math.max(1, Math.floor(crewSeconds * byOrder.size / estimatedSeconds));
-  const orderCap = Math.min(
-    MAX_ROLLING_CANDIDATES,
-    Math.max(estimatedOrderCount * ROLLING_CANDIDATE_MULTIPLIER, requiredOrderIds.size),
-  );
-  const packageCap = Math.min(
-    MAX_ROLLING_PACKAGES,
-    Math.max(1, options.maxPackages ?? MAX_ROLLING_PACKAGES),
-  );
+  const { orderCap, packageCap, matrixPointCap } = computeFleetScaledRollingCaps({
+    matchedCrewCount: matchedVehicles.length,
+    estimatedOrderCount,
+    requiredOrderCount: requiredOrderIds.size,
+    effectiveSearchSeconds: options.effectiveSearchSeconds,
+    explicitMaxPackages: options.maxPackages,
+    routingProvider: options.routingProvider,
+  });
   const coordinates = new Set(vehicles.flatMap(vehicle => [
     coordinateKey(vehicle.depot), ...(vehicle.end_depot ? [coordinateKey(vehicle.end_depot)] : []),
   ]));
 
+  const baseCoordinates = new Set(coordinates);
   const hubRadiusKm = options.hubClusterRadiusKm ?? DEFAULT_HUB_CLUSTER_RADIUS_KM;
-  const hubOf = clusterPointsIntoHubs(pointsByKey, hubRadiusKm);
+  const hubOf = clusterPointsIntoHubs(pointsByKey, hubRadiusKm, pointWeights);
   const distinctPickupHubs = new Set(entries.map(entry => hubOf.get(entry.pickupKey)!));
 
   // Single-hub or full-fit fast path: preserve age sequence (after required & urgent orders)
@@ -258,7 +394,7 @@ export function sizeRollingDispatch(
     for (const entry of prioritizedEntries) {
       const additionalPoints = new Set(entry.pointKeys.filter(key => !coordinates.has(key)));
       if (admitted.size >= orderCap ||
-          coordinates.size + additionalPoints.size > MAX_ROLLING_MATRIX_POINTS ||
+          coordinates.size + additionalPoints.size > matrixPointCap ||
           totalPackages + entry.packages > packageCap) {
         if (entry.isRequired) break;
         continue;
@@ -287,7 +423,7 @@ export function sizeRollingDispatch(
     if (selectedIds.has(entry.id)) return true;
     const additionalPoints = new Set(entry.pointKeys.filter(key => !coordinates.has(key)));
     if (selectedIds.size >= orderCap ||
-        coordinates.size + additionalPoints.size > MAX_ROLLING_MATRIX_POINTS ||
+        coordinates.size + additionalPoints.size > matrixPointCap ||
         totalPackages + entry.packages > packageCap) {
       return false;
     }
@@ -336,20 +472,192 @@ export function sizeRollingDispatch(
 
   const openedHubs = new Set<string>(forcedHubs);
   const deferredHubs: Array<[string, OrderGroupEntry[]]> = [];
+  const deferredHubIds = new Set<string>();
+  const outboundBudgetIntoDest = new Map<string, { orders: number; packages: number }>();
 
-  // 2) Whole-Hub Admission
+  const recordOutbound = (item: OrderGroupEntry) => {
+    const pHub = hubOf.get(item.pickupKey)!;
+    const dHub = hubOf.get(item.deliveryKey)!;
+    openedDestHubs.add(dHub);
+    if (dHub !== pHub) {
+      const cur = outboundBudgetIntoDest.get(dHub) ?? { orders: 0, packages: 0 };
+      cur.orders += 1;
+      cur.packages += item.packages;
+      outboundBudgetIntoDest.set(dHub, cur);
+    }
+  };
+
+  const canHubFitWhole = (list: readonly OrderGroupEntry[]): boolean => {
+    const rem = list.filter(item => !selectedIds.has(item.id));
+    if (!rem.length) return true;
+    const remPkgs = rem.reduce((sum, item) => sum + item.packages, 0);
+    const remPts = new Set(rem.flatMap(item => item.pointKeys).filter(key => !coordinates.has(key)));
+    return (
+      selectedIds.size + rem.length <= orderCap &&
+      totalPackages + remPkgs <= packageCap &&
+      coordinates.size + remPts.size <= matrixPointCap
+    );
+  };
+
+  const pullInterleavedBackhauls = (destHub: string, targetReturnHubs: ReadonlySet<string>) => {
+    if (openedHubs.has(destHub) || selectedIds.size >= orderCap || totalPackages >= packageCap) return;
+    const destList = hubEntries.get(destHub);
+    if (!destList?.length) return;
+    const budget = outboundBudgetIntoDest.get(destHub);
+    if (!budget || (budget.orders <= 0 && budget.packages <= 0)) return;
+    const usesPackageBudget = budget.packages > 0;
+    const candidates = destList
+      .filter(item => !selectedIds.has(item.id) && targetReturnHubs.has(hubOf.get(item.deliveryKey)!))
+      .sort((a, b) => (b.packages - a.packages) || (b.weightKg - a.weightKg) || (a.rankIndex - b.rankIndex));
+    for (const item of candidates) {
+      if (selectedIds.size >= orderCap || totalPackages >= packageCap) break;
+      if (usesPackageBudget ? budget.packages <= 0 : budget.orders <= 0) break;
+      if (tryAdmit(item)) {
+        openedDestHubs.add(hubOf.get(item.deliveryKey)!);
+        budget.orders = Math.max(0, budget.orders - 1);
+        budget.packages = Math.max(0, budget.packages - item.packages);
+      }
+    }
+  };
+
+  const admitHubDestinationsBackhauls = (touchedDestHubs: ReadonlySet<string>, returnHubs: ReadonlySet<string>) => {
+    for (const dHub of touchedDestHubs) {
+      if (openedHubs.has(dHub)) continue;
+      const destList = hubEntries.get(dHub);
+      if (!destList?.length) continue;
+      if (deferredHubIds.has(dHub) || !canHubFitWhole(destList)) {
+        pullInterleavedBackhauls(dHub, returnHubs);
+      }
+    }
+  };
+
+  // 2) Whole-Hub Admission + Oversized-Hub Corridor Soft-Split + Interleaved Backhaul Pull
   for (const [hubId, list] of rankedHubs) {
-    const hubPackages = list.reduce((sum, item) => sum + item.packages, 0);
-    const hubPoints = new Set(list.flatMap(item => item.pointKeys).filter(key => !coordinates.has(key)));
-    if (selectedIds.size + list.length <= orderCap &&
+    const remList = list.filter(item => !selectedIds.has(item.id));
+    if (!remList.length) {
+      openedHubs.add(hubId);
+      continue;
+    }
+    const hubPackages = remList.reduce((sum, item) => sum + item.packages, 0);
+    const hubPoints = new Set(remList.flatMap(item => item.pointKeys).filter(key => !coordinates.has(key)));
+    if (selectedIds.size + remList.length <= orderCap &&
         totalPackages + hubPackages <= packageCap &&
-        coordinates.size + hubPoints.size <= MAX_ROLLING_MATRIX_POINTS) {
-      for (const item of list) {
-        if (tryAdmit(item)) openedDestHubs.add(hubOf.get(item.deliveryKey)!);
+        coordinates.size + hubPoints.size <= matrixPointCap) {
+      const touchedDests = new Set<string>();
+      for (const item of remList) {
+        if (tryAdmit(item)) {
+          recordOutbound(item);
+          touchedDests.add(hubOf.get(item.deliveryKey)!);
+        }
       }
       openedHubs.add(hubId);
-    } else {
-      deferredHubs.push([hubId, list]);
+      admitHubDestinationsBackhauls(touchedDests, openedHubs);
+      continue;
+    }
+
+    // Soft-split inherently oversized hubs (> wave cap on their own) by complete O-D lanes at their
+    // rightful age-priority rank so smaller newer hubs cannot jump ahead and starve them indefinitely.
+    const hubBasePoints = new Set(remList.flatMap(item => item.pointKeys).filter(key => !baseCoordinates.has(key)));
+    const isInherentlyOversized =
+      remList.length > orderCap ||
+      hubPackages > packageCap ||
+      baseCoordinates.size + hubBasePoints.size > matrixPointCap;
+    const underUtilized =
+      totalPackages < Math.floor(packageCap * 0.6) && selectedIds.size < Math.floor(orderCap * 0.6);
+    const hasMeaningfulHeadroom =
+      underUtilized ||
+      ((packageCap - totalPackages) >= Math.floor(packageCap * 0.25) &&
+        (orderCap - selectedIds.size) >= Math.max(1, Math.floor(orderCap * 0.25)));
+
+    if (isInherentlyOversized && hasMeaningfulHeadroom) {
+      const byDest = new Map<string, OrderGroupEntry[]>();
+      for (const item of remList) {
+        const dHub = hubOf.get(item.deliveryKey)!;
+        const lane = byDest.get(dHub);
+        if (lane) lane.push(item);
+        else byDest.set(dHub, [item]);
+      }
+      const hasReverseBackhaulFor = (destHub: string): boolean =>
+        destHub !== hubId &&
+        !openedHubs.has(destHub) &&
+        (hubEntries.get(destHub)?.some(x => !selectedIds.has(x.id) && hubOf.get(x.deliveryKey) === hubId) ?? false);
+
+      const lanes = [...byDest.entries()].sort(([dA, lA], [dB, lB]) => {
+        const linkA = openedHubs.has(dA) || openedDestHubs.has(dA) ? 0 : 1;
+        const linkB = openedHubs.has(dB) || openedDestHubs.has(dB) ? 0 : 1;
+        if (linkA !== linkB) return linkA - linkB;
+        const bucketDiff = Math.floor(lA[0].rankIndex / AGE_BUCKET_SIZE) - Math.floor(lB[0].rankIndex / AGE_BUCKET_SIZE);
+        if (bucketDiff !== 0) return bucketDiff;
+        const revDiff = (hasReverseBackhaulFor(dA) ? 0 : 1) - (hasReverseBackhaulFor(dB) ? 0 : 1);
+        if (revDiff !== 0) return revDiff;
+        const wDiff = lB.reduce((s, x) => s + x.weightKg, 0) - lA.reduce((s, x) => s + x.weightKg, 0);
+        if (wDiff !== 0) return wDiff;
+        return lA[0].rankIndex - lB[0].rankIndex;
+      });
+      let admittedFromOversized = 0;
+      for (const [dHub, lane] of lanes) {
+        if (selectedIds.size >= orderCap || totalPackages >= packageCap) break;
+        const lanePkgs = lane.reduce((s, x) => s + x.packages, 0);
+        const lanePts = new Set(lane.flatMap(x => x.pointKeys).filter(key => !coordinates.has(key)));
+        const hasReverseBackhaul = hasReverseBackhaulFor(dHub);
+        const laneFitsWhole =
+          selectedIds.size + lane.length <= orderCap &&
+          totalPackages + lanePkgs <= packageCap &&
+          coordinates.size + lanePts.size <= matrixPointCap;
+        if (laneFitsWhole) {
+          let laneAdmitted = 0;
+          for (const item of lane) {
+            if (tryAdmit(item)) {
+              recordOutbound(item);
+              laneAdmitted++;
+              admittedFromOversized++;
+            }
+          }
+          if (laneAdmitted > 0) {
+            openedHubs.add(hubId);
+            admitHubDestinationsBackhauls(new Set([dHub]), openedHubs);
+          }
+        } else if (admittedFromOversized === 0 || lane.length > orderCap || lanePkgs > packageCap) {
+          const remOrders = orderCap - selectedIds.size;
+          const remPkgs = packageCap - totalPackages;
+          const sliceOrderLimit = hasReverseBackhaul ? Math.max(1, Math.floor(remOrders * 0.7)) : remOrders;
+          const slicePkgLimit = hasReverseBackhaul ? Math.max(1, Math.floor(remPkgs * 0.7)) : remPkgs;
+          const maxLaneDirectSec = lane.reduce((best, x) => Math.max(best, x.maxDirectSec), 0);
+          const partialLane = maxLaneDirectSec <= 14_400
+            ? [...lane].sort((a, b) => a.rankIndex - b.rankIndex)
+            : [...lane].sort((a, b) =>
+                (b.packages - a.packages) || (b.weightKg - a.weightKg) || (a.rankIndex - b.rankIndex));
+          let slicedOrders = 0;
+          let slicedPkgs = 0;
+          for (const item of partialLane) {
+            if (slicedOrders >= sliceOrderLimit || (item.packages > 0 && slicedPkgs + item.packages > slicePkgLimit && slicedOrders > 0)) {
+              break;
+            }
+            if (tryAdmit(item)) {
+              recordOutbound(item);
+              slicedOrders++;
+              slicedPkgs += item.packages;
+              admittedFromOversized++;
+            }
+          }
+          if (slicedOrders > 0) {
+            openedHubs.add(hubId);
+            admitHubDestinationsBackhauls(new Set([dHub]), openedHubs);
+          }
+        }
+      }
+      const leftover = remList.filter(item => !selectedIds.has(item.id));
+      if (leftover.length) {
+        deferredHubs.push([hubId, leftover]);
+        deferredHubIds.add(hubId);
+      }
+      continue;
+    }
+
+    deferredHubs.push([hubId, remList]);
+    deferredHubIds.add(hubId);
+    if (openedDestHubs.has(hubId)) {
+      pullInterleavedBackhauls(hubId, openedHubs);
     }
   }
 
@@ -397,7 +705,7 @@ export function sizeRollingDispatch(
         const lanePts = new Set(lane.flatMap(x => x.pointKeys).filter(key => !coordinates.has(key)));
         if (selectedIds.size + lane.length <= orderCap &&
             totalPackages + lanePkgs <= packageCap &&
-            coordinates.size + lanePts.size <= MAX_ROLLING_MATRIX_POINTS) {
+            coordinates.size + lanePts.size <= matrixPointCap) {
           for (const item of lane) {
             if (tryAdmit(item)) openedDestHubs.add(dHub);
           }

@@ -179,7 +179,7 @@ it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc
   expect(directOverview.queryByText('HYBRID-01')).not.toBeInTheDocument();
   fireEvent.click(screen.getByLabelText('Close', { selector: 'button' }));
   expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveTextContent('DIRECT-02 đang xem');
-  expect(screen.getByText('Không tải được tuyến đường từ Mapbox.')).toBeInTheDocument();
+  expect(screen.getByText('Không tải được tuyến đường từ Valhalla.')).toBeInTheDocument();
   expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveAttribute('data-coordinates', '[]');
   expect(screen.getByText('Mô phỏng xe').closest('button')).toBeDisabled();
   expect(mapboxApi.getDrivingRouteThrough).toHaveBeenCalledWith(waypoints, expect.any(AbortSignal));

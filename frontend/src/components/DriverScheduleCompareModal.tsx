@@ -610,7 +610,7 @@ export default function DriverScheduleCompareModal({
               type="info"
               showIcon
               message="Chưa có tọa độ điểm dừng trong phiên bản lưu cũ"
-              description="Lượt này được lưu từ bộ nhớ trình duyệt trước khi bổ sung tọa độ bản đồ. Bấm 'Lượt demo mới' và tối ưu lại để xem tuyến đường Mapbox thực tế."
+              description="Lượt này được lưu từ bộ nhớ trình duyệt trước khi bổ sung tọa độ bản đồ. Bấm 'Lượt demo mới' và tối ưu lại để xem tuyến đường Valhalla thực tế."
             />
           ) : hasBoth && mapMode === 'SPLIT' ? (
             <div className="demo-cmp-map-grid">

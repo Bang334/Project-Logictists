@@ -164,7 +164,7 @@ const TrackingDemoPage: React.FC = () => {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Space>
                   <EnvironmentOutlined style={{ color: '#2563eb' }} />
-                  <span style={{ fontWeight: 600 }}>Bản Đồ GPS Vận Tải (Mapbox GL)</span>
+                  <span style={{ fontWeight: 600 }}>Bản Đồ GPS Vận Tải (Valhalla / MapLibre)</span>
                   <Tag color="gold">Chuyến: HN-EXP-2026</Tag>
                 </Space>
                 <Text type="secondary" style={{ fontSize: 12 }}>

@@ -1,10 +1,11 @@
 """Optimal Driver-to-Vehicle Matching Module using Hungarian Algorithm (Scipy linear_sum_assignment).
 
 Replaces slow O(N!) itertools.permutations with exact O(V^3) bipartite matching in <1ms,
-guaranteeing lowest total driver wage cost while strictly adhering to Vietnamese driver license classes:
-- B2: Payload <= 3,500 kg
-- C: Payload > 3,500 kg (up to 16,000 kg) & B2
-- FC: Tractor-trailer / Container & C, B2
+guaranteeing lowest total driver wage cost while strictly adhering to Vietnamese driver license classes (2024 Law effective 01/01/2025 + legacy valid licenses):
+- B (legacy B2): Payload <= 3,500 kg
+- C1: Payload <= 7,500 kg & B/B2
+- C: Heavy rigid truck (> 7,500 kg) & C1, B/B2
+- CE (legacy FC): Tractor-trailer / Container & C, C1, B/B2
 """
 
 from typing import Dict, List, Optional, Tuple

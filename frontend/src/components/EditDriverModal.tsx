@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Modal,
   Form,
+  AutoComplete,
   Input,
   InputNumber,
   Select,
@@ -23,6 +24,7 @@ import {
 import dayjs from 'dayjs';
 import { driversApi } from '../api/client';
 import { Driver, Branch } from '../types';
+import { DRIVER_LICENSE_SELECT_OPTIONS } from '../utils/driverLicense';
 
 interface EditDriverModalProps {
   open: boolean;
@@ -343,7 +345,9 @@ export const EditDriverModal: React.FC<EditDriverModalProps> = ({
               label="Hạng Bằng Lái"
               rules={[{ required: true, message: 'Chọn hạng bằng' }]}
             >
-              <Input placeholder="Hạng ghi trên giấy phép" maxLength={30} />
+              <AutoComplete options={DRIVER_LICENSE_SELECT_OPTIONS}>
+                <Input placeholder="H?ng ghi tr?n gi?y ph?p" maxLength={30} />
+              </AutoComplete>
             </Form.Item>
           </Col>
           <Col span={8}>

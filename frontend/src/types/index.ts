@@ -607,6 +607,9 @@ export interface OptimizationJobProgressUI {
     driverCount?: number;
     serviceSlotCount?: number;
     candidateCount?: number;
+    routingProvider?: 'VALHALLA' | 'MAPBOX';
+    searchBudgetSeconds?: number;
+    maxSolverSeconds?: number;
   };
 }
 
@@ -759,6 +762,35 @@ export interface RunDemoOptimizationPayloadUI {
 }
 
 export type DemoStackingOwnerMode = 'SAME_CUSTOMER' | 'ANY_CUSTOMER';
+
+export interface DemoRunProgressUI {
+  elapsed_sec: number;
+  search_budget_sec: number;
+  max_time_sec: number;
+  step_index: number;
+  progress_percent: number;
+  stage_title: string;
+  stage_detail: string;
+  order_count?: number | null;
+  vehicle_count?: number | null;
+  package_count?: number | null;
+  duration_sec?: number | null;
+}
+
+export type DemoRunJobStatusUI =
+  | 'RUNNING'
+  | 'SUCCEEDED'
+  | 'CANCEL_REQUESTED'
+  | 'CANCELLED'
+  | 'FAILED';
+
+export interface DemoRunJobResponseUI {
+  id: string;
+  status: DemoRunJobStatusUI;
+  progress?: DemoRunProgressUI | null;
+  result?: DemoOptimizationResponseUI | null;
+  error?: string | null;
+}
 
 export interface DemoOptimizationResponseUI extends AutomaticOptimizationResponseUI {
   candidateResults?: Record<number, FleetOptimizationResultUI>;

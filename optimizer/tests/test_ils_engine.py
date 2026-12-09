@@ -705,7 +705,11 @@ def test_multi_start_uses_hybrid_first_without_ortools_when_hybrid_returns_route
         def solve(self):
             return hybrid_plan
 
-    monkeypatch.setattr(multi_start_module, "_run_search_worker", fail_worker)
+    monkeypatch.setattr(
+        multi_start_module.FleetRoutingSolver,
+        "solve_with_objective",
+        fail_worker,
+    )
     monkeypatch.setattr(
         multi_start_module, "PackingAwareHybridALNSOptimizer", FakeHybridALNS
     )
@@ -725,48 +729,42 @@ def test_multi_start_uses_hybrid_first_without_ortools_when_hybrid_returns_route
     assert any("Hybrid-first" in line for line in batch.diagnostics)
 
 
-def test_multi_start_runs_one_ortools_fallback_when_hybrid_returns_no_route(monkeypatch) -> None:
-    ortools_plan = _complete_plan(500_000, "ortools-route")
-    hybrid_plan = FleetOptimizationResponse(
-        job_id="fallback",
-        status="PARTIAL",
-        routes=[],
-        unassigned_orders=[],
-        total_cost_vnd=0,
-    )
-    worker_calls = []
+def test_multi_start_skips_ortools_fallback_and_uses_direct_safety_net_when_hybrid_returns_no_route(
+    monkeypatch,
+) -> None:
+    request = _request().model_copy(update={"max_time_seconds": 15, "search_time_seconds": 5})
 
-    def fake_worker(*args):
-        worker_calls.append(args)
-        strategy = SEARCH_STRATEGIES[0]
-        return (
-            strategy.key,
-            strategy.label,
-            ortools_plan.model_dump(),
-            500_000,
-            None,
+    def fail_ortools(*_args, **_kwargs):
+        raise AssertionError("OR-Tools Routing fallback must not be invoked")
+
+    def empty_hybrid_solve(self, hard_deadline=None):
+        return FleetOptimizationResponse(
+            job_id=self.request.job_id,
+            status="PARTIAL",
+            routes=[],
+            unassigned_orders=[],
+            total_cost_vnd=0,
         )
 
-    class EmptyHybridALNS:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-        def solve(self):
-            return hybrid_plan
-
-    monkeypatch.setattr(multi_start_module, "_run_search_worker", fake_worker)
     monkeypatch.setattr(
-        multi_start_module, "PackingAwareHybridALNSOptimizer", EmptyHybridALNS
+        multi_start_module.FleetRoutingSolver,
+        "solve_with_objective",
+        fail_ortools,
+    )
+    monkeypatch.setattr(
+        multi_start_module.PackingAwareHybridALNSOptimizer,
+        "solve",
+        empty_hybrid_solve,
     )
 
     batch = MultiStartFleetOptimizer(
-        _request(), strategies=[SEARCH_STRATEGIES[0]]
+        request, strategies=[SEARCH_STRATEGIES[0]]
     ).solve(max_candidates=3)
 
-    assert len(worker_calls) == 1
-    assert batch.solver_run_count == 1
-    assert batch.candidates[0].search_strategy == SEARCH_STRATEGIES[0].label
-    assert any("fallback" in line.lower() for line in batch.diagnostics)
+    assert batch.fully_served_candidate_count == 1
+    assert len(batch.candidates) == 1
+    assert "Dự phòng khả thi" in batch.candidates[0].search_strategy
+    assert batch.candidates[0].result.status == "SUCCESS"
 
 
 def test_hybrid_first_splits_large_budget_across_two_seeds(monkeypatch) -> None:
@@ -885,31 +883,3 @@ def test_hybrid_first_splits_large_budget_across_two_seeds(monkeypatch) -> None:
     assert [entry["random_seed"] for entry in captured] == [0, 1]
     assert [entry["time_budget_seconds"] for entry in captured] == [24, 24]
 
-
-def test_multi_start_worker_does_not_duplicate_hybrid_fallback(monkeypatch) -> None:
-    captured = {}
-    plan = _complete_plan(500_000, "ortools-route")
-
-    class FakeRoutingSolver:
-        def __init__(self, _request, **kwargs):
-            captured.update(kwargs)
-
-        def solve_with_objective(self):
-            return plan, 500_000
-
-    monkeypatch.setattr(
-        multi_start_module, "FleetRoutingSolver", FakeRoutingSolver
-    )
-
-    result = multi_start_module._run_search_worker(
-        _request().model_dump(),
-        SEARCH_STRATEGIES[0].key,
-        10.0,
-        1.0,
-        0.65,
-        0.20,
-        0.15,
-    )
-
-    assert result[-1] is None
-    assert captured["enable_hybrid_fallback"] is False

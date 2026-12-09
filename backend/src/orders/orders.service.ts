@@ -23,6 +23,17 @@ function canonical(value: unknown): string {
   if (value && typeof value === 'object') return '{' + Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => JSON.stringify(k) + ':' + canonical(v)).join(',') + '}';
   return JSON.stringify(value);
 }
+export const DEFAULT_DISPATCH_PREVIEW_LIMIT = 2_000;
+export const MAX_DISPATCH_PREVIEW_LIMIT = 5_000;
+
+export interface AvailableDispatchOrdersResult {
+  items: ReturnType<typeof serializeOrder>[];
+  totalCount: number;
+  totalPackages: number;
+  totalWeightKg: number;
+  totalVolumeM3: number;
+}
+
 @Injectable()
 export class OrdersService {
   constructor(private prisma: PrismaService, private access: ResourceAccess) {}
@@ -87,6 +98,58 @@ export class OrdersService {
       }),
     ].sort((a, b) => a.row.createdAt.getTime() - b.row.createdAt.getTime() || a.row.id.localeCompare(b.row.id))
       .map(entry => entry.data);
+  }
+  async getAvailableForDispatchWithSummary(
+    user: Principal,
+    branchId?: string,
+    limit = DEFAULT_DISPATCH_PREVIEW_LIMIT,
+    offset = 0,
+  ): Promise<AvailableDispatchOrdersResult> {
+    const safeLimit = Math.max(1, Math.min(Math.trunc(limit), MAX_DISPATCH_PREVIEW_LIMIT));
+    const safeOffset = Math.max(0, Math.trunc(offset));
+    const where: Prisma.OrderWhereInput = {
+      orderType: 'B2B_TRANSPORT',
+      transportMode: null,
+      status: OrderStatus.CONFIRMED,
+      packageDataStatus: 'COMPLETE',
+      branchId: branchFilter(user, 'orders.read', branchId),
+      items: {
+        some: { packages: { some: { status: PackageStatus.READY } } },
+        none: { allocations: { some: { releasedAt: null } } },
+      },
+    };
+    const rows = await this.prisma.order.findMany({
+      where,
+      include: orderInclude,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      skip: safeOffset,
+      take: safeLimit,
+    });
+    rows.forEach(assertDispatchableOrder);
+    const items = rows.map(serializeOrder);
+    if (safeOffset === 0 && items.length < safeLimit) {
+      return {
+        items,
+        totalCount: items.length,
+        totalPackages: items.reduce((sum, order) => sum + order.totalPackages, 0),
+        totalWeightKg: items.reduce((sum, order) => sum + Number(order.totalWeightKg || 0), 0),
+        totalVolumeM3: items.reduce((sum, order) => sum + Number(order.totalVolumeM3 || 0), 0),
+      };
+    }
+    const [totalCount, itemTotals] = await Promise.all([
+      this.prisma.order.count({ where }),
+      this.prisma.orderItem.aggregate({
+        where: { order: where },
+        _sum: { quantity: true, weightKg: true, volumeM3: true },
+      }),
+    ]);
+    return {
+      items,
+      totalCount,
+      totalPackages: itemTotals._sum.quantity ?? 0,
+      totalWeightKg: itemTotals._sum.weightKg ?? 0,
+      totalVolumeM3: itemTotals._sum.volumeM3 ?? 0,
+    };
   }
   private async command(user: Principal, kind: string, key: string | undefined, payload: unknown, write: (tx: Prisma.TransactionClient, commandId: string) => Promise<string>) {
     if (!key || !/^[a-zA-Z0-9_-]{16,100}$/.test(key)) throw new BadRequestException({ code: 'IDEMPOTENCY_KEY_REQUIRED', message: 'Cần Idempotency-Key từ 16 đến 100 ký tự' });

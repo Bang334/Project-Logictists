@@ -76,9 +76,7 @@ Với lô từ 80 đơn có nhiều ngày, đủ CPU và ít nhất 90 giây tì
 
 CP-SAT có thể lấy tuyến đã qua kiểm tra 3D từ các nghiệm một phần, kết hợp với tuyến của một lịch giao đủ. Phương án tổ hợp phải qua lại kiểm tra kiện và tài nguyên. Hệ thống giữ ứng viên giao đủ theo các số ngày tìm được. Điểm toàn đội của mỗi ứng viên vẫn tính theo cùng công thức để điều phối viên thấy chênh lệch chi phí khi rút ngắn lịch.
 
-Nếu các lượt tìm chưa có ứng viên **giao đủ**, hệ thống có thể chạy một lượt **OR-Tools Routing**, với ngưỡng thực tế dưới 40 đơn và còn ít nhất 1,5 giây. Mô hình Routing dùng chiều thời gian, tải và sức chứa đại diện, cặp pickup–delivery, xe đủ điều kiện, điểm đầu/cuối và penalty cho cặp bỏ lại trong lúc tìm. Ứng viên vẫn chịu kiểm tra giao đủ và hình học trước khi trả.
-
-Nếu vẫn thiếu phương án và còn thời gian trong trần tổng, solver có thể dựng lịch **Direct/tuần tự** làm phương án dự phòng khả thi. Direct cũng dùng làm mốc so sánh. Đường tìm kiếm chính hiện tại chạy Hybrid/ILS để tìm ứng viên cạnh tranh và có thể dùng Direct ở bước dự phòng sau đó. [Mô hình Routing](optimizer/app/routing_solver.py#L783) · [Fallback](optimizer/app/multi_start.py#L1652)
+Nếu các lượt tìm chưa có ứng viên **giao đủ** và còn thời gian trong trần tổng, solver đi thẳng sang dựng lịch **Direct/tuần tự** làm phương án dự phòng khả thi (đã kiểm chứng 100% 3D, tải trọng và giờ nghỉ lái; nhánh OR-Tools Routing fallback `< 40` đơn đã được gỡ). Direct cũng dùng làm mốc so sánh. Đường tìm kiếm chính hiện tại chạy Hybrid/ILS (với warm-start OR-Tools ngắn và ghép chéo CP-SAT) và dùng Direct ở bước dự phòng sau đó. [Dự phòng Direct](optimizer/app/multi_start.py#L2097)
 
 ## 5. Kiểm tra bố trí và xếp dỡ 3D
 

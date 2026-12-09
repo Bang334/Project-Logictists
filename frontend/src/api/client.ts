@@ -4,7 +4,7 @@ import { BranchInput, parseBranchPage, parseManagedBranch } from '../types/branc
 import { OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../types/orders';
 import { parseHubReadyOrder } from '../types/hub';
 import { CustomerInput, CustomerQuery, parseCustomer, parseChoice, parsePage, parseCustomerOrder } from '../types/customers';
-import axios, { CanceledError, InternalAxiosRequestConfig } from 'axios';
+import axios, { AxiosResponse, CanceledError, InternalAxiosRequestConfig } from 'axios';
 import { AccountQuery, CreateAccount, parseAccountDetail, parseAccount, parseAccountList } from '../types/accounts';
 import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, parseScheduleDemoReplanJob, type ScheduleDemoStep } from '../types/scheduleDemo';
 import {
@@ -30,6 +30,8 @@ import {
   VehicleType,
   DemoCaseSummaryUI,
   DemoOptimizationResponseUI,
+  DemoRunJobResponseUI,
+  DemoRunProgressUI,
   RunDemoOptimizationPayloadUI,
 } from '../types';
 
@@ -254,8 +256,87 @@ export const tripsApi = {
     ),
   getDemoCases: () => apiClient.get<DemoCaseSummaryUI[]>('/trips/demo/cases'),
   getDemoCasePayload: (caseId: string) => apiClient.get<any>(`/trips/demo/cases/${caseId}`),
-  runDemoOptimization: (data: RunDemoOptimizationPayloadUI) =>
-    apiClient.post<DemoOptimizationResponseUI>('/trips/demo/run', data),
+  cancelDemoOptimizationJob: (jobId: string) =>
+    apiClient.post<DemoRunJobResponseUI>(`/trips/demo/run/jobs/${encodeURIComponent(jobId)}/cancel`),
+  runDemoOptimization: async (
+    data: RunDemoOptimizationPayloadUI,
+    options?: {
+      signal?: AbortSignal;
+      onJobId?: (jobId: string) => void;
+      onProgress?: (progress: DemoRunProgressUI) => void;
+      onPollError?: (failed: boolean) => void;
+    },
+  ): Promise<AxiosResponse<DemoOptimizationResponseUI>> => {
+    const path = '/trips/demo/run/jobs';
+    const session = abort.signal;
+    const signal = options?.signal;
+    const requestConfig = signal ? { timeout: 30_000, signal } : { timeout: 30_000 };
+
+    const startRes = await apiClient.post<DemoRunJobResponseUI>(path, data, requestConfig);
+    let job = startRes.data;
+    let lastRes: AxiosResponse<DemoRunJobResponseUI> = startRes;
+    options?.onJobId?.(job.id);
+    if (job.progress) {
+      options?.onProgress?.(job.progress);
+    }
+
+    let consecutivePollErrors = 0;
+    while (job.status === 'RUNNING' || job.status === 'CANCEL_REQUESTED') {
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 1200);
+        signal?.addEventListener(
+          'abort',
+          () => {
+            window.clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      if (signal?.aborted || session.aborted) {
+        void apiClient
+          .post(`/trips/demo/run/jobs/${encodeURIComponent(job.id)}/cancel`)
+          .catch(() => undefined);
+        throw new CanceledError();
+      }
+      try {
+        lastRes = await apiClient.get<DemoRunJobResponseUI>(
+          `${path}/${encodeURIComponent(job.id)}`,
+          requestConfig,
+        );
+        job = lastRes.data;
+        consecutivePollErrors = 0;
+        options?.onPollError?.(false);
+        if (job.progress) {
+          options?.onProgress?.(job.progress);
+        }
+      } catch (err) {
+        if (signal?.aborted || session.aborted || axios.isCancel(err)) {
+          throw new CanceledError();
+        }
+        if (axios.isAxiosError(err) && err.response && err.response.status >= 400 && err.response.status < 500) {
+          throw err;
+        }
+        consecutivePollErrors += 1;
+        options?.onPollError?.(true);
+        if (consecutivePollErrors >= 5) {
+          throw err;
+        }
+      }
+    }
+
+    if (signal?.aborted || session.aborted || job.status === 'CANCELLED') {
+      throw new CanceledError();
+    }
+    if (job.status === 'FAILED' || !job.result) {
+      throw new Error(job.error || 'Không thể chạy tối ưu demo');
+    }
+
+    return {
+      ...lastRes,
+      data: job.result,
+    };
+  },
   getDriverScheduleDemo: async (signal?: AbortSignal) =>
     parseScheduleDemoInput((await apiClient.get<unknown>('/trips/demo/driver-schedule', { signal })).data),
   startDriverScheduleDemo: async (requestId: string) =>
