@@ -4,7 +4,7 @@ import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import { validateAssignmentResponse, HubDriverService } from './driver.service';
 import { driverIdentity, singleOwner } from './driver.scope';
-import { GpsBatchDto, ScopedGpsService, TrackingAuthorization } from './gps.boundary';
+import { GpsBatchDto, normalizeGpsBatch, ScopedGpsService, TrackingAuthorization } from './gps.boundary';
 import { ScopedPhotoService } from './photo.boundary';
 import { verifyPhoto } from './photo-validation';
 import { projectStop } from './driver.projection';
@@ -70,6 +70,35 @@ describe('Hub Driver independent scope', () => {
 });
 
 describe('Hub Driver GPS and PHOTO validation boundaries', () => {
+  it.each([0, 429, 4999, 5000])('accepts measuredAt at server time +%i ms and preserves both timestamps', offset => {
+    const measuredAt = new Date(now.getTime() + offset);
+    const batch = { samples: [sample, { ...sample, sequence: '2', measuredAt: measuredAt.toISOString() }] };
+
+    expect(normalizeGpsBatch(scope, lease, batch, now)).toEqual([
+      { ...sample, sequence: 1n, measuredAt: new Date(sample.measuredAt), receivedAt: now },
+      { ...sample, sequence: 2n, measuredAt, receivedAt: now },
+    ]);
+  });
+
+  it.each(['invalid', new Date(now.getTime() + 5001).toISOString(),
+    new Date(lease.startedAt.getTime() - 1).toISOString()])('rejects a batch containing measuredAt %s', measuredAt => {
+    const batch = { samples: [sample, { ...sample, sequence: '2', measuredAt }] };
+    expect(() => normalizeGpsBatch(scope, lease, batch, now)).toThrow(BadRequestException);
+  });
+
+  it('keeps the inclusive 24-hour lower bound and rejects expired leases', () => {
+    const boundary = new Date(now.getTime() - 86_400_000);
+    const olderLease = { ...lease, startedAt: new Date(boundary.getTime() - 1) };
+
+    expect(normalizeGpsBatch(scope, olderLease, { samples: [{ ...sample, measuredAt: boundary.toISOString() }] }, now))
+      .toMatchObject([{ measuredAt: boundary, receivedAt: now }]);
+    expect(() => normalizeGpsBatch(scope, olderLease, {
+      samples: [{ ...sample, measuredAt: olderLease.startedAt.toISOString() }],
+    }, now)).toThrow(BadRequestException);
+    expect(() => normalizeGpsBatch(scope, { ...lease, expiresAt: now }, { samples: [sample] }, now))
+      .toThrow(ForbiddenException);
+  });
+
   it('validates a batch payload before repository use', async () => {
     expect(await validate(plainToInstance(GpsBatchDto, { samples: [sample] }))).toHaveLength(0);
     expect(await validate(plainToInstance(GpsBatchDto, { samples: [{ ...sample, latitude: 100, measuredAt: '2026-12-07' }] }))).not.toHaveLength(0);
