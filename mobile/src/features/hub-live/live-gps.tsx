@@ -1,4 +1,4 @@
-import { randomUUID } from "expo-crypto";
+import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Text } from "react-native";
 import { TrackingCollector } from "../driver-v2/gps/collector";
@@ -9,7 +9,7 @@ import { productBackgroundEnabled } from "../driver-v2/gps/background-mode";
 import { Action, Card } from "../../driver-readonly/ui";
 import { HubHttpError, type HubSession } from "./transport";
 import type { LiveExecution, createDriverHubAdapter } from "./driver-adapter";
-import { dueGpsRows, persistedGpsSample, sendGpsRows } from "./gps-sequence";
+import { batchUploadAllowed, dueGpsRows, gpsUploadInFlight, persistedGpsSample, sendGpsRows, temporaryGpsError } from "./gps-sequence";
 
 export function LiveGps({ api, authority, session, execution, assignmentVersion, isCurrent, onError, onExpired, onRenew,
   allowBackground = false, visible = true }: {
@@ -31,26 +31,35 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
   useEffect(() => {
     const scope = { ownerId: JSON.stringify([authority, session.user.id]), assignmentId, tripId, executionId, generation: 0 };
     let lease = latestLease.current;
-    let running = true, allowed = true, sending = false, renewing = false;
+    let running = true, allowed = true, renewing = false;
+    let attemptedRows: ReturnType<typeof dueGpsRows> | undefined;
+    let upload: AbortController | undefined;
+    let failures = 0, retryAt = 0;
     let permission: Permission = "UNREQUESTED";
     let collector: TrackingCollector | undefined;
     let native: typeof import("../driver-v2/gps/native-background")["backgroundLocation"] | undefined;
     let unsubscribe: (() => void) | undefined;
     let expiryTimer: ReturnType<typeof setTimeout> | undefined;
-    const active = () => running && allowed && isCurrent(session) && Date.parse(lease.expiresAt) > Date.now();
+    const uploadScope = JSON.stringify([authority, executionId]);
+    const active = () => running && allowed && isCurrent(session) &&
+      Date.parse(session.expiresAt) > Date.now() && Date.parse(lease.expiresAt) > Date.now();
     const foreground = () => AppState.currentState === "active";
+    const canUpload = () => active() && batchUploadAllowed(AppState.currentState, mode, allowBackground);
+    const authorizeUpload = async () => canUpload() &&
+      (mode !== "BACKGROUND" || await native?.canUpload(scope) === true) && canUpload();
     const state = (): Eligibility | undefined => active() ? { active: true, actor: "PRIMARY", primaryCount: 1,
       accepted: true, start: "CONFIRMED", complete: "NONE", expiresAt: Date.parse(lease.expiresAt), scope,
       versions: { assignmentVersion, tripVersion: lease.tripVersion } } : undefined;
     const stop = () => {
       allowed = false;
+      upload?.abort();
       void collector?.close();
       void native?.stop(scope).catch(() => undefined);
       if (running && isCurrent(session)) onExpired();
     };
     const resetExpiry = () => {
       clearTimeout(expiryTimer);
-      expiryTimer = setTimeout(stop, Math.max(0, Date.parse(lease.expiresAt) - Date.now()));
+      expiryTimer = setTimeout(stop, Math.max(0, Math.min(Date.parse(lease.expiresAt), Date.parse(session.expiresAt)) - Date.now()));
     };
     const failed = (error: unknown) => {
       if (!running || !isCurrent(session)) return;
@@ -74,33 +83,46 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
       if (!store) { if (active()) setMessage("Không mở được bộ nhớ SQLite GPS trên thiết bị."); return; }
       if (!active()) return;
       flush = async () => {
-        if (sending || !active() || !foreground()) return;
-        sending = true;
+        if (!canUpload() || gpsUploadInFlight.has(uploadScope) || failures >= 4 || Date.now() < retryAt) return;
+        gpsUploadInFlight.add(uploadScope);
         try {
+          if (!await authorizeUpload()) return;
           const rows = await store.list(scope, true);
           const rejected = await store.quarantineCount(scope);
-          if (!active() || !foreground()) return;
+          if (!canUpload()) return;
           setPending(rows.length);
           setQuarantined(rejected);
-          const ready = dueGpsRows(rows, Date.now());
-          if (!ready.length) return;
-          await sendGpsRows(ready, async batch => {
+          attemptedRows ??= dueGpsRows(rows, Date.now());
+          if (!attemptedRows.length) { attemptedRows = undefined; return; }
+          let interrupted = false;
+          await sendGpsRows(attemptedRows, async batch => {
             const samples = batch.map(row => {
               const sample = persistedGpsSample(row, scope);
               return { sequence: sample.sequence, measuredAt: sample.measuredAt,
                 latitude: Number(sample.latitude.toFixed(7)), longitude: Number(sample.longitude.toFixed(7)),
                 ...(sample.accuracyM === null ? {} : { accuracyM: Number(sample.accuracyM.toFixed(2)) }) };
             });
-            const ack = await api.uploadGps(session, lease, samples, randomUUID());
-            if (!active()) return;
+            const key = await digestStringAsync(CryptoDigestAlgorithm.SHA256, JSON.stringify([executionId, samples]));
+            if (!await authorizeUpload()) { interrupted = true; return; }
+            upload = new AbortController();
+            const request = upload;
+            const timeout = setTimeout(() => request.abort(), 8_000);
+            let ack: Awaited<ReturnType<typeof api.uploadGps>>;
+            try { ack = await api.uploadGps(session, lease, samples, key, request.signal); }
+            finally { clearTimeout(timeout); upload = undefined; }
+            if (!active()) { interrupted = true; return; }
             const ids = new Map(samples.map((sample, index) => [sample.sequence, batch[index].sample.id]));
             await store.acknowledge(scope, ack.map(entry => {
               const id = ids.get(entry.sequence);
               if (!id) throw new Error("GPS_ACK_SCOPE");
               return { id, receivedAt: Date.parse(entry.receivedAt) };
             }));
-          }, (row, reason) => store.quarantine(scope, row.sample.id, reason), () => active() && foreground());
-          if (!active() || !foreground()) return;
+          }, (row, reason) => store.quarantine(scope, row.sample.id, reason), () => !interrupted && canUpload());
+          if (interrupted || !canUpload()) return;
+          attemptedRows = undefined;
+          failures = 0;
+          retryAt = 0;
+          if (!foreground()) return;
           const next = await api.latestGps(session, lease);
           const [remaining, quarantinedCount] = await Promise.all([store.list(scope, true), store.quarantineCount(scope)]);
           if (active()) {
@@ -109,20 +131,25 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
             setPending(remaining.length);
             setQuarantined(quarantinedCount);
           }
-        } catch (error) { failed(error); }
-        finally { sending = false; }
+        } catch (error) {
+          if (attemptedRows && temporaryGpsError(error)) {
+            failures += 1;
+            retryAt = Date.now() + 2 ** failures * 1000;
+          } else if (attemptedRows) failures = 4;
+          failed(error);
+        } finally { gpsUploadInFlight.delete(uploadScope); }
       };
       if (mode === "BACKGROUND") {
         const { backgroundLocation } = await import("../driver-v2/gps/native-background");
         native = backgroundLocation;
         const granted = await native.requestPermission();
-        if (!active()) return;
+        if (!active() || !foreground()) return;
         if (!granted || !await native.start(state)) {
           if (active()) { setMode("OFF"); setMessage("Chưa thể thu vị trí nền. Kiểm tra quyền vị trí luôn cho phép và thông báo."); }
           return;
         }
         if (!active()) { await native.stop(scope); return; }
-        unsubscribe = native.subscribe(() => { void flush(); });
+        unsubscribe = native.subscribe(() => flush());
         setMessage("Đang thu vị trí nền. Vị trí chờ sẽ gửi khi ứng dụng ở tiền cảnh.");
         void flush();
         return;
@@ -140,6 +167,8 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
     const app = AppState.addEventListener("change", next => {
       if (next !== "active") { void collector?.reconcile(); return; }
       if (!active()) { stop(); return; }
+      failures = 0;
+      retryAt = 0;
       setNow(Date.now());
       const backgroundWasRunning = native?.isTracking(scope);
       if (native && backgroundWasRunning) void native.reconcile().then(kept => {
@@ -174,6 +203,7 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
     if (mode !== "OFF") void initial().catch(failed);
     return () => {
       running = false;
+      upload?.abort();
       clearInterval(heartbeat);
       clearInterval(uploader);
       clearTimeout(expiryTimer);

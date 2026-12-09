@@ -161,10 +161,10 @@ export function createDriverHubAdapter(transport: HubTransport) {
       ensure(next.id === execution.id && next.startedAt === execution.startedAt && next.tripVersion === execution.tripVersion, "WRONG_EXECUTION_SCOPE");
       return next;
     },
-    async uploadGps(session: HubSession, execution: LiveExecution, samples: readonly { sequence: string }[], key: string) {
+    async uploadGps(session: HubSession, execution: LiveExecution, samples: readonly { sequence: string }[], key: string, signal?: AbortSignal) {
       requireDriver(session);
       const result = object(await transport.command(session, { method: "POST", path: executionPath(execution) + "/gps",
-        body: JSON.stringify({ samples }), key }));
+        body: JSON.stringify({ samples }), key }, signal));
       ensure(result.executionId === execution.id, "WRONG_EXECUTION_SCOPE");
       const ack = unique(list(result.samples, raw => {
         const a = object(raw);

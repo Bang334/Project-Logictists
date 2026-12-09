@@ -47,3 +47,14 @@ export async function sendGpsRows(rows: readonly Row[], send: (batch: readonly R
     await sendGpsRows(rows.slice(middle), send, quarantine, current);
   }
 }
+
+export const gpsUploadInFlight = new Set<string>();
+
+export function batchUploadAllowed(app: string | null, mode: "OFF" | "FOREGROUND" | "BACKGROUND", allowBackground: boolean) {
+  return mode !== "OFF" && (app === "active" || (app === "background" && mode === "BACKGROUND" && allowBackground));
+}
+
+export function temporaryGpsError(error: unknown) {
+  return error instanceof TypeError || (error instanceof Error && error.name === "AbortError") ||
+    (error instanceof HubHttpError && ([408, 429].includes(error.status) || error.status >= 500));
+}

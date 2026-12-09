@@ -92,10 +92,10 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     conflicts(session: HubSession) {
       return conflictAudit.get(session) ?? [];
     },
-    async command(session: HubSession, wire: Wire) {
+    async command(session: HubSession, wire: Wire, signal?: AbortSignal) {
       ensure(text(wire.key).match(/^[a-zA-Z0-9_-]{16,100}$/) && wire.path.startsWith("/hub/"), "INVALID_HUB_WIRE");
       try {
-        return await send(wire.path, wire.method, session, wire.body, wire.key);
+        return await send(wire.path, wire.method, session, wire.body, wire.key, signal);
       } catch (error) {
         if (error instanceof HubHttpError && error.status === 409 && error.code === "VERSION_CONFLICT") {
           const prior = conflictAudit.get(session) ?? [];
