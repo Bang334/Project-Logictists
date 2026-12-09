@@ -63,9 +63,11 @@ from .route_costing import bind_request_grace_context, calculate_late_delivery_p
 
 _REAL_HYBRID_OPTIMIZER = PackingAwareHybridALNSOptimizer
 _REAL_ILS_OPTIMIZER = PackingAwareILSOptimizer
-# Order splitting is a reduction, not the search itself; cap its share so
-# package-heavy batches still leave the solver most of the budget.
-ORDER_SPLIT_BUDGET_SHARE = 0.2
+# Order splitting is a prerequisite reduction before routing search. Keep only a
+# generous hard safety ceiling against max_time_seconds so normal batches finish
+# splitting completely while a pathological 3D split still cannot hang the whole job.
+ORDER_SPLIT_SAFETY_CEILING_SHARE = 0.5
+ORDER_SPLIT_BUDGET_SHARE = ORDER_SPLIT_SAFETY_CEILING_SHARE
 DIRECT_BENCHMARK_BUDGET_SECONDS = 20.0
 MAX_PARALLEL_HYBRID_SEEDS = 3
 
@@ -1088,9 +1090,9 @@ class MultiStartFleetOptimizer:
             pruned_request, self.pruned_virtual_vehicle_count = (
                 prune_unserviceable_virtual_resources(request)
             )
+            max_ceiling_sec = max(1.0, float(pruned_request.max_time_seconds or 60))
             split_deadline = self._created_at + (
-                derive_search_policy(pruned_request).time_budget_seconds
-                * ORDER_SPLIT_BUDGET_SHARE
+                max_ceiling_sec * ORDER_SPLIT_SAFETY_CEILING_SHARE
             )
             split_outcome = split_orders_within_deadline(
                 pruned_request, deadline=split_deadline

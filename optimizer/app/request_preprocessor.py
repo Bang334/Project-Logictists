@@ -22,7 +22,7 @@ from .models import (
     advance_past_curfews,
 )
 from .spatial_validator import SpatialValidator
-from .packing_rules import resolve_can_rotate
+from .packing_rules import resolve_can_rotate, resolve_weight_balance_thresholds
 from .stacking import (
     effective_floor_capacity_cm2,
     enforce_spatial_weight_balance_if_needed,
@@ -218,6 +218,173 @@ def _minimum_bin_count_for_total(required: float, capacities: List[float]) -> in
     return len(capacities) + 1
 
 
+def _quick_single_tier_shelf_fits(
+    items: List[CargoItem],
+    vehicle: FleetVehicle,
+    demo_stacking: Optional[object] = None,
+) -> bool:
+    """Constructive 1-tier (z=0) non-overlapping shelf certificate on an empty vehicle.
+
+    Returns True ONLY when a concrete collision-free 1-layer layout exists inside
+    ``[0, L] x [0, W]`` honoring height, door width, rotation, and payload limits.
+    Returns False when uncertain (caller then falls back to full 3D validation).
+    """
+    if not items:
+        return True
+    total_weight = sum(it.weight_kg for it in items)
+    if total_weight > vehicle.payload_limit_kg + _GEOMETRY_TOLERANCE:
+        return False
+    door_w = vehicle.door_width_cm
+    clearance = (
+        float(getattr(demo_stacking, "lift_clearance_cm", 0.0) or 0.0)
+        if demo_stacking is not None
+        else 0.0
+    )
+    footprints: List[Tuple[float, float]] = []
+    for it in items:
+        if it.allowed_orientations is not None:
+            return False
+        if it.height_cm + clearance > vehicle.height_cm + _GEOMETRY_TOLERANCE:
+            return False
+        l_cm, w_cm = float(it.length_cm), float(it.width_cm)
+        can_rot = resolve_can_rotate(it, d11_default=True)
+        opts: List[Tuple[float, float]] = []
+        if l_cm <= vehicle.length_cm + _GEOMETRY_TOLERANCE and w_cm <= vehicle.width_cm + _GEOMETRY_TOLERANCE:
+            if door_w is None or w_cm <= door_w + _GEOMETRY_TOLERANCE:
+                opts.append((l_cm, w_cm))
+        if can_rot and w_cm <= vehicle.length_cm + _GEOMETRY_TOLERANCE and l_cm <= vehicle.width_cm + _GEOMETRY_TOLERANCE:
+            if door_w is None or l_cm <= door_w + _GEOMETRY_TOLERANCE:
+                opts.append((w_cm, l_cm))
+        if not opts:
+            return False
+        # Pick orientation with smaller length along X to pack rows tightly across Y.
+        opts.sort(key=lambda pair: (pair[0], pair[1]))
+        footprints.append(opts[0])
+
+    # Sort descending by row depth (dx) for Next-Fit Decreasing Height shelf packing along X.
+    footprints.sort(key=lambda pair: (-pair[0], -pair[1]))
+    x_pos = 0.0
+    y_pos = 0.0
+    row_depth = 0.0
+    v_len = float(vehicle.length_cm) + _GEOMETRY_TOLERANCE
+    v_wid = float(vehicle.width_cm) + _GEOMETRY_TOLERANCE
+    for dx, dy in footprints:
+        if y_pos + dy > v_wid:
+            x_pos += row_depth
+            y_pos = 0.0
+            row_depth = 0.0
+        if x_pos + dx > v_len or y_pos + dy > v_wid:
+            return False
+        y_pos += dy
+        if dx > row_depth:
+            row_depth = dx
+    return True
+
+
+def _vehicle_geometry_key(vehicle: FleetVehicle) -> Tuple[object, ...]:
+    return (
+        round(vehicle.length_cm, 2),
+        round(vehicle.width_cm, 2),
+        round(vehicle.height_cm, 2),
+        round(vehicle.payload_limit_kg, 2),
+        vehicle.door_position,
+        round(vehicle.door_width_cm, 2) if vehicle.door_width_cm is not None else None,
+    )
+
+
+def _best_minimum_excess_vehicle_subset(
+    sorted_cargo: List[CargoItem],
+    bins: List[Tuple[FleetVehicle, List[CargoItem]]],
+    vehicle_limit: int,
+    total_weight: float,
+    total_area: float,
+    demo_stacking: Optional[object] = None,
+) -> Optional[List[FleetVehicle]]:
+    """Find a `vehicle_limit`-vehicle subset minimizing total excess capacity while covering all cargo.
+
+    Groups physical vehicles by identical box geometry so fleet size (e.g. 500 trucks across
+    5 box types) stays tiny. Returns None if there is only one box type or search is too wide.
+    """
+    grouped: Dict[Tuple[object, ...], List[FleetVehicle]] = {}
+    for veh, _ in bins:
+        grouped.setdefault(_vehicle_geometry_key(veh), []).append(veh)
+    if len(grouped) <= 1 or len(grouped) > 12 or vehicle_limit > 6:
+        return None
+
+    type_entries = sorted(
+        (
+            (
+                vehs[0].payload_limit_kg,
+                effective_floor_capacity_cm2(vehs[0], demo_stacking),
+                vehs,
+            )
+            for vehs in grouped.values()
+        ),
+        key=lambda row: (row[0], row[1]),
+    )
+    # Precompute which vehicle types can fit each individual item.
+    item_fitting_types: List[int] = []
+    for cargo in sorted_cargo:
+        mask = 0
+        for t_idx, (_, _, vehs) in enumerate(type_entries):
+            if _cargo_fits_vehicle(cargo, vehs[0], demo_stacking):
+                mask |= 1 << t_idx
+        item_fitting_types.append(mask)
+
+    best_score: Optional[Tuple[float, float]] = None
+    best_counts: Optional[List[int]] = None
+    counts = [0] * len(type_entries)
+    n_types = len(type_entries)
+    # Suffix max payload/area for branch-and-bound pruning.
+    max_pay = max(row[0] for row in type_entries)
+    max_area = max(row[1] for row in type_entries)
+
+    def _pick(t_idx: int, remaining_slots: int, acc_w: float, acc_a: float, type_mask: int) -> None:
+        nonlocal best_score, best_counts
+        if remaining_slots == 0:
+            if acc_w + _GEOMETRY_TOLERANCE < total_weight or acc_a + _GEOMETRY_TOLERANCE < total_area:
+                return
+            if any((mask & type_mask) == 0 for mask in item_fitting_types):
+                return
+            score = (acc_w - total_weight, acc_a - total_area)
+            if best_score is None or score < best_score:
+                best_score = score
+                best_counts = list(counts)
+            return
+        if t_idx >= n_types:
+            return
+        if acc_w + remaining_slots * max_pay + _GEOMETRY_TOLERANCE < total_weight:
+            return
+        if acc_a + remaining_slots * max_area + _GEOMETRY_TOLERANCE < total_area:
+            return
+        if best_score is not None and (acc_w - total_weight) > best_score[0] + _GEOMETRY_TOLERANCE:
+            return
+
+        pay, area, vehs = type_entries[t_idx]
+        max_take = min(remaining_slots, len(vehs))
+        for take in range(max_take + 1):
+            counts[t_idx] = take
+            _pick(
+                t_idx + 1,
+                remaining_slots - take,
+                acc_w + take * pay,
+                acc_a + take * area,
+                type_mask | ((1 << t_idx) if take > 0 else 0),
+            )
+        counts[t_idx] = 0
+
+    _pick(0, vehicle_limit, 0.0, 0.0, 0)
+    if best_counts is None:
+        return None
+    chosen: List[FleetVehicle] = []
+    for t_idx, take in enumerate(best_counts):
+        chosen.extend(type_entries[t_idx][2][:take])
+    chosen.sort(
+        key=lambda v: (-effective_floor_capacity_cm2(v, demo_stacking), -v.payload_limit_kg)
+    )
+    return chosen
+
+
 def _allocate_cargo_to_vehicles(
     items: List[CargoItem],
     physical_vehicles: List[FleetVehicle],
@@ -265,63 +432,118 @@ def _allocate_cargo_to_vehicles(
     if min_vehicles > len(bins):
         return None
 
-    visited = 0
-    max_states = 50_000
+    # Precompute suffix totals for O(1) capacity pruning in backtracking.
+    n_cargo = len(sorted_cargo)
+    suffix_weight = [0.0] * (n_cargo + 1)
+    suffix_area = [0.0] * (n_cargo + 1)
+    for idx in range(n_cargo - 1, -1, -1):
+        suffix_weight[idx] = suffix_weight[idx + 1] + sorted_cargo[idx].weight_kg
+        suffix_area[idx] = suffix_area[idx + 1] + (
+            sorted_cargo[idx].length_cm * sorted_cargo[idx].width_cm
+        )
 
-    for vehicle_limit in range(min_vehicles, len(bins) + 1):
-        for _, bin_items in bins:
-            bin_items.clear()
+    def _run_search(
+        active_bins: List[Tuple[FleetVehicle, List[CargoItem]]],
+        vehicle_limit: int,
+        state_budget: int,
+    ) -> Tuple[Optional[List[Tuple[FleetVehicle, List[CargoItem]]]], bool]:
+        bin_eff_areas = [
+            effective_floor_capacity_cm2(v, demo_stacking) for v, _ in active_bins
+        ]
+        bin_weights = [0.0] * len(active_bins)
+        bin_areas = [0.0] * len(active_bins)
+        for _, b_items in active_bins:
+            b_items.clear()
+        visited = 0
 
         def search(cargo_idx: int) -> bool:
             nonlocal visited
-            if cargo_idx >= len(sorted_cargo):
-                used = sum(1 for _, b_items in bins if b_items)
+            if cargo_idx >= n_cargo:
+                used = sum(1 for _, b_items in active_bins if b_items)
                 return used >= min_bins_override
             visited += 1
-            if visited > max_states:
+            if visited > state_budget:
+                return False
+
+            used_count = 0
+            open_rem_weight = 0.0
+            open_rem_area = 0.0
+            empty_weights: List[float] = []
+            empty_areas: List[float] = []
+            for idx, (veh, b_items) in enumerate(active_bins):
+                if b_items:
+                    used_count += 1
+                    open_rem_weight += max(0.0, veh.payload_limit_kg - bin_weights[idx])
+                    open_rem_area += max(0.0, bin_eff_areas[idx] - bin_areas[idx])
+                else:
+                    empty_weights.append(veh.payload_limit_kg)
+                    empty_areas.append(bin_eff_areas[idx])
+
+            slots_left = vehicle_limit - used_count
+            rem_w_needed = suffix_weight[cargo_idx]
+            rem_a_needed = suffix_area[cargo_idx]
+            if slots_left > 0:
+                max_extra_w = sum(sorted(empty_weights, reverse=True)[:slots_left])
+                max_extra_a = sum(sorted(empty_areas, reverse=True)[:slots_left])
+            else:
+                max_extra_w = 0.0
+                max_extra_a = 0.0
+            if (
+                open_rem_weight + max_extra_w + _GEOMETRY_TOLERANCE < rem_w_needed
+                or open_rem_area + max_extra_a + _GEOMETRY_TOLERANCE < rem_a_needed
+            ):
                 return False
 
             cargo = sorted_cargo[cargo_idx]
-            used_count = sum(1 for _, b_items in bins if b_items)
-            remaining_items = len(sorted_cargo) - cargo_idx
+            cargo_area = cargo.length_cm * cargo.width_cm
+            remaining_items = n_cargo - cargo_idx
             need_new_bins = max(0, min_bins_override - used_count)
+            is_opening_final_bin = slots_left == 1
 
             candidates: List[int] = []
-            for idx, (veh, b_items) in enumerate(bins):
+            for idx, (veh, b_items) in enumerate(active_bins):
                 is_open = len(b_items) > 0
                 if not is_open and used_count >= vehicle_limit:
                     continue
                 if is_open and remaining_items <= need_new_bins:
                     continue
+                if not is_open and is_opening_final_bin:
+                    # Prune final-bin vehicles too small to cover remaining cargo alongside open bins.
+                    if (
+                        open_rem_weight + veh.payload_limit_kg + _GEOMETRY_TOLERANCE < rem_w_needed
+                        or open_rem_area + bin_eff_areas[idx] + _GEOMETRY_TOLERANCE < rem_a_needed
+                    ):
+                        continue
+                if (
+                    bin_weights[idx] + cargo.weight_kg > veh.payload_limit_kg + _GEOMETRY_TOLERANCE
+                    or bin_areas[idx] + cargo_area > bin_eff_areas[idx] + _GEOMETRY_TOLERANCE
+                ):
+                    continue
                 if fits_set_fn(b_items + [cargo], veh):
                     candidates.append(idx)
 
             def candidate_sort_key(idx: int) -> Tuple[int, float, float]:
-                veh, b_items = bins[idx]
+                veh, b_items = active_bins[idx]
                 is_open = len(b_items) > 0
                 if not is_open:
+                    if is_opening_final_bin:
+                        # Final bin: prefer the smallest fitting vehicle to avoid wasting large trucks.
+                        return (1, bin_eff_areas[idx], veh.payload_limit_kg)
                     return (
                         1,
-                        -(veh.length_cm * veh.width_cm),
+                        -bin_eff_areas[idx],
                         -veh.payload_limit_kg,
                     )
-                rem_area = veh.length_cm * veh.width_cm - sum(
-                    it.length_cm * it.width_cm for it in (b_items + [cargo])
-                )
-                rem_weight = veh.payload_limit_kg - sum(
-                    it.weight_kg for it in (b_items + [cargo])
-                )
+                rem_area = bin_eff_areas[idx] - (bin_areas[idx] + cargo_area)
+                rem_weight = veh.payload_limit_kg - (bin_weights[idx] + cargo.weight_kg)
                 return (0, rem_area, rem_weight)
 
             candidates.sort(key=candidate_sort_key)
             tried_signatures: Set[Tuple[object, ...]] = set()
             for idx in candidates:
-                veh, b_items = bins[idx]
+                veh, b_items = active_bins[idx]
                 sig = (
-                    round(veh.length_cm, 2),
-                    round(veh.width_cm, 2),
-                    round(veh.height_cm, 2),
-                    round(veh.payload_limit_kg, 2),
+                    _vehicle_geometry_key(veh),
                     tuple(
                         (round(it.length_cm, 2), round(it.width_cm, 2), round(it.weight_kg, 2))
                         for it in b_items
@@ -332,16 +554,43 @@ def _allocate_cargo_to_vehicles(
                 tried_signatures.add(sig)
 
                 b_items.append(cargo)
+                bin_weights[idx] += cargo.weight_kg
+                bin_areas[idx] += cargo_area
                 if search(cargo_idx + 1):
                     return True
                 b_items.pop()
-                if visited > max_states:
+                bin_weights[idx] -= cargo.weight_kg
+                bin_areas[idx] -= cargo_area
+                if visited > state_budget:
                     return False
             return False
 
         if search(0):
-            return [(v, list(b_items)) for v, b_items in bins if b_items]
-        if visited > max_states:
+            return [(v, list(b_items)) for v, b_items in active_bins if b_items], False
+        return None, visited > state_budget
+
+    max_states = 50_000
+    for vehicle_limit in range(min_vehicles, len(bins) + 1):
+        # First try the tightest minimum-excess k-vehicle combination (e.g. 10T+8T or 8T+8T+8T)
+        # with a bounded probe budget so we preserve larger trucks whenever geometry permits.
+        tight_subset = _best_minimum_excess_vehicle_subset(
+            sorted_cargo,
+            bins,
+            vehicle_limit,
+            total_weight,
+            total_area,
+            demo_stacking=demo_stacking,
+        )
+        if tight_subset is not None:
+            tight_bins = [(v, []) for v in tight_subset]
+            tight_result, _ = _run_search(tight_bins, vehicle_limit, min(4_000, max_states // 4))
+            if tight_result is not None:
+                return tight_result
+
+        full_result, hit_limit = _run_search(bins, vehicle_limit, max_states)
+        if full_result is not None:
+            return full_result
+        if hit_limit:
             return None
 
     return None
@@ -399,10 +648,34 @@ def split_orders_within_deadline(
         return OrderSplitOutcome(request, 0, 0)
 
     fit_cache: Dict[Tuple[object, ...], Optional[bool]] = {}
+    stacking_cache_tag = (
+        request.demo_stacking.model_dump_json() if request.demo_stacking else None
+    )
+    enforce_weight_balance, _, _ = resolve_weight_balance_thresholds(
+        request.demo_stacking, request.policy
+    )
+    owner_matters = bool(
+        request.demo_stacking is not None
+        and getattr(request.demo_stacking, "owner_mode", "ANY_CUSTOMER") != "ANY_CUSTOMER"
+    )
     is_deadline_hit_for_order = False
 
     def remaining_seconds() -> Optional[float]:
         return None if deadline is None else deadline - time.perf_counter()
+
+    def _normalized_owner_tags(items: List[CargoItem]) -> List[int]:
+        if not owner_matters:
+            return [0] * len(items)
+        seen_owners: Dict[object, int] = {}
+        tags: List[int] = []
+        for it in items:
+            raw = it.customer_id or it.order_id
+            tag = seen_owners.get(raw)
+            if tag is None:
+                tag = len(seen_owners)
+                seen_owners[raw] = tag
+            tags.append(tag)
+        return tags
 
     def cargo_set_fits_vehicle(items: List[CargoItem], vehicle: FleetVehicle) -> Optional[bool]:
         nonlocal is_deadline_hit_for_order
@@ -422,12 +695,9 @@ def split_orders_within_deadline(
         if len(items) == 1:
             return True
 
+        owner_tags = _normalized_owner_tags(items)
         cache_key = (
-            round(vehicle.length_cm, 2),
-            round(vehicle.width_cm, 2),
-            round(vehicle.height_cm, 2),
-            round(vehicle.payload_limit_kg, 2),
-            vehicle.door_position,
+            _vehicle_geometry_key(vehicle),
             tuple(
                 sorted(
                     (
@@ -441,12 +711,12 @@ def split_orders_within_deadline(
                         it.allow_upper_tier,
                         it.no_top_load_requested,
                         it.max_top_load_g,
-                        it.customer_id or it.order_id,
+                        owner_tag,
                     )
-                    for it in items
+                    for it, owner_tag in zip(items, owner_tags)
                 )
             ),
-            request.demo_stacking.model_dump_json() if request.demo_stacking else None,
+            stacking_cache_tag,
         )
         if cache_key in fit_cache:
             return fit_cache[cache_key]
@@ -509,11 +779,11 @@ def split_orders_within_deadline(
         if is_deadline_hit_for_order:
             unchecked_order_count += 1
             is_deadline_hit_for_order = False
-        candidate_vehicles = [
-            v
-            for v in all_physical_vehicles
-            if is_order_compatible_with_vehicle_and_warehouses(order, v)
-        ]
+        if len(order.items) <= 1 or "::split:" in order.id:
+            new_orders.append(order)
+            order_origin_indices.append(order_idx)
+            continue
+
         force_split = bool(
             force_split_order_ids
             and (
@@ -522,23 +792,47 @@ def split_orders_within_deadline(
             )
         )
 
-        if (
-            len(order.items) <= 1
-            or "::split:" in order.id
-            or (
-                not force_split
-                and any(
-                    cargo_set_fits_vehicle(order.items, vehicle) is not False
-                    for vehicle in candidate_vehicles
-                )
-            )
-        ):
-            new_orders.append(order)
-            order_origin_indices.append(order_idx)
-            continue
+        # Fast lazy probe: stop at the first compatible vehicle that fits the whole order
+        # (avoids checking compatibility against every physical vehicle in large fleets).
+        if not force_split:
+            fits_single_vehicle = False
+            checked_geometries: Set[Tuple[object, ...]] = set()
+            for veh in all_physical_vehicles:
+                g_key = _vehicle_geometry_key(veh)
+                if g_key in checked_geometries:
+                    continue
+                if not is_order_compatible_with_vehicle_and_warehouses(order, veh):
+                    continue
+                checked_geometries.add(g_key)
+                if not enforce_weight_balance and _quick_single_tier_shelf_fits(
+                    order.items, veh, request.demo_stacking
+                ):
+                    fits_single_vehicle = True
+                    break
+                if cargo_set_fits_vehicle(order.items, veh) is not False:
+                    fits_single_vehicle = True
+                    break
+            if fits_single_vehicle:
+                new_orders.append(order)
+                order_origin_indices.append(order_idx)
+                continue
+
+        candidate_vehicles = [
+            v
+            for v in all_physical_vehicles
+            if is_order_compatible_with_vehicle_and_warehouses(order, v)
+        ]
+        # Deduplicate by box geometry for individual-item feasibility checks.
+        unique_geometry_vehicles: List[FleetVehicle] = []
+        seen_geometries: Set[Tuple[object, ...]] = set()
+        for veh in candidate_vehicles:
+            g_key = _vehicle_geometry_key(veh)
+            if g_key not in seen_geometries:
+                seen_geometries.add(g_key)
+                unique_geometry_vehicles.append(veh)
 
         if any(
-            not any(_cargo_fits_vehicle(item, vehicle, request.demo_stacking) for vehicle in candidate_vehicles)
+            not any(_cargo_fits_vehicle(item, vehicle, request.demo_stacking) for vehicle in unique_geometry_vehicles)
             for item in order.items
         ):
             new_orders.append(order)
@@ -571,11 +865,19 @@ def split_orders_within_deadline(
         for part_idx, (bin_vehicle, bin_items) in enumerate(used_bins, start=1):
             primary_source_id = bin_vehicle.source_vehicle_id or bin_vehicle.id
             compatible_source_ids = [primary_source_id]
+            geometry_fit_cache: Dict[Tuple[object, ...], bool] = {
+                _vehicle_geometry_key(bin_vehicle): True
+            }
             for veh in candidate_vehicles:
                 vid = veh.source_vehicle_id or veh.id
-                if vid not in compatible_source_ids and cargo_set_fits_vehicle(
-                    bin_items, veh
-                ):
+                if vid in compatible_source_ids:
+                    continue
+                g_key = _vehicle_geometry_key(veh)
+                fits_geom = geometry_fit_cache.get(g_key)
+                if fits_geom is None:
+                    fits_geom = bool(cargo_set_fits_vehicle(bin_items, veh))
+                    geometry_fit_cache[g_key] = fits_geom
+                if fits_geom:
                     compatible_source_ids.append(vid)
 
             share = len(bin_items) / len(order.items)

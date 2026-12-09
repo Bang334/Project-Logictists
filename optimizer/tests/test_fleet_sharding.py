@@ -269,3 +269,153 @@ def test_sharded_multistart_solve_serves_large_fleet_with_valid_3d_routes():
         if stop.stop_type == "DELIVERY"
     }
     assert {"ord-3", "ord-4"}.issubset(delivered_ids)
+
+
+def test_oversized_bidirectional_corridor_interleaves_outbound_and_return_across_shards():
+    base = comparison_request()
+    veh_tpl = base.vehicles[0]
+    drv_tpl = base.drivers[0]
+    ord_tpl = base.orders[0]
+    item_tpl = ord_tpl.items[0]
+
+    hub_hn = LocationPoint(id="wh-hn", source_location_id="wh-hn", warehouse_location_id="wh-hn", name="Kho Ha Noi", latitude=21.03, longitude=105.85)
+    hub_dad = LocationPoint(id="wh-dad", source_location_id="wh-dad", warehouse_location_id="wh-dad", name="Kho Da Nang", latitude=16.05, longitude=108.20)
+    dist_unique = [[0.0, 760_000.0], [760_000.0, 0.0]]
+    dur_unique = [[0.0, 45_000.0], [45_000.0, 0.0]]
+
+    vehicles = []
+    drivers = []
+    node_indexes = []
+    for c in range(60):
+        depot = hub_hn if c % 2 == 0 else hub_dad
+        vehicles.append(veh_tpl.model_copy(update={
+            "id": f"veh-{c + 1}::day:0",
+            "source_vehicle_id": f"veh-{c + 1}",
+            "depot": depot,
+            "service_day_index": 0,
+            "available_start_sec": 0,
+            "available_end_sec": 43_200,
+        }))
+        drivers.append(drv_tpl.model_copy(update={
+            "id": f"drv-{c + 1}::day:0",
+            "source_driver_id": f"drv-{c + 1}",
+            "license_class": "C",
+            "service_day_index": 0,
+            "available_end_sec": 43_200,
+        }))
+        node_indexes.append(0 if depot.id == hub_hn.id else 1)
+
+    orders = []
+    # 200 HN->DAD and 200 DAD->HN on one oversized corridor that must split across >= 2 shards
+    for idx in range(400):
+        is_outbound = idx < 200
+        p_loc, d_loc = (hub_hn, hub_dad) if is_outbound else (hub_dad, hub_hn)
+        oid = f"corr-{idx + 1}"
+        orders.append(ord_tpl.model_copy(update={
+            "id": oid,
+            "source_order_id": None,
+            "split_group_id": None,
+            "order_number": f"CORR-{idx + 1:04d}",
+            "ordered_at_sec": idx * 10,
+            "pickup_location": p_loc,
+            "delivery_location": d_loc,
+            "items": [item_tpl.model_copy(update={"id": f"{oid}-pkg-1", "order_id": oid})],
+        }))
+        node_indexes.extend([0 if is_outbound else 1, 1 if is_outbound else 0])
+
+    req = FleetOptimizationRequest.model_validate({
+        "job_id": "test-bidir-interleave",
+        "vehicles": vehicles,
+        "drivers": drivers,
+        "orders": orders,
+        "policy": base.policy,
+        "max_time_seconds": 20,
+        "search_time_seconds": 12,
+        "distance_matrix_meters": dist_unique,
+        "duration_matrix_seconds": dur_unique,
+        "matrix_node_indexes": tuple(node_indexes),
+    })
+
+    shards = partition_fleet_into_corridor_shards(req, per_shard_max_time=10, per_shard_search_time=6)
+    assert len(shards) >= 2
+    for shard in shards:
+        dirs = {(o.pickup_location.id, o.delivery_location.id) for o in shard.orders}
+        assert ("wh-hn", "wh-dad") in dirs and ("wh-dad", "wh-hn") in dirs, (
+            f"Every shard of a split bidirectional corridor must keep both outbound & return loads, got {dirs}"
+        )
+
+
+def test_single_metro_hub_sharding_uses_angular_sweep_for_spatial_locality():
+    base = comparison_request()
+    veh_tpl = base.vehicles[0]
+    drv_tpl = base.drivers[0]
+    ord_tpl = base.orders[0]
+    item_tpl = ord_tpl.items[0]
+
+    # 4 metro quadrant points all within 15 min (900s <= 4,500s) of each other -> 1 single hub
+    quadrants = [
+        LocationPoint(id="q-ne", source_location_id="q-ne", warehouse_location_id="q-ne", name="NE", latitude=10.90, longitude=106.85),
+        LocationPoint(id="q-nw", source_location_id="q-nw", warehouse_location_id="q-nw", name="NW", latitude=10.90, longitude=106.55),
+        LocationPoint(id="q-sw", source_location_id="q-sw", warehouse_location_id="q-sw", name="SW", latitude=10.65, longitude=106.55),
+        LocationPoint(id="q-se", source_location_id="q-se", warehouse_location_id="q-se", name="SE", latitude=10.65, longitude=106.85),
+    ]
+    dist_unique = [[0.0 if i == j else 12_000.0 for j in range(4)] for i in range(4)]
+    dur_unique = [[0.0 if i == j else 900.0 for j in range(4)] for i in range(4)]
+
+    vehicles = []
+    drivers = []
+    node_indexes = []
+    for c in range(60):
+        q_idx = c % 4
+        vehicles.append(veh_tpl.model_copy(update={
+            "id": f"mveh-{c + 1}::day:0",
+            "source_vehicle_id": f"mveh-{c + 1}",
+            "depot": quadrants[q_idx],
+            "service_day_index": 0,
+            "available_start_sec": 0,
+            "available_end_sec": 43_200,
+        }))
+        drivers.append(drv_tpl.model_copy(update={
+            "id": f"mdrv-{c + 1}::day:0",
+            "source_driver_id": f"mdrv-{c + 1}",
+            "license_class": "C",
+            "service_day_index": 0,
+            "available_end_sec": 43_200,
+        }))
+        node_indexes.append(q_idx)
+
+    orders = []
+    # Interleave timestamps across all 4 quadrants so time-based splitting would put all 4 quadrants into every shard
+    for idx in range(400):
+        q_idx = idx % 4
+        oid = f"metro-{idx + 1}"
+        orders.append(ord_tpl.model_copy(update={
+            "id": oid,
+            "source_order_id": None,
+            "split_group_id": None,
+            "order_number": f"MET-{idx + 1:04d}",
+            "ordered_at_sec": idx * 5,
+            "pickup_location": quadrants[q_idx],
+            "delivery_location": quadrants[(q_idx + 1) % 4],
+            "items": [item_tpl.model_copy(update={"id": f"{oid}-pkg-1", "order_id": oid})],
+        }))
+        node_indexes.extend([q_idx, (q_idx + 1) % 4])
+
+    req = FleetOptimizationRequest.model_validate({
+        "job_id": "test-metro-sweep",
+        "vehicles": vehicles,
+        "drivers": drivers,
+        "orders": orders,
+        "policy": base.policy,
+        "max_time_seconds": 20,
+        "search_time_seconds": 12,
+        "distance_matrix_meters": dist_unique,
+        "duration_matrix_seconds": dur_unique,
+        "matrix_node_indexes": tuple(node_indexes),
+    })
+
+    shards = partition_fleet_into_corridor_shards(req, per_shard_max_time=10, per_shard_search_time=6)
+    assert len(shards) >= 3
+    # Angular sweep clusters quadrants spatially: at least one shard should contain at most 2 quadrants (not all 4)
+    distinct_quadrant_counts = [len({o.pickup_location.id for o in shard.orders}) for shard in shards]
+    assert min(distinct_quadrant_counts) <= 2, f"Expected spatially focused metro shards, got quadrant counts {distinct_quadrant_counts}"

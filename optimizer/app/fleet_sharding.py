@@ -62,6 +62,8 @@ class _OrderUnit:
     pickup_hub: str
     delivery_hub: str
     pickup_node: int
+    pickup_lat: float
+    pickup_lon: float
     package_count: int
     total_weight_kg: float
     ordered_at_sec: int
@@ -70,6 +72,35 @@ class _OrderUnit:
     needs_lift: bool
     required_temperatures: Tuple[str, ...]
     direct_duration_sec: float
+
+
+def _interleave_bidirectional_units(
+    dir_a: Sequence[_OrderUnit],
+    dir_b: Sequence[_OrderUnit],
+) -> List[_OrderUnit]:
+    """Proportionally interleave outbound & return orders so every chunk keeps balanced backhauls."""
+    if not dir_a:
+        return list(dir_b)
+    if not dir_b:
+        return list(dir_a)
+    n_a, n_b = len(dir_a), len(dir_b)
+    i_a = 0
+    i_b = 0
+    merged: List[_OrderUnit] = []
+    while i_a < n_a or i_b < n_b:
+        if i_a >= n_a:
+            merged.append(dir_b[i_b])
+            i_b += 1
+        elif i_b >= n_b:
+            merged.append(dir_a[i_a])
+            i_a += 1
+        elif (i_a + 0.5) / n_a <= (i_b + 0.5) / n_b:
+            merged.append(dir_a[i_a])
+            i_a += 1
+        else:
+            merged.append(dir_b[i_b])
+            i_b += 1
+    return merged
 
 
 def _physical_vehicle_id(vehicle: FleetVehicle) -> str:
@@ -196,14 +227,26 @@ def partition_fleet_into_corridor_shards(
     durations = materialize_road_matrix(request.duration_matrix_seconds)
     nv = len(request.vehicles)
     loc_rep_node: Dict[str, int] = {}
+    loc_weights: Counter[str] = Counter()
     for v_idx, vehicle in enumerate(request.vehicles):
-        loc_rep_node.setdefault(location_identity(vehicle.depot), v_idx)
+        d_key = location_identity(vehicle.depot)
+        loc_rep_node.setdefault(d_key, v_idx)
+        loc_weights[d_key] += 3
     for o_idx, order in enumerate(request.orders):
         p_node = nv + 2 * o_idx
-        loc_rep_node.setdefault(location_identity(order.pickup_location), p_node)
-        loc_rep_node.setdefault(location_identity(order.delivery_location), p_node + 1)
+        p_key = location_identity(order.pickup_location)
+        d_key = location_identity(order.delivery_location)
+        loc_rep_node.setdefault(p_key, p_node)
+        loc_rep_node.setdefault(d_key, p_node + 1)
+        loc_weights[p_key] += 2
+        loc_weights[d_key] += 1
 
-    hub_of = group_locations_into_hubs(loc_rep_node, durations, DEFAULT_HUB_RADIUS_SEC)
+    hub_of = group_locations_into_hubs(
+        loc_rep_node,
+        durations,
+        DEFAULT_HUB_RADIUS_SEC,
+        loc_weights=dict(loc_weights),
+    )
     required_set = set(request.rolling_required_order_ids)
 
     grouped_orders: Dict[str, List[int]] = defaultdict(list)
@@ -242,6 +285,8 @@ def partition_fleet_into_corridor_shards(
             pickup_hub=p_hub,
             delivery_hub=d_hub,
             pickup_node=p_node,
+            pickup_lat=float(first.pickup_location.latitude),
+            pickup_lon=float(first.pickup_location.longitude),
             package_count=pkgs,
             total_weight_kg=weight,
             ordered_at_sec=ordered_at,
@@ -285,11 +330,32 @@ def partition_fleet_into_corridor_shards(
     max_chunk_units = max(25, math.ceil(total_units / shard_count * 1.15))
     max_chunk_pkgs = max(300, math.ceil(total_pkgs / shard_count * 1.15))
     chunks: List[List[_OrderUnit]] = []
-    for corridor_units in corridors.values():
-        ordered_units = sorted(
-            corridor_units,
-            key=lambda u: (not u.is_required, u.pickup_hub, u.ordered_at_sec, u.source_key),
-        )
+    for corridor_key, corridor_units in corridors.items():
+        if corridor_key[0] == corridor_key[1]:
+            # Giant intra-hub metro corridor: angular sweep around centroid keeps nearby stops together.
+            c_lat = sum(u.pickup_lat for u in corridor_units) / max(1, len(corridor_units))
+            c_lon = sum(u.pickup_lon for u in corridor_units) / max(1, len(corridor_units))
+            ordered_units = sorted(
+                corridor_units,
+                key=lambda u: (
+                    math.atan2(u.pickup_lat - c_lat, u.pickup_lon - c_lon),
+                    (u.pickup_lat - c_lat) ** 2 + (u.pickup_lon - c_lon) ** 2,
+                    u.ordered_at_sec,
+                    u.source_key,
+                ),
+            )
+        else:
+            # Bidirectional inter-hub corridor: interleave outbound & return proportionally so
+            # slicing an oversized corridor keeps paired backhaul cargo inside every chunk.
+            dir_a = sorted(
+                (u for u in corridor_units if u.pickup_hub == corridor_key[0]),
+                key=lambda u: (not u.is_required, u.ordered_at_sec, u.source_key),
+            )
+            dir_b = sorted(
+                (u for u in corridor_units if u.pickup_hub != corridor_key[0]),
+                key=lambda u: (not u.is_required, u.ordered_at_sec, u.source_key),
+            )
+            ordered_units = _interleave_bidirectional_units(dir_a, dir_b)
         cur_chunk: List[_OrderUnit] = []
         cur_pkgs = 0
         for unit in ordered_units:

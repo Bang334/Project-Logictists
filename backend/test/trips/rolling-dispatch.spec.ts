@@ -167,6 +167,114 @@ describe('rolling dispatch search pool', () => {
     // Deep SLA-urgent order at index #1850 is no longer truncated by a blind 500-order pre-filter
     expect(sized.orderIds).toContain('big-1850');
   });
+
+  it('prevents transitive hub chaining across points spaced <45km along a 140km highway', () => {
+    // 5 hubs spaced ~35km apart longitudinally (0km, 35km, 70km, 105km, 140km):
+    // Union-Find chained all 5 into 1 giant hub; bounded-radius clustering keeps endpoints separate.
+    const makePt = (id: string, kmEast: number) => ({
+      id,
+      latitude: 10.8,
+      longitude: 106.0 + kmEast / 109.2,
+    });
+    const p0 = makePt('p0', 0);
+    const p1 = makePt('p1', 35);
+    const p2 = makePt('p2', 70);
+    const p3 = makePt('p3', 105);
+    const p4 = makePt('p4', 140);
+    const makeItems = (n: number) => Array.from({ length: n }, () => ({ weight_kg: 100 }));
+    const chainedOrders = [
+      { id: 'p0-1', pickup_location: p0, delivery_location: p4, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(5) },
+      { id: 'p2-1', pickup_location: p2, delivery_location: p1, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(8) },
+      { id: 'p0-2', pickup_location: p0, delivery_location: p4, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(5) },
+      { id: 'p4-other', pickup_location: p4, delivery_location: p3, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(9) },
+      { id: 'p4-backhaul-p0', pickup_location: p4, delivery_location: p0, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(6) },
+    ];
+    const fleet = [p0, p2, p4].flatMap(depot =>
+      Array.from({ length: 3 }, () => ({
+        depot, payload_limit_kg: 10_000, available_start_sec: 0, available_end_sec: 86_400,
+      })),
+    );
+    const drv = Array.from({ length: 9 }, () => ({ license_class: 'C', available_end_sec: 86_400 }));
+
+    const res = sizeRollingDispatch(chainedOrders, fleet, drv, new Set(), { maxPackages: 16 });
+    // Bounded hubs keep p0 whole (10 pkgs) and pull p4->p0 backhaul (6 pkgs) = 16 pkgs, skipping p2-1
+    expect(res.orderIds).toEqual(['p0-1', 'p0-2', 'p4-backhaul-p0']);
+  });
+
+  it('pulls interleaved closed-loop backhauls before unrelated newer hubs fill the remaining cap', () => {
+    const hcm = { id: 'hcm', latitude: 10.89, longitude: 106.75 };
+    const dad = { id: 'dad', latitude: 16.05, longitude: 108.2 };
+    const hn = { id: 'hn', latitude: 21.03, longitude: 105.85 };
+    const ct = { id: 'ct', latitude: 10.03, longitude: 105.78 };
+    const ag = { id: 'ag', latitude: 10.38, longitude: 105.43 };
+    const makeItems = (n: number) => Array.from({ length: n }, () => ({ weight_kg: 100 }));
+
+    // Cap = 20 pkgs. HCM (10 pkgs -> DAD) opens first. DAD (14 pkgs total) cannot fit whole.
+    // CT (10 pkgs -> AG) is unrelated and fits remaining 10 pkgs, but DAD->HCM backhaul (6 pkgs)
+    // must be pulled interleaved right after HCM opens instead of being starved by CT.
+    const scenarioOrders = [
+      { id: 'hcm-to-dad-1', pickup_location: hcm, delivery_location: dad, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(5) },
+      { id: 'hcm-to-dad-2', pickup_location: hcm, delivery_location: dad, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(5) },
+      { id: 'dad-to-hn', pickup_location: dad, delivery_location: hn, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(8) },
+      { id: 'dad-backhaul-hcm', pickup_location: dad, delivery_location: hcm, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(6) },
+      { id: 'ct-to-ag-1', pickup_location: ct, delivery_location: ag, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(5) },
+      { id: 'ct-to-ag-2', pickup_location: ct, delivery_location: ag, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(5) },
+    ];
+    const fleet = [hcm, dad, ct].flatMap(depot =>
+      Array.from({ length: 3 }, () => ({
+        depot, payload_limit_kg: 10_000, available_start_sec: 0, available_end_sec: 86_400,
+      })),
+    );
+    const drv = Array.from({ length: 9 }, () => ({ license_class: 'C', available_end_sec: 86_400 }));
+
+    const res = sizeRollingDispatch(scenarioOrders, fleet, drv, new Set(), { maxPackages: 20 });
+    expect(res.orderIds).toContain('hcm-to-dad-1');
+    expect(res.orderIds).toContain('hcm-to-dad-2');
+    expect(res.orderIds).toContain('dad-backhaul-hcm');
+    expect(res.orderIds).not.toContain('ct-to-ag-1');
+  });
+
+  it('soft-splits an inherently oversized oldest hub by O-D lane instead of starving it behind newer small hubs', () => {
+    const hcm = { id: 'hcm', latitude: 10.89, longitude: 106.75 };
+    const dad = { id: 'dad', latitude: 16.05, longitude: 108.2 };
+    const hn = { id: 'hn', latitude: 21.03, longitude: 105.85 };
+    const ct = { id: 'ct', latitude: 10.03, longitude: 105.78 };
+    const nt = { id: 'nt', latitude: 12.24, longitude: 109.19 };
+    const makeItems = (n: number) => Array.from({ length: n }, () => ({ weight_kg: 100 }));
+
+    // Cap = 20 pkgs. Giant HCM (26 pkgs total > 20 cap) has local fleet and oldest orders.
+    // Newer small hubs CT (8 pkgs) + NT (8 pkgs) = 16 pkgs (80% >= 60%) used to jump ahead and starve HCM to 0 orders.
+    const scenarioOrders = [
+      { id: 'hcm-dad-1', pickup_location: hcm, delivery_location: dad, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(6) },
+      { id: 'hcm-dad-2', pickup_location: hcm, delivery_location: dad, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(6) },
+      { id: 'hcm-hn-1', pickup_location: hcm, delivery_location: hn, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(7) },
+      { id: 'hcm-hn-2', pickup_location: hcm, delivery_location: hn, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(7) },
+      { id: 'dad-backhaul-hcm', pickup_location: dad, delivery_location: hcm, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(6) },
+      { id: 'dad-to-hn', pickup_location: dad, delivery_location: hn, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(10) },
+      // Push CT and NT into a later age bucket (>24 entries away or after HCM)
+      ...Array.from({ length: 24 }, (_, i) => ({
+        id: `hcm-extra-${i}`,
+        pickup_location: hcm,
+        delivery_location: hn,
+        pickup_service_time_sec: 300,
+        delivery_service_time_sec: 300,
+        items: makeItems(1),
+      })),
+      { id: 'ct-small', pickup_location: ct, delivery_location: nt, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(8) },
+      { id: 'nt-small', pickup_location: nt, delivery_location: ct, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: makeItems(8) },
+    ];
+    const fleet = [hcm, dad, ct, nt].flatMap(depot =>
+      Array.from({ length: 4 }, () => ({
+        depot, payload_limit_kg: 10_000, available_start_sec: 0, available_end_sec: 86_400,
+      })),
+    );
+    const drv = Array.from({ length: 16 }, () => ({ license_class: 'C', available_end_sec: 86_400 }));
+
+    const res = sizeRollingDispatch(scenarioOrders, fleet, drv, new Set(), { maxPackages: 20 });
+    expect(res.orderIds).toContain('hcm-dad-1');
+    expect(res.orderIds).toContain('hcm-dad-2');
+    expect(res.orderIds).toContain('dad-backhaul-hcm');
+  });
 });
 
 describe('dispatch available orders listing (> 500 orders)', () => {
