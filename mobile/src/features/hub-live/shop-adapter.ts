@@ -10,11 +10,11 @@ export function createShopHubAdapter(transport: HubTransport) {
   const query = (pageNumber: number, pageSize: number) =>
     "?page=" + integer(pageNumber, 1, 100000) + "&pageSize=" + integer(pageSize, 1, 100);
   return {
-    async catalog(session: HubSession, pageNumber = 1, pageSize = 25) {
+    catalog(session: HubSession, pageNumber = 1, pageSize = 25) {
       requireCustomer(session);
       return transport.get(session, "/warehouses/network" + query(pageNumber, pageSize)).then(data => page(data, hub));
     },
-    async routes(session: HubSession, observedAt: string, pageNumber = 1, pageSize = 25) {
+    routes(session: HubSession, observedAt: string, pageNumber = 1, pageSize = 25) {
       requireCustomer(session);
       return transport.get(session, "/warehouses/service-routes" + query(pageNumber, pageSize))
         .then(data => page(data, value => directedRoute(value, observedAt)));
