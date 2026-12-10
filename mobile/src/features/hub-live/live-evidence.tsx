@@ -7,16 +7,17 @@ import { Action, Card, styles } from "../../driver-readonly/ui";
 import type { LiveExecution, LiveTarget, LiveVersions, createDriverHubAdapter } from "./driver-adapter";
 import { LiveField, QueryState, liveError, useLiveQuery, useOnlineCommand } from "./live-controls";
 import { HubHttpError, type HubSession } from "./transport";
+import { photoWireForSend } from "./live-photo-policy";
 import { StitchIcon } from "../../shared/components/StitchIcon";
 import { driverTheme } from "../../shared/theme/driver-theme";
 
 type DriverApi = ReturnType<typeof createDriverHubAdapter>;
 type Draft = { uri: string; capturedAt: string };
 
-export function LiveEvidence({ api, authority, session, execution, target, versions, incidentVersion, isCurrent, onError, onIncident,
+export function LiveEvidence({ api, authority, session, execution, target, driverId, versions, incidentVersion, isCurrent, onError, onIncident,
   onIncidentVersionConflict, section = "BOTH" }: {
   api: DriverApi; authority: string; session: HubSession; execution: LiveExecution; target: LiveTarget & { label: string };
-  versions: LiveVersions; incidentVersion: number; isCurrent(session: HubSession): boolean;
+  driverId: string; versions: LiveVersions; incidentVersion: number; isCurrent(session: HubSession): boolean;
   onError(error: unknown): void; onIncident(): void;
   onIncidentVersionConflict?(): void;
   section?: "PHOTO" | "INCIDENT" | "BOTH";
@@ -74,7 +75,9 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
     catch (error) {
       if (mounted.current && isCurrent(session)) {
         onError(error);
-        setMessage(liveError(error));
+        setMessage(error instanceof HubHttpError && error.code === "PACKAGE_HANDOVER_ALREADY_RECORDED"
+          ? "Kho đã ghi nhận bàn giao ở điểm này. Ảnh nháp chưa được gửi."
+          : liveError(error));
       }
     } finally {
       running.current = false;
@@ -109,7 +112,10 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
       const { livePhotoStore } = await import("./native-live-photo");
       const store = await livePhotoStore();
       if (!pending.data || pending.data.prior) return;
-      const row = pending.data.row ?? (draft ? await store.stage(scope, versions, draft, guard, activeProof?.id) : null);
+      const row = await photoWireForSend({ pending: pending.data.row, draft, execution, target: scope.target,
+        read: () => api.detail(session, execution.tripId, driverId), isCurrent: guard,
+        stage: (latest, freshDraft) => store.stage(scope, latest, freshDraft, guard, activeProof?.id),
+      });
       if (!row || !guard()) return;
       discardDraft();
       try {
@@ -123,7 +129,9 @@ export function LiveEvidence({ api, authority, session, execution, target, versi
         if (error instanceof HubHttpError && [400, 409, 413, 415].includes(error.status)) {
           await store.settle(scope, row.key, null);
           photos.refresh();
-          if (mounted.current) setMessage("Ảnh đã lưu để đối soát. Tải lại trạng thái trước khi chụp ảnh mới.");
+          if (mounted.current && isCurrent(session)) setMessage(error.code === "VERSION_CONFLICT"
+            ? "Chuyến vừa thay đổi. Ảnh đã lưu để đối soát. Kiểm tra lại trạng thái chuyến trước khi chụp ảnh mới."
+            : "Ảnh đã lưu để đối soát. Tải lại trạng thái trước khi chụp ảnh mới.");
           return;
         }
         throw error;
