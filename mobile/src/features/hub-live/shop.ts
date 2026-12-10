@@ -3,10 +3,10 @@ import { choices, ensure, finite, integer, list, nullable, object, page, stopSta
 const orderStatuses = ["DRAFT", "CONFIRMED", "ASSIGNED", "IN_TRANSIT", "COMPLETED", "CANCELLED"] as const;
 const reviewStatuses = ["SUBMITTED", "NEEDS_INFORMATION", "APPROVED", "REJECTED"] as const;
 const packageStatuses = ["DRAFT", "READY", "ALLOCATED", "LOADED", "DELIVERED", "DAMAGED", "CANCELLED", "RETURN_HELD"] as const;
-function grams(value: unknown): bigint {
+function grams(value: unknown): string {
   const g = text(value);
-  ensure(/^[1-9][0-9]{0,18}$/.test(g) && BigInt(g) <= 9223372036854775807n, "WEIGHT_RANGE");
-  return BigInt(g);
+  ensure(/^[1-9][0-9]{0,18}$/.test(g) && (g.length < 19 || g <= "9223372036854775807"), "WEIGHT_RANGE");
+  return g;
 }
 export function packageProjection(value: unknown) {
   const dto = object(value);
@@ -21,7 +21,7 @@ function scaled(value: number, digits: number): number {
   return integer(Number(whole + fraction.padEnd(digits, "0")), 1);
 }
 function mm(cm: number) { return integer(scaled(cm, 1), 1, 2147483647); }
-function toGrams(kg: number) { return grams(String(scaled(kg, 3))).toString(); }
+function toGrams(kg: number) { return grams(String(scaled(kg, 3))); }
 function bounded(value: unknown, max: number) {
   const input = text(value);
   ensure(input.length <= max, "TEXT_LIMIT");
@@ -114,6 +114,36 @@ function event(value: unknown) {
   return { id: text(obj.id), type: text(obj.eventType), at: time(obj.occurredAt),
     location: obj.location === undefined ? null : location(obj.location) };
 }
+export type ShopLiveTracking = ReturnType<typeof readLiveTracking>;
+function readLiveTracking(value: unknown) {
+  const root = object(value);
+  const asOf = time(root.asOf);
+  return { asOf, trips: unique(list(root.trips, raw => {
+    const trip = object(raw);
+    const position = nullable(trip.position, rawPosition => {
+      const gps = object(rawPosition);
+      return { latitude: finite(gps.latitude, 90), longitude: finite(gps.longitude, 180), measuredAt: time(gps.measuredAt) };
+    });
+    const freshness = choices(trip.freshness, ["FRESH", "STALE", "MISSING"]);
+    const packageIds = unique(list(trip.packageIds, text), id => id);
+    ensure(packageIds.length > 0 && (freshness === "MISSING") === (position === null), "INVALID_TRACKING_SCOPE");
+    const arrivals = unique(list(trip.arrivals, rawArrival => {
+      const arrival = object(rawArrival);
+      const ids = unique(list(arrival.packageIds, text), id => id);
+      ensure(ids.length > 0 && ids.every(id => packageIds.includes(id)), "WRONG_TRACKING_PACKAGE_SCOPE");
+      const predictedAt = nullable(arrival.predictedAt, time);
+      const actualAt = nullable(arrival.actualAt, time);
+      const predictionSource = nullable(arrival.predictionSource, value => choices(value, ["VALHALLA_PUBLISHED_PLAN"]));
+      ensure(!predictedAt || (freshness === "FRESH" && !actualAt && Boolean(predictionSource)), "INVALID_LIVE_ETA");
+      return { stopId: text(arrival.stopId), sequence: integer(arrival.sequence, 1), packageIds: ids,
+        milestone: choices(arrival.milestone, ["ARRIVAL"]), plannedAt: nullable(arrival.plannedAt, time),
+        actualAt, predictedAt, predictionSource, deadlineAt: nullable(arrival.deadlineAt, time),
+        risk: choices(arrival.risk, ["ON_TRACK", "AT_RISK", "LATE", "UNKNOWN"]) };
+    }), arrival => arrival.stopId);
+    return { tripId: text(trip.tripId), packageIds, position, freshness, arrivals };
+  }), trip => trip.tripId) };
+}
+
 export function tracking(value: unknown, expected: { id: string; customerId: string }, authorizedCustomerId: string) {
   const dto = object(value);
   ensure(text(expected.customerId) === text(authorizedCustomerId) && dto.id === expected.id, "WRONG_ORDER_SCOPE");
@@ -137,8 +167,11 @@ export function tracking(value: unknown, expected: { id: string; customerId: str
     ensure(group.every(other => other.trip.version === stop.trip.version && other.trip.status === stop.trip.status), "INCONSISTENT_TRIP");
     group.push(stop); trips.set(stop.trip.id, group);
   }
+  const liveTracking = dto.liveTracking === undefined ? undefined : readLiveTracking(dto.liveTracking);
+  for (const active of liveTracking?.trips ?? []) ensure(active.packageIds.every(id => packages.some(pkg =>
+    pkg.id === id && pkg.status === "LOADED" && pkg.trip?.id === active.tripId)), "WRONG_TRACKING_CUSTODY");
   return { id: text(dto.id), status: choices(dto.status, orderStatuses), review: nullable(dto.reviewStatus, x => choices(x, reviewStatuses)),
-    packages, trips: Array.from(trips.values()), events: unique(list(dto.events, event), e => e.id),
+    liveTracking, packages, trips: Array.from(trips.values()), events: unique(list(dto.events, event), e => e.id),
     itineraryLimit: integer(dto.itineraryLimit, 1), eventLimitPerStream: integer(dto.eventLimitPerStream, 1),
     gps: "UNSUPPORTED" as const, predictedEta: "UNSUPPORTED" as const, receiptProof: "UNRESOLVED" as const };
 }

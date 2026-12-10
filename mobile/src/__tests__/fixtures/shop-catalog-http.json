@@ -1,0 +1,52 @@
+{
+  "network": {
+    "total": 2,
+    "items": [
+      {
+        "id": "5e13d08d-8526-460f-b2e7-d86251d67e31",
+        "code": "FULLQA-DNI",
+        "name": "QA Hub DN",
+        "address": "QA address",
+        "provinceCode": "DN",
+        "latitude": 0,
+        "longitude": 0,
+        "managingBranchId": "e8c591c5-ab30-4652-9917-0344b3df4374",
+        "timezone": "Asia/Ho_Chi_Minh",
+        "workStartTime": "00:00",
+        "workEndTime": "23:59"
+      },
+      {
+        "id": "d94dd16a-0aa8-470c-b220-1d56e00ef7f1",
+        "code": "FULLQA-SGN",
+        "name": "QA Hub SG",
+        "address": "QA address",
+        "provinceCode": "SG",
+        "latitude": 0,
+        "longitude": 0,
+        "managingBranchId": "e8c591c5-ab30-4652-9917-0344b3df4374",
+        "timezone": "Asia/Ho_Chi_Minh",
+        "workStartTime": "00:00",
+        "workEndTime": "23:59"
+      }
+    ],
+    "page": 1,
+    "pageSize": 50
+  },
+  "routes": {
+    "total": 1,
+    "items": [
+      {
+        "id": "e5d6f80e-48e4-4eac-bc0c-a722d906f621",
+        "sourceLocationId": "d94dd16a-0aa8-470c-b220-1d56e00ef7f1",
+        "destinationLocationId": "5e13d08d-8526-460f-b2e7-d86251d67e31",
+        "active": true,
+        "effectiveFrom": "2026-01-01T00:00:00.000Z",
+        "effectiveTo": null,
+        "createdAt": "2026-12-10T04:48:06.866Z",
+        "updatedAt": "2026-12-10T04:48:06.866Z"
+      }
+    ],
+    "page": 1,
+    "pageSize": 50
+  }
+}

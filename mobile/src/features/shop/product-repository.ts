@@ -17,18 +17,21 @@ type DraftWire = { snapshot: string; createKey: string; submitKey: string; creat
 const unavailable: HubCatalog = { source: "LIVE", catalog: { version: "unavailable", hubs: [] },
   allowlist: { catalogVersion: "unavailable", pairs: [] } };
 
-async function readCompletePage<T extends { id: string }>(fetchPage: (page: number) => Promise<{ total: number; items: T[] }>) {
+function readCompletePage<T extends { id: string }>(fetchPage: (page: number) => Promise<{ total: number; items: T[] }>) {
   const rows = new Map<string, T>();
-  let expected = -1;
-  for (let page = 1; page <= 20; page++) {
-    const result = await fetchPage(page);
-    if (page === 1) expected = result.total;
-    ensure(result.total === expected && result.items.every(row => !rows.has(row.id)), "PAGED_SNAPSHOT_CHANGED");
-    result.items.forEach(row => rows.set(row.id, row));
-    if (rows.size === expected) return [...rows.values()];
-    if (!result.items.length) break;
+
+  function read(page: number, total?: number): Promise<T[]> {
+    return fetchPage(page).then(result => {
+      const expected = total ?? result.total;
+      ensure(result.total === expected && result.items.every(row => !rows.has(row.id)), "PAGED_SNAPSHOT_CHANGED");
+      result.items.forEach(row => rows.set(row.id, row));
+      if (rows.size === expected) return [...rows.values()];
+      if (!result.items.length || page === 20) throw new ShopFixtureError("ORDERS_UNAVAILABLE");
+      return read(page + 1, expected);
+    });
   }
-  throw new ShopFixtureError("ORDERS_UNAVAILABLE");
+
+  return read(1);
 }
 
 function readModel(order: Order, catalog: HubCatalog, tracking?: Tracking): ShopOrder {
@@ -41,6 +44,7 @@ function readModel(order: Order, catalog: HubCatalog, tracking?: Tracking): Shop
     draftLineId: item.id, name: item.description,
     dimensionsCm: [pkg.lengthMm / 10, pkg.widthMm / 10, pkg.heightMm / 10] as const, weightKg: Number(pkg.weightG) / 1_000 })));
   const handled = order.items.flatMap(item => item.packages);
+  const manifestIds = new Set(handled.map(pkg => pkg.id));
   const status = tracking?.status ?? order.status;
   const review = tracking?.review ?? order.review;
   const received = trackedReceipts(tracking, pickup.locationId);
@@ -52,16 +56,27 @@ function readModel(order: Order, catalog: HubCatalog, tracking?: Tracking): Shop
     review === "NEEDS_INFORMATION" ? "Cần bổ sung thông tin" : review === "SUBMITTED" ? "Chờ điều phối duyệt" : "Đơn nháp",
   CONFIRMED: waiting ? "Kiện đã sẵn sàng lập chuyến" : "Đã xác nhận dịch vụ", ASSIGNED: "Đã lập chuyến",
   IN_TRANSIT: "Đang vận chuyển", COMPLETED: "Đã hoàn thành", CANCELLED: "Đã hủy" } as const;
-  const allocations = tracking?.trips.flatMap(route => {
+  const live = tracking?.liveTracking;
+  const liveByTrip = new Map(live?.trips.flatMap(row =>
+    row.packageIds.every(id => manifestIds.has(id)) ? [[row.tripId, { ...row, asOf: live.asOf }] as const] : []));
+  const allocations: ShopOrder["allocations"][number][] = tracking?.trips.flatMap(route => {
     const trip = route[0]?.trip;
     return trip && ["DISPATCHED", "IN_PROGRESS", "COMPLETED"].includes(trip.status) ? [{
       tripId: trip.id, number: trip.number, status: trip.status as "DISPATCHED" | "IN_PROGRESS" | "COMPLETED",
-      packageIds: tracking.packages.filter(pkg => pkg.trip?.id === trip.id).map(pkg => pkg.id),
-      stops: route.map(stop => ({ id: stop.id, sequence: stop.sequence, type: stop.type, status: stop.status,
-        location: stop.location?.name, plannedArrival: stop.plannedArrival ?? undefined,
+      liveTracking: trip.status === "IN_PROGRESS" ? liveByTrip.get(trip.id) : undefined,
+      packageIds: tracking.packages.filter(pkg => pkg.trip?.id === trip.id && manifestIds.has(pkg.id)).map(pkg => pkg.id),
+      stops: [...route].sort((a, b) => a.sequence - b.sequence).map(stop => ({
+        id: stop.id, sequence: stop.sequence, type: stop.type, status: stop.status,
+        locationId: stop.location?.id, location: stop.location?.name, plannedArrival: stop.plannedArrival ?? undefined,
         actualArrival: stop.actualArrival ?? undefined, actualDeparture: stop.actualDeparture ?? undefined })),
     }] : [];
   }) ?? [];
+  for (const liveTracking of liveByTrip.values()) {
+    if (allocations.some(row => row.tripId === liveTracking.tripId)) continue;
+    const trip = tracking?.packages.find(pkg => pkg.trip?.id === liveTracking.tripId)?.trip;
+    if (trip) allocations.push({ tripId: trip.id, number: trip.number, status: "IN_PROGRESS",
+      packageIds: liveTracking.packageIds, liveTracking });
+  }
   return { id: order.id, number: order.orderNumber, shopId: order.customerId, createdAt: order.createdAt, updatedAt: order.updatedAt,
     source: endpoint(pickup.locationId, pickup.address), destination: endpoint(dropoff.locationId, dropoff.address),
     request: { sender: pickup, buyer: dropoff }, packages, allocations, approved: review === "APPROVED", approvedAt: order.reviewedAt ?? undefined,
@@ -79,6 +94,10 @@ function trackedReceipts(tracking: Tracking | undefined, hubId: string) {
 
 function translate(error: unknown, action = false): never {
   if (error instanceof ShopFixtureError) throw error;
+  if (process.env.EXPO_PUBLIC_ANDROID_QA_ROLE === "shop" && error instanceof Error && !(error instanceof HubHttpError)) {
+    const code = /^[A-Z][A-Z_]{2,40}$/.test(error.message) ? error.message : error.name;
+    console.warn("Shop QA read validation", code);
+  }
   if (error instanceof HubHttpError) {
     if (error.status === 401) throw new ShopFixtureError("SESSION_EXPIRED");
     if (error.status === 403) throw new ShopFixtureError("NO_SHOP_ACCESS");
@@ -97,18 +116,19 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
     if (!state || session.expiresAt <= Date.now()) throw new ShopFixtureError("SESSION_EXPIRED");
     return state;
   }
-  async function readCatalog(auth: HubSession): Promise<HubCatalog> {
+  function readCatalog(auth: HubSession): Promise<HubCatalog> {
     const at = new Date().toISOString();
-    const [rows, routes] = await Promise.all([readCompletePage(p => api.catalog(auth, p, 50)),
-      readCompletePage(p => api.routes(auth, at, p, 50))]);
-    const ids = new Set(rows.map(row => row.id));
-    const routePairs = routes.filter(route => route.effective && ids.has(route.sourceId) && ids.has(route.destinationId));
-    const version = JSON.stringify([rows.map(row => [row.id, row.name]), routePairs.map(route => [route.id, route.from, route.to])]);
-    const pairs = [...new Map(routePairs.map(({ sourceId, destinationId }) => [sourceId + destinationId, { sourceId, destinationId }])).values()];
-    return { source: "LIVE", catalog: { version, hubs: rows.map(row => ({ id: row.id, name: row.name, zone: row.branchId, active: true,
-      location: { latitude: row.latitude, longitude: row.longitude }, capabilities: [
-        ...(pairs.some(pair => pair.sourceId === row.id) ? ["SEND"] : []), ...(pairs.some(pair => pair.destinationId === row.id) ? ["RECEIVE"] : []),
-      ] })) }, allowlist: { catalogVersion: version, pairs } };
+    return Promise.all([readCompletePage(page => api.catalog(auth, page, 50)),
+      readCompletePage(page => api.routes(auth, at, page, 50))]).then(([rows, routes]) => {
+      const ids = new Set(rows.map(row => row.id));
+      const routePairs = routes.filter(route => route.effective && ids.has(route.sourceId) && ids.has(route.destinationId));
+      const version = JSON.stringify([rows.map(row => [row.id, row.name]), routePairs.map(route => [route.id, route.from, route.to])]);
+      const pairs = [...new Map(routePairs.map(({ sourceId, destinationId }) => [sourceId + destinationId, { sourceId, destinationId }])).values()];
+      return { source: "LIVE", catalog: { version, hubs: rows.map(row => ({ id: row.id, name: row.name, zone: row.branchId, active: true,
+        location: { latitude: row.latitude, longitude: row.longitude }, capabilities: [
+          ...(pairs.some(pair => pair.sourceId === row.id) ? ["SEND"] : []), ...(pairs.some(pair => pair.destinationId === row.id) ? ["RECEIVE"] : []),
+        ] })) }, allowlist: { catalogVersion: version, pairs } };
+    });
   }
   async function list(session: ShopFixtureSession) {
     const state = active(session);

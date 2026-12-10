@@ -62,16 +62,16 @@ export function projectOrderList(ownedOrders: readonly ShopOrder[], query: Order
 export function projectOrderDetail(order: ShopOrder) {
   const progress = orderProgress(order);
   const known = new Set(order.packages.map(item => item.packageId));
-  const byTrip = new Map<string, { status?: TripAllocation["status"]; number?: string; stops?: TripAllocation["stops"]; packages: Set<string> }>();
+  const byTrip = new Map<string, { status?: TripAllocation["status"]; number?: string; stops?: TripAllocation["stops"]; liveTracking?: TripAllocation["liveTracking"]; packages: Set<string> }>();
   for (const allocation of order.allocations) {
     const packageIds = allocation.packageIds.filter(id => known.has(id));
     if (!allocation.tripId || (!packageIds.length && !order.live)) continue;
     const previous = byTrip.get(allocation.tripId);
     if (previous) for (const id of packageIds) previous.packages.add(id);
-    else byTrip.set(allocation.tripId, { status: allocation.status, number: allocation.number, stops: allocation.stops, packages: new Set(packageIds) });
+    else byTrip.set(allocation.tripId, { status: allocation.status, number: allocation.number, stops: allocation.stops, liveTracking: allocation.liveTracking, packages: new Set(packageIds) });
   }
   const trips = [...byTrip].map(([tripId, entry]) => ({
-    tripId, status: entry.status, number: entry.number, stops: entry.stops, packageIds: [...entry.packages],
+    tripId, status: entry.status, number: entry.number, stops: entry.stops, liveTracking: entry.liveTracking, packageIds: [...entry.packages],
   }));
   const packages = order.packages.map(({ packageId, code, custody, currentTripId, name, dimensionsCm, weightKg }) => ({
     packageId, code, custody, currentTripId, name, dimensionsCm, weightKg,

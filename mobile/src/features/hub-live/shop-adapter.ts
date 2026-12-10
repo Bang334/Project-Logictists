@@ -10,13 +10,14 @@ export function createShopHubAdapter(transport: HubTransport) {
   const query = (pageNumber: number, pageSize: number) =>
     "?page=" + integer(pageNumber, 1, 100000) + "&pageSize=" + integer(pageSize, 1, 100);
   return {
-    async catalog(session: HubSession, pageNumber = 1, pageSize = 25) {
+    catalog(session: HubSession, pageNumber = 1, pageSize = 25) {
       requireCustomer(session);
-      return page(await transport.get(session, "/warehouses/network" + query(pageNumber, pageSize)), hub);
+      return transport.get(session, "/warehouses/network" + query(pageNumber, pageSize)).then(data => page(data, hub));
     },
-    async routes(session: HubSession, observedAt: string, pageNumber = 1, pageSize = 25) {
+    routes(session: HubSession, observedAt: string, pageNumber = 1, pageSize = 25) {
       requireCustomer(session);
-      return page(await transport.get(session, "/warehouses/service-routes" + query(pageNumber, pageSize)), v => directedRoute(v, observedAt));
+      return transport.get(session, "/warehouses/service-routes" + query(pageNumber, pageSize))
+        .then(data => page(data, value => directedRoute(value, observedAt)));
     },
     async create(session: HubSession, customerId: string, draft: Parameters<typeof orderBody>[0], key: string) {
       requireCustomer(session);
@@ -25,7 +26,8 @@ export function createShopHubAdapter(transport: HubTransport) {
     },
     async list(session: HubSession, customerId: string, pageNumber = 1, pageSize = 25) {
       requireCustomer(session);
-      return orderPage(await transport.get(session, "/hub/orders" + query(pageNumber, pageSize) + "&customerId=" + encodeURIComponent(customerId)), customerId);
+      const url = "/hub/orders" + query(pageNumber, pageSize) + "&customerId=" + encodeURIComponent(customerId);
+      return transport.get(session, url).then(data => orderPage(data, customerId));
     },
     async detail(session: HubSession, customerId: string, id: string) {
       requireCustomer(session);

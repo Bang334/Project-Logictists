@@ -5,10 +5,10 @@ import { cargoKindLabels } from '../types/orders';
 import { isFloorRotationLocked } from '../utils/weightBalance';
 export const blankPackage = () => ({ lengthMm: undefined, widthMm: undefined, heightMm: undefined, weightG: undefined, cargoKind: 'STANDARD' as const, allowUpperTier: true, noTopLoadRequested: false });
 const required = [{ required: true, message: 'Vui lòng nhập trường này' }];
-export default function PackageFields({ index }: { index: number }) {
+export default function PackageFields({ index, maxPackages = 500 }: { index: number; maxPackages?: number }) {
   const form = Form.useFormInstance<{ items: OrderLineInput[] }>();
   const [count, setCount] = useState(1);
-  return <Form.List name={[index, 'packages']} rules={[{ validator: async (_, value: unknown[]) => { if (!value?.length || value.length > 500) throw new Error('Mỗi dòng cần từ 1 đến 500 kiện'); } }]}>
+  return <Form.List name={[index, 'packages']} rules={[{ validator: async (_, value: unknown[]) => { if (!value?.length || value.length > maxPackages) throw new Error(`Mỗi dòng cần từ 1 đến ${maxPackages} kiện`); } }]}>
     {(fields, { add, remove }, { errors }) => <>
       {fields.map((field, j) => <Card size="small" key={field.key} style={{ marginBottom: 8 }} title={`Kiện ${j + 1}`} extra={<Button danger size="small" onClick={() => remove(field.name)}>Xóa kiện {j + 1}</Button>}>
         <Form.Item name={[field.name, 'id']} hidden><Input /></Form.Item>
@@ -48,12 +48,12 @@ export default function PackageFields({ index }: { index: number }) {
       <Form.ErrorList errors={errors} />
       <Space wrap>
         <Button onClick={() => add(blankPackage())}>Thêm kiện</Button>
-        <InputNumber aria-label={`Số kiện nhập nhanh dòng ${index + 1}`} min={1} max={500} precision={0} value={count} onChange={n => setCount(n ?? 1)} />
+        <InputNumber aria-label={`Số kiện nhập nhanh dòng ${index + 1}`} min={1} max={maxPackages} precision={0} value={count} onChange={n => setCount(n ?? 1)} />
         <Button onClick={() => {
           const packages: PackageInput[] = form.getFieldValue(['items', index, 'packages']) ?? [];
           const first = packages[0];
-          if (!first || !first.lengthMm || !first.widthMm || !first.heightMm || !first.weightG || packages.length + count > 500) {
-            form.setFields([{ name: ['items', index, 'packages'], errors: ['Nhập đủ số đo kiện đầu; tổng số kiện không vượt 500'] }]); return;
+          if (!first || !first.lengthMm || !first.widthMm || !first.heightMm || !first.weightG || packages.length + count > maxPackages) {
+            form.setFields([{ name: ['items', index, 'packages'], errors: [`Nhập đủ số đo kiện đầu; tổng số kiện không vượt ${maxPackages}`] }]); return;
           }
           for (let n = 0; n < count; n++) add({ ...first, id: undefined });
         }}>Thêm N kiện theo số đo kiện đầu</Button>

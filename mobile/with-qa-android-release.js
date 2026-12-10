@@ -53,7 +53,7 @@ module.exports = config => {
     android: {
       ...config.android,
       package: packages[role],
-      versionCode: 2,
+      versionCode: 4,
       allowBackup: false,
       adaptiveIcon: { foregroundImage: driver ? "./assets/qa-release-driver.png" : "./assets/qa-release-shop.png",
         backgroundColor: driver ? "#172D74" : "#0E5475" },
@@ -66,10 +66,10 @@ module.exports = config => {
     plugins: [
       ...(config.plugins ?? []),
       ["expo-dev-client", { addGeneratedScheme: false }],
+      "@maplibre/maplibre-react-native",
       ...(driver ? [
         ["expo-location", { isAndroidBackgroundLocationEnabled: true, isAndroidForegroundServiceEnabled: true }],
         ["expo-camera", { recordAudioAndroid: false, barcodeScannerEnabled: false }],
-        "@maplibre/maplibre-react-native",
       ] : []),
     ],
   });

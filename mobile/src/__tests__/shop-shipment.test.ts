@@ -31,6 +31,30 @@ test("prototype clock yields predicted 10:27 versus committed 10:25 without usin
   expect(projectShipment(order("REQ-001"), snapshot, now)?.trips[0].deadline).toBeUndefined();
 });
 
+test("scopes GPS, forecasts and commitments to the requested package on a shared Trip", () => {
+  const original = order("REQ-001");
+  const originalRow = snapshot.tracking![1];
+  const secondPackageId = "PKG-01";
+  const allocation = original.allocations.find(row => row.tripId === originalRow.tripId)!;
+  const combined = { ...original, allocations: [ ...original.allocations,
+    { ...allocation, packageIds: [secondPackageId] } ] };
+  const secondScope = { ...originalRow.input.scope, packageId: secondPackageId };
+  const secondRow = { tripId: originalRow.tripId, input: { ...originalRow.input, scope: secondScope,
+    gps: undefined, plannedAtMs: now + 60_000 } };
+  const mixed = { ...snapshot, tracking: [originalRow, secondRow] };
+  const etaFor = (packageId?: string) => projectShipment(combined, mixed, now,
+    { tripId: originalRow.tripId, packageId })?.trips[0];
+  expect(etaFor(originalRow.input.scope.packageId)).toMatchObject({ risk: "AT_RISK", estimate: { kind: "PREDICTED" } });
+  expect(etaFor(secondPackageId)).toMatchObject({
+    risk: "UNKNOWN", estimate: { scope: secondScope, kind: "PLANNED", freshness: "MISSING" },
+    measuredAtMs: undefined, deadline: undefined,
+  });
+  expect(etaFor()).toMatchObject({ risk: "UNKNOWN", estimate: undefined, measuredAtMs: undefined, deadline: undefined });
+  const noScopedSnapshot = projectShipment(combined, { ...snapshot, tracking: [originalRow] }, now,
+    { tripId: originalRow.tripId, packageId: secondPackageId })?.trips[0];
+  expect(noScopedSnapshot).toMatchObject({ risk: "UNKNOWN", estimate: undefined, measuredAtMs: undefined, routeState: "MISSING" });
+});
+
 test.each([
   ["shop.gps-stale", "STALE", "CURRENT"],
   ["shop.gps-missing", "MISSING", "CURRENT"],

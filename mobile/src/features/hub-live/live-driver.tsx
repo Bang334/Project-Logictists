@@ -155,7 +155,7 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
         {target ? <>
           <ShopButton label="Đổi kiện hàng" onPress={() => pickTask(undefined)} />
           <LiveEvidence key={lease.id + "/" + target.taskId} api={api} authority={transport.authority} session={session} execution={lease}
-            target={target} versions={{ expectedTripVersion: detail.trip.version, expectedAssignmentVersion: detail.assignment.version }}
+            target={target} driverId={detail.assignment.driverId} versions={{ expectedTripVersion: detail.trip.version, expectedAssignmentVersion: detail.assignment.version }}
             incidentVersion={incidents.data?.find(row => row.stopId === target.stopId && row.packageId === target.packageId)?.version ?? 0}
             isCurrent={isCurrent} onError={onError} onIncident={incidents.refresh} />
         </> : targets.map(row => <ShopButton key={row.taskId} label={"Ảnh và sự cố · " + row.label} onPress={() => pickTask(row.taskId)} />)}

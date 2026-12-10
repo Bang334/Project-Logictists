@@ -1,7 +1,7 @@
 import { stopStatusLabel, stopTypeLabel } from "../../../driver-readonly/model";
-import { useCallback, useState } from "react";
+import { lazy, Suspense, useCallback, useState } from "react";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, TurboModuleRegistry, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { driverTheme } from "../../../shared/theme/driver-theme";
@@ -17,6 +17,7 @@ import { isShipmentView, shipmentViews } from "./shipment-model";
 import type { Shipment, ShipmentView } from "./shipment-model";
 
 const { colors, spacing, radius, touchTarget } = driverTheme;
+const VehicleMap = lazy(() => import("./shop-vehicle-map"));
 const tripLabels = {
   DISPATCHED: "Đã phân chuyến", IN_PROGRESS: "Đang vận chuyển", COMPLETED: "Chuyến đã kết thúc",
 };
@@ -53,7 +54,7 @@ export function ShopShipmentScreen() {
     tripId, packageId,
   }), [repository, orderId, view, tripId, packageId]);
   const key = JSON.stringify([orderId, view, tripId, packageId]);
-  const { loading, outcome, reload } = useOrderRead(key, load);
+  const { loading, outcome, reload } = useOrderRead(key, load, repository.live && (validView === "tracking" || validView === "eta") ? 15_000 : undefined);
   const shipment = outcome && "data" in outcome ? outcome.data : undefined;
   const fallback = useCallback(() => {
     if (validOrderId(orderId)) router.replace({ pathname: "/shop/orders/[orderId]", params: { orderId } });
@@ -131,14 +132,12 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
         number={stop.sequence} done={stop.status === "COMPLETED"} last={index === stops.length - 1}>
         <Text style={styles.heading}>{stop.location ?? stopTypeLabel(stop.type)}</Text>
         <Text style={styles.meta}>{stopStatusLabel(stop.status)}</Text>
-        {(stop.actualArrival || stop.plannedArrival) && <Text style={styles.meta}>
-          {stop.actualArrival ? "Đã đến" : "Dự kiến theo lịch"} · {formatOrderTime(stop.actualArrival ?? stop.plannedArrival)}
-        </Text>}
+        {stop.plannedArrival && <Text style={styles.meta}>Dự kiến theo lịch · {formatOrderTime(stop.plannedArrival)}</Text>}
+        {stop.actualArrival && <Text style={styles.meta}>Đã đến · {formatOrderTime(stop.actualArrival)}</Text>}
         {stop.actualDeparture && <Text style={styles.meta}>Đã rời kho · {formatOrderTime(stop.actualDeparture)}</Text>}
       </TrackingMilestone>) : <RouteDiagram shipment={shipment} routeState={trip.routeState} />)}
     </ShopCard>
-    {shipment.live ? <ShopCard><ShopHeading icon="clock" title="ETA và vị trí GPS"
-      detail="Chưa có ETA động và vị trí GPS cho chuyến này." /></ShopCard>
+    {shipment.live ? <LiveArrivalSummary trip={trip} expanded={etaOnly} />
       : <EtaSummary trip={trip} expanded={etaOnly} />}
     {!etaOnly && <>
       <ShopCard>
@@ -155,13 +154,48 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
         ))}
       </ShopCard>
       <ShopButton label="Xem ETA và nguy cơ trễ" onPress={() => router.push({
-        pathname: "/shop/orders/[orderId]/[view]", params: { orderId: shipment.id, view: "eta", tripId: trip.tripId },
+        pathname: "/shop/orders/[orderId]/[view]", params: { orderId: shipment.id, view: "eta", tripId: trip.tripId,
+          ...(shipment.requestedPackageId ? { packageId: shipment.requestedPackageId } : {}) },
       })} />
       <ShopButton label="Xem timeline chuyến" onPress={() => router.push({
         pathname: "/shop/orders/[orderId]/[view]", params: { orderId: shipment.id, view: "timeline", tripId: trip.tripId },
       })} />
     </>}
   </>;
+}
+
+function LiveArrivalSummary({ trip, expanded }: { trip: Shipment["trips"][number]; expanded: boolean }) {
+  const tracking = trip.liveTracking;
+  const position = tracking?.position;
+  const arrivals = tracking?.arrivals ?? [];
+  return <ShopCard>
+    <ShopHeading icon="clock" title="ETA và vị trí GPS" />
+    <Text style={styles.body}>{freshnessLabels[tracking?.freshness ?? "MISSING"]}</Text>
+    {position && tracking && <>
+      <Text style={styles.meta}>GPS đo lúc {formatOrderTime(position.measuredAt)}</Text>
+      <Text style={styles.meta}>Cập nhật lúc {formatOrderTime(tracking.asOf)}</Text>
+      {TurboModuleRegistry.get("MLRNMapViewModule") && <Suspense fallback={<Text style={styles.meta}>Đang tải bản đồ…</Text>}>
+        <VehicleMap key={trip.tripId} position={position} stale={tracking.freshness === "STALE"} />
+      </Suspense>}
+    </>}
+    {arrivals.map(arrival => <View key={arrival.stopId} style={styles.timeline}>
+      <Text style={styles.heading}>Điểm {arrival.sequence} · Đến kho</Text>
+      <Text style={styles.body}>Theo kế hoạch · {formatOrderTime(arrival.plannedAt ?? undefined) ?? "Chưa có"}</Text>
+      {arrival.actualAt
+        ? <Text style={styles.body}>Thực tế · {formatOrderTime(arrival.actualAt)}</Text>
+        : <Text style={styles.body}>Dự báo · {formatOrderTime(arrival.predictedAt ?? undefined) ?? "Chưa có"}</Text>}
+      {arrival.predictionSource && <Text style={styles.meta}>Dự báo theo tuyến Valhalla, chưa có dữ liệu giao thông trực tiếp.</Text>}
+      {expanded && <Text style={styles.meta}>Hạn cam kết · {formatOrderTime(arrival.deadlineAt ?? undefined) ?? "Chưa có"}</Text>}
+      <Text style={styles.badge}>{riskLabels[arrival.risk]}</Text>
+    </View>)}
+    {expanded && trip.destinationArrivals.filter(arrival => !arrivals.some(row => row.stopId === arrival.stopId))
+      .map(arrival => <View key={arrival.stopId} style={styles.timeline}>
+        <Text style={styles.heading}>Điểm {arrival.sequence} · Đến kho đích</Text>
+        <Text style={styles.body}>Theo kế hoạch · {formatOrderTime(arrival.plannedAt ?? undefined) ?? "Chưa có"}</Text>
+        <Text style={styles.body}>Thực tế · {formatOrderTime(arrival.actualAt) ?? "Chưa ghi nhận"}</Text>
+      </View>)}
+    {!arrivals.length && <Text style={styles.meta}>Chưa có dự báo và đánh giá nguy cơ trong phạm vi này.</Text>}
+  </ShopCard>;
 }
 
 function EtaSummary({ trip, expanded }: { trip: Shipment["trips"][number]; expanded: boolean }) {

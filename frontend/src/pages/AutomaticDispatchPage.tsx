@@ -66,7 +66,7 @@ import { BenchmarkCostComparisonCard } from '../components/BenchmarkCostComparis
 import { EditDriverModal } from '../components/EditDriverModal';
 import { EditVehicleModal } from '../components/EditVehicleModal';
 import { HubReadyOrderDrawer, HubReadyPackageTable, readyWarehouseLabel } from '../components/HubReadyOrderDrawer';
-import type { HubReadyOrder, HubReadyPackage } from '../types/hub';
+import type { HubReadyOrder } from '../types/hub';
 import { ExpandableText } from '../components/ExpandableText';
 import { OptimizationJobProgressCard } from '../components/OptimizationJobProgressCard';
 import DemoOptimizationProgressCard from '../components/DemoOptimizationProgressCard';
@@ -2554,49 +2554,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     </Text>
                     <Tag color="blue">Tổng cộng: {previewPackageCount} kiện hàng</Tag>
                   </div>
-                  <Table<HubReadyOrder>
-                    dataSource={previewOrders.map((record): HubReadyOrder => {
-                      if ('packages' in record && Array.isArray(record.packages)) return record;
-                      const orderRecord = record as Order;
-                      const pkgs: HubReadyPackage[] = (orderRecord.items ?? []).flatMap((item) =>
-                        (item.packages ?? []).map((p) => ({
-                          id: p.id,
-                          packageCode: p.packageCode,
-                          lengthMm: p.lengthMm,
-                          widthMm: p.widthMm,
-                          heightMm: p.heightMm,
-                          weightG: String(p.weightG),
-                        })),
-                      );
-                      return {
-                        id: orderRecord.id,
-                        orderNumber: orderRecord.orderNumber,
-                        branchId: orderRecord.branchId,
-                        totalPackages: orderRecord.totalPackages,
-                        totalWeightKg: Number(orderRecord.totalWeightKg) || 0,
-                        totalVolumeM3: Number(orderRecord.totalVolumeM3) || 0,
-                        stops: (orderRecord.stops ?? []).map((s, idx) => ({
-                          id: s.id,
-                          type: s.type,
-                          sequence: s.sequence ?? idx + 1,
-                          locationId: s.locationId ?? s.id,
-                          warehouseCode: s.type === 'PICKUP' ? 'PICKUP' : 'DELIVERY',
-                          warehouseName: s.contactName || 'Kho',
-                          address: s.address,
-                          latitude: s.latitude,
-                          longitude: s.longitude,
-                          windowStart: s.windowStart ?? null,
-                          windowEnd: s.windowEnd ?? null,
-                          serviceDurationMinutes: s.serviceDurationMinutes ?? 10,
-                        })),
-                        packages: pkgs,
-                      };
-                    })}
+                  <Table<HubReadyOrder | Order>
+                    dataSource={previewOrders}
                     rowKey="id"
                     pagination={{ pageSize: 5, showSizeChanger: true, pageSizeOptions: ['5', '10', '20'] }}
                     size="middle"
                     expandable={{
-                      expandedRowRender: (record) => <HubReadyPackageTable packages={record.packages} />,
+                      expandedRowRender: (record) => <HubReadyPackageTable packages={'items' in record ? record.items.flatMap(item => item.packages ?? []) : record.packages} />,
                     }}
                     columns={[
                       {
@@ -2619,7 +2583,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           return (
                             <div style={{ maxWidth: 195 }}>
                               <div style={{ fontSize: 12, fontWeight: 500, color: '#166534' }}>
-                                <EnvironmentOutlined /> {p ? readyWarehouseLabel(p) : 'Kho nguồn'}
+                                <EnvironmentOutlined /> {p && 'warehouseCode' in p ? readyWarehouseLabel(p) : 'Kho nguồn'}
                               </div>
                               <ExpandableText
                                 text={p?.address || 'Tại chi nhánh / kho'}
@@ -2640,7 +2604,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           return (
                             <div style={{ maxWidth: 210 }}>
                               <div style={{ fontSize: 12, fontWeight: 500, color: '#c2410c' }}>
-                                🏁 {d ? readyWarehouseLabel(d) : 'Kho đích'}
+                                🏁 {d && 'warehouseCode' in d ? readyWarehouseLabel(d) : 'Kho đích'}
                               </div>
                               <ExpandableText
                                 text={d?.address || 'Chưa cập nhật'}
@@ -2681,7 +2645,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                         key: 'actions',
                         width: 110,
                         align: 'center',
-                        render: (_, record) => (
+                        render: (_, record) => !('items' in record) && (
                           <Button
                             type="link"
                             size="small"
@@ -2705,7 +2669,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 </span>
               ),
               children: (
-                <Table<Vehicle>
+                <Table<Omit<Vehicle, 'updatedAt'>>
                   dataSource={previewVehicles}
                   rowKey="id"
                   pagination={false}
@@ -2816,7 +2780,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           size="small"
                           disabled={isDemoPreview || !can('vehicles.manage')} icon={<EditOutlined />}
                           onClick={() => {
-                            setSelectedVehicleForEdit(record);
+                            const vehicle = availableVehicles.find(item => item.id === record.id);
+                            if (!vehicle) return;
+                            setSelectedVehicleForEdit(vehicle);
                             setIsEditVehicleModalOpen(true);
                           }}
                         >
@@ -2836,7 +2802,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 </span>
               ),
               children: (
-                <Table<Driver>
+                <Table<Omit<Driver, 'updatedAt'>>
                   dataSource={previewDrivers}
                   rowKey="id"
                   pagination={false}
@@ -2927,7 +2893,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           size="small"
                           disabled={isDemoPreview || !can('drivers.manage')} icon={<EditOutlined />}
                           onClick={() => {
-                            setSelectedDriverForEdit(record);
+                            const driver = availableDrivers.find(item => item.id === record.id);
+                            if (!driver) return;
+                            setSelectedDriverForEdit(driver);
                             setIsEditDriverModalOpen(true);
                           }}
                         >

@@ -1,3 +1,4 @@
+import { packageProjection } from "../features/hub-live/shop";
 import { createShopHubAdapter } from "../features/hub-live/shop-adapter";
 import { assignmentWire, confirmAssignment, createDriverHubAdapter, driverLifecycle } from "../features/hub-live/driver-adapter";
 import { createHubTransport, responseAction, type HubSession } from "../features/hub-live/transport";
@@ -74,4 +75,19 @@ test("Shop selects a customer page and rejects a mismatched backend owner", asyn
   await expect(client.list(shopSession, "cust-a", 2, 10)).resolves.toMatchObject({ items: [{ id: "order-1" }] });
   expect(fetch.mock.calls[0][0]).toContain("/hub/orders?page=2&pageSize=10&customerId=cust-a");
   await expect(client.detail(shopSession, "cust-a", "order-1")).rejects.toThrow("WRONG_OWNER");
+});
+it("bypasses Android's conditional cache for authenticated reads", async () => {
+  const request = jest.fn(async () => ({ ok: true, json: async () => ({ ok: true }) }) as Response);
+  const client = createHubTransport("http://127.0.0.1:4005", request);
+  await expect(client.get(session, "/hub/orders")).resolves.toEqual({ ok: true });
+  expect(request).toHaveBeenCalledWith("http://127.0.0.1:4005/hub/orders", expect.objectContaining({
+    method: "GET", headers: expect.objectContaining({ "Cache-Control": "no-cache, no-store" }),
+  }));
+});
+
+it("preserves package weight strings within the signed PostgreSQL bigint range", () => {
+  const pkg = { id: "p", packageCode: "PKG", status: "LOADED", lengthMm: 1, widthMm: 1, heightMm: 1,
+    currentLocationId: null, currentTripId: "trip", positionObservedAt: null };
+  expect(packageProjection({ ...pkg, weightG: "9223372036854775807" }).weightG).toBe("9223372036854775807");
+  expect(() => packageProjection({ ...pkg, weightG: "9223372036854775808" })).toThrow("WEIGHT_RANGE");
 });

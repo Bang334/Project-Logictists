@@ -110,7 +110,9 @@ const DriverStatusSelector: React.FC<{
       {DRIVER_STATUSES.map((item) => {
         const isSelected = value === item.value;
         return (
-          <div
+          <button
+            type="button"
+            aria-pressed={isSelected}
             key={item.value}
             onClick={() => onChange?.(item.value)}
             style={{
@@ -150,7 +152,7 @@ const DriverStatusSelector: React.FC<{
             >
               {item.label}
             </span>
-          </div>
+          </button>
         );
       })}
     </div>

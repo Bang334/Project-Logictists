@@ -231,7 +231,7 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
       {panel === "INCIDENT" && target && incidentConflictTarget === target.taskId &&
         <ScreenMessage message="Chuyến vừa thay đổi. Kiểm tra dữ liệu mới rồi nhập và gửi báo cáo mới nếu vẫn cần." />}
       {focused && target && incidents.data && <LiveEvidence key={lease.id + "/" + target.taskId} api={adapter} authority={authority}
-        session={session} execution={lease} target={target} section={panel}
+        session={session} execution={lease} target={target} driverId={detail.assignment.driverId} section={panel}
         versions={{ expectedTripVersion: detail.trip.version, expectedAssignmentVersion: detail.assignment.version }}
         incidentVersion={incidents.data.find(row => row.stopId === target.stopId && row.packageId === target.packageId)?.version ?? 0}
         isCurrent={isCurrent} onError={onError}

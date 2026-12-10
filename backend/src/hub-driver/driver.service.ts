@@ -214,6 +214,8 @@ export class HubDriverService {
     const current = { ...await this.auth.authenticatePayload({ sub: actor.id, sid: actor.sessionId }, tx), selectedBranchId: actor.selectedBranchId };
     assertPermission(current, 'driver.trips.execute');
     const data = await this.lockScope(tx, current, tripId);
+    await tx.$queryRaw`SELECT id FROM driver_execution_sessions
+      WHERE id = ${executionId} AND "tripId" = ${tripId} FOR UPDATE`;
     const now = await this.clock(tx);
     const lease = this.executable(data) ? await tx.driverExecutionSession.findFirst({ where: {
       id: executionId, tripId, assignmentId: data.assignment.id, authSessionId: actor.sessionId,

@@ -76,10 +76,10 @@ export class OrdersService {
     }
     const where: Prisma.OrderWhereInput = {
       orderType: 'B2B_TRANSPORT',
+      transportMode: null,
       status: OrderStatus.CONFIRMED,
       packageDataStatus: 'COMPLETE',
       branchId: branchFilter(user, 'orders.read', branchId),
-      OR: [{ transportMode: null }, { transportMode: 'HUB_TO_HUB', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null } }],
       items: {
         some: { packages: { some: { status: PackageStatus.READY } } },
         none: { allocations: { some: { releasedAt: null } } },

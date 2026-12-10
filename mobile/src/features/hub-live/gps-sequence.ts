@@ -13,16 +13,16 @@ export function persistedGpsSample(row: Row, expected: Scope) {
     scope.tripId === expected.tripId && scope.executionId === expected.executionId &&
     scope.generation === expected.generation, "WRONG_GPS_EXECUTION");
   ensure(Number.isSafeInteger(sequence) && sequence > 0, "UNSAFE_PERSISTED_SEQUENCE");
-  return Object.freeze({ sequence: BigInt(sequence).toString(), sampleId: sample.id,
+  return Object.freeze({ sequence: String(sequence), sampleId: sample.id,
     measuredAt: new Date(sample.measuredAt).toISOString(), capturedAt: new Date(sample.capturedAt).toISOString(),
     receivedAt: row.receivedAt === undefined ? null : new Date(row.receivedAt).toISOString(),
     latitude: sample.latitude, longitude: sample.longitude, accuracyM: sample.accuracy,
   });
 }
 
-export function dueGpsRows(rows: readonly Row[], now: number) {
-  // Give each persisted fix one collection interval before sending. Keep its original measuredAt.
-  return rows.filter(row => Math.max(row.sample.capturedAt, row.sample.measuredAt) <= now - 5_000).slice(0, 20);
+export function dueGpsRows(rows: readonly Row[], now: number, minAgeMs = 5_000) {
+  // Future fixes wait for device time to catch up, including on a native upload trigger.
+  return rows.filter(row => Math.max(row.sample.capturedAt, row.sample.measuredAt) <= now - minAgeMs).slice(0, 20);
 }
 
 export async function sendGpsRows(rows: readonly Row[], send: (batch: readonly Row[]) => Promise<void>,
@@ -46,4 +46,26 @@ export async function sendGpsRows(rows: readonly Row[], send: (batch: readonly R
     await sendGpsRows(rows.slice(0, middle), send, quarantine, current);
     await sendGpsRows(rows.slice(middle), send, quarantine, current);
   }
+}
+
+export const gpsUploadInFlight = new Set<string>();
+
+const retryDelaysMs = [2_000, 4_000, 8_000, 15_000, 30_000];
+
+// Re-evaluated on a native GPS wake, even while Android defers JS timers.
+export function gpsRetryAt(failures: number, now: number) {
+  const delay = retryDelaysMs[failures - 1];
+  return delay === undefined ? Infinity : now + delay;
+}
+
+export function batchUploadAllowed(app: string | null, mode: "OFF" | "FOREGROUND" | "BACKGROUND", allowBackground: boolean, nativeSample = false) {
+  return mode !== "OFF" && (app === "active" || (mode === "BACKGROUND" && allowBackground &&
+    (app === "background" || nativeSample)));
+}
+
+export function temporaryGpsError(error: unknown) {
+  // Expo's Android fetch wraps native I/O errors in an Error subclass rather than a TypeError.
+  return error instanceof TypeError || (error instanceof Error && (error.name === "AbortError" ||
+    (error.message.startsWith("fetch failed: ") && !error.message.includes("Redirect is not allowed")))) ||
+    (error instanceof HubHttpError && ([408, 429].includes(error.status) || error.status >= 500));
 }

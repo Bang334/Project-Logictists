@@ -71,8 +71,8 @@ export interface RawDemoDataset {
 
 export interface MappedDemoResources {
   orders: Order[];
-  vehicles: Vehicle[];
-  drivers: Driver[];
+  vehicles: Array<Omit<Vehicle, 'updatedAt'>>;
+  drivers: Array<Omit<Driver, 'updatedAt'>>;
   packageCount: number;
 }
 
@@ -221,7 +221,7 @@ export function mapDemoDatasetToPreDispatchResources(
 
   // Deduplicate multi-day vehicle slots so the preview reflects physical vehicles
   const seenVehicles = new Set<string>();
-  const vehicles: Vehicle[] = [];
+  const vehicles: MappedDemoResources['vehicles'] = [];
   (dataset.vehicles ?? []).forEach((v, idx) => {
     const physicalKey = v.source_vehicle_id || v.plate_number || v.id || `demo-veh-${idx}`;
     if (seenVehicles.has(physicalKey)) return;
@@ -254,7 +254,6 @@ export function mapDemoDatasetToPreDispatchResources(
 
     vehicles.push({
       id: v.id || `demo-veh-${idx + 1}`,
-      updatedAt: '',
       plateNumber: v.plate_number || v.id || `XE-DEMO-${idx + 1}`,
       model: v.model || vehicleTypeName,
       vehicleType: vehicleTypeName,
@@ -275,14 +274,13 @@ export function mapDemoDatasetToPreDispatchResources(
 
   // Deduplicate multi-day driver slots so the preview reflects physical drivers
   const seenDrivers = new Set<string>();
-  const drivers: Driver[] = [];
+  const drivers: MappedDemoResources['drivers'] = [];
   (dataset.drivers ?? []).forEach((d, idx) => {
     const physicalKey = d.source_driver_id || d.id || d.full_name || `demo-drv-${idx}`;
     if (seenDrivers.has(physicalKey)) return;
     seenDrivers.add(physicalKey);
     drivers.push({
       id: d.id || `demo-drv-${idx + 1}`,
-      updatedAt: '',
       fullName: d.full_name || d.id || `Tài xế Demo ${idx + 1}`,
       citizenId: '—',
       phone: d.phone || '—',

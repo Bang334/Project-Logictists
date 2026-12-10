@@ -21,14 +21,25 @@ export class OrdersController {
     @Req() req: AuthRequest,
     @Res({ passthrough: true }) res: Response,
     @Query('branchId') branchId?: string,
-    @Query('limit', new DefaultValuePipe(DEFAULT_DISPATCH_PREVIEW_LIMIT), ParseIntPipe) limit = DEFAULT_DISPATCH_PREVIEW_LIMIT,
-    @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset = 0,
     @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode,
+    @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
+    @Query('offset', new ParseIntPipe({ optional: true })) offset?: number,
   ) {
-    if (limit < 1 || limit > MAX_DISPATCH_PREVIEW_LIMIT || offset < 0) {
+    if (limit === undefined && offset === undefined) {
+      return this.service.getAvailableForDispatch(req.user, branchId, transportMode);
+    }
+    const pageLimit = limit ?? DEFAULT_DISPATCH_PREVIEW_LIMIT;
+    const pageOffset = offset ?? 0;
+    if (pageLimit < 1 || pageLimit > MAX_DISPATCH_PREVIEW_LIMIT || pageOffset < 0) {
       throw new BadRequestException('Tham số phân trang danh sách điều phối không hợp lệ');
     }
-    const summary = await this.service.getAvailableForDispatchWithSummary(req.user, branchId, limit, offset, transportMode);
+    const summary = await this.service.getAvailableForDispatchWithSummary(
+      req.user,
+      branchId,
+      pageLimit,
+      pageOffset,
+      transportMode,
+    );
     res.setHeader('X-Total-Count', String(summary.totalCount));
     res.setHeader('X-Total-Packages', String(summary.totalPackages));
     res.setHeader('X-Total-Weight-Kg', String(summary.totalWeightKg));
