@@ -27,6 +27,7 @@ import { Roles } from '../auth/roles.decorator';
 import { PublishTripDto } from './dto/publish-trip.dto';
 import { UpdateTripPlanDto } from './dto/update-trip-plan.dto';
 import { ApplyOptimizationCandidateDto } from './dto/apply-optimization-candidate.dto';
+import { DetachUnpickedOrdersDto } from './dto/detach-unpicked-orders.dto';
 
 @Controller('trips')
 @RequirePermission('trips.read')
@@ -107,6 +108,20 @@ export class TripsController {
   @RequirePermission('trips.plan')
   getDriverScheduleDemo() {
     return this.tripsService.requestDriverScheduleDemo();
+  }
+
+  @Get('demo/database-schedule')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('trips.plan')
+  getDatabaseScheduleDemo() {
+    return this.tripsService.requestDatabaseScheduleDemo();
+  }
+
+  @Post('demo/database-schedule/jobs')
+  @HttpCode(202)
+  @RequirePermission('trips.plan')
+  startDatabaseScheduleDemo(@Req() req: AuthRequest, @Body() body: StartDriverScheduleDemoDto) {
+    return this.tripsService.requestDatabaseScheduleDemo({ owner_id: req.user.id, request_id: body.requestId });
   }
 
   @Post('demo/driver-schedule/jobs')
@@ -309,5 +324,15 @@ export class TripsController {
     @Body() body: UpdateTripPlanDto,
   ) {
     return this.tripsService.updatePlan(id, body, req.user);
+  }
+
+  @Post(':id/detach-unpicked')
+  @RequirePermission('trips.plan')
+  detachUnpicked(
+    @Req() req: AuthRequest,
+    @Param('id') id: string,
+    @Body() body: DetachUnpickedOrdersDto,
+  ) {
+    return this.tripsService.detachUnpickedOrders(id, body, req.user);
   }
 }

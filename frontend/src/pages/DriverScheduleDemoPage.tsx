@@ -100,13 +100,16 @@ const changedDriver = (before?: DeliverySlot, after?: DeliverySlot) => before?.d
 export interface DriverScheduleDemoPageProps {
   userId: string;
   embedded?: boolean;
+  source?: 'file' | 'database';
 }
 
 export default function DriverScheduleDemoPage({
   userId,
   embedded = false,
+  source = 'file',
 }: DriverScheduleDemoPageProps) {
-  const storageKey = `tms.driver-schedule-demo.v4.${userId}`;
+  const storageKey = source === 'database' ? `tms.database-schedule-demo.v1.${userId}` : `tms.driver-schedule-demo.v4.${userId}`;
+  const inputError = source === 'database' ? 'Chưa tải được bộ đơn demo từ database.' : 'Chưa đọc được tệp đầu vào demo.';
   const initialProgress = useMemo(() => readProgress(storageKey), [storageKey]);
   const [state, setState] = useState<DemoState>(() =>
     initialProgress && !initialProgress.days.length && initialProgress.jobId ? initialProgress : EMPTY_STATE,
@@ -153,16 +156,16 @@ export default function DriverScheduleDemoPage({
   useEffect(() => {
     const controller = new AbortController();
     void tripsApi
-      .getDriverScheduleDemo(controller.signal)
+      .getDriverScheduleDemo(controller.signal, source)
       .then(loaded => {
         setInput(loaded);
-        setError(prev => (prev === 'Chưa đọc được tệp đầu vào demo.' ? null : prev));
+        setError(prev => (prev === inputError ? null : prev));
       })
       .catch(() => {
-        if (!controller.signal.aborted) setError('Chưa đọc được tệp đầu vào demo.');
+        if (!controller.signal.aborted) setError(inputError);
       });
     return () => controller.abort();
-  }, [inputAttempt]);
+  }, [inputAttempt, inputError, source]);
 
   useEffect(() => {
     if (!jobId) return;
@@ -324,7 +327,7 @@ export default function DriverScheduleDemoPage({
     try {
       if (action === 'start') {
         requestId.current ??= crypto.randomUUID();
-        const started = await tripsApi.startDriverScheduleDemo(requestId.current);
+        const started = await tripsApi.startDriverScheduleDemo(requestId.current, source);
         requestId.current = null;
         setResume(null);
         setJob(started);
@@ -412,7 +415,9 @@ export default function DriverScheduleDemoPage({
         <div>
           <span className="driver-demo__eyebrow"><CalendarOutlined /> MÔ PHỎNG ĐIỀU PHỐI CUỐN CHIẾU</span>
           {embedded ? (
-            <h2 id="driver-demo-title" className="driver-demo__heading">Demo lịch tài xế nhiều ngày</h2>
+            <h2 id="driver-demo-title" className="driver-demo__heading">
+              {source === 'database' ? 'Bộ 500 đơn demo từ database' : 'Demo lịch tài xế nhiều ngày'}
+            </h2>
           ) : (
             <h1 id="driver-demo-title">Demo lịch tài xế</h1>
           )}
@@ -429,7 +434,7 @@ export default function DriverScheduleDemoPage({
           message={error}
           className="driver-demo__alert"
           action={
-            error === 'Chưa đọc được tệp đầu vào demo.' ? (
+            error === inputError ? (
               <Button size="small" icon={<ReloadOutlined />} onClick={() => { setError(null); retryInput(v => v + 1); }}>
                 Tải lại
               </Button>

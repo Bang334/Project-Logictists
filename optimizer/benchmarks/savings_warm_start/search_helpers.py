@@ -15,7 +15,11 @@ from app.planning_objective import (
     operational_late_daily_weight_vnd,
     plan_lexicographic_key,
 )
-from app.route_costing import calculate_late_delivery_penalty
+from app.route_costing import (
+    bind_request_grace_context,
+    calculate_late_delivery_penalty,
+    resolve_order_grace_end_sec,
+)
 from app.stacking import effective_floor_capacity_cm2
 
 SECONDS_PER_DAY = 86_400
@@ -2041,13 +2045,16 @@ def _try_cross_route_order_exchange(
 
         econ_entry_fn = getattr(optimizer, "_scheduled_route_economic_entry", None)
         raw_obj_policy = getattr(optimizer, "_raw_policy", optimizer.policy)
+        if hasattr(optimizer, "objective_request"):
+            bind_request_grace_context(optimizer.objective_request)
+        if hasattr(optimizer, "request"):
+            bind_request_grace_context(optimizer.request)
         op_daily_wt = (
             operational_late_daily_weight_vnd(optimizer.objective_request)
             if hasattr(optimizer, "objective_request")
             and getattr(raw_obj_policy, "late_delivery_penalty_mode", None) == "NONE"
             else 0
         )
-        grace_sec = int(getattr(raw_obj_policy, "delivery_grace_days", 0)) * SECONDS_PER_DAY
         per_km_rates = [float(getattr(d, "per_km_pay_vnd", 1200)) for d in getattr(optimizer, "drivers", ())]
         driver_rate_spread = (max(per_km_rates) - min(per_km_rates)) if len(per_km_rates) >= 2 else 0.0
         single_cost_cache: Dict[Tuple[int, Tuple[Tuple[str, str], ...]], int] = {}
@@ -2071,7 +2078,11 @@ def _try_cross_route_order_exchange(
                     ord_pair = optimizer.order_by_id.get(oid)
                     if ord_pair is not None:
                         if op_daily_wt > 0:
-                            late_sec = max(0, st.arrival_time_sec - (ord_pair.ordered_at_sec + grace_sec))
+                            late_sec = max(
+                                0,
+                                st.arrival_time_sec
+                                - resolve_order_grace_end_sec(ord_pair, raw_obj_policy),
+                            )
                             late_vnd += round(op_daily_wt * late_sec / SECONDS_PER_DAY)
                         else:
                             late_vnd += calculate_late_delivery_penalty(ord_pair, st.arrival_time_sec, raw_obj_policy)

@@ -1,0 +1,253 @@
+import { randomUUID } from "expo-crypto";
+import { createShopHubAdapter } from "../hub-live/shop-adapter";
+import { HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
+import { ensure } from "../hub-live/checks";
+import { emptyAddress, serviceMinutes, type ShopDraft } from "./create-order/draft";
+import { validateDraft, type HubCatalog } from "./create-order/hub-fixture";
+import { ShopFixtureError, type ShopFixtureSession } from "./fixture-repository";
+import { projectOrderDetail, projectOrderList, validOrderId } from "./order-management/order-projections";
+import { projectHome, type OrderLifecycle, type ShopOrder } from "./read-model";
+import { isShipmentView, projectShipment } from "./shipment/shipment-model";
+import type { ShopRepository, ShopSelection } from "./shop-session";
+
+type Order = Awaited<ReturnType<ReturnType<typeof createShopHubAdapter>["detail"]>>;
+type Tracking = Awaited<ReturnType<ReturnType<typeof createShopHubAdapter>["tracking"]>>;
+type State = { auth: HubSession; catalog: HubCatalog; drafts: Set<string>; wires: Map<string, DraftWire> };
+type DraftWire = { snapshot: string; createKey: string; submitKey: string; created?: Order };
+const unavailable: HubCatalog = { source: "LIVE", catalog: { version: "unavailable", hubs: [] },
+  allowlist: { catalogVersion: "unavailable", pairs: [] } };
+
+function readCompletePage<T extends { id: string }>(fetchPage: (page: number) => Promise<{ total: number; items: T[] }>) {
+  const rows = new Map<string, T>();
+
+  function read(page: number, total?: number): Promise<T[]> {
+    return fetchPage(page).then(result => {
+      const expected = total ?? result.total;
+      ensure(result.total === expected && result.items.every(row => !rows.has(row.id)), "PAGED_SNAPSHOT_CHANGED");
+      result.items.forEach(row => rows.set(row.id, row));
+      if (rows.size === expected) return [...rows.values()];
+      if (!result.items.length || page === 20) throw new ShopFixtureError("ORDERS_UNAVAILABLE");
+      return read(page + 1, expected);
+    });
+  }
+
+  return read(1);
+}
+
+function readModel(order: Order, catalog: HubCatalog, tracking?: Tracking): ShopOrder {
+  const pickup = order.stops.find(stop => stop.type === "PICKUP"), dropoff = order.stops.find(stop => stop.type === "DELIVERY");
+  ensure(pickup?.locationId && dropoff?.locationId && order.createdAt, "INVALID_HUB_ORDER");
+  const endpoint = (id: string, address: string) => ({ id, name: catalog.catalog.hubs.find(hub => hub.id === id)?.name ?? address });
+  const trackingById = new Map(tracking?.packages.map(pkg => [pkg.id, pkg]));
+  const packages = order.items.flatMap(item => item.packages.map(pkg => ({ packageId: pkg.id, code: pkg.code,
+    custody: trackingById.get(pkg.id)?.location?.name, currentTripId: trackingById.get(pkg.id)?.trip?.id,
+    draftLineId: item.id, name: item.description,
+    dimensionsCm: [pkg.lengthMm / 10, pkg.widthMm / 10, pkg.heightMm / 10] as const, weightKg: Number(pkg.weightG) / 1_000 })));
+  const handled = order.items.flatMap(item => item.packages);
+  const manifestIds = new Set(handled.map(pkg => pkg.id));
+  const status = tracking?.status ?? order.status;
+  const review = tracking?.review ?? order.review;
+  const received = trackedReceipts(tracking, pickup.locationId);
+  const accepted = trackedReceipts(tracking, dropoff.locationId).map(item => ({ ...item, hubId: dropoff.locationId!, outcome: "ACCEPTED" as const }));
+  const waiting = status === "CONFIRMED" && handled.length > 0 && handled.every(pkg => pkg.status === "READY");
+  const stage: OrderLifecycle = status === "COMPLETED" ? "COMPLETED" : status === "IN_TRANSIT" ? "IN_TRANSIT" :
+    status === "ASSIGNED" || waiting ? "PLANNING" : status === "CONFIRMED" ? "RECEIPT" : "REVIEW";
+  const labels = { DRAFT: review === "APPROVED" ? "Chờ xác nhận dịch vụ" : review === "REJECTED" ? "Đã từ chối" :
+    review === "NEEDS_INFORMATION" ? "Cần bổ sung thông tin" : review === "SUBMITTED" ? "Chờ điều phối duyệt" : "Đơn nháp",
+  CONFIRMED: waiting ? "Kiện đã sẵn sàng lập chuyến" : "Đã xác nhận dịch vụ", ASSIGNED: "Đã lập chuyến",
+  IN_TRANSIT: "Đang vận chuyển", COMPLETED: "Đã hoàn thành", CANCELLED: "Đã hủy" } as const;
+  const live = tracking?.liveTracking;
+  const liveByTrip = new Map(live?.trips.flatMap(row =>
+    row.packageIds.every(id => manifestIds.has(id)) ? [[row.tripId, { ...row, asOf: live.asOf }] as const] : []));
+  const allocations: ShopOrder["allocations"][number][] = tracking?.trips.flatMap(route => {
+    const trip = route[0]?.trip;
+    return trip && ["DISPATCHED", "IN_PROGRESS", "COMPLETED"].includes(trip.status) ? [{
+      tripId: trip.id, number: trip.number, status: trip.status as "DISPATCHED" | "IN_PROGRESS" | "COMPLETED",
+      liveTracking: trip.status === "IN_PROGRESS" ? liveByTrip.get(trip.id) : undefined,
+      packageIds: tracking.packages.filter(pkg => pkg.trip?.id === trip.id && manifestIds.has(pkg.id)).map(pkg => pkg.id),
+      stops: [...route].sort((a, b) => a.sequence - b.sequence).map(stop => ({
+        id: stop.id, sequence: stop.sequence, type: stop.type, status: stop.status,
+        locationId: stop.location?.id, location: stop.location?.name, plannedArrival: stop.plannedArrival ?? undefined,
+        actualArrival: stop.actualArrival ?? undefined, actualDeparture: stop.actualDeparture ?? undefined })),
+    }] : [];
+  }) ?? [];
+  for (const liveTracking of liveByTrip.values()) {
+    if (allocations.some(row => row.tripId === liveTracking.tripId)) continue;
+    const trip = tracking?.packages.find(pkg => pkg.trip?.id === liveTracking.tripId)?.trip;
+    if (trip) allocations.push({ tripId: trip.id, number: trip.number, status: "IN_PROGRESS",
+      packageIds: liveTracking.packageIds, liveTracking });
+  }
+  return { id: order.id, number: order.orderNumber, shopId: order.customerId, createdAt: order.createdAt, updatedAt: order.updatedAt,
+    source: endpoint(pickup.locationId, pickup.address), destination: endpoint(dropoff.locationId, dropoff.address),
+    request: { sender: pickup, buyer: dropoff }, packages, allocations, approved: review === "APPROVED", approvedAt: order.reviewedAt ?? undefined,
+    sourceReceipts: received, destinationAcceptances: accepted, waitingForPlanning: waiting, traveling: status === "IN_TRANSIT",
+    ...(status === "COMPLETED" ? { completion: { confirmed: true, at: tracking?.events.find(event => event.type === "HUB_COMPLETED")?.at } } : {}),
+    live: { stage, label: labels[status], version: order.version, serviceFeeVnd: order.protectionFeeVnd,
+      canConfirmService: status === "DRAFT" && review === "APPROVED" },
+  };
+}
+
+function trackedReceipts(tracking: Tracking | undefined, hubId: string) {
+  return tracking?.packages.flatMap(pkg => pkg.events.filter(event => event.type === "WAREHOUSE_RECEIVED" && event.location?.id === hubId)
+    .map(event => ({ packageId: pkg.id, event: { at: event.at } }))) ?? [];
+}
+
+function translate(error: unknown, action = false): never {
+  if (error instanceof ShopFixtureError) throw error;
+  if (process.env.EXPO_PUBLIC_ANDROID_QA_ROLE === "shop" && error instanceof Error && !(error instanceof HubHttpError)) {
+    const code = /^[A-Z][A-Z_]{2,40}$/.test(error.message) ? error.message : error.name;
+    console.warn("Shop QA read validation", code);
+  }
+  if (error instanceof HubHttpError) {
+    if (error.status === 401) throw new ShopFixtureError("SESSION_EXPIRED");
+    if (error.status === 403) throw new ShopFixtureError("NO_SHOP_ACCESS");
+    if (error.status === 404) throw new ShopFixtureError("ORDER_NOT_FOUND");
+    if (error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) throw new ShopFixtureError("REJECTED");
+  }
+  throw new ShopFixtureError(action ? "SENT_UNCERTAIN" : "ORDERS_UNAVAILABLE");
+}
+
+export function createShopProductRepository(transport: HubTransport): ShopRepository {
+  const api = createShopHubAdapter(transport);
+  const sessions = new WeakMap<ShopFixtureSession, State>();
+
+  function active(session: ShopFixtureSession) {
+    const state = sessions.get(session);
+    if (!state || session.expiresAt <= Date.now()) throw new ShopFixtureError("SESSION_EXPIRED");
+    return state;
+  }
+  function readCatalog(auth: HubSession): Promise<HubCatalog> {
+    const at = new Date().toISOString();
+    return Promise.all([readCompletePage(page => api.catalog(auth, page, 50)),
+      readCompletePage(page => api.routes(auth, at, page, 50))]).then(([rows, routes]) => {
+      const ids = new Set(rows.map(row => row.id));
+      const routePairs = routes.filter(route => route.effective && ids.has(route.sourceId) && ids.has(route.destinationId));
+      const version = JSON.stringify([rows.map(row => [row.id, row.name]), routePairs.map(route => [route.id, route.from, route.to])]);
+      const pairs = [...new Map(routePairs.map(({ sourceId, destinationId }) => [sourceId + destinationId, { sourceId, destinationId }])).values()];
+      return { source: "LIVE", catalog: { version, hubs: rows.map(row => ({ id: row.id, name: row.name, zone: row.branchId, active: true,
+        location: { latitude: row.latitude, longitude: row.longitude }, capabilities: [
+          ...(pairs.some(pair => pair.sourceId === row.id) ? ["SEND"] : []), ...(pairs.some(pair => pair.destinationId === row.id) ? ["RECEIVE"] : []),
+        ] })) }, allowlist: { catalogVersion: version, pairs } };
+    });
+  }
+  async function list(session: ShopFixtureSession) {
+    const state = active(session);
+    try {
+      const data = await readCompletePage(p => api.list(state.auth, session.member.shop.id, p, 50));
+      active(session);
+      return data.map(order => readModel(order, state.catalog));
+    } catch (error) { translate(error); }
+  }
+  async function detail(session: ShopFixtureSession, id: unknown) {
+    if (!validOrderId(id)) throw new ShopFixtureError("ORDER_NOT_FOUND");
+    const state = active(session);
+    try {
+      const order = await api.detail(state.auth, session.member.shop.id, id);
+      const tracked = await api.tracking(state.auth, session.member.shop.id, id);
+      active(session);
+      return readModel(order, state.catalog, tracked);
+    } catch (error) { translate(error); }
+  }
+
+  return {
+    live: true,
+    async signIn(username, password) {
+      let auth: HubSession | undefined;
+      try {
+        auth = await transport.login(username, password);
+        if (auth.user.role !== "CUSTOMER") throw new ShopFixtureError("NO_SHOP_ACCESS");
+        const profile = await transport.profile(auth);
+        if (!profile.customers.length) throw new ShopFixtureError("NO_SHOP_ACCESS");
+        const sessionAuth = auth;
+        const catalog = await readCatalog(auth).catch(() => unavailable);
+        let chosen = false;
+        const selection: ShopSelection = {
+          customers: profile.customers,
+          choose(id) {
+            const customer = profile.customers.find(row => row.id === id);
+            if (chosen || !customer || Date.parse(sessionAuth.expiresAt) <= Date.now()) throw new ShopFixtureError("NO_SHOP_ACCESS");
+            chosen = true;
+            const session: ShopFixtureSession = { expiresAt: Date.parse(sessionAuth.expiresAt), member: {
+              userId: sessionAuth.user.id, username, fullName: profile.name, membershipLabel: "Thành viên Shop", email: "",
+              shop: { id: customer.id, code: customer.code, name: customer.name, contact: "" },
+            } };
+            sessions.set(session, { auth: sessionAuth, catalog, drafts: new Set(), wires: new Map() });
+            return session;
+          },
+          cancel() { if (!chosen) { chosen = true; void transport.logout(sessionAuth).catch(() => undefined); } },
+        };
+        return selection.customers.length === 1 ? selection.choose(selection.customers[0].id) : selection;
+      } catch (error) {
+        if (auth) void transport.logout(auth).catch(() => undefined);
+        if (!auth && error instanceof HubHttpError && error.status === 401) throw new ShopFixtureError("INVALID_CREDENTIALS");
+        translate(error);
+      }
+    },
+    logout(session) {
+      const state = sessions.get(session);
+      sessions.delete(session);
+      if (state) void transport.logout(state.auth).catch(() => undefined);
+    },
+    async home(session) { return projectHome(session.member.shop.id, await list(session)); },
+    async listOrders(session, query) { return projectOrderList(await list(session), query); },
+    async orderDetail(session, id) { return projectOrderDetail(await detail(session, id)); },
+    async shipment(session, id, view, scope) {
+      if (!isShipmentView(view)) throw new ShopFixtureError("ORDER_NOT_FOUND");
+      const result = projectShipment(await detail(session, id), undefined, Date.now(), scope);
+      if (!result) throw new ShopFixtureError("ORDER_NOT_FOUND");
+      return result;
+    },
+    hubCatalog(session) { return active(session).catalog; },
+    async refreshCatalog(session) {
+      const state = active(session);
+      try { state.catalog = await readCatalog(state.auth); active(session); return state.catalog; }
+      catch (error) { translate(error); }
+    },
+    createDraft(session) {
+      const draftId = randomUUID();
+      active(session).drafts.add(draftId);
+      return { draftId, shopId: session.member.shop.id, sender: emptyAddress, buyer: emptyAddress, lines: [] };
+    },
+    async submitDraft(session, submissionId, draft: ShopDraft) {
+      const state = active(session), customerId = session.member.shop.id;
+      const pickupMinutes = serviceMinutes(draft.pickupMinutes), deliveryMinutes = serviceMinutes(draft.deliveryMinutes);
+      if (!state.drafts.has(draft.draftId) || draft.shopId !== customerId || pickupMinutes === undefined || deliveryMinutes === undefined) {
+        throw new ShopFixtureError("VALIDATION_ERROR");
+      }
+      const packageTypes = new Map(draft.lines.map(line => [line.id, line.packageType?.trim()]));
+      if ([...packageTypes.values()].some(type => !type || type.length > 50)) throw new ShopFixtureError("VALIDATION_ERROR");
+      const snapshot = JSON.stringify(draft);
+      let wire = state.wires.get(draft.draftId);
+      if (wire && wire.snapshot !== snapshot) {
+        if (wire.created) throw new ShopFixtureError("REJECTED");
+        wire = undefined;
+      }
+      const checked = validateDraft(draft, state.catalog);
+      if ("error" in checked) throw new ShopFixtureError(checked.error);
+      wire ??= { snapshot, createKey: randomUUID(), submitKey: randomUUID() };
+      state.wires.set(draft.draftId, wire);
+      try {
+        wire.created ??= await api.create(state.auth, customerId, { customerId, sourceId: checked.from.id, destinationId: checked.to.id,
+          sender: { name: draft.sender.contact, phone: draft.sender.phone }, recipient: { name: draft.buyer.contact, phone: draft.buyer.phone },
+          pickupMinutes, deliveryMinutes, items: checked.manifest.map(line => ({ description: line.name, packageType: packageTypes.get(line.id)!,
+            packages: Array.from({ length: line.quantity }, () => ({ lengthCm: line.dimensionsMm[0] / 10, widthCm: line.dimensionsMm[1] / 10,
+              heightCm: line.dimensionsMm[2] / 10, weightKg: line.weightG / 1_000 })) })) }, wire.createKey);
+        active(session);
+        const acknowledged = await api.submit(state.auth, customerId, wire.created.id, wire.created.version, wire.submitKey);
+        const saved = await api.detail(state.auth, customerId, acknowledged.id);
+        active(session);
+        ensure(saved.version >= acknowledged.version && saved.review !== null, "SUBMIT_NOT_PERSISTED");
+        return { submissionId, draftId: draft.draftId, shopId: customerId, order: readModel(saved, state.catalog) };
+      } catch (error) { translate(error, true); }
+    },
+    async confirmService(session, orderId, version, fee, key) {
+      const state = active(session);
+      try {
+        const result = await api.confirmService(state.auth, session.member.shop.id, orderId, version, fee, key);
+        const saved = await api.detail(state.auth, session.member.shop.id, orderId);
+        active(session);
+        ensure(saved.version >= result.version && saved.serviceConfirmedAt !== null, "CONFIRMATION_NOT_PERSISTED");
+      } catch (error) { translate(error, true); }
+    },
+  };
+}

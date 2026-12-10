@@ -264,3 +264,4 @@ def test_ordered_seed_orders_seed1_prefers_far_delivery_within_same_urgency_buck
         include_benchmarks=False,
     )
     assert [order.id for order in engine._ordered_seed_orders()] == ["ord-far", "ord-near"]
+

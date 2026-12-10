@@ -5,7 +5,10 @@ import { EditDriverModal } from '../components/EditDriverModal';
 import { driversApi } from '../api/client';
 import type { Driver } from '../types';
 
-vi.mock('../api/client', () => ({ driversApi: { update: vi.fn() } }));
+vi.mock('../api/client', () => ({
+  driversApi: { update: vi.fn() },
+  locationsApi: { getAll: vi.fn().mockResolvedValue({ data: [] }) },
+}));
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', { writable: true, value: vi.fn().mockImplementation(query => ({ matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() })) });
   const getStyle = window.getComputedStyle.bind(window);

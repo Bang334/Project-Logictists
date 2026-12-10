@@ -141,6 +141,9 @@ suite('Hub commands: PostgreSQL transactions and concurrent receipts', () => {
     const mixed = await dispatchOrders.getAvailableForDispatch(dispatcher, own.id);
     expect(mixed.find(item => item.id === order.id)).toEqual(row);
     expect(mixed.find(item => item.id === legacy.id)).toMatchObject({ stops: [{ contactName: 'Legacy own contact' }, { contactName: 'Legacy own contact' }] });
+    const legacyPreview = await dispatchOrders.getAvailableForDispatchWithSummary(dispatcher, own.id, 20, 0);
+    expect(legacyPreview.items.some(item => item.id === order.id)).toBe(false);
+    expect(legacyPreview.items.some(item => item.id === legacy.id)).toBe(true);
     await expect(orders.readyQueue(dispatcher, { ...query, customerId })).rejects.toMatchObject({ status: 400 });
     await expect(orders.get(dispatcher, order.id)).rejects.toMatchObject({ status: 404 });
     await expect(orders.cancel(dispatcher, order.id, { version: order.version, reason: 'Out of scope' }, randomUUID())).rejects.toMatchObject({ status: 404 });

@@ -106,10 +106,6 @@ function makeCompanyResponse(overrides: Partial<ScopedSettingsResponse['company'
       maxTimeSeconds: 120,
       hybridSeedCount: 0,
       dispatchPreparationMinutes: 20,
-      earlyStopPatience: 30,
-      unassignedOrderPenaltyVnd: 1_000_000_000,
-      maxRoutesPerDay: null,
-      demoAllowOverride: true,
     },
     costPenalty: {
       fuelPricePerLiter: 23_500,
@@ -205,7 +201,7 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
       ...makeCompanyResponse().company.optimization,
       hybridSeedCount: 3,
       maxTimeSeconds: 1000,
-      earlyStopPatience: 35,
+      dispatchPreparationMinutes: 30,
     },
   });
   vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
@@ -221,13 +217,20 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
   fireEvent.change(screen.getByLabelText('Tỷ lệ tải đè tối đa lên kiện dưới'), {
     target: { value: '45' },
   });
+  expect(screen.queryByLabelText('Ngưỡng dừng sớm')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Phạt đơn không thể xếp chuyến')).not.toBeInTheDocument();
+  expect(screen.queryByText('Giới hạn số chuyến tối đa / ngày')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Phạt lệch tải')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Cho phép ghi đè trong màn hình Demo')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Phí lưu hàng trên xe')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Hình thức phạt giao trễ')).not.toBeInTheDocument();
   fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Số seed Hybrid ALNS' }));
   fireEvent.click(await screen.findByText('3 seed', { exact: true }));
   fireEvent.change(screen.getByLabelText('Trần thời gian tối ưu tối đa'), {
     target: { value: '1000' },
   });
-  fireEvent.change(screen.getByLabelText('Ngưỡng dừng sớm'), {
-    target: { value: '35' },
+  fireEvent.change(screen.getByLabelText('Thời gian chuẩn bị trước khi xuất phát'), {
+    target: { value: '30' },
   });
 
   await waitFor(() => expect(screen.getByText('Lưu thay đổi').closest('button')).not.toBeDisabled());
@@ -238,7 +241,11 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
       expect.objectContaining({
         expectedVersion: 1,
         stacking: expect.objectContaining({ enabled: true, maxTopLoadPercent: 45 }),
-        optimization: expect.objectContaining({ hybridSeedCount: 3, maxTimeSeconds: 1000, earlyStopPatience: 35 }),
+        optimization: expect.objectContaining({
+          hybridSeedCount: 3,
+          maxTimeSeconds: 1000,
+          dispatchPreparationMinutes: 30,
+        }),
       }),
     ),
   );

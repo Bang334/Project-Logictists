@@ -1,4 +1,4 @@
-import { assertCompanyPermission, Principal, hasPermission } from '../auth/access';
+import { Principal, assertCompanyPermission, hasPermission } from '../auth/access';
 import {
   BadRequestException,
   ConflictException,
@@ -79,7 +79,15 @@ type ExportRoute = {
   driver_name?: unknown;
   total_distance_km?: unknown;
   total_duration_minutes?: unknown;
-  cost?: { total_cost_vnd?: unknown };
+  cost?: {
+    total_cost_vnd?: unknown;
+    toll_cost_vnd?: number;
+    overnight_allowance_vnd?: number;
+    weight_balance_penalty_vnd?: number;
+  };
+  end_location?: { name?: string } | null;
+  province_hops?: string[];
+  rest_breaks?: { start_time_sec: number; end_time_sec: number }[];
   stops?: Array<Record<string, unknown>>;
 };
 
@@ -109,7 +117,7 @@ export class OptimizationJobsService {
     if (companyWide && !anchor) throw new NotFoundException('Không có chi nhánh đang hoạt động');
     const branchId = anchor?.id ?? resolveBranchScope(user, dto.branchId);
     const effectiveSettings = this.settingsService
-      ? await this.settingsService.resolveEffectiveSettings(branchId)
+      ? await this.settingsService.resolveEffectiveSettings(companyWide ? null : branchId)
       : null;
     const effectiveSearchBudget =
       dto.searchBudgetSeconds ??
@@ -127,7 +135,7 @@ export class OptimizationJobsService {
       searchBudgetSeconds: dto.searchBudgetSeconds ?? null,
     };
     const requestHash = createHash('sha256')
-      .update(JSON.stringify(request))
+      .update(JSON.stringify(companyWide ? { ...request, branchId: null } : request))
       .digest('hex');
 
     const existing = await this.prisma.optimizationJob.findUnique({
@@ -267,7 +275,7 @@ export class OptimizationJobsService {
           await queuedJob.remove().catch(() => undefined);
         }
       }
-      this.events?.emitOptimizationJobUpdate(branchId, {
+      this.events?.emitOptimizationJobUpdate(companyWide ? 'ALL' : branchId, {
         jobId: oldId,
         status: 'CANCELLED',
       });
@@ -275,7 +283,7 @@ export class OptimizationJobsService {
     for (const runningId of supersededRunningIds) {
       this.jobControl?.abort(runningId);
       void this.jobControl?.notifyPythonCancel(runningId);
-      this.events?.emitOptimizationJobUpdate(branchId, {
+      this.events?.emitOptimizationJobUpdate(companyWide ? 'ALL' : branchId, {
         jobId: runningId,
         status: 'CANCEL_REQUESTED',
       });
@@ -285,9 +293,17 @@ export class OptimizationJobsService {
   }
 
   async list(user: JobUser, branchId?: string) {
-    const scopedBranchId = resolveBranchScope(user, branchId);
+    const companyWide = branchId === 'ALL';
+    if (companyWide) assertCompanyPermission(user, 'trips.plan');
+    const scope: Prisma.OptimizationJobWhereInput = companyWide
+      ? { parameters: { path: ['companyWide'], equals: true } }
+      : { branchId: resolveBranchScope(user, branchId),
+          OR: [
+            { parameters: { path: ['companyWide'], equals: Prisma.AnyNull } },
+            { parameters: { path: ['companyWide'], equals: false } },
+          ] };
     const jobs = await this.prisma.optimizationJob.findMany({
-      where: { branchId: scopedBranchId },
+      where: scope,
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
@@ -301,9 +317,13 @@ export class OptimizationJobsService {
   }
 
   async getLatestRestorable(user: JobUser, branchId?: string, transportMode?: 'HUB_TO_HUB') {
-    const branch = resolveBranchScope(user, branchId);
+    const companyWide = branchId === 'ALL';
+    if (companyWide) assertCompanyPermission(user, 'trips.plan');
+    const scope = companyWide
+      ? Prisma.sql`j.parameters->'companyWide' = 'true'::jsonb`
+      : Prisma.sql`j."branchId" = ${resolveBranchScope(user, branchId)} AND j.parameters->'companyWide' IS DISTINCT FROM 'true'::jsonb`;
     return this.readPublicJob(user, Prisma.sql`
-      WHERE j."branchId" = ${branch}
+      WHERE ${scope}
         ${transportMode ? Prisma.sql`AND COALESCE(j."requestSnapshot"->>'transportMode', j.parameters->>'transportMode') = ${transportMode}` : Prisma.empty}
         AND j.status IN ('PENDING','RUNNING','RETRYING','CANCEL_REQUESTED','SUCCEEDED','APPLIED')
       ORDER BY j."createdAt" DESC, j.id DESC LIMIT 1
@@ -322,6 +342,7 @@ export class OptimizationJobsService {
         jsonb_build_object(
           'transportMode', j."requestSnapshot"->'transportMode',
           'planningEpochIso', j."requestSnapshot"->'planningEpochIso',
+          'earliestDepartureAt', j."requestSnapshot"->'earliestDepartureAt',
           'scheduleMode', j."requestSnapshot"->'scheduleMode',
           'searchBudgetSeconds', j."requestSnapshot"->'searchBudgetSeconds'
         ) AS "requestSnapshot",
@@ -366,6 +387,7 @@ export class OptimizationJobsService {
           FROM optimization_results r WHERE r."optimizationJobId" = j.id), '[]'::jsonb) AS summaries
       FROM optimization_jobs j ${filter}`;
     if (!job) return null;
+    if (this.isCompanyJob(job.parameters)) assertCompanyPermission(user, 'trips.plan');
     if (!hasPermission(user, 'trips.plan', job.branchId)) throw new ForbiddenException('Không có quyền truy cập job ngoài chi nhánh');
     job.result = await readCandidateSnapshot<Prisma.JsonValue>(this.queue, job.result);
     const snapshot = this.toPublicJob(job, job.summaries.map(result => this.toCandidateSummary(result)));
@@ -399,7 +421,10 @@ export class OptimizationJobsService {
         `Không tìm thấy phương án ${candidateNumber} của optimization job ${id}`,
       );
     }
-    const stored = candidate.resultSnapshot as unknown as StoredJobResult;
+    const stored = await readCandidateSnapshot<StoredJobResult>(
+      this.queue,
+      candidate.resultSnapshot,
+    );
     const proposal = stored?.proposal as { result?: unknown } | undefined;
     if (!proposal || !isCompleteStoredResult(proposal.result)) {
       throw new ConflictException(`Phương án ${candidateNumber} có dữ liệu không hợp lệ`);
@@ -448,7 +473,7 @@ export class OptimizationJobsService {
         void this.jobControl?.notifyPythonCancel(id);
       }
       const updated = await this.getAuthorizedJob(user, id);
-      this.events?.emitOptimizationJobUpdate(job.branchId, { jobId: id, status: updated.status });
+      this.events?.emitOptimizationJobUpdate(this.isCompanyJob(job.parameters) ? 'ALL' : job.branchId, { jobId: id, status: updated.status });
       return this.toPublicJob(updated);
     }
     throw new ConflictException('Trạng thái job vừa thay đổi. Vui lòng thử hủy lại.');
@@ -471,7 +496,10 @@ export class OptimizationJobsService {
     if (!selected && candidateNumber !== 1) {
       throw new NotFoundException(`Không tìm thấy phương án ${candidateNumber} của job ${id}`);
     }
-    const stored = (selected?.resultSnapshot ?? job.result) as unknown as StoredJobResult | null;
+    const stored = await readCandidateSnapshot<StoredJobResult>(
+      this.queue,
+      selected?.resultSnapshot ?? job.result,
+    );
     if (!stored?.proposal || !stored.signature) {
       throw new ConflictException(`Job ${id} thiếu kết quả đã lưu`);
     }
@@ -498,8 +526,19 @@ export class OptimizationJobsService {
       throw new ConflictException(`Job ${id} chưa có phương án để xuất`);
     }
 
+    const hydratedByCandidate = new Map<number, StoredJobResult | null>();
+    await Promise.all(
+      candidates.map(async (row) => {
+        const stored = await readCandidateSnapshot<StoredJobResult>(
+          this.queue,
+          row.resultSnapshot,
+        );
+        hydratedByCandidate.set(row.candidateNumber, stored);
+      }),
+    );
+
     if (candidates.some(row => {
-      const stored = row.resultSnapshot as unknown as StoredJobResult | null;
+      const stored = hydratedByCandidate.get(row.candidateNumber);
       return !isCompleteStoredResult(stored?.proposal?.result);
     })) throw new ConflictException('Không thể xuất phương án chưa giao đủ.');
     const workbook = new ExcelJS.Workbook();
@@ -561,11 +600,26 @@ export class OptimizationJobsService {
       { header: 'Quãng đường (km)', key: 'distance', width: 20 },
       { header: 'Thời gian (phút)', key: 'duration', width: 20 },
       { header: 'Thứ tự điểm dừng', key: 'stops', width: 60 },
+      { header: 'Điểm kết thúc', key: 'end', width: 28 },
+      { header: 'Tỉnh đi qua', key: 'provinces', width: 30 },
+      { header: 'Phí đường (VND)', key: 'toll', width: 20 },
+      { header: 'Phụ cấp qua đêm (VND)', key: 'overnight', width: 24 },
+      { header: 'Phạt lệch tải (VND)', key: 'balance', width: 22 },
+      { header: 'Giờ nghỉ bắt buộc', key: 'rest', width: 54 },
     ];
     for (const candidate of candidates) {
-      const stored = candidate.resultSnapshot as unknown as StoredJobResult;
+      const stored = hydratedByCandidate.get(candidate.candidateNumber)!;
       const result = (stored.proposal as { result?: { routes?: ExportRoute[] } })
         ?.result;
+      const epoch = typeof stored.proposal?.planningEpochIso === 'string'
+        ? Date.parse(stored.proposal.planningEpochIso)
+        : Number.NaN;
+      const clock = new Intl.DateTimeFormat('vi-VN', {
+        timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short',
+      });
+      const formatRestTime = (seconds: number) => Number.isFinite(epoch)
+        ? clock.format(new Date(epoch + seconds * 1000))
+        : `+${seconds}s`;
       for (const [routeIndex, route] of (result?.routes ?? []).entries()) {
         const stops = Array.isArray(route.stops) ? route.stops : [];
         details.addRow({
@@ -577,6 +631,14 @@ export class OptimizationJobsService {
           cost: Number(route.cost?.total_cost_vnd ?? 0),
           distance: Number(route.total_distance_km ?? 0),
           duration: Number(route.total_duration_minutes ?? 0),
+          end: route.end_location?.name,
+          provinces: route.province_hops?.join(' → '),
+          toll: route.cost?.toll_cost_vnd,
+          overnight: route.cost?.overnight_allowance_vnd,
+          balance: route.cost?.weight_balance_penalty_vnd,
+          rest: route.rest_breaks?.map(breakEntry =>
+            `${formatRestTime(breakEntry.start_time_sec)}–${formatRestTime(breakEntry.end_time_sec)}`,
+          ).join('\n'),
           stops: stops
             .map((stop: Record<string, unknown>) => {
               const isHub = typeof stop.hub_location_id === 'string' && stop.hub_location_id.length > 0;
@@ -603,7 +665,9 @@ export class OptimizationJobsService {
     details.getColumn('cost').numFmt = '#,##0';
     details.getColumn('distance').numFmt = '#,##0.00';
     details.getColumn('duration').numFmt = '#,##0.0';
-    details.autoFilter = 'A1:I1';
+    for (const column of ['toll', 'overnight', 'balance']) details.getColumn(column).numFmt = '#,##0';
+    details.getColumn('rest').alignment = { wrapText: true, vertical: 'top' };
+    details.autoFilter = 'A1:O1';
 
     const note = comparison.addRow([]);
     note.getCell(1).value =
@@ -617,9 +681,15 @@ export class OptimizationJobsService {
     };
   }
 
+  private isCompanyJob(parameters: Prisma.JsonValue) {
+    return !!parameters && typeof parameters === 'object' && !Array.isArray(parameters)
+      && parameters.companyWide === true;
+  }
+
   private async getAuthorizedJob(user: JobUser, id: string) {
     const job = await this.prisma.optimizationJob.findUnique({ where: { id } });
     if (!job) throw new NotFoundException(`Không tìm thấy optimization job ${id}`);
+    if (this.isCompanyJob(job.parameters)) assertCompanyPermission(user, 'trips.plan');
     if (!hasPermission(user, 'trips.plan', job.branchId)) {
       throw new ForbiddenException('Không có quyền truy cập job ngoài chi nhánh');
     }
@@ -677,7 +747,7 @@ export class OptimizationJobsService {
     return {
       id: job.id,
       transportMode: snapshot.transportMode === 'HUB_TO_HUB' || parameters.transportMode === 'HUB_TO_HUB' ? 'HUB_TO_HUB' : null,
-      branchId: job.branchId,
+      branchId: this.isCompanyJob(job.parameters) ? 'ALL' : job.branchId,
       status: job.status,
       schemaVersion: job.schemaVersion,
       planningEpochIso:

@@ -3006,6 +3006,7 @@ def cancel_driver_schedule_replan(job_id: UUID, request: DemoJobCommand) -> Demo
 class StartDemoJob(DemoJobCommand):
     request_id: UUID
     solver_settings: DemoSolverSettings | None = None
+    database_orders: list[OrderPair] | None = Field(default=None, min_length=500, max_length=500)
 
 
 class ApplyDemoJob(DemoJobCommand):
@@ -3254,6 +3255,16 @@ def get_driver_schedule_demo():
 @router.post('/jobs', response_model=DemoJobView, status_code=202)
 def start_driver_schedule_demo(request: StartDemoJob):
     replay = load_replay()
+    if request.database_orders is not None:
+        by_id = {order.id: order for order in request.database_orders}
+        base_orders = replay.request.orders
+        if len(by_id) != len(base_orders) or any(by_id.get(order.id) != order for order in base_orders):
+            raise HTTPException(409, 'Bộ đơn trong database không khớp với ma trận đường bộ của demo.')
+        # Preserve matrix order. The stored orders must match so later days can use the same replay.
+        replay = Replay(
+            replay.request.model_copy(update={'orders': [by_id[order.id] for order in base_orders]}),
+            replay.template_indexes, replay.branch, replay.version,
+        )
     base_max = request.solver_settings.max_time_seconds if request.solver_settings else replay.request.max_time_seconds
     base_search = (
         (request.solver_settings.search_time_seconds if request.solver_settings else replay.request.search_time_seconds)

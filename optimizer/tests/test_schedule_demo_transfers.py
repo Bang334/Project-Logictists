@@ -511,3 +511,4 @@ def test_normalize_production_transfer_plan_and_batch_refinement():
                     not p.support_item_id or '::transfer:' not in p.support_item_id
                     for p in step_state.placed_items
                 )
+

@@ -1,5 +1,22 @@
-from app.models import CostPolicy, OrderPair
-from app.route_costing import calculate_late_delivery_penalty
+from app.models import (
+    CargoItem,
+    CostPolicy,
+    DriverOption,
+    FleetOptimizationRequest,
+    FleetOptimizationResponse,
+    FleetVehicle,
+    LocationPoint,
+    OptimizedRoute,
+    OrderPair,
+    RouteCostBreakdown,
+    ScheduledStop,
+    SpatialValidationResult,
+)
+from app.planning_objective import apply_planning_objective
+from app.route_costing import (
+    calculate_late_delivery_penalty,
+    resolve_order_grace_end_sec,
+)
 
 
 def _policy(mode: str, value: float) -> CostPolicy:
@@ -53,3 +70,115 @@ def test_disabled_financial_penalty_does_not_charge_an_old_order():
     order = _order()
     order.ordered_at_sec = -4 * 86_400
     assert calculate_late_delivery_penalty(order, 86_400, _policy('NONE', 120_000)) == 0
+
+
+def test_distance_based_grace_adds_travel_days_without_mutating_model_dump():
+    depot = LocationPoint(id="depot", name="Kho", latitude=16.0, longitude=108.0)
+    vehicle = FleetVehicle(
+        id="veh-1",
+        plate_number="43C-001",
+        length_cm=500,
+        width_cm=200,
+        height_cm=200,
+        payload_limit_kg=5000,
+        depot=depot,
+        available_start_sec=0,
+        available_end_sec=9 * 3600,
+        fuel_consumption_liters_per_100_km=12.0,
+        fixed_operating_cost_vnd=100_000,
+    )
+    driver = DriverOption(
+        id="drv-1",
+        full_name="Tai xe 1",
+        fixed_salary_monthly_vnd=0,
+        trip_base_pay_vnd=0,
+        per_km_pay_vnd=0,
+    )
+    orders = [
+        OrderPair(
+            id="short",
+            order_number="ORD-SHORT",
+            pickup_location=depot.model_copy(update={"id": "p-short"}),
+            delivery_location=depot.model_copy(update={"id": "d-short"}),
+            items=[CargoItem(id="i1", order_id="short", length_cm=50, width_cm=50, height_cm=50, weight_kg=50)],
+            service_time_sec=0,
+            ordered_at_sec=0,
+            pickup_window_end_sec=10 * 86_400,
+            delivery_window_end_sec=10 * 86_400,
+        ),
+        OrderPair(
+            id="far",
+            order_number="ORD-FAR",
+            pickup_location=depot.model_copy(update={"id": "p-far"}),
+            delivery_location=depot.model_copy(update={"id": "d-far"}),
+            items=[CargoItem(id="i2", order_id="far", length_cm=50, width_cm=50, height_cm=50, weight_kg=50)],
+            service_time_sec=0,
+            ordered_at_sec=0,
+            pickup_window_end_sec=10 * 86_400,
+            delivery_window_end_sec=10 * 86_400,
+        ),
+    ]
+    # node order: [0: veh-1, 1: p-short, 2: d-short, 3: p-far, 4: d-far]
+    size = 5
+    distances = [[0.0] * size for _ in range(size)]
+    durations = [[0.0] * size for _ in range(size)]
+    distances[1][2] = 20_000.0   # 20 km -> ~0.05 days
+    durations[1][2] = 1_440.0    # 50 km/h
+    distances[3][4] = 450_000.0  # 450 km -> +1.0 day at 450 km/day
+    durations[3][4] = 32_400.0   # 50 km/h * 9h = 450 km/day -> +1.0 day grace
+
+    req = FleetOptimizationRequest(
+        job_id="grace-distance-test",
+        vehicles=[vehicle],
+        drivers=[driver],
+        orders=orders,
+        policy=CostPolicy(
+            fuel_price_per_liter_vnd=23_500,
+            monthly_working_minutes=10_560,
+            delivery_grace_days=3,
+            late_delivery_penalty_mode="FIXED_PER_DAY",
+            late_delivery_penalty_value=100_000,
+        ),
+        distance_matrix_meters=distances,
+        duration_matrix_seconds=durations,
+    )
+    dumped = req.model_dump()
+    assert "direct_distance_km" in dumped["orders"][0] and dumped["orders"][0]["direct_distance_km"] is None
+    assert dumped["policy"]["average_daily_distance_km"] is None
+
+    # Avg daily distance = 50 km/h * 9h = 450 km/day
+    short_grace = resolve_order_grace_end_sec(req.orders[0], req.policy)
+    far_grace = resolve_order_grace_end_sec(req.orders[1], req.policy)
+    assert short_grace == 3 * 86_400 + round(20.0 / 450.0 * 86_400)
+    assert far_grace == 4 * 86_400
+
+    # Delivering at day 4 exact charges lateness only on short order, 0 on far 450km order
+    assert calculate_late_delivery_penalty(req.orders[0], 4 * 86_400, req.policy) > 90_000
+    assert calculate_late_delivery_penalty(req.orders[1], 4 * 86_400, req.policy) == 0
+
+    # Also verify operational objective mode NONE applies identical distance grace
+    req.policy.late_delivery_penalty_mode = "NONE"
+    req.policy.late_delivery_penalty_value = 0
+    far_stop = ScheduledStop(
+        sequence=1, location_id="d-far", location_name="Far", stop_type="DELIVERY",
+        order_id="far", allocation_id="far", latitude=16.0, longitude=108.0,
+        arrival_time_sec=4 * 86_400, departure_time_sec=4 * 86_400,
+    )
+    route = OptimizedRoute(
+        route_id="r1", vehicle_id="veh-1", plate_number="43C-001",
+        vehicle_length_cm=500, vehicle_width_cm=200, driver_id="drv-1",
+        total_distance_km=450.0, total_duration_minutes=540.0, stops=[far_stop],
+        spatial_validation=SpatialValidationResult(is_valid=True),
+        cost=RouteCostBreakdown(
+            base_fuel_cost_vnd=0, load_fuel_surcharge_vnd=0, fuel_cost_vnd=0,
+            cargo_holding_cost_vnd=0, late_delivery_penalty_vnd=0,
+            cargo_distance_ton_km=0, cargo_time_ton_hours=0,
+            vehicle_fixed_cost_vnd=0, driver_fixed_salary_allocation_vnd=0,
+            driver_trip_pay_vnd=0, total_cost_vnd=0,
+        ),
+    )
+    plan = FleetOptimizationResponse(
+        job_id=req.job_id, status="SUCCESS", routes=[route], total_cost_vnd=0,
+    )
+    obj = apply_planning_objective(req, plan)
+    assert obj.operational_late_penalty_vnd == 0

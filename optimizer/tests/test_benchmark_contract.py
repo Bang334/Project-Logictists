@@ -97,6 +97,7 @@ def test_comparison_uses_the_same_d11_floor_rotation_policy_as_production():
 
 
 def test_hybrid_search_penalty_preserves_order_age_and_grace_period():
+    from dataclasses import replace
     from app.hybrid_alns.solver import HybridALNSSolver
     from app.hybrid_alns.route_evaluator import schedule_and_evaluate_route
     from app.route_costing import calculate_late_delivery_penalty
@@ -120,6 +121,15 @@ def test_hybrid_search_penalty_preserves_order_age_and_grace_period():
     assert result.cost.late_delivery_penalty_vnd == calculate_late_delivery_penalty(
         request.orders[0], result.stops[-1].arrival_time_sec, request.policy)
     assert result.cost.late_delivery_penalty_vnd > 240000
+    short_shift = replace(
+        drivers[0], available_end_sec=result.stops[0].departure_time_sec
+    )
+    rejected = schedule_and_evaluate_route(
+        vehicles[0], short_shift, [pickup, delivery], solver.order_by_id,
+        solver.cargo_by_id, policy, distances, durations, indices,
+    )
+    assert not rejected.feasible
+    assert rejected.reason == "Chuyến kết thúc sau giờ khả dụng của tài xế"
 
 
 def test_split_customer_order_is_charged_once_at_its_last_delivery():

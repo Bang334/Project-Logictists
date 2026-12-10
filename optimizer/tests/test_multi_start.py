@@ -1214,3 +1214,7 @@ def test_large_batch_zero_headroom_reserves_pool_return_margin_and_direct_cap(mo
     optimizer._solve_ceiling_deadline = module.time.perf_counter() + 4.0
     calc, _ = optimizer._direct_benchmark()
     assert (calc.deadline - module.time.perf_counter()) <= 5.0
+
+
+
+

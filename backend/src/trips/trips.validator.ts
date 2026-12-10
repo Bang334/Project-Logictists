@@ -5,7 +5,7 @@ import { assertPackageManifest } from '../orders/order-contract';
 
 export interface StopWithItems {
   orderStop: Pick<OrderStop, 'id' | 'orderId' | 'type' | 'address'> & Partial<OrderStop>;
-  order: Pick<Order, 'id' | 'orderNumber' | 'totalWeightKg' | 'totalVolumeM3'> & Partial<Order> & { items: Array<Pick<OrderItem, 'quantity' | 'weightKg' | 'volumeM3'> & Partial<OrderItem> & { packages?: Package[] }> };
+  order: Pick<Order, 'id' | 'orderNumber' | 'totalWeightKg' | 'totalVolumeM3'> & Partial<Order> & { items: Array<Pick<OrderItem, 'quantity' | 'weightKg' | 'volumeM3'> & Partial<OrderItem> & { packages?: Array<Partial<Package> & Pick<Package, 'lengthMm' | 'widthMm' | 'heightMm' | 'weightG'>> }> };
 }
 
 export interface LegLoadStatus {
@@ -66,7 +66,7 @@ export class TripsValidator {
    * Tuyệt đối không để vượt tải tại bất kỳ chặng nào giữa 2 điểm dừng.
    */
   static calculateAndValidateLoad(
-    vehicle: Vehicle & {
+    vehicle: Pick<Vehicle, 'plateNumber'> & Partial<Vehicle> & {
       vehicleTypeRecord: Pick<VehicleType, 'payloadCapacityKg' | 'volumeCapacityM3'>;
     },
     orderedStops: StopWithItems[],
@@ -83,8 +83,18 @@ export class TripsValidator {
       const manifest = { ...stop.order, packageDataStatus: stop.order.packageDataStatus ?? 'LEGACY_REVIEW', items: stop.order.items.map(item => ({ ...item, packages: item.packages ?? [] })) };
       const canonical = stop.order.packageDataStatus === 'COMPLETE';
       if (canonical) assertPackageManifest(manifest);
+      const allCanonicalPackages = manifest.items.flatMap((item) => item.packages);
+      const activeCanonicalPackages = allCanonicalPackages.filter(
+        (pkg) => pkg.status === 'READY' || pkg.status === 'ALLOCATED',
+      );
       // Legacy projections are only for historical display/validation. Never infer physical packages.
-      const totals = canonical ? packageTotals(manifest.items.flatMap(item => item.packages)) : {
+      const totals = canonical
+        ? packageTotals(
+            activeCanonicalPackages.length > 0
+              ? activeCanonicalPackages
+              : allCanonicalPackages,
+          )
+        : {
         weightG: BigInt(Math.round(stop.order.items.reduce((sum, item) => sum + item.weightKg, 0) * 1000)),
         volumeMm3: BigInt(Math.round(stop.order.items.reduce((sum, item) => sum + item.volumeM3, 0) * 1e9)),
       };

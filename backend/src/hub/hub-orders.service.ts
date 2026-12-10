@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { Principal, assertPermission, branchFilter, grantAllows, isWarehouseGrant } from '../auth/access';
@@ -14,6 +14,7 @@ import { ConfirmHubServiceDto, CreateHubOrderDto, HubCancelDto, HubOrderQueryDto
 import { hubOrderQuery } from './hub-order-query';
 import { requireWarehouse } from './hub-access';
 import { requireRelayWarehouse } from './hub-relay';
+import { predictShopArrivals, presentShopLiveTrips, readShopLiveTrips } from './shop-live-tracking';
 import { cancellationInstructions, checkCancellationLayouts, lockHubCancellation, prepareWarehouseUnload, releaseCancelledHubOrder } from './hub-order-cancellation';
 
 @Injectable()
@@ -168,17 +169,34 @@ export class HubOrdersService {
     });
   }
   async tracking(user: Principal, id: string) {
-    await this.detail(this.prisma, user, id);
-    const order = await this.prisma.order.findUniqueOrThrow({ where: { id }, select: { id: true, status: true, reviewStatus: true,
-      packages: { select: { id: true, packageCode: true, status: true, currentLocation: { select: { id: true, name: true } },
-        currentTrip: { select: { id: true, tripNumber: true } },
-        events: { take: 100, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], select: { id: true, eventType: true, occurredAt: true, location: { select: { id: true, name: true } } } } } },
-      events: { take: 100, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], select: { id: true, eventType: true, occurredAt: true } } } });
-    const itinerary = await this.prisma.tripStop.findMany({ where: { tasks: { some: { orderId: id } } }, take: 100,
-      orderBy: [{ plannedArrivalTime: 'asc' }, { id: 'asc' }], select: { id: true, locationId: true, stopType: true, sequence: true, latitude: true, longitude: true, status: true,
-        plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
-        location: { select: { id: true, name: true } }, trip: { select: { id: true, status: true, version: true, tripNumber: true, hubRelayLeg: true } } } });
-    return { ...order, itinerary, itineraryLimit: 100, eventLimitPerStream: 100, events: order.events.reverse(), packages: order.packages.map(p => ({ ...p, events: p.events.reverse() })) };
+    const read = () => this.prisma.$transaction(async tx => {
+      const asOf = new Date();
+      if (user.role === 'CUSTOMER' && !await tx.authSession.findFirst({ where: {
+        id: user.sessionId, userId: user.id, revokedAt: null, expiresAt: { gt: asOf },
+        user: { active: true, role: 'CUSTOMER' },
+      }, select: { id: true } })) throw new UnauthorizedException();
+      await this.detail(tx, user, id);
+      const order = await tx.order.findUniqueOrThrow({ where: { id }, select: { id: true, status: true, reviewStatus: true,
+        packages: { select: { id: true, packageCode: true, status: true, currentLocation: { select: { id: true, name: true } },
+          currentTrip: { select: { id: true, tripNumber: true } },
+          events: { take: 100, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], select: { id: true, eventType: true, occurredAt: true, location: { select: { id: true, name: true } } } } } },
+        events: { take: 100, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], select: { id: true, eventType: true, occurredAt: true } } } });
+      const itinerary = await tx.tripStop.findMany({ where: { tasks: { some: { orderId: id } } }, take: 100,
+        orderBy: [{ plannedArrivalTime: 'asc' }, { id: 'asc' }], select: { id: true, locationId: true, stopType: true, sequence: true, latitude: true, longitude: true, status: true,
+          plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
+          location: { select: { id: true, name: true } }, trip: { select: { id: true, status: true, version: true, tripNumber: true, hubRelayLeg: true } } } });
+      const detail = { ...order, itinerary, itineraryLimit: 100, eventLimitPerStream: 100, events: order.events.reverse(), packages: order.packages.map(p => ({ ...p, events: p.events.reverse() })) };
+      const trips = user.role === 'CUSTOMER' ? await readShopLiveTrips(tx, id, asOf) : [];
+      return { detail, trips, asOf };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const snapshot = await read();
+    if (!snapshot.trips.some(trip => trip.arrivals.some(arrival => arrival.legs))) {
+      return { ...snapshot.detail, liveTracking: presentShopLiveTrips(snapshot.trips, snapshot.asOf) };
+    }
+    const predictions = await predictShopArrivals(snapshot.trips, snapshot.asOf);
+    // Reauthorize after I/O and compare against the current custody, GPS sample and plan revision.
+    const latest = await read();
+    return { ...latest.detail, liveTracking: presentShopLiveTrips(latest.trips, latest.asOf, predictions) };
   }
   async cancel(user: Principal, id: string, input: HubCancelDto, key?: string) {
     const reason = input.reason.trim();

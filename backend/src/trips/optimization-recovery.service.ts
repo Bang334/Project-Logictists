@@ -66,7 +66,7 @@ export class OptimizationRecoveryService
           status: 'CANCEL_REQUESTED',
           OR: [{ leaseUntil: null }, { leaseUntil: { lt: now } }],
         },
-        select: { id: true, branchId: true },
+        select: { id: true, branchId: true, parameters: true },
         take: 100,
       });
 
@@ -91,7 +91,10 @@ export class OptimizationRecoveryService
         });
         if (updated.count === 1) {
           finalizedCancelCount += 1;
-          this.events?.emitOptimizationJobUpdate(cancelledJob.branchId, {
+          const params = cancelledJob.parameters;
+          const companyWide = params && typeof params === 'object' && !Array.isArray(params)
+            && params.companyWide === true;
+          this.events?.emitOptimizationJobUpdate(companyWide ? 'ALL' : cancelledJob.branchId, {
             jobId: cancelledJob.id,
             status: 'CANCELLED',
           });

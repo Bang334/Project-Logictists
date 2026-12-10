@@ -14,10 +14,6 @@ export interface OptimizationSettings {
   defaultSearchBudgetSeconds: number;
   maxTimeSeconds: number;
   hybridSeedCount: number;
-  earlyStopPatience: number;
-  unassignedOrderPenaltyVnd: number;
-  maxRoutesPerDay: number | null;
-  demoAllowOverride: boolean;
   dispatchPreparationMinutes: number;
   enforceWeightBalance: boolean;
   maxLateralImbalancePercent: number | null;
@@ -127,10 +123,6 @@ export const COMPANY_SETTING_DEFAULTS: {
     defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(600),
     maxTimeSeconds: 600,
     hybridSeedCount: 0,
-    earlyStopPatience: 0,
-    unassignedOrderPenaltyVnd: 1_000_000_000,
-    maxRoutesPerDay: null,
-    demoAllowOverride: true,
     dispatchPreparationMinutes: 20,
     enforceWeightBalance: false,
     maxLateralImbalancePercent: null,

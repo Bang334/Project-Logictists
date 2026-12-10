@@ -1,4 +1,5 @@
 import type { Order } from './index';
+export type { Order };
 export type CargoKind = 'STANDARD' | 'FRAGILE' | 'FROZEN';
 export const cargoKindLabels = { UNCLASSIFIED: 'Chưa phân loại', STANDARD: 'Thông thường', FRAGILE: 'Dễ vỡ' } as const;
 export interface PackageHandling {

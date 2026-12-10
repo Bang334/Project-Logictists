@@ -6,6 +6,8 @@ Phạm vi đã chốt: hoàn tất backend và web admin trước; không khôi 
 
 ## Màn hình và hợp đồng
 
+Quản trị viên toàn công ty có quyền `trips.plan` mở **Tối ưu và mô phỏng** để chạy **Điều phối tự động** cho một chi nhánh hoặc toàn công ty, chạy kịch bản demo và mở **Demo lịch tài xế**. Quyền duyệt và phát hành chuyến vẫn theo phân công vận hành hiện hành.
+
 | Màn hình | Hành vi |
 |---|---|
 | Yêu cầu liên kho (`hub-orders`) | Chọn kho nguồn/đích, khách hàng, liên hệ và từng kiện; lưu bản khai, gửi duyệt, yêu cầu bổ sung/từ chối/duyệt, chốt dịch vụ, hủy khi còn đủ điều kiện. Hàng READY toàn mạng chỉ đọc bản khai tại màn hình này. |

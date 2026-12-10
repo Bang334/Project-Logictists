@@ -141,6 +141,20 @@ export class ValhallaRouting {
     };
   }
 
+  async travelSeconds(points: Coordinate[], signal: AbortSignal): Promise<number[]> {
+    const { trip } = await this.post<{ trip?: { legs?: Array<{ summary?: { time?: number } }> } }>(
+      '/route', { locations: points.map(toLocation) }, signal,
+    );
+    if (trip?.legs?.length !== points.length - 1) throw new BadGatewayException('Valhalla returned incomplete legs.');
+    return trip.legs.map(leg => {
+      const seconds = leg.summary?.time;
+      if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
+        throw new BadGatewayException('Valhalla returned an invalid leg duration.');
+      }
+      return seconds;
+    });
+  }
+
   async matrix(
     points: Coordinate[],
     signal?: AbortSignal,

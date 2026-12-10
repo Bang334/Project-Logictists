@@ -186,6 +186,24 @@ function axiosResponse<T>(data: T) {
 }
 
 describe('AutomaticDispatchPage reload restore', () => {
+  it('submits an Admin optimization for the whole company without a branch filter', async () => {
+    scope.branchId = undefined;
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(null));
+    vi.mocked(tripsApi.runAutomaticOptimization).mockResolvedValue(axiosResponse(makeJob({
+      branchId: 'ALL', status: 'PENDING', result: null, candidates: [], completedAt: null,
+    })));
+
+    render(<App><AutomaticDispatchPage /></App>);
+    const run = screen.getByRole('button', { name: 'Tối ưu tất cả' });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+
+    await waitFor(() => expect(tripsApi.runAutomaticOptimization).toHaveBeenCalledTimes(1));
+    const [request] = vi.mocked(tripsApi.runAutomaticOptimization).mock.calls[0];
+    expect(request).toMatchObject({ companyWide: true, transportMode: 'HUB_TO_HUB' });
+    expect(request).not.toHaveProperty('branchId');
+  });
+
   it('restores a saved company optimization across branches without rerunning the job', async () => {
     scope.branchId = undefined;
     const job = makeJob({ branchId: 'ALL' });

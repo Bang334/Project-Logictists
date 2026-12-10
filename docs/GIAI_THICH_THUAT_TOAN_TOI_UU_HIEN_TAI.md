@@ -89,7 +89,7 @@ Với các bài toán từ **`>= 50` đơn** và đủ thời gian (`>= 12s`), h
      - `_consolidate_across_routes`: chuyển các đơn từ tuyến thưa sang tuyến lân cận cùng hướng để **xóa bớt tuyến dư**.
      - `_polish_audited_response`: tái sắp xếp thứ tự dừng ngắn (`ranked_short_route_sequences`), chuyển dừng giữa các tuyến và kiểm chứng lại bằng `SpatialValidator` trên từng thành phần liên thông (nếu một nhóm tuyến sau gộp bị vướng xếp hàng 3D thì rollback đúng nhóm đó, giữ nguyên các phần thắng khác).
 
-> **Tại sao `Direct warm-start` hay đứng #1 trên các bộ 75–200 đơn?**
+> **Tại sao `Direct warm-start` hay đứng #1 trên các bộ 75–200 đơn?**  
 > Vì với hàng trăm đơn và hàng chục xe, thuật toán tham lam đơn lẻ khó tự phát hiện được bộ khung chia đều `18` xe / `2` ngày có cấu trúc cân bằng như OR-Tools Direct. Xuất phát từ khung chuẩn đó rồi tiến hành gộp chuyến + kiểm chứng 3D thường đi tới vùng cực tiểu sâu hơn hẳn xuất phát từ đầu.
 
 ---

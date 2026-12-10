@@ -353,6 +353,7 @@ model CustomerBranch {
 }
 
 model Order {
+  scheduleDemoOrder ScheduleDemoOrder?
   hubRelayLocationId String?
   hubRelayLocation Location? @relation("HubRelayOrderLocation", fields: [hubRelayLocationId], references: [id], onDelete: Restrict)
   @@index([hubRelayLocationId])
@@ -413,6 +414,15 @@ model Order {
   serviceZoneSnapshotId String?
   @@index([branchId, orderedAt])
   @@index([selectedPickupPointId, status])
+}
+
+model ScheduleDemoOrder {
+  orderId String @id
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  position Int   @unique
+  payload Json
+
+  @@map("schedule_demo_orders")
 }
 
 model OrderStop {

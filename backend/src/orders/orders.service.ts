@@ -27,7 +27,7 @@ export const DEFAULT_DISPATCH_PREVIEW_LIMIT = 2_000;
 export const MAX_DISPATCH_PREVIEW_LIMIT = 5_000;
 
 export interface AvailableDispatchOrdersResult {
-  items: ReturnType<typeof serializeOrder>[];
+  items: Array<ReturnType<typeof serializeOrder> | ReturnType<typeof serializeHubReadyOrder>>;
   totalCount: number;
   totalPackages: number;
   totalWeightKg: number;

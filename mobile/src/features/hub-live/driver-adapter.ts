@@ -1,0 +1,225 @@
+import { choices, ensure, finite, integer, list, nullable, object, text, time, tripStatuses, unique } from "./checks";
+import type { HubSession, HubTransport, Wire } from "./transport";
+
+const readTrip = (value: unknown) => {
+  const t = object(value);
+  return { id: text(t.id), tripNumber: text(t.tripNumber), status: choices(t.status, tripStatuses),
+    version: integer(t.version, 1), actualStartTime: nullable(t.actualStartTime, time), actualEndTime: nullable(t.actualEndTime, time),
+    plannedStartTime: time(t.plannedStartTime), plannedEndTime: time(t.plannedEndTime),
+    ...(t.vehicle === undefined ? {} : { vehicle: (() => {
+      const row = object(t.vehicle);
+      return { id: text(row.id), plateNumber: text(row.plateNumber), model: text(row.model) };
+    })() }) };
+};
+
+function readAssignment(value: unknown, driverId: string) {
+  const a = object(value);
+  ensure(a.role === "PRIMARY" && a.driverId === driverId, "WRONG_DRIVER_SCOPE");
+  return { id: text(a.id), driverId, status: choices(a.status, ["ASSIGNED", "ACCEPTED", "REJECTED"]),
+    version: integer(a.version, 1), offeredAt: time(a.offeredAt), respondedAt: nullable(a.respondedAt, time),
+    actualEndTime: nullable(a.actualEndTime, time), completionEventId: nullable(a.completionEventId, text),
+    startTime: a.startTime === undefined ? undefined : time(a.startTime),
+    endTime: a.endTime === undefined ? undefined : time(a.endTime),
+    rejectionReason: a.rejectionReason === undefined ? null : nullable(a.rejectionReason, text) };
+}
+
+function readExecution(value: unknown, tripId: string, assignmentId: string) {
+  const e = object(value);
+  const startedAt = time(e.startedAt), expiresAt = time(e.expiresAt);
+  ensure(e.tripId === tripId && e.assignmentId === assignmentId && Date.parse(expiresAt) > Date.parse(startedAt), "WRONG_EXECUTION_SCOPE");
+  return { id: text(e.id), tripId, assignmentId, tripVersion: integer(e.tripVersion, 1), startedAt, expiresAt };
+}
+
+export type LiveExecution = ReturnType<typeof readExecution>;
+export type LiveTarget = { stopId: string; taskId: string; packageId: string; allocationId: string };
+export type LiveVersions = { expectedTripVersion: number; expectedAssignmentVersion: number };
+
+const assignmentPath = (id: string) => "/hub/driver/assignments/" + encodeURIComponent(id);
+const executionPath = (e: LiveExecution) => assignmentPath(e.tripId) + "/executions/" + encodeURIComponent(e.id);
+
+export function driverLifecycle(state: { assignment: string; tripStatus: string; authorizedTracking: boolean;
+  warehouseAcceptancePending: boolean; finishPending: boolean; authoritativeCompletion: boolean }) {
+  if (state.authoritativeCompletion && state.tripStatus === "COMPLETED") return "COMPLETE_CONFIRMED";
+  if (state.finishPending) return "FINISH_PENDING";
+  if (state.tripStatus === "CANCELLED") return "CANCELLED";
+  if (state.assignment === "REJECTED") return "ASSIGNMENT_REJECTED";
+  if (state.assignment === "ASSIGNED") return "AWAITING_ASSIGNMENT_RESPONSE";
+  if (state.assignment !== "ACCEPTED") return "UNKNOWN";
+  if (state.warehouseAcceptancePending && state.tripStatus === "IN_PROGRESS") return "AWAITING_WAREHOUSE_ACCEPTANCE";
+  if (state.tripStatus === "IN_PROGRESS") return "IN_PROGRESS";
+  if (state.tripStatus === "DISPATCHED") return state.authorizedTracking ? "AWAITING_WAREHOUSE_DEPART" : "ACCEPTED_NOT_STARTED";
+  return "UNKNOWN";
+}
+
+export type ScopedAssignmentWire = Readonly<Wire & {
+  ownerId: string; driverId: string; tripId: string; assignmentId: string;
+  expectedAssignmentVersion: number; expectedTripVersion: number; decision: "ACCEPT" | "REJECT";
+}>;
+
+export function assignmentWire(input: Omit<ScopedAssignmentWire, keyof Wire> & { key: string; reason?: string }): ScopedAssignmentWire {
+  const { reason, key, ...scope } = input;
+  const { tripId, assignmentId, expectedAssignmentVersion, expectedTripVersion, decision } = scope;
+  return Object.freeze({ ...scope, key, method: "POST", path: "/hub/driver/assignments/" + encodeURIComponent(tripId) + "/" +
+    encodeURIComponent(assignmentId) + "/response", body: JSON.stringify({ expectedAssignmentVersion, expectedTripVersion, decision,
+      ...(reason !== undefined ? { reason } : {}) }) });
+}
+
+export function confirmAssignment(value: unknown, wire: ScopedAssignmentWire) {
+  const receipt = object(value);
+  const trip = readTrip(receipt.trip);
+  const assignment = readAssignment(receipt.assignment, wire.driverId);
+  ensure(trip.id === wire.tripId && assignment.id === wire.assignmentId &&
+    assignment.version === wire.expectedAssignmentVersion + 1 && trip.version === wire.expectedTripVersion &&
+    assignment.status === (wire.decision === "ACCEPT" ? "ACCEPTED" : "REJECTED") && assignment.respondedAt, "BAD_ASSIGNMENT_RECEIPT");
+  return { commandId: text(receipt.commandId), trip, assignment };
+}
+
+export function createDriverHubAdapter(transport: HubTransport) {
+  function requireDriver(session: HubSession) {
+    ensure(session.user.role === "DRIVER", "WRONG_DRIVER_SCOPE");
+  }
+  return {
+    async list(session: HubSession, offset = 0) {
+      requireDriver(session);
+      const dto = object(await transport.get(session, "/hub/driver/assignments?offset=" + integer(offset, 0, 100000)));
+      const driver = object(dto.driver), driverId = text(driver.id);
+      const branch = driver.homeBranch === undefined ? undefined : object(driver.homeBranch);
+      return { driver: { id: driverId, fullName: text(driver.fullName),
+        homeBranch: branch && { id: text(branch.id), code: text(branch.code), name: text(branch.name) } }, nextOffset: nullable(dto.nextOffset, integer),
+        items: unique(list(dto.items, row => {
+          const item = object(row);
+          return { trip: readTrip(item.trip), assignment: readAssignment(item.assignment, driverId) };
+        }), item => item.trip.id) };
+    },
+    async detail(session: HubSession, tripId: string, driverId: string) {
+      requireDriver(session);
+      const dto = object(await transport.get(session, "/hub/driver/assignments/" + encodeURIComponent(tripId)));
+      const trip = readTrip(dto.trip);
+      ensure(trip.id === tripId && object(dto.driver).id === driverId, "WRONG_DRIVER_SCOPE");
+      const assignment = readAssignment(dto.assignment, driverId);
+      const tracking = object(dto.tracking);
+      choices(tracking.availability, ["ACTIVE", "INACTIVE", "BLOCKED_BY_SCHEMA"]);
+      ensure(tracking.availability === "ACTIVE" ? tracking.session !== null && assignment.status === "ACCEPTED" &&
+        ["DISPATCHED", "IN_PROGRESS"].includes(trip.status) : tracking.session === null, "UNKNOWN_TRACKING_AUTHORITY");
+      const execution = nullable(tracking.session, value => readExecution(value, tripId, assignment.id));
+      return { trip, assignment,
+        stops: unique(list(dto.stops, raw => {
+          const stop = object(raw);
+          return { id: text(stop.id), sequence: integer(stop.sequence, 1), stopType: text(stop.stopType), status: text(stop.status),
+            address: stop.address === undefined ? undefined : text(stop.address),
+            latitude: stop.latitude === undefined ? undefined : finite(stop.latitude, 90),
+            longitude: stop.longitude === undefined ? undefined : finite(stop.longitude, 180),
+            arrivedAt: stop.actualArrivalTime === undefined ? null : nullable(stop.actualArrivalTime, time),
+            plannedArrivalTime: stop.plannedArrivalTime === undefined ? null : nullable(stop.plannedArrivalTime, time),
+            plannedDepartureTime: stop.plannedDepartureTime === undefined ? null : nullable(stop.plannedDepartureTime, time),
+            locationId: nullable(stop.locationId, text), departedAt: nullable(stop.actualDepartureTime, time),
+            tasks: unique(list(stop.tasks, rawTask => {
+              const t = object(rawTask);
+              return { id: text(t.id), action: choices(t.action, ["LOAD", "UNLOAD"]), plannedQuantity: integer(t.plannedQuantity),
+                actualQuantity: nullable(t.actualQuantity, integer), order: t.order === undefined ? null : nullable(t.order, raw => {
+                  const item = object(raw);
+                  return { id: text(item.id), orderNumber: text(item.orderNumber) };
+                }), package: nullable(t.package, value => {
+                  const pkg = object(value);
+                  return { id: text(pkg.id), code: text(pkg.packageCode), status: text(pkg.status),
+                    lengthMm: pkg.lengthMm === undefined ? null : nullable(pkg.lengthMm, integer),
+                    widthMm: pkg.widthMm === undefined ? null : nullable(pkg.widthMm, integer),
+                    heightMm: pkg.heightMm === undefined ? null : nullable(pkg.heightMm, integer),
+                    weightG: pkg.weightG === undefined ? null : nullable(pkg.weightG, text) };
+                }), allocation: nullable(t.allocation, value => {
+                  const a = object(value);
+                  return { id: text(a.id), packageId: nullable(a.packageId, text) };
+                }) };
+            }), t => t.id),
+            warehouseReceipts: unique(list(stop.warehouseReceipts, rawReceipt => {
+              const r = object(rawReceipt);
+              return { id: text(r.id), version: integer(r.version, 1), receivedAt: time(r.receivedAt),
+                items: list(r.items, rawItem => {
+                  const item = object(rawItem);
+                  return { packageId: text(item.packageId), result: text(item.result), condition: nullable(item.condition, text) };
+                }) };
+            }), r => r.id) };
+        }), stop => stop.id), tracking: execution, publishedPlan: null };
+    },
+    async respond(session: HubSession, wire: ScopedAssignmentWire) {
+      requireDriver(session);
+      ensure(session.user.id === wire.ownerId, "WRONG_OWNER");
+      return confirmAssignment(await transport.command(session, wire), wire);
+    },
+    async explicitStart(session: HubSession, tripId: string, assignmentId: string, expectedTripVersion: number, expectedAssignmentVersion: number, key: string) {
+      requireDriver(session);
+      const result = object(await transport.command(session, { method: "POST", path: assignmentPath(tripId) +
+        "/" + encodeURIComponent(assignmentId) + "/explicit-start", key,
+        body: JSON.stringify({ expectedTripVersion, expectedAssignmentVersion }) }));
+      text(result.commandId);
+      return readExecution(result.execution, tripId, assignmentId);
+    },
+    async renew(session: HubSession, execution: LiveExecution, key: string) {
+      requireDriver(session);
+      const next = readExecution(await transport.command(session, { method: "POST", path: executionPath(execution) + "/renew",
+        body: "{}", key }), execution.tripId, execution.assignmentId);
+      ensure(next.id === execution.id && next.startedAt === execution.startedAt && next.tripVersion === execution.tripVersion, "WRONG_EXECUTION_SCOPE");
+      return next;
+    },
+    async uploadGps(session: HubSession, execution: LiveExecution, samples: readonly { sequence: string }[], key: string, signal?: AbortSignal) {
+      requireDriver(session);
+      const result = object(await transport.command(session, { method: "POST", path: executionPath(execution) + "/gps",
+        body: JSON.stringify({ samples }), key }, signal));
+      ensure(result.executionId === execution.id, "WRONG_EXECUTION_SCOPE");
+      const ack = unique(list(result.samples, raw => {
+        const a = object(raw);
+        choices(a.outcome, ["STORED", "DUPLICATE"]);
+        return { sequence: text(a.sequence), receivedAt: time(a.receivedAt) };
+      }), a => a.sequence);
+      ensure(ack.length === samples.length && ack.every(a => samples.some(s => a.sequence === s.sequence)), "BAD_GPS_RECEIPT");
+      return ack;
+    },
+    async latestGps(session: HubSession, execution: LiveExecution) {
+      requireDriver(session);
+      const result = object(await transport.get(session, executionPath(execution) + "/gps/latest"));
+      ensure(result.executionId === execution.id, "WRONG_EXECUTION_SCOPE");
+      return nullable(result.position, raw => {
+        const position = object(raw);
+        return { latitude: finite(position.latitude, 90), longitude: finite(position.longitude, 180), measuredAt: time(position.measuredAt),
+          freshness: choices(position.freshness, ["FRESH", "STALE"]) };
+      });
+    },
+    async photo(session: HubSession, execution: LiveExecution, target: LiveTarget, claim: { sha256: string; size: number; mime: string }, body: FormData, key: string) {
+      requireDriver(session);
+      const r = object(await transport.uploadPhoto(session, executionPath(execution) + "/proofs", body, key));
+      ensure(r.executionId === execution.id && r.stopTaskId === target.taskId && r.packageId === target.packageId &&
+        r.allocationId === target.allocationId && r.sha256 === claim.sha256 && r.size === claim.size && r.mime === claim.mime, "BAD_PROOF_RECEIPT");
+      return { id: text(r.evidenceId), verifiedAt: time(r.verifiedAt), replacesId: nullable(r.replacesId, text) };
+    },
+    async proofs(session: HubSession, execution: LiveExecution) {
+      requireDriver(session);
+      return unique(list(await transport.get(session, executionPath(execution) + "/proofs"), value => {
+        const r = object(value);
+        return { id: text(r.id), taskId: text(r.stopTaskId), packageId: text(r.packageId), allocationId: text(r.allocationId),
+          verifiedAt: time(r.uploadedAt) };
+      }), row => row.taskId + "/" + row.packageId + "/" + row.allocationId);
+    },
+    async reportIncident(session: HubSession, execution: LiveExecution, target: LiveTarget,
+      body: LiveVersions & { observedAt: string; note: string; expectedIncidentVersion: number; proofId?: string }, key: string) {
+      requireDriver(session);
+      const r = object(await transport.command(session, { method: "POST", path: executionPath(execution) + "/package-incidents",
+        body: JSON.stringify({ ...target, ...body, kind: "DAMAGED" }), key }));
+      ensure(r.stopId === target.stopId && r.packageId === target.packageId && r.version === body.expectedIncidentVersion + 1, "BAD_INCIDENT_RECEIPT");
+      return { incidentId: text(r.incidentId), eventId: text(r.eventId), occurredAt: time(r.occurredAt) };
+    },
+    async finish(session: HubSession, tripId: string, version: number, key: string) {
+      requireDriver(session);
+      const r = object(await transport.command(session, { method: "POST", path: "/hub/trips/" + encodeURIComponent(tripId) + "/finish",
+        body: JSON.stringify({ version }), key }));
+      ensure(r.id === tripId && r.status === "COMPLETED" && r.version === version + 1, "BAD_FINISH_RECEIPT");
+    },
+    async incidents(session: HubSession, tripId: string) {
+      requireDriver(session);
+      return list(await transport.get(session, "/hub/driver/assignments/" + encodeURIComponent(tripId) + "/package-incidents"), raw => {
+        const i = object(raw);
+        return { id: text(i.id), stopId: text(i.stopId), packageId: text(i.packageId),
+          kind: text(i.kind), status: text(i.status), version: integer(i.version, 1), createdAt: time(i.createdAt) };
+      });
+    },
+  };
+}

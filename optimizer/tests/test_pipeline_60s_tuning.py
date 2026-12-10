@@ -10,11 +10,43 @@ from app.multi_start import (
     MultiStartFleetOptimizer,
     _run_hybrid_pool_worker,
     _run_hybrid_seed_worker,
+    _candidate_selection_key,
+    _daytime_seed_request,
     _select_worker_best_plan,
 )
+from app.search_strategies import SEARCH_STRATEGIES
 from test_benchmark_contract import comparison_request
 from test_cross_seed_partitioning import _route_for_orders, _sample_problem
 from test_multi_start import _mock_plan
+
+
+def test_mixed_fleet_keeps_a_daytime_seed_without_changing_the_full_request():
+    request = comparison_request()
+    late_end = 3 * 86400
+    day_end = 17 * 3600
+    vehicle = request.vehicles[0].model_copy(update={
+        "crew_branch_id": "mixed", "available_end_sec": late_end,
+    })
+    other_vehicle = vehicle.model_copy(update={"id": "other", "crew_branch_id": "night-only"})
+    day_driver = request.drivers[0].model_copy(update={
+        "crew_branch_id": "mixed", "available_end_sec": day_end, "allows_overnight": False,
+    })
+    night_driver = day_driver.model_copy(update={
+        "id": "night", "available_end_sec": late_end, "allows_overnight": True,
+    })
+    other_driver = night_driver.model_copy(update={"id": "other", "crew_branch_id": "night-only"})
+    request = request.model_copy(update={
+        "vehicles": [vehicle, other_vehicle], "drivers": [day_driver, night_driver, other_driver],
+    })
+
+    daytime = _daytime_seed_request(request)
+
+    assert [v.available_end_sec for v in daytime.vehicles] == [day_end, late_end]
+    assert [d.available_end_sec for d in daytime.drivers] == [day_end, day_end, late_end]
+    assert [d.allows_overnight for d in daytime.drivers] == [False, False, True]
+    assert request.vehicles[0].available_end_sec == late_end
+    assert request.drivers[1].allows_overnight
+    assert daytime.distance_matrix_meters is request.distance_matrix_meters
 
 
 def _plan_with_objective(

@@ -168,6 +168,9 @@ def test_planning_objective_counts_idle_salary_and_operational_lateness():
     assert objective.planning_span_days == 3
     assert objective.driver_active_salary_allocation_vnd == 200_000
     assert objective.driver_calendar_salary_vnd == expected_daily_salary * 3
+    request.calendar_work_minutes_by_day = {day: 540 for day in range(3)}
+    request.vehicles[-1].available_end_sec -= 2 * 3600
+    assert apply_planning_objective(request, plan).driver_calendar_salary_vnd == expected_daily_salary * 3
     assert objective.driver_idle_salary_allocation_vnd == expected_daily_salary * 3 - 200_000
     assert objective.operational_late_penalty_vnd == expected_late_penalty
     assert objective.selection_score_vnd == (

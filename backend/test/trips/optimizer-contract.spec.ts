@@ -429,6 +429,9 @@ describe('assertFleetOptimizationBatchResult', () => {
     };
 
     expect(() => assertFleetOptimizationBatchResult(batch)).not.toThrow();
+    expect(() => assertFleetOptimizationBatchResult({
+      ...batch, rank_by_objective_first: true,
+    })).not.toThrow();
   });
 
   it('prefers lower cost over fewer routes by default even on single-day ties', () => {

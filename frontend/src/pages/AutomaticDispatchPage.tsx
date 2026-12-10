@@ -1,5 +1,6 @@
 import { demoScenarios, demoCases } from '../demoScenarios';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import DriverScheduleDemoPage from './DriverScheduleDemoPage';
 import { flushSync } from 'react-dom';
 import axios from 'axios';
 import { DispatchScheduleControls } from '../components/DispatchScheduleControls';
@@ -140,6 +141,7 @@ const DIRECT_COMPARISON = 0;
 const ACTIVE_OPTIMIZATION_STATUSES = new Set(['PENDING', 'RUNNING', 'RETRYING', 'CANCEL_REQUESTED']);
 const DEMO_CUSTOM_JSON_SCOPE = 'demo:custom-json';
 const DEMO_CASE_PREFIX = 'demo:case:';
+const DATABASE_DEMO_SCOPE = 'demo:database-500';
 
 function RouteDetails({ route, render }: { route: OptimizedRouteUI; render: (route: OptimizedRouteUI) => React.ReactNode }) {
   return <>{render(route)}</>;
@@ -339,9 +341,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         setAvailableOrders(direct);
         if (direct.length !== rows.length) summary = undefined;
         setOrderCargoTotals(
-          summary
+          direct.length === rows.length && summary
             ? { weightKg: summary.totalWeightKg, volumeM3: summary.totalVolumeM3 }
-            : null,
+            : {
+                weightKg: direct.reduce((sum, order) => sum + (Number(order.totalWeightKg) || 0), 0),
+                volumeM3: direct.reduce((sum, order) => sum + (Number(order.totalVolumeM3) || 0), 0),
+              },
         );
         setCounts(previous => ({
           ...previous,
@@ -2588,7 +2593,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           return (
                             <div style={{ maxWidth: 195 }}>
                               <div style={{ fontSize: 12, fontWeight: 500, color: '#166534' }}>
-                                <EnvironmentOutlined /> {p ? readyWarehouseLabel(p) : 'Kho nguồn'}
+                                <EnvironmentOutlined /> {p && 'warehouseCode' in p ? readyWarehouseLabel(p) : 'Kho nguồn'}
                               </div>
                               <ExpandableText
                                 text={p?.address || 'Tại chi nhánh / kho'}
@@ -2609,7 +2614,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           return (
                             <div style={{ maxWidth: 210 }}>
                               <div style={{ fontSize: 12, fontWeight: 500, color: '#c2410c' }}>
-                                🏁 {d ? readyWarehouseLabel(d) : 'Kho đích'}
+                                🏁 {d && 'warehouseCode' in d ? readyWarehouseLabel(d) : 'Kho đích'}
                               </div>
                               <ExpandableText
                                 text={d?.address || 'Chưa cập nhật'}
@@ -2650,7 +2655,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                         key: 'actions',
                         width: 110,
                         align: 'center',
-                        render: (_, record) => (
+                        render: (_, record) => !('items' in record) && (
                           <Button
                             type="link"
                             size="small"
@@ -2674,7 +2679,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 </span>
               ),
               children: (
-                <Table<Vehicle>
+                <Table<Omit<Vehicle, 'updatedAt'>>
                   dataSource={previewVehicles}
                   rowKey="id"
                   pagination={false}
@@ -2785,7 +2790,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           size="small"
                           disabled={isDemoPreview || !can('vehicles.manage')} icon={<EditOutlined />}
                           onClick={() => {
-                            setSelectedVehicleForEdit(record);
+                            const vehicle = availableVehicles.find(item => item.id === record.id);
+                            if (!vehicle) return;
+                            setSelectedVehicleForEdit(vehicle);
                             setIsEditVehicleModalOpen(true);
                           }}
                         >
@@ -2805,7 +2812,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 </span>
               ),
               children: (
-                <Table<Driver>
+                <Table<Omit<Driver, 'updatedAt'>>
                   dataSource={previewDrivers}
                   rowKey="id"
                   pagination={false}
@@ -2896,7 +2903,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           size="small"
                           disabled={isDemoPreview || !can('drivers.manage')} icon={<EditOutlined />}
                           onClick={() => {
-                            setSelectedDriverForEdit(record);
+                            const driver = availableDrivers.find(item => item.id === record.id);
+                            if (!driver) return;
+                            setSelectedDriverForEdit(driver);
                             setIsEditDriverModalOpen(true);
                           }}
                         >
@@ -2955,6 +2964,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
 
   const scopeSelectOptions = useMemo(() => {
     const demoGroupOptions = [
+      { value: DATABASE_DEMO_SCOPE, label: 'Bộ demo 500 đơn từ database' },
       ...demoCases.map((c) => ({
         value: `${DEMO_CASE_PREFIX}${c.id}`,
         label: `🧪 Demo: ${c.name} (${c.orders_count} đơn · ${c.vehicles_count} xe)`,
@@ -2981,11 +2991,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     ];
   }, [branchScopeOptions]);
 
-  return (
-    <main className="dispatch-page" aria-labelledby="automatic-dispatch-title">
-      <div className="dispatch-page-header">
-        <div className="dispatch-header-filters">
-          <div>
+  const scopeSelect = (
+    <div>
             <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
               Phạm vi tối ưu
             </Text>
@@ -3002,7 +3009,25 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               onChange={changeScopeSelection}
               options={scopeSelectOptions}
             />
-          </div>
+    </div>
+  );
+
+  if (demoScope === DATABASE_DEMO_SCOPE && user) {
+    return (
+      <main className="dispatch-page" aria-label="Điều phối tự động">
+        <div className="dispatch-page-header">
+          <div className="dispatch-header-filters">{scopeSelect}</div>
+        </div>
+        <DriverScheduleDemoPage embedded source="database" userId={user.id} />
+      </main>
+    );
+  }
+
+  return (
+    <main className="dispatch-page" aria-labelledby="automatic-dispatch-title">
+      <div className="dispatch-page-header">
+        <div className="dispatch-header-filters">
+          {scopeSelect}
           {pageMode === 'BRANCH' && (
             <div>
               <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>

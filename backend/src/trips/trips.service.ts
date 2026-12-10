@@ -499,6 +499,7 @@ export class TripsService {
             where: {
               tripId,
               driverId: driver.id,
+              role: 'PRIMARY',
               status: { in: [...ACTIVE_DRIVER_ASSIGNMENT_STATUSES] },
             },
             select: { id: true },
@@ -1913,6 +1914,7 @@ export class TripsService {
             branchId: trip.managingBranchId ?? trip.vehicle.homeBranchId,
             publishedBy: user.id,
             loadPlanId: loadPlan.id,
+            routeGeometrySha256: trip.routeGeometry ? createHash("sha256").update(trip.routeGeometry).digest("hex") : null,
           },
         },
         tx,
@@ -3091,6 +3093,7 @@ export class TripsService {
           data: {
             policyVersion: effectiveSettings?.policyVersion ?? null,
             requestSnapshot: requestSnapshot as unknown as Prisma.InputJsonValue,
+            ...(!rollingDispatch ? { requestHash: createHash('sha256').update(JSON.stringify(requestSnapshot)).digest('hex') } : {}),
           },
         });
       }
@@ -5732,6 +5735,30 @@ export class TripsService {
         };
       });
     });
+  }
+
+  async requestDatabaseScheduleDemo(job?: { owner_id: string; request_id: string }) {
+    const rows = await this.prisma.scheduleDemoOrder.findMany({ orderBy: { position: 'asc' }, select: { payload: true } });
+    const orders = rows.map(row => row.payload);
+    let packageCount = 0;
+    for (const order of orders) {
+      if (!order || typeof order !== 'object' || Array.isArray(order) || !Array.isArray(order.items)) {
+        throw new ServiceUnavailableException('Bộ đơn demo trên database có dữ liệu không hợp lệ.');
+      }
+      packageCount += order.items.length;
+    }
+    if (orders.length !== 500 || packageCount !== 2542) {
+      throw new ServiceUnavailableException('Bộ demo trong database chưa đủ 500 đơn và 2.542 kiện.');
+    }
+    if (job) return this.requestDriverScheduleDemo('/jobs', { ...job, database_orders: orders });
+    const optimization = (await this.settingsService?.resolveEffectiveSettings(null))?.optimization ?? COMPANY_SETTING_DEFAULTS.optimization;
+    return {
+      dataset_name: 'Bộ 500 đơn trên Supabase',
+      order_count: orders.length,
+      package_count: packageCount,
+      search_budget_sec: deriveSearchBudgetSeconds(optimization.maxTimeSeconds),
+      max_time_sec: optimization.maxTimeSeconds,
+    };
   }
 
   async requestDriverScheduleDemo(path = '', body?: Record<string, unknown>, params?: Record<string, string>) {

@@ -392,12 +392,12 @@ export class MapboxService {
       };
     }
 
-    const maxWaypoints = this.valhalla ? 20 : 25;
-    if (coordinates.length > maxWaypoints) {
+    const routeLimit = this.valhalla ? 20 : 25;
+    if (coordinates.length > routeLimit) {
       const parts: DirectionsResult[] = [];
-      for (let start = 0; start < coordinates.length - 1; start += maxWaypoints - 1) {
+      for (let start = 0; start < coordinates.length - 1; start += routeLimit - 1) {
         if (signal?.aborted) throw createAbortError();
-        parts.push(await this.getRoute(coordinates.slice(start, start + maxWaypoints), options));
+        parts.push(await this.getRoute(coordinates.slice(start, start + routeLimit), options));
       }
       return {
         distanceKm: Math.round(parts.reduce((sum, part) => sum + part.distanceKm, 0) * 10) / 10,
@@ -708,6 +708,20 @@ export class MapboxService {
         `Mapbox Matrix không khả dụng: ${error.response?.data?.message || error.message}`,
       );
     }
+  }
+
+  async extendRoadMatrix(
+    baseCoordinates: [number, number][],
+    extraCoordinates: [number, number][],
+    base: RoadMatrixResult,
+    options?: MapboxRequestOptions,
+  ): Promise<RoadMatrixResult> {
+    if (options?.signal?.aborted) throw createAbortError();
+    if (!extraCoordinates.length) return base;
+    const coordinates = [...baseCoordinates, ...extraCoordinates];
+    if (!this.valhalla) return this.getRoadMatrix(coordinates, options);
+    this.assertCoordinates(extraCoordinates);
+    return this.valhalla.matrix(coordinates, options?.signal, base);
   }
 
   private assertCoordinates(coordinates: [number, number][]) {

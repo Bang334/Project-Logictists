@@ -178,7 +178,7 @@ const OrdersPage: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) => {
             <Form.Item name={[field.name, 'id']} hidden><Input /></Form.Item>
             <Row gutter={16}><Col xs={24} sm={16}><Form.Item name={[field.name, 'description']} label="Mô tả hàng" rules={required}><Input maxLength={500} /></Form.Item></Col><Col xs={24} sm={8}><Form.Item name={[field.name, 'packageType']} label="Kiểu đóng gói" rules={required}><Select options={['CARTON','PALLET','CRATE','BAG'].map(value => ({ value, label: value }))} /></Form.Item></Col></Row>
             <Form.Item name={[field.name, 'sku']} label="SKU (tùy chọn)"><Input /></Form.Item>
-            <PackageFields index={field.name} />
+            <PackageFields index={field.name} maxPackages={5_000} />
           </Card>)}
           <Form.ErrorList errors={errors} /><Button onClick={() => add({ description: '', packageType: 'CARTON', packages: [blankPackage()] })}>Thêm dòng hàng</Button>
         </>}</Form.List>

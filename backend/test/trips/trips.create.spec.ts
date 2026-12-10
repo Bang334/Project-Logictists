@@ -87,7 +87,7 @@ describe('TripsService.create', () => {
             id: 'driver-exp',
             fullName: 'Tài xế Sắp Hết Hạn',
             licenseClass: 'C',
-            licenseExpiry: new Date('2099-01-01T01:30:00.000Z'),
+            licenseExpiry: new Date('2098-12-31T00:00:00.000Z'),
           })
           .mockResolvedValueOnce({
             id: 'driver-b2',
@@ -98,7 +98,7 @@ describe('TripsService.create', () => {
       },
     };
     const service = new TripsService(prisma as never, {} as never, {} as never, { tripInputs: jest.fn() } as never);
-    const user = { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] };
+    const user = { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER' as const, scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] };
     const dto = {
       idempotencyKey: '0e0b449b-aaaf-41a5-aec2-ab270f247a87',
       vehicleId: 'vehicle-1',

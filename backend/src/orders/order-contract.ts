@@ -141,7 +141,7 @@ export function serializeOrder(order: OrderRecord) {
   const pickup = order.stops.find(s => s.type === StopType.PICKUP);
   const delivery = order.stops.find(s => s.type === StopType.DELIVERY);
   const { events, charges, hubCancelReason, hubCancelUnload: _unload, ...record } = order;
-  const cancellation = events[0];
+  const cancellation = Array.isArray(events) ? events[0] : undefined;
   const payload = cancellation?.payload;
   return {
     ...record,

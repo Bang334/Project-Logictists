@@ -49,14 +49,14 @@ export class StackingSettingsInputDto {
 export class OptimizationSettingsInputDto {
   @IsOptional()
   @IsInt()
-  @Min(1)
-  @Max(1000)
+  @Min(0)
+  @Max(3600)
   defaultSearchBudgetSeconds?: number;
 
   @IsOptional()
   @IsInt()
   @Min(5)
-  @Max(1000)
+  @Max(3600)
   maxTimeSeconds?: number;
 
   @IsOptional()
@@ -64,28 +64,6 @@ export class OptimizationSettingsInputDto {
   @Min(0)
   @Max(20)
   hybridSeedCount?: number;
-
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  @Max(1000)
-  earlyStopPatience?: number;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(1)
-  @Max(1_000_000_000_000)
-  unassignedOrderPenaltyVnd?: number;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Max(500)
-  maxRoutesPerDay?: number | null;
-
-  @IsOptional()
-  @IsBoolean()
-  demoAllowOverride?: boolean;
 
   @IsOptional()
   @IsInt()

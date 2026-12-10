@@ -34,6 +34,8 @@ Web có bộ lọc mã đơn, trạng thái, duyệt, kho và ngày. Danh sách 
 
 READY trả bản tóm tắt gồm ID và mã đơn, chi nhánh nguồn, kho và tọa độ điểm lấy/giao, thời gian phục vụ, khung giờ nếu có, tổng kiện, kích thước và khối lượng từng kiện. Tên khách, tên liên hệ, điện thoại, email và ghi chú chỉ dùng ở luồng đơn gốc có kiểm tra quyền. Gửi `customerId` vào READY trả 400 với mã `HUB_READY_CUSTOMER_FILTER_UNAVAILABLE`. `GET /orders/available-for-dispatch` cũng dùng bản tóm tắt này cho hàng liên kho, kể cả khi gọi thiếu `transportMode`. Màn hình điều phối thủ công, tự động và danh sách READY đọc cùng hợp đồng tóm tắt.
 
+Dùng `transportMode=HUB_TO_HUB` cùng `limit`/`offset` để phân trang danh sách liên kho. Khi truyền tham số phân trang và bỏ `transportMode`, kết quả chỉ gồm đơn B2B thường theo phạm vi chi nhánh. Cả hai trường hợp trả các header `X-Total-Count`, `X-Total-Packages`, `X-Total-Weight-Kg` và `X-Total-Volume-M3`.
+
 ## Quản lý hiệu lực tuyến
 
 - `GET /warehouses/service-routes?status=current|all|inactive|scheduled|expired&sourceLocationId=...&destinationLocationId=...`

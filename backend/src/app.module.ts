@@ -19,7 +19,9 @@ import { UsersModule } from './users/users.module';
 import { CommonModule } from './common/common.module';
 import { LocationsModule } from './locations/locations.module';
 import { SettingsModule } from './settings/settings.module';
+import { ZonesModule } from './zones/zones.module';
 import { HubModule } from './hub/hub.module';
+import { HubDriverModule } from './hub-driver/driver.module';
 
 @Module({
   imports: [
@@ -87,12 +89,14 @@ import { HubModule } from './hub/hub.module';
     UsersModule,
     BranchesModule,
     SettingsModule,
+    ZonesModule,
     VehiclesModule,
     FleetModule,
     DriversModule,
     CustomersModule,
     OrdersModule,
     HubModule,
+    HubDriverModule,
     TripsModule,
     MonitoringModule,
     DashboardModule,

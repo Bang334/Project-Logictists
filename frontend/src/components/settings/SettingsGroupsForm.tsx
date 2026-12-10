@@ -259,37 +259,12 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
         <Row gutter={[16, 16]}>
           <Col xs={24} md={8}>
             <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              Ngân sách tìm kiếm khởi đầu
-            </Text>
-            <InputNumber
-              aria-label="Ngân sách tìm kiếm mặc định"
-              min={1}
-              max={1000}
-              precision={0}
-              addonAfter="giây"
-              style={{ width: '100%' }}
-              value={displayedOptimization.defaultSearchBudgetSeconds}
-              disabled={!isOptimizationEditable}
-              onChange={(value) =>
-                onChangeDraft((prev) => ({
-                  ...prev,
-                  optimization: {
-                    ...prev.optimization,
-                    defaultSearchBudgetSeconds: value ?? 60,
-                  },
-                }))
-              }
-            />
-          </Col>
-
-          <Col xs={24} md={8}>
-            <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              Trần thời gian tìm kiếm
+              Trần thời gian tối ưu tối đa
             </Text>
             <InputNumber
               aria-label="Trần thời gian tối ưu tối đa"
               min={5}
-              max={1000}
+              max={3600}
               precision={0}
               addonAfter="giây"
               style={{ width: '100%' }}
@@ -301,11 +276,16 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
                   ...prev,
                   optimization: {
                     ...prev.optimization,
-                    maxTimeSeconds: value ?? 240,
+                    maxTimeSeconds: nextMax,
+                    defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(nextMax),
                   },
                 }));
               }}
             />
+            <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
+              Tự động phân bổ tối đa {deriveSearchBudgetSeconds(displayedOptimization.maxTimeSeconds)} giây (~63%) cho tìm kiếm ban đầu và{' '}
+              {Math.max(0, displayedOptimization.maxTimeSeconds - deriveSearchBudgetSeconds(displayedOptimization.maxTimeSeconds))} giây còn lại cho ghép chéo CP-SAT, đánh bóng 3D &amp; kiểm chứng; đợt ít đơn tự dừng nhanh hơn.
+            </Text>
           </Col>
 
           <Col xs={24} md={8}>
@@ -347,119 +327,51 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
 
           <Col xs={24} md={8}>
             <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              Số phương án không cải thiện trước khi dừng một seed
+              Thời gian chuẩn bị trước khi xuất phát
             </Text>
             <InputNumber
-              aria-label="Ngưỡng dừng sớm"
+              aria-label="Thời gian chuẩn bị trước khi xuất phát"
               min={0}
-              max={1000}
+              max={240}
               precision={0}
+              addonAfter="phút"
               style={{ width: '100%' }}
-              value={displayedOptimization.earlyStopPatience ?? 0}
-              disabled={!isOptimizationEditable}
-              onChange={(value) =>
-                onChangeDraft((prev) => ({
-                  ...prev,
-                  optimization: { ...prev.optimization, earlyStopPatience: value ?? 0 },
-                }))
-              }
-            />
-            <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-              Mỗi seed có bộ đếm riêng, chỉ tính phương án giao đủ đơn và qua kiểm tra xếp dỡ. Nhập 0 để dùng ngân sách cố định.
-            </Text>
-          </Col>
-
-          <Col xs={24} md={8}>
-            <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              Phạt đơn không thể xếp chuyến (VNĐ)
-            </Text>
-            <InputNumber
-              aria-label="Phạt đơn không thể xếp chuyến"
-              min={1}
-              max={1_000_000_000_000}
-              precision={0}
-              addonAfter="VNĐ"
-              style={{ width: '100%' }}
-              formatter={(value) => `${value}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
-              parser={(value) => Number((value || '').replace(/,/g, ''))}
-              value={displayedOptimization.unassignedOrderPenaltyVnd}
+              value={displayedOptimization.dispatchPreparationMinutes ?? 20}
               disabled={!isOptimizationEditable}
               onChange={(value) =>
                 onChangeDraft((prev) => ({
                   ...prev,
                   optimization: {
                     ...prev.optimization,
-                    unassignedOrderPenaltyVnd: value ?? 1_000_000_000,
+                    dispatchPreparationMinutes: value ?? 20,
                   },
                 }))
               }
             />
+            <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
+              Cộng thêm thời gian xe và tài xế chuẩn bị nếu chọn giờ bắt đầu sát thời điểm hiện tại.
+            </Text>
           </Col>
 
-          <Col xs={24} md={12}>
-            <Space direction="vertical" size={6} style={{ width: '100%' }}>
-              <Checkbox
-                checked={displayedOptimization.maxRoutesPerDay !== null}
-                disabled={!isOptimizationEditable}
-                onChange={(event) =>
-                  onChangeDraft((prev) => ({
-                    ...prev,
-                    optimization: {
-                      ...prev.optimization,
-                      maxRoutesPerDay: event.target.checked ? 5 : null,
-                    },
-                  }))
-                }
-              >
-                <Text strong>Giới hạn số chuyến tối đa / ngày</Text>
-              </Checkbox>
-              {displayedOptimization.maxRoutesPerDay !== null ? (
-                <InputNumber
-                  aria-label="Giới hạn số chuyến tối đa mỗi ngày"
-                  min={1}
-                  max={500}
-                  precision={0}
-                  addonAfter="chuyến / ngày"
-                  style={{ width: '100%' }}
-                  value={displayedOptimization.maxRoutesPerDay}
-                  disabled={!isOptimizationEditable}
-                  onChange={(value) =>
-                    onChangeDraft((prev) => ({
-                      ...prev,
-                      optimization: {
-                        ...prev.optimization,
-                        maxRoutesPerDay: value ?? 1,
-                      },
-                    }))
-                  }
+          <Col xs={24}>
+            <Checkbox checked={displayedOptimization.enforceWeightBalance ?? false}
+              disabled={!isOptimizationEditable} onChange={(event) => onChangeDraft(prev => ({
+                ...prev, optimization: { ...prev.optimization, enforceWeightBalance: event.target.checked },
+              }))}
+            >Chặn phương án vượt ngưỡng lệch tải</Checkbox>
+            <Space wrap style={{ marginTop: 6 }}>
+              {([
+                ['maxLateralImbalancePercent', 'Lệch ngang tối đa'],
+                ['maxLongitudinalImbalancePercent', 'Lệch dọc tối đa'],
+              ] as const).map(([field, label]) => (
+                <InputNumber key={field} aria-label={label} placeholder={label} addonAfter="%"
+                  min={0.01} max={100} precision={2} value={displayedOptimization[field] ?? null}
+                  disabled={!isOptimizationEditable || !displayedOptimization.enforceWeightBalance}
+                  onChange={(value) => onChangeDraft(prev => ({
+                    ...prev, optimization: { ...prev.optimization, [field]: value },
+                  }))}
                 />
-              ) : (
-                <Text type="secondary">Đang không giới hạn số chuyến trong ngày</Text>
-              )}
-            </Space>
-          </Col>
-
-          <Col xs={24} md={12}>
-            <Space direction="vertical" size={4} style={{ width: '100%' }}>
-              <Text strong>Cho phép thay đổi thông số khi chạy Demo</Text>
-              <Space>
-                <Switch
-                  aria-label="Cho phép ghi đè trong màn hình Demo"
-                  checked={displayedOptimization.demoAllowOverride}
-                  disabled={!isOptimizationEditable}
-                  onChange={(checked) =>
-                    onChangeDraft((prev) => ({
-                      ...prev,
-                      optimization: { ...prev.optimization, demoAllowOverride: checked },
-                    }))
-                  }
-                />
-                <Text type="secondary">
-                  {displayedOptimization.demoAllowOverride
-                    ? 'Người dùng có thể bật/tắt xếp chồng thử nghiệm trên màn hình Demo'
-                    : 'Màn hình Demo khóa theo cấu hình hệ thống'}
-                </Text>
-              </Space>
+              ))}
             </Space>
           </Col>
         </Row>

@@ -37,6 +37,7 @@ export type OptimizerWeightBalanceMetrics = {
 };
 
 export type OptimizedRouteResult = {
+  managing_branch_id?: string;
   route_id: string;
   vehicle_id: string;
   service_day_index: number;
@@ -53,11 +54,24 @@ export type OptimizedRouteResult = {
   total_duration_minutes: number;
   return_travel_time_sec?: number;
   return_waiting_time_sec?: number;
+  mandatory_rest_sec?: number;
+  total_driving_sec?: number;
+  rest_breaks?: Array<{
+    leg_after_sequence: number;
+    reason: 'CONTINUOUS_DRIVING' | 'DAILY_LIMIT';
+    start_time_sec: number;
+    end_time_sec: number;
+    duration_sec: number;
+  }>;
+  province_hops?: string[];
   depot?: {
     id: string;
     name: string;
     latitude: number;
     longitude: number;
+    province_code?: string | null;
+    province_name?: string | null;
+    warehouse_role?: string | null;
   };
   end_location?: OptimizedRouteResult['depot'] | null;
   stops: OptimizerStop[];
@@ -67,6 +81,9 @@ export type OptimizedRouteResult = {
       lift_clearance_cm: number;
       owner_mode?: 'SAME_CUSTOMER' | 'ANY_CUSTOMER';
       max_top_load_percent?: number;
+      enforce_weight_balance?: boolean;
+      max_lateral_imbalance_percent?: number | null;
+      max_longitudinal_imbalance_percent?: number | null;
     } | null;
     is_valid: boolean;
     violation_code?: string;
@@ -131,18 +148,6 @@ export type OptimizedRouteResult = {
     total_cost_vnd: number;
   };
   route_geometry?: { type: string; coordinates: number[][] };
-
-managing_branch_id?: string;
-mandatory_rest_sec?: number;
-total_driving_sec?: number;
-rest_breaks?: Array<{
-    leg_after_sequence: number;
-    reason: 'CONTINUOUS_DRIVING' | 'DAILY_LIMIT';
-    start_time_sec: number;
-    end_time_sec: number;
-    duration_sec: number;
-  }>;
-province_hops?: string[];
 };
 
 export type BenchmarkMetric = {
