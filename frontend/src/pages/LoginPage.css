@@ -176,6 +176,7 @@
 .login-quick-toggle .anticon { font-size: 11px; transition: transform 180ms ease; }
 .login-quick-toggle[aria-expanded='true'] .anticon { transform: rotate(180deg); }
 .login-quick-list:not([hidden]) { display: grid; gap: 6px; margin-top: 4px; }
+.login-quick-hint { margin: 0 0 4px; color: #53675e; font-size: 12px; line-height: 1.5; }
 .login-quick-btn {
   display: flex;
   align-items: center;
@@ -192,9 +193,13 @@
 .login-quick-btn:enabled:hover, .login-quick-btn--active { background: #eaf2df; border-color: #a1b99f; }
 .login-quick-btn:disabled { cursor: wait; }
 .login-quick-icon { display: inline-flex; color: var(--login-accent); }
+.login-quick-copy { display: grid; min-width: 0; gap: 2px; }
 .login-quick-label { font-size: 13px; font-weight: 600; }
-.login-quick-hub {
+.login-quick-scope { color: #53675e; font-size: 11px; }
+.login-quick-username {
   margin-inline-start: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font: 11px/1.4 ui-monospace, Consolas, monospace;
   color: #4f6658;
 }
