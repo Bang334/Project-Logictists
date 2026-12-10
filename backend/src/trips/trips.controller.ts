@@ -110,6 +110,20 @@ export class TripsController {
     return this.tripsService.requestDriverScheduleDemo();
   }
 
+  @Get('demo/database-schedule')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('trips.plan')
+  getDatabaseScheduleDemo() {
+    return this.tripsService.requestDatabaseScheduleDemo();
+  }
+
+  @Post('demo/database-schedule/jobs')
+  @HttpCode(202)
+  @RequirePermission('trips.plan')
+  startDatabaseScheduleDemo(@Req() req: AuthRequest, @Body() body: StartDriverScheduleDemoDto) {
+    return this.tripsService.requestDatabaseScheduleDemo({ owner_id: req.user.id, request_id: body.requestId });
+  }
+
   @Post('demo/driver-schedule/jobs')
   @HttpCode(202)
   @RequirePermission('trips.plan')

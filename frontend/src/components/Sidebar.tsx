@@ -20,6 +20,11 @@ import { useAuth } from '../context/AuthContext';
 
 const { Sider } = Layout;
 
+const optimizationItems = [
+  { key: 'dispatch-auto', icon: <ThunderboltOutlined />, label: 'Điều phối tự động' },
+  { key: 'demo-lich-tai-xe', icon: <CalendarOutlined />, label: 'Demo lịch tài xế' },
+];
+
 interface SidebarProps {
   currentTab: string;
   onSelectTab: (key: string) => void;
@@ -38,6 +43,7 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, 
       { key: 'orders', icon: <InboxOutlined />, label: 'Tra cứu đơn vận tải' },
       { key: 'trips', icon: <CarOutlined />, label: 'Giám sát chuyến' },
     ] },
+    { label: 'Tối ưu và mô phỏng', items: optimizationItems },
     { label: 'Danh mục & mạng lưới', items: [
       { key: 'branches', icon: <BankOutlined />, label: 'Quản lý chi nhánh' },
       { key: 'warehouses', icon: <DatabaseOutlined />, label: 'Kho và tuyến phục vụ' },
@@ -54,8 +60,7 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, 
       { key: 'dashboard', icon: <DashboardOutlined />, label: 'Tổng quan vận hành' },
       { key: 'hub-orders', icon: <InboxOutlined />, label: 'Yêu cầu liên kho' },
       { key: 'dispatch-manual', icon: approvalDesk ? <CheckCircleOutlined /> : <CompassOutlined />, label: approvalDesk ? 'Duyệt kế hoạch' : 'Lập kế hoạch' },
-      { key: 'dispatch-auto', icon: <ThunderboltOutlined />, label: 'Điều phối tự động' },
-      { key: 'demo-lich-tai-xe', icon: <CalendarOutlined />, label: 'Demo lịch tài xế' },
+      ...optimizationItems,
       { key: 'dispatch-publish', icon: <SendOutlined />, label: 'Phát hành chuyến' },
       { key: 'trips', icon: <CarOutlined />, label: 'Giám sát chuyến' },
       { key: 'warehouses', icon: <DatabaseOutlined />, label: warehouseOperations ? 'Kho & giao nhận kiện' : 'Tra cứu kho' },

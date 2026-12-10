@@ -377,10 +377,14 @@ export const tripsApi = {
       data: job.result,
     };
   },
-  getDriverScheduleDemo: async (signal?: AbortSignal) =>
-    parseScheduleDemoInput((await apiClient.get<unknown>('/trips/demo/driver-schedule', { signal })).data),
-  startDriverScheduleDemo: async (requestId: string) =>
-    parseScheduleDemoJob((await apiClient.post<unknown>('/trips/demo/driver-schedule/jobs', { requestId })).data),
+  getDriverScheduleDemo: async (signal?: AbortSignal, source: 'file' | 'database' = 'file') =>
+    parseScheduleDemoInput((await apiClient.get<unknown>(
+      source === 'database' ? '/trips/demo/database-schedule' : '/trips/demo/driver-schedule', { signal },
+    )).data),
+  startDriverScheduleDemo: async (requestId: string, source: 'file' | 'database' = 'file') =>
+    parseScheduleDemoJob((await apiClient.post<unknown>(
+      source === 'database' ? '/trips/demo/database-schedule/jobs' : '/trips/demo/driver-schedule/jobs', { requestId },
+    )).data),
   getDriverScheduleDemoJob: async (jobId: string, signal?: AbortSignal) =>
     parseScheduleDemoJob((await apiClient.get<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}`, { signal })).data),
   cancelDriverScheduleDemo: async (jobId: string) =>

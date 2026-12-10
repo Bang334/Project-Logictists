@@ -1,5 +1,6 @@
 import { demoScenarios, demoCases } from '../demoScenarios';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import DriverScheduleDemoPage from './DriverScheduleDemoPage';
 import { flushSync } from 'react-dom';
 import axios from 'axios';
 import { DispatchScheduleControls } from '../components/DispatchScheduleControls';
@@ -129,6 +130,7 @@ const DIRECT_COMPARISON = 0;
 const ACTIVE_OPTIMIZATION_STATUSES = new Set(['PENDING', 'RUNNING', 'RETRYING', 'CANCEL_REQUESTED']);
 const DEMO_CUSTOM_JSON_SCOPE = 'demo:custom-json';
 const DEMO_CASE_PREFIX = 'demo:case:';
+const DATABASE_DEMO_SCOPE = 'demo:database-500';
 
 function RouteDetails({ route, render }: { route: OptimizedRouteUI; render: (route: OptimizedRouteUI) => React.ReactNode }) {
   return <>{render(route)}</>;
@@ -2984,6 +2986,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
 
   const scopeSelectOptions = useMemo(() => {
     const demoGroupOptions = [
+      { value: DATABASE_DEMO_SCOPE, label: 'Bộ demo 500 đơn từ database' },
       ...demoCases.map((c) => ({
         value: `${DEMO_CASE_PREFIX}${c.id}`,
         label: `🧪 Demo: ${c.name} (${c.orders_count} đơn · ${c.vehicles_count} xe)`,
@@ -3010,11 +3013,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     ];
   }, [branchScopeOptions]);
 
-  return (
-    <main className="dispatch-page" aria-labelledby="automatic-dispatch-title">
-      <div className="dispatch-page-header">
-        <div className="dispatch-header-filters">
-          <div>
+  const scopeSelect = (
+    <div>
             <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
               Phạm vi tối ưu
             </Text>
@@ -3031,7 +3031,25 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               onChange={changeScopeSelection}
               options={scopeSelectOptions}
             />
-          </div>
+    </div>
+  );
+
+  if (demoScope === DATABASE_DEMO_SCOPE && user) {
+    return (
+      <main className="dispatch-page" aria-label="Điều phối tự động">
+        <div className="dispatch-page-header">
+          <div className="dispatch-header-filters">{scopeSelect}</div>
+        </div>
+        <DriverScheduleDemoPage embedded source="database" userId={user.id} />
+      </main>
+    );
+  }
+
+  return (
+    <main className="dispatch-page" aria-labelledby="automatic-dispatch-title">
+      <div className="dispatch-page-header">
+        <div className="dispatch-header-filters">
+          {scopeSelect}
           {pageMode === 'BRANCH' && (
             <div>
               <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
