@@ -5,6 +5,11 @@ import { OptimizationJobsService } from '../../src/trips/optimization-jobs.servi
 import { OptimizationCancelledError, OptimizationJobControlService } from '../../src/trips/optimization-job-control.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { readCandidateSnapshot } from '../../src/trips/optimization-result-store';
+import {
+  signOptimizationProposal,
+  verifyOptimizationProposalSignature,
+  type OptimizationProposal,
+} from '../../src/trips/optimization-proposal';
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const describePostgres = testDatabaseUrl ? describe : describe.skip;
@@ -143,7 +148,7 @@ describePostgres('Optimization job concurrency (PostgreSQL)', () => {
     const jobs = new OptimizationJobsService(prisma, {} as never, {} as never, {} as never, undefined, control);
     const user: Parameters<OptimizationJobsService['cancel']>[0] = {
       id: userId, username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId,
-      grants: [{ role: 'DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan'] }],
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan'] }],
     };
     let entered = () => {};
     const solverStarted = new Promise<void>(resolve => { entered = resolve; });
@@ -202,13 +207,76 @@ describePostgres('Optimization job concurrency (PostgreSQL)', () => {
     const jobs = new OptimizationJobsService(prisma, {} as never, {} as never, {} as never);
     const dispatcher: Parameters<OptimizationJobsService['get']>[0] = {
       id: userId, username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session',
-      grants: [{ role: 'DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan'] }],
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan'] }],
     };
     await expect(jobs.get(dispatcher, job.id)).resolves.toMatchObject({
       status: 'SUCCEEDED', error: null, result: candidates[0].proposal.result,
     });
     await expect(jobs.getCandidate(dispatcher, job.id, 2))
       .resolves.toMatchObject({ result: candidates[1].proposal.result });
+  }, 20_000);
+
+  it.each(['inline', 'gzip'] as const)('persists signed %s candidates without changing decimal values', async encoding => {
+    const job = await createJob(`decimal-${encoding}-${suffix}`);
+    const previous = await seedPreviousResult(job.id, 1);
+    const signingKey = randomBytes(32).toString('hex');
+    const proposal: OptimizationProposal = {
+      branchId,
+      planningEpochIso: '2026-12-12T00:00:00.000Z',
+      expiresAt: '2026-12-13T00:00:00.000Z',
+      resources: { orders: [], vehicles: [], drivers: [] },
+      result: {
+        job_id: job.id, status: 'SUCCESS', routes: [], unassigned_orders: [],
+        diagnostics: encoding === 'gzip' ? ['x'.repeat(140_000)] : [],
+        total_cost_vnd: 0, total_distance_km: 0.10000000000000002,
+        total_duration_minutes: 1.0000000000000002,
+      },
+    };
+    const candidateProposal = {
+      ...proposal,
+      result: {
+        ...proposal.result,
+        benchmarks: {
+          direct_dedicated: {
+            routes: [{ total_duration_minutes: 122.78333333333333, total_distance_km: 3.3333333333333335 }],
+          },
+        },
+      },
+    } as OptimizationProposal;
+    const signed = { proposal: candidateProposal, signature: signOptimizationProposal(candidateProposal, signingKey) };
+    const verify = (entry: typeof signed, key = signingKey) =>
+      verifyOptimizationProposalSignature(entry.proposal, entry.signature, key);
+
+    await runJob(job.id, () => ({ best: signed, candidates: [signed, signed] }));
+    const rows = await prisma.optimizationResult.findMany({ where: { optimizationJobId: job.id }, orderBy: { candidateNumber: 'asc' } });
+    const sqlRows = await prisma.$queryRaw<Array<{ snapshot: string }>>`
+      SELECT "resultSnapshot"::text AS snapshot FROM optimization_results
+      WHERE "optimizationJobId" = ${job.id} ORDER BY "candidateNumber"
+    `;
+    expect(rows).toHaveLength(2);
+    expect(rows[0].id).toBe(previous.id);
+    expect(rows[0].createdAt).toEqual(previous.createdAt);
+    expect(rows[1].id).not.toBe(previous.id);
+    expect(sqlRows).toHaveLength(2);
+    const storedJob = await prisma.optimizationJob.findUniqueOrThrow({ where: { id: job.id } });
+    expect(storedJob.status).toBe('SUCCEEDED');
+    expect(storedJob.result).toEqual(rows[0].resultSnapshot);
+    for (const [i, row] of rows.entries()) {
+      const expectedEncoding = encoding === 'gzip' ? 'gzip-base64-v1' : undefined;
+      expect(row.resultSnapshot).toHaveProperty(encoding === 'gzip' ? 'encoding' : 'proposal');
+      if (expectedEncoding) expect(row.resultSnapshot).toHaveProperty('encoding', expectedEncoding);
+      const prismaRead = await readCandidateSnapshot<typeof signed>(undefined, row.resultSnapshot);
+      const sqlRead = await readCandidateSnapshot<typeof signed>(undefined, JSON.parse(sqlRows[i].snapshot));
+      expect(prismaRead).toEqual(signed);
+      expect(sqlRead).toEqual(signed);
+      if (!prismaRead || !sqlRead) throw new Error('Missing persisted candidate');
+      expect(verify(prismaRead)).toBe(true);
+      expect(verify(sqlRead)).toBe(true);
+      expect(verify(sqlRead, 'wrong-key')).toBe(false);
+      expect(verify({ ...signed, proposal: { ...candidateProposal, result: {
+        ...candidateProposal.result, total_duration_minutes: 1,
+      } } })).toBe(false);
+    }
   }, 20_000);
 
   it('leaves existing results and the current owner intact when a worker loses the lease', async () => {
