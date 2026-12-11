@@ -1,7 +1,7 @@
 import { canOpenTab, isCompanyAdmin } from '../utils/navigationAccess';
 
-import React from 'react';
-import { Drawer, Grid, Layout, Menu } from 'antd';
+import React, { useState } from 'react';
+import { Button, Drawer, Grid, Layout, Menu, Tooltip } from 'antd';
 import {
   CalendarOutlined,
   CarOutlined,
@@ -11,6 +11,8 @@ import {
   DashboardOutlined,
   DatabaseOutlined,
   InboxOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   SendOutlined,
   SettingOutlined,
   ThunderboltOutlined,
@@ -35,6 +37,9 @@ interface SidebarProps {
 const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, onCloseMenu }) => {
   const { can, user, branchId } = useAuth();
   const screens = Grid.useBreakpoint();
+  const [collapsed, setCollapsed] = useState(false);
+  const desktopCollapsed = Boolean(screens.lg && collapsed);
+  const toggleLabel = collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên';
   const approvalDesk = can('trips.approve') && !can('trips.plan');
   const warehouseOperations = can('warehouses.receive') || can('warehouses.release');
   const groups = isCompanyAdmin(user) ? [
@@ -80,10 +85,11 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, 
 
   const menuItems = groups.flatMap(group => {
     const children = group.items.filter(item => canOpenTab(user, item.key, can, branchId))
-      .map(item => ({ ...item, icon: <span aria-hidden="true">{item.icon}</span> }));
+      .map(item => ({ ...item, title: item.label, 'aria-label': item.label,
+        icon: React.cloneElement(item.icon, { 'aria-hidden': true }) }));
     return children.length ? [{ type: 'group' as const, key: group.label, label: group.label, children }] : [];
   });
-  const menu = <Menu aria-label="Danh mục chức năng" className="tms-sidebar-menu" mode="inline"
+  const menu = <Menu id="tms-navigation" aria-label="Danh mục chức năng" className="tms-sidebar-menu" mode="inline" inlineCollapsed={desktopCollapsed}
     selectedKeys={[currentTab]} onClick={({ key }) => onSelectTab(key)} items={menuItems} />;
   if (!screens.lg) return <Drawer title="Danh mục chức năng" placement="left" width={288} open={mobileOpen}
     onClose={onCloseMenu} destroyOnHidden styles={{ body: { padding: 8 } }}>{menu}</Drawer>;
@@ -91,14 +97,20 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, 
     <Sider
       className="tms-sidebar"
       width={240}
-      style={{
-        background: '#ffffff',
-        borderRight: '1px solid #e2e8f0',
-        minHeight: 'calc(100vh - 64px)',
-      }}
+      collapsedWidth={64}
+      collapsed={collapsed}
+      trigger={null}
     >
       <div className="tms-sidebar-inner">
-        <div className="tms-sidebar-label">Danh mục chức năng</div>
+        <div className="tms-sidebar-heading">
+          {!collapsed && <span className="tms-sidebar-label">Danh mục chức năng</span>}
+          <Tooltip title={toggleLabel} placement="right">
+            <Button type="text" className="tms-sidebar-toggle" aria-label={toggleLabel}
+              aria-expanded={!collapsed} aria-controls="tms-navigation"
+              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={() => setCollapsed(value => !value)} />
+          </Tooltip>
+        </div>
         {menu}
       </div>
     </Sider>

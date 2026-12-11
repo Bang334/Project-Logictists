@@ -94,7 +94,7 @@ const MainLayout: React.FC = () => {
       <Layout>
         <Sidebar currentTab={currentTab === 'dispatch' ? 'dispatch-manual' : currentTab} onSelectTab={setCurrentTab}
           mobileOpen={mobileMenuOpen} onCloseMenu={() => setMobileMenuOpen(false)} />
-        <Content key={`${user.id}:${scopeVersion}`} style={{ minHeight: 'calc(100vh - 64px)', background: '#f8fafc' }}>
+        <Content key={`${user.id}:${scopeVersion}`} className="tms-content" style={{ background: '#f8fafc' }}>
           {error && <Alert type="warning" showIcon message={error} />}
           <Suspense fallback={<Spin />}>{renderContent()}</Suspense>
         </Content>

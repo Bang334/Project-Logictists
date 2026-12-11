@@ -1,3 +1,4 @@
+import { hubOrderModeSelect, isHubOrder } from '../orders/hub-order-mode';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PodFile, Prisma } from '@prisma/client';
 import { Principal } from '../auth/access';
@@ -56,9 +57,9 @@ export class MonitoringService {
       const total = await db.trip.count({ where });
       const trips = await db.trip.findMany({ where, select: headerSelect, orderBy: [{ plannedStartTime: 'desc' }, { id: 'desc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize });
       const ids = trips.map(t => t.id);
-      const stops = await db.tripStop.findMany({ where: { tripId: { in: ids } }, select: { tripId: true, status: true, tasks: { select: { packageId: true, order: { select: { transportMode: true } }, allocation: { select: { packageId: true } } } } } });
-      const hubIds = ids.filter(id => stops.some(s => s.tripId === id && s.tasks.some(t => t.order?.transportMode === 'HUB_TO_HUB')));
-      if (stops.some(s => hubIds.includes(s.tripId) && s.tasks.some(t => t.order?.transportMode !== 'HUB_TO_HUB'))) throw new ConflictException({ code: 'MONITORING_LINK_CONFLICT', message: 'Chuyến trộn nhiệm vụ liên kho và nhiệm vụ cũ.' });
+      const stops = await db.tripStop.findMany({ where: { tripId: { in: ids } }, select: { tripId: true, status: true, tasks: { select: { packageId: true, order: { select: hubOrderModeSelect }, allocation: { select: { packageId: true } } } } } });
+      const hubIds = ids.filter(id => stops.some(s => s.tripId === id && s.tasks.some(t => isHubOrder(t.order))));
+      if (stops.some(s => hubIds.includes(s.tripId) && s.tasks.some(t => !isHubOrder(t.order)))) throw new ConflictException({ code: 'MONITORING_LINK_CONFLICT', message: 'Chuyến trộn nhiệm vụ liên kho và nhiệm vụ cũ.' });
       const legacyIds = ids.filter(id => !hubIds.includes(id));
       const received = await hubDeliveredPackages(db, hubIds);
       // Only aggregate identifiers, never event payloads or POD bytes for the list.

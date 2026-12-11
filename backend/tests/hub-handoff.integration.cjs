@@ -141,7 +141,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         homeDepotLocationId: source.id, currentLatitude: source.latitude, currentLongitude: source.longitude, lastLocationAt: new Date(),
       } });
       const makeOrder = () => db.order.create({ data: {
-        orderNumber: randomUUID(), branchId: source.managingBranchId, customerId: f.customers[0].id, transportMode: 'HUB_TO_HUB',
+        orderNumber: randomUUID(), branchId: source.managingBranchId, customerId: f.customers[0].id,
         status: 'CONFIRMED', reviewStatus: 'APPROVED', serviceConfirmedAt: new Date(), packageDataStatus: 'COMPLETE',
         ...(mode === 'relay' ? { hubRelayLocationId: destination.id } : {}),
         stops: { create: [source, mode === 'relay' ? relayFinal : destination].map((loc, i) => ({

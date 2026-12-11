@@ -1,9 +1,10 @@
+import { hubOrderWhere } from '../orders/hub-order-mode';
 import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { hubStopTimings } from './hub-stop-timing';
 
 export async function isHubTrip(db: Prisma.TransactionClient, tripId: string) {
-  const hub = await db.stopTask.count({ where: { tripStop: { tripId }, order: { transportMode: 'HUB_TO_HUB' } } });
+  const hub = await db.stopTask.count({ where: { tripStop: { tripId }, order: hubOrderWhere } });
   if (!hub) return false;
   const all = await db.stopTask.count({ where: { tripStop: { tripId } } });
   if (all !== hub) throw new ConflictException({ code: 'MONITORING_LINK_CONFLICT', message: 'Chuyến trộn nhiệm vụ liên kho với nhiệm vụ cũ; cần đối soát.' });

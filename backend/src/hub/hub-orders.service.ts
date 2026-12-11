@@ -1,3 +1,4 @@
+import { HUB_ORDER_NUMBER_PREFIX, hubOrderWhere } from '../orders/hub-order-mode';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
@@ -23,7 +24,7 @@ export class HubOrdersService {
     private readonly orders: OrdersService, private readonly outbox: OutboxService) {}
 
   private filter(user: Principal, permission: 'orders.read' | 'orders.write'): Prisma.OrderWhereInput {
-    return { transportMode: 'HUB_TO_HUB', ...(user.role === 'CUSTOMER'
+    return { ...hubOrderWhere, ...(user.role === 'CUSTOMER'
       ? { customer: customerAccountFilter(user.id) }
       : { branchId: branchFilter(user, permission) }) };
   }
@@ -37,7 +38,7 @@ export class HubOrdersService {
   }
   async readyQueue(user: Principal, query: HubOrderQueryDto) {
     assertPermission(user, 'trips.plan', query.branchId);
-    const where: Prisma.OrderWhereInput = { AND: [newDispatchOrderWhere, { transportMode: 'HUB_TO_HUB' }, hubOrderQuery(query, 'READY')] };
+    const where: Prisma.OrderWhereInput = { AND: [newDispatchOrderWhere, hubOrderWhere, hubOrderQuery(query, 'READY')] };
     const [total, rows] = await this.prisma.$transaction([this.prisma.order.count({ where }), this.prisma.order.findMany({ where,
       select: hubReadyOrderSelect, orderBy: [{ orderedAt: 'asc' }, { id: 'asc' }], skip: (query.page - 1) * query.pageSize, take: query.pageSize })],
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
@@ -100,7 +101,7 @@ export class HubOrdersService {
       const dto = await this.canonical(tx, current, input);
       await this.servicePath(tx, dto.stops[0].locationId ?? null, dto.stops[1].locationId ?? null, input.relayLocationId, dto.branchId);
       const id = randomUUID();
-      await tx.order.create({ data: { id, orderNumber: 'HUB-' + randomUUID().toUpperCase(), transportMode: 'HUB_TO_HUB',
+      await tx.order.create({ data: { id, orderNumber: HUB_ORDER_NUMBER_PREFIX + randomUUID().toUpperCase(),
         customerId: dto.customerId, branchId: dto.branchId, hubRelayLocationId: input.relayLocationId, status: 'DRAFT', packageDataStatus: 'COMPLETE', notes: dto.notes } });
       await this.orders.writeContents(tx, id, dto, 'DRAFT', undefined, true);
       await this.orders.saveDraftProtectionFee(tx, id, dto);

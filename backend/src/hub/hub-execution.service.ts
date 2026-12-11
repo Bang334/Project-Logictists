@@ -1,3 +1,4 @@
+import { isHubOrder } from '../orders/hub-order-mode';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { Principal, assertPermission, grantAllows, isWarehouseGrant, tripFilter } from '../auth/access';
@@ -81,7 +82,7 @@ export class HubExecutionService {
       if (orderIds.length) await tx.$queryRaw(Prisma.sql`SELECT id FROM orders WHERE id IN (${Prisma.join(orderIds)}) ORDER BY id FOR UPDATE`);
       await tx.$queryRaw(Prisma.sql`SELECT id FROM packages WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`);
       const packages = await tx.package.findMany({ where: { id: { in: ids } }, include: { order: true } });
-      if (packages.length !== ids.length || packages.some(p => p.order?.transportMode !== 'HUB_TO_HUB' || p.status !== 'ALLOCATED' || p.currentLocationId !== locationId || p.currentTripId)) throw new ConflictException('Kiện thực tế không sẵn sàng ở kho này.');
+      if (packages.length !== ids.length || packages.some(p => !isHubOrder(p.order) || p.status !== 'ALLOCATED' || p.currentLocationId !== locationId || p.currentTripId)) throw new ConflictException('Kiện thực tế không sẵn sàng ở kho này.');
       assertHubPackingState(step.placements, [...cargo, ...packages], step.validationResult);
       const now = new Date();
       for (const pkg of packages) {

@@ -55,8 +55,8 @@ test('Hub Driver scope, GPS lease and completion evidence on PostgreSQL', { time
     const vehicle = await db.vehicle.create({ data: { plateNumber: 'QA-' + randomUUID(), model: 'QA',
       vehicleTypeId: f.vehicles[0].vehicleTypeId, homeBranchId: branch.id,
     } });
-    const order = await db.order.create({ data: { orderNumber: 'QA-' + randomUUID(), branchId: branch.id,
-      customerId: f.customers[0].id, transportMode: 'HUB_TO_HUB', status: 'DRAFT',
+    const order = await db.order.create({ data: { orderNumber: 'HUB-QA-' + randomUUID(), branchId: branch.id,
+      customerId: f.customers[0].id, status: 'DRAFT',
       stops: { create: [
         { ...atWarehouse, type: 'PICKUP', sequence: 1, contactName: 'QA', contactPhone: '000' },
         { locationId: f.locations[1].id, address: f.locations[1].address, latitude: f.locations[1].latitude,

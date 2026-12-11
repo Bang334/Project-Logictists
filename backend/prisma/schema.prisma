@@ -360,7 +360,6 @@ model Order {
   hubCancelReason String?
   hubCancelUnload Json?
   // Null identifies legacy orders; never infer hub endpoints from free-text addresses.
-  transportMode TransportMode?
   reviewStatus TransportReviewStatus?
   submittedAt DateTime? @db.Timestamptz(3)
   reviewedAt DateTime? @db.Timestamptz(3)
@@ -368,7 +367,6 @@ model Order {
   reviewedByUser User? @relation("TransportReviewer", fields: [reviewedByUserId], references: [id], onDelete: Restrict)
   reviewNote String?
   serviceConfirmedAt DateTime? @db.Timestamptz(3)
-  @@index([branchId, transportMode, reviewStatus])
   id            String          @id @default(uuid())
   orderNumber   String          @unique
   customerId    String
@@ -2107,10 +2105,6 @@ model TollCorridor {
   @@unique([fromProvinceCode, toProvinceCode])
   @@index([active])
   @@map("toll_corridors")
-}
-
-enum TransportMode {
-  HUB_TO_HUB
 }
 
 enum TransportReviewStatus {

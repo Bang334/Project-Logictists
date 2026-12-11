@@ -79,13 +79,13 @@ body {
 
 /* Application shell */
 .tms-app {
+  --tms-header-height: 52px;
   min-height: 100vh;
   background: var(--tms-bg);
 }
 
 .tms-content {
   min-width: 0;
-  min-height: calc(100vh - 72px);
   background:
     radial-gradient(circle at 95% 0%, rgba(15, 85, 147, 0.045), transparent 24rem),
     var(--tms-bg);
@@ -102,8 +102,12 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 72px;
-  padding: 0 24px;
+  height: auto;
+  min-height: var(--tms-header-height);
+  padding: 5px 16px;
+  gap: 4px 12px;
+  line-height: normal;
+  flex-wrap: wrap;
   background: #ffffff;
   border-bottom: 1px solid var(--tms-border);
   box-shadow: 0 2px 10px rgba(21, 55, 88, 0.07);
@@ -119,7 +123,7 @@ body {
 
 .tms-brand {
   min-width: 0;
-  gap: 12px;
+  gap: 8px;
   color: var(--tms-primary-dark);
 }
 
@@ -163,6 +167,20 @@ body {
 
 .tms-navbar-actions {
   min-width: 0;
+  max-width: 100%;
+}
+
+.tms-navbar .ant-btn, .tms-navbar .ant-select {
+  height: 32px;
+}
+
+.tms-navbar-branch.ant-select {
+  width: clamp(160px, 16vw, 224px);
+  max-width: 100%;
+}
+
+.tms-navbar .ant-tag {
+  margin-inline-end: 0;
 }
 
 .tms-branch-tag.ant-tag {
@@ -176,6 +194,18 @@ body {
 
 .tms-user-summary {
   gap: 9px;
+}
+
+.tms-user-summary .ant-tag,
+.tms-user-summary .ant-typography {
+  max-width: clamp(96px, 12vw, 180px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tms-user-summary .ant-typography {
+  font-weight: 600;
 }
 
 .tms-user-avatar.ant-avatar {
@@ -195,8 +225,6 @@ body {
 }
 
 .tms-logout-button.ant-btn {
-  min-width: 44px;
-  min-height: 44px;
   color: #34445a;
   font-weight: 600;
 }
@@ -207,7 +235,6 @@ body {
 }
 
 .tms-sidebar.ant-layout-sider {
-  min-height: calc(100vh - 64px);
   background: #ffffff !important;
   border-right: 1px solid #e2e8f0;
   box-shadow: 1px 0 8px rgba(15, 23, 42, 0.03);
@@ -216,15 +243,52 @@ body {
 
 .tms-sidebar-inner {
   position: sticky;
-  top: 64px;
+  top: var(--tms-header-height);
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 64px);
-  padding: 14px 8px 12px;
+  height: calc(100vh - var(--tms-header-height));
+  padding: 8px 8px 12px;
+}
+
+.tms-sidebar-heading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 4px 4px;
+}
+
+.tms-sidebar-toggle.ant-btn {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+
+.tms-sidebar.ant-layout-sider-collapsed .tms-sidebar-heading {
+  justify-content: center;
+}
+
+.tms-sidebar-menu.ant-menu-inline-collapsed .ant-menu-item-group-title {
+  display: none;
+}
+
+.tms-sidebar-menu.ant-menu-inline-collapsed .ant-menu-item {
+  justify-content: center;
+  padding-inline: 0 !important;
+  transform: none !important;
+}
+
+.tms-sidebar-menu.ant-menu-inline-collapsed .ant-menu-item .anticon {
+  margin-right: 0 !important;
+}
+
+.tms-sidebar-menu.ant-menu-inline-collapsed .ant-menu-item .ant-menu-item-icon + .ant-menu-title-content {
+  display: none !important;
 }
 
 .tms-sidebar-label {
-  padding: 6px 12px 8px;
+  padding-inline-start: 4px;
   color: #94a3b8;
   font-size: 11px;
   font-weight: 700;
@@ -443,18 +507,12 @@ body {
 
 @media (max-width: 767px) {
   .tms-navbar.ant-layout-header {
-    height: 64px;
-    padding: 0 12px;
+    padding-inline: 12px;
   }
 
   .tms-brand-mark {
     width: 36px;
     height: 36px;
-  }
-
-  .tms-sidebar-inner {
-    top: 64px;
-    height: calc(100vh - 64px);
   }
 
   .tms-page,

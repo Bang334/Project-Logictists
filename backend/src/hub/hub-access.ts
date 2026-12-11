@@ -1,11 +1,12 @@
+import { hubOrderWhere } from '../orders/hub-order-mode';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { grantAllows, PermissionCode, Principal } from '../auth/access';
 
 export const hubExecutionTripFilter: Prisma.TripWhereInput = {
   stops: {
-    some: { tasks: { some: { order: { transportMode: 'HUB_TO_HUB' } } } },
-    every: { tasks: { every: { order: { is: { transportMode: 'HUB_TO_HUB' } } } } },
+    some: { tasks: { some: { order: hubOrderWhere } } },
+    every: { tasks: { every: { order: { is: hubOrderWhere } } } },
   },
 };
 

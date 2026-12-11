@@ -1,3 +1,4 @@
+import { hubOrderWhere, isHubOrder, TransportMode } from './hub-order-mode';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma, StopType } from '@prisma/client';
 import { CreateOrderDto } from './dto/create-order.dto';
@@ -29,9 +30,9 @@ export const packageHistory: Prisma.PackageWhereInput = { OR: [
 export const newDispatchOrderWhere: Prisma.OrderWhereInput = {
   orderType: 'B2B_TRANSPORT', status: 'CONFIRMED', packageDataStatus: 'COMPLETE',
   OR: [
-    { transportMode: null, StopTask: { none: {} }, stops: { none: { tasks: { some: {} } } },
+    { NOT: hubOrderWhere, StopTask: { none: {} }, stops: { none: { tasks: { some: {} } } },
       items: { none: { OR: [{ allocations: { some: {} } }, { packages: { some: packageHistory } }] } } },
-    { transportMode: 'HUB_TO_HUB', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
+    { reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
       StopTask: { none: { OR: [{ cancelledAt: null }, { tripStop: { trip: { status: { not: 'CANCELLED' } } } }] } },
       stops: { none: { tasks: { some: { cancelledAt: null } } } },
       items: { none: { OR: [{ allocations: { some: { OR: [{ releasedAt: null }, { trip: { status: { not: 'CANCELLED' } } }] } } }, { packages: { some: { OR: [
@@ -103,7 +104,7 @@ export function assertPackageManifest(order: { packageDataStatus: string; items:
 /** Dispatch never repairs an incomplete/advanced manifest implicitly. */
 export function assertDispatchableOrder(order: {
   orderType?: string;
-  transportMode?: string | null; reviewStatus?: string | null; serviceConfirmedAt?: Date | null;
+  orderNumber?: string; reviewStatus?: string | null; serviceConfirmedAt?: Date | null;
   status: string; packageDataStatus: string;
   stops: Array<{ type: string; locationId?: string | null; windowBasis: string | null; windowStart: Date | null; windowEnd: Date | null; serviceDurationMinutes: number }>;
   items: Array<{ quantity: number; packages: Array<{ currentLocationId?: string | null; currentTripId?: string | null; cargoKind?: string; status: string; lengthMm: number; widthMm: number; heightMm: number; weightG: bigint }> }>;
@@ -112,7 +113,7 @@ export function assertDispatchableOrder(order: {
     throw new ConflictException({ code: 'ORDER_NOT_DISPATCHABLE', message: 'Chỉ điều phối đơn vận chuyển' });
   }
   assertPackageManifest(order);
-  if (order.transportMode === 'HUB_TO_HUB') {
+  if (isHubOrder(order)) {
     const source = order.stops.find(s => s.type === 'PICKUP')?.locationId;
     const destination = order.stops.find(s => s.type === 'DELIVERY')?.locationId;
     if (order.reviewStatus !== 'APPROVED' || !order.serviceConfirmedAt || !source || !destination || source === destination
@@ -137,6 +138,7 @@ export function assertDispatchableOrder(order: {
 
 export function serializeOrder(order: OrderRecord) {
   const complete = order.packageDataStatus === 'COMPLETE';
+  const hubOrder = isHubOrder(order);
   if (complete) assertPackageManifest(order);
   const pickup = order.stops.find(s => s.type === StopType.PICKUP);
   const delivery = order.stops.find(s => s.type === StopType.DELIVERY);
@@ -145,7 +147,8 @@ export function serializeOrder(order: OrderRecord) {
   const payload = cancellation?.payload;
   return {
     ...record,
-    ...(order.transportMode === 'HUB_TO_HUB' ? { hubCancellationPending: !!hubCancelReason } : {}),
+    transportMode: hubOrder ? TransportMode.HUB_TO_HUB : null,
+    ...(hubOrder ? { hubCancellationPending: !!hubCancelReason } : {}),
     protectionFeeVnd: Number(charges?.[0]?.amount ?? 0),
     cancellation: cancellation ? {
       occurredAt: cancellation.occurredAt,

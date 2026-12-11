@@ -19,8 +19,8 @@ test('branch overview, scoped detail and money sources over HTTP and PostgreSQL'
     third = await setup.branch.create({ data: { code: 'PERF-C-' + run, name: 'PERF Miền Trung', address: 'Test', latitude: 16, longitude: 108 } });
     const [north, south] = f.branches;
     await setup.order.createMany({ data: [
-      { orderNumber: 'RELAY-' + run, branchId: north.id, customerId: f.customers[0].id, orderType: 'B2B_TRANSPORT',
-        orderedAt: new Date(from), status: 'IN_TRANSIT', transportMode: 'HUB_TO_HUB', hubRelayLocationId: f.locations[1].id },
+      { orderNumber: 'HUB-RELAY-' + run, branchId: north.id, customerId: f.customers[0].id, orderType: 'B2B_TRANSPORT',
+        orderedAt: new Date(from), status: 'IN_TRANSIT', hubRelayLocationId: f.locations[1].id },
       { orderNumber: 'DONE-' + run, branchId: north.id, customerId: f.customers[0].id, orderType: 'B2B_TRANSPORT',
         orderedAt: during, status: 'COMPLETED' },
       { orderNumber: 'CANCELLED-' + run, branchId: south.id, customerId: f.customers[1].id, orderType: 'B2B_TRANSPORT',

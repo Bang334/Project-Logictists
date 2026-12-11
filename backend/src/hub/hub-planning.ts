@@ -1,3 +1,4 @@
+import { isHubOrder } from '../orders/hub-order-mode';
 import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { recoveryPackageReady, relayIntake, relayPackageReady, requireRelayWarehouse } from './hub-relay';
@@ -18,7 +19,7 @@ export function assertHubVehicleAtDepot(vehicle: { homeDepotLocationId: string |
 export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids: string[], status: 'READY' | 'ALLOCATED', tripId?: string,
   relayLeg?: 'INBOUND' | 'OUTBOUND', branchId?: string, partialRecovery = false) {
   const orders = await tx.order.findMany({ where: { id: { in: ids } }, include: { stops: true, packages: true } });
-  const hubs = orders.filter(o => o.transportMode === 'HUB_TO_HUB');
+  const hubs = orders.filter(isHubOrder);
   if (!hubs.length) return;
   if (hubs.length !== orders.length) throw new ConflictException('Không ghép luồng liên kho với luồng giao địa chỉ cũ.');
   const now = new Date();

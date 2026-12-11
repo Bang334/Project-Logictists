@@ -1,6 +1,7 @@
+import { TransportMode } from './hub-order-mode';
 import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res, Headers, ParseEnumPipe, ParseUUIDPipe, DefaultValuePipe, ParseIntPipe, BadRequestException } from '@nestjs/common';
 import type { Response } from 'express';
-import { OrderStatus, TransportMode } from '@prisma/client';
+import { OrderStatus } from '@prisma/client';
 import { DEFAULT_DISPATCH_PREVIEW_LIMIT, MAX_DISPATCH_PREVIEW_LIMIT, OrdersService } from './orders.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto, ConfirmOrderDto } from './dto/update-order.dto';
@@ -22,15 +23,16 @@ export class OrdersController {
     @Res({ passthrough: true }) res: Response,
     @Query('branchId') branchId?: string,
     @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode,
-    @Query('limit', new ParseIntPipe({ optional: true })) limit?: number,
-    @Query('offset', new ParseIntPipe({ optional: true })) offset?: number,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
   ) {
     if (limit === undefined && offset === undefined) {
       return this.service.getAvailableForDispatch(req.user, branchId, transportMode);
     }
-    const pageLimit = limit ?? DEFAULT_DISPATCH_PREVIEW_LIMIT;
-    const pageOffset = offset ?? 0;
-    if (pageLimit < 1 || pageLimit > MAX_DISPATCH_PREVIEW_LIMIT || pageOffset < 0) {
+    const pageLimit = limit === undefined ? DEFAULT_DISPATCH_PREVIEW_LIMIT : Number(limit);
+    const pageOffset = offset === undefined ? 0 : Number(offset);
+    if ([limit, offset].some(value => value !== undefined && !/^\d+$/.test(value)) ||
+      !Number.isSafeInteger(pageOffset) || pageLimit < 1 || pageLimit > MAX_DISPATCH_PREVIEW_LIMIT) {
       throw new BadRequestException('Tham số phân trang danh sách điều phối không hợp lệ');
     }
     const summary = await this.service.getAvailableForDispatchWithSummary(

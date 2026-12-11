@@ -1,3 +1,4 @@
+import { hubOrderWhere, isHubOrder } from '../orders/hub-order-mode';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
@@ -96,7 +97,7 @@ export class WarehousesService {
       }
       const pickup = { stops: { some: { type: 'PICKUP', locationId: old.sourceLocationId } } } satisfies Prisma.OrderWhereInput;
       const delivery = { stops: { some: { type: 'DELIVERY', locationId: old.destinationLocationId } } } satisfies Prisma.OrderWhereInput;
-      const affectedOrder: Prisma.OrderWhereInput = { transportMode: 'HUB_TO_HUB', OR: [
+      const affectedOrder: Prisma.OrderWhereInput = { AND: [hubOrderWhere], OR: [
         { hubRelayLocationId: null, AND: [pickup, delivery] },
         { hubRelayLocationId: old.destinationLocationId, ...pickup },
         { hubRelayLocationId: old.sourceLocationId, ...delivery },
@@ -121,7 +122,7 @@ export class WarehousesService {
   }
   async inbound(user: Principal, locationId: string, page: HubPageDto) {
     await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
-    const where: Prisma.OrderWhereInput = { transportMode: 'HUB_TO_HUB', status: 'CONFIRMED', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
+    const where: Prisma.OrderWhereInput = { status: 'CONFIRMED', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
       stops: { some: { type: 'PICKUP', locationId } }, packages: { some: { status: 'DRAFT', currentTripId: null, currentLocationId: null } } };
     const [total, items] = await this.prisma.$transaction([this.prisma.order.count({ where }), this.prisma.order.findMany({ where,
       orderBy: [{ orderedAt: 'asc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize,
@@ -257,7 +258,7 @@ export class WarehousesService {
       const now = new Date();
       for (const item of receipt.items) {
         const pkg = currentPackages.find(p => p.id === item.packageId);
-        if (!pkg?.order || pkg.order.transportMode !== 'HUB_TO_HUB' || pkg.order.reviewStatus !== 'APPROVED' || !pkg.order.serviceConfirmedAt) throw new ConflictException('Yêu cầu chưa đủ điều kiện tiếp nhận.');
+        if (!pkg?.order || !isHubOrder(pkg.order) || pkg.order.reviewStatus !== 'APPROVED' || !pkg.order.serviceConfirmedAt) throw new ConflictException('Yêu cầu chưa đủ điều kiện tiếp nhận.');
         if (receipt.receiptType === 'FROM_SHIPPER' && (pkg.order.status !== 'CONFIRMED' || pkg.status !== 'DRAFT' || pkg.currentTripId)) throw new ConflictException('Kiện nguồn đã được tiếp nhận hoặc đã tham gia vận chuyển.');
         if (stop && (pkg.currentTripId !== stop.tripId || !['LOADED', 'DAMAGED'].includes(pkg.status))) throw new ConflictException('Kiện không nằm trên chuyến bàn giao.');
         const input: ReceiptPackageDto = { ...item, condition: item.condition ?? undefined, measuredLengthMm: item.measuredLengthMm ?? undefined,

@@ -1,3 +1,4 @@
+import { hubOrderModeSelect, isHubOrder } from '../orders/hub-order-mode';
 import { randomUUID } from 'crypto';
 import { WebSocketGateway, WebSocketServer, SubscribeMessage, OnGatewayInit, ConnectedSocket, MessageBody } from '@nestjs/websockets';
 import { OnModuleDestroy } from '@nestjs/common';
@@ -163,8 +164,8 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
     }
   }
   async emitHubOrderUpdate(orderId: string, version: number) {
-    const order = await this.prisma.order.findUnique({ where: { id: orderId }, select: { branchId: true, customerId: true, transportMode: true, stops: { select: { locationId: true } } } });
-    if (!order || order.transportMode !== 'HUB_TO_HUB') return;
+    const order = await this.prisma.order.findUnique({ where: { id: orderId }, select: { branchId: true, customerId: true, ...hubOrderModeSelect, stops: { select: { locationId: true } } } });
+    if (!order || !isHubOrder(order)) return;
     const locations = order.stops.flatMap(s => s.locationId ? [s.locationId] : []);
     await this.emitToLocations(locations, 'hub:order-updated', { orderId, version });
     for (const client of this.server.sockets.sockets.values()) {

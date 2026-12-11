@@ -95,6 +95,8 @@ Launcher dùng `--env-file backend/.env` để Compose lấy đúng cấu hình 
 
 PostgreSQL bản chính vẫn là database trong `.env`; không tạo PostgreSQL khác để thay thế, không tự chạy migration, seed, reset hoặc dời ngày đơn. Đọc [hướng dẫn nâng cấp sau merge](MERGE_RECOVERY.md) và đối chiếu lịch sử migration trước khi nâng cấp schema. Các tài khoản `roles_test_*` thuộc database test riêng, không tự được tạo trên bản chính.
 
+Backend trên nhánh tích hợp dùng schema Supabase đã bỏ `orders.transportMode`. API vẫn nhận `transportMode=HUB_TO_HUB` để lọc và trả trường này trong chi tiết đơn. Đơn đã qua quy trình duyệt được nhận diện bằng `reviewStatus`; bản nháp liên kho do API tạo có mã `HUB-`. Supabase ghi nhận migration `20261210191500_remove_transport_mode`, hiện thiếu tệp SQL tương ứng trong Git. Cần đối chiếu lại tệp gốc trước khi dùng lịch sử migration của nhánh để dựng database mới hoặc nâng cấp database cũ.
+
 Cấu hình Docker chỉ có bốn dịch vụ chính, không còn profile test cũ. Dữ liệu test được lưu trữ riêng; xem [ghi nhận gom Docker và khôi phục](docs/DOCKER_LOCAL.md).
 
 Nếu cần phát triển bằng source ngoài Docker, vẫn có thể chạy `npm run start:dev` trong backend, `npm run dev` trong frontend và `start_optimizer.ps1` cho Python. Chỉ chạy một bản trên mỗi cổng. Hook dời ngày demo chỉ áp dụng ở lệnh source `start:dev`, không chạy qua launcher Docker mới.

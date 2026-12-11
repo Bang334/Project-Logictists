@@ -6,7 +6,7 @@ import { relayEndpoint } from '../hub/hub-relay';
 
 export const hubReadyOrderSelect = {
   id: true, orderNumber: true, branchId: true, createdAt: true,
-  status: true, packageDataStatus: true, transportMode: true, reviewStatus: true, serviceConfirmedAt: true,
+  status: true, packageDataStatus: true, reviewStatus: true, serviceConfirmedAt: true,
   hubRelayLocation: { select: { id: true, code: true, name: true, address: true, latitude: true, longitude: true } },
   stops: {
     orderBy: { sequence: 'asc' },

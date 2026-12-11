@@ -1,3 +1,4 @@
+import { hubOrderWhere, isHubOrder } from './hub-order-mode';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { OrderStatus, PackageStatus, Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
@@ -76,7 +77,7 @@ export class OrdersService {
     }
     const where: Prisma.OrderWhereInput = {
       orderType: 'B2B_TRANSPORT',
-      transportMode: null,
+      NOT: hubOrderWhere,
       status: OrderStatus.CONFIRMED,
       packageDataStatus: 'COMPLETE',
       branchId: branchFilter(user, 'orders.read', branchId),
@@ -124,7 +125,7 @@ export class OrdersService {
       : Array.isArray(orderBranch.in) && orderBranch.in.length === 1 ? orderBranch.in[0] : undefined;
     const orderBy: Prisma.OrderOrderByWithRelationInput[] = [{ createdAt: 'asc' }, { id: 'asc' }];
     const hubOrders = this.prisma.order.findMany({
-      where: { AND: [newDispatchOrderWhere, { transportMode: 'HUB_TO_HUB',
+      where: { AND: [newDispatchOrderWhere, hubOrderWhere, {
         ...(hasPermission(user, 'trips.plan', branchId) ? {} : { branchId: orderBranch }),
         OR: [{ hubRelayLocationId: null }, { hubRelayLocationId: { not: null }, branchId: orderBranch }] }] },
       select: hubReadyOrderSelect, orderBy, take: 501,
@@ -147,7 +148,7 @@ export class OrdersService {
     const [hubRows, legacyRows] = transportMode ? [await hubOrders, []] : await this.prisma.$transaction([
       hubOrders,
       this.prisma.order.findMany({
-        where: { AND: [newDispatchOrderWhere, { transportMode: null, branchId: orderBranch }] },
+        where: { AND: [newDispatchOrderWhere, { NOT: hubOrderWhere, branchId: orderBranch }] },
         include: orderInclude, orderBy, take: 501,
       }),
     ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
@@ -221,7 +222,7 @@ export class OrdersService {
   async update(id: string, dto: UpdateOrderDto, user: Principal, key?: string) {
     return this.command(user, 'ORDER_UPDATE', key, { id, ...dto }, async (tx, commandId) => {
       const old = await this.lockedOrder(tx, id, user, dto.version);
-      if (old.transportMode === 'HUB_TO_HUB') throw new ConflictException({ code: 'HUB_ORDER_ENDPOINT_REQUIRED', message: 'Sử dụng API /hub/orders để sửa yêu cầu liên kho.' });
+      if (isHubOrder(old)) throw new ConflictException({ code: 'HUB_ORDER_ENDPOINT_REQUIRED', message: 'Sử dụng API /hub/orders để sửa yêu cầu liên kho.' });
       if (dto.branchId !== old.branchId) orderFieldError('branchId', 'Không chuyển chi nhánh quản lý qua thao tác sửa đơn');
       await this.access.branch(user, 'orders.write', old.branchId, tx);
       await this.access.customer(user, dto.customerId, old.branchId, tx);
@@ -262,7 +263,7 @@ export class OrdersService {
   async confirm(id: string, dto: ConfirmOrderDto, user: Principal, key?: string) {
     return this.command(user, 'ORDER_CONFIRM', key, { id, ...dto }, async (tx, commandId) => {
       const order = await this.lockedOrder(tx, id, user, dto.version);
-      if (order.transportMode === 'HUB_TO_HUB') throw new ConflictException({ code: 'HUB_ORDER_ENDPOINT_REQUIRED', message: 'Yêu cầu liên kho cần được duyệt và xác nhận dịch vụ qua API /hub/orders.' });
+      if (isHubOrder(order)) throw new ConflictException({ code: 'HUB_ORDER_ENDPOINT_REQUIRED', message: 'Yêu cầu liên kho cần được duyệt và xác nhận dịch vụ qua API /hub/orders.' });
       if (order.status !== 'DRAFT') throw new ConflictException({ code: 'ORDER_NOT_DRAFT', message: 'Chỉ xác nhận đơn nháp' });
       assertPackageManifest(order);
       validateOrderInput({ ...order, notes: order.notes ?? undefined, stops: order.stops.map(s => ({ ...s, type: s.type === 'PICKUP' ? 'PICKUP' : 'DELIVERY', windowStart: s.windowStart?.toISOString(), windowEnd: s.windowEnd?.toISOString() })), items: order.items.map(i => ({ ...i, sku: i.sku ?? undefined, packages: i.packages.map(p => ({ ...p, weightG: p.weightG.toString(), allowedOrientations: normalizeAllowedOrientations(p.allowedOrientations) })) })) }, true);
@@ -299,7 +300,7 @@ export class OrdersService {
     });
   }
   private async cancellationBlocker(tx: Prisma.TransactionClient, order: OrderRecord): Promise<{ code: string; message: string } | null> {
-    if (order.transportMode === 'HUB_TO_HUB') return { code: 'HUB_ENDPOINT_REQUIRED', message: 'Dùng /hub/orders/:id/cancel để hủy yêu cầu liên kho.' };
+    if (isHubOrder(order)) return { code: 'HUB_ENDPOINT_REQUIRED', message: 'Dùng /hub/orders/:id/cancel để hủy yêu cầu liên kho.' };
     if (!['DRAFT', 'CONFIRMED'].includes(order.status)) return { code: 'ORDER_CANCEL_STATE', message: 'Trạng thái đơn không cho phép hủy trước phân công' };
     const id = order.id;
     const packages: Prisma.PackageWhereInput = { OR: [{ orderItem: { orderId: id } }, { orderId: id }] };
