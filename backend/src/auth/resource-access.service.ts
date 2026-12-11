@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { assertCompanyPermission, assertPermission, PermissionCode, Principal, tripFilter, planningOrderScope } from './access';
 import { customerFilter } from './customer-access';
 import { hubPlanningVehicleWhere } from '../hub/hub-planning';
+import { hubOrderModeSelect, isHubOrder } from '../orders/hub-order-mode';
 
 @Injectable()
 export class ResourceAccess {
@@ -38,11 +39,11 @@ export class ResourceAccess {
     const [vehicle, driver, orders, hubs] = await Promise.all([
       db.vehicle.findFirst({ where: { id: input.vehicleId, OR: [{ homeBranchId: branchId }, hubPlanningVehicleWhere(branchId)] } }),
       input.driverId ? db.driver.findFirst({ where: { id: input.driverId, homeBranchId: branchId } }) : Promise.resolve(true),
-      db.order.findMany({ where: { id: { in: input.orderIds }, ...(companyWide ? {} : planningOrderScope(branchId)) }, select: { id: true, transportMode: true, stops: { select: { id: true } } } }),
+      db.order.findMany({ where: { id: { in: input.orderIds }, ...(companyWide ? {} : planningOrderScope(branchId)) }, select: { id: true, ...hubOrderModeSelect, stops: { select: { id: true } } } }),
       hubIds.length ? db.location.findMany({ where: { id: { in: hubIds }, type: 'CENTRAL_WAREHOUSE', active: true, managingBranch: { active: true } }, select: { id: true } }) : Promise.resolve([]),
     ]);
     if (!vehicle || !driver || orders.length !== new Set(input.orderIds).size) throw new ForbiddenException('Xe, tài xế hoặc đơn hàng ngoài phạm vi được cấp');
-    if (vehicle.homeBranchId !== branchId && (!orders.length || orders.some(order => order.transportMode !== 'HUB_TO_HUB'))) {
+    if (vehicle.homeBranchId !== branchId && (!orders.length || !orders.every(isHubOrder))) {
       throw new ForbiddenException('Chỉ được dùng xe khác chi nhánh cho chuyến liên kho đã được duyệt quyền sử dụng.');
     }
     if (hubs.length !== hubIds.length) throw new ForbiddenException('Kho trung chuyển không hợp lệ hoặc ngừng hoạt động');

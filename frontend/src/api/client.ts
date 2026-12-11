@@ -478,8 +478,8 @@ async function getDrivingRouteThrough(waypoints: [number, number][], signal?: Ab
     const { data } = await apiClient.post<{ geometry?: { type?: string; coordinates?: unknown }; distanceKm?: number; durationMinutes?: number }>(
       '/routing/route', { coordinates: waypoints }, { timeout: 50_000, signal },
     );
-    const coordinates = data.geometry?.coordinates;
-    if (data.geometry?.type !== 'LineString' || !Array.isArray(coordinates) || coordinates.length < 2
+    const coordinates = data?.geometry?.coordinates;
+    if (data?.geometry?.type !== 'LineString' || !Array.isArray(coordinates) || coordinates.length < 2
       || !coordinates.every((position): position is [number, number] => Array.isArray(position)
         && position.length === 2 && position.every(value => typeof value === 'number' && Number.isFinite(value)))
       || typeof data.distanceKm !== 'number' || !Number.isFinite(data.distanceKm)
@@ -491,6 +491,29 @@ async function getDrivingRouteThrough(waypoints: [number, number][], signal?: Ab
 }
 
 export const mapboxApi = {
+  geocode: async (query: string, signal?: AbortSignal) => {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const { data } = await apiClient.get<Array<{ address: string; latitude: number; longitude: number }>>(
+      '/routing/geocode',
+      { params: { q: trimmed }, timeout: 10_000, ...(signal ? { signal } : {}) },
+    );
+    return Array.isArray(data) ? data.filter(result => typeof result?.address === 'string'
+      && result.address.trim() && Number.isFinite(result.latitude) && Math.abs(result.latitude) <= 90
+      && Number.isFinite(result.longitude) && Math.abs(result.longitude) <= 180) : [];
+  },
+  reverseGeocode: async (longitude: number, latitude: number) => {
+    if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) return null;
+    try {
+      const res = await apiClient.get<{ address?: string | null }>(
+        '/routing/reverse-geocode',
+        { params: { lng: longitude, lat: latitude }, timeout: 10_000 },
+      );
+      return typeof res.data?.address === 'string' && res.data.address.trim() ? res.data.address : null;
+    } catch {
+      return null;
+    }
+  },
   getDrivingRouteThrough,
   getDrivingRoute: (startLng: number, startLat: number, endLng: number, endLat: number) =>
     getDrivingRouteThrough([[startLng, startLat], [endLng, endLat]]),

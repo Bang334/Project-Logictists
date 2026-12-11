@@ -1,3 +1,4 @@
+import { TransportMode } from '../orders/hub-order-mode';
 import { AuthRequest, RequirePermission } from '../auth/access';
 import {
   Body,
@@ -17,7 +18,7 @@ import {
 } from '@nestjs/common';
 import { TripsService } from './trips.service';
 import { CreateTripDto } from './dto/create-trip.dto';
-import { Role, TripStatus, TransportMode } from '@prisma/client';
+import { Role, TripStatus } from '@prisma/client';
 import { OptimizeTripDto } from './dto/optimize-trip.dto';
 import { RunAutomaticOptimizationDto } from './dto/run-automatic-optimization.dto';
 import { RunDemoOptimizationDto } from './dto/run-demo-optimization.dto';

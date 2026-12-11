@@ -193,3 +193,45 @@ describe('tripsApi driver schedule replan', () => {
   });
 });
 
+describe('mapboxApi routing and geocoding endpoints', () => {
+  it('routes geocode, reverseGeocode, and driving directions through backend /routing/*', async () => {
+    const get = vi.spyOn(apiClient, 'get')
+      .mockResolvedValueOnce({ data: [{ address: 'Hà Nội', latitude: 21.03, longitude: 105.85 }] })
+      .mockResolvedValueOnce({ data: { address: 'KCN Tiên Sơn' } });
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({
+      data: {
+        geometry: { type: 'LineString', coordinates: [[105.8, 21.0], [105.9, 21.1]] },
+        distanceKm: 12.5,
+        durationMinutes: 20,
+      },
+    });
+    try {
+      const forward = await mapboxApi.geocode('Hà Nội');
+      expect(forward).toEqual([{ address: 'Hà Nội', latitude: 21.03, longitude: 105.85 }]);
+      expect(get).toHaveBeenNthCalledWith(1, '/routing/geocode', { params: { q: 'Hà Nội' }, timeout: 10_000 });
+
+      const reverse = await mapboxApi.reverseGeocode(106.0, 21.1);
+      expect(reverse).toBe('KCN Tiên Sơn');
+      expect(get).toHaveBeenNthCalledWith(2, '/routing/reverse-geocode', {
+        params: { lng: 106.0, lat: 21.1 },
+        timeout: 10_000,
+      });
+
+      const route = await mapboxApi.getDrivingRouteThrough([[105.8, 21.0], [105.9, 21.1]]);
+      expect(route).toEqual({
+        coordinates: [[105.8, 21.0], [105.9, 21.1]],
+        distanceMeters: 12500,
+        durationSeconds: 1200,
+      });
+      expect(post).toHaveBeenCalledWith(
+        '/routing/route',
+        { coordinates: [[105.8, 21.0], [105.9, 21.1]] },
+        { timeout: 50_000, signal: undefined },
+      );
+    } finally {
+      get.mockRestore();
+      post.mockRestore();
+    }
+  });
+});
+

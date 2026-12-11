@@ -92,6 +92,34 @@ describe('VehiclesService vehicle types', () => {
     });
   });
 
+  it('keeps eligible hub vehicles when other available vehicles lack a check-in or valid rear doors', async () => {
+    const vehicle = {
+      id: 'ready', homeBranchId: 'branch', warehousePresenceLocationId: 'depot', warehousePresentSince: new Date(),
+      currentLatitude: 11, currentLongitude: 106,
+      homeDepotLocation: { id: 'registered-depot' },
+      warehousePresenceLocation: {
+        id: 'depot', active: true, type: 'CENTRAL_WAREHOUSE', managingBranchId: 'branch',
+        managingBranch: { active: true }, latitude: 11, longitude: 106,
+      },
+      hubUseApprovals: [],
+      vehicleTypeRecord: { heightCm: 220, widthCm: 200, rearDoorHeightMm: 2100, rearDoorWidthMm: 1900 },
+    };
+    prisma.vehicle.findMany.mockResolvedValue([
+      { ...vehicle, id: 'gps-only', warehousePresenceLocationId: null, warehousePresentSince: null },
+      { ...vehicle, id: 'away', currentLatitude: 11.01 },
+      { ...vehicle, id: 'missing-door', vehicleTypeRecord: { ...vehicle.vehicleTypeRecord, rearDoorHeightMm: null } },
+      { ...vehicle, id: 'invalid-door', vehicleTypeRecord: { ...vehicle.vehicleTypeRecord, rearDoorWidthMm: 2100 } },
+      vehicle,
+    ]);
+
+    expect((await service.getAvailable(admin, 'branch', true)).map(item => item.id)).toEqual(['ready']);
+    expect(prisma.vehicle.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+      warehousePresenceLocation: expect.objectContaining({ managingBranchId: { equals: 'branch' } }),
+      trips: { none: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } },
+    }) }));
+    expect(await service.getAvailable(admin, 'branch')).toHaveLength(5);
+  });
+
   it('rejects changing a vehicle to an inactive or missing type', async () => {
     prisma.vehicle.findUnique.mockResolvedValue({
       id: 'vehicle-1',

@@ -7,6 +7,7 @@ import {
 } from '@ant-design/icons';
 import * as maplibregl from 'maplibre-gl';
 import { OPERATIONS_MAP_STYLE } from '../utils/operationsMap';
+import { mapboxApi } from '../api/client';
 
 const { Text } = Typography;
 
@@ -32,6 +33,7 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markerRef = useRef<maplibregl.Marker | null>(null);
+  const searchRequest = useRef<AbortController | null>(null);
 
   const [coords, setCoords] = useState<{ lat: number; lng: number }>({
     lat: initialLocation?.latitude ?? 21.0285,
@@ -43,6 +45,9 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
   const [mapError, setMapError] = useState('');
   const [selected, setSelected] = useState(false);
   const [mapReady, setMapReady] = useState(false);
+  const [searchResults, setSearchResults] = useState<Awaited<ReturnType<typeof mapboxApi.geocode>>>([]);
+  const [searchMessage, setSearchMessage] = useState('');
+  const [searchLoading, setSearchLoading] = useState(false);
 
   const setMarkerPosition = useCallback((lng: number, lat: number) => {
     if (!Number.isFinite(lng) || Math.abs(lng) > 180 || !Number.isFinite(lat) || Math.abs(lat) > 90) return;
@@ -63,6 +68,7 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
     const startLat = initialLatitude ?? 21.0285;
     setCoords({ lat: startLat, lng: startLng });
     setAddress(initialAddress);
+    setSearchResults([]); setSearchMessage(''); setSearchLoading(false);
 
     // Đợi Modal render DOM container xong
     const timer = setTimeout(() => {
@@ -124,6 +130,7 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
 
     return () => {
       clearTimeout(timer);
+      searchRequest.current?.abort();
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -131,6 +138,30 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
       }
     };
   }, [open, initialAddress, initialLatitude, initialLongitude, setMarkerPosition]);
+
+  const handleSearch = async (query: string) => {
+    searchRequest.current?.abort();
+    setSearchResults([]);
+    if (query.trim().length < 3) {
+      setSearchLoading(false);
+      setSearchMessage('Nhập ít nhất 3 ký tự để tìm địa chỉ.');
+      return;
+    }
+    const controller = new AbortController();
+    searchRequest.current = controller;
+    setSearchMessage('');
+    setSearchLoading(true);
+    try {
+      const results = await mapboxApi.geocode(query, controller.signal);
+      if (controller.signal.aborted) return;
+      setSearchResults(results);
+      if (!results.length) setSearchMessage('Không tìm thấy địa chỉ phù hợp.');
+    } catch {
+      if (!controller.signal.aborted) setSearchMessage('Không tìm được địa chỉ lúc này. Bạn có thể chọn vị trí trực tiếp trên bản đồ.');
+    } finally {
+      if (!controller.signal.aborted) setSearchLoading(false);
+    }
+  };
 
   const handleConfirm = () => {
     onSelectLocation({
@@ -175,13 +206,29 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
           icon={<InfoCircleOutlined />}
           message={
             <span>
-              <strong>Cách chọn:</strong> Bấm bản đồ hoặc kéo ghim đến vị trí thực tế, rồi nhập địa chỉ bên dưới.
+              <strong>Cách chọn:</strong> Tìm địa chỉ hoặc đặt ghim trên bản đồ, rồi kiểm tra tọa độ và địa chỉ trước khi xác nhận.
             </span>
           }
           style={{ marginBottom: 10 }}
         />
 
         {mapError && <Alert type="error" showIcon message={mapError} />}
+        <Input.Search key={String(open)} aria-label="Địa chỉ tìm kiếm" placeholder="Nhập địa chỉ để tìm trên bản đồ"
+          enterButton="Tìm địa chỉ" maxLength={300} loading={searchLoading} onSearch={value => void handleSearch(value)}
+          style={{ marginTop: 8 }} />
+        {searchMessage && <div role="status"><Text type="secondary">{searchMessage}</Text></div>}
+        {searchResults.map((result, index) => (
+          <div key={`${result.address}-${index}`}>
+            <Button type="link" disabled={!mapReady || !!mapError} onClick={() => {
+              mapRef.current?.flyTo({ center: [result.longitude, result.latitude], zoom: 15 });
+              setMarkerPosition(result.longitude, result.latitude);
+              setAddress(result.address);
+              setSearchResults([]);
+            }}>
+              {result.address}
+            </Button>
+          </div>
+        ))}
       </div>
 
       {/* Bản đồ chọn tọa độ */}

@@ -2,7 +2,7 @@ import { App } from 'antd';
 import { AxiosHeaders } from 'axios';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { branchesApi, settingsApi } from '../api/client';
+import { branchesApi, settingsApi, transportSettingsApi, zonesApi } from '../api/client';
 import SettingsPage from '../pages/SettingsPage';
 import { canOpenTab } from '../utils/navigationAccess';
 import type { ScopedSettingsResponse, SettingAuditLogsResponse } from '../types/settings';
@@ -36,6 +36,17 @@ vi.mock('../api/client', async (importOriginal) => {
       updateBranch: vi.fn(),
       resetBranchOverrides: vi.fn(),
       getAuditLogs: vi.fn(),
+    },
+    transportSettingsApi: {
+      ...original.transportSettingsApi,
+      list: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+    },
+    zonesApi: {
+      ...original.zonesApi,
+      list: vi.fn(),
     },
   };
 });
@@ -185,6 +196,8 @@ beforeEach(() => {
     ...axiosMeta,
     data: sampleAuditLogs,
   });
+  vi.mocked(transportSettingsApi.list).mockResolvedValue({ ...axiosMeta, data: [] });
+  vi.mocked(zonesApi.list).mockResolvedValue({ ...axiosMeta, data: [] });
 });
 
 it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty', async () => {
@@ -346,3 +359,72 @@ it('kiểm tra quyền điều hướng tab settings cho tài khoản có settin
   expect(canOpenTab(mockUser, 'settings', (p) => p === 'settings.read')).toBe(true);
   expect(canOpenTab(mockUser, 'settings', () => false)).toBe(false);
 });
+
+it('ẩn ô ngân sách khởi đầu thủ công và tự suy diễn ~63% theo trần thời gian tối đa', async () => {
+  const saved = makeCompanyResponse({
+    version: 2,
+    optimization: {
+      ...makeCompanyResponse().company.optimization,
+      defaultSearchBudgetSeconds: 113,
+      maxTimeSeconds: 180,
+    },
+  });
+  vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
+
+  render(<App><SettingsPage /></App>);
+  await waitFor(() => expect(screen.getByLabelText('Trần thời gian tối ưu tối đa')).toBeInTheDocument());
+  expect(screen.queryByLabelText('Ngân sách tìm kiếm mặc định')).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText('Trần thời gian tối ưu tối đa'), {
+    target: { value: '180' },
+  });
+  expect(screen.getByText(/Tự động phân bổ tối đa 113 giây \(~63%\)/)).toBeInTheDocument();
+
+  await waitFor(() => expect(screen.getByText('Lưu thay đổi').closest('button')).not.toBeDisabled());
+  fireEvent.click(screen.getByText('Lưu thay đổi'));
+
+  await waitFor(() =>
+    expect(settingsApi.updateCompany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedVersion: 1,
+        optimization: expect.objectContaining({
+          defaultSearchBudgetSeconds: 113,
+          maxTimeSeconds: 180,
+        }),
+      }),
+    ),
+  );
+}, 15_000);
+
+it('cho phép Admin lưu trần thời gian tối đa lên tới 3600 giây với ngân sách tìm kiếm suy diễn 2268 giây', async () => {
+  const saved = makeCompanyResponse({
+    version: 2,
+    optimization: {
+      ...makeCompanyResponse().company.optimization,
+      defaultSearchBudgetSeconds: 2268,
+      maxTimeSeconds: 3600,
+    },
+  });
+  vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
+
+  render(<App><SettingsPage /></App>);
+  await waitFor(() => expect(screen.getByLabelText('Trần thời gian tối ưu tối đa')).toBeInTheDocument());
+
+  fireEvent.change(screen.getByLabelText('Trần thời gian tối ưu tối đa'), {
+    target: { value: '3600' },
+  });
+  await waitFor(() => expect(screen.getByText('Lưu thay đổi').closest('button')).not.toBeDisabled());
+  fireEvent.click(screen.getByText('Lưu thay đổi'));
+
+  await waitFor(() =>
+    expect(settingsApi.updateCompany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedVersion: 1,
+        optimization: expect.objectContaining({
+          defaultSearchBudgetSeconds: 2268,
+          maxTimeSeconds: 3600,
+        }),
+      }),
+    ),
+  );
+}, 15_000);

@@ -1,9 +1,18 @@
+import { isHubOrder } from '../orders/hub-order-mode';
 import { ConflictException } from '@nestjs/common';
 import { HubVehicleUseApproval, Prisma } from '@prisma/client';
 import { recoveryPackageReady, relayIntake, relayPackageReady, requireRelayWarehouse } from './hub-relay';
 
-export function hubVehicleGeometry(type: { heightCm: number; widthCm: number; rearDoorHeightMm: number | null; rearDoorWidthMm: number | null }) {
-  if (!type.rearDoorHeightMm || !type.rearDoorWidthMm || type.rearDoorHeightMm > type.heightCm * 10 || type.rearDoorWidthMm > type.widthCm * 10) throw new ConflictException({ code: 'HUB_DOOR_MEASUREMENTS_REQUIRED', message: 'Cần khai báo kích thước cửa sau hợp lệ trước khi lập chuyến liên kho.' });
+type VehicleGeometry = { heightCm: number; widthCm: number; rearDoorHeightMm: number | null; rearDoorWidthMm: number | null };
+
+export function hasHubDoorMeasurements<T extends VehicleGeometry>(type: T): type is T & { rearDoorHeightMm: number; rearDoorWidthMm: number } {
+  const { rearDoorHeightMm: height, rearDoorWidthMm: width } = type;
+  return height !== null && height > 0 && height <= type.heightCm * 10 &&
+    width !== null && width > 0 && width <= type.widthCm * 10;
+}
+
+export function hubVehicleGeometry(type: VehicleGeometry) {
+  if (!hasHubDoorMeasurements(type)) throw new ConflictException({ code: 'HUB_DOOR_MEASUREMENTS_REQUIRED', message: 'Cần khai báo kích thước cửa sau hợp lệ trước khi lập chuyến liên kho.' });
   // The existing solver has one height bound. Using the doorway height is conservative:
   // it cannot approve a lifting path through a lower opening by using the full interior height.
   return { height_cm: Math.min(type.heightCm, type.rearDoorHeightMm / 10), door_width_cm: type.rearDoorWidthMm / 10 };
@@ -100,7 +109,7 @@ export function warehouseArrivalData(warehouse: WarehousePosition, observedAt: D
 export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids: string[], status: 'READY' | 'ALLOCATED', tripId?: string,
   relayLeg?: 'INBOUND' | 'OUTBOUND', branchId?: string, partialRecovery = false) {
   const orders = await tx.order.findMany({ where: { id: { in: ids } }, include: { stops: true, packages: true } });
-  const hubs = orders.filter(o => o.transportMode === 'HUB_TO_HUB');
+  const hubs = orders.filter(isHubOrder);
   if (!hubs.length) return;
   if (hubs.length !== orders.length) throw new ConflictException('Không ghép luồng liên kho với luồng giao địa chỉ cũ.');
   const now = new Date();

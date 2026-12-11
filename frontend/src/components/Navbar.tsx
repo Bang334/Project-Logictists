@@ -13,33 +13,16 @@ const Navbar: React.FC<{ onOpenMenu: () => void; onLogout: () => void }> = ({ on
   const { user, branchId, setBranchId } = useAuth();
   const grants = user?.grants.filter(grant => grant.scopeType === 'COMPANY' || !branchId || grant.branchId === branchId) ?? [];
   const warehouseOnly = grants.length > 0 && grants.every(grant => grant.scopeType === 'LOCATION');
+  const roles = [...new Set(grants.map(grant => roleLabel(grant.role)))].join(', ');
 
   return (
-    <Header
-      className="tms-navbar"
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        padding: '8px 16px',
-        height: 'auto',
-        flexWrap: 'wrap',
-        gap: 12,
-        background: '#ffffff',
-        borderBottom: '1px solid #e2e8f0',
-        boxShadow: '0 2px 8px rgba(15, 23, 42, 0.05)',
-        minHeight: 64,
-        position: 'sticky',
-        top: 0,
-        zIndex: 100,
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+    <Header className="tms-navbar">
+      <div className="tms-brand">
         {!screens.lg && <Button icon={<MenuOutlined />} onClick={onOpenMenu} aria-label="Mở danh mục chức năng" />}
         <div
           style={{
-            width: 38,
-            height: 38,
+            width: 30,
+            height: 30,
             borderRadius: 10,
             background: 'linear-gradient(135deg, #e0f2fe 0%, #bae6fd 100%)',
             display: 'flex',
@@ -48,26 +31,26 @@ const Navbar: React.FC<{ onOpenMenu: () => void; onLogout: () => void }> = ({ on
             boxShadow: '0 2px 6px rgba(2, 132, 199, 0.15)',
           }}
         >
-          <CarOutlined aria-label="TMS Logistics" style={{ color: '#0284c7', fontSize: '20px' }} />
+          <CarOutlined aria-hidden="true" style={{ color: '#0284c7', fontSize: '17px' }} />
         </div>
         <div>
-          <span style={{ color: '#0f172a', fontWeight: 800, fontSize: '18px', letterSpacing: '-0.02em' }}>
+          <span style={{ color: '#0f172a', fontWeight: 800, fontSize: '16px', letterSpacing: '-0.02em' }}>
             TMS LOGISTICS
           </span>
         </div>
       </div>
 
-      <Space size="middle" wrap style={{ maxWidth: '100%' }}>
+      <Space className="tms-navbar-actions" size={8} wrap>
         {user?.companyScope || (user?.branches.length ?? 0) > 1 ? (
-        <Select aria-label="Chi nhánh làm việc" showSearch optionFilterProp="label" style={{ width: screens.sm ? 260 : 'calc(100vw - 32px)', maxWidth: '100%' }} value={branchId || 'ALL'} onChange={value => setBranchId(value === 'ALL' ? undefined : value)} options={[{ value: 'ALL', label: user?.companyScope ? 'Toàn công ty' : 'Các chi nhánh được cấp' }, ...(user?.branches || []).map(b => ({ value: b.id, label: b.name }))]} />
+        <Select className="tms-navbar-branch" aria-label="Chi nhánh làm việc" showSearch optionFilterProp="label" value={branchId || 'ALL'} onChange={value => setBranchId(value === 'ALL' ? undefined : value)} options={[{ value: 'ALL', label: user?.companyScope ? 'Toàn công ty' : 'Các chi nhánh được cấp' }, ...(user?.branches || []).map(b => ({ value: b.id, label: b.name }))]} />
         ) : user?.branches[0] && <Tag>{user.branches[0].name}</Tag>}
         {warehouseOnly && <Tag>Khu vực làm việc: kho được cấp</Tag>}
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Tag color="geekblue" icon={<UserOutlined />}>
-            {[...new Set(grants.map(g => roleLabel(g.role)))].join(', ')}
+        <div className="tms-user-summary">
+          <Tag color="geekblue" icon={<UserOutlined />} title={roles}>
+            {roles}
           </Tag>
-          <Text style={{ color: '#1e293b', fontWeight: 600 }}>
+          <Text ellipsis={{ tooltip: true }}>
             {user?.fullName || user?.username}
           </Text>
         </div>

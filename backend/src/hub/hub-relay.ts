@@ -17,14 +17,14 @@ export const recoveryPackageReady = {
 } satisfies Prisma.PackageWhereInput;
 
 export function relayOrdersReady(branchId: string): Prisma.OrderWhereInput {
-  return { orderType: 'B2B_TRANSPORT', transportMode: 'HUB_TO_HUB', status: 'IN_TRANSIT',
+  return { orderType: 'B2B_TRANSPORT', status: 'IN_TRANSIT',
     packageDataStatus: 'COMPLETE', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null }, hubCancelReason: null,
     hubRelayLocation: { active: true, managingBranchId: branchId }, packages: { some: relayPackageReady },
   };
 }
 
 export function recoveryOrdersReady(branchId: string): Prisma.OrderWhereInput {
-  return { orderType: 'B2B_TRANSPORT', transportMode: 'HUB_TO_HUB', status: { in: ['ASSIGNED', 'IN_TRANSIT'] },
+  return { orderType: 'B2B_TRANSPORT', status: { in: ['ASSIGNED', 'IN_TRANSIT'] },
     branchId, packageDataStatus: 'COMPLETE', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
     hubRelayLocationId: null, hubCancelReason: null, packages: { some: recoveryPackageReady },
   };

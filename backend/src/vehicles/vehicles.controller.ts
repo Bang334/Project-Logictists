@@ -1,5 +1,6 @@
 ﻿import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Query, Req, ParseEnumPipe } from '@nestjs/common';
-import { TransportMode, VehicleStatus } from '@prisma/client';
+import { VehicleStatus } from '@prisma/client';
+import { TransportMode } from '../orders/hub-order-mode';
 import { Headers, Post } from '@nestjs/common';
 import { VehiclesService } from './vehicles.service';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
@@ -18,7 +19,7 @@ export class VehiclesController {
   @Get('available')
   available(@Req() req: AuthRequest, @Query('branchId') branchId?: string,
     @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode) {
-    return this.service.getAvailable(req.user, branchId, transportMode === 'HUB_TO_HUB');
+    return this.service.getAvailable(req.user, branchId, transportMode === TransportMode.HUB_TO_HUB);
   }
   @RequirePermission('vehicles.read')
   @Get('types')

@@ -10,7 +10,7 @@ jest.mock('./hub-packing', () => ({ ...jest.requireActual('./hub-packing'), hubS
 const actor: Principal = { id: 'operator', username: 'operator', fullName: 'Operator', sessionId: 's', grants: [{ role: 'WAREHOUSE_OPERATOR', scopeType: 'LOCATION', branchId: 'branch', locationId: 'warehouse', permissions: ['warehouses.receive'] }] };
 
 function setup(source: boolean, outcome: 'GOOD' | 'DAMAGED' | 'MISSING' = 'GOOD') {
-  const order = { id: 'order', branchId: 'branch', customerId: 'customer', version: 1, transportMode: 'HUB_TO_HUB', status: source ? 'CONFIRMED' : 'IN_TRANSIT', reviewStatus: 'APPROVED', serviceConfirmedAt: new Date(), stops: [] };
+  const order = { id: 'order', branchId: 'branch', customerId: 'customer', version: 1, status: source ? 'CONFIRMED' : 'IN_TRANSIT', reviewStatus: 'APPROVED', serviceConfirmedAt: new Date(), stops: [] };
   const pkg = { id: 'p', orderId: 'order', order, lengthMm: 100, widthMm: 100, heightMm: 100, weightG: 1000n,
     declaredLengthMm: 100, declaredWidthMm: 100, declaredHeightMm: 100, declaredWeightG: 1000n,
     status: source ? 'DRAFT' : 'LOADED', currentLocationId: null, currentTripId: source ? null : 'trip' };
@@ -96,7 +96,7 @@ describe('warehouse operational reads (repository mocks)', () => {
     const { tx, service } = reads();
     const result = await service.inbound(reader, 'warehouse', { page: 2, pageSize: 25 });
     expect(tx.order.findMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 25, take: 25,
-      where: expect.objectContaining({ transportMode: 'HUB_TO_HUB', status: 'CONFIRMED', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
+      where: expect.objectContaining({ status: 'CONFIRMED', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
         stops: { some: { type: 'PICKUP', locationId: 'warehouse' } }, packages: { some: { status: 'DRAFT', currentTripId: null, currentLocationId: null } } }) }));
     expect(result.items).toEqual([{ id: 'order', packages: [{ declaredWeightG: '1000' }] }]);
     expect(tx.location.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ OR: [{ id: 'warehouse', managingBranchId: 'branch' }] }) }));

@@ -63,7 +63,10 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
   try {
     if (selectedCases.some(name => name.startsWith('automatic-'))) {
       assert.equal(await setup.order.count({
-        where: { transportMode: 'HUB_TO_HUB', packages: { some: { status: 'READY', currentTripId: null } } },
+        where: {
+          OR: [{ reviewStatus: { not: null } }, { orderNumber: { startsWith: 'HUB-' } }],
+          packages: { some: { status: 'READY', currentTripId: null } },
+        },
       }), 0, 'Automatic handoff cases require a clean QA database with no ready hub orders from previous runs.');
     }
     f = await fixtures(setup, { hubGeography: true });
@@ -385,7 +388,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       }
       vehicle = await readVehicle(vehicle.id);
       const makeOrder = () => db.order.create({ data: {
-        orderNumber: randomUUID(), branchId: source.managingBranchId, customerId: f.customers[0].id, transportMode: 'HUB_TO_HUB',
+        orderNumber: randomUUID(), branchId: source.managingBranchId, customerId: f.customers[0].id,
         status: 'CONFIRMED', reviewStatus: 'APPROVED', serviceConfirmedAt: new Date(), packageDataStatus: 'COMPLETE',
         submittedAt: new Date(), reviewedAt: new Date(), reviewedByUserId: f.users.lead.id,
         ...(mode === 'relay' ? { hubRelayLocationId: destination.id } : {}),
@@ -1221,7 +1224,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       } });
       const nextOrder = async () => {
         const order = await db.order.create({ data: {
-          orderNumber: randomUUID(), branchId: destination.managingBranchId, customerId: f.customers[1].id, orderType: 'B2B_TRANSPORT', transportMode: 'HUB_TO_HUB',
+          orderNumber: 'HUB-' + randomUUID(), branchId: destination.managingBranchId, customerId: f.customers[1].id, orderType: 'B2B_TRANSPORT',
           status: 'CONFIRMED', reviewStatus: 'APPROVED', serviceConfirmedAt: new Date(), packageDataStatus: 'COMPLETE',
           submittedAt: new Date(), reviewedAt: new Date(), reviewedByUserId: relayLead.id,
           stops: { create: [destination, relayFinal].map((loc, i) => ({ ...locate(loc), type: i ? 'DELIVERY' : 'PICKUP', sequence: i + 1,

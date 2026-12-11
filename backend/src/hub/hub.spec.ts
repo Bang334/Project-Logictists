@@ -5,6 +5,7 @@ import { validate } from 'class-validator';
 import { Principal, grantAllows, planningOrderScope } from '../auth/access';
 import { AuthService } from '../auth/auth.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { isHubOrder } from '../orders/hub-order-mode';
 import { HubCommandService, hubJson, stableJson } from './hub-command.service';
 import { assertHubPackingState, hubStopPlan } from './hub-packing';
 import { warehouseFilter } from './hub-access';
@@ -24,7 +25,12 @@ describe('hub warehouse authority', () => {
     expect(() => warehouseFilter({ ...user, role: 'STAFF', locationId: 'warehouse' }, 'warehouses.read')).toThrow(ForbiddenException);
   });
   it('provides explicit network planning scope without expanding order edits', () => {
-    expect(planningOrderScope('branch')).toEqual({ OR: [{ branchId: 'branch' }, { transportMode: 'HUB_TO_HUB' }] });
+    expect(planningOrderScope('branch')).toEqual({ OR: [{ branchId: 'branch' }, { OR: [{ reviewStatus: { not: null } }, { orderNumber: { startsWith: 'HUB-' } }] }] });
+  });
+  it('recognizes unsubmitted hub drafts and reviewed imports without a transportMode column', () => {
+    expect(isHubOrder({ orderNumber: 'HUB-DRAFT', reviewStatus: null })).toBe(true);
+    expect(isHubOrder({ orderNumber: 'DEMO-001', reviewStatus: 'APPROVED' })).toBe(true);
+    expect(isHubOrder({ orderNumber: 'ORD-001', reviewStatus: null })).toBe(false);
   });
 });
 

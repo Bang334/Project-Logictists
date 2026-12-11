@@ -2675,7 +2675,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               key: 'vehicles',
               label: (
                 <span style={{ fontWeight: 600 }}>
-                  <CarOutlined /> Đội xe tải khả dụng ({previewVehicles.length})
+                  <CarOutlined /> Đội xe đủ điều kiện ({previewVehicles.length})
                 </span>
               ),
               children: (
@@ -3482,7 +3482,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
             </Card>
           </Col>
 
-          {/* Thẻ 3: Xe khả dụng */}
+          {/* Thẻ 3: Xe đủ điều kiện */}
           <Col xs={12} sm={12} lg={6}>
             <Card
               loading={loadingCounts.vehicles}
@@ -3499,7 +3499,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <div>
                   <div style={{ fontSize: 13, fontWeight: 500, color: '#64748b', marginBottom: 4 }}>
-                    Xe khả dụng
+                    Xe đủ điều kiện
                   </div>
                   <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
                     <span style={{ fontSize: 28, fontWeight: 800, color: '#15803d', lineHeight: 1 }}>
@@ -3508,8 +3508,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     <span style={{ fontSize: 12, color: '#16a34a', fontWeight: 600 }}>xe tải</span>
                   </div>
                   <div style={{ marginTop: 8 }}>
-                    <Tag color="success" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
-                      Sẵn sàng nhận lệnh
+                    <Tag color={counts.vehicles ? 'success' : 'warning'} style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
+                      {counts.vehicles ? 'Đã xác nhận tại kho, đủ số đo cửa' : 'Kiểm tra xác nhận tại kho và số đo cửa'}
                     </Tag>
                   </div>
                 </div>
@@ -3677,7 +3677,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 rowKey="candidateNumber"
                 loading={loadingCandidate}
                 pagination={false}
-                scroll={{ x: 960 }}
+                scroll={{ x: 'max-content' }}
                 dataSource={directCandidate ? [...optimization.candidates, directCandidate] : optimization.candidates}
                 rowClassName={(candidate) =>
                   candidate.candidateNumber === selectedCandidateNumber
@@ -3724,9 +3724,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     dataIndex: 'totalCostVnd',
                     render: (value: number, candidate) => (
                       <Space direction="vertical" size={0}>
-                        <Text strong>{currency.format(value)}</Text>
+                        <Text strong style={{ whiteSpace: 'nowrap' }}>{currency.format(value)}</Text>
                         {candidate.driverIdleSalaryAllocationVnd > 0 && (
-                          <Text type="secondary" style={{ fontSize: 11 }}>
+                          <Text type="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
                             +{currency.format(candidate.driverIdleSalaryAllocationVnd)} lương chờ lịch
                           </Text>
                         )}
@@ -3741,7 +3741,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                         title={`Chi phí chạy chuyến ${currency.format(candidate.totalCostVnd)} + Lương tài xế chờ lịch ${currency.format(candidate.driverIdleSalaryAllocationVnd)} (Tổng lương lịch ${candidate.planningSpanDays} ngày: ${currency.format(candidate.driverCalendarSalaryVnd)}) + Penalty trễ vận hành ${currency.format(candidate.operationalLatePenaltyVnd)}`}
                       >
                         <Space direction="vertical" size={0}>
-                          <Text strong style={{ color: '#047857' }}>{currency.format(value)}</Text>
+                          <Text strong style={{ color: '#047857', whiteSpace: 'nowrap' }}>{currency.format(value)}</Text>
                           <Text type="secondary" style={{ fontSize: 12 }}>
                             {candidate.planningSpanDays > 0
                               ? `Hoàn tất trong ${candidate.planningSpanDays} ngày · Lương lịch ${currency.format(candidate.driverCalendarSalaryVnd)}`
@@ -3758,7 +3758,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           candidate.unassignedOrderCount || candidate.deferredOrderCount) return '—';
                       const difference = candidate.totalCostVnd - directCandidate.totalCostVnd;
                       return <Tooltip title="So sánh tổng dự toán tuyến do optimizer trả về, trên cùng tập đơn giao đủ.">
-                        <span>{difference > 0 ? `+${currency.format(difference)}` : currency.format(difference)}</span>
+                        <span style={{ whiteSpace: 'nowrap' }}>{difference > 0 ? `+${currency.format(difference)}` : currency.format(difference)}</span>
                       </Tooltip>;
                     },
                   },
@@ -3772,15 +3772,15 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       }
                       const best = optimization.candidates[0]?.solverObjective ?? candidate.solverObjective;
                       const diff = candidate.solverObjective - best;
-                      return diff > 0 ? `+${currency.format(diff)}` : currency.format(diff);
+                      return <span style={{ whiteSpace: 'nowrap' }}>{diff > 0 ? `+${currency.format(diff)}` : currency.format(diff)}</span>;
                     },
                   },
                   {
                     title: 'Lộ trình',
                     render: (_, candidate) => (
                       <Space direction="vertical" size={0}>
-                        <Text>{formatDecimal(candidate.totalDistanceKm)} km</Text>
-                        <Text type="secondary">{formatDecimal(candidate.totalDurationMinutes)} phút</Text>
+                        <Text style={{ whiteSpace: 'nowrap' }}>{formatDecimal(candidate.totalDistanceKm)} km</Text>
+                        <Text type="secondary" style={{ whiteSpace: 'nowrap' }}>{formatDecimal(candidate.totalDurationMinutes)} phút</Text>
                       </Space>
                     ),
                   },

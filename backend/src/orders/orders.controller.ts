@@ -1,6 +1,7 @@
-﻿import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res, Headers, ParseEnumPipe, ParseUUIDPipe, DefaultValuePipe, ParseIntPipe, BadRequestException } from '@nestjs/common';
+import { TransportMode } from './hub-order-mode';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res, Headers, ParseEnumPipe, ParseUUIDPipe, DefaultValuePipe, ParseIntPipe, BadRequestException } from '@nestjs/common';
 import type { Response } from 'express';
-import { OrderStatus, TransportMode } from '@prisma/client';
+import { OrderStatus } from '@prisma/client';
 import { DEFAULT_DISPATCH_PREVIEW_LIMIT, MAX_DISPATCH_PREVIEW_LIMIT, OrdersService } from './orders.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto, ConfirmOrderDto } from './dto/update-order.dto';

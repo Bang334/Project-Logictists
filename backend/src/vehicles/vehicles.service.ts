@@ -10,7 +10,7 @@ import { VehicleStatus, LocationType, Prisma } from '@prisma/client';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
 import { flattenVehicleType } from './vehicle-capabilities';
 import { assertProfileVersion, assertStatusChangeAllowed, lockResourceProfile, nextProfileTimestamp } from './resource-profile';
-import { hubDepartureLocation, hubPlanningVehicleWhere, hubVehicleDeparture, hubVehiclePresenceSelect, matchingHubVehicleApproval, vehicleWithoutReleasedHubTrip } from '../hub/hub-planning';
+import { hasHubDoorMeasurements, hubDepartureLocation, hubPlanningVehicleWhere, hubVehicleDeparture, hubVehiclePresenceSelect, matchingHubVehicleApproval, vehicleWithoutReleasedHubTrip } from '../hub/hub-planning';
 import { ApproveHubVehicleUseDto } from './dto/approve-hub-vehicle-use.dto';
 import { fleetCommand } from '../fleet/fleet-command';
 
@@ -80,7 +80,8 @@ export class VehiclesService {
       if (!hubOnly) return [flattenVehicleType(profile)];
       const vehicle = { ...profile, warehousePresenceLocation };
       const departure = hubVehicleDeparture(vehicle);
-      if (!departure || (departure.branchId !== vehicle.homeBranchId && !matchingHubVehicleApproval(vehicle, hubUseApprovals))) return [];
+      if (!departure || !hasHubDoorMeasurements(vehicle.vehicleTypeRecord) ||
+        (departure.branchId !== vehicle.homeBranchId && !matchingHubVehicleApproval(vehicle, hubUseApprovals))) return [];
       const { managingBranch: _branch, ...planningDepotLocation } = departure.location;
       return [{ ...flattenVehicleType(profile), planningDepotLocation }];
     });

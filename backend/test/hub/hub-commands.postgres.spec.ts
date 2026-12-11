@@ -77,7 +77,7 @@ suite('Hub commands: PostgreSQL transactions and concurrent receipts', () => {
 
   async function fixture() {
     return db.$transaction(async tx => {
-      const order = await tx.order.create({ data: { orderNumber: 'HUB-' + randomUUID(), branchId, customerId, transportMode: 'HUB_TO_HUB', status: 'CONFIRMED', packageDataStatus: 'COMPLETE', reviewStatus: 'APPROVED', submittedAt: new Date(), reviewedAt: new Date(), reviewedByUserId: actor.id, serviceConfirmedAt: new Date(),
+      const order = await tx.order.create({ data: { orderNumber: 'HUB-' + randomUUID(), branchId, customerId, status: 'CONFIRMED', packageDataStatus: 'COMPLETE', reviewStatus: 'APPROVED', submittedAt: new Date(), reviewedAt: new Date(), reviewedByUserId: actor.id, serviceConfirmedAt: new Date(),
         notes: 'READY private fixture note',
         stops: { create: (['PICKUP', 'DELIVERY'] as const).map((type, index) => ({ type, sequence: index + 1, locationId: index ? destinationId : sourceId, address: 'Legacy private fixture address', latitude: 10 + index, longitude: 106, contactName: 'READY private fixture name', contactPhone: '0900000001', contactEmail: 'ready-fixture@example.test', serviceDurationMinutes: 1 })) } } });
       const item = await tx.orderItem.create({ data: { orderId: order.id, description: 'Fixture package', quantity: 1, weightKg: 1, volumeM3: 0.001 } });

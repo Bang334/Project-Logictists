@@ -52,8 +52,8 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     }
     const owner = await driver(), other = await driver();
     assert.deepEqual((await request('/hub/driver/assignments', 200, owner.token)).items, []);
-    const order = await db.order.create({ data: { orderNumber: 'TV3-' + randomUUID(), branchId: branch.id,
-      customerId: seed.customers[0].id, status: 'DRAFT', transportMode: 'HUB_TO_HUB',
+    const order = await db.order.create({ data: { orderNumber: 'HUB-TV3-' + randomUUID(), branchId: branch.id,
+      customerId: seed.customers[0].id, status: 'DRAFT',
       stops: { create: [origin, destination].map((location, index) => ({ ...at(location), type: index ? 'DELIVERY' : 'PICKUP',
         sequence: index + 1, contactName: 'QA', contactPhone: '000' })) },
       items: { create: { description: 'Synthetic cargo', packageType: 'CARTON', quantity: 2, weightKg: 2, volumeM3: 0.002,

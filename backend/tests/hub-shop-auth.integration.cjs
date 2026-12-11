@@ -36,8 +36,8 @@ test('Shop Auth projects current Customer bindings and Hub rechecks ownership', 
   const makeCustomer = (label, userId) => db.customer.create({ data: { code: label + '-' + suffix, name: label,
     userId, phone: '000', branches: { create: { branchId: branch.id } },
   } });
-  const makeOrder = customerId => db.order.create({ data: { orderNumber: 'QA-SHOP-' + randomUUID(),
-    customerId, branchId: branch.id, transportMode: 'HUB_TO_HUB', status: 'DRAFT',
+  const makeOrder = customerId => db.order.create({ data: { orderNumber: 'HUB-QA-SHOP-' + randomUUID(),
+    customerId, branchId: branch.id, status: 'DRAFT',
     stops: { create: [source, destination].map((warehouse, i) => ({
       locationId: warehouse.id, address: warehouse.address, latitude: warehouse.latitude, longitude: warehouse.longitude,
       type: i === 0 ? 'PICKUP' : 'DELIVERY', sequence: i + 1, contactName: 'QA', contactPhone: '000',

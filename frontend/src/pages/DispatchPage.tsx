@@ -516,7 +516,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     return map;
   }, [activeTrip, chosenOrders, editingTripId]);
 
-  // Tự động kết nối tuyến đường (Mapbox Driving Directions) ngay khi người dùng chọn đơn / đổi thứ tự điểm dừng
+  // Tự động kết nối tuyến đường qua dịch vụ routing ngay khi người dùng chọn đơn / đổi thứ tự điểm dừng
   useEffect(() => {
     setEnableSim(false);
     setPackingStep(0);

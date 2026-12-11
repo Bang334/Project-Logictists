@@ -344,13 +344,47 @@ export class MapboxService {
   }
 
   /**
-   * Geocode một địa chỉ thành tọa độ GPS (kinh độ, vĩ độ)
+   * Geocode một địa chỉ thành tọa độ GPS (kinh độ, vĩ độ) qua OpenStreetMap Nominatim
+   * (fallback Mapbox nếu có MAPBOX_ACCESS_TOKEN và Nominatim không trả kết quả).
    */
   async geocode(query: string): Promise<GeocodeResult[]> {
-    if (!query || !query.trim()) return [];
+    const trimmed = query?.trim();
+    if (!trimmed) return [];
 
     try {
-      const encodedQuery = encodeURIComponent(query.trim());
+      const response = await axios.get<Array<{ display_name?: string; lat?: string; lon?: string }>>(
+        'https://nominatim.openstreetmap.org/search',
+        {
+          params: { q: trimmed, format: 'jsonv2', countrycodes: 'vn', limit: 5 },
+          headers: { 'User-Agent': 'SmartTMS/1.0', 'Accept-Language': 'vi' },
+          timeout: 8000,
+        },
+      );
+      const nominatimResults = Array.isArray(response.data)
+        ? response.data.flatMap((item) => {
+            const latitude = Number(item.lat);
+            const longitude = Number(item.lon);
+            if (!item.display_name || !Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+              return [];
+            }
+            return [{
+              address: item.display_name,
+              latitude,
+              longitude,
+              placeName: item.display_name,
+            }];
+          })
+        : [];
+      if (nominatimResults.length > 0 || !this.accessToken) {
+        return nominatimResults;
+      }
+    } catch (error) {
+      this.logger.warn(`Nominatim geocoding error for query "${trimmed}": ${error instanceof Error ? error.message : String(error)}`);
+      if (!this.accessToken) return [];
+    }
+
+    try {
+      const encodedQuery = encodeURIComponent(trimmed);
       const url = `${this.baseUrl}/geocoding/v5/mapbox.places/${encodedQuery}.json?access_token=${this.accessToken}&country=vn&limit=5`;
       const response = await axios.get(url, { timeout: 8000 });
 
@@ -367,6 +401,44 @@ export class MapboxService {
     } catch (error) {
       this.logger.error(`Geocoding error for query "${query}":`, error.message);
       return [];
+    }
+  }
+
+  /**
+   * Reverse geocode tọa độ GPS thành địa chỉ đọc được (ưu tiên OpenStreetMap Nominatim).
+   */
+  async reverseGeocode(longitude: number, latitude: number): Promise<string | null> {
+    if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) return null;
+
+    try {
+      const response = await axios.get<{ display_name?: string }>(
+        'https://nominatim.openstreetmap.org/reverse',
+        {
+          params: { lat: latitude, lon: longitude, format: 'jsonv2' },
+          headers: { 'User-Agent': 'SmartTMS/1.0', 'Accept-Language': 'vi' },
+          timeout: 8000,
+        },
+      );
+      if (typeof response.data?.display_name === 'string' && response.data.display_name.trim()) {
+        return response.data.display_name.trim();
+      }
+      if (!this.accessToken) return null;
+    } catch (error) {
+      this.logger.warn(`Nominatim reverse-geocode error: ${error instanceof Error ? error.message : String(error)}`);
+      if (!this.accessToken) return null;
+    }
+
+    try {
+      const res = await axios.get(
+        `${this.baseUrl}/geocoding/v5/mapbox.places/${longitude},${latitude}.json?access_token=${this.accessToken}&country=vn&limit=1`,
+        { timeout: 8000 },
+      );
+      if (res.data?.features && res.data.features.length > 0) {
+        return (res.data.features[0].place_name as string) ?? null;
+      }
+      return null;
+    } catch {
+      return null;
     }
   }
 

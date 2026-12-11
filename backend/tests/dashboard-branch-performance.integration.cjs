@@ -14,7 +14,10 @@ test('branch overview, scoped detail and money sources over HTTP and PostgreSQL'
   try {
     f = await fixtures(setup, { hubGeography: true });
     await executeSql(setup, roleMigration());
-    const previousRun = await setup.order.findFirst({ where: { orderNumber: { startsWith: 'PERF-RELAY-' } },
+    const previousRun = await setup.order.findFirst({ where: { OR: [
+      { orderNumber: { startsWith: 'PERF-RELAY-' } },
+      { orderNumber: { startsWith: 'HUB-PERF-RELAY-' } },
+    ] },
       orderBy: { orderedAt: 'desc' }, select: { orderedAt: true } });
     const start = previousRun ? previousRun.orderedAt.getTime() + 2 * dayMs : Date.parse('2031-01-04T17:00:00.000Z');
     from = new Date(start).toISOString();
@@ -31,8 +34,8 @@ test('branch overview, scoped detail and money sources over HTTP and PostgreSQL'
     } });
     const [north, south] = f.branches;
     await setup.order.create({ data: {
-      orderNumber: 'PERF-RELAY-' + run, branchId: north.id, customerId: f.customers[0].id, orderType: 'B2B_TRANSPORT',
-      orderedAt: new Date(from), status: 'IN_TRANSIT', transportMode: 'HUB_TO_HUB', hubRelayLocationId: f.locations[1].id,
+      orderNumber: 'HUB-PERF-RELAY-' + run, branchId: north.id, customerId: f.customers[0].id, orderType: 'B2B_TRANSPORT',
+      orderedAt: new Date(from), status: 'IN_TRANSIT', hubRelayLocationId: f.locations[1].id,
       stops: { create: [f.locations[0], destination].map((location, index) => ({
         type: index === 0 ? 'PICKUP' : 'DELIVERY', sequence: index + 1, locationId: location.id, address: location.address,
         latitude: location.latitude, longitude: location.longitude, contactName: 'Test', contactPhone: '000',

@@ -11,7 +11,7 @@ const dispatcher: Principal = {
 function cancellationFixture() {
   const order = {
     id: 'order-1', branchId: 'branch-1', status: 'CONFIRMED', version: 1,
-    transportMode: null, packageDataStatus: 'COMPLETE', stops: [], events: [], charges: [],
+    packageDataStatus: 'COMPLETE', stops: [], events: [], charges: [],
     items: [{ quantity: 1, packages: [{ status: 'READY', lengthMm: 100, widthMm: 100, heightMm: 100, weightG: 500n }] }],
   };
   const cancelled = {

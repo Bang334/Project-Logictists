@@ -9,7 +9,7 @@ import { HubOrdersService } from './hub-orders.service';
 
 const user: Principal = { id: 'u', username: 'u', fullName: 'U', sessionId: 's', role: 'DISPATCHER', grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch', permissions: ['orders.read', 'orders.write'] }] };
 function setup() {
-  const order = { id: 'o', branchId: 'branch', customerId: 'customer', status: 'DRAFT', version: 1, transportMode: 'HUB_TO_HUB', reviewStatus: 'APPROVED', packageDataStatus: 'COMPLETE', charges: [], events: [],
+  const order = { id: 'o', branchId: 'branch', customerId: 'customer', status: 'DRAFT', version: 1, reviewStatus: 'APPROVED', packageDataStatus: 'COMPLETE', charges: [], events: [],
     stops: [{ id: 'pickup', type: 'PICKUP', locationId: 'source' }, { id: 'delivery', type: 'DELIVERY', locationId: 'dest' }],
     items: [{ quantity: 1, packages: [{ id: 'p', status: 'DRAFT', currentLocationId: null, currentTripId: null, lengthMm: 100, widthMm: 100, heightMm: 100, weightG: 1000n }] }] };
   const tx = { $queryRaw: jest.fn(), order: { findFirst: jest.fn().mockImplementation(async () => order), update: jest.fn().mockImplementation(async ({ data }) => { Object.assign(order, data, { version: order.version + 1 }); return order; }) },

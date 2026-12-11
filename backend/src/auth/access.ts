@@ -1,3 +1,4 @@
+import { hubOrderWhere } from '../orders/hub-order-mode';
 import { BadRequestException, ForbiddenException, SetMetadata } from '@nestjs/common';
 import { Prisma, Role } from '@prisma/client';
 
@@ -127,8 +128,8 @@ export function tripFilter(user: Principal, permission: PermissionCode = 'trips.
     managingBranchId: scope,
     OR: [{ vehicle: { homeBranchId: resources } }, { hubVehicleUseApproval: { recipientBranchId: scope } }],
     assignments: { every: { driver: { homeBranchId: resources } } },
-    allocations: { every: { orderItem: { order: { OR: [{ branchId: resources }, { transportMode: 'HUB_TO_HUB' }] } } } },
-    stops: { every: { tasks: { every: { OR: [{ allocation: { orderItem: { order: { OR: [{ branchId: resources }, { transportMode: 'HUB_TO_HUB' }] } } } }, { allocationId: null, order: { OR: [{ branchId: resources }, { transportMode: 'HUB_TO_HUB' }] } }] } } } },
+    allocations: { every: { orderItem: { order: { OR: [{ branchId: resources }, hubOrderWhere] } } } },
+    stops: { every: { tasks: { every: { OR: [{ allocation: { orderItem: { order: { OR: [{ branchId: resources }, hubOrderWhere] } } } }, { allocationId: null, order: { OR: [{ branchId: resources }, hubOrderWhere] } }] } } } },
   };
 }
 
@@ -145,5 +146,5 @@ export function assertCompanyPermission(user: Principal, permission: PermissionC
 
 /** Planning can use ready hub consignments across the company; editing orders still uses branchFilter. */
 export function planningOrderScope(branchId: string): Prisma.OrderWhereInput {
-  return { OR: [{ branchId }, { transportMode: 'HUB_TO_HUB' }] };
+  return { OR: [{ branchId }, hubOrderWhere] };
 }
