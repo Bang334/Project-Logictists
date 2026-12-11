@@ -399,7 +399,10 @@ export class OptimizationJobsService {
         `Không tìm thấy phương án ${candidateNumber} của optimization job ${id}`,
       );
     }
-    const stored = candidate.resultSnapshot as unknown as StoredJobResult;
+    const stored = await readCandidateSnapshot<StoredJobResult>(
+      this.queue,
+      candidate.resultSnapshot,
+    );
     const proposal = stored?.proposal as { result?: unknown } | undefined;
     if (!proposal || !isCompleteStoredResult(proposal.result)) {
       throw new ConflictException(`Phương án ${candidateNumber} có dữ liệu không hợp lệ`);
@@ -471,7 +474,10 @@ export class OptimizationJobsService {
     if (!selected && candidateNumber !== 1) {
       throw new NotFoundException(`Không tìm thấy phương án ${candidateNumber} của job ${id}`);
     }
-    const stored = (selected?.resultSnapshot ?? job.result) as unknown as StoredJobResult | null;
+    const stored = await readCandidateSnapshot<StoredJobResult>(
+      this.queue,
+      selected?.resultSnapshot ?? job.result,
+    );
     if (!stored?.proposal || !stored.signature) {
       throw new ConflictException(`Job ${id} thiếu kết quả đã lưu`);
     }
@@ -498,10 +504,13 @@ export class OptimizationJobsService {
       throw new ConflictException(`Job ${id} chưa có phương án để xuất`);
     }
 
-    if (candidates.some(row => {
-      const stored = row.resultSnapshot as unknown as StoredJobResult | null;
-      return !isCompleteStoredResult(stored?.proposal?.result);
-    })) throw new ConflictException('Không thể xuất phương án chưa giao đủ.');
+    const hydratedCandidates = await Promise.all(candidates.map(async candidate => ({
+      candidate,
+      stored: await readCandidateSnapshot<StoredJobResult>(this.queue, candidate.resultSnapshot),
+    })));
+    if (hydratedCandidates.some(({ stored }) => !isCompleteStoredResult(stored?.proposal?.result))) {
+      throw new ConflictException('Không thể xuất phương án chưa giao đủ.');
+    }
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'TMS Logistics';
     workbook.created = new Date();
@@ -562,9 +571,8 @@ export class OptimizationJobsService {
       { header: 'Thời gian (phút)', key: 'duration', width: 20 },
       { header: 'Thứ tự điểm dừng', key: 'stops', width: 60 },
     ];
-    for (const candidate of candidates) {
-      const stored = candidate.resultSnapshot as unknown as StoredJobResult;
-      const result = (stored.proposal as { result?: { routes?: ExportRoute[] } })
+    for (const { candidate, stored } of hydratedCandidates) {
+      const result = (stored?.proposal as { result?: { routes?: ExportRoute[] } })
         ?.result;
       for (const [routeIndex, route] of (result?.routes ?? []).entries()) {
         const stops = Array.isArray(route.stops) ? route.stops : [];
