@@ -75,7 +75,7 @@ describePostgres('Optimization job concurrency (PostgreSQL)', () => {
     const jobs = new OptimizationJobsService(prisma, {} as never, {} as never, {} as never);
     const dispatcher: Parameters<OptimizationJobsService['get']>[0] = {
       id: userId, username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session',
-      grants: [{ role: 'DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan'] }],
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan'] }],
     };
     const admin: typeof dispatcher = { ...dispatcher, grants: [
       { role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] },
