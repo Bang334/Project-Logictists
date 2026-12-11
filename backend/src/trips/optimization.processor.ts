@@ -265,48 +265,38 @@ export class OptimizationProcessor extends WorkerHost {
         ? null
         : JSON.stringify(storedResult);
       const completedAt = new Date();
-      const canStageCandidates = typeof this.prisma.optimizationResult?.upsert === 'function';
+      const canStageCandidates = typeof this.prisma.$executeRaw === 'function';
       let stored: Array<{ stored: boolean }>;
 
       if (canStageCandidates) {
         // Lưu tuần tự từng phương án để tránh gửi 1 payload JSONB quá lớn qua pooler Supabase,
         // sau đó chốt atomically trên optimization_jobs bằng 1 câu SQL kiểm tra lease.
         for (const row of candidateRows) {
-          const stillOwned = await this.prisma.optimizationJob.findFirst({
-            where: {
-              id: optimizationJob.id,
-              status: 'RUNNING',
-              leaseOwner: this.workerId,
-            },
-            select: { id: true },
-          });
-          if (!stillOwned) {
+          // Bind JSON text so signed numbers reach PostgreSQL without Prisma reserializing them.
+          const written = await this.prisma.$executeRaw`
+            WITH owned_job AS (
+              SELECT id FROM optimization_jobs
+              WHERE id = ${optimizationJob.id} AND status = 'RUNNING' AND "leaseOwner" = ${this.workerId}
+              FOR UPDATE
+            )
+            INSERT INTO optimization_results (
+              id, "optimizationJobId", "candidateNumber", "resultSnapshot",
+              "feasibilityStatus", "objectiveBreakdown", diagnostics
+            )
+            SELECT ${row.id}, id, ${row.candidateNumber}, ${JSON.stringify(row.resultSnapshot)}::jsonb,
+                   ${row.feasibilityStatus}::"FeasibilityStatus",
+                   ${JSON.stringify(row.objectiveBreakdown)}::jsonb, ${JSON.stringify(row.diagnostics)}::jsonb
+            FROM owned_job
+            ON CONFLICT ("optimizationJobId", "candidateNumber") DO UPDATE
+            SET "resultSnapshot" = EXCLUDED."resultSnapshot",
+                "feasibilityStatus" = EXCLUDED."feasibilityStatus",
+                "objectiveBreakdown" = EXCLUDED."objectiveBreakdown",
+                diagnostics = EXCLUDED.diagnostics
+          `;
+          if (written === 0) {
             await this.finalizeCancellation(optimizationJob.id, eventScope);
             return;
           }
-          await this.prisma.optimizationResult.upsert({
-            where: {
-              optimizationJobId_candidateNumber: {
-                optimizationJobId: optimizationJob.id,
-                candidateNumber: row.candidateNumber,
-              },
-            },
-            create: {
-              id: row.id,
-              optimizationJobId: optimizationJob.id,
-              candidateNumber: row.candidateNumber,
-              resultSnapshot: row.resultSnapshot,
-              feasibilityStatus: row.feasibilityStatus,
-              objectiveBreakdown: row.objectiveBreakdown,
-              diagnostics: row.diagnostics,
-            },
-            update: {
-              resultSnapshot: row.resultSnapshot,
-              feasibilityStatus: row.feasibilityStatus,
-              objectiveBreakdown: row.objectiveBreakdown,
-              diagnostics: row.diagnostics,
-            },
-          });
         }
         stored = await this.prisma.$queryRaw<{ stored: boolean }[]>`
           WITH finalized AS (
@@ -334,7 +324,7 @@ export class OptimizationProcessor extends WorkerHost {
           SELECT EXISTS (SELECT 1 FROM finalized) AS stored
         `;
       } else {
-        // Fallback giữ tương thích khi unit test mock PrismaClient không có optimizationResult.upsert
+        // Fallback giữ tương thích khi unit test mock PrismaClient không có $executeRaw
         stored = await this.prisma.$queryRaw<{ stored: boolean }[]>`
           WITH incoming AS (
             SELECT * FROM jsonb_to_recordset(${JSON.stringify(candidateRows)}::jsonb) AS payload(
