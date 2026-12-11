@@ -129,14 +129,14 @@ export class BranchesService {
     let latitude = dto.latitude;
     let longitude = dto.longitude;
 
-    // Nếu có cập nhật địa chỉ nhưng chưa có tọa độ GPS, tự động giải mã qua Mapbox
+    // Nếu có cập nhật địa chỉ nhưng chưa có tọa độ GPS, tự động giải mã tọa độ từ địa chỉ
     if (dto.address && (latitude === undefined || longitude === undefined)) {
       const geoResults = await this.mapboxService.geocode(dto.address);
       if (geoResults.length > 0) {
         latitude = geoResults[0].latitude;
         longitude = geoResults[0].longitude;
       } else {
-        throw new BadRequestException(`Không thể định vị tọa độ Mapbox cho địa chỉ chi nhánh: "${dto.address}"`);
+        throw new BadRequestException(`Không thể định vị tọa độ cho địa chỉ chi nhánh: "${dto.address}"`);
       }
     }
 

@@ -142,8 +142,8 @@ export const customersApi = {
 export const vehiclesApi = {
   getAll: (branchId?: string, status?: string) =>
     apiClient.get<Vehicle[]>('/vehicles', { params: { branchId, status } }),
-  getAvailable: (branchId?: string) =>
-    apiClient.get<Vehicle[]>('/vehicles/available', { params: { branchId } }),
+  getAvailable: (branchId?: string, transportMode?: 'HUB_TO_HUB') =>
+    apiClient.get<Vehicle[]>('/vehicles/available', { params: { branchId, transportMode } }),
   getTypes: () => apiClient.get<VehicleType[]>('/vehicles/types'),
   getById: (id: string) => apiClient.get<Vehicle>(`/vehicles/${id}`),
   update: (id: string, data: Partial<Vehicle> & { expectedUpdatedAt: string }) =>
@@ -426,25 +426,21 @@ export const locationsApi = {
 };
 
 async function getDrivingRouteThrough(waypoints: [number, number][], signal?: AbortSignal) {
-  const token = import.meta.env.VITE_MAPBOX_TOKEN;
-  if (!token || waypoints.length < 2 || waypoints.length > 25) return null;
-  const path = waypoints.map(([longitude, latitude]) => `${longitude},${latitude}`).join(';');
+  if (waypoints.length < 2 || waypoints.length > 100) return null;
   try {
-    const response = await axios.get<{
-      routes?: { geometry?: { type?: string; coordinates?: unknown }; distance?: number; duration?: number }[];
-    }>(`https://api.mapbox.com/directions/v5/mapbox/driving/${path}`, {
-      params: { geometries: 'geojson', overview: 'full', access_token: token },
-      timeout: 10_000,
-      signal,
-    });
-    const route = response.data.routes?.[0];
+    const response = await apiClient.post<{
+      geometry?: { type?: string; coordinates?: unknown };
+      distanceKm?: number;
+      durationMinutes?: number;
+    }>('/routing/route', { coordinates: waypoints }, { timeout: 45_000, signal });
+    const route = response.data;
     const coordinates = route?.geometry?.coordinates;
     if (route?.geometry?.type !== 'LineString' || !Array.isArray(coordinates) || coordinates.length < 2
       || !coordinates.every((position): position is [number, number] => Array.isArray(position)
         && position.length === 2 && position.every(value => typeof value === 'number' && Number.isFinite(value)))
-      || typeof route.distance !== 'number' || !Number.isFinite(route.distance)
-      || typeof route.duration !== 'number' || !Number.isFinite(route.duration)) return null;
-    return { coordinates, distanceMeters: route.distance, durationSeconds: route.duration };
+      || typeof route.distanceKm !== 'number' || !Number.isFinite(route.distanceKm)
+      || typeof route.durationMinutes !== 'number' || !Number.isFinite(route.durationMinutes)) return null;
+    return { coordinates, distanceMeters: route.distanceKm * 1000, durationSeconds: route.durationMinutes * 60 };
   } catch {
     return null;
   }
@@ -452,34 +448,26 @@ async function getDrivingRouteThrough(waypoints: [number, number][], signal?: Ab
 
 export const mapboxApi = {
   geocode: async (query: string) => {
-    const token = import.meta.env.VITE_MAPBOX_TOKEN;
-    if (!token || !query.trim()) return [];
+    const trimmed = query.trim();
+    if (!trimmed) return [];
     try {
-      const res = await axios.get(
-        `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(
-          query.trim(),
-        )}.json?access_token=${token}&country=vn&limit=5`,
+      const res = await apiClient.get<Array<{ address: string; latitude: number; longitude: number }>>(
+        '/routing/geocode',
+        { params: { q: trimmed }, timeout: 10_000 },
       );
-      return (res.data.features || []).map((f: any) => ({
-        address: f.place_name,
-        latitude: f.center[1],
-        longitude: f.center[0],
-      }));
+      return Array.isArray(res.data) ? res.data : [];
     } catch {
       return [];
     }
   },
   reverseGeocode: async (longitude: number, latitude: number) => {
-    const token = import.meta.env.VITE_MAPBOX_TOKEN;
-    if (!token) return null;
+    if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) return null;
     try {
-      const res = await axios.get(
-        `https://api.mapbox.com/geocoding/v5/mapbox.places/${longitude},${latitude}.json?access_token=${token}&country=vn&limit=1`,
+      const res = await apiClient.get<{ address?: string | null }>(
+        '/routing/reverse-geocode',
+        { params: { lng: longitude, lat: latitude }, timeout: 10_000 },
       );
-      if (res.data.features && res.data.features.length > 0) {
-        return res.data.features[0].place_name as string;
-      }
-      return null;
+      return typeof res.data?.address === 'string' && res.data.address.trim() ? res.data.address : null;
     } catch {
       return null;
     }

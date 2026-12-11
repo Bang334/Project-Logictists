@@ -33,7 +33,7 @@ import {
   PlayCircleOutlined,
   PauseCircleOutlined,
 } from '@ant-design/icons';
-import { apiErrorMessage, branchesApi, vehiclesApi, driversApi, ordersApi, tripsApi } from '../api/client';
+import { apiErrorMessage, branchesApi, vehiclesApi, driversApi, ordersApi, tripsApi, mapboxApi } from '../api/client';
 import {
   Vehicle,
   Driver,
@@ -506,7 +506,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     return map;
   }, [activeTrip, chosenOrders, editingTripId]);
 
-  // Tự động kết nối tuyến đường (Mapbox Driving Directions) ngay khi người dùng chọn đơn / đổi thứ tự điểm dừng
+  // Tự động kết nối tuyến đường qua dịch vụ routing ngay khi người dùng chọn đơn / đổi thứ tự điểm dừng
   useEffect(() => {
     setEnableSim(false);
     setPackingStep(0);
@@ -517,7 +517,6 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       return;
     }
 
-    const token = import.meta.env.VITE_MAPBOX_TOKEN;
     const rawCoords: [number, number][] = [];
 
     if (selectedVehicle?.currentLongitude != null && selectedVehicle.currentLatitude != null) {
@@ -552,44 +551,30 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       return;
     }
 
-    let isMounted = true;
+    const controller = new AbortController();
 
     const fetchRoute = async () => {
-      if (!token) {
-        if (isMounted) {
-          setDraftRouteGeometry(null);
-          setDraftRouteStats(null);
-          setDraftRouteError('Thiếu Mapbox token; chưa thể kiểm chứng tuyến đường');
-        }
-        return;
-      }
-
       try {
-        const coordsString = coords.map((c) => `${c[0]},${c[1]}`).join(';');
-        const res = await fetch(
-          `https://api.mapbox.com/directions/v5/mapbox/driving/${coordsString}?geometries=geojson&overview=full&access_token=${token}`,
-        );
-        const data = await res.json();
-        if (isMounted) {
-          if (data.routes && data.routes.length > 0) {
-            const r = data.routes[0];
-            setDraftRouteGeometry(r.geometry);
+        const road = await mapboxApi.getDrivingRouteThrough(coords, controller.signal);
+        if (!controller.signal.aborted) {
+          if (road) {
+            setDraftRouteGeometry({ type: 'LineString', coordinates: road.coordinates });
             setDraftRouteStats({
-              distanceKm: Math.round((r.distance / 1000) * 10) / 10,
-              durationMinutes: Math.round(r.duration / 60),
+              distanceKm: Math.round((road.distanceMeters / 1000) * 10) / 10,
+              durationMinutes: Math.round(road.durationSeconds / 60),
             });
             setDraftRouteError(null);
           } else {
             setDraftRouteGeometry(null);
             setDraftRouteStats(null);
-            setDraftRouteError('Mapbox không trả tuyến khả dụng cho các điểm đã chọn');
+            setDraftRouteError('Dịch vụ tính đường không trả tuyến khả dụng cho các điểm đã chọn');
           }
         }
       } catch {
-        if (isMounted) {
+        if (!controller.signal.aborted) {
           setDraftRouteGeometry(null);
           setDraftRouteStats(null);
-          setDraftRouteError('Không thể tải tuyến Mapbox; vui lòng thử lại');
+          setDraftRouteError('Không thể tải tuyến đường bộ; vui lòng thử lại');
         }
       }
     };
@@ -597,7 +582,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     fetchRoute();
 
     return () => {
-      isMounted = false;
+      controller.abort();
     };
   }, [
     chosenOrders,

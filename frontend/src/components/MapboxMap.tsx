@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback, useLayoutEffect, useImperativeHandle } from 'react';
 import { Alert } from 'antd';
-import mapboxgl from 'mapbox-gl';
-import 'mapbox-gl/dist/mapbox-gl.css';
+import * as maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import {
   buildRouteProfile,
   computeZoomAwareProgressIncrement,
@@ -187,20 +187,19 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   restrictedZones = EMPTY_RESTRICTED_ZONES,
 }) => {
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const accessToken = import.meta.env.VITE_MAPBOX_TOKEN?.trim();
   const initialEmptyCenterRef = useRef(emptyCenter);
   const mapContainer = useRef<HTMLDivElement>(null);
   const [mapLoadError, setMapLoadError] = useState(false);
-  const mapRef = useRef<mapboxgl.Map | null>(null);
-  const markersRef = useRef<mapboxgl.Marker[]>([]);
-  const zonePopupRef = useRef<mapboxgl.Popup | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const markersRef = useRef<maplibregl.Marker[]>([]);
+  const zonePopupRef = useRef<maplibregl.Popup | null>(null);
   const sharedStopsRef = useRef<{ pin: HTMLElement; visits: MapMarker[] }[]>([]);
   const completedStopRef = useRef(completedStopSequence);
   useLayoutEffect(() => {
     completedStopRef.current = completedStopSequence;
     sharedStopsRef.current.forEach(({ pin, visits }) => updateSharedStopPin(pin, visits, completedStopSequence));
   }, [completedStopSequence]);
-  const truckMarkerRef = useRef<mapboxgl.Marker | null>(null);
+  const truckMarkerRef = useRef<maplibregl.Marker | null>(null);
   const truckElementRef = useRef<HTMLDivElement | null>(null);
   const simulationFocusRef = useRef(simulationFocus);
   const initialMarkersRef = useRef(markers);
@@ -286,7 +285,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 
   // Khởi tạo bản đồ ở góc nhìn phẳng (pitch = 0, bearing = 0).
   useEffect(() => {
-    if (!accessToken || !mapContainer.current) return;
+    if (!mapContainer.current) return;
 
     const initialMarkers = initialMarkersRef.current;
     const initialCenter: [number, number] =
@@ -296,31 +295,24 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
           ? [initialMarkers[0].longitude, initialMarkers[0].latitude]
           : initialEmptyCenterRef.current ?? [105.854, 21.0283];
 
-    let map: mapboxgl.Map;
-    try {
-      map = new mapboxgl.Map({
-        accessToken,
-        container: mapContainer.current,
-        style: 'mapbox://styles/mapbox/streets-v12',
-        center: initialCenter,
-        zoom: 11,
-        pitch: 0,
-        bearing: 0,
-        interactive,
-      });
-    } catch {
-      setMapLoadError(true);
-      return;
-    }
+    const map = new maplibregl.Map({
+      container: mapContainer.current,
+      style: 'https://tiles.openfreemap.org/styles/liberty',
+      center: initialCenter,
+      zoom: 11,
+      pitch: 0, // Giữ phẳng đứng yên
+      bearing: 0, // Không xoay bản đồ
+      interactive,
+    });
 
     if (interactive) {
-      map.addControl(new mapboxgl.NavigationControl(), 'top-right');
-      map.addControl(new mapboxgl.FullscreenControl(), 'top-right');
+      map.addControl(new maplibregl.NavigationControl(), 'top-right');
+      map.addControl(new maplibregl.FullscreenControl(), 'top-right');
     }
 
     mapRef.current = map;
     hasManualZoomRef.current = false;
-    const rememberManualZoom = (event: mapboxgl.MapEventOf<'zoomstart'>) => {
+    const rememberManualZoom = (event: maplibregl.MapEventType['zoomstart']) => {
       if ('originalEvent' in event && event.originalEvent) hasManualZoomRef.current = true;
     };
     const handleZoneEnter = () => {
@@ -331,7 +323,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       const canvas = map.getCanvas?.();
       if (canvas) canvas.style.cursor = '';
     };
-    const handleZoneClick = (event: mapboxgl.MapLayerMouseEvent) => {
+    const handleZoneClick = (event: maplibregl.MapLayerMouseEvent) => {
       const props = event.features?.[0]?.properties;
       if (!props) return;
       zonePopupRef.current?.remove();
@@ -364,7 +356,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         popupEl.appendChild(windowEl);
       }
 
-      zonePopupRef.current = new mapboxgl.Popup({ offset: 8 })
+      zonePopupRef.current = new maplibregl.Popup({ offset: 8 })
         .setLngLat(event.lngLat)
         .setDOMContent(popupEl)
         .addTo(map);
@@ -407,7 +399,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       map.remove();
       mapRef.current = null;
     };
-  }, [accessToken, interactive, routeCoordinates]);
+  }, [interactive, routeCoordinates]);
 
   // Reset tiến độ xe khi đổi tuyến / xe
   useEffect(() => {
@@ -441,7 +433,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     markersRef.current.forEach((m) => m.remove());
     markersRef.current = [];
 
-    const bounds = new mapboxgl.LngLatBounds();
+    const bounds = new maplibregl.LngLatBounds();
 
     sharedStopsRef.current = [];
     const markerGroups = new Map<string, MapMarker[]>();
@@ -555,7 +547,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
             stopList.querySelector('button')?.focus();
           }
         });
-        markersRef.current.push(new mapboxgl.Marker({ element: el, anchor: 'center' })
+        markersRef.current.push(new maplibregl.Marker({ element: el, anchor: 'center' })
           .setLngLat([marker.longitude, marker.latitude]).addTo(map));
         bounds.extend([marker.longitude, marker.latitude]);
         return;
@@ -594,9 +586,9 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         popupContent.appendChild(subtitle);
       }
 
-      const popup = new mapboxgl.Popup({ offset: 25 }).setDOMContent(popupContent);
+      const popup = new maplibregl.Popup({ offset: 25 }).setDOMContent(popupContent);
 
-      const m = new mapboxgl.Marker({
+      const m = new maplibregl.Marker({
         element: el,
         anchor: 'center',
       })
@@ -655,7 +647,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         })),
       };
       if (map.getSource('restricted-zones')) {
-        (map.getSource('restricted-zones') as mapboxgl.GeoJSONSource).setData(zoneGeoJson as any);
+        (map.getSource('restricted-zones') as maplibregl.GeoJSONSource).setData(zoneGeoJson as any);
       } else if (activeZones.length > 0) {
         map.addSource('restricted-zones', {
           type: 'geojson',
@@ -691,7 +683,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 
       // 1. Tuyến đường nền (Đoạn chưa chạy tới: màu xám nhạt nếu đang mô phỏng, hoặc màu xanh nếu tĩnh)
       if (map.getSource('route')) {
-        (map.getSource('route') as mapboxgl.GeoJSONSource).setData(geojsonData as any);
+        (map.getSource('route') as maplibregl.GeoJSONSource).setData(geojsonData as any);
       } else if (routeCoordinates.length > 1) {
         map.addSource('route', {
           type: 'geojson',
@@ -751,11 +743,11 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       if (!map.getSource('next-route') && routeCoordinates.length > 1) {
         map.addSource('next-route', { type: 'geojson', data: emptyLine });
       } else if (!enableSimulation) {
-        map.getSource<mapboxgl.GeoJSONSource>('next-route')?.setData(emptyLine);
+        map.getSource<maplibregl.GeoJSONSource>('next-route')?.setData(emptyLine);
       }
 
       if (map.getSource('traveled-route')) {
-        if (!enableSimulation) map.getSource<mapboxgl.GeoJSONSource>('traveled-route')?.setData(emptyLine);
+        if (!enableSimulation) map.getSource<maplibregl.GeoJSONSource>('traveled-route')?.setData(emptyLine);
       } else if (routeCoordinates.length > 1) {
         map.addSource('traveled-route', {
           type: 'geojson',
@@ -857,7 +849,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 
       // ĐỔI MÀU ĐƯỜNG: Vệt đường đã đi qua (traveled-route) dài ra đến đúng vị trí của chiếc xe
       const traveledSource = refreshTrail
-        ? map.getSource<mapboxgl.GeoJSONSource>('traveled-route')
+        ? map.getSource<maplibregl.GeoJSONSource>('traveled-route')
         : undefined;
       if (traveledSource) {
         const traveledCoordinates = routeProfile.coordinates.slice(0, segmentIndex + 1);
@@ -873,7 +865,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       }
 
       if (refreshTrail) {
-        const nextSource = map.getSource<mapboxgl.GeoJSONSource>('next-route');
+        const nextSource = map.getSource<maplibregl.GeoJSONSource>('next-route');
         if (nextSource) {
           const nextIndex = getStepIndexForDistance(simulationMilestonesKm, traveledKm);
           const nextKm = simulationMilestonesKm[nextIndex] ?? routeProfile.totalDistanceKm;
@@ -926,7 +918,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         plateTextEl.textContent = vehiclePlate;
       }
 
-      const marker = new mapboxgl.Marker({
+      const marker = new maplibregl.Marker({
         element: truckElement,
         rotationAlignment: 'viewport',
         pitchAlignment: 'viewport',
@@ -1076,15 +1068,15 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     >
       <div ref={mapContainer} style={{ width: '100%', height: '100%', position: 'relative' }} />
 
-      {(!accessToken || mapLoadError) && (
+      {mapLoadError && (
         <Alert
           type="error"
           showIcon
-          message={!accessToken ? 'Bản đồ chưa được cấu hình khóa truy cập Mapbox.' : 'Không tải được bản đồ nền. Kiểm tra cấu hình và kết nối rồi thử lại.'}
+          message="Không tải được bản đồ nền. Kiểm tra kết nối mạng rồi thử lại."
           style={{ position: 'absolute', top: 12, left: 12, right: 56 }}
         />
       )}
-      {accessToken && !mapLoadError && enableSimulation && showControls && routeProfile.totalDistanceKm > 0 && (
+      {enableSimulation && showControls && routeProfile.totalDistanceKm > 0 && (
         <MapSimulationOverlay
           isPlaying={isPlaying}
           progress={progress}

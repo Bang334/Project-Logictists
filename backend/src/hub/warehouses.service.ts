@@ -347,7 +347,11 @@ export class WarehousesService {
       if (!vehicle) throw new NotFoundException('Xe không thuộc kho đỗ này.');
       if (vehicle.status !== 'AVAILABLE' || vehicle.updatedAt.toISOString() !== new Date(dto.expectedUpdatedAt).toISOString()
         || await tx.trip.count({ where: { vehicleId, status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } })) throw new ConflictException('Xe đã thay đổi hoặc đang thực hiện chuyến.');
-      const result = await tx.vehicle.update({ where: { id: vehicleId }, data: { currentLatitude: location.latitude, currentLongitude: location.longitude, lastLocationAt: new Date() } });
+      const checkedInAt = new Date();
+      const result = await tx.vehicle.update({ where: { id: vehicleId }, data: {
+        warehousePresenceLocationId: locationId, warehousePresentSince: checkedInAt,
+        currentLatitude: location.latitude, currentLongitude: location.longitude, lastLocationAt: checkedInAt,
+      } });
       await tx.auditLog.create({ data: { entityType: 'Vehicle', entityId: vehicleId, action: 'WAREHOUSE_CHECK_IN', actorUserId: current.id, performedBy: current.id, changeSummary: { commandId, locationId } } });
       return hubJson(result);
     });

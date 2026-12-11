@@ -3,11 +3,47 @@ import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { recoveryPackageReady, relayIntake, relayPackageReady, requireRelayWarehouse } from './hub-relay';
 
-export function hubVehicleGeometry(type: { heightCm: number; widthCm: number; rearDoorHeightMm: number | null; rearDoorWidthMm: number | null }) {
-  if (!type.rearDoorHeightMm || !type.rearDoorWidthMm || type.rearDoorHeightMm > type.heightCm * 10 || type.rearDoorWidthMm > type.widthCm * 10) throw new ConflictException({ code: 'HUB_DOOR_MEASUREMENTS_REQUIRED', message: 'Cần khai báo kích thước cửa sau hợp lệ trước khi lập chuyến liên kho.' });
+type VehicleGeometry = { heightCm: number; widthCm: number; rearDoorHeightMm: number | null; rearDoorWidthMm: number | null };
+
+function hasHubDoorMeasurements<T extends VehicleGeometry>(type: T): type is T & { rearDoorHeightMm: number; rearDoorWidthMm: number } {
+  const { rearDoorHeightMm: height, rearDoorWidthMm: width } = type;
+  return height !== null && height > 0 && height <= type.heightCm * 10 &&
+    width !== null && width > 0 && width <= type.widthCm * 10;
+}
+
+export function hubVehicleGeometry(type: VehicleGeometry) {
+  if (!hasHubDoorMeasurements(type)) throw new ConflictException({ code: 'HUB_DOOR_MEASUREMENTS_REQUIRED', message: 'Cần khai báo kích thước cửa sau hợp lệ trước khi lập chuyến liên kho.' });
   // The existing solver has one height bound. Using the doorway height is conservative:
   // it cannot approve a lifting path through a lower opening by using the full interior height.
   return { height_cm: Math.min(type.heightCm, type.rearDoorHeightMm / 10), door_width_cm: type.rearDoorWidthMm / 10 };
+}
+
+export const hubPlanningVehicleWhere = {
+  trips: { none: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } },
+} satisfies Prisma.VehicleWhereInput;
+
+type VehicleWarehousePresence = {
+  warehousePresenceLocationId: string | null;
+  warehousePresentSince: Date | null;
+  currentLatitude: number | null;
+  currentLongitude: number | null;
+};
+
+export function hasHubVehicleCheckIn(vehicle: VehicleWarehousePresence, depot: { locationId: string; latitude: number; longitude: number }) {
+  return vehicle.warehousePresentSince !== null && vehicle.warehousePresenceLocationId === depot.locationId &&
+    vehicle.currentLatitude === depot.latitude && vehicle.currentLongitude === depot.longitude;
+}
+
+export function hubVehiclePlanningIssue(vehicle: VehicleWarehousePresence & {
+  homeBranchId: string;
+  homeDepotLocation: { id: string; active: boolean; type: string; managingBranchId: string | null; latitude: number; longitude: number } | null;
+  vehicleTypeRecord: VehicleGeometry;
+}) {
+  const depot = vehicle.homeDepotLocation;
+  if (!depot || !depot.active || depot.type !== 'CENTRAL_WAREHOUSE' || depot.managingBranchId !== vehicle.homeBranchId) return 'DEPOT_INVALID';
+  if (!hasHubVehicleCheckIn(vehicle, { locationId: depot.id, latitude: depot.latitude, longitude: depot.longitude })) return 'CHECK_IN_REQUIRED';
+  if (!hasHubDoorMeasurements(vehicle.vehicleTypeRecord)) return 'DOOR_MEASUREMENTS_REQUIRED';
+  return null;
 }
 
 export function assertHubVehicleAtDepot(vehicle: { homeDepotLocationId: string | null; currentLatitude: number | null; currentLongitude: number | null; lastLocationAt: Date | null }, depot: { locationId: string; latitude: number; longitude: number }) {

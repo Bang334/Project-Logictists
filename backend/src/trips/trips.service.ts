@@ -6,7 +6,7 @@ import { assertPlanningCalendar } from './planning-calendar';
 import { driverArrivalEvidence, assertDriverArrivalCurrent, parseDriverArrivalEvidence } from './driver-readiness';
 import { assertDispatchableOrder, newDispatchOrderWhere } from '../orders/order-contract';
 import { planningOrderScope } from '../auth/access';
-import { assertHubPlanningOrders, assertHubVehicleAtDepot, hubVehicleGeometry } from '../hub/hub-planning';
+import { assertHubPlanningOrders, assertHubVehicleAtDepot, hasHubVehicleCheckIn, hubPlanningVehicleWhere, hubVehicleGeometry, hubVehiclePlanningIssue } from '../hub/hub-planning';
 import { recoveryOrdersReady, recoveryPackageReady, relayEndpoint, relayOrdersReady, relayPackageReady } from '../hub/hub-relay';
 import { isFloorRotationLocked } from '../orders/package-orientations';
 import { Principal, tripFilter, requireBranch, assertCompanyPermission, assertPermission, hasPermission } from '../auth/access';
@@ -2173,6 +2173,7 @@ export class TripsService {
           homeBranchId: branchScope,
           status: 'AVAILABLE',
           homeDepotLocationId: { not: null },
+          ...(hubMode ? hubPlanningVehicleWhere : {}),
         },
         include: {
           homeBranch: true,
@@ -2282,7 +2283,8 @@ export class TripsService {
     }) : [];
     const lockedVehicles = new Set(lockedTrips.map(trip => trip.vehicleId));
     const lockedDrivers = new Set(lockedTrips.flatMap(trip => trip.assignments.map(assignment => assignment.driverId)));
-    const vehicles = availableVehicles.filter(vehicle => !lockedVehicles.has(vehicle.id));
+    const unreservedVehicles = availableVehicles.filter(vehicle => !lockedVehicles.has(vehicle.id));
+    const vehicles = hubMode ? unreservedVehicles.filter(vehicle => !hubVehiclePlanningIssue(vehicle)) : unreservedVehicles;
     const drivers = availableDrivers.filter(driver => !lockedDrivers.has(driver.id));
     const warehouseIds = new Set(activeWarehouses.map(warehouse => warehouse.id));
     let readyOrders = candidateOrders.map(order => {
@@ -2330,6 +2332,15 @@ export class TripsService {
     if (!branch)
       throw new NotFoundException('Không tìm thấy chi nhánh đang hoạt động');
     if (activeSuffixes.plans.length && (!vehicles.length || !drivers.length || !orders.length)) return activeOnly();
+    if (hubMode && vehicles.length === 0) {
+      const needsMeasurements = unreservedVehicles.some(vehicle => hubVehiclePlanningIssue(vehicle) === 'DOOR_MEASUREMENTS_REQUIRED');
+      throw new BadRequestException({
+        code: 'HUB_NO_PLANNING_VEHICLE',
+        message: needsMeasurements
+          ? 'Xe đã xác nhận tại kho đỗ chưa có kích thước cửa sau hợp lệ. Hãy cập nhật số đo loại xe trong Kho và tuyến phục vụ.'
+          : 'Không có xe đủ điều kiện xuất phát. Hãy kiểm tra kho đỗ, lịch xe và xác nhận xe có mặt tại kho.',
+      });
+    }
     if (vehicles.length === 0)
       throw new BadRequestException(
         'Không có xe khả dụng đã được gán kho đỗ trong chi nhánh',
@@ -2353,7 +2364,6 @@ export class TripsService {
         ...vehicle,
         planningStart: resolveVehiclePlanningStart(vehicle),
       }));
-    if (hubMode) for (const vehicle of candidateVehicles) assertHubVehicleAtDepot(vehicle, vehicle.planningStart);
 
     const resolvedSearchBudget = searchBudgetSeconds;
     const effectiveMaxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 120;
@@ -4627,7 +4637,10 @@ export class TripsService {
         if (proposal.transportMode !== 'HUB_TO_HUB') throw new ConflictException('Phương án chưa khai báo phạm vi liên kho.');
         if (!route.depot) throw new ConflictException('Phương án liên kho thiếu kho xuất phát.');
         const depotId = route.depot.id.replace(/^depot:/, '');
-        assertHubVehicleAtDepot(vehicle, { locationId: depotId, latitude: route.depot.latitude, longitude: route.depot.longitude });
+        const departure = { locationId: depotId, latitude: route.depot.latitude, longitude: route.depot.longitude };
+        assertHubVehicleAtDepot(vehicle, departure);
+        if (!hasHubVehicleCheckIn(vehicle, departure)) throw new ConflictException('Xác nhận có mặt của xe tại kho đã thay đổi. Hãy chạy tối ưu lại.');
+        hubVehicleGeometry(vehicle.vehicleTypeRecord);
         const end = route.end_location ?? route.depot;
         if (end.id !== route.depot.id || end.latitude !== route.depot.latitude || end.longitude !== route.depot.longitude) throw new ConflictException('Phương án liên kho này chưa có bằng chứng điểm kết thúc phù hợp.');
         hubDepot = { ...route.depot, id: depotId };

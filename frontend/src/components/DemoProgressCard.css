@@ -85,7 +85,7 @@
   list-style: none;
 }
 
-.demo-live-steps--5 {
+.demo-live-steps.demo-live-steps--5 {
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
@@ -93,6 +93,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
   padding: 7px 9px;
   border-radius: 8px;
   border: 1px solid var(--demo-line);
@@ -150,7 +151,7 @@
 
 @media (max-width: 720px) {
   .demo-live-steps,
-  .demo-live-steps--5 {
+  .demo-live-steps.demo-live-steps--5 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

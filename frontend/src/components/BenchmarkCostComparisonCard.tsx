@@ -112,6 +112,20 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
       or_tools.driver_idle_salary_allocation_vnd ??
       0)
     : 0;
+  const orToolsCalendarSalaryVnd = hasCompanyObjective
+    ? (planningObjective?.driver_calendar_salary_vnd ??
+      or_tools.driver_calendar_salary_vnd ??
+      0)
+    : 0;
+  const orToolsActiveFixedSalaryVnd = hasCompanyObjective
+    ? Math.max(0, orToolsCalendarSalaryVnd - orToolsIdleSalaryVnd)
+    : 0;
+  const orToolsNonFixedOpCostVnd = Math.max(0, orToolsRouteCostVnd - orToolsActiveFixedSalaryVnd);
+  const orToolsTripPayVnd = Math.max(0, (or_tools.driver_cost_vnd || 0) - orToolsActiveFixedSalaryVnd);
+  const orToolsOvernightVnd = (or_tools.routes || []).reduce(
+    (sum, route) => sum + (route.cost?.overnight_allowance_vnd || 0),
+    0,
+  );
   const orToolsOperationalPenaltyVnd = hasCompanyObjective
     ? (planningObjective?.operational_late_penalty_vnd ?? 0)
     : 0;
@@ -133,6 +147,14 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
   const directIdleSalaryVnd = directHasCompanyObjective
     ? (direct_dedicated.driver_idle_salary_allocation_vnd ?? 0)
     : 0;
+  const directCalendarSalaryVnd = directHasCompanyObjective
+    ? (direct_dedicated.driver_calendar_salary_vnd ?? 0)
+    : 0;
+  const directActiveFixedSalaryVnd = directHasCompanyObjective
+    ? Math.max(0, directCalendarSalaryVnd - directIdleSalaryVnd)
+    : 0;
+  const directNonFixedOpCostVnd = Math.max(0, direct_dedicated.total_cost_vnd - directActiveFixedSalaryVnd);
+  const directTripPayVnd = Math.max(0, (direct_dedicated.driver_cost_vnd || 0) - directActiveFixedSalaryVnd);
   const directOperationalPenaltyVnd = directHasCompanyObjective
     ? (direct_dedicated.operational_late_penalty_vnd ?? 0)
     : 0;
@@ -187,7 +209,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
     </Tag>
   ) : metric.is_feasible ? (
     <Tag color={recommended ? 'success' : 'processing'} icon={<CheckCircleOutlined />}>
-      {recommended ? 'Tốt nhất trong lần chạy này' : 'Nghiệm hợp lệ'}
+      {recommended && canCompareSavings ? 'Tốt nhất trong lần chạy này' : 'Nghiệm hợp lệ'}
     </Tag>
   ) : (
     <Tooltip title={metric.violations.join('\n') || metric.description}>
@@ -210,7 +232,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
       description={partial
         ? `Optimizer còn ${unassignedOrderCount} đơn chưa xếp; chi phí hiện tại không đại diện cho toàn bộ tập đơn.`
         : metric.violations.slice(0, 2).map((violation) => (
-          <div key={violation}>{violation}</div>
+          <div key={violation}>{violation.replace(/^TIMEOUT:\s*/, '')}</div>
         ))}
     />
   );
@@ -538,7 +560,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
                 Đối Chuẩn Hiệu Quả Chi Phí (Cost Benchmarking)
               </Title>
               <Text type="secondary" style={{ fontSize: 13 }}>
-                So sánh phương án tối ưu Hybrid ALNS với phương án Chuyến đơn lẻ (Lưu tạm thời, không ghi DB)
+                So sánh phương án điều phối được chọn với phương án chuyến đơn lẻ
               </Text>
             </div>
           </Space>
@@ -577,7 +599,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
         {/* CỘT 1: HYBRID ALNS METAHEURISTIC */}
         <Col xs={24} md={12}>
           <Card
-            bordered={false}
+            variant="borderless"
             style={{
               height: '100%',
               borderRadius: 10,
@@ -588,12 +610,11 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
             }}
             styles={{ body: { padding: 18 } }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
               <Text strong style={{ color: '#047857', fontSize: 15 }}>
                 <ThunderboltOutlined style={{ marginRight: 6 }} />
-                {hasMultipleCandidates && activeCandidate
-                  ? `#${activeCandidate.candidateNumber} · ${activeCandidate.searchStrategy || 'Hybrid ALNS (Tối Ưu Ghép Chuyến)'}`
-                  : 'Hybrid ALNS (Tối Ưu Ghép Chuyến)'}
+                {activeCandidate && hasMultipleCandidates ? `#${activeCandidate.candidateNumber} · ` : ''}
+                {activeCandidate?.searchStrategy || 'Phương án điều phối'}
               </Text>
               {isViewingSecondaryCandidate && or_tools.is_feasible && !isPartialOrTools ? (
                 <Tag color="processing" icon={<CheckCircleOutlined />}>
@@ -633,20 +654,26 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
                   fontSize: 12,
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <Text type="secondary">
-                    Chi phí vận hành {or_tools.vehicles_used} chuyến:
-                  </Text>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 4 }}>
+                  <div>
+                    <Text type="secondary">
+                      Chi phí vận hành {or_tools.vehicles_used} chuyến (Lương phụ, mở xe, nhiên liệu):
+                    </Text>
+                    <div style={{ fontSize: 11, color: '#64748b' }}>
+                      Nhiên liệu: {formatCurrency(or_tools.fuel_cost_vnd || 0)} · Mở xe: {formatCurrency(or_tools.vehicle_fixed_cost_vnd || 0)} · Lương phụ: {formatCurrency(orToolsTripPayVnd)}
+                      {orToolsOvernightVnd > 0 ? ` · Qua đêm: ${formatCurrency(orToolsOvernightVnd)}` : ''}
+                    </div>
+                  </div>
                   <Text strong style={{ color: '#0f172a' }}>
-                    {formatCurrency(orToolsRouteCostVnd)}
+                    {formatCurrency(orToolsNonFixedOpCostVnd)}
                   </Text>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                   <Text type="secondary">
-                    + Lương cứng tài xế chờ lịch ({orToolsSpanDays} ngày):
+                    + Lương cứng toàn đội ({orToolsSpanDays} ngày):
                   </Text>
                   <Text strong style={{ color: '#047857' }}>
-                    +{formatCurrency(orToolsIdleSalaryVnd)}
+                    +{formatCurrency(orToolsCalendarSalaryVnd)}
                   </Text>
                 </div>
                 {orToolsOperationalPenaltyVnd > 0 && (
@@ -684,8 +711,8 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
                 <div style={{ fontWeight: 600, color: '#1e293b' }}>{formatDecimal(or_tools.total_distance_km)} km</div>
               </Col>
               <Col span={8}>
-                <Text type="secondary" style={{ fontSize: 11 }}>Thời gian</Text>
-                <div style={{ fontWeight: 600, color: '#1e293b' }}>{formatDecimal(or_tools.total_duration_minutes)} p</div>
+                <Text type="secondary" style={{ fontSize: 11 }}>Tổng thời gian các chuyến</Text>
+                <div style={{ fontWeight: 600, color: '#1e293b' }}>{formatDecimal(or_tools.total_duration_minutes)} phút</div>
               </Col>
               <Col span={8}>
                 <Text type="secondary" style={{ fontSize: 11 }}>Lượt chuyến</Text>
@@ -693,13 +720,13 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
               </Col>
             </Row>
 
-            <div style={{ marginTop: 12 }}>
+            {canCompareSavings && <div style={{ marginTop: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
                 <Text type="secondary">Tỷ lệ chi phí tương đối:</Text>
                 <Text strong style={{ color: '#059669' }}>{orToolsRatio}%</Text>
               </div>
               <Progress percent={orToolsRatio} strokeColor="#10b981" showInfo={false} size="small" />
-            </div>
+            </div>}
             {feasibilityAlert(or_tools, isPartialOrTools)}
           </Card>
         </Col>
@@ -707,7 +734,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
         {/* CỘT 2: CHUYẾN ĐƠN LẺ (DIRECT DEDICATED) */}
         <Col xs={24} md={12}>
           <Card
-            bordered={false}
+            variant="borderless"
             style={{
               height: '100%',
               borderRadius: 10,
@@ -716,7 +743,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
             }}
             styles={{ body: { padding: 18 } }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
               <Text strong style={{ color: '#64748b', fontSize: 15 }}>
                 <DashboardOutlined style={{ marginRight: 6 }} />
                 Chuyến Đơn Lẻ (Direct Dedicated)
@@ -752,22 +779,27 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
                   fontSize: 12,
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <Text type="secondary">
-                    Chi phí vận hành {direct_dedicated.vehicles_used} chuyến:
-                  </Text>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 4 }}>
+                  <div>
+                    <Text type="secondary">
+                      Chi phí vận hành {direct_dedicated.vehicles_used} chuyến (Lương phụ, mở xe, nhiên liệu):
+                    </Text>
+                    <div style={{ fontSize: 11, color: '#64748b' }}>
+                      Nhiên liệu: {formatCurrency(direct_dedicated.fuel_cost_vnd || 0)} · Mở xe: {formatCurrency(direct_dedicated.vehicle_fixed_cost_vnd || 0)} · Lương phụ: {formatCurrency(directTripPayVnd)}
+                    </div>
+                  </div>
                   <Text strong style={{ color: '#0f172a' }}>
-                    {formatCurrency(direct_dedicated.total_cost_vnd)}
+                    {formatCurrency(hasCompanyObjective && directHasCompanyObjective ? directNonFixedOpCostVnd : direct_dedicated.total_cost_vnd)}
                   </Text>
                 </div>
                 {hasCompanyObjective && directHasCompanyObjective && (
                   <>
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                       <Text type="secondary">
-                        + Lương cứng tài xế chờ lịch ({directSpanDays} ngày):
+                        + Lương cứng toàn đội ({directSpanDays} ngày):
                       </Text>
                       <Text strong style={{ color: '#475569' }}>
-                        +{formatCurrency(directIdleSalaryVnd)}
+                        +{formatCurrency(directCalendarSalaryVnd)}
                       </Text>
                     </div>
                     {directOperationalPenaltyVnd > 0 && (
@@ -807,8 +839,8 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
                 <div style={{ fontWeight: 600, color: '#1e293b' }}>{formatDecimal(direct_dedicated.total_distance_km)} km</div>
               </Col>
               <Col span={8}>
-                <Text type="secondary" style={{ fontSize: 11 }}>Thời gian</Text>
-                <div style={{ fontWeight: 600, color: '#1e293b' }}>{formatDecimal(direct_dedicated.total_duration_minutes)} p</div>
+                <Text type="secondary" style={{ fontSize: 11 }}>Tổng thời gian các chuyến</Text>
+                <div style={{ fontWeight: 600, color: '#1e293b' }}>{formatDecimal(direct_dedicated.total_duration_minutes)} phút</div>
               </Col>
               <Col span={8}>
                 <Text type="secondary" style={{ fontSize: 11 }}>Lượt chuyến</Text>
@@ -816,7 +848,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
               </Col>
             </Row>
 
-            <div style={{ marginTop: 12 }}>
+            {canCompareSavings && <div style={{ marginTop: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
                 <Text type="secondary">Tỷ lệ chi phí tương đối:</Text>
                 <Text strong style={{ color: '#64748b' }}>
@@ -824,7 +856,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
                 </Text>
               </div>
               <Progress percent={directRatio} strokeColor="#94a3b8" showInfo={false} size="small" />
-            </div>
+            </div>}
             </>}
             {feasibilityAlert(direct_dedicated)}
             {onSelectDirect ? (
@@ -882,7 +914,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
             <Text type="secondary" style={{ fontSize: 12 }}>
               {isPartialOrTools
                 ? 'Không so sánh chi phí khi còn đơn chưa xếp.'
-                : 'Chưa có baseline hợp lệ để tính mức tiết kiệm.'}
+                : 'Chưa đủ dữ liệu để tính mức tiết kiệm so với chuyến đơn lẻ.'}
             </Text>
           )}
         </Space>
@@ -931,7 +963,7 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
         onCancel={() => setShowAlgorithmModal(false)}
         footer={null}
         width={960}
-        destroyOnClose
+        destroyOnHidden
       >
         <Alert
           type="info"

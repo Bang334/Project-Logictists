@@ -267,4 +267,30 @@ describe('MapboxService road matrix contract', () => {
     expect(result.distancesMeters[2][0]).toBe(1390);
     expect(result.durationsSeconds[2][0]).toBe(54);
   });
+
+  it('geocodes and reverse-geocodes via Nominatim without requiring MAPBOX_ACCESS_TOKEN', async () => {
+    delete process.env.MAPBOX_ACCESS_TOKEN;
+    const noTokenService = new MapboxService();
+
+    mockedAxios.get.mockResolvedValueOnce({
+      data: [{ display_name: 'Hà Nội, Việt Nam', lat: '21.0285', lon: '105.8542' }],
+    });
+    const forward = await noTokenService.geocode('Hà Nội');
+    expect(forward).toEqual([
+      {
+        address: 'Hà Nội, Việt Nam',
+        latitude: 21.0285,
+        longitude: 105.8542,
+        placeName: 'Hà Nội, Việt Nam',
+      },
+    ]);
+    expect(mockedAxios.get.mock.calls[0][0]).toBe('https://nominatim.openstreetmap.org/search');
+
+    mockedAxios.get.mockResolvedValueOnce({
+      data: { display_name: 'KCN Tiên Sơn, Bắc Ninh' },
+    });
+    const reverse = await noTokenService.reverseGeocode(106.0, 21.1);
+    expect(reverse).toBe('KCN Tiên Sơn, Bắc Ninh');
+    expect(mockedAxios.get.mock.calls[1][0]).toBe('https://nominatim.openstreetmap.org/reverse');
+  });
 });

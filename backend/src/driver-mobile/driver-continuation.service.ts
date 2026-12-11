@@ -865,7 +865,7 @@ export class DriverContinuationService {
 
       await tx.vehicle.updateMany({
         where: { id: trip.vehicleId, status: 'AVAILABLE' },
-        data: { status: 'ON_TRIP' },
+        data: { status: 'ON_TRIP', warehousePresenceLocationId: null, warehousePresentSince: null },
       });
       await tx.driver.updateMany({
         where: { id: trip.driverId, status: 'AVAILABLE' },

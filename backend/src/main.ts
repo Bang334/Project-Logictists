@@ -10,8 +10,8 @@ async function bootstrap() {
   const logger = new Logger('TMS_Bootstrap');
   const app = await NestFactory.create(AppModule);
 
-  if (!process.env.MAPBOX_ACCESS_TOKEN) {
-    logger.warn('Chưa cấu hình MAPBOX_ACCESS_TOKEN; các tính năng Mapbox sẽ không khả dụng.');
+  if (!process.env.VALHALLA_URL?.trim() && !process.env.MAPBOX_ACCESS_TOKEN) {
+    logger.warn('Chưa cấu hình VALHALLA_URL hoặc MAPBOX_ACCESS_TOKEN; tính năng tính tuyến/ma trận đường bộ sẽ không khả dụng.');
   }
 
   // Bật CORS cho Web và Mobile

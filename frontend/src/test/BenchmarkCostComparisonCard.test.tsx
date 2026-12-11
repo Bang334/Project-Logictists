@@ -58,6 +58,17 @@ describe('BenchmarkCostComparisonCard', () => {
     expect(screen.queryByText(/Tiết kiệm 50/)).not.toBeInTheDocument();
   });
 
+  it('ẩn xếp hạng và tỷ lệ khi chuyến đơn lẻ hết thời gian', () => {
+    render(<BenchmarkCostComparisonCard benchmarks={{
+      ...benchmarks,
+      or_tools: { ...metric, is_feasible: true },
+      direct_dedicated: { ...metric, is_feasible: false, violations: ['TIMEOUT:Chưa tìm được lịch đơn lẻ.'] },
+    }} />);
+    expect(screen.getByText('Chưa tìm được lịch đơn lẻ.')).toBeInTheDocument();
+    expect(screen.queryByText(/Tỷ lệ chi phí tương đối/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Tốt nhất trong lần chạy này')).not.toBeInTheDocument();
+  });
+
   it('vẫn hiển thị không hợp lệ cho lỗi không phải PARTIAL', () => {
     render(
       <BenchmarkCostComparisonCard
@@ -123,10 +134,10 @@ describe('BenchmarkCostComparisonCard', () => {
 
     expect(screen.getByText('Tổng chi phí toàn đội (Điểm xếp hạng)')).toBeInTheDocument();
     expect(screen.getByText(/18\.875\.614/)).toBeInTheDocument();
-    expect(screen.getByText(/Chi phí vận hành 4 chuyến:/)).toBeInTheDocument();
-    expect(screen.getByText(/15\.837\.428/)).toBeInTheDocument();
-    expect(screen.getByText(/\+ Lương cứng tài xế chờ lịch \(2 ngày\):/)).toBeInTheDocument();
-    expect(screen.getByText(/\+3\.038\.186/)).toBeInTheDocument();
+    expect(screen.getByText(/Chi phí vận hành 4 chuyến \(Lương phụ, mở xe, nhiên liệu\):/)).toBeInTheDocument();
+    expect(screen.getByText(/14\.025\.614/)).toBeInTheDocument();
+    expect(screen.getByText(/\+ Lương cứng toàn đội \(2 ngày\):/)).toBeInTheDocument();
+    expect(screen.getByText(/\+4\.850\.000/)).toBeInTheDocument();
     expect(screen.getByText(/Hoàn tất trong 2 ngày \(4 chuyến \/ 3 xe\)/)).toBeInTheDocument();
     expect(screen.getByText(/Tiết kiệm 23\.54% so với Direct hợp lệ/)).toBeInTheDocument();
   });
@@ -172,8 +183,8 @@ describe('BenchmarkCostComparisonCard', () => {
     expect(screen.getByText(/31\.472\.350/)).toBeInTheDocument();
     expect(screen.getByText(/Hoàn tất trong 2 ngày \(4 chuyến \/ 3 xe\)/)).toBeInTheDocument();
     expect(screen.getByText(/Hoàn tất trong 5 ngày \(14 chuyến \/ 3 xe\)/)).toBeInTheDocument();
-    expect(screen.getByText(/\+ Lương cứng tài xế chờ lịch \(5 ngày\):/)).toBeInTheDocument();
-    expect(screen.getByText(/\+9\.851\.788/)).toBeInTheDocument();
+    expect(screen.getByText(/\+ Lương cứng toàn đội \(5 ngày\):/)).toBeInTheDocument();
+    expect(screen.getByText(/\+12\.272\.725/)).toBeInTheDocument();
     expect(screen.getByText(/Tiết kiệm 40\.02% so với Direct hợp lệ/)).toBeInTheDocument();
   });
 

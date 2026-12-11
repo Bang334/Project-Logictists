@@ -1438,23 +1438,63 @@ body {
   margin-top: 12px;
 }
 
+.automatic-dispatch-pair-row {
+  align-items: stretch;
+}
+
+.automatic-dispatch-pair-col {
+  display: flex;
+}
+
+.automatic-dispatch-pair-col > .ant-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.automatic-dispatch-pair-col > .ant-card > .ant-card-head .ant-card-head-wrapper {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.automatic-dispatch-pair-col > .ant-card > .ant-card-head .ant-card-head-title {
+  flex: 1 1 auto;
+  min-width: max-content;
+  padding: 2px 0;
+  overflow: visible;
+  white-space: normal;
+}
+
+.automatic-dispatch-pair-col > .ant-card > .ant-card-head .ant-card-extra {
+  margin-inline-start: auto;
+  padding: 2px 0;
+}
+
+.automatic-dispatch-pair-col > .ant-card > .ant-card-body {
+  flex: 1;
+}
+
 .automatic-map-toolbar {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 8px;
 }
 
 .automatic-map-filter {
-  display: flex;
+  display: grid;
+  flex: 1 1 210px;
+  max-width: 100%;
   min-width: 0;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .automatic-map-filter .ant-select {
-  width: 260px;
+  width: 100%;
   max-width: 100%;
 }
 
@@ -1468,11 +1508,11 @@ body {
 
 .automatic-map-legend {
   display: flex;
-  min-height: 38px;
+  min-height: 34px;
   align-items: center;
   gap: 8px;
-  margin-bottom: 10px;
-  padding: 7px 10px;
+  margin-bottom: 8px;
+  padding: 5px 10px;
   overflow-x: auto;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -1697,6 +1737,10 @@ body {
   .automatic-route-summary {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .automatic-map-filter {
+    flex-basis: auto;
   }
 
   .automatic-map-toolbar > .ant-btn {

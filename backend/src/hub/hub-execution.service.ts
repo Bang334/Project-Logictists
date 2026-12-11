@@ -149,7 +149,9 @@ export class HubExecutionService {
       const now = new Date();
       await tx.tripStop.update({ where: { id: stopId }, data: { actualDepartureTime: now } });
       await tx.trip.update({ where: { id: tripId }, data: { status: 'IN_PROGRESS', actualStartTime: trip.actualStartTime ?? now } });
-      await tx.vehicle.update({ where: { id: trip.vehicleId }, data: { status: 'ON_TRIP' } });
+      await tx.vehicle.update({ where: { id: trip.vehicleId }, data: {
+        status: 'ON_TRIP', warehousePresenceLocationId: null, warehousePresentSince: null,
+      } });
       await tx.driver.update({ where: { id: assignment.driverId }, data: { status: 'ON_DUTY' } });
       const cargo = await tx.package.findMany({ where: { currentTripId: tripId } });
       const orderIds = [...new Set(cargo.flatMap(p => p.orderId ? [p.orderId] : []))].sort();

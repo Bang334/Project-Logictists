@@ -3,6 +3,7 @@ import { VehicleStatus } from '@prisma/client';
 import { VehiclesService } from './vehicles.service';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
 import { AuthRequest, RequirePermission } from '../auth/access';
+import { TransportMode } from '../orders/hub-order-mode';
 
 @Controller('vehicles')
 export class VehiclesController {
@@ -14,7 +15,10 @@ export class VehiclesController {
   }
   @RequirePermission('vehicles.read')
   @Get('available')
-  available(@Req() req: AuthRequest, @Query('branchId') branchId?: string) { return this.service.getAvailable(req.user, branchId); }
+  available(@Req() req: AuthRequest, @Query('branchId') branchId?: string,
+    @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode) {
+    return this.service.getAvailable(req.user, branchId, transportMode === TransportMode.HUB_TO_HUB);
+  }
   @RequirePermission('vehicles.read')
   @Get('types')
   types() { return this.service.findTypes(); }

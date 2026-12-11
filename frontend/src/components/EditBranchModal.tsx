@@ -225,7 +225,7 @@ export const EditBranchModal: React.FC<EditBranchModalProps> = ({
               </Tag>
             ) : (
               <Text type="secondary" style={{ fontSize: 12 }}>
-                <EnvironmentOutlined /> Chưa có tọa độ GPS (hệ thống sẽ tự động geocode từ địa chỉ qua Mapbox)
+                <EnvironmentOutlined /> Chưa có tọa độ GPS (hệ thống sẽ tự động định vị tọa độ từ địa chỉ)
               </Text>
             )}
           </div>

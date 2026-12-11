@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsDateString,
   IsEnum,
   IsNumber,
@@ -50,6 +51,23 @@ export class UpdateDriverDto {
   @IsOptional()
   @IsUUID()
   homeBranchId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  homeLocationId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  homeProvinceCode?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  strictHomeLocation?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  allowsOvernight?: boolean;
 
   @IsOptional()
   @IsEnum(DriverStatus)

@@ -9,6 +9,7 @@ import { VehicleStatus, LocationType, Prisma } from '@prisma/client';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
 import { flattenVehicleType } from './vehicle-capabilities';
 import { assertProfileVersion, assertStatusChangeAllowed, lockResourceProfile, nextProfileTimestamp } from './resource-profile';
+import { hubPlanningVehicleWhere, hubVehiclePlanningIssue } from '../hub/hub-planning';
 
 const HOME_DEPOT_SUMMARY_SELECT = {
   id: true,
@@ -59,18 +60,21 @@ export class VehiclesService {
     return flattenVehicleType(result);
   }
 
-  async getAvailable(user: Principal, branchId?: string) {
+  async getAvailable(user: Principal, branchId?: string, hubOnly = false) {
     const vehicles = await this.prisma.vehicle.findMany({
       where: {
         status: VehicleStatus.AVAILABLE,
         homeBranchId: branchFilter(user, 'vehicles.read', branchId),
+        ...(hubOnly ? { ...hubPlanningVehicleWhere, homeBranch: { active: true } } : {}),
       },
       include: {
         homeBranch: true,
         vehicleTypeRecord: true,
+        ...(hubOnly ? { homeDepotLocation: { select: { ...HOME_DEPOT_SUMMARY_SELECT, type: true, active: true, managingBranchId: true } } } : {}),
       },
     });
-    return vehicles.map(flattenVehicleType);
+    return vehicles.filter(vehicle => !hubOnly || !hubVehiclePlanningIssue({ ...vehicle, homeDepotLocation: vehicle.homeDepotLocation ?? null }))
+      .map(flattenVehicleType);
   }
 
   async findTypes() {
