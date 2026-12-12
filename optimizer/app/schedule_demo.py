@@ -86,8 +86,40 @@ _INITIAL_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix='schedu
 _REPLAN_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix='schedule-demo-replan')
 _JOB_LOCK = Lock()
 _LOG = logging.getLogger(__name__)
-DEFAULT_REPLAY = Path(__file__).resolve().parents[1] / 'benchmarks/cases/schedule_demo_500_replay.json.gz'
-SOURCE_ORDERS = DEFAULT_REPLAY.with_name('deploy_500_orders.json')
+DEFAULT_DATASET_ID = '500'
+CASES_DIR = Path(__file__).resolve().parents[1] / 'benchmarks/cases'
+DEFAULT_REPLAY = CASES_DIR / 'schedule_demo_500_replay.json.gz'
+SOURCE_ORDERS = CASES_DIR / 'deploy_500_orders.json'
+
+
+@dataclass(frozen=True)
+class DemoDatasetSpec:
+    dataset_id: str
+    label: str
+    orders_path: Path
+    replay_path: Path
+    expected_orders: int
+    expected_packages: int
+
+
+DATASETS: dict[str, DemoDatasetSpec] = {
+    '500': DemoDatasetSpec(
+        dataset_id='500',
+        label='Bộ 500 đơn toàn quốc (87 kho · 47 tài xế)',
+        orders_path=SOURCE_ORDERS,
+        replay_path=DEFAULT_REPLAY,
+        expected_orders=500,
+        expected_packages=2542,
+    ),
+    '200': DemoDatasetSpec(
+        dataset_id='200',
+        label='Bộ 200 đơn · 30 kho (17 xe/tài xế · hoàn thành ~5 ngày)',
+        orders_path=CASES_DIR / 'deploy_200_orders.json',
+        replay_path=CASES_DIR / 'schedule_demo_200_replay.json.gz',
+        expected_orders=200,
+        expected_packages=800,
+    ),
+}
 
 
 def shift_start(day: int) -> int:
@@ -235,6 +267,7 @@ class DemoSchedulePlan(StrictContractModel):
 class DemoScheduleResult(StrictContractModel):
     day: int
     snapshot_id: UUID | None
+    dataset_id: str = DEFAULT_DATASET_ID
     dataset_name: str
     package_count: int
     replan_candidate_count: int
@@ -270,6 +303,7 @@ class DemoReplanRequest(StrictContractModel):
     owner_id: str = Field(min_length=1, max_length=128)
     added_order_ids: list[str] = Field(max_length=len(TEMPLATES))
     solver_settings: DemoSolverSettings | None = None
+    dataset_id: str | None = None
 
     @model_validator(mode='after')
     def supported_orders(self):
@@ -302,6 +336,8 @@ class Replay:
     template_indexes: dict[str, int]
     branch: str
     version: str
+    dataset_id: str = DEFAULT_DATASET_ID
+    dataset_name: str = SOURCE_ORDERS.name
 
 
 def verify_manifest(
@@ -355,13 +391,21 @@ def planned_order_ids(routes: tuple[ReplayRoute, ...] | list[ReplayRoute]) -> se
     }
 
 
-@lru_cache(maxsize=1)
-def load_replay() -> Replay:
-    filename = Path(os.environ.get('TMS_SCHEDULE_DEMO_REPLAY', str(DEFAULT_REPLAY)))
+@lru_cache(maxsize=4)
+def load_replay(dataset_id: str = DEFAULT_DATASET_ID) -> Replay:
+    spec = DATASETS.get(dataset_id)
+    if spec is None:
+        raise HTTPException(400, f'Không hỗ trợ bộ dữ liệu demo "{dataset_id}".')
+    filename = (
+        Path(os.environ.get('TMS_SCHEDULE_DEMO_REPLAY', str(spec.replay_path)))
+        if dataset_id == DEFAULT_DATASET_ID
+        else spec.replay_path
+    )
+    orders_path = spec.orders_path
     try:
         with gzip.open(filename, 'rt', encoding='utf-8') as stream:
             data = json.load(stream)
-        source = json.loads(SOURCE_ORDERS.read_text(encoding='utf-8-sig'))
+        source = json.loads(orders_path.read_text(encoding='utf-8-sig'))
         source_by_id = {order['id']: order for order in source['orders']}
         for order in data['request']['orders']:
             row = source_by_id.get(order['id'])
@@ -378,11 +422,11 @@ def load_replay() -> Replay:
                 raw_policy['late_delivery_penalty_value'] = 0
             raw_request['policy'] = raw_policy
         request = FleetOptimizationRequest.model_validate({
-            'job_id': 'schedule-demo-500', **raw_request,
+            'job_id': f'schedule-demo-{dataset_id}', **raw_request,
             'orders': [source_by_id[order['id']] for order in data['request']['orders']],
             'max_time_seconds': source['max_time_seconds'], 'search_time_seconds': source['search_time_seconds'],
         })
-        if len(request.orders) != 500 or sum(len(order.items) for order in request.orders) != 2542:
+        if len(request.orders) != spec.expected_orders or sum(len(order.items) for order in request.orders) != spec.expected_packages:
             raise ValueError('Unexpected replay size')
         template_indexes = {code: next(index for index, order in enumerate(request.orders) if order.order_number == source)
                             for code, source in TEMPLATES.items()}
@@ -392,9 +436,32 @@ def load_replay() -> Replay:
         if len(branches) != 1:
             raise ValueError('Missing crew branch for demo orders')
         return Replay(request, template_indexes, next(iter(branches)),
-                      sha256(filename.read_bytes() + SOURCE_ORDERS.read_bytes()).hexdigest())
+                      sha256(filename.read_bytes() + orders_path.read_bytes()).hexdigest(),
+                      dataset_id=spec.dataset_id, dataset_name=orders_path.name)
     except (OSError, KeyError, IndexError, StopIteration, TypeError, ValueError, ValidationError) as error:
-        raise HTTPException(503, 'Không đọc được lịch gốc của bộ demo 500 đơn.') from error
+        raise HTTPException(503, f'Không đọc được lịch gốc của bộ demo {spec.expected_orders} đơn.') from error
+
+
+def _resolve_replay_for_snapshot(
+    snapshot_id: UUID,
+    owner_id: str,
+    dataset_id: str | None = None,
+) -> tuple[Replay, DemoSnapshot | None]:
+    if dataset_id is not None:
+        replay = load_replay(dataset_id)
+        return replay, read_snapshot(snapshot_id, owner_id, replay)
+    default_replay = load_replay(DEFAULT_DATASET_ID)
+    saved = read_snapshot(snapshot_id, owner_id, default_replay)
+    if saved is not None:
+        return default_replay, saved
+    for candidate_id in DATASETS:
+        if candidate_id == DEFAULT_DATASET_ID:
+            continue
+        candidate_replay = load_replay(candidate_id)
+        candidate_saved = read_snapshot(snapshot_id, owner_id, candidate_replay)
+        if candidate_saved is not None:
+            return candidate_replay, candidate_saved
+    return default_replay, None
 
 
 def new_order(source: OrderPair, day: int, code: str) -> OrderPair:
@@ -2681,7 +2748,7 @@ def build_demo(replay: Replay, snapshot: DemoSnapshot, snapshot_id: UUID | None 
         )
 
     return DemoScheduleResult(
-        day=snapshot.day, snapshot_id=snapshot_id, dataset_name=SOURCE_ORDERS.name, package_count=sum(len(order.items) for order in request.orders),
+        day=snapshot.day, snapshot_id=snapshot_id, dataset_id=replay.dataset_id, dataset_name=replay.dataset_name, package_count=sum(len(order.items) for order in request.orders),
         replan_candidate_count=snapshot.replan_candidate_count,
         drivers=[DemoScheduleDriver(id=driver_id, name=name) for driver_id, name in sorted(drivers.items(), key=lambda row: row[1])],
         orders=[describe_order(order, False) for order in request.orders] + [describe_order(order, True) for order in additions],
@@ -2776,8 +2843,11 @@ def _execute_replan_core(
     request: DemoReplanRequest,
     progress_hook: DemoProgressHook | None = None,
 ) -> DemoScheduleResult:
-    replay = load_replay()
-    previous = read_snapshot(request.previous_snapshot_id, request.owner_id, replay)
+    replay, previous = _resolve_replay_for_snapshot(
+        request.previous_snapshot_id,
+        request.owner_id,
+        request.dataset_id,
+    )
     if previous is None or not previous.applied or previous.day + 1 != request.day:
         raise HTTPException(409, 'Lịch ngày trước không còn hoặc không đúng thứ tự. Hãy mở lại lượt demo.')
     snapshot_id, settings = replan_snapshot_key(request, replay)
@@ -2891,7 +2961,12 @@ def _run_replan_job(request: DemoReplanRequest, job: DemoReplanJob) -> None:
 
 @router.post('/replan/jobs', response_model=DemoReplanJobView, status_code=202)
 def start_driver_schedule_replan(request: DemoReplanRequest) -> DemoReplanJobView:
-    job_id, settings = replan_snapshot_key(request, load_replay())
+    replay, _ = _resolve_replay_for_snapshot(
+        request.previous_snapshot_id,
+        request.owner_id,
+        request.dataset_id,
+    )
+    job_id, settings = replan_snapshot_key(request, replay)
     search_sec = settings.search_time_seconds or derive_search_seconds_from_ceiling(settings.max_time_seconds)
     with _JOB_LOCK:
         previous = _REPLAN_JOBS.get(job_id)
@@ -2925,16 +3000,27 @@ def get_driver_schedule_replan(job_id: UUID, owner_id: str) -> DemoReplanJobView
         return job.view(job_id)
 
 
+class DemoDatasetOption(StrictContractModel):
+    id: str
+    label: str
+    dataset_name: str
+    order_count: int
+    package_count: int
+
+
 class DemoInput(StrictContractModel):
+    dataset_id: str = DEFAULT_DATASET_ID
     dataset_name: str = SOURCE_ORDERS.name
     order_count: int
     package_count: int
     search_budget_sec: int
     max_time_sec: int | None = None
+    available_datasets: list[DemoDatasetOption] = Field(default_factory=list)
 
 
 class DemoJobCommand(StrictContractModel):
     owner_id: str = Field(min_length=1, max_length=128)
+    dataset_id: str | None = None
 
 
 class StartDemoJob(DemoJobCommand):
@@ -2949,8 +3035,7 @@ class ApplyDemoJob(DemoJobCommand):
 
 @router.post('/snapshots/{snapshot_id}/apply', response_model=DemoScheduleResult)
 def apply_driver_schedule_demo_day(snapshot_id: UUID, request: DemoJobCommand):
-    replay = load_replay()
-    proposal = read_snapshot(snapshot_id, request.owner_id, replay)
+    replay, proposal = _resolve_replay_for_snapshot(snapshot_id, request.owner_id, request.dataset_id)
     if proposal is None or proposal.applied:
         raise HTTPException(409, 'Phương án trong ngày không còn hoặc đã áp dụng.')
     applied_id = uuid5(snapshot_id, 'applied')
@@ -2984,6 +3069,7 @@ class DemoJobView(StrictContractModel):
 class DemoJob:
     owner_id: str
     cancel: Event
+    dataset_id: str = DEFAULT_DATASET_ID
     solver_settings: DemoSolverSettings | None = None
     status: DemoJobStatus = 'RUNNING'
     candidates: tuple[tuple[DemoCandidate, DemoSnapshot], ...] = ()
@@ -3176,19 +3262,33 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
 
 
 @router.get('', response_model=DemoInput)
-def get_driver_schedule_demo():
-    request = load_replay().request
+def get_driver_schedule_demo(dataset_id: str = DEFAULT_DATASET_ID):
+    replay = load_replay(dataset_id)
+    request = replay.request
     return DemoInput(
+        dataset_id=replay.dataset_id,
+        dataset_name=replay.dataset_name,
         order_count=len(request.orders),
         package_count=sum(len(order.items) for order in request.orders),
         search_budget_sec=request.search_time_seconds or derive_search_seconds_from_ceiling(request.max_time_seconds),
         max_time_sec=request.max_time_seconds,
+        available_datasets=[
+            DemoDatasetOption(
+                id=spec.dataset_id,
+                label=spec.label,
+                dataset_name=spec.orders_path.name,
+                order_count=spec.expected_orders,
+                package_count=spec.expected_packages,
+            )
+            for spec in DATASETS.values()
+        ],
     )
 
 
 @router.post('/jobs', response_model=DemoJobView, status_code=202)
 def start_driver_schedule_demo(request: StartDemoJob):
-    replay = load_replay()
+    dataset_id = DEFAULT_DATASET_ID if request.database_orders is not None else (request.dataset_id or DEFAULT_DATASET_ID)
+    replay = load_replay(dataset_id)
     if request.database_orders is not None:
         by_id = {order.id: order for order in request.database_orders}
         base_orders = replay.request.orders
@@ -3198,26 +3298,33 @@ def start_driver_schedule_demo(request: StartDemoJob):
         replay = Replay(
             replay.request.model_copy(update={'orders': [by_id[order.id] for order in base_orders]}),
             replay.template_indexes, replay.branch, replay.version,
+            dataset_id=replay.dataset_id, dataset_name=replay.dataset_name,
         )
     base_max = request.solver_settings.max_time_seconds if request.solver_settings else replay.request.max_time_seconds
     base_search = (
         (request.solver_settings.search_time_seconds if request.solver_settings else replay.request.search_time_seconds)
         or derive_search_seconds_from_ceiling(base_max)
     )
-    job_id = uuid5(NAMESPACE_URL, f'schedule-demo:{request.owner_id}:{request.request_id}')
+    job_key = (
+        f'schedule-demo:{request.owner_id}:{request.request_id}'
+        if replay.dataset_id == DEFAULT_DATASET_ID
+        else f'schedule-demo:{replay.dataset_id}:{request.owner_id}:{request.request_id}'
+    )
+    job_id = uuid5(NAMESPACE_URL, job_key)
     with _JOB_LOCK:
         previous = _JOBS.get(job_id)
         if previous is not None:
-            if previous.solver_settings != request.solver_settings:
+            if previous.solver_settings != request.solver_settings or previous.dataset_id != replay.dataset_id:
                 raise HTTPException(409, 'request_id đã được sử dụng với cấu hình solver khác.')
             return previous.view(job_id)
         if any(job.status in ('RUNNING', 'CANCEL_REQUESTED') for job in _JOBS.values()):
-            raise HTTPException(429, 'Đang có lượt tối ưu 500 đơn. Hãy đợi lượt đó kết thúc.')
+            raise HTTPException(429, f'Đang có lượt tối ưu {len(replay.request.orders)} đơn. Hãy đợi lượt đó kết thúc.')
         while len(_JOBS) >= 12:
             del _JOBS[next(iter(_JOBS))]
         job = DemoJob(
             owner_id=request.owner_id,
             cancel=Event(),
+            dataset_id=replay.dataset_id,
             solver_settings=request.solver_settings,
             search_budget_sec=base_search,
             max_time_sec=base_max,
@@ -3252,7 +3359,11 @@ def cancel_driver_schedule_demo_job(job_id: UUID, request: DemoJobCommand):
 
 @router.post('/jobs/{job_id}/apply', response_model=DemoScheduleResult)
 def apply_driver_schedule_demo_job(job_id: UUID, request: ApplyDemoJob):
-    replay = load_replay()
+    dataset_id = request.dataset_id
+    if dataset_id is None:
+        with _JOB_LOCK:
+            dataset_id = find_demo_job(job_id, request.owner_id).dataset_id
+    replay = load_replay(dataset_id)
     snapshot_id = uuid5(job_id, f'demo-candidate-{request.candidate_number}')
     saved = read_snapshot(snapshot_id, request.owner_id, replay)
     if saved is None:

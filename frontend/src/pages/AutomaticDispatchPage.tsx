@@ -325,7 +325,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       }
     }
     await Promise.all([
-      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB'), (rows, summary) => {
+      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB', 'AUTOMATIC'), (rows, summary) => {
         const direct = rows.filter(order => !order.hubRelayLeg && !order.hubPartialRecovery);
         setAvailableOrders(direct);
         setOrderCargoTotals(

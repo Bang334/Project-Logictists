@@ -25,9 +25,14 @@ export class OrdersController {
     @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
+    @Query('dispatchMode', new ParseEnumPipe({ AUTOMATIC: 'AUTOMATIC' }, { optional: true })) dispatchMode?: 'AUTOMATIC',
   ) {
+    const automatic = dispatchMode === 'AUTOMATIC';
+    if (automatic && transportMode !== 'HUB_TO_HUB') {
+      throw new BadRequestException('Danh sách tối ưu tự động yêu cầu chế độ liên kho.');
+    }
     if (limit === undefined && offset === undefined) {
-      return this.service.getAvailableForDispatch(req.user, branchId, transportMode);
+      return this.service.getAvailableForDispatch(req.user, branchId, transportMode, automatic);
     }
     const pageLimit = limit === undefined ? DEFAULT_DISPATCH_PREVIEW_LIMIT : Number(limit);
     const pageOffset = offset === undefined ? 0 : Number(offset);
@@ -41,6 +46,7 @@ export class OrdersController {
       pageLimit,
       pageOffset,
       transportMode,
+      automatic,
     );
     res.setHeader('X-Total-Count', String(summary.totalCount));
     res.setHeader('X-Total-Packages', String(summary.totalPackages));

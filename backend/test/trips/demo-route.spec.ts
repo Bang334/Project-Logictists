@@ -35,6 +35,24 @@ describe('TripsService driver schedule demo settings', () => {
     expect(resolveEffectiveSettings).toHaveBeenCalledTimes(6);
     expect(resolveEffectiveSettings.mock.calls.every(([branchId]) => branchId === null)).toBe(true);
   });
+
+  it('forwards dataset_id query parameter when requesting driver schedule demo metadata', async () => {
+    const resolveEffectiveSettings = jest.fn().mockResolvedValue({
+      optimization: { ...COMPANY_SETTING_DEFAULTS.optimization, maxTimeSeconds: 120 },
+    });
+    const service = new TripsService(
+      {} as never, {} as never, {} as never, {} as never, { resolveEffectiveSettings } as never,
+    );
+    (axios.get as jest.Mock).mockResolvedValue({ data: { dataset_id: '200', order_count: 200, search_budget_sec: 76 } });
+    await expect(service.requestDriverScheduleDemo('', undefined, { dataset_id: '200' })).resolves.toMatchObject({
+      dataset_id: '200',
+      order_count: 200,
+    });
+    expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/driver-schedule'), {
+      params: { dataset_id: '200' },
+      timeout: 25_000,
+    });
+  });
 });
 
 describe('TripsService.runDemoOptimization road geometry', () => {

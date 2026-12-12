@@ -620,3 +620,59 @@ def test_absorb_small_departures_eliminates_two_order_trip_when_cheaper():
     )
     assert not removed2 and not absorbed2
     assert kept == [active, small_dep]
+
+
+def test_dataset_200_loads_30_warehouses_17_crews_and_supports_job_apply(tmp_path, monkeypatch):
+    monkeypatch.setenv('TMS_SCHEDULE_DEMO_SESSION_DIR', str(tmp_path))
+    client = TestClient(app)
+
+    meta_500 = client.get(ENDPOINT).json()
+    assert meta_500['dataset_id'] == '500'
+    assert [item['id'] for item in meta_500['available_datasets']] == ['500', '200']
+
+    meta_200 = client.get(ENDPOINT, params={'dataset_id': '200'}).json()
+    assert (meta_200['dataset_id'], meta_200['dataset_name']) == ('200', 'deploy_200_orders.json')
+    assert (meta_200['order_count'], meta_200['package_count']) == (200, 800)
+    assert client.get(ENDPOINT, params={'dataset_id': 'unknown'}).status_code == 400
+
+    replay_200 = load_replay('200')
+    warehouses = {
+        loc.warehouse_location_id
+        for order in replay_200.request.orders
+        for loc in (order.pickup_location, order.delivery_location)
+    }
+    assert len(warehouses) == 30
+    assert len({v.source_vehicle_id or v.id for v in replay_200.request.vehicles}) == 17
+    assert len({d.source_driver_id or d.id for d in replay_200.request.drivers}) == 17
+
+    def fake_initial_200(replay, _job_id, job):
+        assert replay.dataset_id == '200'
+        assert len(replay.request.orders) == 200
+        job.candidates = ((
+            DemoCandidate(number=1, trip_count=0, driver_count=0, orders_day_one=0, cost_vnd=0),
+            DemoSnapshot(
+                replay_version=replay.version,
+                owner_id=job.owner_id,
+                day=1,
+                additions=(),
+                routes=(),
+                daily_dispatch=True,
+            ),
+        ),)
+        job.status = 'SUCCEEDED'
+
+    monkeypatch.setattr(schedule_demo, '_solve_initial_demo', fake_initial_200)
+    pending = client.post(f'{ENDPOINT}/jobs', json={'owner_id': 'demo-200', 'request_id': str(uuid4()), 'dataset_id': '200'})
+    assert pending.status_code == 202
+    job_id = pending.json()['id']
+    deadline = monotonic() + 5
+    while client.get(f'{ENDPOINT}/jobs/{job_id}', params={'owner_id': 'demo-200'}).json()['status'] != 'SUCCEEDED':
+        assert monotonic() < deadline
+        sleep(0.02)
+    applied = client.post(f'{ENDPOINT}/jobs/{job_id}/apply', json={'owner_id': 'demo-200', 'candidate_number': 1})
+    assert applied.status_code == 200
+    body = applied.json()
+    assert body['dataset_id'] == '200'
+    assert body['dataset_name'] == 'deploy_200_orders.json'
+    assert len(body['orders']) == 200
+    assert len(body['drivers']) == 17

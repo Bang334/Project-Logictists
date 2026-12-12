@@ -1,4 +1,4 @@
-import { hubOrderModeSelect, hubOrderWhere, isHubOrder } from '../orders/hub-order-mode';
+import { automaticHubOrderScope, hubOrderModeSelect, hubOrderWhere, isHubOrder } from '../orders/hub-order-mode';
 import { licenseValidUntilExclusive, minimumLicenseDate } from '../fleet/availability';
 import { calendarSnapshot } from '../fleet/calendar-snapshot';
 import { findTripCostDraft } from './trip-cost-estimate';
@@ -2131,6 +2131,7 @@ export class TripsService {
       throw new BadRequestException('Các chi nhánh cần cùng múi giờ để tối ưu chung trong một lịch.');
     }
     const branchScope = companyWide ? { in: companyBranches.map(item => item.id) } : branchId;
+    const orderScope = hubMode ? automaticHubOrderScope(branchScope) : { branchId: branchScope };
     const zonesService = this.zonesService;
 
     const rollingDispatch = typeof dto === 'object' && dto.rollingDispatch === true;
@@ -2160,7 +2161,7 @@ export class TripsService {
       return { best: candidate, candidates: [candidate] } satisfies StoredOptimizationCandidateBatch;
     };
     let replacementTrips = reoptimizeRemaining
-      ? await findReplaceableTripPlans(this.prisma, branchScope, replacementFrom)
+      ? await findReplaceableTripPlans(this.prisma, branchScope, replacementFrom, undefined, hubMode ? orderScope : undefined)
       : [];
     const replacementOrderIds = new Set(replacementTrips.flatMap(trip =>
       trip.allocations.map(allocation => allocation.orderItem.orderId),
@@ -2205,8 +2206,8 @@ export class TripsService {
       }),
       this.prisma.order.findMany({
         where: {
-          ...(companyWide ? { branchId: branchScope } : hubMode ? planningOrderScope(branchId) : { branchId }),
-          ...(hubMode ? { AND: [hubOrderWhere] } : { NOT: hubOrderWhere }),
+          ...orderScope,
+          ...(hubMode ? {} : { NOT: hubOrderWhere }),
           orderType: 'B2B_TRANSPORT',
           ...(reoptimizeRemaining ? {
             OR: [
@@ -3522,7 +3523,12 @@ export class TripsService {
 
         const [orders, vehicles, drivers, warehouses] = await Promise.all([
           tx.order.findMany({
-            where: { id: { in: orderIds }, ...(companyWide ? {} : planningOrderScope(branchId)) },
+            where: {
+              id: { in: orderIds },
+              ...(proposal.transportMode === 'HUB_TO_HUB'
+                ? automaticHubOrderScope(companyWide ? undefined : branchId)
+                : companyWide ? {} : planningOrderScope(branchId)),
+            },
             include: {
               stops: { include: { location: true } },
               items: {
@@ -3754,7 +3760,8 @@ export class TripsService {
     const refs = proposal.replacementTrips ?? [];
     const refsById = new Map(refs.map(trip => [trip.id, trip.version]));
     const tripIds = [...refsById.keys()];
-    const initial = await findReplaceableTripPlans(tx, scope, new Date(), tripIds);
+    const orderScope = proposal.transportMode === 'HUB_TO_HUB' ? automaticHubOrderScope(scope) : undefined;
+    const initial = await findReplaceableTripPlans(tx, scope, new Date(), tripIds, orderScope);
     await this.acquireApplicationLocks(
       tx,
       [...new Set([...vehicleIds, ...initial.map(trip => trip.vehicleId)])],
@@ -3762,7 +3769,7 @@ export class TripsService {
       scheduledOrderIds,
     );
     await tx.$queryRaw(Prisma.sql`SELECT id FROM trips WHERE id IN (${Prisma.join(tripIds)}) ORDER BY id FOR UPDATE`);
-    const trips = await findReplaceableTripPlans(tx, scope, new Date(), tripIds);
+    const trips = await findReplaceableTripPlans(tx, scope, new Date(), tripIds, orderScope);
     if (initial.length !== refs.length || trips.length !== refs.length ||
         trips.some(trip => refsById.get(trip.id) !== trip.version ||
           initial.find(row => row.id === trip.id)?.version !== trip.version)) {
@@ -5714,6 +5721,10 @@ export class TripsService {
     } catch (error) {
       if (axios.isAxiosError(error)) {
         const status = error.response?.status;
+        if (status === 400) {
+          const detail: unknown = error.response?.data?.detail;
+          throw new BadRequestException(typeof detail === 'string' ? detail : 'Tham số demo không hợp lệ.');
+        }
         if (status === 404) {
           throw new NotFoundException(path.startsWith('/replan/jobs/')
             ? 'Lượt tối ưu lại không còn. Hãy bấm tối ưu ngày này để thử lại.'

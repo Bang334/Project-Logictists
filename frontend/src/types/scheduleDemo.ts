@@ -68,9 +68,18 @@ export interface ScheduleDemoPlan {
   handoffs?: ScheduleDemoHandoff[];
 }
 
+export interface ScheduleDemoDatasetOption {
+  id: string;
+  label: string;
+  dataset_name: string;
+  order_count: number;
+  package_count: number;
+}
+
 export interface ScheduleDemoResult {
   day: number;
   snapshot_id: string;
+  dataset_id?: string;
   dataset_name: string;
   package_count: number;
   replan_candidate_count: number;
@@ -90,6 +99,7 @@ export interface ScheduleDemoStep {
   day: number;
   previousSnapshotId: string;
   addedOrderIds: string[];
+  datasetId?: string;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -99,11 +109,13 @@ const seconds = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 export interface ScheduleDemoInput {
+  dataset_id?: string;
   dataset_name: string;
   order_count: number;
   package_count: number;
   search_budget_sec: number;
   max_time_sec?: number;
+  available_datasets?: ScheduleDemoDatasetOption[];
 }
 
 export interface ScheduleDemoProgress {
@@ -209,15 +221,34 @@ export function parseScheduleDemoReplanJob(value: unknown) {
   throw new Error('Trạng thái tối ưu lại không hợp lệ.');
 }
 
+function parseDatasetOption(value: unknown): ScheduleDemoDatasetOption | undefined {
+  if (!isRecord(value) || !nonempty(value.id) || !nonempty(value.label) || !nonempty(value.dataset_name) ||
+      !seconds(value.order_count) || !seconds(value.package_count)) {
+    return undefined;
+  }
+  return {
+    id: value.id,
+    label: value.label,
+    dataset_name: value.dataset_name,
+    order_count: value.order_count,
+    package_count: value.package_count,
+  };
+}
+
 export function parseScheduleDemoInput(value: unknown): ScheduleDemoInput {
   if (!isRecord(value) || !nonempty(value.dataset_name) || !seconds(value.order_count) ||
       !seconds(value.package_count) || !seconds(value.search_budget_sec)) throw new Error('Thiếu dữ liệu tệp demo.');
+  const availableDatasets = Array.isArray(value.available_datasets)
+    ? value.available_datasets.map(parseDatasetOption).filter((item): item is ScheduleDemoDatasetOption => item !== undefined)
+    : undefined;
   return {
+    ...(nonempty(value.dataset_id) ? { dataset_id: value.dataset_id } : {}),
     dataset_name: value.dataset_name,
     order_count: value.order_count,
     package_count: value.package_count,
     search_budget_sec: value.search_budget_sec,
     max_time_sec: seconds(value.max_time_sec) && value.max_time_sec > 0 ? value.max_time_sec : undefined,
+    ...(availableDatasets && availableDatasets.length > 0 ? { available_datasets: availableDatasets } : {}),
   };
 }
 
@@ -401,6 +432,7 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
       })),
   }));
   return { day: value.day, snapshot_id: value.snapshot_id,
+    ...(nonempty(value.dataset_id) ? { dataset_id: value.dataset_id } : {}),
     dataset_name: value.dataset_name, package_count: value.package_count,
     replan_candidate_count: value.replan_candidate_count, drivers,
     orders: normalizedOrders, catalog: normalizedCatalog,

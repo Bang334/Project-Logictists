@@ -41,6 +41,7 @@ Tiền tố chung theo cấu hình hiện tại của server. `page` mặc đị
 |---|---|
 | `GET /hub/orders` | Danh sách yêu cầu trong phạm vi sửa/xem gốc hoặc khách sở hữu |
 | `GET /hub/orders/ready` | Hàng đợi liên kho READY toàn mạng, có phân trang, cần `trips.plan` |
+| `GET /orders/available-for-dispatch?transportMode=HUB_TO_HUB&dispatchMode=AUTOMATIC&branchId=…` | Danh sách xem trước của điều phối tự động. Lọc điểm lấy hàng theo kho đang hoạt động do chi nhánh đã chọn quản lý. `branchId=ALL` cần quyền tối ưu toàn công ty. |
 | `POST /hub/orders` | Tạo yêu cầu nháp |
 | `GET /hub/orders/:id` | Chi tiết yêu cầu |
 | `PATCH /hub/orders/:id` | Sửa bản khai trước xử lý vật lý |

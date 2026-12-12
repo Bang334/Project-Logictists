@@ -546,3 +546,53 @@ it('renders live elapsed timer, step progress, and retry input reload when initi
   expect(await screen.findByRole('button', { name: 'Áp dụng #1' }, { timeout: 5000 })).toBeInTheDocument();
   expect(screen.getByText(/Hoàn tất trong 42,5s · 1 phương án/)).toBeInTheDocument();
 }, 30_000);
+
+it('allows switching between 500-order and 200-order datasets and forwards datasetId through the demo flow', async () => {
+  const datasets = [
+    { id: '500', label: 'Bộ 500 đơn toàn quốc', dataset_name: 'deploy_500_orders.json', order_count: 500, package_count: 2542 },
+    { id: '200', label: 'Bộ 200 đơn · 30 kho (17 xe/tài xế · ~5 ngày)', dataset_name: 'deploy_200_orders.json', order_count: 200, package_count: 800 },
+  ];
+  vi.mocked(tripsApi.getDriverScheduleDemo)
+    .mockResolvedValueOnce({ dataset_id: '500', dataset_name: 'deploy_500_orders.json', order_count: 500, package_count: 2542, search_budget_sec: 126, available_datasets: datasets })
+    .mockResolvedValueOnce({ dataset_id: '200', dataset_name: 'deploy_200_orders.json', order_count: 200, package_count: 800, search_budget_sec: 60, available_datasets: datasets });
+  const result200Day1: ScheduleDemoResult = {
+    ...first,
+    dataset_id: '200',
+    dataset_name: 'deploy_200_orders.json',
+    snapshot_id: 'snap-200-d1',
+    daily_dispatch: true,
+    pending_order_ids: ['old-b'],
+  };
+  const result200Day2: ScheduleDemoResult = {
+    ...result200Day1,
+    day: 2,
+    snapshot_id: 'snap-200-d2',
+    pending_order_ids: [],
+    completed_order_ids: ['old-a', 'old-b'],
+  };
+  vi.mocked(tripsApi.applyDriverScheduleDemo).mockResolvedValueOnce(result200Day1);
+  vi.mocked(tripsApi.replanDriverScheduleDemo).mockResolvedValueOnce(result200Day2);
+  vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValueOnce(result200Day2);
+
+  render(<DriverScheduleDemoPage userId="dispatcher" />);
+  const select = await screen.findByLabelText('Bộ dữ liệu');
+  fireEvent.change(select, { target: { value: '200' } });
+  expect(await screen.findByText(/200 đơn · 800 kiện · deploy_200_orders\.json/)).toBeInTheDocument();
+  expect(tripsApi.getDriverScheduleDemo).toHaveBeenLastCalledWith(expect.any(AbortSignal), 'file', '200');
+
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
+  expect(tripsApi.startDriverScheduleDemo).toHaveBeenCalledWith(expect.any(String), 'file', '200');
+  fireEvent.click(await screen.findByRole('button', { name: 'Áp dụng #1' }));
+  expect(tripsApi.applyDriverScheduleDemo).toHaveBeenCalledWith('edcc1aa8-ea5e-4b47-985c-4d8aca8e9831', 1, '200');
+
+  fireEvent.click(await screen.findByRole('button', { name: /Chốt kết quả ngày 1/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 2/ }));
+  const applyDay2 = await screen.findByRole('button', { name: /Áp dụng lịch ngày 2/ });
+  expect(tripsApi.replanDriverScheduleDemo).toHaveBeenCalledWith(
+    { day: 2, previousSnapshotId: 'snap-200-d1', addedOrderIds: [], datasetId: '200' },
+    expect.any(AbortSignal),
+  );
+  fireEvent.click(applyDay2);
+  await screen.findByRole('button', { name: /Chốt kết quả ngày 2/ });
+  expect(tripsApi.applyDriverScheduleDemoDay).toHaveBeenCalledWith('snap-200-d2', '200');
+});

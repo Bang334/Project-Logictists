@@ -1,8 +1,8 @@
-import { hubOrderWhere, isHubOrder } from './hub-order-mode';
+import { automaticHubOrderScope, hubOrderWhere, isHubOrder } from './hub-order-mode';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { OrderStatus, PackageStatus, Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
-import { Principal, branchFilter, requireBranch, hasPermission } from '../auth/access';
+import { Principal, assertCompanyPermission, branchFilter, requireBranch, hasPermission } from '../auth/access';
 import { ResourceAccess } from '../auth/resource-access.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateOrderDto } from './dto/create-order.dto';
@@ -62,11 +62,12 @@ export class OrdersService {
     limit = DEFAULT_DISPATCH_PREVIEW_LIMIT,
     offset = 0,
     transportMode?: 'HUB_TO_HUB',
+    automatic = false,
   ): Promise<AvailableDispatchOrdersResult> {
     const safeLimit = Math.max(1, Math.min(Math.trunc(limit), MAX_DISPATCH_PREVIEW_LIMIT));
     const safeOffset = Math.max(0, Math.trunc(offset));
     if (transportMode === 'HUB_TO_HUB') {
-      const hubItems = await this.getAvailableForDispatch(user, branchId, 'HUB_TO_HUB');
+      const hubItems = await this.getAvailableForDispatch(user, branchId, 'HUB_TO_HUB', automatic);
       return {
         items: hubItems.slice(safeOffset, safeOffset + safeLimit),
         totalCount: hubItems.length,
@@ -119,11 +120,22 @@ export class OrdersService {
       totalVolumeM3: itemTotals._sum.volumeM3 ?? 0,
     };
   }
-  async getAvailableForDispatch(user: Principal, branchId?: string, transportMode?: 'HUB_TO_HUB') {
+  async getAvailableForDispatch(user: Principal, branchId?: string, transportMode?: 'HUB_TO_HUB', automatic = false) {
     const orderBranch = branchFilter(user, 'orders.read', branchId);
+    const orderBy: Prisma.OrderOrderByWithRelationInput[] = [{ createdAt: 'asc' }, { id: 'asc' }];
+    if (automatic) {
+      const companyWide = branchId === 'ALL';
+      if (companyWide) assertCompanyPermission(user, 'trips.plan');
+      const pickupBranchId = companyWide ? undefined : requireBranch(user, 'trips.plan', branchId);
+      const rows = await this.prisma.order.findMany({
+        where: { AND: [newDispatchOrderWhere, automaticHubOrderScope(pickupBranchId)] },
+        select: hubReadyOrderSelect, orderBy, take: 501,
+      });
+      if (rows.length > 500) throw new BadRequestException({ code: 'DISPATCH_SELECTION_TOO_LARGE', message: 'Có hơn 500 đơn chờ; hãy thu hẹp chi nhánh trước khi lập kế hoạch' });
+      return rows.map(row => serializeHubReadyOrder(row));
+    }
     const relayBranch = typeof orderBranch.equals === 'string' ? orderBranch.equals
       : Array.isArray(orderBranch.in) && orderBranch.in.length === 1 ? orderBranch.in[0] : undefined;
-    const orderBy: Prisma.OrderOrderByWithRelationInput[] = [{ createdAt: 'asc' }, { id: 'asc' }];
     const hubOrders = this.prisma.order.findMany({
       where: { AND: [newDispatchOrderWhere, hubOrderWhere, {
         ...(hasPermission(user, 'trips.plan', branchId) ? {} : { branchId: orderBranch }),
