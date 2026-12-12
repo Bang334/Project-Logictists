@@ -79,9 +79,9 @@ services:
     init: true
     restart: unless-stopped
 
-  frontend:
+  frontend: &frontend
     image: tms-frontend:local
-    build:
+    build: &frontend-build
       context: ./frontend
       additional_contexts:
         demo_assets: ./optimizer/benchmarks/demo
@@ -156,7 +156,90 @@ services:
       retries: 10
     restart: unless-stopped
 
+  demo-db:
+    image: postgres:17
+    profiles: [thesis-demo]
+    environment:
+      POSTGRES_DB: tms_thesis_demo
+      POSTGRES_USER: tms_demo
+      POSTGRES_PASSWORD: thesis-demo-local-db
+    volumes:
+      - thesis_demo_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "tms_demo", "-d", "tms_thesis_demo"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  demo-redis:
+    image: redis:7.4-alpine
+    profiles: [thesis-demo]
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - thesis_demo_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  demo-api:
+    image: tms-backend:local
+    profiles: [thesis-demo]
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      DATABASE_URL: postgresql://tms_demo:thesis-demo-local-db@demo-db:5432/tms_thesis_demo?schema=public
+      REDIS_URL: redis://demo-redis:6379
+      OPTIMIZER_URL: http://optimizer:8000
+      CORS_ORIGIN: http://localhost:5174,http://127.0.0.1:5174
+      JWT_SECRET: tms-thesis-demo-local-only-signing-key
+      TMS_DEMO_LOGIN_ENABLED: "true"
+      TMS_ROUTING_PROVIDER: VALHALLA
+      VALHALLA_URL: http://demo-valhalla:8002
+      STORAGE_ROOT: /app/uploads
+    ports:
+      - "127.0.0.1:4001:4000"
+    volumes:
+      - ./backend/scripts/seed-thesis-demo.cjs:/app/seed-thesis-demo.cjs:ro
+      - thesis_demo_uploads:/app/uploads
+    depends_on:
+      demo-db:
+        condition: service_healthy
+      demo-redis:
+        condition: service_healthy
+      demo-valhalla:
+        condition: service_healthy
+      optimizer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    init: true
+    restart: unless-stopped
+
+  demo-web:
+    <<: *frontend
+    image: tms-frontend:thesis-demo
+    profiles: [thesis-demo]
+    build:
+      <<: *frontend-build
+      args:
+        VITE_API_URL: http://localhost:4001
+        VITE_SOCKET_URL: http://localhost:4001
+    ports:
+      - "127.0.0.1:5174:5173"
+    depends_on:
+      demo-api:
+        condition: service_healthy
 
 volumes:
   tms_redis_data:
   thesis_demo_valhalla:
+  thesis_demo_postgres:
+  thesis_demo_redis:
+  thesis_demo_uploads:

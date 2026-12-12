@@ -4,7 +4,7 @@ import { calendarSnapshot } from '../fleet/calendar-snapshot';
 import { findTripCostDraft } from './trip-cost-estimate';
 import { assertPlanningCalendar } from './planning-calendar';
 import { driverArrivalEvidence, assertDriverArrivalCurrent, parseDriverArrivalEvidence, requireHubDriverAccount } from './driver-readiness';
-import { assertDispatchableOrder, newDispatchOrderWhere } from '../orders/order-contract';
+import { assertDispatchableOrder, newDispatchOrderWhere, withoutOutstandingPackageTasks } from '../orders/order-contract';
 import { driverWithHubAccount, planningOrderScope } from '../auth/access';
 import { assertHubPlanningOrders, assertHubVehicleAtDepot, bindHubVehicleUse, confirmedVehiclePresence, hasHubDoorMeasurements, hubPlanningVehicleWhere, hubVehicleDeparture, hubVehicleGeometry, hubVehiclePresenceSelect, matchingHubVehicleApproval, requireHubVehicleUse, vehicleWithoutReleasedHubTrip } from '../hub/hub-planning';
 import { prioritizeEquivalentHubPlans, prioritizeHubVehiclesAtWarehouse } from './hub-vehicle-priority';
@@ -2266,7 +2266,10 @@ export class TripsService {
       this.prisma.order.findMany({
         where: {
           ...orderScope,
-          ...(hubMode ? {} : { NOT: hubOrderWhere }),
+          ...(hubMode ? {} : {
+            NOT: hubOrderWhere,
+            ...withoutOutstandingPackageTasks(replacementTrips.map(trip => trip.id)),
+          }),
           orderType: 'B2B_TRANSPORT',
           ...(reoptimizeRemaining ? {
             OR: [
@@ -3619,6 +3622,7 @@ export class TripsService {
               ...(proposal.transportMode === 'HUB_TO_HUB'
                 ? automaticHubOrderScope(companyWide ? undefined : branchId)
                 : companyWide ? {} : planningOrderScope(branchId)),
+              ...(proposal.transportMode === 'HUB_TO_HUB' ? {} : withoutOutstandingPackageTasks()),
             },
             include: {
               stops: { include: { location: true } },
@@ -3678,6 +3682,9 @@ export class TripsService {
 
         await assertHubPlanningOrders(tx, orderIds, 'READY');
 
+        if (proposal.transportMode !== 'HUB_TO_HUB' && orders.length !== orderIds.length) {
+          throw new ConflictException('Có đơn không còn đủ điều kiện hoặc đã được gắn nhiệm vụ ở chuyến khác. Hãy chạy tối ưu lại.');
+        }
         this.assertProposalResourcesCurrent(
           proposal,
           orders,

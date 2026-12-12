@@ -3,10 +3,10 @@ import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../events/events.gateway';
-import { AccountVersionDto, CreateUserDto, ListUsersDto, UpdateUserDto } from './users.dto';
+import { AccountVersionDto, CreateUserDto, ListUsersDto, ProvisionMobileAccountDto, UpdateUserDto } from './users.dto';
 import { createHmac } from 'crypto';
 import { ConfigService } from '@nestjs/config';
-import { activeLoginScope, isAssignableWebRole } from '../auth/access';
+import { activeLoginScope, DRIVER_PERMISSIONS, isAssignableWebRole } from '../auth/access';
 import { customerAccountFilter } from '../auth/customer-access';
 // Allowlist keeps credentials and session IDs out; role describes account type, not authority.
 const userSelect = {
@@ -112,10 +112,86 @@ export class UsersService {
     if (!isAssignableWebRole(dto.roleCode)) throw new BadRequestException('Vai trò không được hỗ trợ.');
     if ((dto.roleCode === 'WAREHOUSE_OPERATOR') !== !!dto.locationId) throw new BadRequestException('Nhân viên kho phải chọn kho; vai trò khác không nhận locationId.');
     if (dto.branchIds.length !== 1) throw new BadRequestException('Tài khoản chỉ được gán một chi nhánh');
+    return this.createAccount(dto, actorId, idempotencyKey, [...dto.branchIds].sort(), dto.locationId ?? null, async (tx, password) => {
+      // Hold active role/branches stable until all scopes have been written.
+      const roles = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM roles WHERE code = ${dto.roleCode} AND active = true FOR SHARE`;
+      if (!roles.length) throw new BadRequestException({ code: 'ROLE_UNAVAILABLE', field: 'roleCode', message: 'Vai trò không tồn tại hoặc đã ngừng hoạt động' });
+      const branches = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM branches WHERE id IN (${Prisma.join(dto.branchIds)}) AND active = true ORDER BY id FOR SHARE`;
+      if (branches.length !== dto.branchIds.length) throw new BadRequestException({ code: 'BRANCH_UNAVAILABLE', field: 'branchIds', message: 'Một hoặc nhiều chi nhánh không tồn tại hoặc đã ngừng hoạt động' });
+      if (dto.locationId) {
+        const locations = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM locations WHERE id=${dto.locationId} AND "managingBranchId"=${dto.branchIds[0]} AND active=true AND type='CENTRAL_WAREHOUSE' FOR SHARE`;
+        if (!locations.length) throw new BadRequestException('Kho không hoạt động hoặc không thuộc chi nhánh đã chọn.');
+      }
+      const user = await tx.user.create({
+        data: { role: dto.roleCode === 'WAREHOUSE_OPERATOR' ? 'STAFF' : 'DISPATCHER', username: dto.username, fullName: dto.fullName, password,
+          ...(dto.locationId ? { locationId: dto.locationId, branchId: dto.branchIds[0] } : {}),
+          roleScopes: { create: dto.branchIds.map(branchId => ({ roleId: roles[0].id, scopeType: dto.roleCode === 'WAREHOUSE_OPERATOR' ? 'LOCATION' : 'BRANCH', branchId, ...(dto.locationId ? { locationId: dto.locationId } : {}) })) } },
+        select: { id: true },
+      });
+      return { user, summary: { roleCode: dto.roleCode, branchIds: dto.branchIds } };
+    });
+  }
+
+  async provisionMobile(dto: ProvisionMobileAccountDto, actorId: string, key: string) {
+    if (dto.roleCode !== 'DRIVER' && dto.roleCode !== 'CUSTOMER') throw new BadRequestException('Vai trò Mobile không hợp lệ.');
+    const { username, fullName, roleCode, profileId } = dto;
+    return this.createAccount(dto, actorId, key, [], null, async (tx, password) => {
+      const data = { username, fullName, password, role: roleCode };
+      if (roleCode === 'CUSTOMER') {
+        await tx.$queryRaw`SELECT id FROM customers WHERE id = ${profileId} FOR UPDATE`;
+        const customer = await tx.customer.findUnique({ where: { id: profileId }, select: {
+          userId: true, userAccounts: { where: { active: true }, select: { id: true }, take: 1 },
+        } });
+        if (!customer) throw new NotFoundException('Không tìm thấy hồ sơ khách hàng.');
+        if (customer.userId || customer.userAccounts.length) {
+          throw new ConflictException({ code: 'PROFILE_ALREADY_LINKED', message: 'Hồ sơ khách hàng đã liên kết tài khoản.' });
+        }
+        const user = await tx.user.create({
+          data: { ...data, customerAccounts: { create: { customerId: profileId } } }, select: { id: true },
+        });
+        return { user, summary: { roleCode, customerId: profileId } };
+      }
+
+      await tx.$queryRaw`SELECT id FROM drivers WHERE id = ${profileId} FOR UPDATE`;
+      const driver = await tx.driver.findUnique({ where: { id: profileId }, select: { homeBranchId: true, userId: true, employeeId: true } });
+      if (!driver) throw new NotFoundException('Không tìm thấy hồ sơ tài xế.');
+      if (driver.userId) throw new ConflictException({ code: 'PROFILE_ALREADY_LINKED', message: 'Hồ sơ tài xế đã liên kết tài khoản.' });
+      const branchId = driver.homeBranchId;
+      const branches = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM branches WHERE id=${branchId} AND active=true FOR SHARE`;
+      if (!branches.length) throw new ConflictException({ code: 'BRANCH_UNAVAILABLE', message: 'Chi nhánh tài xế đã ngừng hoạt động.' });
+      const roles = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM roles WHERE code='DRIVER' AND active=true FOR SHARE`;
+      const role = roles[0] && await tx.accessRole.findFirst({ where: { id: roles[0].id,
+        AND: DRIVER_PERMISSIONS.map(code => ({ permissions: { some: { permission: { code } } } })),
+      }, select: { id: true } });
+      if (!role) throw new ConflictException({ code: 'ROLE_UNAVAILABLE', message: 'Vai trò DRIVER thiếu cấu hình quyền.' });
+      const user = await tx.user.create({
+        data: { ...data, roleScopes: { create: { roleId: role.id, scopeType: 'BRANCH', branchId } } }, select: { id: true },
+      });
+      if (driver.employeeId) {
+        const employee = await tx.employee.updateMany({
+          where: { id: driver.employeeId, userId: null, branchId, employmentStatus: 'ACTIVE' },
+          data: { userId: user.id, version: { increment: 1 } },
+        });
+        if (!employee.count) throw new ConflictException({ code: 'EMPLOYEE_LINK_CONFLICT', message: 'Hồ sơ nhân viên đã liên kết tài khoản hoặc không hợp lệ.' });
+      }
+      await tx.driver.update({ where: { id: profileId }, data: { userId: user.id } });
+      return { user, summary: { roleCode, driverId: profileId, branchIds: [branchId] } };
+    });
+  }
+
+  private async createAccount(
+    dto: CreateUserDto | ProvisionMobileAccountDto, actorId: string, idempotencyKey: string,
+    branchIds: string[], locationId: string | null,
+    write: (tx: Prisma.TransactionClient, passwordHash: string) => Promise<{
+      user: { id: string };
+      summary: Prisma.InputJsonObject;
+    }>,
+  ) {
     if (!/^[a-zA-Z0-9_-]{16,100}$/.test(idempotencyKey)) throw new BadRequestException({ code: 'IDEMPOTENCY_KEY_REQUIRED', message: 'Cần Idempotency-Key từ 16 đến 100 ký tự' });
     const password = await bcrypt.hash(dto.password, 12);
-    // A keyed digest prevents the command log from becoming a password guessing oracle.
-    const requestHash = createHmac('sha256', this.config.getOrThrow<string>('JWT_SECRET')).update(JSON.stringify([dto.username, dto.fullName, dto.password, dto.roleCode, [...dto.branchIds].sort(), null, dto.locationId ?? null])).digest('hex');
+    // Keep credentials out of the command log and preserve the digest used by existing Web clients.
+    const requestHash = createHmac('sha256', this.config.getOrThrow<string>('JWT_SECRET'))
+      .update(JSON.stringify([dto.username, dto.fullName, dto.password, dto.roleCode, branchIds, 'profileId' in dto ? dto.profileId : null, locationId])).digest('hex');
     try {
       return await this.prisma.$transaction(async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(4204, hashtext(${actorId + ':' + idempotencyKey}))`;
@@ -126,24 +202,11 @@ export class UsersService {
           if (!result || typeof result !== 'object' || Array.isArray(result) || typeof result.id !== 'string') throw new ConflictException('Kết quả lệnh không hợp lệ');
           return tx.user.findUniqueOrThrow({ where: { id: result.id }, select: userSelect });
         }
-        // Hold active role/branches stable until all scopes have been written.
-        const roles = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM roles WHERE code = ${dto.roleCode} AND active = true FOR SHARE`;
-        if (!roles.length) throw new BadRequestException({ code: 'ROLE_UNAVAILABLE', field: 'roleCode', message: 'Vai trò không tồn tại hoặc đã ngừng hoạt động' });
-        const branches = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM branches WHERE id IN (${Prisma.join(dto.branchIds)}) AND active = true ORDER BY id FOR SHARE`;
-        if (branches.length !== dto.branchIds.length) throw new BadRequestException({ code: 'BRANCH_UNAVAILABLE', field: 'branchIds', message: 'Một hoặc nhiều chi nhánh không tồn tại hoặc đã ngừng hoạt động' });
-        if (dto.locationId) {
-          const locations = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM locations WHERE id=${dto.locationId} AND "managingBranchId"=${dto.branchIds[0]} AND active=true AND type='CENTRAL_WAREHOUSE' FOR SHARE`;
-          if (!locations.length) throw new BadRequestException('Kho không hoạt động hoặc không thuộc chi nhánh đã chọn.');
-        }
-        const user = await tx.user.create({
-          data: { role: dto.roleCode === 'WAREHOUSE_OPERATOR' ? 'STAFF' : 'DISPATCHER', username: dto.username, fullName: dto.fullName, password,
-            ...(dto.locationId ? { locationId: dto.locationId, branchId: dto.branchIds[0] } : {}),
-            roleScopes: { create: dto.branchIds.map(branchId => ({ roleId: roles[0].id, scopeType: dto.roleCode === 'WAREHOUSE_OPERATOR' ? 'LOCATION' : 'BRANCH', branchId, ...(dto.locationId ? { locationId: dto.locationId } : {}) })) } },
-          select: userSelect,
-        });
-        await tx.auditLog.create({ data: { entityType: 'User', entityId: user.id, action: 'ACCOUNT_CREATED', performedBy: actorId, actorUserId: actorId, changeSummary: { roleCode: dto.roleCode, branchIds: dto.branchIds } } });
+        const { user, summary } = await write(tx, password);
+        const account = await tx.user.findUniqueOrThrow({ where: { id: user.id }, select: userSelect });
+        await tx.auditLog.create({ data: { entityType: 'User', entityId: user.id, action: 'ACCOUNT_CREATED', performedBy: actorId, actorUserId: actorId, changeSummary: summary } });
         await tx.processedCommand.create({ data: { actorUserId: actorId, commandType: 'CREATE_ACCOUNT', idempotencyKey, requestHash, status: 'COMPLETED', result: { id: user.id } } });
-        return user;
+        return account;
       }, { timeout: 15000 });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {

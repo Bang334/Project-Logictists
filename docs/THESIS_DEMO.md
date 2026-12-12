@@ -2,7 +2,8 @@
 
 [Mở Web Admin demo](http://localhost:5174). Bản demo chạy trong nhóm Docker
 `project-logictists` với API ở cổng 4001, PostgreSQL `tms_thesis_demo` và Redis
-riêng. Bản ở cổng 5173 tiếp tục dùng cấu hình ứng dụng hiện có. Demo chỉ chứa
+riêng. Profile `thesis-demo` nằm trong `compose.yaml` ở thư mục gốc. Bản ở cổng
+5173 tiếp tục dùng cấu hình ứng dụng hiện có. Demo chỉ chứa
 dữ liệu giả lập có nhãn `[DEMO]`.
 
 ## Kịch bản và dữ liệu nền
@@ -47,7 +48,7 @@ trước nếu chạy lại.
 ## Khởi động lại hoặc thêm ca cho ngày mới
 
 ```powershell
-$demo = @('compose', '--env-file', 'backend/.env', '-f', 'compose.yaml', '-f', 'compose.thesis-demo.yaml', '--profile', 'thesis-demo')
+$demo = @('compose', '--env-file', 'backend/.env', '--profile', 'thesis-demo')
 docker @demo up -d --wait demo-web
 docker @demo exec -T demo-api node /app/seed-thesis-demo.cjs
 ```

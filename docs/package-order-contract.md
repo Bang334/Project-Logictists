@@ -27,14 +27,14 @@ Order là đơn B2B; OrderItem là dòng hàng; mỗi Package là một kiện v
 
 DB và API Package: `lengthMm`, `widthMm`, `heightMm` là số nguyên mm dương; `weightG` là chuỗi số nguyên gram dương (BigInt). `null` ở dữ liệu cũ nghĩa là chưa rõ; không đổi thành 0. Mã kiện unique, ID giữ nguyên khi sửa. Pickup/delivery dùng `pickupStopId` và `deliveryStopId`, không dựa vào vị trí hiển thị.
 
-OrderStop có `type=PICKUP|DELIVERY`, `windowStart`, `windowEnd` ISO8601 có timezone và `windowBasis=SERVICE_START`. Thời gian là mốc bắt đầu phục vụ; UI Asia/Ho_Chi_Minh, DB UTC timestamptz. Nháp có thể thiếu cả cặp thời gian; xác nhận cần đủ. Cho phép qua ngày và hai khoảng chồng nhau nếu vẫn có thể lấy trước giao. Thời lượng phục vụ từng stop độc lập.
+OrderStop có `type=PICKUP|DELIVERY`, `windowStart`, `windowEnd` ISO8601 có timezone và `windowBasis=SERVICE_START`. Đơn nháp và đơn xác nhận có thể bỏ trống cả cặp. Khi có dữ liệu hẹn, lưu đủ hai mốc và kiểm tra thứ tự trong từng cặp. Khung giờ mô tả lúc bắt đầu phục vụ. Thời lượng phục vụ được lưu riêng cho từng điểm. Giao diện dùng Asia/Ho_Chi_Minh và database lưu mốc thời gian theo UTC.
 
 ## Điều phối và optimizer
 
-- `GET /orders/available-for-dispatch?branchId=...` chỉ trả đơn B2B đã xác nhận, số đo/khung giờ đầy đủ và trong quyền.
+- `GET /orders/available-for-dispatch?branchId=...` chỉ trả đơn B2B đã xác nhận, đủ dữ liệu kiện, đủ điều kiện điều phối và trong phạm vi quyền.
 - `GET /orders/:id` trả dòng và từng kiện. `POST /orders`, `PATCH /orders/:id`, `POST /orders/:id/confirm` dùng `Idempotency-Key`; sửa/xác nhận có `version`. Key cũ với payload khác hoặc version cũ trả 409.
 - `packagesToCargoUnits` đổi mm ÷ 10 → cm, gram ÷ 1000 → kg cho Python; `CargoItem.id = Package.id`, `order_id = Order.id`, không sinh ID ảo theo quantity. `can_rotate=true` (cho phép xoay phẳng 90° trên mặt sàn `0°/90°/180°/270°`, không lật chiều cao, không xếp chồng theo `KE_HOACH_TMS.md` mục 6.5).
-- Payload dùng `package_contract_version="1"`. Time window đổi thành giây từ `planningEpochIso` (UTC); đầu làm tròn lên, cuối làm tròn xuống nếu có millisecond, không mở rộng cửa sổ. `pickup_service_time_sec` và `delivery_service_time_sec` riêng.
+- Payload dùng `package_contract_version="1"`. Theo [chính sách thời gian giao hiện hành](../KE_HOACH_TMS.md#cập-nhật-chính-sách-thời-gian-giao-ngày-02112026), khung hẹn cũ được giữ để tra cứu. Khi lập phương án, backend tính mốc sớm nhất từ `orderedAt`, làm tròn lên theo giây so với `planningEpochIso` (UTC), và dùng cuối kỳ lập kế hoạch làm mốc cuối. Với kiện quay lại kho để giao tiếp, mốc lấy còn xét thời điểm kiện về kho. `pickup_service_time_sec` và `delivery_service_time_sec` vẫn là hai trường riêng.
 - Snapshot và kết quả trả `items_loaded/items_unloaded`, placement `item_id` bằng UUID Package thật. Backend kiểm tra ID/stop/version rồi tạo một Allocation quantity=1 và hai StopTask mỗi kiện. Không tạo lại Package trong thao tác apply.
 - `POST /trips/automatic-optimization` nhận branch + idempotencyKey, trả job. Poll `GET /trips/automatic-optimization/jobs/:id`, chọn phương án; `POST /trips/automatic-optimization/jobs/:id/apply` với `{ "candidateNumber": 1 }`. Apply dùng proposal đã ký lưu server và kiểm tra tài nguyên hiện tại trong transaction; không tự publish.
 - `PATCH /trips/:id/publish` cần `{ "expectedVersion": n }`, quyền publish, planning snapshot và load plan hợp lệ. Mỗi LoadPlanStep bao phủ mọi task tại stop, placement tham chiếu kiện thật. Gateway phát thông báo để client tải snapshot được phân quyền.

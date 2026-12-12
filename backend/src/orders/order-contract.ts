@@ -1,6 +1,6 @@
 import { hubOrderWhere, isHubOrder, TransportMode } from './hub-order-mode';
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { Prisma, StopType } from '@prisma/client';
+import { PackageStatus, Prisma, StopType, TripStatus } from '@prisma/client';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { packageTotals, serializePackageTotals } from './package-measurements';
 import { parseAllowedOrientationsInput } from './package-orientations';
@@ -43,6 +43,23 @@ export const newDispatchOrderWhere: Prisma.OrderWhereInput = {
       ] } } }] } } },
   ],
 };
+
+// A pending package may already have a task even before an allocation updates its status.
+export function withoutOutstandingPackageTasks(replacementTripIds: string[] = []): Prisma.OrderWhereInput {
+  const outstandingTask = {
+    cancelledAt: null,
+    tripStop: {
+      tripId: { notIn: replacementTripIds },
+      trip: { status: { notIn: [TripStatus.COMPLETED, TripStatus.CANCELLED] } },
+    },
+  } satisfies Prisma.StopTaskWhereInput;
+  return {
+    items: { none: { packages: { some: {
+      status: { in: [PackageStatus.READY, PackageStatus.ALLOCATED] },
+      StopTask: { some: outstandingTask },
+    } } } },
+  };
+}
 
 export function orderFieldError(field: string, message: string): never {
   throw new BadRequestException({ code: 'ORDER_VALIDATION', message, fieldErrors: [{ field, message }] });

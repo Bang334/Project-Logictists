@@ -800,6 +800,16 @@ Kiểm thử tích hợp và browser ở `backend/tests/audit.integration.cjs`, 
 
 ## 10. Quản trị tài khoản và chi nhánh — cập nhật 03/11/2026
 
+### Cấp tài khoản Mobile cho QA (11/12/2026)
+
+`POST /users/mobile` yêu cầu grant ADMIN COMPANY và quyền `users.create`. Gửi `Idempotency-Key` dài 16–100 ký tự và body gồm `username`, `fullName`, `password`, `roleCode` và `profileId` (UUID hồ sơ đã có). Mật khẩu dùng quy tắc 12–72 byte UTF-8. Gửi lại cùng key và body trả về cùng tài khoản. Khóa đã dùng cho body khác trả 409.
+
+- `roleCode=DRIVER` dùng ID Driver. Backend lấy chi nhánh từ Home Branch đang hoạt động và tạo scope DRIVER kiểu BRANCH sau khi kiểm đủ bốn quyền Driver. Nếu đã gắn Employee, hồ sơ Employee phải active, cùng chi nhánh và chưa có User. Tài khoản login và đọc danh sách phân công trước khi có chuyến. Điều kiện ca làm, PRIMARY assignment và lease tiếp tục do luồng điều phối và Driver kiểm tra.
+- `roleCode=CUSTOMER` dùng ID Customer và tạo binding `CustomerUser` đang hoạt động. Luồng này cấp một tài khoản mới cho hồ sơ chưa có binding hiệu lực; các binding lịch sử vẫn được Auth đọc. Shop lấy phạm vi khách hàng từ `customers[]`.
+- User, liên kết, grant, audit và kết quả idempotency commit trong cùng transaction. API chỉ trả các trường tài khoản cho phép. Cấp tài khoản hiện thực hiện qua API; form Accounts vẫn dùng luồng tạo role Web.
+
+TV2 tại `a55ef40` có cùng cây `mobile/src` với `eeec609`. Backend và R8 + APK v5 tiếp tục được đối chiếu theo đúng schema QA của mỗi bản. Trên clone PostgreSQL local, TV2 đã qua HTTP provisioning, replay đồng thời, login Driver chưa có chuyến, Customer binding, scope âm, lock/revoke và luồng Shop tạo đơn đến nhận kiện kho nguồn/Hub READY. Clone dùng DDL mô phỏng bỏ `Order.transportMode` và đổi hai hàm guard Hub đọc cột cũ. Đây là kiểm tra tương thích trên clone mô phỏng; còn cần owner cung cấp bytes migration `20261210191500_remove_transport_mode` khớp SHA-256 `9f82d50c51a22bea41b1feb79cbafb2d7fbc8e3780df9092cdbd51fb2b14fcf8` hoặc schema-only snapshot đã kiểm để nghiệm thu với đúng schema cloud. Rehearsal chính thức cần kiểm tiếp publish, depart, acceptance và completion với TV3.
+
 ### Chính sách người dùng đã xác nhận
 
 - Chỉ giữ một tài khoản ADMIN; ADMIN là quyền cao nhất, cấp/khóa DRIVER và DISPATCHER. Không mở chức năng tạo/cấp/sửa/khóa ADMIN qua API quản trị tài khoản. Truy vấn chỉ đọc tại thời điểm khảo sát cho thấy database đang cấu hình chỉ có `admin` là ADMIN COMPANY hoạt động; không cần thu hồi hoặc chuyển tài khoản nào.

@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Query, Req } from '@nestjs/common';
 import { assertCompanyPermission, AuthRequest, RequirePermission } from '../auth/access';
-import { AccountVersionDto, CreateUserDto, ListUsersDto, UpdateUserDto } from './users.dto';
+import { AccountVersionDto, CreateUserDto, ListUsersDto, ProvisionMobileAccountDto, UpdateUserDto } from './users.dto';
 import { UsersService } from './users.service';
 
 @Controller('users')
@@ -14,6 +14,13 @@ export class UsersController {
   @Post()
   @RequirePermission('users.create')
   create(@Body() dto: CreateUserDto, @Req() req: AuthRequest, @Headers('idempotency-key') key = '') { return this.users.create(dto, req.user.id, key); }
+
+  @Post('mobile')
+  @RequirePermission('users.create')
+  provisionMobile(@Body() dto: ProvisionMobileAccountDto, @Req() req: AuthRequest, @Headers('idempotency-key') key = '') {
+    assertCompanyPermission(req.user, 'users.create');
+    return this.users.provisionMobile(dto, req.user.id, key);
+  }
 
   @Get(':id')
   @RequirePermission('users.read')
