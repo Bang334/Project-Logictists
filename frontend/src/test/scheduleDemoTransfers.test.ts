@@ -219,6 +219,11 @@ describe('scheduleDemoTransfers & contract parsing', () => {
     });
 
     expect(summary.counts).toEqual({ all: 3, transfer: 1, split: 1, reassigned: 1 });
+    expect(summary.hubSummaries).toHaveLength(1);
+    expect(summary.hubSummaries[0].orderCount).toBe(1);
+    expect(summary.hubSummaries[0].packageCount).toBe(summary.transferPackageCount);
+    expect(summary.transferPackageCount).toBeGreaterThan(0);
+    expect(summary.transferDriverIds).toHaveLength(2);
     const transfer = summary.entries.find(e => e.kind === 'TRANSFER');
     const split = summary.entries.find(e => e.kind === 'SPLIT');
     const reassigned = summary.entries.find(e => e.kind === 'REASSIGNED');

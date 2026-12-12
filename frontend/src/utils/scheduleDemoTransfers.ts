@@ -75,6 +75,14 @@ export type TransferredOrderEntry =
       sortTimeSec: number;
     };
 
+export interface TransferHubSummary {
+  warehouseId: string;
+  warehouseName: string;
+  orderCount: number;
+  packageCount: number;
+  totalFeeVnd: number;
+}
+
 export interface TransferredOrdersSummary {
   entries: TransferredOrderEntry[];
   counts: {
@@ -83,6 +91,9 @@ export interface TransferredOrdersSummary {
     split: number;
     reassigned: number;
   };
+  hubSummaries: TransferHubSummary[];
+  transferPackageCount: number;
+  transferDriverIds: string[];
 }
 
 interface OrderDayAssignment {
@@ -365,13 +376,51 @@ export function buildTransferredOrdersSummary(params: {
       a.orderCode.localeCompare(b.orderCode, 'vi', { numeric: true }),
   );
 
+  const transferEntries = entries.filter(
+    (item): item is Extract<TransferredOrderEntry, { kind: 'TRANSFER' }> => item.kind === 'TRANSFER',
+  );
+  const hubMap = new Map<string, TransferHubSummary>();
+  const transferDriverSet = new Set<string>();
+  let transferPackageCount = 0;
+
+  for (const entry of transferEntries) {
+    transferPackageCount += entry.packageCount;
+    for (const driverId of entry.involvedDriverIds) {
+      transferDriverSet.add(driverId);
+    }
+    const existing = hubMap.get(entry.handoff.warehouse_id);
+    if (existing) {
+      existing.orderCount += 1;
+      existing.packageCount += entry.packageCount;
+      existing.totalFeeVnd += entry.handoff.fee_vnd ?? 0;
+    } else {
+      hubMap.set(entry.handoff.warehouse_id, {
+        warehouseId: entry.handoff.warehouse_id,
+        warehouseName: entry.handoff.warehouse_name,
+        orderCount: 1,
+        packageCount: entry.packageCount,
+        totalFeeVnd: entry.handoff.fee_vnd ?? 0,
+      });
+    }
+  }
+
+  const hubSummaries = [...hubMap.values()].sort(
+    (a, b) =>
+      b.orderCount - a.orderCount ||
+      b.packageCount - a.packageCount ||
+      a.warehouseName.localeCompare(b.warehouseName, 'vi'),
+  );
+
   return {
     entries,
     counts: {
       all: entries.length,
-      transfer: entries.filter(item => item.kind === 'TRANSFER').length,
+      transfer: transferEntries.length,
       split: entries.filter(item => item.kind === 'SPLIT').length,
       reassigned: entries.filter(item => item.kind === 'REASSIGNED').length,
     },
+    hubSummaries,
+    transferPackageCount,
+    transferDriverIds: [...transferDriverSet],
   };
 }

@@ -512,3 +512,158 @@ def test_normalize_production_transfer_plan_and_batch_refinement():
                     for p in step_state.placed_items
                 )
 
+
+def test_refine_plan_with_transfers_supports_day_expanded_vehicle_route_ids():
+    from app.alns_engine import ALNSFleetOptimizer
+    from app.driver_matcher import DriverMatcher
+    from app.models import (
+        CargoItem,
+        CostPolicy,
+        DriverOption,
+        FleetOptimizationRequest,
+        FleetOptimizationResponse,
+        FleetVehicle,
+        LocationPoint,
+        OrderPair,
+        ScheduledStop,
+        WarehouseOperatingWindow,
+    )
+    from app.planning_objective import apply_planning_objective
+    from app.schedule_demo_transfers import refine_plan_with_transfers
+
+    origin = LocationPoint(id='origin-exp', name='Origin', latitude=10, longitude=106)
+    hub = LocationPoint(
+        id='wh-exp-1',
+        name='Kho Trung Chuyen Hub',
+        latitude=10,
+        longitude=107,
+        operating_windows=[WarehouseOperatingWindow(start_sec=0, end_sec=86400)],
+    )
+    customer = LocationPoint(id='dest-exp', name='Customer', latitude=10, longitude=108)
+    orders = [
+        OrderPair(
+            id='ord-a',
+            order_number='ORD-A',
+            pickup_location=origin,
+            delivery_location=customer,
+            delivery_window_end_sec=2 * 86400,
+            service_time_sec=60,
+            items=[CargoItem(id='item-a', order_id='ord-a', length_cm=100, width_cm=100, height_cm=100, weight_kg=100)],
+        ),
+        OrderPair(
+            id='ord-b',
+            order_number='ORD-B',
+            pickup_location=hub,
+            delivery_location=customer,
+            delivery_window_end_sec=2 * 86400,
+            service_time_sec=60,
+            items=[CargoItem(id='item-b', order_id='ord-b', length_cm=100, width_cm=100, height_cm=100, weight_kg=100)],
+        ),
+    ]
+    vehicles = [
+        FleetVehicle(
+            id='veh-0::day:0',
+            source_vehicle_id='veh-0',
+            plate_number='29C-000.01',
+            depot=origin,
+            service_day_index=0,
+            available_start_sec=0,
+            available_end_sec=86400,
+            length_cm=500,
+            width_cm=220,
+            height_cm=250,
+            payload_limit_kg=2000,
+            fuel_consumption_liters_per_100_km=10,
+            fixed_operating_cost_vnd=0,
+        ),
+        FleetVehicle(
+            id='veh-1::day:0',
+            source_vehicle_id='veh-1',
+            plate_number='29C-000.02',
+            depot=hub,
+            service_day_index=0,
+            available_start_sec=0,
+            available_end_sec=86400,
+            length_cm=500,
+            width_cm=220,
+            height_cm=250,
+            payload_limit_kg=2000,
+            fuel_consumption_liters_per_100_km=10,
+            fixed_operating_cost_vnd=0,
+        ),
+    ]
+    drivers = [
+        DriverOption(
+            id=f'drv-{idx}',
+            full_name=f'Tai xe {idx}',
+            service_day_index=0,
+            fixed_salary_monthly_vnd=0,
+            trip_base_pay_vnd=0,
+            per_km_pay_vnd=0,
+        )
+        for idx in range(2)
+    ]
+    km = [0, 10, 0, 60, 10, 60]
+    request = FleetOptimizationRequest(
+        job_id='exp-day-id-transfer',
+        vehicles=vehicles,
+        drivers=drivers,
+        orders=orders,
+        policy=CostPolicy(fuel_price_per_liter_vnd=22000, monthly_working_minutes=10000),
+        distance_matrix_meters=[[abs(a - b) * 1000 for b in km] for a in km],
+        duration_matrix_seconds=[[abs(a - b) * 60 for b in km] for a in km],
+    )
+    engine = ALNSFleetOptimizer(request, should_split_orders=False)
+    routes = [
+        engine.audit_pool_route_stub(
+            idx,
+            [
+                ScheduledStop(
+                    sequence=1,
+                    location_id=o.pickup_location.id,
+                    location_name=o.pickup_location.name,
+                    latitude=o.pickup_location.latitude,
+                    longitude=o.pickup_location.longitude,
+                    stop_type='PICKUP',
+                    order_id=o.id,
+                    allocation_id=o.id,
+                    arrival_time_sec=0,
+                    departure_time_sec=0,
+                    items_loaded=[item.id for item in o.items],
+                ),
+                ScheduledStop(
+                    sequence=2,
+                    location_id=o.delivery_location.id,
+                    location_name=o.delivery_location.name,
+                    latitude=o.delivery_location.latitude,
+                    longitude=o.delivery_location.longitude,
+                    stop_type='DELIVERY',
+                    order_id=o.id,
+                    allocation_id=o.id,
+                    arrival_time_sec=0,
+                    departure_time_sec=0,
+                    items_unloaded=[item.id for item in o.items],
+                ),
+            ],
+        )
+        for idx, o in enumerate(orders)
+    ]
+    DriverMatcher(request).assign_drivers_to_routes(routes)
+    base = FleetOptimizationResponse(
+        job_id=request.job_id,
+        status='SUCCESS',
+        routes=routes,
+        total_cost_vnd=sum(r.cost.total_cost_vnd for r in routes),
+    )
+    apply_planning_objective(request, base)
+
+    refined, handoffs = refine_plan_with_transfers(request, base, budget_seconds=5.0)
+
+    assert len(handoffs) == 1
+    assert handoffs[0].order_id == 'ord-a'
+    assert handoffs[0].warehouse_id == 'wh-exp-1'
+    assert refined.routes[0].route_id == 'veh-0::day:0'
+    assert refined.routes[0].vehicle_id == 'veh-0'
+    assert refined.routes[1].route_id == 'veh-1::day:0'
+    assert refined.routes[1].vehicle_id == 'veh-1'
+

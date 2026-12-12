@@ -1,22 +1,33 @@
 import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Button, Empty, Input, Popover, Tag } from 'antd';
 import {
+  ArrowRightOutlined,
+  BankOutlined,
   CalendarOutlined,
   CheckCircleOutlined,
   ClockCircleOutlined,
+  CloseOutlined,
   DownOutlined,
   EnvironmentOutlined,
   LockOutlined,
+  NodeIndexOutlined,
   RightOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
-import type { ScheduleDemoOrder, ScheduleDemoPlan, ScheduleDemoShift, ScheduleDemoStop } from '../types/scheduleDemo';
+import type {
+  ScheduleDemoHandoff,
+  ScheduleDemoOrder,
+  ScheduleDemoPlan,
+  ScheduleDemoShift,
+  ScheduleDemoStop,
+} from '../types/scheduleDemo';
 import {
   DEMO_DAY_SECONDS as DAY,
   DEMO_HOUR_SECONDS as HOUR,
   clockTime,
   dayNumber,
   endDayNumber,
+  formatDayClock,
   formatDuration as formatSharedDuration,
   formatStopWindow,
   shortLocation,
@@ -31,7 +42,7 @@ import './DriverScheduleDemoTimeline.css';
 const unchangedOrderIds = new Set<string>();
 const PAGE_STEP = 12;
 
-export type DriverFilterMode = 'ALL' | 'MULTI_DAY' | 'CHANGED';
+export type DriverFilterMode = 'ALL' | 'TRANSFER' | 'MULTI_DAY' | 'CHANGED';
 type TimelineScope = 'ALL_DAYS' | 'FOCUS_DAY';
 
 export interface DriverScheduleDemoTimelineProps {
@@ -50,6 +61,7 @@ export interface DriverScheduleDemoTimelineProps {
   focusedOrderId?: string | null;
   focusedOrderCode?: string | null;
   onClearFocus?: () => void;
+  filterRequest?: { mode: DriverFilterMode; seq: number } | null;
 }
 
 interface NormalizedStop extends ScheduleDemoStop {
@@ -214,24 +226,55 @@ function buildDriverSummary(shifts: ScheduleDemoShift[], orders: Map<string, Sch
   };
 }
 
+function formatTransferSummaryLine(
+  stop: Pick<ScheduleDemoStop, 'transfer_role'>,
+  handoff: ScheduleDemoHandoff | undefined,
+  order: ScheduleDemoOrder | undefined,
+  driverNames: ReadonlyMap<string, string>,
+): string | null {
+  if (!stop.transfer_role || !handoff) return null;
+  if (stop.transfer_role === 'HANDOFF_OUT') {
+    const outDriver = driverNames.get(handoff.outbound_driver_id) ?? handoff.outbound_driver_id;
+    const outPlate = handoff.outbound_vehicle_plate ? ` (${handoff.outbound_vehicle_plate})` : '';
+    const dest = order ? ` → Đích ${shortLocation(order.destination)}` : '';
+    return `Bàn giao cho ${outDriver}${outPlate} · Nhận lúc ${formatDayClock(handoff.outbound_pickup_sec)}${dest}`;
+  }
+  const inDriver = driverNames.get(handoff.inbound_driver_id) ?? handoff.inbound_driver_id;
+  const inPlate = handoff.inbound_vehicle_plate ? ` (${handoff.inbound_vehicle_plate})` : '';
+  const waitSec = Math.max(0, handoff.outbound_pickup_sec - handoff.received_sec);
+  return `Nhận từ ${inDriver}${inPlate} hạ kho lúc ${formatDayClock(handoff.received_sec)} · Chờ ${formatDuration(waitSec)}`;
+}
+
+function stopMarkerToneClass(stop: Pick<ScheduleDemoStop, 'stop_type' | 'transfer_role'>): string {
+  if (stop.transfer_role === 'HANDOFF_OUT') return 'is-transfer is-transfer-out';
+  if (stop.transfer_role === 'HANDOFF_IN') return 'is-transfer is-transfer-in';
+  return stopToneClass(stop);
+}
+
 function StopHoverContent({
   stop,
   shift,
   orders,
   versionLabel,
   statusBadge,
+  handoffByOrder,
+  driverNames,
 }: {
   stop: NormalizedStop;
   shift: ScheduleDemoShift;
   orders: Map<string, ScheduleDemoOrder>;
   versionLabel: string;
   statusBadge?: string;
+  handoffByOrder: ReadonlyMap<string, ScheduleDemoHandoff>;
+  driverNames: ReadonlyMap<string, string>;
 }) {
   const order = orders.get(stop.order_id);
+  const handoff = stop.transfer_role ? handoffByOrder.get(stop.order_id) : undefined;
+  const waitSec = handoff ? Math.max(0, handoff.outbound_pickup_sec - handoff.received_sec) : 0;
   return (
     <div className="demo-tl-popover demo-tl-popover--single">
       <div className="demo-tl-popover__head">
-        <span className={`demo-tl-stop-pill ${stopToneClass(stop)}`}>
+        <span className={`demo-tl-stop-pill ${stopMarkerToneClass(stop)}`}>
           {stopActionLabel(stop)}
         </span>
         <strong>{stop.orderCode}</strong>
@@ -240,8 +283,38 @@ function StopHoverContent({
       <dl className="demo-tl-popover__facts">
         <dt>Thời gian</dt>
         <dd>{formatStopWindow(stop.at_sec, stop.finished_sec)}</dd>
-        <dt>Địa điểm</dt>
+        <dt>{stop.transfer_role ? 'Kho đầu mối' : 'Địa điểm'}</dt>
         <dd><EnvironmentOutlined /> {stop.location_name}</dd>
+        {handoff && order && (
+          <>
+            <dt>Đích cuối</dt>
+            <dd>{order.destination}</dd>
+          </>
+        )}
+        {handoff && stop.transfer_role === 'HANDOFF_OUT' && (
+          <>
+            <dt>Chặng 2</dt>
+            <dd>
+              Giao tiếp bởi <strong>{driverNames.get(handoff.outbound_driver_id) ?? handoff.outbound_driver_id}</strong>
+              {handoff.outbound_vehicle_plate ? ` (${handoff.outbound_vehicle_plate})` : ''} · Nhận lúc {formatDayClock(handoff.outbound_pickup_sec)}
+            </dd>
+          </>
+        )}
+        {handoff && stop.transfer_role === 'HANDOFF_IN' && (
+          <>
+            <dt>Chặng 1</dt>
+            <dd>
+              Nhận từ <strong>{driverNames.get(handoff.inbound_driver_id) ?? handoff.inbound_driver_id}</strong>
+              {handoff.inbound_vehicle_plate ? ` (${handoff.inbound_vehicle_plate})` : ''} · Hạ kho {formatDayClock(handoff.received_sec)}
+            </dd>
+          </>
+        )}
+        {handoff && (
+          <>
+            <dt>Lưu kho</dt>
+            <dd>Sẵn sàng {formatDayClock(handoff.ready_sec)} · Chờ {formatDuration(waitSec)}</dd>
+          </>
+        )}
         <dt>Số kiện</dt>
         <dd>{stop.package_count} kiện</dd>
         <dt>Chuyến</dt>
@@ -263,8 +336,10 @@ function ShiftHoverContent({
   diffBadge?: string;
 }) {
   const stops = getShiftStops(shift, orders);
-  const pickups = stops.filter(stop => stop.stop_type === 'PICKUP').length;
-  const deliveries = stops.filter(stop => stop.stop_type === 'DELIVERY').length;
+  const pickups = stops.filter(stop => stop.stop_type === 'PICKUP' && !stop.transfer_role).length;
+  const deliveries = stops.filter(stop => stop.stop_type === 'DELIVERY' && !stop.transfer_role).length;
+  const handoffOuts = stops.filter(stop => stop.transfer_role === 'HANDOFF_OUT').length;
+  const handoffIns = stops.filter(stop => stop.transfer_role === 'HANDOFF_IN').length;
 
   return (
     <div className="demo-tl-popover">
@@ -278,6 +353,14 @@ function ShiftHoverContent({
           {pickups > 0 ? `${pickups} điểm lấy · ` : ''}{deliveries} điểm giao
           {shift.total_driving_sec ? ` · ${formatDuration(shift.total_driving_sec)} lái xe` : ''}
         </span>
+        {(handoffOuts > 0 || handoffIns > 0) && (
+          <span className="demo-tl-popover__transfer">
+            <NodeIndexOutlined /> Trung chuyển kho đầu mối:
+            {handoffOuts > 0 ? ` ${handoffOuts} giao vào kho` : ''}
+            {handoffOuts > 0 && handoffIns > 0 ? ' ·' : ''}
+            {handoffIns > 0 ? ` ${handoffIns} nhận từ kho` : ''}
+          </span>
+        )}
         {shift.locked && (
           <span className="demo-tl-popover__lock">
             <LockOutlined /> Chuyến chuyển tiếp ({shift.onboard_count} kiện trên xe đầu ngày)
@@ -285,7 +368,7 @@ function ShiftHoverContent({
         )}
       </div>
       <div className="demo-tl-popover__tip">
-        Rê chuột vào từng ô màu (Lấy/Giao) để xem riêng từng đơn · Bấm vào thanh này để mở bản đồ &amp; đối chiếu chi phí.
+        Rê chuột vào từng ô màu (Lấy/Giao/Kho TC) để xem riêng từng đơn · Bấm vào thanh này để mở bản đồ &amp; đối chiếu chi phí.
       </div>
     </div>
   );
@@ -403,9 +486,18 @@ function TimelineTrack({
         }
 
         const visibleStops = stops.filter(stop => stop.finished_sec >= clippedStart && stop.at_sec < clippedEnd);
-        const pickups = visibleStops.filter(stop => stop.stop_type === 'PICKUP').length;
-        const deliveries = visibleStops.filter(stop => stop.stop_type === 'DELIVERY').length;
-        const barLabel = `${formatDayRange(shift.start_sec, shift.end_sec)} · ${pickups > 0 ? `${pickups} lấy, ` : ''}${deliveries} giao`;
+        const pickups = visibleStops.filter(stop => stop.stop_type === 'PICKUP' && !stop.transfer_role).length;
+        const deliveries = visibleStops.filter(stop => stop.stop_type === 'DELIVERY' && !stop.transfer_role).length;
+        const handoffOuts = visibleStops.filter(stop => stop.transfer_role === 'HANDOFF_OUT').length;
+        const handoffIns = visibleStops.filter(stop => stop.transfer_role === 'HANDOFF_IN').length;
+        const stopSummaryParts = [
+          pickups > 0 ? `${pickups} lấy` : '',
+          deliveries > 0 ? `${deliveries} giao` : '',
+          handoffOuts > 0 ? `${handoffOuts} giao kho TC` : '',
+          handoffIns > 0 ? `${handoffIns} nhận kho TC` : '',
+        ].filter(Boolean);
+        const stopSummaryText = stopSummaryParts.length > 0 ? stopSummaryParts.join(', ') : `${deliveries} giao`;
+        const barLabel = `${formatDayRange(shift.start_sec, shift.end_sec)} · ${stopSummaryText}`;
         const barDuration = Math.max(1, clippedEnd - clippedStart);
 
         return (
@@ -415,6 +507,7 @@ function TimelineTrack({
             className={[
               'demo-tl-bar',
               `is-${barState}`,
+              handoffOuts > 0 || handoffIns > 0 ? 'has-transfer' : '',
               clippedLeft ? 'is-clipped-left' : '',
               clippedRight ? 'is-clipped-right' : '',
             ].filter(Boolean).join(' ')}
@@ -422,7 +515,7 @@ function TimelineTrack({
             onClick={() => onSelectShift(shift, variant)}
             onMouseEnter={event => onHoverBar(event, shift, tripLabel, diffBadge)}
             onMouseLeave={onLeaveHover}
-            aria-label={`${tripLabel} · ${formatSpanText(shift.start_sec, shift.end_sec)} · ${pickups} lấy, ${deliveries} giao`}
+            aria-label={`${tripLabel} · ${formatSpanText(shift.start_sec, shift.end_sec)} · ${stopSummaryText}`}
           >
             <span className="demo-tl-bar__markers">
               {visibleStops.map((stop, idx) => {
@@ -449,7 +542,7 @@ function TimelineTrack({
                     key={`${stop.order_id}-${stop.stop_type}-${idx}`}
                     className={[
                       'demo-tl-stop-marker',
-                      stopToneClass(stop),
+                      stopMarkerToneClass(stop),
                       isEmphasized ? 'is-emphasized' : '',
                       isA1 ? 'is-a1' : '',
                     ].filter(Boolean).join(' ')}
@@ -499,6 +592,8 @@ function DriverItineraryColumn({
   orders,
   emphasizedOrderIds,
   checkpointSec,
+  handoffByOrder,
+  driverNames,
   minDay,
   maxDayLimit,
 }: {
@@ -508,6 +603,8 @@ function DriverItineraryColumn({
   orders: Map<string, ScheduleDemoOrder>;
   emphasizedOrderIds: Set<string>;
   checkpointSec: number | null;
+  handoffByOrder: ReadonlyMap<string, ScheduleDemoHandoff>;
+  driverNames: ReadonlyMap<string, string>;
   minDay?: number;
   maxDayLimit?: number;
 }) {
@@ -570,9 +667,21 @@ function DriverItineraryColumn({
                               {row.stops.map((stop, idx) => {
                                 const order = orders.get(stop.order_id);
                                 const isChanged = !dayClosed && emphasizedOrderIds.has(stop.order_id);
+                                const handoffLine = formatTransferSummaryLine(
+                                  stop,
+                                  handoffByOrder.get(stop.order_id),
+                                  order,
+                                  driverNames,
+                                );
                                 return (
-                                  <li key={`${stop.order_id}-${stop.stop_type}-${idx}`} className={isChanged ? 'is-changed' : undefined}>
-                                    <span className={`demo-tl-stop-pill ${stopToneClass(stop)}`}>
+                                  <li
+                                    key={`${stop.order_id}-${stop.stop_type}-${idx}`}
+                                    className={[
+                                      isChanged ? 'is-changed' : '',
+                                      stop.transfer_role ? 'is-transfer-stop' : '',
+                                    ].filter(Boolean).join(' ') || undefined}
+                                  >
+                                    <span className={`demo-tl-stop-pill ${stopMarkerToneClass(stop)}`}>
                                       {stopActionLabel(stop)}
                                     </span>
                                     <time>{clockTime(stop.at_sec)}–{clockTime(stop.finished_sec)}</time>
@@ -581,6 +690,11 @@ function DriverItineraryColumn({
                                       <span className="demo-tl-detail-stop__loc">
                                         <EnvironmentOutlined /> {stop.location_name}
                                       </span>
+                                      {handoffLine && (
+                                        <span className="demo-tl-detail-stop__handoff">
+                                          <NodeIndexOutlined /> {handoffLine}
+                                        </span>
+                                      )}
                                       <small>{stop.package_count} kiện</small>
                                     </div>
                                     {isChanged && (
@@ -625,12 +739,37 @@ function DriverScheduleDemoTimeline({
   focusedOrderId = null,
   focusedOrderCode = null,
   onClearFocus,
+  filterRequest = null,
 }: DriverScheduleDemoTimelineProps) {
   const compareMode = Boolean(comparePlan && compareDay);
   const [scope, setScope] = useState<TimelineScope>('ALL_DAYS');
   const [filterMode, setFilterMode] = useState<DriverFilterMode>('ALL');
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(PAGE_STEP);
+
+  const driverNames = useMemo(
+    () => new Map(drivers.map(driver => [driver.id, driver.name])),
+    [drivers],
+  );
+  const activeHandoffs = useMemo(
+    () => (comparePlan?.handoffs && comparePlan.handoffs.length > 0 ? comparePlan.handoffs : primaryPlan.handoffs) ?? [],
+    [primaryPlan.handoffs, comparePlan?.handoffs],
+  );
+  const primaryHandoffByOrder = useMemo(
+    () => new Map((primaryPlan.handoffs ?? []).map(h => [h.order_id, h])),
+    [primaryPlan.handoffs],
+  );
+  const activeHandoffByOrder = useMemo(
+    () => new Map(activeHandoffs.map(h => [h.order_id, h])),
+    [activeHandoffs],
+  );
+  const focusedTransferHandoff = focusedOrderId ? activeHandoffByOrder.get(focusedOrderId) : undefined;
+
+  useEffect(() => {
+    if (!filterRequest) return;
+    setFilterMode(filterRequest.mode);
+    setLimit(PAGE_STEP);
+  }, [filterRequest]);
 
   const prevFocusedCodeRef = useRef<string | null>(null);
   useEffect(() => {
@@ -851,15 +990,32 @@ function DriverScheduleDemoTimeline({
       const ranges = compareMode ? comparisonRanges(primary, secondary, orders, standaloneTrips, maxDay, pastCheckpointSec) : [];
       const changed = ranges.some(range => range.kind === 'changed');
       const hasStandaloneTrip = secondary.some(shift => standaloneTrips.has(shift));
-      const summary = buildDriverSummary(compareMode ? secondary : primary, orders);
+      const activeShifts = compareMode ? secondary : primary;
+      const summary = buildDriverSummary(activeShifts, orders);
       const orderCodes = new Set<string>();
       const orderIds = new Set<string>();
+      const handoffOutOrders = new Set<string>();
+      const handoffInOrders = new Set<string>();
+      const transferHubSet = new Set<string>();
+      for (const shift of activeShifts) {
+        for (const stop of getShiftStops(shift, orders)) {
+          if (stop.transfer_role === 'HANDOFF_OUT') {
+            handoffOutOrders.add(stop.order_id);
+            transferHubSet.add(shortLocation(stop.location_name));
+          } else if (stop.transfer_role === 'HANDOFF_IN') {
+            handoffInOrders.add(stop.order_id);
+            transferHubSet.add(shortLocation(stop.location_name));
+          }
+        }
+      }
       for (const shift of [...primary, ...secondary]) {
         for (const stop of getShiftStops(shift, orders)) {
           orderCodes.add(stop.orderCode.toLocaleLowerCase('vi'));
           orderIds.add(stop.order_id);
         }
       }
+      const transferOutCount = handoffOutOrders.size;
+      const transferInCount = handoffInOrders.size;
       return {
         ...driver,
         primary,
@@ -867,6 +1023,10 @@ function DriverScheduleDemoTimeline({
         multiDay,
         changed,
         hasStandaloneTrip,
+        transferOutCount,
+        transferInCount,
+        hasTransfer: transferOutCount > 0 || transferInCount > 0,
+        transferHubs: [...transferHubSet],
         ranges,
         summary,
         orderCodes,
@@ -875,8 +1035,21 @@ function DriverScheduleDemoTimeline({
     });
   }, [drivers, shiftsByDriverPrimary, shiftsByDriverCompare, compareMode, standaloneTrips, orders, maxDay, pastCheckpointSec]);
 
+  useEffect(() => {
+    if (!focusedOrderId || !activeHandoffByOrder.has(focusedOrderId)) return;
+    const handoff = activeHandoffByOrder.get(focusedOrderId);
+    if (!handoff) return;
+    setExpandedDriverIds(prev => {
+      const next = new Set(prev);
+      next.add(handoff.inbound_driver_id);
+      next.add(handoff.outbound_driver_id);
+      return next;
+    });
+  }, [focusedOrderId, activeHandoffByOrder]);
+
   const counts = useMemo(() => ({
     all: enrichedDrivers.length,
+    transfer: enrichedDrivers.filter(d => d.hasTransfer).length,
     multiDay: enrichedDrivers.filter(d => d.multiDay).length,
     changed: enrichedDrivers.filter(d => d.changed).length,
   }), [enrichedDrivers]);
@@ -892,6 +1065,7 @@ function DriverScheduleDemoTimeline({
     const q = search.trim().toLocaleLowerCase('vi');
     return enrichedDrivers
       .filter(driver => {
+        if (effectiveFilter === 'TRANSFER' && !driver.hasTransfer) return false;
         if (effectiveFilter === 'MULTI_DAY' && !driver.multiDay) return false;
         if (effectiveFilter === 'CHANGED' && !driver.changed) return false;
         if (isStrictFocusedOrder && focusedOrderId) {
@@ -906,6 +1080,7 @@ function DriverScheduleDemoTimeline({
       })
       .sort((a, b) => {
         if (compareMode && a.changed !== b.changed) return Number(b.changed) - Number(a.changed);
+        if (effectiveFilter !== 'TRANSFER' && a.hasTransfer !== b.hasTransfer) return Number(b.hasTransfer) - Number(a.hasTransfer);
         if (a.multiDay !== b.multiDay) return Number(b.multiDay) - Number(a.multiDay);
         if ((a.primary.length + a.secondary.length > 0) !== (b.primary.length + b.secondary.length > 0)) {
           return Number(b.primary.length + b.secondary.length > 0) - Number(a.primary.length + a.secondary.length > 0);
@@ -954,6 +1129,14 @@ function DriverScheduleDemoTimeline({
             </Button>
             <Button
               size="small"
+              type={effectiveFilter === 'TRANSFER' ? 'primary' : 'default'}
+              icon={<NodeIndexOutlined />}
+              onClick={() => { setFilterMode('TRANSFER'); setLimit(PAGE_STEP); }}
+            >
+              Trung chuyển kho ({counts.transfer})
+            </Button>
+            <Button
+              size="small"
               type={effectiveFilter === 'MULTI_DAY' ? 'primary' : 'default'}
               icon={<CalendarOutlined />}
               onClick={() => { setFilterMode('MULTI_DAY'); setLimit(PAGE_STEP); }}
@@ -992,6 +1175,36 @@ function DriverScheduleDemoTimeline({
         </div>
       </div>
 
+      {focusedTransferHandoff && focusedOrderId && (
+        <div className="demo-tl-focus-transfer" role="status">
+          <div className="demo-tl-focus-transfer__flow">
+            <span className="demo-tl-focus-transfer__title">
+              <NodeIndexOutlined /> Đang theo dõi luồng trung chuyển <strong>{orders.get(focusedOrderId)?.code ?? focusedOrderId}</strong>:
+            </span>
+            <span>
+              <strong>Chặng 1: {driverNames.get(focusedTransferHandoff.inbound_driver_id) ?? focusedTransferHandoff.inbound_driver_id}</strong>
+              {focusedTransferHandoff.inbound_vehicle_plate ? ` (${focusedTransferHandoff.inbound_vehicle_plate})` : ''}
+              {' '}hạ kho {formatDayClock(focusedTransferHandoff.received_sec)}
+            </span>
+            <ArrowRightOutlined aria-hidden="true" />
+            <span className="demo-tl-focus-transfer__hub">
+              <BankOutlined /> {shortLocation(focusedTransferHandoff.warehouse_name)} (chờ {formatDuration(Math.max(0, focusedTransferHandoff.outbound_pickup_sec - focusedTransferHandoff.received_sec))})
+            </span>
+            <ArrowRightOutlined aria-hidden="true" />
+            <span>
+              <strong>Chặng 2: {driverNames.get(focusedTransferHandoff.outbound_driver_id) ?? focusedTransferHandoff.outbound_driver_id}</strong>
+              {focusedTransferHandoff.outbound_vehicle_plate ? ` (${focusedTransferHandoff.outbound_vehicle_plate})` : ''}
+              {' '}nhận {formatDayClock(focusedTransferHandoff.outbound_pickup_sec)} → giao {shortLocation(orders.get(focusedOrderId)?.destination ?? '')}
+            </span>
+          </div>
+          {onClearFocus && (
+            <Button size="small" icon={<CloseOutlined />} onClick={onClearFocus}>
+              Hiện lại tất cả
+            </Button>
+          )}
+        </div>
+      )}
+
       {compareMode && (
         <div className={`demo-tl-compare-banner ${isPreview ? 'is-preview' : ''}`}>
           <div className="demo-tl-compare-banner__text">
@@ -1013,8 +1226,11 @@ function DriverScheduleDemoTimeline({
         <li><span className="demo-tl-swatch is-route" />Chuyến di chuyển</li>
         <li><span className="demo-tl-swatch is-pickup" />Lấy hàng</li>
         <li><span className="demo-tl-swatch is-delivery" />Giao hàng</li>
-        {((primaryPlan.handoffs?.length ?? 0) > 0 || (comparePlan?.handoffs?.length ?? 0) > 0) && (
-          <li><span className="demo-tl-swatch is-transfer" />Trung chuyển tại kho</li>
+        {(activeHandoffs.length > 0 || (primaryPlan.handoffs?.length ?? 0) > 0) && (
+          <>
+            <li><span className="demo-tl-swatch is-transfer-out" />Giao vào kho ĐM</li>
+            <li><span className="demo-tl-swatch is-transfer-in" />Nhận từ kho ĐM</li>
+          </>
         )}
         <li><span className="demo-tl-swatch is-carryover" />Chuyển tiếp / Đã chốt</li>
         {compareMode && <li><span className="demo-tl-swatch is-changed" />Mới / Tối ưu lại</li>}
@@ -1027,7 +1243,9 @@ function DriverScheduleDemoTimeline({
           description={
             compareMode && effectiveFilter === 'CHANGED'
               ? 'Lịch đã tính trước giữ nguyên. Chọn “Tất cả” để xem cả các chuyến mới.'
-              : 'Không có tài xế phù hợp bộ lọc'
+              : effectiveFilter === 'TRANSFER'
+                ? 'Chưa có tài xế nào thực hiện chặng giao/nhận trung chuyển qua kho đầu mối trong lịch đang xem.'
+                : 'Không có tài xế phù hợp bộ lọc'
           }
         />
       ) : (
@@ -1122,6 +1340,17 @@ function DriverScheduleDemoTimeline({
                               </small>
                               <span className="demo-tl-driver-tags">
                                 {driver.multiDay && <span className="demo-tl-mini-tag is-multi">Nhiều ngày</span>}
+                                {driver.transferOutCount > 0 && (
+                                  <span className="demo-tl-mini-tag is-transfer-out">Giao kho TC ({driver.transferOutCount})</span>
+                                )}
+                                {driver.transferInCount > 0 && (
+                                  <span className="demo-tl-mini-tag is-transfer-in">Nhận kho TC ({driver.transferInCount})</span>
+                                )}
+                                {driver.transferHubs.length > 0 && (
+                                  <span className="demo-tl-mini-tag is-transfer-hub" title={driver.transferHubs.join(', ')}>
+                                    {driver.transferHubs.length === 1 ? driver.transferHubs[0] : `${driver.transferHubs.length} kho đầu mối`}
+                                  </span>
+                                )}
                                 {compareMode && (
                                   driver.changed
                                     ? <span className="demo-tl-mini-tag is-diff">Có thay đổi</span>
@@ -1255,6 +1484,8 @@ function DriverScheduleDemoTimeline({
                                   checkpointSec={checkpointSec}
                                   minDay={startDay}
                                   maxDayLimit={endDay}
+                                  handoffByOrder={kind === 'changed' || kind === 'past' ? primaryHandoffByOrder : activeHandoffByOrder}
+                                  driverNames={driverNames}
                                 />
                                 {kind === 'changed' && (
                                   <DriverItineraryColumn
@@ -1266,6 +1497,8 @@ function DriverScheduleDemoTimeline({
                                     checkpointSec={checkpointSec}
                                     minDay={startDay}
                                     maxDayLimit={endDay}
+                                    handoffByOrder={activeHandoffByOrder}
+                                    driverNames={driverNames}
                                   />
                                 )}
                               </div>
@@ -1278,6 +1511,8 @@ function DriverScheduleDemoTimeline({
                               orders={orders}
                               emphasizedOrderIds={emphasizedOrderIds}
                               checkpointSec={checkpointSec}
+                              handoffByOrder={activeHandoffByOrder}
+                              driverNames={driverNames}
                             />
                           )}
                         </div>
@@ -1320,6 +1555,12 @@ function DriverScheduleDemoTimeline({
                 orders={orders}
                 versionLabel={hoverPreview.versionLabel}
                 statusBadge={hoverPreview.statusBadge}
+                handoffByOrder={
+                  compareMode && hoverPreview.versionLabel === primaryLabel
+                    ? primaryHandoffByOrder
+                    : activeHandoffByOrder
+                }
+                driverNames={driverNames}
               />
             ) : (
               <ShiftHoverContent
@@ -1351,6 +1592,8 @@ function DriverScheduleDemoTimeline({
           orders={orders}
           checkpointSec={checkpointSec}
           fallbackCoords={fallbackCoords}
+          handoffs={activeHandoffs}
+          driverNames={driverNames}
         />
       )}
     </div>

@@ -30,12 +30,80 @@ function listDriver<T extends { citizenId: string; licenseNumber: string; userId
 export class DriversService {
   constructor(private prisma: PrismaService, private events: EventsGateway) {}
 
-  async findAll(user: Principal, branchId?: string, status?: DriverStatus) {
-    const rows = await this.prisma.driver.findMany({
-      where: {
-        homeBranchId: branchFilter(user, 'drivers.read', branchId),
-        ...(status ? { status } : {}),
+  async findAll(
+    user: Principal,
+    branchId?: string,
+    status?: DriverStatus,
+    filters?: {
+      from?: string;
+      to?: string;
+      availability?: string;
+      licenseClass?: string;
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    const availability = filters?.availability?.toUpperCase();
+    if (availability && !['ALL', 'FREE', 'BUSY'].includes(availability)) {
+      throw new BadRequestException('availability chỉ chấp nhận ALL, FREE hoặc BUSY');
+    }
+    let fromDate: Date | undefined;
+    let toDate: Date | undefined;
+    if (filters?.from || filters?.to) {
+      if (!filters.from || !filters.to) {
+        throw new BadRequestException('Cần truyền đủ cả from và to để lọc lịch tài xế');
+      }
+      fromDate = new Date(filters.from);
+      toDate = new Date(filters.to);
+      if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime()) || fromDate >= toDate) {
+        throw new BadRequestException('Khoảng thời gian from/to không hợp lệ');
+      }
+    } else if (availability === 'FREE' || availability === 'BUSY') {
+      throw new BadRequestException('Cần truyền khoảng thời gian from và to khi lọc FREE/BUSY');
+    }
+
+    const busyAssignmentWhere = fromDate && toDate ? {
+      cancelledAt: null,
+      trip: {
+        status: { in: ['PLANNED' as const, 'DISPATCHED' as const, 'IN_PROGRESS' as const] },
+        plannedStartTime: { lt: toDate },
+        plannedEndTime: { gt: fromDate },
       },
+    } : undefined;
+
+    const where = {
+      homeBranchId: branchFilter(user, 'drivers.read', branchId),
+      ...(status ? { status } : {}),
+      ...(filters?.licenseClass ? { licenseClass: filters.licenseClass } : {}),
+      ...(busyAssignmentWhere && availability === 'FREE' ? { assignments: { none: busyAssignmentWhere } } : {}),
+      ...(busyAssignmentWhere && availability === 'BUSY' ? { assignments: { some: busyAssignmentWhere } } : {}),
+    };
+
+    const hasPagination = filters?.page !== undefined || filters?.limit !== undefined;
+    if (hasPagination) {
+      const page = filters?.page ?? 1;
+      const limit = filters?.limit ?? 20;
+      if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+        throw new BadRequestException('Tham số phân trang page/limit không hợp lệ');
+      }
+      const [rows, total] = await this.prisma.$transaction([
+        this.prisma.driver.findMany({
+          where,
+          include: {
+            homeBranch: { select: { id: true, code: true, name: true } },
+            homeLocation: { select: DRIVER_HOME_LOCATION_SELECT },
+          },
+          orderBy: { fullName: 'asc' },
+          skip: (page - 1) * limit,
+          take: limit,
+        }),
+        this.prisma.driver.count({ where }),
+      ]);
+      return { data: rows.map(listDriver), total, page, limit };
+    }
+
+    const rows = await this.prisma.driver.findMany({
+      where,
       include: {
         homeBranch: {
           select: { id: true, code: true, name: true },

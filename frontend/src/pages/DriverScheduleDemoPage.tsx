@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Empty, Tag } from 'antd';
 import {
-  ArrowRightOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined,
-  HistoryOutlined, PlusOutlined, ReloadOutlined, ThunderboltOutlined,
+  ArrowRightOutlined, BankOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined,
+  HistoryOutlined, NodeIndexOutlined, PlusOutlined, ReloadOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { isAxiosError, isCancel } from 'axios';
 import { tripsApi } from '../api/client';
-import DriverScheduleDemoTimeline from '../components/DriverScheduleDemoTimeline';
+import DriverScheduleDemoTimeline, { type DriverFilterMode } from '../components/DriverScheduleDemoTimeline';
 import DriverScheduleTransferredOrders from '../components/DriverScheduleTransferredOrders';
 import ScheduleDemoProgressCard from '../components/ScheduleDemoProgressCard';
 import {
@@ -157,7 +157,20 @@ export default function DriverScheduleDemoPage({
   const [compareDays, setCompareDays] = useState<{ older: number; newer: number } | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [focusedOrderId, setFocusedOrderId] = useState<string | null>(null);
+  const [selectedHubId, setSelectedHubId] = useState<string | null>(null);
+  const [timelineFilterReq, setTimelineFilterReq] = useState<{ mode: DriverFilterMode; seq: number } | null>(null);
   const scheduleSectionRef = useRef<HTMLElement>(null);
+  const transfersSectionRef = useRef<HTMLDivElement>(null);
+
+  const handleFilterTransferTimeline = useCallback(() => {
+    setTimelineFilterReq((prev) => ({ mode: 'TRANSFER', seq: (prev?.seq ?? 0) + 1 }));
+    scheduleSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
+
+  const handleInspectTransfers = useCallback((warehouseId?: string | null) => {
+    setSelectedHubId(warehouseId ?? null);
+    transfersSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
   const { days, selected, jobId, closedThrough } = state;
   const current = days[days.length - 1];
   const viewed = days.find(item => item.day === viewDay) ?? current;
@@ -622,7 +635,54 @@ export default function DriverScheduleDemoPage({
             : <div><span><CalendarOutlined /> {completed ? 'Đơn còn lại cuối ngày' : 'Dự kiến còn cuối ngày'}</span><strong>{viewed.orders.length - viewed.completed_order_ids.length}</strong><small>trong {viewed.orders.length} đơn của lượt</small></div>}
           <div><span><PlusOutlined /> Đơn mới ngày {viewed.day}</span><strong>{viewed.orders.length - (days[viewed.day - 2]?.orders.length ?? viewed.orders.length)}</strong><small>{viewed.orders.filter(order => !order.is_new).length} đơn · {viewed.package_count.toLocaleString('vi-VN')} kiện gốc</small></div>
           <div><span><HistoryOutlined /> {compare ? 'Đơn đổi lịch' : 'Chuyến chuyển tiếp'}</span><strong>{compare ? changes.filter(order => before.has(order.id)).length : viewed.plan.shifts.filter(shift => shift.locked).length}</strong><small>{compare ? `So sánh ${beforeHeaderLabel.toLowerCase()} và ${afterHeaderLabel.toLowerCase()}` : 'còn chạy ở đầu ngày'}</small></div>
+          <div className="driver-demo__stat-transfer">
+            <span><NodeIndexOutlined /> Trung chuyển qua kho</span>
+            <strong>{transferredSummary?.counts.transfer ?? 0}</strong>
+            <small>
+              {transferredSummary && transferredSummary.counts.transfer > 0
+                ? `${transferredSummary.transferPackageCount} kiện qua ${transferredSummary.hubSummaries.length} kho đầu mối`
+                : 'Chưa phát sinh đơn sang xe tại kho'}
+            </small>
+            {transferredSummary && transferredSummary.counts.transfer > 0 && (
+              <div className="driver-demo__stat-actions">
+                <Button size="small" type="link" style={{ paddingInline: 0, height: 'auto' }} onClick={handleFilterTransferTimeline}>
+                  Lọc trên sơ đồ
+                </Button>
+                <Button size="small" type="link" style={{ paddingInline: 0, height: 'auto' }} onClick={() => handleInspectTransfers(null)}>
+                  Xem bảng ({transferredSummary.counts.transfer})
+                </Button>
+              </div>
+            )}
+          </div>
         </section>
+
+        {transferredSummary && transferredSummary.counts.transfer > 0 && (
+          <section className="driver-demo__transfer-strip" aria-label="Tóm tắt đơn trung chuyển qua kho đầu mối">
+            <div className="driver-demo__transfer-strip__head">
+              <strong><BankOutlined /> Đang có {transferredSummary.counts.transfer} đơn ({transferredSummary.transferPackageCount} kiện) trung chuyển qua {transferredSummary.hubSummaries.length} kho đầu mối</strong>
+              <span>{transferredSummary.transferDriverIds.length} tài xế tham gia đổi chặng (Chặng 1 giao vào kho TC · Chặng 2 nhận tại kho TC). Bấm kho để lọc chi tiết:</span>
+            </div>
+            <div className="driver-demo__transfer-strip__hubs">
+              {transferredSummary.hubSummaries.map((hub) => {
+                const active = selectedHubId === hub.warehouseId;
+                return (
+                  <button
+                    key={hub.warehouseId}
+                    type="button"
+                    className={`driver-demo__hub-chip${active ? ' is-active' : ''}`}
+                    onClick={() => handleInspectTransfers(active ? null : hub.warehouseId)}
+                  >
+                    <span>{hub.warehouseName}</span>
+                    <span>· {hub.orderCount} đơn ({hub.packageCount} kiện)</span>
+                  </button>
+                );
+              })}
+              <Button size="small" type="primary" ghost onClick={handleFilterTransferTimeline}>
+                Lọc tài xế trung chuyển
+              </Button>
+            </div>
+          </section>
+        )}
 
         <div className="driver-demo__body">
           <aside className="driver-demo__controls" aria-label="Thao tác demo">
@@ -730,18 +790,23 @@ export default function DriverScheduleDemoPage({
                 focusedOrderId={focusedOrderId}
                 focusedOrderCode={focusedOrderId ? (orders.get(focusedOrderId)?.code ?? focusedOrderId) : null}
                 onClearFocus={handleClearFocus}
+                filterRequest={timelineFilterReq}
               />
             )}
           </section>
         </div>
 
         {transferredSummary && activeInspectResult && (
-          <DriverScheduleTransferredOrders
-            summary={transferredSummary}
-            dayLabel={afterResult ? afterHeaderLabel : beforeHeaderLabel}
-            focusedOrderId={focusedOrderId}
-            onFocusOrder={handleFocusOrder}
-          />
+          <div ref={transfersSectionRef}>
+            <DriverScheduleTransferredOrders
+              summary={transferredSummary}
+              dayLabel={afterResult ? afterHeaderLabel : beforeHeaderLabel}
+              focusedOrderId={focusedOrderId}
+              onFocusOrder={handleFocusOrder}
+              selectedWarehouseId={selectedHubId}
+              onSelectWarehouse={setSelectedHubId}
+            />
+          </div>
         )}
 
         {compare && beforeResult && afterResult && <section className="demo-panel driver-demo__changes" aria-labelledby="driver-demo-changes">

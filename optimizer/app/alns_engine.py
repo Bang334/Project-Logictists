@@ -1988,18 +1988,14 @@ class ALNSFleetOptimizer:
         route, _ = self.audit_route_with_reason(v_idx, stops, max_time_seconds=max_time_seconds)
         return route
 
-    def audit_route_with_reason(
+    def audit_route_timeline_with_reason(
         self,
         v_idx: int,
         stops: List[ScheduledStop],
-        *,
-        max_time_seconds: float,
-    ) -> Tuple[Optional[OptimizedRoute], str]:
-        """Audit a route and expose the failed phase for experiments."""
+    ) -> Tuple[Optional[Tuple[Any, Any]], str]:
+        """Validate vehicle allowance, cargo conflict, and 1D route timeline without 3D packing."""
         if not stops or v_idx < 0 or v_idx >= len(self.vehicles):
             return None, "invalid_route"
-        if max_time_seconds <= 0:
-            return None, "deadline"
         wrapped, _unassigned, _diag = self._prepare_scheduled_route_with_timeline(v_idx, stops)
         if wrapped is None:
             if route_stops_have_cargo_conflict(stops, self.order_by_id):
@@ -2011,6 +2007,19 @@ class ALNSFleetOptimizer:
             ):
                 return None, "vehicle_or_warehouse"
             return None, "timeline"
+        return wrapped, "valid"
+
+    def audit_route_spatial_from_timeline(
+        self,
+        v_idx: int,
+        wrapped: Tuple[Any, Any],
+        *,
+        max_time_seconds: float,
+        cached_spatial: Optional[SpatialValidationResult] = None,
+    ) -> Tuple[Optional[OptimizedRoute], str, Optional[SpatialValidationResult]]:
+        """Run 3D spatial validation (or reuse a proven identical result) and finalize route."""
+        if max_time_seconds <= 0 and cached_spatial is None:
+            return None, "deadline", None
         prepared, timeline = wrapped
         (
             v,
@@ -2022,13 +2031,17 @@ class ALNSFleetOptimizer:
             route_dur_min,
             return_travel_sec,
         ) = prepared
-        spatial_res = self._validate_spatial_actions(
-            v_idx, stop_actions, max_time_seconds=max_time_seconds
+        spatial_res = (
+            cached_spatial
+            if cached_spatial is not None
+            else self._validate_spatial_actions(
+                v_idx, stop_actions, max_time_seconds=max_time_seconds
+            )
         )
         if self.request.demo_stacking is not None:
             formatted_stops = sync_route_stacking_unloads(formatted_stops, spatial_res)
         if not spatial_res.is_valid:
-            return None, spatial_res.violation_code or "packing"
+            return None, spatial_res.violation_code or "packing", spatial_res
         return self._finalize_optimized_route(
             v,
             formatted_stops,
@@ -2039,7 +2052,25 @@ class ALNSFleetOptimizer:
             return_travel_sec,
             spatial_res,
             timeline=timeline,
-        ), "valid"
+        ), "valid", spatial_res
+
+    def audit_route_with_reason(
+        self,
+        v_idx: int,
+        stops: List[ScheduledStop],
+        *,
+        max_time_seconds: float,
+    ) -> Tuple[Optional[OptimizedRoute], str]:
+        """Audit a route and expose the failed phase for experiments."""
+        if max_time_seconds <= 0:
+            return None, "deadline"
+        wrapped, reason = self.audit_route_timeline_with_reason(v_idx, stops)
+        if wrapped is None:
+            return None, reason
+        route, final_reason, _ = self.audit_route_spatial_from_timeline(
+            v_idx, wrapped, max_time_seconds=max_time_seconds
+        )
+        return route, final_reason
 
     def _build_final_response(
         self,

@@ -261,7 +261,7 @@
 
 .demo-cmp-stop-row {
   display: grid;
-  grid-template-columns: 28px 42px 1fr auto;
+  grid-template-columns: 28px minmax(64px, auto) 1fr auto;
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
@@ -269,6 +269,11 @@
   border: 1px solid #f1f5f9;
   background: #f8fafc;
   font-size: 12px;
+}
+
+.demo-cmp-stop-row.is-transfer-stop {
+  background: #fff7ed;
+  border-color: #fdba74;
 }
 
 .demo-cmp-stop-row.is-added {
@@ -303,6 +308,7 @@
   padding: 2px 6px;
   border-radius: 4px;
   color: #fff;
+  white-space: nowrap;
 }
 
 .demo-cmp-stop-row__type.is-pickup {
@@ -311,6 +317,21 @@
 
 .demo-cmp-stop-row__type.is-delivery {
   background: #6d28d9;
+}
+
+.demo-cmp-stop-row__type.is-transfer {
+  background: #c2410c;
+}
+
+.demo-cmp-stop-row__type.is-transfer-in {
+  background: #db2777;
+}
+
+.demo-cmp-stop-row__handoff-note {
+  margin-top: 3px;
+  font-size: 11px;
+  color: #9a3412;
+  font-weight: 500;
 }
 
 .demo-cmp-stop-row__head {

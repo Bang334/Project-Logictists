@@ -30,4 +30,14 @@ describe('warehouse stop timing', () => {
     expect(hubStopTimings([arrived], 'CANCELLED', at('11:00'))).toEqual([null]);
     expect(hubStopTimings([{ ...arrived, status: 'SKIPPED' }], 'IN_PROGRESS', at('11:00'))).toEqual([null]);
   });
+
+  it('reports included scheduled rest duration in ETA forecast', () => {
+    const restBreaks = [{ startAt: at('09:15'), endAt: at('09:45'), durationSec: 1800 }];
+    expect(hubStopTimings([source, target], 'IN_PROGRESS', at('09:45'), restBreaks)[1]).toEqual({
+      status: 'AT_RISK',
+      eta: at('10:30'),
+      basedOnDepartureAt: at('09:30'),
+      includedRestSec: 1800,
+    });
+  });
 });

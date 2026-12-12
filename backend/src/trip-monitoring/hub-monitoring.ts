@@ -60,10 +60,27 @@ export async function hubMonitoringDetail(db: Prisma.TransactionClient, tripId: 
   if (loadPlan?.steps.some(s => s.tasks.some(t => !tasks.has(t.id)) || s.placements.some(p => !packages.has(p.packageId)))) {
     throw new ConflictException({ code: 'MONITORING_LINK_CONFLICT', message: 'Bố trí hàng tham chiếu ngoài chuyến.' });
   }
-  const route = await db.trip.findUniqueOrThrow({ where: { id: tripId }, select: { routeGeometry: true } });
-  const timings = hubStopTimings(stops, status, now);
+  const route = await db.trip.findUniqueOrThrow({ where: { id: tripId }, select: { routeGeometry: true, planningSnapshot: true, version: true } });
+  const snap = route.planningSnapshot && !Array.isArray(route.planningSnapshot) && typeof route.planningSnapshot === 'object'
+    ? route.planningSnapshot as Record<string, unknown>
+    : null;
+  const rawBreaks = Array.isArray(snap?.restBreaks) ? snap.restBreaks : [];
+  const restBreaks = rawBreaks
+    .filter((b): b is { startAt: string; endAt: string; durationSec: number } =>
+      Boolean(b && typeof b === 'object' && typeof (b as Record<string, unknown>).startAt === 'string' && typeof (b as Record<string, unknown>).endAt === 'string'))
+    .map(b => ({ startAt: new Date(b.startAt), endAt: new Date(b.endAt), durationSec: Number(b.durationSec ?? 0) }));
+  const timings = hubStopTimings(stops, status, now, restBreaks);
   // Null legacy fields mean this workflow has no mobile pickup/delivery record.
   // Warehouse receipt evidence is returned explicitly, never fabricated as delivery results.
-  return { executionSource: 'HUB_WAREHOUSE' as const, routeGeometry: route.routeGeometry, warehouseReceipts, loadPlan, snapshot: null,
-    stops: stops.map((s, index) => ({ ...s, timing: timings[index], tasks: s.tasks.map(({ allocation: _allocation, ...t }) => ({ ...t, pickupResult: null, deliveryState: null, deliveryResults: [] })) })) };
+  return {
+    executionSource: 'HUB_WAREHOUSE' as const,
+    routeGeometry: route.routeGeometry,
+    warehouseReceipts,
+    loadPlan,
+    snapshot: null,
+    timelineRevision: typeof snap?.timelineRevision === 'number' ? snap.timelineRevision : route.version,
+    restBreaks: rawBreaks,
+    timeline: Array.isArray(snap?.timeline) ? snap.timeline : [],
+    stops: stops.map((s, index) => ({ ...s, timing: timings[index], tasks: s.tasks.map(({ allocation: _allocation, ...t }) => ({ ...t, pickupResult: null, deliveryState: null, deliveryResults: [] })) })),
+  };
 }

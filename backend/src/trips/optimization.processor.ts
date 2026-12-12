@@ -10,6 +10,8 @@ import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Prisma } from '@prisma/client';
 import { Job, UnrecoverableError } from 'bullmq';
 import { randomUUID } from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../events/events.gateway';
 import { TripsService } from './trips.service';
@@ -370,6 +372,65 @@ export class OptimizationProcessor extends WorkerHost {
       if (!stored[0]?.stored) {
         await this.finalizeCancellation(optimizationJob.id, eventScope);
         return;
+      }
+      if (process.env.NODE_ENV !== 'test') {
+        try {
+          const logsDir = path.resolve(process.cwd(), '..', 'logs');
+          fs.mkdirSync(logsDir, { recursive: true });
+          const exportPath = path.join(logsDir, `driver-assignments-${optimizationJob.id}.json`);
+          const epochMs = Date.parse(storedResult.proposal.planningEpochIso);
+          const toIso = (sec: number) =>
+            Number.isFinite(epochMs) ? new Date(epochMs + sec * 1000).toISOString() : null;
+          const driverAssignments = storedResult.proposal.result.routes.map((route) => ({
+            driver_id: route.driver_id ?? null,
+            driver_name: route.driver_name ?? null,
+            driver_license_class: route.driver_license_class ?? null,
+            vehicle_id: route.vehicle_id,
+            plate_number: route.plate_number,
+            route_id: route.route_id,
+            service_day_index: route.service_day_index,
+            start_time_sec: route.start_time_sec,
+            end_time_sec: route.end_time_sec,
+            start_time_iso: toIso(route.start_time_sec),
+            end_time_iso: toIso(route.end_time_sec),
+            total_driving_sec: route.total_driving_sec ?? null,
+            mandatory_rest_sec: route.mandatory_rest_sec ?? 0,
+            total_distance_km: route.total_distance_km,
+            total_duration_minutes: route.total_duration_minutes,
+            rest_breaks: route.rest_breaks ?? [],
+            stops: route.stops.map((stop) => ({
+              sequence: stop.sequence,
+              stop_type: stop.stop_type,
+              order_id: stop.order_id,
+              location_name: stop.location_name,
+              arrival_time_sec: stop.arrival_time_sec,
+              departure_time_sec: stop.departure_time_sec,
+              items_loaded: stop.items_loaded,
+              items_unloaded: stop.items_unloaded,
+              current_weight_kg: stop.current_weight_kg,
+            })),
+          }));
+          fs.writeFileSync(
+            exportPath,
+            JSON.stringify(
+              {
+                jobId: optimizationJob.id,
+                branchId: optimizationJob.branchId,
+                status,
+                planningEpochIso: storedResult.proposal.planningEpochIso,
+                completedAt: completedAt.toISOString(),
+                totalRoutes: driverAssignments.length,
+                totalDrivers: new Set(driverAssignments.map((r) => r.driver_id).filter(Boolean)).size,
+                driverAssignments,
+              },
+              null,
+              2,
+            ),
+            'utf8',
+          );
+        } catch (exportErr) {
+          this.logger.warn(`Không thể ghi file JSON phân công tài xế cho job ${optimizationJob.id}`, exportErr);
+        }
       }
       this.logger.log(
         JSON.stringify({
