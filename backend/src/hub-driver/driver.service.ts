@@ -5,15 +5,17 @@ import { assertPermission, hasPermission, Principal } from '../auth/access';
 import { AuthService } from '../auth/auth.service';
 import { HubCommandService, hubJson } from '../hub/hub-command.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { AssignmentResponseDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPackageTargetDto, DriverPageDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
+import { AssignmentResponseDto, ConfirmDriverPresenceDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPackageTargetDto, DriverPageDto, DriverPresenceQueryDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
 import { assignmentSelect, projectStop, stopSelect, tripSelect } from './driver.projection';
 import { driverIdentity, hubTripWhere, primary, singleOwner } from './driver.scope';
 
 import { releaseRejectedDriverReservation } from './driver-reservation';
-import { driverTimestampFutureToleranceMs, GpsBatchDto, GpsSample, normalizeGpsBatch } from './gps.boundary';
+import { driverGpsFreshnessMs, driverTimestampFutureToleranceMs, GpsBatchDto, GpsSample, normalizeGpsBatch } from './gps.boundary';
 import { verifyPhoto } from './photo-validation';
 import { PrivateDriverProofStorage } from './private-proof-storage';
 import { readDriverPublishedPlan } from './published-plan';
+import { driverPresenceWarehouseScope, presenceConfirmation, presenceWarehouse, readDriverPresence } from '../fleet/driver-presence';
+import { lockResourceProfile } from '../vehicles/resource-profile';
 
 const responseCommand = 'HUB_DRIVER_ASSIGNMENT_RESPONSE';
 const startCommand = 'HUB_DRIVER_EXPLICIT_START';
@@ -45,6 +47,48 @@ export class HubDriverService {
   constructor(private readonly prisma: PrismaService, private readonly commands: HubCommandService,
     private readonly auth: AuthService, private readonly storage: PrivateDriverProofStorage) {}
 
+  private async presenceDriver(tx: Prisma.TransactionClient, actor: Principal) {
+    const driver = await driverIdentity(tx, actor, 'driver.profile.read');
+    assertPermission(actor, 'driver.profile.read', driver.homeBranch.id);
+    return driver;
+  }
+
+  async presence(actor: Principal, query: DriverPresenceQueryDto) {
+    return this.prisma.$transaction(async tx => {
+      const driver = await this.presenceDriver(tx, actor);
+      const presence = await readDriverPresence(tx, driver.id);
+      const search = query.search?.trim();
+      const warehouses = presence.status === 'AVAILABLE' ? await tx.location.findMany({
+        where: { ...driverPresenceWarehouseScope(driver.homeBranch.id), ...(search ? { OR: [
+          { code: { contains: search, mode: 'insensitive' } }, { name: { contains: search, mode: 'insensitive' } },
+        ] } : {}) }, select: presenceWarehouse, orderBy: [{ code: 'asc' }, { id: 'asc' }], take: 20,
+      }) : [];
+      return { ...presence, warehouses };
+    }, snapshot);
+  }
+
+  async confirmPresence(actor: Principal, dto: ConfirmDriverPresenceDto, key?: string) {
+    return this.commands.run(actor, 'HUB_DRIVER_WAREHOUSE_PRESENCE', key, dto,
+      async (tx, current) => { await this.presenceDriver(tx, current); }, async (tx, _commandId, current) => {
+        const identity = await this.presenceDriver(tx, current);
+        await lockResourceProfile(tx, 'driver', identity.id);
+        const driver = await this.presenceDriver(tx, current);
+        await tx.$queryRaw`SELECT id FROM driver_shifts WHERE id=${dto.shiftId} AND "driverId"=${driver.id} FOR SHARE`;
+        await tx.$queryRaw`SELECT id FROM locations WHERE id=${dto.warehouseId} FOR SHARE`;
+        const warehouse = await tx.location.findFirst({
+          where: { id: dto.warehouseId, ...driverPresenceWarehouseScope(driver.homeBranch.id) }, select: { id: true },
+        });
+        if (!warehouse) throw new NotFoundException({ code: 'PRESENCE_WAREHOUSE_NOT_FOUND', message: 'Kho không hoạt động hoặc ngoài chi nhánh của tài xế.' });
+        const now = new Date();
+        const presence = await readDriverPresence(tx, driver.id, now);
+        if (presence.shift?.id !== dto.shiftId) throw new ConflictException({ code: 'PRESENCE_SHIFT_CHANGED', message: 'Ca làm việc đã thay đổi. Tải lại để tiếp tục.' });
+        if (presence.status !== 'AVAILABLE') throw new ConflictException({ code: 'PRESENCE_UNAVAILABLE', message: 'Tài xế cần đang rảnh trong ca để xác nhận có mặt.' });
+        const confirmation = presence.confirmation?.warehouse.id === warehouse.id ? presence.confirmation
+          : await tx.driverPresenceConfirmation.create({ data: { shiftId: dto.shiftId, warehouseId: warehouse.id, confirmedAt: now }, select: presenceConfirmation });
+        return hubJson({ confirmation });
+      });
+  }
+
   private async scope(db: Prisma.TransactionClient, actor: Principal, tripId: string) {
     const driver = await driverIdentity(db, actor);
     const trip = await db.trip.findFirst({
@@ -59,10 +103,12 @@ export class HubDriverService {
   async list(actor: Principal, query: DriverPageDto) {
     return this.prisma.$transaction(async tx => {
       const driver = await driverIdentity(tx, actor);
+      // The current mobile contract cannot decode a withdrawn assignment.
+      const visiblePrimary = { ...primary, status: { not: 'CANCELLED' } } satisfies Prisma.DriverAssignmentWhereInput;
       const rows = await tx.trip.findMany({
-        where: { AND: [hubTripWhere(actor), { assignments: { some: { ...primary, driverId: driver.id } } }] },
+        where: { AND: [hubTripWhere(actor), { assignments: { some: { ...visiblePrimary, driverId: driver.id } } }] },
         skip: query.offset, take: query.limit + 1, orderBy: [{ plannedStartTime: 'asc' }, { id: 'asc' }],
-        select: { ...tripSelect, assignments: { where: primary, select: assignmentSelect } },
+        select: { ...tripSelect, assignments: { where: visiblePrimary, select: assignmentSelect } },
       });
       const items = rows.slice(0, query.limit).flatMap(({ assignments, ...trip }) => {
         try { return [{ trip, assignment: singleOwner(assignments, driver.id) }]; }
@@ -78,6 +124,7 @@ export class HubDriverService {
   async detail(actor: Principal, tripId: string) {
     return this.prisma.$transaction(async tx => {
       const scoped = await this.scope(tx, actor, tripId);
+      if (scoped.assignment.status === 'CANCELLED') throw new NotFoundException({ code: 'ASSIGNMENT_NOT_FOUND' });
       const stops = await tx.tripStop.findMany({
         where: { tripId }, orderBy: { sequence: 'asc' }, select: stopSelect,
       });
@@ -91,7 +138,7 @@ export class HubDriverService {
   async publishedPlan(actor: Principal, tripId: string) {
     return this.prisma.$transaction(async tx => {
       const data = await this.scope(tx, actor, tripId);
-      if (data.assignment.status === 'REJECTED') throw new NotFoundException({ code: 'ASSIGNMENT_NOT_FOUND' });
+      if (data.assignment.status === 'REJECTED' || data.assignment.status === 'CANCELLED') throw new NotFoundException({ code: 'ASSIGNMENT_NOT_FOUND' });
       return { tripId, plan: await readDriverPublishedPlan(tx, tripId) };
     }, snapshot);
   }
@@ -277,7 +324,7 @@ export class HubDriverService {
         orderBy: [{ measuredAt: 'desc' }, { sequence: 'desc' }] });
       return { executionId, position: row ? { sequence: row.sequence.toString(), measuredAt: row.measuredAt, receivedAt: row.receivedAt,
         latitude: row.latitude.toNumber(), longitude: row.longitude.toNumber(),
-        freshness: now.getTime() - row.measuredAt.getTime() <= 120_000 ? 'FRESH' : 'STALE',
+        freshness: now.getTime() - row.measuredAt.getTime() <= driverGpsFreshnessMs ? 'FRESH' : 'STALE',
       } : null };
     });
   }

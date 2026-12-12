@@ -57,6 +57,8 @@ Shop dùng `id` để lọc hoặc gửi đơn. Khi danh sách có một hồ s�
 
 ## Chạy hồi quy
 
-Chạy `npm run prisma:generate` và `npm run build` trong `backend`. Cấu hình `DATABASE_URL` tạm thời cho DB QA riêng tại `localhost:55432/tms_roles_test` rồi chạy `node --test backend/tests/hub-driver-completion.integration.cjs` từ repo. Test tạo fixture và một trigger thử nghiệm để tái hiện rollback trên DB riêng. Bộ test kiểm quyền Driver và Kho, hai request mở lease đồng thời, trùng mẫu GPS, receipt và outbox khi rollback/replay, actor khi hoàn tất và thu hồi quyền GPS.
+API danh sách phân công của app Driver lọc phân công đã chuyển sang `CANCELLED` trước khi phân trang để tương thích với bản app hiện hành. API chi tiết và kế hoạch công bố của phân công đã hủy trả `404 ASSIGNMENT_NOT_FOUND`. Web Admin vẫn đọc trạng thái và lịch sử hủy từ API giám sát chuyến.
+
+Chạy `npm run prisma:generate` và `npm run build` trong `backend`. Dùng bản sao DB QA đã áp dụng `20261212173000_driver_shift_warehouse_presence`, đặt `DATABASE_URL` tạm thời trỏ tới bản sao rồi chạy `node --test backend/tests/hub-driver-completion.integration.cjs` từ repo. Test tạo fixture và một trigger thử nghiệm để tái hiện rollback. Bộ test kiểm quyền Driver và Kho, mở lease đồng thời, trùng mẫu GPS, receipt và outbox khi rollback/replay, actor khi hoàn tất, thu hồi quyền GPS và xác nhận lại cùng kho sau chuyến.
 
 Chạy `node --test backend/tests/hub-shop-auth.integration.cjs` trên cùng loại DB QA để kiểm projection lúc login, profile, refresh, truy cập chéo và thu hồi quyền.

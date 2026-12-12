@@ -37,6 +37,16 @@ export type LiveVersions = { expectedTripVersion: number; expectedAssignmentVers
 const assignmentPath = (id: string) => "/hub/driver/assignments/" + encodeURIComponent(id);
 const executionPath = (e: LiveExecution) => assignmentPath(e.tripId) + "/executions/" + encodeURIComponent(e.id);
 
+const presencePath = "/hub/driver/presence";
+const readWarehouse = (value: unknown) => {
+  const row = object(value);
+  return { id: text(row.id), code: text(row.code), name: text(row.name) };
+};
+const readPresenceConfirmation = (value: unknown) => {
+  const row = object(value);
+  return { id: text(row.id), confirmedAt: time(row.confirmedAt), warehouse: readWarehouse(row.warehouse) };
+};
+
 export function driverLifecycle(state: { assignment: string; tripStatus: string; authorizedTracking: boolean;
   warehouseAcceptancePending: boolean; finishPending: boolean; authoritativeCompletion: boolean }) {
   if (state.authoritativeCompletion && state.tripStatus === "COMPLETED") return "COMPLETE_CONFIRMED";
@@ -79,6 +89,20 @@ export function createDriverHubAdapter(transport: HubTransport) {
     ensure(session.user.role === "DRIVER", "WRONG_DRIVER_SCOPE");
   }
   return {
+    async presence(session: HubSession, search: string) {
+      requireDriver(session);
+      const data = object(await transport.get(session, presencePath + "?search=" + encodeURIComponent(search.trim())));
+      return { status: choices(data.status, ["AVAILABLE", "OUT_OF_SHIFT", "ON_TRIP", "UNAVAILABLE"]),
+        shift: nullable(data.shift, value => { const row = object(value); return { id: text(row.id), startsAt: time(row.startsAt), endsAt: time(row.endsAt) }; }),
+        confirmation: nullable(data.confirmation, readPresenceConfirmation), warehouses: unique(list(data.warehouses, readWarehouse), row => row.id) };
+    },
+    async confirmPresence(session: HubSession, shiftId: string, warehouseId: string, key: string) {
+      requireDriver(session);
+      const receipt = object(await transport.command(session, { key, method: "POST", path: presencePath, body: JSON.stringify({ shiftId, warehouseId }) }));
+      const confirmation = readPresenceConfirmation(receipt.confirmation);
+      ensure(confirmation.warehouse.id === warehouseId, "WRONG_WAREHOUSE_SCOPE");
+      return confirmation;
+    },
     async list(session: HubSession, offset = 0) {
       requireDriver(session);
       const dto = object(await transport.get(session, "/hub/driver/assignments?offset=" + integer(offset, 0, 100000)));

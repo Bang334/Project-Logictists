@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, Text, TextInput, View } from "react-native";
 import type { State } from "../store";
 import type { AssignmentDetail, AssignmentList } from "../contracts";
@@ -106,6 +106,7 @@ function AssignmentPage({ state, onPage, onOpen, items, empty, calendar = false,
 }
 
 export function HomeScreen(props: AssignmentScreenProps & {
+  presence?: ReactNode;
   onSchedule: () => void;
   onAccount: () => void;
   onLogout: () => void;
@@ -135,6 +136,7 @@ export function HomeScreen(props: AssignmentScreenProps & {
           <Action label="Đăng xuất" onPress={props.onLogout} disabled={state.busy} />
         </View>}
       </Card>
+      {props.presence}
       {featured && (
         <>
           <Text accessibilityRole="header" style={styles.heading}>

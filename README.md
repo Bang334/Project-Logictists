@@ -97,7 +97,7 @@ PostgreSQL bản chính vẫn là database trong `.env`; không tạo PostgreSQL
 
 Backend trên nhánh tích hợp dùng schema Supabase đã bỏ `orders.transportMode`. API vẫn nhận `transportMode=HUB_TO_HUB` để lọc và trả trường này trong chi tiết đơn. Đơn đã qua quy trình duyệt được nhận diện bằng `reviewStatus`; bản nháp liên kho do API tạo có mã `HUB-`. Supabase ghi nhận migration `20261210191500_remove_transport_mode`, hiện thiếu tệp SQL tương ứng trong Git. Cần đối chiếu lại tệp gốc trước khi dùng lịch sử migration của nhánh để dựng database mới hoặc nâng cấp database cũ.
 
-Bản [Web Admin demo](docs/THESIS_DEMO.md) dùng cùng file `compose.yaml` và cùng nhóm Docker. Bật cả bản chính và demo bằng `docker compose --env-file backend/.env --profile thesis-demo up -d --build --wait`. Demo có PostgreSQL và Redis riêng để giữ dữ liệu mẫu tách khỏi bản chính. Xem thêm [ghi nhận Docker cục bộ](docs/DOCKER_LOCAL.md).
+`compose.yaml` chạy một nhóm `project-logictists` gồm Web Admin, API, optimizer, Redis và Valhalla. Web ở cổng `5173`, API ở cổng `4000` và kết nối PostgreSQL lấy từ `backend/.env`. Xem [hướng dẫn Docker cục bộ](docs/DOCKER_LOCAL.md).
 
 Nếu cần phát triển bằng source ngoài Docker, vẫn có thể chạy `npm run start:dev` trong backend, `npm run dev` trong frontend và `start_optimizer.ps1` cho Python. Chỉ chạy một bản trên mỗi cổng. Hook dời ngày demo chỉ áp dụng ở lệnh source `start:dev`, không chạy qua launcher Docker mới.
 

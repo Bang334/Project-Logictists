@@ -1,10 +1,8 @@
-# Web Admin demo trên Docker
+# Kịch bản Web Admin demo đã lưu trữ
 
-[Mở Web Admin demo](http://localhost:5174). Bản demo chạy trong nhóm Docker
-`project-logictists` với API ở cổng 4001, PostgreSQL `tms_thesis_demo` và Redis
-riêng. Profile `thesis-demo` nằm trong `compose.yaml` ở thư mục gốc. Bản ở cổng
-5173 tiếp tục dùng cấu hình ứng dụng hiện có. Demo chỉ chứa
-dữ liệu giả lập có nhãn `[DEMO]`.
+Từ ngày 12/12/2026, `compose.yaml` chỉ chạy [Web Admin chính](http://localhost:5173).
+Phần dưới lưu kịch bản và dữ liệu mẫu của bản demo cũ để đối chiếu. Các URL cổng
+5174 và 4001 thuộc môi trường demo đã dừng. Xem [hướng dẫn hiện tại](DOCKER_LOCAL.md).
 
 ## Kịch bản và dữ liệu nền
 
@@ -24,10 +22,22 @@ Tài khoản phụ có cùng mật khẩu cục bộ `TMS-Thesis-Demo-2026!`. T�
 tiền tố `han` và `dad` với các hậu tố `_lead`, `_transport`, `_warehouse`,
 `_warehouse_receiving`.
 
-Tài xế mẫu có tài khoản theo số cuối trong tên hiển thị, ví dụ
-`hcm_driver_1` và `hcm_driver_3` ở Sóng Thần. Tài xế chính xác nhận nhận chuyến
-sau khi chuyến đã phát hành. Trong lúc Mobile chưa nối thao tác, có thể dùng API
-demo dưới đúng tài khoản tài xế. Số phiên bản lấy từ danh sách chuyến được giao.
+Tài khoản Shop `hcm_shop_demo` được liên kết với hồ sơ `DEMO-CUSTOMER-HCM` trên
+database demo của máy này. Tài xế mẫu dùng `hcm_driver_1` hoặc `hcm_driver_3`
+ở Sóng Thần. Các tài khoản này dùng mật khẩu demo ở trên. Tài xế chỉ thấy
+chuyến được giao cho mình sau khi Điều phối viên phát hành. Khi thử luồng có
+Mobile, cả app Shop lẫn Driver phải dùng API demo cổng 4001 của web cổng 5174.
+Chọn địa chỉ API mà thiết bị chạy app truy cập được. Địa chỉ `localhost` trong
+web là máy đang chạy Docker.
+
+Trong ca đang mở, chọn **Có mặt tại kho** trên trang chủ app Driver rồi xác
+nhận một kho đang hoạt động trong chi nhánh. Dùng tài khoản Điều phối viên mở
+**Tra cứu xe và tài xế → Tài xế → Chi tiết / lịch** để xem kho và giờ tài xế
+xác nhận. Nếu mở chi tiết lúc tài xế đang chạy chuyến, **Giám sát chuyến**
+hiển thị mẫu GPS mới nhất do app gửi và giờ đo.
+
+Có thể đối chiếu thao tác nhận chuyến trực tiếp qua API dưới đúng tài khoản
+tài xế. Số phiên bản lấy từ danh sách chuyến được giao.
 
 ```powershell
 $api = 'http://localhost:4001'
@@ -45,13 +55,7 @@ Chuyến, giữ chỗ, sơ đồ xếp hàng và chi phí phát sinh theo nghi�
 tạo đơn và phiếu kiểm đếm qua API thật, giữ trạng thái phát sinh của lần demo
 trước nếu chạy lại.
 
-## Khởi động lại hoặc thêm ca cho ngày mới
-
-```powershell
-$demo = @('compose', '--env-file', 'backend/.env', '--profile', 'thesis-demo')
-docker @demo up -d --wait demo-web
-docker @demo exec -T demo-api node /app/seed-thesis-demo.cjs
-```
+## Cấu hình môi trường demo cũ
 
 Trên một volume demo mới, trước khi chạy API cần phục hồi bản schema-only
 PostgreSQL 17 tương thích với Web Admin hiện tại, gồm trigger, function và
@@ -63,7 +67,7 @@ Bản phục hồi chỉ lấy schema từ PostgreSQL QA cục bộ. Các bản 
 ma trận quãng đường, thời gian và hình tuyến. Compose đưa Valhalla lên cổng
 8002 trên máy local. Lượt khởi động đầu tải dữ liệu OpenStreetMap Việt Nam và
 dựng chỉ mục trong volume `thesis_demo_valhalla`. Các lần sau tái sử dụng
-chỉ mục. Có thể xem trạng thái bằng `docker @demo logs --tail 40 demo-valhalla`.
+chỉ mục. Bản chính hiện kiểm tra trạng thái bằng `docker compose logs --tail 40 valhalla`.
 Ma trận demo hỗ trợ cặp điểm cách nhau tới 2.500 km để có thể xét hàng chờ Bắc–Nam.
 Bản đồ tuyến dùng MapLibre và nền OpenFreeMap từ dữ liệu OpenStreetMap. Bản chính
 và bản demo dùng chung container Valhalla.

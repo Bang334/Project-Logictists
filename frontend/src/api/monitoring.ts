@@ -15,6 +15,23 @@ function object<S extends Record<string, Decoder<unknown>>>(shape: S): Decoder<{
   };
 }
 const named = object({ id: str, name: str });
+const gpsTime: Decoder<string> = value => {
+  const timestamp = str(value);
+  if (!Number.isFinite(Date.parse(timestamp))) throw new Error('Thiếu thời điểm GPS hợp lệ.');
+  return timestamp;
+};
+const coordinate = (bound: number): Decoder<number> => value => {
+  const result = num(value);
+  if (Math.abs(result) > bound) throw new Error('Tọa độ GPS không hợp lệ.');
+  return result;
+};
+const freshness: Decoder<'FRESH' | 'STALE'> = value => {
+  if (value === 'FRESH' || value === 'STALE') return value;
+  throw new Error('Trạng thái GPS không hợp lệ.');
+};
+const gpsPosition = object({ latitude: coordinate(90), longitude: coordinate(180), measuredAt: gpsTime, receivedAt: gpsTime, freshness });
+const gps = object({ position: nullable(gpsPosition) });
+export type MonitoringGps = ReturnType<typeof gpsPosition>;
 const event = object({ id: str, eventType: str, tripStopId: nullable(str), stopTaskId: nullable(str), occurredAt: str, receivedAt: str, sourceSnapshotId: nullable(str) });
 const pod = object({ id: str, uploadStatus: str, mediaType: str, sizeBytes: nullable(num), capturedAt: nullable(str), uploadedAt: nullable(str), discardedAt: nullable(str) });
 const header = {
@@ -81,6 +98,7 @@ export type MonitoringIncident = ReturnType<typeof incident>;
 export type IncidentAction = 'take' | 'update' | 'submit' | 'approve' | 'return' | 'withdraw' | 'resolve' | 'revoke_recovery';
 const incidentsPath = (tripId: string) => `/hub/trips/${encodeURIComponent(tripId)}/incidents`;
 export const monitoringApi = {
+  gps: async (id: string, signal: AbortSignal) => gps((await apiClient.get<unknown>(`/trip-monitoring/${encodeURIComponent(id)}/gps`, { signal, timeout: 12000 })).data),
   reportBreakdown: async (tripId: string, data: { taskId: string; note: string }, key: string) => {
     await apiClient.post(`${incidentsPath(tripId)}/breakdown`, data, { headers: { 'Idempotency-Key': key }, timeout: 25000 });
   },

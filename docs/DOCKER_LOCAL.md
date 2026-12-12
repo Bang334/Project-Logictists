@@ -2,12 +2,24 @@
 
 ## Bản đồ và định tuyến
 
-Web Admin cổng 5173 và demo cổng 5174 dùng MapLibre GL JS với nền OpenFreeMap
-từ dữ liệu OpenStreetMap. Web lấy hình tuyến và cự ly qua API `/routing/route`.
-Hai API trong nhóm `project-logictists` dùng chung Valhalla ở cổng 8002 và
-volume dữ liệu bản đồ hiện có. Lần đầu trên máy mới có thể cần chờ Valhalla dựng
+Web Admin cổng 5173 dùng MapLibre GL JS với nền OpenFreeMap từ dữ liệu
+OpenStreetMap. Web lấy hình tuyến và cự ly qua API `/routing/route`.
+API trong nhóm `project-logictists` dùng Valhalla ở cổng 8002 và tái sử dụng
+volume chỉ mục đường bộ hiện có. Lần đầu trên máy mới có thể cần chờ Valhalla dựng
 chỉ mục đường bộ. Khi sửa địa chỉ chi nhánh, nhập địa chỉ và chọn ghim trên bản
 đồ hoặc điền cặp tọa độ đã xác minh.
+
+## Thu gọn `compose.yaml` ngày 12/12/2026
+
+Compose chỉ khởi động bản chính. Hai cổng `5174` và `4001` của bản demo cũ
+đã ngừng phục vụ. Các volume dữ liệu của bản demo cũ được lưu tại Docker dưới
+dạng lưu trữ. Volume `thesis_demo_valhalla` chứa chỉ mục OpenStreetMap cho dịch
+vụ `valhalla`. Các tệp JSON benchmark là đầu vào build cho màn mô phỏng hiện có.
+
+Máy đang chạy tiếp image backend và frontend của bản chính. Tại thời điểm
+gộp Compose, PostgreSQL trong `backend/.env` chưa có bảng
+`driver_presence_confirmations`. Tính năng tài xế xác nhận có mặt tại kho cần
+migration `20261212173000_driver_shift_warehouse_presence` khi đưa lên bản chính.
 
 ## Đăng nhập demo một chạm
 
@@ -81,7 +93,7 @@ Nhóm mặc định có năm dịch vụ:
 | frontend | localhost:5173 | Gọi API/socket public tại localhost:4000 |
 | backend | localhost:4000 | Dùng PostgreSQL trong .env, Redis và optimizer trong nhóm |
 | optimizer | localhost:8000 | Python/FastAPI/OR-Tools hiện có |
-| demo-valhalla | localhost:8002 | Valhalla dùng chung với API demo |
+| valhalla | localhost:8002 | Dựng ma trận và hình tuyến từ dữ liệu OpenStreetMap |
 | redis | localhost:6379 | Giữ volume project-logictists_tms_redis_data hiện hữu |
 
 Backend chạy trực tiếp `dist/src/main.js`, không chạy hook `start:dev`, migration, seed hay reset ngày đơn. Database vận hành và upload bind mount được giữ. `NODE_ENV` theo backend/.env. Frontend nhận hai biến public `VITE_API_URL` và `VITE_SOCKET_URL` qua build args. Các thư viện optimizer được cố định trong `optimizer/docker-constraints.txt`.

@@ -843,7 +843,21 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           const replacement = await createLeg(source, { vehicle, driver }, date, dispatcher, false, 201, true);
           await call('/trips/' + replacement.id + '/approve', lead, { expectedVersion: replacement.version }, 200, randomUUID(), 'PATCH');
           await call('/trips/' + replacement.id + '/publish', dispatcher, { expectedVersion: replacement.version }, 200, randomUUID(), 'PATCH');
-          await acceptFixtureAssignment(replacement.id);
+          const driverAccount = await db.user.findUniqueOrThrow({ where: { id: driver.userId } });
+          const driverToken = await login(driverAccount.username);
+          const appPath = '/hub/driver/assignments';
+          const appPage = await call(appPath + '?limit=1', driverToken, undefined, 200, undefined, 'GET');
+          assert.deepEqual(appPage.items.map(row => [row.trip.id, row.assignment.status]), [[replacement.id, 'ASSIGNED']]);
+          assert.equal(appPage.nextOffset, null);
+          await call(appPath + '/' + trip.id, driverToken, undefined, 404, undefined, 'GET');
+          await call(appPath + '/' + trip.id + '/published-plan', driverToken, undefined, 404, undefined, 'GET');
+          const cancelledDetail = await call('/trip-monitoring/' + trip.id, dispatcher, undefined, 200, undefined, 'GET');
+          assert.equal(cancelledDetail.status, 'CANCELLED');
+          assert.ok(cancelledDetail.assignments.some(row => row.status === 'CANCELLED'));
+          const [replacementAssignment] = appPage.items;
+          const accepted = await call(appPath + '/' + replacement.id + '/' + replacementAssignment.assignment.id + '/response', driverToken,
+            { expectedTripVersion: replacementAssignment.trip.version, expectedAssignmentVersion: replacementAssignment.assignment.version, decision: 'ACCEPT' }, 201);
+          assert.equal(accepted.assignment.status, 'ACCEPTED');
           assert.equal(await db.allocation.count({ where: { tripId: replacement.id, releasedAt: null } }), 2);
           assert.equal(await db.allocation.count({ where: { packageId: packages[2].id, releasedAt: null } }), 1);
         }

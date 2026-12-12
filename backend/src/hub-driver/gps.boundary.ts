@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsISO8601, IsNumber, IsOptional, Matches, Max, Min, ValidateNested } from 'class-validator';
 
 export const driverTimestampFutureToleranceMs = 5_000;
+export const driverGpsFreshnessMs = 120_000;
 
 export class GpsSampleDto {
   @Matches(/^(0|[1-9][0-9]{0,18})$/) sequence!: string;

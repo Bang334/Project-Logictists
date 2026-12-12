@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Get, Header, Headers, Param, ParseUUIDPipe, Post, Query, Req, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { AuthRequest, RequirePermission } from '../auth/access';
-import { AssignmentResponseDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPageDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
+import { AssignmentResponseDto, ConfirmDriverPresenceDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPageDto, DriverPresenceQueryDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
 import { HubDriverService } from './driver.service';
 import { GpsBatchDto } from './gps.boundary';
 
@@ -9,6 +9,16 @@ import { GpsBatchDto } from './gps.boundary';
 @RequirePermission('authenticated')
 export class HubDriverController {
   constructor(private readonly driver: HubDriverService) {}
+
+  @Get('presence') @Header('Cache-Control', 'private, no-store')
+  presence(@Req() req: AuthRequest, @Query() query: DriverPresenceQueryDto) {
+    return this.driver.presence(req.user, query);
+  }
+
+  @Post('presence')
+  confirmPresence(@Req() req: AuthRequest, @Body() body: ConfirmDriverPresenceDto, @Headers('idempotency-key') key?: string) {
+    return this.driver.confirmPresence(req.user, body, key);
+  }
 
   @Get('assignments')
   list(@Req() req: AuthRequest, @Query() query: DriverPageDto) {

@@ -12,6 +12,7 @@ import { EditVehicleModal } from '../components/EditVehicleModal';
 import { EditBranchModal } from '../components/EditBranchModal';
 import { CreateFleetModal } from '../components/CreateFleetModal';
 import { FleetSchedulePanel, pickerUtc } from '../components/FleetSchedulePanel';
+import { DriverPresencePanel } from '../components/DriverPresencePanel';
 import { isCompanyAdmin } from '../utils/navigationAccess';
 import { getDriverLicenseMeta } from '../utils/driverLicense';
 const reasons: Record<string, string> = { EMPLOYEE_LINK_MISSING: 'Chưa liên kết Employee', EMPLOYEE_BRANCH_MISMATCH: 'Chi nhánh Employee chưa khớp', PROFILE_NOT_ACTIVE: 'Hồ sơ chưa sẵn sàng', VEHICLE_PROFILE_INCOMPLETE: 'Thiếu cấu hình/điểm xuất phát', DOOR_AND_OBSTACLE_DATA_UNVERIFIED: 'Cửa/vật cản chưa được kiểm chứng', SHIFT_NOT_COVERING_INTERVAL: 'Ca chưa phủ toàn khoảng', EMPLOYEE_LEAVE: 'Có lịch nghỉ', VEHICLE_UNAVAILABILITY: 'Có lịch xe không khả dụng', RESERVED_OR_ASSIGNED: 'Đã giữ lịch/phân công', LICENSE_EXPIRES_BEFORE_WORK_END: 'Bằng hết hạn trước khi kết thúc' };
@@ -76,6 +77,7 @@ export default function FleetPage() {
     </Card>
     <Drawer open={!!selected} title={selected ? label(selected) : ''} onClose={() => setSelected(null)} width="min(100vw, 1000px)">{selected && <Space direction="vertical" style={{ width: '100%' }}><Descriptions column={1} items={[{ key: 'id', label: 'ID', children: selected.id }, { key: 'branch', label: 'Chi nhánh', children: selected.homeBranch?.name }, { key: 'version', label: 'Phiên bản hồ sơ', children: selected.updatedAt }, { key: 'contact', label: 'Liên hệ / dòng xe', children: selected.phone ?? selected.model }]} />
       {kind === 'drivers' && !selected.employeeId && can('drivers.manage') && <Button onClick={() => setLinking(true)}>Liên kết Employee</Button>}
+      {kind === 'drivers' && <DriverPresencePanel key={selected.id} driverId={selected.id} />}
       <FleetSchedulePanel key={selected.id} kind={kind} resource={selected} canManage={can(`${kind}.manage`)} onChanged={() => void changed()} />
     </Space>}</Drawer>
     {creating && <CreateFleetModal kind={kind} branches={branches} onClose={() => setCreating(false)} onSaved={() => void fetchRows()} />}

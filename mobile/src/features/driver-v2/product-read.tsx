@@ -19,6 +19,7 @@ import { sendLiveAssignment } from "../hub-live/assignment-recovery";
 import type { CommandScope } from "../hub-live/command-journal";
 import type { ExecutionKind } from "../hub-live/execution-recovery";
 import { ScreenMessage } from "../../shared/components/ScreenMessage";
+import { DriverPresenceCard } from "./presence-card";
 
 type Adapter = ReturnType<typeof createDriverHubAdapter>;
 type Listed = Awaited<ReturnType<Adapter["list"]>>["items"][number];
@@ -210,8 +211,34 @@ function useProductController(transport: HubTransport) {
     if (error instanceof HubHttpError && error.status === 401) logout("Phiên đã hết hạn. Đăng nhập lại.");
   }, [logout]);
 
+  const readPresence = useCallback(async (search: string) => {
+    const current = active.current;
+    if (!current) throw new HubHttpError(401, "SESSION_EXPIRED");
+    try {
+      const result = await adapter.presence(current.auth, search);
+      if (active.current !== current) throw new HubHttpError(401, "SESSION_EXPIRED");
+      return result;
+    } catch (error) {
+      if (active.current === current) handleExecutionError(error);
+      throw error;
+    }
+  }, [adapter, handleExecutionError]);
+
+  const confirmPresence = useCallback(async (shiftId: string, warehouseId: string, key: string) => {
+    const current = active.current;
+    if (!current) throw new HubHttpError(401, "SESSION_EXPIRED");
+    try {
+      const result = await adapter.confirmPresence(current.auth, shiftId, warehouseId, key);
+      if (active.current !== current) throw new HubHttpError(401, "SESSION_EXPIRED");
+      return result;
+    } catch (error) {
+      if (active.current === current) handleExecutionError(error);
+      throw error;
+    }
+  }, [adapter, handleExecutionError]);
+
   return { state, login, logout, showPage, read, readPlan, assignmentOperation, readExecution,
-    adapter, authority: transport.authority, isCurrent, handleExecutionError, readMap, readMapPosition };
+    adapter, authority: transport.authority, isCurrent, handleExecutionError, readMap, readMapPosition, readPresence, confirmPresence };
 }
 
 const Context = createContext<ReturnType<typeof useProductController> | null>(null);
@@ -271,6 +298,7 @@ export function DriverProductWorkspace({ product, kind }: {
     {kind === "schedule" ? <ScheduleScreen product state={state} onOpen={open} onPage={showPage} onBack={back} />
       : kind === "account" ? <AccountScreen product state={state} onBack={back} onLogout={() => logout()} />
       : <HomeScreen product state={state} onOpen={open} onPage={showPage} onSchedule={() => navigate("schedule")}
+        presence={<DriverPresenceCard read={product.readPresence} confirm={product.confirmPresence} />}
         onAccount={() => navigate("account")} onLogout={() => logout()} />}
     <DriverWorkspaceNav selected={kind} onSelect={navigate} />
   </View>;

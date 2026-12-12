@@ -1,6 +1,6 @@
 import { apiClient } from './client';
 import axios from 'axios';
-import { availability, employee, FleetKind, page, profile, schedule } from '../types/fleet';
+import { availability, driverPresence, employee, FleetKind, page, profile, schedule } from '../types/fleet';
 export type FleetQuery = { branchId?: string; page?: number; pageSize?: number; search?: string; status?: string; startsAt?: string; endsAt?: string };
 const options = (key: string) => ({ headers: { 'Idempotency-Key': key }, timeout: 25000 });
 export function fleetFieldErrors(error: unknown) {
@@ -13,6 +13,7 @@ export function fleetFieldErrors(error: unknown) {
   });
 }
 export const fleetApi = {
+  driverPresence: async (id: string, signal: AbortSignal) => driverPresence((await apiClient.get<unknown>(`/fleet/drivers/${encodeURIComponent(id)}/presence`, { signal, timeout: 12000 })).data),
   resourceWindow: async (kind: FleetKind, id: string, params: FleetQuery) => availability((await apiClient.get<unknown>(`/fleet/${kind}/${id}/availability`, { params })).data),
   list: async (kind: FleetKind, params: FleetQuery) => page((await apiClient.get<unknown>(`/fleet/${kind}`, { params })).data, profile),
   detail: async (kind: FleetKind, id: string) => (await apiClient.get<unknown>(`/fleet/${kind}/${id}`)).data,

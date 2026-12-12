@@ -16,6 +16,15 @@ export interface Availability { resourceId: string; profile: FleetProfile; versi
 export function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Phản hồi API không hợp lệ'); return value as Record<string, unknown>;
 }
+export function driverPresence(value: unknown) {
+  const { status, confirmation } = record(value);
+  if (status !== 'AVAILABLE' && status !== 'OUT_OF_SHIFT' && status !== 'ON_TRIP' && status !== 'UNAVAILABLE') throw new Error('Trạng thái tài xế không hợp lệ.');
+  if (confirmation === null) return { status, confirmation } as const;
+  const { confirmedAt, warehouse } = record(confirmation);
+  const { code, name } = record(warehouse);
+  if (typeof code !== 'string' || typeof name !== 'string' || typeof confirmedAt !== 'string' || !Number.isFinite(Date.parse(confirmedAt))) throw new Error('Mốc xác nhận tại kho không hợp lệ.');
+  return { status, confirmation: { confirmedAt, warehouse: { code, name } } } as const;
+}
 export function profile(value: unknown): FleetProfile {
   const v = record(value);
   if (typeof v.id !== 'string' || typeof v.updatedAt !== 'string' || typeof v.homeBranchId !== 'string' || typeof v.status !== 'string') throw new Error('Hồ sơ API không hợp lệ');
