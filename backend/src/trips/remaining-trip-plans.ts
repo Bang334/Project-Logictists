@@ -12,6 +12,7 @@ export async function findReplaceableTripPlans(
   scope: BranchScope,
   start: Date,
   tripIds?: string[],
+  orderScope: Prisma.OrderWhereInput = { branchId: scope },
 ) {
   const trips = await db.trip.findMany({
     where: {
@@ -47,7 +48,7 @@ export async function findReplaceableTripPlans(
   const orderIds = [...new Set(trips.flatMap(trip => trip.allocations.map(allocation => allocation.orderItem.orderId)))];
   const orders = await db.order.findMany({
     where: {
-      id: { in: orderIds }, branchId: scope, status: OrderStatus.ASSIGNED,
+      id: { in: orderIds }, AND: [orderScope], status: OrderStatus.ASSIGNED,
       orderType: 'B2B_TRANSPORT', packageDataStatus: 'COMPLETE', hubCancelReason: null,
     },
     select: {

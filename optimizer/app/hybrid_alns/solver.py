@@ -3966,9 +3966,9 @@ class HybridALNSSolver:
         deadline = hard_finish_deadline - self.post_audit_reserve_sec
         has_complete_warm_start = self.initial_solution is not None and not self.initial_solution.unassigned_orders
         refine_warm_start = has_complete_warm_start and self.early_stop_patience > 0
-        # Khởi tạo nghiệm xuất phát bằng Greedy Insertion nhanh (đảm bảo 100% khả thi ban đầu).
-        # Khi đã có initial_solution đủ đơn và budget cực ngắn (< 1s), dùng trực tiếp
-        # để tránh tiêu hết toàn bộ ngân sách vào dựng greedy trùng lặp.
+        # Khởi tạo nghiệm xuất phát bằng Greedy Insertion nhanh cho lô < 50 đơn.
+        # Khi đã có initial_solution đủ/gần đủ đơn ở lô >= 50 đơn (từ Savings) hoặc
+        # budget ngắn, dùng trực tiếp để tránh mất ngân sách chạy lại solve_greedy.
         use_initial_directly = bool(
             self.initial_solution is not None
             and (
@@ -3977,8 +3977,11 @@ class HybridALNSSolver:
                     and (self.time_limit_sec < 8.0 or refine_warm_start or self.max_iterations == 0)
                 )
                 or (
-                    len(self.orders) >= 80
-                    and len(self.initial_solution.routes) >= 2
+                    len(self.orders) >= 50
+                    and (
+                        not self.initial_solution.unassigned_orders
+                        or len(self.initial_solution.routes) >= 2
+                    )
                     and len(self.initial_solution.unassigned_orders)
                     <= max(15, len(self.orders) // (4 if len(self.orders) >= 120 else 10))
                 )

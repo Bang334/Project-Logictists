@@ -60,6 +60,10 @@
 .driver-demo__start small { color: var(--demo-muted); font-size: 12px; }
 .demo-initial-progress { width: min(100%, 760px); text-align: left; }
 .driver-demo__input-meta { display: grid; gap: 8px; justify-items: center; }
+.driver-demo__dataset-picker { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; font-size: 13px; }
+.driver-demo__dataset-picker label { color: var(--demo-muted); font-weight: 600; }
+.driver-demo__dataset-picker select { min-height: 36px; max-width: min(92vw, 460px); padding: 0 12px; font: inherit; color: var(--demo-ink); background: #fff; border: 1px solid var(--demo-line); border-radius: 8px; cursor: pointer; }
+.driver-demo__dataset-picker select:focus-visible { outline: 2px solid var(--demo-blue); outline-offset: 2px; }
 .driver-demo__meta-tags { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 .driver-demo__meta-tags .ant-tag { margin: 0; }
 .demo-initial-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }

@@ -186,6 +186,12 @@ function axiosResponse<T>(data: T) {
 }
 
 describe('AutomaticDispatchPage reload restore', () => {
+  it('requests the automatic dispatch preview for the selected branch', async () => {
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(null));
+    render(<App><AutomaticDispatchPage /></App>);
+    await waitFor(() => expect(ordersApi.getAvailableForDispatch).toHaveBeenCalledWith('branch-dad', 'HUB_TO_HUB', 'AUTOMATIC', { limit: 2000 }));
+  });
+
   it('submits an Admin optimization for the whole company without a branch filter', async () => {
     scope.branchId = undefined;
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(null));
@@ -196,6 +202,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     render(<App><AutomaticDispatchPage /></App>);
     const run = screen.getByRole('button', { name: 'Tối ưu tất cả' });
     await waitFor(() => expect(run).toBeEnabled());
+    expect(ordersApi.getAvailableForDispatch).toHaveBeenCalledWith('ALL', 'HUB_TO_HUB', 'AUTOMATIC', { limit: 2000 });
     fireEvent.click(run);
 
     await waitFor(() => expect(tripsApi.runAutomaticOptimization).toHaveBeenCalledTimes(1));

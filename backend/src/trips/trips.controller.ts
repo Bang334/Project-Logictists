@@ -1,6 +1,7 @@
 import { TransportMode } from '../orders/hub-order-mode';
 import { AuthRequest, RequirePermission } from '../auth/access';
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -22,7 +23,13 @@ import { Role, TripStatus } from '@prisma/client';
 import { OptimizeTripDto } from './dto/optimize-trip.dto';
 import { RunAutomaticOptimizationDto } from './dto/run-automatic-optimization.dto';
 import { RunDemoOptimizationDto } from './dto/run-demo-optimization.dto';
-import { ApplyDriverScheduleDemoDto, ReplanDriverScheduleDemoDto, StartDriverScheduleDemoDto } from './dto/replan-driver-schedule-demo.dto';
+import {
+  ApplyDriverScheduleDemoDayDto,
+  ApplyDriverScheduleDemoDto,
+  DEMO_DATASET_IDS,
+  ReplanDriverScheduleDemoDto,
+  StartDriverScheduleDemoDto,
+} from './dto/replan-driver-schedule-demo.dto';
 import { OptimizationJobsService } from './optimization-jobs.service';
 import { Roles } from '../auth/roles.decorator';
 import { PublishTripDto } from './dto/publish-trip.dto';
@@ -107,8 +114,15 @@ export class TripsController {
   @Get('demo/driver-schedule')
   @Header('Cache-Control', 'no-store')
   @RequirePermission('trips.plan')
-  getDriverScheduleDemo() {
-    return this.tripsService.requestDriverScheduleDemo();
+  getDriverScheduleDemo(@Query('datasetId') datasetId?: string) {
+    if (datasetId !== undefined && !DEMO_DATASET_IDS.includes(datasetId as (typeof DEMO_DATASET_IDS)[number])) {
+      throw new BadRequestException('Bộ dữ liệu demo không hợp lệ.');
+    }
+    return this.tripsService.requestDriverScheduleDemo(
+      '',
+      undefined,
+      datasetId ? { dataset_id: datasetId } : undefined,
+    );
   }
 
   @Get('demo/database-schedule')
@@ -129,7 +143,11 @@ export class TripsController {
   @HttpCode(202)
   @RequirePermission('trips.plan')
   startDriverScheduleDemo(@Req() req: AuthRequest, @Body() body: StartDriverScheduleDemoDto) {
-    return this.tripsService.requestDriverScheduleDemo('/jobs', { owner_id: req.user.id, request_id: body.requestId });
+    return this.tripsService.requestDriverScheduleDemo('/jobs', {
+      owner_id: req.user.id,
+      request_id: body.requestId,
+      ...(body.datasetId ? { dataset_id: body.datasetId } : {}),
+    });
   }
 
   @Get('demo/driver-schedule/jobs/:id')
@@ -150,30 +168,51 @@ export class TripsController {
   @HttpCode(200)
   @RequirePermission('trips.plan')
   applyDriverScheduleDemoJob(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() body: ApplyDriverScheduleDemoDto) {
-    return this.tripsService.requestDriverScheduleDemo(`/jobs/${id}/apply`, { owner_id: req.user.id, candidate_number: body.candidateNumber });
+    return this.tripsService.requestDriverScheduleDemo(`/jobs/${id}/apply`, {
+      owner_id: req.user.id,
+      candidate_number: body.candidateNumber,
+      ...(body.datasetId ? { dataset_id: body.datasetId } : {}),
+    });
   }
 
   @Post('demo/driver-schedule/snapshots/:id/apply')
   @HttpCode(200)
   @RequirePermission('trips.plan')
-  applyDriverScheduleDemoDay(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
-    return this.tripsService.requestDriverScheduleDemo(`/snapshots/${id}/apply`, { owner_id: req.user.id });
+  applyDriverScheduleDemoDay(
+    @Req() req: AuthRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body?: ApplyDriverScheduleDemoDayDto,
+  ) {
+    return this.tripsService.requestDriverScheduleDemo(`/snapshots/${id}/apply`, {
+      owner_id: req.user.id,
+      ...(body?.datasetId ? { dataset_id: body.datasetId } : {}),
+    });
   }
 
   @Post('demo/driver-schedule/replan')
   @HttpCode(200)
   @RequirePermission('trips.plan')
   replanDriverScheduleDemo(@Req() req: AuthRequest, @Body() body: ReplanDriverScheduleDemoDto) {
-    return this.tripsService.requestDriverScheduleDemo('/replan', { day: body.day, previous_snapshot_id: body.previousSnapshotId,
-      added_order_ids: body.addedOrderIds, owner_id: req.user.id });
+    return this.tripsService.requestDriverScheduleDemo('/replan', {
+      day: body.day,
+      previous_snapshot_id: body.previousSnapshotId,
+      added_order_ids: body.addedOrderIds,
+      owner_id: req.user.id,
+      ...(body.datasetId ? { dataset_id: body.datasetId } : {}),
+    });
   }
 
   @Post('demo/driver-schedule/replan/jobs')
   @HttpCode(202)
   @RequirePermission('trips.plan')
   startDriverScheduleReplan(@Req() req: AuthRequest, @Body() body: ReplanDriverScheduleDemoDto) {
-    return this.tripsService.requestDriverScheduleDemo('/replan/jobs', { day: body.day, previous_snapshot_id: body.previousSnapshotId,
-      added_order_ids: body.addedOrderIds, owner_id: req.user.id });
+    return this.tripsService.requestDriverScheduleDemo('/replan/jobs', {
+      day: body.day,
+      previous_snapshot_id: body.previousSnapshotId,
+      added_order_ids: body.addedOrderIds,
+      owner_id: req.user.id,
+      ...(body.datasetId ? { dataset_id: body.datasetId } : {}),
+    });
   }
 
   @Get('demo/driver-schedule/replan/jobs/:id')

@@ -236,12 +236,21 @@ async function getAvailableForDispatch(
   paging?: { limit?: number; offset?: number },
 ): Promise<AxiosResponse<HubReadyOrder[]> & { summary?: AvailableDispatchOrdersSummary }>;
 async function getAvailableForDispatch(
+  branchId: string | undefined,
+  transportMode: 'HUB_TO_HUB',
+  dispatchMode: 'AUTOMATIC',
+  paging?: { limit?: number; offset?: number },
+): Promise<AxiosResponse<HubReadyOrder[]> & { summary?: AvailableDispatchOrdersSummary }>;
+async function getAvailableForDispatch(
   branchId?: string,
   arg2?: 'HUB_TO_HUB' | { limit?: number; offset?: number },
+  modeOrPaging?: 'AUTOMATIC' | { limit?: number; offset?: number },
   paging?: { limit?: number; offset?: number },
 ): Promise<AxiosResponse<Array<Order | HubReadyOrder>> & { summary?: AvailableDispatchOrdersSummary }> {
   const transportMode = typeof arg2 === 'string' ? arg2 : undefined;
-  const params = { branchId, transportMode, ...(typeof arg2 === 'string' ? paging : arg2) };
+  const params = typeof arg2 !== 'string' ? { branchId, ...arg2 }
+    : typeof modeOrPaging === 'string' ? { branchId, transportMode, dispatchMode: modeOrPaging, ...paging }
+    : { branchId, transportMode, ...modeOrPaging };
   const res = await client.get<unknown>('/orders/available-for-dispatch', { params });
   if (!Array.isArray(res.data)) throw new Error('Danh sách điều phối không hợp lệ');
   const parsed = transportMode === 'HUB_TO_HUB'
@@ -438,20 +447,25 @@ export const tripsApi = {
       data: job.result,
     };
   },
-  getDriverScheduleDemo: async (signal?: AbortSignal, source: 'file' | 'database' = 'file') =>
+  getDriverScheduleDemo: async (signal?: AbortSignal, source: 'file' | 'database' = 'file', datasetId?: string) =>
     parseScheduleDemoInput((await apiClient.get<unknown>(
-      source === 'database' ? '/trips/demo/database-schedule' : '/trips/demo/driver-schedule', { signal },
+      source === 'database' ? '/trips/demo/database-schedule' : '/trips/demo/driver-schedule',
+      source !== 'database' && datasetId && datasetId !== '500' ? { params: { datasetId }, signal } : { signal },
     )).data),
-  startDriverScheduleDemo: async (requestId: string, source: 'file' | 'database' = 'file') =>
+  startDriverScheduleDemo: async (requestId: string, source: 'file' | 'database' = 'file', datasetId?: string) =>
     parseScheduleDemoJob((await apiClient.post<unknown>(
-      source === 'database' ? '/trips/demo/database-schedule/jobs' : '/trips/demo/driver-schedule/jobs', { requestId },
+      source === 'database' ? '/trips/demo/database-schedule/jobs' : '/trips/demo/driver-schedule/jobs',
+      source !== 'database' && datasetId && datasetId !== '500' ? { requestId, datasetId } : { requestId },
     )).data),
   getDriverScheduleDemoJob: async (jobId: string, signal?: AbortSignal) =>
     parseScheduleDemoJob((await apiClient.get<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}`, { signal })).data),
   cancelDriverScheduleDemo: async (jobId: string) =>
     parseScheduleDemoJob((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/cancel`)).data),
-  applyDriverScheduleDemo: async (jobId: string, candidateNumber: number) =>
-    parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/apply`, { candidateNumber })).data),
+  applyDriverScheduleDemo: async (jobId: string, candidateNumber: number, datasetId?: string) =>
+    parseScheduleDemo((await apiClient.post<unknown>(
+      `/trips/demo/driver-schedule/jobs/${jobId}/apply`,
+      datasetId && datasetId !== '500' ? { candidateNumber, datasetId } : { candidateNumber },
+    )).data),
   cancelDriverScheduleDemoReplan: async (jobId: string, signal?: AbortSignal) =>
     parseScheduleDemoReplanJob((await apiClient.post<unknown>(
       `${demoReplanPath}/${encodeURIComponent(jobId)}/cancel`, {}, { timeout: 30_000, signal },
@@ -464,8 +478,11 @@ export const tripsApi = {
   },
   resumeDriverScheduleDemoReplan: (jobId: string, signal?: AbortSignal, onJob?: (job: ScheduleDemoReplanJob) => void) =>
     followDemoReplan(jobId, combineAbortSignals(abort.signal, signal), signal, onJob),
-  applyDriverScheduleDemoDay: async (snapshotId: string) =>
-    parseScheduleDemo((await apiClient.post<unknown>(`/trips/demo/driver-schedule/snapshots/${snapshotId}/apply`)).data),
+  applyDriverScheduleDemoDay: async (snapshotId: string, datasetId?: string) =>
+    parseScheduleDemo((await apiClient.post<unknown>(
+      `/trips/demo/driver-schedule/snapshots/${snapshotId}/apply`,
+      datasetId && datasetId !== '500' ? { datasetId } : undefined,
+    )).data),
 };
 
 export const locationsApi = {

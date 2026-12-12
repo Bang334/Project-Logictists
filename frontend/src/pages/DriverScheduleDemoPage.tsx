@@ -12,6 +12,7 @@ import ScheduleDemoProgressCard from '../components/ScheduleDemoProgressCard';
 import {
   demoCostLabels,
   parseScheduleDemo,
+  type ScheduleDemoDatasetOption,
   type ScheduleDemoInput,
   type ScheduleDemoJob,
   type ScheduleDemoPlan,
@@ -23,7 +24,25 @@ import { buildTransferredOrdersSummary } from '../utils/scheduleDemoTransfers';
 import './DriverScheduleDemoPage.css';
 
 const LAST_DAY = 7;
+const DEFAULT_DATASET_ID = '500';
 const EMPTY_STATE: DemoState = { days: [], selected: [], jobId: null, replanJobId: null, closedThrough: 0 };
+
+function storageKeyFor(source: 'file' | 'database', userId: string, datasetId: string) {
+  if (source === 'database') return `tms.database-schedule-demo.v1.${userId}`;
+  return datasetId === DEFAULT_DATASET_ID
+    ? `tms.driver-schedule-demo.v4.${userId}`
+    : `tms.driver-schedule-demo.v4.${datasetId}.${userId}`;
+}
+
+function readDatasetPreference(source: 'file' | 'database', userId: string): string {
+  if (source === 'database') return DEFAULT_DATASET_ID;
+  try {
+    const saved = localStorage.getItem(`tms.driver-schedule-demo.dataset.${userId}`);
+    return saved === '200' ? '200' : DEFAULT_DATASET_ID;
+  } catch {
+    return DEFAULT_DATASET_ID;
+  }
+}
 
 type DemoState = { days: ScheduleDemoResult[]; selected: string[]; jobId: string | null; replanJobId: string | null; closedThrough: number };
 const savedJobId = (id: unknown) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id : null;
@@ -108,7 +127,8 @@ export default function DriverScheduleDemoPage({
   embedded = false,
   source = 'file',
 }: DriverScheduleDemoPageProps) {
-  const storageKey = source === 'database' ? `tms.database-schedule-demo.v1.${userId}` : `tms.driver-schedule-demo.v4.${userId}`;
+  const [datasetId, setDatasetId] = useState<string>(() => readDatasetPreference(source, userId));
+  const storageKey = storageKeyFor(source, userId, datasetId);
   const inputError = source === 'database' ? 'Chưa tải được bộ đơn demo từ database.' : 'Chưa đọc được tệp đầu vào demo.';
   const initialProgress = useMemo(() => readProgress(storageKey), [storageKey]);
   const [state, setState] = useState<DemoState>(() =>
@@ -118,6 +138,7 @@ export default function DriverScheduleDemoPage({
     initialProgress && initialProgress.days.length > 0 ? initialProgress : null,
   );
   const [input, setInput] = useState<ScheduleDemoInput | null>(null);
+  const [availableDatasets, setAvailableDatasets] = useState<ScheduleDemoDatasetOption[]>([]);
   const [inputAttempt, retryInput] = useState(0);
   const [job, setJob] = useState<ScheduleDemoJob | null>(null);
   const [pollAttempt, retryPoll] = useState(0);
@@ -155,17 +176,19 @@ export default function DriverScheduleDemoPage({
 
   useEffect(() => {
     const controller = new AbortController();
-    void tripsApi
-      .getDriverScheduleDemo(controller.signal, source)
+    void (datasetId !== DEFAULT_DATASET_ID && source !== 'database'
+      ? tripsApi.getDriverScheduleDemo(controller.signal, source, datasetId)
+      : tripsApi.getDriverScheduleDemo(controller.signal, source))
       .then(loaded => {
         setInput(loaded);
+        if (loaded.available_datasets?.length) setAvailableDatasets(loaded.available_datasets);
         setError(prev => (prev === inputError ? null : prev));
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(inputError);
       });
     return () => controller.abort();
-  }, [inputAttempt, inputError, source]);
+  }, [inputAttempt, inputError, source, datasetId]);
 
   useEffect(() => {
     if (!jobId) return;
@@ -295,6 +318,28 @@ export default function DriverScheduleDemoPage({
     try { localStorage.removeItem(storageKey); } catch { /* unavailable storage */ }
   }
 
+  function selectDataset(nextId: string) {
+    if (nextId === datasetId || busy || jobRunning) return;
+    const nextKey = storageKeyFor(source, userId, nextId);
+    const saved = readProgress(nextKey);
+    try {
+      if (source === 'file') localStorage.setItem(`tms.driver-schedule-demo.dataset.${userId}`, nextId);
+    } catch {
+      /* unavailable storage */
+    }
+    setDatasetId(nextId);
+    setInput(null);
+    setError(null);
+    setReplanNotice(null);
+    setJob(null);
+    setProposal(null);
+    setPollFailed(false);
+    setFocusedOrderId(null);
+    requestId.current = null;
+    setState(saved && !saved.days.length && saved.jobId ? saved : EMPTY_STATE);
+    setResume(saved && saved.days.length > 0 ? saved : null);
+  }
+
   async function cancelReplan() {
     const controller = replanRequest.current;
     if (!controller || replanJob?.status !== 'RUNNING' || cancelingReplan.current) return;
@@ -324,10 +369,13 @@ export default function DriverScheduleDemoPage({
     }
     setError(null);
     setReplanNotice(null);
+    const activeDatasetId = current?.dataset_id ?? (datasetId !== DEFAULT_DATASET_ID ? datasetId : undefined);
     try {
       if (action === 'start') {
         requestId.current ??= crypto.randomUUID();
-        const started = await tripsApi.startDriverScheduleDemo(requestId.current, source);
+        const started = await (datasetId !== DEFAULT_DATASET_ID && source !== 'database'
+          ? tripsApi.startDriverScheduleDemo(requestId.current, source, datasetId)
+          : tripsApi.startDriverScheduleDemo(requestId.current, source));
         requestId.current = null;
         setResume(null);
         setJob(started);
@@ -336,7 +384,9 @@ export default function DriverScheduleDemoPage({
       } else if (action === 'cancel' && jobId) {
         setJob(await tripsApi.cancelDriverScheduleDemo(jobId));
       } else if (action === 'apply' && job && candidateNumber !== undefined) {
-        advanceTo(await tripsApi.applyDriverScheduleDemo(job.id, candidateNumber));
+        advanceTo(await (datasetId !== DEFAULT_DATASET_ID && source !== 'database'
+          ? tripsApi.applyDriverScheduleDemo(job.id, candidateNumber, datasetId)
+          : tripsApi.applyDriverScheduleDemo(job.id, candidateNumber)));
         setJob(null);
       } else if (action === 'advance') {
         const previous = progress.days[progress.days.length - 1];
@@ -355,6 +405,7 @@ export default function DriverScheduleDemoPage({
           ? await tripsApi.resumeDriverScheduleDemoReplan(progress.replanJobId, controller.signal, onJob)
           : await tripsApi.replanDriverScheduleDemo({
             day, previousSnapshotId: previous.snapshot_id, addedOrderIds: progress.selected,
+            ...(activeDatasetId && activeDatasetId !== DEFAULT_DATASET_ID ? { datasetId: activeDatasetId } : {}),
           }, controller.signal, onJob);
         if (controller.signal.aborted) return;
         if (result === null) {
@@ -369,7 +420,10 @@ export default function DriverScheduleDemoPage({
         if (progress.selected.length || result.daily_dispatch) setProposal(result);
         else advanceTo(result);
       } else if (action === 'apply-day' && proposal) {
-        advanceTo(await tripsApi.applyDriverScheduleDemoDay(proposal.snapshot_id));
+        const proposalDatasetId = proposal.dataset_id ?? activeDatasetId;
+        advanceTo(await (proposalDatasetId && proposalDatasetId !== DEFAULT_DATASET_ID
+          ? tripsApi.applyDriverScheduleDemoDay(proposal.snapshot_id, proposalDatasetId)
+          : tripsApi.applyDriverScheduleDemoDay(proposal.snapshot_id)));
         setProposal(null);
       }
     } catch (cause) {
@@ -450,6 +504,23 @@ export default function DriverScheduleDemoPage({
         <section className="driver-demo__start demo-panel" aria-busy={jobRunning || !!busy}>
           <div className="driver-demo__start-icon"><CalendarOutlined /></div>
           <h2>{job?.status === 'SUCCEEDED' ? 'Chọn phương án cho ngày 1' : 'Đơn chờ điều phối'}</h2>
+          {source === 'file' && availableDatasets.length > 1 && (
+            <div className="driver-demo__dataset-picker">
+              <label htmlFor="driver-demo-dataset-select">Bộ dữ liệu</label>
+              <select
+                id="driver-demo-dataset-select"
+                value={datasetId}
+                disabled={jobRunning || !!busy || job?.status === 'SUCCEEDED'}
+                onChange={event => selectDataset(event.target.value)}
+              >
+                {availableDatasets.map(option => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {input && (
             <div className="driver-demo__input-meta">
               <p>{input.order_count} đơn · {input.package_count.toLocaleString('vi-VN')} kiện · {input.dataset_name}</p>

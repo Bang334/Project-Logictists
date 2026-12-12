@@ -336,7 +336,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       }
     }
     await Promise.all([
-      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB', { limit: 2000 }), (rows, summary) => {
+      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB', 'AUTOMATIC', { limit: 2000 }), (rows, summary) => {
         const direct = rows.filter(order => !order.hubRelayLeg && !order.hubPartialRecovery);
         setAvailableOrders(direct);
         if (direct.length !== rows.length) summary = undefined;

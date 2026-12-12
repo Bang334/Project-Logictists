@@ -1,8 +1,8 @@
-import { hubOrderWhere, isHubOrder } from './hub-order-mode';
+import { automaticHubOrderScope, hubOrderWhere, isHubOrder } from './hub-order-mode';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { OrderStatus, PackageStatus, Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
-import { Principal, branchFilter, requireBranch, hasPermission } from '../auth/access';
+import { Principal, assertCompanyPermission, branchFilter, requireBranch, hasPermission } from '../auth/access';
 import { ResourceAccess } from '../auth/resource-access.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateOrderDto } from './dto/create-order.dto';
@@ -56,11 +56,26 @@ export class OrdersService {
     if (!order) throw new NotFoundException('Đơn không tồn tại hoặc ngoài phạm vi');
     return { ...serializeOrder(order), cancellationAllowed: hasPermission(user, 'orders.write', order.branchId) && !(await this.cancellationBlocker(this.prisma, order)) };
   }
-  async getAvailableForDispatch(user: Principal, branchId?: string, transportMode?: 'HUB_TO_HUB') {
+  private automaticDispatchWhere(user: Principal, branchId?: string): Prisma.OrderWhereInput {
+    const companyWide = branchId === 'ALL';
+    if (companyWide) assertCompanyPermission(user, 'trips.plan');
+    const pickupBranchId = companyWide ? undefined : requireBranch(user, 'trips.plan', branchId);
+    return { AND: [newDispatchOrderWhere, automaticHubOrderScope(pickupBranchId)] };
+  }
+
+  async getAvailableForDispatch(user: Principal, branchId?: string, transportMode?: 'HUB_TO_HUB', automatic = false) {
     const orderBranch = branchFilter(user, 'orders.read', branchId);
+    const orderBy: Prisma.OrderOrderByWithRelationInput[] = [{ createdAt: 'asc' }, { id: 'asc' }];
+    if (automatic) {
+      const rows = await this.prisma.order.findMany({
+        where: this.automaticDispatchWhere(user, branchId),
+        select: hubReadyOrderSelect, orderBy, take: 501,
+      });
+      if (rows.length > 500) throw new BadRequestException({ code: 'DISPATCH_SELECTION_TOO_LARGE', message: 'Có hơn 500 đơn chờ; hãy thu hẹp chi nhánh trước khi lập kế hoạch' });
+      return rows.map(row => serializeHubReadyOrder(row));
+    }
     const relayBranch = typeof orderBranch.equals === 'string' ? orderBranch.equals
       : Array.isArray(orderBranch.in) && orderBranch.in.length === 1 ? orderBranch.in[0] : undefined;
-    const orderBy: Prisma.OrderOrderByWithRelationInput[] = [{ createdAt: 'asc' }, { id: 'asc' }];
     const hubOrders = this.prisma.order.findMany({
       where: { AND: [newDispatchOrderWhere, hubOrderWhere, {
         ...(hasPermission(user, 'trips.plan', branchId) ? {} : { branchId: orderBranch }),
@@ -150,9 +165,9 @@ export class OrdersService {
       totalVolumeM3: itemTotals._sum.volumeM3 ?? 0,
     };
   }
-  async getAvailableHubDispatchPreview(user: Principal, branchId: string | undefined, limit: number, offset: number) {
+  async getAvailableHubDispatchPreview(user: Principal, branchId: string | undefined, limit: number, offset: number, automatic = false) {
     const orderBranch = branchFilter(user, 'orders.read', branchId);
-    const where: Prisma.OrderWhereInput = {
+    const where: Prisma.OrderWhereInput = automatic ? this.automaticDispatchWhere(user, branchId) : {
       AND: [newDispatchOrderWhere, hubOrderWhere, {
         hubRelayLocationId: null,
         ...(hasPermission(user, 'trips.plan', branchId) ? {} : { branchId: orderBranch }),

@@ -4392,7 +4392,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 )
                 effective_build_deadline = max(t_start + 0.2, hard_search_deadline - ortools_reserve)
                 build_total = max(0.2, effective_build_deadline - t_start)
-                if len(self.orders) >= 80 and build_total >= 10.0:
+                if build_total >= 10.0:
                     savings_cap = 28.0 if len(self.orders) >= 200 and build_total >= 34.0 else 22.0
                     savings_budget = min(savings_cap, build_total * 0.75)
                 else:
@@ -4421,16 +4421,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         if time.perf_counter() + 0.15 < effective_build_deadline:
                             sav_acr_dl = min(effective_build_deadline, time.perf_counter() + min(1.8, build_total * 0.07))
                             savings_routes = self._consolidate_across_routes(savings_routes, savings_missing, sav_acr_dl)
-                sav_span = (
-                    len({self.vehicles[i].service_day_index for i, r in enumerate(savings_routes) if r})
-                    if savings_routes is not None
-                    else 0
-                )
                 need_append_baseline = (
                     savings_routes is None
                     or not any(savings_routes)
                     or bool(savings_missing)
-                    or (sav_span > 1 and len(self.orders) <= 80)
                     or self.diversification_mode == "economic_diverse"
                 )
                 if need_append_baseline:
@@ -5033,11 +5027,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             else total_budget * 0.25
         )
         if len(self.orders) >= LARGE_SEED_ORDER_COUNT:
-            max_audit_reserve = (
-                min(30.0, max(12.0, len(self.orders) * 0.10))
-                if len(self.orders) >= 80
-                else 8.0
-            )
+            max_audit_reserve = min(30.0, max(12.0, len(self.orders) * 0.10))
             audit_reserve_sec = min(max_audit_reserve, max(3.0, total_budget * 0.25))
             pipeline_deadline = solve_started_at + self.request.max_time_seconds
             if hard_deadline is not None:
@@ -5247,7 +5237,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         self._hybrid_model_context = (orders, policy, node_id_to_index)
         construction_deadline = search_deadline
         available_search = max(0.0, search_deadline - time.perf_counter())
-        if len(self.orders) >= 80 and available_search >= 20.0:
+        if len(self.orders) >= LARGE_SEED_ORDER_COUNT and available_search >= 20.0:
             construction_share = 0.65
         elif is_dense_cargo:
             construction_share = 0.50 if available_search >= 45.0 else 0.55
@@ -5312,7 +5302,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         skip_native_for_large_complete_seed = (
             initial_solution is not None
             and not initial_solution.unassigned_orders
-            and len(self.orders) >= 80
+            and len(self.orders) >= LARGE_SEED_ORDER_COUNT
             and native_budget < 1.5
             and not self.request.early_stop_patience
         )

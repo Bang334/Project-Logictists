@@ -579,3 +579,175 @@ def test_default_request_enables_3d_any_customer_stacking_and_standard_upper_tie
     ).solve()
     assert res_2d.status == "PARTIAL"
     assert len(res_2d.unassigned_orders) == 1
+
+
+def test_hybrid_alns_solver_skips_greedy_at_50_orders_with_initial_solution(monkeypatch):
+    import app.hybrid_alns.solver as solver_mod
+    from app.hybrid_alns.greedy_insertion import solve_greedy
+
+    req = _independent_request(
+        num_orders=50,
+        num_vehicles=4,
+        items_per_order=[1] * 50,
+        service_days=[0, 0, 1, 1],
+    )
+    for v in req.vehicles[:2]:
+        v.available_start_sec = 0
+        v.available_end_sec = 36_000
+    for v in req.vehicles[2:]:
+        v.available_start_sec = 86_400
+        v.available_end_sec = 86_400 + 36_000
+    for o in req.orders[25:]:
+        o.pickup_window_start_sec = 86_400
+        o.pickup_window_end_sec = 86_400 + 28_800
+        o.delivery_window_start_sec = 86_400
+        o.delivery_window_end_sec = 86_400 + 36_000
+    vehicles, drivers, orders, policy, dist, dur, node_map = convert_request_to_hybrid(req)
+
+    warm = solve_greedy(vehicles, drivers, orders, policy, dist, dur, node_map)
+    assert not warm.unassigned_orders
+    assert len(warm.routes) >= 2
+
+    def fail_greedy(*_args, **_kwargs):
+        raise AssertionError("solve_greedy must be skipped for >= 50 orders with complete warm start")
+
+    monkeypatch.setattr(solver_mod, "solve_greedy", fail_greedy)
+
+    sol = solve_hybrid_alns(
+        vehicles,
+        drivers,
+        orders,
+        policy,
+        dist,
+        dur,
+        node_map,
+        time_limit_sec=9.0,
+        post_audit_reserve_sec=0.5,
+        max_iterations=1,
+        random_seed=0,
+        initial_solution=warm,
+        search_profile="historical_portfolio",
+    )
+    assert not sol.unassigned_orders
+
+
+def test_50_orders_uses_75pct_savings_budget_and_skips_span_append(monkeypatch):
+    import app.hybrid_alns_engine as engine_mod
+
+    req = _independent_request(
+        num_orders=50,
+        num_vehicles=4,
+        items_per_order=[1] * 50,
+        service_days=[0, 0, 1, 1],
+    )
+    req.demo_stacking = None
+    engine = PackingAwareHybridALNSOptimizer(
+        req, time_budget_seconds=30.0, should_split_orders=False, include_benchmarks=False
+    )
+    vehicles, drivers, hybrid_orders, *_ = convert_request_to_hybrid(req)
+    pickup_keys = {o.id: o.pickup_location.id for o in hybrid_orders}
+    delivery_keys = {o.id: o.delivery_location.id for o in hybrid_orders}
+
+    # Build a valid 2-day Savings result (day 0 + day 1 -> sav_span == 2) without missing orders.
+    day0_stops = []
+    for o in engine.orders[:25]:
+        p, d = engine._stop_templates_by_order_id[o.id]
+        day0_stops.extend([p.model_copy(), d.model_copy()])
+    day1_stops = []
+    for o in engine.orders[25:]:
+        p, d = engine._stop_templates_by_order_id[o.id]
+        day1_stops.extend([p.model_copy(), d.model_copy()])
+    sched0 = engine._schedule_stops(0, day0_stops)
+    sched2 = engine._schedule_stops(2, day1_stops)
+    assert sched0 is not None and sched2 is not None
+    canned_routes = [sched0[0], [], sched2[0], []]
+
+    captured = {}
+
+    def fake_savings(_eng, _veh_indices, deadline, **_kwargs):
+        captured["savings_budget"] = deadline - time.perf_counter()
+        return canned_routes, []
+
+    monkeypatch.setattr(engine_mod, "build_savings_routes", fake_savings)
+    monkeypatch.setattr(
+        engine,
+        "_append_delivery_cycles",
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError("_append_delivery_cycles must not run solely due to sav_span > 1")
+        ),
+    )
+    greedy_construction_calls = []
+    orig_greedy = engine._repair_greedy_insert
+
+    def spy_greedy(routes_stops, pending_ids, *args, **kwargs):
+        if pending_ids:
+            greedy_construction_calls.append((sum(bool(r) for r in routes_stops), len(pending_ids)))
+        return orig_greedy(routes_stops, pending_ids, *args, **kwargs)
+
+    monkeypatch.setattr(engine, "_repair_greedy_insert", spy_greedy)
+    from app.ils_engine import PackingAwareILSOptimizer
+
+    monkeypatch.setattr(engine, "_consolidate_delivery_cycles", lambda routes, *_a: routes)
+    monkeypatch.setattr(engine, "_consolidate_across_routes", lambda routes, *_a: routes)
+    monkeypatch.setattr(engine, "_compress_service_days", lambda routes, *_a: routes)
+    monkeypatch.setattr(engine, "_optimize_production_vehicles", lambda *_a: None)
+    monkeypatch.setattr(engine, "_production_vehicle_reassignment", lambda *_a: None)
+    monkeypatch.setattr(PackingAwareILSOptimizer, "_best_relocation", lambda *_a, **_k: None)
+    monkeypatch.setattr(engine, "_try_route_elimination", lambda *_a, **_k: None)
+    monkeypatch.setattr(engine, "_try_order_swap_1_1", lambda *_a, **_k: None)
+    monkeypatch.setattr(engine, "_try_vehicle_reassignment", lambda *_a, **_k: None)
+    monkeypatch.setattr(engine, "_destroy_random", lambda routes, *_a, **_k: (routes, []))
+
+    search_deadline = time.perf_counter() + 20.0
+    sol = engine._build_hybrid_initial_solution(
+        vehicles,
+        drivers,
+        [0, 1, 2, 3],
+        pickup_keys,
+        delivery_keys,
+        search_deadline=search_deadline,
+    )
+    assert sol is not None
+    assert not sol.unassigned_orders
+    assert greedy_construction_calls == []
+    # 75% of 20s == 15s (exceeds old 42% cap of 12s).
+    assert 13.5 <= captured["savings_budget"] <= 15.5
+
+
+def test_below_50_orders_keeps_greedy_initial_construction(monkeypatch):
+    import app.hybrid_alns_engine as engine_mod
+
+    req = _independent_request(num_orders=49, num_vehicles=4, items_per_order=[1] * 49)
+    req.demo_stacking = None
+    engine = PackingAwareHybridALNSOptimizer(
+        req, time_budget_seconds=2.0, should_split_orders=False, include_benchmarks=False
+    )
+    vehicles, drivers, hybrid_orders, *_ = convert_request_to_hybrid(req)
+    pickup_keys = {o.id: o.pickup_location.id for o in hybrid_orders}
+    delivery_keys = {o.id: o.delivery_location.id for o in hybrid_orders}
+
+    monkeypatch.setattr(
+        engine_mod,
+        "build_savings_routes",
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError("build_savings_routes must not run for < 50 orders")
+        ),
+    )
+    greedy_calls = []
+    orig_greedy = engine._repair_greedy_insert
+
+    def spy_greedy(*args, **kwargs):
+        greedy_calls.append(True)
+        return orig_greedy(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "_repair_greedy_insert", spy_greedy)
+    sol = engine._build_hybrid_initial_solution(
+        vehicles,
+        drivers,
+        [0, 1, 2, 3],
+        pickup_keys,
+        delivery_keys,
+        search_deadline=time.perf_counter() + 1.5,
+    )
+    assert sol is not None
+    assert greedy_calls
