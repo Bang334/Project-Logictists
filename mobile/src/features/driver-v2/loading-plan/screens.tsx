@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { FlatList, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Action, Card, Screen, styles } from "../../../driver-readonly/ui";
 import type { Camera } from "./geometry";
@@ -73,18 +73,48 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
   const [selected, setSelected] = useState<string>();
   const [zoom, setZoom] = useState(1);
   const [showReference, setShowReference] = useState(false);
+  const [search, setSearch] = useState("");
+  const [jump, setJump] = useState("");
   const current = useMemo(() => loadStep(plan, stepId), [plan, stepId]);
   const selectedBox = current.scene.boxes.find(box => box.packageId === selected);
   const parcels = useMemo(() => new Map(plan.parcels.map(row => [row.id, row])), [plan.parcels]);
   const parcel = selected ? parcels.get(selected) : undefined;
   const placement = current.step.placements.find(row => row.packageId === selected);
-  const list = useRef<FlatList<(typeof current.scene.boxes)[number]>>(null);
+  const stepIndex = plan.steps.findIndex(step => step.id === stepId);
+  const firstStepByPackage = useMemo(() => {
+    const steps = new Map<string, string>();
+    for (const step of plan.steps) for (const box of step.placements) {
+      if (!steps.has(box.packageId)) steps.set(box.packageId, step.id);
+    }
+    return steps;
+  }, [plan.steps]);
+  const term = search.trim().toUpperCase();
+  const results = term ? [...parcels.values()].filter(row =>
+    firstStepByPackage.has(row.id) && (row.code ?? row.id).toUpperCase().includes(term))
+    .map(row => ({ packageId: row.id })) : current.scene.boxes;
+  const list = useRef<FlatList<{ packageId: string }>>(null);
   const changeStep = (id: string) => {
     setStep(id);
     if (!plan.steps.find(step => step.id === id)?.placements.some(box => box.packageId === selected)) {
       setSelected(undefined);
     }
   };
+  function selectPlacement(id: string) {
+    const inStep = current.step.placements.some(box => box.packageId === id);
+    const target = inStep ? stepId : firstStepByPackage.get(id);
+    if (!target) return;
+    setStep(target);
+    setSelected(id);
+    setShowReference(false);
+    list.current?.scrollToOffset({ offset: 0, animated: true });
+  }
+
+  const targetStep = /^[1-9]\d*$/.test(jump) ? plan.steps[Number(jump) - 1] : undefined;
+  function jumpToStep() {
+    if (!targetStep) return;
+    changeStep(targetStep.id);
+    setJump("");
+  }
   const header = <>
     {!live && <><Action label="Quay lại" onPress={back} />
       <Text accessibilityRole="header" style={styles.title}>Kế hoạch xếp hàng</Text></>}
@@ -107,6 +137,22 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
         selected={panel === "UNLOAD"} primary={panel === "UNLOAD"} onPress={() => setPanel("UNLOAD")} />
     </View>
     {panel === "viewer" ? <>
+      {live && <>
+        <Card>
+          <Text accessibilityRole="header" style={styles.heading}>Bước {stepIndex + 1} / {plan.steps.length}</Text>
+          <View style={styles.row}>
+            <Action label="Bước trước" disabled={stepIndex <= 0} onPress={() => changeStep(plan.steps[stepIndex - 1].id)} />
+            <Action label="Bước sau" disabled={stepIndex >= plan.steps.length - 1} onPress={() => changeStep(plan.steps[stepIndex + 1].id)} />
+          </View>
+          <View style={styles.row}>
+            <TextInput style={styles.input} accessibilityLabel="Số bước" placeholder="Số bước" inputMode="numeric"
+              maxLength={String(plan.steps.length).length} value={jump} onChangeText={setJump} onSubmitEditing={jumpToStep} />
+            <Action label="Đến bước" disabled={!targetStep} onPress={jumpToStep} />
+          </View>
+        </Card>
+        <TextInput accessibilityLabel="Tìm mã kiện" placeholder="Tìm mã kiện" style={styles.input}
+          value={search} onChangeText={setSearch} autoCorrect={false} maxLength={80} />
+      </>}
       <View style={planStyles.cameraGroups}>
         {cameraRows.map(row => <View key={row[0].id} style={styles.row}>
           {row.map(option => <Action key={option.id} label={option.label} segment={live}
@@ -130,10 +176,10 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
         <Action label="Phóng to" disabled={zoom >= 2} onPress={() => setZoom(value => Math.min(2, value + 0.25))} />
         <Action label="Vừa khung" onPress={() => setZoom(1)} />
       </View>
-      <View style={styles.row}>
+      {!live && <View style={styles.row}>
         {plan.steps.map(step => <Action key={step.id} label={"Bước " + step.id} selected={stepId === step.id}
           primary={stepId === step.id} onPress={() => changeStep(step.id)} />)}
-      </View>
+      </View>}
       {!live && <Text style={styles.heading}>{current.scene.boxes.length} kiện · {current.totalKg} kg</Text>}
       {selectedBox && parcel && placement && <Card>
         <Text style={styles.heading} accessibilityLabel={parcel.code ?? selectedBox.packageId}>
@@ -144,6 +190,8 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
         <Text style={styles.body}>Kích thước xếp · {dimensions(selectedBox.effectiveCm)}</Text>
         <Text style={styles.body}>X/Y/Z · {dimensions(selectedBox.originCm)} · {selectedBox.orientation === "ROTATED_90" ? "Xoay 90°" : "Giữ hướng gốc"}</Text>
         {placement.supportedBy && <Text style={styles.body}>Kiện đỡ theo kế hoạch · {compactReference(parcels.get(placement.supportedBy)?.code ?? placement.supportedBy)}</Text>}
+        {current.step.placements.filter(row => row.supportedBy === selected).map(row =>
+          <Text key={row.packageId} style={styles.body}>Kiện phía trên · {compactReference(parcels.get(row.packageId)?.code ?? row.packageId)}</Text>)}
         <Text style={styles.meta}>Vị trí tại bước {current.step.id}</Text>
         {plan.tasks.filter(task => task.packageId === selected && current.step.taskIds.includes(task.id)).map(task =>
           <Text key={task.id} style={styles.meta}>{task.stop} · {task.action === "LOAD" ? "Xếp" : "Dỡ"}</Text>)}
@@ -153,17 +201,19 @@ export function LoadingPlanViewer({ plan, back, live }: { plan: LoadingPlan; bac
           <Text selectable style={styles.meta}>Đơn {parcel.orderNumber ?? parcel.orderId}</Text>
         </>}
       </Card>}
-      <Text style={styles.meta}>Chọn kiện trong danh sách, kể cả kiện bị che trên hình.</Text>
+      {live && <Text style={styles.meta}>Chưa có dữ liệu cân bằng tải và đường lấy kiện trong bản công bố.</Text>}
+      <Text style={styles.meta}>{term ? (results.length ? "Kiện khớp tìm kiếm trong kế hoạch" : "Không tìm thấy mã kiện.") :
+        "Chọn kiện trong danh sách, kể cả kiện bị che trên hình."}</Text>
     </> : <Sequence plan={plan} parcelCode={id => compactReference(parcels.get(id)?.code ?? id)}
       action={panel} onOpen={id => { changeStep(id); setPanel("viewer"); }} />}
   </>;
   const content = <FlatList ref={list} style={styles.screen} contentContainerStyle={styles.content}
-    data={panel === "viewer" ? current.scene.boxes : []} keyExtractor={box => box.packageId}
+    keyboardShouldPersistTaps="handled" data={panel === "viewer" ? results : []} keyExtractor={box => box.packageId}
     ListHeaderComponent={header}
     renderItem={({ item }) => <Action label={"Chọn kiện " + (parcels.get(item.packageId)?.code ?? item.packageId)}
       displayLabel={live ? "Chọn kiện " + compactReference(parcels.get(item.packageId)?.code ?? item.packageId) : undefined}
       selected={selected === item.packageId} primary={selected === item.packageId}
-      onPress={() => { setSelected(item.packageId); setShowReference(false); list.current?.scrollToOffset({ offset: 0, animated: true }); }} />} />;
+      onPress={() => selectPlacement(item.packageId)} />} />;
   return live ? <SafeAreaView edges={["bottom"]} style={styles.screen}>
     <DriverHeader title="Kế hoạch xếp hàng 3D" onBack={back} />
     {content}

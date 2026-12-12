@@ -20,12 +20,15 @@ import type { CommandScope } from "../hub-live/command-journal";
 import type { ExecutionKind } from "../hub-live/execution-recovery";
 import { ScreenMessage } from "../../shared/components/ScreenMessage";
 import { DriverPresenceCard } from "./presence-card";
+import { readAssignmentPages } from "./assignment-pages";
 
 type Adapter = ReturnType<typeof createDriverHubAdapter>;
 type Listed = Awaited<ReturnType<Adapter["list"]>>["items"][number];
 type Detail = Awaited<ReturnType<Adapter["detail"]>>;
 const initial: DriverViewState = { authenticated: false, busy: false, restoring: false, loadingList: false, loadingDetail: false,
   profile: null, list: null, detail: null, error: null, notice: null, intent: null };
+const visiblePageSize = 25;
+const readPageSize = 100;
 async function openExecutionJournal(kind: ExecutionKind) {
   return (await import("../hub-live/native-command-journal")).liveCommandStore(kind);
 }
@@ -43,7 +46,8 @@ export function projectDriverDetail(detail: Detail): AssignmentDetail {
   const assignment = projectAssignment(detail);
   return { ...assignment, trip: { ...assignment.trip, stops: detail.stops.map(stop => {
     if (!stop.address || stop.latitude === undefined || stop.longitude === undefined) throw new Error("DRIVER_STOP_UNAVAILABLE");
-    return { ...stop, address: stop.address, latitude: stop.latitude, longitude: stop.longitude,
+    return { ...stop, actualArrivalTime: stop.arrivedAt, actualDepartureTime: stop.departedAt,
+      address: stop.address, latitude: stop.latitude, longitude: stop.longitude,
       contactName: null, contactPhone: null, tasks: stop.tasks.map(task => ({ ...task, description: null,
         allocationId: task.allocation?.id ?? null, windowStart: null, windowEnd: null, windowBasis: null, retainedOnVehicle: false,
         package: task.package && { ...task.package, packageCode: task.package.code } })) };
@@ -57,11 +61,17 @@ function useProductController(transport: HubTransport) {
   const loginBusy = useRef(false);
   const pendingList = useRef(0);
   const mounted = useRef(true);
+  const [assignments, setAssignments] = useState<AssignmentList["data"]>();
+  const [loadedAt, setLoadedAt] = useState<string>();
 
   const logout = useCallback((message: string | null = null) => {
     const auth = active.current?.auth;
     active.current = null;
-    if (mounted.current) setState({ ...initial, error: message });
+    if (mounted.current) {
+      setState({ ...initial, error: message });
+      setAssignments(undefined);
+      setLoadedAt(undefined);
+    }
     if (auth) void transport.logout(auth).catch(() => undefined);
   }, [transport]);
   useEffect(() => {
@@ -69,23 +79,36 @@ function useProductController(transport: HubTransport) {
     return () => { mounted.current = false; logout(); };
   }, [logout]);
 
-  const showPage = useCallback(async (page: number) => {
+  const refreshAssignments = useCallback(async (seed?: Awaited<ReturnType<Adapter["list"]>>) => {
     const current = active.current;
-    if (!current || page < 1) return;
+    if (!current) return;
     const ticket = ++pendingList.current;
+    const isLatest = () => active.current === current && pendingList.current === ticket;
     setState(old => ({ ...old, loadingList: true, error: null }));
     try {
-      const result = await adapter.list(current.auth, (page - 1) * 25);
-      if (active.current !== current || pendingList.current !== ticket) return;
-      if (result.driver.id !== current.driverId) throw new Error("WRONG_DRIVER_SCOPE");
-      const list = { data: result.items.map(projectAssignment), page, limit: 25, hasNext: result.nextOffset !== null };
-      setState(old => ({ ...old, list, loadingList: false }));
+      const first = seed ?? await adapter.list(current.auth, 0, readPageSize);
+      if (!isLatest()) return;
+      if (first.driver.id !== current.driverId) throw new Error("WRONG_DRIVER_SCOPE");
+      const rows = await readAssignmentPages(first, offset => adapter.list(current.auth, offset, readPageSize), isLatest);
+      if (!rows || !isLatest()) return;
+      const result = rows.map(projectAssignment);
+      setAssignments(result);
+      setLoadedAt(new Date().toISOString());
+      setState(old => ({ ...old, list: assignmentPage(result, old.list?.page ?? 1), loadingList: false }));
     } catch (error) {
-      if (active.current !== current || pendingList.current !== ticket) return;
+      if (!isLatest()) return;
       if (error instanceof HubHttpError && error.status === 401) logout("Phiên đã hết hạn. Đăng nhập lại.");
-      else setState(old => ({ ...old, list: null, error: "Chưa tải được danh sách phân công.", loadingList: false }));
+      else {
+        setAssignments(undefined);
+        setLoadedAt(undefined);
+        setState(old => ({ ...old, list: null, error: "Chưa tải được danh sách phân công.", loadingList: false }));
+      }
     }
   }, [adapter, logout]);
+
+  const showPage = (page: number) => {
+    if (assignments && page > 0) setState(old => ({ ...old, list: assignmentPage(assignments, page) }));
+  };
 
   async function login(username: string, password: string) {
     if (loginBusy.current || active.current || !username.trim() || !password) return;
@@ -95,13 +118,13 @@ function useProductController(transport: HubTransport) {
     try {
       auth = await transport.login(username.trim(), password);
       if (auth.user.role !== "DRIVER") throw new Error("WRONG_DRIVER_SCOPE");
-      const result = await adapter.list(auth);
+      const result = await adapter.list(auth, 0, readPageSize);
       if (!result.driver.homeBranch || !mounted.current) throw new Error("DRIVER_PROFILE_UNAVAILABLE");
-      const list = { data: result.items.map(projectAssignment), page: 1, limit: 25, hasNext: result.nextOffset !== null };
       active.current = { auth, driverId: result.driver.id };
-      setState({ ...initial, authenticated: true, list,
+      setState({ ...initial, authenticated: true, loadingList: true,
         profile: { id: result.driver.id, fullName: result.driver.fullName, phone: "",
           homeBranch: result.driver.homeBranch, homeBranchId: result.driver.homeBranch.id } });
+      void refreshAssignments(result);
     } catch (error) {
       if (auth) void transport.logout(auth).catch(() => undefined);
       if (mounted.current) setState({ ...initial, error: error instanceof HubHttpError && error.status === 429
@@ -237,8 +260,14 @@ function useProductController(transport: HubTransport) {
     }
   }, [adapter, handleExecutionError]);
 
-  return { state, login, logout, showPage, read, readPlan, assignmentOperation, readExecution,
+  return { state, login, logout, showPage, assignments, loadedAt, refreshAssignments, read, readPlan, assignmentOperation, readExecution,
     adapter, authority: transport.authority, isCurrent, handleExecutionError, readMap, readMapPosition, readPresence, confirmPresence };
+}
+
+function assignmentPage(rows: AssignmentList["data"], requestedPage: number) {
+  const page = Math.min(requestedPage, Math.max(1, Math.ceil(rows.length / visiblePageSize)));
+  return { data: rows.slice((page - 1) * visiblePageSize, page * visiblePageSize), page,
+    limit: visiblePageSize, hasNext: page * visiblePageSize < rows.length, total: rows.length };
 }
 
 const Context = createContext<ReturnType<typeof useProductController> | null>(null);
@@ -286,20 +315,22 @@ export function DriverProductWorkspace({ product, kind }: {
   product: NonNullable<ReturnType<typeof useDriverProduct>>; kind: WorkspaceTab;
 }) {
   const router = useRouter();
-  const { state, showPage, logout } = product;
+  const { state, showPage, logout, assignments, loadedAt, refreshAssignments } = product;
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
   const open = (assignmentId: string) => {
-    const row = state.list?.data.find(item => item.id === assignmentId);
+    const row = assignments?.find(item => item.id === assignmentId);
     if (row) router.push({ pathname: "/driver-v2/assignments/[id]", params: { id: row.trip.id } });
   };
   const paths = { home: "/driver-v2", schedule: "/driver-v2/schedule", account: "/driver-v2/account" } as const;
   const navigate = (tab: WorkspaceTab) => { if (tab !== kind) router.navigate(paths[tab]); };
   return <View style={styles.screen}>
-    {kind === "schedule" ? <ScheduleScreen product state={state} onOpen={open} onPage={showPage} onBack={back} />
+    {kind === "schedule" ? <ScheduleScreen product state={state} onOpen={open} onPage={showPage} onBack={back}
+      allAssignments={assignments} onRefresh={() => void refreshAssignments()} />
       : kind === "account" ? <AccountScreen product state={state} onBack={back} onLogout={() => logout()} />
       : <HomeScreen product state={state} onOpen={open} onPage={showPage} onSchedule={() => navigate("schedule")}
         presence={<DriverPresenceCard read={product.readPresence} confirm={product.confirmPresence} />}
-        onAccount={() => navigate("account")} onLogout={() => logout()} />}
+        onAccount={() => navigate("account")} onLogout={() => logout()} allAssignments={assignments} loadedAt={loadedAt}
+        onRefresh={() => void refreshAssignments()} readProgress={product.read} />}
     <DriverWorkspaceNav selected={kind} onSelect={navigate} />
   </View>;
 }

@@ -39,26 +39,30 @@ export function ShopOrderListScreen() {
   const router = useRouter();
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<OrderFilter>("ALL");
+  const [page, setPage] = useState(1);
   const term = search.trim().toUpperCase();
+  function changeSearch(value: string) { setSearch(value); setPage(1); }
+  function changeFilter(value: OrderFilter) { setFilter(value); setPage(1); }
   const load = useCallback((session: ShopFixtureSession) => repository.listOrders(session,
-    { search: term, filter }), [repository, term, filter]);
-  const { loading, outcome, reload } = useOrderRead(term + ":" + filter, load);
+    { search: term, filter, page }), [repository, term, filter, page]);
+  const { loading, outcome, reload } = useOrderRead(JSON.stringify([term, filter, page]), load);
   const result = outcome && "data" in outcome ? outcome.data : undefined;
+  const pagination = result?.pagination;
 
   return <ShopPage title="Đơn hàng" testID="shop-orders-scroll" onRefresh={reload}
     refreshing={loading && Boolean(result)}>
     <View style={local.search}>
       <StitchIcon name="search" />
       <TextInput accessibilityLabel="Tìm mã đơn" placeholder="Tìm mã đơn" style={local.searchInput}
-        returnKeyType="search" maxLength={64} value={search} onChangeText={setSearch} autoCapitalize="characters" autoCorrect={false} />
+        returnKeyType="search" maxLength={64} value={search} onChangeText={changeSearch} autoCapitalize="characters" autoCorrect={false} />
       {search.length > 0 && <Pressable accessibilityRole="button" accessibilityLabel="Xóa tìm kiếm"
-        onPress={() => setSearch("")} style={local.searchClear}><Text style={styles.heading}>×</Text></Pressable>}
+        onPress={() => changeSearch("")} style={local.searchClear}><Text style={styles.heading}>×</Text></Pressable>}
     </View>
     <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
       contentContainerStyle={local.filters}>
       {orderFilters.map(option => <Pressable key={option.id} accessibilityRole="button"
         accessibilityLabel={"Lọc: " + option.label} accessibilityState={{ selected: option.id === filter }}
-        onPress={() => setFilter(option.id)} style={[local.filter, option.id === filter && local.selected]}>
+        onPress={() => changeFilter(option.id)} style={[local.filter, option.id === filter && local.selected]}>
         <Text style={[styles.meta, option.id === filter && local.selectedText]}>{option.label}</Text>
       </Pressable>)}
     </ScrollView>
@@ -68,12 +72,15 @@ export function ShopOrderListScreen() {
       <ShopButton label="Thử tải lại" onPress={reload} />
     </>}
     {result && <>
-      <Text accessibilityLiveRegion="polite" style={styles.meta}>{result.items.length} / {result.total} đơn</Text>
+      <Text accessibilityLiveRegion="polite" style={styles.meta}>{result.pagination?.localFilter
+        ? `${result.items.length} đơn khớp trên trang ${result.pagination.page}`
+        : `${result.items.length} / ${result.total} đơn`}</Text>
       {result.items.length === 0 && <ShopCard>
-        <Text style={styles.body}>{result.total === 0 ? "Shop chưa có đơn hàng." : "Không có đơn khớp tìm kiếm hoặc bộ lọc."}</Text>
-        {result.total === 0
+        <Text style={styles.body}>{result.total === 0 && !term && filter === "ALL" ? "Shop chưa có đơn hàng."
+          : result.pagination?.localFilter || page > 1 ? "Không có đơn khớp trên trang này." : "Không có đơn khớp tìm kiếm hoặc bộ lọc."}</Text>
+        {result.total === 0 && !term && filter === "ALL"
           ? <ShopButton label="Tạo yêu cầu mới" onPress={() => router.navigate("/shop/create")} />
-          : <ShopButton label="Xóa tìm kiếm và bộ lọc" onPress={() => { setSearch(""); setFilter("ALL"); }} />}
+          : <ShopButton label="Xóa tìm kiếm và bộ lọc" onPress={() => { changeSearch(""); changeFilter("ALL"); }} />}
       </ShopCard>}
       {result.items.map(order => {
         const created = formatOrderTime(order.createdAt), updated = formatOrderTime(order.updatedAt);
@@ -96,6 +103,12 @@ export function ShopOrderListScreen() {
           {!repository.live && <ShopButton label={label} displayLabel="Xem chi tiết đơn" onPress={open} />}
         </ShopCard>;
       })}
+      {pagination && (page > 1 || pagination.hasNext) && <View style={local.filters}>
+        <ShopButton label="Trang trước" disabled={page <= 1 || loading}
+          onPress={() => setPage(Math.max(1, Math.min(page - 1, Math.ceil(result.total / pagination.pageSize))))} />
+        <Text style={styles.meta}>Trang {page}</Text>
+        <ShopButton label="Trang sau" disabled={!pagination.hasNext || loading} onPress={() => setPage(page + 1)} />
+      </View>}
     </>}
   </ShopPage>;
 }

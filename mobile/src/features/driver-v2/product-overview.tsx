@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { AssignmentDetail } from "../../contracts";
-import { assignmentOverview, displayTime, stopStatusLabel, stopTypeLabel } from "../../driver-readonly/model";
+import { assignmentOverview, displayDay, displayTime, groupByVietnamDay, stopStatusLabel, stopTypeLabel } from "../../driver-readonly/model";
 import { Action, Card, StatusLabels, styles as ui } from "../../driver-readonly/ui";
 import { ScreenMessage } from "../../shared/components/ScreenMessage";
 import { compactReference } from "../../shared/format-reference";
@@ -35,7 +35,9 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
           <StatusLabels assignmentStatus={trip.assignmentStatus} tripStatus={trip.tripStatus} />
           <Text style={ui.heading}>{trip.vehicle.plateNumber}</Text>
           <Text style={ui.meta}>{trip.vehicle.model}</Text>
-          <Text style={ui.meta}>{displayTime(trip.plannedStartTime)} → {displayTime(trip.plannedEndTime)}</Text>
+          <Text style={ui.meta}>Dự kiến · {displayTime(trip.plannedStartTime)} → {displayTime(trip.plannedEndTime)}</Text>
+          {trip.actualStartTime && <Text style={ui.meta}>Bắt đầu thực tế · {displayTime(trip.actualStartTime)}</Text>}
+          {trip.actualEndTime && <Text style={ui.meta}>Kết thúc thực tế · {displayTime(trip.actualEndTime)}</Text>}
           <View style={styles.progressTitle}>
             <Text style={ui.body}>Tiến độ hành trình</Text>
             <Text style={styles.progressValue}>{trip.completedStopCount}/{trip.stops.length} điểm</Text>
@@ -73,11 +75,19 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
           {expanded && <View style={styles.details}>
             <Text selectable style={ui.meta}>Mã chuyến đầy đủ {trip.tripNumber}</Text>
             <Text style={ui.meta}>Chuyến v{trip.tripVersion} · Phân công v{trip.assignmentVersion}</Text>
-            {trip.stops.map(stop => <View style={styles.stop} key={stop.stopId}>
+            <Text style={ui.meta}>Chưa có lịch nghỉ dự kiến trong dữ liệu chuyến đã công bố.</Text>
+            {groupByVietnamDay(trip.stops, stop => stop.plannedArrivalTime ?? stop.plannedDepartureTime ??
+              stop.actualArrivalTime ?? stop.actualDepartureTime).map(([day, stops]) => <View key={day ?? "undated"}>
+              <Text accessibilityRole="header" style={ui.heading}>{day ? displayDay(day) : "Điểm chưa có ngày"}</Text>
+              {stops.map(stop => <View style={styles.stop} key={stop.stopId}>
               <Text style={styles.sequence}>{stop.sequence}</Text>
               <View style={styles.stopText}>
                 <Text style={ui.body}>{stop.address}</Text>
                 <Text style={ui.meta}>{stopTypeLabel(stop.stopType)} · {stopStatusLabel(stop.status)}</Text>
+                {stop.plannedArrivalTime && <Text style={ui.meta}>Đến dự kiến · {displayTime(stop.plannedArrivalTime)}</Text>}
+                {stop.plannedDepartureTime && <Text style={ui.meta}>Rời dự kiến · {displayTime(stop.plannedDepartureTime)}</Text>}
+                {stop.actualArrivalTime && <Text style={ui.meta}>Đến thực tế · {displayTime(stop.actualArrivalTime)}</Text>}
+                {stop.actualDepartureTime && <Text style={ui.meta}>Rời thực tế · {displayTime(stop.actualDepartureTime)}</Text>}
                 {stop.tasks.map(task => <View key={task.taskId}>
                   <Text style={ui.body} accessibilityLabel={task.packageCode ?? undefined}>
                     {task.action === "LOAD" ? "Xếp" : "Dỡ"} · {task.packageCode ? compactReference(task.packageCode) : "Chưa có mã kiện"}
@@ -86,6 +96,7 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
                   <Text style={ui.meta}>Dự kiến {task.plannedQuantity} · Thực tế {task.actualQuantity ?? "Chưa ghi nhận"}</Text>
                 </View>)}
               </View>
+              </View>)}
             </View>)}
           </View>}
         </DriverSection>

@@ -17,6 +17,7 @@ export type OrderFilter = typeof orderFilters[number]["id"];
 export interface OrderQuery {
   readonly search: string;
   readonly filter: OrderFilter;
+  readonly page?: number;
 }
 
 function matches(order: ShopOrder, lifecycle: OrderLifecycle, filter: OrderFilter) {
@@ -47,7 +48,13 @@ function summary(order: ShopOrder) {
   };
 }
 
-export function projectOrderList(ownedOrders: readonly ShopOrder[], query: OrderQuery) {
+export type ShopOrderList = {
+  total: number;
+  items: ReturnType<typeof summary>[];
+  pagination?: { page: number; pageSize: number; hasNext: boolean; localFilter: boolean };
+};
+
+export function projectOrderList(ownedOrders: readonly ShopOrder[], query: OrderQuery): ShopOrderList {
   const term = query.search.trim().toUpperCase();
   return {
     total: ownedOrders.length,
@@ -99,7 +106,6 @@ export function projectOrderDetail(order: ShopOrder) {
   };
 }
 
-export type ShopOrderList = ReturnType<typeof projectOrderList>;
 export type ShopOrderDetail = ReturnType<typeof projectOrderDetail>;
 export const validOrderId = (id: unknown): id is string =>
   typeof id === "string" && (/^[A-Z0-9][A-Z0-9-]{0,63}$/.test(id) || /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id));
