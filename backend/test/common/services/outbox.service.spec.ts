@@ -6,6 +6,7 @@ describe('OutboxService admin operations', () => {
   const prisma = {
     $transaction: jest.fn(),
     outboxEvent: {
+      create: jest.fn(),
       findMany: jest.fn(),
       count: jest.fn(),
       findUnique: jest.fn(),
@@ -65,5 +66,28 @@ describe('OutboxService admin operations', () => {
     await expect(service.retryDeadLetter('row-1', 'admin-1')).rejects.toThrow(
       ConflictException,
     );
+  });
+
+  it('gắn originInstanceId vào payload khi TMS_OUTBOX_INSTANCE_ID được đặt', async () => {
+    const prev = process.env.TMS_OUTBOX_INSTANCE_ID;
+    process.env.TMS_OUTBOX_INSTANCE_ID = 'may-dev-1';
+    try {
+      await service.enqueue({
+        aggregateType: 'OptimizationJob',
+        aggregateId: 'job-1',
+        eventType: 'OPTIMIZATION_JOB_CREATED',
+        payload: { jobId: 'job-1' },
+      });
+      expect(prisma.outboxEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            payload: { jobId: 'job-1', originInstanceId: 'may-dev-1' },
+          }),
+        }),
+      );
+    } finally {
+      if (prev === undefined) delete process.env.TMS_OUTBOX_INSTANCE_ID;
+      else process.env.TMS_OUTBOX_INSTANCE_ID = prev;
+    }
   });
 });

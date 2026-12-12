@@ -450,6 +450,68 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     !selectedBranchId || loadingCounts.orders || loadingCounts.vehicles || loadingCounts.drivers ||
     applying || starting || canceling;
 
+  const exportedJsonUrlsRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    const map = exportedJsonUrlsRef.current;
+    return () => {
+      map.forEach(url => URL.revokeObjectURL(url));
+      map.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!optimization || ACTIVE_OPTIMIZATION_STATUSES.has(optimization.status) || !optimization.result) return;
+    const exportKey = `${optimization.id}:${optimization.status}`;
+    if (exportedJsonUrlsRef.current.has(exportKey)) return;
+    const epochMs = optimization.planningEpochIso ? Date.parse(optimization.planningEpochIso) : Number.NaN;
+    const toIso = (sec: number) => (Number.isFinite(epochMs) ? new Date(epochMs + sec * 1000).toISOString() : null);
+    const driverAssignments = optimization.result.routes.map(route => ({
+      driver_id: route.driver_id ?? null,
+      driver_name: route.driver_name ?? null,
+      driver_license_class: route.driver_license_class ?? null,
+      vehicle_id: route.vehicle_id,
+      plate_number: route.plate_number,
+      route_id: route.route_id,
+      service_day_index: route.service_day_index,
+      start_time_sec: route.start_time_sec,
+      end_time_sec: route.end_time_sec,
+      start_time_iso: toIso(route.start_time_sec),
+      end_time_iso: toIso(route.end_time_sec),
+      total_distance_km: route.total_distance_km,
+      total_duration_minutes: route.total_duration_minutes,
+      rest_breaks: route.rest_breaks ?? [],
+      stops: route.stops.map(stop => ({
+        sequence: stop.sequence,
+        stop_type: stop.stop_type,
+        order_id: stop.order_id ?? null,
+        location_name: stop.location_name,
+        arrival_time_sec: stop.arrival_time_sec,
+        departure_time_sec: stop.departure_time_sec,
+        items_loaded: stop.items_loaded,
+        items_unloaded: stop.items_unloaded,
+        current_weight_kg: stop.current_weight_kg,
+      })),
+    }));
+    const payload = {
+      jobId: optimization.id,
+      branchId: optimization.branchId,
+      status: optimization.status,
+      planningEpochIso: optimization.planningEpochIso,
+      totalRoutes: driverAssignments.length,
+      totalDrivers: new Set(driverAssignments.map(r => r.driver_id).filter(Boolean)).size,
+      driverAssignments,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    exportedJsonUrlsRef.current.set(exportKey, url);
+    console.info(
+      `[AutomaticDispatch] File JSON phân công tài xế (${optimization.id} · ${optimization.status}):`,
+      url,
+      `| File trên máy: logs/driver-assignments-${optimization.id}.json`,
+    );
+  }, [optimization]);
+
   const updateOptimizationSnapshot = useCallback((snapshot: AutomaticOptimizationResponseUI) => {
     setOptimization(current => {
       if (current?.id !== snapshot.id) return current;
@@ -710,6 +772,22 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         dismissAutoDispatchState(optimization.branchId, optimization.createdAt);
         updateOptimizationSnapshot(data);
       } catch (error: unknown) {
+        if (axios.isAxiosError(error) && error.response?.status === 409) {
+          try {
+            const { data: latest } = await tripsApi.getAutomaticOptimizationJob(optimization.id);
+            updateOptimizationSnapshot(latest);
+            if (latest.status === 'CANCELLED') {
+              dismissAutoDispatchState(optimization.branchId, optimization.createdAt);
+            } else if (!ACTIVE_OPTIMIZATION_STATUSES.has(latest.status)) {
+              message.info('Lượt tối ưu vừa kết thúc trước khi hủy; đã cập nhật kết quả mới nhất.');
+            } else {
+              message.warning('Trạng thái lượt tối ưu vừa thay đổi. Vui lòng thử hủy lại.');
+            }
+            return;
+          } catch {
+            // Fall through to generic error message below if refreshing latest job fails
+          }
+        }
         message.error(axios.isAxiosError(error) && error.response?.data?.message
           || 'Chưa hủy được lượt tối ưu. Vui lòng thử lại.');
       } finally {

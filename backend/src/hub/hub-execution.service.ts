@@ -146,6 +146,23 @@ export class HubExecutionService {
       if (await tx.tripStop.findFirst({ where: { ...executableHubStop, tripId, sequence: { lt: stop.sequence }, OR: [{ status: { not: 'COMPLETED' } }, { actualDepartureTime: null }] } })) throw new ConflictException('Chưa rời điểm dừng trước.');
       const assignment = await tx.driverAssignment.findFirst({ where: { tripId, ...currentPrimaryAssignment } });
       if (!assignment) throw new ConflictException({ code: 'HUB_PRIMARY_DRIVER_REQUIRED', message: 'Cần có tài xế chính hợp lệ trước khi xe rời kho.' });
+      const activePriorTrip = await tx.trip.findFirst({
+        where: {
+          id: { not: tripId },
+          status: 'IN_PROGRESS',
+          OR: [
+            { vehicleId: trip.vehicleId },
+            { assignments: { some: { driverId: assignment.driverId, ...currentPrimaryAssignment } } },
+          ],
+        },
+        select: { id: true, tripNumber: true },
+      });
+      if (activePriorTrip) {
+        throw new ConflictException({
+          code: 'PRIOR_TRIP_NOT_FINISHED',
+          message: `Xe hoặc tài xế đang thực hiện chuyến trước (${activePriorTrip.tripNumber}) chưa hoàn tất. Hãy hoàn tất chuyến trước hoặc điều phối lại.`,
+        });
+      }
       const now = new Date();
       await tx.tripStop.update({ where: { id: stopId }, data: { actualDepartureTime: now } });
       await tx.trip.update({ where: { id: tripId }, data: { status: 'IN_PROGRESS', actualStartTime: trip.actualStartTime ?? now } });

@@ -1,6 +1,7 @@
 import { automaticHubOrderScope, hubOrderModeSelect, hubOrderWhere, isHubOrder } from '../orders/hub-order-mode';
 import { licenseValidUntilExclusive, minimumLicenseDate } from '../fleet/availability';
 import { calendarSnapshot } from '../fleet/calendar-snapshot';
+import { buildTripScheduleTimeline, type PublishedTripScheduleTimeline } from './trip-timeline';
 import { findTripCostDraft } from './trip-cost-estimate';
 import { assertPlanningCalendar } from './planning-calendar';
 import { driverArrivalEvidence, assertDriverArrivalCurrent, parseDriverArrivalEvidence } from './driver-readiness';
@@ -193,7 +194,7 @@ type TripPlanningSnapshot = {
   orders: Array<{ id: string; version: number }>;
   vehicle: { id: string; updatedAt: string; vehicleTypeUpdatedAt: string };
   driver: { id: string; updatedAt: string };
-};
+} & Partial<PublishedTripScheduleTimeline>;
 
 type VehicleRecordWithType = VehicleRecord & { vehicleTypeRecord: VehicleType };
 
@@ -4702,6 +4703,7 @@ export class TripsService {
             id: driver.id,
             updatedAt: driver.updatedAt.toISOString(),
           },
+          ...buildTripScheduleTimeline(route, planningEpoch, 1),
         },
         stops: plannedStops,
       };

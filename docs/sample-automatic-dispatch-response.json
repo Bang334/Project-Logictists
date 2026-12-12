@@ -1,0 +1,478 @@
+{
+  "id": "8f3c2d10-4b7a-4e89-9c12-1a2b3c4d5e6f",
+  "branchId": "branch-han-01",
+  "transportMode": null,
+  "status": "SUCCEEDED",
+  "schemaVersion": "1.0",
+  "planningEpochIso": "2026-12-12T00:00:00.000Z",
+  "scheduleMode": "CURRENT_TIME",
+  "searchBudgetSeconds": 60,
+  "earliestDepartureAt": "2026-12-12T01:00:00.000Z",
+  "attemptCount": 1,
+  "startedAt": "2026-12-12T00:58:10.000Z",
+  "completedAt": "2026-12-12T00:59:02.000Z",
+  "createdAt": "2026-12-12T00:58:08.000Z",
+  "updatedAt": "2026-12-12T00:59:02.000Z",
+  "error": null,
+  "progress": {
+    "stage": "COMPLETED",
+    "updatedAt": "2026-12-12T00:59:02.000Z",
+    "details": {
+      "orderCount": 4,
+      "packageCount": 5,
+      "physicalVehicleCount": 2,
+      "driverCount": 2,
+      "serviceSlotCount": 2,
+      "candidateCount": 2,
+      "routingProvider": "VALHALLA",
+      "searchBudgetSeconds": 60,
+      "maxSolverSeconds": 90
+    }
+  },
+  "candidates": [
+    {
+      "id": "cand-01",
+      "candidateNumber": 1,
+      "status": "SELECTED",
+      "isSelected": true,
+      "totalCostVnd": 4850000,
+      "totalDistanceKm": 248.6,
+      "totalDurationMinutes": 410,
+      "routesUsed": 2,
+      "unassignedOrderCount": 1,
+      "costBreakdown": {
+        "fuelCostVnd": 1150000,
+        "vehicleFixedCostVnd": 1000000,
+        "driverCostVnd": 2150000,
+        "cargoHoldingCostVnd": 120000,
+        "lateDeliveryPenaltyVnd": 0,
+        "tollCostVnd": 180000,
+        "overnightAllowanceVnd": 200000,
+        "weightBalancePenaltyVnd": 0,
+        "transferFeeVnd": 50000
+      }
+    }
+  ],
+  "result": {
+    "job_id": "8f3c2d10-4b7a-4e89-9c12-1a2b3c4d5e6f",
+    "status": "PARTIAL",
+    "total_distance_km": 248.6,
+    "total_duration_minutes": 410,
+    "total_cost_vnd": 4850000,
+    "planning_objective": {
+      "planning_span_days": 2,
+      "driver_calendar_salary_vnd": 1400000,
+      "driver_idle_salary_allocation_vnd": 350000,
+      "operational_late_penalty_vnd": 0,
+      "selection_score_vnd": 5200000,
+      "extra_order_trips": 0,
+      "split_order_count": 0,
+      "max_trips_per_order": 1,
+      "extra_request_trips": 0,
+      "active_route_count": 2,
+      "physical_vehicle_count": 2,
+      "delivery_visit_count": 3
+    },
+    "routes": [
+      {
+        "route_id": "route-drv-01-day-0",
+        "managing_branch_id": "branch-han-01",
+        "vehicle_id": "veh-29h-10101",
+        "plate_number": "29H-10101",
+        "vehicle_length_cm": 420,
+        "vehicle_width_cm": 190,
+        "vehicle_height_cm": 190,
+        "driver_id": "drv-01",
+        "driver_name": "Nguyễn Văn An",
+        "driver_license_class": "C",
+        "service_day_index": 0,
+        "start_time_sec": 28800,
+        "end_time_sec": 51000,
+        "total_driving_sec": 16200,
+        "mandatory_rest_sec": 1800,
+        "return_travel_time_sec": 2400,
+        "return_waiting_time_sec": 0,
+        "total_distance_km": 112.4,
+        "total_duration_minutes": 370,
+        "province_hops": ["Hà Nội", "Bắc Ninh"],
+        "depot": {
+          "id": "wh-han-01",
+          "name": "Kho Gia Lâm - Hà Nội",
+          "latitude": 21.0285,
+          "longitude": 105.9321
+        },
+        "end_location": null,
+        "rest_breaks": [
+          {
+            "leg_after_sequence": 2,
+            "reason": "CONTINUOUS_DRIVING",
+            "start_time_sec": 43800,
+            "end_time_sec": 45600,
+            "duration_sec": 1800
+          }
+        ],
+        "stops": [
+          {
+            "sequence": 1,
+            "location_id": "loc-cust-01",
+            "location_name": "Xưởng A - Long Biên, Hà Nội",
+            "stop_type": "PICKUP",
+            "order_id": "ord-001",
+            "allocation_id": "alloc-001",
+            "order_stop_id": "ostop-001-p",
+            "hub_location_id": null,
+            "latitude": 21.045,
+            "longitude": 105.89,
+            "arrival_time_sec": 30000,
+            "departure_time_sec": 30900,
+            "travel_time_sec": 1200,
+            "waiting_time_sec": 0,
+            "service_time_sec": 900,
+            "items_loaded": ["pkg-001-a", "pkg-001-b"],
+            "items_unloaded": [],
+            "current_weight_kg": 450
+          },
+          {
+            "sequence": 2,
+            "location_id": "loc-cust-02",
+            "location_name": "KCN Yên Phong, Bắc Ninh",
+            "stop_type": "DELIVERY",
+            "order_id": "ord-001",
+            "allocation_id": "alloc-001",
+            "order_stop_id": "ostop-001-d",
+            "hub_location_id": null,
+            "latitude": 21.198,
+            "longitude": 106.012,
+            "arrival_time_sec": 35100,
+            "departure_time_sec": 36000,
+            "travel_time_sec": 4200,
+            "waiting_time_sec": 0,
+            "service_time_sec": 900,
+            "items_loaded": [],
+            "items_unloaded": ["pkg-001-a", "pkg-001-b"],
+            "current_weight_kg": 0
+          },
+          {
+            "sequence": 3,
+            "location_id": "loc-hub-bn",
+            "location_name": "Trạm trung chuyển Bắc Ninh",
+            "stop_type": "PICKUP",
+            "order_id": "ord-002",
+            "allocation_id": "alloc-002::transfer:out",
+            "order_stop_id": "ostop-002-p",
+            "hub_location_id": "wh-bn-01",
+            "latitude": 21.186,
+            "longitude": 106.076,
+            "arrival_time_sec": 46800,
+            "departure_time_sec": 47400,
+            "travel_time_sec": 9000,
+            "waiting_time_sec": 0,
+            "service_time_sec": 600,
+            "items_loaded": ["pkg-002-a"],
+            "items_unloaded": [],
+            "current_weight_kg": 180
+          },
+          {
+            "sequence": 4,
+            "location_id": "loc-cust-03",
+            "location_name": "Cửa hàng Từ Sơn, Bắc Ninh",
+            "stop_type": "DELIVERY",
+            "order_id": "ord-002",
+            "allocation_id": "alloc-002::transfer:out",
+            "order_stop_id": "ostop-002-d",
+            "hub_location_id": null,
+            "latitude": 21.119,
+            "longitude": 105.961,
+            "arrival_time_sec": 48000,
+            "departure_time_sec": 48600,
+            "travel_time_sec": 600,
+            "waiting_time_sec": 0,
+            "service_time_sec": 600,
+            "items_loaded": [],
+            "items_unloaded": ["pkg-002-a"],
+            "current_weight_kg": 0
+          }
+        ],
+        "spatial_validation": {
+          "demo_stacking": {
+            "max_tiers": 3,
+            "lift_clearance_cm": 5,
+            "owner_mode": "ANY_CUSTOMER",
+            "max_top_load_percent": 30
+          },
+          "is_valid": true,
+          "max_weight_kg": 2500,
+          "max_area_cm2": 79800,
+          "max_lateral_imbalance_percent": 12.5,
+          "step_states": [
+            {
+              "step_index": 0,
+              "stop_id": "ostop-001-p",
+              "stop_type": "PICKUP",
+              "action_description": "Xếp 2 kiện đơn ord-001 (tầng 1 và tầng 2)",
+              "placed_items": [
+                {
+                  "item_id": "pkg-001-a",
+                  "order_id": "ord-001",
+                  "x": 0,
+                  "y": 0,
+                  "z": 0,
+                  "length_cm": 120,
+                  "width_cm": 100,
+                  "height_cm": 80,
+                  "weight_kg": 350,
+                  "support_item_id": null,
+                  "cargo_kind": "STANDARD",
+                  "no_top_load_requested": false,
+                  "floor_rotation_locked": false
+                },
+                {
+                  "item_id": "pkg-001-b",
+                  "order_id": "ord-001",
+                  "x": 0,
+                  "y": 0,
+                  "z": 80,
+                  "length_cm": 100,
+                  "width_cm": 80,
+                  "height_cm": 60,
+                  "weight_kg": 100,
+                  "support_item_id": "pkg-001-a",
+                  "cargo_kind": "STANDARD",
+                  "no_top_load_requested": false,
+                  "floor_rotation_locked": false
+                }
+              ],
+              "current_weight_kg": 450,
+              "current_occupied_area_cm2": 12000,
+              "floor_area_cm2": 79800,
+              "weight_utilization_percent": 18,
+              "area_utilization_percent": 15.04,
+              "weight_balance": {
+                "total_weight_kg": 450,
+                "cg_x_cm": 60,
+                "cg_y_cm": 50,
+                "cg_x_percent": 14.3,
+                "cg_y_percent": 26.3,
+                "lateral_offset_cm": 45,
+                "longitudinal_offset_cm": 150,
+                "lateral_imbalance_percent": 12.5,
+                "longitudinal_imbalance_percent": 20.0,
+                "left_weight_kg": 250,
+                "right_weight_kg": 200,
+                "front_weight_kg": 300,
+                "rear_weight_kg": 150,
+                "status": "BALANCED"
+              },
+              "is_valid": true,
+              "unload_sequence": ["pkg-001-b", "pkg-001-a"],
+              "package_access_paths": [
+                {
+                  "item_id": "pkg-001-b",
+                  "is_clear": true,
+                  "points": [
+                    { "x": 100, "y": 40 },
+                    { "x": 420, "y": 40 }
+                  ],
+                  "blocker_item_ids": []
+                }
+              ]
+            }
+          ]
+        },
+        "cost": {
+          "base_fuel_cost_vnd": 420000,
+          "load_fuel_surcharge_vnd": 60000,
+          "fuel_cost_vnd": 480000,
+          "cargo_holding_cost_vnd": 45000,
+          "late_delivery_penalty_vnd": 0,
+          "cargo_distance_ton_km": 38.2,
+          "cargo_time_ton_hours": 1.4,
+          "vehicle_fixed_cost_vnd": 500000,
+          "driver_fixed_salary_allocation_vnd": 450000,
+          "driver_trip_pay_vnd": 420000,
+          "toll_cost_vnd": 80000,
+          "overnight_allowance_vnd": 0,
+          "weight_balance_penalty_vnd": 0,
+          "transfer_fee_vnd": 0,
+          "total_cost_vnd": 1975000
+        },
+        "route_geometry": {
+          "type": "LineString",
+          "coordinates": [
+            [105.9321, 21.0285],
+            [105.89, 21.045],
+            [106.012, 21.198],
+            [106.076, 21.186],
+            [105.961, 21.119],
+            [105.9321, 21.0285]
+          ],
+          "waypoint_indices": [0, 1, 2, 3, 4, 5]
+        }
+      },
+      {
+        "route_id": "route-drv-02-day-0",
+        "managing_branch_id": "branch-han-01",
+        "vehicle_id": "veh-29c-20202",
+        "plate_number": "29C-20202",
+        "vehicle_length_cm": 500,
+        "vehicle_width_cm": 210,
+        "vehicle_height_cm": 200,
+        "driver_id": "drv-02",
+        "driver_name": "Trần Minh Bình",
+        "driver_license_class": "FC",
+        "service_day_index": 0,
+        "start_time_sec": 28800,
+        "end_time_sec": 122400,
+        "total_driving_sec": 34200,
+        "mandatory_rest_sec": 32400,
+        "return_travel_time_sec": 5400,
+        "return_waiting_time_sec": 0,
+        "total_distance_km": 136.2,
+        "total_duration_minutes": 40,
+        "province_hops": ["Hà Nội", "Hải Phòng"],
+        "depot": {
+          "id": "wh-han-01",
+          "name": "Kho Gia Lâm - Hà Nội",
+          "latitude": 21.0285,
+          "longitude": 105.9321
+        },
+        "end_location": null,
+        "rest_breaks": [
+          {
+            "leg_after_sequence": 1,
+            "reason": "DAILY_LIMIT",
+            "start_time_sec": 64800,
+            "end_time_sec": 97200,
+            "duration_sec": 32400
+          }
+        ],
+        "stops": [
+          {
+            "sequence": 1,
+            "location_id": "loc-cust-04",
+            "location_name": "Kho KCN Đình Vũ, Hải Phòng",
+            "stop_type": "PICKUP",
+            "order_id": "ord-003",
+            "allocation_id": "alloc-003",
+            "order_stop_id": "ostop-003-p",
+            "hub_location_id": null,
+            "latitude": 20.844,
+            "longitude": 106.762,
+            "arrival_time_sec": 54000,
+            "departure_time_sec": 55200,
+            "travel_time_sec": 25200,
+            "waiting_time_sec": 0,
+            "service_time_sec": 1200,
+            "items_loaded": ["pkg-003-a"],
+            "items_unloaded": [],
+            "current_weight_kg": 800
+          },
+          {
+            "sequence": 2,
+            "location_id": "loc-cust-05",
+            "location_name": "Cảng Chùa Vẽ, Hải Phòng",
+            "stop_type": "DELIVERY",
+            "order_id": "ord-003",
+            "allocation_id": "alloc-003",
+            "order_stop_id": "ostop-003-d",
+            "hub_location_id": null,
+            "latitude": 20.858,
+            "longitude": 106.716,
+            "arrival_time_sec": 99000,
+            "departure_time_sec": 99900,
+            "travel_time_sec": 1800,
+            "waiting_time_sec": 0,
+            "service_time_sec": 900,
+            "items_loaded": [],
+            "items_unloaded": ["pkg-003-a"],
+            "current_weight_kg": 0
+          }
+        ],
+        "spatial_validation": {
+          "demo_stacking": {
+            "max_tiers": 3,
+            "lift_clearance_cm": 5,
+            "owner_mode": "ANY_CUSTOMER",
+            "max_top_load_percent": 30
+          },
+          "is_valid": true,
+          "max_weight_kg": 5000,
+          "max_area_cm2": 105000,
+          "step_states": []
+        },
+        "cost": {
+          "base_fuel_cost_vnd": 580000,
+          "load_fuel_surcharge_vnd": 90000,
+          "fuel_cost_vnd": 670000,
+          "cargo_holding_cost_vnd": 75000,
+          "late_delivery_penalty_vnd": 0,
+          "cargo_distance_ton_km": 82.5,
+          "cargo_time_ton_hours": 12.1,
+          "vehicle_fixed_cost_vnd": 500000,
+          "driver_fixed_salary_allocation_vnd": 650000,
+          "driver_trip_pay_vnd": 630000,
+          "toll_cost_vnd": 100000,
+          "overnight_allowance_vnd": 200000,
+          "weight_balance_penalty_vnd": 0,
+          "transfer_fee_vnd": 50000,
+          "total_cost_vnd": 2875000
+        },
+        "route_geometry": {
+          "type": "LineString",
+          "coordinates": [
+            [105.9321, 21.0285],
+            [106.762, 20.844],
+            [106.716, 20.858],
+            [105.9321, 21.0285]
+          ],
+          "waypoint_indices": [0, 1, 2, 3]
+        }
+      }
+    ],
+    "unassigned_orders": [
+      {
+        "order_id": "ord-004",
+        "order_number": "ORD-2026-004",
+        "reason_code": "NO_AVAILABLE_CREW",
+        "reason_message": "Không còn tài xế/xe đáp ứng khung giờ lấy hàng và giới hạn giờ lái trong cửa sổ lập kế hoạch."
+      }
+    ],
+    "transfer_handoffs": [
+      {
+        "order_id": "ord-002",
+        "package_count": 1,
+        "package_ids": ["pkg-002-a"],
+        "warehouse_id": "wh-bn-01",
+        "warehouse_name": "Trạm trung chuyển Bắc Ninh",
+        "warehouse_latitude": 21.186,
+        "warehouse_longitude": 106.076,
+        "inbound_route_id": "route-drv-02-day-0",
+        "outbound_route_id": "route-drv-01-day-0",
+        "inbound_driver_id": "drv-02",
+        "outbound_driver_id": "drv-01",
+        "inbound_vehicle_plate": "29C-20202",
+        "outbound_vehicle_plate": "29H-10101",
+        "inbound_allocation_id": "alloc-002::transfer:in",
+        "outbound_allocation_id": "alloc-002::transfer:out",
+        "received_sec": 44000,
+        "ready_sec": 44600,
+        "outbound_pickup_sec": 46800,
+        "delivered_sec": 48000,
+        "fee_vnd": 50000
+      }
+    ],
+    "rolling_dispatch": {
+      "readyOrderCount": 4,
+      "estimatedOrderCount": 4,
+      "candidateOrderCount": 4,
+      "scheduledOrderCount": 3,
+      "deferredOrders": [],
+      "outsideCandidateCount": 0,
+      "deferredLatePenaltyEstimateVnd": 0
+    },
+    "diagnostics": [
+      "Valhalla matrix computed in 420ms",
+      "Dynamic 3D stacking validated for 2 routes"
+    ]
+  }
+}

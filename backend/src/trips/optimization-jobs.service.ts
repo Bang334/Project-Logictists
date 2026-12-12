@@ -237,6 +237,7 @@ export class OptimizationJobsService {
             },
           },
         });
+        const directLocalDispatch = Boolean(process.env.TMS_OUTBOX_INSTANCE_ID?.trim());
         await this.outbox.enqueue(
           {
             aggregateType: 'OptimizationJob',
@@ -245,6 +246,7 @@ export class OptimizationJobsService {
             payload: { jobId: created.id, branchId },
           },
           tx,
+          directLocalDispatch ? { publishedAt: new Date() } : undefined,
         );
         return created;
       });
@@ -287,6 +289,20 @@ export class OptimizationJobsService {
         jobId: runningId,
         status: 'CANCEL_REQUESTED',
       });
+    }
+
+    if (process.env.TMS_OUTBOX_INSTANCE_ID?.trim() && typeof this.queue?.add === 'function') {
+      await this.queue.add(
+        OPTIMIZATION_JOB_NAME,
+        { jobId: job.id },
+        {
+          jobId: job.id,
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 2_000 },
+          removeOnComplete: 100,
+          removeOnFail: 500,
+        },
+      );
     }
 
     return this.toPublicJob(job);

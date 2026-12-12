@@ -55,6 +55,12 @@ export class OutboxWorkerService implements OnModuleInit, OnModuleDestroy {
     const batchSize = this.numberConfig('OUTBOX_BATCH_SIZE', 25, 1);
     const leaseMs = this.numberConfig('OUTBOX_LEASE_MS', 60_000, 5000);
     const staleBefore = new Date(Date.now() - leaseMs);
+    const instanceId = this.config.get<string>('TMS_OUTBOX_INSTANCE_ID')?.trim()
+      || process.env.TMS_OUTBOX_INSTANCE_ID?.trim()
+      || '';
+    const instanceFilter = instanceId
+      ? Prisma.sql`AND "payload"->>'originInstanceId' = ${instanceId}`
+      : Prisma.empty;
     return this.prisma.$queryRaw<OutboxEvent[]>`
       UPDATE "outbox_events"
       SET "lockedAt" = NOW(), "lockedBy" = ${this.workerId}
@@ -65,6 +71,7 @@ export class OutboxWorkerService implements OnModuleInit, OnModuleDestroy {
           AND "deadLetteredAt" IS NULL
           AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= NOW())
           AND ("lockedAt" IS NULL OR "lockedAt" < ${staleBefore})
+          ${instanceFilter}
         ORDER BY "createdAt" ASC
         FOR UPDATE SKIP LOCKED
         LIMIT ${batchSize}

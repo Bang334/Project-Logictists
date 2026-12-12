@@ -9,8 +9,25 @@ export class DriversController {
   constructor(private readonly service: DriversService) {}
   @RequirePermission('drivers.read')
   @Get()
-  findAll(@Req() req: AuthRequest, @Query('branchId') branchId?: string, @Query('status', new ParseEnumPipe(DriverStatus, { optional: true })) status?: DriverStatus) {
-    return this.service.findAll(req.user, branchId, status);
+  findAll(
+    @Req() req: AuthRequest,
+    @Query('branchId') branchId?: string,
+    @Query('status', new ParseEnumPipe(DriverStatus, { optional: true })) status?: DriverStatus,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('availability') availability?: string,
+    @Query('licenseClass') licenseClass?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.service.findAll(req.user, branchId, status, {
+      from,
+      to,
+      availability,
+      licenseClass,
+      page: page !== undefined ? Number(page) : undefined,
+      limit: limit !== undefined ? Number(limit) : undefined,
+    });
   }
   @RequirePermission('drivers.read')
   @Get('available')

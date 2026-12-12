@@ -107,4 +107,20 @@ describe('OutboxWorkerService', () => {
       }),
     );
   });
+
+  it('lọc outbox theo TMS_OUTBOX_INSTANCE_ID khi được cấu hình', async () => {
+    const scopedConfig = {
+      get: jest.fn((key: string) =>
+        key === 'TMS_OUTBOX_INSTANCE_ID' ? 'may-dev-1' : undefined,
+      ),
+    } as unknown as ConfigService;
+    const scopedWorker = new OutboxWorkerService(prisma, scopedConfig, publisher);
+    (prisma.$queryRaw as jest.Mock).mockResolvedValue([]);
+
+    await scopedWorker.processBatch();
+
+    const callArgs = (prisma.$queryRaw as jest.Mock).mock.calls[0];
+    expect(JSON.stringify(callArgs)).toContain('may-dev-1');
+    expect(JSON.stringify(callArgs)).toContain('originInstanceId');
+  });
 });
