@@ -211,7 +211,7 @@ def build_savings_routes(
     }
 
     total_budget = max(0.2, deadline - now)
-    is_large_batch = len(engine.orders) >= 80 and total_budget >= 8.0
+    is_large_batch = len(engine.orders) >= 50 and total_budget >= 8.0
     is_very_large_batch = len(engine.orders) >= 200 and total_budget >= 18.0
     if is_very_large_batch:
         fit_ratio, fit_cap, fit_min = (0.14, 3.5, 0.5)
