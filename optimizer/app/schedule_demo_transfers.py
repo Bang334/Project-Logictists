@@ -374,7 +374,8 @@ def refine_plan_with_transfers(
             break
         round_req, round_plan = round_sub
         remaining_rounds = max(1, max_disjoint_pairs - round_idx)
-        step_deadline = min(overall_deadline, now + max(1.0, (overall_deadline - now) / remaining_rounds))
+        round_share = 0.65 if round_idx == 0 and remaining_rounds > 1 else 1.0 / remaining_rounds
+        step_deadline = min(overall_deadline, now + max(1.5, (overall_deadline - now) * round_share))
         trial, _ = search_transfers(round_req, round_plan, warehouses, step_deadline, max_trials_per_round)
         if trial is None or not trial.handoffs:
             break
@@ -396,7 +397,7 @@ def refine_plan_with_transfers(
         if any(r.cost is None or not r.driver_id or not r.spatial_validation.is_valid for r in trial_routes):
             break
         if any(
-            (veh := vehicle_by_id.get(r.vehicle_id)) is None
+            (veh := (vehicle_by_id.get(r.route_id or r.vehicle_id) or vehicle_by_id.get(r.vehicle_id))) is None
             or r.service_day_index != veh.service_day_index
             or not (veh.service_day_index * _SECONDS_PER_DAY <= r.start_time_sec < (veh.service_day_index + 1) * _SECONDS_PER_DAY)
             for r in modified_routes

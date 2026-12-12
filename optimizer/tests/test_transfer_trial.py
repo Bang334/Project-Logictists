@@ -200,3 +200,26 @@ def test_transfer_resolves_receiver_vehicle_depot_when_route_depot_is_omitted():
     assert transfer is not None, outcomes
     assert len(transfer.handoffs) == 1
     assert transfer.handoffs[0].warehouse_id == "hub"
+
+
+def test_phase1_cost_lower_bound_skips_3d_for_non_improving_transfer(monkeypatch):
+    from app.alns_engine import ALNSFleetOptimizer
+
+    request, base, warehouse = _case()
+    expensive_hub = warehouse.model_copy(update={"fee_per_order_vnd": 5_000_000})
+    spatial_calls = 0
+    original = ALNSFleetOptimizer.audit_route_spatial_from_timeline
+
+    def counted_spatial(self, v_idx, wrapped, *, max_time_seconds, cached_spatial=None):
+        nonlocal spatial_calls
+        spatial_calls += 1
+        return original(
+            self, v_idx, wrapped, max_time_seconds=max_time_seconds, cached_spatial=cached_spatial
+        )
+
+    monkeypatch.setattr(ALNSFleetOptimizer, "audit_route_spatial_from_timeline", counted_spatial)
+    transfer, outcomes = search_transfers(request, base, [expensive_hub], perf_counter() + 3, 5)
+
+    assert transfer is None
+    assert outcomes.get("no_improvement", 0) >= 1
+    assert spatial_calls == 0

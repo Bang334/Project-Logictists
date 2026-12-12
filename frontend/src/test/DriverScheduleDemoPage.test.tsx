@@ -456,15 +456,33 @@ it('displays warehouse transfers, multi-vehicle splits, and cross-day trip reass
 
   const xferPanel = await screen.findByRole('region', { name: /Đơn hàng chuyển chuyến/ });
   expect(within(xferPanel).getByText('DH-XFER-01')).toBeInTheDocument();
-  expect(within(xferPanel).getByText('Kho Trung Chuyển Hải Dương')).toBeInTheDocument();
+  expect(within(xferPanel).getAllByText(/Kho Trung Chuyển Hải Dương/).length).toBeGreaterThanOrEqual(1);
   expect(within(xferPanel).getByText('DH-SPLIT-01')).toBeInTheDocument();
+
+  const statsBand = screen.getByRole('region', { name: 'Tổng quan đơn và lịch demo' });
+  expect(within(statsBand).getByText('Trung chuyển qua kho')).toBeInTheDocument();
+  const transferStrip = screen.getByRole('region', { name: 'Tóm tắt đơn trung chuyển qua kho đầu mối' });
+  expect(within(transferStrip).getByText('Kho Trung Chuyển Hải Dương')).toBeInTheDocument();
+
+  const timeline = screen.getByRole('region', { name: 'Sơ đồ lịch theo tài xế' });
+  const tlFilterGroup = within(timeline).getByRole('group', { name: 'Lọc tài xế' });
+  expect(within(tlFilterGroup).getByRole('button', { name: /Trung chuyển kho \(2\)/ })).toBeInTheDocument();
+  expect(within(timeline).getByText('Giao kho TC (1)')).toBeInTheDocument();
+  expect(within(timeline).getByText('Nhận kho TC (1)')).toBeInTheDocument();
+
+  fireEvent.click(within(tlFilterGroup).getByRole('button', { name: /Trung chuyển kho \(2\)/ }));
+  expect(within(timeline).getByText('Nguyễn Văn An')).toBeInTheDocument();
+  expect(within(timeline).getByText('Trần Văn Bình')).toBeInTheDocument();
+  expect(within(timeline).queryByText('Lê Quốc Cường')).toBeNull();
+  fireEvent.click(within(tlFilterGroup).getByRole('button', { name: /Tất cả \(3\)/ }));
 
   // Focusing DH-XFER-01 filters the timeline down to the two involved drivers (An & Bình) and hides Cường
   const xferItem = within(xferPanel).getByText('DH-XFER-01').closest('li');
   if (!xferItem) throw new Error('Missing transfer list item');
   fireEvent.click(within(xferItem).getByRole('button', { name: /Xem trên sơ đồ/ }));
 
-  const timeline = screen.getByRole('region', { name: 'Sơ đồ lịch theo tài xế' });
+  expect(within(timeline).getByText(/Chặng 1: Nguyễn Văn An/)).toBeInTheDocument();
+  expect(within(timeline).getByText(/Chặng 2: Trần Văn Bình/)).toBeInTheDocument();
   expect(within(timeline).getByText('Nguyễn Văn An')).toBeInTheDocument();
   expect(within(timeline).getByText('Trần Văn Bình')).toBeInTheDocument();
   expect(within(timeline).queryByText('Lê Quốc Cường')).toBeNull();

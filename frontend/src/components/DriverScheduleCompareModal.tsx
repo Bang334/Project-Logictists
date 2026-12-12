@@ -13,6 +13,7 @@ import { mapboxApi } from '../api/client';
 import {
   demoCostLabels,
   type DemoCost,
+  type ScheduleDemoHandoff,
   type ScheduleDemoOrder,
   type ScheduleDemoShift,
   type ScheduleDemoStop,
@@ -51,6 +52,8 @@ export interface DriverScheduleCompareModalProps {
   afterLabel: string;
   orders: Map<string, ScheduleDemoOrder>;
   checkpointSec: number | null;
+  handoffs?: readonly ScheduleDemoHandoff[];
+  driverNames?: ReadonlyMap<string, string>;
   fallbackCoords?: {
     byOrderStop: Map<string, Coordinate>;
     byLocationName: Map<string, Coordinate>;
@@ -137,6 +140,25 @@ function useShiftRoad(open: boolean, shift?: ScheduleDemoShift): FetchedRoad {
   return state;
 }
 
+function formatTransferPartnerNote(
+  stop: ScheduleDemoStop,
+  handoff: ScheduleDemoHandoff | undefined,
+  order: ScheduleDemoOrder | undefined,
+  driverNames?: ReadonlyMap<string, string>,
+): string | null {
+  if (!stop.transfer_role || !handoff) return null;
+  if (stop.transfer_role === 'HANDOFF_OUT') {
+    const outName = driverNames?.get(handoff.outbound_driver_id) ?? handoff.outbound_driver_id;
+    const plate = handoff.outbound_vehicle_plate ? ` (${handoff.outbound_vehicle_plate})` : '';
+    const dest = order ? ` → Đích ${shortLocation(order.destination)}` : '';
+    return `Bàn giao cho ${outName}${plate} · Nhận lúc ${formatDayClock(handoff.outbound_pickup_sec)}${dest}`;
+  }
+  const inName = driverNames?.get(handoff.inbound_driver_id) ?? handoff.inbound_driver_id;
+  const plate = handoff.inbound_vehicle_plate ? ` (${handoff.inbound_vehicle_plate})` : '';
+  const waitSec = Math.max(0, handoff.outbound_pickup_sec - handoff.received_sec);
+  return `Nhận từ ${inName}${plate} hạ kho lúc ${formatDayClock(handoff.received_sec)} · Chờ ${formatDuration(waitSec)}`;
+}
+
 function buildMarkers(
   shift: ScheduleDemoShift | undefined,
   orders: Map<string, ScheduleDemoOrder>,
@@ -145,6 +167,8 @@ function buildMarkers(
   highlightOrderIds: Set<string>,
   highlightColor: string,
   a1Stop?: ScheduleDemoStop,
+  handoffByOrder?: ReadonlyMap<string, ScheduleDemoHandoff>,
+  driverNames?: ReadonlyMap<string, string>,
 ): MapMarker[] {
   if (!shift) return [];
   const markers: MapMarker[] = [];
@@ -168,16 +192,18 @@ function buildMarkers(
       && stop.order_id === a1Stop.order_id
       && stop.stop_type === a1Stop.stop_type
       && stop.at_sec === a1Stop.at_sec;
+    const transferNote = formatTransferPartnerNote(stop, handoffByOrder?.get(stop.order_id), order, driverNames);
+    const transferColor = stop.transfer_role === 'HANDOFF_OUT' ? '#ea580c' : stop.transfer_role === 'HANDOFF_IN' ? '#db2777' : undefined;
     markers.push({
       id: `${prefix}-stop-${index}-${stop.order_id}-${stop.stop_type}`,
       longitude: stop.longitude,
       latitude: stop.latitude,
       title: `${stopActionLabel(stop, true)} ${code}`,
-      subtitle: `${formatDayClock(stop.at_sec)} · ${shortLocation(stop.location_name)} (${stop.package_count} kiện)${isA1 ? ' · Điểm A1 giữ nguyên' : isHighlighted ? ' · Khác biệt' : ''}`,
+      subtitle: `${formatDayClock(stop.at_sec)} · ${shortLocation(stop.location_name)} (${stop.package_count} kiện)${transferNote ? ` · ${transferNote}` : ''}${isA1 ? ' · Điểm A1 giữ nguyên' : isHighlighted ? ' · Khác biệt' : ''}`,
       type: stop.stop_type,
       sequence: index + 1,
       routeIndex,
-      color: isHighlighted ? highlightColor : undefined,
+      color: isHighlighted ? highlightColor : transferColor,
     });
   });
   return markers;
@@ -208,6 +234,8 @@ function StopTable({
   orders,
   checkpointSec,
   a1Stop,
+  handoffByOrder,
+  driverNames,
 }: {
   title: string;
   tone: 'before' | 'after';
@@ -216,6 +244,8 @@ function StopTable({
   orders: Map<string, ScheduleDemoOrder>;
   checkpointSec: number | null;
   a1Stop?: ScheduleDemoStop;
+  handoffByOrder?: ReadonlyMap<string, ScheduleDemoHandoff>;
+  driverNames?: ReadonlyMap<string, string>;
 }) {
   const peerStopMap = useMemo(() => {
     const map = new Map<string, ScheduleDemoStop>();
@@ -253,19 +283,22 @@ function StopTable({
           const peer = peerStopMap.get(stopKey);
           const missingInPeer = Boolean(peerShift) && peer === undefined;
           const timeChanged = peer !== undefined && (peer.at_sec !== stop.at_sec || peer.finished_sec !== stop.finished_sec);
+          const transferNote = formatTransferPartnerNote(stop, handoffByOrder?.get(stop.order_id), order, driverNames);
+          const stopTypeClass = stop.transfer_role === 'HANDOFF_IN' ? 'is-transfer-in' : stopToneClass(stop);
 
           return (
             <li
               key={`${stopKey}-${idx}`}
               className={[
                 'demo-cmp-stop-row',
+                stop.transfer_role ? 'is-transfer-stop' : '',
                 missingInPeer ? (tone === 'after' ? 'is-added' : 'is-removed') : '',
                 !missingInPeer && timeChanged ? 'is-shifted' : '',
                 isPast ? 'is-past' : '',
               ].filter(Boolean).join(' ')}
             >
               <span className="demo-cmp-stop-row__seq">#{idx + 1}</span>
-              <span className={`demo-cmp-stop-row__type ${stopToneClass(stop)}`}>
+              <span className={`demo-cmp-stop-row__type ${stopTypeClass}`}>
                 {stopActionLabel(stop, true)}
               </span>
               <div className="demo-cmp-stop-row__main">
@@ -278,10 +311,15 @@ function StopTable({
                 <div className="demo-cmp-stop-row__place">
                   <EnvironmentOutlined /> {shortLocation(stop.location_name)} · {stop.package_count} kiện
                 </div>
+                {transferNote && (
+                  <div className="demo-cmp-stop-row__handoff-note">
+                    {transferNote}
+                  </div>
+                )}
               </div>
               <div className="demo-cmp-stop-row__tags">
                 {stop.transfer_role === 'HANDOFF_OUT' && <Tag color="orange">Giao kho TC</Tag>}
-                {stop.transfer_role === 'HANDOFF_IN' && <Tag color="orange">Nhận kho TC</Tag>}
+                {stop.transfer_role === 'HANDOFF_IN' && <Tag color="magenta">Nhận kho TC</Tag>}
                 {isPast && <Tag color="default">Đã chốt</Tag>}
                 {isA1 && <Tag color="orange" icon={<LockOutlined />}>Điểm A1</Tag>}
                 {missingInPeer && tone === 'after' && <Tag color="green">Thêm vào chuyến</Tag>}
@@ -341,6 +379,8 @@ export default function DriverScheduleCompareModal({
   afterLabel,
   orders,
   checkpointSec,
+  handoffs,
+  driverNames,
   fallbackCoords,
 }: DriverScheduleCompareModalProps) {
   const beforeShift = useMemo(
@@ -351,6 +391,13 @@ export default function DriverScheduleCompareModal({
     () => hydrateShiftCoords(rawAfterShift, rawBeforeShift, fallbackCoords),
     [rawAfterShift, rawBeforeShift, fallbackCoords],
   );
+  const handoffByOrder = useMemo(() => {
+    const map = new Map<string, ScheduleDemoHandoff>();
+    for (const h of handoffs ?? []) {
+      map.set(h.order_id, h);
+    }
+    return map;
+  }, [handoffs]);
   const hasBoth = Boolean(beforeShift && afterShift);
   const [mapMode, setMapMode] = useState<'SPLIT' | 'OVERLAY'>('SPLIT');
 
@@ -374,12 +421,12 @@ export default function DriverScheduleCompareModal({
 
   // Colors in MapboxMap MAP_ROUTE_COLORS: index 4 = #e11d48 (crimson red, Old), index 1 = #059669 (emerald green, New)
   const beforeMarkers = useMemo(
-    () => buildMarkers(beforeShift, orders, 4, 'before', removedOrderIds, '#dc2626', beforeA1),
-    [beforeShift, orders, removedOrderIds, beforeA1],
+    () => buildMarkers(beforeShift, orders, 4, 'before', removedOrderIds, '#dc2626', beforeA1, handoffByOrder, driverNames),
+    [beforeShift, orders, removedOrderIds, beforeA1, handoffByOrder, driverNames],
   );
   const afterMarkers = useMemo(
-    () => buildMarkers(afterShift, orders, 1, 'after', addedOrderIds, '#d97706', afterA1),
-    [afterShift, orders, addedOrderIds, afterA1],
+    () => buildMarkers(afterShift, orders, 1, 'after', addedOrderIds, '#d97706', afterA1, handoffByOrder, driverNames),
+    [afterShift, orders, addedOrderIds, afterA1, handoffByOrder, driverNames],
   );
 
   const beforeGeo = useMemo(
@@ -460,6 +507,7 @@ export default function DriverScheduleCompareModal({
   const hasCoords = beforeMarkers.length > 0 || afterMarkers.length > 0;
   const costKeys = Object.keys(demoCostLabels) as (keyof DemoCost)[];
   const hasBreakdown = Boolean(beforeShift?.cost_breakdown || afterShift?.cost_breakdown);
+  const transferStopCount = (activeShift?.stops ?? []).filter(s => Boolean(s.transfer_role)).length;
 
   return (
     <Modal
@@ -475,6 +523,9 @@ export default function DriverScheduleCompareModal({
             <SwapOutlined />
             <span>{hasBoth ? `So sánh lộ trình · ${driverName}` : `Chi tiết lộ trình · ${driverName}`}</span>
             {activeShift?.vehicle_plate && <Tag color="blue">{activeShift.vehicle_plate}</Tag>}
+            {transferStopCount > 0 && (
+              <Tag color="orange">Trung chuyển qua kho ({transferStopCount} điểm)</Tag>
+            )}
           </div>
           {activeShift?.depot_name && (
             <small className="demo-cmp-modal__depot">
@@ -738,6 +789,8 @@ export default function DriverScheduleCompareModal({
               orders={orders}
               checkpointSec={checkpointSec}
               a1Stop={beforeA1}
+              handoffByOrder={handoffByOrder}
+              driverNames={driverNames}
             />
           )}
           {afterShift && (
@@ -749,6 +802,8 @@ export default function DriverScheduleCompareModal({
               orders={orders}
               checkpointSec={checkpointSec}
               a1Stop={afterA1}
+              handoffByOrder={handoffByOrder}
+              driverNames={driverNames}
             />
           )}
         </section>

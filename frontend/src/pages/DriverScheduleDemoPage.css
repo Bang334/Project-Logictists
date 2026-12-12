@@ -79,7 +79,89 @@
 .demo-candidate-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .driver-demo__checkpoint > button { margin-top: 10px; }
 
-.driver-demo__stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.driver-demo__stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
+
+.driver-demo__stat-transfer {
+  border-color: #fdba74;
+  background: linear-gradient(135deg, #ffffff 0%, #fff7ed 100%);
+}
+
+.driver-demo__stat-transfer strong {
+  color: #c2410c;
+}
+
+.driver-demo__stat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.driver-demo__transfer-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, #fff7ed 0%, #fffbeb 100%);
+  border: 1px solid #fdba74;
+}
+
+.driver-demo__transfer-strip__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #7c2d12;
+  font-size: 13px;
+}
+
+.driver-demo__transfer-strip__head span {
+  font-size: 12px;
+  color: #9a3412;
+}
+
+.driver-demo__transfer-strip__hubs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.driver-demo__hub-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid #fb923c;
+  background: #ffffff;
+  color: #9a3412;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.driver-demo__hub-chip:hover,
+.driver-demo__hub-chip.is-active {
+  background: #ea580c;
+  border-color: #c2410c;
+  color: #ffffff;
+}
+
+@media (max-width: 1180px) {
+  .driver-demo__stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 580px) {
+  .driver-demo__stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .driver-demo__stats > div { display: flex; flex-direction: column; min-width: 0; gap: 6px; padding: 14px 17px; border: 1px solid var(--demo-line); border-radius: 12px; background: #fff; }
 .driver-demo__stats > div > span { color: var(--demo-muted); font-size: 12px; font-weight: 600; }
 .driver-demo__stats .anticon { margin-right: 4px; color: var(--demo-blue); }

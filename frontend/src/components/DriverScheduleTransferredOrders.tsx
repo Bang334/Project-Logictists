@@ -3,6 +3,7 @@ import { Button, Empty, Input, Tag } from 'antd';
 import {
   ApartmentOutlined,
   ArrowRightOutlined,
+  BankOutlined,
   EnvironmentOutlined,
   EyeOutlined,
   NodeIndexOutlined,
@@ -32,6 +33,8 @@ export interface DriverScheduleTransferredOrdersProps {
   dayLabel: string;
   focusedOrderId: string | null;
   onFocusOrder: (orderId: string | null) => void;
+  selectedWarehouseId?: string | null;
+  onSelectWarehouse?: (warehouseId: string | null) => void;
 }
 
 const KIND_BADGES: Record<MultiTripOrderKind, { label: string; color: string }> = {
@@ -68,20 +71,33 @@ function DriverScheduleTransferredOrders({
   dayLabel,
   focusedOrderId,
   onFocusOrder,
+  selectedWarehouseId,
+  onSelectWarehouse,
 }: DriverScheduleTransferredOrdersProps) {
   const [activeTab, setActiveTab] = useState<FilterTab>('ALL');
+  const [internalWarehouseId, setInternalWarehouseId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
+  const activeWarehouseId = selectedWarehouseId !== undefined ? selectedWarehouseId : internalWarehouseId;
+  const setWarehouseFilter = (warehouseId: string | null) => {
+    if (onSelectWarehouse) onSelectWarehouse(warehouseId);
+    else setInternalWarehouseId(warehouseId);
+  };
+  const effectiveTab: FilterTab = activeWarehouseId ? 'TRANSFER' : activeTab;
 
   const normalizedQuery = search.trim().toLocaleLowerCase('vi');
 
   const filteredEntries = useMemo(
     () =>
       summary.entries.filter(entry => {
-        if (activeTab !== 'ALL' && entry.kind !== activeTab) return false;
+        if (effectiveTab !== 'ALL' && entry.kind !== effectiveTab) return false;
+        if (activeWarehouseId && (entry.kind !== 'TRANSFER' || entry.handoff.warehouse_id !== activeWarehouseId)) {
+          return false;
+        }
         return matchesQuery(entry, normalizedQuery);
       }),
-    [summary.entries, activeTab, normalizedQuery],
+    [summary.entries, effectiveTab, activeWarehouseId, normalizedQuery],
   );
 
   const displayedEntries = filteredEntries.slice(0, visibleCount);
@@ -90,14 +106,14 @@ function DriverScheduleTransferredOrders({
     <section className="demo-panel demo-xfers" aria-labelledby="demo-xfers-heading">
       <header className="demo-xfers__head">
         <div className="demo-xfers__title-group">
-          <h2 id="demo-xfers-heading">Đơn hàng chuyển chuyến &amp; đi nhiều xe</h2>
+          <h2 id="demo-xfers-heading">Đơn hàng chuyển chuyến &amp; trung chuyển qua kho đầu mối</h2>
           <p>
-            Tổng hợp các đơn không nằm cố định trên một chuyến duy nhất trong {dayLabel.toLocaleLowerCase('vi')}: bàn giao trung chuyển qua kho (Xe 1 → Kho → Xe 2), tách kiện qua nhiều xe song song và chuyển sang chuyến khác giữa các ngày.
+            Tổng hợp các đơn không đi thẳng một xe trong {dayLabel.toLocaleLowerCase('vi')}: bàn giao trung chuyển qua kho đầu mối (Chặng 1 vào kho → Kho đầu mối → Chặng 2 giao đích), tách kiện nhiều xe song song và đổi chuyến giữa các ngày.
           </p>
         </div>
         <div className="demo-xfers__kpis">
           <Tag color="orange" icon={<NodeIndexOutlined />}>
-            {summary.counts.transfer} trung chuyển kho
+            {summary.counts.transfer} trung chuyển kho{summary.transferPackageCount > 0 ? ` (${summary.transferPackageCount} kiện)` : ''}
           </Tag>
           <Tag color="purple" icon={<ApartmentOutlined />}>
             {summary.counts.split} tách nhiều xe
@@ -113,9 +129,10 @@ function DriverScheduleTransferredOrders({
           <div className="demo-xfers__tabs" role="group" aria-label="Lọc nhóm chuyển chuyến">
             <Button
               size="small"
-              type={activeTab === 'ALL' ? 'primary' : 'default'}
+              type={effectiveTab === 'ALL' ? 'primary' : 'default'}
               onClick={() => {
                 setActiveTab('ALL');
+                setWarehouseFilter(null);
                 setVisibleCount(PAGE_SIZE);
               }}
             >
@@ -123,7 +140,7 @@ function DriverScheduleTransferredOrders({
             </Button>
             <Button
               size="small"
-              type={activeTab === 'TRANSFER' ? 'primary' : 'default'}
+              type={effectiveTab === 'TRANSFER' ? 'primary' : 'default'}
               icon={<NodeIndexOutlined />}
               onClick={() => {
                 setActiveTab('TRANSFER');
@@ -134,10 +151,11 @@ function DriverScheduleTransferredOrders({
             </Button>
             <Button
               size="small"
-              type={activeTab === 'SPLIT' ? 'primary' : 'default'}
+              type={effectiveTab === 'SPLIT' ? 'primary' : 'default'}
               icon={<ApartmentOutlined />}
               onClick={() => {
                 setActiveTab('SPLIT');
+                setWarehouseFilter(null);
                 setVisibleCount(PAGE_SIZE);
               }}
             >
@@ -145,10 +163,11 @@ function DriverScheduleTransferredOrders({
             </Button>
             <Button
               size="small"
-              type={activeTab === 'REASSIGNED' ? 'primary' : 'default'}
+              type={effectiveTab === 'REASSIGNED' ? 'primary' : 'default'}
               icon={<SwapOutlined />}
               onClick={() => {
                 setActiveTab('REASSIGNED');
+                setWarehouseFilter(null);
                 setVisibleCount(PAGE_SIZE);
               }}
             >
@@ -170,6 +189,42 @@ function DriverScheduleTransferredOrders({
         </div>
       )}
 
+      {summary.hubSummaries.length > 0 && (
+        <div className="demo-xfers__hubs" role="group" aria-label="Lọc theo kho đầu mối trung chuyển">
+          <span className="demo-xfers__hubs-label">
+            <BankOutlined /> Kho đầu mối trung chuyển:
+          </span>
+          {summary.hubSummaries.map(hub => {
+            const selected = activeWarehouseId === hub.warehouseId;
+            return (
+              <Button
+                key={hub.warehouseId}
+                size="small"
+                type={selected ? 'primary' : 'default'}
+                aria-pressed={selected}
+                onClick={() => {
+                  const next = selected ? null : hub.warehouseId;
+                  setWarehouseFilter(next);
+                  setActiveTab('TRANSFER');
+                  setVisibleCount(PAGE_SIZE);
+                }}
+              >
+                {shortLocation(hub.warehouseName)} · {hub.orderCount} đơn ({hub.packageCount} kiện)
+              </Button>
+            );
+          })}
+          {activeWarehouseId && (
+            <Button
+              size="small"
+              type="link"
+              onClick={() => setWarehouseFilter(null)}
+            >
+              Xem mọi kho
+            </Button>
+          )}
+        </div>
+      )}
+
       {filteredEntries.length === 0 ? (
         <div className="demo-xfers__empty">
           <Empty
@@ -177,10 +232,12 @@ function DriverScheduleTransferredOrders({
             description={
               summary.counts.all === 0
                 ? 'Trong phiên bản lịch này mọi đơn đang đi thẳng trên một xe duy nhất.'
-                : 'Không có đơn chuyển chuyến nào khớp bộ lọc hiện tại.'
+                : effectiveTab === 'TRANSFER' && summary.counts.transfer === 0
+                  ? 'Chưa có đơn trung chuyển qua kho đầu mối trong phiên bản lịch này.'
+                  : 'Không có đơn chuyển chuyến nào khớp bộ lọc hiện tại.'
             }
           >
-            {activeTab === 'SPLIT' && summary.counts.split === 0 && (
+            {effectiveTab === 'SPLIT' && summary.counts.split === 0 && (
               <span className="demo-xfers__empty-hint">
                 Mẹo: Ở bước Thêm đơn từ Ngày 2, chọn mẫu lô lớn <strong>MOI-05</strong> (16,8 tấn &gt; tải tối đa 15 tấn của 1 xe) để xem bộ giải tự động tách kiện qua nhiều xe song song.
               </span>
@@ -223,18 +280,23 @@ function DriverScheduleTransferredOrders({
                           {entry.inboundDriverName}
                           {entry.inboundPlate ? ` · ${entry.inboundPlate}` : ''}
                         </strong>
+                        {entry.originLocationName && (
+                          <span className="demo-xfers__step-place">
+                            Lấy: {shortLocation(entry.originLocationName)}
+                          </span>
+                        )}
                         <small>
                           {entry.originPickupSec !== undefined
                             ? `Lấy ${formatDayClock(entry.originPickupSec)} → `
                             : ''}
-                          Đến kho {formatDayClock(entry.handoff.received_sec)}
+                          Hạ kho {formatDayClock(entry.handoff.received_sec)}
                         </small>
                       </div>
                       <span className="demo-xfers__arrow" aria-hidden="true">
                         <ArrowRightOutlined />
                       </span>
                       <div className="demo-xfers__step is-hub">
-                        <span className="demo-xfers__step-label">Kho bàn giao trung chuyển</span>
+                        <span className="demo-xfers__step-label">Kho đầu mối trung chuyển</span>
                         <strong>{shortLocation(entry.handoff.warehouse_name)}</strong>
                         <small>
                           Sẵn sàng{' '}
@@ -254,6 +316,9 @@ function DriverScheduleTransferredOrders({
                           {entry.outboundDriverName}
                           {entry.outboundPlate ? ` · ${entry.outboundPlate}` : ''}
                         </strong>
+                        <span className="demo-xfers__step-place">
+                          Giao: {shortLocation(entry.destination)}
+                        </span>
                         <small>
                           Nhận {formatDayClock(entry.handoff.outbound_pickup_sec)} → Giao xong{' '}
                           {formatDayClock(entry.handoff.delivered_sec)}

@@ -13,6 +13,7 @@ from .interprovincial import (
     is_driver_compatible_with_vehicle,
     is_driver_eligible_for_route_end,
     is_item_hazmat,
+    is_order_compatible_with_vehicle_and_warehouses,
     location_identity,
     resolve_rest_policy_limits,
 )
@@ -25,14 +26,17 @@ from .models import (
     OptimizedRoute,
     OrderPair,
     ScheduledStop,
+    SpatialValidationResult,
     StrictContractModel,
 )
 from .multi_start import is_fully_served
 from .planning_objective import apply_planning_objective, plan_objective_first_key
 from .route_costing import (
+    bind_request_grace_context,
     calculate_driver_cost,
     compute_order_detour_holding_cost_vnd,
     resolve_order_direct_distance_km,
+    resolve_policy_average_daily_distance_km,
 )
 from .spatial_cache import scoped_spatial_cache
 
@@ -113,6 +117,56 @@ def _dry_order(order: OrderPair) -> bool:
     return all(
         item.required_temperature in (None, "DRY") and not is_item_hazmat(item)
         for item in order.items
+    )
+
+
+def _order_fits_vehicle_basic(
+    order: OrderPair,
+    vehicle: FleetVehicle,
+    hub: LocationPoint,
+    *,
+    is_sender: bool,
+) -> bool:
+    """Fast O(1) compatibility check for weight, dimensions, and warehouse/vehicle rules."""
+    if order.total_weight_kg > vehicle.payload_limit_kg + 1e-6:
+        return False
+    door_w = vehicle.door_width_cm or vehicle.width_cm
+    floor_max = max(vehicle.length_cm, vehicle.width_cm)
+    floor_min = min(vehicle.length_cm, vehicle.width_cm)
+    for item in order.items:
+        short_side = min(item.length_cm, item.width_cm)
+        long_side = max(item.length_cm, item.width_cm)
+        if (
+            item.height_cm > vehicle.height_cm + 1e-6
+            or short_side > min(door_w, floor_min) + 1e-6
+            or long_side > floor_max + 1e-6
+        ):
+            return False
+    leg_order = order.model_copy(
+        update={"delivery_location": hub} if is_sender else {"pickup_location": hub}
+    )
+    return is_order_compatible_with_vehicle_and_warehouses(leg_order, vehicle)
+
+
+def _driver_can_cover(
+    request: FleetOptimizationRequest,
+    prior: OptimizedRoute,
+    vehicle: FleetVehicle,
+    route_end_sec: int,
+) -> bool:
+    driver = next(
+        (
+            d
+            for d in request.drivers
+            if (d.source_driver_id or d.id) == prior.driver_id
+            and d.service_day_index == vehicle.service_day_index
+        ),
+        None,
+    )
+    return bool(
+        driver is not None
+        and is_driver_compatible_with_vehicle(driver, vehicle)
+        and is_driver_eligible_for_route_end(driver, route_end_sec)
     )
 
 
@@ -237,35 +291,119 @@ def _score(
     internal_in = {first.id for _, first, _ in legs}
     internal_out = {second.id: order.id for order, _, second in legs}
     projected = plan.model_copy(update={"routes": [
-        route.model_copy(update={"stops": [
-            stop.model_copy(update={"allocation_id": internal_out[_allocation(stop)]})
-            if _allocation(stop) in internal_out else stop
-            for stop in route.stops
-            if _allocation(stop) not in internal_in
-            and not (_allocation(stop) in internal_out and stop.stop_type == "PICKUP")
-        ]})
-        for route in plan.routes
+        route.model_copy(update={
+            "cost": (
+                route.cost.model_copy()
+                if idx not in (sender, receiver) and route.cost is not None
+                else route.cost
+            ),
+            "stops": [
+                stop.model_copy(update={"allocation_id": internal_out[_allocation(stop)]})
+                if _allocation(stop) in internal_out else stop
+                for stop in route.stops
+                if _allocation(stop) not in internal_in
+                and not (_allocation(stop) in internal_out and stop.stop_type == "PICKUP")
+            ],
+        })
+        for idx, route in enumerate(plan.routes)
     ]})
-    projected.total_cost_vnd = sum(route.cost.total_cost_vnd for route in plan.routes)
+    projected.total_cost_vnd = sum(
+        route.cost.total_cost_vnd for route in projected.routes if route.cost is not None
+    )
     plan.planning_objective = apply_planning_objective(request, projected)
     plan.total_cost_vnd = projected.total_cost_vnd
     plan.total_distance_km = round(sum(route.total_distance_km for route in plan.routes), 2)
     plan.total_duration_minutes = round(sum(route.total_duration_minutes for route in plan.routes), 1)
 
 
+def _plan_with_replaced_routes(
+    base: FleetOptimizationResponse,
+    sender_idx: int,
+    sender_route: OptimizedRoute,
+    receiver_idx: int,
+    receiver_route: OptimizedRoute,
+) -> FleetOptimizationResponse:
+    routes = list(base.routes)
+    routes[sender_idx] = sender_route
+    routes[receiver_idx] = receiver_route
+    return base.model_copy(update={"benchmarks": None, "routes": routes})
+
+
+_LOWER_BOUND_SPATIAL = SpatialValidationResult(is_valid=True)
+
+_QUICK_REJECT_OUTCOMES = frozenset({
+    "invalid_move",
+    "warehouse_policy",
+    "missing_vehicle_slot",
+    "warehouse_matrix",
+    "unsupported_order",
+    "unsupported_receiver",
+    "inbound_invalid_route",
+    "inbound_cargo_conflict",
+    "inbound_vehicle_or_warehouse",
+    "inbound_timeline",
+    "inbound_driver",
+    "outbound_invalid_route",
+    "outbound_cargo_conflict",
+    "outbound_vehicle_or_warehouse",
+    "outbound_timeline",
+    "outbound_driver",
+    "handoff_window",
+    "next_vehicle_location",
+})
+
+
+def _spatial_budget_for_stops(stops: Sequence[ScheduledStop], order_by_id: dict[str, OrderPair], deadline: float) -> float:
+    remaining = deadline - perf_counter()
+    if remaining <= 0:
+        return 0.0
+    item_count = sum(
+        len(order_by_id[oid].items)
+        for s in stops
+        if s.stop_type == "PICKUP" and (oid := _allocation(s)) in order_by_id
+    )
+    cap = 0.55 if item_count >= 35 else 0.45
+    return min(cap, remaining)
+
+
 def evaluate_transfer(
     request: FleetOptimizationRequest, base: FleetOptimizationResponse, move: TransferMove,
     deadline: float,
+    *,
+    sender_spatial_cache: dict[tuple, SpatialValidationResult] | None = None,
+    precomputed_ends: Sequence[int | None] | None = None,
+    resolved_avg_daily_km: float | None = None,
 ) -> tuple[TransferTrial | None, str]:
     """Try a group on two active trips, keeping its explicit schedule dependency."""
+    trial, outcome, _ = _evaluate_transfer_core(
+        request,
+        base,
+        move,
+        deadline,
+        sender_spatial_cache=sender_spatial_cache,
+        precomputed_ends=precomputed_ends,
+        resolved_avg_daily_km=resolved_avg_daily_km,
+    )
+    return trial, outcome
+
+
+def _evaluate_transfer_core(
+    request: FleetOptimizationRequest, base: FleetOptimizationResponse, move: TransferMove,
+    deadline: float,
+    *,
+    sender_spatial_cache: dict[tuple, SpatialValidationResult] | None = None,
+    precomputed_ends: Sequence[int | None] | None = None,
+    resolved_avg_daily_km: float | None = None,
+    base_objective_key: tuple[int, int, int, int, int] | None = None,
+) -> tuple[TransferTrial | None, str, bool]:
     if perf_counter() >= deadline:
-        return None, "deadline"
+        return None, "deadline", False
     if (
         not 0 <= move.sender < len(base.routes) or not 0 <= move.receiver < len(base.routes)
         or move.sender == move.receiver or not move.order_ids
         or len(move.order_ids) != len(set(move.order_ids))
     ):
-        return None, "invalid_move"
+        return None, "invalid_move", False
     original_sender, original_receiver = base.routes[move.sender], base.routes[move.receiver]
     warehouse = move.warehouse
     hub = warehouse.location
@@ -275,29 +413,31 @@ def evaluate_transfer(
         or warehouse.max_dwell_seconds < warehouse.processing_seconds
         or original_sender.vehicle_id == original_receiver.vehicle_id
     ):
-        return None, "warehouse_policy"
+        return None, "warehouse_policy", False
 
     vehicles = {v.id: v for v in request.vehicles}
     slots = {v.id: i for i, v in enumerate(request.vehicles)}
     sender_slot = slots.get(original_sender.route_id or original_sender.vehicle_id)
     receiver_slot = slots.get(original_receiver.route_id or original_receiver.vehicle_id)
     if sender_slot is None or receiver_slot is None:
-        return None, "missing_vehicle_slot"
+        return None, "missing_vehicle_slot", False
+    sender_vehicle = request.vehicles[sender_slot]
+    receiver_vehicle = request.vehicles[receiver_slot]
     hub_key = location_identity(hub)
     selected = set(move.order_ids)
     orders = {order.id: order for order in request.orders}
     nodes = {order.id: (len(vehicles) + 2 * i, len(vehicles) + 2 * i + 1)
              for i, order in enumerate(request.orders)}
     hub_node = receiver_slot
-    hub_reference = request.vehicles[receiver_slot].depot
+    hub_reference = receiver_vehicle.depot
     pickup_position = 0
     if move.receiver_hub_stop is not None:
         if not 0 <= move.receiver_hub_stop < len(original_receiver.stops):
-            return None, "warehouse_matrix"
+            return None, "warehouse_matrix", False
         stop = original_receiver.stops[move.receiver_hub_stop]
         stop_order = orders.get(_allocation(stop))
         if stop_order is None:
-            return None, "warehouse_matrix"
+            return None, "warehouse_matrix", False
         side = int(stop.stop_type == "DELIVERY")
         hub_reference = stop_order.delivery_location if side else stop_order.pickup_location
         hub_node = nodes[stop_order.id][side]
@@ -306,7 +446,7 @@ def evaluate_transfer(
         (round(hub.latitude, 6), round(hub.longitude, 6))
         != (round(hub_reference.latitude, 6), round(hub_reference.longitude, 6))
     ):
-        return None, "warehouse_matrix"
+        return None, "warehouse_matrix", False
     sender_counts = Counter((_allocation(s), s.stop_type) for s in original_sender.stops)
     if any(
         oid not in orders or not _dry_order(orders[oid])
@@ -316,16 +456,34 @@ def evaluate_transfer(
         or sender_counts[oid, "PICKUP"] != 1 or sender_counts[oid, "DELIVERY"] != 1
         for oid in selected
     ):
-        return None, "unsupported_order"
+        return None, "unsupported_order", False
+    if any(_allocation(s) not in nodes for s in original_receiver.stops):
+        return None, "unsupported_receiver", False
+    for oid in selected:
+        if not _order_fits_vehicle_basic(orders[oid], sender_vehicle, hub, is_sender=True):
+            return None, "inbound_vehicle_or_warehouse", False
+        if not _order_fits_vehicle_basic(orders[oid], receiver_vehicle, hub, is_sender=False):
+            return None, "outbound_vehicle_or_warehouse", False
 
-    legs = []
-    effective_orders = []
-    matrix_nodes = list(range(len(request.vehicles)))
-    for order in request.orders:
-        pickup, delivery = nodes[order.id]
-        if order.id not in selected:
-            effective_orders.append(order.model_copy())
-            matrix_nodes.extend((pickup, delivery))
+    # Build a compact 2-vehicle sub-request containing only the orders on sender & receiver
+    # so Pydantic validation and matrix slicing take ~1ms instead of 100-500ms on large fleets.
+    sub_order_ids: list[str] = []
+    seen_sub_orders: set[str] = set()
+    for s in (*original_sender.stops, *original_receiver.stops):
+        oid = _allocation(s)
+        if oid not in seen_sub_orders:
+            seen_sub_orders.add(oid)
+            sub_order_ids.append(oid)
+
+    legs: list[tuple[OrderPair, OrderPair, OrderPair]] = []
+    sub_orders: list[OrderPair] = []
+    sub_matrix_nodes: list[int] = [sender_slot, receiver_slot]
+    for oid in sub_order_ids:
+        order = orders[oid]
+        pickup, delivery = nodes[oid]
+        if oid not in selected:
+            sub_orders.append(order.model_copy())
+            sub_matrix_nodes.extend((pickup, delivery))
             continue
         first = _leg(
             order, "in", delivery_location=hub, delivery_window_start_sec=0,
@@ -337,16 +495,50 @@ def evaluate_transfer(
             pickup_service_time_sec=warehouse.load_seconds, pickup_curfew_windows=list(warehouse.curfews),
         )
         legs.append((order, first, second))
-        effective_orders.extend((first, second))
-        matrix_nodes.extend((pickup, hub_node, hub_node, delivery))
-    # Every original endpoint is retained and the hub reuses an existing road node.
-    matrix_nodes.extend(range(len(nodes) * 2 + len(vehicles), len(request.distance_matrix_meters)))
-    candidate_request = FleetOptimizationRequest(
-        job_id=request.job_id, vehicles=request.vehicles, drivers=request.drivers,
-        orders=effective_orders, demo_stacking=request.demo_stacking, policy=request.policy.model_copy(),
-        **request.matrix_payload_for_nodes(matrix_nodes),
+        sub_orders.extend((first, second))
+        sub_matrix_nodes.extend((pickup, hub_node, hub_node, delivery))
+
+    orig_ends = (
+        precomputed_ends
+        if precomputed_ends is not None
+        else build_vehicle_end_node_indices(request.vehicles, request.orders)
     )
-    engine = ALNSFleetOptimizer(candidate_request, should_split_orders=False)
+    sub_vehicles = [sender_vehicle, receiver_vehicle]
+    sub_ends = build_vehicle_end_node_indices(sub_vehicles, sub_orders)
+    sub_extra_base = 2 + 2 * len(sub_orders)
+    added_sub_ends: set[int] = set()
+    for orig_slot, sub_end in ((sender_slot, sub_ends[0]), (receiver_slot, sub_ends[1])):
+        if sub_end is not None and sub_end >= sub_extra_base and sub_end not in added_sub_ends:
+            orig_end = orig_ends[orig_slot]
+            if orig_end is not None:
+                added_sub_ends.add(sub_end)
+                sub_matrix_nodes.append(orig_end)
+
+    avg_daily_km = resolved_avg_daily_km
+    if avg_daily_km is None:
+        avg_daily_km = resolve_policy_average_daily_distance_km(request.policy)
+        if avg_daily_km is None:
+            bind_request_grace_context(request)
+            avg_daily_km = resolve_policy_average_daily_distance_km(request.policy)
+    sub_policy = request.policy.model_copy()
+    if sub_policy.average_daily_distance_km is None and avg_daily_km is not None:
+        sub_policy.average_daily_distance_km = avg_daily_km
+
+    sub_sender_slot, sub_receiver_slot = 0, 1
+    sub_drivers = [
+        d for d in request.drivers
+        if (d.source_driver_id or d.id) in (original_sender.driver_id, original_receiver.driver_id)
+    ]
+    sub_request = FleetOptimizationRequest(
+        job_id=request.job_id,
+        vehicles=sub_vehicles,
+        drivers=sub_drivers or request.drivers,
+        orders=sub_orders,
+        demo_stacking=request.demo_stacking,
+        policy=sub_policy,
+        **request.matrix_payload_for_nodes(sub_matrix_nodes),
+    )
+    engine = ALNSFleetOptimizer(sub_request, should_split_orders=False)
     first_by_order = {o.id: first for o, first, _ in legs}
     sender_stops = [
         _stop_for(first_by_order[_allocation(s)], s.stop_type)
@@ -362,24 +554,32 @@ def evaluate_transfer(
         ]
         insertion = 1 + max(i for i, s in enumerate(sender_stops) if _allocation(s) in inbound_ids)
         sender_stops[insertion:insertion] = drops
+
+    # Phase 1 (fast <1ms): validate 1D timelines, driver eligibility, warehouse handoff windows,
+    # and an exact lower-bound route/objective check before running expensive 3D packing validation.
     if perf_counter() >= deadline:
-        return None, "deadline"
-    sender, reason = engine.audit_route_with_reason(
-        sender_slot, sender_stops, max_time_seconds=min(.6, deadline - perf_counter()),
-    )
-    if sender is None:
-        return None, f"inbound_{reason}"
-    if not _add_driver(request, sender, original_sender, request.vehicles[sender_slot]):
-        return None, "inbound_driver"
-    inbound_completed = {_allocation(s): s.departure_time_sec for s in sender.stops if s.stop_type == "DELIVERY"}
+        return None, "deadline", False
+    sender_wrapped, sender_tl_reason = engine.audit_route_timeline_with_reason(sub_sender_slot, sender_stops)
+    if sender_wrapped is None:
+        return None, f"inbound_{sender_tl_reason}", False
+    sender_timeline = sender_wrapped[1]
+    if not _driver_can_cover(request, original_sender, sender_vehicle, sender_timeline.route_end_sec):
+        return None, "inbound_driver", False
+    inbound_drop_stops = {
+        _allocation(s): s for s in sender_timeline.scheduled_stops if s.stop_type == "DELIVERY"
+    }
+    ready_by_in_id: dict[str, int] = {}
     for _, first, second in legs:
-        ready = _ready_time(inbound_completed[first.id], warehouse)
+        drop_stop = inbound_drop_stops.get(first.id)
+        if drop_stop is None or not _during_warehouse_hours(drop_stop, warehouse):
+            return None, "handoff_window", False
+        ready = _ready_time(drop_stop.departure_time_sec, warehouse)
         if ready > second.pickup_window_end_sec:
-            return None, "handoff_window"
+            return None, "handoff_window", False
         second.pickup_window_start_sec = ready
+        ready_by_in_id[first.id] = ready
+
     outbound_legs = [second for _, _, second in legs]
-    if any(_allocation(s) not in nodes for s in original_receiver.stops):
-        return None, "unsupported_receiver"
     stops = list(original_receiver.stops)
     stops[pickup_position:pickup_position] = [_stop_for(leg, "PICKUP") for leg in outbound_legs]
     delta = request.distance_matrix_meters
@@ -388,8 +588,8 @@ def evaluate_transfer(
         for stop in original_receiver.stops
     ]
     positions[pickup_position:pickup_position] = [hub_node] * len(outbound_legs)
-    end_node = engine._end_node_index_by_vehicle[receiver_slot]
-    end_nodes = [] if end_node is None else [matrix_nodes[end_node]]
+    orig_end_receiver = orig_ends[receiver_slot]
+    end_nodes = [] if orig_end_receiver is None else [orig_end_receiver]
     for order, _, leg in legs:
         # Insert the customer drop beside the cheapest existing edge for that destination.
         target = nodes[order.id][1]
@@ -402,22 +602,103 @@ def evaluate_transfer(
         ))
         positions.insert(slot, target)
         stops.insert(slot, _stop_for(leg, "DELIVERY"))
+
+    receiver_wrapped, receiver_tl_reason = engine.audit_route_timeline_with_reason(sub_receiver_slot, stops)
+    if receiver_wrapped is None:
+        return None, f"outbound_{receiver_tl_reason}", False
+    receiver_timeline = receiver_wrapped[1]
+    if not _driver_can_cover(request, original_receiver, receiver_vehicle, receiver_timeline.route_end_sec):
+        return None, "outbound_driver", False
+    outbound_load_stops = {
+        _allocation(s): s for s in receiver_timeline.scheduled_stops if s.stop_type == "PICKUP"
+    }
+    for _, first, second in legs:
+        drop_stop = inbound_drop_stops[first.id]
+        load_stop = outbound_load_stops.get(second.id)
+        ready = ready_by_in_id[first.id]
+        if (
+            load_stop is None
+            or not _during_warehouse_hours(load_stop, warehouse)
+            or not ready <= load_stop.arrival_time_sec <= drop_stop.departure_time_sec + warehouse.max_dwell_seconds
+        ):
+            return None, "handoff_window", False
+
+    eco_nodes = engine._economic_nodes()
+    s_prep, s_tl = sender_wrapped
+    sender_lb = engine._finalize_optimized_route(
+        s_prep[0], s_prep[1], s_prep[3], s_prep[4], s_prep[5], s_prep[6], s_prep[7],
+        _LOWER_BOUND_SPATIAL, nodes=eco_nodes, timeline=s_tl,
+    )
+    if not _add_driver(request, sender_lb, original_sender, sender_vehicle):
+        return None, "inbound_driver", False
+    r_prep, r_tl = receiver_wrapped
+    receiver_lb = engine._finalize_optimized_route(
+        r_prep[0], r_prep[1], r_prep[3], r_prep[4], r_prep[5], r_prep[6], r_prep[7],
+        _LOWER_BOUND_SPATIAL, nodes=eco_nodes, timeline=r_tl,
+    )
+    if not _add_driver(request, receiver_lb, original_receiver, receiver_vehicle):
+        return None, "outbound_driver", False
+    lb_plan = _plan_with_replaced_routes(base, move.sender, sender_lb, move.receiver, receiver_lb)
+    for prior, replacement in ((original_sender, sender_lb), (original_receiver, receiver_lb)):
+        if location_identity(prior.end_location) == location_identity(replacement.end_location):
+            continue
+        next_route = min((
+            route for route in lb_plan.routes
+            if route.service_day_index > replacement.service_day_index
+            and route.vehicle_id == replacement.vehicle_id
+        ), key=lambda route: route.start_time_sec, default=None)
+        if next_route is not None and location_identity(replacement.end_location) != location_identity(next_route.depot):
+            return None, "next_vehicle_location", False
+    _score(request, lb_plan, legs, move.sender, move.receiver, warehouse, engine, hub_node, nodes)
+    target_base_key = base_objective_key if base_objective_key is not None else plan_objective_first_key(base)
+    if plan_objective_first_key(lb_plan) >= target_base_key:
+        return None, "no_improvement", False
+
+    # Phase 2 (3D packing): check receiver first (adding cargo is more constrained than removing it),
+    # and cache sender's 3D validation across different candidate receivers.
     if perf_counter() >= deadline:
-        return None, "deadline"
-    receiver, reason = engine.audit_route_with_reason(
-        receiver_slot, stops, max_time_seconds=min(.6, deadline - perf_counter()),
+        return None, "deadline", False
+    rec_budget = _spatial_budget_for_stops(stops, engine.order_by_id, deadline)
+    receiver, rec_reason, _ = engine.audit_route_spatial_from_timeline(
+        sub_receiver_slot, receiver_wrapped, max_time_seconds=rec_budget,
     )
     if receiver is None:
-        return None, f"outbound_{reason}"
-    if not _add_driver(request, receiver, original_receiver, request.vehicles[receiver_slot]):
-        return None, "outbound_driver"
+        return None, f"outbound_{rec_reason}", True
+
+    sender_cache_key = (move.sender, hub_key, move.order_ids, move.unload_after_pickups)
+    cached_sender_spatial = (
+        sender_spatial_cache.get(sender_cache_key) if sender_spatial_cache is not None else None
+    )
+    if cached_sender_spatial is not None and not cached_sender_spatial.is_valid:
+        return None, f"inbound_{cached_sender_spatial.violation_code or 'packing'}", True
+    if cached_sender_spatial is None and perf_counter() >= deadline:
+        return None, "deadline", True
+    snd_budget = _spatial_budget_for_stops(sender_stops, engine.order_by_id, deadline)
+    sender, snd_reason, snd_spatial = engine.audit_route_spatial_from_timeline(
+        sub_sender_slot,
+        sender_wrapped,
+        max_time_seconds=snd_budget,
+        cached_spatial=cached_sender_spatial,
+    )
+    if (
+        sender_spatial_cache is not None
+        and cached_sender_spatial is None
+        and snd_spatial is not None
+        and snd_reason != "deadline"
+    ):
+        sender_spatial_cache[sender_cache_key] = snd_spatial
+    if sender is None:
+        return None, f"inbound_{snd_reason}", True
+
+    if not _add_driver(request, sender, original_sender, sender_vehicle):
+        return None, "inbound_driver", True
+    if not _add_driver(request, receiver, original_receiver, receiver_vehicle):
+        return None, "outbound_driver", True
 
     handoffs = tuple(_handoff(o, first, second, sender, receiver, warehouse) for o, first, second in legs)
     if any(handoff is None for handoff in handoffs):
-        return None, "handoff_window"
-    plan = base.model_copy(deep=True)
-    plan.benchmarks = None
-    plan.routes[move.sender], plan.routes[move.receiver] = sender, receiver
+        return None, "handoff_window", True
+    plan = _plan_with_replaced_routes(base, move.sender, sender, move.receiver, receiver)
     for prior, replacement in ((original_sender, sender), (original_receiver, receiver)):
         if location_identity(prior.end_location) == location_identity(replacement.end_location):
             continue
@@ -427,8 +708,16 @@ def evaluate_transfer(
             and route.vehicle_id == replacement.vehicle_id
         ), key=lambda route: route.start_time_sec, default=None)
         if next_route is not None and location_identity(replacement.end_location) != location_identity(next_route.depot):
-            return None, "next_vehicle_location"
-    expected_items = {o.id: {i.id for i in o.items} for o in effective_orders}
+            return None, "next_vehicle_location", True
+    expected_items = {
+        (first.id if o.id in selected else o.id): (
+            {i.id for i in first.items} if o.id in selected else {i.id for i in o.items}
+        )
+        for o in request.orders
+        for first in ([next(f for orig, f, _ in legs if orig.id == o.id)] if o.id in selected else [None])
+    }
+    for o, _, second in legs:
+        expected_items[second.id] = {i.id for i in second.items}
     rest, weekly = resolve_rest_policy_limits(request.policy.driving_rest_policy)
     if any(route.cost is None or not route.driver_id for route in plan.routes) or not is_fully_served(
         plan, set(expected_items), request.policy.max_routes_per_day, expected_items,
@@ -436,15 +725,15 @@ def evaluate_transfer(
         driver_by_id={d.id: d for d in request.drivers},
         min_inter_trip_rest_sec=rest, max_weekly_driving_sec=weekly,
     ):
-        return None, "fleet_audit"
+        return None, "fleet_audit", True
     _score(request, plan, legs, move.sender, move.receiver, warehouse, engine, hub_node, nodes)
     if perf_counter() >= deadline:
-        return None, "deadline"
-    if plan_objective_first_key(plan) >= plan_objective_first_key(base):
-        return None, "no_improvement"
+        return None, "deadline", True
+    if plan_objective_first_key(plan) >= target_base_key:
+        return None, "no_improvement", True
     return TransferTrial(
-        plan, tuple(h for h in handoffs if h is not None), warehouse.fee_per_order_vnd * len(handoffs),
-    ), "improved"
+        plan.model_copy(deep=True), tuple(h for h in handoffs if h is not None), warehouse.fee_per_order_vnd * len(handoffs),
+    ), "improved", True
 
 
 def search_transfers(
@@ -459,6 +748,10 @@ def search_transfers(
     nodes = {o.id: len(request.vehicles) + 2 * i for i, o in enumerate(request.orders)}
     dry_ids = {o.id for o in request.orders if _dry_order(o) and o.split_group_id is None}
     ends = build_vehicle_end_node_indices(request.vehicles, request.orders)
+    avg_daily_km = resolve_policy_average_daily_distance_km(request.policy)
+    if avg_daily_km is None:
+        bind_request_grace_context(request)
+        avg_daily_km = resolve_policy_average_daily_distance_km(request.policy)
     route_paths = {}
     receivers = []
     for idx, route in enumerate(base.routes):
@@ -472,7 +765,7 @@ def search_transfers(
         visited = set()
         depot = location_identity(route.depot or request.vehicles[slot].depot)
         if depot in by_warehouse:
-            receivers.append((idx, by_warehouse[depot], slot, path, None))
+            receivers.append((idx, slot, by_warehouse[depot], slot, path, None))
             visited.add(depot)
         for anchor, stop in enumerate(route.stops[:-1]):
             order = orders.get(_allocation(stop))
@@ -481,7 +774,7 @@ def search_transfers(
             side = int(stop.stop_type == "DELIVERY")
             key = location_identity(order.delivery_location if side else order.pickup_location)
             if key in by_warehouse and key not in visited:
-                receivers.append((idx, by_warehouse[key], nodes[order.id] + side, path[anchor + 1:], anchor))
+                receivers.append((idx, slot, by_warehouse[key], nodes[order.id] + side, path[anchor + 1:], anchor))
                 visited.add(key)
     groups = defaultdict(list)
     for sender, route in enumerate(base.routes):
@@ -490,15 +783,18 @@ def search_transfers(
         path = route_paths.get(sender)
         if path is None:
             continue
+        sender_slot = path[0]
+        sender_vehicle = request.vehicles[sender_slot]
         for number, stop in enumerate(route.stops, start=1):
             order_id = _allocation(stop)
             if stop.stop_type != "DELIVERY" or order_id not in dry_ids:
                 continue
+            order = orders[order_id]
             origin = nodes[order_id]
             dest = origin + 1
             before = path[number - 1]
             after = path[number + 1] if number + 1 < len(path) else None
-            for receiver, hub, hub_node, onward_path, anchor in receivers:
+            for receiver, receiver_slot, hub, hub_node, onward_path, anchor in receivers:
                 target = base.routes[receiver]
                 if sender == receiver or route.vehicle_id == target.vehicle_id:
                     continue
@@ -507,6 +803,11 @@ def search_transfers(
                     target.end_time_sec <= route.start_time_sec
                     or not matrix[origin][hub_node] or not matrix[hub_node][dest]
                 ):
+                    continue
+                receiver_vehicle = request.vehicles[receiver_slot]
+                if not _order_fits_vehicle_basic(order, sender_vehicle, hub.location, is_sender=True):
+                    continue
+                if not _order_fits_vehicle_basic(order, receiver_vehicle, hub.location, is_sender=False):
                     continue
                 extra_out = min(
                     (matrix[a][dest] + matrix[dest][b] - matrix[a][b]
@@ -519,29 +820,89 @@ def search_transfers(
                 # A small detour can still be worthwhile because of pay, late fees or overnight rest.
                 if extra_out <= matrix[origin][dest] and saving >= -.2 * matrix[origin][dest]:
                     groups[sender, receiver, hub.location.id, anchor].append((saving, order_id, hub))
+    route_item_count = {
+        idx: sum(
+            len(orders[_allocation(s)].items)
+            for s in route.stops
+            if s.stop_type == "PICKUP" and _allocation(s) in orders
+        )
+        for idx, route in enumerate(base.routes)
+    }
     proposals = []
     for (sender, receiver, _, anchor), matches in groups.items():
         matches.sort(key=lambda match: (-match[0], match[1]))
-        saving, order_id, hub = matches[0]
-        proposals.append((saving, TransferMove(sender, receiver, hub, (order_id,), True, anchor)))
-        if len(base.routes[sender].stops) > 2:
-            proposals.append((saving, TransferMove(sender, receiver, hub, (order_id,), False, anchor)))
-        group = matches[:4]
-        if len(group) > 1:
-            ranking = sum(match[0] for match in group) / len(group)
-            order_ids = tuple(match[1] for match in group)
-            proposals.append((ranking, TransferMove(sender, receiver, hub, order_ids, True, anchor)))
-            proposals.append((ranking, TransferMove(sender, receiver, hub, order_ids, False, anchor)))
-    proposals.sort(key=lambda pair: -pair[0])
+        has_multi_stop = len(base.routes[sender].stops) > 2
+        rec_base_items = route_item_count.get(receiver, 0)
+
+        def add_proposal(rank_saving: float, order_ids: tuple[str, ...], hub: TrialWarehouse, unload_after: bool) -> None:
+            added_items = sum(len(orders[oid].items) for oid in order_ids)
+            total_rec_items = rec_base_items + added_items
+            if len(order_ids) == 1 and total_rec_items <= 36:
+                tier = 0
+            elif (len(order_ids) == 1) or total_rec_items <= 42:
+                tier = 1
+            else:
+                tier = 2
+            proposals.append((tier, rank_saving, TransferMove(sender, receiver, hub, order_ids, unload_after, anchor)))
+
+        for saving, order_id, hub in matches[:3]:
+            add_proposal(saving, (order_id,), hub, True)
+            if has_multi_stop:
+                add_proposal(saving, (order_id,), hub, False)
+        for group_size in (2, 4):
+            group = matches[:group_size]
+            if len(group) == group_size or (group_size == 4 and len(group) > 2):
+                ranking = sum(match[0] for match in group) / len(group)
+                order_ids = tuple(match[1] for match in group)
+                hub = group[0][2]
+                add_proposal(ranking, order_ids, hub, True)
+                add_proposal(ranking, order_ids, hub, False)
+    proposals.sort(key=lambda entry: (entry[0], -entry[1]))
     verdicts = Counter(considered=len(proposals))
     best = None
+    best_key: tuple[int, int, int, int, int] | None = None
+    base_objective_key = plan_objective_first_key(base)
+    sender_spatial_cache: dict[tuple, SpatialValidationResult] = {}
+    failed_receiver_orders: dict[tuple[int, int | None], set[str]] = defaultdict(set)
+    spatial_budget_limit = max(0, max_trials)
+    quick_scan_limit = max(spatial_budget_limit * 60, 2500)
+    spatial_evals = 0
+    total_scanned = 0
     with scoped_spatial_cache():
-        for _, move in proposals[:max(0, max_trials)]:
+        for _, _, move in proposals:
+            if spatial_evals >= spatial_budget_limit or total_scanned >= quick_scan_limit:
+                break
             if perf_counter() >= deadline:
                 verdicts["deadline"] += 1
                 break
-            trial, outcome = evaluate_transfer(request, base, move, deadline)
+            rec_key = (move.receiver, move.receiver_hub_stop)
+            if len(move.order_ids) > 1 and (failed_receiver_orders[rec_key] & set(move.order_ids)):
+                verdicts["pruned_group"] += 1
+                continue
+            total_scanned += 1
+            trial, outcome, used_3d = _evaluate_transfer_core(
+                request,
+                base,
+                move,
+                deadline,
+                sender_spatial_cache=sender_spatial_cache,
+                precomputed_ends=ends,
+                resolved_avg_daily_km=avg_daily_km,
+                base_objective_key=base_objective_key,
+            )
             verdicts[outcome] += 1
-            if trial is not None and (best is None or plan_objective_first_key(trial.plan) < plan_objective_first_key(best.plan)):
-                best = trial
+            if len(move.order_ids) == 1 and outcome in (
+                "outbound_FLOOR_AREA_EXCEEDED",
+                "outbound_PLACEMENT_SEARCH_LIMIT_REACHED",
+                "outbound_NO_FEASIBLE_LAYOUT",
+                "outbound_vehicle_or_warehouse",
+            ):
+                failed_receiver_orders[rec_key].add(move.order_ids[0])
+            if used_3d:
+                spatial_evals += 1
+            if trial is not None:
+                trial_key = plan_objective_first_key(trial.plan)
+                if best_key is None or trial_key < best_key:
+                    best = trial
+                    best_key = trial_key
     return best, dict(verdicts)
