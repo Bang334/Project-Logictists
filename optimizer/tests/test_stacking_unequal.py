@@ -366,7 +366,14 @@ def test_fleet_optimizer_uses_unequal_stacking_to_save_a_vehicle_route():
         drivers=drivers,
         orders=orders,
         demo_stacking=_policy("SAME_CUSTOMER", max_tiers=3, clearance_cm=5.0),
-        policy=CostPolicy(fuel_price_per_liter_vnd=23000, monthly_working_minutes=10560),
+        policy=CostPolicy(
+            fuel_price_per_liter_vnd=23000,
+            monthly_working_minutes=10560,
+            # Keep sequential and overlapped 25 km routes equal on detour holding fee
+            # so unequal 3D stacking is selected instead of paying a detour surcharge.
+            cargo_detour_fixed_vnd_per_km=0,
+            cargo_detour_value_rate_per_km=0.0,
+        ),
         max_time_seconds=8,
         distance_matrix_meters=dist,
         duration_matrix_seconds=dur,

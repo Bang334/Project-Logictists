@@ -306,6 +306,10 @@ def test_post_audit_improves_short_route_requiring_multiple_stop_changes(
     request.distance_matrix_meters = [[km * 1000 for km in row] for row in grid_distances]
     request.duration_matrix_seconds = [[km * 60 for km in row] for row in grid_distances]
     request.drivers[0].fixed_salary_monthly_vnd = 0
+    # Zero detour holding charges so this fixture evaluates the pure distance-based
+    # baseline (200_000 + 4_260 * minimum_km) without altering global CostPolicy defaults.
+    request.policy.cargo_detour_fixed_vnd_per_km = 0
+    request.policy.cargo_detour_value_rate_per_km = 0.0
     for order in request.orders:
         order.pickup_window_start_sec = order.delivery_window_start_sec = 0
         order.pickup_window_end_sec = order.delivery_window_end_sec = 28_800
