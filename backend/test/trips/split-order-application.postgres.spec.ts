@@ -276,6 +276,8 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
       return {
         route_id: `route-${index + 1}`,
         vehicle_id: vehicles[index].id,
+        // The producer signs the operating branch for each company-wide route.
+        ...(companyWide ? { managing_branch_id: vehicles[index].homeBranchId } : {}),
         service_day_index: 0,
         start_time_sec: 0,
         end_time_sec: 1800,
@@ -514,6 +516,12 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
       { proposal: input, signature: signOptimizationProposal(input, secret) }, user, replanJob.id,
     );
     const oneOldTrip = originalTrips[0].id;
+    const oldScope = { tripId: { in: originalTrips.map(trip => trip.id) } };
+    const readAssignments = () => prisma.driverAssignment.findMany({
+      where: oldScope, orderBy: { id: 'asc' },
+    });
+    const before = await readAssignments();
+    expect(before).toHaveLength(2);
     await prisma.trip.update({ where: { id: oneOldTrip }, data: { status: TripStatus.DISPATCHED } });
     await expect(replan()).rejects.toThrow(/phát hành/);
     expect(await prisma.allocation.count({ where: { packageId: { in: packageIds }, releasedAt: null } })).toBe(2);
@@ -522,12 +530,20 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
     const invalidReplan = structuredClone(replanProposal);
     invalidReplan.result.routes[1].spatial_validation.step_states[0].placed_items[0].weight_kg = 601;
     await expect(replan(invalidReplan)).rejects.toThrow(/Package/);
+    expect(await readAssignments()).toEqual(before);
+    expect(await prisma.resourceReservation.count({ where: { ...oldScope, status: 'HELD' } })).toBe(4);
     expect(await prisma.trip.count({ where: {
       id: { in: originalTrips.map(trip => trip.id) }, status: TripStatus.PLANNED,
     } })).toBe(2);
 
     const results = await Promise.allSettled([replan(), replan()]);
     expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(await readAssignments()).toEqual(before.map(row => ({
+      ...row, status: 'CANCELLED', version: row.version + 1,
+    })));
+    expect(await prisma.driverAssignment.count({ where: {
+      driverId: { in: [ids.driverOne, ids.driverTwo] }, status: 'ASSIGNED',
+    } })).toBe(2);
     expect(await prisma.trip.count({ where: {
       id: { in: originalTrips.map(trip => trip.id) }, status: TripStatus.CANCELLED,
     } })).toBe(2);

@@ -32,7 +32,7 @@ export async function findReplaceableTripPlans(
     select: {
       id: true, version: true, managingBranchId: true,
       vehicleId: true, totalDistanceKm: true, plannedStartTime: true,
-      assignments: { select: { driverId: true } },
+      assignments: { select: { id: true, driverId: true, version: true } },
       allocations: {
         where: { releasedAt: null },
         select: {

@@ -3879,6 +3879,18 @@ export class TripsService {
         data: { status: TripStatus.CANCELLED, version: { increment: 1 } },
       });
       if (changed.count !== 1) throw new ConflictException('Chuyến đã thay đổi trong lúc tái tối ưu.');
+      // The exclusion constraint checks assignment status independently of Trip.
+      const cancelled = await tx.driverAssignment.updateMany({
+        where: {
+          tripId: trip.id, status: 'ASSIGNED', respondedAt: null,
+          actualEndTime: null, completionEventId: null,
+          OR: trip.assignments.map(({ id, driverId, version }) => ({ id, driverId, version })),
+        },
+        data: { status: 'CANCELLED', version: { increment: 1 } },
+      });
+      if (cancelled.count !== trip.assignments.length) {
+        throw new ConflictException('Phân công đã thay đổi trong lúc tái tối ưu.');
+      }
       await this.outbox.enqueue({
         aggregateType: 'Trip', aggregateId: trip.id, aggregateVersion: trip.version + 1,
         eventType: 'TRIP_PLAN_UPDATED', payload: { tripId: trip.id, optimizationJobId: sourceJobId ?? null },

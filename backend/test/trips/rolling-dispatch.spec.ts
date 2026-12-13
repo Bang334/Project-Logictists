@@ -492,7 +492,7 @@ it('keeps both trips of a split order when one falls outside the selected shift'
   const makeTrip = (id: string, hour: number, orderIds: string[]) => ({
     id, version: 1, managingBranchId: 'branch', vehicleId: id, totalDistanceKm: 10,
     plannedStartTime: new Date(Date.UTC(2026, 11, 4, hour)),
-    assignments: [{ driverId: id }],
+    assignments: [{ id: `assignment-${id}`, version: 1, driverId: id }],
     allocations: orderIds.map(orderId => ({
       id: `${id}:${orderId}`, packageId: `${id}:${orderId}`, orderItem: { orderId },
     })),
