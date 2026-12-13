@@ -9,6 +9,7 @@ type Snapshot = {
   trip: { status: string; actualStartTime: string | null; plannedStartTime: string };
   assignment: { status: string };
   tracking: unknown;
+  qaEarlyDeparture?: boolean;
 };
 export function settled(stop: Pick<Stop, "status" | "stopType" | "arrivedAt" | "departedAt">) {
   return stop.status === "COMPLETED" && Boolean(stop.stopType === "DEPOT_END" ? stop.arrivedAt : stop.departedAt);
@@ -25,7 +26,7 @@ function describe(stop: Stop) {
 }
 
 // Mirror hub-execution.service arrival/departure guards. Never authorize a command here.
-export function operationalTask({ stops, trip, assignment, tracking }: Snapshot, serverNow?: string) {
+export function operationalTask({ stops, trip, assignment, tracking, qaEarlyDeparture }: Snapshot, serverNow?: string) {
   const route = operationalRoute(stops);
   const end = route.at(-1);
   const completed = route.map((stop, i) => {
@@ -43,7 +44,7 @@ export function operationalTask({ stops, trip, assignment, tracking }: Snapshot,
   const finishCandidate = assignment.status === "ACCEPTED" && trip.status === "IN_PROGRESS" &&
     Boolean(trip.actualStartTime && index < 0 && end?.stopType === "DEPOT_END" && end.locationId);
   const earliestDeparture = current?.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
-    current.arrivedAt && !trip.actualStartTime ? trip.plannedStartTime : undefined;
+    current.arrivedAt && !trip.actualStartTime && !qaEarlyDeparture ? trip.plannedStartTime : undefined;
   const base = { current, next, earliestDeparture, finishCandidate, started: Boolean(trip.actualStartTime), sessionOpen: Boolean(tracking),
     completed: completed.filter(Boolean).length, total: route.length };
   function state<P extends string>(phase: P, actor: "DRIVER" | "WAREHOUSE" | "SERVER", missing: string) {

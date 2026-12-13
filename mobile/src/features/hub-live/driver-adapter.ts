@@ -127,7 +127,7 @@ export function createDriverHubAdapter(transport: HubTransport) {
       ensure(tracking.availability === "ACTIVE" ? tracking.session !== null && assignment.status === "ACCEPTED" &&
         ["DISPATCHED", "IN_PROGRESS"].includes(trip.status) : tracking.session === null, "UNKNOWN_TRACKING_AUTHORITY");
       const execution = nullable(tracking.session, value => readExecution(value, tripId, assignment.id));
-      return { trip, assignment,
+      return { trip, assignment, ...(dto.qaEarlyDeparture === true ? { qaEarlyDeparture: true } : {}),
         stops: unique(list(dto.stops, raw => {
           const stop = object(raw);
           return { id: text(stop.id), sequence: integer(stop.sequence, 1), stopType: text(stop.stopType), status: text(stop.status),
