@@ -60,7 +60,7 @@ export function assignmentCard(item: Assignment) {
 }
 export type AssignmentCard = ReturnType<typeof assignmentCard>;
 
-export function assignmentOverview(detail: AssignmentDetail) {
+export function assignmentOverview(detail: AssignmentDetail & { operation?: import("../features/driver-v2/operational-task").OperationalTask }) {
   const { trip } = detail;
   const stops = trip.stops.map(({ id, tasks, ...stop }) => ({
     ...stop,
@@ -89,7 +89,8 @@ export function assignmentOverview(detail: AssignmentDetail) {
     actualStartTime: trip.actualStartTime,
     actualEndTime: trip.actualEndTime,
     stops,
-    completedStopCount: stops.filter((stop) => stop.status === "COMPLETED").length,
+    operation: detail.operation,
+    completedStopCount: detail.operation?.completed ?? stops.filter((stop) => stop.status === "COMPLETED").length,
     unknownStopCount: stops.filter((stop) => !stop.status).length,
   };
 }

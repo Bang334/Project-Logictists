@@ -1,3 +1,4 @@
+import { operationalTask, cargoHint } from "./operational-task";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -6,7 +7,7 @@ import { Action, Card, StatusLabels, styles } from "../../driver-readonly/ui";
 import { compactReference } from "../../shared/format-reference";
 import { DriverActionBar, DriverEntry, DriverHeader, DriverSection } from "./product-ui";
 import { driverTheme } from "../../shared/theme/driver-theme";
-import { stopStatusLabel, tripStatusLabel } from "../../driver-readonly/model";
+import { displayTime, stopStatusLabel, tripStatusLabel } from "../../driver-readonly/model";
 import { ScreenMessage } from "../../shared/components/ScreenMessage";
 import { type LiveExecution, type createDriverHubAdapter } from "../hub-live/driver-adapter";
 import { liveError, useLiveQuery } from "../hub-live/live-controls";
@@ -163,13 +164,9 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
   }
   const pendingFinish = journal.data?.FINISH;
   const pendingStart = journal.data?.START;
-  // The assignment API returns stops in route order.
-  const finalStop = detail.stops.filter(stop => stop.stopType === "DEPOT_END").at(-1);
-  const finalArrivalConfirmed = finalStop?.status === "COMPLETED" && Boolean(finalStop.arrivedAt && finalStop.locationId);
-  const finishingTrip = accepted && access && detail.trip.status === "IN_PROGRESS" && !pendingFinish;
-  const canFinish = finishingTrip && finalArrivalConfirmed && journal.data && !query.error;
-  const nextStop = detail.stops.find(stop => stop.status === "ARRIVED") ??
-    detail.stops.find(stop => stop.status === "PENDING");
+  const operation = operationalTask({ ...detail, tracking: lease });
+  const canFinish = access && operation.finishCandidate && !pendingFinish && journal.data && !query.error;
+  const nextStop = operation.current;
   const canUseLease = lease && busy !== "FINISH" && !pendingFinish;
   return <View style={styles.screen}>
     <DriverHeader title={panelTitle[panel]} reference={detail.trip.tripNumber}
@@ -181,11 +178,8 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
         ? <StatusLabels assignmentStatus={detail.assignment.status} tripStatus={detail.trip.status} />
         : <Text style={styles.meta}>{tripStatusLabel(detail.trip.status)}</Text>}
       <Text style={styles.body}>{verified ? "Máy chủ đã xác nhận hoàn thành chuyến." :
-        detail.trip.status === "DISPATCHED" && lease ? "Đã mở phiên theo dõi. Chờ kho xác nhận rời." :
-        "Kho phụ trách nhận, xếp, dỡ hàng và xác nhận rời kho."}</Text>
-      {finishingTrip && !finalArrivalConfirmed && <Text style={styles.meta}>
-        Đang chờ kho xác nhận xe đến điểm kết thúc.
-      </Text>}
+        operation.missing}</Text>
+      {operation.earliestDeparture && <Text style={styles.meta}>Rời sớm nhất {displayTime(operation.earliestDeparture)}</Text>}
       {query.error && <ScreenMessage message={query.error} />}
       {access && journal.error && <><ScreenMessage message="Chưa đọc được nhật ký thao tác trên thiết bị." />
         <Action label="Thử đọc lại nhật ký" onPress={journal.refresh} /></>}
@@ -195,20 +189,21 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
       {feedback?.kind === "FINISH" && <ScreenMessage message={feedback.message} />}
     </Card>
     {nextStop && !verified && <Card>
-      <Text accessibilityRole="header" style={styles.heading}>Điểm tiếp theo</Text>
+      <Text accessibilityRole="header" style={styles.heading}>Điểm cần xử lý</Text>
       <Text style={styles.body}>{nextStop.sequence}. {nextStop.address ?? "Điểm dừng"}</Text>
-      <Text style={styles.meta}>{stopStatusLabel(nextStop.status)}</Text>
+      <Text style={styles.meta}>{nextStop.tasks.length ? cargoHint(nextStop) : "Không có nhiệm vụ xếp/dỡ"}</Text>
+      {operation.next && <Text style={styles.meta}>Sau đó · {operation.next.sequence}. {operation.next.address} · {cargoHint(operation.next) || "Xác nhận đến"}</Text>}
     </Card>}
     <DriverSection title="Công cụ chuyến">
       <DriverEntry title="Điểm dừng" detail={detail.stops.length + " điểm theo kế hoạch"} icon="orders" onPress={() => openPanel("STOPS")} />
       {onMap && <DriverEntry title="Bản đồ chuyến" icon="map" onPress={onMap} />}
-      <DriverEntry title="Theo dõi GPS" detail={canUseLease ? "Đã mở phiên theo dõi" : "Chưa mở phiên theo dõi"}
+      <DriverEntry title="Theo dõi GPS" detail={canUseLease ? "Phiên đã mở · Xem thu GPS và mẫu đã gửi" : "Chưa mở phiên theo dõi"}
         icon="pin" onPress={() => openPanel("GPS")} />
       {canUseLease && <>
         <DriverEntry title="Ảnh kiện hàng" icon="parcel" onPress={() => openPanel("PHOTO")} />
         <DriverEntry title="Báo sự cố" icon="alert" onPress={() => openPanel("INCIDENT")} />
       </>}
-      {access && <DriverEntry title="Đồng bộ chuyến" detail={pendingStart || pendingFinish ? "Có thao tác cần kiểm tra lại" : undefined}
+      {access && <DriverEntry title="Đồng bộ chuyến" detail={pendingStart || pendingFinish ? "Có thao tác cần kiểm tra lại" : "Nhật ký bắt đầu và hoàn thành"}
         icon="sync" onPress={() => openPanel("SYNC")} />}
     </DriverSection>
     <Action label="Tải lại trạng thái chuyến" onPress={refresh} disabled={Boolean(busy)} />
@@ -255,6 +250,7 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
         <Action label="Thử tải lại kiện" onPress={incidents.refresh} /></Card>}
     </> : <Card><Text style={styles.body}>Phiên thực hiện đã đóng hoặc chưa được xác nhận.</Text></Card>)}
     {panel === "SYNC" && <Card>
+      <Text style={styles.meta}>Mẫu vị trí xem tại Theo dõi GPS. Ảnh và sự cố có trạng thái riêng.</Text>
       {journal.loading && <Text accessibilityRole="progressbar" style={styles.meta}>Đang đọc nhật ký chuyến…</Text>}
       {journal.error && <ScreenMessage message={journal.error} />}
       {journal.data && !pendingStart && !pendingFinish && <Text style={styles.body}>Không có lệnh bắt đầu hoặc hoàn thành đang chờ.</Text>}

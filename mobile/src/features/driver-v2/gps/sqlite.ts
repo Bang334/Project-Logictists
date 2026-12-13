@@ -8,7 +8,11 @@ const where = "owner_id = ? AND assignment_id = ? AND trip_id = ? AND execution_
 
 export type BackgroundLease = Readonly<{ id: string; scope: Scope; startsAt: number; expiresAt: number }>;
 export type GpsRejection = "INVALID_GPS_SAMPLE" | "VALIDATION_ERROR" | "GPS_SEQUENCE_CONFLICT";
+export interface GpsSummary {
+  measured: number | null; confirmed: number | null; received: number | null; pending: number; rejected: number;
+}
 export interface BackgroundTelemetryStore extends TelemetryStore {
+  summary(scope: Scope): Promise<GpsSummary>;
   revokeOrphanedBackground(): Promise<void>;
   armBackground(lease: BackgroundLease): Promise<void>;
   revokeBackground(id: string): Promise<void>;
@@ -89,6 +93,15 @@ export async function openTelemetryStore(database: QueueDatabase): Promise<Backg
         .then(rows => rows.map((row): Row => ({
           sample: JSON.parse(row.payload), sequence: row.seq, receivedAt: row.received_at ?? undefined,
         })));
+    },
+    async summary(scope) {
+      const [row] = await database.all<GpsSummary>(`SELECT MAX(measured_at) AS measured,
+        MAX(CASE WHEN received_at IS NOT NULL THEN measured_at END) AS confirmed,
+        MAX(received_at) AS received,
+        COUNT(CASE WHEN received_at IS NULL AND q.seq IS NULL THEN 1 END) AS pending,
+        COUNT(q.seq) AS rejected
+        FROM driver_gps g LEFT JOIN driver_gps_quarantine q ON g.seq = q.seq WHERE ${where}`, ...keys(scope));
+      return row;
     },
     async quarantine(scope, sampleId, reason) {
       await database.transaction(async tx => {

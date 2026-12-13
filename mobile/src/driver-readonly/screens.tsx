@@ -1,3 +1,4 @@
+import { taskHint } from "../features/driver-v2/operational-task";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, Text, TextInput, View } from "react-native";
 import type { State } from "../store";
@@ -118,13 +119,19 @@ export function HomeScreen(props: AssignmentScreenProps & {
   const { state, onOpen } = props;
   const items = state.list?.data.map(assignmentCard) ?? [];
   const [now, setNow] = useState(Date.now);
-  const [progress, setProgress] = useState<{ id: string; loadedAt?: string; count: number; total: number }>();
+  const [progress, setProgress] = useState<{ id: string; loadedAt?: string; count: number; total: number; hint?: string }>();
   useEffect(() => {
     const clock = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(clock);
   }, []);
-  const { active, upcoming } = driverHighlights((props.allAssignments?.map(assignmentCard) ?? items), now);
-  const activeId = active.length === 1 ? active[0].tripId : undefined;
+  const cards = props.allAssignments?.map(assignmentCard) ?? items;
+  const { active, upcoming } = driverHighlights(cards, now);
+  // A dispatched assignment does not disappear when its planned start passes.
+  const accepted = props.product && !active.length ? cards.filter(item =>
+    item.tripStatus === "DISPATCHED" && item.assignmentStatus === "ACCEPTED")
+    .sort((a, b) => Date.parse(a.plannedStartTime) - Date.parse(b.plannedStartTime))[0] : undefined;
+  const featured = active.length === 1 ? active[0] : active.length === 0 ? accepted ?? upcoming : undefined;
+  const activeId = featured?.assignmentStatus === "ACCEPTED" ? featured.tripId : undefined;
   const { readProgress, loadedAt } = props;
   useEffect(() => {
     if (!activeId || !readProgress) return;
@@ -132,11 +139,11 @@ export function HomeScreen(props: AssignmentScreenProps & {
     void readProgress(activeId).then(detail => {
       if (!current || !detail || detail.trip.id !== activeId) return;
       const overview = assignmentOverview(detail);
-      setProgress({ id: activeId, loadedAt, count: overview.completedStopCount, total: overview.stops.length });
+      setProgress({ id: activeId, loadedAt, count: overview.completedStopCount, total: overview.operation?.total ?? overview.stops.length,
+        hint: overview.operation ? [overview.operation.current?.address, taskHint(overview.operation)].filter(Boolean).join(" · ") : undefined });
     }, () => { if (current) setProgress(undefined); });
     return () => { current = false; };
   }, [activeId, loadedAt, readProgress]);
-  const featured = active.length === 1 ? active[0] : active.length === 0 ? upcoming : undefined;
   const showUpcoming = props.product && upcoming && upcoming.assignmentId !== featured?.assignmentId;
   if (!state.profile) return <FullScreenLoader />;
   return (
@@ -156,13 +163,13 @@ export function HomeScreen(props: AssignmentScreenProps & {
       {featured && (
         <>
           <Text accessibilityRole="header" style={styles.heading}>
-            {props.product && active.length ? "Chuyến đang thực hiện" : props.product ? "Chuyến sắp tới"
+            {props.product && active.length ? "Chuyến đang thực hiện" : accepted ? "Chuyến đã nhận" : props.product ? "Chuyến sắp tới"
               : active.length ? "Đang thực hiện trên trang này" : "Sắp tới trên trang này"}
           </Text>
           <AssignmentTile item={featured} onOpen={onOpen} compact={props.product}
             emphasis={props.product ? active.length ? "current" : "upcoming" : undefined} />
           {props.product && featured.tripId === activeId && progress && progress.id === activeId && progress.loadedAt === loadedAt &&
-            <Text style={styles.meta}>Đã hoàn thành {progress.count}/{progress.total} điểm dừng</Text>}
+            <Text style={styles.meta}>Đã hoàn thành {progress.count}/{progress.total} điểm dừng{progress.hint ? " · " + progress.hint : ""}</Text>}
         </>
       )}
       {active.length > 1 && <Text style={styles.meta}>{props.product ? "Có nhiều chuyến đang thực hiện. Chọn chuyến để xem chi tiết." : "Trang này có nhiều chuyến đang thực hiện."}</Text>}

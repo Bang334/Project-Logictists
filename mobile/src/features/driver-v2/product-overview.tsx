@@ -1,3 +1,4 @@
+import { taskHint } from "./operational-task";
 import { useState, type ReactNode } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { AssignmentDetail } from "../../contracts";
@@ -32,10 +33,9 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
 }) {
   const [expanded, setExpanded] = useState(false);
   const trip = detail && assignmentOverview(detail);
-  const activeStop = trip?.tripStatus !== "COMPLETED"
-    ? trip?.stops.find(stop => stop.status === "ARRIVED") ??
-      trip?.stops.find(stop => stop.status === "PENDING")
-    : undefined;
+  const operation = trip?.operation;
+  const total = operation?.total ?? trip?.stops.length ?? 0;
+  const activeStop = trip?.stops.find(stop => stop.stopId === operation?.current?.id);
   const mayOpenTools = trip?.assignmentStatus !== "REJECTED";
   const executionLabel = trip?.tripStatus === "COMPLETED" ? "Xem thực thi chuyến" : "Mở màn thực thi";
 
@@ -55,12 +55,12 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
           {trip.actualEndTime && <Text style={ui.meta}>Kết thúc thực tế · {displayTime(trip.actualEndTime)}</Text>}
           <View style={styles.progressTitle}>
             <Text style={ui.body}>Tiến độ hành trình</Text>
-            <Text style={styles.progressValue}>{trip.completedStopCount}/{trip.stops.length} điểm</Text>
+            <Text style={styles.progressValue}>{trip.completedStopCount}/{total} điểm</Text>
           </View>
-          {trip.stops.length > 0 && <View accessibilityRole="progressbar"
-            accessibilityLabel="Điểm đã hoàn thành" accessibilityValue={{ min: 0, max: trip.stops.length, now: trip.completedStopCount }}
+          {total > 0 && <View accessibilityRole="progressbar"
+            accessibilityLabel="Điểm đã hoàn thành" accessibilityValue={{ min: 0, max: total, now: trip.completedStopCount }}
             style={styles.progressTrack}>
-            <View style={[styles.progressFill, { width: `${trip.completedStopCount / trip.stops.length * 100}%` }]} />
+            <View style={[styles.progressFill, { width: `${trip.completedStopCount / total * 100}%` }]} />
           </View>}
           {trip.unknownStopCount > 0 && <Text style={ui.meta}>Có điểm chưa rõ trạng thái.</Text>}
         </Card>
@@ -73,13 +73,13 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
           <Text style={styles.planBody}>Mở phương án xếp hàng đã công bố theo từng điểm dừng.</Text>
           <Action label="Kế hoạch xếp hàng" displayLabel="Mở sơ đồ xếp hàng 3D" onPress={onPlan} />
         </View>}
-        {activeStop && <DriverSection title="Điểm tiếp theo">
+        {activeStop && <DriverSection title="Điểm cần xử lý">
           <View style={styles.stop}>
             <Text style={styles.sequence}>{activeStop.sequence}</Text>
             <View style={styles.stopText}>
               <Text style={ui.heading}>{activeStop.address}</Text>
-              <Text style={ui.meta}>{stopTypeLabel(activeStop.stopType)} · {stopStatusLabel(activeStop.status)}</Text>
-              {activeStop.plannedArrivalTime && <Text style={ui.meta}>Dự kiến {displayTime(activeStop.plannedArrivalTime)}</Text>}
+              <Text style={ui.meta}>{stopTypeLabel(activeStop.stopType)} · {operation && taskHint(operation)}</Text>
+              {operation?.earliestDeparture ? <Text style={ui.meta}>Rời sớm nhất {displayTime(operation.earliestDeparture)}</Text> : !activeStop.actualArrivalTime && activeStop.plannedArrivalTime && <Text style={ui.meta}>Dự kiến {displayTime(activeStop.plannedArrivalTime)}</Text>}
             </View>
           </View>
         </DriverSection>}

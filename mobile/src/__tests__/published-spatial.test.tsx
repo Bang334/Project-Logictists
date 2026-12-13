@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { createDriverHubAdapter } from "../features/hub-live/driver-adapter";
 import { projectPublishedPlan } from "../features/driver-v2/loading-plan/product-plan";
-import { loadStep, unloadPreview } from "../features/driver-v2/loading-plan/model";
+import { loadStep, sequenceFor, unloadPreview } from "../features/driver-v2/loading-plan/model";
 import { paintScene } from "../features/driver-v2/loading-plan/renderer";
 import { LoadingPlanViewer } from "../features/driver-v2/loading-plan/screens";
 
@@ -35,6 +35,9 @@ test("reads step-scoped paths and previews each unload on the previous layout", 
   expect(loaded.step.accessPaths).toMatchObject([{ packageId: "base", isClear: false, blockerPackageIds: ["top"] }, { packageId: "top" }]);
   expect(loaded.step.weightBalance).toMatchObject({ status: "MODERATE", totalWeightKg: 2, cgXMm: null });
   expect(plan.steps[1].weightBalance).toBeNull();
+  const guide = sequenceFor(plan, "UNLOAD")[0].tasks.map(t => t.packageId);
+  expect(guide).toEqual(["top", "base"]);
+  expect(guide).toEqual(guide.map((_, i) => unloadPreview(plan, 1, i)?.current?.packageId));
   const before = unloadPreview(plan, 1, 0)!;
   expect(before.current?.packageId).toBe("top");
   expect(before.current?.pointsMm[1][2]).toBe(240);
@@ -50,6 +53,7 @@ test("withholds order that unloads a support first, paths for a missing previous
     const plan = projectPublishedPlan(response, detail)!;
     expect(plan.steps[1].unloadPaths).toEqual([]);
     expect(unloadPreview(plan, 1, 0)).toBeNull();
+    expect(sequenceFor(plan, "UNLOAD")[0].tasks).toEqual([]);
   }
 });
 
@@ -58,6 +62,9 @@ test("shows blockers and supports previous, next and reset without changing the 
   const { unmount } = render(<SafeAreaProvider initialMetrics={metrics}>
     <LoadingPlanViewer plan={plan} live back={jest.fn()} />
   </SafeAreaProvider>);
+  fireEvent.press(screen.getByLabelText("Trình tự dỡ"));
+  expect(screen.getByText("Kiện cần dỡ · TOP, BASE")).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Mô hình"));
   fireEvent.press(screen.getByLabelText("Chọn kiện BASE"));
   expect(screen.getByText("Đường lấy kiện bị cản theo kế hoạch")).toBeTruthy();
   expect(screen.getByText("Kiện cản · TOP")).toBeTruthy();

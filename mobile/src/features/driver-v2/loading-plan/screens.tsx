@@ -4,7 +4,7 @@ import { FlatList, StyleSheet, Text, TextInput, useWindowDimensions, View } from
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Action, Card, Screen, styles } from "../../../driver-readonly/ui";
 import type { Camera } from "./geometry";
-import { loadStep, sequenceFor, unloadPreview, type LoadingPlan } from "./model";
+import { canonicalUnload, loadStep, sequenceFor, unloadPreview, type LoadingPlan } from "./model";
 import { LoadingPlanRenderer } from "./renderer";
 import type { WeightBalance } from "./published-spatial";
 import { useLoadingPlan } from "./use-loading-plan";
@@ -89,7 +89,7 @@ export function LoadingPlanViewer({ plan, back, live, refresh }: {
   const preview = useMemo(() => previewCount === undefined ? null : unloadPreview(plan, stepIndex, previewCount),
     [plan, previewCount, stepIndex]);
   const accessPath = live ? current.step.accessPaths?.find(path => path.packageId === selected) : undefined;
-  const unloadAvailable = live && Boolean(current.step.unloadPaths?.length);
+  const unloadAvailable = live && Boolean(canonicalUnload(plan, stepIndex));
   const unloadStep = current.tasks.some(task => task.action === "UNLOAD");
   const firstStepByPackage = useMemo(() => {
     const steps = new Map<string, string>();
@@ -238,7 +238,7 @@ export function LoadingPlanViewer({ plan, back, live, refresh }: {
       </>}
       {!preview && <Text style={styles.meta}>{term ? (results.length ? "Kiện khớp tìm kiếm trong kế hoạch" : "Không tìm thấy mã kiện.") :
         "Chọn kiện trong danh sách, kể cả kiện bị che trên hình."}</Text>}
-    </> : <Sequence plan={plan} parcelCode={id => compactReference(parcels.get(id)?.code ?? id)}
+    </> : <Sequence live={Boolean(live)} plan={plan} parcelCode={id => compactReference(parcels.get(id)?.code ?? id)}
       action={panel} onOpen={id => { changeStep(id); setPanel("viewer"); }} />}
     {live && refresh && <Action label="Tải lại kế hoạch" onPress={refresh} />}
   </>;
@@ -298,27 +298,29 @@ function BalanceSummary({ balance }: { balance?: WeightBalance | null }) {
   </Card>;
 }
 
-function Sequence({ plan, action, onOpen, parcelCode }: {
+function Sequence({ plan, action, onOpen, parcelCode, live }: {
+  live: boolean;
   plan: LoadingPlan; parcelCode: (id: string) => string; action: "LOAD" | "UNLOAD"; onOpen: (id: string) => void;
 }) {
-  const sequence = sequenceFor(plan, action);
+  const sequence = sequenceFor(plan, action, live);
   return <>
     <Text accessibilityRole="header" style={styles.heading}>{action === "LOAD" ? "Trình tự xếp hàng" : "Trình tự dỡ hàng"}</Text>
     <Text style={styles.meta}>Các bước theo kế hoạch. Trạng thái hàng thực tế xem trong màn thực thi.</Text>
     {!sequence.length && <Text style={styles.body}>Chưa có dữ liệu trình tự.</Text>}
     {sequence.map(({ step, number, tasks }) => {
-      const byStop = new Map<string, { stop: string; packageIds: string[] }>();
+      const groups: { stopId: string; stop: string; packageIds: string[] }[] = [];
       for (const task of tasks) {
-        const group = byStop.get(task.stopId);
-        if (group) group.packageIds.push(task.packageId);
-        else byStop.set(task.stopId, { stop: task.stop, packageIds: [task.packageId] });
+        const group = groups.at(-1);
+        if (group?.stopId === task.stopId) group.packageIds.push(task.packageId);
+        else groups.push({ stopId: task.stopId, stop: task.stop, packageIds: [task.packageId] });
       }
       const remaining = step.placements.map(box => box.packageId);
       const laterStops = new Set(sequence.filter(next => next.number > number)
         .flatMap(next => next.tasks.map(task => task.packageId)));
       return <Card key={step.id}>
         <Text style={styles.heading}>Bước {number} · {action === "LOAD" ? "Xếp hàng" : "Dỡ hàng"}</Text>
-        {[...byStop].map(([stopId, group]) => <View key={stopId}>
+        {!tasks.length && <Text style={styles.body}>Không đủ dữ liệu công bố để hướng dẫn thứ tự dỡ.</Text>}
+        {groups.map(group => <View key={group.packageIds[0]}>
           <Text style={styles.body}>{group.stop}</Text>
           <Text style={styles.body}>{action === "LOAD" ? "Kiện cần xếp" : "Kiện cần dỡ"} · {group.packageIds.map(parcelCode).join(", ")}</Text>
         </View>)}

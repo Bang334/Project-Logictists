@@ -1,3 +1,4 @@
+import { operationalTask, type OperationalTask } from "./operational-task";
 import { teamSession, type SavedSession } from "../hub-live/team-session";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Redirect, Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
@@ -45,9 +46,9 @@ function projectAssignment({ trip, assignment }: Listed): AssignmentList["data"]
     trip: { ...trip, vehicle: trip.vehicle, status: trip.status as AssignmentDetail["trip"]["status"], start: null, end: null } };
 }
 
-export function projectDriverDetail(detail: Detail): AssignmentDetail {
+export function projectDriverDetail(detail: Detail): AssignmentDetail & { operation: OperationalTask } {
   const assignment = projectAssignment(detail);
-  return { ...assignment, trip: { ...assignment.trip, stops: detail.stops.map(stop => {
+  return { ...assignment, operation: operationalTask(detail), trip: { ...assignment.trip, stops: detail.stops.map(stop => {
     if (!stop.address || stop.latitude === undefined || stop.longitude === undefined) throw new Error("DRIVER_STOP_UNAVAILABLE");
     return { ...stop, actualArrivalTime: stop.arrivedAt, actualDepartureTime: stop.departedAt,
       address: stop.address, latitude: stop.latitude, longitude: stop.longitude,
