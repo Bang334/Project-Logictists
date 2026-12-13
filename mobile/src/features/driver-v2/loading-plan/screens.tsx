@@ -71,7 +71,7 @@ export function LoadingPlanViewer({ plan, back, live, refresh, initialSequence }
   initialSequence?: number;
   plan: LoadingPlan; back: () => void; live?: boolean; refresh?: () => void;
 }) {
-  const { width, height, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
   const cameraRows = live && width / fontScale < 320 ? [cameras.slice(0, 2), cameras.slice(2)] : [cameras];
   const [panel, setPanel] = useState<Panel>("viewer");
   const [camera, setCamera] = useState<Camera>("iso");
@@ -151,8 +151,12 @@ export function LoadingPlanViewer({ plan, back, live, refresh, initialSequence }
     if (position != null && position >= 0) setPreviewCount(position);
     list.current?.scrollToOffset({ offset: 0, animated: true });
   }
-  const portrait = full && height > width && camera !== "rear";
-  const rasterHeight = portrait ? Math.max(492,Math.min(760,Math.round(480*(height-258)/width))) : full && width>height ? 240 : live ? 356 : undefined;
+  const [available, setAvailable] = useState({width: 0, height: 0});
+  const fit = fitFullscreen(available.width, available.height, camera);
+  const portrait = full && fit.rasterHeight > 480;
+  const rasterHeight = full ? fit.rasterHeight : live ? 356 : undefined;
+  const projection = <LoadingPlanRenderer focus={focus} height={rasterHeight} scene={preview?.scene ?? current.scene} camera={camera} zoom={zoom}
+    selected={preview ? preview.current?.packageId : selected} grid={live} path={preview ? preview.current : accessPath} />;
   const canvas = <>
       <View style={planStyles.cameraGroups}>
         {cameraRows.map(row => <View key={row[0].id} style={styles.row}>
@@ -165,8 +169,11 @@ export function LoadingPlanViewer({ plan, back, live, refresh, initialSequence }
         <Text style={planStyles.legendText}>{camera === "rear" ? "NHÌN TỪ CỬA SAU" : portrait ? "CABIN ↑" : "CABIN · X = 0"}</Text>
         {camera !== "rear" && <Text style={planStyles.legendText}>{portrait && "↓ "}CỬA SAU · X = {current.scene.vehicleCm[0]} cm</Text>}
       </View>}
-      <LoadingPlanRenderer focus={focus} height={rasterHeight} scene={preview?.scene ?? current.scene} camera={camera} zoom={zoom}
-        selected={preview ? preview.current?.packageId : selected} grid={live} path={preview ? preview.current : accessPath} />
+      {full ? <View style={planStyles.viewport} testID="projection-space" onLayout={({ nativeEvent: {layout} }) =>
+        setAvailable(old => old.width === layout.width && old.height === layout.height ? old :
+          {width: layout.width, height: layout.height})}>
+        {fit.width > 0 && <View style={{width: fit.width}}>{projection}</View>}
+      </View> : projection}
       {live && <View style={planStyles.legend}>
         <Text style={planStyles.legendText}>◇ Kiện trong kế hoạch</Text>
         <Text style={planStyles.highlight}>● Kiện đang chọn</Text>
@@ -174,11 +181,11 @@ export function LoadingPlanViewer({ plan, back, live, refresh, initialSequence }
       </View>}
   </>;
   const zoomButtons = (
-      <View style={styles.row}>
+      <View style={full ? planStyles.toolbar : styles.row}>
         <Action segment={live} displayLabel={live ? "−" : undefined} label="Thu nhỏ" disabled={zoom <= 0.5} onPress={() => setZoom(value => Math.max(0.5, value - 0.25))} />
         <Action segment={live} displayLabel={live ? "+" : undefined} label="Phóng to" disabled={zoom >= 2} onPress={() => setZoom(value => Math.min(2, value + 0.25))} />
-        {live && <Action label="Tập trung" disabled={!(preview ? preview.current : selected)} primary={focus} selected={focus} onPress={() => setFocus(!focus)} />}
-        <Action label="Vừa khung" onPress={() => setZoom(1)} />
+        {live && <Action segment={full} label="Tập trung" disabled={!(preview ? preview.current : selected)} primary={focus} selected={focus} onPress={() => setFocus(!focus)} />}
+        <Action segment={full} label="Vừa khung" onPress={() => setZoom(1)} />
       </View>
   );
   const header = <>
@@ -238,15 +245,15 @@ export function LoadingPlanViewer({ plan, back, live, refresh, initialSequence }
           <Action label="Toàn màn hình" displayLabel="⛶" onPress={() => setFull(true)} />
         </View>
         {full && <Modal visible onRequestClose={() => setFull(false)} supportedOrientations={["landscape", "portrait"]}>
-          <SafeAreaView style={styles.screen}><ScrollView contentContainerStyle={{gap: 4, flexGrow: 1, justifyContent: "center"}}>
-            <View style={ux.row}>
-              <Action label="Bước trước" displayLabel="‹" disabled={!stepIndex} onPress={() => showStep(stepIndex-1)} />
-              <Text style={ux.bold}>Bước {stepIndex+1}/{plan.steps.length}</Text>
-              <Action label="Bước sau" displayLabel="›" disabled={stepIndex+1>=plan.steps.length} onPress={() => showStep(stepIndex+1)} />
+          <SafeAreaView style={[styles.screen,{gap:4}]}>
+            <View style={planStyles.toolbar}>
+              <Action label="Bước trước" segment displayLabel="‹" disabled={!stepIndex} onPress={() => showStep(stepIndex-1)} />
+              <Text style={ux.bold}>{stepIndex+1}/{plan.steps.length}</Text>
+              <Action label="Bước sau" segment displayLabel="›" disabled={stepIndex+1>=plan.steps.length} onPress={() => showStep(stepIndex+1)} />
               <Action label="Đóng toàn màn hình" displayLabel="Đóng" onPress={() => setFull(false)} />
             </View>
             {canvas}{zoomButtons}
-          </ScrollView></SafeAreaView>
+          </SafeAreaView>
         </Modal>}
         <Text style={styles.meta}>Mô phỏng · Bản {plan.revision} · Không xác nhận thao tác kho</Text>
         {!preview && !term && !!ordered.length && <View style={styles.row}>
@@ -335,7 +342,16 @@ export function LoadingPlanViewer({ plan, back, live, refresh, initialSequence }
   </SafeAreaView> : content;
 }
 
+// The renderer uses a 480 px raster width. Fit it uniformly inside the measured safe space.
+export function fitFullscreen(width: number, height: number, camera: Camera) {
+  if (width <= 0 || height <= 0) return {width: 0, rasterHeight: 330};
+  const rasterHeight = Math.max(160, Math.min(camera === "rear" ? 480 : 900, Math.floor(480 * height / width)));
+  return {width: Math.min(width, height * 480 / rasterHeight), rasterHeight};
+}
+
 const planStyles = StyleSheet.create({
+  viewport: { flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center", overflow: "hidden", backgroundColor: "#0F172A" },
+  toolbar: { flexDirection:"row", alignItems:"center", justifyContent:"space-between", gap:4, paddingHorizontal:4 },
   cameraGroups: { gap: driverTheme.spacing.sm },
   metrics: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   metric: { flexGrow: 1, flexBasis: 112, padding: 8, borderRadius: 10, backgroundColor: driverTheme.colors.neutralSurface, gap: 2 },

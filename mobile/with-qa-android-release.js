@@ -56,7 +56,7 @@ module.exports = config => {
     android: {
       ...config.android,
       package: "com.smarttms." + role + (team ? "" : review ? ".reviewqa" : v6 ? ".v6qa" : ".releaseqa"),
-      versionCode: team ? (driver ? 12 : 13) : review ? 7 : v6 ? 6 : 4,
+      versionCode: team ? 13 : review ? 7 : v6 ? 6 : 4,
       allowBackup: false,
       adaptiveIcon: { foregroundImage: driver ? "./assets/qa-release-driver.png" : "./assets/qa-release-shop.png",
         backgroundColor: driver ? "#172D74" : "#0E5475" },

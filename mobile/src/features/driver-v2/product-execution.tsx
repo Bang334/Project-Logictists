@@ -201,7 +201,7 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
       {query.error && <ScreenMessage message={query.error} />}
       {access && journal.error && <><ScreenMessage message="Chưa đọc được nhật ký thao tác trên thiết bị." />
         <Action label="Thử đọc lại nhật ký" onPress={journal.refresh} /></>}
-      {startable && journal.data && !journal.data.START && !journal.data.FINISH && <Action label="Bắt đầu phiên thực hiện"
+      {startable && journal.data && !journal.data.START && !journal.data.FINISH && <Action label="Mở phiên thực hiện mới"
         onPress={() => void execute("START", session, detail, false)} disabled={Boolean(busy)} primary />}
       {feedback?.kind === "START" && <ScreenMessage message={feedback.message} />}
       {feedback?.kind === "FINISH" && <ScreenMessage message={feedback.message} />}
