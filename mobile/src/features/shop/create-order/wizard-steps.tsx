@@ -46,8 +46,8 @@ export function AddressStep({ draft, showErrors, live, onChange, onServiceChange
         {!live && addressSamples[side].map(item => <ShopButton key={item.sampleId}
           label={"Dùng mẫu " + item.address}
           onPress={() => onChange(side, { sampleId: item.sampleId, address: item.address, contact: item.contact, phone: item.phone })} />)}
-        <Field label={title} value={value.address} onChange={address => onChange(side, { ...value, address, sampleId: undefined })}
-          error={showErrors ? issues.address : undefined} maxLength={160} />
+        {draft.editing ? <Text style={styles.meta}>{title} · {value.address}</Text> : <Field label={title} value={value.address} onChange={address => onChange(side, { ...value, address, sampleId: undefined })}
+          error={showErrors ? issues.address : undefined} maxLength={160} />}
         <Field label={side === "sender" ? "Liên hệ người gửi" : "Liên hệ người mua"} value={value.contact}
           onChange={contact => onChange(side, { ...value, contact })} error={showErrors ? issues.contact : undefined} maxLength={80} />
         <Field label={side === "sender" ? "Điện thoại người gửi" : "Điện thoại người mua"} value={value.phone}
@@ -74,7 +74,7 @@ export function HubStep({ draft, result, usable, catalog, loading, onSelect, onE
   const live = catalog.source === "LIVE";
   if (loading) return <Text accessibilityLiveRegion="polite" style={styles.meta}>Đang tải danh mục kho…</Text>;
   return <>
-    <Text style={styles.meta}>{live ? "Chọn cặp kho có tuyến phục vụ trực tiếp." : "Cặp kho trực tiếp được lọc theo dữ liệu QA hiện có. Năng lực sẽ được kiểm tra lại sau khi khai kiện."}</Text>
+    <Text style={styles.meta}>{draft.editing?.relay ? "Qua kho trung chuyển " + hubName(draft.editing.relay, catalog) : live ? "Chọn cặp kho có tuyến phục vụ trực tiếp." : "Cặp kho trực tiếp được lọc theo dữ liệu QA hiện có. Năng lực sẽ được kiểm tra lại sau khi khai kiện."}</Text>
     {draft.selection && !usable && <ScreenMessage message="Cặp Hub đã chọn cần xác minh lại. Hãy chọn một cặp hợp lệ." />}
     {result.status === "NO_ELIGIBLE_PAIR" && <ShopCard>
       <Text style={styles.heading}>Chưa tìm thấy cặp kho phù hợp</Text>

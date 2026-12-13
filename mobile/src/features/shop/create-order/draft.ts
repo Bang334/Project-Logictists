@@ -23,6 +23,7 @@ export interface HubSelection {
 }
 export interface ShopDraft {
   readonly draftId: string;
+  readonly editing?: { id: string; number: string; version: number; note?: string; relay?: string; branchId?: string };
   readonly shopId: string;
   readonly sender: AddressInput;
   readonly buyer: AddressInput;

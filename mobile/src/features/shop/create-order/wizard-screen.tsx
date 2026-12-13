@@ -11,7 +11,7 @@ import { ShopButton, ShopCard, ShopHeader, ShopReference, ShopRoute, styles } fr
 import { StitchIcon } from "../../../shared/components/StitchIcon";
 import { blankLine, normalizeManifest, sampleLines, serviceMinutes, setDraftLine, validAddress } from "./draft";
 import type { ShopDraft } from "./draft";
-import { pairStillValid, recommendForDraft, selectHubPair, validateDraft } from "./hub-fixture";
+import { editCatalog, pairStillValid, recommendForDraft, selectHubPair, validateDraft } from "./hub-fixture";
 import { AddressStep, HubStep, PackageStep, ReviewStep } from "./wizard-steps";
 
 const steps = ["ADDRESS", "HUBS", "PACKAGES", "REVIEW"] as const;
@@ -28,13 +28,13 @@ export default function CreateOrderScreen() {
   return state.phase === "ACTIVE" ? <Wizard key={state.session.member.userId} session={state.session} /> : null;
 }
 
-function Wizard({ session }: { session: ShopFixtureSession }) {
+export function Wizard({ session, initial, close }: { session: ShopFixtureSession; initial?: ShopDraft; close?: () => void }) {
   const router = useRouter();
   const { width, fontScale } = useWindowDimensions();
   const wrapSteps = width / fontScale < 320;
   const { repository, expire } = useShopFixture();
-  const [draft, setDraft] = useState(() => repository.createDraft(session));
-  const [catalog, setCatalog] = useState(() => repository.hubCatalog(session));
+  const [draft, setDraft] = useState(() => initial ?? repository.createDraft(session));
+  const [catalog, setCatalog] = useState(() => editCatalog(repository.hubCatalog(session), initial?.editing));
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [step, setStep] = useState<Step>("ADDRESS");
   const [returnToReview, setReturnToReview] = useState(false);
@@ -83,10 +83,10 @@ function Wizard({ session }: { session: ShopFixtureSession }) {
     } else if (draft.sender.address || draft.buyer.address || draft.lines.length) {
       Alert.alert("Thoát bản nháp?", "Bạn có thể tiếp tục chỉnh sửa hoặc bỏ bản nháp.",
         [{ text: "Tiếp tục", style: "cancel" }, {
-          text: "Bỏ bản nháp", style: "destructive", onPress: () => { beginAgain(); router.navigate("/shop"); },
+          text: "Bỏ bản nháp", style: "destructive", onPress: () => { if (close) close(); else { beginAgain(); router.navigate("/shop"); } },
         }]);
     } else router.navigate("/shop");
-  }, [beginAgain, catalog, draft, locked, position, returnToReview, router, submission.state]);
+  }, [beginAgain, catalog, close, draft, locked, position, returnToReview, router, submission.state]);
 
   useFocusEffect(useCallback(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => { back(); return true; });
@@ -133,7 +133,7 @@ function Wizard({ session }: { session: ShopFixtureSession }) {
     setCatalogLoading(true);
     try {
       const current = repository.refreshCatalog ? await repository.refreshCatalog(session) : repository.hubCatalog(session);
-      if (mounted.current) { setCatalog(current); setNotice(undefined); }
+      if (mounted.current) { setCatalog(editCatalog(current, initial?.editing)); setNotice(undefined); }
     } catch (error) {
       if (!mounted.current) return;
       if (error instanceof ShopFixtureError && error.code === "SESSION_EXPIRED") expire(session);
@@ -162,11 +162,20 @@ function Wizard({ session }: { session: ShopFixtureSession }) {
         setSubmission({ state: "REJECTED" });
         return;
       }
+      if (initial?.editing && close) {
+        if (receipt.order.id !== initial.editing.id || receipt.order.number !== initial.editing.number) {
+          setSubmission({ state: "REJECTED" });
+          return;
+        }
+        close();
+        return;
+      }
       setSubmission({ state: "CONFIRMED", receipt });
     } catch (error) {
       if (!mounted.current) return;
       if (error instanceof ShopFixtureError) {
         if (error.code === "SESSION_EXPIRED") { expire(session); return; }
+        if (initial && (error.code === "NO_SHOP_ACCESS" || error.code === "ORDER_NOT_FOUND")) { close?.(); return; }
         if (error.code === "SENT_UNCERTAIN" || error.code === "HUB_PAIR_STALE" || error.code === "VALIDATION_ERROR") {
           setSubmission({ state: error.code });
           if (error.code === "HUB_PAIR_STALE") refreshCatalog();
@@ -185,7 +194,7 @@ function Wizard({ session }: { session: ShopFixtureSession }) {
   const confirmed = submission.state === "CONFIRMED" ? submission.receipt : undefined;
 
   return <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-    <ShopHeader title={confirmed ? "Đã gửi yêu cầu vận chuyển" : step === "REVIEW" ? "Xem lại yêu cầu" : "Tạo yêu cầu vận chuyển"}
+    <ShopHeader title={initial?.editing ? "Bổ sung · " + initial.editing.number : confirmed ? "Đã gửi yêu cầu vận chuyển" : step === "REVIEW" ? "Xem lại yêu cầu" : "Tạo yêu cầu vận chuyển"}
       onBack={locked ? undefined : back} />
     <ScrollView key={confirmed ? "receipt" : step} style={styles.screen}
       contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -203,8 +212,13 @@ function Wizard({ session }: { session: ShopFixtureSession }) {
               accessibilityState={{ selected: value === step }}>{names[value]}</Text>
           </View>)}
         </View>
+        {initial?.editing?.note && <Text style={styles.body}>{initial.editing.note}</Text>}
         {notice && <ScreenMessage message={notice} />}
-        {failed && <ScreenMessage message={fixtureErrorText[failed]} />}
+        {failed && <ScreenMessage message={initial && failed === "REJECTED"
+          ? "Đơn đã thay đổi hoặc không còn cho phép sửa. Tải lại đơn để kiểm tra trạng thái trước khi gửi tiếp."
+          : fixtureErrorText[failed]} />}
+        {initial && (failed === "REJECTED" || failed === "SENT_UNCERTAIN") && close &&
+          <ShopButton label="Quay lại kiểm tra đơn" onPress={close} />}
         {step === "ADDRESS" && <AddressStep draft={draft} live={repository.live} showErrors={showErrors}
           onServiceChange={(field, value) => setDraft(previous => ({ ...previous, [field]: value }))}
           onChange={(side, address) => setDraft(previous => ({ ...previous, [side]: address }))} />}
@@ -230,7 +244,7 @@ function Wizard({ session }: { session: ShopFixtureSession }) {
         {step !== "REVIEW" ? <ShopButton label="Tiếp tục" onPress={next} disabled={step === "HUBS" && (!hubValid || catalogLoading)} primary />
           : failed === "HUB_PAIR_STALE" ? <ShopButton label="Chọn lại cặp Hub" onPress={() => edit("HUBS")} primary />
           : <ShopButton label={submission.state === "SUBMITTING" ? "Đang gửi…" : submission.state === "SENT_UNCERTAIN"
-            ? "Kiểm tra lại cùng mã gửi" : "Gửi yêu cầu vận chuyển"}
+            ? "Kiểm tra lại cùng mã gửi" : initial ? "Gửi lại yêu cầu" : "Gửi yêu cầu vận chuyển"}
             onPress={() => void send(submission.state === "SENT_UNCERTAIN")}
             disabled={submission.state === "SUBMITTING"} primary />}
       </>}

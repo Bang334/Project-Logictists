@@ -3,7 +3,7 @@ import { createShopHubAdapter } from "../hub-live/shop-adapter";
 import { HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
 import { ensure } from "../hub-live/checks";
 import { emptyAddress, serviceMinutes, type ShopDraft } from "./create-order/draft";
-import { validateDraft, type HubCatalog } from "./create-order/hub-fixture";
+import { validateDraft, editCatalog, selectHubPair, type HubCatalog } from "./create-order/hub-fixture";
 import { ShopFixtureError, type ShopFixtureSession } from "./fixture-repository";
 import { projectOrderDetail, projectOrderList, validOrderId } from "./order-management/order-projections";
 import { projectHome, type OrderLifecycle, type ShopOrder } from "./read-model";
@@ -12,8 +12,8 @@ import type { ShopRepository, ShopSelection } from "./shop-session";
 
 type Order = Awaited<ReturnType<ReturnType<typeof createShopHubAdapter>["detail"]>>;
 type Tracking = Awaited<ReturnType<ReturnType<typeof createShopHubAdapter>["tracking"]>>;
-type State = { auth: HubSession; catalog: HubCatalog; drafts: Set<string>; wires: Map<string, DraftWire> };
-type DraftWire = { snapshot: string; createKey: string; submitKey: string; created?: Order };
+type State = { auth: HubSession; catalog: HubCatalog; details: Map<string, Order>; edits: Map<string, Order>; drafts: Set<string>; wires: Map<string, DraftWire> };
+type DraftWire = { busy?: boolean; snapshot: string; createKey: string; submitKey: string; created?: Order };
 const unavailable: HubCatalog = { source: "LIVE", catalog: { version: "unavailable", hubs: [] },
   allowlist: { catalogVersion: "unavailable", pairs: [] } };
 
@@ -83,7 +83,9 @@ function readModel(order: Order, catalog: HubCatalog, tracking?: Tracking): Shop
     sourceReceipts: received, destinationAcceptances: accepted, waitingForPlanning: waiting, traveling: status === "IN_TRANSIT",
     ...(status === "COMPLETED" ? { completion: { confirmed: true, at: tracking?.events.find(event => event.type === "HUB_COMPLETED")?.at } } : {}),
     live: { stage, label: labels[status], version: order.version, serviceFeeVnd: order.protectionFeeVnd,
-      canConfirmService: status === "DRAFT" && review === "APPROVED" },
+      reviewNote: order.reviewNote, needsInformation: status === "DRAFT" && review === "NEEDS_INFORMATION",
+      canResume: status === "DRAFT" && review === null,
+      canConfirmService: status === "DRAFT" && review === "APPROVED" && !order.serviceConfirmedAt },
   };
 }
 
@@ -143,6 +145,12 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
     const state = active(session);
     try {
       const order = await api.detail(state.auth, session.member.shop.id, id);
+      active(session);
+      if (order.status === "DRAFT") {
+        state.details.set(id, order);
+        return readModel(order, state.catalog);
+      }
+      state.details.delete(id);
       const tracked = await api.tracking(state.auth, session.member.shop.id, id);
       active(session);
       return readModel(order, state.catalog, tracked);
@@ -171,7 +179,7 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
               userId: sessionAuth.user.id, username, fullName: profile.name, membershipLabel: "Thành viên Shop", email: "",
               shop: { id: customer.id, code: customer.code, name: customer.name, contact: "" },
             } };
-            sessions.set(session, { auth: sessionAuth, catalog, drafts: new Set(), wires: new Map() });
+            sessions.set(session, { auth: sessionAuth, catalog, details: new Map(), edits: new Map(), drafts: new Set(), wires: new Map() });
             return session;
           },
           cancel() { if (!chosen) { chosen = true; void transport.logout(sessionAuth).catch(() => undefined); } },
@@ -215,6 +223,47 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
       try { state.catalog = await readCatalog(state.auth); active(session); return state.catalog; }
       catch (error) { translate(error); }
     },
+    editDraft(session, id, version) {
+      const state = active(session), order = state.details.get(id);
+      if (!order || order.version !== version || order.review !== "NEEDS_INFORMATION" || order.status !== "DRAFT" ||
+          order.customerId !== session.member.shop.id) throw new ShopFixtureError("REJECTED");
+      const sender = order.stops.find(stop => stop.type === "PICKUP"), buyer = order.stops.find(stop => stop.type === "DELIVERY");
+      if (!sender?.locationId || !buyer?.locationId || sender.minutes === undefined || buyer.minutes === undefined)
+        throw new ShopFixtureError("VALIDATION_ERROR");
+      const draftId = randomUUID();
+      const lines = order.items.flatMap(item => {
+        if (!item.packages.length || !item.packageType) throw new ShopFixtureError("VALIDATION_ERROR");
+        const groups = new Map<string, typeof item.packages>();
+        for (const pkg of item.packages) {
+          const k = JSON.stringify([pkg.lengthMm, pkg.widthMm, pkg.heightMm, pkg.weightG]);
+          const group = groups.get(k) ?? [];
+          group.push(pkg);
+          groups.set(k, group);
+        }
+        return [...groups.values()].map(group => {
+          const first = group[0];
+          return { id: first.id, name: item.description, packageType: item.packageType, quantity: String(group.length),
+            length: String(first.lengthMm / 10), width: String(first.widthMm / 10), height: String(first.heightMm / 10),
+            weight: String(Number(first.weightG) / 1000) };
+        });
+      });
+      state.edits.set(draftId, order);
+      state.drafts.add(draftId);
+      return { draftId, shopId: order.customerId, sender, buyer, lines, pickupMinutes: String(sender.minutes),
+        deliveryMinutes: String(buyer.minutes), editing: { id, number: order.orderNumber, version, note: order.reviewNote,
+          branchId: order.branchId, relay: order.relayId },
+        selection: selectHubPair({ sender, buyer }, { sourceId: sender.locationId, destinationId: buyer.locationId }, state.catalog) };
+    },
+    async resumeSubmit(session, id, version, key) {
+      const state = active(session), customer = session.member.shop.id;
+      try {
+        const latest = await api.detail(state.auth, customer, id);
+        active(session);
+        if (latest.version !== version || latest.review !== null || latest.status !== "DRAFT") throw new ShopFixtureError("REJECTED");
+        await api.submit(state.auth, customer, id, version, key);
+        active(session);
+      } catch (error) { translate(error, true); }
+    },
     createDraft(session) {
       const draftId = randomUUID();
       active(session).drafts.add(draftId);
@@ -230,27 +279,59 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
       if ([...packageTypes.values()].some(type => !type || type.length > 50)) throw new ShopFixtureError("VALIDATION_ERROR");
       const snapshot = JSON.stringify(draft);
       let wire = state.wires.get(draft.draftId);
+      if (wire?.busy) throw new ShopFixtureError("SENT_UNCERTAIN");
       if (wire && wire.snapshot !== snapshot) {
         if (wire.created) throw new ShopFixtureError("REJECTED");
         wire = undefined;
       }
-      const checked = validateDraft(draft, state.catalog);
+      const original = state.edits.get(draft.draftId);
+      if (draft.editing ? !original || original.id !== draft.editing.id || original.version !== draft.editing.version : original)
+        throw new ShopFixtureError("REJECTED");
+      const checked = validateDraft(draft, editCatalog(state.catalog, draft.editing));
       if ("error" in checked) throw new ShopFixtureError(checked.error);
       wire ??= { snapshot, createKey: randomUUID(), submitKey: randomUUID() };
+      wire.busy = true;
       state.wires.set(draft.draftId, wire);
       try {
-        wire.created ??= await api.create(state.auth, customerId, { customerId, sourceId: checked.from.id, destinationId: checked.to.id,
-          sender: { name: draft.sender.contact, phone: draft.sender.phone }, recipient: { name: draft.buyer.contact, phone: draft.buyer.phone },
+        const body = { customerId, notes: original?.notes || undefined, sourceId: checked.from.id, destinationId: checked.to.id,
+          sender: { name: draft.sender.contact, phone: draft.sender.phone, email: original?.stops.find(s => s.type === "PICKUP")?.email }, recipient: { name: draft.buyer.contact, phone: draft.buyer.phone, email: original?.stops.find(s => s.type === "DELIVERY")?.email },
           pickupMinutes, deliveryMinutes, items: checked.manifest.map(line => ({ description: line.name, packageType: packageTypes.get(line.id)!,
             packages: Array.from({ length: line.quantity }, () => ({ lengthCm: line.dimensionsMm[0] / 10, widthCm: line.dimensionsMm[1] / 10,
-              heightCm: line.dimensionsMm[2] / 10, weightKg: line.weightG / 1_000 })) })) }, wire.createKey);
+              heightCm: line.dimensionsMm[2] / 10, weightKg: line.weightG / 1_000 })) })) };
+        if (original && wire.created) {
+          const current = await api.detail(state.auth, customerId, original.id);
+          active(session);
+          if (current.orderNumber !== original.orderNumber) throw new ShopFixtureError("REJECTED");
+          if (current.review === "SUBMITTED" && current.version === wire.created.version + 1)
+            return { submissionId, draftId: draft.draftId, shopId: customerId, order: readModel(current, state.catalog) };
+          if (current.review !== null || current.status !== "DRAFT" || current.version !== wire.created.version)
+            throw new ShopFixtureError("REJECTED");
+        }
+        wire.created ??= original
+          ? await api.patch(state.auth, original, body, checked.manifest.map(line => line.id), wire.createKey)
+          : await api.create(state.auth, customerId, body, wire.createKey);
         active(session);
-        const acknowledged = await api.submit(state.auth, customerId, wire.created.id, wire.created.version, wire.submitKey);
+        const submitted = wire.created;
+        const acknowledged = await api.submit(state.auth, customerId, submitted.id, submitted.version, wire.submitKey)
+          .catch(async error => {
+            if (!original || (error instanceof HubHttpError && [401, 403, 404].includes(error.status))) throw error;
+            active(session);
+            const current = await api.detail(state.auth, customerId, submitted.id);
+            active(session);
+            if (current.orderNumber === original.orderNumber && current.version === submitted.version + 1 &&
+              current.review === "SUBMITTED") return current;
+            if (current.version !== submitted.version || current.review !== null) throw new ShopFixtureError("REJECTED");
+            throw error;
+          });
+        active(session);
         const saved = await api.detail(state.auth, customerId, acknowledged.id);
+        if (original) ensure(saved.orderNumber === original.orderNumber && acknowledged.orderNumber === original.orderNumber,
+          "WRONG_ORDER_SCOPE");
         active(session);
         ensure(saved.version >= acknowledged.version && saved.review !== null, "SUBMIT_NOT_PERSISTED");
         return { submissionId, draftId: draft.draftId, shopId: customerId, order: readModel(saved, state.catalog) };
       } catch (error) { translate(error, true); }
+      finally { wire.busy = false; }
     },
     async confirmService(session, orderId, version, fee, key) {
       const state = active(session);

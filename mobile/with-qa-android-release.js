@@ -28,7 +28,8 @@ module.exports = config => {
   const channel = process.env.SMART_TMS_ANDROID_QA_CHANNEL;
   const origin = process.env.EXPO_PUBLIC_API_URL;
   if (role !== "shop" && role !== "driver") throw new Error("Invalid Smart TMS Android QA role");
-  if ((channel !== undefined && channel !== "v6") || channel !== process.env.EXPO_PUBLIC_ANDROID_QA_CHANNEL) {
+  const review = channel === "review" && role === "shop";
+  if ((channel !== undefined && channel !== "v6" && !review) || channel !== process.env.EXPO_PUBLIC_ANDROID_QA_CHANNEL) {
     throw new Error("Android QA requires a matching build channel");
   }
   if (process.env.EXPO_PUBLIC_ANDROID_QA_ROLE !== role || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin ?? "") ||
@@ -42,19 +43,19 @@ module.exports = config => {
   }
   const driver = role === "driver";
   const v6 = channel === "v6";
-  const suffix = v6 ? "-v6-qa" : "-qa";
+  const suffix = review ? "-review-qa" : v6 ? "-v6-qa" : "-qa";
   const result = withLoopbackHttp({
     ...config,
-    name: (driver ? "Smart TMS Driver" : "Smart TMS Shop") + (v6 ? " v6 QA" : " QA"),
+    name: (driver ? "Smart TMS Driver" : "Smart TMS Shop") + (review ? " Review QA" : v6 ? " v6 QA" : " QA"),
     slug: "smart-tms-" + role + suffix,
     icon: driver ? "./assets/qa-release-driver.png" : "./assets/qa-release-shop.png",
     scheme: "smart-tms-" + role + suffix,
     updates: { ...config.updates, enabled: false },
-    extra: { ...config.extra, androidQaRole: role, androidQaOrigin: origin, ...(v6 ? { androidQaChannel: channel } : {}) },
+    extra: { ...config.extra, androidQaRole: role, androidQaOrigin: origin, ...(v6 || review ? { androidQaChannel: channel } : {}) },
     android: {
       ...config.android,
-      package: "com.smarttms." + role + (v6 ? ".v6qa" : ".releaseqa"),
-      versionCode: v6 ? 6 : 4,
+      package: "com.smarttms." + role + (review ? ".reviewqa" : v6 ? ".v6qa" : ".releaseqa"),
+      versionCode: review ? 7 : v6 ? 6 : 4,
       allowBackup: false,
       adaptiveIcon: { foregroundImage: driver ? "./assets/qa-release-driver.png" : "./assets/qa-release-shop.png",
         backgroundColor: driver ? "#172D74" : "#0E5475" },
