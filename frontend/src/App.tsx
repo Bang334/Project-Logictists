@@ -19,7 +19,6 @@ const CustomersPage = lazy(() => import('./pages/CustomersPage'));
 const FleetPage = lazy(() => import('./pages/FleetPage'));
 const DispatchPage = lazy(() => import('./pages/DispatchPage'));
 const AutomaticDispatchPage = lazy(() => import('./pages/AutomaticDispatchPage'));
-const DriverScheduleDemoPage = lazy(() => import('./pages/DriverScheduleDemoPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
 const { Content } = Layout;
@@ -31,6 +30,7 @@ const MainLayout: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const homeTab = user ? defaultTab(user, can, branchId) : '';
   const currentTab = requestedTab || homeTab;
+  const scheduleDemoOpen = currentTab === 'demo-lich-tai-xe';
   const setCurrentTab = (tab: string) => { setTab(tab.split('?')[0]); setMobileMenuOpen(false); window.history.pushState(null, '', '/' + tab); };
   useEffect(() => {
     const pop = () => setTab(window.location.pathname.slice(1));
@@ -77,9 +77,8 @@ const MainLayout: React.FC = () => {
         return <DispatchPage key="publishing" publishView />;
       case 'dispatch-auto':
       case 'tracking-demo':
-        return <AutomaticDispatchPage onNavigate={setCurrentTab} />;
       case 'demo-lich-tai-xe':
-        return <DriverScheduleDemoPage userId={user.id} />;
+        return <AutomaticDispatchPage onNavigate={setCurrentTab} scheduleDemoOpen={scheduleDemoOpen} />;
       case 'settings':
         return <SettingsPage />;
       default:
@@ -92,7 +91,7 @@ const MainLayout: React.FC = () => {
       <a className="skip-link" href="#main-content">Bỏ qua menu, tới nội dung chính</a>
       <Navbar onOpenMenu={() => setMobileMenuOpen(true)} onLogout={() => { setCurrentTab(''); void logout(); }} />
       <Layout>
-        <Sidebar currentTab={currentTab === 'dispatch' ? 'dispatch-manual' : currentTab} onSelectTab={setCurrentTab}
+        <Sidebar currentTab={scheduleDemoOpen ? 'dispatch-auto' : currentTab === 'dispatch' ? 'dispatch-manual' : currentTab} onSelectTab={setCurrentTab}
           mobileOpen={mobileMenuOpen} onCloseMenu={() => setMobileMenuOpen(false)} />
         <Content key={`${user.id}:${scopeVersion}`} className="tms-content" style={{ background: '#f8fafc' }}>
           {error && <Alert type="warning" showIcon message={error} />}

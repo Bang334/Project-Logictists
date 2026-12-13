@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Collapse, Empty, Modal, Segmented, Spin, Tag } from 'antd';
+import { Alert, Button, Collapse, Empty, Modal, Segmented, Space, Spin, Tag } from 'antd';
 import {
   ArrowRightOutlined,
   ClockCircleOutlined,
@@ -31,6 +31,8 @@ import {
 } from '../utils/scheduleDemoFormat';
 import { summarizeShiftRest } from '../utils/scheduleDemoRest';
 import MapboxMap, { type MapMarker } from './MapboxMap';
+import FloorPackingVisualizer from './FloorPackingVisualizer';
+import { buildRouteProfile, calculateStopMilestonesKm, getStepIndexForDistance } from '../utils/geoSimulation';
 import './DriverScheduleCompareModal.css';
 
 const MAX_CHUNK_WAYPOINTS = 24;
@@ -41,6 +43,50 @@ interface FetchedRoad {
   status: 'idle' | 'loading' | 'ready' | 'failed';
   coordinates: Coordinate[] | null;
   distanceMeters?: number;
+}
+
+function TripPlayback({ shift, road, markers, driverName }: {
+  shift: ScheduleDemoShift;
+  road: FetchedRoad;
+  markers: MapMarker[];
+  driverName: string;
+}) {
+  const [step, setStep] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const coordinates = road.coordinates;
+  const geometry = useMemo(() => coordinates ? { type: 'LineString', coordinates } : undefined, [coordinates]);
+  const stopPoints = useMemo(() => (shift.stops ?? []).flatMap(stop =>
+    stop.latitude !== undefined && stop.longitude !== undefined
+      ? [{ latitude: stop.latitude, longitude: stop.longitude }] : []), [shift.stops]);
+  const packing = shift.packing;
+  const milestones = useMemo(() => coordinates && packing?.steps.length === stopPoints.length
+    ? calculateStopMilestonesKm(buildRouteProfile(coordinates), stopPoints) : [], [coordinates, stopPoints, packing]);
+
+  return (
+    <section aria-label="Mô phỏng xe và xếp dỡ">
+      {geometry ? (
+        <MapboxMap
+          height={340} markers={markers} routeGeometry={geometry} enableSimulation showControls
+          completedStopSequence={step}
+          vehiclePlate={shift.vehicle_plate} driverName={driverName}
+          simulationMilestonesKm={milestones}
+          onSimulationPlayingChange={setPlaying}
+          onSimulationProgress={(_progress, _coordinate, _speed, traveledKm) => {
+            if (milestones.length) setStep(getStepIndexForDistance(milestones, traveledKm));
+          }}
+        />
+      ) : <Alert showIcon type={road.status === 'loading' ? 'info' : 'warning'}
+        message={road.status === 'loading' ? 'Đang tải tuyến đường bộ' : 'Chưa có tuyến đường bộ để chạy mô phỏng'} />}
+      {packing && (
+        <FloorPackingVisualizer
+          vehicleDimensions={{ lengthCm: packing.length_cm, widthCm: packing.width_cm, heightCm: packing.height_cm }}
+          stepStates={packing.steps} isValid selectedStepIndex={step} onStepChange={setStep}
+          maxTopLoadPercent={packing.max_top_load_percent ?? undefined}
+          isSimulating={playing && milestones.length > 0}
+        />
+      )}
+    </section>
+  );
 }
 
 export interface DriverScheduleCompareModalProps {
@@ -69,6 +115,13 @@ function sameCoord(a: Coordinate, b: Coordinate): boolean {
   return Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6;
 }
 
+function isDepotEndpoint(shift: ScheduleDemoShift): boolean {
+  const endpoint = shift.end_location;
+  return endpoint !== undefined &&
+    shift.depot_longitude !== undefined && shift.depot_latitude !== undefined &&
+    sameCoord([endpoint.longitude, endpoint.latitude], [shift.depot_longitude, shift.depot_latitude]);
+}
+
 function extractWaypoints(shift?: ScheduleDemoShift): Coordinate[] {
   if (!shift) return [];
   const raw: Coordinate[] = [];
@@ -79,6 +132,9 @@ function extractWaypoints(shift?: ScheduleDemoShift): Coordinate[] {
     if (stop.longitude !== undefined && stop.latitude !== undefined) {
       raw.push([stop.longitude, stop.latitude]);
     }
+  }
+  if (shift.end_location) {
+    raw.push([shift.end_location.longitude, shift.end_location.latitude]);
   }
   const deduped: Coordinate[] = [];
   for (const pt of raw) {
@@ -173,13 +229,26 @@ function buildMarkers(
 ): MapMarker[] {
   if (!shift) return [];
   const markers: MapMarker[] = [];
+  const endpoint = shift.end_location;
+  const returnsToDepot = isDepotEndpoint(shift);
   if (shift.depot_longitude !== undefined && shift.depot_latitude !== undefined) {
     markers.push({
       id: `${prefix}-depot`,
       longitude: shift.depot_longitude,
       latitude: shift.depot_latitude,
-      title: `Kho xuất phát · ${shortLocation(shift.depot_name ?? 'Kho chính')}`,
+      title: `${returnsToDepot ? 'Kho xuất phát và kết thúc' : 'Kho xuất phát'} · ${shortLocation(shift.depot_name ?? 'Kho chính')}`,
       subtitle: shift.vehicle_plate ? `Xe ${shift.vehicle_plate}` : undefined,
+      type: 'DEPOT',
+      routeIndex,
+    });
+  }
+  if (endpoint && !returnsToDepot) {
+    markers.push({
+      id: `${prefix}-end`,
+      longitude: endpoint.longitude,
+      latitude: endpoint.latitude,
+      title: `Kết thúc chuyến · ${shortLocation(endpoint.name)}`,
+      subtitle: formatDayClock(shift.end_sec),
       type: 'DEPOT',
       routeIndex,
     });
@@ -383,6 +452,19 @@ function StopTable({
             </li>
           );
         })}
+        {shift.end_location && (
+          <li className="demo-cmp-stop-row">
+            <span className="demo-cmp-stop-row__seq"><EnvironmentOutlined /></span>
+            <span className="demo-cmp-stop-row__type">Đến</span>
+            <div className="demo-cmp-stop-row__main">
+              <div className="demo-cmp-stop-row__head">
+                <strong>{isDepotEndpoint(shift) ? 'Về kho xuất phát' : 'Kết thúc chuyến'}</strong>
+                <span className="demo-cmp-stop-row__time">{formatDayClock(shift.end_sec)}</span>
+              </div>
+              <div className="demo-cmp-stop-row__place">{shortLocation(shift.end_location.name)}</div>
+            </div>
+          </li>
+        )}
       </ol>
     </div>
   );
@@ -454,6 +536,8 @@ export default function DriverScheduleCompareModal({
   }, [handoffs]);
   const hasBoth = Boolean(beforeShift && afterShift);
   const [mapMode, setMapMode] = useState<'SPLIT' | 'OVERLAY'>('SPLIT');
+  const [playbackSide, setPlaybackSide] = useState<'before' | 'after' | null>(null);
+  const playbackShift = playbackSide === 'before' ? beforeShift : playbackSide === 'after' ? afterShift : undefined;
 
   const beforeRoad = useShiftRoad(open, beforeShift);
   const afterRoad = useShiftRoad(open, afterShift);
@@ -569,7 +653,7 @@ export default function DriverScheduleCompareModal({
   return (
     <Modal
       open={open}
-      onCancel={onClose}
+      onCancel={() => { setPlaybackSide(null); onClose(); }}
       footer={null}
       width={1160}
       destroyOnHidden
@@ -845,6 +929,25 @@ export default function DriverScheduleCompareModal({
           />
         )}
 
+        {(beforeShift?.packing || afterShift?.packing) && (
+          <Space wrap>
+            {beforeShift?.packing && (
+              <Button onClick={() => setPlaybackSide(playbackSide === 'before' ? null : 'before')}>
+                {playbackSide === 'before' ? 'Đóng mô phỏng' : `Mô phỏng xe và 3D · ${beforeLabel}`}
+              </Button>
+            )}
+            {afterShift?.packing && (
+              <Button onClick={() => setPlaybackSide(playbackSide === 'after' ? null : 'after')}>
+                {playbackSide === 'after' ? 'Đóng mô phỏng' : `Mô phỏng xe và 3D · ${afterLabel}`}
+              </Button>
+            )}
+          </Space>
+        )}
+        {playbackShift && (
+          <TripPlayback key={`${playbackSide}:${playbackShift.id}`} shift={playbackShift} driverName={driverName}
+            road={playbackSide === 'before' ? beforeRoad : afterRoad}
+            markers={playbackSide === 'before' ? beforeMarkers : afterMarkers} />
+        )}
         {/* Side-by-side Stop Comparison */}
         <section className={`demo-cmp-stops-grid ${hasBoth ? 'is-two-col' : ''}`} aria-label="Danh sách điểm dừng">
           {beforeShift && (

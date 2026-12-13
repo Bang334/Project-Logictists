@@ -1,5 +1,7 @@
 {
   "demo_3d_danang_complex": {
+    "file": "demo_3d_danang_complex.json",
+    "direct_horizon_days": 14,
     "name": "Đà Nẵng 3D tải cao · 93% khối lượng & 87% thể tích",
     "category": "SCENARIO",
     "category_name": "Xếp chồng 3D & Đường bộ thực tế",

@@ -30,6 +30,9 @@ vi.mock('../api/client', async (importOriginal) => {
       getAutomaticOptimizationCandidate: vi.fn(),
       cancelAutomaticOptimization: vi.fn(),
       applyAutomaticOptimization: vi.fn(),
+      openRollingScheduleDemo: vi.fn(),
+      compareRollingDedicated: vi.fn(),
+      getRollingScheduleDemoSnapshot: vi.fn(),
       runAutomaticOptimization: vi.fn(),
     },
   };
@@ -51,7 +54,11 @@ vi.mock('../components/FloorPackingVisualizer', () => ({
     <output aria-label="Bước xếp dỡ">{selectedStepIndex}</output>
   ),
 }));
-vi.mock('../pages/DriverScheduleDemoPage', () => ({ default: () => null }));
+vi.mock('../pages/DriverScheduleDemoPage', () => ({
+  default: ({ source, userId, continuation }: { source: string; userId: string; continuation?: { days: unknown[] } }) => (
+    <><p>Demo {source} của {userId}</p>{continuation && <p>{continuation.days.length} ngày từ phương án thật</p>}</>
+  ),
+}));
 vi.mock('../components/BenchmarkCostComparisonCard', () => ({ BenchmarkCostComparisonCard: () => null }));
 vi.mock('../components/MapboxMap', () => ({
   MAP_ROUTE_COLORS: ['#1677ff'],
@@ -186,6 +193,72 @@ function axiosResponse<T>(data: T) {
 }
 
 describe('AutomaticDispatchPage reload restore', () => {
+  it('opens the sample schedule beside rolling dispatch and returns to the same live plan', async () => {
+    const job = makeJob();
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    render(<App><AutomaticDispatchPage /></App>);
+
+    const apply = await screen.findByText('Áp dụng phương án #1');
+    expect(apply.closest('button')).toBeEnabled();
+    fireEvent.click(screen.getByText('Xem demo lịch tài xế'));
+
+    const demo = screen.getByRole('main', { name: /Tối ưu theo đợt · Demo lịch tài xế/ });
+    expect(await within(demo).findByText('Demo file của admin-1')).toBeInTheDocument();
+    expect(screen.queryByText('Áp dụng phương án #1')).not.toBeInTheDocument();
+    expect(tripsApi.runAutomaticOptimization).not.toHaveBeenCalled();
+
+    fireEvent.click(within(demo).getByRole('button', { name: /Quay lại điều phối/ }));
+    expect(screen.getByText('Áp dụng phương án #1').closest('button')).toBeEnabled();
+    expect(screen.getByText('Tối ưu theo đợt').closest('button')).toBeInTheDocument();
+    expect(tripsApi.applyAutomaticOptimization).not.toHaveBeenCalled();
+  });
+
+  it('opens day two from the selected rolling job after the batch finishes', async () => {
+    const job = makeJob();
+    job.result!.rolling_dispatch = {
+      readyOrderCount: 10, estimatedOrderCount: 2, candidateOrderCount: 4,
+      scheduledOrderCount: 1, outsideCandidateCount: 6, deferredOrders: [], deferredLatePenaltyEstimateVnd: 0,
+    };
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    vi.mocked(tripsApi.openRollingScheduleDemo).mockResolvedValue({
+      day: 1, snapshot_id: 'rolling-day-one', dataset_name: 'Phương án tối ưu theo đợt',
+      package_count: 10, replan_candidate_count: 0, drivers: [], orders: [], catalog: [],
+      plan: { shifts: [] }, completed_order_ids: [], daily_dispatch: true,
+    });
+    render(<App><AutomaticDispatchPage /></App>);
+
+    fireEvent.click(await screen.findByText('Tiếp tục tối ưu ngày 2'));
+    expect(await screen.findByText(/Lịch ngày 1 lấy từ phương án tối ưu đã chọn/)).toBeInTheDocument();
+    expect(await screen.findByText('1 ngày từ phương án thật')).toBeInTheDocument();
+    expect(tripsApi.openRollingScheduleDemo).toHaveBeenCalledWith(job.id, 1, expect.any(AbortSignal));
+    expect(tripsApi.applyAutomaticOptimization).not.toHaveBeenCalled();
+  });
+
+  it('requests a dedicated comparison for the active rolling candidate and displays the result', async () => {
+    const job = makeJob();
+    job.result!.rolling_dispatch = {
+      readyOrderCount: 10, estimatedOrderCount: 2, candidateOrderCount: 4,
+      scheduledOrderCount: 1, outsideCandidateCount: 6, deferredOrders: [], deferredLatePenaltyEstimateVnd: 0,
+    };
+    const metric = {
+      method_name: 'Chuyến đơn lẻ', description: 'Mỗi chuyến chở một đơn',
+      total_cost_vnd: 5_000, total_distance_km: 25, total_duration_minutes: 60, vehicles_used: 1,
+      fuel_cost_vnd: 3_000, vehicle_fixed_cost_vnd: 1_000, driver_cost_vnd: 1_000,
+      cargo_holding_cost_vnd: 0, late_delivery_penalty_vnd: 0,
+      is_feasible: true, violations: [], routes: job.result!.routes,
+    };
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    vi.mocked(tripsApi.compareRollingDedicated).mockResolvedValue({
+      direct_dedicated: metric, or_tools: metric, savings_vs_direct_vnd: 0, savings_vs_direct_percent: 0,
+    });
+    render(<App><AutomaticDispatchPage /></App>);
+
+    fireEvent.click(await screen.findByText('Chạy từng đơn'));
+    expect(await screen.findByText('Chạy lại từng đơn')).toBeInTheDocument();
+    expect(tripsApi.compareRollingDedicated).toHaveBeenCalledWith(job.id, 1);
+    expect(screen.getByLabelText('So sánh Chuyến đơn lẻ')).toBeInTheDocument();
+  });
+
   it('requests the automatic dispatch preview for the selected branch', async () => {
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(null));
     render(<App><AutomaticDispatchPage /></App>);

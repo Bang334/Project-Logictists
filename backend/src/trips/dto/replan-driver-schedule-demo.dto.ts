@@ -5,6 +5,10 @@ export const DEMO_DATASET_IDS = ['500', '200'] as const;
 export type DemoDatasetId = (typeof DEMO_DATASET_IDS)[number];
 
 export class ReplanDriverScheduleDemoDto {
+  @IsOptional()
+  @IsUUID()
+  sourceJobId?: string;
+
   @IsInt()
   @Min(2)
   @Max(7)
@@ -45,6 +49,10 @@ export class ApplyDriverScheduleDemoDto {
 }
 
 export class ApplyDriverScheduleDemoDayDto {
+  @IsOptional()
+  @IsUUID()
+  sourceJobId?: string;
+
   @IsOptional()
   @IsIn(DEMO_DATASET_IDS)
   datasetId?: DemoDatasetId;

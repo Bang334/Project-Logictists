@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, TypeAdapter
 
+from .baseline_calculator import BaselineCostCalculator
 from .models import (
     CostPolicy,
     DemoStackingPolicy,
@@ -26,6 +27,7 @@ from .models import (
     FleetOptimizationResponse,
 )
 from .multi_start import MultiStartFleetOptimizer
+from .routing_solver import FleetRoutingSolver
 from .schedule_demo_transfers import refine_batch_candidates_with_transfers
 from .search_policy import derive_search_seconds_from_ceiling
 from .transfer_trial import Handoff, TrialWarehouse, search_transfers
@@ -280,6 +282,7 @@ _DEMO_RUN_JOB_LOCK = Lock()
 _DEMO_RUN_JOBS: Dict[UUID, _DemoRunJob] = {}
 _DEMO_RUN_JOB_TTL_SEC = 1800.0
 _DEMO_RUN_JOB_MAX_STORED = 32
+_SECONDS_PER_DAY = 86_400
 
 
 def _prune_demo_run_jobs_locked(now: float) -> None:
@@ -306,7 +309,7 @@ def _prune_demo_run_jobs_locked(now: float) -> None:
 
 def _prepare_demo_solver_request(
     payload: DemoRunRequest,
-) -> tuple[FleetOptimizationRequest, FleetOptimizationRequest, Any, int, int]:
+) -> tuple[FleetOptimizationRequest, FleetOptimizationRequest, Any, int, int, int]:
     warehouse_profiles = None
     if payload.case_id == "transfer_workshop_60":
         data = _load_case_dict(payload.case_id)
@@ -387,7 +390,65 @@ def _prepare_demo_solver_request(
             ),
         ),
     )
-    return request, solver_request, warehouse_profiles, search_budget_sec, max_time_sec
+    direct_horizon_days = (
+        _load_catalog().get(payload.case_id, {}).get("direct_horizon_days", 0)
+        if payload.case_id and payload.custom_request is None
+        and all(slot.service_day_index == 0 for slot in (*request.vehicles, *request.drivers))
+        else 0
+    )
+    return request, solver_request, warehouse_profiles, search_budget_sec, max_time_sec, direct_horizon_days
+
+
+def _repeat_demo_shifts(request: FleetOptimizationRequest, horizon_days: int) -> FleetOptimizationRequest:
+    """Repeat the fixture's day-zero shifts for the dedicated-trip comparison."""
+    vehicle_count = len(request.vehicles)
+    vehicles = list(request.vehicles)
+    drivers = list(request.drivers)
+    for day in range(1, horizon_days):
+        offset = day * _SECONDS_PER_DAY
+        for vehicle in request.vehicles:
+            vehicles.append(vehicle.model_copy(update={
+                "id": f"{vehicle.id}::day:{day}",
+                "source_vehicle_id": vehicle.source_vehicle_id or vehicle.id,
+                "service_day_index": day,
+                "available_start_sec": vehicle.available_start_sec + offset,
+                "available_end_sec": vehicle.available_end_sec + offset,
+            }))
+        for driver in request.drivers:
+            drivers.append(driver.model_copy(update={
+                "id": f"{driver.id}::day:{day}",
+                "source_driver_id": driver.source_driver_id or driver.id,
+                "service_day_index": day,
+                "available_end_sec": driver.available_end_sec + offset if driver.available_end_sec is not None else None,
+                "calendar_week_index": (driver.calendar_week_index or 0) + day // 7,
+                "initial_weekly_driving_sec": driver.initial_weekly_driving_sec if day < 7 else 0,
+            }))
+
+    # When omitted, the model's window end represents the planning horizon.
+    # Explicit deadlines and the original ordered_at_sec retain their meaning.
+    orders = [
+        order.model_copy(update={
+            field: horizon_days * _SECONDS_PER_DAY
+            for field in ("pickup_window_end_sec", "delivery_window_end_sec")
+            if field not in order.model_fields_set
+        })
+        for order in request.orders
+    ]
+    nodes = list(range(vehicle_count)) * horizon_days + list(range(vehicle_count, len(request.distance_matrix_meters)))
+    calendar = {
+        day: request.calendar_work_minutes_by_day[0]
+        for day in range(horizon_days)
+        if 0 in request.calendar_work_minutes_by_day
+    }
+    return FleetOptimizationRequest.model_validate({
+        **request.model_dump(exclude={"vehicles", "drivers", "orders", "distance_matrix_meters",
+                                      "duration_matrix_seconds", "toll_matrix_vnd", "matrix_node_indexes"}),
+        **request.matrix_payload_for_nodes(nodes),
+        "vehicles": vehicles,
+        "drivers": drivers,
+        "orders": orders,
+        "calendar_work_minutes_by_day": calendar,
+    })
 
 
 def _execute_demo_solver(
@@ -396,6 +457,7 @@ def _execute_demo_solver(
     warehouse_profiles: Any,
     *,
     started: float,
+    direct_horizon_days: int = 0,
     cancel_event: Optional[Event] = None,
     on_stage: Optional[Callable[[int, str, str], None]] = None,
 ) -> DemoBatchResponse:
@@ -414,6 +476,34 @@ def _execute_demo_solver(
 
     if cancel_event is not None and cancel_event.is_set():
         return DemoBatchResponse(**dict(batch), transfer_comparison=None)
+
+    deadline = started + solver_request.max_time_seconds
+    needs_longer_direct = any(
+        c.result.benchmarks is not None and not c.result.benchmarks.direct_dedicated.is_feasible
+        for c in batch.candidates
+    )
+    if direct_horizon_days > 1 and needs_longer_direct and perf_counter() < deadline:
+        if on_stage:
+            on_stage(
+                2, "Bước 3/4 · Tính phương án chạy từng đơn",
+                f"Đang kiểm tra lịch đơn lẻ trên các ca mẫu trong tối đa {direct_horizon_days} ngày.",
+            )
+        direct_request = _repeat_demo_shifts(solver_request, direct_horizon_days)
+        calculator = BaselineCostCalculator(
+            direct_request, FleetRoutingSolver(direct_request, should_split_orders=False).nodes,
+            deadline=deadline, cancel_event=cancel_event,
+        )
+        direct = calculator.compute_direct_dedicated()
+        direct.description += f" Đối chuẩn demo lặp ca mẫu trong tối đa {direct_horizon_days} ngày."
+        for candidate in batch.candidates:
+            plan = candidate.result
+            if plan.benchmarks is not None and not plan.benchmarks.direct_dedicated.is_feasible:
+                plan.benchmarks = calculator.build_comparison(
+                    plan.routes, plan.total_cost_vnd, plan.total_distance_km, plan.total_duration_minutes,
+                    ortools_is_feasible=plan.status == "SUCCESS", direct_metric=direct,
+                )
+        if cancel_event is not None and cancel_event.is_set():
+            return DemoBatchResponse(**dict(batch), transfer_comparison=None)
 
     if on_stage:
         on_stage(
@@ -490,12 +580,13 @@ def _execute_demo_solver(
 def run_demo_case(payload: DemoRunRequest) -> DemoBatchResponse:
     """Chạy trực tiếp bài toán tối ưu với Production Hybrid ALNS trên kịch bản đã chọn."""
     started = perf_counter()
-    request, solver_request, warehouse_profiles, _, _ = _prepare_demo_solver_request(payload)
+    request, solver_request, warehouse_profiles, _, _, direct_horizon_days = _prepare_demo_solver_request(payload)
     return _execute_demo_solver(
         request,
         solver_request,
         warehouse_profiles,
         started=started,
+        direct_horizon_days=direct_horizon_days,
     )
 
 
@@ -505,6 +596,7 @@ def _run_demo_job_worker(
     request: FleetOptimizationRequest,
     solver_request: FleetOptimizationRequest,
     warehouse_profiles: Any,
+    direct_horizon_days: int,
 ) -> None:
     started = perf_counter()
 
@@ -520,6 +612,7 @@ def _run_demo_job_worker(
             solver_request,
             warehouse_profiles,
             started=started,
+            direct_horizon_days=direct_horizon_days,
             cancel_event=job.cancel,
             on_stage=_on_stage,
         )
@@ -546,7 +639,7 @@ def _run_demo_job_worker(
 @router.post("/run/jobs", response_model=DemoRunJobView, status_code=202)
 def start_demo_case_job(payload: DemoRunRequest) -> DemoRunJobView:
     """Khởi tạo lượt chạy tối ưu demo bất đồng bộ kèm tiến độ trực tiếp."""
-    request, solver_request, warehouse_profiles, search_budget_sec, max_time_sec = (
+    request, solver_request, warehouse_profiles, search_budget_sec, max_time_sec, direct_horizon_days = (
         _prepare_demo_solver_request(payload)
     )
     order_count = len(solver_request.orders)
@@ -572,7 +665,7 @@ def start_demo_case_job(payload: DemoRunRequest) -> DemoRunJobView:
 
     worker = Thread(
         target=_run_demo_job_worker,
-        args=(job_id, job, request, solver_request, warehouse_profiles),
+        args=(job_id, job, request, solver_request, warehouse_profiles, direct_horizon_days),
         daemon=True,
         name=f"demo-run-{job_id.hex[:8]}",
     )

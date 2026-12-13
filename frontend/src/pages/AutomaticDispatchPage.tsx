@@ -1,6 +1,5 @@
 import { demoScenarios, demoCases } from '../demoScenarios';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import DriverScheduleDemoPage from './DriverScheduleDemoPage';
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import axios from 'axios';
 import { DispatchScheduleControls } from '../components/DispatchScheduleControls';
@@ -16,6 +15,7 @@ import {
   Row,
   Select,
   Space,
+  Spin,
   Table,
   Tag,
   Typography,
@@ -36,6 +36,7 @@ import {
   NodeIndexOutlined,
   ThunderboltOutlined,
   UserOutlined,
+  ArrowLeftOutlined,
   ArrowRightOutlined,
   BankOutlined,
   CloseOutlined,
@@ -76,6 +77,7 @@ import { HubTransferSummaryCard } from '../components/HubTransferSummaryCard';
 import {
   AutomaticDispatchScheduleModeUI,
   AutomaticOptimizationResponseUI,
+  BenchmarkComparisonUI,
   DemoRunProgressUI,
   RunDemoOptimizationPayloadUI,
   Branch,
@@ -114,7 +116,9 @@ import { getDriverLicenseMeta } from '../utils/driverLicense';
 import { buildRouteStopLabels } from '../utils/routeStopLabels';
 import { summarizeDriverActivity } from '../utils/dispatchDriverActivity';
 import { formatDecimal } from '../utils/format';
+import type { RollingDemoProgress } from './DriverScheduleDemoPage';
 
+const DriverScheduleDemoPage = lazy(() => import('./DriverScheduleDemoPage'));
 const { Text, Title, Paragraph } = Typography;
 const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
 const getRouteKey = (route: OptimizedRouteUI) => route.route_id;
@@ -131,6 +135,19 @@ const ACTIVE_OPTIMIZATION_STATUSES = new Set(['PENDING', 'RUNNING', 'RETRYING', 
 const DEMO_CUSTOM_JSON_SCOPE = 'demo:custom-json';
 const DEMO_CASE_PREFIX = 'demo:case:';
 const DATABASE_DEMO_SCOPE = 'demo:database-500';
+const SNAPSHOT_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function readRollingProgress(key: string): { snapshotIds: string[]; closedThrough: number } | undefined {
+  try {
+    const saved: { snapshotIds?: unknown; closedThrough?: unknown } = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (!Array.isArray(saved?.snapshotIds) || saved.snapshotIds.length < 1 || saved.snapshotIds.length > 7 ||
+      !saved.snapshotIds.every((id: unknown) => typeof id === 'string' && SNAPSHOT_UUID.test(id)) ||
+      typeof saved.closedThrough !== 'number' || !Number.isInteger(saved.closedThrough)) return undefined;
+    return { snapshotIds: saved.snapshotIds, closedThrough: saved.closedThrough };
+  } catch {
+    return undefined;
+  }
+}
 
 function RouteDetails({ route, render }: { route: OptimizedRouteUI; render: (route: OptimizedRouteUI) => React.ReactNode }) {
   return <>{render(route)}</>;
@@ -138,13 +155,45 @@ function RouteDetails({ route, render }: { route: OptimizedRouteUI; render: (rou
 
 interface AutomaticDispatchPageProps {
   onNavigate?: (tab: string) => void;
+  scheduleDemoOpen?: boolean;
 }
 
 const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   onNavigate,
+  scheduleDemoOpen,
 }) => {
   const { message } = AntdApp.useApp();
   const { user, can, branchId, setBranchId, scopeVersion } = useAuth();
+  const [localScheduleDemoOpen, setLocalScheduleDemoOpen] = useState(false);
+  const [continuationKey, setContinuationKey] = useState<string | null>(null);
+  const [continuation, setContinuation] = useState<RollingDemoProgress>();
+  const [loadingContinuation, setLoadingContinuation] = useState(false);
+  const [rollingBenchmark, setRollingBenchmark] = useState<{ key: string; value: BenchmarkComparisonUI }>();
+  const [runningRollingBenchmark, setRunningRollingBenchmark] = useState(false);
+  const continuationOwnerId = user?.id;
+  const saveContinuation = useCallback((progress: RollingDemoProgress) => {
+    setContinuation(progress);
+    if (!continuationOwnerId || !continuationKey) return;
+    try {
+      localStorage.setItem(`tms.rolling-demo.${continuationOwnerId}.${continuationKey}`, JSON.stringify({
+        snapshotIds: progress.days.map(day => day.snapshot_id),
+        closedThrough: progress.closedThrough,
+      }));
+    } catch { /* The server retains the snapshots when browser storage is unavailable. */ }
+  }, [continuationOwnerId, continuationKey]);
+  const continuationRequest = useRef<AbortController | null>(null);
+  const showScheduleDemo = scheduleDemoOpen ?? localScheduleDemoOpen;
+  const scheduleDemoMainRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (showScheduleDemo) scheduleDemoMainRef.current?.focus();
+  }, [showScheduleDemo]);
+  const changeScheduleDemo = (open: boolean) => {
+    if (scheduleDemoOpen !== undefined && onNavigate) {
+      onNavigate(open ? 'demo-lich-tai-xe' : 'dispatch-auto');
+    } else {
+      setLocalScheduleDemoOpen(open);
+    }
+  };
   const [branches, setBranches] = useState<Branch[]>([]);
   const canOptimizeCompany = Boolean(user?.companyScope && can('trips.plan'));
   const selectedBranchId = branchId ?? (canOptimizeCompany ? 'ALL' : undefined);
@@ -439,6 +488,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   }, [loadCounts, selectedBranchId, restoreStateForBranch]);
 
   const activeOptimizationJobId = optimization?.id;
+  useEffect(() => () => continuationRequest.current?.abort(), [activeOptimizationJobId, selectedCandidateNumber]);
   const activeOptimizationStatus = optimization?.status;
   const activeOptimizationBranchId = optimization?.branchId;
   const starting = submittingOptimization !== null || runningDemo || (
@@ -977,7 +1027,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const optimizerResult = isOptimizationValid
     ? selectedCandidateResult ?? optimization?.result
     : null;
-  const directMetric = optimizerResult?.benchmarks?.direct_dedicated ?? optimization?.result?.benchmarks?.direct_dedicated;
+  const rollingCandidateNumber = selectedCandidateNumber === DIRECT_COMPARISON ? lastNonDirectCandidateNumber : selectedCandidateNumber;
+  const rollingBenchmarkKey = `${activeOptimizationJobId}:${rollingCandidateNumber}`;
+  const chosenRollingBenchmark = optimizerResult?.rolling_dispatch && rollingBenchmark?.key === rollingBenchmarkKey
+    ? rollingBenchmark.value : undefined;
+  const activeBenchmark = optimizerResult?.rolling_dispatch ? chosenRollingBenchmark : optimizerResult?.benchmarks;
+  const directMetric = activeBenchmark?.direct_dedicated ??
+    (optimizerResult?.rolling_dispatch ? undefined : optimization?.result?.benchmarks?.direct_dedicated);
   const directRoutes = directMetric?.is_feasible ? directMetric.routes : undefined;
   const showingDirect = selectedCandidateNumber === DIRECT_COMPARISON && Boolean(directRoutes?.length);
   const result = useMemo(() => showingDirect && optimizerResult && directMetric && directRoutes?.length ? {
@@ -3098,13 +3154,114 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     </div>
   );
 
+  async function openContinuation() {
+    if (!activeOptimizationJobId || selectedCandidateNumber < 1 || loadingContinuation) return;
+    const key = `${activeOptimizationJobId}:${selectedCandidateNumber}`;
+    if (continuationKey === key && continuation) {
+      changeScheduleDemo(true);
+      return;
+    }
+    const controller = new AbortController();
+    continuationRequest.current = controller;
+    setLoadingContinuation(true);
+    try {
+      const saved = continuationOwnerId && readRollingProgress(`tms.rolling-demo.${continuationOwnerId}.${key}`);
+      let dayOne;
+      if (saved) {
+        try {
+          const restored = await tripsApi.getRollingScheduleDemoSnapshot(activeOptimizationJobId, saved.snapshotIds[0], controller.signal);
+          if (restored.day === 1) dayOne = restored;
+        } catch (error) {
+          if (!axios.isAxiosError(error) || error.response?.status !== 404) throw error;
+        }
+      }
+      dayOne ??= await tripsApi.openRollingScheduleDemo(activeOptimizationJobId, selectedCandidateNumber, controller.signal);
+      let progress: RollingDemoProgress = { days: [dayOne], closedThrough: 1, sourceJobId: activeOptimizationJobId };
+      if (saved && saved.snapshotIds[0] === dayOne.snapshot_id && saved.snapshotIds.length > 1) {
+        try {
+          const days = await Promise.all(saved.snapshotIds.slice(1).map(id =>
+            tripsApi.getRollingScheduleDemoSnapshot(activeOptimizationJobId, id, controller.signal)));
+          if (days.every((day, index) => day.day === index + 2)) {
+            progress = { ...progress, days: [dayOne, ...days], closedThrough: Math.min(days.length + 1, Math.max(1, saved.closedThrough)) };
+          }
+        } catch {
+          if (!controller.signal.aborted) void message.warning('Không mở được những ngày mô phỏng đã lưu. Đã mở lại ngày 1.');
+        }
+      }
+      if (controller.signal.aborted) return;
+      setContinuationKey(key);
+      setContinuation(progress);
+      changeScheduleDemo(true);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const detail = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
+      void message.error(detail || 'Không mở được lịch ngày 1 từ đợt tối ưu. Bạn có thể thử lại.');
+    } finally {
+      continuationRequest.current = null;
+      setLoadingContinuation(false);
+    }
+  }
+
+  async function compareRollingDedicated() {
+    if (!activeOptimizationJobId || rollingCandidateNumber < 1 || runningRollingBenchmark) return;
+    setRunningRollingBenchmark(true);
+    try {
+      const value = await tripsApi.compareRollingDedicated(activeOptimizationJobId, rollingCandidateNumber);
+      setRollingBenchmark({ key: rollingBenchmarkKey, value });
+    } catch (error) {
+      const detail = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
+      void message.error(detail || 'Không chạy được đối chuẩn từng đơn. Bạn có thể thử lại.');
+    } finally {
+      setRunningRollingBenchmark(false);
+    }
+  }
+
+  if (showScheduleDemo && user) {
+    return (
+      <main
+        id="main-content"
+        ref={scheduleDemoMainRef}
+        tabIndex={-1}
+        className="dispatch-page"
+        aria-label="Tối ưu theo đợt · Demo lịch tài xế"
+      >
+        <div className="dispatch-page-header">
+          <Space wrap>
+            <Button icon={<ArrowLeftOutlined />} onClick={() => changeScheduleDemo(false)}>
+              Quay lại điều phối
+            </Button>
+            <Text type="secondary">Điều phối tự động / Tối ưu theo đợt</Text>
+          </Space>
+        </div>
+        <Alert
+          showIcon
+          type="info"
+          message={continuation
+            ? 'Lịch ngày 1 lấy từ phương án tối ưu đã chọn. Các ngày tiếp theo được lưu trong mô phỏng.'
+            : 'Demo dùng dữ liệu mẫu. Áp dụng trong demo chỉ cập nhật lịch mô phỏng.'}
+          style={{ marginBottom: 16 }}
+        />
+        <Suspense fallback={<Spin aria-label="Đang tải demo lịch tài xế" />}>
+          <DriverScheduleDemoPage
+            key={continuationKey ?? 'sample'}
+            embedded source="file" userId={user.id}
+            continuation={continuation}
+            onContinuationChange={saveContinuation}
+          />
+        </Suspense>
+      </main>
+    );
+  }
+
   if (demoScope === DATABASE_DEMO_SCOPE && user) {
     return (
       <main className="dispatch-page" aria-label="Điều phối tự động">
         <div className="dispatch-page-header">
           <div className="dispatch-header-filters">{scopeSelect}</div>
         </div>
-        <DriverScheduleDemoPage embedded source="database" userId={user.id} />
+        <Suspense fallback={<Spin aria-label="Đang tải demo lịch tài xế" />}>
+          <DriverScheduleDemoPage embedded source="database" userId={user.id} />
+        </Suspense>
       </main>
     );
   }
@@ -3186,6 +3343,19 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               >
                 Tối ưu theo đợt
               </Button>
+              {result?.rolling_dispatch && !showingDirect && activeOptimizationJobId ? (
+                <Button size="large" icon={<EyeOutlined />} loading={loadingContinuation} onClick={() => void openContinuation()}>
+                  Tiếp tục tối ưu ngày 2
+                </Button>
+              ) : (
+                <Button size="large" icon={<EyeOutlined />} onClick={() => {
+                  setContinuation(undefined);
+                  setContinuationKey(null);
+                  changeScheduleDemo(true);
+                }}>
+                  Xem demo lịch tài xế
+                </Button>
+              )}
               <Button
                 type="primary"
                 size="large"
@@ -3673,14 +3843,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           {!hasCandidateComparison && scheduleControls && (
             <div style={{ marginBottom: 12 }}>{scheduleControls}</div>
           )}
-          {optimizerResult?.benchmarks && (
+          {optimizerResult && activeBenchmark && (
             <BenchmarkCostComparisonCard
-              benchmarks={optimizerResult.benchmarks}
+              benchmarks={activeBenchmark}
               optimizationStatus={optimizerResult.status}
               unassignedOrderCount={optimizerResult.unassigned_orders.length}
               planningObjective={activePlanningObjective}
-              candidates={optimization?.candidates}
-              candidateResults={comparisonCandidateResults}
+              candidates={optimizerResult.rolling_dispatch ? undefined : optimization?.candidates}
+              candidateResults={optimizerResult.rolling_dispatch ? undefined : comparisonCandidateResults}
               selectedCandidateNumber={selectedCandidateNumber}
               displayedCandidateNumber={displayedCandidateNumber}
               onSelectDirect={directCandidate ? () => void selectCandidate(DIRECT_COMPARISON) : undefined}
@@ -3711,6 +3881,16 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   message={`Lịch cũ ${result.remaining_replan.replacedTripCount} chuyến · ${formatDecimal(result.remaining_replan.previousDistanceKm)} km. Phương án mới ${result.routes.length} chuyến · ${formatDecimal(result.total_distance_km)} km.`}
                   description={`Phương án mới gồm ${result.remaining_replan.replannedOrderCount} đơn đã có lịch và ${result.remaining_replan.newOrderCount} đơn chờ.`}
                 />
+              )}
+              {result.rolling_dispatch && !showingDirect && activeOptimizationJobId && (
+                <Space wrap style={{ marginBottom: 12 }}>
+                  <Button loading={runningRollingBenchmark} onClick={() => void compareRollingDedicated()}>
+                    {activeBenchmark ? 'Chạy lại từng đơn' : 'Chạy từng đơn'}
+                  </Button>
+                  <Text type="secondary">
+                    Đối chuẩn {result.rolling_dispatch.scheduledOrderCount} đơn đã xếp trong phương án #{displayedCandidateNumber}.
+                  </Text>
+                </Space>
               )}
               {result.rolling_dispatch ? (
                 <Alert
@@ -3836,8 +4016,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   {
                     title: 'Chênh dự toán so với chạy từng đơn',
                     render: (_, candidate) => {
-                      if (!directCandidate || result.rolling_dispatch || candidate.candidateNumber === DIRECT_COMPARISON ||
-                          candidate.unassignedOrderCount || candidate.deferredOrderCount) return '—';
+                      if (!directCandidate || candidate.candidateNumber === DIRECT_COMPARISON || candidate.unassignedOrderCount ||
+                          (result.rolling_dispatch ? candidate.candidateNumber !== displayedCandidateNumber : candidate.deferredOrderCount)) return '—';
                       const difference = candidate.totalCostVnd - directCandidate.totalCostVnd;
                       return <Tooltip title="So sánh tổng dự toán tuyến do optimizer trả về, trên cùng tập đơn giao đủ.">
                         <span style={{ whiteSpace: 'nowrap' }}>{difference > 0 ? `+${currency.format(difference)}` : currency.format(difference)}</span>

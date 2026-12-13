@@ -17,6 +17,7 @@ import {
 } from '../types/settings';
 import {
   Branch,
+  BenchmarkComparisonUI,
   ApplyOptimizationResponseUI,
   AutomaticOptimizationResponseUI,
   Driver,
@@ -379,6 +380,20 @@ export const tripsApi = {
       data: job.result,
     };
   },
+  compareRollingDedicated: async (jobId: string, candidateNumber: number) =>
+    (await apiClient.post<BenchmarkComparisonUI>(
+      `/trips/automatic-optimization/jobs/${encodeURIComponent(jobId)}/candidates/${candidateNumber}/rolling-dedicated`,
+      undefined, { timeout: 180_000 },
+    )).data,
+  openRollingScheduleDemo: async (jobId: string, candidateNumber: number, signal?: AbortSignal) => parseScheduleDemo((await apiClient.post<unknown>(
+    `/trips/automatic-optimization/jobs/${encodeURIComponent(jobId)}/candidates/${candidateNumber}/schedule-demo`,
+    undefined, { timeout: 120_000, signal },
+  )).data),
+  getRollingScheduleDemoSnapshot: async (jobId: string, snapshotId: string, signal?: AbortSignal) => parseScheduleDemo((
+    await apiClient.get<unknown>(
+      `/trips/automatic-optimization/jobs/${encodeURIComponent(jobId)}/schedule-demo/snapshots/${encodeURIComponent(snapshotId)}`, { signal },
+    )
+  ).data),
   getDriverScheduleDemo: async (signal?: AbortSignal, source: 'file' | 'database' = 'file', datasetId?: string) =>
     parseScheduleDemoInput((await apiClient.get<unknown>(
       source === 'database' ? '/trips/demo/database-schedule' : '/trips/demo/driver-schedule',
@@ -418,16 +433,18 @@ export const tripsApi = {
         }, { once: true });
       });
       if (signal?.aborted || session.aborted) throw new CanceledError();
-      job = parseScheduleDemoReplanJob((await apiClient.get<unknown>(`${path}/${encodeURIComponent(job.id)}`, requestConfig)).data);
+      job = parseScheduleDemoReplanJob((await apiClient.get<unknown>(`${path}/${encodeURIComponent(job.id)}`, {
+        ...requestConfig, ...(step.sourceJobId ? { params: { sourceJobId: step.sourceJobId } } : {}),
+      })).data);
       emitProgress(job.progress);
     }
     if (signal?.aborted || session.aborted) throw new CanceledError();
     return job.result;
   },
-  applyDriverScheduleDemoDay: async (snapshotId: string, datasetId?: string) =>
+  applyDriverScheduleDemoDay: async (snapshotId: string, datasetId?: string, sourceJobId?: string) =>
     parseScheduleDemo((await apiClient.post<unknown>(
       `/trips/demo/driver-schedule/snapshots/${snapshotId}/apply`,
-      datasetId && datasetId !== '500' ? { datasetId } : undefined,
+      sourceJobId ? { sourceJobId } : datasetId && datasetId !== '500' ? { datasetId } : undefined,
     )).data),
 };
 

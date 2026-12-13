@@ -21,6 +21,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from fastapi import APIRouter, HTTPException
 from pydantic import Field, ValidationError, model_validator
 
+from .baseline_calculator import BaselineCostCalculator
 from .inprogress_evaluator import _build_placed_nodes, _try_place_unpicked_items, _try_unload_stop_items
 from .interprovincial import (
     DriverRestState,
@@ -31,18 +32,22 @@ from .interprovincial import (
     is_order_compatible_with_vehicle_and_warehouses,
     location_identity,
     resolve_rest_policy_limits,
+    resolve_vehicle_end_location,
     resolve_vehicle_end_node_index,
     route_stops_have_cargo_conflict,
     schedule_route_timeline,
     simulate_driving_leg,
 )
 from .models import (
+    BenchmarkComparisonResponse,
     CargoItem,
     CostPolicy,
     DemoStackingPolicy,
     DriverOption,
     FleetOptimizationRequest,
     FleetVehicle,
+    FloorState,
+    LocationPoint,
     OptimizedRoute,
     OrderPair,
     PlacedItem,
@@ -55,6 +60,7 @@ from .models import (
     StrictContractModel,
     VehicleFloor,
 )
+from .routing_solver import FleetRoutingSolver
 from .multi_start import MultiStartFleetOptimizer
 from .packing_rules import build_weight_balance_metrics, resolve_weight_balance_thresholds, weight_balance_exceeds_limit
 from .planning_objective import plan_objective_first_key
@@ -191,6 +197,7 @@ class ReplayRoute(StrictContractModel):
     service_day_index: int = -1
     start_time_sec: int
     end_time_sec: int
+    end_location: LocationPoint | None = None
     total_driving_sec: int
     mandatory_rest_sec: int = 0
     rest_breaks: list[RestBreakRecord] = Field(default_factory=list)
@@ -246,11 +253,21 @@ class DemoStop(StrictContractModel):
     transfer_role: Literal['HANDOFF_OUT', 'HANDOFF_IN'] | None = None
 
 
+class DemoPackingView(StrictContractModel):
+    length_cm: float
+    width_cm: float
+    height_cm: float
+    max_top_load_percent: int | None = None
+    steps: list[FloorState]
+
+
 class DemoShift(StrictContractModel):
     id: str
     driver_id: str
     start_sec: int
     end_sec: int
+    end_location: LocationPoint | None = None
+    packing: DemoPackingView | None = None
     total_driving_sec: int = 0
     mandatory_rest_sec: int = 0
     rest_breaks: list[RestBreakRecord] = Field(default_factory=list)
@@ -314,6 +331,7 @@ class DemoReplanRequest(StrictContractModel):
     added_order_ids: list[str] = Field(max_length=len(TEMPLATES))
     solver_settings: DemoSolverSettings | None = None
     dataset_id: str | None = None
+    source_job_id: UUID | None = None
 
     @model_validator(mode='after')
     def supported_orders(self):
@@ -337,6 +355,8 @@ class DemoSnapshot(StrictContractModel):
     replan_candidate_count: int = 0
     applied: bool = True
     daily_dispatch: bool = False
+    rolling_seed_id: UUID | None = None
+    rolling_job_id: UUID | None = None
     dispatch_status: Literal['TIMEOUT', 'NO_COMPLETE_PLAN', 'NO_AVAILABLE_CREW'] | None = None
 
 
@@ -348,6 +368,15 @@ class Replay:
     version: str
     dataset_id: str = DEFAULT_DATASET_ID
     dataset_name: str = SOURCE_ORDERS.name
+    service_windows: tuple[tuple[int, int], ...] = ()
+
+    def window(self, day: int) -> tuple[int, int]:
+        if not self.service_windows:
+            return shift_start(day), shift_end(day)
+        index = min(day, len(self.service_windows)) - 1
+        offset = (day - 1 - index) * DAY
+        start, end = self.service_windows[index]
+        return start + offset, end + offset
 
 
 def verify_manifest(
@@ -456,7 +485,16 @@ def _resolve_replay_for_snapshot(
     snapshot_id: UUID,
     owner_id: str,
     dataset_id: str | None = None,
+    source_job_id: UUID | None = None,
 ) -> tuple[Replay, DemoSnapshot | None]:
+    snapshot = _read_saved_snapshot(snapshot_id)
+    if snapshot is not None and snapshot.rolling_seed_id:
+        if snapshot.owner_id != owner_id or not snapshot.rolling_job_id or snapshot.rolling_job_id != source_job_id:
+            raise HTTPException(404, 'Không tìm thấy lịch mô phỏng trong phạm vi nguồn đã chọn.')
+        replay = _load_rolling_seed(snapshot.rolling_seed_id, owner_id)
+        return replay, snapshot if snapshot.replay_version == replay.version else None
+    if source_job_id is not None:
+        raise HTTPException(404, 'Không tìm thấy lịch mô phỏng trong phạm vi nguồn đã chọn.')
     if dataset_id is not None:
         replay = load_replay(dataset_id)
         return replay, read_snapshot(snapshot_id, owner_id, replay)
@@ -546,6 +584,7 @@ def project_route(route: OptimizedRoute) -> ReplayRoute:
         service_day_index=route.service_day_index,
         start_time_sec=route.start_time_sec,
         end_time_sec=route.end_time_sec,
+        end_location=route.end_location,
         total_driving_sec=route.total_driving_sec,
         mandatory_rest_sec=route.mandatory_rest_sec or sum(item.duration_sec for item in route.rest_breaks),
         rest_breaks=list(route.rest_breaks),
@@ -881,6 +920,7 @@ def _project_timeline(route: ReplayRoute, sim: ScheduledTimelineResult, prefix: 
         ))
     return route.model_copy(update={
         'end_time_sec': sim.route_end_sec,
+        'end_location': None,  # Resolve again from the vehicle or the new last stop.
         'total_driving_sec': sim.total_driving_sec,
         'mandatory_rest_sec': sim.mandatory_rest_sec or sum(item.duration_sec for item in sim.rest_breaks),
         'rest_breaks': list(sim.rest_breaks),
@@ -1994,6 +2034,7 @@ def _solve_rolling_horizon_pool(
                 service_day_index=old_route.service_day_index,
                 start_time_sec=old_route.start_time_sec,
                 end_time_sec=max(prefix[-1].departure_time_sec, p_route.end_time_sec),
+                end_location=p_route.end_location,
                 total_driving_sec=prefix_drive + p_route.total_driving_sec,
                 stops=list(prefix) + list(p_route.stops),
             ))
@@ -2031,6 +2072,7 @@ def _solve_rolling_horizon_pool(
             service_day_index=old_route.service_day_index,
             start_time_sec=old_route.start_time_sec,
             end_time_sec=max(anchor.departure_time_sec, int(round(return_arrival))),
+            end_location=original.vehicles[orig_v_idx].depot,
             total_driving_sec=max(prefix_drive, end_state.total_driving_sec - orig_base_drive),
             mandatory_rest_sec=combined_rest_sec or sum(item.duration_sec for item in combined_rests),
             rest_breaks=combined_rests,
@@ -2082,7 +2124,7 @@ def _release_daily_unpicked(replay: Replay, routes: tuple[ReplayRoute, ...], day
         released = {stop.order_id for stop in suffix if stop.items_loaded
                     and route_count[stop.order_id] == 1 and not order_by_id[stop.order_id].split_group_id
                     and min(order_by_id[stop.order_id].pickup_window_end_sec,
-                            order_by_id[stop.order_id].delivery_window_end_sec) >= shift_start(day)} - locked
+                            order_by_id[stop.order_id].delivery_window_end_sec) >= replay.window(day)[0]} - locked
         if not released:
             continue
         onboard = {pid for stop in prefix for pid in stop.items_loaded} - {pid for stop in prefix for pid in stop.items_unloaded}
@@ -2125,7 +2167,7 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
                    catalog: list[OrderPair], indexes: dict[str, int], required: set[str],
                    settings: DemoSolverSettings, deadline: float) -> FleetOptimizationRequest | None:
     original = replay.request
-    starts, ends = shift_start(day), shift_end(day)
+    starts, ends = replay.window(day)
     gap, weekly_limit = resolve_rest_policy_limits(original.policy.driving_rest_policy)
     weeks = {(d.source_driver_id or d.id, d.service_day_index): d.calendar_week_index for d in original.drivers}
     vehicles = []
@@ -2262,7 +2304,7 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
         durations,
         indexes,
         original.policy,
-        shift_start(day + 1),
+        replay.window(day + 1)[0],
         package_cap=package_cap,
         order_cap=cap,
     )
@@ -2274,7 +2316,7 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
         'job_id': f'schedule-demo-daily-{uuid4()}', 'orders': selected,
         'vehicles': [v for _, v in vehicles], 'drivers': drivers, 'policy': original.policy,
         'demo_stacking': original.demo_stacking, 'calendar_work_minutes_by_day': original.calendar_work_minutes_by_day,
-        'rolling_next_dispatch_sec': shift_start(day + 1), 'rolling_required_order_ids': sorted(required),
+        'rolling_next_dispatch_sec': replay.window(day + 1)[0], 'rolling_required_order_ids': sorted(required),
         **settings.request_fields(remaining), **original.matrix_payload_for_nodes(nodes),
     })
 
@@ -2309,7 +2351,7 @@ def _replan_daily(
         )
     # A trip that has started stays reserved. An unpublished trip in today's
     # window can be replaced only together with all its orders.
-    starts, ends = shift_start(day), shift_end(day)
+    starts, ends = replay.window(day)
     draft = tuple(
         r for r in previous.routes
         if (starts <= r.start_time_sec < ends or r.service_day_index == day - 1) and not _has_transfer_stop(r)
@@ -2593,6 +2635,32 @@ def replan(
     return previous.model_copy(update={**updated_snapshot, 'routes': final_routes, 'replan_candidate_count': replan_count})
 
 
+def _packing_view(route: ReplayRoute, vehicle: FleetVehicle, stacking: DemoStackingPolicy | None) -> DemoPackingView | None:
+    floor_area = vehicle.length_cm * vehicle.width_cm
+    onboard: set[str] = set()
+    steps = []
+    for stop in route.stops:
+        if not (stop.items_loaded or stop.items_unloaded):
+            continue
+        onboard.update(stop.items_loaded)
+        onboard.difference_update(stop.items_unloaded)
+        if onboard != {item.item_id for item in stop.placed_items}:
+            return None
+        weight = sum(item.weight_kg for item in stop.placed_items)
+        area = sum(item.length_cm * item.width_cm for item in stop.placed_items if item.z == 0)
+        steps.append(FloorState(
+            step_index=len(steps) + 1, stop_id=stop.order_id, stop_type=stop.stop_type,
+            action_description=stop.location_name, placed_items=stop.placed_items,
+            current_weight_kg=weight, current_occupied_area_cm2=area, floor_area_cm2=floor_area,
+            weight_utilization_percent=100 * weight / vehicle.payload_limit_kg,
+            area_utilization_percent=100 * area / floor_area, is_valid=True,
+        ))
+    return DemoPackingView(
+        length_cm=vehicle.length_cm, width_cm=vehicle.width_cm, height_cm=vehicle.height_cm,
+        max_top_load_percent=stacking.max_top_load_percent if stacking else None, steps=steps,
+    ) if steps else None
+
+
 def to_schedule(
     routes: tuple[ReplayRoute, ...],
     checkpoint: int,
@@ -2661,6 +2729,8 @@ def to_schedule(
         depot_name: str | None = None
         depot_lat: float | None = None
         depot_lng: float | None = None
+        end_location = route.end_location
+        packing = None
         total_distance_meters: int | None = route.total_distance_meters
         cost_vnd: int | None = route.cost_vnd
         cost_breakdown: DemoCandidateCost | None = route.cost_breakdown
@@ -2676,6 +2746,17 @@ def to_schedule(
                 depot_name = vehicle.depot.name
                 depot_lat = vehicle.depot.latitude
                 depot_lng = vehicle.depot.longitude
+                if replay.service_windows:
+                    packing = _packing_view(route, vehicle, replay.request.demo_stacking)
+                if end_location is None:
+                    end_location = resolve_vehicle_end_location(vehicle)
+                    if end_location is None and stops:
+                        last = stops[-1]
+                        if last.latitude is not None and last.longitude is not None:
+                            end_location = LocationPoint(
+                                id=last.order_id, name=last.location_name,
+                                latitude=last.latitude, longitude=last.longitude,
+                            )
                 if (cost_vnd is None or not timeline) and not _has_transfer_stop(route) and driver is not None and route.stops:
                     base = replay.request
                     initial_weekly = driver.initial_weekly_driving_sec
@@ -2713,6 +2794,8 @@ def to_schedule(
             driver_id=route.driver_id,
             start_sec=route.start_time_sec,
             end_sec=route.end_time_sec,
+            end_location=end_location,
+            packing=packing,
             total_driving_sec=route.total_driving_sec,
             mandatory_rest_sec=mandatory_rest_sec,
             rest_breaks=rest_breaks,
@@ -2746,7 +2829,7 @@ def snapshot_path(snapshot_id: UUID) -> Path:
     return directory / f'{snapshot_id}.json.gz'
 
 
-def read_snapshot(snapshot_id: UUID, owner_id: str, replay: Replay) -> DemoSnapshot | None:
+def _read_saved_snapshot(snapshot_id: UUID) -> DemoSnapshot | None:
     try:
         with gzip.open(snapshot_path(snapshot_id), 'rb') as stream:
             snapshot = DemoSnapshot.model_validate_json(stream.read())
@@ -2754,19 +2837,27 @@ def read_snapshot(snapshot_id: UUID, owner_id: str, replay: Replay) -> DemoSnaps
         return None
     except (OSError, ValidationError) as error:
         raise HTTPException(503, 'Không đọc được lịch demo đã lưu.') from error
-    if snapshot.owner_id != owner_id or snapshot.replay_version != replay.version:
+    return snapshot
+
+
+def read_snapshot(snapshot_id: UUID, owner_id: str, replay: Replay) -> DemoSnapshot | None:
+    snapshot = _read_saved_snapshot(snapshot_id)
+    if snapshot is None or snapshot.owner_id != owner_id or snapshot.replay_version != replay.version:
         return None
     return snapshot
 
 
 def save_snapshot(snapshot_id: UUID, snapshot: DemoSnapshot) -> None:
-    path = snapshot_path(snapshot_id)
+    _save_demo_file(snapshot_path(snapshot_id), snapshot)
+
+
+def _save_demo_file(path: Path, data: StrictContractModel) -> None:
     staged: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
             staged = Path(temp.name)
-            temp.write(gzip.compress(snapshot.model_dump_json().encode('utf-8'), mtime=0))
+            temp.write(gzip.compress(data.model_dump_json().encode('utf-8'), mtime=0))
         # Publish a whole file once so concurrent retries can read the same winning result.
         os.link(staged, path)
     except FileExistsError:
@@ -2908,9 +2999,12 @@ def _execute_replan_core(
         request.previous_snapshot_id,
         request.owner_id,
         request.dataset_id,
+        request.source_job_id,
     )
     if previous is None or not previous.applied or previous.day + 1 != request.day:
         raise HTTPException(409, 'Lịch ngày trước không còn hoặc không đúng thứ tự. Hãy mở lại lượt demo.')
+    if previous.rolling_seed_id and (request.added_order_ids or request.day > len(replay.service_windows)):
+        raise HTTPException(409, 'Ngày hoặc đơn mới nằm ngoài dữ liệu điều phối đã chụp.')
     snapshot_id, settings = replan_snapshot_key(request, replay)
     saved = read_snapshot(snapshot_id, request.owner_id, replay)
     if saved is None:
@@ -2949,6 +3043,7 @@ class DemoReplanJobView(StrictContractModel):
 @dataclass
 class DemoReplanJob:
     owner_id: str
+    source_job_id: UUID | None = None
     day: int = 2
     search_budget_sec: int = 120
     max_time_sec: int = 200
@@ -3026,6 +3121,7 @@ def start_driver_schedule_replan(request: DemoReplanRequest) -> DemoReplanJobVie
         request.previous_snapshot_id,
         request.owner_id,
         request.dataset_id,
+        request.source_job_id,
     )
     job_id, settings = replan_snapshot_key(request, replay)
     search_sec = settings.search_time_seconds or derive_search_seconds_from_ceiling(settings.max_time_seconds)
@@ -3040,6 +3136,7 @@ def start_driver_schedule_replan(request: DemoReplanRequest) -> DemoReplanJobVie
             del _REPLAN_JOBS[finished]
         job = DemoReplanJob(
             owner_id=request.owner_id,
+            source_job_id=request.source_job_id,
             day=request.day,
             search_budget_sec=search_sec,
             max_time_sec=settings.max_time_seconds,
@@ -3051,10 +3148,10 @@ def start_driver_schedule_replan(request: DemoReplanRequest) -> DemoReplanJobVie
 
 
 @router.get('/replan/jobs/{job_id}', response_model=DemoReplanJobView)
-def get_driver_schedule_replan(job_id: UUID, owner_id: str) -> DemoReplanJobView:
+def get_driver_schedule_replan(job_id: UUID, owner_id: str, source_job_id: UUID | None = None) -> DemoReplanJobView:
     with _JOB_LOCK:
         job = _REPLAN_JOBS.get(job_id)
-        if job is None or job.owner_id != owner_id:
+        if job is None or job.owner_id != owner_id or job.source_job_id != source_job_id:
             raise HTTPException(404, 'Lượt tối ưu lịch demo không còn. Bạn có thể thử lại.')
         if job.error is not None:
             raise HTTPException(job.error.status_code, job.error.detail)
@@ -3082,6 +3179,114 @@ class DemoInput(StrictContractModel):
 class DemoJobCommand(StrictContractModel):
     owner_id: str = Field(min_length=1, max_length=128)
     dataset_id: str | None = None
+    source_job_id: UUID | None = None
+
+
+class RollingDemoSeed(StrictContractModel):
+    owner_id: str = Field(min_length=1, max_length=128)
+    service_windows: tuple[tuple[int, int], ...] = Field(min_length=2, max_length=LAST_DISPATCH_DAY)
+    request: FleetOptimizationRequest
+
+    @model_validator(mode='after')
+    def validate_windows(self):
+        if any(start < day * DAY or start >= end or end > (day + 1) * DAY
+               for day, (start, end) in enumerate(self.service_windows)):
+            raise ValueError('Ca mô phỏng phải nằm trong ngày lập kế hoạch tương ứng')
+        return self
+
+
+class ImportRollingDemo(RollingDemoSeed):
+    job_id: UUID
+    candidate_number: int = Field(ge=1, le=10)
+    routes: list[OptimizedRoute] = Field(min_length=1)
+    handoffs: tuple[DemoTransferHandoff, ...] = ()
+
+
+def _rolling_seed_path(seed_id: UUID) -> Path:
+    return snapshot_path(seed_id).with_name(f'{seed_id}.rolling-seed.json.gz')
+
+
+def _load_rolling_seed(seed_id: UUID, owner_id: str) -> Replay:
+    try:
+        with gzip.open(_rolling_seed_path(seed_id), 'rb') as stream:
+            seed = RollingDemoSeed.model_validate_json(stream.read())
+    except FileNotFoundError as error:
+        raise HTTPException(404, 'Nguồn lịch mô phỏng không còn.') from error
+    except (OSError, ValidationError) as error:
+        raise HTTPException(503, 'Không đọc được dữ liệu điều phối ngày đầu.') from error
+    if seed.owner_id != owner_id:
+        raise HTTPException(404, 'Nguồn lịch mô phỏng không còn.')
+    return Replay(seed.request, {}, '', str(seed_id), dataset_name='Phương án tối ưu theo đợt',
+                  service_windows=seed.service_windows)
+
+
+@router.post('/rolling-seeds', response_model=DemoScheduleResult)
+def import_rolling_demo(payload: ImportRollingDemo) -> DemoScheduleResult:
+    seed_id = uuid5(payload.job_id, f'rolling-demo:{payload.owner_id}:{payload.candidate_number}')
+    routes = tuple(project_route(route) for route in payload.routes)
+    vehicle_ids = {vehicle.id for vehicle in payload.request.vehicles if vehicle.service_day_index == 0}
+    planned_orders = planned_order_ids(routes)
+    order_by_id = {order.id: order for order in payload.request.orders}
+    if not planned_orders or not planned_orders.issubset(order_by_id) or any(
+        route.route_id not in vehicle_ids or route.service_day_index != 0 or not route.spatial_validation.is_valid
+        for route in payload.routes
+    ):
+        raise HTTPException(409, 'Phương án ngày 1 không khớp dữ liệu điều phối đã lưu.')
+    verify_manifest(routes, [order_by_id[oid] for oid in planned_orders], payload.handoffs)
+    seed = RollingDemoSeed(owner_id=payload.owner_id, request=payload.request, service_windows=payload.service_windows)
+    _save_demo_file(_rolling_seed_path(seed_id), seed)
+    snapshot = DemoSnapshot(
+        owner_id=payload.owner_id, replay_version=str(seed_id), day=1, additions=(),
+        routes=routes, handoffs=payload.handoffs, applied=True, daily_dispatch=True, rolling_seed_id=seed_id,
+        rolling_job_id=payload.job_id,
+    )
+    save_snapshot(seed_id, snapshot)
+    replay = _load_rolling_seed(seed_id, payload.owner_id)
+    persisted = read_snapshot(seed_id, payload.owner_id, replay)
+    if persisted is None:
+        raise HTTPException(503, 'Không đọc được phương án ngày 1 đã lưu.')
+    return build_demo(replay, persisted, seed_id)
+
+
+@router.get('/rolling-snapshots/{snapshot_id}', response_model=DemoScheduleResult)
+def get_rolling_snapshot(snapshot_id: UUID, owner_id: str, source_job_id: UUID) -> DemoScheduleResult:
+    replay, snapshot = _resolve_replay_for_snapshot(snapshot_id, owner_id, source_job_id=source_job_id)
+    if snapshot is None or not snapshot.applied:
+        raise HTTPException(404, 'Không tìm thấy ngày mô phỏng đã áp dụng.')
+    return build_demo(replay, snapshot, snapshot_id)
+
+
+class RollingDedicatedRequest(StrictContractModel):
+    request: FleetOptimizationRequest
+    routes: list[OptimizedRoute] = Field(min_length=1)
+    total_cost_vnd: int = Field(ge=0)
+    total_distance_km: float = Field(ge=0)
+    total_duration_minutes: float = Field(ge=0)
+
+
+@router.post('/rolling-dedicated', response_model=BenchmarkComparisonResponse)
+def compare_rolling_dedicated(payload: RollingDedicatedRequest) -> BenchmarkComparisonResponse:
+    compared_orders = {stop.order_id for route in payload.routes for stop in route.stops}
+    if compared_orders != {order.source_order_id or order.id for order in payload.request.orders}:
+        raise HTTPException(409, 'Đối chuẩn cần dùng đúng tập đơn đã xếp trong phương án.')
+    if not _SOLVER_SLOTS.acquire(blocking=False):
+        raise HTTPException(429, 'Bộ tối ưu đang bận. Vui lòng thử đối chuẩn lại sau.')
+    try:
+        request = payload.request
+        calculator = BaselineCostCalculator(
+            request, FleetRoutingSolver(request, should_split_orders=False).nodes,
+            deadline=monotonic() + min(60, request.max_time_seconds),
+        )
+        metric = calculator.compute_direct_dedicated()
+        if not metric.is_feasible:
+            days = max(vehicle.service_day_index for vehicle in request.vehicles) + 1
+            metric.violations.append(f'Đối chuẩn chỉ xét các ca đã lưu trong {days} ngày của lượt điều phối.')
+        return calculator.build_comparison(
+            payload.routes, payload.total_cost_vnd, payload.total_distance_km, payload.total_duration_minutes,
+            direct_metric=metric,
+        )
+    finally:
+        _SOLVER_SLOTS.release()
 
 
 class StartDemoJob(DemoJobCommand):
@@ -3096,7 +3301,7 @@ class ApplyDemoJob(DemoJobCommand):
 
 @router.post('/snapshots/{snapshot_id}/apply', response_model=DemoScheduleResult)
 def apply_driver_schedule_demo_day(snapshot_id: UUID, request: DemoJobCommand):
-    replay, proposal = _resolve_replay_for_snapshot(snapshot_id, request.owner_id, request.dataset_id)
+    replay, proposal = _resolve_replay_for_snapshot(snapshot_id, request.owner_id, request.dataset_id, request.source_job_id)
     if proposal is None or proposal.applied:
         raise HTTPException(409, 'Phương án trong ngày không còn hoặc đã áp dụng.')
     applied_id = uuid5(snapshot_id, 'applied')

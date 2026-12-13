@@ -156,6 +156,10 @@ it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc
   fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Chọn chi nhánh điều phối tự động' }));
   fireEvent.click(await screen.findByText(/Đà Nẵng 3D/));
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Chạy tối ưu Demo/ })); });
+  expect(tripsApi.runDemoOptimization).toHaveBeenLastCalledWith(
+    expect.objectContaining({ caseId: 'demo_3d_danang_complex', customRequest: undefined }),
+    expect.anything(),
+  );
   expect(screen.getAllByText(/HYBRID-01/).length).toBeGreaterThan(0);
   const comparison = screen.getByRole('region', { name: 'So sánh phương án điều phối' });
   fireEvent.click(within(comparison).getByRole('button', { name: /Tổng quan lịch tài xế/ }));

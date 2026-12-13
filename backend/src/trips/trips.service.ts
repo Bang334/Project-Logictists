@@ -82,6 +82,7 @@ import {
   assertFleetOptimizationBatchResult,
   extractCandidateCostBreakdown,
   type FleetOptimizationCandidateResult,
+  type FleetOptimizationResult,
   OptimizedRouteResult,
 } from "./optimizer-contract";
 import { resolveBranchScope } from "../auth/branch-scope";
@@ -2682,11 +2683,11 @@ export class TripsService {
         activeWarehouses,
       );
       const departureDays = rollingDispatch ? serviceDays.slice(0, 1) : serviceDays;
-      const driverSlots = departureDays.flatMap(day => {
+      const driversForDays = (days: ServiceDayWindow[], lastEnd: Date) => days.flatMap(day => {
         const slotWeek = startOfWeekInTimeZone(day.startsAt, branch.timezone);
         const calendarWeekIndex = Math.round((slotWeek.getTime() - weekStart.getTime()) / (7 * 86_400_000));
         return baseDrivers.flatMap(driver => {
-          const driverWindowEnd = driver.allows_overnight ? horizonEndsAt : undefined;
+          const driverWindowEnd = driver.allows_overnight ? lastEnd : undefined;
           const availableEndSec = freePrefixEnd(
             driver.source_driver_id,
             day,
@@ -2706,6 +2707,7 @@ export class TripsService {
           }];
         });
       });
+      const driverSlots = driversForDays(serviceDays, horizonEndsAt);
       const resolvedLatePenaltyVnd =
         effectiveSettings?.costPenalty.lateDeliveryPenaltyValue ??
         extractFixedLatePenaltyVnd(
@@ -2713,9 +2715,8 @@ export class TripsService {
           branch.lateDeliveryPenaltyValue,
           0,
         );
-      const snapshot = {
-        vehicles: departureDays.flatMap(day => {
-          const dayDriverSlots = driverSlots.filter(
+      const vehiclesForDays = (days: ServiceDayWindow[], slots = driverSlots, lastEnd = horizonEndsAt) => days.flatMap(day => {
+          const dayDriverSlots = slots.filter(
             slot => slot.service_day_index === day.serviceDayIndex,
           );
           return baseVehicles.flatMap(vehicle => {
@@ -2735,7 +2736,7 @@ export class TripsService {
             const canExtendOvernight =
               maxCompatibleDriverEndSec > day.endSec && vehicleDayEndSec >= day.endSec;
             const vehicleMaxEndSec = canExtendOvernight
-              ? freePrefixEnd(vehicle.source_vehicle_id, day, 'vehicleId', horizonEndsAt)
+              ? freePrefixEnd(vehicle.source_vehicle_id, day, 'vehicleId', lastEnd)
               : vehicleDayEndSec;
             const availableEndSec = Math.min(vehicleMaxEndSec, maxCompatibleDriverEndSec);
             if (availableEndSec <= day.startSec) return [];
@@ -2747,8 +2748,10 @@ export class TripsService {
               available_end_sec: availableEndSec,
             }];
           });
-        }),
-        drivers: driverSlots,
+      });
+      const snapshot = {
+        vehicles: vehiclesForDays(departureDays),
+        drivers: driverSlots.filter(slot => departureDays.some(day => day.serviceDayIndex === slot.service_day_index)),
         calendar_work_minutes_by_day: Object.fromEntries(serviceDays.map(day => [
           day.serviceDayIndex, Math.max(0, (day.endSec - day.startSec) / 60),
         ])),
@@ -3015,6 +3018,12 @@ export class TripsService {
 
       if (persistedJobId) {
         const calendar = await calendarSnapshot(this.prisma, candidateVehicles.map(v => v.id), drivers.map(d => d.id), serviceDays[0].startsAt, serviceDays[serviceDays.length - 1].endsAt);
+        const dedicatedDays = rollingDispatch ? buildServiceDayWindows(
+          planningEpoch, branch.timezone, effectiveWorkStartTime, effectiveWorkEndTime, 14,
+          { scheduleMode, effectiveStartTime, allowStartAfterWorkEnd: allowOvernightCustomStart },
+        ) : [];
+        const dedicatedEnd = dedicatedDays.at(-1);
+        const dedicatedDrivers = dedicatedEnd ? driversForDays(dedicatedDays, dedicatedEnd.endsAt) : [];
         const requestSnapshot = {
           ...(hubMode ? { transportMode: 'HUB_TO_HUB' as const } : {}),
           resourceCalendar: JSON.parse(JSON.stringify(calendar)) as Prisma.InputJsonValue,
@@ -3086,6 +3095,37 @@ export class TripsService {
             },
           },
           optimizerPayloadHash: createHash('sha256').update(JSON.stringify(payload)).digest('hex'),
+          ...(rollingDispatch ? {
+            scheduleDemoSeed: {
+              service_windows: serviceDays.map(day => [day.startSec, day.endSec]),
+              request: {
+                job_id: payload.job_id,
+                orders: this.buildOptimizerOrders(readyOrders, planningEpoch, horizonSeconds, activeZones, branch.timezone, activeWarehouses),
+                vehicles: vehiclesForDays(serviceDays),
+                drivers: driverSlots,
+                calendar_work_minutes_by_day: snapshot.calendar_work_minutes_by_day,
+                policy: payload.policy,
+                demo_stacking: payload.demo_stacking,
+                max_time_seconds: payload.max_time_seconds,
+                ...(payload.search_time_seconds !== undefined ? { search_time_seconds: payload.search_time_seconds } : {}),
+                ...(payload.hybrid_seed_count !== undefined ? { hybrid_seed_count: payload.hybrid_seed_count } : {}),
+              },
+              ...(dedicatedEnd ? {
+                dedicated_request: {
+                  job_id: payload.job_id,
+                  orders: this.buildOptimizerOrders(orders, planningEpoch, Math.max(14 * 86400, dedicatedEnd.endSec), activeZones, branch.timezone, activeWarehouses),
+                  vehicles: vehiclesForDays(dedicatedDays, dedicatedDrivers, dedicatedEnd.endsAt),
+                  drivers: dedicatedDrivers,
+                  calendar_work_minutes_by_day: Object.fromEntries(dedicatedDays.map(day => [
+                    day.serviceDayIndex, Math.max(0, (day.endSec - day.startSec) / 60),
+                  ])),
+                  policy: payload.policy,
+                  demo_stacking: payload.demo_stacking,
+                  max_time_seconds: payload.max_time_seconds,
+                },
+              } : {}),
+            },
+          } : {}),
         };
         await this.prisma.optimizationJob.update({
           where: { id: persistedJobId },
@@ -5789,6 +5829,76 @@ export class TripsService {
       search_budget_sec: deriveSearchBudgetSeconds(optimization.maxTimeSeconds),
       max_time_sec: optimization.maxTimeSeconds,
     };
+  }
+
+  private async buildRollingComparisonRequest(storedSeed: unknown, selectedOrderIds?: Set<string>) {
+    type Point = { latitude: number; longitude: number };
+    type SeedRequest = {
+      vehicles: { depot: Point; end_depot?: Point | null }[];
+      orders: { id: string; source_order_id?: string; pickup_location: Point; delivery_location: Point }[];
+    };
+    const seed = storedSeed as {
+      service_windows: [number, number][];
+      request: SeedRequest;
+      dedicated_request?: SeedRequest;
+    };
+    const request = selectedOrderIds ? seed.dedicated_request ?? seed.request : seed.request;
+    // Rolling dispatch serves hub-to-hub trips whose endpoint uses the departure depot.
+    if (request.vehicles.some(vehicle => vehicle.end_depot != null)) {
+      throw new ConflictException('Không thể mở mô phỏng với kho kết thúc riêng trong đợt này.');
+    }
+    const orders = selectedOrderIds
+      ? request.orders.filter(order => selectedOrderIds.has(order.source_order_id ?? order.id))
+      : request.orders;
+    if (selectedOrderIds && (!orders.length || new Set(orders.map(order => order.source_order_id ?? order.id)).size !== selectedOrderIds.size)) {
+      throw new ConflictException('Tập đơn đã xếp không khớp snapshot dùng cho đối chuẩn.');
+    }
+    const coordinates: [number, number][] = [];
+    const byCoordinate = new Map<string, number>();
+    const indexes = [
+      ...request.vehicles.map(vehicle => vehicle.depot),
+      ...orders.flatMap(order => [order.pickup_location, order.delivery_location]),
+    ].map(point => {
+      const key = rollingCoordinateKey(point);
+      const known = byCoordinate.get(key);
+      if (known !== undefined) return known;
+      const index = coordinates.length;
+      coordinates.push([point.longitude, point.latitude]);
+      byCoordinate.set(key, index);
+      return index;
+    });
+    const matrix = await this.mapboxService.getRoadMatrix(coordinates);
+    return {
+      service_windows: seed.service_windows,
+      request: {
+        ...request,
+        orders,
+        distance_matrix_meters: matrix.distancesMeters,
+        duration_matrix_seconds: matrix.durationsSeconds,
+        matrix_node_indexes: indexes,
+      },
+    };
+  }
+
+  async openRollingScheduleDemo(
+    ownerId: string, jobId: string, candidateNumber: number, storedSeed: unknown,
+    result: FleetOptimizationResult,
+  ) {
+    const seed = await this.buildRollingComparisonRequest(storedSeed);
+    return this.requestDriverScheduleDemo('/rolling-seeds', {
+      owner_id: ownerId, job_id: jobId, candidate_number: candidateNumber,
+      ...seed, routes: result.routes,
+      handoffs: result.transfer_handoffs ?? [],
+    });
+  }
+
+  async compareRollingDedicated(storedSeed: unknown, result: FleetOptimizationResult) {
+    const selected = new Set(result.routes.flatMap(route => route.stops.map(stop => stop.order_id)));
+    const { request } = await this.buildRollingComparisonRequest(storedSeed, selected);
+    return this.requestDriverScheduleDemo('/rolling-dedicated', {
+      request, routes: result.routes, total_cost_vnd: result.total_cost_vnd,
+      total_distance_km: result.total_distance_km, total_duration_minutes: result.total_duration_minutes,
+    });
   }
 
   async requestDriverScheduleDemo(path = '', body?: Record<string, unknown>, params?: Record<string, string>) {

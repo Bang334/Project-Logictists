@@ -1,3 +1,5 @@
+import type { FloorStepStateUI } from './index';
+
 export interface ScheduleDemoOrder {
   id: string;
   code: string;
@@ -85,6 +87,14 @@ export interface ScheduleDemoShift {
   depot_name?: string;
   depot_latitude?: number;
   depot_longitude?: number;
+  end_location?: { name: string; latitude: number; longitude: number };
+  packing?: {
+    length_cm: number;
+    width_cm: number;
+    height_cm: number;
+    max_top_load_percent?: number | null;
+    steps: FloorStepStateUI[];
+  };
   stops?: ScheduleDemoStop[];
   deliveries: { order_id: string; at_sec: number; finished_sec: number; package_count: number }[];
   locked: boolean;
@@ -125,6 +135,7 @@ export interface ScheduleDemoResult {
 const DISPATCH_STATUSES = ['TIMEOUT', 'NO_COMPLETE_PLAN', 'NO_AVAILABLE_CREW'] as const;
 
 export interface ScheduleDemoStep {
+  sourceJobId?: string;
   day: number;
   previousSnapshotId: string;
   addedOrderIds: string[];
@@ -397,6 +408,20 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
       if (!optionalSeconds(shift.total_distance_meters) || !optionalSeconds(shift.cost_vnd)) return false;
       if (!optionalString(shift.vehicle_plate) || !optionalString(shift.depot_name)) return false;
       if (!validLatLngPair(shift.depot_latitude, shift.depot_longitude)) return false;
+      const endLocation = shift.end_location;
+      if (endLocation != null && (!isRecord(endLocation) || typeof endLocation.name !== 'string' ||
+        !finiteCoord(endLocation.latitude) || !finiteCoord(endLocation.longitude) ||
+        !validLatLngPair(endLocation.latitude, endLocation.longitude))) return false;
+      const packing = shift.packing;
+      if (packing != null && (!isRecord(packing) ||
+        ![packing.length_cm, packing.width_cm, packing.height_cm].every(value => finiteCoord(value) && value > 0) ||
+        !Array.isArray(packing.steps) || !packing.steps.length || !packing.steps.every((step: unknown) =>
+          isRecord(step) && typeof step.stop_id === 'string' && typeof step.action_description === 'string' &&
+          step.is_valid === true && Array.isArray(step.placed_items) && step.placed_items.every((item: unknown) =>
+            isRecord(item) && nonempty(item.item_id) && nonempty(item.order_id) &&
+            [item.x, item.y, item.z, item.length_cm, item.width_cm, item.height_cm, item.weight_kg].every(finiteCoord)
+          )
+        ))) return false;
       listed.add(shift.id);
       const start = shift.start_sec;
       const end = shift.end_sec;
@@ -485,6 +510,8 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
     depot_name: typeof shift.depot_name === 'string' && shift.depot_name ? shift.depot_name : undefined,
     depot_latitude: finiteCoord(shift.depot_latitude) ? shift.depot_latitude : undefined,
     depot_longitude: finiteCoord(shift.depot_longitude) ? shift.depot_longitude : undefined,
+    end_location: shift.end_location ?? undefined,
+    packing: shift.packing ?? undefined,
     stops: shift.stops
       ? shift.stops.map(stop => ({
         ...stop,

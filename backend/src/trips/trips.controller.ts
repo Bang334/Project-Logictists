@@ -178,13 +178,15 @@ export class TripsController {
   @Post('demo/driver-schedule/snapshots/:id/apply')
   @HttpCode(200)
   @RequirePermission('trips.plan')
-  applyDriverScheduleDemoDay(
+  async applyDriverScheduleDemoDay(
     @Req() req: AuthRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body?: ApplyDriverScheduleDemoDayDto,
   ) {
+    if (body?.sourceJobId) await this.optimizationJobs.authorizeRollingScheduleDemo(req.user, body.sourceJobId);
     return this.tripsService.requestDriverScheduleDemo(`/snapshots/${id}/apply`, {
       owner_id: req.user.id,
+      ...(body?.sourceJobId ? { source_job_id: body.sourceJobId } : {}),
       ...(body?.datasetId ? { dataset_id: body.datasetId } : {}),
     });
   }
@@ -192,12 +194,14 @@ export class TripsController {
   @Post('demo/driver-schedule/replan')
   @HttpCode(200)
   @RequirePermission('trips.plan')
-  replanDriverScheduleDemo(@Req() req: AuthRequest, @Body() body: ReplanDriverScheduleDemoDto) {
+  async replanDriverScheduleDemo(@Req() req: AuthRequest, @Body() body: ReplanDriverScheduleDemoDto) {
+    if (body.sourceJobId) await this.optimizationJobs.authorizeRollingScheduleDemo(req.user, body.sourceJobId);
     return this.tripsService.requestDriverScheduleDemo('/replan', {
       day: body.day,
       previous_snapshot_id: body.previousSnapshotId,
       added_order_ids: body.addedOrderIds,
       owner_id: req.user.id,
+      ...(body.sourceJobId ? { source_job_id: body.sourceJobId } : {}),
       ...(body.datasetId ? { dataset_id: body.datasetId } : {}),
     });
   }
@@ -205,12 +209,14 @@ export class TripsController {
   @Post('demo/driver-schedule/replan/jobs')
   @HttpCode(202)
   @RequirePermission('trips.plan')
-  startDriverScheduleReplan(@Req() req: AuthRequest, @Body() body: ReplanDriverScheduleDemoDto) {
+  async startDriverScheduleReplan(@Req() req: AuthRequest, @Body() body: ReplanDriverScheduleDemoDto) {
+    if (body.sourceJobId) await this.optimizationJobs.authorizeRollingScheduleDemo(req.user, body.sourceJobId);
     return this.tripsService.requestDriverScheduleDemo('/replan/jobs', {
       day: body.day,
       previous_snapshot_id: body.previousSnapshotId,
       added_order_ids: body.addedOrderIds,
       owner_id: req.user.id,
+      ...(body.sourceJobId ? { source_job_id: body.sourceJobId } : {}),
       ...(body.datasetId ? { dataset_id: body.datasetId } : {}),
     });
   }
@@ -218,8 +224,15 @@ export class TripsController {
   @Get('demo/driver-schedule/replan/jobs/:id')
   @Header('Cache-Control', 'no-store')
   @RequirePermission('trips.plan')
-  getDriverScheduleReplan(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
-    return this.tripsService.requestDriverScheduleDemo(`/replan/jobs/${id}`, undefined, { owner_id: req.user.id });
+  async getDriverScheduleReplan(
+    @Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string,
+    @Query('sourceJobId', new ParseUUIDPipe({ optional: true })) sourceJobId?: string,
+  ) {
+    if (sourceJobId) await this.optimizationJobs.authorizeRollingScheduleDemo(req.user, sourceJobId);
+    return this.tripsService.requestDriverScheduleDemo(`/replan/jobs/${id}`, undefined, {
+      owner_id: req.user.id,
+      ...(sourceJobId ? { source_job_id: sourceJobId } : {}),
+    });
   }
 
   @Post('optimize')
@@ -292,6 +305,42 @@ export class TripsController {
     @Param('candidateNumber', ParseIntPipe) candidateNumber: number,
   ) {
     return this.optimizationJobs.getCandidate(req.user, jobId, candidateNumber);
+  }
+
+  @Post('automatic-optimization/jobs/:jobId/candidates/:candidateNumber/schedule-demo')
+  @HttpCode(200)
+  @RequirePermission('trips.plan')
+  openRollingScheduleDemo(
+    @Req() req: AuthRequest,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+    @Param('candidateNumber', ParseIntPipe) candidateNumber: number,
+  ) {
+    return this.optimizationJobs.openRollingScheduleDemo(req.user, jobId, candidateNumber);
+  }
+
+  @Post('automatic-optimization/jobs/:jobId/candidates/:candidateNumber/rolling-dedicated')
+  @HttpCode(200)
+  @RequirePermission('trips.plan')
+  compareRollingDedicated(
+    @Req() req: AuthRequest,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+    @Param('candidateNumber', ParseIntPipe) candidateNumber: number,
+  ) {
+    return this.optimizationJobs.compareRollingDedicated(req.user, jobId, candidateNumber);
+  }
+
+  @Get('automatic-optimization/jobs/:jobId/schedule-demo/snapshots/:snapshotId')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('trips.plan')
+  async getRollingScheduleDemoSnapshot(
+    @Req() req: AuthRequest,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+    @Param('snapshotId', ParseUUIDPipe) snapshotId: string,
+  ) {
+    await this.optimizationJobs.authorizeRollingScheduleDemo(req.user, jobId);
+    return this.tripsService.requestDriverScheduleDemo(`/rolling-snapshots/${snapshotId}`, undefined, {
+      owner_id: req.user.id, source_job_id: jobId,
+    });
   }
 
   @Get('automatic-optimization/jobs/:jobId/export')

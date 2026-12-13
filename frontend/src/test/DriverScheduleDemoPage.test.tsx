@@ -61,6 +61,26 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it('continues day two directly from an imported day-one snapshot without starting the sample solver', async () => {
+  const seed = { ...first, daily_dispatch: true, catalog: [], pending_order_ids: ['old-b'] };
+  const dayTwo = { ...seed, day: 2, snapshot_id: 'rolling-day-2', pending_order_ids: [] };
+  vi.mocked(tripsApi.replanDriverScheduleDemo).mockResolvedValueOnce(dayTwo);
+  vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValueOnce(dayTwo);
+
+  render(<DriverScheduleDemoPage embedded userId="dispatcher" continuation={{ days: [seed], closedThrough: 1, sourceJobId: 'source-job' }} />);
+  expect(screen.getByText('Tiếp tục lịch từ ngày 1')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Tối ưu ngày 2'));
+  expect(await screen.findByText('Áp dụng lịch ngày 2')).toBeInTheDocument();
+  expect(tripsApi.replanDriverScheduleDemo).toHaveBeenCalledWith(
+    { day: 2, previousSnapshotId: seed.snapshot_id, addedOrderIds: [], sourceJobId: 'source-job' }, expect.any(AbortSignal),
+  );
+  expect(tripsApi.getDriverScheduleDemo).not.toHaveBeenCalled();
+  expect(tripsApi.startDriverScheduleDemo).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Áp dụng lịch ngày 2'));
+  expect(await screen.findByText('Chốt kết quả ngày 2')).toBeInTheDocument();
+  expect(localStorage.getItem('tms.driver-schedule-demo.v4.dispatcher')).toBeNull();
+});
+
 it('optimizes the next day with pending original orders even when no sample is selected', async () => {
   const dayOne = { ...first, daily_dispatch: true, pending_order_ids: ['old-b'], plan: { shifts: first.plan.shifts.slice(0, 1) } };
   const dayTwo = { ...first, day: 2, snapshot_id: 'day-two', daily_dispatch: true, pending_order_ids: [],

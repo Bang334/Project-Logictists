@@ -705,6 +705,7 @@ def test_to_schedule_exports_rest_breaks_timeline_and_inter_trip_rest_from_500_r
 
 def test_project_route_preserves_rest_breaks_and_timeline():
     from app.models import (
+        LocationPoint,
         OptimizedRoute,
         RestBreakRecord,
         ScheduledStop,
@@ -724,6 +725,7 @@ def test_project_route_preserves_rest_breaks_and_timeline():
         total_distance_km=120.0,
         total_duration_minutes=330.0,
         return_travel_time_sec=3600,
+        end_location=LocationPoint(id='end', name='Kho kết thúc', latitude=16.1, longitude=108.3),
         mandatory_rest_sec=900,
         total_driving_sec=14_400 + 3600,
         rest_breaks=[
@@ -762,6 +764,8 @@ def test_project_route_preserves_rest_breaks_and_timeline():
     plan = schedule_demo.to_schedule((projected,), DAY)
     assert len(plan.shifts) == 1
     shift = plan.shifts[0]
+    assert shift.end_location == route.end_location
+    assert shift.end_sec == route.end_time_sec
     assert shift.mandatory_rest_sec == 900
     assert len(shift.rest_breaks) == 1
     assert [(seg.type, seg.start_time_sec, seg.end_time_sec) for seg in shift.timeline] == [
@@ -770,3 +774,123 @@ def test_project_route_preserves_rest_breaks_and_timeline():
         ('SERVICE', 44_100, 45_000),
         ('DRIVE', 45_000, 48_600),
     ]
+
+
+@pytest.mark.parametrize('mode', ['return', 'custom', 'open'])
+def test_saved_demo_route_resolves_endpoint_from_vehicle_and_stops(mode):
+    from dataclasses import replace
+
+    replay = load_replay('200')
+    vehicle = replay.request.vehicles[0]
+    order = replay.request.orders[0]
+    delivery = order.delivery_location
+    vehicle = vehicle.model_copy(update={
+        'return_to_depot': mode == 'return',
+        'end_depot': vehicle.depot.model_copy(update={'name': 'Kho kết thúc riêng'}) if mode == 'custom' else None,
+    })
+    replay = replace(replay, request=replay.request.model_copy(update={
+        'vehicles': [vehicle, *replay.request.vehicles[1:]],
+    }))
+    route = ReplayRoute(
+        route_id=vehicle.id,
+        vehicle_id=vehicle.source_vehicle_id or vehicle.id,
+        driver_id='saved-driver',
+        start_time_sec=28_800,
+        end_time_sec=48_600,
+        total_driving_sec=14_400,
+        stops=[schedule_demo.ReplayStop(
+            location_name=delivery.name,
+            stop_type='DELIVERY',
+            order_id=order.id,
+            arrival_time_sec=44_100,
+            departure_time_sec=45_000,
+            items_loaded=[],
+            items_unloaded=[order.items[0].id],
+        )],
+    )
+
+    shift = schedule_demo.to_schedule((route,), DAY, replay).shifts[0]
+
+    expected = {'return': vehicle.depot, 'custom': vehicle.end_depot, 'open': delivery}[mode]
+    assert expected is not None and shift.end_location is not None
+    assert (shift.end_location.name, shift.end_location.latitude, shift.end_location.longitude) == (
+        expected.name, expected.latitude, expected.longitude,
+    )
+
+
+def test_rolling_seed_continues_day_one_with_remaining_order_on_day_two(tmp_path, monkeypatch):
+    from uuid import uuid4
+    from fastapi import HTTPException
+    from app.demo import _repeat_demo_shifts, get_demo_case_payload
+    from app.models import FleetOptimizationRequest
+    from app.multi_start import MultiStartFleetOptimizer
+
+    monkeypatch.setenv('TMS_SCHEDULE_DEMO_SESSION_DIR', str(tmp_path))
+    sample = FleetOptimizationRequest.model_validate(get_demo_case_payload('demo_3d_danang_complex'))
+    first, second = sample.orders[:2]
+    second = second.model_copy(update={'ordered_at_sec': DAY, 'pickup_window_start_sec': DAY})
+    base_payload = sample.model_dump()
+
+    def select_orders(orders):
+        return FleetOptimizationRequest.model_validate({
+            **base_payload, 'orders': orders, 'max_time_seconds': 12, 'search_time_seconds': 8,
+            **sample.matrix_payload_for_nodes(list(range(1 + 2 * len(orders)))),
+        })
+
+    day_one = MultiStartFleetOptimizer(select_orders([first])).solve(max_candidates=1).candidates[0].result
+    seed_request = _repeat_demo_shifts(select_orders([first, second]), 2)
+    source_job_id = uuid4()
+    payload = schedule_demo.ImportRollingDemo(
+        job_id=source_job_id, candidate_number=1, owner_id='demo-user',
+        request=seed_request, service_windows=((0, 34_200), (DAY, DAY + 34_200)),
+        routes=day_one.routes,
+    )
+    api = TestClient(app)
+    comparison_request = schedule_demo.RollingDedicatedRequest(
+        request=select_orders([first]), routes=day_one.routes,
+        total_cost_vnd=day_one.total_cost_vnd, total_distance_km=day_one.total_distance_km,
+        total_duration_minutes=day_one.total_duration_minutes,
+    )
+    compared = api.post(f'{ENDPOINT}/rolling-dedicated', json=comparison_request.model_dump(mode='json'))
+    assert compared.status_code == 200, compared.text
+    direct = compared.json()['direct_dedicated']
+    assert direct['is_feasible']
+    assert {s['order_id'] for r in direct['routes'] for s in r['stops']} == {first.id}
+    mixed = comparison_request.model_copy(update={'request': seed_request})
+    assert api.post(f'{ENDPOINT}/rolling-dedicated', json=mixed.model_dump(mode='json')).status_code == 409
+    imported = api.post(f'{ENDPOINT}/rolling-seeds', json=payload.model_dump(mode='json'))
+    assert imported.status_code == 200, imported.text
+    day_one_result = schedule_demo.DemoScheduleResult.model_validate(imported.json())
+
+    assert day_one_result.pending_order_ids == [second.id]
+    assert day_one_result.plan.shifts[0].packing is not None
+    with pytest.raises(HTTPException) as unauthorized:
+        schedule_demo._resolve_replay_for_snapshot(day_one_result.snapshot_id, 'other-user', source_job_id=source_job_id)
+    assert unauthorized.value.status_code == 404
+    with pytest.raises(HTTPException):
+        schedule_demo._resolve_replay_for_snapshot(day_one_result.snapshot_id, 'demo-user')
+    replan_request = schedule_demo.DemoReplanRequest(
+        day=2, previous_snapshot_id=day_one_result.snapshot_id, owner_id='demo-user', added_order_ids=[],
+        source_job_id=source_job_id,
+    )
+    next_day = api.post(f'{ENDPOINT}/replan', json=replan_request.model_dump(mode='json'))
+    assert next_day.status_code == 200, next_day.text
+    proposal = schedule_demo.DemoScheduleResult.model_validate(next_day.json())
+    assert proposal.day == 2
+    assert proposal.pending_order_ids == []
+    assert proposal.plan.shifts[0] == day_one_result.plan.shifts[0]
+    next_shift = proposal.plan.shifts[1]
+    assert next_shift.start_sec >= DAY
+    assert next_shift.packing is not None
+    assert len(next_shift.packing.steps) == len(next_shift.stops) == 2
+    assert next_shift.packing.steps[0].placed_items
+    assert next_shift.packing.steps[-1].placed_items == []
+    applied_response = api.post(
+        f'{ENDPOINT}/snapshots/{proposal.snapshot_id}/apply',
+        json={'owner_id': 'demo-user', 'source_job_id': str(source_job_id)},
+    )
+    assert applied_response.status_code == 200, applied_response.text
+    applied = schedule_demo.DemoScheduleResult.model_validate(applied_response.json())
+    assert applied.day == 2
+    assert applied.plan == proposal.plan
+    assert schedule_demo.get_rolling_snapshot(applied.snapshot_id, 'demo-user', source_job_id) == applied

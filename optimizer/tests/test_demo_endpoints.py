@@ -6,6 +6,7 @@ from app.models import FleetOptimizationRequest
 from app.spatial_validator import SpatialValidator
 import pytest
 from app.demo import (
+    _repeat_demo_shifts,
     list_demo_cases,
     get_demo_case_payload,
     run_demo_case,
@@ -14,6 +15,31 @@ from app.demo import (
     cancel_demo_case_job,
     DemoRunRequest,
 )
+
+
+def test_dedicated_demo_can_start_on_day_eight_and_preserves_explicit_windows():
+    from app.baseline_calculator import BaselineCostCalculator
+    from app.routing_solver import FleetRoutingSolver
+
+    request = FleetOptimizationRequest.model_validate(get_demo_case_payload("demo_3d_danang_complex"))
+    request.orders[0] = request.orders[0].model_copy(update={"delivery_window_end_sec": 86_400})
+    late_release = request.orders[-1].model_copy(update={"pickup_window_start_sec": 7 * 86_400})
+    request.orders[-1] = late_release
+    extended = _repeat_demo_shifts(request, 14)
+
+    assert extended.orders[0].delivery_window_end_sec == 86_400
+    assert extended.orders[-1].delivery_window_end_sec == 14 * 86_400
+    calculator = BaselineCostCalculator(
+        extended, FleetRoutingSolver(extended, should_split_orders=False).nodes,
+    )
+    metric = calculator.compute_direct_dedicated()
+
+    assert metric.is_feasible, metric.violations
+    assert metric.planning_span_days >= 8
+    assert metric.physical_vehicle_count == 1
+    route, = [r for r in metric.routes if any(stop.order_id == late_release.id for stop in r.stops)]
+    assert route.service_day_index >= 7
+    assert route.spatial_validation.is_valid
 
 
 def archived_case(case_id):
@@ -81,6 +107,16 @@ def test_complex_3d_demo_scenario():
     result = batch.candidates[0].result
     assert result.status == "SUCCESS" and not result.unassigned_orders
     route, = result.routes
+    assert result.benchmarks is not None
+    direct = result.benchmarks.direct_dedicated
+    assert direct.is_feasible and direct.planning_span_days > 1
+    assert direct.physical_vehicle_count == 1
+    assert len(direct.routes) == len(request.orders)
+    assert {direct_route.driver_id for direct_route in direct.routes} == {"driver-3d-01"}
+    assert {s.order_id for r in direct.routes for s in r.stops if s.stop_type == "DELIVERY"} == {
+        order.id for order in request.orders
+    }
+    assert all(len({stop.order_id for stop in r.stops}) == 1 and r.spatial_validation.is_valid for r in direct.routes)
     assert route.vehicle_id == "truck-3d-01" and route.driver_id == "driver-3d-01"
     assert route.spatial_validation.is_valid
     states = route.spatial_validation.step_states
@@ -288,6 +324,8 @@ def test_async_demo_case_job_reports_progress_and_completes():
     assert latest.result is not None
     assert latest.result.candidates
     assert latest.result.candidates[0].result.status == "SUCCESS"
+    comparison = latest.result.candidates[0].result.benchmarks
+    assert comparison is not None and comparison.direct_dedicated.is_feasible
     assert latest.progress.step_index == 3
 
     with pytest.raises(HTTPException) as missing:

@@ -3,7 +3,6 @@ import { canOpenTab, isCompanyAdmin } from '../utils/navigationAccess';
 import React, { useState } from 'react';
 import { Button, Drawer, Grid, Layout, Menu, Tooltip } from 'antd';
 import {
-  CalendarOutlined,
   CarOutlined,
   BankOutlined,
   CheckCircleOutlined,
@@ -24,7 +23,6 @@ const { Sider } = Layout;
 
 const optimizationItems = [
   { key: 'dispatch-auto', icon: <ThunderboltOutlined />, label: 'Điều phối tự động' },
-  { key: 'demo-lich-tai-xe', icon: <CalendarOutlined />, label: 'Demo lịch tài xế' },
 ];
 
 interface SidebarProps {
