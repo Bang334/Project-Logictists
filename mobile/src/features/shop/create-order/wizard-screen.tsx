@@ -9,7 +9,7 @@ import { summarizePackages } from "../read-model";
 import { useShopFixture } from "../shop-session";
 import { ShopButton, ShopCard, ShopHeader, ShopReference, ShopRoute, styles } from "../shop-ui";
 import { StitchIcon } from "../../../shared/components/StitchIcon";
-import { blankLine, normalizeManifest, sampleLines, serviceMinutes, setDraftLine, validAddress } from "./draft";
+import { blankLine, normalizeManifest, sampleLines, setDraftLine, validAddress } from "./draft";
 import type { ShopDraft } from "./draft";
 import { editCatalog, pairStillValid, recommendForDraft, selectHubPair, validateDraft } from "./hub-fixture";
 import { AddressStep, HubStep, PackageStep, ReviewStep } from "./wizard-steps";
@@ -106,8 +106,7 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
   }
 
   function next() {
-    if (step === "ADDRESS" && (!validAddress(draft.sender) || !validAddress(draft.buyer) ||
-      (repository.live && (serviceMinutes(draft.pickupMinutes) === undefined || serviceMinutes(draft.deliveryMinutes) === undefined)))) {
+    if (step === "ADDRESS" && (!validAddress(draft.sender) || !validAddress(draft.buyer))) {
       setShowErrors(true);
       return;
     }
@@ -220,7 +219,6 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
         {initial && (failed === "REJECTED" || failed === "SENT_UNCERTAIN") && close &&
           <ShopButton label="Quay lại kiểm tra đơn" onPress={close} />}
         {step === "ADDRESS" && <AddressStep draft={draft} live={repository.live} showErrors={showErrors}
-          onServiceChange={(field, value) => setDraft(previous => ({ ...previous, [field]: value }))}
           onChange={(side, address) => setDraft(previous => ({ ...previous, [side]: address }))} />}
         {step === "HUBS" && <HubStep draft={draft} result={result} usable={hubValid && !catalogLoading} catalog={catalog} loading={catalogLoading}
           onEdit={() => move("ADDRESS")} onRetry={refreshCatalog}

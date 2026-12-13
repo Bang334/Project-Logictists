@@ -2,13 +2,16 @@ import { randomUUID } from "expo-crypto";
 import { createShopHubAdapter } from "../hub-live/shop-adapter";
 import { loginFailure, HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
 import { ensure } from "../hub-live/checks";
-import { emptyAddress, serviceMinutes, type ShopDraft } from "./create-order/draft";
+import { emptyAddress, type ShopDraft } from "./create-order/draft";
 import { validateDraft, editCatalog, selectHubPair, type HubCatalog } from "./create-order/hub-fixture";
 import { ShopFixtureError, type ShopFixtureSession } from "./fixture-repository";
 import { projectOrderDetail, projectOrderList, validOrderId } from "./order-management/order-projections";
 import { projectHome, type OrderLifecycle, type ShopOrder } from "./read-model";
 import { isShipmentView, projectShipment } from "./shipment/shipment-model";
 import type { ShopRepository, ShopSelection } from "./shop-session";
+
+// CreateHubOrderDto requires both fields. Match OrderStop.serviceDurationMinutes @default(15).
+const defaultStopMinutes = 15;
 
 type Order = Awaited<ReturnType<ReturnType<typeof createShopHubAdapter>["detail"]>>;
 type Tracking = Awaited<ReturnType<ReturnType<typeof createShopHubAdapter>["tracking"]>>;
@@ -250,8 +253,7 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
       });
       state.edits.set(draftId, order);
       state.drafts.add(draftId);
-      return { draftId, shopId: order.customerId, sender, buyer, lines, pickupMinutes: String(sender.minutes),
-        deliveryMinutes: String(buyer.minutes), editing: { id, number: order.orderNumber, version, note: order.reviewNote,
+      return { draftId, shopId: order.customerId, sender, buyer, lines, editing: { id, number: order.orderNumber, version, note: order.reviewNote,
           branchId: order.branchId, relay: order.relayId },
         selection: selectHubPair({ sender, buyer }, { sourceId: sender.locationId, destinationId: buyer.locationId }, state.catalog) };
     },
@@ -272,8 +274,7 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
     },
     async submitDraft(session, submissionId, draft: ShopDraft) {
       const state = active(session), customerId = session.member.shop.id;
-      const pickupMinutes = serviceMinutes(draft.pickupMinutes), deliveryMinutes = serviceMinutes(draft.deliveryMinutes);
-      if (!state.drafts.has(draft.draftId) || draft.shopId !== customerId || pickupMinutes === undefined || deliveryMinutes === undefined) {
+      if (!state.drafts.has(draft.draftId) || draft.shopId !== customerId) {
         throw new ShopFixtureError("VALIDATION_ERROR");
       }
       const packageTypes = new Map(draft.lines.map(line => [line.id, line.packageType?.trim()]));
@@ -288,6 +289,9 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
       const original = state.edits.get(draft.draftId);
       if (draft.editing ? !original || original.id !== draft.editing.id || original.version !== draft.editing.version : original)
         throw new ShopFixtureError("REJECTED");
+      const pickupMinutes = original ? original.stops.find(stop => stop.type === "PICKUP")?.minutes : defaultStopMinutes;
+      const deliveryMinutes = original ? original.stops.find(stop => stop.type === "DELIVERY")?.minutes : defaultStopMinutes;
+      if (pickupMinutes === undefined || deliveryMinutes === undefined) throw new ShopFixtureError("VALIDATION_ERROR");
       const checked = validateDraft(draft, editCatalog(state.catalog, draft.editing));
       if ("error" in checked) throw new ShopFixtureError(checked.error);
       wire ??= { snapshot, createKey: randomUUID(), submitKey: randomUUID() };

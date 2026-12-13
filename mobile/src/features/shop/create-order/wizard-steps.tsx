@@ -2,7 +2,7 @@ import { StyleSheet, Text, TextInput, View } from "react-native";
 import { driverTheme } from "../../../shared/theme/driver-theme";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { ShopButton, ShopCard, ShopHeading, ShopRoute, styles } from "../shop-ui";
-import { addressIssues, limits, manifestTotals, normalizeLine, serviceMinutes } from "./draft";
+import { addressIssues, limits, manifestTotals, normalizeLine } from "./draft";
 import type { AddressInput, DraftLineInput, NormalizedLine, ShopDraft } from "./draft";
 import { addressSamples, availablePairs, hubName, recommendForDraft } from "./hub-fixture";
 import type { HubCatalog } from "./hub-fixture";
@@ -31,9 +31,9 @@ function Field({ label, value, onChange, error, keyboardType, maxLength }: {
   </View>;
 }
 
-export function AddressStep({ draft, showErrors, live, onChange, onServiceChange }: {
+export function AddressStep({ draft, showErrors, live, onChange }: {
   draft: ShopDraft; showErrors: boolean; live?: boolean;
-  onServiceChange: (field: "pickupMinutes" | "deliveryMinutes", value: string) => void; onChange: (side: "sender" | "buyer", address: AddressInput) => void;
+  onChange: (side: "sender" | "buyer", address: AddressInput) => void;
 }) {
   return <>
     <Text style={styles.meta}>{live ? "Chuyến bắt đầu ở kho nguồn và kết thúc ở kho đích. Địa chỉ ngoài kho chỉ dùng để tham khảo trên biểu mẫu." : "Hai địa chỉ chỉ dùng để đề xuất kho. Vận chuyển bắt đầu tại kho nguồn và kết thúc tại kho đích."}</Text>
@@ -56,13 +56,6 @@ export function AddressStep({ draft, showErrors, live, onChange, onServiceChange
         {!live && <Text style={styles.meta}>{sample ? "Tọa độ từ bộ địa chỉ mẫu" : "Chưa xác minh tọa độ"}</Text>}
       </ShopCard>;
     })}
-    {live && <ShopCard>
-      <Text style={styles.heading}>Thời lượng phục vụ tại kho</Text>
-      {(["pickupMinutes", "deliveryMinutes"] as const).map((field, index) => <Field key={field}
-        label={index === 0 ? "Thời gian xử lý tại kho nguồn (phút)" : "Thời gian xử lý tại kho đích (phút)"}
-        value={draft[field] ?? ""} onChange={value => onServiceChange(field, value)} maxLength={4} keyboardType="number-pad"
-        error={showErrors && serviceMinutes(draft[field]) === undefined ? "Nhập số phút từ 0 đến 1440." : undefined} />)}
-    </ShopCard>}
   </>;
 }
 

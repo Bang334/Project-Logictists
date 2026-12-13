@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { AppState } from "react-native";
 import { HubHttpError, type HubTransport, type Wire } from "../features/hub-live/transport";
 import { createShopProductRepository } from "../features/shop/product-repository";
+import { Wizard } from "../features/shop/create-order/wizard-screen";
 import { ShopOrderDetailScreen } from "../features/shop/order-management/order-screens";
 import { selectAndroidQaRelease } from "../features/fixture-mode";
 
@@ -24,7 +25,7 @@ async function setup() {
   const current = { id: "ORDER-A", orderNumber: "HUB-01", customerId: id(1), status: "DRAFT",
     version: 4, createdAt, serviceConfirmedAt: null, protectionFeeVnd: 50, packageDataStatus: "READY",
     reviewStatus: "NEEDS_INFORMATION" as string | null, reviewNote: "Bổ sung số điện thoại",
-    stops: [ { ...contact, type: "PICKUP", locationId: id(2) }, { ...contact, type: "DELIVERY", locationId: id(3) } ],
+    stops: [ { ...contact, type: "PICKUP", serviceDurationMinutes: 0, locationId: id(2) }, { ...contact, type: "DELIVERY", locationId: id(3) } ],
     items: [{ id: id(4), packageType: "Thùng", description: "Sách", packages: [{
       id: id(5), orderId: "ORDER-A", status: "DRAFT", packageCode: "PKG", lengthMm: 305, heightMm: 400, widthMm: 300,
       weightG: "1210", allowUpperTier: false, currentLocationId: null, currentTripId: null, positionObservedAt: null,
@@ -60,9 +61,29 @@ it("keeps Shop Review QA separate from the frozen app", () => {
   const url = "http://127.0.0.1:4028";
   expect(selectAndroidQaRelease(false, "shop", "shop", "com.smarttms.shop.reviewqa", url, url, "review", "review")).toBe("SHOP_LIVE");
 });
+it("advances without warehouse inputs and posts the OrderStop defaults only on create", async () => {
+  const { repo, session, draft, command, current } = await setup();
+  const { sender, buyer, lines, selection } = draft;
+  const fresh = { ...repo.createDraft(session), sender, buyer, lines, selection };
+  jest.spyOn(repo, "createDraft").mockReturnValue(fresh);
+  current.version = 0;
+  current.reviewStatus = null;
+  render(<Wizard session={session} />);
+  for (let step = 1; step <= 4; step++) {
+    expect(screen.getByText(new RegExp("Bước " + step + "/4"))).toBeTruthy();
+    expect(screen.queryByText(/Thời lượng phục vụ|Thời gian xử lý/)).toBeNull();
+    expect(screen.queryByLabelText(/Thời gian xử lý/)).toBeNull();
+    if (step < 4) await act(async () => { fireEvent.press(screen.getByText("Tiếp tục")); });
+  }
+  await act(async () => { fireEvent.press(screen.getByText("Gửi yêu cầu vận chuyển")); });
+  const calls = command.mock.calls.map(c => c[1]);
+  expect(calls.map(c => [c.method, c.path])).toEqual([["POST", "/hub/orders"], ["POST", "/hub/orders/ORDER-A/submit"]]);
+  expect(JSON.parse(calls[0].body)).toMatchObject({ pickupServiceDurationMinutes: 15, deliveryServiceDurationMinutes: 15 });
+  expect(JSON.parse(calls[1].body)).toEqual({ version: 1 });
+});
 it("retains identity, units and versions through patch, lost submit and replay", async () => {
   const ctx = await setup();
-  expect(ctx.draft).toMatchObject({ pickupMinutes: "10", selection: { pair: { sourceId: id(2), destinationId: id(3) } },
+  expect(ctx.draft).toMatchObject({ selection: { pair: { sourceId: id(2), destinationId: id(3) } },
     lines: [{ length: "30.5", weight: "1.21", packageType: "Thùng" }] });
   ctx.lose();
   await expect(ctx.send()).rejects.toMatchObject({ code: "SENT_UNCERTAIN" });
@@ -70,6 +91,7 @@ it("retains identity, units and versions through patch, lost submit and replay",
   const calls = ctx.command.mock.calls.map(c => c[1]);
   expect(calls.map(c => [c.method,c.path,JSON.parse(c.body).version])).toEqual([
     ["PATCH","/hub/orders/ORDER-A",4],["POST","/hub/orders/ORDER-A/submit",5],["POST","/hub/orders/ORDER-A/submit",5]]);
+  expect(JSON.parse(calls[0].body)).toMatchObject({ pickupServiceDurationMinutes: 0, deliveryServiceDurationMinutes: 10 });
   expect(JSON.parse(calls[0].body).items[0]).toMatchObject({ id: id(4), packages: [{ id: id(5), lengthMm:305, weightG:"1210", allowUpperTier:false }] });
   expect(calls[1]).toEqual(calls[2]);
 });
@@ -204,6 +226,7 @@ it("preserves the draft and asks to reload after PATCH conflict", async () => {
   render(<ShopOrderDetailScreen />);
   await act(async () => {});
   fireEvent.press(screen.getByText("Sửa và gửi lại"));
+  expect(screen.queryByLabelText(/Thời gian xử lý/)).toBeNull();
   fireEvent.changeText(screen.getByLabelText("Liên hệ người gửi"), "Tên đã sửa");
   for (let i = 0; i < 3; i++) {
     await act(async () => { fireEvent.press(screen.getByText("Tiếp tục")); });
