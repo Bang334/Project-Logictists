@@ -3,11 +3,14 @@ import Constants from "expo-constants";
 export type FixtureMode = "LEGACY" | "SHOP" | "SHOP_LIVE" | "DRIVER_V2" | "DRIVER_LIVE" | "CONFLICT" | "HUB_LIVE";
 
 export function selectAndroidQaRelease(development: boolean, bundleRole: unknown, nativeRole: unknown,
-  packageName: unknown, bundleOrigin: unknown, nativeOrigin: unknown): "SHOP_LIVE" | "DRIVER_LIVE" | "CONFLICT" | undefined {
-  const nativeQa = packageName === "com.smarttms.shop.releaseqa" || packageName === "com.smarttms.driver.releaseqa";
-  if (bundleRole === undefined && nativeRole === undefined && !nativeQa) return undefined;
+  packageName: unknown, bundleOrigin: unknown, nativeOrigin: unknown, bundleChannel?: unknown,
+  nativeChannel?: unknown): "SHOP_LIVE" | "DRIVER_LIVE" | "CONFLICT" | undefined {
+  const nativeQa = typeof packageName === "string" && /^com\.smarttms\.(shop|driver)\.(releaseqa|v6qa)$/.test(packageName);
+  if (bundleRole === undefined && nativeRole === undefined && bundleChannel === undefined && nativeChannel === undefined && !nativeQa) return undefined;
+  const suffix = nativeChannel === "v6" ? "v6qa" : "releaseqa";
   if (development || (bundleRole !== "shop" && bundleRole !== "driver") ||
-      nativeRole !== bundleRole || packageName !== `com.smarttms.${bundleRole}.releaseqa` ||
+      nativeRole !== bundleRole || nativeChannel !== bundleChannel ||
+      (nativeChannel !== undefined && nativeChannel !== "v6") || packageName !== `com.smarttms.${bundleRole}.${suffix}` ||
       typeof bundleOrigin !== "string" || bundleOrigin !== nativeOrigin ||
       !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(bundleOrigin) ||
       Number(bundleOrigin.split(":").at(-1)) > 65535) return "CONFLICT";
@@ -17,7 +20,8 @@ export function selectAndroidQaRelease(development: boolean, bundleRole: unknown
 export function androidQaReleaseMode() {
   const config = Constants.expoConfig;
   return selectAndroidQaRelease(__DEV__, process.env.EXPO_PUBLIC_ANDROID_QA_ROLE, config?.extra?.androidQaRole,
-    config?.android?.package, process.env.EXPO_PUBLIC_API_URL, config?.extra?.androidQaOrigin);
+    config?.android?.package, process.env.EXPO_PUBLIC_API_URL, config?.extra?.androidQaOrigin,
+    process.env.EXPO_PUBLIC_ANDROID_QA_CHANNEL, config?.extra?.androidQaChannel);
 }
 
 export function selectFixtureMode(development: boolean, shop?: string, driverV2?: string, hubLive?: string, shopLive?: string, driverLive?: string): FixtureMode {
