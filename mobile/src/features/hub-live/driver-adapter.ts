@@ -206,6 +206,7 @@ export function createDriverHubAdapter(transport: HubTransport) {
       return nullable(result.position, raw => {
         const position = object(raw);
         return { latitude: finite(position.latitude, 90), longitude: finite(position.longitude, 180), measuredAt: time(position.measuredAt),
+          receivedAt: position.receivedAt == null ? undefined : time(position.receivedAt),
           freshness: choices(position.freshness, ["FRESH", "STALE"]) };
       });
     },

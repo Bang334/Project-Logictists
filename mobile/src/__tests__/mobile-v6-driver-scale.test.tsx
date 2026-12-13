@@ -4,7 +4,7 @@ import type { AssignmentList } from "../contracts";
 import { assignmentCard, assignmentOnDay, driverHighlights, groupByVietnamDay } from "../driver-readonly/model";
 import { ScheduleScreen, type DriverViewState } from "../driver-readonly/screens";
 import { readAssignmentPages } from "../features/driver-v2/assignment-pages";
-import { LoadingPlanViewer } from "../features/driver-v2/loading-plan/screens";
+import { fitFullscreen, LoadingPlanViewer } from "../features/driver-v2/loading-plan/screens";
 import { loadingFixture } from "../features/driver-v2/loading-plan/fixture";
 
 const metrics = { frame: { x: 0, y: 0, width: 360, height: 760 }, insets: { top: 24, bottom: 24, left: 0, right: 0 } };
@@ -78,8 +78,21 @@ test("jumps directly to step 78 and searches packages in the approved plan", () 
   fireEvent.changeText(screen.getByLabelText("Số bước"), "78");
   fireEvent.press(screen.getByLabelText("Đến bước"));
   expect(screen.getByText("Bước 78 / 78")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button",{name:"Tìm kiện"}));
   fireEvent.changeText(screen.getByLabelText("Tìm mã kiện"), "P-C");
   fireEvent.press(screen.getByLabelText("Chọn kiện P-C"));
   expect(screen.getByText("Bước 1 / 78")).toBeTruthy();
   unmount();
+});
+
+it("uses the actual space left by controls, not the device height", () => {
+  for (const camera of ["iso", "top", "side", "rear"] as const) {
+    for (const [width,height] of [[360,507],[320,311],[360,226],[712,94],[0,0]]) {
+      const fit = fitFullscreen(width,height,camera);
+      expect(fit.width).toBeLessThanOrEqual(width);
+      expect(fit.width * fit.rasterHeight / 480).toBeLessThanOrEqual(height + 0.001);
+      if (height === 507) expect(fit.width).toBe(360);
+      if (camera === "rear") expect(fit.rasterHeight).toBeLessThanOrEqual(480);
+    }
+  }
 });

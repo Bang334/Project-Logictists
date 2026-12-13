@@ -7,8 +7,8 @@ import { StitchIcon, type StitchIconName } from "../../shared/components/StitchI
 
 const { colors, radius, spacing, touchTarget, type } = driverTheme;
 
-export function DriverHeader({ title, onBack, backLabel = "Quay lại", reference }: {
-  title: string; onBack?: () => void; backLabel?: string; reference?: string;
+export function DriverHeader({ title, onBack, backLabel = "Quay lại", reference, tools }: {
+  title: string; onBack?: () => void; backLabel?: string; reference?: string; tools?: ReactNode;
 }) {
   return <View style={styles.header}>
     {onBack && <Pressable accessibilityRole="button" accessibilityLabel={backLabel} onPress={onBack}
@@ -19,6 +19,7 @@ export function DriverHeader({ title, onBack, backLabel = "Quay lại", referenc
       <Text accessibilityRole="header" style={styles.title}>{title}</Text>
       {reference && <Text accessibilityLabel={reference} style={styles.reference}>{compactReference(reference)}</Text>}
     </View>
+    {tools}
   </View>;
 }
 
@@ -80,7 +81,7 @@ const styles = StyleSheet.create({
   back: { width: touchTarget, minHeight: touchTarget, borderRadius: radius.control, backgroundColor: colors.neutralSurface,
     alignItems: "center", justifyContent: "center" },
   pressed: { opacity: 0.6 },
-  title: { ...type.heading, color: colors.primary },
+  title: { ...type.heading, fontSize:20, lineHeight:26, color: colors.primary },
   reference: { ...type.label, color: colors.textMuted },
   section: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.card,
     backgroundColor: colors.surface, overflow: "hidden" },

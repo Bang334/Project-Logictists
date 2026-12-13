@@ -57,7 +57,7 @@ function workspace(status: "DISPATCHED" | "IN_PROGRESS", permissions = ["driver.
 test("session conflict preserves the dispatched status and never starts another lease automatically", async () => {
   const app = workspace("DISPATCHED");
   app.explicitStart.mockRejectedValue(new HubHttpError(409, "EXECUTION_ALREADY_ACTIVE"));
-  fireEvent.press(await screen.findByRole("button", { name: "Bắt đầu phiên thực hiện" }));
+  fireEvent.press(await screen.findByRole("button", { name: "Mở phiên thực hiện mới" }));
   await screen.findByText("Phiên thực hiện trước vẫn còn hiệu lực. Chờ phiên đó hết hạn rồi thử lại.");
   expect(app.explicitStart).toHaveBeenCalledWith(app.session, "trip", "assignment", 17, 2, expect.any(String));
   expect(app.explicitStart).toHaveBeenCalledTimes(1);
@@ -68,14 +68,14 @@ test("session conflict preserves the dispatched status and never starts another 
 test("assigned reader without execute permission has no start or finish action", async () => {
   workspace("IN_PROGRESS", []);
   await screen.findByText("QA-TRIP");
-  expect(screen.queryByRole("button", { name: "Bắt đầu phiên thực hiện" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Mở phiên thực hiện mới" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Hoàn thành chuyến" })).toBeNull();
 });
 
 test("finish becomes available after the final warehouse arrival is confirmed and reloaded", async () => {
   const pickup = { ...finalStop, id: "pickup", sequence: 1, stopType: "PICKUP", departedAt: time };
   const app = workspace("IN_PROGRESS", undefined, [pickup, { ...finalStop, status: "PENDING", arrivedAt: null }]);
-  await screen.findByRole("button", { name: "Bắt đầu phiên thực hiện" });
+  await screen.findByRole("button", { name: "Mở phiên thực hiện mới" });
   expect(screen.queryByRole("button", { name: "Hoàn thành chuyến" })).toBeNull();
   expect(app.finish).not.toHaveBeenCalled();
 
@@ -91,7 +91,7 @@ test("an open trip picks up warehouse confirmation automatically while the app i
   AppState.currentState = "active";
   try {
     const app = workspace("IN_PROGRESS", undefined, [{ ...finalStop, status: "PENDING", arrivedAt: null }]);
-    await screen.findByRole("button", { name: "Bắt đầu phiên thực hiện" });
+    await screen.findByRole("button", { name: "Mở phiên thực hiện mới" });
     expect(screen.queryByRole("button", { name: "Hoàn thành chuyến" })).toBeNull();
     app.read.mockResolvedValue({ session: app.session, detail: { ...app.detail, stops: [finalStop] } });
 

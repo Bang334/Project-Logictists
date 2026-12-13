@@ -1,9 +1,10 @@
 import { getBackgroundPermissionsAsync } from "expo-location";
 import type { GpsSummary } from "../driver-v2/gps/sqlite";
+import { Fold, ux } from "../driver-v2/compact";
 import { gpsDisplay, type CollectorStatus } from "./gps-display";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import { useEffect, useRef, useState } from "react";
-import { AppState, Linking, Text } from "react-native";
+import { AppState, Linking, View, Text } from "react-native";
 import { TrackingCollector } from "../driver-v2/gps/collector";
 import { liveNativeForeground, locationPermission } from "../driver-v2/gps/expo-foreground";
 import { gpsDeviceStore } from "../driver-v2/gps/native-store";
@@ -13,6 +14,21 @@ import { Action, Card, styles } from "../../driver-readonly/ui";
 import { HubHttpError, type HubSession } from "./transport";
 import type { LiveExecution, createDriverHubAdapter } from "./driver-adapter";
 import { batchUploadAllowed, dueGpsRows, gpsRetryAt, gpsUploadInFlight, persistedGpsSample, sendGpsRows, temporaryGpsError } from "./gps-sequence";
+
+export function InactiveGps() {
+  const [permission,setPermission] = useState<Permission>();
+  useEffect(() => {
+    let active = true;
+    void locationPermission().then(value => { if (active) setPermission(value); }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+  return <Card>
+    <Text style={styles.heading}>Chưa có phiên GPS khả dụng</Text>
+    <Text style={ux.body}>Vị trí · {permission === "FOREGROUND" ? "Đã cấp khi dùng" :
+      permission === "SERVICES_DISABLED" ? "Dịch vụ đã tắt" : permission ? "Chưa cấp" : "Chưa xác minh"}</Text>
+    <Text style={ux.meta}>Chưa xác minh trạng thái thu, mẫu đo và lần gửi cuối. Kiểm tra phiên trước khi bật GPS.</Text>
+  </Card>;
+}
 
 export function LiveGps({ api, authority, session, execution, assignmentVersion, isCurrent, onError, onExpired, onRenew,
   summaryOnly = false, canControl = true, allowBackground = false, visible = true }: {
@@ -264,11 +280,11 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
 
   if (!visible) return null;
   const info = gpsDisplay(mode === actual ? actual : "OFF", snapshot, position, now);
-  if (summaryOnly) return <Card>
-    <Text style={styles.heading}>Đồng bộ GPS</Text>
-    <Text style={styles.body}>{info.queue}</Text>
-    <Text style={styles.meta}>Máy chủ đã nhận · {info.server}</Text>
-  </Card>;
+  if (summaryOnly) return <View style={ux.group}>
+    <Text style={ux.bold}>{info.collector}</Text>
+    <Text style={ux.meta}>{info.queue}</Text>
+    {message && <Text style={ux.body}>{message}</Text>}
+  </View>;
   const settings = access === "RESTRICTED" || access === "SERVICES_DISABLED";
   const eligible = canControl && !!access && !settings && isCurrent(session) &&
     now < Math.min(Date.parse(session.expiresAt), Date.parse(execution.expiresAt));
@@ -276,10 +292,14 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
     <Text style={styles.heading}>{info.collector}</Text>
     <Text style={styles.body}>Quyền vị trí · {access === "FOREGROUND" ? "Đã cấp khi dùng" : access === "SERVICES_DISABLED" ?
       "Dịch vụ vị trí đã tắt" : access ? "Chưa cấp" : "Chưa kiểm tra"} · Nền {background == null ? "chưa rõ" : background ? "đã cấp" : "chưa cấp"}</Text>
-    <Text style={styles.meta}>Phiên GPS · Hạn máy chủ {new Date(execution.expiresAt).toLocaleString("vi-VN")}</Text>
-    <Text style={styles.body}>Trên thiết bị · {info.local}</Text>
-    <Text style={styles.body}>Máy chủ đã nhận · {info.server}</Text>
+    <Text style={styles.body}>Đo trên máy · {info.local}</Text>
+    <Text style={styles.body}>Máy chủ nhận · {info.received}</Text>
     <Text style={styles.meta}>{info.queue}</Text>
+    <Fold title="Phiên và chi tiết gửi vị trí">
+      <Text style={ux.meta}>Thời hạn gửi · {new Date(execution.expiresAt).toLocaleString("vi-VN")}</Text>
+      <Text style={ux.body}>Giờ đo của mẫu đã gửi · {info.server}</Text>
+      <Text style={ux.meta}>Xác nhận cục bộ · {info.ack}</Text>
+    </Fold>
     {message && <Text accessibilityRole="alert" style={styles.body}>{message}</Text>}
     {mode !== "OFF" ? <Action label="Dừng GPS trên thiết bị" onPress={() => { setMessage(undefined); setMode("OFF"); }} /> :
       settings && canControl ? <Action label="Mở cài đặt vị trí" onPress={() => void (access === "SERVICES_DISABLED" ?

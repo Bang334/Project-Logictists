@@ -64,7 +64,7 @@ function useProductController(transport: HubTransport) {
   const vault = useMemo(() => teamSession("DRIVER", transport.authority), [transport]);
   const [state, setState] = useState(initial);
   const active = useRef<{ auth: HubSession; driverId: string } | null>(null);
-  const loginBusy = useRef(false);
+  const loginAttempt = useRef<symbol | null>(null);
   const pendingList = useRef(0);
   const readingList = useRef(false);
   const mounted = useRef(true);
@@ -72,6 +72,7 @@ function useProductController(transport: HubTransport) {
   const [loadedAt, setLoadedAt] = useState<string>();
 
   const logout = useCallback((message: string | null = null) => {
+    if (!mounted.current) return;
     const auth = active.current?.auth;
     active.current = null;
     if (mounted.current) {
@@ -86,8 +87,14 @@ function useProductController(transport: HubTransport) {
   }, [transport, vault]);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; logout(); };
-  }, [logout]);
+    return () => {
+      // Android can recreate the Activity. Detach this controller, never revoke the saved session.
+      mounted.current = false;
+      active.current = null;
+      readingList.current = false;
+      loginAttempt.current = null;
+    };
+  }, []);
 
   const refreshAssignments = useCallback(async (seed?: Awaited<ReturnType<Adapter["list"]>>, automatic = false) => {
     const current = active.current;
@@ -129,8 +136,10 @@ function useProductController(transport: HubTransport) {
   };
 
   const connect = useCallback(async (input: SavedSession | { username: string; password: string }) => {
-    if (loginBusy.current || active.current) return;
-    loginBusy.current = true;
+    if (!mounted.current || loginAttempt.current || active.current) return;
+    const attempt = Symbol();
+    loginAttempt.current = attempt;
+    const current = () => mounted.current && loginAttempt.current === attempt;
     let auth: HubSession | undefined;
     setState({ ...initial, busy: true });
     try {
@@ -139,9 +148,11 @@ function useProductController(transport: HubTransport) {
         vault.clear();
         auth = await transport.login(input.username.trim(), input.password);
       }
+      if (!current()) return;
       if (auth.user.role !== "DRIVER") throw new Error("WRONG_DRIVER_SCOPE");
       const result = await adapter.list(auth, 0, readPageSize);
-      if (!result.driver.homeBranch || !mounted.current) throw new Error("DRIVER_PROFILE_UNAVAILABLE");
+      if (!current()) return;
+      if (!result.driver.homeBranch) throw new Error("DRIVER_PROFILE_UNAVAILABLE");
       if ("scopeId" in input && input.scopeId !== result.driver.id) throw new Error("WRONG_DRIVER_SCOPE");
       vault.save(auth, result.driver.id);
       active.current = { auth, driverId: result.driver.id };
@@ -150,6 +161,7 @@ function useProductController(transport: HubTransport) {
           homeBranch: result.driver.homeBranch, homeBranchId: result.driver.homeBranch.id } });
       void refreshAssignments(result);
     } catch (error) {
+      if (!current()) return;
       if ("accessToken" in input) {
         if (!["NETWORK", "SERVER"].includes(loginFailure(error, true))) vault.clear();
       } else if (auth) void transport.logout(auth).catch(() => undefined);
@@ -164,13 +176,15 @@ function useProductController(transport: HubTransport) {
       };
       if (mounted.current) setState({ ...initial, error: messages[loginFailure(error, !!auth || "accessToken" in input)] });
     } finally {
-      loginBusy.current = false;
+      if (current()) loginAttempt.current = null;
     }
   }, [adapter, refreshAssignments, transport, vault]);
 
   useEffect(() => {
     const saved = vault.read();
-    if (saved) void Promise.resolve().then(() => { if (mounted.current) void connect(saved); });
+    let cancelled = false;
+    if (saved) void Promise.resolve().then(() => { if (!cancelled) void connect(saved); });
+    return () => { cancelled = true; };
   }, [connect, vault]);
 
   useEffect(() => {
@@ -291,9 +305,11 @@ function useProductController(transport: HubTransport) {
   }, [adapter, readExecution]);
 
   const isCurrent = useCallback((session: HubSession) => active.current?.auth === session, []);
+  const owner = active.current;
   const handleExecutionError = useCallback((error: unknown) => {
-    if (error instanceof HubHttpError && error.status === 401) logout("Phiên đã hết hạn. Đăng nhập lại.");
-  }, [logout]);
+    if (owner && active.current === owner && error instanceof HubHttpError && error.status === 401)
+      logout("Phiên đã hết hạn. Đăng nhập lại.");
+  }, [logout, owner]);
 
   const readPresence = useCallback(async (search: string) => {
     const current = active.current;
@@ -431,7 +447,7 @@ export function DriverProductAssignment({ product, execution }: {
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
   if (execution) return <ProductTripExecution key={id} tripId={id} read={product.readExecution} adapter={product.adapter}
     authority={product.authority} isCurrent={product.isCurrent} onError={product.handleExecutionError} onBack={back}
-    readJourney={product.readJourney} onPlan={() => router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id } })}
+    readJourney={product.readJourney} onPlan={sequence => router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id, sequence } })}
     openJournal={openExecutionJournal} onMap={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })} />;
   return <ProductTripOverview key={id} detail={outcome?.detail ?? null} loading={!outcome} error={outcome?.error}
     journey={outcome?.journey}
