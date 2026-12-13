@@ -21,6 +21,7 @@ import type { ExecutionKind } from "../hub-live/execution-recovery";
 import { ScreenMessage } from "../../shared/components/ScreenMessage";
 import { DriverPresenceCard } from "./presence-card";
 import { readAssignmentPages } from "./assignment-pages";
+import { projectPublishedJourney, type PublishedJourney } from "./journey-schedule";
 
 type Adapter = ReturnType<typeof createDriverHubAdapter>;
 type Listed = Awaited<ReturnType<Adapter["list"]>>["items"][number];
@@ -195,6 +196,18 @@ function useProductController(transport: HubTransport) {
     }
   }, [adapter, logout, transport]);
 
+  const readJourney = useCallback(async (trip: AssignmentDetail["trip"]) => {
+    const current = active.current;
+    if (!current) return null;
+    try {
+      const dto = await transport.get(current.auth, "/hub/driver/assignments/" + encodeURIComponent(trip.id) + "/published-plan");
+      return active.current === current ? projectPublishedJourney(dto, trip) : null;
+    } catch (error) {
+      if (active.current === current && error instanceof HubHttpError && error.status === 401) logout("Phiên đã hết hạn. Đăng nhập lại.");
+      return null;
+    }
+  }, [logout, transport]);
+
   const readExecution = useCallback(async (tripId: string) => {
     const current = active.current;
     if (!current) throw new HubHttpError(401, "SESSION_EXPIRED");
@@ -261,7 +274,7 @@ function useProductController(transport: HubTransport) {
   }, [adapter, handleExecutionError]);
 
   return { state, login, logout, showPage, assignments, loadedAt, refreshAssignments, read, readPlan, assignmentOperation, readExecution,
-    adapter, authority: transport.authority, isCurrent, handleExecutionError, readMap, readMapPosition, readPresence, confirmPresence };
+    adapter, authority: transport.authority, isCurrent, handleExecutionError, readMap, readMapPosition, readPresence, confirmPresence, readJourney };
 }
 
 function assignmentPage(rows: AssignmentList["data"], requestedPage: number) {
@@ -340,14 +353,21 @@ export function DriverProductAssignment({ product, execution }: {
 }) {
   const router = useRouter();
   const { id } = useLocalSearchParams();
-  const { read, state: { authenticated } } = product;
+  const { read, readJourney, state: { authenticated } } = product;
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<{ id: string; attempt: number; detail: AssignmentDetail | null; error: string | null }>();
+  const [result, setResult] = useState<{ id: string; attempt: number; detail: AssignmentDetail | null; error: string | null;
+    journey?: PublishedJourney | null }>();
   useFocusEffect(useCallback(() => {
     if (typeof id !== "string" || !authenticated || execution) return;
     let current = true;
-    void read(id).then(detail => {
-      if (current) setResult({ id, attempt, detail, error: !detail ? "Không có phân công." : null });
+    setResult(undefined);
+    void read(id).then(async detail => {
+      if (!current) return;
+      const base = { id, attempt, detail, error: !detail ? "Không có phân công." : null };
+      setResult(base);
+      if (!detail || detail.status === "REJECTED") return;
+      const journey = await readJourney(detail.trip);
+      if (current) setResult({ ...base, journey });
     }, error => {
       if (current) setResult({ id, attempt, detail: null,
         error: error instanceof HubHttpError && [403, 404].includes(error.status)
@@ -355,7 +375,7 @@ export function DriverProductAssignment({ product, execution }: {
             ? "Máy chủ phản hồi quá lâu. Kiểm tra kết nối rồi thử lại." : "Chưa tải được chi tiết chuyến." });
     });
     return () => { current = false; };
-  }, [id, attempt, authenticated, execution, read]));
+  }, [id, attempt, authenticated, execution, read, readJourney]));
   if (typeof id !== "string") return <Redirect href="/driver-v2" />;
   const outcome = result?.id === id && result.attempt === attempt ? result : undefined;
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
@@ -363,6 +383,7 @@ export function DriverProductAssignment({ product, execution }: {
     authority={product.authority} isCurrent={product.isCurrent} onError={product.handleExecutionError} onBack={back}
     openJournal={openExecutionJournal} onMap={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })} />;
   return <ProductTripOverview key={id} detail={outcome?.detail ?? null} loading={!outcome} error={outcome?.error}
+    journey={outcome?.journey}
     onBack={back} onRetry={() => setAttempt(n => n + 1)}
     onExecution={outcome?.detail?.status === "ACCEPTED"
       ? () => router.push({ pathname: "/driver-v2/execution/[id]", params: { id } }) : undefined}

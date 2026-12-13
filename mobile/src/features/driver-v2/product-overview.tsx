@@ -8,12 +8,14 @@ import { compactReference } from "../../shared/format-reference";
 import { driverTheme } from "../../shared/theme/driver-theme";
 import { DriverActionBar, DriverEntry, DriverHeader, DriverSection } from "./product-ui";
 import { StitchIcon } from "../../shared/components/StitchIcon";
+import { journeyByDay, journeyDuration, journeyLabels, type PublishedJourney } from "./journey-schedule";
 
 const { colors, spacing, radius, type } = driverTheme;
 
-export function ProductTripOverview({ detail, loading, error, onBack, onRetry, onExecution, onPlan, onMap, response }: {
+export function ProductTripOverview({ detail, loading, error, onBack, onRetry, onExecution, onPlan, onMap, response, journey }: {
   detail: AssignmentDetail | null; loading: boolean; error?: string | null; onBack: () => void; onRetry: () => void;
   onExecution?: () => void; onPlan: () => void; onMap: () => void; response?: ReactNode;
+  journey?: PublishedJourney | null;
 }) {
   const [expanded, setExpanded] = useState(false);
   const trip = detail && assignmentOverview(detail);
@@ -75,7 +77,13 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
           {expanded && <View style={styles.details}>
             <Text selectable style={ui.meta}>Mã chuyến đầy đủ {trip.tripNumber}</Text>
             <Text style={ui.meta}>Chuyến v{trip.tripVersion} · Phân công v{trip.assignmentVersion}</Text>
-            <Text style={ui.meta}>Chưa có lịch nghỉ dự kiến trong dữ liệu chuyến đã công bố.</Text>
+            {mayOpenTools && <>
+              {journey ? <JourneyCard key={journey.id + ":" + journey.revision + ":" + journey.sourceTripVersion} journey={journey} />
+                : <Text accessibilityLiveRegion="polite" style={ui.meta}>{journey === undefined
+                  ? "Đang tải lịch đã công bố…" : "Chưa có lịch hành trình đã công bố để hiển thị."}</Text>}
+              <Action label="Tải lại hành trình" onPress={onRetry} />
+            </>}
+            <Text accessibilityRole="header" style={ui.heading}>Điểm dừng · Dự kiến và thực tế</Text>
             {groupByVietnamDay(trip.stops, stop => stop.plannedArrivalTime ?? stop.plannedDepartureTime ??
               stop.actualArrivalTime ?? stop.actualDepartureTime).map(([day, stops]) => <View key={day ?? "undated"}>
               <Text accessibilityRole="header" style={ui.heading}>{day ? displayDay(day) : "Điểm chưa có ngày"}</Text>
@@ -108,6 +116,22 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
   </View>;
 }
 
+function JourneyCard({ journey }: { journey: PublishedJourney }) {
+  const total = journey.segments.reduce((sum, segment) => sum + segment.end - segment.start, 0);
+  return <Card>
+    <Text accessibilityRole="header" style={ui.heading}>Lịch hành trình dự kiến</Text>
+    <Text style={ui.meta}>Bản kế hoạch {journey.revision} · {journeyDuration(total)} · UTC+7</Text>
+    {journeyByDay(journey.segments).map(([day, segments]) => <View key={day} style={styles.stopText}>
+      <Text accessibilityRole="header" style={ui.heading}>{displayDay(day)}</Text>
+      {segments.map(segment => <View key={segment.sequence} style={styles.journeyRow}>
+        <Text style={ui.body}>{journeyLabels[segment.type]}{segment.stopSequence ? " · Điểm " + segment.stopSequence : ""}</Text>
+        <Text style={ui.meta}>{displayTime(new Date(segment.start).toISOString())} → {displayTime(new Date(segment.end).toISOString())}</Text>
+        <Text style={ui.meta}>{journeyDuration(segment.end - segment.start)}</Text>
+      </View>)}
+    </View>)}
+  </Card>;
+}
+
 const styles = StyleSheet.create({
   plan: { backgroundColor: colors.primary, borderRadius: radius.card, padding: spacing.md, gap: spacing.sm },
   planHeading: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
@@ -118,6 +142,7 @@ const styles = StyleSheet.create({
   progressTrack: { backgroundColor: colors.infoSurface, borderRadius: radius.pill, height: 7 },
   progressFill: { backgroundColor: colors.focus, borderRadius: radius.pill, height: 7 },
   details: { padding: spacing.md, gap: spacing.sm },
+  journeyRow: { gap: spacing.xs, paddingVertical: spacing.xs },
   stop: { flexDirection: "row", gap: spacing.sm, padding: spacing.sm },
   stopText: { flex: 1, minWidth: 0, gap: spacing.xs },
   sequence: { ...type.strong, color: colors.primary, backgroundColor: colors.infoSurface,
