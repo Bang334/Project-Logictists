@@ -28,14 +28,17 @@ export class AuthService {
   }
   async demoAccounts() {
     if (this.config.get<string>('TMS_DEMO_LOGIN_ENABLED') !== 'true') return [];
-    const available: Array<{ role: DemoRole; username: string }> = [];
-    for (const role of Object.keys(DEMO_ACCOUNTS) as DemoRole[]) {
-      const user = await this.prisma.user.findUnique({ where: { username: DEMO_ACCOUNTS[role] } });
-      if (user?.active && (await this.loadGrants(user.id)).some(grant => grant.role === role)) {
-        available.push({ role, username: user.username });
-      }
-    }
-    return available;
+    const entries = await Promise.all(
+      (Object.keys(DEMO_ACCOUNTS) as DemoRole[]).map(async (role) => {
+        const user = await this.prisma.user.findUnique({ where: { username: DEMO_ACCOUNTS[role] } });
+        if (!user?.active) return null;
+        const grants = await this.loadGrants(user.id);
+        return grants.some((grant) => grant.role === role)
+          ? { role, username: user.username }
+          : null;
+      }),
+    );
+    return entries.filter((item): item is { role: DemoRole; username: string } => item !== null);
   }
   async loginDemo(role: DemoRole, ip: string) {
     if (this.config.get<string>('TMS_DEMO_LOGIN_ENABLED') !== 'true') {

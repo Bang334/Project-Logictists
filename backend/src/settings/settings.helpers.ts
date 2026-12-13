@@ -74,6 +74,8 @@ export function extractCompanySettingValues(companyRow: SystemSetting | null): {
       defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(companyMaxTimeSeconds),
       maxTimeSeconds: companyMaxTimeSeconds,
       hybridSeedCount: companyRow.hybridSeedCount ?? defaults.optimization.hybridSeedCount,
+      planningMode:
+        companyRow.planningMode === 'BALANCED' ? 'BALANCED' : defaults.optimization.planningMode,
       dispatchPreparationMinutes:
         companyRow.dispatchPreparationMinutes ?? defaults.optimization.dispatchPreparationMinutes,
       enforceWeightBalance: companyRow.enforceWeightBalance ?? defaults.optimization.enforceWeightBalance,
@@ -152,6 +154,12 @@ export function buildBranchScopedResponse(
         defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(branchMaxTimeSeconds),
         maxTimeSeconds: branchMaxTimeSeconds,
         hybridSeedCount: branchRow.hybridSeedCount ?? company.optimization.hybridSeedCount,
+        planningMode:
+          branchRow.planningMode === 'BALANCED'
+            ? 'BALANCED'
+            : branchRow.planningMode === 'ECONOMY'
+              ? 'ECONOMY'
+              : company.optimization.planningMode,
         dispatchPreparationMinutes:
           branchRow.dispatchPreparationMinutes ?? company.optimization.dispatchPreparationMinutes,
         enforceWeightBalance: branchRow.enforceWeightBalance ?? company.optimization.enforceWeightBalance,
@@ -334,6 +342,7 @@ export function buildCompanySeedCreateData(
     defaultSearchBudgetSeconds: d.optimization.defaultSearchBudgetSeconds,
     maxOptimizationTimeSeconds: d.optimization.maxTimeSeconds,
     hybridSeedCount: d.optimization.hybridSeedCount,
+    planningMode: d.optimization.planningMode,
     earlyStopPatience: null,
     dispatchPreparationMinutes: d.optimization.dispatchPreparationMinutes,
     unassignedOrderPenaltyVnd: null,

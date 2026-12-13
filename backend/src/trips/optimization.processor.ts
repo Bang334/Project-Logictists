@@ -261,7 +261,7 @@ export class OptimizationProcessor extends WorkerHost {
           };
         },
       ));
-      const bestIndex = candidateBatch.candidates.indexOf(storedResult);
+      const bestIndex = candidateBatch.candidates.findIndex((c) => c === storedResult);
       const bestCandidateNumber = bestIndex >= 0 ? bestIndex + 1 : 1;
       const bestSnapshot = storedResult === candidateBatch.candidates[0]
         ? null

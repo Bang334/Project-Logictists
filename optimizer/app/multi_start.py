@@ -19,6 +19,7 @@ from .interprovincial import (
     resolve_rest_policy_limits,
     stop_effective_service_seconds,
 )
+from .demo_workload import annotate_batch_candidates, keep_balanced_demo_plan
 from .models import (
     BenchmarkMetric,
     FleetOptimizationBatchResponse,
@@ -1075,12 +1076,16 @@ class MultiStartFleetOptimizer:
         _allow_process_pool: bool = True,
         _skip_preprocessing: bool = False,
         _include_benchmarks: bool = True,
+        preserve_demo_balance: bool = False,
     ):
         self._created_at = time.perf_counter()
         self.cancel_event = cancel_event
         self._allow_sharding = _allow_sharding
         self._allow_process_pool = _allow_process_pool
         self._include_benchmarks = _include_benchmarks
+        self.preserve_demo_balance = (
+            preserve_demo_balance or getattr(request, "planning_mode", "ECONOMY") == "BALANCED"
+        )
         if _skip_preprocessing:
             self.request = request
             self.pruned_virtual_vehicle_count = 0
@@ -1400,6 +1405,7 @@ class MultiStartFleetOptimizer:
                     ),
                 ]
                 diagnostics.extend(exhaustive.plans[0].diagnostics)
+                candidates = annotate_batch_candidates(self.objective_request, candidates)
                 return FleetOptimizationBatchResponse(
                     job_id=self.request.job_id,
                     solver_run_count=1,
@@ -1961,7 +1967,6 @@ class MultiStartFleetOptimizer:
                     pass2b_rem = min(4.0, max(0.0, ceiling_dl - time.perf_counter() - 2.0))
                     if alns_pool_stubs and pass2b_rem >= 1.5 and not self._is_cancelled():
                         from .alns_engine import ALNSFleetOptimizer
-                        from .spatial_cache import scoped_spatial_cache
 
                         slot_idx_map = {v.id: i for i, v in enumerate(self.objective_request.vehicles)}
                         auditor_holder: Dict[str, Any] = {"opt": None}
@@ -2091,16 +2096,42 @@ class MultiStartFleetOptimizer:
                         )
                     checked_plans.sort(key=lambda entry: _rolling_key(entry[1]))
             self.last_cross_seed_telemetry = cross_seed_telemetry
+            ceiling = self._solve_ceiling_deadline or (job_started_at + float(self.request.max_time_seconds))
+            if checked_plans and self.preserve_demo_balance and not is_mocked and not self._is_cancelled():
+                deadline = min(ceiling - 8.0, time.perf_counter() + 25.0)
+                if deadline - time.perf_counter() >= 2.0:
+                    strategy, reference = min(
+                        checked_plans,
+                        key=lambda entry: (
+                            -len({stop.order_id for route in entry[1].routes for stop in route.stops if stop.order_id}),
+                            entry[1].total_cost_vnd,
+                        ),
+                    )
+                    with scoped_spatial_cache():
+                        optimizer = PackingAwareHybridALNSOptimizer(
+                            self.request, max_iterations=0, include_benchmarks=False, should_split_orders=False,
+                        )
+                        balanced = optimizer.try_rebalance_verified_plan(reference, deadline)
+                    if balanced is not None and (checked := _rolling_plan(self.request, balanced)) is not None:
+                        checked_plans.append((strategy, checked))
+                        checked_plans.sort(key=lambda entry: _rolling_key(entry[1]))
             distinct = {}
             for strategy, plan in checked_plans:
                 distinct.setdefault(_plan_signature(plan), (strategy, plan))
+            entries = list(distinct.values())
+            indexes = (
+                keep_balanced_demo_plan(self.objective_request, [plan for _, plan in entries], max_candidates)
+                if self.preserve_demo_balance else range(min(len(entries), max_candidates))
+            )
             candidates = []
-            for rank, (strategy, plan) in enumerate(list(distinct.values())[:max_candidates], start=1):
+            for rank, index in enumerate(indexes, start=1):
+                strategy, plan = entries[index]
                 objective = apply_planning_objective(self.request, plan)
                 candidates.append(FleetOptimizationCandidate(
                     rank=rank, search_strategy=strategy.label, is_best_found=rank == 1,
                     solver_objective=objective.selection_score_vnd, result=plan,
                 ))
+            candidates = annotate_batch_candidates(self.objective_request, candidates)
             return FleetOptimizationBatchResponse(
                 job_id=self.request.job_id, solver_run_count=max(1, len(evaluated_runs)),
                 fully_served_candidate_count=sum(plan.status == "SUCCESS" for _, plan in distinct.values()),
@@ -2286,7 +2317,6 @@ class MultiStartFleetOptimizer:
                 pass2b_result = None
                 if alns_pool_stubs:
                     from .alns_engine import ALNSFleetOptimizer
-                    from .spatial_cache import scoped_spatial_cache
 
                     slot_idx_map = {v.id: i for i, v in enumerate(self.objective_request.vehicles)}
                     auditor_holder: Dict[str, Any] = {"opt": None}

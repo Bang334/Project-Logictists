@@ -280,6 +280,12 @@ function StopTable({
       endSec: rest.endSec,
       rest,
     })),
+    ...restSummary.waits.filter(wait => wait.durationSec >= 60).map(wait => ({
+      kind: 'WAIT' as const,
+      atSec: wait.startSec,
+      endSec: wait.endSec,
+      wait,
+    })),
   ].sort((a, b) => a.atSec - b.atSec || a.endSec - b.endSec || (a.kind === 'REST' ? -1 : 1));
 
   return (
@@ -320,6 +326,27 @@ function StopTable({
                 </div>
                 <div className="demo-cmp-stop-row__tags">
                   <Tag color={isDaily ? 'purple' : 'gold'}>Nghỉ quy định</Tag>
+                </div>
+              </li>
+            );
+          }
+
+          if (entry.kind === 'WAIT') {
+            const { wait } = entry;
+            return (
+              <li key={wait.id} className="demo-cmp-stop-row">
+                <span className="demo-cmp-stop-row__seq" />
+                <span className="demo-cmp-stop-row__type is-wait">Chờ</span>
+                <div className="demo-cmp-stop-row__main">
+                  <div className="demo-cmp-stop-row__head">
+                    <strong>{wait.title}</strong>
+                    <span className="demo-cmp-stop-row__time">
+                      {formatStopWindow(wait.startSec, wait.endSec)}
+                    </span>
+                  </div>
+                  <div className="demo-cmp-stop-row__place">
+                    {formatDuration(wait.durationSec, true)} · Chờ đến khung giờ nhận/giao
+                  </div>
                 </div>
               </li>
             );

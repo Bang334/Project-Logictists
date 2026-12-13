@@ -42,6 +42,7 @@ from .models import (
     DemoStackingPolicy,
     DriverOption,
     FleetOptimizationRequest,
+    FleetOptimizationResponse,
     FleetVehicle,
     OptimizedRoute,
     OrderPair,
@@ -56,6 +57,12 @@ from .models import (
     VehicleFloor,
 )
 from .multi_start import MultiStartFleetOptimizer
+from .demo_workload import (
+    DemoWorkload,
+    balanced_demo_plan_index,
+    economy_demo_plan_index,
+    measure_demo_workload,
+)
 from .packing_rules import build_weight_balance_metrics, resolve_weight_balance_thresholds, weight_balance_exceeds_limit
 from .planning_objective import plan_objective_first_key
 from .rolling_candidate_selector import (
@@ -296,14 +303,16 @@ class DemoSolverSettings(StrictContractModel):
     search_time_seconds: int | None = Field(default=None, ge=1, le=3600, strict=True)
     hybrid_seed_count: int = Field(default=0, ge=0, le=20, strict=True)
     early_stop_patience: int = Field(default=0, ge=0, le=1000, strict=True)
+    planning_mode: Literal['ECONOMY', 'BALANCED'] = 'ECONOMY'
 
-    def request_fields(self, max_time_seconds: int) -> dict[str, int | None]:
+    def request_fields(self, max_time_seconds: int) -> dict[str, int | str | None]:
         return {
             'max_time_seconds': max_time_seconds,
             'search_time_seconds': (min(self.search_time_seconds, max_time_seconds)
                                     if self.search_time_seconds is not None else None),
             'hybrid_seed_count': self.hybrid_seed_count,
             'early_stop_patience': self.early_stop_patience,
+            'planning_mode': self.planning_mode,
         }
 
 
@@ -3114,6 +3123,10 @@ class DemoCandidate(StrictContractModel):
     transfer_order_count: int = 0
     cost_breakdown: DemoCandidateCost | None = None
     planning_objective: PlanningObjectiveBreakdown | None = None
+    comparison_role: Literal['ECONOMY', 'BALANCED'] | None = None
+    peak_driving_sec: int | None = None
+    p90_driving_sec: int | None = None
+    delivered_p90_sec: int | None = None
 
 
 DemoJobStatus = Literal['RUNNING', 'SUCCEEDED', 'CANCEL_REQUESTED', 'CANCELLED', 'TIMEOUT', 'NO_COMPLETE_PLAN', 'FAILED']
@@ -3204,14 +3217,19 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
             status = 'FAILED'
             return
         try:
-            batch = MultiStartFleetOptimizer(request, cancel_event=job.cancel).solve(max_candidates=3)
+            batch = MultiStartFleetOptimizer(
+                request, cancel_event=job.cancel, preserve_demo_balance=True,
+            ).solve(max_candidates=3)
             with _JOB_LOCK:
                 job.step_index = 2
                 job.raw_candidate_count = max(1, len(batch.candidates))
                 job.refined_count = 0
                 job.stage_title = 'Bước 3/4 · Ghép chéo trung chuyển kho Hub & kiểm chứng manifest'
                 job.stage_detail = f'Đã thu được {len(batch.candidates)} phương án thô; đang tối ưu trung chuyển kho Hub…'
-            ranked_entries: list[tuple[tuple[int, int, int, int, int], tuple, DemoCandidate, DemoSnapshot]] = []
+            ranked_entries: list[tuple[
+                tuple[int, int, int, int, int], tuple, DemoCandidate, DemoSnapshot,
+                FleetOptimizationResponse, DemoWorkload | None,
+            ]] = []
             for cand_idx, candidate in enumerate(batch.candidates):
                 with _JOB_LOCK:
                     job.refined_count = cand_idx
@@ -3258,6 +3276,7 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
                     if len(demo_costs) == len(routes) and sum(cost_totals.values()) == plan.total_cost_vnd
                     else None
                 )
+                workload = measure_demo_workload(request, plan)
                 summary = DemoCandidate(
                     number=len(ranked_entries) + 1,
                     trip_count=len(routes),
@@ -3268,6 +3287,9 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
                     transfer_order_count=len(handoffs),
                     cost_breakdown=cost_breakdown,
                     planning_objective=plan.planning_objective,
+                    peak_driving_sec=workload.peak_driving_sec if workload else None,
+                    p90_driving_sec=workload.p90_driving_sec if workload else None,
+                    delivered_p90_sec=workload.delivered_p90_sec if workload else None,
                 )
                 snapshot = DemoSnapshot(
                     replay_version=replay.version,
@@ -3296,15 +3318,35 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
                     )
                     for r in routes
                 )
-                ranked_entries.append((plan_objective_first_key(plan), route_sig, summary, snapshot))
+                ranked_entries.append((plan_objective_first_key(plan), route_sig, summary, snapshot, plan, workload))
 
             ranked_entries.sort(key=lambda entry: entry[0])
-            seen_sigs: set[tuple] = set()
-            for _, route_sig, summary, snapshot in ranked_entries:
-                if route_sig in seen_sigs:
-                    continue
-                seen_sigs.add(route_sig)
-                candidates.append((summary.model_copy(update={'number': len(candidates) + 1}), snapshot))
+            distinct_entries = {}
+            for entry in ranked_entries:
+                distinct_entries.setdefault(entry[1], entry)
+            ranked_entries = list(distinct_entries.values())
+            workloads = [(plan, workload) for *_, plan, workload in ranked_entries]
+            economy_index = economy_demo_plan_index(workloads)
+            balanced_index = balanced_demo_plan_index(workloads, reference_index=economy_index)
+            role_by_entry: dict[int, Literal['ECONOMY', 'BALANCED']] = {}
+            if economy_index is not None:
+                role_by_entry[economy_index] = 'ECONOMY'
+            if balanced_index is not None and balanced_index != economy_index:
+                role_by_entry[balanced_index] = 'BALANCED'
+            prefer_balanced = settings.planning_mode == 'BALANCED' and balanced_index is not None
+            first_index = balanced_index if prefer_balanced else economy_index
+            second_index = economy_index if prefer_balanced else balanced_index
+            ordered_indices: list[int] = []
+            for idx in (first_index, second_index):
+                if idx is not None and idx not in ordered_indices:
+                    ordered_indices.append(idx)
+            ordered_indices.extend(i for i in range(len(ranked_entries)) if i not in ordered_indices)
+            for idx in ordered_indices:
+                _, _, summary, snapshot, _, _ = ranked_entries[idx]
+                candidates.append((summary.model_copy(update={
+                    'number': len(candidates) + 1,
+                    'comparison_role': role_by_entry.get(idx),
+                }), snapshot))
         finally:
             _SOLVER_SLOTS.release()
         status = 'TIMEOUT' if batch.no_plan_status == 'TIMEOUT' else 'NO_COMPLETE_PLAN'

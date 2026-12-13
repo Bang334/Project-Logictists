@@ -101,8 +101,8 @@ client.interceptors.response.use(response => {
   return Promise.reject(error);
 });
 export const authApi = {
-  demoAccounts: async (signal?: AbortSignal) => parseDemoAccounts((await client.get<unknown>('/auth/demo-accounts', { signal, timeout: 10000 })).data),
-  demoLogin: (role: DemoRole) => client.post('/auth/demo-login', { role }, { timeout: 10000 }),
+  demoAccounts: async (signal?: AbortSignal) => parseDemoAccounts((await client.get<unknown>('/auth/demo-accounts', { signal, timeout: 20000 })).data),
+  demoLogin: (role: DemoRole) => client.post('/auth/demo-login', { role }, { timeout: 20000 }),
   changePassword: (currentPassword: string, newPassword: string) => client.post('/auth/change-password', { currentPassword, newPassword }, { timeout: 20000 }),
   login: (username: string, password: string) => client.post('/auth/login', { username, password }, { timeout: 10000 }),
   getProfile: () => client.get<unknown>('/auth/profile', { timeout: 10000 }),

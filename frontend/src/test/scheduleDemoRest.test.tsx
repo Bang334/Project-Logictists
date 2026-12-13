@@ -259,4 +259,43 @@ describe('Demo rest visibility end-to-end', () => {
     expect(screen.getByText('Nghỉ qua đêm bắt buộc')).toBeInTheDocument();
     expect(screen.getByText('Nghỉ giữa chặng (lái liên tục)')).toBeInTheDocument();
   });
+
+  it('shows an overnight wait on the driver timeline and in the selected trip', () => {
+    const fixture = makeDemoWithRests();
+    const shift = fixture.plan.shifts[0];
+    const waitStart = 17 * 3600 + 59 * 60 + 12;
+    const waitEnd = DAY + 7 * 3600;
+    shift.rest_breaks = shift.rest_breaks?.slice(0, 1);
+    shift.mandatory_rest_sec = 900;
+    shift.timeline = shift.timeline?.map(segment => {
+      if (segment.type === 'REST_DAILY') {
+        return { ...segment, type: 'WAIT', start_time_sec: waitStart, end_time_sec: waitEnd };
+      }
+      if (segment.end_time_sec === 79_200) return { ...segment, end_time_sec: waitStart };
+      if (segment.start_time_sec === DAY + 21_600) return { ...segment, start_time_sec: waitEnd };
+      return segment;
+    });
+    const data = parseScheduleDemo(fixture);
+    const { container } = render(
+      <DriverScheduleDemoTimeline
+        drivers={data.drivers}
+        orders={new Map(data.orders.map(order => [order.id, order]))}
+        primaryPlan={data.plan}
+        primaryDay={1}
+        primaryLabel="Lịch ngày 1"
+        focusDay={1}
+        closedThrough={0}
+        emphasizedOrderIds={new Set()}
+      />,
+    );
+
+    const wait = screen.getByTitle('Chờ qua đêm · Ngày 1 · 17:59 → Ngày 2 · 07:00');
+    const trip = wait.closest('button');
+    if (!trip) throw new Error('Khoảng chờ phải nằm trên thanh chuyến.');
+    expect(container.querySelector('.demo-tl-rest-marker.is-daily-rest')).toBeNull();
+    fireEvent.click(trip);
+    expect(screen.getByText('Chờ qua đêm')).toBeInTheDocument();
+    expect(screen.getByText('Ngày 1 · 17:59 → Ngày 2 · 07:00')).toBeInTheDocument();
+    expect(screen.getByText(/1 lần nghỉ \(15p\)/)).toBeInTheDocument();
+  });
 });

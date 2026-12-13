@@ -1982,6 +1982,35 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             }) for stop in route.stops]
         return routes
 
+    def try_rebalance_verified_plan(
+        self, plan: FleetOptimizationResponse, deadline: float,
+    ) -> Optional[FleetOptimizationResponse]:
+        """Try moving closed cargo cycles without assigning other pending orders."""
+        routes = self._routes_from_audited_response(plan)
+        if routes is None:
+            return None
+        self._matched_driver_index_by_vehicle = dict(self._matched_vehicle_driver_indices())
+        search_deadline = time.perf_counter() + max(0.0, deadline - time.perf_counter()) * 0.55
+        max_added_cost_vnd = max(0, (int(plan.total_cost_vnd) * 5) // 100)
+        rebalanced, changed, _ = self._rebalance_fleet_span(
+            routes,
+            search_deadline,
+            balance_driving=True,
+            max_added_cost_vnd=max_added_cost_vnd,
+        )
+        remaining = deadline - time.perf_counter()
+        if not changed or remaining <= 0:
+            return None
+        assigned = {stop.order_id for route in routes for stop in route}
+        audited = self._build_final_response(
+            rebalanced,
+            [order.id for order in self.orders if order.id not in assigned],
+            include_benchmarks=False,
+            spatial_time_budget_seconds=remaining,
+            polish_checkpoint=(deadline, plan),
+        )
+        return audited if audited is not plan else None
+
     def _polish_audited_response(
         self, response: FleetOptimizationResponse, deadline: float,
     ) -> FleetOptimizationResponse:
@@ -3450,6 +3479,9 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         self,
         routes_stops: Sequence[Sequence[ScheduledStop]],
         deadline: float,
+        *,
+        balance_driving: bool = False,
+        max_added_cost_vnd: Optional[int] = None,
     ) -> Tuple[List[List[ScheduledStop]], bool, List[List[List[ScheduledStop]]]]:
         """Tách đơn hoặc cụm chuyến khép kín khỏi tuyến kéo dài sang xe/tài xế rảnh hoặc xong sớm."""
         routes = [list(rt) for rt in routes_stops]
@@ -3457,9 +3489,20 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         if not active or time.perf_counter() >= deadline:
             return routes, False, []
 
+        matched_drv_map = getattr(self, "_matched_driver_index_by_vehicle", None) or {}
+
+        def _slot_initial_driving_sec(slot_idx: int) -> int:
+            di = matched_drv_map.get(slot_idx, slot_idx if slot_idx < len(self.drivers) else -1)
+            if 0 <= di < len(self.drivers):
+                return int(getattr(self.drivers[di], "initial_weekly_driving_sec", 0) or 0)
+            return 0
+
         span_ends: Dict[int, int] = {}
+        driving_by_slot: Dict[int, int] = {}
         for idx in active:
             win = self._route_span_and_drive(idx, routes[idx])
+            if win is not None:
+                driving_by_slot[idx] = win[2] + (_slot_initial_driving_sec(idx) if balance_driving else 0)
             span_ends[idx] = (
                 int(win[1])
                 if win is not None
@@ -3469,7 +3512,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             (1 + (max(0, end - 1) // 86_400) for end in span_ends.values()),
             default=1,
         )
-        if cur_span <= 2:
+        if cur_span <= 2 and not balance_driving:
             return routes, False, []
 
         def _split_closed_cycles(stops: Sequence[ScheduledStop]) -> List[List[ScheduledStop]]:
@@ -3489,11 +3532,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         def _cycle_sig(cyc: Sequence[ScheduledStop]) -> Tuple[Tuple[str, str], ...]:
             return tuple((st.allocation_id or st.order_id or "", st.stop_type) for st in cyc)
 
-        matched_drv_map = getattr(self, "_matched_driver_index_by_vehicle", None) or {}
         dist_m = materialize_road_matrix(self.request.distance_matrix_meters)
         dur_m = materialize_road_matrix(self.request.duration_matrix_seconds)
         bind_request_grace_context(self.request)
         changed_any = False
+        added_cost_vnd = 0.0
         snapshots: List[List[List[ScheduledStop]]] = []
         verified_cycle_sigs: Dict[int, Set[Tuple[Tuple[str, str], ...]]] = {}
 
@@ -3543,6 +3586,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             target_spans = [
                 s for s in range(cur_span - 1, max(1, cur_span - 3), -1) if s >= 2
             ]
+            if balance_driving:
+                target_spans = [cur_span]
             for goal_span in target_spans:
                 if time.perf_counter() >= deadline:
                     break
@@ -3552,8 +3597,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     if time.perf_counter() >= deadline:
                         break
                     over_indices = sorted(
-                        (idx for idx, end in span_ends.items() if routes[idx] and end > goal_end),
-                        key=lambda idx: span_ends[idx],
+                        (idx for idx, end in span_ends.items() if routes[idx] and (
+                            idx in driving_by_slot if balance_driving else end > goal_end
+                        )),
+                        key=lambda idx: driving_by_slot[idx] if balance_driving else span_ends[idx],
                         reverse=True,
                     )
                     if not over_indices:
@@ -3585,7 +3632,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                 drv_idle = 0 if p_did not in used_phys_drv else 1
                                 is_non_ov = not bool(getattr(drv, "allows_overnight", False))
                             target_slots.append((drv_idle, 0 if is_non_ov else 1, v.service_day_index, v_idx))
-                        elif span_ends.get(v_idx, 0) <= goal_end - 21_600:
+                        elif balance_driving or span_ends.get(v_idx, 0) <= goal_end - 21_600:
                             target_slots.append((1, 2, v.service_day_index, v_idx))
                     if not target_slots:
                         break
@@ -3642,7 +3689,9 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             if sched_src is None:
                                 continue
                             new_src_end = int(sched_src[1])
-                            if new_src_end >= src_end - 600:
+                            if not balance_driving and new_src_end >= src_end - 600:
+                                continue
+                            if balance_driving and not sched_src[0]:
                                 continue
                             if rem_kind != "cycle" and not _route_cycles_ok(src_idx, sched_src[0]):
                                 continue
@@ -3658,7 +3707,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                 continue
                             p_n = self.order_node_indices[moved_oids[0]][0]
 
-                            near_targets: List[Tuple[float, int, int, int, int]] = []
+                            near_targets: List[Tuple[float, int, int, int, int, int]] = []
                             for drv_idle, ov_prio, t_day, tgt_idx in target_slots:
                                 if tgt_idx == src_idx:
                                     continue
@@ -3683,11 +3732,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                         for s in routes[tgt_idx]
                                         if (s.allocation_id or s.order_id) in self.order_node_indices
                                     )
-                                near_targets.append((approx_m, drv_idle, ov_prio, t_day, tgt_idx))
+                                tgt_drive_est = driving_by_slot.get(tgt_idx, _slot_initial_driving_sec(tgt_idx)) if balance_driving else 0
+                                near_targets.append((approx_m, drv_idle, tgt_drive_est, ov_prio, t_day, tgt_idx))
                             near_targets.sort()
 
                             checked_empty_profiles: Set[Tuple[Any, ...]] = set()
-                            for approx_m, _, _, _, tgt_idx in near_targets[:18]:
+                            for approx_m, _, _, _, _, tgt_idx in near_targets[:18]:
                                 if time.perf_counter() >= deadline:
                                     break
                                 if approx_m > 240_000.0:
@@ -3709,6 +3759,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                         tgt_v.payload_limit_kg,
                                         tgt_v.available_end_sec,
                                         ov_flag,
+                                        _slot_initial_driving_sec(tgt_idx) if balance_driving else 0,
                                     )
                                     if empty_prof in checked_empty_profiles:
                                         continue
@@ -3736,8 +3787,19 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                     if sched_tgt is None:
                                         continue
                                     new_tgt_end = int(sched_tgt[1])
-                                    if new_tgt_end > goal_end and new_tgt_end >= src_end - 1800:
+                                    if not balance_driving and new_tgt_end > goal_end and new_tgt_end >= src_end - 1800:
                                         continue
+                                    if balance_driving:
+                                        source_span = self._route_span_and_drive(src_idx, sched_src[0])
+                                        target_span = self._route_span_and_drive(tgt_idx, sched_tgt[0])
+                                        if source_span is None or target_span is None:
+                                            continue
+                                        new_src_drive = source_span[2] + _slot_initial_driving_sec(src_idx)
+                                        new_tgt_drive = target_span[2] + _slot_initial_driving_sec(tgt_idx)
+                                        before = max(driving_by_slot[src_idx], driving_by_slot.get(tgt_idx, _slot_initial_driving_sec(tgt_idx)))
+                                        driving_drop = before - max(new_src_drive, new_tgt_drive)
+                                        if driving_drop <= 0:
+                                            continue
                                     if not self._can_accept_vehicle_route_resources(
                                         routes,
                                         tgt_idx,
@@ -3761,16 +3823,27 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                         + _route_late_vnd(tgt_idx, sched_tgt[0])
                                         - (src_late + (_route_late_vnd(tgt_idx, tgt_rt) if tgt_rt else 0))
                                     )
+                                    if balance_driving and delta_late > 0:
+                                        continue
                                     vfix = tgt_v.fixed_operating_cost_vnd if not tgt_rt else 0
                                     km_rate = (
                                         tgt_v.fuel_consumption_liters_per_100_km / 100.0
                                         * self.policy.fuel_price_per_liter_vnd
                                         + 1_200.0
                                     )
+                                    move_added_cost = delta_km * km_rate + vfix
+                                    if (
+                                        max_added_cost_vnd is not None
+                                        and added_cost_vnd + move_added_cost > float(max_added_cost_vnd)
+                                    ):
+                                        continue
                                     over_drop_h = (
                                         max(0, src_end - goal_end) - max(0, new_src_end - goal_end)
                                     ) / 3600.0
-                                    move_score = delta_km * km_rate + vfix + delta_late - over_drop_h * 1_200_000.0
+                                    benefit_hours = driving_drop / 3600.0 if balance_driving else over_drop_h
+                                    move_score = move_added_cost + delta_late - benefit_hours * (
+                                        2_000_000.0 if balance_driving else 1_200_000.0
+                                    )
                                     if best_choice is None or move_score < best_choice[0]:
                                         best_choice = (
                                             move_score,
@@ -3779,20 +3852,27 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                             tgt_idx,
                                             sched_tgt[0],
                                             new_tgt_end,
+                                            move_added_cost,
                                         )
-                                if best_choice is not None and approx_m < 40_000.0:
+                                if not balance_driving and best_choice is not None and approx_m < 40_000.0:
                                     break
                             if best_choice is not None and best_choice[0] < -500_000.0:
                                 break
 
                         if best_choice is not None:
-                            _, new_src_stops, new_src_end, tgt_idx, new_tgt_stops, new_tgt_end = best_choice
+                            _, new_src_stops, new_src_end, tgt_idx, new_tgt_stops, new_tgt_end, move_added_cost = best_choice
+                            added_cost_vnd += move_added_cost
                             routes[src_idx] = new_src_stops
                             routes[tgt_idx] = new_tgt_stops
                             verified_cycle_sigs[src_idx] = {_cycle_sig(c) for c in _split_closed_cycles(new_src_stops)}
                             verified_cycle_sigs[tgt_idx] = {_cycle_sig(c) for c in _split_closed_cycles(new_tgt_stops)}
                             span_ends[src_idx] = new_src_end
                             span_ends[tgt_idx] = new_tgt_end
+                            if balance_driving:
+                                for idx in (src_idx, tgt_idx):
+                                    span = self._route_span_and_drive(idx, routes[idx])
+                                    if span is not None:
+                                        driving_by_slot[idx] = span[2] + _slot_initial_driving_sec(idx)
                             if tgt_idx not in active:
                                 active.append(tgt_idx)
                             round_moved = True

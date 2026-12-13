@@ -701,8 +701,12 @@ function TimelineTrack({
         const stopSummaryText = stopSummaryParts.length > 0 ? stopSummaryParts.join(', ') : `${deliveries} giao`;
         const barLabel = `${formatDayRange(shift.start_sec, shift.end_sec)} · ${stopSummaryText}`;
         const barDuration = Math.max(1, clippedEnd - clippedStart);
-        const visibleRestBreaks = summarizeShiftRest(shift).breaks.filter(
+        const { breaks, waits } = summarizeShiftRest(shift);
+        const visibleRestBreaks = breaks.filter(
           br => br.endSec > clippedStart && br.startSec < clippedEnd,
+        );
+        const visibleWaits = waits.filter(
+          wait => wait.durationSec >= 60 && wait.endSec > clippedStart && wait.startSec < clippedEnd,
         );
 
         return (
@@ -723,6 +727,21 @@ function TimelineTrack({
             aria-label={`${tripLabel} · ${formatSpanText(shift.start_sec, shift.end_sec)} · ${stopSummaryText}`}
           >
             <span className="demo-tl-bar__markers">
+              {visibleWaits.map(wait => {
+                const waitStart = Math.max(clippedStart, wait.startSec);
+                const waitEnd = Math.min(clippedEnd, wait.endSec);
+                return (
+                  <span
+                    key={wait.id}
+                    className="demo-tl-wait-marker"
+                    style={{
+                      left: `${((waitStart - clippedStart) / barDuration) * 100}%`,
+                      width: `${((waitEnd - waitStart) / barDuration) * 100}%`,
+                    }}
+                    title={`${wait.title} · ${formatStopWindow(wait.startSec, wait.endSec)}`}
+                  />
+                );
+              })}
               {visibleRestBreaks.map(rest => {
                 const rStart = Math.max(clippedStart, rest.startSec);
                 const rEnd = Math.min(clippedEnd, rest.endSec);
@@ -965,7 +984,7 @@ function DriverItineraryColumn({
                                         <span className="demo-tl-stop-pill is-wait-item">Chờ</span>
                                         <time>{clockTime(entry.startSec)}–{clockTime(entry.endSec)}</time>
                                         <div className="demo-tl-detail-stop__info">
-                                          <strong>Chờ mở khung giờ</strong>
+                                          <strong>{entry.wait.title}</strong>
                                           <span className="demo-tl-detail-stop__loc">
                                             Chờ đúng khung giờ nhận/giao quy định ({formatSharedDuration(entry.endSec - entry.startSec)})
                                           </span>
@@ -1582,6 +1601,7 @@ function DriverScheduleDemoTimeline({
         <li><span className="demo-tl-swatch is-route" />Chuyến di chuyển</li>
         <li><span className="demo-tl-swatch is-pickup" />Lấy hàng</li>
         <li><span className="demo-tl-swatch is-delivery" />Giao hàng</li>
+        <li><span className="demo-tl-swatch is-wait" />Chờ khung giờ</li>
         <li><span className="demo-tl-swatch is-continuous-rest" />Nghỉ giữa chặng</li>
         <li><span className="demo-tl-swatch is-daily-rest" />Nghỉ ngày / qua đêm</li>
         {activeMinInterTripRestSec > 0 && (

@@ -210,6 +210,8 @@ export interface ScheduleDemoJob {
   progress?: ScheduleDemoProgress;
   candidates: { number: number; trip_count: number; driver_count: number; orders_day_one: number; cost_vnd: number;
     scheduled_order_count?: number; transfer_order_count?: number;
+    comparison_role?: 'ECONOMY' | 'BALANCED';
+    peak_driving_sec?: number; p90_driving_sec?: number; delivered_p90_sec?: number;
     cost_breakdown?: DemoCost; planning_objective?: DemoObjective }[];
 }
 
@@ -285,13 +287,17 @@ export function parseScheduleDemoJob(value: unknown): ScheduleDemoJob {
   if (!isRecord(value) || !nonempty(value.id) || !Array.isArray(value.candidates)) throw new Error('Lượt tối ưu không hợp lệ.');
   const status = JOB_STATUSES.find(item => item === value.status);
   const progress = parseScheduleDemoProgress(value.progress);
-  const candidates = (value.candidates as unknown[]).map(item => {
+  const candidates = (value.candidates as unknown[]).map((item): ScheduleDemoJob['candidates'][number] => {
     if (!isRecord(item) || !seconds(item.number) || !seconds(item.trip_count) || !seconds(item.driver_count) ||
         !seconds(item.orders_day_one) || !seconds(item.cost_vnd)) throw new Error('Phương án demo không hợp lệ.');
     return { number: item.number, trip_count: item.trip_count, driver_count: item.driver_count,
       orders_day_one: item.orders_day_one, cost_vnd: item.cost_vnd,
       scheduled_order_count: seconds(item.scheduled_order_count) ? item.scheduled_order_count : undefined,
       transfer_order_count: seconds(item.transfer_order_count) ? item.transfer_order_count : undefined,
+      comparison_role: item.comparison_role === 'ECONOMY' || item.comparison_role === 'BALANCED' ? item.comparison_role : undefined,
+      peak_driving_sec: seconds(item.peak_driving_sec) ? item.peak_driving_sec : undefined,
+      p90_driving_sec: seconds(item.p90_driving_sec) ? item.p90_driving_sec : undefined,
+      delivered_p90_sec: seconds(item.delivered_p90_sec) ? item.delivered_p90_sec : undefined,
       cost_breakdown: parseDemoCost(item.cost_breakdown), planning_objective: parseDemoObjective(item.planning_objective) };
   });
   if (!status || (status === 'SUCCEEDED' && !candidates.length)) throw new Error('Lượt tối ưu không hợp lệ.');

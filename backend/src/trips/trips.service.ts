@@ -241,6 +241,10 @@ export type StoredOptimizationCandidate = {
   improvementSequence?: number;
   solverObjective: number;
   isBestFound: boolean;
+  comparisonRole?: 'ECONOMY' | 'BALANCED' | null;
+  peakDrivingSec?: number | null;
+  p90DrivingSec?: number | null;
+  deliveredP90Sec?: number | null;
 };
 
 export type StoredOptimizationCandidateBatch = {
@@ -2776,6 +2780,7 @@ export class TripsService {
         ...(effectiveSettings?.optimization.hybridSeedCount
           ? { hybrid_seed_count: effectiveSettings.optimization.hybridSeedCount }
           : {}),
+        planning_mode: effectiveSettings?.optimization.planningMode ?? 'ECONOMY',
         ...(useRemainingBudget
           ? { search_time_seconds: remainingSeconds }
           : boundedSearchBudgetSeconds !== undefined
@@ -3005,6 +3010,7 @@ export class TripsService {
           : {}),
         max_time_seconds: snapshot.max_time_seconds,
         ...(snapshot.hybrid_seed_count !== undefined ? { hybrid_seed_count: snapshot.hybrid_seed_count } : {}),
+        ...(snapshot.planning_mode ? { planning_mode: snapshot.planning_mode } : {}),
         ...(snapshot.search_time_seconds !== undefined
           ? { search_time_seconds: snapshot.search_time_seconds }
           : {}),
@@ -3419,6 +3425,10 @@ export class TripsService {
         searchStrategy: candidate.search_strategy,
         solverObjective: candidate.solver_objective,
         isBestFound: candidate.is_best_found,
+        ...(candidate.comparison_role !== undefined ? { comparisonRole: candidate.comparison_role } : {}),
+        ...(candidate.peak_driving_sec !== undefined ? { peakDrivingSec: candidate.peak_driving_sec } : {}),
+        ...(candidate.p90_driving_sec !== undefined ? { p90DrivingSec: candidate.p90_driving_sec } : {}),
+        ...(candidate.delivered_p90_sec !== undefined ? { deliveredP90Sec: candidate.delivered_p90_sec } : {}),
       });
     }
 
@@ -5802,6 +5812,7 @@ export class TripsService {
       max_time_seconds: optimization.maxTimeSeconds,
       hybrid_seed_count: optimization.hybridSeedCount,
       early_stop_patience: 0,
+      planning_mode: optimization.planningMode,
     };
     let timeout = 90_000;
     if (path === '/replan/jobs') timeout = 25_000;

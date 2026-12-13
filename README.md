@@ -72,6 +72,8 @@ script `backend/tests/start-web-role-demo.cjs` chuyển sang launcher Docker ch�
 | Optimizer | http://localhost:8000/health |
 | Redis | localhost:6379; chỉ dùng cho ứng dụng |
 
+Khi chạy Backend trên máy Windows với `VALHALLA_URL=http://127.0.0.1:8002`, launcher khởi động thêm Valhalla trong Compose. Có thể khởi động riêng bằng `docker compose up -d valhalla`. Lần đầu Valhalla tải và dựng dữ liệu đường bộ Việt Nam. Các lần sau dùng lại dữ liệu trong volume `tms_valhalla_data`.
+
 Chạy từ PowerShell tại thư mục gốc:
 
 ```powershell

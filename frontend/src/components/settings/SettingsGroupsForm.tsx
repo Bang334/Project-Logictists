@@ -290,6 +290,31 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
 
           <Col xs={24} md={8}>
             <Text strong style={{ display: 'block', marginBottom: 6 }}>
+              Chế độ tối ưu tuyến
+            </Text>
+            <Select<'ECONOMY' | 'BALANCED'>
+              aria-label="Chế độ tối ưu tuyến"
+              style={{ width: '100%' }}
+              value={displayedOptimization.planningMode ?? 'ECONOMY'}
+              disabled={!isOptimizationEditable}
+              options={[
+                { value: 'ECONOMY', label: 'Tiết kiệm chi phí' },
+                { value: 'BALANCED', label: 'Cân bằng giờ lái (+5% trần chi phí)' },
+              ]}
+              onChange={(planningMode) =>
+                onChangeDraft((prev) => ({
+                  ...prev,
+                  optimization: { ...prev.optimization, planningMode },
+                }))
+              }
+            />
+            <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
+              Chọn Tiết kiệm để ưu tiên tổng chi phí thấp nhất, hoặc Cân bằng để san đều giờ lái trong trần +5% chi phí.
+            </Text>
+          </Col>
+
+          <Col xs={24} md={8}>
+            <Text strong style={{ display: 'block', marginBottom: 6 }}>
               Số seed Hybrid ALNS
             </Text>
             <Select<number>

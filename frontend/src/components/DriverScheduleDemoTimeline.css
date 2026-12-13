@@ -118,6 +118,7 @@
 .demo-tl-swatch.is-route { background: #3b82f6; }
 .demo-tl-swatch.is-pickup { background: #0d9488; }
 .demo-tl-swatch.is-delivery { background: #6d28d9; }
+.demo-tl-swatch.is-wait { background: #475569; border: 1px dashed #cbd5e1; }
 .demo-tl-swatch.is-transfer { background: #c2410c; }
 .demo-tl-swatch.is-transfer-out { background: #facc15; border: 1px solid #7c2d12; }
 .demo-tl-swatch.is-transfer-in { background: #ec4899; border: 1px solid #831843; }
@@ -636,6 +637,16 @@
   inset: 0;
   z-index: 2;
   pointer-events: none;
+}
+
+.demo-tl-wait-marker {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 3px;
+  border: 1px dashed #cbd5e1;
+  background: #475569;
+  pointer-events: auto;
 }
 
 .demo-tl-stop-marker {

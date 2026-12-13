@@ -131,6 +131,34 @@ services:
       retries: 10
     restart: unless-stopped
 
+  valhalla:
+    image: ghcr.io/valhalla/valhalla-scripted@sha256:ef30a71658c1b372d301153c35cf31fccaf90d817e7815d12200b6354fb4f805
+    profiles: [routing]
+    ports:
+      - "127.0.0.1:8002:8002"
+    volumes:
+      - tms_valhalla_data:/custom_files
+    environment:
+      tile_urls: https://download.geofabrik.de/asia/vietnam/vietnam-latest.osm.pbf
+      server_threads: "4"
+      use_tiles_ignore_pbf: "True"
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        serve_tiles=False /valhalla/scripts/docker-entrypoint.sh build_tiles
+        config=/custom_files/valhalla.json
+        jq '.service_limits.auto.max_matrix_distance = 3000000 |
+            .service_limits.auto.max_matrix_location_pairs = 10000' "$$config" > "$$config.tmp"
+        mv "$$config.tmp" "$$config"
+        exec valhalla_service "$$config" "$$server_threads"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8002/status"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10m
+    restart: unless-stopped
 
 volumes:
   tms_redis_data:
+  tms_valhalla_data:

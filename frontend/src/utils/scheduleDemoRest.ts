@@ -22,6 +22,7 @@ export interface DemoWaitInterval {
   startSec: number;
   endSec: number;
   durationSec: number;
+  title: string;
   stopSequence?: number | null;
 }
 
@@ -106,6 +107,9 @@ export function extractShiftWaitIntervals(shift: ScheduleDemoShift): DemoWaitInt
       startSec: seg.start_time_sec,
       endSec: seg.end_time_sec,
       durationSec: seg.end_time_sec - seg.start_time_sec,
+      title: dayNumber(seg.start_time_sec) < endDayNumber(seg.start_time_sec, seg.end_time_sec)
+        ? 'Chờ qua đêm'
+        : 'Chờ mở khung giờ',
       stopSequence: seg.stop_sequence,
     }))
     .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);

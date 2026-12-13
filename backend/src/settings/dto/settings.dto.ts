@@ -66,6 +66,10 @@ export class OptimizationSettingsInputDto {
   hybridSeedCount?: number;
 
   @IsOptional()
+  @IsIn(['ECONOMY', 'BALANCED'])
+  planningMode?: 'ECONOMY' | 'BALANCED';
+
+  @IsOptional()
   @IsInt()
   @Min(0)
   @Max(240)

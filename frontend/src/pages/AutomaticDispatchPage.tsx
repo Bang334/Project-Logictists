@@ -3351,6 +3351,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 {deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)
               </Tag>
               <Tag>Số seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
+              <Tag color={effectiveSettings.optimization.planningMode === 'BALANCED' ? 'purple' : 'default'}>
+                Chế độ: {effectiveSettings.optimization.planningMode === 'BALANCED' ? 'Cân bằng giờ lái' : 'Tiết kiệm'}
+              </Tag>
             </Space>
             {onNavigate && can('settings.read') && (
               <Button

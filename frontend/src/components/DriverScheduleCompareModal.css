@@ -329,6 +329,10 @@
   background: #6d28d9;
 }
 
+.demo-cmp-stop-row__type.is-wait {
+  background: #475569;
+}
+
 .demo-cmp-stop-row__type.is-transfer {
   background: #c2410c;
 }

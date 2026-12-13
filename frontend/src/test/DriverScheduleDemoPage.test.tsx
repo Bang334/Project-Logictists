@@ -61,6 +61,23 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it('shows the balanced proposal and applies the displayed candidate number', async () => {
+  const job = parseScheduleDemoJob({ id: 'balance-job', status: 'SUCCEEDED', candidates: [
+    { number: 1, trip_count: 1, driver_count: 1, orders_day_one: 1, cost_vnd: 10000,
+      comparison_role: 'ECONOMY', peak_driving_sec: 28800, p90_driving_sec: 28800 },
+    { number: 2, trip_count: 2, driver_count: 2, orders_day_one: 1, cost_vnd: 10500,
+      comparison_role: 'BALANCED', peak_driving_sec: 18000, p90_driving_sec: 18000 },
+  ] });
+  vi.mocked(tripsApi.getDriverScheduleDemoJob).mockResolvedValue(job);
+  render(<DriverScheduleDemoPage userId="balance-test" />);
+  fireEvent.click(await screen.findByRole('button', { name: /Tối ưu ngày 1/ }));
+  expect(await screen.findByText('Phương án #2 · Cân bằng giờ lái')).toBeInTheDocument();
+  expect(screen.getByText(/Giờ lái cao nhất 5 giờ/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Áp dụng #2' }));
+  expect(tripsApi.applyDriverScheduleDemo).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(tripsApi.applyDriverScheduleDemo).mock.calls[0]?.[1]).toBe(2);
+});
+
 it('optimizes the next day with pending original orders even when no sample is selected', async () => {
   const dayOne = { ...first, daily_dispatch: true, pending_order_ids: ['old-b'], plan: { shifts: first.plan.shifts.slice(0, 1) } };
   const dayTwo = { ...first, day: 2, snapshot_id: 'day-two', daily_dispatch: true, pending_order_ids: [],
