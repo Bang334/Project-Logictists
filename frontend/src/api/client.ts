@@ -209,8 +209,8 @@ export const vehiclesApi = {
 export const driversApi = {
   getAll: (branchId?: string, status?: string) =>
     apiClient.get<Driver[]>('/drivers', { params: { branchId, status } }),
-  getAvailable: (branchId?: string, transportMode?: 'HUB_TO_HUB') =>
-    apiClient.get<Driver[]>('/drivers/available', { params: { branchId, transportMode } }),
+  getAvailable: (branchId?: string, transportMode?: 'HUB_TO_HUB', at?: string) =>
+    apiClient.get<Driver[]>('/drivers/available', { params: { branchId, transportMode, at } }),
   getById: (id: string) => apiClient.get<Driver>(`/drivers/${id}`),
   update: (id: string, data: Partial<Driver> & { expectedUpdatedAt: string }) =>
     apiClient.patch<Driver>(`/drivers/${id}`, data),
@@ -315,8 +315,9 @@ export const tripsApi = {
   }) => apiClient.patch<Trip>(`/trips/${id}/plan`, data),
   approve: (id: string, expectedVersion: number, expectedCostRevision?: string) =>
     apiClient.patch(`/trips/${id}/approve`, { expectedVersion, expectedCostRevision }),
-  publish: (id: string, expectedVersion: number) =>
-    apiClient.patch<Trip>(`/trips/${id}/publish`, { expectedVersion }),
+  publish: (id: string, expectedVersion: number, key: string) =>
+    apiClient.patch<Pick<Trip, 'id' | 'tripNumber' | 'version' | 'status'> & { publishedAt: string }>(
+      `/trips/${id}/publish`, { expectedVersion }, { headers: { 'Idempotency-Key': key } }),
   getLoadProfile: (id: string) =>
     apiClient.get<LoadProfileResult>(`/trips/${id}/load-profile`),
   optimize: (data: { vehicleId: string; orderIds: string[] }) =>

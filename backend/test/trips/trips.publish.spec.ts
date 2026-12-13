@@ -46,7 +46,7 @@ describe('TripsService.publish', () => {
     $queryRaw: jest.fn(),
     $executeRaw: jest.fn(),
     trip: { findUnique: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn() },
-    driverAssignment: { findFirst: jest.fn() },
+    driverAssignment: { findFirst: jest.fn(), update: jest.fn() },
     order: { findMany: jest.fn() },
     vehicle: { findUnique: jest.fn() },
     driver: { findUnique: jest.fn() },
@@ -127,7 +127,11 @@ describe('TripsService.publish', () => {
         eventType: 'TRIP_PUBLISHED',
       }),
       tx,
+      { createdAt: result.publishedAt },
     );
+    expect(tx.driverAssignment.update).toHaveBeenCalledWith({
+      where: { id: 'assignment-1' }, data: { offeredAt: result.publishedAt },
+    });
     expect(result).toMatchObject({ id: 'trip-1', status: TripStatus.DISPATCHED, version: 5 });
   });
 

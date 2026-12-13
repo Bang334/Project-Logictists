@@ -1,6 +1,6 @@
 import { canLoadMapRenderer } from "../features/driver-v2/map/renderer-gate";
 import { cameraMode, fitBounds } from "../features/driver-v2/map/camera";
-import { projectGps, projectLiveGps, projectRoute, projectStops, type PublishedRoute } from "../features/driver-v2/map/model";
+import { projectGps, projectLiveGps, projectLiveStops, projectRoute, projectStops, type PublishedRoute } from "../features/driver-v2/map/model";
 import { normalizeGeometry } from "../features/driver-v2/map/route-geometry";
 import { readDriverMap } from "../features/driver-v2/map/read-map";
 import { createDriverV2Repository } from "../features/driver-v2/repository";
@@ -54,6 +54,18 @@ test("stop sequence and progress use authoritative records and preserve missing 
     { id: "a", status: "COMPLETED", position: [106, 10], actualArrivalAt: 1 },
     { id: "b", status: "CURRENT", position: null },
   ]);
+});
+
+test("the live map completes the final depot on confirmed arrival without a departure", () => {
+  const time = new Date(timestamp).toISOString();
+  const depot = { id: "end", sequence: 2, address: "Kho đích", plannedArrivalTime: time,
+    stopType: "DEPOT_END", status: "PENDING", arrivedAt: null, departedAt: null };
+  const delivery = { ...depot, id: "delivery", sequence: 1, stopType: "DELIVERY", status: "COMPLETED", arrivedAt: time };
+  expect(projectLiveStops([delivery, depot], "IN_PROGRESS").map(stop => stop.status)).toEqual(["CURRENT", "REMAINING"]);
+  const departed = { ...delivery, departedAt: time };
+  expect(projectLiveStops([departed, depot], "IN_PROGRESS").map(stop => stop.status)).toEqual(["COMPLETED", "CURRENT"]);
+  expect(projectLiveStops([departed, { ...depot, status: "COMPLETED", arrivedAt: time }], "COMPLETED"))
+    .toMatchObject([{ status: "COMPLETED" }, { status: "COMPLETED", actualArrivalAt: timestamp }]);
 });
 
 test("GPS picks latest measuredAt within scope and retains pending, synced and stale labels", () => {

@@ -62,30 +62,19 @@ describe('road geometry for Web Admin maps', () => {
 });
 
 describe('tripsApi.publish contract', () => {
-  it('sends PATCH /trips/:id/publish with expectedVersion payload', async () => {
-    let captured: InternalAxiosRequestConfig | undefined;
-
-    await apiClient.patch(
-      '/trips/trip-123/publish',
-      { expectedVersion: 2 },
-      {
-        adapter: async (config): Promise<AxiosResponse> => {
-          captured = config;
-          return {
-            config,
-            data: { id: 'trip-123', status: 'DISPATCHED', version: 3 },
-            headers: {},
-            status: 200,
-            statusText: 'OK',
-          };
-        },
-      },
-    );
-
-    expect(captured).toBeDefined();
-    expect(captured?.url).toBe('/trips/trip-123/publish');
-    expect(captured?.method?.toLowerCase()).toBe('patch');
-    expect(JSON.parse(captured?.data as string)).toEqual({ expectedVersion: 2 });
+  it('sends the expected version and the same command key on retry', async () => {
+    const receipt = { id: 'trip-123', status: 'DISPATCHED', version: 3, publishedAt: '2026-12-13T06:00:00.000Z' };
+    const patch = vi.spyOn(apiClient, 'patch').mockResolvedValue({ data: receipt });
+    try {
+      const key = 'publish-qa-key-12345';
+      await tripsApi.publish('trip-123', 2, key);
+      expect((await tripsApi.publish('trip-123', 2, key)).data).toEqual(receipt);
+      expect(patch.mock.calls).toEqual(Array.from({ length: 2 }, () => [
+        '/trips/trip-123/publish', { expectedVersion: 2 }, { headers: { 'Idempotency-Key': key } },
+      ]));
+    } finally {
+      patch.mockRestore();
+    }
   });
 });
 

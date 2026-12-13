@@ -49,7 +49,10 @@ describe('hub trip completion guards', () => {
       where: { tripId: 'trip', status: { in: ['HELD', 'ACTIVE', 'COMMITTED'] } }, data: { status: 'RELEASED' },
     });
     expect(tx.order.updateMany).not.toHaveBeenCalled();
-    expect(tx.vehicle.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ currentLatitude: 11, currentLongitude: 107 }) }));
+    expect(tx.vehicle.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      status: 'AVAILABLE', warehousePresenceLocationId: 'warehouse', warehousePresentSince: expect.any(Date),
+      currentLatitude: 11, currentLongitude: 107,
+    }) }));
     expect(tx.trip.findFirst).toHaveBeenCalledWith({ where: expect.objectContaining({
       AND: expect.arrayContaining([expect.objectContaining({ managingBranchId: { in: ['branch'] } })]),
     }) });

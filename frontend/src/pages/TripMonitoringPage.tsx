@@ -11,6 +11,7 @@ import { getRealtimeSocket } from '../api/realtime';
 import { monitoringApi, MonitoringDetail, MonitoringEvents, MonitoringGps, MonitoringPage, MonitoringPod, MonitoringRow } from '../api/monitoring';
 import HubMonitoringEvidence from '../components/HubMonitoringEvidence';
 import TripCosts from '../components/TripCosts';
+import TripDriverReplacement from '../components/TripDriverReplacement';
 import MapboxMap from '../components/MapboxMap';
 import axios from 'axios';
 import './TripMonitoringPage.css';
@@ -183,6 +184,14 @@ export default function TripMonitoringPage() {
   const canCancel = operationalView && detail?.executionSource === 'HUB_WAREHOUSE' && ['DRAFT', 'PLANNED', 'DISPATCHED', 'IN_PROGRESS'].includes(detail.status)
     && !!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id })
     && !detail.stops.some(stop => stop.tasks.some(task => (task.actualQuantity ?? 0) > 0));
+  const rejectedDriver = detail?.assignments.find(assignment => assignment.role === 'PRIMARY' &&
+    assignment.status === 'REJECTED' && assignment.rejectionReason);
+  const canReplace = canCancel && detail?.status === 'DISPATCHED' && !detail.actualStartTime &&
+    !detail.stops.some(stop => stop.actualDepartureTime);
+  const requestTripCancellation = () => {
+    tripCancellation.clearError();
+    setCancelReason('');
+  };
   const impactedOrders = [...new Set(detail?.stops.flatMap(stop => stop.tasks.flatMap(task =>
     task.order && !task.cancelledAt ? [task.order.orderNumber] : [])) ?? [])];
   const cancelTrip = async () => {
@@ -392,13 +401,22 @@ export default function TripMonitoringPage() {
           { key: 'actual', label: 'Thực tế', children: `${time(detail.actualStartTime)} → ${time(detail.actualEndTime)}` },
           { key: 'updated', label: 'Cập nhật / tải dữ liệu', children: `${time(detail.updatedAt)} / ${time(detail.fetchedAt)}` },
         ]} />
-        {detail.assignments.map(a => <Card size="small" key={a.id} title={`${a.driver.fullName} · ${status(a.status)} · ${a.role}`}>
+        {detail.assignments.map(a => <Card size="small" key={a.id} title={`${a.driver.fullName} · ${status(a.status)} · ${a.role === 'FORMER_PRIMARY' ? 'Tài xế chính trước đó' : a.role}`}>
           Kế hoạch: {time(a.startTime)} → {time(a.endTime)}. Phản hồi: {time(a.respondedAt)}. Kết thúc thực tế: {time(a.actualEndTime)}. {a.rejectionReason}
           <Button onClick={() => navigate('driverId', a.driver.id)}>Lọc theo tài xế này</Button>
         </Card>)}
+        {rejectedDriver && <Alert type="warning" showIcon style={{ marginTop: 12 }}
+          message="Tài xế chính đã từ chối chuyến"
+          description={rejectedDriver.rejectionReason}
+          action={canReplace && <TripDriverReplacement key={`${detail.id}:${detail.version}:${rejectedDriver.id}`}
+            tripId={detail.id} version={detail.version} rejectedDriverId={rejectedDriver.driver.id}
+            onChange={() => setRefresh(n => n + 1)} onCancelTrip={requestTripCancellation} />} />}
+        {detail.status === 'PLANNED' && detail.assignments.some(a => a.role === 'FORMER_PRIMARY') &&
+          <Alert type="info" showIcon style={{ marginTop: 12 }} message="Đã lưu tài xế thay thế"
+            description="Trưởng chi nhánh duyệt phiên bản kế hoạch mới trước khi điều phối viên phát hành lại. Cần rà soát dự toán cho tài xế mới nếu chuyến có dự toán." />}
         {can('trips.plan') && canOpenTab(user, 'dispatch-manual', can, branchId) && <a href="/dispatch-manual">Mở bàn điều phối</a>}
         {canCancel && <div style={{ marginTop: 12 }}>
-          <Button danger onClick={() => { tripCancellation.clearError(); setCancelReason(''); }}>Hủy chuyến</Button>
+          <Button danger onClick={requestTripCancellation}>Hủy chuyến</Button>
           <Modal title={`Hủy chuyến ${detail.tripNumber}`} open={cancelReason !== undefined}
             onCancel={() => setCancelReason(undefined)} maskClosable={!tripCancellation.saving}
             onOk={cancelTrip} confirmLoading={tripCancellation.saving}
@@ -410,7 +428,7 @@ export default function TripMonitoringPage() {
             <Input.TextArea aria-label="Lý do hủy chuyến" value={cancelReason} maxLength={2000} onChange={event => setCancelReason(event.target.value)} />
           </Modal>
         </div>}
-        {awaitingDriver && <Alert type="warning" showIcon style={{ marginTop: 12 }}
+        {awaitingDriver && !rejectedDriver && <Alert type="warning" showIcon style={{ marginTop: 12 }}
           message="Chờ tài xế chính xác nhận nhận chuyến" />}
         {canComplete && <div style={{ marginTop: 12 }}>
           {completion.error && <Alert type="error" showIcon message={completion.error}

@@ -6,6 +6,7 @@ import {
   Controller,
   Get,
   Header,
+  Headers,
   HttpCode,
   Param,
   ParseIntPipe,
@@ -18,6 +19,7 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import { TripsService } from './trips.service';
+import { HubCommandService, hubJson } from '../hub/hub-command.service';
 import { CreateTripDto } from './dto/create-trip.dto';
 import { Role, TripStatus } from '@prisma/client';
 import { OptimizeTripDto } from './dto/optimize-trip.dto';
@@ -36,6 +38,7 @@ import { PublishTripDto } from './dto/publish-trip.dto';
 import { UpdateTripPlanDto } from './dto/update-trip-plan.dto';
 import { ApplyOptimizationCandidateDto } from './dto/apply-optimization-candidate.dto';
 import { DetachUnpickedOrdersDto } from './dto/detach-unpicked-orders.dto';
+import { ReplaceTripDriverDto } from './dto/replace-trip-driver.dto';
 
 @Controller('trips')
 @RequirePermission('trips.read')
@@ -43,6 +46,7 @@ export class TripsController {
   constructor(
     private readonly tripsService: TripsService,
     private readonly optimizationJobs: OptimizationJobsService,
+    private readonly commands: HubCommandService,
   ) {}
 
   @Get()
@@ -346,14 +350,36 @@ export class TripsController {
     return this.tripsService.approvePlan(id, body, req.user);
   }
 
+  @Get(':id/driver-replacement/candidates')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('trips.publish')
+  driverReplacementCandidates(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.tripsService.replacementDriverCandidates(id, req.user);
+  }
+
+  @Post(':id/driver-replacement')
+  @HttpCode(200)
+  @RequirePermission('trips.publish')
+  replaceTripDriver(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: ReplaceTripDriverDto) {
+    return this.tripsService.replaceTripDriver(id, body, req.user);
+  }
+
   @Patch(':id/publish')
   @RequirePermission('trips.publish')
   publish(
     @Req() req: AuthRequest,
     @Param('id') id: string,
     @Body() body: PublishTripDto,
+    @Headers('idempotency-key') key?: string,
   ) {
-    return this.tripsService.publish(id, body, req.user);
+    if (key === undefined) return this.tripsService.publish(id, body, req.user);
+    return this.commands.run(req.user, 'PUBLISH_TRIP', key, { id, ...body },
+      (tx, actor) => this.tripsService.authorizePublishReceipt(tx, id, actor),
+      async (tx, _commandId, actor) => {
+        const published = await this.tripsService.publish(id, body, actor, tx);
+        return hubJson({ id: published.id, tripNumber: published.tripNumber, status: published.status,
+          version: published.version, publishedAt: published.publishedAt });
+      });
   }
 
   @Patch(':id/plan')

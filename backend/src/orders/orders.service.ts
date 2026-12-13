@@ -9,6 +9,7 @@ import { CreateOrderDto } from './dto/create-order.dto';
 import { ConfirmOrderDto, UpdateOrderDto } from './dto/update-order.dto';
 import { assertDispatchableOrder, assertPackageManifest, newDispatchOrderWhere, packageHistory, orderFieldError, orderInclude, OrderRecord, serializeOrder, validateOrderInput } from './order-contract';
 import { recoveryOrdersReady, recoveryPackageReady, relayOrdersReady, relayPackageReady } from '../hub/hub-relay';
+import { hubDispatchRouteFilters } from '../hub/hub-service-routes';
 import { packageTotals } from './package-measurements';
 import { hubReadyOrderSelect, serializeHubReadyOrder } from './hub-ready-order';
 import { CancelOrderDto } from './dto/cancel-order.dto';
@@ -66,54 +67,49 @@ export class OrdersService {
   async getAvailableForDispatch(user: Principal, branchId?: string, transportMode?: 'HUB_TO_HUB', automatic = false) {
     const orderBranch = branchFilter(user, 'orders.read', branchId);
     const orderBy: Prisma.OrderOrderByWithRelationInput[] = [{ createdAt: 'asc' }, { id: 'asc' }];
-    if (automatic) {
-      const rows = await this.prisma.order.findMany({
-        where: this.automaticDispatchWhere(user, branchId),
-        select: hubReadyOrderSelect, orderBy, take: 501,
-      });
-      if (rows.length > 500) throw new BadRequestException({ code: 'DISPATCH_SELECTION_TOO_LARGE', message: 'Có hơn 500 đơn chờ; hãy thu hẹp chi nhánh trước khi lập kế hoạch' });
-      return rows.map(row => serializeHubReadyOrder(row));
-    }
     const relayBranch = typeof orderBranch.equals === 'string' ? orderBranch.equals
       : Array.isArray(orderBranch.in) && orderBranch.in.length === 1 ? orderBranch.in[0] : undefined;
-    const hubOrders = this.prisma.order.findMany({
-      where: { AND: [newDispatchOrderWhere, hubOrderWhere, {
+    const hubScope: Prisma.OrderWhereInput = automatic ? this.automaticDispatchWhere(user, branchId) : {
+      AND: [newDispatchOrderWhere, hubOrderWhere, {
         ...(hasPermission(user, 'trips.plan', branchId) ? {} : { branchId: orderBranch }),
-        OR: [{ hubRelayLocationId: null }, { hubRelayLocationId: { not: null }, branchId: orderBranch }] }] },
-      select: hubReadyOrderSelect, orderBy, take: 501,
-    });
-    if (transportMode && relayBranch && hasPermission(user, 'trips.plan', relayBranch)) {
-      const selectSubset = (where: Prisma.OrderWhereInput, packages: Prisma.PackageWhereInput) => this.prisma.order.findMany({
-        where, orderBy, take: 501,
-        select: { ...hubReadyOrderSelect, items: { ...hubReadyOrderSelect.items, select: { ...hubReadyOrderSelect.items.select,
-          packages: { ...hubReadyOrderSelect.items.select.packages, where: packages },
-        } } },
+        OR: [{ hubRelayLocationId: null }, { hubRelayLocationId: { not: null }, branchId: orderBranch }],
+      }],
+    };
+    return this.prisma.$transaction(async tx => {
+      const routes = await hubDispatchRouteFilters(tx, new Date());
+      const hubOrders = tx.order.findMany({
+        where: { AND: [hubScope, automatic ? routes.direct : routes.fromOrigin] },
+        select: hubReadyOrderSelect, orderBy, take: 501,
       });
-      const [inbound, outbound, recovery] = await this.prisma.$transaction([hubOrders,
-        selectSubset(relayOrdersReady(relayBranch), relayPackageReady),
-        selectSubset(recoveryOrdersReady(relayBranch), recoveryPackageReady),
-      ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-      if (inbound.length + outbound.length + recovery.length > 500) throw new BadRequestException('Có hơn 500 đơn/chặng chờ lập chuyến.');
-      return [...inbound.map(row => serializeHubReadyOrder(row)), ...outbound.map(row => serializeHubReadyOrder(row, true)),
-        ...recovery.map(row => serializeHubReadyOrder(row, false, true))];
-    }
-    const [hubRows, legacyRows] = transportMode ? [await hubOrders, []] : await this.prisma.$transaction([
-      hubOrders,
-      this.prisma.order.findMany({
+      if (!automatic && transportMode && relayBranch && hasPermission(user, 'trips.plan', relayBranch)) {
+        const selectSubset = (where: Prisma.OrderWhereInput, packages: Prisma.PackageWhereInput) => tx.order.findMany({
+          where, orderBy, take: 501,
+          select: { ...hubReadyOrderSelect, items: { ...hubReadyOrderSelect.items, select: { ...hubReadyOrderSelect.items.select,
+            packages: { ...hubReadyOrderSelect.items.select.packages, where: packages },
+          } } },
+        });
+        const [inbound, outbound, recovery] = await Promise.all([hubOrders,
+          selectSubset({ AND: [relayOrdersReady(relayBranch), routes.fromRelay] }, relayPackageReady),
+          selectSubset({ AND: [recoveryOrdersReady(relayBranch), routes.direct] }, recoveryPackageReady),
+        ]);
+        if (inbound.length + outbound.length + recovery.length > 500) throw new BadRequestException('Có hơn 500 đơn/chặng chờ lập chuyến.');
+        return [...inbound.map(row => serializeHubReadyOrder(row)), ...outbound.map(row => serializeHubReadyOrder(row, true)),
+          ...recovery.map(row => serializeHubReadyOrder(row, false, true))];
+      }
+      const [hubRows, legacyRows] = await Promise.all([hubOrders, transportMode || automatic ? [] : tx.order.findMany({
         where: { AND: [newDispatchOrderWhere, { NOT: hubOrderWhere, branchId: orderBranch }] },
         include: orderInclude, orderBy, take: 501,
-      }),
-    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    if (hubRows.length + legacyRows.length > 500) throw new BadRequestException({ code: 'DISPATCH_SELECTION_TOO_LARGE', message: 'Có hơn 500 đơn chờ; hãy thu hẹp chi nhánh trước khi lập kế hoạch' });
-    if (transportMode) return hubRows.map(row => serializeHubReadyOrder(row));
-    return [
-      ...hubRows.map(row => ({ row, data: serializeHubReadyOrder(row) })),
-      ...legacyRows.map(row => {
-        assertDispatchableOrder(row);
-        return { row, data: serializeOrder(row) };
-      }),
-    ].sort((a, b) => a.row.createdAt.getTime() - b.row.createdAt.getTime() || a.row.id.localeCompare(b.row.id))
-      .map(entry => entry.data);
+      })]);
+      if (hubRows.length + legacyRows.length > 500) throw new BadRequestException({ code: 'DISPATCH_SELECTION_TOO_LARGE', message: 'Có hơn 500 đơn chờ; hãy thu hẹp chi nhánh trước khi lập kế hoạch' });
+      return [
+        ...hubRows.map(row => ({ row, data: serializeHubReadyOrder(row) })),
+        ...legacyRows.map(row => {
+          assertDispatchableOrder(row);
+          return { row, data: serializeOrder(row) };
+        }),
+      ].sort((a, b) => a.row.createdAt.getTime() - b.row.createdAt.getTime() || a.row.id.localeCompare(b.row.id))
+        .map(entry => entry.data);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
   async getAvailableForDispatchWithSummary(
     user: Principal,
@@ -167,16 +163,20 @@ export class OrdersService {
   }
   async getAvailableHubDispatchPreview(user: Principal, branchId: string | undefined, limit: number, offset: number, automatic = false) {
     const orderBranch = branchFilter(user, 'orders.read', branchId);
-    const where: Prisma.OrderWhereInput = automatic ? this.automaticDispatchWhere(user, branchId) : {
+    const scope: Prisma.OrderWhereInput = automatic ? this.automaticDispatchWhere(user, branchId) : {
       AND: [newDispatchOrderWhere, hubOrderWhere, {
         hubRelayLocationId: null,
         ...(hasPermission(user, 'trips.plan', branchId) ? {} : { branchId: orderBranch }),
       }],
     };
-    const [rows, totals] = await this.prisma.$transaction([
-      this.prisma.order.findMany({ where, select: hubReadyOrderSelect, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], skip: offset, take: limit }),
-      this.prisma.order.aggregate({ where, _count: { _all: true }, _sum: { totalPackages: true, totalWeightKg: true, totalVolumeM3: true } }),
-    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const [rows, totals] = await this.prisma.$transaction(async tx => {
+      const routes = await hubDispatchRouteFilters(tx, new Date());
+      const where: Prisma.OrderWhereInput = { AND: [scope, routes.direct] };
+      return Promise.all([
+        tx.order.findMany({ where, select: hubReadyOrderSelect, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], skip: offset, take: limit }),
+        tx.order.aggregate({ where, _count: { _all: true }, _sum: { totalPackages: true, totalWeightKg: true, totalVolumeM3: true } }),
+      ]);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     return {
       items: rows.map(row => serializeHubReadyOrder(row)),
       totalCount: totals._count._all,

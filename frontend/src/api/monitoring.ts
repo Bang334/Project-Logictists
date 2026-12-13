@@ -103,7 +103,17 @@ const incidentHistory = object({ items: array(incidentEvent), total: num, page: 
 export type MonitoringIncident = ReturnType<typeof incident>;
 export type IncidentAction = 'take' | 'update' | 'submit' | 'approve' | 'return' | 'withdraw' | 'resolve' | 'revoke_recovery';
 const incidentsPath = (tripId: string) => `/hub/trips/${encodeURIComponent(tripId)}/incidents`;
+const driverReplacementPath = (id: string) => `/trips/${encodeURIComponent(id)}/driver-replacement`;
+const replacementCandidates = object({ version: num, rejectedDriverId: str,
+  candidates: array(object({ id: str, fullName: str, licenseClass: str, travelSeconds: num })) });
+export type ReplacementCandidates = ReturnType<typeof replacementCandidates>;
+
 export const monitoringApi = {
+  replacementCandidates: async (id: string, signal: AbortSignal) => replacementCandidates(
+    (await apiClient.get<unknown>(`${driverReplacementPath(id)}/candidates`, { signal, timeout: 45000 })).data),
+  replaceDriver: async (id: string, version: number, driverId: string) => {
+    await apiClient.post(driverReplacementPath(id), { expectedVersion: version, driverId }, { timeout: 30000 });
+  },
   gps: async (id: string, signal: AbortSignal) => gps((await apiClient.get<unknown>(`/trip-monitoring/${encodeURIComponent(id)}/gps`, { signal, timeout: 12000 })).data),
   reportBreakdown: async (tripId: string, data: { taskId: string; note: string }, key: string) => {
     await apiClient.post(`${incidentsPath(tripId)}/breakdown`, data, { headers: { 'Idempotency-Key': key }, timeout: 25000 });

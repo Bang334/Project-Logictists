@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DriverStatus, LocationType } from '@prisma/client';
+import { isISO8601 } from 'class-validator';
 import { EventsGateway } from '../events/events.gateway';
 import { UpdateDriverDto } from './dto/update-driver.dto';
 import { minimumLicenseDate } from '../fleet/availability';
@@ -133,15 +134,25 @@ export class DriversService {
     return hasPermission(user, 'drivers.manage', result.homeBranchId) ? result : listDriver(result);
   }
 
-  async getAvailable(user: Principal, branchId?: string, hubOnly = false) {
+  async getAvailable(user: Principal, branchId?: string, hubOnly = false, at?: string) {
+    if (at !== undefined && (typeof at !== 'string' || !isISO8601(at, { strict: true, strictSeparator: true }) ||
+        !/T.+(?:Z|[+-]\d{2}:\d{2})$/i.test(at) || !Number.isFinite(Date.parse(at)))) {
+      throw new BadRequestException('Thời điểm xét tài xế cần ngày, giờ và múi giờ hợp lệ.');
+    }
+    const instant = at === undefined ? new Date() : new Date(at);
+    const atInstant = { startsAt: { lte: instant }, endsAt: { gt: instant } };
     const scope = branchFilter(user, 'drivers.read', branchId);
     const branches = hubOnly ? await this.prisma.branch.findMany({ where: { id: scope, active: true }, select: { id: true } }) : [];
     const rows = await this.prisma.driver.findMany({
       where: {
         status: DriverStatus.AVAILABLE,
-        licenseExpiry: { gte: minimumLicenseDate(new Date()) },
+        licenseExpiry: { gte: minimumLicenseDate(hubOnly ? instant : new Date()) },
         homeBranchId: scope,
-        ...(hubOnly ? { OR: branches.map(branch => driverWithHubAccount(branch.id)) } : {}),
+        ...(hubOnly ? {
+          OR: branches.map(branch => driverWithHubAccount(branch.id)),
+          shifts: { some: { status: 'ACTIVE', ...atInstant } },
+          NOT: { employee: { leaveRecords: { some: { approvalStatus: 'APPROVED', ...atInstant } } } },
+        } : {}),
       },
       include: {
         homeBranch: true,

@@ -15,6 +15,7 @@ import { ConfirmHubServiceDto, CreateHubOrderDto, HubCancelDto, HubOrderQueryDto
 import { hubOrderQuery } from './hub-order-query';
 import { requireWarehouse } from './hub-access';
 import { requireRelayWarehouse } from './hub-relay';
+import { hubDispatchRouteFilters } from './hub-service-routes';
 import { predictShopArrivals, presentShopLiveTrips, readShopLiveTrips } from './shop-live-tracking';
 import { cancellationInstructions, checkCancellationLayouts, lockHubCancellation, prepareWarehouseUnload, releaseCancelledHubOrder } from './hub-order-cancellation';
 
@@ -38,10 +39,14 @@ export class HubOrdersService {
   }
   async readyQueue(user: Principal, query: HubOrderQueryDto) {
     assertPermission(user, 'trips.plan', query.branchId);
-    const where: Prisma.OrderWhereInput = { AND: [newDispatchOrderWhere, hubOrderWhere, hubOrderQuery(query, 'READY')] };
-    const [total, rows] = await this.prisma.$transaction([this.prisma.order.count({ where }), this.prisma.order.findMany({ where,
-      select: hubReadyOrderSelect, orderBy: [{ orderedAt: 'asc' }, { id: 'asc' }], skip: (query.page - 1) * query.pageSize, take: query.pageSize })],
-    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const filters = hubOrderQuery(query, 'READY');
+    const [total, rows] = await this.prisma.$transaction(async tx => {
+      const routes = await hubDispatchRouteFilters(tx, new Date());
+      const where: Prisma.OrderWhereInput = { AND: [newDispatchOrderWhere, hubOrderWhere, filters, routes.fromOrigin] };
+      return Promise.all([tx.order.count({ where }), tx.order.findMany({ where,
+        select: hubReadyOrderSelect, orderBy: [{ orderedAt: 'asc' }, { id: 'asc' }],
+        skip: (query.page - 1) * query.pageSize, take: query.pageSize })]);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     return { total, items: rows.map(row => serializeHubReadyOrder(row)), page: query.page, pageSize: query.pageSize };
   }
   async detail(tx: Prisma.TransactionClient, user: Principal, id: string, permission: 'orders.read' | 'orders.write' = 'orders.read') {
@@ -186,7 +191,22 @@ export class HubOrdersService {
         orderBy: [{ plannedArrivalTime: 'asc' }, { id: 'asc' }], select: { id: true, locationId: true, stopType: true, sequence: true, latitude: true, longitude: true, status: true,
           plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
           location: { select: { id: true, name: true } }, trip: { select: { id: true, status: true, version: true, tripNumber: true, hubRelayLeg: true } } } });
-      const detail = { ...order, itinerary, itineraryLimit: 100, eventLimitPerStream: 100, events: order.events.reverse(), packages: order.packages.map(p => ({ ...p, events: p.events.reverse() })) };
+      const itineraryTripIds = [...new Set(itinerary.filter(stop => ['DISPATCHED', 'IN_PROGRESS', 'COMPLETED'].includes(stop.trip.status)).map(stop => stop.trip.id))];
+      const links = itineraryTripIds.length && order.packages.length ? await tx.allocation.findMany({
+        where: { orderItem: { orderId: id }, packageId: { in: order.packages.map(pkg => pkg.id) },
+          tripId: { in: itineraryTripIds },
+          OR: [{ releasedAt: null }, { tasks: { some: { orderId: id, actualQuantity: { gt: 0 } } } }] },
+        select: { packageId: true, tripId: true }, orderBy: [{ legNumber: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      }) : [];
+      const tripsByPackage = new Map<string, Set<string>>();
+      for (const link of links) {
+        if (!link.packageId) continue;
+        const tripIds = tripsByPackage.get(link.packageId) ?? new Set<string>();
+        tripIds.add(link.tripId);
+        tripsByPackage.set(link.packageId, tripIds);
+      }
+      const detail = { ...order, itinerary, itineraryLimit: 100, eventLimitPerStream: 100, events: order.events.reverse(),
+        packages: order.packages.map(pkg => ({ ...pkg, tripIds: [...(tripsByPackage.get(pkg.id) ?? [])], events: pkg.events.reverse() })) };
       const trips = user.role === 'CUSTOMER' ? await readShopLiveTrips(tx, id, asOf) : [];
       return { detail, trips, asOf };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });

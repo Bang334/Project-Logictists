@@ -2,7 +2,7 @@ import { hubOrderWhere, isHubOrder } from '../orders/hub-order-mode';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { Principal, assertCompanyPermission, assertPermission, isWarehouseGrant } from '../auth/access';
+import { Principal, assertCompanyPermission, assertPermission, grantAllows, isWarehouseGrant } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { OutboxService } from '../common/services/outbox.service';
 import { packageTotals } from '../orders/package-measurements';
@@ -24,6 +24,8 @@ const receiptInclude = {
   } } } },
   location: { select: { id: true, name: true } },
 } satisfies Prisma.WarehouseReceiptInclude;
+const parkingDispatchGrants = (user: Principal) =>
+  user.grants.filter(grant => grant.role === 'TRANSPORT_DISPATCHER' && grantAllows(grant, 'trips.plan'));
 const receiptWithRecoveryInclude = { ...receiptInclude, tripStop: { select: {
   trip: { select: { approvedPlanVersion: true } },
   hubIncidents: { where: { returnApprovedPlanVersion: { not: null } }, select: { packageId: true, returnApprovedPlanVersion: true } },
@@ -195,9 +197,10 @@ export class WarehousesService {
     return { total, items: hubJson(items), page: page.page, pageSize: page.pageSize };
   }
   async vehicles(user: Principal, locationId: string, page: WarehouseVehiclesQueryDto) {
-    const location = await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
-    const parkedHere = { warehousePresenceLocationId: locationId, currentLatitude: location.latitude, currentLongitude: location.longitude };
     const overview = page.view === 'parking-overview';
+    const location = overview ? await this.requireParkingDispatcher(this.prisma, user, locationId)
+      : await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
+    const parkedHere = { warehousePresenceLocationId: locationId, currentLatitude: location.latitude, currentLongitude: location.longitude };
     if (page.view === 'parked' || overview) {
       const parked = { ...parkedHere, warehousePresentSince: { not: null } } satisfies Prisma.VehicleWhereInput;
       const left = overview ? await this.prisma.$queryRaw<Array<{ id: string }>>`
@@ -244,6 +247,7 @@ export class WarehousesService {
       }) };
     }
     const roster = page.view === 'roster';
+    const canReconcile = roster && parkingDispatchGrants(user).some(grant => grant.branchId === location.managingBranchId);
     const where: Prisma.VehicleWhereInput = roster ? { OR: [
       { homeDepotLocationId: locationId },
       { ...parkedHere, status: 'AVAILABLE', ...vehicleWithoutReleasedHubTrip },
@@ -267,22 +271,21 @@ export class WarehousesService {
       const canRecordPresence = vehicle.status === 'AVAILABLE' && !hasReleasedTrip;
       return { id: vehicle.id, plateNumber: vehicle.plateNumber, updatedAt: vehicle.updatedAt, status: vehicle.status, warehousePresentSince,
         ...(roster ? { homeDepot, confirmedElsewhere, hasReleasedTrip,
-          canCheckIn: canRecordPresence && homeDepot && vehicle.homeBranchId === location.managingBranchId &&
+          canCheckIn: canReconcile && canRecordPresence && homeDepot && vehicle.homeBranchId === location.managingBranchId &&
             !warehousePresentSince && !confirmedElsewhere,
-          canCheckOut: vehicle.status !== 'ON_TRIP' && !hasReleasedTrip && !!warehousePresentSince } : {}),
+          canCheckOut: canReconcile && vehicle.status !== 'ON_TRIP' && !hasReleasedTrip && !!warehousePresentSince } : {}),
       };
     }), page: page.page, pageSize: page.pageSize };
   }
-  private async requireParkingOperator(tx: Prisma.TransactionClient, user: Principal, locationId: string) {
-    const location = await requireWarehouse(tx, user, locationId, 'warehouses.release');
-    if (!user.grants.some(grant => isWarehouseGrant(grant) && grant.locationId === locationId && grant.branchId === location.managingBranchId &&
-      grant.permissions.includes('warehouses.release'))) {
-      throw new ForbiddenException('Chỉ nhân viên kho được cấp quyền tại đây mới có thể đối chiếu xe đang đỗ.');
+  private async requireParkingDispatcher(tx: Prisma.TransactionClient, user: Principal, locationId: string) {
+    const dispatcherGrants = parkingDispatchGrants(user);
+    if (!dispatcherGrants.length) {
+      throw new ForbiddenException('Chỉ Điều phối viên được đối soát vị trí xe ngoài chuyến.');
     }
-    return location;
+    return requireWarehouse(tx, { ...user, grants: dispatcherGrants }, locationId, 'trips.plan');
   }
   async lookupVehicle(user: Principal, locationId: string, plateNumber: string) {
-    const location = await this.requireParkingOperator(this.prisma, user, locationId);
+    const location = await this.requireParkingDispatcher(this.prisma, user, locationId);
     const [match] = await this.prisma.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM vehicles
       WHERE regexp_replace(upper("plateNumber"), '[[:space:].-]', '', 'g') = regexp_replace(upper(${plateNumber}), '[[:space:].-]', '', 'g')
@@ -324,11 +327,13 @@ export class WarehousesService {
     };
     const [total, items] = await this.prisma.$transaction([this.prisma.tripStop.count({ where }), this.prisma.tripStop.findMany({ where, orderBy: [{ plannedArrivalTime: 'asc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize,
       include: { trip: { select: { id: true, tripNumber: true, status: true, version: true, approvedPlanVersion: true, hubRelayLeg: true,
-        plannedStartTime: today, plannedEndTime: today, vehicle: { select: { plateNumber: true, status: today } } } },
+        plannedStartTime: today, plannedEndTime: today, vehicle: { select: { plateNumber: true, status: today } },
+        assignments: { where: { role: 'PRIMARY', actualEndTime: null, status: { in: ['ASSIGNED', 'ACCEPTED', 'REJECTED'] } },
+          orderBy: [{ offeredAt: 'desc' }, { id: 'desc' }], take: 1, select: { status: true } } } },
         hubIncidents: { where: { returnApprovedPlanVersion: { not: null } }, select: { packageId: true, returnApprovedPlanVersion: true } },
         tasks: { where: activeHubTask, include: { package: true, order: { select: { id: true, orderNumber: true, hubCancelUnload: true } } } } } })]);
     return { total, items: hubJson(items.map(({ tasks, hubIncidents, ...stop }) => {
-      const { plannedStartTime, plannedEndTime, ...trip } = stop.trip;
+      const { plannedStartTime, plannedEndTime, assignments, ...trip } = stop.trip;
       const plannedArrivalTime = stop.plannedArrivalTime ?? (stop.stopType === 'DEPOT_START' ? plannedStartTime : stop.stopType === 'DEPOT_END' ? plannedEndTime : null);
       const cancellations = new Map(tasks.flatMap(task => {
         const order = task.order;
@@ -336,7 +341,8 @@ export class WarehousesService {
         return order && row ? [[order.id, { orderId: order.id, orderNumber: order.orderNumber, packageCodes: row.packageIds.map(id =>
           tasks.find(t => t.packageId === id || t.package?.id === id)?.package?.packageCode ?? id) }] as const] : [];
       }));
-      return { ...stop, trip, plannedArrivalTime: plannedArrivalTime ?? null, tasks: tasks.map(({ order: _order, ...task }) => task), cancellations: [...cancellations.values()],
+      return { ...stop, trip: { ...trip, departureDriverStatus: assignments[0]?.status ?? null },
+        plannedArrivalTime: plannedArrivalTime ?? null, tasks: tasks.map(({ order: _order, ...task }) => task), cancellations: [...cancellations.values()],
         recoveryPackageIds: hubIncidents.filter(i => i.returnApprovedPlanVersion === stop.trip.approvedPlanVersion).map(i => i.packageId) };
     })), page: page.page, pageSize: page.pageSize };
   }
@@ -516,8 +522,9 @@ export class WarehousesService {
     });
   }
   async checkInVehicle(user: Principal, locationId: string, vehicleId: string, dto: VehicleCheckInDto, key?: string) {
-    return this.commands.run(user, 'WAREHOUSE_VEHICLE_CHECK_IN', key, { locationId, vehicleId, ...dto }, async (tx, current) => { await requireWarehouse(tx, current, locationId, 'warehouses.release'); }, async (tx, commandId, current) => {
-      const location = await requireWarehouse(tx, current, locationId, 'warehouses.release');
+    const authorize = (tx: Prisma.TransactionClient, current: Principal) => this.requireParkingDispatcher(tx, current, locationId);
+    return this.commands.run(user, 'WAREHOUSE_VEHICLE_CHECK_IN', key, { locationId, vehicleId, ...dto }, async (tx, current) => { await authorize(tx, current); }, async (tx, commandId, current) => {
+      const location = await authorize(tx, current);
       await lockResourceProfile(tx, 'vehicle', vehicleId);
       const vehicle = await tx.vehicle.findFirst({ where: { id: vehicleId, homeDepotLocationId: locationId, homeBranchId: location.managingBranchId ?? undefined } });
       if (!vehicle) throw new NotFoundException('Xe không thuộc kho đỗ này.');
@@ -538,7 +545,7 @@ export class WarehousesService {
     });
   }
   async checkOutVehicle(user: Principal, locationId: string, vehicleId: string, dto: VehicleCheckInDto, key?: string) {
-    const authorize = (tx: Prisma.TransactionClient, current: Principal) => this.requireParkingOperator(tx, current, locationId);
+    const authorize = (tx: Prisma.TransactionClient, current: Principal) => this.requireParkingDispatcher(tx, current, locationId);
     return this.commands.run(user, 'WAREHOUSE_VEHICLE_CHECK_OUT', key, { locationId, vehicleId, ...dto }, async (tx, current) => { await authorize(tx, current); }, async (tx, commandId, current) => {
       const location = await authorize(tx, current);
       await lockResourceProfile(tx, 'vehicle', vehicleId);

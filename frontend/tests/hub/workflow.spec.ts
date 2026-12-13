@@ -268,6 +268,52 @@ test.describe('warehouse time with a UTC browser', () => {
   });
 });
 
+test('automatic dispatch counts drivers at the start time selected on screen', async ({ page }) => {
+  await fixture(page, false);
+  await page.clock.setFixedTime(new Date('2026-12-13T03:00:00Z'));
+  await page.route('https://hub-api.test/branches', route => route.fulfill({ json: [
+    { id: branchId, code: 'HCM', name: 'Chi nhánh HCM', timezone: 'Asia/Ho_Chi_Minh', active: true },
+  ] }));
+  const starts: string[] = [];
+  await page.route(url => url.pathname === '/drivers/available', route => {
+    const at = new URL(route.request().url()).searchParams.get('at');
+    if (at) starts.push(at);
+    return route.fulfill({ json: at === '2026-12-14T01:00:00.000Z' ? [{ id: 'next-shift-driver' }] : [] });
+  });
+  await page.goto('/dispatch-auto');
+  const count = page.locator('.ant-card').filter({ hasText: 'Tài xế khả dụng' });
+  await expect(count).toContainText(/1\s*tài xế/);
+  await expect(count.getByText('Trong ca lúc bắt đầu')).toBeVisible();
+  expect(starts).toContain('2026-12-14T01:00:00.000Z');
+  await page.getByLabel('Ngày, giờ khởi hành yêu cầu').click();
+  await page.getByText('Bây giờ', { exact: true }).click();
+  await expect(count).toContainText(/0\s*tài xế/);
+  expect(starts).toContain('2026-12-13T03:00:00.000Z');
+});
+
+test('dispatcher rechecks a lost publication response with the same command key', async ({ page }) => {
+  await fixture(page, false);
+  const tripId = 'qa-publish-retry';
+  const trip = { id: tripId, tripNumber: 'HUB-PUBLISH-QA', status: 'PLANNED', version: 2, approvedPlanVersion: 2,
+    vehicle: { plateNumber: '51C-012.34', model: 'Xe tải' }, assignments: [], stops: [],
+    totalDistanceKm: 12, totalDurationMinutes: 40 };
+  const requests: Array<{ key: string; version: number }> = [];
+  await page.route(url => url.pathname === '/trips', route => route.fulfill({ json: [trip] }));
+  await page.route(url => url.pathname === `/trips/${tripId}/load-profile`, route => route.fulfill({ json: null }));
+  await page.route(url => url.pathname === `/trips/${tripId}/publish`, route => {
+    requests.push({ key: route.request().headers()['idempotency-key'], version: route.request().postDataJSON().expectedVersion });
+    if (requests.length === 1) return route.abort('failed');
+    return route.fulfill({ json: { id: tripId, tripNumber: trip.tripNumber, status: 'DISPATCHED', version: 3,
+      publishedAt: '2026-12-13T06:00:00.000Z' } });
+  });
+  await page.goto('/dispatch-publish');
+  await page.getByRole('button', { name: /Phát Hành Chuyến/ }).click();
+  await expect(page.getByText('Chưa nhận được xác nhận phát hành chuyến HUB-PUBLISH-QA.')).toBeVisible();
+  await page.getByRole('button', { name: 'Kiểm tra lại phát hành' }).click();
+  await expect(page.getByText('Đã phát hành chuyến HUB-PUBLISH-QA')).toBeVisible();
+  expect(requests).toEqual([{ key: expect.stringMatching(/^[a-f0-9-]{36}$/), version: 2 }, requests[0]]);
+});
+
 test('branch lead approves one vehicle use from the confirmed warehouse', async ({ page }) => {
   const { writes } = await fixture(page, false, false, true);
   await page.goto('/dispatch-manual');
@@ -630,12 +676,13 @@ test('warehouse confirms arrival and departure at a depot with the displayed ver
   await fixture(page, true);
   const tripId = 'trip-milestone', stopId = 'start-depot', stamp = '2026-12-05T02:00:00Z';
   let version = 2;
+  let departureDriverStatus = 'ASSIGNED';
   const writes: string[] = [];
   const stop = { id: stopId, stopType: 'DEPOT_START', status: 'PENDING', actualArrivalTime: null as string | null,
     actualDepartureTime: null as string | null, plannedArrivalTime: stamp, tasks: [] };
   await page.route(`https://hub-api.test/warehouses/${sourceId}/stops?**`, route => route.fulfill({ json: {
     total: 1, page: 1, pageSize: 25, items: [{ ...stop, trip: { id: tripId, tripNumber: 'HUB-MILESTONE',
-      version, status: stop.actualDepartureTime ? 'IN_PROGRESS' : 'DISPATCHED' } }],
+      version, status: stop.actualDepartureTime ? 'IN_PROGRESS' : 'DISPATCHED', departureDriverStatus } }],
   } }));
   await page.route(`https://hub-api.test/warehouses/${sourceId}/trips/${tripId}/stops/${stopId}/*`, route => {
     const name = new URL(route.request().url()).pathname.split('/').pop()!;
@@ -653,6 +700,14 @@ test('warehouse confirms arrival and departure at a depot with the displayed ver
   await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Xác nhận xe đến' }).click();
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  await expect(page.getByText('Chờ tài xế nhận chuyến trên ứng dụng.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
+  departureDriverStatus = 'REJECTED';
+  await page.getByRole('button', { name: 'Tải lại chuyến tại kho' }).click();
+  await expect(page.getByText('Tài xế đã từ chối. Chờ Điều phối viên đổi tài xế.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
+  departureDriverStatus = 'ACCEPTED';
+  await page.getByRole('button', { name: 'Tải lại chuyến tại kho' }).click();
   await page.getByRole('button', { name: 'Xác nhận xe rời' }).click();
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
   await expect(page.getByText(/Thực rời/)).toBeVisible();
@@ -711,7 +766,8 @@ test('warehouse records arrival and departure from the trip tab', async ({ page 
   });
   await page.goto('/warehouses');
   await expect(page.getByRole('tab', { name: 'Chuyến tại kho', exact: true })).toBeVisible();
-  await expect(page.getByRole('tab', { name: 'Xe tại kho', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'Đối soát vị trí xe', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'Xe đang đỗ', exact: true })).toHaveCount(0);
   await page.getByRole('tab', { name: 'Chuyến tại kho', exact: true }).click();
   const visiting = page.getByRole('row').filter({ hasText: '43C-111.11' });
   const planned = page.getByRole('row').filter({ hasText: '43C-222.22' });
@@ -730,16 +786,18 @@ test('warehouse records arrival and departure from the trip tab', async ({ page 
   ]);
 });
 
-test('warehouse reconciles parked vehicles by plate and only writes on a verified arrival or departure', async ({ page }) => {
-  const { writes } = await fixture(page, true);
+test('dispatcher reconciles vehicle locations by plate without repeating a trip arrival', async ({ page }) => {
+  const { writes } = await fixture(page, false);
   await page.goto('/warehouses');
-  const parkingTab = page.getByRole('tab', { name: 'Xe đang đỗ', exact: true });
+  const openWarehouse = () => page.getByRole('row').filter({ hasText: warehouses[0].code }).getByRole('button', { name: 'Mở kho' }).click();
+  await openWarehouse();
+  const parkingTab = page.getByRole('tab', { name: 'Đối soát vị trí xe', exact: true });
   await parkingTab.click();
   const parked = page.getByRole('row').filter({ hasText: '43C-100.01' });
   await expect(parked.getByText('Điểm dừng chuyến', { exact: true })).toBeVisible();
   await expect(parked.getByText(/08:15/)).toBeVisible();
   const newVehicle = page.getByRole('row').filter({ hasText: '51C-200.02' });
-  await expect(newVehicle.getByText('Chờ xác nhận', { exact: true })).toBeVisible();
+  await expect(newVehicle.getByText('Chưa xác minh', { exact: true })).toBeVisible();
   await expect(newVehicle.getByText('Vị trí lưu gần nhất', { exact: true })).toBeVisible();
   await expect(newVehicle.getByRole('button', { name: 'Ghi nhận đã rời kho' })).toHaveCount(0);
   const homeVehicle = page.getByRole('row').filter({ hasText: '51C-300.03' });
@@ -751,21 +809,22 @@ test('warehouse reconciles parked vehicles by plate and only writes on a verifie
   };
   await search('Other-01');
   await expect(page.getByText(/Xe đang được ghi nhận ở kho khác/)).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Xác nhận xe có mặt' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Ghi nhận có mặt', exact: true }).filter({ visible: true })).toHaveCount(2);
   await search('On-trip-02');
   await expect(page.getByText(/Xe đã có chuyến phát hành/)).toBeVisible();
   expect(writes).toHaveLength(0);
   await search('51c 20002');
-  await page.getByRole('button', { name: 'Xác nhận xe có mặt' }).click();
+  await page.getByRole('button', { name: 'Ghi nhận có mặt', exact: true }).first().click();
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
-  await expect(newVehicle.getByText('Nhân viên kho', { exact: true })).toBeVisible();
-  await homeVehicle.getByRole('button', { name: 'Xác nhận có mặt', exact: true }).click();
+  await expect(newVehicle.getByText('Đối soát thủ công', { exact: true })).toBeVisible();
+  await homeVehicle.getByRole('button', { name: 'Ghi nhận có mặt', exact: true }).click();
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
   await expect(homeVehicle.getByText('Đang đỗ', { exact: true })).toBeVisible();
   await parked.getByRole('button', { name: 'Ghi nhận đã rời kho' }).click();
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
   await expect(parked).toHaveCount(0);
   await page.reload();
+  await openWarehouse();
   await parkingTab.click();
   await expect(newVehicle).toBeVisible();
   await expect(parked).toHaveCount(0);

@@ -26,5 +26,6 @@ export function singleOwner<T extends { driverId: string; status?: string }>(ass
 }
 
 export function hubTripWhere(actor: Principal, tripId?: string): Prisma.TripWhereInput {
-  return { AND: [hubExecutionTripFilter, { id: tripId, managingBranchId: actor.selectedBranchId }] };
+  return { AND: [hubExecutionTripFilter, { id: tripId, managingBranchId: actor.selectedBranchId,
+    status: { in: ['DISPATCHED', 'IN_PROGRESS', 'COMPLETED'] } }] };
 }

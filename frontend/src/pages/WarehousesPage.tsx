@@ -59,6 +59,12 @@ function WarehouseMilestoneActions({ stop, saving, onConfirm }: {
     <Button disabled={saving}>Xác nhận xe đến</Button>
   </Popconfirm>;
   if (stop.stopType === 'DEPOT_END' || stop.status !== 'COMPLETED' || stop.cancellations?.length) return null;
+  if (stop.trip.status === 'DISPATCHED' && stop.trip.departureDriverStatus !== 'ACCEPTED') {
+    let reason = 'Chưa có tài xế chính nhận chuyến. Liên hệ Điều phối viên.';
+    if (stop.trip.departureDriverStatus === 'ASSIGNED') reason = 'Chờ tài xế nhận chuyến trên ứng dụng.';
+    if (stop.trip.departureDriverStatus === 'REJECTED') reason = 'Tài xế đã từ chối. Chờ Điều phối viên đổi tài xế.';
+    return <Typography.Text type="warning">{reason}</Typography.Text>;
+  }
   return <Popconfirm title="Xe đã rời kho sau khi hoàn tất bàn giao?" disabled={saving} okText="Xác nhận" onConfirm={() => onConfirm(stop, 'depart')}>
     <Button disabled={saving}>Xác nhận xe rời</Button>
   </Popconfirm>;
@@ -140,19 +146,19 @@ function WarehouseReceipts({ warehouse, canReceive, onReceipt }: { warehouse: Wa
 const parkingLookupMessage: Record<Exclude<WarehouseVehicleLookup['state'], 'CHECK_IN'>, string> = {
   NOT_FOUND: 'Không tìm thấy biển số. Kiểm tra lại biển số đã nhập.',
   PARKED: 'Xe đã có trong danh sách xe đang đỗ tại kho.',
-  TRIP: 'Xe đã có chuyến phát hành hoặc đang thực hiện chuyến. Báo điều phối viên để đối soát.',
-  OTHER_WAREHOUSE: 'Xe đang được ghi nhận ở kho khác. Báo điều phối viên để đối soát.',
-  OUTSIDE_HOME_DEPOT: 'Xe chưa có mốc hiện diện tại đây và đăng ký ở kho khác. Báo điều phối viên để đối soát.',
-  UNAVAILABLE: 'Xe đang ở trạng thái bảo dưỡng hoặc ngừng khai thác. Báo điều phối viên để đối soát.',
+  TRIP: 'Xe đã có chuyến phát hành hoặc đang thực hiện chuyến.',
+  OTHER_WAREHOUSE: 'Xe đang được ghi nhận ở kho khác. Kiểm tra chuyến hoặc lượt đỗ gần nhất.',
+  OUTSIDE_HOME_DEPOT: 'Kho đang tra cứu không khớp kho đỗ đăng ký của xe. Kiểm tra hồ sơ hoặc chuyến gần nhất.',
+  UNAVAILABLE: 'Xe đang ở trạng thái bảo dưỡng hoặc ngừng khai thác.',
 };
 const parkingStatusLabels: Record<string, string> = {
   AVAILABLE: 'Khả dụng', MAINTENANCE: 'Bảo dưỡng', DECOMMISSIONED: 'Ngừng khai thác',
 };
 const parkingSourceLabels: Record<ParkedWarehouseVehicle['source'], string> = {
-  TRIP: 'Điểm dừng chuyến', WAREHOUSE: 'Nhân viên kho',
+  TRIP: 'Điểm dừng chuyến', WAREHOUSE: 'Đối soát thủ công',
   LAST_POSITION: 'Vị trí lưu gần nhất', REGISTERED_DEPOT: 'Kho đăng ký',
 };
-function WarehouseParking({ warehouse, canRecord }: { warehouse: Warehouse; canRecord: boolean }) {
+function DispatchVehicleReconciliation({ warehouse }: { warehouse: Warehouse }) {
   const { message } = App.useApp();
   const [page, setPage] = useState(1), [plate, setPlate] = useState('');
   const list = useHubResource(useCallback(() => hubApi.parkedVehicles(warehouse.id, page), [warehouse.id, page]));
@@ -165,34 +171,33 @@ function WarehouseParking({ warehouse, canRecord }: { warehouse: Warehouse; canR
       if (action === 'check-out' && page > 1 && list.data?.items.length === 1) setPage(page - 1);
       else list.reload();
       setPlate('');
-      void message.success(action === 'check-in' ? 'Đã xác nhận xe có mặt tại kho' : 'Đã ghi nhận xe rời kho');
+      void message.success(action === 'check-in' ? 'Đã đối soát xe có mặt tại kho' : 'Đã ghi nhận xe rời kho');
     }
   };
   const found = plate && !lookup.loading ? lookup.data : null;
   return <Space direction="vertical" style={{ width: '100%' }}>
-    {canRecord && <>
-      <Form<{ plateNumber: string }> layout="inline" onFinish={({ plateNumber }) => {
-        mutation.clearError();
-        const submitted = plateNumber.trim();
-        if (submitted === plate) lookup.reload();
-        else setPlate(submitted);
-      }}>
-        <Form.Item name="plateNumber" label="Biển số" rules={[
-          { required: true, pattern: /^(?=.*[a-z0-9])[a-z0-9 .-]+$/i, message: 'Nhập biển số xe cần tra.' },
-        ]}>
-          <Input maxLength={50} onChange={() => setPlate('')} disabled={mutation.saving} />
-        </Form.Item>
-        <Button htmlType="submit" loading={!!plate && lookup.loading} disabled={mutation.saving}>Tra biển số</Button>
-      </Form>
-      {plate && <ResourceError error={lookup.error} reload={lookup.reload} />}
-      {found && (found.state === 'CHECK_IN' ? <Space wrap>
-        <Typography.Text strong>{found.vehicle.plateNumber}</Typography.Text>
-        <Popconfirm title="Xe thực tế đang có mặt tại kho?" okText="Xác nhận" cancelText="Quay lại"
-          onConfirm={() => record(found.vehicle, 'check-in')}>
-          <Button disabled={mutation.saving}>Xác nhận xe có mặt</Button>
-        </Popconfirm>
-      </Space> : <Alert type={found.state === 'PARKED' ? 'info' : 'warning'} showIcon message={parkingLookupMessage[found.state]} />)}
-    </>}
+    <Typography.Text type="secondary">Hệ thống dùng mốc đến kho từ chuyến gần nhất. Tra biển số khi xe chưa rõ vị trí hoặc đã rời kho ngoài chuyến.</Typography.Text>
+    <Form<{ plateNumber: string }> layout="inline" onFinish={({ plateNumber }) => {
+      mutation.clearError();
+      const submitted = plateNumber.trim();
+      if (submitted === plate) lookup.reload();
+      else setPlate(submitted);
+    }}>
+      <Form.Item name="plateNumber" label="Biển số" rules={[
+        { required: true, pattern: /^(?=.*[a-z0-9])[a-z0-9 .-]+$/i, message: 'Nhập biển số xe cần tra.' },
+      ]}>
+        <Input maxLength={50} onChange={() => setPlate('')} disabled={mutation.saving} />
+      </Form.Item>
+      <Button htmlType="submit" loading={!!plate && lookup.loading} disabled={mutation.saving}>Tra biển số</Button>
+    </Form>
+    {plate && <ResourceError error={lookup.error} reload={lookup.reload} />}
+    {found && (found.state === 'CHECK_IN' ? <Space wrap>
+      <Typography.Text strong>{found.vehicle.plateNumber}</Typography.Text>
+      <Popconfirm title="Xe thực tế đang có mặt tại kho?" okText="Xác nhận" cancelText="Quay lại"
+        onConfirm={() => record(found.vehicle, 'check-in')}>
+        <Button disabled={mutation.saving}>Ghi nhận có mặt</Button>
+      </Popconfirm>
+    </Space> : <Alert type={found.state === 'PARKED' ? 'info' : 'warning'} showIcon message={parkingLookupMessage[found.state]} />)}
     <ResourceError error={list.error || mutation.error} reload={() => { mutation.clearError(); list.reload(); if (plate) lookup.reload(); }} />
     <Button onClick={list.reload}>Tải lại danh sách xe</Button>
     <Table<ParkedWarehouseVehicle> rowKey="id" loading={list.loading} dataSource={list.data?.items ?? []} pagination={paging(page, list.data, setPage)}
@@ -200,7 +205,7 @@ function WarehouseParking({ warehouse, canRecord }: { warehouse: Warehouse; canR
         { title: 'Biển số', dataIndex: 'plateNumber' },
         { title: 'Kho', render: () => warehouse.name },
         { title: 'Hiện diện', render: (_, vehicle) =>
-          <Tag color={vehicle.warehousePresentSince ? 'green' : 'gold'}>{vehicle.warehousePresentSince ? 'Đang đỗ' : 'Chờ xác nhận'}</Tag> },
+          <Tag color={vehicle.warehousePresentSince ? 'green' : 'gold'}>{vehicle.warehousePresentSince ? 'Đang đỗ' : 'Chưa xác minh'}</Tag> },
         { title: 'Trạng thái xe', render: (_, vehicle) => <Tag>{parkingStatusLabels[vehicle.status] ?? vehicle.status}</Tag> },
         { title: 'Giờ ghi nhận', render: (_, vehicle) => {
           const observedAt = vehicle.source === 'LAST_POSITION' || vehicle.source === 'REGISTERED_DEPOT'
@@ -208,15 +213,15 @@ function WarehouseParking({ warehouse, canRecord }: { warehouse: Warehouse; canR
           return observedAt ? new Date(observedAt).toLocaleString('vi-VN', { timeZone: warehouse.timezone ?? 'Asia/Ho_Chi_Minh' }) : 'Chưa có giờ';
         } },
         { title: 'Nguồn ghi nhận', render: (_, vehicle) => parkingSourceLabels[vehicle.source] },
-        ...(canRecord ? [{ title: 'Thao tác', render: (_: unknown, vehicle: ParkedWarehouseVehicle) => {
+        { title: 'Thao tác', render: (_: unknown, vehicle: ParkedWarehouseVehicle) => {
           const parked = !!vehicle.warehousePresentSince;
           if (!parked && vehicle.status !== 'AVAILABLE') return null;
           const action = parked ? 'check-out' : 'check-in';
           return <Popconfirm key={action} title={`Xe ${vehicle.plateNumber} thực tế ${parked ? 'đã rời kho ngoài chuyến' : 'đang có mặt tại kho'}?`}
             okText="Xác nhận" cancelText="Quay lại" onConfirm={() => record(vehicle, action)}>
-            <Button disabled={mutation.saving}>{parked ? 'Ghi nhận đã rời kho' : 'Xác nhận có mặt'}</Button>
+            <Button disabled={mutation.saving}>{parked ? 'Ghi nhận đã rời kho' : 'Ghi nhận có mặt'}</Button>
           </Popconfirm>;
-        } }] : []),
+        } },
       ]} />
   </Space>;
 }
@@ -225,6 +230,8 @@ function WarehouseOperations({ warehouse, showHeading = true }: { warehouse: War
   const scope = { branchId: warehouse.managingBranchId, locationId: warehouse.id };
   const canReceive = can('warehouses.receive', scope);
   const canRelease = can('warehouses.release', scope);
+  const canReconcileVehicles = can('trips.plan', scope) && !!user?.grants.some(g => g.role === 'TRANSPORT_DISPATCHER' &&
+    g.scopeType === 'BRANCH' && g.branchId === warehouse.managingBranchId && g.permissions.includes('trips.plan'));
   const canConfirmMilestones = canRelease && !!user?.grants.some(g => g.role === 'WAREHOUSE_OPERATOR' &&
     g.scopeType === 'LOCATION' && g.branchId === warehouse.managingBranchId && g.locationId === warehouse.id && g.permissions.includes('warehouses.release'));
   const [receipt, setReceipt] = useState<ReceiptContext>(), [revision, setRevision] = useState(0), [tab, setTab] = useState('inbound');
@@ -238,7 +245,8 @@ function WarehouseOperations({ warehouse, showHeading = true }: { warehouse: War
       { key: 'inbound', label: 'Người gửi bàn giao', children: <WarehouseInbound key={revision} warehouse={warehouse} canReceive={canReceive} onReceipt={setReceipt} /> },
       { key: 'packages', label: 'Kiện tại kho', children: <WarehouseInventory key={revision} warehouse={warehouse} /> },
       { key: 'stops', label: 'Chuyến tại kho', children: <WarehouseStops key={revision} warehouse={warehouse} canReceive={canReceive} canRelease={canRelease} canConfirmMilestones={canConfirmMilestones} onReceipt={setReceipt} /> },
-      { key: 'parked', label: 'Xe đang đỗ', children: <WarehouseParking key={revision} warehouse={warehouse} canRecord={canConfirmMilestones} /> },
+      ...(canReconcileVehicles ? [{ key: 'parking-reconciliation', label: 'Đối soát vị trí xe',
+        children: <DispatchVehicleReconciliation key={revision} warehouse={warehouse} /> }] : []),
       { key: 'receipts', label: 'Phiếu kiểm đếm', children: <WarehouseReceipts key={revision} warehouse={warehouse} canReceive={canReceive} onReceipt={setReceipt} /> },
     ]} />
     {canReceive && user && <WarehouseReceiptForm key={receipt?.draft?.id ?? receipt?.stop?.id ?? receipt?.packages.map(p => p.id).join(',') ?? 'closed'} locationId={warehouse.id} operatorId={user.id} context={receipt} onClose={() => setReceipt(undefined)} onSaved={() => setRevision(n => n + 1)} />}

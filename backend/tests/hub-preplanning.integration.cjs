@@ -1,0 +1,337 @@
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const { start, fixtures, configure, executeSql, roleMigration, password, PrismaClient } = require('./three-roles-app.cjs');
+
+test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 90000 }, async t => {
+  configure();
+  const setup = new PrismaClient();
+  let f;
+  try {
+    f = await fixtures(setup, { hubGeography: true });
+    await executeSql(setup, roleMigration());
+    await executeSql(setup, readFileSync(join(__dirname, '../prisma/migrations/20261201010000_hub_operational_permissions/migration.sql'), 'utf8'));
+  } finally { await setup.$disconnect(); }
+  const { app, db, base } = await start(0, true);
+  const [source, destination] = f.locations;
+  const branchId = source.managingBranchId;
+  const otherBranchId = destination.managingBranchId;
+  const tenant = randomUUID();
+  async function request(path, token, expected, payload, method = payload === undefined ? 'GET' : 'POST', key = randomUUID()) {
+    const response = await fetch(base + path, {
+      method, headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}),
+        'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: payload === undefined ? undefined : JSON.stringify(payload), signal: AbortSignal.timeout(12000),
+    });
+    const data = await response.json();
+    assert.equal(response.status, expected, [path, data.code, data.message].join(' '));
+    return data;
+  }
+  const login = async username => (await request('/auth/login', null, 200, { username, password })).accessToken;
+  const orderPath = '/hub/orders';
+  const receiptPath = '/warehouses/' + source.id + '/receipts';
+  const inbound = token => request('/warehouses/' + source.id + '/inbound-orders', token, 200);
+  const measure = (id, fields = {}) => ({
+    packageId: id, result: 'RECEIVED', condition: 'GOOD', measuredLengthMm: 100,
+    measuredWidthMm: 200, measuredHeightMm: 300, measuredWeightG: '1000', ...fields,
+  });
+
+  try {
+    const customer = await db.user.create({ data: { username: 'preplan-customer-' + tenant,
+      fullName: 'Customer fixture', role: 'CUSTOMER', password: f.users.admin.password } });
+    const profile = await db.customer.create({ data: { code: 'PREPLAN-' + tenant, name: 'Customer fixture', phone: '000',
+      userId: customer.id, branches: { create: [{ branchId }, { branchId: otherBranchId }] } } });
+    const staffRole = await db.accessRole.findUniqueOrThrow({ where: { code: 'WAREHOUSE_OPERATOR' } });
+    async function warehouseUser(location) {
+      return db.user.create({ data: { username: 'preplan-warehouse-' + randomUUID(),
+        fullName: 'Warehouse fixture', role: 'STAFF', password: f.users.admin.password,
+        branchId: location.managingBranchId, locationId: location.id, roleScopes: { create: {
+          roleId: staffRole.id, scopeType: 'LOCATION', branchId: location.managingBranchId, locationId: location.id,
+        } } } });
+    }
+    const staff = await warehouseUser(source);
+    const otherStaff = await warehouseUser(destination);
+    const actor = await login(customer.username);
+    const dispatcher = await login(f.users.transport.username);
+    const otherDispatcher = await login(f.users.other.username);
+    const admin = await login(f.users.admin.username);
+    const lead = await login(f.users.lead.username);
+    const warehouse = await login(staff.username);
+    const outsideWarehouse = await login(otherStaff.username);
+    const details = {
+      customerId: profile.id, sourceLocationId: source.id, destinationLocationId: destination.id,
+      sender: { name: 'QA sender', phone: '0900000000' }, recipient: { name: 'QA recipient', phone: '0900000001' },
+      pickupServiceDurationMinutes: 10, deliveryServiceDurationMinutes: 10,
+      items: [{ description: 'QA package', packageType: 'CARTON',
+        packages: Array.from({ length: 2 }, () => ({ lengthMm: 100, widthMm: 200, heightMm: 300, weightG: '1000' })) }],
+    };
+    const automaticQueue = (token, branch) => request('/orders/available-for-dispatch?' + new URLSearchParams({
+      transportMode: 'HUB_TO_HUB', dispatchMode: 'AUTOMATIC', branchId: branch,
+    }), token, 200);
+    const manualQueue = token => request(orderPath + '/ready', token, 200);
+    const hasOrder = (items, order) => items.some(row => row.id === order.id);
+    const confirmBody = (row, acceptedProtectionFeeVnd = 0) => ({ version: row.version, acceptedProtectionFeeVnd });
+    const create = (body = details) => request(orderPath, actor, 201, body);
+    const submit = row => request(orderPath + '/' + row.id + '/submit', actor, 201, { version: row.version });
+    const review = (row, decision, note) => request(orderPath + '/' + row.id + '/review', dispatcher, 201, { version: row.version, decision, note });
+    const confirm = row => request(orderPath + '/' + row.id + '/confirm-service', actor, 201, confirmBody(row));
+    const receipt = items => request(receiptPath, warehouse, 201, { receiptType: 'FROM_SHIPPER', items });
+    const track = row => request(orderPath + '/' + row.id + '/tracking', actor, 200);
+    const currentPackages = order => db.package.findMany({ where: { orderId: order.id } });
+    let order, readyOrder, incompleteOrder, activeRoute;
+    await t.test('active one-way route, invalid endpoints and customer ownership', async () => {
+      const route = { sourceLocationId: source.id, destinationLocationId: destination.id, effectiveFrom: new Date(Date.now() - 60000).toISOString() };
+      await request('/warehouses/service-routes', dispatcher, 403, route);
+      activeRoute = await request('/warehouses/service-routes', admin, 201, route);
+      await request(orderPath, actor, 400, { ...details, destinationLocationId: source.id });
+      assert.equal((await request(orderPath, actor, 409, {
+        ...details, sourceLocationId: destination.id, destinationLocationId: source.id,
+      })).code, 'HUB_ROUTE_UNAVAILABLE');
+      await request(orderPath, actor, 404, { ...details, customerId: f.customers[0].id });
+      await request(orderPath, actor, 400, { ...details, items: [] });
+      const key = randomUUID();
+      order = await request(orderPath, actor, 201, details, 'POST', key);
+      const replay = await request(orderPath, actor, 201, details, 'POST', key);
+      assert.equal(replay.id, order.id);
+      assert.equal(order.status, 'DRAFT');
+      assert.equal(order.items[0].packages.length, 2);
+      assert.equal(hasOrder((await inbound(warehouse)).items, order), false);
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, order), false);
+    });
+    await t.test('submit, request more information, edit, approve and confirm service', async () => {
+      const path = orderPath + '/' + order.id;
+      await request(path + '/confirm-service', actor, 409, confirmBody(order));
+      order = await submit(order);
+      assert.equal(order.reviewStatus, 'SUBMITTED');
+      const patch = { ...details, version: order.version };
+      await request(path, actor, 409, patch, 'PATCH');
+      const approval = { version: order.version, decision: 'APPROVED' };
+      await request(path + '/review', actor, 403, approval);
+      await request(path + '/review', lead, 403, approval);
+      await request(path + '/review', otherDispatcher, 404, approval);
+      await request(path + '/review', dispatcher, 400, { ...approval, decision: 'NEEDS_INFORMATION' });
+      order = await review(order, 'NEEDS_INFORMATION', 'Supplement the packing description');
+      const oldIds = order.items[0].packages.map(pkg => pkg.id).sort();
+      order = await request(path, actor, 200, { ...details, version: order.version, notes: 'Packing detail supplied',
+        items: [{ ...details.items[0], id: order.items[0].id, packages: order.items[0].packages.map(pkg => ({
+          id: pkg.id, lengthMm: 100, widthMm: 200, heightMm: 300, weightG: '1000',
+        })) }],
+      }, 'PATCH');
+      assert.deepEqual(order.items[0].packages.map(pkg => pkg.id).sort(), oldIds);
+      order = await submit(order);
+      await request(path + '/review', dispatcher, 409, { version: order.version - 1, decision: 'APPROVED' });
+      order = await review(order, 'APPROVED');
+      await request(path + '/confirm-service', actor, 409, confirmBody(order, 1));
+      order = await confirm(order);
+      assert.equal(order.status, 'CONFIRMED');
+      assert.ok(order.serviceConfirmedAt);
+      assert.ok((await currentPackages(order)).every(pkg => pkg.status === 'DRAFT' && !pkg.currentLocationId));
+      assert.equal(hasOrder((await inbound(warehouse)).items, order), true);
+      await request('/warehouses/' + source.id + '/inbound-orders', outsideWarehouse, 404);
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, order), false);
+      assert.equal(hasOrder(await automaticQueue(dispatcher, branchId), order), false);
+    });
+    await t.test('receipt draft, measurements, permissions, confirmation and retry', async () => {
+      const [a, b] = await currentPackages(order);
+      const pending = { receiptType: 'FROM_SHIPPER', items: [{ packageId: a.id, result: 'PENDING' }] };
+      await request(receiptPath, outsideWarehouse, 404, pending);
+      await request(receiptPath, dispatcher, 403, pending);
+      await request(receiptPath, warehouse, 400, { receiptType: 'FROM_SHIPPER',
+        items: [{ packageId: a.id, result: 'RECEIVED', condition: 'GOOD' }] });
+      const draft = await request(receiptPath, warehouse, 201, pending);
+      await request(receiptPath + '/' + draft.id + '/confirm', warehouse, 409, { version: draft.version });
+      const changed = await receipt([measure(a.id, { measuredLengthMm: 105 }), measure(b.id)]);
+      await request(receiptPath + '/' + changed.id + '/confirm', warehouse, 400, { version: changed.version });
+      const fixed = await request(receiptPath + '/' + changed.id, warehouse, 200, {
+        receiptType: 'FROM_SHIPPER', version: changed.version,
+        items: [measure(a.id, { measuredLengthMm: 105, discrepancyReason: 'Repacked in a larger carton' }), measure(b.id)],
+      }, 'PATCH');
+      const path = receiptPath + '/' + fixed.id + '/confirm';
+      const key = randomUUID();
+      const results = await Promise.all([1, 2].map(() => request(path, warehouse, 201, { version: fixed.version }, 'POST', key)));
+      assert.deepEqual(results[0], results[1]);
+      assert.equal(results[0].status, 'CONFIRMED');
+      assert.equal(await db.packageEvent.count({ where: { packageId: { in: [a.id, b.id] }, eventType: 'WAREHOUSE_RECEIVED' } }), 2);
+      const measured = await db.package.findUniqueOrThrow({ where: { id: a.id } });
+      assert.equal(measured.declaredLengthMm, 100);
+      assert.equal(measured.lengthMm, 105);
+      assert.equal(measured.currentLocationId, source.id);
+      assert.equal(measured.measuredByUserId, staff.id);
+      assert.ok(measured.measuredAt);
+      assert.ok((await currentPackages(order)).every(pkg => pkg.status === 'READY'));
+      assert.equal(hasOrder((await inbound(warehouse)).items, order), false);
+      readyOrder = order;
+    });
+    await t.test('received, missing and damaged packages do not prematurely release the order', async () => {
+      const draft = await create({ ...details, items: [{ ...details.items[0],
+        packages: [...details.items[0].packages, details.items[0].packages[0]] }] });
+      incompleteOrder = await confirm(await review(await submit(draft), 'APPROVED'));
+      const [good, missing, damaged] = await currentPackages(incompleteOrder);
+      const count = await receipt([measure(good.id), { packageId: missing.id, result: 'MISSING', discrepancyReason: 'No handover' },
+        measure(damaged.id, { condition: 'DAMAGED', discrepancyReason: 'Broken carton' })]);
+      await request(receiptPath + '/' + count.id + '/confirm', warehouse, 201, { version: count.version });
+      const indexed = new Map((await currentPackages(incompleteOrder)).map(pkg => [pkg.id, pkg]));
+      assert.equal(indexed.get(good.id).status, 'READY');
+      assert.equal(indexed.get(missing.id).status, 'DRAFT');
+      assert.equal(indexed.get(missing.id).currentLocationId, null);
+      assert.equal(indexed.get(damaged.id).status, 'DAMAGED');
+      assert.equal(indexed.get(damaged.id).currentLocationId, source.id);
+      const next = (await inbound(warehouse)).items.find(row => row.id === incompleteOrder.id);
+      assert.deepEqual(next.packages.map(row => row.id), [missing.id]);
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, incompleteOrder), false);
+      assert.equal(hasOrder(await automaticQueue(dispatcher, branchId), incompleteOrder), false);
+    });
+    await t.test('READY appears at the correct planning boundary and tracking has warehouse evidence', async () => {
+      for (const token of [dispatcher, otherDispatcher]) {
+        const row = (await manualQueue(token)).items.find(item => item.id === readyOrder.id);
+        assert.ok(row);
+        assert.equal(row.packages.length, 2);
+        assert.doesNotMatch(JSON.stringify(row), /0900000000|0900000001|QA sender|QA recipient/);
+      }
+      assert.equal(hasOrder(await automaticQueue(dispatcher, branchId), readyOrder), true);
+      assert.equal(hasOrder(await automaticQueue(otherDispatcher, otherBranchId), readyOrder), false);
+      await request(orderPath + '/' + readyOrder.id, otherDispatcher, 404);
+      await request(orderPath + '/ready', warehouse, 403);
+      const tracking = await track(readyOrder);
+      assert.ok(tracking.packages.every(pkg => pkg.status === 'READY' &&
+        pkg.currentLocation.id === source.id && pkg.events.some(event => event.eventType === 'WAREHOUSE_RECEIVED')));
+      assert.ok(tracking.packages.every(pkg => pkg.currentTrip === null && pkg.tripIds.length === 0));
+      assert.equal(await db.allocation.count({ where: { orderItem: { orderId: { in: [readyOrder.id, incompleteOrder.id] } } } }), 0);
+    });
+    await t.test('rejection and customer cancellation keep orders out of planning', async () => {
+      const rejected = await review(await submit(await create()), 'REJECTED', 'Cannot serve requested cargo');
+      const rejectedPath = orderPath + '/' + rejected.id;
+      await request(rejectedPath + '/submit', actor, 409, { version: rejected.version });
+      await request(rejectedPath + '/confirm-service', actor, 409, confirmBody(rejected));
+      const waiting = await confirm(await review(await submit(await create()), 'APPROVED'));
+      const cancelled = await request(orderPath + '/' + waiting.id + '/cancel', actor, 201,
+        { version: waiting.version, reason: 'Customer cancelled before warehouse receipt' });
+      assert.equal(cancelled.status, 'CANCELLED');
+      assert.equal(hasOrder((await inbound(warehouse)).items, waiting), false);
+      const available = (await manualQueue(dispatcher)).items;
+      assert.equal(hasOrder(available, rejected) || hasOrder(available, cancelled), false);
+    });
+    await t.test('route suspension removes a ready order from both planning previews and their totals', async () => {
+      const path = '/warehouses/service-routes/' + activeRoute.id;
+      const autoPaged = '/orders/available-for-dispatch?' + new URLSearchParams({
+        transportMode: 'HUB_TO_HUB', dispatchMode: 'AUTOMATIC', branchId, limit: '1',
+      });
+      const paged = async () => {
+        const response = await fetch(base + autoPaged, { headers: { Authorization: 'Bearer ' + dispatcher }, signal: AbortSignal.timeout(12000) });
+        assert.equal(response.status, 200);
+        return [Number(response.headers.get('X-Total-Count')), Number(response.headers.get('X-Total-Packages'))];
+      };
+      const [countBefore, packagesBefore] = await paged();
+      const suspended = await request(path, admin, 200, {
+        active: false, expectedUpdatedAt: activeRoute.updatedAt, reason: 'QA route suspension',
+      }, 'PATCH');
+      assert.equal(suspended.active, false);
+      try {
+        assert.equal((await request(orderPath, actor, 409, details)).code, 'HUB_ROUTE_UNAVAILABLE');
+        assert.equal(hasOrder((await manualQueue(dispatcher)).items, readyOrder), false);
+        assert.equal(hasOrder(await request('/orders/available-for-dispatch?transportMode=HUB_TO_HUB&branchId=' + branchId, dispatcher, 200), readyOrder), false);
+        assert.equal(hasOrder(await automaticQueue(dispatcher, branchId), readyOrder), false);
+        assert.deepEqual(await paged(), [countBefore - 1, packagesBefore - 2]);
+        await request('/warehouses/service-routes', admin, 201, {
+          sourceLocationId: destination.id, destinationLocationId: source.id,
+          effectiveFrom: new Date(Date.now() - 60000).toISOString(),
+        });
+        assert.equal(hasOrder((await manualQueue(dispatcher)).items, readyOrder), false);
+        assert.deepEqual(await paged(), [countBefore - 1, packagesBefore - 2]);
+      } finally {
+        await request(path, admin, 200, { active: true, expectedUpdatedAt: suspended.updatedAt,
+          reason: 'Restore QA route after the suspension check' }, 'PATCH');
+      }
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, readyOrder), true);
+      assert.equal(hasOrder(await automaticQueue(dispatcher, branchId), readyOrder), true);
+      assert.deepEqual(await paged(), [countBefore, packagesBefore]);
+    });
+    await t.test('vehicle check-in, loading-door setup and check-out affect the vehicle shortlist', async () => {
+      const type = await db.vehicleType.create({ data: { code: 'PREPLAN-' + tenant, name: 'QA truck',
+        lengthCm: 400, widthCm: 200, heightCm: 200, payloadCapacityKg: 1000, volumeCapacityM3: 16 } });
+      const vehicle = await db.vehicle.create({ data: { plateNumber: 'PREPLAN-' + tenant, model: 'QA truck',
+        homeBranchId: branchId, homeDepotLocationId: source.id, vehicleTypeId: type.id } });
+      const vehiclePath = '/warehouses/' + source.id + '/vehicles/' + vehicle.id;
+      const shortlist = token => request('/vehicles/available?transportMode=HUB_TO_HUB', token, 200);
+      assert.ok((await shortlist(dispatcher)).every(row => row.id !== vehicle.id));
+      await request(vehiclePath + '/check-in', warehouse, 403, { expectedUpdatedAt: vehicle.updatedAt.toISOString() });
+      await request(vehiclePath + '/check-in', otherDispatcher, 404, { expectedUpdatedAt: vehicle.updatedAt.toISOString() });
+      const present = await request(vehiclePath + '/check-in', dispatcher, 201, { expectedUpdatedAt: vehicle.updatedAt.toISOString() });
+      assert.ok(present.warehousePresentSince);
+      assert.ok((await shortlist(dispatcher)).every(row => row.id !== vehicle.id));
+      await request('/hub/vehicle-types/' + type.id + '/door', admin, 200, {
+        expectedUpdatedAt: type.updatedAt.toISOString(), rearDoorWidthMm: 1900, rearDoorHeightMm: 1900,
+      }, 'PATCH');
+      const eligible = (await shortlist(dispatcher)).find(row => row.id === vehicle.id);
+      assert.equal(eligible.planningDepotLocation.id, source.id);
+      assert.ok((await shortlist(otherDispatcher)).every(row => row.id !== vehicle.id));
+      await request(vehiclePath + '/check-out', warehouse, 403, { expectedUpdatedAt: present.updatedAt });
+      await request(vehiclePath + '/check-out', dispatcher, 201, { expectedUpdatedAt: present.updatedAt });
+      assert.ok((await shortlist(dispatcher)).every(row => row.id !== vehicle.id));
+      const since = new Date();
+      // Fixture for a vehicle that ended its previous trip at a foreign depot.
+      const foreignParked = await db.vehicle.create({ data: { plateNumber: 'PREPLAN-BORROW-' + tenant, model: 'QA truck',
+        homeBranchId: branchId, homeDepotLocationId: source.id, vehicleTypeId: type.id,
+        warehousePresenceLocationId: destination.id, warehousePresentSince: since,
+        currentLatitude: destination.latitude, currentLongitude: destination.longitude } });
+      const records = await request('/vehicles/hub-use-approvals', lead, 200);
+      assert.equal(records.find(row => row.id === foreignParked.id).locationId, destination.id);
+      assert.ok((await shortlist(otherDispatcher)).every(row => row.id !== foreignParked.id));
+      const approvalPath = '/vehicles/' + foreignParked.id + '/hub-use-approval';
+      const approval = { locationId: destination.id, warehousePresentSince: since.toISOString() };
+      await request(approvalPath, dispatcher, 403, approval);
+      await request(approvalPath, lead, 409, { ...approval, warehousePresentSince: new Date(since.getTime() - 60000).toISOString() });
+      const borrowed = await request(approvalPath, lead, 201, approval);
+      assert.equal(borrowed.recipientBranchId, otherBranchId);
+      assert.ok((await shortlist(otherDispatcher)).some(row => row.id === foreignParked.id));
+      await request('/warehouses/' + destination.id + '/vehicles/' + foreignParked.id + '/check-out', otherDispatcher, 201,
+        { expectedUpdatedAt: foreignParked.updatedAt.toISOString() });
+      assert.ok((await shortlist(otherDispatcher)).every(row => row.id !== foreignParked.id));
+    });
+    await t.test('driver shortlist respects the account, shift boundary and approved leave at the requested start', async () => {
+      const driver = f.drivers[0];
+      const shortlist = token => request('/drivers/available?transportMode=HUB_TO_HUB', token, 200);
+      const atTime = at => request('/drivers/available?transportMode=HUB_TO_HUB&at=' + encodeURIComponent(at), dispatcher, 200);
+      assert.ok((await shortlist(dispatcher)).every(row => row.id !== driver.id));
+      for (const code of ['driver.profile.read', 'driver.assignments.read', 'driver.assignments.respond', 'driver.trips.execute']) {
+        const permission = await db.permission.upsert({ where: { code }, update: {}, create: { code, description: code } });
+        const identity = { roleId: f.roles.DRIVER.id, permissionId: permission.id };
+        await db.rolePermission.upsert({ where: { roleId_permissionId: identity }, update: {}, create: identity });
+      }
+      const account = await db.user.create({ data: { username: 'preplan-driver-' + tenant, fullName: 'Driver fixture',
+        password: f.users.admin.password, role: 'DRIVER', branchId, roleScopes: { create: {
+          roleId: f.roles.DRIVER.id, scopeType: 'BRANCH', branchId,
+        } } } });
+      await db.driver.update({ where: { id: driver.id }, data: { userId: account.id } });
+      const driverToken = await login(account.username);
+      const presencePath = '/hub/driver/presence';
+      assert.equal((await request(presencePath, driverToken, 200)).status, 'OUT_OF_SHIFT');
+      assert.ok((await shortlist(dispatcher)).every(row => row.id !== driver.id));
+      assert.ok((await shortlist(otherDispatcher)).every(row => row.id !== driver.id));
+      const startsAt = new Date(Date.now() - 60000);
+      const shift = await db.driverShift.create({ data: { driverId: driver.id, startsAt,
+        endsAt: new Date(Date.now() + 3600000), reason: 'QA preplanning shift', recordedById: f.users.admin.id,
+        readyAt: startsAt, readyAddress: source.address, readyLatitude: source.latitude, readyLongitude: source.longitude } });
+      const confirmPresence = { shiftId: shift.id, warehouseId: source.id };
+      assert.equal((await request(presencePath, driverToken, 200)).status, 'AVAILABLE');
+      assert.ok((await shortlist(dispatcher)).some(row => row.id === driver.id));
+      assert.ok((await atTime(shift.endsAt.toISOString())).every(row => row.id !== driver.id));
+      assert.ok((await atTime(shift.startsAt.toISOString())).some(row => row.id === driver.id));
+      await request('/drivers/available?transportMode=HUB_TO_HUB&at=2026-12-13T08:00', dispatcher, 400);
+      await request(presencePath, driverToken, 404, { ...confirmPresence, warehouseId: destination.id });
+      const checked = await request(presencePath, driverToken, 201, confirmPresence);
+      assert.equal(checked.confirmation.warehouse.id, source.id);
+      const repeated = await request(presencePath, driverToken, 201, confirmPresence);
+      assert.equal(repeated.confirmation.id, checked.confirmation.id);
+      const employee = await db.employee.create({ data: { branchId, employeeCode: 'QALEAVE-' + tenant, fullName: 'QA Driver', joinedOn: new Date() } });
+      await db.driver.update({ where: { id: driver.id }, data: { employeeId: employee.id } });
+      const leave = await db.employeeLeave.create({ data: { employeeId: employee.id, startsAt, endsAt: new Date(Date.now() + 30 * 60000),
+        leaveType: 'ANNUAL', approvalStatus: 'APPROVED', recordedById: f.users.lead.id } });
+      assert.equal((await request(presencePath, driverToken, 200)).status, 'UNAVAILABLE');
+      assert.ok((await shortlist(dispatcher)).every(row => row.id !== driver.id));
+      assert.ok((await atTime(leave.endsAt.toISOString())).some(row => row.id === driver.id));
+    });
+  } finally { await app.close(); }
+});

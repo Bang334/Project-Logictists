@@ -3,7 +3,9 @@ import { DriverExecutionSession, Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { assertPermission, hasPermission, Principal } from '../auth/access';
 import { AuthService } from '../auth/auth.service';
+import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService, hubJson } from '../hub/hub-command.service';
+import { publishHubTripUpdate } from '../hub/hub-trip-updates';
 import { PrismaService } from '../prisma/prisma.service';
 import { AssignmentResponseDto, ConfirmDriverPresenceDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPackageTargetDto, DriverPageDto, DriverPresenceQueryDto, DriverRestDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
 import { assignmentSelect, projectStop, stopSelect, tripSelect } from './driver.projection';
@@ -46,7 +48,7 @@ export class HubDriverService {
   private readonly logger = new Logger(HubDriverService.name);
 
   constructor(private readonly prisma: PrismaService, private readonly commands: HubCommandService,
-    private readonly auth: AuthService, private readonly storage: PrivateDriverProofStorage) {}
+    private readonly auth: AuthService, private readonly storage: PrivateDriverProofStorage, private readonly outbox: OutboxService) {}
 
   private async presenceDriver(tx: Prisma.TransactionClient, actor: Principal) {
     const driver = await driverIdentity(tx, actor, 'driver.profile.read');
@@ -191,18 +193,26 @@ export class HubDriverService {
       if (dto.decision === 'REJECT' && await tx.driverExecutionSession.count({ where: { assignmentId } })) {
         throw new ConflictException({ code: 'ASSIGNMENT_ALREADY_STARTED' });
       }
+      const accepted = dto.decision === 'ACCEPT';
+      const respondedAt = new Date();
       const write = await tx.driverAssignment.updateMany({
         where: { id: assignmentId, driverId: data.driver.id, role: 'PRIMARY', status: 'ASSIGNED', version: dto.expectedAssignmentVersion },
         data: {
-          status: dto.decision === 'ACCEPT' ? 'ACCEPTED' : 'REJECTED',
-          respondedAt: new Date(), rejectionReason, version: { increment: 1 },
+          status: accepted ? 'ACCEPTED' : 'REJECTED',
+          respondedAt, rejectionReason, version: { increment: 1 },
         },
       });
       if (write.count !== 1) throw new ConflictException({ code: 'VERSION_CONFLICT' });
-      if (dto.decision === 'REJECT') {
+      if (!accepted) {
         await releaseRejectedDriverReservation(tx, { tripId, driverId: data.driver.id,
           startTime: data.assignment.startTime, endTime: data.assignment.endTime });
       }
+      await tx.executionEvent.create({ data: {
+        tripId, eventType: accepted ? 'driver.assignment.accepted' : 'driver.assignment.rejected',
+        occurredAt: respondedAt, actorUserId: current.id, commandId,
+        payload: { assignmentId, version: data.trip.version },
+      } });
+      await publishHubTripUpdate(this.outbox, tx, data.trip, true);
       const assignment = await tx.driverAssignment.findUniqueOrThrow({ where: { id: assignmentId }, select: assignmentSelect });
       return hubJson({ commandId, trip: data.trip, assignment });
     });

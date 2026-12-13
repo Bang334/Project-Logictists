@@ -164,6 +164,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const isRestoredFromStorage = false;
   const [loadingBranches, setLoadingBranches] = useState(true);
   const [counts, setCounts] = useState({ orders: 0, vehicles: 0, drivers: 0, packages: 0 });
+  const [driverRefresh, setDriverRefresh] = useState(0);
+  const [driverCountError, setDriverCountError] = useState(false);
   const [orderCargoTotals, setOrderCargoTotals] = useState<{ weightKg: number; volumeM3: number } | null>(null);
   const [availableOrders, setAvailableOrders] = useState<HubReadyOrder[]>([]);
   const [availableVehicles, setAvailableVehicles] = useState<Vehicle[]>([]);
@@ -248,6 +250,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   );
   const planningTimezone = selectedBranch?.timezone || (companyWide ? branches[0]?.timezone : undefined) || 'Asia/Ho_Chi_Minh';
   const requestedStartTime = customStartTime ?? planningClock(dayjs(), planningTimezone).add(1, 'day').startOf('day').hour(8);
+  const planningStartAt = planningInstant(requestedStartTime, planningTimezone);
 
   const restoreRequestIdRef = useRef<number>(0);
   const optimizationRequestRef = useRef<{
@@ -320,9 +323,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const loadCounts = useCallback(async (branchId: string, isCurrent: () => boolean) => {
     const request = ++countRequest.current;
     const current = () => request === countRequest.current && isCurrent();
-    setLoadingCounts({ orders: true, vehicles: true, drivers: true });
+    setLoadingCounts(previous => ({ ...previous, orders: true, vehicles: true }));
+    setDriverRefresh(value => value + 1);
     async function load<T>(
-      key: 'orders' | 'vehicles' | 'drivers', label: string,
+      key: 'orders' | 'vehicles', label: string,
       fetch: Promise<{ data: T[]; summary?: AvailableDispatchOrdersSummary }>,
       update: (rows: T[], summary?: AvailableDispatchOrdersSummary) => void,
     ) {
@@ -358,12 +362,27 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         setAvailableVehicles(rows);
         setCounts(previous => ({ ...previous, vehicles: rows.length }));
       }),
-      load('drivers', 'danh sách tài xế', driversApi.getAvailable(branchId, 'HUB_TO_HUB'), rows => {
-        setAvailableDrivers(rows);
-        setCounts(previous => ({ ...previous, drivers: rows.length }));
-      }),
     ]);
   }, [message]);
+
+  useEffect(() => {
+    if (!selectedBranchId) return;
+    let current = true;
+    setLoadingCounts(previous => ({ ...previous, drivers: true }));
+    setDriverCountError(false);
+    void driversApi.getAvailable(selectedBranchId, 'HUB_TO_HUB', planningStartAt).then(({ data }) => {
+      if (!current) return;
+      setAvailableDrivers(data);
+      setCounts(previous => ({ ...previous, drivers: data.length }));
+    }).catch(() => {
+      if (!current) return;
+      setAvailableDrivers([]);
+      setDriverCountError(true);
+    }).finally(() => {
+      if (current) setLoadingCounts(previous => ({ ...previous, drivers: false }));
+    });
+    return () => { current = false; };
+  }, [driverRefresh, planningStartAt, selectedBranchId]);
 
   useEffect(() => {
     let active = true;
@@ -3638,13 +3657,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   </div>
                   <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
                     <span style={{ fontSize: 28, fontWeight: 800, color: '#b45309', lineHeight: 1 }}>
-                      {counts.drivers}
+                      {driverCountError ? '—' : counts.drivers}
                     </span>
                     <span style={{ fontSize: 12, color: '#d97706', fontWeight: 600 }}>tài xế</span>
                   </div>
                   <div style={{ marginTop: 8 }}>
                     <Tag color="warning" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
-                      Trực ca hợp lệ
+                      {driverCountError ? 'Chưa tải được' : 'Trong ca lúc bắt đầu'}
                     </Tag>
                   </div>
                 </div>

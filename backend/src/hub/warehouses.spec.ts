@@ -123,7 +123,10 @@ describe('warehouse operational reads (repository mocks)', () => {
       { ...base, id: 'away', warehousePresenceLocationId: 'other' }, { ...base, id: 'maintenance', status: 'MAINTENANCE' },
       { ...base, ...present, id: 'home' }, { ...base, ...present, id: 'guest', homeDepotLocationId: 'other' },
     ]);
-    const roster = await service.vehicles(reader, 'warehouse', { page: 1, pageSize: 25, view: 'roster' });
+    const dispatcher: Principal = {
+      ...reader, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch', permissions: ['warehouses.read', 'trips.plan'] }],
+    };
+    const roster = await service.vehicles(dispatcher, 'warehouse', { page: 1, pageSize: 25, view: 'roster' });
     expect(roster.items.map(v => [v.id, v.canCheckIn, v.canCheckOut])).toEqual([
       ['ready', true, false], ['released', false, false], ['away', false, false], ['maintenance', false, false],
       ['home', false, true], ['guest', false, true],
@@ -133,6 +136,11 @@ describe('warehouse operational reads (repository mocks)', () => {
       { warehousePresenceLocationId: 'warehouse', currentLatitude: 10, currentLongitude: 106,
         status: 'AVAILABLE', trips: { none: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } } },
     ] } }));
+    const staffRoster = await service.vehicles(reader, 'warehouse', { page: 1, pageSize: 25, view: 'roster' });
+    expect(staffRoster.items).toHaveLength(roster.items.length);
+    for (const vehicle of staffRoster.items) {
+      expect(vehicle).toMatchObject({ canCheckIn: false, canCheckOut: false });
+    }
   });
   it('uses the warehouse day across UTC midnight and shows the endpoint schedule if the stop has no arrival time', async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-12-07T18:00:00Z'));
@@ -140,7 +148,7 @@ describe('warehouse operational reads (repository mocks)', () => {
       const { tx, service } = reads();
       const end = new Date('2026-12-08T02:00:00Z');
       tx.tripStop.findMany.mockResolvedValue([{ id: 'stop', stopType: 'DEPOT_END', plannedArrivalTime: null,
-        tasks: [], hubIncidents: [], trip: { plannedEndTime: end, vehicle: { plateNumber: '51C-12345', status: 'ON_TRIP' } } }]);
+        tasks: [], hubIncidents: [], trip: { plannedEndTime: end, assignments: [], vehicle: { plateNumber: '51C-12345', status: 'ON_TRIP' } } }]);
       const visits = await service.stops(reader, 'warehouse', { page: 1, pageSize: 25, view: 'today' });
       const day = { gte: new Date('2026-12-07T17:00:00Z'), lt: new Date('2026-12-08T17:00:00Z') };
       expect(tx.tripStop.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
@@ -148,7 +156,8 @@ describe('warehouse operational reads (repository mocks)', () => {
           { plannedArrivalTime: null, stopType: 'DEPOT_START', trip: { plannedStartTime: day } },
           { plannedArrivalTime: null, stopType: 'DEPOT_END', trip: { plannedEndTime: day } }],
       }) }));
-      expect(visits.items).toEqual([expect.objectContaining({ plannedArrivalTime: end.toISOString(), trip: { vehicle: { plateNumber: '51C-12345', status: 'ON_TRIP' } } })]);
+      expect(visits.items).toEqual([expect.objectContaining({ plannedArrivalTime: end.toISOString(),
+        trip: { departureDriverStatus: null, vehicle: { plateNumber: '51C-12345', status: 'ON_TRIP' } } })]);
     } finally { jest.useRealTimers(); }
   });
   it('rejects an inaccessible warehouse before reading orders or vehicles', async () => {

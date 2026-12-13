@@ -51,6 +51,7 @@ import TripCosts from '../components/TripCosts';
 import { formatDecimal } from '../utils/format';
 import { ResourceAvailabilityNotice } from '../components/ResourceAvailabilityNotice';
 import { HubVehicleUseApprovals } from '../components/HubVehicleUseApprovals';
+import { useHubMutation } from '../utils/useHubResource';
 import { buildRouteProfile, calculateStopMilestonesKm, getStepIndexForDistance } from '../utils/geoSimulation';
 
 const { Title, Text } = Typography;
@@ -58,12 +59,17 @@ const { Title, Text } = Typography;
 const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false }) => {
   const createCommandRef = useRef<{ payloadHash: string; key: string } | null>(null);
   const { message } = AntdApp.useApp();
-  const { can, branchId } = useAuth();
+  const { can, branchId, user } = useAuth();
+  const publishMutation = useHubMutation();
+  const [pendingPublish, setPendingPublish] = useState<{ id: string; version: number; tripNumber: string }>();
   const canPlan = !publishView && can('trips.plan');
   const approvalOnly = !publishView && !canPlan && can('trips.approve');
   const canLoadPlanningInputs = canPlan && Boolean(branchId);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
+  const [driversLoading, setDriversLoading] = useState(false);
+  const [driverRefresh, setDriverRefresh] = useState(0);
+  const [driverLoadError, setDriverLoadError] = useState('');
   const [orders, setOrders] = useState<HubReadyOrder[]>([]);
   const [trips, setTrips] = useState<Trip[]>([]);
   const [loading, setLoading] = useState(false);
@@ -118,20 +124,38 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     latestOptimizationInput.current = optimizationInputKey;
   }, [optimizationInputKey]);
 
+  const planningStartAt = plannedTimes[0].toISOString();
+  useEffect(() => {
+    if (!canLoadPlanningInputs) return;
+    let current = true;
+    setDriversLoading(true);
+    setDriverLoadError('');
+    void driversApi.getAvailable(branchId, 'HUB_TO_HUB', planningStartAt).then(({ data }) => {
+      if (!current) return;
+      setDrivers(data);
+      setSelectedDriverId(id => data.some(driver => driver.id === id) ? id : editingTripId ? '' : data[0]?.id ?? '');
+    }).catch(error => {
+      if (!current) return;
+      setDrivers([]);
+      setSelectedDriverId('');
+      setDriverLoadError(apiErrorMessage(error));
+    }).finally(() => { if (current) setDriversLoading(false); });
+    return () => { current = false; };
+  }, [branchId, canLoadPlanningInputs, driverRefresh, editingTripId, planningStartAt]);
+
   const fetchData = async () => {
     const request = ++dataRequest.current;
     try {
       setLoading(true);
       setLoadError('');
-      const [vRes, dRes, oRes, tRes] = await Promise.all([
+      setDriverRefresh(value => value + 1);
+      const [vRes, oRes, tRes] = await Promise.all([
         canLoadPlanningInputs ? vehiclesApi.getAvailable(branchId, 'HUB_TO_HUB') : { data: [] },
-        canLoadPlanningInputs ? driversApi.getAvailable(branchId, 'HUB_TO_HUB') : { data: [] },
         canLoadPlanningInputs ? ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB') : { data: [] },
         tripsApi.getAll(publishView || approvalOnly ? 'PLANNED' : undefined),
       ]);
       if (request !== dataRequest.current) return;
       setVehicles(vRes.data);
-      setDrivers(dRes.data);
       setOrders(oRes.data);
       const visibleTrips = publishView || approvalOnly
         ? tRes.data.filter(trip => trip.status === 'PLANNED' &&
@@ -140,9 +164,6 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       setTrips(visibleTrips);
 
       if (!editingTripId) setSelectedVehicleId(id => vRes.data.some(vehicle => vehicle.id === id) ? id : vRes.data[0]?.id ?? '');
-      if (dRes.data.length > 0 && !selectedDriverId) {
-        setSelectedDriverId(dRes.data[0].id);
-      }
       const selected = visibleTrips.find(trip => trip.id === activeTrip?.id) ?? visibleTrips[0];
       setActiveTrip(selected ?? null);
       if (selected) {
@@ -377,18 +398,18 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     }
   };
 
-  const handlePublishTrip = async () => {
-    if (!activeTrip) return;
-    try {
-      setSubmitting(true);
-      const res = await tripsApi.publish(activeTrip.id, activeTrip.version);
-      message.success(`Chuyến đi ${res.data.tripNumber} đã được phát hành (DISPATCHED)!`);
-      setActiveTrip(res.data);
-      fetchData();
-    } catch (err: any) {
-      message.error(err.response?.data?.message || 'Không thể phát hành chuyến');
-    } finally {
-      setSubmitting(false);
+  const handlePublishTrip = async (trip: { id: string; version: number; tripNumber: string }) => {
+    const { id, version } = trip;
+    const response = await publishMutation.run('publish-trip', { id, version },
+      key => tripsApi.publish(id, version, key), user?.id);
+    if (response.ok) {
+      setPendingPublish(undefined);
+      void message.success(`Đã phát hành chuyến ${response.value.data.tripNumber}`);
+      void fetchData();
+    } else if (response.status === undefined || response.status >= 500) {
+      setPendingPublish(trip);
+    } else {
+      setPendingPublish(undefined);
     }
   };
 
@@ -752,6 +773,10 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
         </div>
       </div>
 
+      {publishView && pendingPublish && <Alert type="warning" showIcon
+        message={`Chưa nhận được xác nhận phát hành chuyến ${pendingPublish.tripNumber}.`}
+        action={<Button loading={publishMutation.saving} onClick={() => void handlePublishTrip(pendingPublish)}>Kiểm tra lại phát hành</Button>} />}
+      {publishView && !pendingPublish && publishMutation.error && <Alert type="error" showIcon message={publishMutation.error} />}
       {!publishView && branchId && can('trips.approve') && <HubVehicleUseApprovals branchId={branchId} />}
       <Row gutter={[20, 20]}>
         {/* CỘT TRÁI: BÀN LẬP CHUYẾN & DANH SÁCH ĐƠN HÀNG */}
@@ -765,7 +790,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
           >
             <div style={{ marginBottom: '16px' }}>
               <label style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '13px' }}>
-                <CarOutlined /> Xe đã xác nhận tại kho xuất phát
+                <CarOutlined /> Xe khả dụng tại kho xuất phát
               </label>
               <Select
                 style={{ width: '100%' }}
@@ -784,6 +809,9 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                   </Select.Option>
                 ))}
               </Select>
+              {!loading && !vehicleOptions.length && <Typography.Text type="secondary">
+                Chưa có xe khả dụng tại kho xuất phát. <a href="/warehouses">Mở tra cứu kho để đối soát vị trí xe</a>
+              </Typography.Text>}
               {selectedVehicle && (
                 <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
                   Chi nhánh sở hữu: {selectedVehicle.homeBranch?.name} | Kích thước thùng: {selectedVehicle.lengthCm}x
@@ -801,6 +829,9 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                 value={selectedDriverId}
                 onChange={setSelectedDriverId}
                 placeholder="Chọn tài xế"
+                loading={driversLoading}
+                disabled={driversLoading}
+                notFoundContent="Chưa có tài xế trong ca tại giờ bắt đầu"
               >
                 {drivers.map((d) => (
                   <Select.Option key={d.id} value={d.id}>
@@ -808,6 +839,8 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                   </Select.Option>
                 ))}
               </Select>
+              {driverLoadError && <Alert type="error" showIcon message={driverLoadError}
+                action={<Button onClick={() => setDriverRefresh(value => value + 1)}>Tải lại tài xế</Button>} />}
             </div>
 
             <div style={{ marginBottom: 16 }}>
@@ -1019,7 +1052,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                   )}
                   <div style={{ fontSize: '12px', color: '#475569', marginTop: '4px' }}>
                     Xe: <strong>{t.vehicle.plateNumber}</strong> ({t.vehicle.model}) | Tài xế:{' '}
-                    <strong>{t.assignments[0]?.driver.fullName}</strong>
+                    <strong>{t.assignments.find(assignment => assignment.role === 'PRIMARY')?.driver.fullName}</strong>
                   </div>
                   <div style={{ display: 'flex', gap: '16px', fontSize: '12px', color: '#64748b', marginTop: '6px' }}>
                     <span>Cự ly tuyến <strong>{formatDecimal(t.totalDistanceKm)} km</strong></span>
@@ -1083,8 +1116,9 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                         type="primary"
                         size="small"
                         icon={<CheckCircleOutlined />}
-                        disabled={activeTrip.approvedPlanVersion !== activeTrip.version} onClick={handlePublishTrip}
-                        loading={submitting}
+                        disabled={activeTrip.approvedPlanVersion !== activeTrip.version || !!pendingPublish}
+                        onClick={() => void handlePublishTrip(activeTrip)}
+                        loading={publishMutation.saving}
                         style={{ background: '#059669', borderColor: '#059669' }}
                       >
                         Phát Hành Chuyến (Publish)

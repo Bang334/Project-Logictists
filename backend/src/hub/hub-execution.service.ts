@@ -5,6 +5,7 @@ import { Principal, assertPermission, grantAllows, isWarehouseGrant, tripFilter 
 import { PrismaService } from '../prisma/prisma.service';
 import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService, hubJson } from './hub-command.service';
+import { publishHubTripUpdate } from './hub-trip-updates';
 import { hubExecutionTripFilter, requireWarehouse } from './hub-access';
 import { assertHubPackingState, hubStopPlan } from './hub-packing';
 import { HubCancelDto, HubPageDto } from './hub.dto';
@@ -77,7 +78,7 @@ export class HubExecutionService {
         tripId, eventType: 'driver.assignment.accepted', occurredAt: respondedAt, actorUserId: current.id, commandId,
         payload: { assignmentId: assignment.id, version: updatedTrip.version },
       } });
-      await this.publishTripUpdate(tx, updatedTrip, true);
+      await publishHubTripUpdate(this.outbox, tx, updatedTrip, true);
       return hubJson({ id: tripId, version: updatedTrip.version, assignmentId: assignment.id, status: 'ACCEPTED', respondedAt });
     });
   }
@@ -85,18 +86,10 @@ export class HubExecutionService {
   private async event(tx: Prisma.TransactionClient, commandId: string, user: Principal, tripId: string, tripStopId: string | undefined, eventType: string) {
     const trip = await tx.trip.update({ where: { id: tripId }, data: { version: { increment: 1 } } });
     await tx.executionEvent.create({ data: { tripId, tripStopId, eventType, occurredAt: new Date(), actorUserId: user.id, commandId, payload: { version: trip.version } } });
-    await this.publishTripUpdate(tx, trip, eventType.startsWith('warehouse.') || eventType === 'dispatcher.hub.cancelled');
+    await publishHubTripUpdate(this.outbox, tx, trip, eventType.startsWith('warehouse.') || eventType === 'dispatcher.hub.cancelled');
     return trip;
   }
 
-  private async publishTripUpdate(tx: Prisma.TransactionClient, trip: { id: string; version: number }, notifyWarehouses: boolean) {
-    await this.outbox.enqueue({ aggregateType: 'Trip', aggregateId: trip.id, aggregateVersion: trip.version, eventType: 'HUB_TRIP_UPDATED', payload: { tripId: trip.id } }, tx);
-    if (notifyWarehouses) {
-      const locations = await tx.tripStop.findMany({ where: { tripId: trip.id, locationId: { not: null } }, select: { locationId: true }, distinct: ['locationId'] });
-      await this.outbox.enqueue({ aggregateType: 'Trip', aggregateId: trip.id, aggregateVersion: trip.version,
-        eventType: 'WAREHOUSE_UPDATED', payload: { locationIds: locations.flatMap(s => s.locationId ? [s.locationId] : []) } }, tx);
-    }
-  }
   async load(user: Principal, locationId: string, stopId: string, expectedTripVersion: number, key?: string) {
     return this.commands.run(user, 'HUB_WAREHOUSE_LOAD', key, { locationId, stopId, expectedTripVersion }, async (tx, current) => {
       await requireWarehouse(tx, current, locationId, 'warehouses.release');
@@ -197,6 +190,9 @@ export class HubExecutionService {
       if (await tx.tripStop.findFirst({ where: { ...executableHubStop, tripId, sequence: { lt: stop.sequence }, OR: [{ status: { not: 'COMPLETED' } }, { actualDepartureTime: null }] } })) throw new ConflictException('Chưa rời điểm dừng trước.');
       const assignment = await tx.driverAssignment.findFirst({ where: { tripId, ...currentPrimaryAssignment } });
       if (!assignment) throw new ConflictException({ code: 'HUB_PRIMARY_DRIVER_REQUIRED', message: 'Cần có tài xế chính hợp lệ trước khi xe rời kho.' });
+      if (!trip.actualStartTime && assignment.status !== 'ACCEPTED') {
+        throw new ConflictException({ code: 'HUB_PRIMARY_DRIVER_NOT_ACCEPTED', message: 'Chờ tài xế chính nhận chuyến trên ứng dụng trước khi xác nhận xe rời kho.' });
+      }
       const activePriorTrip = await tx.trip.findFirst({
         where: {
           id: { not: tripId },
@@ -337,9 +333,12 @@ export class HubExecutionService {
       await tx.driverExecutionSession.updateMany({ where: { tripId, revokedAt: null }, data: { revokedAt: now } });
       await tx.resourceReservation.updateMany({ where: { tripId, status: { in: ['HELD', 'ACTIVE', 'COMMITTED'] } }, data: { status: 'RELEASED' } });
       await tx.allocation.updateMany({ where: { tripId, releasedAt: null }, data: { releasedAt: now, status: 'RELEASED' } });
-      await tx.vehicle.update({ where: { id: trip.vehicleId }, data: { status: 'AVAILABLE', currentLatitude: end.latitude, currentLongitude: end.longitude, lastLocationAt: end.actualArrivalTime } });
+      await tx.vehicle.update({ where: { id: trip.vehicleId }, data: {
+        status: 'AVAILABLE',
+        ...warehouseArrivalData({ locationId: end.locationId, latitude: end.latitude, longitude: end.longitude }, end.actualArrivalTime),
+      } });
       await tx.driver.update({ where: { id: assignment.driverId }, data: { status: 'AVAILABLE' } });
-      await this.publishTripUpdate(tx, updated, true);
+      await publishHubTripUpdate(this.outbox, tx, updated, true);
       // Surface a deferred evidence violation before the command result can be returned.
       await tx.$executeRaw`SET CONSTRAINTS trip_completion_evidence IMMEDIATE`;
       return hubJson(scope === 'dispatcher' ? { id: updated.id, version: updated.version, status: updated.status } : updated);

@@ -2,6 +2,7 @@ import { isHubOrder } from '../orders/hub-order-mode';
 import { ConflictException } from '@nestjs/common';
 import { HubVehicleUseApproval, Prisma } from '@prisma/client';
 import { recoveryPackageReady, relayIntake, relayPackageReady, requireRelayWarehouse } from './hub-relay';
+import { currentHubRouteWhere } from './hub-service-routes';
 
 type VehicleGeometry = { heightCm: number; widthCm: number; rearDoorHeightMm: number | null; rearDoorWidthMm: number | null };
 
@@ -95,7 +96,10 @@ export function confirmedVehiclePresence(vehicle: VehiclePresence, warehouse: Wa
 
 export function assertHubVehicleAtDepot(vehicle: VehiclePresence, depot: WarehousePosition) {
   if (!confirmedVehiclePresence(vehicle, depot)) {
-    throw new ConflictException({ code: 'HUB_VEHICLE_CHECK_IN_REQUIRED', message: 'Cần kho xác nhận xe đang có mặt tại kho xuất phát trước khi lập kế hoạch.' });
+    throw new ConflictException({
+      code: 'HUB_VEHICLE_CHECK_IN_REQUIRED',
+      message: 'Xe chưa có vị trí hợp lệ tại kho xuất phát. Điều phối viên cần đối soát vị trí xe.',
+    });
   }
 }
 
@@ -132,9 +136,7 @@ export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids:
     const source = relayLeg === 'OUTBOUND' ? relay?.id : origin;
     const destination = relayLeg === 'INBOUND' ? relay?.id : final;
     if (!source || !destination || source === destination || order.reviewStatus !== 'APPROVED' || !order.serviceConfirmedAt || order.hubCancelReason) throw new ConflictException('Đơn chưa đủ điều kiện vận chuyển liên kho hoặc đang chờ hủy.');
-    const routeWhere: Prisma.WarehouseServiceRouteWhereInput = { sourceLocationId: source, destinationLocationId: destination, active: true,
-      effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
-      sourceLocation: { active: true, managingBranch: { active: true } }, destinationLocation: { active: true, managingBranch: { active: true } } };
+    const routeWhere = { ...currentHubRouteWhere(now), sourceLocationId: source, destinationLocationId: destination };
     const route = await tx.warehouseServiceRoute.findFirst({ where: routeWhere });
     if (!route) throw new ConflictException('Tuyến phục vụ hoặc kho không còn hoạt động.');
     await tx.$queryRaw`SELECT id FROM warehouse_service_routes WHERE id=${route.id} FOR SHARE`;

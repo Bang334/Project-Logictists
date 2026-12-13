@@ -33,8 +33,9 @@ export class DriversController {
   @RequirePermission('drivers.read')
   @Get('available')
   available(@Req() req: AuthRequest, @Query('branchId') branchId?: string,
-    @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode) {
-    return this.service.getAvailable(req.user, branchId, transportMode === TransportMode.HUB_TO_HUB);
+    @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode,
+    @Query('at') at?: string) {
+    return this.service.getAvailable(req.user, branchId, transportMode === TransportMode.HUB_TO_HUB, at);
   }
   @RequirePermission('drivers.read')
   @Get(':id')

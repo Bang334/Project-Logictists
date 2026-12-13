@@ -40,8 +40,9 @@ Tiền tố chung theo cấu hình hiện tại của server. `page` mặc đị
 | API | Mục đích |
 |---|---|
 | `GET /hub/orders` | Danh sách yêu cầu trong phạm vi sửa/xem gốc hoặc khách sở hữu |
-| `GET /hub/orders/ready` | Hàng đợi liên kho READY toàn mạng, có phân trang, cần `trips.plan` |
-| `GET /orders/available-for-dispatch?transportMode=HUB_TO_HUB&dispatchMode=AUTOMATIC&branchId=…` | Danh sách xem trước của điều phối tự động. Lọc điểm lấy hàng theo kho đang hoạt động do chi nhánh đã chọn quản lý. `branchId=ALL` cần quyền tối ưu toàn công ty. |
+| `GET /hub/orders/ready` | Hàng đợi liên kho READY toàn mạng, có phân trang, cần `trips.plan`. Chỉ hiện đơn có tuyến còn hiệu lực ở chặng xuất phát từ kho nguồn. |
+| `GET /orders/available-for-dispatch?transportMode=HUB_TO_HUB&dispatchMode=AUTOMATIC&branchId=…` | Danh sách xem trước và số tổng của điều phối tự động. Lọc theo tuyến đang hiệu lực và kho lấy hàng của chi nhánh đã chọn. `branchId=ALL` cần quyền tối ưu toàn công ty. Bàn lập chuyến thủ công kiểm tra tuyến riêng cho từng chặng trung chuyển. |
+| `GET /drivers/available?transportMode=HUB_TO_HUB&at=…` | Danh sách ứng viên có ca và không nghỉ phép đã duyệt tại thời điểm bắt đầu, gửi giờ có múi giờ. Nếu thiếu `at` dùng thời điểm hiện tại. Khi lập hoặc phát hành chuyến, API tiếp tục kiểm tra toàn bộ khoảng lịch thực hiện. |
 | `POST /hub/orders` | Tạo yêu cầu nháp |
 | `GET /hub/orders/:id` | Chi tiết yêu cầu |
 | `PATCH /hub/orders/:id` | Sửa bản khai trước xử lý vật lý |
@@ -49,29 +50,32 @@ Tiền tố chung theo cấu hình hiện tại của server. `page` mặc đị
 | `POST /hub/orders/:id/review` | Body `{version, decision, note?}` |
 | `POST /hub/orders/:id/confirm-service` | Body `{version, acceptedProtectionFeeVnd}` |
 | `POST /hub/orders/:id/cancel` | Body `{version, reason}`; chặn sau tiếp nhận/phân công |
-| `GET /hub/orders/:id/tracking` | Timeline và lịch trình các điểm của chính đơn; thời gian planned/actual riêng, tối đa 100 sự kiện mỗi luồng và 100 điểm lịch trình |
+| `GET /hub/orders/:id/tracking` | Timeline và lịch trình của đơn; tối đa 100 sự kiện mỗi luồng và 100 điểm lịch trình. `packages[].tripIds` chứa mã định danh các chuyến thuộc lịch trình đã phát hành có phân bổ hiệu lực hoặc bằng chứng xử lý của kiện, theo thứ tự chặng. `currentTrip` vẫn là chuyến đang giữ kiện. |
 | `GET /warehouses` | Danh sách kho trong phạm vi được cấp |
 | `GET /warehouses/network` | Danh mục kho hoạt động toàn mạng để chọn điểm |
 | `POST /warehouses` | ADMIN tạo kho, có chi nhánh, mã tỉnh, tọa độ, giờ mở/đóng |
 | `GET/POST /warehouses/service-routes` | Xem tuyến hiệu lực / ADMIN khai báo cặp kho có hướng và hiệu lực |
 | `GET /warehouses/:id/packages` | Các kiện có vị trí vật lý tại kho |
-| `GET /warehouses/:id/stops` | Chuyến/nhiệm vụ sắp phục vụ hoặc đang phục vụ kho. Thêm `view=today` để lấy lượt đến/rời theo ngày tại múi giờ kho, gồm điểm dự kiến và mốc đã ghi nhận hôm nay. |
+| `GET /warehouses/:id/stops` | Chuyến và nhiệm vụ tại kho, kèm `trip.departureDriverStatus` để hiển thị trạng thái nhận chuyến trước lần rời đầu tiên. Thêm `view=today` để lấy lượt theo ngày tại múi giờ kho. |
 | `GET /warehouses/:id/vehicles?view=roster` | Xe thuộc kho đỗ và xe rảnh đang đỗ thực tế tại đây. Trả trạng thái, mốc hiện diện và `canCheckIn` / `canCheckOut` cho hai thao tác luân phiên. |
 | `GET /warehouses/:id/vehicles?view=parked` | Chỉ xe có mốc đỗ được ghi nhận tại kho và đã được giải phóng khỏi chuyến. Trả giờ cùng nguồn `TRIP` (khớp mốc đến của điểm dừng) hoặc `WAREHOUSE` (xác nhận tại kho). |
-| `GET /warehouses/:id/vehicles?view=parking-overview` | Màn Xe đang đỗ lấy cả xe có mốc đỗ và xe đăng ký tại kho chưa có mốc hiện diện. Xe chờ xác nhận có `warehousePresentSince: null`, với nguồn `LAST_POSITION` khi tọa độ lưu trùng kho hoặc `REGISTERED_DEPOT` khi chỉ có hồ sơ kho đỗ. Lượt rời kho mới hơn vị trí lưu loại xe khỏi danh sách đối chiếu. |
-| `GET /warehouses/:id/vehicles/lookup?plateNumber=…` | Nhân viên kho tra biển số chính xác sau chuẩn hóa. Chỉ trả định danh và phiên bản xe nếu xe đủ điều kiện xác nhận có mặt. Xe đã có chuyến hoặc ghi nhận ở kho khác trả trạng thái cần đối soát. |
+| `GET /warehouses/:id/vehicles?view=parking-overview` | Điều phối viên đối soát xe trong chi nhánh. Xe chưa rõ hiện diện có `warehousePresentSince: null`, với nguồn `LAST_POSITION` khi tọa độ lưu trùng kho hoặc `REGISTERED_DEPOT` khi chỉ có hồ sơ kho đỗ. Lượt rời ngoài chuyến mới hơn vị trí lưu loại xe khỏi danh sách. |
+| `GET /warehouses/:id/vehicles/lookup?plateNumber=…` | Điều phối viên tra biển số đã chuẩn hóa trong phạm vi kho quản lý. API chỉ trả định danh và phiên bản để ghi nhận xe đủ điều kiện. Xe đã có chuyến hoặc ghi nhận ở kho khác trả trạng thái tương ứng. |
 | `GET/POST /warehouses/:id/receipts` | Danh sách / tạo phiếu nháp kiểm đếm |
 | `GET/PATCH /warehouses/:id/receipts/:receiptId` | Xem / sửa chi tiết phiếu nháp đúng version và cùng ngữ cảnh |
 | `POST /warehouses/:id/receipts/:receiptId/confirm` | Xác nhận kiểm đếm và chuyển vị trí kiện, body `{version}` |
 | `POST /warehouses/:id/receipts/:receiptId/cancel` | Hủy phiếu nháp, giữ chứng từ; body `{version, reason}` |
-| `POST /warehouses/:id/vehicles/:vehicleId/check-in` | Kho xác nhận xe khả dụng có mặt tại kho đỗ; dùng `expectedUpdatedAt` khi ghi nhận lần mới. Xác nhận lặp tại cùng kho trả lại mốc đang có hiệu lực. |
-| `POST /warehouses/:id/vehicles/:vehicleId/check-out` | Nhân viên kho xác nhận xe đang đỗ rời kho ngoài chuyến, dùng `expectedUpdatedAt` và `Idempotency-Key`. Đóng lượt hiện diện, lưu người và giờ xác nhận. Giữ nguyên trạng thái xe. Xe đã có chuyến phát hành ghi nhận rời tại điểm dừng. |
+| `POST /warehouses/:id/vehicles/:vehicleId/check-in` | Điều phối viên ghi nhận ngoại lệ khi xe khả dụng thực tế có mặt ở kho đỗ đăng ký. Lần ghi mới dùng `expectedUpdatedAt`. Xác nhận lặp tại cùng kho trả lại mốc đang có hiệu lực. |
+| `POST /warehouses/:id/vehicles/:vehicleId/check-out` | Điều phối viên ghi nhận xe rời kho ngoài chuyến bằng `expectedUpdatedAt` và `Idempotency-Key`. Đóng lượt hiện diện và lưu người cùng giờ đối soát. Xe đã phát hành ghi nhận rời tại điểm dừng. |
 | `POST /warehouses/:id/stops/:stopId/load` | Xác nhận xuất đủ kiện của nhiệm vụ LOAD; body `{expectedTripVersion}` |
 | `PATCH /hub/vehicle-types/:id/door` | ADMIN cập nhật mm cửa sau, dùng `expectedUpdatedAt`; chặn khi xe đang thực hiện chuyến |
 | `GET /hub/trips` | Danh sách chuyến liên kho tài xế PRIMARY được phân công |
 | `GET /hub/trips/:id` | Điểm dừng, nhiệm vụ và bố trí từng bước của chuyến tài xế được phân công |
-| `POST /hub/trips/:id/stops/:stopId/arrive` | Tài xế xác nhận đến, body `{version}` |
-| `POST /hub/trips/:id/stops/:stopId/depart` | Tài xế xác nhận rời sau bàn giao, body `{version}` |
+| `POST /warehouses/:id/trips/:tripId/stops/:stopId/arrive` | Nhân viên kho xác nhận đến, body `{version}` |
+| `POST /warehouses/:id/trips/:tripId/stops/:stopId/depart` | Nhân viên kho xác nhận rời sau bàn giao, body `{version}`. Lần rời đầu cần tài xế chính đã nhận chuyến. |
+| `GET /hub/driver/assignments` và `GET /hub/driver/assignments/:tripId` | Danh sách và chi tiết các chuyến đã phát hành trong phạm vi phân công tài xế. |
+| `PATCH /trips/:id/publish` | Điều phối viên gửi `expectedVersion` và `Idempotency-Key`. Phản hồi gồm `id`, `tripNumber`, `status`, `version` và `publishedAt`. Gửi lại cùng khóa và nội dung trả đúng kết quả đã lưu sau khi kiểm tra lại quyền, kể cả khi chuyến đã tiến sang trạng thái khác. |
+| `POST /hub/driver/assignments/:tripId/:assignmentId/response` | App tài xế nhận hoặc từ chối cùng lý do. Ghi phản hồi, lịch sử và outbox trong một transaction để cập nhật Giám sát chuyến và Chuyến tại kho. |
 | `POST /hub/trips/:id/finish` | Đóng chuyến sau khi xác nhận đến điểm cuối, body `{version}` |
 
 Đơn mới nhận `customerId`, `sourceLocationId`, `destinationLocationId`, `sender/recipient: {name,phone,email?}`, `pickupServiceDurationMinutes`, `deliveryServiceDurationMinutes`, `items` và `notes?`. Mỗi dòng có `description`, `packageType`, danh sách `packages` theo DTO hiện hữu (`lengthMm`, `widthMm`, `heightMm`, `weightG` dạng chuỗi gram, loại hàng và giới hạn xếp chồng). Thời gian bốc/dỡ phải được khai báo, không mặc định một con số nghiệp vụ.
