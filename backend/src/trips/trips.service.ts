@@ -2542,7 +2542,7 @@ export class TripsService {
 
     const baseVehicles = candidateVehicles.map((vehicle) => {
       const endDepotLoc =
-        vehicle.endDepotLocation && vehicle.endDepotLocation.active
+        !hubMode && vehicle.endDepotLocation && vehicle.endDepotLocation.active
           ? vehicle.endDepotLocation
           : null;
       const allowsHazmat = vehicleTypeAllowsHazmat(vehicle.vehicleTypeRecord);
@@ -2563,7 +2563,7 @@ export class TripsService {
         ...(allowsHazmat ? { allows_hazmat: true } : {}),
         has_tail_lift: vehicle.vehicleTypeRecord.hasTailLift ?? false,
         toll_factor: Number(vehicle.vehicleTypeRecord.tollFactor ?? 1),
-        return_to_depot: vehicle.returnToDepot ?? true,
+        return_to_depot: hubMode || (vehicle.returnToDepot ?? true),
         ...(endDepotLoc
           ? {
               end_depot: {
