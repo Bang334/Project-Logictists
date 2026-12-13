@@ -36,7 +36,7 @@ export function operationalTask({ stops, trip, assignment, tracking }: Snapshot,
     Boolean(trip.actualStartTime && index < 0 && end?.stopType === "DEPOT_END" && end.locationId);
   const earliestDeparture = current?.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
     current.arrivedAt && !trip.actualStartTime ? trip.plannedStartTime : undefined;
-  const base = { current, next, earliestDeparture, finishCandidate, sessionOpen: Boolean(tracking),
+  const base = { current, next, earliestDeparture, finishCandidate, started: Boolean(trip.actualStartTime), sessionOpen: Boolean(tracking),
     completed: route.filter(settled).length, total: route.length };
   function state<P extends string>(phase: P, actor: "DRIVER" | "WAREHOUSE" | "SERVER", missing: string) {
     return { ...base, phase, actor, missing };
@@ -64,7 +64,7 @@ export function operationalTask({ stops, trip, assignment, tracking }: Snapshot,
   return state("ARRIVE", "WAREHOUSE", "Chờ kho xác nhận đến");
 }
 
-export type OperationalTask = ReturnType<typeof operationalTask>;
+export type OperationalTask = ReturnType<typeof operationalTask> & { route?: string };
 export function taskHint(task: OperationalTask) {
   return [task.missing, cargoHint(task.current)].filter(Boolean).join(" · ");
 }

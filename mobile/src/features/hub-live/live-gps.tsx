@@ -3,22 +3,22 @@ import type { GpsSummary } from "../driver-v2/gps/sqlite";
 import { gpsDisplay, type CollectorStatus } from "./gps-display";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import { useEffect, useRef, useState } from "react";
-import { AppState, Text } from "react-native";
+import { AppState, Linking, Text } from "react-native";
 import { TrackingCollector } from "../driver-v2/gps/collector";
 import { liveNativeForeground, locationPermission } from "../driver-v2/gps/expo-foreground";
 import { gpsDeviceStore } from "../driver-v2/gps/native-store";
 import { type Eligibility, type Permission } from "../driver-v2/gps/lifecycle";
 import { productBackgroundEnabled } from "../driver-v2/gps/background-mode";
-import { Action, Card } from "../../driver-readonly/ui";
+import { Action, Card, styles } from "../../driver-readonly/ui";
 import { HubHttpError, type HubSession } from "./transport";
 import type { LiveExecution, createDriverHubAdapter } from "./driver-adapter";
 import { batchUploadAllowed, dueGpsRows, gpsRetryAt, gpsUploadInFlight, persistedGpsSample, sendGpsRows, temporaryGpsError } from "./gps-sequence";
 
 export function LiveGps({ api, authority, session, execution, assignmentVersion, isCurrent, onError, onExpired, onRenew,
-  allowBackground = false, visible = true }: {
+  summaryOnly = false, canControl = true, allowBackground = false, visible = true }: {
   api: ReturnType<typeof createDriverHubAdapter>; session: HubSession; execution: LiveExecution; assignmentVersion: number;
   authority: string; isCurrent(session: HubSession): boolean; onError(error: unknown): void; onExpired(): void; onRenew(execution: LiveExecution): void;
-  allowBackground?: boolean;
+  summaryOnly?: boolean; canControl?: boolean; allowBackground?: boolean;
   visible?: boolean;
 }) {
   const [mode, setMode] = useState<"OFF" | "FOREGROUND" | "BACKGROUND">("OFF");
@@ -264,18 +264,29 @@ export function LiveGps({ api, authority, session, execution, assignmentVersion,
 
   if (!visible) return null;
   const info = gpsDisplay(mode === actual ? actual : "OFF", snapshot, position, now);
+  if (summaryOnly) return <Card>
+    <Text style={styles.heading}>Đồng bộ GPS</Text>
+    <Text style={styles.body}>{info.queue}</Text>
+    <Text style={styles.meta}>Máy chủ đã nhận · {info.server}</Text>
+  </Card>;
+  const settings = access === "RESTRICTED" || access === "SERVICES_DISABLED";
+  const eligible = canControl && !!access && !settings && isCurrent(session) &&
+    now < Math.min(Date.parse(session.expiresAt), Date.parse(execution.expiresAt));
   return <Card>
-    <Text>Quyền vị trí · {access === "FOREGROUND" ? "Đã cấp khi dùng" : access === "SERVICES_DISABLED" ?
+    <Text style={styles.heading}>{info.collector}</Text>
+    <Text style={styles.body}>Quyền vị trí · {access === "FOREGROUND" ? "Đã cấp khi dùng" : access === "SERVICES_DISABLED" ?
       "Dịch vụ vị trí đã tắt" : access ? "Chưa cấp" : "Chưa kiểm tra"} · Nền {background == null ? "chưa rõ" : background ? "đã cấp" : "chưa cấp"}</Text>
-    <Text>Phiên GPS · Hạn máy chủ {new Date(execution.expiresAt).toLocaleString("vi-VN")}</Text>
-    <Text>{info.collector}</Text>
-    <Text>Trên thiết bị · {info.local}</Text>
-    <Text>Máy chủ đã nhận · {info.server}</Text>
-    <Text>{info.queue}</Text>
-    {message && <Text accessibilityRole="alert">{message}</Text>}
-    <Action label={mode !== "OFF" ? "Dừng GPS trên thiết bị" : "Bật GPS tiền cảnh"}
-      onPress={() => { setMessage(undefined); setMode(mode === "OFF" ? "FOREGROUND" : "OFF"); }} />
-    {mode === "OFF" && allowBackground && productBackgroundEnabled() && <Action label="Bật thu GPS nền"
-      onPress={() => { setMessage(undefined); setMode("BACKGROUND"); }} />}
+    <Text style={styles.meta}>Phiên GPS · Hạn máy chủ {new Date(execution.expiresAt).toLocaleString("vi-VN")}</Text>
+    <Text style={styles.body}>Trên thiết bị · {info.local}</Text>
+    <Text style={styles.body}>Máy chủ đã nhận · {info.server}</Text>
+    <Text style={styles.meta}>{info.queue}</Text>
+    {message && <Text accessibilityRole="alert" style={styles.body}>{message}</Text>}
+    {mode !== "OFF" ? <Action label="Dừng GPS trên thiết bị" onPress={() => { setMessage(undefined); setMode("OFF"); }} /> :
+      settings && canControl ? <Action label="Mở cài đặt vị trí" onPress={() => void (access === "SERVICES_DISABLED" ?
+        Linking.sendIntent("android.settings.LOCATION_SOURCE_SETTINGS") : Linking.openSettings()).catch(() => setMessage("Hãy mở Cài đặt Android."))} /> :
+      eligible && <Action primary label={access === "FOREGROUND" ? "Bật GPS khi mở chuyến" : "Cấp quyền và bật GPS"}
+        onPress={() => { setMessage(undefined); setMode("FOREGROUND"); }} />}
+    {eligible && mode === "OFF" && access === "FOREGROUND" && allowBackground && productBackgroundEnabled() &&
+      <Action label="Bật thu GPS nền" onPress={() => { setMessage(undefined); setMode("BACKGROUND"); }} />}
   </Card>;
 }

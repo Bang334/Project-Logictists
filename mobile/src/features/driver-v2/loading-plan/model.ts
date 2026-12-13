@@ -10,6 +10,8 @@ export interface Scope {
 }
 export interface ManifestTask {
   id: string;
+  visit?: number;
+  sequence?: number;
   stopId: string;
   stop: string;
   action: "LOAD" | "UNLOAD";
@@ -139,6 +141,24 @@ export function sequenceFor(plan: LoadingPlan, action: ManifestTask["action"], l
     const tasks = action === "UNLOAD" && live ? canonicalUnload(plan, index)?.tasks ?? [] : manifest;
     return [{ step, number: index + 1, tasks }];
   });
+}
+
+export function stepGuide(plan: LoadingPlan, index: number) {
+  const step = plan.steps[index];
+  const tasks = step.taskIds.map(id => plan.tasks.find(t => t.id === id)).filter(t => t !== undefined);
+  const unload = canonicalUnload(plan, index);
+  return { loads: tasks.filter(t => t.action === "LOAD"), unloads: unload?.tasks ?? [],
+    unavailable: tasks.some(t => t.action === "UNLOAD") && !unload };
+}
+
+export function packageSteps(plan: LoadingPlan, packageId: string) {
+  const tasks = new Map(plan.tasks.filter(t => t.packageId === packageId).map(t => [t.id, t]));
+  return plan.steps.flatMap((step, index) => step.taskIds.flatMap(id => {
+    const task = tasks.get(id);
+    if (!task) return [];
+    const position = task.action === "UNLOAD" ? canonicalUnload(plan, index)?.tasks.findIndex(t => t.id === id) : undefined;
+    return [{ task, index, position }];
+  }));
 }
 
 export function unloadPreview(plan: LoadingPlan, stepIndex: number, completed: number) {

@@ -1,3 +1,4 @@
+import { routeTitle } from "./task-first";
 import { operationalTask, type OperationalTask } from "./operational-task";
 import { teamSession, type SavedSession } from "../hub-live/team-session";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -46,9 +47,9 @@ function projectAssignment({ trip, assignment }: Listed): AssignmentList["data"]
     trip: { ...trip, vehicle: trip.vehicle, status: trip.status as AssignmentDetail["trip"]["status"], start: null, end: null } };
 }
 
-export function projectDriverDetail(detail: Detail): AssignmentDetail & { operation: OperationalTask } {
+export function projectDriverDetail(detail: Detail): AssignmentDetail & { operation: OperationalTask; liveStops: Detail["stops"] } {
   const assignment = projectAssignment(detail);
-  return { ...assignment, operation: operationalTask(detail), trip: { ...assignment.trip, stops: detail.stops.map(stop => {
+  return { ...assignment, liveStops: detail.stops, operation: { ...operationalTask(detail), route: routeTitle(detail.stops) }, trip: { ...assignment.trip, stops: detail.stops.map(stop => {
     if (!stop.address || stop.latitude === undefined || stop.longitude === undefined) throw new Error("DRIVER_STOP_UNAVAILABLE");
     return { ...stop, actualArrivalTime: stop.arrivedAt, actualDepartureTime: stop.departedAt,
       address: stop.address, latitude: stop.latitude, longitude: stop.longitude,
@@ -248,7 +249,7 @@ function useProductController(transport: HubTransport) {
     }
   }, [adapter, logout, transport]);
 
-  const readJourney = useCallback(async (trip: AssignmentDetail["trip"]) => {
+  const readJourney = useCallback(async (trip: Pick<AssignmentDetail["trip"], "id" | "version"> & { stops: readonly { sequence: number }[] }) => {
     const current = active.current;
     if (!current) return null;
     try {
@@ -392,7 +393,7 @@ export function DriverProductWorkspace({ product, kind }: {
       : <HomeScreen product state={state} onOpen={open} onPage={showPage} onSchedule={() => navigate("schedule")}
         presence={<DriverPresenceCard read={product.readPresence} confirm={product.confirmPresence} />}
         onAccount={() => navigate("account")} onLogout={() => logout()} allAssignments={assignments} loadedAt={loadedAt}
-        onRefresh={() => void refreshAssignments()} readProgress={product.read} />}
+        onRefresh={() => void refreshAssignments()} readProgress={product.read} onExecute={id => router.push({ pathname: "/driver-v2/execution/[id]", params: { id } })} />}
     <DriverWorkspaceNav selected={kind} onSelect={navigate} />
   </View>;
 }
@@ -430,6 +431,7 @@ export function DriverProductAssignment({ product, execution }: {
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
   if (execution) return <ProductTripExecution key={id} tripId={id} read={product.readExecution} adapter={product.adapter}
     authority={product.authority} isCurrent={product.isCurrent} onError={product.handleExecutionError} onBack={back}
+    readJourney={product.readJourney} onPlan={() => router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id } })}
     openJournal={openExecutionJournal} onMap={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })} />;
   return <ProductTripOverview key={id} detail={outcome?.detail ?? null} loading={!outcome} error={outcome?.error}
     journey={outcome?.journey}

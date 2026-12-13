@@ -1,3 +1,4 @@
+import { groupVisits } from "../visits";
 import { choices, ensure, integer, list, object, text } from "../../hub-live/checks";
 import type { createDriverHubAdapter } from "../../hub-live/driver-adapter";
 import type { Vector } from "./geometry";
@@ -19,6 +20,7 @@ export function projectPublishedPlan(value: unknown, detail: Detail): LoadingPla
   const vehicleMm: Vector = [integer(dimensions.lengthMm, 1), integer(dimensions.widthMm, 1), integer(dimensions.heightMm, 1)];
   const scope = { driverId: detail.assignment.driverId, assignmentId: detail.assignment.id,
     assignmentVersion: detail.assignment.version, tripId: detail.trip.id, tripVersion: detail.trip.version };
+  const visits = new Map(groupVisits(detail.stops).flatMap((v,i) => v.stops.map(s => [s.id,i+1] as const)));
   const all = new Map(detail.stops.flatMap(stop => stop.tasks.map(task => [task.id, { stop, task }] as const)));
   const parcels = new Map<string, Parcel>();
   const parcelDimensions = new Map<string, Vector>();
@@ -48,7 +50,7 @@ export function projectPublishedPlan(value: unknown, detail: Detail): LoadingPla
       const instance = all.get(taskId), pkg = instance?.task.package;
       ensure(instance && pkg && parcels.has(pkg.id) && !tasks.has(taskId), "INVALID_PLAN_TASK");
       tasks.set(taskId, { id: taskId, packageId: pkg.id, action: instance.task.action,
-        stopId: instance.stop.id, stop: instance.stop.address ?? "Điểm " + instance.stop.sequence });
+        visit: visits.get(instance.stop.id), sequence: instance.stop.sequence, stopId: instance.stop.id, stop: instance.stop.address ?? "Điểm " + instance.stop.sequence });
       return taskId;
     });
     const placements = list(row.placements, value => {

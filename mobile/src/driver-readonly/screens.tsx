@@ -1,4 +1,5 @@
-import { taskHint } from "../features/driver-v2/operational-task";
+import { TripFocus } from "../features/driver-v2/task-first";
+import type { OperationalTask } from "../features/driver-v2/operational-task";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, Text, TextInput, View } from "react-native";
 import type { State } from "../store";
@@ -114,12 +115,13 @@ export function HomeScreen(props: AssignmentScreenProps & {
   onAccount: () => void;
   onLogout: () => void;
   loadedAt?: string;
+  onExecute?: (id: string) => void;
   readProgress?: (id: string) => Promise<AssignmentDetail | null>;
 }) {
   const { state, onOpen } = props;
   const items = state.list?.data.map(assignmentCard) ?? [];
   const [now, setNow] = useState(Date.now);
-  const [progress, setProgress] = useState<{ id: string; loadedAt?: string; count: number; total: number; hint?: string }>();
+  const [progress, setProgress] = useState<{ id: string; loadedAt?: string; operation?: OperationalTask; route: string }>();
   useEffect(() => {
     const clock = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(clock);
@@ -139,8 +141,7 @@ export function HomeScreen(props: AssignmentScreenProps & {
     void readProgress(activeId).then(detail => {
       if (!current || !detail || detail.trip.id !== activeId) return;
       const overview = assignmentOverview(detail);
-      setProgress({ id: activeId, loadedAt, count: overview.completedStopCount, total: overview.operation?.total ?? overview.stops.length,
-        hint: overview.operation ? [overview.operation.current?.address, taskHint(overview.operation)].filter(Boolean).join(" · ") : undefined });
+      setProgress({ id: activeId, loadedAt, operation: overview.operation, route: overview.operation?.route ?? "" });
     }, () => { if (current) setProgress(undefined); });
     return () => { current = false; };
   }, [activeId, loadedAt, readProgress]);
@@ -159,19 +160,21 @@ export function HomeScreen(props: AssignmentScreenProps & {
           <Action label="Đăng xuất" onPress={props.onLogout} disabled={state.busy} />
         </View>}
       </Card>
-      {props.presence}
       {featured && (
         <>
           <Text accessibilityRole="header" style={styles.heading}>
             {props.product && active.length ? "Chuyến đang thực hiện" : accepted ? "Chuyến đã nhận" : props.product ? "Chuyến sắp tới"
               : active.length ? "Đang thực hiện trên trang này" : "Sắp tới trên trang này"}
           </Text>
-          <AssignmentTile item={featured} onOpen={onOpen} compact={props.product}
-            emphasis={props.product ? active.length ? "current" : "upcoming" : undefined} />
-          {props.product && featured.tripId === activeId && progress && progress.id === activeId && progress.loadedAt === loadedAt &&
-            <Text style={styles.meta}>Đã hoàn thành {progress.count}/{progress.total} điểm dừng{progress.hint ? " · " + progress.hint : ""}</Text>}
+          {props.product && progress?.operation && progress.id === featured.tripId && progress.loadedAt === loadedAt &&
+            featured.assignmentStatus === "ACCEPTED" && props.onExecute ?
+            <TripFocus item={featured} operation={progress.operation} route={progress.route}
+              open={() => props.onExecute?.(featured.tripId)} detail={() => onOpen(featured.assignmentId)} /> :
+            <AssignmentTile item={featured} onOpen={onOpen} compact={props.product}
+              emphasis={props.product ? active.length ? "current" : "upcoming" : undefined} />}
         </>
       )}
+      {props.presence}
       {active.length > 1 && <Text style={styles.meta}>{props.product ? "Có nhiều chuyến đang thực hiện. Chọn chuyến để xem chi tiết." : "Trang này có nhiều chuyến đang thực hiện."}</Text>}
       {showUpcoming && <><Text accessibilityRole="header" style={styles.heading}>Chuyến sắp tới</Text>
         <AssignmentTile item={upcoming} onOpen={onOpen} compact emphasis="upcoming" /></>}

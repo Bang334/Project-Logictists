@@ -1,3 +1,5 @@
+import { VisitTimeline } from "./visit-timeline";
+import type { LiveDetail } from "./task-first";
 import { taskHint } from "./operational-task";
 import { useState, type ReactNode } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -27,7 +29,7 @@ const journeyTones: Record<keyof typeof journeyLabels, { icon: StitchIconName; i
 };
 
 export function ProductTripOverview({ detail, loading, error, onBack, onRetry, onExecution, onPlan, onMap, response, journey }: {
-  detail: AssignmentDetail | null; loading: boolean; error?: string | null; onBack: () => void; onRetry: () => void;
+  detail: (AssignmentDetail & { liveStops?: LiveDetail["stops"] }) | null; loading: boolean; error?: string | null; onBack: () => void; onRetry: () => void;
   onExecution?: () => void; onPlan: () => void; onMap: () => void; response?: ReactNode;
   journey?: PublishedJourney | null;
 }) {
@@ -90,6 +92,10 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
           {expanded && <View style={styles.details}>
             <Text selectable style={ui.meta}>Mã chuyến đầy đủ {trip.tripNumber}</Text>
             <Text style={ui.meta}>Chuyến v{trip.tripVersion} · Phân công v{trip.assignmentVersion}</Text>
+            {detail?.liveStops && operation && mayOpenTools ? <>
+              <VisitTimeline stops={detail.liveStops} journey={journey} op={operation} />
+              <Action label="Tải lại hành trình" onPress={onRetry} />
+            </> : <>
             {mayOpenTools && <>
               {journey ? <JourneyCard key={journey.id + ":" + journey.revision + ":" + journey.sourceTripVersion} journey={journey} />
                 : <Text accessibilityLiveRegion="polite" style={ui.meta}>{journey === undefined
@@ -119,6 +125,7 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
               </View>
               </View>)}
             </View>)}
+            </>}
           </View>}
         </DriverSection>
       </>}
