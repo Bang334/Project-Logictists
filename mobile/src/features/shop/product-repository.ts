@@ -1,3 +1,4 @@
+import { teamSession, type SavedSession } from "../hub-live/team-session";
 import { randomUUID } from "expo-crypto";
 import { createShopHubAdapter } from "../hub-live/shop-adapter";
 import { loginFailure, HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
@@ -113,6 +114,7 @@ function translate(error: unknown, action = false): never {
 }
 
 export function createShopProductRepository(transport: HubTransport): ShopRepository {
+  const vault = teamSession("CUSTOMER", transport.authority);
   const api = createShopHubAdapter(transport);
   const sessions = new WeakMap<ShopFixtureSession, State>();
 
@@ -160,42 +162,67 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
     } catch (error) { translate(error); }
   }
 
+  async function connect(input: SavedSession | { username: string; password: string }) {
+    let auth: HubSession | undefined;
+    try {
+      let username: string;
+      let profile: { name: string; customers: ShopSelection["customers"] };
+      if ("accessToken" in input) {
+        const restored = await transport.resume(input);
+        auth = restored.auth;
+        username = restored.username;
+        profile = restored;
+      } else {
+        username = input.username;
+        auth = await transport.login(username, input.password);
+        if (auth.user.role !== "CUSTOMER") throw new ShopFixtureError("NO_SHOP_ACCESS");
+        profile = await transport.profile(auth);
+      }
+      if (!profile.customers.length) throw new ShopFixtureError("NO_SHOP_ACCESS");
+      const sessionAuth = auth;
+      const catalog = await readCatalog(auth).catch(() => unavailable);
+      let chosen = false;
+      const selection: ShopSelection = {
+        customers: profile.customers,
+        choose(id) {
+          const customer = profile.customers.find(row => row.id === id);
+          if (chosen || !customer || Date.parse(sessionAuth.expiresAt) <= Date.now()) throw new ShopFixtureError("NO_SHOP_ACCESS");
+          chosen = true;
+          const session: ShopFixtureSession = { expiresAt: Date.parse(sessionAuth.expiresAt), member: {
+            userId: sessionAuth.user.id, username, fullName: profile.name, membershipLabel: "Thành viên Shop", email: "",
+            shop: { id: customer.id, code: customer.code, name: customer.name, contact: "" },
+          } };
+          vault.save(sessionAuth, customer.id);
+          sessions.set(session, { auth: sessionAuth, catalog, details: new Map(), edits: new Map(), drafts: new Set(), wires: new Map() });
+          return session;
+        },
+        cancel() { if (!chosen) { chosen = true; void transport.logout(sessionAuth).catch(() => undefined); } },
+      };
+      if ("scopeId" in input) return selection.choose(input.scopeId);
+      return selection.customers.length === 1 ? selection.choose(selection.customers[0].id) : selection;
+    } catch (error) {
+      if (auth && "username" in input) void transport.logout(auth).catch(() => undefined);
+      if (error instanceof ShopFixtureError) throw error;
+      const failure = loginFailure(error, !!auth);
+      throw new ShopFixtureError(failure === "NO_ACCESS" ? "NO_SHOP_ACCESS" : failure);
+    }
+  }
   return {
     live: true,
-    async signIn(username, password) {
-      let auth: HubSession | undefined;
-      try {
-        auth = await transport.login(username, password);
-        if (auth.user.role !== "CUSTOMER") throw new ShopFixtureError("NO_SHOP_ACCESS");
-        const profile = await transport.profile(auth);
-        if (!profile.customers.length) throw new ShopFixtureError("NO_SHOP_ACCESS");
-        const sessionAuth = auth;
-        const catalog = await readCatalog(auth).catch(() => unavailable);
-        let chosen = false;
-        const selection: ShopSelection = {
-          customers: profile.customers,
-          choose(id) {
-            const customer = profile.customers.find(row => row.id === id);
-            if (chosen || !customer || Date.parse(sessionAuth.expiresAt) <= Date.now()) throw new ShopFixtureError("NO_SHOP_ACCESS");
-            chosen = true;
-            const session: ShopFixtureSession = { expiresAt: Date.parse(sessionAuth.expiresAt), member: {
-              userId: sessionAuth.user.id, username, fullName: profile.name, membershipLabel: "Thành viên Shop", email: "",
-              shop: { id: customer.id, code: customer.code, name: customer.name, contact: "" },
-            } };
-            sessions.set(session, { auth: sessionAuth, catalog, details: new Map(), edits: new Map(), drafts: new Set(), wires: new Map() });
-            return session;
-          },
-          cancel() { if (!chosen) { chosen = true; void transport.logout(sessionAuth).catch(() => undefined); } },
-        };
-        return selection.customers.length === 1 ? selection.choose(selection.customers[0].id) : selection;
-      } catch (error) {
-        if (auth) void transport.logout(auth).catch(() => undefined);
-        if (error instanceof ShopFixtureError) throw error;
-        const failure = loginFailure(error, !!auth);
-        throw new ShopFixtureError(failure === "NO_ACCESS" ? "NO_SHOP_ACCESS" : failure);
-      }
+    signIn(username, password) {
+      vault.clear();
+      return connect({ username, password });
+    },
+    restore() {
+      const saved = vault.read();
+      if (!saved) return;
+      return connect(saved).catch(error => {
+        if (error instanceof ShopFixtureError && !["NETWORK", "SERVER"].includes(error.code)) vault.clear();
+        throw error;
+      });
     },
     logout(session) {
+      vault.clear();
       const state = sessions.get(session);
       sessions.delete(session);
       if (state) void transport.logout(state.auth).catch(() => undefined);
