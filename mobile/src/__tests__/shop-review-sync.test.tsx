@@ -1,3 +1,4 @@
+import { groupPackages } from "../features/shop/order-management/order-projections";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { AppState } from "react-native";
 import { HubHttpError, type HubTransport, type Wire } from "../features/hub-live/transport";
@@ -68,11 +69,16 @@ it("advances without warehouse inputs and posts the OrderStop defaults only on c
   jest.spyOn(repo, "createDraft").mockReturnValue(fresh);
   current.version = 0;
   current.reviewStatus = null;
-  render(<Wizard session={session} />);
+  const view = render(<Wizard session={session} />);
   for (let step = 1; step <= 4; step++) {
     expect(screen.getByText(new RegExp("Bước " + step + "/4"))).toBeTruthy();
     expect(screen.queryByText(/Thời lượng phục vụ|Thời gian xử lý/)).toBeNull();
     expect(screen.queryByLabelText(/Thời gian xử lý/)).toBeNull();
+    if (step === 2) {
+      expect(screen.getAllByText("Đã chọn")).toHaveLength(1);
+      expect(screen.getAllByText("Kho 2")).toHaveLength(1);
+      expect(screen.getAllByText("Kho 3")).toHaveLength(1);
+    }
     if (step < 4) await act(async () => { fireEvent.press(screen.getByText("Tiếp tục")); });
   }
   await act(async () => { fireEvent.press(screen.getByText("Gửi yêu cầu vận chuyển")); });
@@ -80,6 +86,25 @@ it("advances without warehouse inputs and posts the OrderStop defaults only on c
   expect(calls.map(c => [c.method, c.path])).toEqual([["POST", "/hub/orders"], ["POST", "/hub/orders/ORDER-A/submit"]]);
   expect(JSON.parse(calls[0].body)).toMatchObject({ pickupServiceDurationMinutes: 15, deliveryServiceDurationMinutes: 15 });
   expect(JSON.parse(calls[1].body)).toEqual({ version: 1 });
+  expect(screen.getByText("Chờ điều phối duyệt")).toBeTruthy();
+  mockFocus = false;
+  view.rerender(<Wizard session={session} />);
+  current.reviewStatus = "APPROVED";
+  mockFocus = true;
+  view.rerender(<Wizard session={session} />);
+  await act(async () => {});
+  expect(screen.getByText("Chờ xác nhận dịch vụ")).toBeTruthy();
+  expect(screen.queryByText("Chờ điều phối duyệt")).toBeNull();
+  expect(command).toHaveBeenCalledTimes(2);
+});
+it("keeps distinct trip allocations, custody and exceptions out of shared groups", async () => {
+  const { repo, session } = await setup();
+  const detail = await repo.orderDetail(session, "ORDER-A");
+  const item = { ...detail.packages[0], tripIds: ["A"] };
+  const groups = groupPackages([item, { ...item, packageId: "2", code: "two" },
+    { ...item, packageId: "3", tripIds: ["B"] }, { ...item, packageId: "4", currentTripId: "B" },
+    { ...item, packageId: "5", received: true }, { ...item, packageId: "6", exception: "damage" }]);
+  expect(groups.map(group => group.map(pkg => pkg.packageId))).toEqual([[item.packageId, "2"], ["3"], ["4"], ["5"], ["6"]]);
 });
 it("retains identity, units and versions through patch, lost submit and replay", async () => {
   const ctx = await setup();
@@ -115,7 +140,7 @@ it("does not send stale versions or reuse drafts across scopes", async () => {
 it("polls only foreground focused detail and updates approval without reopening", async () => {
   jest.useFakeTimers();
   const ctx = await setup();
-  const watch = jest.spyOn(AppState, "addEventListener");
+  const watch = jest.spyOn(AppState, "addEventListener").mockClear();
   const view = render(<ShopOrderDetailScreen />);
   await act(async () => {});
   expect(screen.getByText("Bổ sung số điện thoại")).toBeTruthy();

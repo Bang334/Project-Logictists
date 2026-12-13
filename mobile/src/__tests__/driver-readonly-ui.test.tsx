@@ -1,3 +1,4 @@
+import { Text } from "react-native";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { renderRouter } from "expo-router/testing-library";
 import RootLayout from "../app/_layout";
@@ -87,7 +88,8 @@ test("Home separates assignment labels from trip status and preserves loading an
   const onPage = jest.fn();
   const noop = jest.fn();
   const props = { onPage, onOpen: noop, onSchedule: noop, onAccount: noop, onLogout: noop };
-  const rendered = render(<HomeScreen {...props} state={{ ...state, list: null, loadingList: true }} />);
+  const rendered = render(<HomeScreen {...props} presence={<Text>Có mặt tại kho</Text>} state={{ ...state, list: null, loadingList: true }} />);
+  expect(screen.getAllByText("Có mặt tại kho")).toHaveLength(1);
   expect(screen.getByLabelText("Đang tải phân công")).toBeTruthy();
   expect(screen.queryByText("Chưa có phân công.")).toBeNull();
   rendered.rerender(<HomeScreen {...props} state={{ ...state, error: "Mất kết nối" }} />);

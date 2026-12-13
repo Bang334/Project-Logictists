@@ -11,8 +11,8 @@ import { ShopFixtureError } from "../fixture-repository";
 import type { ShopFixtureSession } from "../fixture-repository";
 import { orderLabels } from "../read-model";
 import { useShopFixture } from "../shop-session";
-import { ShopButton, ShopCard, ShopHeading, ShopPage, ShopReference, ShopRoute, styles } from "../shop-ui";
-import { orderFilters } from "./order-projections";
+import { OrderBadge, ShopButton, ShopCard, ShopHeading, ShopPage, ShopReference, ShopRoute, styles } from "../shop-ui";
+import { groupPackages, orderFilters } from "./order-projections";
 import type { OrderFilter, ShopOrderDetail, ShopOrderList } from "./order-projections";
 import { formatOrderTime, orderNumber, orderTimingLabel } from "./order-format";
 import { Wizard } from "../create-order/wizard-screen";
@@ -24,10 +24,8 @@ import type { ShipmentView } from "../shipment/shipment-model";
 const { colors, radius, spacing, touchTarget } = driverTheme;
 
 function Status({ order }: { order: ShopOrderList["items"][number] }) {
-  const tone = order.lifecycle === "COMPLETED" ? local.success : order.lifecycle === "REVIEW" || order.lifecycle === "RECEIPT"
-    ? local.waiting : undefined;
   return <View style={local.badges}>
-    <Text style={[styles.badge, tone]}>{order.live?.label ?? (order.lifecycle === "COMPLETED" ? "Hoàn thành" : orderLabels[order.lifecycle])}</Text>
+    <OrderBadge lifecycle={order.lifecycle} label={order.live?.label ?? (order.lifecycle === "COMPLETED" ? "Hoàn thành" : orderLabels[order.lifecycle])} />
     {order.hasException && <Text style={[styles.badge, local.warning]}>Có ngoại lệ</Text>}
   </View>;
 }
@@ -74,10 +72,10 @@ export function ShopOrderListScreen() {
       <ShopButton label="Thử tải lại" onPress={reload} />
     </>}
     {result && <>
-      <Text accessibilityLiveRegion="polite" style={styles.meta}>{result.pagination?.localFilter
+      {result.items.length > 0 && <Text accessibilityLiveRegion="polite" style={styles.meta}>{result.pagination?.localFilter
         ? `${result.items.length} đơn khớp trên trang ${result.pagination.page}`
-        : `${result.items.length} / ${result.total} đơn`}</Text>
-      {result.items.length === 0 && <ShopCard>
+        : `${result.items.length} / ${result.total} đơn`}</Text>}
+      {!loading && result.items.length === 0 && <ShopCard>
         <Text style={styles.body}>{result.total === 0 && !term && filter === "ALL" ? "Shop chưa có đơn hàng."
           : result.pagination?.localFilter || page > 1 ? "Không có đơn khớp trên trang này." : "Không có đơn khớp tìm kiếm hoặc bộ lọc."}</Text>
         {result.total === 0 && !term && filter === "ALL"
@@ -166,6 +164,45 @@ export function ShopOrderDetailScreen() {
         : current?.session === state.session && current.id === order.id ? undefined : current);
     }} onEdit={(session, draft) => setEditor({ session, draft })} key={order.id} order={order} reload={reload} />}
   </ShopPage></SafeAreaView>;
+}
+
+function PackageSummary({ order }: { order: ShopOrderDetail }) {
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const counts = new Map<string, number>();
+  for (const item of order.packages) {
+    const status = item.accepted ? "Kho đích đã nhận" : item.reported ? "Đã báo bàn giao"
+      : item.currentTripId ? "Đã gắn chuyến" : item.received ? "Kho nguồn đã nhận" : "Chờ tiếp nhận";
+    counts.set(status, (counts.get(status) ?? 0) + 1);
+  }
+  return <>
+    <Text accessibilityRole="header" style={styles.heading}>Danh sách kiện hàng</Text>
+    {[...counts].map(([status, count]) => <Text key={status} style={styles.meta}>{status} · {count} kiện</Text>)}
+    {groupPackages(order.packages).map(group => {
+      const item = group[0];
+      const id = item.packageId;
+      const open = expanded.includes(id);
+      return <ShopCard key={id}>
+        <Text style={styles.heading}>{item.name} · {group.length} kiện</Text>
+        <Text style={styles.meta}>{item.dimensionsCm.map(value => orderNumber.format(value)).join(" × ")} cm · {orderNumber.format(item.weightKg)} kg/kiện</Text>
+        {item.custody && <Text style={styles.meta}>Kho đang giữ kiện · {item.custody}</Text>}
+        {(!item.currentTripId || item.tripIds.some(id => id !== item.currentTripId)) && <Text style={styles.meta}>{item.tripIds.length
+          ? "Chuyến · " + item.tripIds.map(key => compactReference(order.trips.find(trip => trip.tripId === key)?.number ?? key)).join(", ")
+          : "Chưa phân chuyến"}</Text>}
+        {item.currentTripId && <Text style={styles.meta}>Chuyến hiện tại · {compactReference(order.trips.find(trip => trip.tripId === item.currentTripId)?.number ?? item.currentTripId)}</Text>}
+        {item.exception && <Text style={local.warningText}>{item.exception}</Text>}
+        {group.length > 1 && <ShopButton label={open ? "Thu gọn" : "Xem " + group.length + " mã kiện"}
+          onPress={() => setExpanded(old => open ? old.filter(key => key !== id) : [...old, id])} />}
+        {(group.length === 1 || open) && <>
+          <Text style={styles.meta}>{item.received ? "Kho nguồn đã nhận" : "Chưa ghi nhận tiếp nhận tại kho nguồn"}</Text>
+          {item.reported && <Text style={styles.meta}>Tài xế báo bàn giao kiện</Text>}
+          <Text style={styles.meta}>{item.accepted ? "Kho đích đã xác nhận kiện" : "Chưa có xác nhận của kho đích"}</Text>
+          {group.map(pkg => <View key={pkg.packageId} testID={"package-" + pkg.packageId}>
+            <ShopReference code={pkg.code ?? pkg.packageId} />
+          </View>)}
+        </>}
+      </ShopCard>;
+    })}
+  </>;
 }
 
 function DetailContent({ order, reload, onEdit, confirming, setConfirming }: { confirming: boolean; setConfirming: (busy: boolean) => void; onEdit: (session: ShopFixtureSession, draft: ShopDraft) => void; order: ShopOrderDetail; reload: () => void }) {
@@ -276,20 +313,7 @@ function DetailContent({ order, reload, onEdit, confirming, setConfirming }: { c
       <Text style={styles.body}>Kho đích đã nhận {order.accepted}/{order.totals.quantity} kiện</Text>
       {order.exception && <Text style={local.warningText}>Ngoại lệ · {order.exception}</Text>}
     </ShopCard>
-    <Text accessibilityRole="header" style={styles.heading}>Danh sách kiện hàng</Text>
-    {order.packages.map(item => <ShopCard key={item.packageId} testID={"package-" + item.packageId}>
-      <ShopReference code={item.code ?? item.packageId} />
-      <Text style={styles.body}>{item.name}</Text>
-      {item.custody && <Text style={styles.meta}>Kho đang giữ kiện · {item.custody}</Text>}
-      <Text style={styles.meta}>{item.dimensionsCm.map(value => orderNumber.format(value)).join(" × ")} cm · {orderNumber.format(item.weightKg)} kg</Text>
-      <Text style={styles.meta}>{item.received ? "Kho nguồn đã nhận" : "Chưa ghi nhận tiếp nhận tại kho nguồn"}</Text>
-      <Text style={styles.meta}>{item.tripIds.length
-        ? "Chuyến · " + item.tripIds.map(id => compactReference(order.trips.find(trip => trip.tripId === id)?.number ?? id)).join(", ")
-        : "Chưa phân chuyến"}</Text>
-      {item.reported && <Text style={styles.meta}>Tài xế báo bàn giao kiện</Text>}
-      <Text style={styles.meta}>{item.accepted ? "Kho đích đã xác nhận kiện" : "Chưa có xác nhận của kho đích"}</Text>
-      {item.exception && <Text style={local.warningText}>{item.exception}</Text>}
-    </ShopCard>)}
+    <PackageSummary key={order.id} order={order} />
     <Text accessibilityRole="header" style={styles.heading}>Chuyến vận chuyển liên quan</Text>
     {order.trips.length === 0 && <ShopCard><Text style={styles.meta}>Đơn chưa có chuyến.</Text></ShopCard>}
     {order.trips.map(trip => <ShopCard key={trip.tripId}>
@@ -310,8 +334,6 @@ function DetailContent({ order, reload, onEdit, confirming, setConfirming }: { c
 const local = StyleSheet.create({
   badges: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
   warning: { color: colors.warning, backgroundColor: colors.warningSurface },
-  waiting: { color: colors.warning, backgroundColor: colors.warningSurface },
-  success: { color: colors.success, backgroundColor: colors.successSurface },
   search: { flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingLeft: spacing.md,
     backgroundColor: colors.surface, borderRadius: radius.control, borderWidth: 1, borderColor: colors.border },
   searchInput: { flex: 1, minWidth: 0, minHeight: touchTarget, color: colors.text, fontSize: 15, paddingVertical: spacing.sm },

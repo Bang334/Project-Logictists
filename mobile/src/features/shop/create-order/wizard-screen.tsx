@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, BackHandler, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
+import { useContext, useCallback, useEffect, useRef, useState } from "react";
+import { Alert, BackHandler, Keyboard, TextInput, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { driverTheme } from "../../../shared/theme/driver-theme";
@@ -12,6 +13,7 @@ import { StitchIcon } from "../../../shared/components/StitchIcon";
 import { blankLine, normalizeManifest, sampleLines, setDraftLine, validAddress } from "./draft";
 import type { ShopDraft } from "./draft";
 import { editCatalog, pairStillValid, recommendForDraft, selectHubPair, validateDraft } from "./hub-fixture";
+import { useOrderRead } from "../order-management/use-order-read";
 import { AddressStep, HubStep, PackageStep, ReviewStep } from "./wizard-steps";
 
 const steps = ["ADDRESS", "HUBS", "PACKAGES", "REVIEW"] as const;
@@ -192,10 +194,34 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
   const { colors } = driverTheme;
   const confirmed = submission.state === "CONFIRMED" ? submission.receipt : undefined;
 
-  return <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+  const insets = useContext(SafeAreaInsetsContext);
+  const scroll = useRef<ScrollView>(null);
+  const offset = useRef(0);
+  const revealField = useCallback(() => {
+    if (Platform.OS !== "android" || !Keyboard.isVisible()) return;
+    const field = TextInput.State.currentlyFocusedInput();
+    const view = scroll.current;
+    if (!field || !view) return;
+    view.getNativeScrollRef()?.measureInWindow((_, top, _width, height) => {
+      field.measureInWindow((_x, y, _w, h) => {
+        if (!height || !h || scroll.current !== view || field !== TextInput.State.currentlyFocusedInput()) return;
+        const bottom = Math.min(top + height, Keyboard.metrics()?.screenY ?? Infinity);
+        const delta = y < top ? y - top - 8 : Math.max(0, y + h + 12 - bottom);
+        if (delta) view.scrollTo({ y: Math.max(0, offset.current + delta), animated: false });
+      });
+    });
+  }, []);
+  useEffect(() => {
+    const listener = Keyboard.addListener("keyboardDidShow", revealField);
+    return () => listener.remove();
+  }, [revealField]);
+
+  return <KeyboardAvoidingView style={styles.screen} behavior="padding"
+    keyboardVerticalOffset={Platform.OS === "android" ? insets?.top ?? 0 : 0}>
     <ShopHeader title={initial?.editing ? "Bổ sung · " + initial.editing.number : confirmed ? "Đã gửi yêu cầu vận chuyển" : step === "REVIEW" ? "Xem lại yêu cầu" : "Tạo yêu cầu vận chuyển"}
       onBack={locked ? undefined : back} />
-    <ScrollView key={confirmed ? "receipt" : step} style={styles.screen}
+    <ScrollView ref={scroll} onLayout={revealField} onFocus={revealField} scrollEventThrottle={16}
+      onScroll={event => { offset.current = event.nativeEvent.contentOffset.y; }} key={confirmed ? "receipt" : step} style={styles.screen}
       contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       {!repository.live && <Text style={styles.badge}>FIXTURE QA</Text>}
       {confirmed ? <Receipt receipt={confirmed} live={repository.live} onRestart={beginAgain}
@@ -254,17 +280,21 @@ function Receipt({ receipt, live, onRestart, onOpenOrder }: {
   receipt: ShopFixtureReceipt; live?: boolean; onRestart: () => void; onOpenOrder: (orderId: string) => void;
 }) {
   const { order } = receipt;
+  const { repository } = useShopFixture();
+  const load = useCallback((session: ShopFixtureSession) => repository.orderDetail(session, order.id), [repository, order.id]);
+  const { outcome } = useOrderRead(order.id, load, 15000, !live);
+  const latest = outcome && "data" in outcome ? outcome.data.live?.label : undefined;
   const totals = summarizePackages(order.packages);
   return <>
     <View style={local.receiptHero}>
       <View style={local.receiptMark}><StitchIcon name="check" size={29} color={driverTheme.colors.success} /></View>
       <ShopReference code={order.number ?? order.id} />
-      <Text style={styles.badge}>{order.live?.label ?? "Chờ duyệt"}</Text>
+      <Text style={styles.badge}>{live ? latest ?? "Đã gửi yêu cầu" : order.live?.label ?? "Chờ duyệt"}</Text>
     </View>
     <ShopCard>
       <ShopRoute source={order.source.name} destination={order.destination.name} />
       <Text style={styles.body}>{totals.quantity} kiện · {totals.weightKg} kg</Text>
-      <Text style={styles.meta}>{live ? "Yêu cầu đã được gửi để điều phối duyệt." : "Yêu cầu mẫu đã được lưu. Kho nguồn chưa tiếp nhận và đơn chưa được phân chuyến."}</Text>
+      <Text style={styles.meta}>{live ? "Mở chi tiết đơn để theo dõi tiến độ." : "Yêu cầu mẫu đã được lưu. Kho nguồn chưa tiếp nhận và đơn chưa được phân chuyến."}</Text>
     </ShopCard>
     <ShopButton label="Xem chi tiết đơn" onPress={() => onOpenOrder(order.id)} primary />
     <ShopButton label="Tạo yêu cầu mới" onPress={onRestart} />

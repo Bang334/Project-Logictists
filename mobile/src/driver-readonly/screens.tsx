@@ -145,7 +145,7 @@ export function HomeScreen(props: AssignmentScreenProps & {
       <Card>
         <Text style={styles.heading}>{state.profile.fullName}</Text>
         <Text style={styles.meta}>{state.profile.homeBranch.name}</Text>
-        {props.product && loadedAt && <Text style={styles.meta}>Phân công tải lúc {displayTime(loadedAt)}</Text>}
+        {props.product && loadedAt && <Text style={styles.meta}>Cập nhật lúc {displayTime(loadedAt)}</Text>}
         {!props.product && <View style={styles.row}>
           <Action label="Lịch phân công" onPress={props.onSchedule} />
           <Action label="Tài khoản" onPress={props.onAccount} />
@@ -168,7 +168,6 @@ export function HomeScreen(props: AssignmentScreenProps & {
       {active.length > 1 && <Text style={styles.meta}>{props.product ? "Có nhiều chuyến đang thực hiện. Chọn chuyến để xem chi tiết." : "Trang này có nhiều chuyến đang thực hiện."}</Text>}
       {showUpcoming && <><Text accessibilityRole="header" style={styles.heading}>Chuyến sắp tới</Text>
         <AssignmentTile item={upcoming} onOpen={onOpen} compact emphasis="upcoming" /></>}
-      {props.presence}
       <Text accessibilityRole="header" style={styles.heading}>Danh sách phân công</Text>
       <AssignmentPage
         {...props} items={items.filter(item => item.assignmentId !== featured?.assignmentId &&

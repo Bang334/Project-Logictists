@@ -1,7 +1,7 @@
 import { displayDay, groupByVietnamDay, stopStatusLabel, stopTypeLabel } from "../../../driver-readonly/model";
 import { lazy, Suspense, useCallback, useState } from "react";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, TurboModuleRegistry, View } from "react-native";
+import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, TextInput, TurboModuleRegistry, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { driverTheme } from "../../../shared/theme/driver-theme";
@@ -264,6 +264,30 @@ function EtaSummary({ trip, expanded }: { trip: Shipment["trips"][number]; expan
   </ShopCard>;
 }
 
+function PackagePicker({ packages, value, onChange }: {
+  packages: Shipment["packages"]; value?: string; onChange: (id?: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(6);
+  const selected = packages.find(item => item.packageId === value);
+  const matches = packages.filter(item => (item.code ?? item.packageId).toLowerCase().includes(query.toLowerCase().trim()));
+  if (!packages.length) return null;
+  return <>
+    <ShopButton label={selected ? "Kiện · " + (selected.code ?? selected.packageId) : "Lọc theo mã kiện"}
+      onPress={() => { setOpen(!open); setQuery(""); setLimit(6); }} />
+    {open && <>
+      <TextInput style={styles.input} accessibilityLabel="Tìm mã kiện" placeholder="Tìm mã kiện"
+        value={query} onChangeText={text => { setQuery(text); setLimit(6); }} />
+      <Choice label="Tất cả kiện" selected={!selected} onPress={() => { onChange(); setOpen(false); }} />
+      {!matches.length && <Text style={styles.meta}>Không tìm thấy kiện phù hợp.</Text>}
+      {matches.slice(0, limit).map(item => <Choice key={item.packageId} label={item.code ?? item.packageId}
+        selected={item.packageId === value} onPress={() => { onChange(item.packageId); setOpen(false); }} />)}
+      {matches.length > limit && <ShopButton label="Xem thêm mã kiện" onPress={() => setLimit(limit + 6)} />}
+    </>}
+  </>;
+}
+
 function Timeline({ shipment }: { shipment: Shipment }) {
   const [tripId, setTripId] = useState(shipment.requestedTripId);
   const [packageId, setPackageId] = useState(shipment.requestedPackageId);
@@ -278,8 +302,7 @@ function Timeline({ shipment }: { shipment: Shipment }) {
         {shipment.trips.map(trip => <Choice key={trip.tripId} label={trip.number ?? trip.tripId} selected={trip.tripId === tripId}
           onPress={() => { setTripId(trip.tripId); setPackageId(undefined); }} />)}
       </View>
-      <View style={local.choices}>{packages.map(item => <Choice key={item.packageId} label={item.code ?? item.packageId}
-        selected={item.packageId === packageId} onPress={() => setPackageId(item.packageId === packageId ? undefined : item.packageId)} />)}</View>
+      <PackagePicker key={tripId ?? "all"} packages={packages} value={packageId} onChange={setPackageId} />
     </ShopCard>
     {events.length === 0 && <ShopCard><Text style={styles.meta}>Chưa có mốc xác nhận trong phạm vi này.</Text></ShopCard>}
     {events.length > 0 && <ShopCard>

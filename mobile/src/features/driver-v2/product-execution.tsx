@@ -202,13 +202,13 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
     <DriverSection title="Công cụ chuyến">
       <DriverEntry title="Điểm dừng" detail={detail.stops.length + " điểm theo kế hoạch"} icon="orders" onPress={() => openPanel("STOPS")} />
       {onMap && <DriverEntry title="Bản đồ chuyến" icon="map" onPress={onMap} />}
-      <DriverEntry title="Theo dõi GPS" detail={canUseLease ? "Phiên đã xác nhận" : "Chưa có phiên theo dõi đang mở"}
+      <DriverEntry title="Theo dõi GPS" detail={canUseLease ? "Đã mở phiên theo dõi" : "Chưa mở phiên theo dõi"}
         icon="pin" onPress={() => openPanel("GPS")} />
       {canUseLease && <>
         <DriverEntry title="Ảnh kiện hàng" icon="parcel" onPress={() => openPanel("PHOTO")} />
         <DriverEntry title="Báo sự cố" icon="alert" onPress={() => openPanel("INCIDENT")} />
       </>}
-      {access && <DriverEntry title="Đồng bộ chuyến" detail={pendingStart || pendingFinish ? "Có thao tác cần đối soát" : undefined}
+      {access && <DriverEntry title="Đồng bộ chuyến" detail={pendingStart || pendingFinish ? "Có thao tác cần kiểm tra lại" : undefined}
         icon="sync" onPress={() => openPanel("SYNC")} />}
     </DriverSection>
     <Action label="Tải lại trạng thái chuyến" onPress={refresh} disabled={Boolean(busy)} />
@@ -227,7 +227,7 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
       </Text>)}
       </View>
     </View>)}</DriverSection>}
-    {panel === "GPS" && !canUseLease && <Card><Text style={styles.body}>Chưa có phiên theo dõi đang mở.</Text></Card>}
+    {panel === "GPS" && !canUseLease && <Card><Text style={styles.body}>Chưa mở phiên theo dõi.</Text></Card>}
     {canUseLease && <LiveGps key={lease.id} allowBackground visible={panel === "GPS"}
         api={adapter} authority={authority} session={session} execution={lease} assignmentVersion={detail.assignment.version}
         isCurrent={isCurrent} onError={onError} onExpired={refresh} onRenew={setRenewed} />
@@ -258,9 +258,9 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
       {journal.loading && <Text accessibilityRole="progressbar" style={styles.meta}>Đang đọc nhật ký chuyến…</Text>}
       {journal.error && <ScreenMessage message={journal.error} />}
       {journal.data && !pendingStart && !pendingFinish && <Text style={styles.body}>Không có lệnh bắt đầu hoặc hoàn thành đang chờ.</Text>}
-      {pendingStart && !verified && <Action label="Đối soát lệnh bắt đầu" disabled={Boolean(busy)}
+      {pendingStart && !verified && <Action label="Kiểm tra kết quả bắt đầu" disabled={Boolean(busy)}
         onPress={() => void execute("START", session, detail, true)} />}
-      {pendingFinish && <Action label="Đối soát yêu cầu hoàn thành" disabled={Boolean(busy)}
+      {pendingFinish && <Action label="Kiểm tra kết quả hoàn thành" disabled={Boolean(busy)}
         onPress={() => void execute("FINISH", session, detail, true)} />}
       {feedback && <ScreenMessage message={feedback.message} />}
       <Action label="Tải lại nhật ký" onPress={journal.refresh} disabled={Boolean(busy)} />
