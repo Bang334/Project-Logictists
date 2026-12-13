@@ -12,7 +12,7 @@ import { ShopButton, ShopCard, ShopHeader, ShopReference, ShopRoute, styles } fr
 import { StitchIcon } from "../../../shared/components/StitchIcon";
 import { blankLine, normalizeManifest, sampleLines, setDraftLine, validAddress } from "./draft";
 import type { ShopDraft } from "./draft";
-import { editCatalog, pairStillValid, recommendForDraft, selectHubPair, validateDraft } from "./hub-fixture";
+import { editCatalog, pairStillValid, selectHubPair, validateDraft } from "./hub-fixture";
 import { useOrderRead } from "../order-management/use-order-read";
 import { AddressStep, HubStep, PackageStep, ReviewStep } from "./wizard-steps";
 
@@ -54,7 +54,6 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
   }, []);
 
   const manifest = normalizeManifest(draft.lines);
-  const result = recommendForDraft(draft, manifest, catalog);
   const hubValid = pairStillValid(draft, manifest, catalog);
   const locked = submission.state === "SUBMITTING" || submission.state === "SENT_UNCERTAIN";
   const position = steps.indexOf(step);
@@ -244,9 +243,12 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
           : fixtureErrorText[failed]} />}
         {initial && (failed === "REJECTED" || failed === "SENT_UNCERTAIN") && close &&
           <ShopButton label="Quay lại kiểm tra đơn" onPress={close} />}
-        {step === "ADDRESS" && <AddressStep draft={draft} live={repository.live} showErrors={showErrors}
-          onChange={(side, address) => setDraft(previous => ({ ...previous, [side]: address }))} />}
-        {step === "HUBS" && <HubStep draft={draft} result={result} usable={hubValid && !catalogLoading} catalog={catalog} loading={catalogLoading}
+        {step === "ADDRESS" && <AddressStep landmarks={!!repository.geocode} draft={draft} live={repository.live} showErrors={showErrors}
+          onChange={(side, address) => setDraft(previous => ({ ...previous, [side]: address,
+            selection: !previous.editing && previous[side].address !== address.address ? undefined : previous.selection }))} />}
+        {step === "HUBS" && <HubStep
+          lookup={repository.geocode && (address => repository.geocode!(session, address))}
+          draft={draft} manifest={manifest} usable={hubValid && !catalogLoading} catalog={catalog} loading={catalogLoading}
           onEdit={() => move("ADDRESS")} onRetry={refreshCatalog}
           onSelect={pair => { setNotice(undefined); setDraft(previous => ({ ...previous, selection: selectHubPair(previous, pair, catalog) })); }} />}
         {step === "PACKAGES" && <PackageStep live={repository.live} lines={draft.lines} manifest={manifest} showErrors={showErrors}

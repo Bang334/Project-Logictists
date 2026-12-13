@@ -17,6 +17,7 @@ export type ShopSelection = {
 export type ShopRepository = Omit<ShopFixtureRepository, "signIn"> & {
   signIn(username: string, password: string): Promise<ShopFixtureSession | ShopSelection>;
   live?: true;
+  geocode?(session: ShopFixtureSession, address: string): Promise<unknown>;
   restore?(): Promise<ShopFixtureSession | ShopSelection> | undefined;
   resumeSubmit?(session: ShopFixtureSession, id: string, version: number, key: string): Promise<void>;
   editDraft?(session: ShopFixtureSession, id: string, version: number): import("./create-order/draft").ShopDraft;

@@ -1,3 +1,4 @@
+import { publicLandmark } from "./create-order/public-landmark";
 import { teamSession, type SavedSession } from "../hub-live/team-session";
 import { randomUUID } from "expo-crypto";
 import { createShopHubAdapter } from "../hub-live/shop-adapter";
@@ -209,6 +210,15 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
   }
   return {
     live: true,
+    // Keep disabled until CUSTOMER authorization and address handling are approved.
+    geocode: process.env.EXPO_PUBLIC_SHOP_GEOCODING_APPROVED === "public-landmarks" ? async (session, address) => {
+      const state = active(session);
+      const key = publicLandmark(address);
+      if (!key) return [];
+      const results = await transport.geocode(state.auth, key);
+      active(session);
+      return results;
+    } : undefined,
     signIn(username, password) {
       vault.clear();
       return connect({ username, password });

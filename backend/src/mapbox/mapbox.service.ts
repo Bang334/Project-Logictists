@@ -2,6 +2,7 @@ import { repairParetoDominatedMatrixPairs } from './road-matrix-repair';
 import {
   BadGatewayException,
   BadRequestException,
+  HttpException,
   Injectable,
   Logger,
   Optional,
@@ -343,28 +344,51 @@ export class MapboxService {
     }
   }
 
+  // One shared lane for forward and reverse lookups on the single demo API.
+  private lookupBusy = false;
+  private nextLookupAt = 0;
+
+  private async nominatim<T>(path: 'search' | 'reverse', params: Record<string, string | number>) {
+    if (this.lookupBusy) throw new HttpException('GEOCODING_BUSY', 429);
+    this.lookupBusy = true;
+    try {
+      const delay = this.nextLookupAt - Date.now();
+      if (delay > 1100) throw new HttpException('GEOCODING_BUSY', 429);
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+      this.nextLookupAt = Date.now() + 1050;
+      return await axios.get<T>('https://nominatim.openstreetmap.org/' + path, {
+        params, headers: { 'User-Agent': 'SmartTMS-C41/1.0 (https://github.com/Bang334/Project-Logictists)', 'Accept-Language': 'vi' },
+        timeout: 8000, maxRedirects: 0, maxContentLength: 256000,
+      });
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      if (axios.isAxiosError(error) && error.response?.status === 429) {
+        this.nextLookupAt = Date.now() + 60000;
+        throw new HttpException('GEOCODING_BUSY', 429);
+      }
+      throw new ServiceUnavailableException('GEOCODING_UNAVAILABLE');
+    } finally {
+      this.lookupBusy = false;
+    }
+  }
+
   /**
    * Geocode một địa chỉ thành tọa độ GPS (kinh độ, vĩ độ) qua OpenStreetMap Nominatim
    * (fallback Mapbox nếu có MAPBOX_ACCESS_TOKEN và Nominatim không trả kết quả).
    */
-  async geocode(query: string): Promise<GeocodeResult[]> {
+  async geocode(query: string, landmarkOnly = false): Promise<GeocodeResult[]> {
     const trimmed = query?.trim();
     if (!trimmed) return [];
 
     try {
-      const response = await axios.get<Array<{ display_name?: string; lat?: string; lon?: string }>>(
-        'https://nominatim.openstreetmap.org/search',
-        {
-          params: { q: trimmed, format: 'jsonv2', countrycodes: 'vn', limit: 5 },
-          headers: { 'User-Agent': 'SmartTMS/1.0', 'Accept-Language': 'vi' },
-          timeout: 8000,
-        },
-      );
+      const response = await this.nominatim<Array<{ display_name?: string; lat?: string; lon?: string }>>('search', {
+        q: trimmed, format: 'jsonv2', countrycodes: 'vn', limit: 5,
+      });
       const nominatimResults = Array.isArray(response.data)
         ? response.data.flatMap((item) => {
             const latitude = Number(item.lat);
             const longitude = Number(item.lon);
-            if (!item.display_name || !Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+            if (!item.display_name || !item.lat?.trim() || !item.lon?.trim() || !Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
               return [];
             }
             return [{
@@ -375,11 +399,13 @@ export class MapboxService {
             }];
           })
         : [];
-      if (nominatimResults.length > 0 || !this.accessToken) {
+      if (landmarkOnly || nominatimResults.length > 0 || !this.accessToken) {
         return nominatimResults;
       }
     } catch (error) {
-      this.logger.warn(`Nominatim geocoding error for query "${trimmed}": ${error instanceof Error ? error.message : String(error)}`);
+      if (error instanceof HttpException && error.getStatus() === 429) throw error;
+      if (landmarkOnly) throw new ServiceUnavailableException('GEOCODING_UNAVAILABLE');
+      this.logger.warn('Forward geocoding provider unavailable');
       if (!this.accessToken) return [];
     }
 
@@ -398,8 +424,8 @@ export class MapboxService {
         longitude: feature.center[0],
         placeName: feature.place_name,
       }));
-    } catch (error) {
-      this.logger.error(`Geocoding error for query "${query}":`, error.message);
+    } catch {
+      this.logger.warn('Fallback geocoding provider unavailable');
       return [];
     }
   }
@@ -411,20 +437,15 @@ export class MapboxService {
     if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) return null;
 
     try {
-      const response = await axios.get<{ display_name?: string }>(
-        'https://nominatim.openstreetmap.org/reverse',
-        {
-          params: { lat: latitude, lon: longitude, format: 'jsonv2' },
-          headers: { 'User-Agent': 'SmartTMS/1.0', 'Accept-Language': 'vi' },
-          timeout: 8000,
-        },
-      );
+      const response = await this.nominatim<{ display_name?: string }>('reverse', {
+        lat: latitude, lon: longitude, format: 'jsonv2',
+      });
       if (typeof response.data?.display_name === 'string' && response.data.display_name.trim()) {
         return response.data.display_name.trim();
       }
       if (!this.accessToken) return null;
-    } catch (error) {
-      this.logger.warn(`Nominatim reverse-geocode error: ${error instanceof Error ? error.message : String(error)}`);
+    } catch {
+      this.logger.warn('Reverse geocoding provider unavailable');
       if (!this.accessToken) return null;
     }
 

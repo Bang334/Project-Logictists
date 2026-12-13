@@ -1,12 +1,15 @@
+import { publicLandmark } from "./public-landmark";
+import { useState } from "react";
+import { PlacePicker, type Place, type Lookup } from "./place-picker";
 import { StyleSheet, Text, TextInput, View } from "react-native";
 import { driverTheme } from "../../../shared/theme/driver-theme";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { ShopButton, ShopCard, ShopHeading, ShopRoute, styles } from "../shop-ui";
 import { addressIssues, limits, manifestTotals, normalizeLine } from "./draft";
 import type { AddressInput, DraftLineInput, NormalizedLine, ShopDraft } from "./draft";
-import { addressSamples, availablePairs, hubName, recommendForDraft } from "./hub-fixture";
+import { addressesKey, addressSamples, availablePairs, hubName, recommendForDraft } from "./hub-fixture";
 import type { HubCatalog } from "./hub-fixture";
-import type { Pair } from "./hub-core";
+import type { Pair, RankedPair } from "./hub-core";
 
 const { colors, spacing, radius, type } = driverTheme;
 const nf = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 3 });
@@ -31,12 +34,13 @@ function Field({ label, group, value, onChange, error, keyboardType, maxLength }
   </View>;
 }
 
-export function AddressStep({ draft, showErrors, live, onChange }: {
-  draft: ShopDraft; showErrors: boolean; live?: boolean;
+export function AddressStep({ draft, showErrors, live, landmarks, onChange }: {
+  draft: ShopDraft; showErrors: boolean; live?: boolean; landmarks?: boolean;
   onChange: (side: "sender" | "buyer", address: AddressInput) => void;
 }) {
   return <>
     <Text style={styles.meta}>{live ? "Chuyến bắt đầu ở kho nguồn và kết thúc ở kho đích. Địa chỉ ngoài kho chỉ dùng để tham khảo trên biểu mẫu." : "Hai địa chỉ chỉ dùng để đề xuất kho. Vận chuyển bắt đầu tại kho nguồn và kết thúc tại kho đích."}</Text>
+    {landmarks && !draft.editing && <Text style={styles.meta}>Gợi ý kho thử nghiệm chỉ hỗ trợ địa danh công cộng: Chợ Bến Thành, Chợ Đà Lạt, Ga Sài Gòn, Cầu Long Biên, Hồ Hoàn Kiếm. Địa chỉ khác vẫn chọn tuyến thủ công.</Text>}
     {(["sender", "buyer"] as const).map(side => {
       const value = draft[side], issues = addressIssues(value);
       const title = side === "sender" ? "Địa chỉ gửi" : "Địa chỉ người mua";
@@ -59,21 +63,44 @@ export function AddressStep({ draft, showErrors, live, onChange }: {
   </>;
 }
 
-export function HubStep({ draft, result, usable, catalog, loading, onSelect, onEdit, onRetry }: {
-  draft: ShopDraft; catalog: HubCatalog; loading: boolean; result: ReturnType<typeof recommendForDraft>; usable: boolean;
+type HubStepProps = {
+  draft: ShopDraft; catalog: HubCatalog; loading: boolean; manifest?: readonly NormalizedLine[]; lookup?: Lookup; usable: boolean;
   onSelect: (pair: Pair) => void; onEdit: () => void; onRetry: () => void;
-}) {
-  const seen = new Set<string>();
-  const pairs = availablePairs(result).filter(pair => {
-    const key = JSON.stringify([pair.sourceId, pair.destinationId]);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+};
+
+export function HubStep(props: HubStepProps) {
+  const { draft } = props;
+  return <HubChoices key={JSON.stringify([draft.draftId, draft.shopId, addressesKey(draft)])} {...props} />;
+}
+
+function HubChoices({ draft, manifest, lookup, usable, catalog, loading, onSelect, onEdit, onRetry }: HubStepProps) {
+  const [sender, setSender] = useState<Place>();
+  const [buyer, setBuyer] = useState<Place>();
   const live = catalog.source === "LIVE";
+  const supported = publicLandmark(draft.sender.address) && publicLandmark(draft.buyer.address);
+  const canSearch = live && !draft.editing && supported && lookup;
+  const verified = canSearch && sender && buyer ? { sender, buyer, addressesKey: addressesKey(draft) } : undefined;
+  const result = recommendForDraft(draft, manifest, catalog, verified);
+  const pairs: (Pair | RankedPair)[] = availablePairs(result);
   if (loading) return <Text accessibilityLiveRegion="polite" style={styles.meta}>Đang tải danh mục kho…</Text>;
   return <>
     <Text style={styles.meta}>{draft.editing?.relay ? "Qua kho trung chuyển " + hubName(draft.editing.relay, catalog) : live ? "Chọn cặp kho có tuyến phục vụ trực tiếp." : "Cặp kho trực tiếp được lọc theo dữ liệu QA hiện có. Năng lực sẽ được kiểm tra lại sau khi khai kiện."}</Text>
+    {live && lookup && !draft.editing && !supported && pairs.length > 0 && <Text style={styles.meta}>Chưa hỗ trợ gợi ý cho địa chỉ này. Hãy chọn tuyến thủ công.</Text>}
+    {canSearch && pairs.length > 0 && <>
+      {!sender ? <PlacePicker key="sender" side="người gửi" address={draft.sender.address}
+        lookup={canSearch} onConfirm={setSender} />
+        : !buyer ? <PlacePicker key="buyer" side="người nhận" address={draft.buyer.address}
+          lookup={canSearch} onConfirm={setBuyer} />
+        : <ShopCard>
+          <Text style={styles.meta}>Gửi · {sender.label}</Text>
+          <Text style={styles.meta}>Nhận · {buyer.label}</Text>
+          <Text style={styles.body}>{result.status === "RANKED"
+            ? "Xếp theo tổng khoảng cách đường chim bay ở hai đầu. Hãy xác nhận tuyến bên dưới."
+            : "Thiếu tọa độ kho để xếp hạng. Vui lòng chọn tuyến thủ công."}</Text>
+        </ShopCard>}
+      {sender && <ShopButton label="Chọn lại vị trí" onPress={() => { setSender(undefined); setBuyer(undefined); }} />}
+      <Text style={styles.meta}>Địa danh · © OpenStreetMap contributors (ODbL)</Text>
+    </>}
     {draft.selection && !usable && <ScreenMessage message="Cặp Hub đã chọn cần xác minh lại. Hãy chọn một cặp hợp lệ." />}
     {result.status === "NO_ELIGIBLE_PAIR" && <ShopCard>
       <Text style={styles.heading}>Chưa tìm thấy cặp kho phù hợp</Text>
@@ -90,13 +117,17 @@ export function HubStep({ draft, result, usable, catalog, loading, onSelect, onE
       <ShopButton label="Sửa địa chỉ" onPress={onEdit} />
     </ShopCard>}
     {pairs.map((pair, index) => {
+      const ranked = "accessMeters" in pair ? pair : undefined;
       const chosen = usable && pair.sourceId === draft.selection?.pair.sourceId && pair.destinationId === draft.selection?.pair.destinationId;
       const title = hubName(pair.sourceId, catalog) + " → " + hubName(pair.destinationId, catalog);
       return <ShopCard key={pair.sourceId + ":" + pair.destinationId}>
         {result.status === "RANKED" && <Text style={styles.badge}>{index === 0 ? "Đề xuất" : "Phương án thay thế"}</Text>}
         <ShopRoute source={hubName(pair.sourceId, catalog)} destination={hubName(pair.destinationId, catalog)} />
-        {"accessMeters" in pair && typeof pair.accessMeters === "number" &&
-          <Text style={styles.meta}>Khoảng cách địa lý tiếp cận ước tính · {nf.format(pair.accessMeters / 1000)} km</Text>}
+        {ranked && <>
+          <Text style={styles.meta}>Người gửi → kho nguồn · {nf.format(ranked.sourceMeters / 1000)} km</Text>
+          <Text style={styles.meta}>Kho đích → người nhận · {nf.format(ranked.destinationMeters / 1000)} km</Text>
+          <Text style={styles.body}>Tổng khoảng cách địa lý ước tính · {nf.format(ranked.accessMeters / 1000)} km</Text>
+        </>}
         <ShopButton label={chosen ? "Đã chọn" : "Chọn " + title} displayLabel={chosen ? "Đã chọn" : "Chọn tuyến"} onPress={() => onSelect(pair)} primary={chosen} disabled={chosen} />
       </ShopCard>;
     })}
