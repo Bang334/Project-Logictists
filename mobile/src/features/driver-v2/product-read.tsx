@@ -1,3 +1,5 @@
+import Constants from "expo-constants";
+import type { DriverTokenBinding } from "./driver-push";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Redirect, Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
@@ -55,7 +57,9 @@ export function projectDriverDetail(detail: Detail): AssignmentDetail {
   }) } };
 }
 
-function useProductController(transport: HubTransport) {
+function useProductController(transport: HubTransport, binding?: DriverTokenBinding) {
+  const navigation = useRef(useRouter());
+  const pushStop = useRef<(() => Promise<void>) | undefined>(undefined);
   const adapter = useMemo(() => createDriverHubAdapter(transport), [transport]);
   const [state, setState] = useState(initial);
   const active = useRef<{ auth: HubSession; driverId: string } | null>(null);
@@ -65,6 +69,22 @@ function useProductController(transport: HubTransport) {
   const [assignments, setAssignments] = useState<AssignmentList["data"]>();
   const [loadedAt, setLoadedAt] = useState<string>();
 
+  useEffect(() => {
+    const scope = active.current;
+    if (!state.authenticated || !scope || Constants.expoConfig?.extra?.androidQaChannel !== "push") return;
+    let disposed = false;
+    const isCurrent = () => !disposed && active.current === scope;
+    void import("./native-driver-push").then(({ listenDriverPush }) => {
+      if (!isCurrent()) return;
+      pushStop.current = listenDriverPush({
+        scope, binding, isCurrent,
+        detail: id => adapter.detail(scope.auth, id, scope.driverId),
+        open: id => navigation.current.navigate({ pathname: "/driver-v2/assignments/[id]", params: { id } }),
+      });
+    }).catch(() => undefined);
+    return () => { disposed = true; };
+  }, [adapter, binding, state.authenticated]);
+
   const logout = useCallback((message: string | null = null) => {
     const auth = active.current?.auth;
     active.current = null;
@@ -73,7 +93,13 @@ function useProductController(transport: HubTransport) {
       setAssignments(undefined);
       setLoadedAt(undefined);
     }
-    if (auth) void transport.logout(auth).catch(() => undefined);
+    const stop = pushStop.current;
+    pushStop.current = undefined;
+    if (auth && stop) {
+      const timeout = new Promise<void>(resolve => setTimeout(resolve, 3000));
+      void Promise.race([stop(), timeout]).catch(() => undefined)
+        .then(() => transport.logout(auth)).catch(() => undefined);
+    } else if (auth) void transport.logout(auth).catch(() => undefined);
   }, [transport]);
   useEffect(() => {
     mounted.current = true;
