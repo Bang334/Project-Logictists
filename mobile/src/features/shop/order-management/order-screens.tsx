@@ -129,8 +129,10 @@ export function ShopOrderDetailScreen() {
   const load = useCallback((session: ShopFixtureSession) => repository.orderDetail(session, id), [repository, id]);
   const { state } = useShopFixture();
   const [editor, setEditor] = useState<{ session: ShopFixtureSession; draft: ShopDraft }>();
+  const [command, setCommand] = useState<{ session: ShopFixtureSession; id: string }>();
+  const confirming = state.phase === "ACTIVE" && command?.session === state.session && command.id === id;
   const editing = state.phase === "ACTIVE" && editor?.session === state.session && editor.draft.editing?.id === id;
-  const { loading, outcome, reload } = useOrderRead(id ?? "", load, repository.live ? 15000 : undefined, editing);
+  const { loading, outcome, reload } = useOrderRead(id ?? "", load, repository.live ? 15000 : undefined, editing || confirming);
   const order = outcome && "data" in outcome ? outcome.data : undefined;
 
   useFocusEffect(useCallback(() => {
@@ -158,14 +160,17 @@ export function ShopOrderDetailScreen() {
       <ScreenMessage message={outcome.message} />
       {!outcome.notFound && <ShopButton label="Thử tải lại" onPress={reload} />}
     </>}
-    {order && <DetailContent onEdit={(session, draft) => setEditor({ session, draft })} key={order.id} order={order} reload={reload} />}
+    {order && <DetailContent confirming={confirming} setConfirming={busy => {
+      if (state.phase !== "ACTIVE") return;
+      setCommand(current => busy ? { session: state.session, id: order.id }
+        : current?.session === state.session && current.id === order.id ? undefined : current);
+    }} onEdit={(session, draft) => setEditor({ session, draft })} key={order.id} order={order} reload={reload} />}
   </ShopPage></SafeAreaView>;
 }
 
-function DetailContent({ order, reload, onEdit }: { onEdit: (session: ShopFixtureSession, draft: ShopDraft) => void; order: ShopOrderDetail; reload: () => void }) {
+function DetailContent({ order, reload, onEdit, confirming, setConfirming }: { confirming: boolean; setConfirming: (busy: boolean) => void; onEdit: (session: ShopFixtureSession, draft: ShopDraft) => void; order: ShopOrderDetail; reload: () => void }) {
   const router = useRouter();
   const { state, repository, expire } = useShopFixture();
-  const [confirming, setConfirming] = useState(false);
   const [confirmationError, setConfirmationError] = useState("");
   const confirmation = useRef<{ version: number; fee: number; key: string } | undefined>(undefined);
   const sending = useRef(false);

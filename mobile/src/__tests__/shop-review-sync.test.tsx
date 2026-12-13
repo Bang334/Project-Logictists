@@ -177,3 +177,40 @@ it("does not render another customer on scope mismatch or send after logout duri
   await expect(ctx.send()).rejects.toMatchObject({ code: "SESSION_EXPIRED" });
   expect(ctx.command).toHaveBeenCalledTimes(1);
 });
+
+it.each(["APPROVED", null])("pauses reads during service confirmation or saved submission (%s)", async status => {
+  jest.useFakeTimers();
+  const ctx = await setup();
+  ctx.current.reviewStatus = status;
+  let release!: () => void;
+  ctx.command.mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return { ...ctx.current };
+  });
+  render(<ShopOrderDetailScreen />);
+  await act(async () => {});
+  await act(async () => { fireEvent.press(screen.getByText(status ? "Đồng ý phí và xác nhận dịch vụ" : "Gửi duyệt đơn hiện tại")); });
+  expect(ctx.command).toHaveBeenCalledTimes(1);
+  const n = ctx.get.mock.calls.length;
+  await act(async () => jest.advanceTimersByTime(30000));
+  expect(ctx.get).toHaveBeenCalledTimes(n);
+  await act(async () => release());
+  expect(ctx.get.mock.calls.length).toBeGreaterThan(n);
+});
+
+it("preserves the draft and asks to reload after PATCH conflict", async () => {
+  const ctx = await setup();
+  ctx.command.mockRejectedValueOnce(new HubHttpError(409, "VERSION_CONFLICT"));
+  render(<ShopOrderDetailScreen />);
+  await act(async () => {});
+  fireEvent.press(screen.getByText("Sửa và gửi lại"));
+  fireEvent.changeText(screen.getByLabelText("Liên hệ người gửi"), "Tên đã sửa");
+  for (let i = 0; i < 3; i++) {
+    await act(async () => { fireEvent.press(screen.getByText("Tiếp tục")); });
+  }
+  await act(async () => { fireEvent.press(screen.getByText("Gửi lại yêu cầu")); });
+  expect(screen.getByText(/Tải lại đơn để kiểm tra/)).toBeTruthy();
+  fireEvent.press(screen.getByText("Sửa địa chỉ"));
+  expect(screen.getByLabelText("Liên hệ người gửi").props.value).toBe("Tên đã sửa");
+  expect(ctx.command).toHaveBeenCalledTimes(1);
+});
