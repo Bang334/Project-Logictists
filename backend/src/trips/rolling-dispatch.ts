@@ -5,6 +5,7 @@ type Crew = Parameters<typeof isDriverCompatibleWithVehicleSlot>[0];
 type Vehicle = Crew['vehicle'] & {
   depot: Crew['vehicle']['depot'] & Point;
   end_depot?: Point;
+  return_to_depot?: boolean;
   available_start_sec: number;
   available_end_sec: number;
 };
@@ -29,6 +30,7 @@ type Order = {
 };
 
 export type RollingDispatchSizingOptions = {
+  candidateMultiplier?: number;
   maxPackages?: number;
   effectiveSearchSeconds?: number;
   routingProvider?: 'VALHALLA' | 'MAPBOX';
@@ -43,7 +45,9 @@ export type RollingDispatchSizingOptions = {
   urgentOrderIds?: ReadonlySet<string>;
 };
 
-export const ROLLING_CANDIDATE_MULTIPLIER = 2;
+// Mirrors optimizer/app/rolling_candidate_selector.py (`candidate_multiplier=3.0`): one 3x pass
+// replaced the former 2x -> 3x expansion, which rarely had budget left to run.
+export const ROLLING_CANDIDATE_MULTIPLIER = 3;
 export const BASE_SHARD_CREW_COUNT = 50;
 export const MAX_ROLLING_CANDIDATES = 500;
 export const HARD_MAX_ROLLING_CANDIDATES = 10_000;
@@ -54,8 +58,9 @@ const MAX_VALHALLA_ROLLING_MATRIX_POINTS = 2_500;
 const MAX_SCAN_ORDER_GROUPS = 25_000;
 const DEFAULT_HUB_CLUSTER_RADIUS_KM = 45;
 const AGE_BUCKET_SIZE = 24;
-// Used only for sizing the search. Solver travel still comes from the road matrix.
-const SECONDS_PER_STRAIGHT_LINE_KM = 100;
+// Used only for sizing the search (calibrated to Vietnam road-time median ~60-65s per
+// straight-line km for the full crew loop). Solver travel still comes from the road matrix.
+const SECONDS_PER_STRAIGHT_LINE_KM = 65;
 const EARTH_RADIUS_KM = 6371;
 
 export type FleetScaledRollingCapsInput = {
@@ -100,9 +105,13 @@ export function computeFleetScaledRollingCaps(
   const requiredCount = Math.max(0, Math.trunc(input.requiredOrderCount ?? 0));
   const multiplier = input.candidateMultiplier ?? ROLLING_CANDIDATE_MULTIPLIER;
   const maxOrderCeiling = estimateMaxRollingCandidateCeiling(safeCrews, requiredCount);
-  const orderCap = Math.min(
-    maxOrderCeiling,
-    Math.max(Math.ceil(input.estimatedOrderCount * multiplier), requiredCount),
+  // Required orders sit on top of the estimated pool, as in compute_fleet_scaled_rolling_caps.
+  const orderCap = Math.max(
+    requiredCount,
+    Math.min(
+      maxOrderCeiling,
+      Math.ceil(Math.max(1, input.estimatedOrderCount) * multiplier) + requiredCount,
+    ),
   );
   const perShardPackageCap =
     input.effectiveSearchSeconds !== undefined
@@ -280,8 +289,13 @@ export function sizeRollingDispatch(
   if (!byOrder.size) return { estimatedOrderCount: 0, orderIds: [] };
 
   const maxPayloadKg = Math.max(...matchedVehicles.map(vehicle => vehicle.payload_limit_kg));
-  const uniqueMatchedDepots = [
-    ...new Map(matchedVehicles.map(vehicle => [coordinateKey(vehicle.depot), vehicle.depot])).values(),
+  // Distinct crew bases; an order's workload is its cheapest crew loop like the demo selector:
+  // base -> pickup -> delivery (-> base when the slot returns to its depot).
+  const matchedCrewBases = [
+    ...new Map(matchedVehicles.map(vehicle => {
+      const returnsToDepot = vehicle.return_to_depot !== false;
+      return [`${coordinateKey(vehicle.depot)}:${returnsToDepot}`, { depot: vehicle.depot, returnsToDepot }];
+    })).values(),
   ];
   let estimatedSeconds = 0;
   const pointsByKey = new Map<string, Point>();
@@ -316,8 +330,10 @@ export function sizeRollingDispatch(
     let isUrgent = Boolean(explicitUrgentIds?.has(id));
     const pointKeys: string[] = [];
     for (const part of parts) {
-      const deadhead = Math.min(...uniqueMatchedDepots.map(depot => distanceKm(part.pickup_location, depot)));
       const tripKm = distanceKm(part.pickup_location, part.delivery_location);
+      const crewLoopKm = Math.min(...matchedCrewBases.map(({ depot, returnsToDepot }) =>
+        distanceKm(depot, part.pickup_location) + tripKm +
+        (returnsToDepot ? distanceKm(part.delivery_location, depot) : 0)));
       const directSec = Math.ceil(tripKm * SECONDS_PER_STRAIGHT_LINE_KM);
       maxDirectSec = Math.max(maxDirectSec, directSec);
       if (!isUrgent && nextDispatchSec !== undefined) {
@@ -335,7 +351,7 @@ export function sizeRollingDispatch(
       }
       const partWeightKg = part.items?.reduce((sum, item) => sum + item.weight_kg, 0) ?? 0;
       const minimumLoads = Math.max(1, Math.ceil(partWeightKg / maxPayloadKg));
-      estimatedSeconds += Math.max(60, (deadhead + tripKm) * SECONDS_PER_STRAIGHT_LINE_KM * minimumLoads +
+      estimatedSeconds += Math.max(60, crewLoopKm * SECONDS_PER_STRAIGHT_LINE_KM * minimumLoads +
         part.pickup_service_time_sec + part.delivery_service_time_sec);
       packages += part.items?.length ?? 0;
       weightKg += partWeightKg;
@@ -365,6 +381,7 @@ export function sizeRollingDispatch(
   const { orderCap, packageCap, matrixPointCap } = computeFleetScaledRollingCaps({
     matchedCrewCount: matchedVehicles.length,
     estimatedOrderCount,
+    candidateMultiplier: options.candidateMultiplier,
     requiredOrderCount: requiredOrderIds.size,
     effectiveSearchSeconds: options.effectiveSearchSeconds,
     explicitMaxPackages: options.maxPackages,

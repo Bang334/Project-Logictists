@@ -81,6 +81,7 @@ import { resolveAutomaticOptimizationBudget } from './optimization-budget';
 import {
   assertFleetOptimizationBatchResult,
   extractCandidateCostBreakdown,
+  type FleetOptimizationCandidateResult,
   OptimizedRouteResult,
 } from "./optimizer-contract";
 import { resolveBranchScope } from "../auth/branch-scope";
@@ -2638,7 +2639,12 @@ export class TripsService {
       : readDemoStackingPolicy(process.env);
     let searchDeadline: number | undefined;
     let cachedCoreMatrix: { key: string; matrix: RoadMatrixResult; queriedAt: Date } | undefined;
-    const runHorizon = async (dayCount: number, remainingSeconds: number, useRemainingBudget = false) => {
+    const runHorizon = async (
+      dayCount: number,
+      remainingSeconds: number,
+      useRemainingBudget = false,
+    ) => {
+      const attemptSignal = signal;
       let serviceDays: ServiceDayWindow[];
       try {
         serviceDays = buildServiceDayWindows(
@@ -2837,7 +2843,7 @@ export class TripsService {
           itemCount: snapshot.orders.reduce((sum, order) => sum + order.items.length, 0),
           physicalVehicleCount: Math.min(snapshot.vehicles.length, snapshot.drivers.length),
           virtualVehicleCount: snapshot.vehicles.length,
-          maxTimeSeconds: effectiveMaxTimeSeconds,
+          maxTimeSeconds: remainingSeconds,
           requestedSearchBudgetSeconds: resolvedSearchBudget,
         }).searchTimeSeconds;
       }
@@ -2916,14 +2922,15 @@ export class TripsService {
         }
       }
       const coreKey = JSON.stringify(coordinates);
-      const matrixOptions = signal ? { signal } : undefined;
+      const matrixOptions = attemptSignal ? { signal: attemptSignal } : undefined;
       if (cachedCoreMatrix?.key !== coreKey) {
-        throwIfOptimizationAborted(signal);
+        throwIfOptimizationAborted(attemptSignal);
         const matrix = await this.mapboxService.getRoadMatrix(coordinates.slice(), matrixOptions);
         cachedCoreMatrix = { key: coreKey, matrix, queriedAt: new Date() };
       }
       const { matrix, queriedAt: matrixQueriedAt } = cachedCoreMatrix;
 
+      const requiredForAttempt = replacementOrderIds;
       const payload = {
         job_id: persistedJobId ?? `request-${randomUUID()}`,
         vehicles: snapshot.vehicles,
@@ -2933,8 +2940,8 @@ export class TripsService {
         policy: snapshot.policy,
         demo_stacking: demoStacking,
         ...(rollingDispatch ? { rolling_next_dispatch_sec: serviceDays[1].startSec } : {}),
-        ...(rollingDispatch && replacementOrderIds.size
-          ? { rolling_required_order_ids: [...replacementOrderIds] }
+        ...(rollingDispatch && requiredForAttempt.size
+          ? { rolling_required_order_ids: [...requiredForAttempt] }
           : {}),
         max_time_seconds: snapshot.max_time_seconds,
         ...(snapshot.hybrid_seed_count !== undefined ? { hybrid_seed_count: snapshot.hybrid_seed_count } : {}),
@@ -3035,8 +3042,8 @@ export class TripsService {
         details: progressDetails,
       });
 
-      throwIfOptimizationAborted(signal);
-      let rankedResults;
+      throwIfOptimizationAborted(attemptSignal);
+      let rankedResults: FleetOptimizationCandidateResult[];
       searchDeadline ??= Date.now() + effectiveMaxTimeSeconds * 1000;
       try {
         const response = await axios.post(
@@ -3052,7 +3059,7 @@ export class TripsService {
                 (orders.length >= 50 ? 240 : 120)) *
                 1000,
             ),
-            ...(signal ? { signal } : {}),
+            ...(attemptSignal ? { signal: attemptSignal } : {}),
           },
         );
         assertFleetOptimizationBatchResult(response.data, rollingDispatch);
@@ -3064,7 +3071,7 @@ export class TripsService {
           throw new OptimizerCompatibilityException();
         }
       } catch (error: any) {
-        if (isOptimizationAbortError(error, signal)) {
+        if (isOptimizationAbortError(error, attemptSignal)) {
           throw new OptimizationCancelledError();
         }
         if (error instanceof OptimizerCompatibilityException) throw error;

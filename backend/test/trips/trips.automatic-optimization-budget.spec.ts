@@ -3,6 +3,7 @@ import axios from 'axios';
 import { Principal } from '../../src/auth/access';
 import { TripsService } from '../../src/trips/trips.service';
 import * as calendar from '../../src/fleet/calendar-snapshot';
+import * as rollingSizing from '../../src/trips/rolling-dispatch';
 
 jest.mock('axios', () => ({
   __esModule: true,
@@ -997,6 +998,31 @@ describe('TripsService automatic optimization search budget', () => {
         }))],
       })),
     };
+    prisma.order.findMany.mockResolvedValue([order, otherOrder]);
+    const firstOnly = {
+      job_id: single.job_id, solver_run_count: 1, fully_served_candidate_count: 1,
+      candidates: [{ rank: 1, search_strategy: 'Hybrid ALNS', is_best_found: true,
+        solver_objective: 260_000, result: single }],
+    };
+    const sizing = jest.spyOn(rollingSizing, 'sizeRollingDispatch');
+    const autoRolling = { idempotencyKey: 'rolling-auto', branchId, rollingDispatch: true };
+    try {
+      // One 3x selection pass like the demo selector: no second, wider solve is attempted.
+      sizing.mockReturnValueOnce({ estimatedOrderCount: 1, orderIds: [order.id] });
+      axiosPost.mockResolvedValueOnce({ data: firstOnly });
+      const callsBefore = axiosPost.mock.calls.length;
+      const singlePass = await rollingService.executeAutomaticOptimization(user, autoRolling);
+      expect(axiosPost.mock.calls.length - callsBefore).toBe(1);
+      expect(sizing).toHaveBeenCalledTimes(1);
+      expect(sizing.mock.calls[0][4]).not.toHaveProperty('candidateMultiplier');
+      expect(singlePass.best.proposal.result.rolling_dispatch).toMatchObject({
+        candidateOrderCount: 1, scheduledOrderCount: 1, outsideCandidateCount: 1,
+      });
+      expect(singlePass.best.proposal.resources.orders).toEqual([{ id: order.id, version: 1 }]);
+    } finally {
+      sizing.mockRestore();
+      prisma.order.findMany.mockResolvedValue([order, assigned]);
+    }
     axiosPost.mockResolvedValueOnce({ data: {
       job_id: combined.job_id, solver_run_count: 1, fully_served_candidate_count: 1,
       candidates: [{ rank: 1, search_strategy: 'Hybrid ALNS', is_best_found: true,

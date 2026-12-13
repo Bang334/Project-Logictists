@@ -238,6 +238,7 @@ export type RollingDispatchSummary = {
 };
 
 export type FleetOptimizationResult = {
+  package_contract_version?: string;
   job_id: string;
   status: 'SUCCESS' | 'PARTIAL' | 'INFEASIBLE' | 'TIMEOUT' | 'ERROR';
   routes: OptimizedRouteResult[];

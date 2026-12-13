@@ -598,19 +598,19 @@ it('allows switching between 500-order and 200-order datasets and forwards datas
   expect(await screen.findByText(/200 đơn · 800 kiện · deploy_200_orders\.json/)).toBeInTheDocument();
   expect(tripsApi.getDriverScheduleDemo).toHaveBeenLastCalledWith(expect.any(AbortSignal), 'file', '200');
 
-  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
+  fireEvent.click(screen.getByText(/Tối ưu ngày 1/).closest('button')!);
   expect(tripsApi.startDriverScheduleDemo).toHaveBeenCalledWith(expect.any(String), 'file', '200');
-  fireEvent.click(await screen.findByRole('button', { name: 'Áp dụng #1' }));
+  fireEvent.click((await screen.findByText('Áp dụng #1')).closest('button')!);
   expect(tripsApi.applyDriverScheduleDemo).toHaveBeenCalledWith('edcc1aa8-ea5e-4b47-985c-4d8aca8e9831', 1, '200');
 
-  fireEvent.click(await screen.findByRole('button', { name: /Chốt kết quả ngày 1/ }));
-  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 2/ }));
-  const applyDay2 = await screen.findByRole('button', { name: /Áp dụng lịch ngày 2/ });
+  fireEvent.click((await screen.findByText(/Chốt kết quả ngày 1/)).closest('button')!);
+  fireEvent.click(screen.getByText(/Tối ưu ngày 2/).closest('button')!);
+  const applyDay2 = (await screen.findByText(/Áp dụng lịch ngày 2/)).closest('button')!;
   expect(tripsApi.replanDriverScheduleDemo).toHaveBeenCalledWith(
     { day: 2, previousSnapshotId: 'snap-200-d1', addedOrderIds: [], datasetId: '200' },
     expect.any(AbortSignal),
   );
   fireEvent.click(applyDay2);
-  await screen.findByRole('button', { name: /Chốt kết quả ngày 2/ });
+  await screen.findByText(/Chốt kết quả ngày 2/);
   expect(tripsApi.applyDriverScheduleDemoDay).toHaveBeenCalledWith('snap-200-d2', '200');
 });

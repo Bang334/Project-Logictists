@@ -13,10 +13,21 @@ describe('rolling dispatch search pool', () => {
   }));
   const drivers = Array.from({ length: 100 }, () => ({ license_class: 'C', available_end_sec: 1_200 }));
 
-  it('opens the oldest 200 orders when the matched crew would serve about 100', () => {
+  it('opens the oldest 300 orders (3x, like the demo selector) when the matched crew would serve about 100', () => {
     const result = sizeRollingDispatch(orders, vehicles, drivers);
     expect(result.estimatedOrderCount).toBe(100);
-    expect(result.orderIds).toEqual(orders.slice(0, 200).map(order => order.id));
+    expect(result.orderIds).toEqual(orders.slice(0, 300).map(order => order.id));
+  });
+
+  it('adds required orders on top of the 3x pool for a 10,000-order backlog', () => {
+    const backlog = Array.from({ length: 10_000 }, (_, index) => ({
+      ...orders[0], id: `order-${index + 1}`,
+    }));
+    const required = new Set(['order-9000', 'order-9001']);
+    const result = sizeRollingDispatch(backlog, vehicles, drivers, required);
+    expect(result.orderIds).toHaveLength(302);
+    expect(result.orderIds.slice(0, 2)).toEqual(['order-9000', 'order-9001']);
+    expect(result.orderIds.slice(2)).toEqual(backlog.slice(0, 300).map(order => order.id));
   });
 
   it('shrinks the pool when drivers or time, rather than vehicles, limit capacity', () => {
@@ -24,12 +35,27 @@ describe('rolling dispatch search pool', () => {
       ...driver, available_end_sec: 600,
     })));
     expect(result.estimatedOrderCount).toBe(15);
-    expect(result.orderIds).toHaveLength(30);
+    expect(result.orderIds).toHaveLength(45);
   });
 
   it('includes orders from the old plan first, then fills the remaining places by age', () => {
     const result = sizeRollingDispatch(orders, vehicles.slice(0, 2), drivers.slice(0, 2), new Set(['order-978']));
-    expect(result.orderIds).toEqual(['order-978', 'order-1', 'order-2', 'order-3']);
+    expect(result.orderIds).toEqual(['order-978', 'order-1', 'order-2', 'order-3', 'order-4', 'order-5', 'order-6']);
+  });
+
+  it('charges the return leg only to crews that come back to their depot', () => {
+    const farOrders = orders.map(order => ({
+      ...order, delivery_location: { ...location, longitude: 105.2 },
+    }));
+    const wideWindow = (vehicle: typeof vehicles[number]) => ({ ...vehicle, available_end_sec: 36_000 });
+    const wideDrivers = drivers.map(driver => ({ ...driver, available_end_sec: 36_000 }));
+    const returning = sizeRollingDispatch(farOrders, vehicles.map(wideWindow), wideDrivers);
+    const oneWay = sizeRollingDispatch(
+      farOrders,
+      vehicles.map(vehicle => ({ ...wideWindow(vehicle), return_to_depot: false })),
+      wideDrivers,
+    );
+    expect(oneWay.estimatedOrderCount).toBeGreaterThan(returning.estimatedOrderCount);
   });
 
   it('respects licence compatibility and charges extra distance to the estimate', () => {
@@ -82,6 +108,7 @@ describe('rolling dispatch search pool', () => {
     }));
     const fleetVehicles = Array.from({ length: 4 }, () => ({
       depot: hn, payload_limit_kg: 8_000, available_start_sec: 28_800, available_end_sec: 7 * 86_400,
+      return_to_depot: false,
     }));
     const dayOnlyDrivers = Array.from({ length: 4 }, () => ({
       license_class: 'C', available_end_sec: 64_800, allows_overnight: false,
@@ -123,6 +150,7 @@ describe('rolling dispatch search pool', () => {
       payload_limit_kg: 8_000,
       available_start_sec: 0,
       available_end_sec: 36_000,
+      return_to_depot: false,
     }));
     const largeFleetDrivers = Array.from({ length: 500 }, () => ({
       license_class: 'C',
@@ -151,7 +179,7 @@ describe('rolling dispatch search pool', () => {
     });
     expect(caps.shardScale).toBe(10);
     expect(caps.maxOrderCeiling).toBe(5_000);
-    expect(caps.orderCap).toBe(2_200);
+    expect(caps.orderCap).toBe(3_300);
     expect(caps.packageCap).toBe(20_400);
 
     const sized = sizeRollingDispatch(largeBacklog, largeFleetVehicles, largeFleetDrivers, new Set(), {

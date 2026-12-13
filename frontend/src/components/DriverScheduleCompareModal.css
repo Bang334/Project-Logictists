@@ -276,6 +276,16 @@
   border-color: #fdba74;
 }
 
+.demo-cmp-stop-row.is-continuous-rest {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.demo-cmp-stop-row.is-daily-rest {
+  background: #eef2ff;
+  border-color: #c7d2fe;
+}
+
 .demo-cmp-stop-row.is-added {
   background: #ecfdf5;
   border-color: #6ee7b7;
@@ -325,6 +335,14 @@
 
 .demo-cmp-stop-row__type.is-transfer-in {
   background: #db2777;
+}
+
+.demo-cmp-stop-row__type.is-continuous-rest {
+  background: #d97706;
+}
+
+.demo-cmp-stop-row__type.is-daily-rest {
+  background: #4f46e5;
 }
 
 .demo-cmp-stop-row__handoff-note {

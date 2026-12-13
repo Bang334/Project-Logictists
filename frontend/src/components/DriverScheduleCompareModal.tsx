@@ -29,6 +29,7 @@ import {
   stopLookupKey,
   stopToneClass,
 } from '../utils/scheduleDemoFormat';
+import { summarizeShiftRest } from '../utils/scheduleDemoRest';
 import MapboxMap, { type MapMarker } from './MapboxMap';
 import './DriverScheduleCompareModal.css';
 
@@ -264,14 +265,67 @@ function StopTable({
     );
   }
 
+  const restSummary = summarizeShiftRest(shift);
+  const timelineRows = [
+    ...(shift.stops ?? []).map((stop, stopIdx) => ({
+      kind: 'STOP' as const,
+      atSec: stop.at_sec,
+      endSec: stop.finished_sec,
+      stopIdx,
+      stop,
+    })),
+    ...restSummary.breaks.map(rest => ({
+      kind: 'REST' as const,
+      atSec: rest.startSec,
+      endSec: rest.endSec,
+      rest,
+    })),
+  ].sort((a, b) => a.atSec - b.atSec || a.endSec - b.endSec || (a.kind === 'REST' ? -1 : 1));
+
   return (
     <div className={`demo-cmp-stoplist is-${tone}`}>
       <h4>
         {title}
-        <small>{(shift.stops ?? []).length} điểm dừng · {new Set((shift.stops ?? []).map(s => s.order_id)).size} đơn</small>
+        <small>
+          {(shift.stops ?? []).length} điểm dừng · {new Set((shift.stops ?? []).map(s => s.order_id)).size} đơn
+          {restSummary.breaks.length > 0
+            ? ` · ${restSummary.breaks.length} lần nghỉ (${formatDuration(restSummary.totalRestSec, true)})`
+            : ''}
+        </small>
       </h4>
       <ol className="demo-cmp-stoplist__rows">
-        {(shift.stops ?? []).map((stop, idx) => {
+        {timelineRows.map((entry, rowIdx) => {
+          if (entry.kind === 'REST') {
+            const { rest } = entry;
+            const isDaily = rest.kind === 'NIGHT_REST' || rest.kind === 'DAILY_REST';
+            return (
+              <li
+                key={`rest-${rest.id}-${rowIdx}`}
+                className={`demo-cmp-stop-row ${isDaily ? 'is-daily-rest' : 'is-continuous-rest'}`}
+              >
+                <span className="demo-cmp-stop-row__seq">Nghỉ</span>
+                <span className={`demo-cmp-stop-row__type ${isDaily ? 'is-daily-rest' : 'is-continuous-rest'}`}>
+                  {rest.shortLabel}
+                </span>
+                <div className="demo-cmp-stop-row__main">
+                  <div className="demo-cmp-stop-row__head">
+                    <strong>{rest.title}</strong>
+                    <span className="demo-cmp-stop-row__time">
+                      {formatStopWindow(rest.startSec, rest.endSec)}
+                    </span>
+                  </div>
+                  <div className="demo-cmp-stop-row__place">
+                    {formatDuration(rest.durationSec, true)} · {rest.notes}
+                  </div>
+                </div>
+                <div className="demo-cmp-stop-row__tags">
+                  <Tag color={isDaily ? 'purple' : 'gold'}>Nghỉ quy định</Tag>
+                </div>
+              </li>
+            );
+          }
+
+          const { stop, stopIdx: idx } = entry;
           const order = orders.get(stop.order_id);
           const code = order?.code ?? stop.order_id;
           const isPast = checkpointSec !== null && stop.finished_sec <= checkpointSec;
@@ -488,6 +542,9 @@ export default function DriverScheduleCompareModal({
   const afterCost = afterShift?.cost_vnd;
   const beforeDrive = beforeShift?.total_driving_sec;
   const afterDrive = afterShift?.total_driving_sec;
+  const beforeRest = beforeShift ? summarizeShiftRest(beforeShift) : null;
+  const afterRest = afterShift ? summarizeShiftRest(afterShift) : null;
+  const activeRest = activeShift ? summarizeShiftRest(activeShift) : null;
 
   const stopsSequenceChanged = useMemo(() => {
     if (!beforeShift || !afterShift) return false;
@@ -590,12 +647,22 @@ export default function DriverScheduleCompareModal({
                 <div className="demo-cmp-kpi__delta">
                   {deltaBadge((afterDrive ?? 0) - (beforeDrive ?? 0), formatDuration, true)}
                   <small>Xong: {formatDayClock(afterShift.end_sec)}</small>
+                  {((beforeRest?.totalRestSec ?? 0) > 0 || (afterRest?.totalRestSec ?? 0) > 0) && (
+                    <small>
+                      · Nghỉ: {formatDuration(beforeRest?.totalRestSec ?? 0, true)} → {formatDuration(afterRest?.totalRestSec ?? 0, true)}
+                    </small>
+                  )}
                 </div>
               </>
             ) : activeShift ? (
               <>
                 <strong>{formatDuration(activeShift.total_driving_sec ?? 0)}</strong>
-                <small>Xong: {formatDayClock(activeShift.end_sec)}</small>
+                <small>
+                  Xong: {formatDayClock(activeShift.end_sec)}
+                  {activeRest && activeRest.totalRestSec > 0
+                    ? ` · Nghỉ quy định: ${formatDuration(activeRest.totalRestSec, true)}${activeRest.nightRestCount > 0 ? ` (${activeRest.nightRestCount} nghỉ đêm)` : ''}`
+                    : ''}
+                </small>
               </>
             ) : <strong>—</strong>}
           </div>
