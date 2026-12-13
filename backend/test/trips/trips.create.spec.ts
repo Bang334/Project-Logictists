@@ -104,7 +104,7 @@ describe('TripsService.create', () => {
       vehicleId: 'vehicle-1',
       driverId: 'driver-1',
       plannedStartTime: '2099-01-01T00:00:00.000Z',
-      plannedEndTime: '2099-01-01T04:00:00.000Z',
+      plannedEndTime: '2099-01-02T04:00:00.000Z',
       startLocation: { address: 'Start', latitude: 10.7, longitude: 106.6 },
       endLocation: { address: 'End', latitude: 10.8, longitude: 106.7 },
       orderIds: ['order-1'],

@@ -49,6 +49,14 @@ export class CreateUserDto {
   branchIds!: string[];
 }
 
+export class ProvisionMobileAccountDto {
+  @Transform(trim) @IsString() @Length(1, 100) username!: string;
+  @Transform(trim) @IsString() @Length(1, 200) fullName!: string;
+  @IsString() @Validate(NewPasswordBytes) password!: string;
+  @IsIn(['DRIVER', 'CUSTOMER']) roleCode!: 'DRIVER' | 'CUSTOMER';
+  @IsUUID() profileId!: string;
+}
+
 export class ListUsersDto {
   @Type(() => Number)
   @IsInt()

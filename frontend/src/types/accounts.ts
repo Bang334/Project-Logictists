@@ -10,6 +10,7 @@ export interface Account {
   fullName: string;
   role: string;
   active: boolean;
+  lockable?: boolean;
   createdAt: string;
   updatedAt: string;
   roleScopes: Array<{ scopeType: 'BRANCH' | 'COMPANY' | 'LOCATION'; locationId?: string | null; location?: { id: string; code: string; name: string } | null; role: { code: string; name: string }; branch: { id: string; code: string; name: string } | null }>;
@@ -54,7 +55,8 @@ function record(value: unknown): value is Record<string, unknown> { return !!val
 export function parseAccount(value: unknown): Account {
   const isAccount = (value: unknown): value is Account => {
     if (!record(value) || typeof value.id !== 'string' || typeof value.username !== 'string' || typeof value.fullName !== 'string' || typeof value.role !== 'string'
-      || typeof value.active !== 'boolean' || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt)) || typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))
+      || typeof value.active !== 'boolean' || (value.lockable !== undefined && typeof value.lockable !== 'boolean')
+      || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt)) || typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))
       || !Array.isArray(value.roleScopes) || !value.roleScopes.every(s => record(s) && ['BRANCH', 'COMPANY', 'LOCATION'].includes(String(s.scopeType))
         && record(s.role) && typeof s.role.code === 'string' && typeof s.role.name === 'string'
         && (s.branch === null || (record(s.branch) && typeof s.branch.id === 'string' && typeof s.branch.code === 'string' && typeof s.branch.name === 'string')))) {

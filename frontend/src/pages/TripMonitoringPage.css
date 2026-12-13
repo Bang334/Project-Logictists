@@ -1,0 +1,233 @@
+.trip-monitor {
+  min-width: 0;
+}
+
+.trip-monitor-header {
+  align-items: center;
+}
+
+.trip-monitor-error {
+  margin-bottom: 16px;
+}
+
+.trip-monitor-list {
+  border: 1px solid var(--tms-border);
+  border-radius: 16px;
+  background: var(--tms-surface);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.045);
+}
+
+.trip-monitor-list-heading,
+.trip-monitor-list-title,
+.trip-monitor-filters,
+.trip-monitor-list-footer,
+.trip-monitor-jumps {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.trip-monitor-list-heading {
+  justify-content: space-between;
+  padding: 18px 20px 12px;
+}
+
+.tms-app .trip-monitor-list-heading h3.ant-typography {
+  margin: 0;
+  font-size: 18px;
+}
+
+.trip-monitor-count {
+  border-radius: 99px;
+  padding: 3px 9px;
+  background: var(--tms-soft);
+  color: var(--tms-navy);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.trip-monitor-connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tms-muted);
+  font-size: 12px;
+}
+
+.trip-monitor-connection::before {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #a16207;
+  content: '';
+}
+
+.trip-monitor-connection.is-connected::before {
+  background: var(--tms-success-dark);
+}
+
+.trip-monitor-filters {
+  padding: 0 20px 16px;
+}
+
+.trip-monitor-search {
+  flex: 1 1 290px;
+  max-width: 440px;
+  min-width: 0;
+}
+
+.trip-monitor-status-filter {
+  flex: 0 1 175px;
+}
+
+.trip-monitor-advanced:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 12px;
+  margin: 0 20px 16px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--tms-soft);
+}
+
+.trip-monitor-advanced label {
+  display: block;
+  margin: 0 0 5px;
+  color: var(--tms-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.trip-monitor-advanced .ant-select,
+.trip-monitor-advanced .ant-input {
+  width: 100%;
+}
+
+.tms-app .trip-monitor-table .ant-table-thead > tr > th,
+.tms-app .trip-monitor-table .ant-table-tbody > tr > td {
+  padding: 12px;
+}
+
+.tms-app .trip-monitor-table .ant-table-thead > tr > th {
+  border-radius: 0;
+  background: #f4f7fb;
+}
+
+.trip-monitor-table .ant-pagination {
+  margin-inline: 16px;
+}
+
+.trip-monitor-cell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  min-width: 0;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.trip-monitor-secondary {
+  color: var(--tms-muted);
+  font-size: 13px;
+}
+
+.trip-monitor-status,
+.trip-monitor-assignment-state {
+  white-space: nowrap;
+}
+
+.trip-monitor-status {
+  margin-inline-end: 0;
+}
+
+.trip-monitor-trip-link.ant-btn {
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  gap: 5px;
+  padding: 0;
+  font-weight: 700;
+  text-align: start;
+}
+
+.trip-monitor-trip-link > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trip-monitor-trip-link .anticon {
+  flex: none;
+  font-size: 10px;
+}
+
+.trip-monitor-time,
+.trip-monitor-progress {
+  font-variant-numeric: tabular-nums;
+}
+
+.trip-monitor-progress progress {
+  width: 100%;
+  height: 5px;
+  margin: 1px 0;
+  accent-color: var(--tms-primary);
+}
+
+.trip-monitor-list-footer {
+  justify-content: space-between;
+  padding: 11px 20px;
+  color: var(--tms-muted);
+  font-size: 12px;
+}
+
+.trip-monitor-jumps {
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.trip-monitor-jumps a {
+  padding: 5px 10px;
+  border: 1px solid var(--tms-border);
+  border-radius: 8px;
+  background: var(--tms-surface);
+  color: var(--tms-primary);
+  font-weight: 600;
+}
+
+.trip-monitor-jumps .trip-monitor-connection {
+  margin-inline-start: auto;
+}
+
+.trip-monitor-detail .ant-card-head-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.trip-monitor-section {
+  margin-top: 20px;
+  scroll-margin-top: calc(var(--tms-header-height, 52px) + 24px);
+}
+
+@media (max-width: 600px) {
+  .trip-monitor-header {
+    align-items: flex-start;
+  }
+
+  .trip-monitor-list-heading,
+  .trip-monitor-filters,
+  .trip-monitor-list-footer {
+    padding-inline: 12px;
+  }
+
+  .trip-monitor-advanced:not([hidden]) {
+    margin-inline: 12px;
+  }
+
+  .trip-monitor-jumps .trip-monitor-connection {
+    margin-inline-start: 0;
+  }
+}

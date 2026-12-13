@@ -6,7 +6,7 @@ const { start, fixtures, configure, executeSql, roleMigration, password, PrismaC
 test('trip approval checks persisted plans and the expected version on PostgreSQL', async () => {
   configure();
   const setup = new PrismaClient();
-  const f = await fixtures(setup);
+  const f = await fixtures(setup, { hubGeography: true });
   await executeSql(setup, roleMigration());
   await setup.$disconnect();
   const { app, db, base } = await start(0, true);
@@ -26,7 +26,8 @@ test('trip approval checks persisted plans and the expected version on PostgreSQ
     });
     const [vehicle] = f.vehicles;
     const [driver] = f.drivers;
-    const now = Date.now();
+    const lastAssignment = await db.driverAssignment.findFirst({ where: { driverId: driver.id }, orderBy: { endTime: 'desc' }, select: { endTime: true } });
+    const now = Math.max(Date.now(), lastAssignment?.endTime.getTime() ?? 0);
     const startAt = new Date(now + 3600000);
     const endAt = new Date(now + 7200000);
     const missing = await db.trip.create({ data: {
@@ -35,8 +36,9 @@ test('trip approval checks persisted plans and the expected version on PostgreSQ
     } });
     assert.equal((await approve(missing.id, 2)).status, 409);
     assert.equal((await db.trip.findUniqueOrThrow({ where: { id: missing.id } })).approvedPlanVersion, null);
-    await db.driverAssignment.create({ data: { tripId: missing.id, driverId: driver.id, startTime: startAt, endTime: endAt } });
+    const incompleteAssignment = await db.driverAssignment.create({ data: { tripId: missing.id, driverId: driver.id, startTime: startAt, endTime: endAt } });
     assert.equal((await approve(missing.id, 2)).status, 409);
+    await db.driverAssignment.delete({ where: { id: incompleteAssignment.id } });
 
     const vehicleType = await db.vehicleType.findUniqueOrThrow({ where: { id: vehicle.vehicleTypeId } });
     const trip = await db.trip.create({ data: {
@@ -82,6 +84,7 @@ test('trip approval checks persisted plans and the expected version on PostgreSQ
       assert.equal((await response.json()).approvedPlanVersion, 2);
     }
     assert.equal(await db.auditLog.count({ where: { entityId: trip.id, action: 'TRIP_PLAN_APPROVED' } }), 1);
+    assert.equal(await db.outboxEvent.count({ where: { aggregateId: trip.id, eventType: 'TRIP_PLAN_APPROVED', aggregateVersion: 2 } }), 1);
   } finally {
     await app.close();
   }

@@ -1,4 +1,3 @@
-import { ValhallaRouting } from './valhalla-routing';
 import { repairParetoDominatedMatrixPairs } from './road-matrix-repair';
 import {
   BadGatewayException,
@@ -11,6 +10,7 @@ import {
 import { InjectQueue } from '@nestjs/bullmq';
 import axios from 'axios';
 import type { Queue } from 'bullmq';
+import { ValhallaRouting } from './valhalla-routing';
 
 export class MapboxMatrixRateLimitException extends ServiceUnavailableException {
   constructor() {
@@ -99,17 +99,12 @@ type RedisMatrixClient = {
 
 @Injectable()
 export class MapboxService {
-  private readonly logger = new Logger(MapboxService.name);
-  private readonly valhalla = process.env.VALHALLA_URL?.trim()
-    ? new ValhallaRouting(process.env.VALHALLA_URL.trim())
-    : undefined;
-
-  get routingSource(): { provider: 'VALHALLA' | 'MAPBOX'; profile: string } {
-    return this.valhalla
-      ? { provider: 'VALHALLA', profile: this.valhalla.profile }
-      : { provider: 'MAPBOX', profile: 'mapbox/driving' };
+  get routingSource(): { provider: 'MAPBOX' | 'VALHALLA'; profile: string } {
+    return this.valhalla ? { provider: 'VALHALLA', profile: this.valhalla.profile } : { provider: 'MAPBOX', profile: 'mapbox/driving' };
   }
 
+  private readonly logger = new Logger(MapboxService.name);
+  private readonly valhalla?: ValhallaRouting;
   private readonly accessToken = process.env.MAPBOX_ACCESS_TOKEN || '';
   private readonly baseUrl = 'https://api.mapbox.com';
   private matrixQueue: Promise<unknown> = Promise.resolve();
@@ -120,7 +115,18 @@ export class MapboxService {
     @Optional()
     @InjectQueue('optimization')
     private readonly redisQueue?: Queue,
-  ) {}
+  ) {
+    if (process.env.TMS_ROUTING_PROVIDER?.trim().toUpperCase() === 'VALHALLA') {
+      let url: URL;
+      try {
+        url = new URL(process.env.VALHALLA_URL?.trim() ?? '');
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error();
+      } catch {
+        throw new Error('Cần cấu hình VALHALLA_URL hợp lệ để bật Valhalla.');
+      }
+      this.valhalla = new ValhallaRouting(url.toString());
+    }
+  }
 
   private matrixGet(
     url: string,
@@ -484,7 +490,6 @@ export class MapboxService {
     }
 
     if (this.valhalla) return this.valhalla.route(coordinates, signal);
-
     try {
       // Coordinates format for Mapbox: lng,lat;lng,lat;...
       const coordsString = coordinates.map((c) => `${c[0]},${c[1]}`).join(';');
@@ -571,8 +576,8 @@ export class MapboxService {
         durationsSeconds: mapping.map(a => mapping.map(b => matrix.durationsSeconds[a][b])),
       };
     }
+    if (this.valhalla) return this.valhalla.matrix(unique, signal);
 
-    if (this.valhalla) return this.valhalla.matrix(coordinates, signal);
     const n = coordinates.length;
     const coordKeys = coordinates.map((coord) => this.coordCacheKey(coord));
     const fullDistances: number[][] = Array.from({ length: n }, () => Array(n).fill(0));

@@ -1,9 +1,11 @@
 ﻿import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Query, Req, ParseEnumPipe } from '@nestjs/common';
 import { VehicleStatus } from '@prisma/client';
+import { TransportMode } from '../orders/hub-order-mode';
+import { Headers, Post } from '@nestjs/common';
 import { VehiclesService } from './vehicles.service';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
 import { AuthRequest, RequirePermission } from '../auth/access';
-import { TransportMode } from '../orders/hub-order-mode';
+import { ApproveHubVehicleUseDto } from './dto/approve-hub-vehicle-use.dto';
 
 @Controller('vehicles')
 export class VehiclesController {
@@ -22,6 +24,17 @@ export class VehiclesController {
   @RequirePermission('vehicles.read')
   @Get('types')
   types() { return this.service.findTypes(); }
+  @RequirePermission('trips.approve')
+  @Get('hub-use-approvals')
+  hubUseApprovals(@Req() req: AuthRequest, @Query('branchId') branchId?: string) {
+    return this.service.getHubUseApprovals(req.user, branchId);
+  }
+  @RequirePermission('trips.approve')
+  @Post(':id/hub-use-approval')
+  approveHubUse(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ApproveHubVehicleUseDto,
+    @Headers('idempotency-key') key?: string) {
+    return this.service.approveHubUse(req.user, id, dto, key);
+  }
   @RequirePermission('vehicles.read')
   @Get(':id')
   findOne(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.findOne(id, req.user); }

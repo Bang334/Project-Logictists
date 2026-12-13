@@ -37,17 +37,34 @@ interface Stop {
 }
 
 export function projectStops(stops: readonly Stop[], actual: Readonly<Record<string, {
-  arrivedAt?: number; departedAt?: number;
+  arrivedAt?: number; departedAt?: number; completed?: boolean;
 } | undefined>>, currentId?: string) {
   return [...stops].sort((a, b) => a.sequence - b.sequence).map(stop => {
     const position = [stop.longitude, stop.latitude];
     const progress = actual[stop.id];
-    const status: "COMPLETED" | "CURRENT" | "REMAINING" = progress?.departedAt !== undefined ? "COMPLETED" : currentId === stop.id ? "CURRENT" : "REMAINING";
+    const status: "COMPLETED" | "CURRENT" | "REMAINING" = progress?.completed || progress?.departedAt !== undefined
+      ? "COMPLETED" : currentId === stop.id ? "CURRENT" : "REMAINING";
     return {
       id: stop.id, sequence: stop.sequence, address: stop.address, plannedArrivalTime: stop.plannedArrivalTime,
       actualArrivalAt: progress?.arrivedAt, status, position: isPosition(position) ? position : null,
     };
   });
+}
+
+type LiveStop = Omit<Stop, "address" | "longitude" | "latitude"> & {
+  address?: string; longitude?: number; latitude?: number;
+  stopType: string; status: string; arrivedAt: string | null; departedAt: string | null;
+};
+
+export function projectLiveStops(stops: readonly LiveStop[], tripStatus: string) {
+  const actual = Object.fromEntries(stops.map(stop => [stop.id, {
+    arrivedAt: stop.arrivedAt ? Date.parse(stop.arrivedAt) : undefined,
+    completed: Boolean(stop.departedAt || (stop.stopType === "DEPOT_END" && stop.status === "COMPLETED" && stop.arrivedAt)),
+  }]));
+  const current = ["COMPLETED", "CANCELLED"].includes(tripStatus) ? undefined
+    : stops.find(stop => stop.status !== "SKIPPED" && !actual[stop.id]?.completed);
+  return projectStops(stops.map(stop => ({ ...stop, address: stop.address ?? "Điểm dừng",
+    latitude: stop.latitude ?? null, longitude: stop.longitude ?? null })), actual, current?.id);
 }
 
 export function projectGps(scope: Scope | undefined, rows: readonly Row[], now: number) {

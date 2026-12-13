@@ -81,9 +81,10 @@ function ProductMap({ read, readPosition, report }: {
   const visible = result?.id === id && result.attempt === attempt ? result : undefined;
   const projection = visible?.projection;
   const gps = position?.id === id ? position?.readback : undefined;
-  const scoped = projection && gps && gps.tripId === projection.tripId && gps.assignmentId === projection.assignmentId;
+  const scoped = projection && gps && gps.tripId === projection.tripId && gps.assignmentId === projection.assignmentId &&
+    gps.tripVersion >= projection.tripVersion;
   return <MapWorkspace visible={visible && { ...visible,
-    projection: scoped ? { ...projection, gps: gps.gps } : projection,
+    projection: scoped ? { ...projection, gps: gps.gps, stops: gps.stops } : projection,
     telemetryUnavailable: position?.id === id && !gps,
   }} live loading={Boolean(id)} refreshRoute={() => setAttempt(n => n + 1)} />;
 }

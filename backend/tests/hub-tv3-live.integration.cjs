@@ -16,8 +16,8 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
   try {
     const seed = await fixtures(db, { hubGeography: true });
     await executeSql(db, roleMigration());
-    for (const code of ['driver.assignments.read', 'driver.assignments.respond', 'driver.trips.execute']) {
-      const permission = await db.permission.findUniqueOrThrow({ where: { code } });
+    for (const code of ['driver.profile.read', 'driver.assignments.read', 'driver.assignments.respond', 'driver.trips.execute']) {
+      const permission = await db.permission.upsert({ where: { code }, update: {}, create: { code, description: code } });
       const identity = { roleId: seed.roles.DRIVER.id, permissionId: permission.id };
       await db.rolePermission.upsert({ where: { roleId_permissionId: identity }, update: {}, create: identity });
     }
@@ -51,6 +51,28 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
       return result;
     }
     const owner = await driver(), other = await driver();
+    const { accessToken: dispatcher } = await request('/auth/login', 200, undefined, { username: seed.users.transport.username, password });
+    const { accessToken: otherBranch } = await request('/auth/login', 200, undefined, { username: seed.users.other.username, password });
+    const driverId = owner.user.driver.id;
+    const presencePath = '/hub/driver/presence';
+    const fleetPresence = '/fleet/drivers/' + driverId + '/presence';
+    assert.equal((await request(presencePath, 200, owner.token)).status, 'OUT_OF_SHIFT');
+    await request(presencePath, 403, dispatcher);
+    await request(fleetPresence, [403, 404], otherBranch);
+    const shift = await db.driverShift.create({ data: { driverId, startsAt: from, endsAt: to, recordedById: seed.users.admin.id, reason: 'QA shift' } });
+    const scopedWarehouses = await request(`${presencePath}?search=${encodeURIComponent(origin.code)}`, 200, owner.token);
+    assert.equal(scopedWarehouses.status, 'AVAILABLE');
+    assert.deepEqual(scopedWarehouses.warehouses.map(row => row.id), [origin.id]);
+    assert.equal((await request(presencePath, 404, owner.token, { shiftId: shift.id, warehouseId: destination.id })).code, 'PRESENCE_WAREHOUSE_NOT_FOUND');
+    assert.equal((await request(presencePath, 409, owner.token, { shiftId: randomUUID(), warehouseId: origin.id })).code, 'PRESENCE_SHIFT_CHANGED');
+    const present = { shiftId: shift.id, warehouseId: origin.id };
+    const presenceKey = randomUUID();
+    const confirmations = await Promise.all([presenceKey, presenceKey, randomUUID()].map(key => request(presencePath, 201, owner.token, present, key)));
+    assert.ok(confirmations.every(row => row.confirmation.id === confirmations[0].confirmation.id));
+    assert.equal(await db.driverPresenceConfirmation.count({ where: { shiftId: shift.id } }), 1);
+    assert.equal((await request(presencePath, 409, owner.token, { ...present, warehouseId: destination.id }, presenceKey)).code, 'IDEMPOTENCY_CONFLICT');
+    assert.deepEqual((await request(fleetPresence, 200, dispatcher)).confirmation, confirmations[0].confirmation);
+    assert.equal((await request(presencePath, 200, other.token)).confirmation, null);
     assert.deepEqual((await request('/hub/driver/assignments', 200, owner.token)).items, []);
     const order = await db.order.create({ data: { orderNumber: 'HUB-TV3-' + randomUUID(), branchId: branch.id,
       customerId: seed.customers[0].id, status: 'DRAFT',
@@ -117,6 +139,25 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     assert.equal(latest.position.freshness, 'FRESH');
     assert.equal(await db.gpsEvent.count({ where: { executionSessionId: execution.id } }), 2);
     assert.equal(Number((await db.vehicle.findUniqueOrThrow({ where: { id: vehicle.id } })).currentLatitude), sample.latitude);
+    const monitorGps = '/trip-monitoring/' + trip.id + '/gps';
+    assert.equal((await request(monitorGps, 200, dispatcher)).position, null);
+    await request(monitorGps, [403, 404], otherBranch);
+    await db.trip.update({ where: { id: trip.id }, data: { status: 'IN_PROGRESS', actualStartTime: from } });
+    try {
+      assert.equal((await request(presencePath, 200, owner.token)).status, 'ON_TRIP');
+      assert.equal((await request(presencePath, 409, owner.token, present)).code, 'PRESENCE_UNAVAILABLE');
+      const position = (await request(monitorGps, 200, dispatcher)).position;
+      assert.equal(position.freshness, 'FRESH');
+      assert.equal(position.measuredAt, sample.measuredAt);
+      assert.equal(position.latitude, sample.latitude);
+      const old = new Date(Date.now() - 121_000);
+      await db.gpsEvent.updateMany({ where: { executionSessionId: execution.id }, data: { measuredAt: old } });
+      assert.equal((await request(monitorGps, 200, dispatcher)).position.freshness, 'STALE');
+      await db.gpsEvent.updateMany({ where: { executionSessionId: execution.id, sequence: 1n }, data: { measuredAt: new Date(execution.startedAt) } });
+      await db.gpsEvent.updateMany({ where: { executionSessionId: execution.id, sequence: 2n }, data: { measuredAt: new Date(sample.measuredAt) } });
+    } finally {
+      await db.trip.update({ where: { id: trip.id }, data: { status: 'DISPATCHED', actualStartTime: null } });
+    }
 
     const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/ZFoAAAAASUVORK5CYII=', 'base64');
     const sha256 = createHash('sha256').update(pixels).digest('hex');

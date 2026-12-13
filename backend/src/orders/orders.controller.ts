@@ -34,20 +34,15 @@ export class OrdersController {
     if (limit === undefined && offset === undefined) {
       return this.service.getAvailableForDispatch(req.user, branchId, transportMode, automatic);
     }
-    const pageLimit = limit === undefined ? DEFAULT_DISPATCH_PREVIEW_LIMIT : Number(limit);
+    const pageSize = limit === undefined ? DEFAULT_DISPATCH_PREVIEW_LIMIT : Number(limit);
     const pageOffset = offset === undefined ? 0 : Number(offset);
     if ([limit, offset].some(value => value !== undefined && !/^\d+$/.test(value)) ||
-      !Number.isSafeInteger(pageOffset) || pageLimit < 1 || pageLimit > MAX_DISPATCH_PREVIEW_LIMIT) {
+      !Number.isSafeInteger(pageOffset) || pageSize < 1 || pageSize > MAX_DISPATCH_PREVIEW_LIMIT) {
       throw new BadRequestException('Tham số phân trang danh sách điều phối không hợp lệ');
     }
-    const summary = await this.service.getAvailableForDispatchWithSummary(
-      req.user,
-      branchId,
-      pageLimit,
-      pageOffset,
-      transportMode,
-      automatic,
-    );
+    const summary = transportMode === TransportMode.HUB_TO_HUB
+      ? await this.service.getAvailableHubDispatchPreview(req.user, branchId, pageSize, pageOffset, automatic)
+      : await this.service.getAvailableForDispatchWithSummary(req.user, branchId, pageSize, pageOffset);
     res.setHeader('X-Total-Count', String(summary.totalCount));
     res.setHeader('X-Total-Packages', String(summary.totalPackages));
     res.setHeader('X-Total-Weight-Kg', String(summary.totalWeightKg));

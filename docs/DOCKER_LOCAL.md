@@ -1,5 +1,26 @@
 # Docker cục bộ — bản chính
 
+## Bản đồ và định tuyến
+
+Web Admin cổng 5173 dùng MapLibre GL JS với nền OpenFreeMap từ dữ liệu
+OpenStreetMap. Web lấy hình tuyến và cự ly qua API `/routing/route`.
+API trong nhóm `project-logictists` dùng Valhalla ở cổng 8002 và tái sử dụng
+volume chỉ mục đường bộ hiện có. Lần đầu trên máy mới có thể cần chờ Valhalla dựng
+chỉ mục đường bộ. Khi sửa địa chỉ chi nhánh, nhập địa chỉ và chọn ghim trên bản
+đồ hoặc điền cặp tọa độ đã xác minh.
+
+## Thu gọn `compose.yaml` ngày 12/12/2026
+
+Compose chỉ khởi động bản chính. Hai cổng `5174` và `4001` của bản demo cũ
+đã ngừng phục vụ. Các volume dữ liệu của bản demo cũ được lưu tại Docker dưới
+dạng lưu trữ. Volume `thesis_demo_valhalla` chứa chỉ mục OpenStreetMap cho dịch
+vụ `valhalla`. Các tệp JSON benchmark là đầu vào build cho màn mô phỏng hiện có.
+
+Máy đang chạy tiếp image backend và frontend của bản chính. Tại thời điểm
+gộp Compose, PostgreSQL trong `backend/.env` chưa có bảng
+`driver_presence_confirmations`. Tính năng tài xế xác nhận có mặt tại kho cần
+migration `20261212173000_driver_shift_warehouse_presence` khi đưa lên bản chính.
+
 ## Đăng nhập demo một chạm
 
 Trang 5173 hỗ trợ nhấn trực tiếp bốn tài khoản khi `TMS_DEMO_LOGIN_ENABLED=true`
@@ -65,16 +86,17 @@ Ngày gom cấu hình: 22/11/2026. Người dùng chọn **bản chính dùng ba
 
 Mở Docker Desktop, rồi nhấp đúp `start_tms.bat` ở thư mục gốc. Script gọi `start_tms.ps1` và dùng duy nhất `compose.yaml` với `--env-file backend/.env`. Không cần chọn từng container. Sau lần build đầu, có thể bật/tắt cả nhóm `project-logictists` trong Docker Desktop.
 
-Nhóm mặc định có bốn dịch vụ:
+Nhóm mặc định có năm dịch vụ:
 
 | Service | Host | Kết nối nội bộ |
 |---|---|---|
 | frontend | localhost:5173 | Gọi API/socket public tại localhost:4000 |
 | backend | localhost:4000 | Dùng PostgreSQL trong .env, Redis và optimizer trong nhóm |
 | optimizer | localhost:8000 | Python/FastAPI/OR-Tools hiện có |
+| valhalla | localhost:8002 | Dựng ma trận và hình tuyến từ dữ liệu OpenStreetMap |
 | redis | localhost:6379 | Giữ volume project-logictists_tms_redis_data hiện hữu |
 
-Backend chạy trực tiếp `dist/src/main.js`, không chạy hook `start:dev`, migration, seed hay reset ngày đơn. Database vận hành và upload bind mount được giữ. `NODE_ENV` theo backend/.env; không tự đổi chính sách demo trong app. Ba file `.dockerignore` chỉ giới hạn build context, không phải file khởi động; đặc biệt loại .env khỏi image. Frontend chỉ nhận ba biến public VITE_API_URL/VITE_SOCKET_URL/VITE_MAPBOX_TOKEN qua build args, không nhận JWT hoặc DATABASE_URL. Các thư viện optimizer được cố định bằng `optimizer/docker-constraints.txt` lấy từ venv hiện tại; không đổi requirements hoặc logic solver.
+Backend chạy trực tiếp `dist/src/main.js`, không chạy hook `start:dev`, migration, seed hay reset ngày đơn. Database vận hành và upload bind mount được giữ. `NODE_ENV` theo backend/.env. Frontend nhận hai biến public `VITE_API_URL` và `VITE_SOCKET_URL` qua build args. Các thư viện optimizer được cố định trong `optimizer/docker-constraints.txt`.
 
 Nếu cần xem log hoặc dừng:
 

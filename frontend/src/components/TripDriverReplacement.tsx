@@ -1,0 +1,92 @@
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Modal, Select, Space, Spin, Typography } from 'antd';
+import { apiErrorMessage } from '../api/client';
+import { monitoringApi, type ReplacementCandidates } from '../api/monitoring';
+
+type Props = {
+  tripId: string;
+  version: number;
+  rejectedDriverId: string;
+  onChange: () => void;
+  onCancelTrip: () => void;
+};
+
+export default function TripDriverReplacement({ tripId, version, rejectedDriverId, onChange, onCancelTrip }: Props) {
+  const [open, setOpen] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [data, setData] = useState<ReplacementCandidates>();
+  const [driverId, setDriverId] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const submitting = useRef(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const request = new AbortController();
+    setLoading(true);
+    setError(undefined);
+    setData(undefined);
+    setDriverId(undefined);
+    void monitoringApi.replacementCandidates(tripId, request.signal).then(result => {
+      if (request.signal.aborted) return;
+      if (result.version !== version || result.rejectedDriverId !== rejectedDriverId) {
+        setError('Chuyến đã thay đổi. Hãy tải lại chi tiết chuyến.');
+        return;
+      }
+      setData(result);
+    }).catch(cause => {
+      if (!request.signal.aborted) setError(apiErrorMessage(cause));
+    }).finally(() => {
+      if (!request.signal.aborted) setLoading(false);
+    });
+    return () => request.abort();
+  }, [open, refresh, rejectedDriverId, tripId, version]);
+
+  async function replace() {
+    if (!driverId || !data?.candidates.some(candidate => candidate.id === driverId) || submitting.current) return;
+    submitting.current = true;
+    setSaving(true);
+    setError(undefined);
+    try {
+      await monitoringApi.replaceDriver(tripId, version, driverId);
+      setOpen(false);
+      onChange();
+    } catch (cause) {
+      setError(apiErrorMessage(cause));
+    } finally {
+      submitting.current = false;
+      setSaving(false);
+    }
+  }
+
+  return <>
+    <Button type="primary" onClick={() => setOpen(true)}>Tìm tài xế thay thế</Button>
+    <Modal title="Đổi tài xế" open={open} onCancel={() => { if (!saving) setOpen(false); }}
+      maskClosable={!saving} keyboard={!saving} cancelButtonProps={{ disabled: saving }}
+      onOk={replace} okText="Lưu và chờ duyệt" confirmLoading={saving} okButtonProps={{ disabled: !driverId || !!error }}>
+      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        <Typography.Paragraph style={{ margin: 0 }}>
+          Giữ nguyên mã chuyến, xe, hàng, tuyến và lịch chạy. Trưởng chi nhánh cần duyệt lại trước khi điều phối viên phát hành cho tài xế mới.
+        </Typography.Paragraph>
+        {loading && <Space><Spin size="small" /> Đang kiểm tra hồ sơ, lịch và thời gian đến kho</Space>}
+        {error && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => {
+          onChange();
+          setRefresh(n => n + 1);
+        }}>Tải lại</Button>} />}
+        {!!data?.candidates.length && <Select
+          aria-label="Tài xế thay thế" placeholder="Chọn tài xế thay thế" style={{ width: '100%' }}
+          value={driverId} disabled={saving} onChange={setDriverId}
+          options={data.candidates.map(candidate => ({ value: candidate.id,
+            label: `${candidate.fullName} · Hạng ${candidate.licenseClass} · ${Math.ceil(candidate.travelSeconds / 60)} phút đến kho` }))}
+        />}
+        {data && !data.candidates.length && <Alert type="warning" showIcon
+          message="Chưa có tài xế phù hợp với lịch chuyến"
+          description={<Space direction="vertical">
+            <span>Nếu đủ điều kiện hủy chuyến, đưa các kiện đủ điều kiện về hàng chờ và lập lại kế hoạch cho các đơn bị ảnh hưởng. Nếu đã bàn giao kiện, đối soát tại kho trước.</span>
+            <Button danger onClick={() => { setOpen(false); onCancelTrip(); }}>Mở thao tác hủy chuyến</Button>
+          </Space>} />}
+      </Space>
+    </Modal>
+  </>;
+}

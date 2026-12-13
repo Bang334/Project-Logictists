@@ -1,4 +1,5 @@
-import type { Driver, Order, OrderItem, OrderPackage, OrderStop, Vehicle, VehicleType } from '../types';
+import type { Driver, Vehicle, VehicleType } from '../types';
+import type { HubReadyOrder, HubReadyStop } from '../types/hub';
 
 interface RawDemoLocation {
   id?: string;
@@ -70,9 +71,9 @@ export interface RawDemoDataset {
 }
 
 export interface MappedDemoResources {
-  orders: Order[];
-  vehicles: Array<Omit<Vehicle, 'updatedAt'>>;
-  drivers: Array<Omit<Driver, 'updatedAt'>>;
+  orders: HubReadyOrder[];
+  vehicles: Vehicle[];
+  drivers: Driver[];
   packageCount: number;
 }
 
@@ -84,142 +85,47 @@ export function mapDemoDatasetToPreDispatchResources(
   }
 
   let packageCount = 0;
-  const nowIso = new Date().toISOString();
+  const orders: HubReadyOrder[] = (dataset.orders ?? []).map((rawOrder, orderIdx) => {
+    const id = rawOrder.id || rawOrder.order_number || 'demo-order-' + (orderIdx + 1);
+    const packages = (rawOrder.items ?? []).map((item, index) => ({
+      id: item.id || id + '-package-' + (index + 1),
+      packageCode: item.id || 'K' + (index + 1),
+      lengthMm: Math.round(item.length_cm * 10),
+      widthMm: Math.round(item.width_cm * 10),
+      heightMm: Math.round(item.height_cm * 10),
+      weightG: String(Math.round(item.weight_kg * 1000)),
+    }));
+    packageCount += packages.length;
 
-  const orders: Order[] = (dataset.orders ?? []).map((rawOrder, orderIdx) => {
-    const orderId = rawOrder.id || rawOrder.order_number || `demo-order-${orderIdx + 1}`;
-    const orderNumber = rawOrder.order_number || rawOrder.id || `DEMO-${orderIdx + 1}`;
-    const rawItems = rawOrder.items ?? [];
-    packageCount += rawItems.length;
-
-    const firstCustomerId = rawItems.find((it) => it.customer_id)?.customer_id;
-    const customerId = firstCustomerId || `demo-cust-${orderIdx + 1}`;
-    const customerName =
-      rawOrder.customer_name ||
-      (firstCustomerId ? `Khách hàng ${firstCustomerId}` : `Khách hàng Demo #${orderIdx + 1}`);
-
-    const pickupStopId = `${orderId}-pickup`;
-    const deliveryStopId = `${orderId}-delivery`;
-
-    const items: OrderItem[] = rawItems.map((it, itemIdx) => {
-      const lengthCm = Number(it.length_cm) || 0;
-      const widthCm = Number(it.width_cm) || 0;
-      const heightCm = Number(it.height_cm) || 0;
-      const lengthMm = Math.round(lengthCm * 10);
-      const widthMm = Math.round(widthCm * 10);
-      const heightMm = Math.round(heightCm * 10);
-      const weightKg = Number(it.weight_kg) || 0;
-      const volumeM3 = (lengthCm * widthCm * heightCm) / 1_000_000;
-      const itemId = it.id || `${orderId}-item-${itemIdx + 1}`;
-      const pkgType =
-        it.cargo_kind === 'FRAGILE'
-          ? 'Hàng dễ vỡ'
-          : it.no_top_load_requested
-            ? 'Không đè lên'
-            : it.allow_upper_tier
-              ? 'Xếp tầng trên'
-              : 'Kiện tiêu chuẩn';
-      const cargoKind =
-        it.cargo_kind === 'FRAGILE' || it.cargo_kind === 'STANDARD' || it.cargo_kind === 'UNCLASSIFIED'
-          ? it.cargo_kind
-          : 'STANDARD';
-
-      const pkg: OrderPackage = {
-        id: `${itemId}-pkg`,
-        orderId,
-        orderItemId: itemId,
-        packageCode: it.id || `K${itemIdx + 1}`,
-        lengthMm,
-        widthMm,
-        heightMm,
-        weightG: String(Math.round(weightKg * 1000)),
-        pickupStopId,
-        deliveryStopId,
-        status: 'READY',
-        version: 1,
-        cargoKind,
-        noTopLoadRequested: Boolean(it.no_top_load_requested),
-        maxTopLoadG: it.max_top_load_g ?? null,
-      };
-
+    function makeStop(type: HubReadyStop['type'], sequence: number, location: RawDemoLocation | undefined, serviceSeconds = 300): HubReadyStop {
+      const stopId = id + '-' + type.toLowerCase();
       return {
-        id: itemId,
-        sku: it.id || undefined,
-        description: it.description || it.id || `Kiện ${itemIdx + 1}`,
-        packageType: pkgType,
-        quantity: 1,
-        weightKg,
-        lengthCm,
-        widthCm,
-        heightCm,
-        volumeM3,
-        packages: [pkg],
+        id: stopId, sequence, type,
+        locationId: location?.id || stopId,
+        warehouseCode: location?.id ?? '',
+        warehouseName: location?.name ?? '',
+        address: location?.address || location?.name || (type === 'PICKUP' ? 'Điểm lấy hàng demo' : 'Điểm giao hàng demo'),
+        latitude: location?.latitude ?? 0, longitude: location?.longitude ?? 0,
+        windowStart: null, windowEnd: null,
+        serviceDurationMinutes: Math.max(1, Math.round(serviceSeconds / 60)),
       };
-    });
-
-    const totalWeightKg = items.reduce((s, it) => s + it.weightKg, 0);
-    const totalVolumeM3 = items.reduce((s, it) => s + it.volumeM3, 0);
-    const totalVolumeMm3 = Math.round(totalVolumeM3 * 1_000_000_000);
-
-    const pickupLoc = rawOrder.pickup_location;
-    const deliveryLoc = rawOrder.delivery_location;
-
-    const stops: OrderStop[] = [
-      {
-        id: pickupStopId,
-        orderId,
-        type: 'PICKUP',
-        sequence: 1,
-        address: pickupLoc?.name || pickupLoc?.address || 'Điểm lấy hàng demo',
-        latitude: Number(pickupLoc?.latitude) || 0,
-        longitude: Number(pickupLoc?.longitude) || 0,
-        contactName: 'Điểm lấy hàng',
-        contactPhone: '',
-        serviceDurationMinutes: Math.max(1, Math.round((rawOrder.pickup_service_time_sec ?? 300) / 60)),
-      },
-      {
-        id: deliveryStopId,
-        orderId,
-        type: 'DELIVERY',
-        sequence: 2,
-        address: deliveryLoc?.name || deliveryLoc?.address || 'Điểm giao hàng demo',
-        latitude: Number(deliveryLoc?.latitude) || 0,
-        longitude: Number(deliveryLoc?.longitude) || 0,
-        contactName: 'Điểm giao hàng',
-        contactPhone: '',
-        serviceDurationMinutes: Math.max(1, Math.round((rawOrder.delivery_service_time_sec ?? 300) / 60)),
-      },
-    ];
+    }
 
     return {
-      id: orderId,
-      orderNumber,
-      status: 'CONFIRMED',
-      branchId: 'demo-branch',
-      customerId,
-      customer: {
-        id: customerId,
-        code: customerId,
-        name: customerName,
-        phone: '',
-      },
-      totalPackages: rawItems.length,
-      totalWeightKg,
-      totalVolumeM3,
-      version: 1,
-      packageDataStatus: 'COMPLETE',
-      totalWeightG: String(Math.round(totalWeightKg * 1000)),
-      totalVolumeMm3: String(totalVolumeMm3),
-      operationalTimezone: 'Asia/Ho_Chi_Minh',
-      orderedAt: nowIso,
-      createdAt: nowIso,
-      totalAmount: '0',
-      stops,
-      items,
+      id, branchId: 'demo-branch',
+      orderNumber: rawOrder.order_number || rawOrder.id || 'DEMO-' + (orderIdx + 1),
+      packages,
+      totalPackages: packages.length,
+      totalWeightKg: packages.reduce((sum, item) => sum + Number(item.weightG), 0) / 1000,
+      totalVolumeM3: packages.reduce((sum, item) => sum + item.lengthMm * item.widthMm * item.heightMm, 0) / 1e9,
+      stops: [
+        makeStop('PICKUP', 1, rawOrder.pickup_location, rawOrder.pickup_service_time_sec),
+        makeStop('DELIVERY', 2, rawOrder.delivery_location, rawOrder.delivery_service_time_sec),
+      ],
     };
   });
 
-  // Deduplicate multi-day vehicle slots so the preview reflects physical vehicles
+  const nowIso = new Date().toISOString();
   const seenVehicles = new Set<string>();
   const vehicles: MappedDemoResources['vehicles'] = [];
   (dataset.vehicles ?? []).forEach((v, idx) => {
@@ -269,6 +175,7 @@ export function mapDemoDatasetToPreDispatchResources(
       fixedOperatingCostPerTrip: fixedCostStr,
       status: 'AVAILABLE',
       homeBranchId: 'demo-branch',
+      updatedAt: nowIso,
     });
   });
 
@@ -292,6 +199,7 @@ export function mapDemoDatasetToPreDispatchResources(
       fixedSalaryMonthly: String(Number(d.fixed_salary_monthly_vnd) || 0),
       status: 'AVAILABLE',
       homeBranchId: 'demo-branch',
+      updatedAt: nowIso,
     });
   });
 

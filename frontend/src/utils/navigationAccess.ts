@@ -11,7 +11,6 @@ const branchPages: Record<string, readonly string[]> = {
 const adminPages = new Set([
   'dashboard', 'orders', 'trips', 'branches', 'branch-detail', 'warehouses',
   'fleet', 'customers', 'accounts', 'settings', 'audit-logs',
-  'dispatch-auto', 'tracking-demo', 'demo-lich-tai-xe',
 ]);
 
 export function isCompanyAdmin(user: User | null | undefined): boolean {

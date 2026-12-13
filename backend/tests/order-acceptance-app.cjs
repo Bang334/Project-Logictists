@@ -10,8 +10,11 @@ const { BranchesModule } = require('../dist/src/branches/branches.module');
 const { PrismaService } = require('../dist/src/prisma/prisma.service');
 const { validationException } = require('../dist/src/orders/validation-errors');
 const { BigIntSerializationInterceptor } = require('../dist/src/common/interceptors/bigint-serialization.interceptor');
-const { seedAuth } = require('../dist/prisma/seed-auth');
 const { createHmac } = require('node:crypto');
+const { join } = require('node:path');
+// The application build excludes seed scripts. Load the shared seed only in this QA harness.
+require('ts-node').register({ project: join(__dirname, '../tsconfig.json'), transpileOnly: true });
+const { seedAuth } = require('../prisma/seed-auth.ts');
 async function orderAcceptanceApp(port = 0, additionalModules = []) {
   const target = new URL(process.env.DATABASE_URL);
   if (!['localhost','127.0.0.1'].includes(target.hostname) || target.pathname !== '/tms_order_acceptance_20261018') throw new Error('Isolated order acceptance DB required');

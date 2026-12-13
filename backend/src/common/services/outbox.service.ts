@@ -23,7 +23,7 @@ export class OutboxService {
   async enqueue(
     params: EnqueueOutboxEventParams,
     tx?: Prisma.TransactionClient,
-    options?: { publishedAt?: Date },
+    options?: { publishedAt?: Date; createdAt?: Date },
   ): Promise<void> {
     const client = tx || this.prisma;
     const eventId = randomUUID();
@@ -40,6 +40,7 @@ export class OutboxService {
         aggregateVersion: params.aggregateVersion || 1,
         eventType: params.eventType,
         payload,
+        ...(options?.createdAt ? { createdAt: options.createdAt } : {}),
         ...(options?.publishedAt ? { publishedAt: options.publishedAt } : {}),
       },
     });

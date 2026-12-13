@@ -2,11 +2,11 @@ import type { LoadRestrictionZone, CreateLoadRestrictionZonePayload, UpdateLoadR
 import { parseDemoAccounts, type DemoRole } from '../types/demoAuth';
 import { BranchInput, parseBranchPage, parseManagedBranch } from '../types/branches';
 import { Order, OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../types/orders';
-import { parseHubReadyOrder, type HubReadyOrder } from '../types/hub';
+import { hubRecord, parseHubReadyOrder, type HubReadyOrder } from '../types/hub';
 import { CustomerInput, CustomerQuery, parseCustomer, parseChoice, parsePage, parseCustomerOrder } from '../types/customers';
 import axios, { AxiosResponse, CanceledError, InternalAxiosRequestConfig } from 'axios';
 import { AccountQuery, CreateAccount, parseAccountDetail, parseAccount, parseAccountList } from '../types/accounts';
-import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, parseScheduleDemoReplanJob, type ScheduleDemoStep } from '../types/scheduleDemo';
+import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, parseScheduleDemoReplanJob, type ScheduleDemoReplanJob, type ScheduleDemoStep } from '../types/scheduleDemo';
 import {
   EffectiveSettings,
   ResetBranchOverridesPayload,
@@ -28,6 +28,7 @@ import {
   Trip,
   Vehicle,
   VehicleType,
+  HubVehicleUseCandidate,
   DemoCaseSummaryUI,
   DemoOptimizationResponseUI,
   DemoRunJobResponseUI,
@@ -77,6 +78,50 @@ function combineAbortSignals(a: AbortSignal, b?: AbortSignal | unknown): AbortSi
     caller.addEventListener('abort', forward, { once: true });
   }
   return merged.signal;
+}
+
+function waitForReplanPoll(delay: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new CanceledError());
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      window.clearTimeout(timer);
+      reject(new CanceledError());
+    };
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    }, delay);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+}
+
+const demoReplanPath = '/trips/demo/driver-schedule/replan/jobs';
+
+async function followDemoReplan(
+  jobId: string, pollingSignal: AbortSignal, signal?: AbortSignal,
+  onJob?: (job: ScheduleDemoReplanJob) => void, initial?: ScheduleDemoReplanJob,
+) {
+  const requestConfig = signal ? { timeout: 30_000, signal } : { timeout: 30_000 };
+  let job = initial;
+  if (job) onJob?.(job);
+  let consecutiveFailures = 0;
+  while (!job || job.status === 'RUNNING' || job.status === 'CANCEL_REQUESTED') {
+    if (job || consecutiveFailures) await waitForReplanPoll(1500 * 2 ** consecutiveFailures, pollingSignal);
+    if (pollingSignal.aborted) throw new CanceledError();
+    try {
+      job = parseScheduleDemoReplanJob((await apiClient.get<unknown>(`${demoReplanPath}/${encodeURIComponent(jobId)}`, requestConfig)).data);
+    } catch (error) {
+      if (pollingSignal.aborted) throw new CanceledError();
+      if (consecutiveFailures >= 3 || !axios.isAxiosError(error) || axios.isCancel(error)
+        || (error.response && ![408, 429, 502, 503, 504].includes(error.response.status))) throw error;
+      consecutiveFailures++;
+      continue;
+    }
+    consecutiveFailures = 0;
+    onJob?.(job);
+  }
+  if (pollingSignal.aborted) throw new CanceledError();
+  return job.status === 'SUCCEEDED' ? job.result : null;
 }
 
 client.interceptors.request.use(config => {
@@ -144,6 +189,17 @@ export const vehiclesApi = {
     apiClient.get<Vehicle[]>('/vehicles', { params: { branchId, status } }),
   getAvailable: (branchId?: string, transportMode?: 'HUB_TO_HUB') =>
     apiClient.get<Vehicle[]>('/vehicles/available', { params: { branchId, transportMode } }),
+  getHubUseCandidates: async (branchId: string) => {
+    const { data } = await apiClient.get<unknown>('/vehicles/hub-use-approvals', { params: { branchId } });
+    if (!Array.isArray(data) || !data.every((row): row is HubVehicleUseCandidate => hubRecord(row) &&
+      typeof row.id === 'string' && typeof row.plateNumber === 'string' && typeof row.locationId === 'string' &&
+      typeof row.locationName === 'string' && typeof row.warehousePresentSince === 'string' && Number.isFinite(Date.parse(row.warehousePresentSince)) &&
+      (row.approvedAt === null || (typeof row.approvedAt === 'string' && Number.isFinite(Date.parse(row.approvedAt)))) &&
+      (row.tripNumber === null || typeof row.tripNumber === 'string'))) throw new Error('Danh sách xe chờ duyệt không hợp lệ.');
+    return data;
+  },
+  approveHubUse: (id: string, data: Pick<HubVehicleUseCandidate, 'locationId' | 'warehousePresentSince'>, key: string) =>
+    apiClient.post(`/vehicles/${id}/hub-use-approval`, data, { headers: { 'Idempotency-Key': key } }),
   getTypes: () => apiClient.get<VehicleType[]>('/vehicles/types'),
   getById: (id: string) => apiClient.get<Vehicle>(`/vehicles/${id}`),
   update: (id: string, data: Partial<Vehicle> & { expectedUpdatedAt: string }) =>
@@ -153,8 +209,8 @@ export const vehiclesApi = {
 export const driversApi = {
   getAll: (branchId?: string, status?: string) =>
     apiClient.get<Driver[]>('/drivers', { params: { branchId, status } }),
-  getAvailable: (branchId?: string) =>
-    apiClient.get<Driver[]>('/drivers/available', { params: { branchId } }),
+  getAvailable: (branchId?: string, transportMode?: 'HUB_TO_HUB', at?: string) =>
+    apiClient.get<Driver[]>('/drivers/available', { params: { branchId, transportMode, at } }),
   getById: (id: string) => apiClient.get<Driver>(`/drivers/${id}`),
   update: (id: string, data: Partial<Driver> & { expectedUpdatedAt: string }) =>
     apiClient.patch<Driver>(`/drivers/${id}`, data),
@@ -173,16 +229,28 @@ async function getAvailableForDispatch(
 ): Promise<AxiosResponse<Order[]> & { summary?: AvailableDispatchOrdersSummary }>;
 async function getAvailableForDispatch(
   branchId?: string,
-  transportMode?: 'HUB_TO_HUB',
-  dispatchMode?: 'AUTOMATIC',
+): Promise<AxiosResponse<Order[]> & { summary?: AvailableDispatchOrdersSummary }>;
+async function getAvailableForDispatch(
+  branchId: string | undefined,
+  transportMode: 'HUB_TO_HUB',
+  paging?: { limit?: number; offset?: number },
+): Promise<AxiosResponse<HubReadyOrder[]> & { summary?: AvailableDispatchOrdersSummary }>;
+async function getAvailableForDispatch(
+  branchId: string | undefined,
+  transportMode: 'HUB_TO_HUB',
+  dispatchMode: 'AUTOMATIC',
+  paging?: { limit?: number; offset?: number },
 ): Promise<AxiosResponse<HubReadyOrder[]> & { summary?: AvailableDispatchOrdersSummary }>;
 async function getAvailableForDispatch(
   branchId?: string,
   arg2?: 'HUB_TO_HUB' | { limit?: number; offset?: number },
-  dispatchMode?: 'AUTOMATIC',
+  modeOrPaging?: 'AUTOMATIC' | { limit?: number; offset?: number },
+  paging?: { limit?: number; offset?: number },
 ): Promise<AxiosResponse<Array<Order | HubReadyOrder>> & { summary?: AvailableDispatchOrdersSummary }> {
   const transportMode = typeof arg2 === 'string' ? arg2 : undefined;
-  const params = typeof arg2 === 'string' ? { branchId, transportMode: arg2, dispatchMode } : { branchId, ...arg2 };
+  const params = typeof arg2 !== 'string' ? { branchId, ...arg2 }
+    : typeof modeOrPaging === 'string' ? { branchId, transportMode, dispatchMode: modeOrPaging, ...paging }
+    : { branchId, transportMode, ...modeOrPaging };
   const res = await client.get<unknown>('/orders/available-for-dispatch', { params });
   if (!Array.isArray(res.data)) throw new Error('Danh sách điều phối không hợp lệ');
   const parsed = transportMode === 'HUB_TO_HUB'
@@ -247,8 +315,9 @@ export const tripsApi = {
   }) => apiClient.patch<Trip>(`/trips/${id}/plan`, data),
   approve: (id: string, expectedVersion: number, expectedCostRevision?: string) =>
     apiClient.patch(`/trips/${id}/approve`, { expectedVersion, expectedCostRevision }),
-  publish: (id: string, expectedVersion: number) =>
-    apiClient.patch<Trip>(`/trips/${id}/publish`, { expectedVersion }),
+  publish: (id: string, expectedVersion: number, key: string) =>
+    apiClient.patch<Pick<Trip, 'id' | 'tripNumber' | 'version' | 'status'> & { publishedAt: string }>(
+      `/trips/${id}/publish`, { expectedVersion }, { headers: { 'Idempotency-Key': key } }),
   getLoadProfile: (id: string) =>
     apiClient.get<LoadProfileResult>(`/trips/${id}/load-profile`),
   optimize: (data: { vehicleId: string; orderIds: string[] }) =>
@@ -398,32 +467,18 @@ export const tripsApi = {
       `/trips/demo/driver-schedule/jobs/${jobId}/apply`,
       datasetId && datasetId !== '500' ? { candidateNumber, datasetId } : { candidateNumber },
     )).data),
-  replanDriverScheduleDemo: async (step: ScheduleDemoStep, signal?: AbortSignal) => {
-    const path = '/trips/demo/driver-schedule/replan/jobs';
-    const session = abort.signal;
+  cancelDriverScheduleDemoReplan: async (jobId: string, signal?: AbortSignal) =>
+    parseScheduleDemoReplanJob((await apiClient.post<unknown>(
+      `${demoReplanPath}/${encodeURIComponent(jobId)}/cancel`, {}, { timeout: 30_000, signal },
+    )).data),
+  replanDriverScheduleDemo: async (step: ScheduleDemoStep, signal?: AbortSignal, onJob?: (job: ScheduleDemoReplanJob) => void) => {
+    const pollingSignal = combineAbortSignals(abort.signal, signal);
     const requestConfig = signal ? { timeout: 30_000, signal } : { timeout: 30_000 };
-    const emitProgress = (progress: unknown) => {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('tms:schedule-demo-replan-progress', { detail: progress }));
-      }
-    };
-    let job = parseScheduleDemoReplanJob((await apiClient.post<unknown>(path, step, requestConfig)).data);
-    emitProgress(job.progress);
-    while (job.status === 'RUNNING') {
-      await new Promise<void>(resolve => {
-        const timer = window.setTimeout(resolve, 1500);
-        signal?.addEventListener('abort', () => {
-          window.clearTimeout(timer);
-          resolve();
-        }, { once: true });
-      });
-      if (signal?.aborted || session.aborted) throw new CanceledError();
-      job = parseScheduleDemoReplanJob((await apiClient.get<unknown>(`${path}/${encodeURIComponent(job.id)}`, requestConfig)).data);
-      emitProgress(job.progress);
-    }
-    if (signal?.aborted || session.aborted) throw new CanceledError();
-    return job.result;
+    const job = parseScheduleDemoReplanJob((await apiClient.post<unknown>(demoReplanPath, step, requestConfig)).data);
+    return followDemoReplan(job.id, pollingSignal, signal, onJob, job);
   },
+  resumeDriverScheduleDemoReplan: (jobId: string, signal?: AbortSignal, onJob?: (job: ScheduleDemoReplanJob) => void) =>
+    followDemoReplan(jobId, combineAbortSignals(abort.signal, signal), signal, onJob),
   applyDriverScheduleDemoDay: async (snapshotId: string, datasetId?: string) =>
     parseScheduleDemo((await apiClient.post<unknown>(
       `/trips/demo/driver-schedule/snapshots/${snapshotId}/apply`,
@@ -438,37 +493,32 @@ export const locationsApi = {
 async function getDrivingRouteThrough(waypoints: [number, number][], signal?: AbortSignal) {
   if (waypoints.length < 2 || waypoints.length > 100) return null;
   try {
-    const response = await apiClient.post<{
-      geometry?: { type?: string; coordinates?: unknown };
-      distanceKm?: number;
-      durationMinutes?: number;
-    }>('/routing/route', { coordinates: waypoints }, { timeout: 45_000, signal });
-    const route = response.data;
-    const coordinates = route?.geometry?.coordinates;
-    if (route?.geometry?.type !== 'LineString' || !Array.isArray(coordinates) || coordinates.length < 2
+    const { data } = await apiClient.post<{ geometry?: { type?: string; coordinates?: unknown }; distanceKm?: number; durationMinutes?: number }>(
+      '/routing/route', { coordinates: waypoints }, { timeout: 50_000, signal },
+    );
+    const coordinates = data?.geometry?.coordinates;
+    if (data?.geometry?.type !== 'LineString' || !Array.isArray(coordinates) || coordinates.length < 2
       || !coordinates.every((position): position is [number, number] => Array.isArray(position)
         && position.length === 2 && position.every(value => typeof value === 'number' && Number.isFinite(value)))
-      || typeof route.distanceKm !== 'number' || !Number.isFinite(route.distanceKm)
-      || typeof route.durationMinutes !== 'number' || !Number.isFinite(route.durationMinutes)) return null;
-    return { coordinates, distanceMeters: route.distanceKm * 1000, durationSeconds: route.durationMinutes * 60 };
+      || typeof data.distanceKm !== 'number' || !Number.isFinite(data.distanceKm)
+      || typeof data.durationMinutes !== 'number' || !Number.isFinite(data.durationMinutes)) return null;
+    return { coordinates, distanceMeters: data.distanceKm * 1000, durationSeconds: data.durationMinutes * 60 };
   } catch {
     return null;
   }
 }
 
 export const mapboxApi = {
-  geocode: async (query: string) => {
+  geocode: async (query: string, signal?: AbortSignal) => {
     const trimmed = query.trim();
     if (!trimmed) return [];
-    try {
-      const res = await apiClient.get<Array<{ address: string; latitude: number; longitude: number }>>(
-        '/routing/geocode',
-        { params: { q: trimmed }, timeout: 10_000 },
-      );
-      return Array.isArray(res.data) ? res.data : [];
-    } catch {
-      return [];
-    }
+    const { data } = await apiClient.get<Array<{ address: string; latitude: number; longitude: number }>>(
+      '/routing/geocode',
+      { params: { q: trimmed }, timeout: 10_000, ...(signal ? { signal } : {}) },
+    );
+    return Array.isArray(data) ? data.filter(result => typeof result?.address === 'string'
+      && result.address.trim() && Number.isFinite(result.latitude) && Math.abs(result.latitude) <= 90
+      && Number.isFinite(result.longitude) && Math.abs(result.longitude) <= 180) : [];
   },
   reverseGeocode: async (longitude: number, latitude: number) => {
     if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) return null;

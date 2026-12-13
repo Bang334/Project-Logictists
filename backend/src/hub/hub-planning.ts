@@ -1,11 +1,12 @@
 import { isHubOrder } from '../orders/hub-order-mode';
 import { ConflictException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { HubVehicleUseApproval, Prisma } from '@prisma/client';
 import { recoveryPackageReady, relayIntake, relayPackageReady, requireRelayWarehouse } from './hub-relay';
+import { currentHubRouteWhere } from './hub-service-routes';
 
 type VehicleGeometry = { heightCm: number; widthCm: number; rearDoorHeightMm: number | null; rearDoorWidthMm: number | null };
 
-function hasHubDoorMeasurements<T extends VehicleGeometry>(type: T): type is T & { rearDoorHeightMm: number; rearDoorWidthMm: number } {
+export function hasHubDoorMeasurements<T extends VehicleGeometry>(type: T): type is T & { rearDoorHeightMm: number; rearDoorWidthMm: number } {
   const { rearDoorHeightMm: height, rearDoorWidthMm: width } = type;
   return height !== null && height > 0 && height <= type.heightCm * 10 &&
     width !== null && width > 0 && width <= type.widthCm * 10;
@@ -18,38 +19,95 @@ export function hubVehicleGeometry(type: VehicleGeometry) {
   return { height_cm: Math.min(type.heightCm, type.rearDoorHeightMm / 10), door_width_cm: type.rearDoorWidthMm / 10 };
 }
 
-export const hubPlanningVehicleWhere = {
-  trips: { none: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } },
-} satisfies Prisma.VehicleWhereInput;
-
-type VehicleWarehousePresence = {
+type VehiclePresence = {
   warehousePresenceLocationId: string | null;
   warehousePresentSince: Date | null;
   currentLatitude: number | null;
   currentLongitude: number | null;
 };
+type WarehousePosition = { locationId: string; latitude: number; longitude: number };
 
-export function hasHubVehicleCheckIn(vehicle: VehicleWarehousePresence, depot: { locationId: string; latitude: number; longitude: number }) {
-  return vehicle.warehousePresentSince !== null && vehicle.warehousePresenceLocationId === depot.locationId &&
-    vehicle.currentLatitude === depot.latitude && vehicle.currentLongitude === depot.longitude;
+export const vehicleWithoutReleasedHubTrip: Prisma.VehicleWhereInput = {
+  trips: { none: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } },
+};
+
+export const hubDepartureLocation = {
+  active: true, type: 'CENTRAL_WAREHOUSE', managingBranch: { active: true },
+} satisfies Prisma.LocationWhereInput;
+
+export const hubVehiclePresenceSelect = {
+  id: true, code: true, name: true, address: true, latitude: true, longitude: true,
+  active: true, type: true, managingBranchId: true, managingBranch: { select: { active: true, timezone: true } },
+} satisfies Prisma.LocationSelect;
+
+export function hubPlanningVehicleWhere(branch: string | Prisma.StringFilter): Prisma.VehicleWhereInput {
+  return {
+    status: 'AVAILABLE', ...vehicleWithoutReleasedHubTrip,
+    warehousePresentSince: { not: null },
+    warehousePresenceLocation: { ...hubDepartureLocation, managingBranchId: branch },
+    OR: [{ homeBranchId: branch }, { hubUseApprovals: { some: { recipientBranchId: branch, tripId: null } } }],
+  };
 }
 
-export function hubVehiclePlanningIssue(vehicle: VehicleWarehousePresence & {
-  homeBranchId: string;
-  homeDepotLocation: { id: string; active: boolean; type: string; managingBranchId: string | null; latitude: number; longitude: number } | null;
-  vehicleTypeRecord: VehicleGeometry;
-}) {
-  const depot = vehicle.homeDepotLocation;
-  if (!depot || !depot.active || depot.type !== 'CENTRAL_WAREHOUSE' || depot.managingBranchId !== vehicle.homeBranchId) return 'DEPOT_INVALID';
-  if (!hasHubVehicleCheckIn(vehicle, { locationId: depot.id, latitude: depot.latitude, longitude: depot.longitude })) return 'CHECK_IN_REQUIRED';
-  if (!hasHubDoorMeasurements(vehicle.vehicleTypeRecord)) return 'DOOR_MEASUREMENTS_REQUIRED';
-  return null;
+type DepartureLocation = Prisma.LocationGetPayload<{ select: typeof hubVehiclePresenceSelect }>;
+type DepartureVehicle = VehiclePresence & { id: string; homeBranchId: string; warehousePresenceLocation?: DepartureLocation | null };
+type ApprovedVehicleUse = Pick<HubVehicleUseApproval,
+  'id' | 'ownerBranchId' | 'recipientBranchId' | 'locationId' | 'warehousePresentSince' | 'tripId'>;
+
+export function hubVehicleDeparture<T extends DepartureLocation>(vehicle: VehiclePresence & { warehousePresenceLocation?: T | null }) {
+  const location = vehicle.warehousePresenceLocation;
+  if (!location?.managingBranchId || !location.active || !location.managingBranch?.active || location.type !== 'CENTRAL_WAREHOUSE') return null;
+  const since = confirmedVehiclePresence(vehicle, { ...location, locationId: location.id });
+  return since ? { location, since, branchId: location.managingBranchId } : null;
 }
 
-export function assertHubVehicleAtDepot(vehicle: { homeDepotLocationId: string | null; currentLatitude: number | null; currentLongitude: number | null; lastLocationAt: Date | null }, depot: { locationId: string; latitude: number; longitude: number }) {
-  if (vehicle.homeDepotLocationId !== depot.locationId || !vehicle.lastLocationAt || vehicle.currentLatitude !== depot.latitude || vehicle.currentLongitude !== depot.longitude) {
-    throw new ConflictException({ code: 'HUB_VEHICLE_CHECK_IN_REQUIRED', message: 'Cần kho xác nhận xe đang có mặt tại kho xuất phát trước khi lập kế hoạch.' });
+export function matchingHubVehicleApproval<T extends ApprovedVehicleUse>(vehicle: DepartureVehicle, approvals: T[], tripId: string | null = null) {
+  const departure = hubVehicleDeparture(vehicle);
+  return departure && approvals.find(approval => approval.tripId === tripId && approval.ownerBranchId === vehicle.homeBranchId &&
+    approval.recipientBranchId === departure.branchId && approval.locationId === departure.location.id &&
+    approval.warehousePresentSince.getTime() === departure.since.getTime());
+}
+
+export async function requireHubVehicleUse(tx: Prisma.TransactionClient, vehicle: DepartureVehicle, branchId?: string, tripId: string | null = null) {
+  const departure = hubVehicleDeparture(vehicle);
+  if (!departure || (branchId && departure.branchId !== branchId)) {
+    throw new ConflictException({ code: 'HUB_VEHICLE_CHECK_IN_REQUIRED', message: 'Cần xe có mặt tại kho xuất phát thuộc chi nhánh lập chuyến.' });
   }
+  if (vehicle.homeBranchId === departure.branchId) return { ...departure, approvalId: null };
+  const approval = await tx.hubVehicleUseApproval.findFirst({ where: {
+    vehicleId: vehicle.id, ownerBranchId: vehicle.homeBranchId, ownerBranch: { active: true },
+    recipientBranchId: departure.branchId, locationId: departure.location.id, warehousePresentSince: departure.since, tripId,
+  } });
+  if (!approval) throw new ConflictException({ code: 'HUB_VEHICLE_USE_APPROVAL_REQUIRED', message: 'Xe khác chi nhánh cần phê duyệt còn hiệu lực cho chuyến này.' });
+  return { ...departure, approvalId: approval.id };
+}
+
+export async function bindHubVehicleUse(tx: Prisma.TransactionClient, approvalId: string | null, tripId: string) {
+  if (!approvalId) return;
+  const bound = await tx.hubVehicleUseApproval.updateMany({ where: { id: approvalId, tripId: null }, data: { tripId } });
+  if (bound.count !== 1) throw new ConflictException('Phê duyệt sử dụng xe đã được gắn vào chuyến khác.');
+}
+
+export function confirmedVehiclePresence(vehicle: VehiclePresence, warehouse: WarehousePosition): Date | null {
+  return vehicle.warehousePresenceLocationId === warehouse.locationId &&
+    vehicle.currentLatitude === warehouse.latitude && vehicle.currentLongitude === warehouse.longitude
+    ? vehicle.warehousePresentSince : null;
+}
+
+export function assertHubVehicleAtDepot(vehicle: VehiclePresence, depot: WarehousePosition) {
+  if (!confirmedVehiclePresence(vehicle, depot)) {
+    throw new ConflictException({
+      code: 'HUB_VEHICLE_CHECK_IN_REQUIRED',
+      message: 'Xe chưa có vị trí hợp lệ tại kho xuất phát. Điều phối viên cần đối soát vị trí xe.',
+    });
+  }
+}
+
+export function warehouseArrivalData(warehouse: WarehousePosition, observedAt: Date) {
+  return {
+    warehousePresenceLocationId: warehouse.locationId, warehousePresentSince: observedAt,
+    currentLatitude: warehouse.latitude, currentLongitude: warehouse.longitude, lastLocationAt: observedAt,
+  };
 }
 
 export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids: string[], status: 'READY' | 'ALLOCATED', tripId?: string,
@@ -78,9 +136,7 @@ export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids:
     const source = relayLeg === 'OUTBOUND' ? relay?.id : origin;
     const destination = relayLeg === 'INBOUND' ? relay?.id : final;
     if (!source || !destination || source === destination || order.reviewStatus !== 'APPROVED' || !order.serviceConfirmedAt || order.hubCancelReason) throw new ConflictException('Đơn chưa đủ điều kiện vận chuyển liên kho hoặc đang chờ hủy.');
-    const routeWhere: Prisma.WarehouseServiceRouteWhereInput = { sourceLocationId: source, destinationLocationId: destination, active: true,
-      effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
-      sourceLocation: { active: true, managingBranch: { active: true } }, destinationLocation: { active: true, managingBranch: { active: true } } };
+    const routeWhere = { ...currentHubRouteWhere(now), sourceLocationId: source, destinationLocationId: destination };
     const route = await tx.warehouseServiceRoute.findFirst({ where: routeWhere });
     if (!route) throw new ConflictException('Tuyến phục vụ hoặc kho không còn hoạt động.');
     await tx.$queryRaw`SELECT id FROM warehouse_service_routes WHERE id=${route.id} FOR SHARE`;

@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../common/services/storage.service';
 import { MonitoringPageQuery, MonitoringQuery } from './monitoring.dto';
 import { hubDeliveredPackages, hubMonitoringDetail, isHubTrip } from './hub-monitoring';
+import { driverGpsFreshnessMs } from '../hub-driver/gps.boundary';
 
 const headerSelect = {
   id: true, tripNumber: true, status: true, version: true, updatedAt: true, hubRelayLeg: true,
@@ -34,6 +35,26 @@ export class MonitoringService {
     const trip = await db.trip.findFirst({ where: { id, ...this.scope(user) }, select: headerSelect });
     if (!trip) throw new NotFoundException('Chuyến không tồn tại hoặc ngoài phạm vi được cấp');
     return trip;
+  }
+  async latestPosition(user: Principal, id: string) {
+    return this.prisma.$transaction(async db => {
+      const trip = await this.trip(db, user, id);
+      if (trip.status !== 'IN_PROGRESS') return { position: null };
+      const assignments = trip.assignments.filter(row => row.role === 'PRIMARY' && row.status === 'ACCEPTED' && !row.actualEndTime);
+      if (assignments.length !== 1) return { position: null };
+      const [assignment] = assignments;
+      const gps = await db.gpsEvent.findFirst({
+        where: { tripId: id, driverId: assignment.driver.id, vehicleId: trip.vehicle.id, executionSession: { tripId: id, assignmentId: assignment.id } },
+        orderBy: [{ measuredAt: 'desc' }, { receivedAt: 'desc' }, { id: 'desc' }],
+        select: { latitude: true, longitude: true, measuredAt: true, receivedAt: true, executionSession: { select: { revokedAt: true, expiresAt: true } } },
+      });
+      if (!gps) return { position: null };
+      const now = Date.now();
+      const fresh = gps.executionSession && !gps.executionSession.revokedAt && gps.executionSession.expiresAt.getTime() > now && now - gps.measuredAt.getTime() <= driverGpsFreshnessMs;
+      return { position: { latitude: Number(gps.latitude), longitude: Number(gps.longitude),
+        measuredAt: gps.measuredAt, receivedAt: gps.receivedAt, freshness: fresh ? 'FRESH' : 'STALE',
+      } };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
   async resources(user: Principal, q: MonitoringQuery) {
     const trips = this.scope(user, q.branchId);

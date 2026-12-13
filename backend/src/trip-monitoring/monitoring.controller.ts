@@ -17,6 +17,8 @@ export class MonitoringController {
   detail(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.detail(req.user, id); }
   @Get(':id/events') @Header('Cache-Control', 'private, no-store')
   events(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: MonitoringPageQuery) { return this.service.events(req.user, id, query); }
+  @Get(':id/gps') @Header('Cache-Control', 'private, no-store')
+  gps(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.latestPosition(req.user, id); }
   @Get(':id/pod/:podId') @Header('Cache-Control', 'private, no-store') @Header('X-Content-Type-Options', 'nosniff')
   async pod(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('podId', ParseUUIDPipe) podId: string) {
     const file = await this.service.pod(req.user, id, podId);

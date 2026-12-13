@@ -763,10 +763,7 @@ export class OptimizationJobsService {
         typeof snapshot.planningEpochIso === 'string'
           ? snapshot.planningEpochIso
           : null,
-      earliestDepartureAt:
-        typeof snapshot.earliestDepartureAt === 'string'
-          ? snapshot.earliestDepartureAt
-          : null,
+      earliestDepartureAt: typeof snapshot.earliestDepartureAt === 'string' ? snapshot.earliestDepartureAt : null,
       scheduleMode:
         typeof snapshot.scheduleMode === 'string' ? snapshot.scheduleMode : null,
       searchBudgetSeconds:

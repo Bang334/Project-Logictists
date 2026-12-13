@@ -12,14 +12,15 @@ import { ProductTripExecution } from "./product-execution";
 import { ProductTripOverview } from "./product-overview";
 import { DriverSection, DriverWorkspaceNav, type WorkspaceTab } from "./product-ui";
 import { object, integer, time } from "../hub-live/checks";
-import { projectLiveGps, projectRoute, projectStops } from "./map/model";
 import { projectPublishedPlan } from "./loading-plan/product-plan";
+import { projectLiveGps, projectLiveStops, projectRoute } from "./map/model";
 import { productBackgroundEnabled } from "./gps/background-mode";
 import { sendLiveAssignment } from "../hub-live/assignment-recovery";
 import type { CommandScope } from "../hub-live/command-journal";
 import type { ExecutionKind } from "../hub-live/execution-recovery";
 import { ScreenMessage } from "../../shared/components/ScreenMessage";
 import { DriverPresenceCard } from "./presence-card";
+import { useForegroundRefresh } from "./use-foreground-refresh";
 import { readAssignmentPages } from "./assignment-pages";
 import { projectPublishedJourney, type PublishedJourney } from "./journey-schedule";
 
@@ -61,6 +62,7 @@ function useProductController(transport: HubTransport) {
   const active = useRef<{ auth: HubSession; driverId: string } | null>(null);
   const loginBusy = useRef(false);
   const pendingList = useRef(0);
+  const readingList = useRef(false);
   const mounted = useRef(true);
   const [assignments, setAssignments] = useState<AssignmentList["data"]>();
   const [loadedAt, setLoadedAt] = useState<string>();
@@ -80,12 +82,13 @@ function useProductController(transport: HubTransport) {
     return () => { mounted.current = false; logout(); };
   }, [logout]);
 
-  const refreshAssignments = useCallback(async (seed?: Awaited<ReturnType<Adapter["list"]>>) => {
+  const refreshAssignments = useCallback(async (seed?: Awaited<ReturnType<Adapter["list"]>>, automatic = false) => {
     const current = active.current;
-    if (!current) return;
+    if (!current || (automatic && readingList.current)) return;
     const ticket = ++pendingList.current;
+    readingList.current = true;
     const isLatest = () => active.current === current && pendingList.current === ticket;
-    setState(old => ({ ...old, loadingList: true, error: null }));
+    if (!automatic) setState(old => ({ ...old, loadingList: true, error: null }));
     try {
       const first = seed ?? await adapter.list(current.auth, 0, readPageSize);
       if (!isLatest()) return;
@@ -95,15 +98,22 @@ function useProductController(transport: HubTransport) {
       const result = rows.map(projectAssignment);
       setAssignments(result);
       setLoadedAt(new Date().toISOString());
-      setState(old => ({ ...old, list: assignmentPage(result, old.list?.page ?? 1), loadingList: false }));
+      setState(old => ({ ...old, list: assignmentPage(result, old.list?.page ?? 1), loadingList: false, error: null }));
     } catch (error) {
       if (!isLatest()) return;
       if (error instanceof HubHttpError && error.status === 401) logout("Phiên đã hết hạn. Đăng nhập lại.");
       else {
-        setAssignments(undefined);
-        setLoadedAt(undefined);
-        setState(old => ({ ...old, list: null, error: "Chưa tải được danh sách phân công.", loadingList: false }));
+        const denied = error instanceof HubHttpError && [403, 404].includes(error.status);
+        const keepList = automatic && !denied;
+        if (!keepList) {
+          setAssignments(undefined);
+          setLoadedAt(undefined);
+        }
+        setState(old => ({ ...old, list: keepList ? old.list : null,
+          error: "Chưa tải được danh sách phân công.", loadingList: false }));
       }
+    } finally {
+      if (pendingList.current === ticket) readingList.current = false;
     }
   }, [adapter, logout]);
 
@@ -225,13 +235,7 @@ function useProductController(transport: HubTransport) {
     const scope = { assignmentId: detail.assignment.id, tripId: id, tripVersion: detail.trip.version };
     const route = projectRoute(scope, plan?.route ? { ...scope, publication: "PUBLISHED", routeId: String(plan.id), revision,
       snapshotAt: Date.parse(time(plan.publishedAt)), geometry: plan.route } : undefined, revision);
-    const actual = Object.fromEntries(detail.stops.map(stop => [stop.id, {
-      ...(stop.arrivedAt ? { arrivedAt: Date.parse(stop.arrivedAt) } : {}),
-      ...(stop.departedAt ? { departedAt: Date.parse(stop.departedAt) } : {}),
-    }]));
-    const current = detail.stops.find(stop => !stop.departedAt);
-    const stops = projectStops(detail.stops.map(stop => ({ ...stop, address: stop.address ?? "Điểm dừng",
-      latitude: stop.latitude ?? null, longitude: stop.longitude ?? null })), actual, current?.id);
+    const stops = projectLiveStops(detail.stops, detail.trip.status);
     return { ...scope, tripNumber: detail.trip.tripNumber, revision, route, stops, gps: { state: "MISSING" as const } };
   }, [readExecution, transport]);
 
@@ -239,7 +243,8 @@ function useProductController(transport: HubTransport) {
     const { detail, session } = await readExecution(id);
     const latest = detail.tracking ? await adapter.latestGps(session, detail.tracking) : null;
     if (active.current?.auth !== session) throw new HubHttpError(401, "SESSION_EXPIRED");
-    return { tripId: detail.trip.id, assignmentId: detail.assignment.id, gps: projectLiveGps(latest, Date.now()) };
+    return { tripId: detail.trip.id, assignmentId: detail.assignment.id, tripVersion: detail.trip.version, gps: projectLiveGps(latest, Date.now()),
+      stops: projectLiveStops(detail.stops, detail.trip.status) };
   }, [adapter, readExecution]);
 
   const isCurrent = useCallback((session: HubSession) => active.current?.auth === session, []);
@@ -329,6 +334,8 @@ export function DriverProductWorkspace({ product, kind }: {
 }) {
   const router = useRouter();
   const { state, showPage, logout, assignments, loadedAt, refreshAssignments } = product;
+  const refreshList = useCallback(() => { void refreshAssignments(undefined, true); }, [refreshAssignments]);
+  useForegroundRefresh(state.authenticated && kind !== "account", refreshList, true);
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
   const open = (assignmentId: string) => {
     const row = assignments?.find(item => item.id === assignmentId);

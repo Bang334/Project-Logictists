@@ -3,9 +3,9 @@ import { canOpenTab, isCompanyAdmin } from '../utils/navigationAccess';
 import React, { useState } from 'react';
 import { Button, Drawer, Grid, Layout, Menu, Tooltip } from 'antd';
 import {
-  CalendarOutlined,
   CarOutlined,
   BankOutlined,
+  CalendarOutlined,
   CheckCircleOutlined,
   CompassOutlined,
   DashboardOutlined,
@@ -48,7 +48,6 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, 
       { key: 'orders', icon: <InboxOutlined />, label: 'Tra cứu đơn vận tải' },
       { key: 'trips', icon: <CarOutlined />, label: 'Giám sát chuyến' },
     ] },
-    { label: 'Tối ưu và mô phỏng', items: optimizationItems },
     { label: 'Danh mục & mạng lưới', items: [
       { key: 'branches', icon: <BankOutlined />, label: 'Quản lý chi nhánh' },
       { key: 'warehouses', icon: <DatabaseOutlined />, label: 'Kho và tuyến phục vụ' },

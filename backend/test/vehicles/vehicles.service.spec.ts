@@ -96,7 +96,12 @@ describe('VehiclesService vehicle types', () => {
     const vehicle = {
       id: 'ready', homeBranchId: 'branch', warehousePresenceLocationId: 'depot', warehousePresentSince: new Date(),
       currentLatitude: 11, currentLongitude: 106,
-      homeDepotLocation: { id: 'depot', active: true, type: 'CENTRAL_WAREHOUSE', managingBranchId: 'branch', latitude: 11, longitude: 106 },
+      homeDepotLocation: { id: 'registered-depot' },
+      warehousePresenceLocation: {
+        id: 'depot', active: true, type: 'CENTRAL_WAREHOUSE', managingBranchId: 'branch',
+        managingBranch: { active: true }, latitude: 11, longitude: 106,
+      },
+      hubUseApprovals: [],
       vehicleTypeRecord: { heightCm: 220, widthCm: 200, rearDoorHeightMm: 2100, rearDoorWidthMm: 1900 },
     };
     prisma.vehicle.findMany.mockResolvedValue([
@@ -109,7 +114,8 @@ describe('VehiclesService vehicle types', () => {
 
     expect((await service.getAvailable(admin, 'branch', true)).map(item => item.id)).toEqual(['ready']);
     expect(prisma.vehicle.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
-      homeBranchId: { equals: 'branch' }, trips: { none: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } },
+      warehousePresenceLocation: expect.objectContaining({ managingBranchId: { equals: 'branch' } }),
+      trips: { none: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } },
     }) }));
     expect(await service.getAvailable(admin, 'branch')).toHaveLength(5);
   });

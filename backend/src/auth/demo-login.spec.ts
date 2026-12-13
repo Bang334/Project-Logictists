@@ -15,7 +15,7 @@ describe('demo authentication', () => {
   const tx = {
     $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql.join('').includes('RETURNING attempts')
       ? [{ attempts: 1 }] : [{ active: true, password: 'stored-hash', role: 'ADMIN' }]),
-    authLoginLimit: { deleteMany: jest.fn() },
+    $executeRaw: jest.fn().mockResolvedValue(0),
     userRoleScope: { findMany: scopes },
     authSession: { create },
   };

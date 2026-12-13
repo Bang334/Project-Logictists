@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback, useLayoutEffect, useImperativeHandle } from 'react';
 import { Alert } from 'antd';
 import * as maplibregl from 'maplibre-gl';
-import 'maplibre-gl/dist/maplibre-gl.css';
+import { OPERATIONS_MAP_STYLE } from '../utils/operationsMap';
 import {
   buildRouteProfile,
   computeZoomAwareProgressIncrement,
@@ -295,15 +295,21 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
           ? [initialMarkers[0].longitude, initialMarkers[0].latitude]
           : initialEmptyCenterRef.current ?? [105.854, 21.0283];
 
-    const map = new maplibregl.Map({
-      container: mapContainer.current,
-      style: 'https://tiles.openfreemap.org/styles/liberty',
-      center: initialCenter,
-      zoom: 11,
-      pitch: 0, // Giữ phẳng đứng yên
-      bearing: 0, // Không xoay bản đồ
-      interactive,
-    });
+    let map: maplibregl.Map;
+    try {
+      map = new maplibregl.Map({
+        container: mapContainer.current,
+        style: OPERATIONS_MAP_STYLE,
+        center: initialCenter,
+        zoom: 11,
+        pitch: 0,
+        bearing: 0,
+        interactive,
+      });
+    } catch {
+      setMapLoadError(true);
+      return;
+    }
 
     if (interactive) {
       map.addControl(new maplibregl.NavigationControl(), 'top-right');
@@ -456,11 +462,11 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       const title = sharedStop
         ? `Các điểm dừng ${visits.map(visit => visit.sequence).join(', ')}`
         : marker.title;
-      // Wrapper gốc cho Mapbox GL JS quản lý vị trí pixel tuyệt đối
+      // Wrapper gốc cho MapLibre GL JS quản lý vị trí pixel tuyệt đối
       const el = document.createElement('div');
       el.className = 'tms-map-marker-container';
 
-      // Pin nội dung trực quan bên trong (độc lập với transform định vị của Mapbox)
+      // Pin nội dung trực quan bên trong (độc lập với transform định vị của MapLibre)
       const pin = document.createElement('div');
       pin.className = `custom-marker-pin ${sharedStop ? 'marker-shared-stop' : `marker-${marker.type.toLowerCase()}`}`;
       pin.setAttribute('role', 'button');
@@ -999,7 +1005,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         }
         progressRef.current = nextProgress;
         const center = updateTruckPosition(nextProgress, refreshTrail, 'animation');
-        // jumpTo would interrupt Mapbox's zoom animation, including the +/− controls.
+        // jumpTo would interrupt MapLibre's zoom animation, including the +/− controls.
         if (isFollowingVehicle && center && map && !map.isZooming()) {
           if (hasManualZoomRef.current) {
             map.jumpTo({ center });
@@ -1072,11 +1078,11 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         <Alert
           type="error"
           showIcon
-          message="Không tải được bản đồ nền. Kiểm tra kết nối mạng rồi thử lại."
+          message="Không tải được bản đồ nền. Kiểm tra kết nối rồi thử lại."
           style={{ position: 'absolute', top: 12, left: 12, right: 56 }}
         />
       )}
-      {enableSimulation && showControls && routeProfile.totalDistanceKm > 0 && (
+      {!mapLoadError && enableSimulation && showControls && routeProfile.totalDistanceKm > 0 && (
         <MapSimulationOverlay
           isPlaying={isPlaying}
           progress={progress}

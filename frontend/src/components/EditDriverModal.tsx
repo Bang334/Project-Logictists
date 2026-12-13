@@ -390,7 +390,9 @@ export const EditDriverModal: React.FC<EditDriverModalProps> = ({
               <Select
                 placeholder="Chọn hạng bằng"
                 style={{ width: '100%' }}
-                options={DRIVER_LICENSE_SELECT_OPTIONS}
+                options={driver?.licenseClass && !DRIVER_LICENSE_SELECT_OPTIONS.some(group => group.options.some(option => option.value === driver.licenseClass))
+                  ? [...DRIVER_LICENSE_SELECT_OPTIONS, { label: 'Bằng hiện tại', options: [{ value: driver.licenseClass, label: driver.licenseClass }] }]
+                  : DRIVER_LICENSE_SELECT_OPTIONS}
               />
             </Form.Item>
           </Col>

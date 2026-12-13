@@ -1,6 +1,16 @@
 import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { MapboxService } from '../mapbox/mapbox.service';
+import { driverWithHubAccount } from '../auth/access';
+
+export async function requireHubDriverAccount(db: Prisma.TransactionClient, driverId: string, branchId: string) {
+  if (!await db.driver.count({ where: { id: driverId, ...driverWithHubAccount(branchId) } })) {
+    throw new ConflictException({
+      code: 'HUB_DRIVER_ACCOUNT_REQUIRED',
+      message: 'Tài xế chính cần tài khoản đang hoạt động và có quyền nhận chuyến tại chi nhánh này.',
+    });
+  }
+}
 
 export async function driverArrivalEvidence(
   db: Prisma.TransactionClient,
@@ -28,7 +38,7 @@ export async function driverArrivalEvidence(
   return { shiftId: shift.id, shiftVersion: shift.version, readyAt: shift.readyAt.toISOString(),
     readyLatitude: shift.readyLatitude, readyLongitude: shift.readyLongitude,
     depotLatitude: depot.latitude, depotLongitude: depot.longitude,
-    travelSeconds, provider: mapbox.routingSource.provider, checkedAt: new Date().toISOString() };
+    travelSeconds, provider: mapbox.routingSource?.provider ?? 'MAPBOX', checkedAt: new Date().toISOString() };
 }
 
 export async function assertDriverArrivalCurrent(db: Prisma.TransactionClient,

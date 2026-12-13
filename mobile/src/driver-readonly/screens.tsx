@@ -152,6 +152,7 @@ export function HomeScreen(props: AssignmentScreenProps & {
           <Action label="Đăng xuất" onPress={props.onLogout} disabled={state.busy} />
         </View>}
       </Card>
+      {props.presence}
       {featured && (
         <>
           <Text accessibilityRole="header" style={styles.heading}>

@@ -186,7 +186,7 @@ const OrdersPage: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) => {
         <Space wrap><Button type="primary" htmlType="submit" loading={saving}>{editing ? 'Lưu thay đổi' : 'Lưu nháp'}</Button><Button disabled={saving} onClick={() => setOpen(false)}>Đóng</Button></Space>
       </Form>
     </Modal>
-    <MapLocationPickerModal manualAddress open={mapStop !== null} onCancel={() => setMapStop(null)} initialLocation={mapStop !== null ? form.getFieldValue(['stops', mapStop]) : undefined} onSelectLocation={location => { if (mapStop !== null) for (const key of ['address', 'latitude', 'longitude'] as const) form.setFieldValue(['stops', mapStop, key], location[key]); setMapStop(null); }} />
+    <MapLocationPickerModal open={mapStop !== null} onCancel={() => setMapStop(null)} initialLocation={mapStop !== null ? form.getFieldValue(['stops', mapStop]) : undefined} onSelectLocation={location => { if (mapStop !== null) for (const key of ['address', 'latitude', 'longitude'] as const) form.setFieldValue(['stops', mapStop, key], location[key]); setMapStop(null); }} />
     <OrderDetailDrawer open={!!detail} order={detail} onClose={() => setDetail(null)} onEdit={detail && canEdit(detail) ? o => void beginEdit(o) : undefined} onCancelOrder={detail && canEdit(detail) && detail.cancellationAllowed ? o => { setDetail(null); setCancelling(o); } : undefined} />
     {cancelling && <CancelOrderModal key={cancelling.id} order={cancelling} onClose={() => { setDetail(cancelling); setCancelling(null); }} onReload={o => { setDetail(o); setCancelling(null); void fetchRows(); }} onSaved={o => { setDetail(o); setCancelling(null); void fetchRows(); }} />}
   </Space>;

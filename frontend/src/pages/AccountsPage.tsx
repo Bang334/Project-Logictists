@@ -26,8 +26,7 @@ function editValues(account: AccountDetail): EditValues {
 }
 
 function canLockAccount(account: Account): boolean {
-  return account.role !== 'ADMIN' && !account.roleScopes.some(scope => scope.role.code === 'ADMIN') &&
-    (account.role === 'DISPATCHER' || (account.role === 'STAFF' && account.roleScopes.some(scope => isBranchAccountRole(scope.role.code))));
+  return account.lockable ?? (account.role !== 'ADMIN' && !account.roleScopes.some(scope => scope.role.code === 'ADMIN'));
 }
 
 export default function AccountsPage() {
@@ -139,13 +138,17 @@ export default function AccountsPage() {
       columns={[
         { title: 'Username', dataIndex: 'username' },
         { title: 'Họ tên', dataIndex: 'fullName' },
-        { title: 'Vai trò', render: (_, a) => [...new Set(a.roleScopes.map(s => roleLabel(s.role.code)))].join(', ') || 'Chưa có vai trò hoạt động' },
+        { title: 'Vai trò', render: (_, a) => [...new Set(a.roleScopes.map(s => roleLabel(s.role.code)))].join(', ') ||
+          (a.role === 'CUSTOMER' || a.role === 'DRIVER' ? roleLabel(a.role) : 'Chưa có vai trò hoạt động') },
         { title: 'Chi nhánh', render: (_, a) => a.roleScopes.some(s => s.scopeType === 'COMPANY') ? 'Toàn công ty' : [...new Set(a.roleScopes.flatMap(s => s.branch ? [s.branch.name] : []))].join(', ') || 'Chưa có phạm vi' },
-        { title: 'Trạng thái', render: (_, a) => <Tag color={a.active && a.roleScopes.length ? 'green' : 'default'}>{!a.active ? 'Đã khóa' : a.roleScopes.length ? 'Đang hoạt động' : 'Chưa có quyền đăng nhập'}</Tag> },
+        { title: 'Trạng thái', render: (_, a) => {
+          const enabled = a.active && (a.roleScopes.length > 0 || a.role === 'CUSTOMER');
+          return <Tag color={enabled ? 'green' : 'default'}>{!a.active ? 'Đã khóa' : enabled ? 'Đang hoạt động' : 'Chưa có quyền đăng nhập'}</Tag>;
+        } },
         { title: 'Ngày tạo', render: (_, a) => new Date(a.createdAt).toLocaleString('vi-VN') },
         { title: 'Hồ sơ', render: (_, a) => <Space>
           <Button onClick={() => void openEdit(a)}>Chi tiết / sửa</Button>
-          {!a.active && a.roleScopes.length > 0 && a.id !== user?.id && canLockAccount(a) && canManageAccounts(user, 'users.lock') && <Popconfirm title="Mở khóa tài khoản?" description="Các phiên cũ vẫn bị thu hồi; người dùng phải đăng nhập lại." onConfirm={() => unlock(a)}><Button disabled={!!locking}>Mở khóa</Button></Popconfirm>}
+          {!a.active && (a.roleScopes.length > 0 || a.role === 'CUSTOMER') && a.id !== user?.id && canLockAccount(a) && canManageAccounts(user, 'users.lock') && <Popconfirm title="Mở khóa tài khoản?" description="Người dùng phải đăng nhập lại." onConfirm={() => unlock(a)}><Button disabled={!!locking}>Mở khóa</Button></Popconfirm>}
         </Space> },
         { title: 'Thao tác', render: (_, a) => a.active && a.id !== user?.id && canLockAccount(a) && canManageAccounts(user, 'users.lock') && <Popconfirm title={`Khóa tài khoản ${a.username}?`} description="Mọi phiên đang hoạt động sẽ bị thu hồi." okText="Xác nhận khóa" cancelText="Hủy" onConfirm={() => lock(a)}>
           <Button danger disabled={!!locking} loading={locking === a.id}>Khóa</Button>

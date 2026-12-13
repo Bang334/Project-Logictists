@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Query, Req } from '@nestjs/common';
-import { AuthRequest, RequirePermission } from '../auth/access';
-import { AccountVersionDto, CreateUserDto, ListUsersDto, UpdateUserDto } from './users.dto';
+import { assertCompanyPermission, AuthRequest, RequirePermission } from '../auth/access';
+import { AccountVersionDto, CreateUserDto, ListUsersDto, ProvisionMobileAccountDto, UpdateUserDto } from './users.dto';
 import { UsersService } from './users.service';
 
 @Controller('users')
@@ -15,6 +15,13 @@ export class UsersController {
   @RequirePermission('users.create')
   create(@Body() dto: CreateUserDto, @Req() req: AuthRequest, @Headers('idempotency-key') key = '') { return this.users.create(dto, req.user.id, key); }
 
+  @Post('mobile')
+  @RequirePermission('users.create')
+  provisionMobile(@Body() dto: ProvisionMobileAccountDto, @Req() req: AuthRequest, @Headers('idempotency-key') key = '') {
+    assertCompanyPermission(req.user, 'users.create');
+    return this.users.provisionMobile(dto, req.user.id, key);
+  }
+
   @Get(':id')
   @RequirePermission('users.read')
   detail(@Param('id', ParseUUIDPipe) id: string) { return this.users.detail(id); }
@@ -25,9 +32,15 @@ export class UsersController {
 
   @Patch(':id/unlock')
   @RequirePermission('users.lock')
-  unlock(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AccountVersionDto, @Req() req: AuthRequest) { return this.users.edit(id, dto, req.user.id, true); }
+  unlock(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AccountVersionDto, @Req() req: AuthRequest) {
+    assertCompanyPermission(req.user, 'users.lock');
+    return this.users.edit(id, dto, req.user.id, true);
+  }
 
   @Patch(':id/lock')
   @RequirePermission('users.lock')
-  lock(@Param('id', ParseUUIDPipe) id: string, @Req() req: AuthRequest, @Body() dto: AccountVersionDto) { return this.users.lock(id, req.user.id, dto.expectedUpdatedAt); }
+  lock(@Param('id', ParseUUIDPipe) id: string, @Req() req: AuthRequest, @Body() dto: AccountVersionDto) {
+    assertCompanyPermission(req.user, 'users.lock');
+    return this.users.lock(id, req.user.id, dto.expectedUpdatedAt);
+  }
 }

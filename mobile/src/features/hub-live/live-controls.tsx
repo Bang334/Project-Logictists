@@ -36,20 +36,30 @@ export function liveError(error: unknown) {
 
 export function useLiveQuery<T>(read: () => Promise<T>, onError: (error: unknown) => void) {
   const [result, setResult] = useState<{ read: typeof read; generation: number; data?: T; error?: string }>();
-  const [generation, setGeneration] = useState(0);
-  const refresh = useCallback(() => setGeneration(value => value + 1), []);
+  const [{ generation, quiet }, setRequest] = useState({ generation: 0, quiet: false });
+  const inFlight = useRef(false);
+  const refresh = useCallback(() => setRequest(request => ({ generation: request.generation + 1, quiet: false })), []);
+  const refreshInBackground = useCallback(() => {
+    if (!inFlight.current) setRequest(request => ({ generation: request.generation + 1, quiet: true }));
+  }, []);
   useEffect(() => {
     let live = true;
-
+    inFlight.current = true;
     void read().then(data => {
       if (live) setResult({ read, generation, data });
     }, error => {
-      if (live) { setResult({ read, generation, error: liveError(error) }); onError(error); }
+      if (!live) return;
+      const accessLost = error instanceof HubHttpError && [401, 403, 404].includes(error.status);
+      setResult(previous => ({ read, generation, error: liveError(error),
+        data: quiet && !accessLost && previous?.read === read ? previous.data : undefined }));
+      onError(error);
+    }).finally(() => {
+      if (live) inFlight.current = false;
     });
-    return () => { live = false; };
-  }, [read, onError, generation]);
-  const current = result?.read === read && result.generation === generation ? result : undefined;
-  return { loading: !current, data: current?.data, error: current?.error, refresh };
+    return () => { live = false; inFlight.current = false; };
+  }, [read, onError, generation, quiet]);
+  const current = result?.read === read && (result.generation === generation || quiet) ? result : undefined;
+  return { loading: !current, data: current?.data, error: current?.error, refresh, refreshInBackground };
 }
 
 export function QueryState<T>({query, children}: {query: ReturnType<typeof useLiveQuery<T>>; children: (data: T) => ReactNode}) {

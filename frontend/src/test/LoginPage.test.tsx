@@ -160,11 +160,14 @@ describe('LoginPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /Đăng nhập nhanh/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Chọn vai trò Quản trị viên' }));
     await waitFor(() => expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('admin'));
-    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập' }));
-    await screen.findByText('Vui lòng nhập mật khẩu');
+    const password = screen.getByLabelText('Mật khẩu');
+    const form = password.closest('form');
+    if (!form) throw new Error('Login form not found');
+    fireEvent.submit(form);
+    expect(await screen.findByText('Vui lòng nhập mật khẩu')).toBeVisible();
     expect(authMocks.login).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText('Mật khẩu'), { target: { value: 'test-password' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Đăng nhập' }));
+    fireEvent.change(password, { target: { value: 'test-password' } });
+    fireEvent.submit(form);
 
     await waitFor(() => {
       expect(authMocks.login).toHaveBeenCalledWith('admin', 'test-password');

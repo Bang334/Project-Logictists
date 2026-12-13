@@ -2,7 +2,7 @@
 export const auditEntities = {
   Order: 'Đơn vận tải', Customer: 'Khách hàng', Vehicle: 'Xe', Driver: 'Tài xế',
   VehicleUnavailability: 'Lịch xe', DriverShift: 'Ca tài xế', EmployeeLeave: 'Lịch nghỉ',
-  User: 'Tài khoản', Branch: 'Chi nhánh',
+  User: 'Tài khoản', Branch: 'Chi nhánh', Location: 'Kho vận tải',
 } as const;
 export type AuditEntity = keyof typeof auditEntities;
 const actions: Record<string, string> = {
@@ -13,6 +13,7 @@ const actions: Record<string, string> = {
   ACCOUNT_UNLOCKED: 'Mở khóa tài khoản', PASSWORD_CHANGED: 'Đã đổi mật khẩu',
   DRIVER_SCOPE_TRANSFERRED: 'Chuyển phạm vi tài xế', BRANCH_CREATED: 'Tạo chi nhánh',
   BRANCH_UPDATED: 'Sửa chi nhánh', BRANCH_ACTIVATED: 'Kích hoạt chi nhánh', BRANCH_DEACTIVATED: 'Ngừng chi nhánh',
+  WAREHOUSE_UPDATED: 'Cập nhật kho', WAREHOUSE_DEACTIVATED: 'Ngừng hoạt động kho',
 };
 export const allowedActions: Record<AuditEntity, readonly string[]> = {
   Order: ['CREATED', 'UPDATED', 'PACKAGES_RECONCILED', 'CONFIRMED', 'CANCELLED'],
@@ -21,6 +22,7 @@ export const allowedActions: Record<AuditEntity, readonly string[]> = {
   DriverShift: ['CREATE', 'UPDATE', 'CANCEL'], EmployeeLeave: ['CREATE', 'UPDATE', 'CANCEL'],
   User: ['ACCOUNT_CREATED', 'ACCOUNT_UPDATED', 'ACCOUNT_LOCKED', 'ACCOUNT_UNLOCKED', 'PASSWORD_CHANGED', 'DRIVER_SCOPE_TRANSFERRED'],
   Branch: ['BRANCH_CREATED', 'BRANCH_UPDATED', 'BRANCH_ACTIVATED', 'BRANCH_DEACTIVATED'],
+  Location: ['WAREHOUSE_UPDATED', 'WAREHOUSE_DEACTIVATED'],
 };
 const fields: Record<string, string> = {
   name: 'Tên', fullName: 'Họ tên', phone: 'Điện thoại', email: 'Email', address: 'Địa chỉ',
@@ -32,6 +34,7 @@ const fields: Record<string, string> = {
   tripBasePay: 'Lương chuyến (chỉ tên trường)', perKmPay: 'Lương theo km (chỉ tên trường)',
   latitude: 'Vĩ độ', longitude: 'Kinh độ', timezone: 'Múi giờ', deliveryGraceDays: 'Thời gian gia hạn',
   lateDeliveryPenaltyMode: 'Cách tính phí trễ', lateDeliveryPenaltyValue: 'Mức phí trễ',
+  workStartTime: 'Giờ mở kho', workEndTime: 'Giờ đóng kho',
 };
 const entityFields: Partial<Record<AuditEntity, readonly string[]>> = {
   Customer: ['name', 'phone', 'email', 'address', 'contactPerson', 'taxCode', 'notes', 'active', 'branchIds'],
@@ -39,6 +42,7 @@ const entityFields: Partial<Record<AuditEntity, readonly string[]>> = {
   Driver: ['fullName', 'citizenId', 'phone', 'licenseNumber', 'licenseClass', 'licenseExpiry', 'homeBranchId', 'status', 'fixedSalaryMonthly', 'tripBasePay', 'perKmPay'],
   User: ['fullName', 'branchIds'],
   Branch: ['name', 'address', 'latitude', 'longitude', 'phone', 'timezone', 'deliveryGraceDays', 'lateDeliveryPenaltyMode', 'lateDeliveryPenaltyValue'],
+  Location: ['name', 'address', 'latitude', 'longitude', 'workStartTime', 'workEndTime'],
 };
 export function object(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -69,7 +73,7 @@ export function projectAudit(row: AuditSourceRow) {
     const status = (value: unknown) => typeof value === 'string' && ['DRAFT', 'CONFIRMED', 'CANCELLED'].includes(value) ? value : null;
     if (status(row.fromStatus) || status(row.toStatus)) changes.push({ label: 'Trạng thái đơn', before: status(row.fromStatus), after: status(row.toStatus) });
   }
-  if (known && entity === 'Branch' && typeof summary.active === 'boolean') changes.push({ label: 'Trạng thái hoạt động', before: null, after: summary.active ? 'Hoạt động' : 'Ngừng hoạt động' });
+  if (known && (entity === 'Branch' || entity === 'Location') && typeof summary.active === 'boolean') changes.push({ label: 'Trạng thái hoạt động', before: null, after: summary.active ? 'Hoạt động' : 'Ngừng hoạt động' });
   if (known && ['VehicleUnavailability', 'DriverShift', 'EmployeeLeave'].includes(entity ?? '')) {
     const previous = object(summary.previous);
     const instant = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;

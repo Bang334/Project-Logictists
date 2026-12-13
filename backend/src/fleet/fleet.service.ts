@@ -1,4 +1,3 @@
-import { readDriverPresence } from './driver-presence';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, VehicleStatus, DriverStatus } from '@prisma/client';
 import { Principal, assertPermission, branchFilter, hasPermission, tripFilter } from '../auth/access';
@@ -7,7 +6,9 @@ import { flattenVehicleType } from '../vehicles/vehicle-capabilities';
 import { assertProfileVersion, assertStatusChangeAllowed, lockResourceProfile, nextProfileTimestamp } from '../vehicles/resource-profile';
 import { CancelScheduleDto, CreateDriverDto, CreateVehicleDto, FleetQueryDto, IntervalQueryDto, LinkEmployeeDto, ScheduleDto, UpdateScheduleDto } from './fleet.dto';
 import { fleetCommand } from './fleet-command';
+import { readDriverPresence } from './driver-presence';
 import { interval, ResourceKind, resourceAvailability } from './availability';
+import { hubVehicleDeparture, hubVehiclePresenceSelect, matchingHubVehicleApproval } from '../hub/hub-planning';
 
 const branchSelect = { id: true, name: true, code: true, timezone: true } as const;
 const vehicleInclude = { homeBranch: { select: branchSelect }, vehicleTypeRecord: true, homeDepotLocation: true } as const;
@@ -126,11 +127,24 @@ export class FleetService {
   async resourceWindow(kind: ResourceKind, id: string, query: IntervalQueryDto, user: Principal) {
     const { start, end } = interval(query.startsAt, query.endsAt);
     return this.db.$transaction(async tx => {
-      await this.resource(tx, kind, id, user);
+      let profile;
+      if (kind === 'vehicles' && hasPermission(user, 'trips.plan')) {
+        const vehicle = await tx.vehicle.findUnique({ where: { id }, include: {
+          warehousePresenceLocation: { select: hubVehiclePresenceSelect },
+          hubUseApprovals: { where: { ownerBranch: { active: true }, OR: [{ tripId: null }, { trip: { status: { in: ['DRAFT', 'PLANNED'] } } }] } },
+        } });
+        const departure = vehicle && hubVehicleDeparture(vehicle);
+        if (vehicle?.status === 'AVAILABLE' && departure && hasPermission(user, 'trips.plan', departure.branchId) &&
+          vehicle.hubUseApprovals.some(approval => matchingHubVehicleApproval(vehicle, [approval], approval.tripId))) {
+          profile = { id, plateNumber: vehicle.plateNumber, model: vehicle.model, status: vehicle.status,
+            homeBranchId: vehicle.homeBranchId, updatedAt: vehicle.updatedAt };
+        }
+      }
+      if (!profile) profile = await this.publicProfile(kind, id, user, tx);
       const result = await resourceAvailability(tx, kind, id, start, end);
       const affectedTrips = hasPermission(user, 'trips.read') ? await tx.trip.findMany({ where: { id: { in: result.blockingTripIds }, ...tripFilter(user) }, select: { id: true, tripNumber: true, status: true }, take: 100 }) : [];
       const { blockingTripIds: _ids, ...safe } = result;
-      return { ...safe, profile: await this.publicProfile(kind, id, user, tx), affectedTrips };
+      return { ...safe, profile, affectedTrips };
     }, { isolationLevel: 'RepeatableRead' });
   }
   private async audit(tx: Prisma.TransactionClient, user: Principal, entityType: string, entityId: string, action: string, summary: Prisma.InputJsonObject) {

@@ -61,9 +61,9 @@ script `backend/tests/start-web-role-demo.cjs` chuyển sang launcher Docker ch�
 **Chỉ dùng `compose.yaml` tại thư mục gốc.** `start_tms.bat` là nút chạy nhanh của cùng file này; `start_tms.ps1` là script nó gọi, không phải một bộ Docker khác.
 
 1. Mở Docker Desktop và chờ Engine sẵn sàng.
-2. Cấu hình trong **`backend/.env`**: PostgreSQL hiện có qua `DATABASE_URL`/`DIRECT_URL`, JWT, Mapbox và CORS. Frontend dùng các biến public `VITE_API_URL`, `VITE_SOCKET_URL`, `VITE_MAPBOX_TOKEN` trong cùng file; token frontend chỉ được dùng loại `pk.`, không dùng secret `sk.`.
+2. Cấu hình PostgreSQL qua `DATABASE_URL` và `DIRECT_URL`, JWT và CORS trong **`backend/.env`**. Frontend dùng hai biến public `VITE_API_URL` và `VITE_SOCKET_URL`. Docker chạy sẵn Valhalla cho tuyến đường, còn bản đồ Web Admin dùng MapLibre với nền OpenFreeMap từ dữ liệu OpenStreetMap.
 3. Nhấp đúp **`start_tms.bat`**. Lần đầu cần tải image/dependency và build; các lần sau tái sử dụng cache. Script đợi healthcheck rồi mở **http://localhost:5173**.
-4. Trong Docker Desktop chỉ cần tìm nhóm **`project-logictists`**: `frontend`, `backend`, `optimizer`, `redis`. Sau khi đã build, có thể Start/Stop cả nhóm bằng nút của nhóm.
+4. Trong Docker Desktop, nhóm **`project-logictists`** chứa web, backend, optimizer, Redis và Valhalla. Có thể Start/Stop các container trong nhóm từ Docker Desktop.
 
 | Dịch vụ chính | Địa chỉ |
 |---|---|
@@ -72,7 +72,7 @@ script `backend/tests/start-web-role-demo.cjs` chuyển sang launcher Docker ch�
 | Optimizer | http://localhost:8000/health |
 | Redis | localhost:6379; chỉ dùng cho ứng dụng |
 
-Khi chạy Backend trên máy Windows với `VALHALLA_URL=http://127.0.0.1:8002`, launcher khởi động thêm Valhalla trong Compose. Có thể khởi động riêng bằng `docker compose up -d valhalla`. Lần đầu Valhalla tải và dựng dữ liệu đường bộ Việt Nam. Các lần sau dùng lại dữ liệu trong volume `tms_valhalla_data`.
+Khi chạy Backend trên máy Windows với `VALHALLA_URL=http://127.0.0.1:8002`, có thể khởi động riêng Valhalla bằng `docker compose up -d valhalla`. Lần đầu Valhalla tải và dựng dữ liệu đường bộ Việt Nam. Các lần sau dùng lại dữ liệu trong volume `thesis_demo_valhalla`.
 
 Chạy từ PowerShell tại thư mục gốc:
 
@@ -99,7 +99,7 @@ PostgreSQL bản chính vẫn là database trong `.env`; không tạo PostgreSQL
 
 Backend trên nhánh tích hợp dùng schema Supabase đã bỏ `orders.transportMode`. API vẫn nhận `transportMode=HUB_TO_HUB` để lọc và trả trường này trong chi tiết đơn. Đơn đã qua quy trình duyệt được nhận diện bằng `reviewStatus`; bản nháp liên kho do API tạo có mã `HUB-`. Supabase ghi nhận migration `20261210191500_remove_transport_mode`, hiện thiếu tệp SQL tương ứng trong Git. Cần đối chiếu lại tệp gốc trước khi dùng lịch sử migration của nhánh để dựng database mới hoặc nâng cấp database cũ.
 
-Cấu hình Docker chỉ có bốn dịch vụ chính, không còn profile test cũ. Dữ liệu test được lưu trữ riêng; xem [ghi nhận gom Docker và khôi phục](docs/DOCKER_LOCAL.md).
+`compose.yaml` chạy một nhóm `project-logictists` gồm Web Admin, API, optimizer, Redis và Valhalla. Web ở cổng `5173`, API ở cổng `4000` và kết nối PostgreSQL lấy từ `backend/.env`. Xem [hướng dẫn Docker cục bộ](docs/DOCKER_LOCAL.md).
 
 Nếu cần phát triển bằng source ngoài Docker, vẫn có thể chạy `npm run start:dev` trong backend, `npm run dev` trong frontend và `start_optimizer.ps1` cho Python. Chỉ chạy một bản trên mỗi cổng. Hook dời ngày demo chỉ áp dụng ở lệnh source `start:dev`, không chạy qua launcher Docker mới.
 
@@ -141,4 +141,4 @@ tính từ ngày đặt gốc.
 
 ## Biến môi trường quan trọng
 
-Backend cần `DATABASE_URL`, `JWT_SECRET`, `REDIS_URL`, `MAPBOX_ACCESS_TOKEN`; frontend cần `VITE_API_URL`, `VITE_SOCKET_URL`, `VITE_MAPBOX_TOKEN`. Backend dùng `backend/.env` làm file cấu hình chính; frontend có mẫu tại `frontend/.env.example`.
+Khi chạy backend ngoài Docker, cấu hình `DATABASE_URL`, `JWT_SECRET`, `REDIS_URL`, `TMS_ROUTING_PROVIDER=VALHALLA` và `VALHALLA_URL` trong `backend/.env`. Frontend có hai biến `VITE_API_URL` và `VITE_SOCKET_URL` trong mẫu `frontend/.env.example`.

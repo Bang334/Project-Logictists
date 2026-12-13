@@ -15,6 +15,7 @@ import type { CommandScope, LiveCommandStore } from "../hub-live/command-journal
 import { LiveGps } from "../hub-live/live-gps";
 import { LiveEvidence } from "../hub-live/live-evidence";
 import { HubHttpError, type HubSession } from "../hub-live/transport";
+import { useForegroundRefresh } from "./use-foreground-refresh";
 
 type Adapter = ReturnType<typeof createDriverHubAdapter>;
 const panelTitle = { WORK: "Thực thi chuyến", STOPS: "Điểm dừng", GPS: "Theo dõi GPS", PHOTO: "Ảnh kiện hàng",
@@ -73,8 +74,13 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
   const [busy, setBusy] = useState<ExecutionKind>();
   const [feedback, setFeedback] = useState<{ kind: ExecutionKind; message: string }>();
   const access = session?.user.grants.some(grant => grant.permissions.includes("driver.trips.execute"));
-  const scope = useMemo<CommandScope | undefined>(() => access && detail && session ? ({ authority, ownerId: session.user.id,
-    driverId: detail.assignment.driverId, tripId, assignmentId: detail.assignment.id }) : undefined, [access, authority, detail, session, tripId]);
+  const assignmentId = detail?.assignment.id;
+  const driverId = detail?.assignment.driverId;
+  const scope = useMemo<CommandScope | undefined>(() => access && assignmentId && driverId && session ? ({
+    authority, ownerId: session.user.id, driverId, tripId, assignmentId,
+  }) : undefined, [access, assignmentId, authority, driverId, session, tripId]);
+  useForegroundRefresh(panel === "WORK" && !busy && Boolean(detail &&
+    ["DISPATCHED", "IN_PROGRESS"].includes(detail.trip.status)), query.refreshInBackground);
   const journal = useLiveQuery(useCallback(async () => {
     if (!scope) return {};
     const START = await (await openJournal("START")).pending(scope);
@@ -157,7 +163,11 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
   }
   const pendingFinish = journal.data?.FINISH;
   const pendingStart = journal.data?.START;
-  const canFinish = accepted && access && detail.trip.status === "IN_PROGRESS" && journal.data && !pendingFinish;
+  // The assignment API returns stops in route order.
+  const finalStop = detail.stops.filter(stop => stop.stopType === "DEPOT_END").at(-1);
+  const finalArrivalConfirmed = finalStop?.status === "COMPLETED" && Boolean(finalStop.arrivedAt && finalStop.locationId);
+  const finishingTrip = accepted && access && detail.trip.status === "IN_PROGRESS" && !pendingFinish;
+  const canFinish = finishingTrip && finalArrivalConfirmed && journal.data && !query.error;
   const nextStop = detail.stops.find(stop => stop.status === "ARRIVED") ??
     detail.stops.find(stop => stop.status === "PENDING");
   const canUseLease = lease && busy !== "FINISH" && !pendingFinish;
@@ -173,6 +183,10 @@ function ExecutionContent({ tripId, read, adapter, authority, isCurrent, onError
       <Text style={styles.body}>{verified ? "Máy chủ đã xác nhận hoàn thành chuyến." :
         detail.trip.status === "DISPATCHED" && lease ? "Đã mở phiên theo dõi. Chờ kho xác nhận rời." :
         "Kho phụ trách nhận, xếp, dỡ hàng và xác nhận rời kho."}</Text>
+      {finishingTrip && !finalArrivalConfirmed && <Text style={styles.meta}>
+        Đang chờ kho xác nhận xe đến điểm kết thúc.
+      </Text>}
+      {query.error && <ScreenMessage message={query.error} />}
       {access && journal.error && <><ScreenMessage message="Chưa đọc được nhật ký thao tác trên thiết bị." />
         <Action label="Thử đọc lại nhật ký" onPress={journal.refresh} /></>}
       {startable && journal.data && !journal.data.START && !journal.data.FINISH && <Action label="Bắt đầu phiên thực hiện"

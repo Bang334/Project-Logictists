@@ -1,13 +1,12 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Modal, Input, Button, Space, Typography, Card, Spin, AutoComplete, Tag, Row, Col, Alert } from 'antd';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Modal, Input, Button, Space, Typography, Card, Tag, Row, Col, Alert } from 'antd';
 import {
   EnvironmentOutlined,
-  SearchOutlined,
   CheckOutlined,
   InfoCircleOutlined,
 } from '@ant-design/icons';
 import * as maplibregl from 'maplibre-gl';
-import 'maplibre-gl/dist/maplibre-gl.css';
+import { OPERATIONS_MAP_STYLE } from '../utils/operationsMap';
 import { mapboxApi } from '../api/client';
 
 const { Text } = Typography;
@@ -22,7 +21,6 @@ interface MapLocationPickerModalProps {
     longitude?: number;
   };
   title?: string;
-  manualAddress?: boolean;
 }
 
 export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
@@ -31,68 +29,46 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
   onSelectLocation,
   initialLocation,
   title = 'Chọn Vị Trí Trên Bản Đồ',
-  manualAddress = false,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markerRef = useRef<maplibregl.Marker | null>(null);
+  const searchRequest = useRef<AbortController | null>(null);
 
   const [coords, setCoords] = useState<{ lat: number; lng: number }>({
     lat: initialLocation?.latitude ?? 21.0285,
     lng: initialLocation?.longitude ?? 105.8542,
   });
   const [address, setAddress] = useState<string>(initialLocation?.address || '');
-  const [isGeocoding, setIsGeocoding] = useState<boolean>(false);
-  const [searchOptions, setSearchOptions] = useState<any[]>([]);
-  const [searchValue, setSearchValue] = useState<string>('');
+  const addressId = useId();
 
   const [mapError, setMapError] = useState('');
   const [selected, setSelected] = useState(false);
   const [mapReady, setMapReady] = useState(false);
+  const [searchResults, setSearchResults] = useState<Awaited<ReturnType<typeof mapboxApi.geocode>>>([]);
+  const [searchMessage, setSearchMessage] = useState('');
+  const [searchLoading, setSearchLoading] = useState(false);
 
-  // Hàm reverse geocode khi marker đổi tọa độ
-  const reverseGeocodeCoords = useCallback(async (lng: number, lat: number) => {
-    setIsGeocoding(true);
-    try {
-      const resolvedAddress = await mapboxApi.reverseGeocode(lng, lat);
-      if (resolvedAddress) {
-        setAddress(resolvedAddress);
-      }
-    } catch {
-      // Giữ nguyên địa chỉ nếu không giải mã được
-    } finally {
-      setIsGeocoding(false);
-    }
-  }, []);
-
-  // Cập nhật vị trí Marker
-  const setMarkerPosition = useCallback((lng: number, lat: number, shouldGeocode: boolean = true) => {
+  const setMarkerPosition = useCallback((lng: number, lat: number) => {
+    if (!Number.isFinite(lng) || Math.abs(lng) > 180 || !Number.isFinite(lat) || Math.abs(lat) > 90) return;
     setCoords({ lat, lng });
     setSelected(true);
+    markerRef.current?.setLngLat([lng, lat]);
+  }, []);
 
-    if (markerRef.current) {
-      markerRef.current.setLngLat([lng, lat]);
-    }
-
-    if (shouldGeocode && !manualAddress) {
-      void reverseGeocodeCoords(lng, lat);
-    }
-  }, [manualAddress, reverseGeocodeCoords]);
-
-  // Khởi tạo MapLibre Map khi Modal mở
+  const initialLatitude = initialLocation?.latitude;
+  const initialLongitude = initialLocation?.longitude;
+  const initialAddress = initialLocation?.address ?? '';
   useEffect(() => {
     if (!open) return;
 
     setMapError(''); setMapReady(false);
-    setSelected(Number.isFinite(initialLocation?.latitude) && Number.isFinite(initialLocation?.longitude));
-    setAddress(initialLocation?.address || '');
-
-    const startLng = initialLocation?.longitude ?? 105.8542;
-    const startLat = initialLocation?.latitude ?? 21.0285;
-
+    setSelected(Number.isFinite(initialLatitude) && Number.isFinite(initialLongitude));
+    const startLng = initialLongitude ?? 105.8542;
+    const startLat = initialLatitude ?? 21.0285;
     setCoords({ lat: startLat, lng: startLng });
-    setAddress(initialLocation?.address || '');
-    setSearchValue('');
+    setAddress(initialAddress);
+    setSearchResults([]); setSearchMessage(''); setSearchLoading(false);
 
     // Đợi Modal render DOM container xong
     const timer = setTimeout(() => {
@@ -102,12 +78,18 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
         mapRef.current.remove();
       }
 
-      const map = new maplibregl.Map({
-        container: mapContainerRef.current,
-        style: 'https://tiles.openfreemap.org/styles/liberty',
-        center: [startLng, startLat],
-        zoom: initialLocation?.latitude ? 14 : 11,
-      });
+      let map: maplibregl.Map;
+      try {
+        map = new maplibregl.Map({
+          container: mapContainerRef.current,
+          style: OPERATIONS_MAP_STYLE,
+          center: [startLng, startLat],
+          zoom: initialLatitude === undefined ? 11 : 14,
+        });
+      } catch {
+        setMapError('Không khởi tạo được bản đồ nền.');
+        return;
+      }
 
       map.on('load', () => setMapReady(true));
       map.on('error', () => setMapError('Không tải được bản đồ nền. Kiểm tra kết nối rồi mở lại bản đồ.'));
@@ -130,13 +112,13 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
 
       marker.on('dragend', () => {
         const lngLat = marker.getLngLat();
-        setMarkerPosition(lngLat.lng, lngLat.lat, true);
+        setMarkerPosition(lngLat.wrap().lng, lngLat.lat);
       });
 
       // Click vào bất kỳ điểm nào trên bản đồ để chuyển marker
       map.on('click', (e) => {
-        const { lng, lat } = e.lngLat;
-        setMarkerPosition(lng, lat, true);
+        const { lng, lat } = e.lngLat.wrap();
+        setMarkerPosition(lng, lat);
       });
 
       map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right');
@@ -144,52 +126,46 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
       mapRef.current = map;
       markerRef.current = marker;
 
-      // Nếu có sẵn tọa độ ban đầu nhưng chưa có địa chỉ, giải mã thử
-      if (!manualAddress && initialLocation?.latitude && !initialLocation.address) {
-        void reverseGeocodeCoords(startLng, startLat);
-      }
     }, 200);
 
     return () => {
       clearTimeout(timer);
+      searchRequest.current?.abort();
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
         markerRef.current = null;
       }
     };
-  }, [open, initialLocation, manualAddress, reverseGeocodeCoords, setMarkerPosition]);
+  }, [open, initialAddress, initialLatitude, initialLongitude, setMarkerPosition]);
 
-  // Tìm kiếm địa chỉ qua Geocoding để nhảy nhanh đến vị trí
   const handleSearch = async (query: string) => {
-    setSearchValue(query);
-    if (!query || query.length < 3) {
-      setSearchOptions([]);
+    searchRequest.current?.abort();
+    setSearchResults([]);
+    if (query.trim().length < 3) {
+      setSearchLoading(false);
+      setSearchMessage('Nhập ít nhất 3 ký tự để tìm địa chỉ.');
       return;
     }
-    const results = await mapboxApi.geocode(query);
-    setSearchOptions(
-      results.map((r: any) => ({
-        value: r.address,
-        label: r.address,
-        lat: r.latitude,
-        lng: r.longitude,
-      })),
-    );
-  };
-
-  const handleSelectSearchResult = (_value: string, option: any) => {
-    setSearchValue(option.value);
-    setAddress(option.value);
-    if (Number.isFinite(option.lat) && Number.isFinite(option.lng) && mapRef.current) {
-      mapRef.current.flyTo({ center: [option.lng, option.lat], zoom: 15 });
-      setMarkerPosition(option.lng, option.lat, false);
+    const controller = new AbortController();
+    searchRequest.current = controller;
+    setSearchMessage('');
+    setSearchLoading(true);
+    try {
+      const results = await mapboxApi.geocode(query, controller.signal);
+      if (controller.signal.aborted) return;
+      setSearchResults(results);
+      if (!results.length) setSearchMessage('Không tìm thấy địa chỉ phù hợp.');
+    } catch {
+      if (!controller.signal.aborted) setSearchMessage('Không tìm được địa chỉ lúc này. Bạn có thể chọn vị trí trực tiếp trên bản đồ.');
+    } finally {
+      if (!controller.signal.aborted) setSearchLoading(false);
     }
   };
 
   const handleConfirm = () => {
     onSelectLocation({
-      address: address.trim() || `Tọa độ (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`,
+      address: address.trim(),
       latitude: Number(coords.lat.toFixed(6)),
       longitude: Number(coords.lng.toFixed(6)),
     });
@@ -217,7 +193,7 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
           type="primary"
           icon={<CheckOutlined />}
           onClick={handleConfirm}
-          disabled={!selected || !mapReady || !!mapError || isGeocoding || (manualAddress && !address.trim())}
+          disabled={!selected || !mapReady || !!mapError || !address.trim()}
         >
           Xác nhận vị trí này
         </Button>,
@@ -230,31 +206,32 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
           icon={<InfoCircleOutlined />}
           message={
             <span>
-              <strong>Cách chọn:</strong> Click chuột vào vị trí bất kỳ trên bản đồ hoặc kéo thả ghim màu đỏ đến vị trí kho/điểm nhận hàng chính xác. {manualAddress ? 'Nhập địa chỉ do khách cung cấp bên dưới.' : 'Địa chỉ sẽ được tự động giải mã.'}
+              <strong>Cách chọn:</strong> Tìm địa chỉ hoặc đặt ghim trên bản đồ, rồi kiểm tra tọa độ và địa chỉ trước khi xác nhận.
             </span>
           }
           style={{ marginBottom: 10 }}
         />
 
-        {/* Ô Tìm kiếm bay nhanh tới địa điểm */}
-        {!manualAddress && <AutoComplete
-          value={searchValue}
-          options={searchOptions}
-          onSearch={handleSearch}
-          onSelect={handleSelectSearchResult}
-          style={{ width: '100%' }}
-        >
-          <Input
-            prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
-            placeholder="Tìm nhanh địa danh, số nhà, khu công nghiệp... (ví dụ: KCN Sài Đồng, Cầu Giấy...)"
-            allowClear
-          />
-        </AutoComplete>}
-        {manualAddress && <><label htmlFor="order-map-address">Địa chỉ điểm đã chọn</label><Input id="order-map-address" value={address} onChange={e => setAddress(e.target.value)} /></>}
         {mapError && <Alert type="error" showIcon message={mapError} />}
+        <Input.Search key={String(open)} aria-label="Địa chỉ tìm kiếm" placeholder="Nhập địa chỉ để tìm trên bản đồ"
+          enterButton="Tìm địa chỉ" maxLength={300} loading={searchLoading} onSearch={value => void handleSearch(value)}
+          style={{ marginTop: 8 }} />
+        {searchMessage && <div role="status"><Text type="secondary">{searchMessage}</Text></div>}
+        {searchResults.map((result, index) => (
+          <div key={`${result.address}-${index}`}>
+            <Button type="link" disabled={!mapReady || !!mapError} onClick={() => {
+              mapRef.current?.flyTo({ center: [result.longitude, result.latitude], zoom: 15 });
+              setMarkerPosition(result.longitude, result.latitude);
+              setAddress(result.address);
+              setSearchResults([]);
+            }}>
+              {result.address}
+            </Button>
+          </div>
+        ))}
       </div>
 
-      {/* Container Bản đồ Mapbox */}
+      {/* Bản đồ chọn tọa độ */}
       <div
         ref={mapContainerRef}
         style={{
@@ -280,14 +257,12 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
       >
         <Row gutter={[16, 8]} align="middle">
           <Col xs={24} md={16}>
-            <Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
-              {manualAddress ? 'Địa chỉ đã nhập:' : '📍 Địa chỉ được giải mã tự động:'}
-            </Text>
+            <Text type="secondary"><label htmlFor={addressId}>Địa chỉ điểm đã chọn</label></Text>
             <Input
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               placeholder="Nhập hoặc chỉnh sửa chi tiết tên công trình, số nhà..."
-              suffix={isGeocoding ? <Spin size="small" /> : null}
+              id={addressId}
             />
           </Col>
           <Col xs={24} md={9} style={{ textAlign: 'right' }}>

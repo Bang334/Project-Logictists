@@ -9,6 +9,7 @@ const fixture = vi.hoisted(() => ({
   getVehicles: vi.fn(),
   getDrivers: vi.fn(),
   getOrders: vi.fn(),
+  join: vi.fn<(event: string, branch: string, callback: () => void) => void>(),
   listeners: new Map<string, () => void>(),
 }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({
@@ -28,6 +29,7 @@ vi.mock('../api/client', () => ({
 vi.mock('../api/realtime', () => ({ getRealtimeSocket: () => ({
   on: (event: string, listener: () => void) => fixture.listeners.set(event, listener),
   off: (event: string) => fixture.listeners.delete(event),
+  timeout: () => ({ emit: fixture.join }),
 }) }));
 vi.mock('../components/MapboxMap', () => ({ default: ({ emptyCenter }: { emptyCenter?: number[] }) =>
   <div aria-label="map center">{emptyCenter?.join(',')}</div> }));
@@ -41,6 +43,7 @@ beforeEach(() => {
     addEventListener: vi.fn(), removeEventListener: vi.fn(),
   })) });
   fixture.listeners.clear();
+  fixture.join.mockReset().mockImplementation((_event, _branch, callback) => callback());
   fixture.getTrips.mockReset().mockResolvedValue({ data: [] });
   fixture.getLoadProfile.mockReset().mockResolvedValue({ data: null });
 });
@@ -71,6 +74,7 @@ it('keeps publishing filters and branch map after realtime updates', async () =>
     totalDistanceKm: 12, totalDurationMinutes: 40,
   }] });
   await act(async () => { fixture.listeners.get('connect')?.(); });
+  expect(fixture.join).toHaveBeenCalledExactlyOnceWith('join:branch', 'branch-hcm', expect.any(Function));
   expect(fixture.getTrips).toHaveBeenNthCalledWith(3, 'PLANNED');
   expect(fixture.getLoadProfile).toHaveBeenCalledExactlyOnceWith('approved');
   expect(screen.getByRole('button', { name: /Phát Hành Chuyến \(Publish\)/ })).toBeEnabled();

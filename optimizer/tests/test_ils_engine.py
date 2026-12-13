@@ -882,4 +882,3 @@ def test_hybrid_first_splits_large_budget_across_two_seeds(monkeypatch) -> None:
     assert batch.solver_run_count == 2
     assert [entry["random_seed"] for entry in captured] == [0, 1]
     assert [entry["time_budget_seconds"] for entry in captured] == [24, 24]
-

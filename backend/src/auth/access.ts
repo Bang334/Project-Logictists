@@ -66,6 +66,24 @@ export const activeLoginScope: Prisma.UserRoleScopeWhereInput = {
       location: { active: true, type: 'CENTRAL_WAREHOUSE' }, user: { role: { not: 'DRIVER' } } },
   ],
 };
+
+export function driverWithHubAccount(branchId: string): Prisma.DriverWhereInput {
+  return {
+    homeBranchId: branchId,
+    user: {
+      active: true,
+      role: 'DRIVER',
+      roleScopes: { some: {
+        active: true, scopeType: 'BRANCH', branchId, locationId: null, branch: { active: true },
+        role: { code: 'DRIVER', active: true, AND: [
+          { permissions: { some: { permission: { code: 'driver.assignments.read' } } } },
+          { permissions: { some: { permission: { code: 'driver.assignments.respond' } } } },
+          { permissions: { some: { permission: { code: 'driver.trips.execute' } } } },
+        ] },
+      } },
+    },
+  };
+}
 export function grantAllows(grant: AccessGrant, permission: string): boolean {
   if (!grant.permissions.includes(permission)) return false;
   if (grant.role === 'ADMIN') return grant.scopeType === 'COMPANY' && grant.branchId === null && !permission.startsWith('driver.') && permission !== 'trips.approve' && permission !== 'trips.publish';
@@ -108,7 +126,7 @@ export function tripFilter(user: Principal, permission: PermissionCode = 'trips.
   const resources = branchFilter({ ...user, selectedBranchId: undefined }, permission);
   return {
     managingBranchId: scope,
-    vehicle: { homeBranchId: resources },
+    OR: [{ vehicle: { homeBranchId: resources } }, { hubVehicleUseApproval: { recipientBranchId: scope } }],
     assignments: { every: { driver: { homeBranchId: resources } } },
     allocations: { every: { orderItem: { order: { OR: [{ branchId: resources }, hubOrderWhere] } } } },
     stops: { every: { tasks: { every: { OR: [{ allocation: { orderItem: { order: { OR: [{ branchId: resources }, hubOrderWhere] } } } }, { allocationId: null, order: { OR: [{ branchId: resources }, hubOrderWhere] } }] } } } },

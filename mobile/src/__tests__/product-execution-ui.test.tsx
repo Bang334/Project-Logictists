@@ -1,6 +1,7 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react-native";
 import { renderRouter } from "expo-router/testing-library";
 import { DatabaseSync } from "node:sqlite";
+import { AppState } from "react-native";
 import { ProductTripExecution } from "../features/driver-v2/product-execution";
 import { authResponse } from "../features/hub-live/auth";
 import { openLiveCommandStore, type CommandJournalKind } from "../features/hub-live/command-journal";
@@ -27,7 +28,14 @@ type Detail = Awaited<ReturnType<Adapter["detail"]>>;
 
 const time = "2026-12-08T07:12:18.638Z";
 
-function workspace(status: "DISPATCHED" | "IN_PROGRESS", permissions = ["driver.trips.execute"]) {
+const finalStop: Detail["stops"][number] = {
+  id: "final", sequence: 2, stopType: "DEPOT_END", status: "COMPLETED", locationId: "final-warehouse",
+  address: undefined, latitude: undefined, longitude: undefined, arrivedAt: time, departedAt: null,
+  plannedArrivalTime: time, plannedDepartureTime: null, tasks: [], warehouseReceipts: [],
+};
+
+function workspace(status: "DISPATCHED" | "IN_PROGRESS", permissions = ["driver.trips.execute"],
+  stops: Detail["stops"] = [finalStop]) {
   const session = authResponse({ accessToken: "test-token", expiresAt: "2099-12-08T07:12:18.638Z", user: {
     id: "driver-user", role: "DRIVER", grants: [{ scopeType: "COMPANY", role: "DRIVER", branchId: null, permissions }],
   } });
@@ -35,7 +43,7 @@ function workspace(status: "DISPATCHED" | "IN_PROGRESS", permissions = ["driver.
     plannedStartTime: time, plannedEndTime: time, actualStartTime: status === "IN_PROGRESS" ? time : null, actualEndTime: null },
     assignment: { id: "assignment", driverId: "driver", status: "ACCEPTED", version: 2, offeredAt: time, respondedAt: time,
       actualEndTime: null, completionEventId: null, startTime: undefined, endTime: undefined, rejectionReason: null },
-    stops: [], tracking: null, publishedPlan: null };
+    stops, tracking: null, publishedPlan: null };
   const read = jest.fn().mockResolvedValue({ detail, session });
   const explicitStart = jest.fn();
   const finish = jest.fn();
@@ -62,6 +70,43 @@ test("assigned reader without execute permission has no start or finish action",
   await screen.findByText("QA-TRIP");
   expect(screen.queryByRole("button", { name: "Bắt đầu phiên thực hiện" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Hoàn thành chuyến" })).toBeNull();
+});
+
+test("finish becomes available after the final warehouse arrival is confirmed and reloaded", async () => {
+  const pickup = { ...finalStop, id: "pickup", sequence: 1, stopType: "PICKUP", departedAt: time };
+  const app = workspace("IN_PROGRESS", undefined, [pickup, { ...finalStop, status: "PENDING", arrivedAt: null }]);
+  await screen.findByRole("button", { name: "Bắt đầu phiên thực hiện" });
+  expect(screen.queryByRole("button", { name: "Hoàn thành chuyến" })).toBeNull();
+  expect(app.finish).not.toHaveBeenCalled();
+
+  app.read.mockResolvedValue({ session: app.session, detail: { ...app.detail, stops: [pickup, finalStop] } });
+  fireEvent.press(screen.getByRole("button", { name: "Tải lại trạng thái chuyến" }));
+  await screen.findByRole("button", { name: "Hoàn thành chuyến" });
+  expect(app.finish).not.toHaveBeenCalled();
+});
+
+test("an open trip picks up warehouse confirmation automatically while the app is active", async () => {
+  jest.useFakeTimers();
+  const previousState = AppState.currentState;
+  AppState.currentState = "active";
+  try {
+    const app = workspace("IN_PROGRESS", undefined, [{ ...finalStop, status: "PENDING", arrivedAt: null }]);
+    await screen.findByRole("button", { name: "Bắt đầu phiên thực hiện" });
+    expect(screen.queryByRole("button", { name: "Hoàn thành chuyến" })).toBeNull();
+    app.read.mockResolvedValue({ session: app.session, detail: { ...app.detail, stops: [finalStop] } });
+
+    AppState.currentState = "background";
+    await act(async () => { await jest.advanceTimersByTimeAsync(15_000); });
+    expect(app.read).toHaveBeenCalledTimes(1);
+    AppState.currentState = "active";
+    await act(async () => { await jest.advanceTimersByTimeAsync(15_000); });
+    await screen.findByRole("button", { name: "Hoàn thành chuyến" });
+    expect(app.read).toHaveBeenCalledTimes(2);
+    expect(app.finish).not.toHaveBeenCalled();
+  } finally {
+    AppState.currentState = previousState;
+    jest.useRealTimers();
+  }
 });
 
 test("finish shows completion only after the assignment event and timestamps agree on readback", async () => {

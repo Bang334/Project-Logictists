@@ -82,7 +82,16 @@ export class AuthService {
           RETURNING attempts`;
         result.push(rows[0].attempts);
       }
-      await tx.authLoginLimit.deleteMany({ where: { expiresAt: { lt: new Date(Date.now() - this.settings.window * 1000) } } });
+      // Leave counters locked by other logins alone so cleanup cannot block their refresh.
+      await tx.$executeRaw`
+        WITH stale AS (
+          SELECT key FROM auth_login_limits
+          WHERE "expiresAt" < now() - ${this.settings.window} * interval '1 second'
+          ORDER BY "expiresAt", key
+          LIMIT 100
+          FOR UPDATE SKIP LOCKED
+        )
+        DELETE FROM auth_login_limits AS counters USING stale WHERE counters.key = stale.key`;
       return result;
     });
     if (counts[0] > this.settings.limit || counts[1] > this.settings.ipLimit) throw new HttpException({ code: 'LOGIN_RATE_LIMITED', message: 'Quá nhiều lần thử đăng nhập. Vui lòng thử lại sau cửa sổ giới hạn', retryAfterSeconds: this.settings.window }, 429);

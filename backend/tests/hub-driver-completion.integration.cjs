@@ -5,7 +5,7 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { start, fixtures, configure, executeSql, roleMigration, password, PrismaClient } = require('./three-roles-app.cjs');
 
-// Run against a disposable restore of the Hub QA snapshot with the new migration applied.
+// Run against a disposable Hub QA snapshot with the execution and driver presence migrations applied.
 test('Hub Driver scope, GPS lease and completion evidence on PostgreSQL', { timeout: 90000 }, async () => {
   configure();
   const setup = new PrismaClient();
@@ -14,8 +14,8 @@ test('Hub Driver scope, GPS lease and completion evidence on PostgreSQL', { time
     f = await fixtures(setup, { hubGeography: true });
     await executeSql(setup, roleMigration());
     await executeSql(setup, readFileSync(join(__dirname, '../prisma/migrations/20261201010000_hub_operational_permissions/migration.sql'), 'utf8'));
-    for (const code of ['driver.assignments.read', 'driver.trips.execute']) {
-      const permission = await setup.permission.findUniqueOrThrow({ where: { code } });
+    for (const code of ['driver.profile.read', 'driver.assignments.read', 'driver.assignments.respond', 'driver.trips.execute']) {
+      const permission = await setup.permission.upsert({ where: { code }, update: {}, create: { code, description: code } });
       const identity = { roleId: f.roles.DRIVER.id, permissionId: permission.id };
       await setup.rolePermission.upsert({ where: { roleId_permissionId: identity }, update: {}, create: identity });
     }
@@ -75,7 +75,7 @@ test('Hub Driver scope, GPS lease and completion evidence on PostgreSQL', { time
           tasks: { create: { orderId: order.id, action: 'LOAD', plannedQuantity: 1, actualQuantity: 1 } } },
         { ...atWarehouse, sequence: 2, stopType: 'DEPOT_END' },
       ] },
-      assignments: { create: { driverId: driver.id, startTime, endTime, status: 'ACCEPTED', respondedAt: startTime } },
+      assignments: { create: { driverId: driver.id, startTime, endTime, status: 'ASSIGNED' } },
     }, include: { assignments: true, stops: { orderBy: { sequence: 'asc' } } } });
     const [item] = order.items;
     const [pkg] = item.packages;
@@ -88,6 +88,12 @@ test('Hub Driver scope, GPS lease and completion evidence on PostgreSQL', { time
     const a = await makeDriver('driver-a');
     const b = await makeDriver('driver-b');
     const aToken = (await login(a.user.username)).accessToken;
+    const shift = await db.driverShift.create({ data: { driverId: a.driver.id, startsAt: startTime,
+      endsAt: endTime, recordedById: f.users.admin.id, reason: 'QA warehouse presence' } });
+    const checkInPath = '/hub/driver/presence';
+    const checkInPayload = { shiftId: shift.id, warehouseId: warehouse.id };
+    const beforeTripKey = randomUUID();
+    const beforeTrip = await request(checkInPath, aToken, checkInPayload, 201, beforeTripKey);
     assert.deepEqual(await request('/hub/trips', aToken, undefined, 200), { total: 0, items: [], page: 1, pageSize: 25 });
     const second = await makeTrip(b.driver);
     assert.equal((await request('/hub/trips', aToken, undefined, 200)).total, 0);
@@ -99,6 +105,15 @@ test('Hub Driver scope, GPS lease and completion evidence on PostgreSQL', { time
       startTime: endTime, endTime: new Date(+endTime + 60000),
     } }), { code: 'P2002' });
     const bToken = (await login(b.user.username)).accessToken;
+    const secondDriverPath = '/hub/driver/assignments/' + second.trip.id;
+    for (const status of ['DRAFT', 'PLANNED']) {
+      await db.trip.update({ where: { id: second.trip.id }, data: { status } });
+      assert.equal((await request('/hub/driver/assignments', bToken, undefined, 200)).items.length, 0);
+      await request(secondDriverPath, bToken, undefined, 404);
+    }
+    await db.trip.update({ where: { id: second.trip.id }, data: { status: 'DISPATCHED' } });
+    const offer = await request(secondDriverPath, bToken, undefined, 200);
+    assert.equal(offer.assignment.status, 'ASSIGNED');
     const dispatcher = (await login('roles_test_transport')).accessToken;
     const otherDispatcher = (await login('roles_test_other')).accessToken;
     assert.notEqual(branch.id, otherBranch.id);
@@ -115,6 +130,25 @@ test('Hub Driver scope, GPS lease and completion evidence on PostgreSQL', { time
     await request('/hub/trips/' + first.trip.id + '/stops/' + first.end.id + '/arrive', aToken, { version: first.trip.version }, 404);
     await request(warehouseStop(first.trip, first.from) + '/depart', aToken, { version: first.trip.version }, 403);
     await request('/warehouses/' + warehouse.id + '/receipts', aToken, {}, 403);
+
+    const acceptPath = '/hub/trips/' + first.trip.id + '/accept';
+    const acceptBody = { version: first.trip.version };
+    await request(acceptPath, dispatcher, acceptBody, 403);
+    await request(acceptPath, bToken, acceptBody, 404);
+    await request(acceptPath, aToken, { version: first.trip.version + 1 }, 409);
+    const acceptKey = randomUUID();
+    const accepted = await Promise.all([
+      request(acceptPath, aToken, acceptBody, 201, acceptKey),
+      request(acceptPath, aToken, acceptBody, 201, acceptKey),
+    ]);
+    assert.deepEqual(accepted[0], accepted[1]);
+    assert.equal(accepted[0].status, 'ACCEPTED');
+    assert.equal(accepted[0].version, first.trip.version + 1);
+    const acceptance = await db.executionEvent.findMany({ where: { tripId: first.trip.id, eventType: 'driver.assignment.accepted' } });
+    assert.equal(acceptance.length, 1);
+    assert.equal(acceptance[0].actorUserId, a.user.id);
+    assert.equal(acceptance[0].occurredAt.toISOString(), accepted[0].respondedAt);
+    first.trip.version = accepted[0].version;
 
     const authSession = await db.authSession.findFirstOrThrow({ where: { userId: a.user.id, revokedAt: null } });
     const lease = { tripId: first.trip.id, tripVersion: first.trip.version, assignmentId: first.assignment.id,
@@ -196,11 +230,64 @@ test('Hub Driver scope, GPS lease and completion evidence on PostgreSQL', { time
     assert.deepEqual((await db.driverExecutionSession.findUniqueOrThrow({ where: { id: session.id } })).revokedAt, actual.actualEndTime);
     await assert.rejects(db.gpsEvent.create({ data: { ...gps, sequence: 2n } }), /HUB_DRIVER_GPS_SCOPE_OR_TIME/);
 
-    const secondDepart = await request(warehouseStop(second.trip, second.from) + '/depart', warehouseToken, { version: second.trip.version }, 201);
+    const fleetPresencePath = '/fleet/drivers/' + a.driver.id + '/presence';
+    const needsCheckIn = await request(fleetPresencePath, dispatcher, undefined, 200);
+    assert.equal(needsCheckIn.status, 'AVAILABLE');
+    assert.equal(needsCheckIn.confirmation, null);
+    assert.equal((await request(checkInPath, aToken, undefined, 200)).confirmation, null);
+    const backAtWarehouseKey = randomUUID();
+    const [backAtWarehouse, replay, repeated] = await Promise.all([
+      request(checkInPath, aToken, checkInPayload, 201, backAtWarehouseKey),
+      request(checkInPath, aToken, checkInPayload, 201, backAtWarehouseKey),
+      request(checkInPath, aToken, checkInPayload, 201),
+    ]);
+    assert.notEqual(backAtWarehouse.confirmation.id, beforeTrip.confirmation.id, 'A trip completed between check-ins at the same warehouse');
+    assert.ok(Date.parse(beforeTrip.confirmation.confirmedAt) < +actual.actualEndTime);
+    assert.ok(Date.parse(backAtWarehouse.confirmation.confirmedAt) >= +actual.actualEndTime);
+    assert.deepEqual(replay, backAtWarehouse);
+    assert.deepEqual(repeated, backAtWarehouse);
+    assert.deepEqual(await request(checkInPath, aToken, checkInPayload, 201, beforeTripKey), beforeTrip);
+    assert.deepEqual((await request(fleetPresencePath, dispatcher, undefined, 200)).confirmation, backAtWarehouse.confirmation);
+    assert.equal(await db.driverPresenceConfirmation.count({ where: { shiftId: shift.id } }), 2);
+
+    const departurePath = warehouseStop(second.trip, second.from) + '/depart';
+    const departureBody = { version: second.trip.version };
+    const departureKey = randomUUID();
+    const premature = await request(departurePath, warehouseToken, departureBody, 409, departureKey);
+    assert.equal(premature.code, 'HUB_PRIMARY_DRIVER_NOT_ACCEPTED');
+    assert.equal((await db.trip.findUniqueOrThrow({ where: { id: second.trip.id } })).actualStartTime, null);
+    assert.equal((await db.tripStop.findUniqueOrThrow({ where: { id: second.from.id } })).actualDepartureTime, null);
+
+    const responsePath = secondDriverPath + '/' + second.assignment.id + '/response';
+    const response = { expectedTripVersion: second.trip.version, expectedAssignmentVersion: second.assignment.version, decision: 'ACCEPT' };
+    const responseKey = randomUUID();
+    const outbox = { aggregateId: second.trip.id, eventType: { in: ['HUB_TRIP_UPDATED', 'WAREHOUSE_UPDATED'] } };
+    const beforeResponse = await db.outboxEvent.count({ where: outbox });
+    const acceptedResponses = await Promise.all([0, 1].map(() => request(responsePath, bToken, response, 201, responseKey)));
+    assert.deepEqual(acceptedResponses[0], acceptedResponses[1]);
+    assert.equal(acceptedResponses[0].assignment.status, 'ACCEPTED');
+    assert.equal(await db.outboxEvent.count({ where: outbox }), beforeResponse + 2);
+    assert.equal(await db.executionEvent.count({ where: { tripId: second.trip.id, eventType: 'driver.assignment.accepted' } }), 1);
+    const stops = await request('/warehouses/' + warehouse.id + '/stops', warehouseToken, undefined, 200);
+    assert.equal(stops.items.find(stop => stop.id === second.from.id).trip.departureDriverStatus, 'ACCEPTED');
+    const secondDepart = await request(departurePath, warehouseToken, departureBody, 201, departureKey);
     const secondEnd = await request(warehouseStop(second.trip, second.end) + '/arrive', warehouseToken, { version: secondDepart.version }, 201);
     await request('/hub/trips/' + second.trip.id + '/finish', bToken, { version: secondEnd.version }, 201);
-    const driverEvent = await db.executionEvent.findFirstOrThrow({ where: { tripId: second.trip.id, eventType: 'TRIP_COMPLETED' } });
+    assert.equal((await request(secondDriverPath, bToken, undefined, 200)).trip.status, 'COMPLETED');
+
+    // Exercise recovery of a trip started by an earlier version of the API.
+    const legacy = await makeTrip(b.driver);
+    await db.trip.update({ where: { id: legacy.trip.id }, data: { status: 'IN_PROGRESS', actualStartTime: startTime } });
+    await db.tripStop.update({ where: { id: legacy.from.id }, data: { actualDepartureTime: startTime } });
+    const legacyEnd = await request(warehouseStop(legacy.trip, legacy.end) + '/arrive', warehouseToken, { version: legacy.trip.version }, 201);
+    const recoveredPath = '/hub/trips/' + legacy.trip.id;
+    const blocked = await request(recoveredPath + '/complete', dispatcher, { version: legacyEnd.version }, 409);
+    assert.equal(blocked.code, 'HUB_PRIMARY_DRIVER_NOT_ACCEPTED');
+    const recovered = await request(recoveredPath + '/accept', bToken, { version: legacyEnd.version }, 201);
+    await request(recoveredPath + '/finish', bToken, { version: recovered.version }, 201);
+    const driverEvent = await db.executionEvent.findFirstOrThrow({ where: { tripId: legacy.trip.id, eventType: 'TRIP_COMPLETED' } });
     assert.equal(driverEvent.actorUserId, b.user.id);
+    assert.deepEqual((await request(fleetPresencePath, dispatcher, undefined, 200)).confirmation, backAtWarehouse.confirmation);
   } finally {
     await app.close();
   }

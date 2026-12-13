@@ -36,7 +36,7 @@ const mapboxMocks = vi.hoisted(() => {
     easeTo = vi.fn(({ zoom }: { zoom: number }) => { this.zoom = zoom; });
     jumpTo = vi.fn(({ zoom }: { center: [number, number]; zoom?: number }) => { this.zoom = zoom ?? this.zoom; });
 
-    constructor() {
+    constructor(readonly options?: { style?: unknown; accessToken?: string }) {
       mapInstances.push(this);
     }
 
@@ -127,6 +127,7 @@ const mapboxMocks = vi.hoisted(() => {
 });
 
 vi.mock('maplibre-gl', () => ({
+  setWorkerUrl: vi.fn(),
   Map: mapboxMocks.MockMap,
   Marker: mapboxMocks.MockMarker,
   Popup: mapboxMocks.MockPopup,
@@ -210,6 +211,15 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
+  });
+
+  it('loads the OpenFreeMap basemap without a token', () => {
+    const view = render(<MapboxMap />);
+    expect(view.queryByRole('alert')).not.toBeInTheDocument();
+    expect(mapboxMocks.mapInstances[0].options).toMatchObject({
+      style: 'https://tiles.openfreemap.org/styles/liberty',
+    });
+    expect(mapboxMocks.mapInstances[0].options).not.toHaveProperty('accessToken');
   });
 
   it('shows an error when the basemap fails to load', () => {

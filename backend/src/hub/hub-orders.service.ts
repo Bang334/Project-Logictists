@@ -15,6 +15,7 @@ import { ConfirmHubServiceDto, CreateHubOrderDto, HubCancelDto, HubOrderQueryDto
 import { hubOrderQuery } from './hub-order-query';
 import { requireWarehouse } from './hub-access';
 import { requireRelayWarehouse } from './hub-relay';
+import { hubDispatchRouteFilters } from './hub-service-routes';
 import { predictShopArrivals, presentShopLiveTrips, readShopLiveTrips } from './shop-live-tracking';
 import { cancellationInstructions, checkCancellationLayouts, lockHubCancellation, prepareWarehouseUnload, releaseCancelledHubOrder } from './hub-order-cancellation';
 
@@ -38,10 +39,14 @@ export class HubOrdersService {
   }
   async readyQueue(user: Principal, query: HubOrderQueryDto) {
     assertPermission(user, 'trips.plan', query.branchId);
-    const where: Prisma.OrderWhereInput = { AND: [newDispatchOrderWhere, hubOrderWhere, hubOrderQuery(query, 'READY')] };
-    const [total, rows] = await this.prisma.$transaction([this.prisma.order.count({ where }), this.prisma.order.findMany({ where,
-      select: hubReadyOrderSelect, orderBy: [{ orderedAt: 'asc' }, { id: 'asc' }], skip: (query.page - 1) * query.pageSize, take: query.pageSize })],
-    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const filters = hubOrderQuery(query, 'READY');
+    const [total, rows] = await this.prisma.$transaction(async tx => {
+      const routes = await hubDispatchRouteFilters(tx, new Date());
+      const where: Prisma.OrderWhereInput = { AND: [newDispatchOrderWhere, hubOrderWhere, filters, routes.fromOrigin] };
+      return Promise.all([tx.order.count({ where }), tx.order.findMany({ where,
+        select: hubReadyOrderSelect, orderBy: [{ orderedAt: 'asc' }, { id: 'asc' }],
+        skip: (query.page - 1) * query.pageSize, take: query.pageSize })]);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     return { total, items: rows.map(row => serializeHubReadyOrder(row)), page: query.page, pageSize: query.pageSize };
   }
   async detail(tx: Prisma.TransactionClient, user: Principal, id: string, permission: 'orders.read' | 'orders.write' = 'orders.read') {
@@ -50,8 +55,10 @@ export class HubOrdersService {
     return order;
   }
   async get(user: Principal, id: string) { return serializeOrder(await this.detail(this.prisma, user, id)); }
-  private async canonical(tx: Prisma.TransactionClient, user: Principal, input: CreateHubOrderDto): Promise<CreateOrderDto> {
+  private async canonical(tx: Prisma.TransactionClient, user: Principal, input: CreateHubOrderDto, relayId = input.relayLocationId): Promise<CreateOrderDto> {
     if (input.sourceLocationId === input.destinationLocationId) throw new BadRequestException('Kho nguồn và kho đích phải khác nhau.');
+    const locationIds = [...new Set([input.sourceLocationId, input.destinationLocationId, ...(relayId ? [relayId] : [])])];
+    await tx.$queryRaw(Prisma.sql`SELECT id FROM locations WHERE id IN (${Prisma.join(locationIds)}) ORDER BY id FOR SHARE`);
     const locations = await tx.location.findMany({ where: { id: { in: [input.sourceLocationId, input.destinationLocationId] }, active: true,
       type: 'CENTRAL_WAREHOUSE', managingBranch: { active: true } } });
     const source = locations.find(l => l.id === input.sourceLocationId);
@@ -113,9 +120,9 @@ export class HubOrdersService {
       const old = await this.lock(tx, current, id, input.version);
       if (old.status !== 'DRAFT' || ![null, 'NEEDS_INFORMATION'].includes(old.reviewStatus)) throw new ConflictException('Chỉ sửa bản nháp hoặc yêu cầu cần bổ sung.');
       if (await tx.warehouseReceiptItem.findFirst({ where: { package: { orderId: id } }, select: { id: true } })) throw new ConflictException('Kiện đã có chứng từ kho, không được sửa bản khai.');
-      const dto = await this.canonical(tx, current, input);
-      if (dto.branchId !== old.branchId || dto.customerId !== old.customerId) throw new BadRequestException('Không đổi khách hàng hoặc chi nhánh chủ trì của yêu cầu.');
       const relayId = input.relayLocationId === undefined ? old.hubRelayLocationId : input.relayLocationId;
+      const dto = await this.canonical(tx, current, input, relayId);
+      if (dto.branchId !== old.branchId || dto.customerId !== old.customerId) throw new BadRequestException('Không đổi khách hàng hoặc chi nhánh chủ trì của yêu cầu.');
       if (relayId) await this.servicePath(tx, dto.stops[0].locationId ?? null, dto.stops[1].locationId ?? null, relayId, dto.branchId);
       dto.stops = dto.stops.map(s => ({ ...s, id: old.stops.find(o => o.type === s.type)?.id }));
       this.orders.validateOwnedIds(old, dto);
@@ -184,7 +191,22 @@ export class HubOrdersService {
         orderBy: [{ plannedArrivalTime: 'asc' }, { id: 'asc' }], select: { id: true, locationId: true, stopType: true, sequence: true, latitude: true, longitude: true, status: true,
           plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
           location: { select: { id: true, name: true } }, trip: { select: { id: true, status: true, version: true, tripNumber: true, hubRelayLeg: true } } } });
-      const detail = { ...order, itinerary, itineraryLimit: 100, eventLimitPerStream: 100, events: order.events.reverse(), packages: order.packages.map(p => ({ ...p, events: p.events.reverse() })) };
+      const itineraryTripIds = [...new Set(itinerary.filter(stop => ['DISPATCHED', 'IN_PROGRESS', 'COMPLETED'].includes(stop.trip.status)).map(stop => stop.trip.id))];
+      const links = itineraryTripIds.length && order.packages.length ? await tx.allocation.findMany({
+        where: { orderItem: { orderId: id }, packageId: { in: order.packages.map(pkg => pkg.id) },
+          tripId: { in: itineraryTripIds },
+          OR: [{ releasedAt: null }, { tasks: { some: { orderId: id, actualQuantity: { gt: 0 } } } }] },
+        select: { packageId: true, tripId: true }, orderBy: [{ legNumber: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      }) : [];
+      const tripsByPackage = new Map<string, Set<string>>();
+      for (const link of links) {
+        if (!link.packageId) continue;
+        const tripIds = tripsByPackage.get(link.packageId) ?? new Set<string>();
+        tripIds.add(link.tripId);
+        tripsByPackage.set(link.packageId, tripIds);
+      }
+      const detail = { ...order, itinerary, itineraryLimit: 100, eventLimitPerStream: 100, events: order.events.reverse(),
+        packages: order.packages.map(pkg => ({ ...pkg, tripIds: [...(tripsByPackage.get(pkg.id) ?? [])], events: pkg.events.reverse() })) };
       const trips = user.role === 'CUSTOMER' ? await readShopLiveTrips(tx, id, asOf) : [];
       return { detail, trips, asOf };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });

@@ -14,6 +14,7 @@ import { OptimizationJobMetricsService } from './optimization-job-metrics.servic
 import { OptimizationJobMetricsController } from './optimization-job-metrics.controller';
 import { TripCostController, TripCostOptionController } from './trip-cost.controller';
 import { TripCostService } from './trip-cost.service';
+import { HubCommandService } from '../hub/hub-command.service';
 
 function redisConnection(urlValue: string | undefined) {
   const url = new URL(urlValue || 'redis://127.0.0.1:6379');
@@ -46,6 +47,7 @@ function redisConnection(urlValue: string | undefined) {
   ],
   providers: [
     TripsService,
+    HubCommandService,
     TripCostService,
     OptimizationJobControlService,
     OptimizationJobsService,

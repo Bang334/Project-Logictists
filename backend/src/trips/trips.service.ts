@@ -4,10 +4,14 @@ import { calendarSnapshot } from '../fleet/calendar-snapshot';
 import { buildTripScheduleTimeline, type PublishedTripScheduleTimeline } from './trip-timeline';
 import { findTripCostDraft } from './trip-cost-estimate';
 import { assertPlanningCalendar } from './planning-calendar';
-import { driverArrivalEvidence, assertDriverArrivalCurrent, parseDriverArrivalEvidence } from './driver-readiness';
-import { assertDispatchableOrder, newDispatchOrderWhere } from '../orders/order-contract';
-import { planningOrderScope } from '../auth/access';
-import { assertHubPlanningOrders, assertHubVehicleAtDepot, hasHubVehicleCheckIn, hubPlanningVehicleWhere, hubVehicleGeometry, hubVehiclePlanningIssue } from '../hub/hub-planning';
+import { assertReplacementDriverSchedule, formerPrimaryRole, occupyingAssignment } from './replacement-driver-schedule';
+import { ReplaceTripDriverDto } from './dto/replace-trip-driver.dto';
+import { hubExecutionTripFilter } from '../hub/hub-access';
+import { driverArrivalEvidence, assertDriverArrivalCurrent, parseDriverArrivalEvidence, requireHubDriverAccount } from './driver-readiness';
+import { assertDispatchableOrder, newDispatchOrderWhere, withoutOutstandingPackageTasks } from '../orders/order-contract';
+import { driverWithHubAccount, planningOrderScope } from '../auth/access';
+import { assertHubPlanningOrders, assertHubVehicleAtDepot, bindHubVehicleUse, confirmedVehiclePresence, hasHubDoorMeasurements, hubPlanningVehicleWhere, hubVehicleDeparture, hubVehicleGeometry, hubVehiclePresenceSelect, matchingHubVehicleApproval, requireHubVehicleUse, vehicleWithoutReleasedHubTrip } from '../hub/hub-planning';
+import { prioritizeEquivalentHubPlans, prioritizeHubVehiclesAtWarehouse } from './hub-vehicle-priority';
 import { recoveryOrdersReady, recoveryPackageReady, relayEndpoint, relayOrdersReady, relayPackageReady } from '../hub/hub-relay';
 import { isFloorRotationLocked } from '../orders/package-orientations';
 import { Principal, tripFilter, requireBranch, assertCompanyPermission, assertPermission, hasPermission } from '../auth/access';
@@ -113,7 +117,9 @@ import { UpdateTripPlanDto } from './dto/update-trip-plan.dto';
 import {
   resolveVehiclePlanningStart,
   VEHICLE_HOME_DEPOT_SELECT,
+  warehousePlanningStart,
 } from './vehicle-planning-start';
+
 import {
   canDriverDriveVehicle,
   expectedWarehouseStopServiceSec,
@@ -138,6 +144,8 @@ import {
   vehicleCapabilities,
   vehicleTypeAllowsHazmat,
 } from '../vehicles/vehicle-capabilities';
+
+const HUB_PLANNING_WAREHOUSE_SELECT = { ...VEHICLE_HOME_DEPOT_SELECT, ...hubVehiclePresenceSelect };
 
 const ACTIVE_TRIP_STATUSES = [
   TripStatus.PLANNED,
@@ -572,7 +580,6 @@ export class TripsService {
   async create(dto: CreateTripDto, user: Principal) {
     const branchId = requireBranch(user, 'trips.plan', dto.branchId);
     if (!dto.orderIds.length || new Set(dto.orderIds).size !== dto.orderIds.length) throw new BadRequestException('Chọn ít nhất một đơn và không lặp mã đơn.');
-    await this.access.tripInputs(user, branchId, dto);
     const commandHash = createHash('sha256')
       .update(JSON.stringify(dto))
       .digest('hex');
@@ -597,6 +604,7 @@ export class TripsService {
       }
       throw new ConflictException('Lệnh tạo chuyến với idempotency key này đang xử lý');
     }
+    await this.access.tripInputs(user, branchId, dto);
     const plannedStart = new Date(dto.plannedStartTime);
     const plannedEnd = new Date(dto.plannedEndTime);
 
@@ -612,15 +620,14 @@ export class TripsService {
       include: {
         homeBranch: true,
         homeDepotLocation: { select: VEHICLE_HOME_DEPOT_SELECT },
+        warehousePresenceLocation: { select: HUB_PLANNING_WAREHOUSE_SELECT },
         vehicleTypeRecord: true,
       },
     });
     if (!vehicle) {
       throw new NotFoundException(`Không tìm thấy xe [${dto.vehicleId}]`);
     }
-
-    resolveBranchScope(user, vehicle.homeBranchId);
-    const planningStart = resolveVehiclePlanningStart(vehicle);
+    if (!vehicle.homeDepotLocation && !vehicle.warehousePresenceLocation) resolveVehiclePlanningStart(vehicle);
 
     const vehicleOverlap = await this.prisma.trip.findFirst({
       where: {
@@ -650,7 +657,7 @@ export class TripsService {
     const driver = await this.prisma.driver.findFirst({
       where: {
         id: dto.driverId,
-        homeBranchId: vehicle.homeBranchId,
+        homeBranchId: branchId,
         status: DriverStatus.AVAILABLE,
       },
     });
@@ -672,6 +679,7 @@ export class TripsService {
     const driverOverlap = await this.prisma.driverAssignment.findFirst({
       where: {
         driverId: dto.driverId,
+        ...occupyingAssignment,
         trip: {
           status: {
             in: [
@@ -692,8 +700,6 @@ export class TripsService {
       );
     }
 
-    const driverArrival = await driverArrivalEvidence(this.prisma, this.mapboxService, driver.id, plannedStart, planningStart);
-
     // 3. Tải danh sách đơn hàng được chọn
     const outbound = dto.hubRelayLeg === 'OUTBOUND';
     const recovery = dto.hubPartialRecovery === true;
@@ -703,7 +709,7 @@ export class TripsService {
     const records = await this.prisma.order.findMany({
       where: {
         id: { in: dto.orderIds },
-        AND: [planningOrderScope(vehicle.homeBranchId)],
+        AND: [planningOrderScope(branchId)],
         ...selection,
       },
       include: {
@@ -753,11 +759,16 @@ export class TripsService {
       );
     }
 
-    if (orders.some(isHubOrder)) {
+    const usesHubOrders = orders.some(isHubOrder);
+    if (usesHubOrders) await requireHubDriverAccount(this.prisma, driver.id, branchId);
+    const departure = usesHubOrders ? await requireHubVehicleUse(this.prisma, vehicle, branchId) : null;
+    const planningStart = departure ? warehousePlanningStart(departure.location, 'CONFIRMED_WAREHOUSE') : resolveVehiclePlanningStart(vehicle);
+    const planningTimezone = departure?.location.managingBranch?.timezone ?? vehicle.homeBranch?.timezone ?? 'Asia/Ho_Chi_Minh';
+    if (usesHubOrders) {
       await assertHubPlanningOrders(this.prisma, dto.orderIds, 'READY', undefined, leg, branchId, recovery);
-      assertHubVehicleAtDepot(vehicle, planningStart);
       await this.assertHubEndpoints(dto.startLocation, dto.endLocation, planningStart.locationId);
     }
+    const driverArrival = await driverArrivalEvidence(this.prisma, this.mapboxService, driver.id, plannedStart, planningStart);
 
     for (const order of orders) {
       assertDispatchableOrder(order);
@@ -855,14 +866,16 @@ export class TripsService {
       this.mapboxService.getRoute(routeCoords), this.mapboxService.getRoadMatrix(routeCoords),
     ]);
     const schedule = await this.manualServiceSchedule(
-      stopWithItemsList, roadMatrix.durationsSeconds, plannedStart, plannedEnd, dto.driverId, vehicle.homeBranch?.timezone,
+      stopWithItemsList, roadMatrix.durationsSeconds, plannedStart, plannedEnd, dto.driverId, planningTimezone,
     );
-    await this.assertManualCurfews(vehicle, stopWithItemsList, schedule, plannedStart, plannedEnd);
+    await this.assertManualCurfews(vehicle, stopWithItemsList, schedule, plannedStart, plannedEnd, branchId, planningTimezone);
 
     const spatialValidation = await this.validateSpatialPlan(
       vehicle,
       stopWithItemsList,
       schedule,
+      branchId,
+      planningTimezone,
     );
     const requiredDurationMinutes =
       routeResult.durationMinutes +
@@ -915,7 +928,9 @@ export class TripsService {
       await this.access.tripInputs(user, branchId, dto, tx);
       if (!subset) await this.assertOrdersNotOnActiveTrip(tx, dto.orderIds);
       await assertHubPlanningOrders(tx, dto.orderIds, 'READY', undefined, leg, branchId, recovery);
+      if (usesHubOrders) await this.assertHubEndpoints(dto.startLocation, dto.endLocation, planningStart.locationId, tx);
       await assertPlanningCalendar(tx, dto.vehicleId, dto.driverId, plannedStart, plannedEnd);
+      if (usesHubOrders) await requireHubDriverAccount(tx, dto.driverId, branchId);
       await assertDriverArrivalCurrent(tx, driverArrival);
       const [
         currentVehicle,
@@ -930,13 +945,14 @@ export class TripsService {
               id: dto.vehicleId,
               homeBranchId: vehicle.homeBranchId,
               status: VehicleStatus.AVAILABLE,
+              ...(usesHubOrders ? vehicleWithoutReleasedHubTrip : {}),
             },
-            include: { vehicleTypeRecord: true },
+            include: { vehicleTypeRecord: true, warehousePresenceLocation: { select: HUB_PLANNING_WAREHOUSE_SELECT } },
           }),
           tx.driver.findFirst({
             where: {
               id: dto.driverId,
-              homeBranchId: vehicle.homeBranchId,
+              homeBranchId: branchId,
               status: DriverStatus.AVAILABLE,
               licenseExpiry: { gte: minimumLicenseDate(new Date(plannedEnd.getTime() - 1)) },
             },
@@ -944,7 +960,7 @@ export class TripsService {
           tx.order.findMany({
             where: {
               id: { in: dto.orderIds },
-              AND: [planningOrderScope(vehicle.homeBranchId)],
+              AND: [planningOrderScope(branchId)],
               ...selection,
             },
             select: { id: true, version: true },
@@ -961,6 +977,7 @@ export class TripsService {
           tx.driverAssignment.findFirst({
             where: {
               driverId: dto.driverId,
+              ...occupyingAssignment,
               trip: { status: { in: ACTIVE_TRIP_STATUSES } },
               startTime: { lt: plannedEnd },
               endTime: { gt: plannedStart },
@@ -999,6 +1016,8 @@ export class TripsService {
           `Lịch xe/tài xế đã thay đổi trong lúc tạo chuyến`,
         );
       }
+      const approvalId = usesHubOrders ? (await requireHubVehicleUse(tx, currentVehicle, branchId)).approvalId : null;
+      if (usesHubOrders) assertHubVehicleAtDepot(currentVehicle, planningStart);
       const [tripNumber] = await this.allocateTripNumbers(tx, 1);
       const trip = await tx.trip.create({
         data: {
@@ -1046,6 +1065,7 @@ export class TripsService {
           notes: dto.notes,
         },
       });
+      await bindHubVehicleUse(tx, approvalId, trip.id);
 
       await tx.tripStop.create({
         data: {
@@ -1132,6 +1152,7 @@ export class TripsService {
         dto.vehicleId,
         orders,
         spatialValidation,
+        branchId,
       );
 
       // Phân công tài xế
@@ -1167,7 +1188,7 @@ export class TripsService {
       const updatedOrders = await tx.order.updateMany({
         where: {
           id: { in: dto.orderIds },
-          ...(!outbound ? { branchId: vehicle.homeBranchId } : {}),
+          ...(!outbound ? { branchId } : {}),
           status: outbound ? OrderStatus.IN_TRANSIT : recovery ? { in: [OrderStatus.ASSIGNED, OrderStatus.IN_TRANSIT] } : OrderStatus.CONFIRMED,
         },
         data: { ...(!subset ? { status: OrderStatus.ASSIGNED } : {}), version: { increment: 1 } },
@@ -1194,7 +1215,7 @@ export class TripsService {
           aggregateId: trip.id,
           aggregateVersion: trip.version,
           eventType: 'TRIP_CREATED',
-          payload: { tripId: trip.id, branchId: vehicle.homeBranchId },
+          payload: { tripId: trip.id, branchId },
         },
         tx,
       );
@@ -1232,6 +1253,10 @@ export class TripsService {
     }
     const branchId = existing.managingBranchId ?? existing.vehicle.homeBranchId;
     resolveBranchScope(user, branchId);
+    const borrowedVehicle = existing.vehicle.homeBranchId !== branchId;
+    if (borrowedVehicle && dto.vehicleId !== existing.vehicleId) {
+      throw new ConflictException('Hãy hủy kế hoạch hiện tại và lập chuyến mới để đổi xe đã được duyệt sử dụng liên chi nhánh.');
+    }
     const orderIds = Array.from(
       new Set(
         existing.stops.flatMap((stop) =>
@@ -1245,12 +1270,14 @@ export class TripsService {
       this.prisma.vehicle.findFirst({
         where: {
           id: dto.vehicleId,
-          homeBranchId: branchId,
           status: VehicleStatus.AVAILABLE,
+          OR: [{ homeBranchId: branchId }, hubPlanningVehicleWhere(branchId),
+            { hubUseApprovals: { some: { tripId: id, recipientBranchId: branchId } } }],
         },
         include: {
           homeBranch: true,
           homeDepotLocation: { select: VEHICLE_HOME_DEPOT_SELECT },
+          warehousePresenceLocation: { select: HUB_PLANNING_WAREHOUSE_SELECT },
           vehicleTypeRecord: true,
         },
       }),
@@ -1271,9 +1298,14 @@ export class TripsService {
       throw new ConflictException('Xe, tài xế hoặc đơn không còn hợp lệ để sửa kế hoạch');
     }
     this.assertDriverCanOperateVehicle(driver, vehicle);
-    if (fullOrders.some(isHubOrder)) {
-      assertHubVehicleAtDepot(vehicle, resolveVehiclePlanningStart(vehicle));
-      await this.assertHubEndpoints(dto.startLocation, dto.endLocation, vehicle.homeDepotLocationId);
+    const usesHubOrders = fullOrders.some(isHubOrder);
+    if (usesHubOrders) await requireHubDriverAccount(this.prisma, driver.id, branchId);
+    if (!usesHubOrders && vehicle.homeBranchId !== branchId) throw new ConflictException('Xe khác chi nhánh chỉ dùng cho chuyến liên kho.');
+    const departure = usesHubOrders ? await requireHubVehicleUse(this.prisma, vehicle, branchId, borrowedVehicle ? id : null) : null;
+    const planningStart = departure ? warehousePlanningStart(departure.location, 'CONFIRMED_WAREHOUSE') : resolveVehiclePlanningStart(vehicle);
+    const planningTimezone = departure?.location.managingBranch?.timezone ?? vehicle.homeBranch?.timezone ?? 'Asia/Ho_Chi_Minh';
+    if (usesHubOrders) {
+      await this.assertHubEndpoints(dto.startLocation, dto.endLocation, planningStart.locationId);
       await assertHubPlanningOrders(this.prisma, orderIds, 'ALLOCATED', id);
     }
     // A split Trip owns a subset of the Order. Project its manifest for validation only;
@@ -1287,7 +1319,6 @@ export class TripsService {
       if (!items.length) throw new ConflictException('Trip cần đối soát Package trước khi sửa kế hoạch');
       return { ...order, items };
     });
-    const planningStart = resolveVehiclePlanningStart(vehicle);
     const driverArrival = await driverArrivalEvidence(this.prisma, this.mapboxService, driver.id, plannedStart, planningStart);
     const requiredStopIds = orders.flatMap((order) => order.stops.map((stop) => stop.id));
     if (
@@ -1318,10 +1349,10 @@ export class TripsService {
     ];
     const [route, matrix] = await Promise.all([this.mapboxService.getRoute(routeCoordinates), this.mapboxService.getRoadMatrix(routeCoordinates)]);
     const schedule = await this.manualServiceSchedule(
-      stopWithItems, matrix.durationsSeconds, plannedStart, plannedEnd, dto.driverId, vehicle.homeBranch?.timezone, id,
+      stopWithItems, matrix.durationsSeconds, plannedStart, plannedEnd, dto.driverId, planningTimezone, id,
     );
-    await this.assertManualCurfews(vehicle, stopWithItems, schedule, plannedStart, plannedEnd);
-    const spatial = await this.validateSpatialPlan(vehicle, stopWithItems, schedule);
+    await this.assertManualCurfews(vehicle, stopWithItems, schedule, plannedStart, plannedEnd, branchId, planningTimezone);
+    const spatial = await this.validateSpatialPlan(vehicle, stopWithItems, schedule, branchId, planningTimezone);
     const requiredDurationMinutes =
       route.durationMinutes +
       stopWithItems.reduce(
@@ -1335,14 +1366,18 @@ export class TripsService {
     await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${LOCK_NAMESPACE_TRIP_COMMAND}::int4, hashtext(${`UPDATE_TRIP:${id}`})::int4)`;
       await this.acquireApplicationLocks(tx, [dto.vehicleId], [dto.driverId], orderIds);
+      if (usesHubOrders) await tx.$queryRaw`SELECT id FROM vehicles WHERE id=${dto.vehicleId} FOR SHARE`;
       await assertHubPlanningOrders(tx, orderIds, 'ALLOCATED', id);
+      if (usesHubOrders) await this.assertHubEndpoints(dto.startLocation, dto.endLocation, planningStart.locationId, tx);
       await assertPlanningCalendar(tx, dto.vehicleId, dto.driverId, plannedStart, plannedEnd, id);
+      if (usesHubOrders) await requireHubDriverAccount(tx, dto.driverId, branchId);
       await assertDriverArrivalCurrent(tx, driverArrival);
       const [currentTrip, currentVehicle, currentDriver, currentOrders] = await Promise.all([
         tx.trip.findUnique({ where: { id }, select: { version: true, status: true } }),
         tx.vehicle.findFirst({
-          where: { id: dto.vehicleId, homeBranchId: branchId, status: VehicleStatus.AVAILABLE },
-          include: { vehicleTypeRecord: true },
+          where: { id: dto.vehicleId, homeBranchId: vehicle.homeBranchId, status: VehicleStatus.AVAILABLE,
+            ...(usesHubOrders ? vehicleWithoutReleasedHubTrip : {}) },
+          include: { vehicleTypeRecord: true, warehousePresenceLocation: { select: HUB_PLANNING_WAREHOUSE_SELECT } },
         }),
         tx.driver.findFirst({
           where: {
@@ -1395,6 +1430,7 @@ export class TripsService {
           where: {
             tripId: { not: id },
             driverId: dto.driverId,
+            ...occupyingAssignment,
             trip: { status: { in: ACTIVE_TRIP_STATUSES } },
             startTime: { lt: plannedEnd },
             endTime: { gt: plannedStart },
@@ -1403,6 +1439,11 @@ export class TripsService {
       ]);
       if (vehicleOverlap || driverOverlap) {
         throw new ConflictException('Lịch xe hoặc tài xế bị trùng với chuyến khác');
+      }
+      if (usesHubOrders) {
+        const approval = await requireHubVehicleUse(tx, currentVehicle, branchId, borrowedVehicle ? id : null);
+        assertHubVehicleAtDepot(currentVehicle, planningStart);
+        if (!borrowedVehicle) await bindHubVehicleUse(tx, approval.approvalId, id);
       }
 
       const tripStopIdByOrderStopId = new Map<string, string>();
@@ -1468,6 +1509,7 @@ export class TripsService {
         dto.vehicleId,
         orders,
         spatial,
+        branchId,
         (latestLoadPlan?.revision ?? 0) + 1,
         undefined,
         new Map(),
@@ -1482,7 +1524,7 @@ export class TripsService {
           endTime: plannedEnd,
         },
       });
-      await tx.resourceReservation.deleteMany({ where: { tripId: id } });
+      await tx.resourceReservation.deleteMany({ where: { tripId: id, status: { not: ReservationStatus.RELEASED } } });
       await tx.resourceReservation.createMany({
         data: [
           {
@@ -1558,6 +1600,214 @@ export class TripsService {
     return this.findOne(id, user);
   }
 
+  private async driverReplacementTrip(db: Prisma.TransactionClient, id: string, user: Principal) {
+    const trip = await db.trip.findFirst({
+      where: { id, AND: [tripFilter(user, 'trips.publish'), hubExecutionTripFilter] },
+      include: {
+        managingBranch: { select: { id: true, timezone: true } },
+        vehicle: { include: { vehicleTypeRecord: true, warehousePresenceLocation: { select: HUB_PLANNING_WAREHOUSE_SELECT } } },
+        assignments: { where: { role: 'PRIMARY' } },
+        stops: { orderBy: { sequence: 'asc' }, include: { tasks: { where: { cancelledAt: null } } } },
+      },
+    });
+    if (!trip?.managingBranch) throw new NotFoundException('Không tìm thấy chuyến liên kho trong phạm vi được cấp.');
+    assertPermission(user, 'trips.publish', trip.managingBranch.id);
+    return { ...trip, branch: trip.managingBranch };
+  }
+
+  private async prepareDriverReplacement(
+    db: Prisma.TransactionClient, trip: Awaited<ReturnType<TripsService['driverReplacementTrip']>>,
+  ) {
+    const rejected = trip.assignments[0];
+    if (trip.status !== TripStatus.DISPATCHED || trip.actualStartTime || trip.actualEndTime ||
+        trip.approvedPlanVersion === null || trip.assignments.length !== 1 || rejected?.status !== 'REJECTED' ||
+        !rejected.rejectionReason?.trim() || !rejected.respondedAt || rejected.actualEndTime ||
+        trip.stops.some(stop => stop.actualDepartureTime)) {
+      throw new ConflictException('Chỉ đổi tài xế ở chuyến đã phát hành, chưa xuất phát và có lý do từ chối.');
+    }
+    const [handled, custody, session, pendingCancel, event] = await Promise.all([
+      db.stopTask.count({ where: { tripStop: { tripId: trip.id }, actualQuantity: { gt: 0 } } }),
+      db.package.count({ where: { currentTripId: trip.id } }),
+      db.driverExecutionSession.count({ where: { tripId: trip.id } }),
+      db.stopTask.count({ where: { tripStop: { tripId: trip.id }, cancelledAt: null, order: { hubCancelReason: { not: null } } } }),
+      db.packageEvent.findFirst({ where: { tripId: trip.id, eventType: { in: ['HANDED_OVER', 'DEPARTED', 'WAREHOUSE_RECEIVED', 'WAREHOUSE_DISCREPANCY'] } }, select: { id: true } }),
+    ]);
+    if (handled || custody || session || pendingCancel || event) {
+      throw new ConflictException('Chuyến có hoạt động giao nhận hoặc yêu cầu hủy đang xử lý. Cần đối soát hàng tại kho trước khi đổi tài xế.');
+    }
+    const snapshot = this.parsePlanningSnapshot(trip.planningSnapshot);
+    if (snapshot.companyWide) {
+      throw new ConflictException('Cần xử lý kế hoạch toàn công ty theo phạm vi đã được cấp.');
+    }
+    const depot = trip.stops.find(stop => stop.stopType === StopType.DEPOT_START);
+    if (!depot?.locationId || snapshot.vehicle.id !== trip.vehicleId || snapshot.driver.id !== rejected.driverId) {
+      throw new ConflictException('Dữ liệu xe, kho xuất phát hoặc tài xế không khớp kế hoạch đã duyệt.');
+    }
+    if (trip.vehicle.status !== VehicleStatus.AVAILABLE ||
+        trip.vehicle.updatedAt.toISOString() !== snapshot.vehicle.updatedAt ||
+        trip.vehicle.vehicleTypeRecord.updatedAt.toISOString() !== snapshot.vehicle.vehicleTypeUpdatedAt) {
+      throw new ConflictException('Xe đã thay đổi kể từ khi lập kế hoạch. Hãy kiểm tra lại chuyến.');
+    }
+    assertHubVehicleAtDepot(trip.vehicle, { ...depot, locationId: depot.locationId });
+    await requireHubVehicleUse(db, trip.vehicle, trip.branch.id, trip.id);
+    const loadPlan = await this.requireValidatedTripLoadPlan(db, trip.id, trip.approvedPlanVersion, trip.stops, true);
+    return { rejected, depot, loadPlan };
+  }
+
+  private async verifyReplacementDriver(
+    db: Prisma.TransactionClient, trip: Awaited<ReturnType<TripsService['driverReplacementTrip']>>,
+    driver: DriverRecord, depot: { locationId: string | null; latitude: number; longitude: number },
+    evidence?: Awaited<ReturnType<typeof driverArrivalEvidence>>,
+  ) {
+    this.assertDriverCanOperateVehicle(driver, trip.vehicle);
+    if (driver.licenseExpiry <= trip.plannedEndTime) {
+      throw new ConflictException('Bằng lái không còn hiệu lực đến hết chuyến.');
+    }
+    const localDay = new Intl.DateTimeFormat('en-CA', { timeZone: trip.branch.timezone });
+    if (!driver.allowsOvernight && localDay.format(trip.plannedStartTime) !== localDay.format(trip.plannedEndTime)) {
+      throw new ConflictException('Tài xế không nhận lịch qua đêm.');
+    }
+    if (driver.strictHomeLocation && !isDriverCompatibleWithVehicleSlot({
+      driver: { license_class: driver.licenseClass, home_location_id: driver.homeLocationId,
+        home_province_code: driver.homeProvinceCode, strict_home_location: true },
+      vehicle: { payload_limit_kg: Number(trip.vehicle.vehicleTypeRecord.payloadCapacityKg),
+        vehicle_type: trip.vehicle.vehicleTypeRecord.name, depot: { id: depot.locationId ?? '',
+          province_code: trip.vehicle.warehousePresenceLocation?.provinceCode } },
+    })) {
+      throw new ConflictException('Kho xuất phát không khớp điểm hoặc tỉnh đã cấu hình cho tài xế.');
+    }
+    await assertPlanningCalendar(db, trip.vehicleId, driver.id, trip.plannedStartTime, trip.plannedEndTime, trip.id);
+    const arrival = evidence ?? await driverArrivalEvidence(db, this.mapboxService, driver.id, trip.plannedStartTime, depot);
+    const readyAt = Math.max(Date.parse(arrival.readyAt), Date.now());
+    if (readyAt + arrival.travelSeconds * 1000 > trip.plannedStartTime.getTime()) {
+      throw new ConflictException('Tài xế không còn đủ thời gian tới kho trước giờ xuất phát.');
+    }
+    await assertReplacementDriverSchedule(db, trip, driver.id, trip.branch.timezone, Date.parse(arrival.readyAt), arrival.travelSeconds);
+    return arrival;
+  }
+
+  async replacementDriverCandidates(id: string, user: Principal) {
+    const trip = await this.driverReplacementTrip(this.prisma, id, user);
+    const { rejected, depot } = await this.prepareDriverReplacement(this.prisma, trip);
+    const response = { version: trip.version, rejectedDriverId: rejected.driverId };
+    if (trip.plannedStartTime.getTime() <= Date.now()) return { ...response, candidates: [] };
+    const drivers = await this.prisma.driver.findMany({
+      where: { ...driverWithHubAccount(trip.branch.id), status: DriverStatus.AVAILABLE,
+        id: { not: rejected.driverId }, licenseExpiry: { gt: trip.plannedEndTime } },
+      orderBy: [{ fullName: 'asc' }, { id: 'asc' }],
+    });
+    const candidates: { id: string; fullName: string; licenseClass: string; travelSeconds: number }[] = [];
+    for (const driver of drivers) {
+      try {
+        const proof = await this.verifyReplacementDriver(this.prisma, trip, driver, depot);
+        candidates.push({ id: driver.id, fullName: driver.fullName, licenseClass: driver.licenseClass, travelSeconds: proof.travelSeconds });
+      } catch (error) {
+        if (!(error instanceof ConflictException || error instanceof BadRequestException)) throw error;
+      }
+    }
+    candidates.sort((a, b) => a.travelSeconds - b.travelSeconds || a.fullName.localeCompare(b.fullName, 'vi'));
+    return { ...response, candidates };
+  }
+
+  async replaceTripDriver(id: string, dto: ReplaceTripDriverDto, user: Principal) {
+    const initial = await this.driverReplacementTrip(this.prisma, id, user);
+    const correlationId = `driver-replacement:${id}:${dto.expectedVersion}`;
+    const checkReplay = async (db: Prisma.TransactionClient) => {
+      const entry = await db.auditLog.findFirst({
+        where: { entityType: 'Trip', entityId: id, action: 'TRIP_DRIVER_REPLACED', correlationId, actorUserId: user.id,
+          changeSummary: { path: ['driverId'], equals: dto.driverId } },
+        select: { id: true },
+      });
+      return entry ? { tripId: id, version: dto.expectedVersion + 1 } : null;
+    };
+    if (initial.version !== dto.expectedVersion) {
+      const replay = await checkReplay(this.prisma);
+      if (replay) return replay;
+      throw new ConflictException('Chuyến đã đổi phiên bản. Hãy tải lại để chọn tài xế.');
+    }
+    const { rejected, depot } = await this.prepareDriverReplacement(this.prisma, initial);
+    const driver = await this.prisma.driver.findFirst({
+      where: { ...driverWithHubAccount(initial.branch.id), id: dto.driverId, NOT: { id: rejected.driverId } },
+    });
+    if (!driver) throw new ConflictException('Tài xế thay thế không đủ điều kiện trong chi nhánh.');
+    // Routing runs before the transaction. The shift proof is checked again under lock.
+    const evidence = await this.verifyReplacementDriver(this.prisma, initial, driver, depot);
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM trips WHERE id = ${id} FOR UPDATE`;
+      await this.acquireApplicationLocks(tx, [initial.vehicleId], [driver.id], []);
+      const trip = await this.driverReplacementTrip(tx, id, user);
+      if (trip.version !== dto.expectedVersion) {
+        const replay = await checkReplay(tx);
+        if (replay) return replay;
+        throw new ConflictException('Chuyến đã đổi phiên bản. Hãy tải lại để chọn tài xế.');
+      }
+      const { rejected, depot: lockedDepot, loadPlan } = await this.prepareDriverReplacement(tx, trip);
+      await tx.$queryRaw`SELECT id FROM driver_shifts WHERE id = ${evidence.shiftId} FOR SHARE`;
+      const current = await tx.driver.findFirst({ where: {
+        id: driver.id, NOT: { id: rejected.driverId }, ...driverWithHubAccount(trip.branch.id),
+      } });
+      if (!current || lockedDepot.latitude !== evidence.depotLatitude || lockedDepot.longitude !== evidence.depotLongitude) {
+        throw new ConflictException('Hồ sơ tài xế hoặc kho xuất phát đã thay đổi.');
+      }
+      await assertDriverArrivalCurrent(tx, evidence, current.id);
+      await this.verifyReplacementDriver(tx, trip, current, lockedDepot, evidence);
+      const reservations = await tx.resourceReservation.findMany({ where: {
+        tripId: id, status: { in: ['HELD', 'ACTIVE', 'COMMITTED'] },
+      } });
+      const [vehicleBooking] = reservations;
+      if (reservations.length !== 1 || vehicleBooking.vehicleId !== trip.vehicleId || vehicleBooking.driverId ||
+          vehicleBooking.startsAt.getTime() !== trip.plannedStartTime.getTime() ||
+          vehicleBooking.endsAt.getTime() !== trip.plannedEndTime.getTime()) {
+        throw new ConflictException('Chưa đối soát được giữ chỗ xe và tài xế đã từ chối.');
+      }
+      const version = trip.version + 1;
+      const snapshot = trip.planningSnapshot;
+      if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+        throw new ConflictException('Thiếu dữ liệu kế hoạch đã phát hành.');
+      }
+      await tx.trip.update({ where: { id }, data: {
+        status: TripStatus.PLANNED, version, approvedPlanVersion: null, approvedPlanById: null, approvedPlanAt: null,
+        planningSnapshot: { ...snapshot, driver: { id: current.id, updatedAt: current.updatedAt.toISOString() },
+          driverArrival: evidence, replacementDriverAssignment: true },
+      } });
+      // Retain the original offer and refusal as history. Only the new PRIMARY can respond on the app.
+      await tx.driverAssignment.update({ where: { id: rejected.id }, data: { role: formerPrimaryRole } });
+      const assignment = await tx.driverAssignment.create({ data: {
+        tripId: id, driverId: current.id, startTime: rejected.startTime, endTime: rejected.endTime,
+        startStopId: rejected.startStopId, endStopId: rejected.endStopId, role: 'PRIMARY', status: 'ASSIGNED',
+      } });
+      await tx.resourceReservation.update({ where: { id: vehicleBooking.id }, data: { status: ReservationStatus.HELD } });
+      await tx.resourceReservation.create({ data: {
+        tripId: id, driverId: current.id, startsAt: trip.plannedStartTime, endsAt: trip.plannedEndTime,
+        status: ReservationStatus.HELD,
+      } });
+      // Rebind exactly the validated geometry and steps to the new version, keeping the former publication intact.
+      const prior = await tx.loadPlan.findUniqueOrThrow({ where: { id: loadPlan.id },
+        include: { steps: { include: { placements: true, tasks: { select: { id: true } } } } } });
+      const plan = await tx.loadPlan.create({ data: {
+        tripId: id, sourceTripVersion: version, revision: prior.revision + 1,
+        initialStateSnapshot: prior.initialStateSnapshot as Prisma.InputJsonValue,
+        geometrySnapshot: prior.geometrySnapshot as Prisma.InputJsonValue,
+        inputHash: prior.inputHash, validationStatus: prior.validationStatus, validatorVersion: prior.validatorVersion,
+        steps: { create: prior.steps.map(step => ({
+          stepNumber: step.stepNumber, stopTaskId: step.stopTaskId, operationType: step.operationType, packageId: step.packageId,
+          handlingPath: step.handlingPath === null ? Prisma.DbNull : step.handlingPath as Prisma.InputJsonValue,
+          validationResult: step.validationResult as Prisma.InputJsonValue,
+          tasks: { connect: step.tasks },
+          placements: { createMany: { data: step.placements.map(({ id: _id, createdAt: _at, loadPlanStepId: _step, ...placement }) => placement) } },
+        })) },
+      } });
+      await tx.auditLog.create({ data: {
+        entityType: 'Trip', entityId: id, action: 'TRIP_DRIVER_REPLACED', performedBy: user.id, actorUserId: user.id, correlationId,
+        changeSummary: { version, previousVersion: dto.expectedVersion, rejectedDriverId: rejected.driverId, rejectionReason: rejected.rejectionReason,
+          rejectedAssignmentId: rejected.id, assignmentId: assignment.id, driverId: current.id, loadPlanId: plan.id },
+      } });
+      await this.outbox.enqueue({ aggregateType: 'Trip', aggregateId: id, aggregateVersion: version,
+        eventType: 'TRIP_PLAN_UPDATED', payload: { tripId: id, branchId: trip.branch.id, loadPlanId: plan.id } }, tx);
+      return { tripId: id, version };
+    }, { timeout: 20_000 });
+  }
+
   async approvePlan(id: string, dto: PublishTripDto, user: Principal) {
     return this.prisma.$transaction(async (tx) => {
       const scope = tripFilter(user, 'trips.approve');
@@ -1598,6 +1848,7 @@ export class TripsService {
       const hub = await tx.order.count({
         where: { id: { in: snapshot.orders.map(order => order.id) }, ...hubOrderWhere },
       });
+      if (hub > 0) await requireHubDriverAccount(tx, trip.assignments[0].driverId, trip.managingBranchId);
       await this.requireValidatedTripLoadPlan(tx, id, trip.version, trip.stops, hub > 0);
       if (trip.approvedPlanVersion === dto.expectedVersion) return tx.trip.findUniqueOrThrow({ where: { id } });
       const estimate = await findTripCostDraft(tx, trip);
@@ -1622,6 +1873,10 @@ export class TripsService {
         });
       }
       await tx.auditLog.create({ data: { entityType: 'Trip', entityId: id, action: 'TRIP_PLAN_APPROVED', performedBy: user.id, actorUserId: user.id, changeSummary: { version: dto.expectedVersion, branchId: trip.managingBranchId, costEstimateVnd: estimate?.amountVnd.toFixed(4) ?? null } } });
+      await this.outbox.enqueue({
+        aggregateType: 'Trip', aggregateId: id, aggregateVersion: trip.version,
+        eventType: 'TRIP_PLAN_APPROVED', payload: { tripId: id, branchId: trip.managingBranchId },
+      }, tx);
       return tx.trip.findUniqueOrThrow({ where: { id } });
     });
   }
@@ -1654,12 +1909,23 @@ export class TripsService {
     return loadPlan;
   }
 
+  async authorizePublishReceipt(tx: Prisma.TransactionClient, id: string, user: Principal) {
+    const trip = await tx.trip.findUnique({ where: { id }, select: {
+      managingBranchId: true, vehicle: { select: { homeBranchId: true } }, planningSnapshot: true,
+    } });
+    if (!trip) throw new NotFoundException(`Không tìm thấy chuyến đi [${id}]`);
+    this.assertTripAccess(trip, user);
+    assertPermission(user, 'trips.publish', trip.managingBranchId ?? trip.vehicle.homeBranchId);
+    if (this.parsePlanningSnapshot(trip.planningSnapshot).companyWide) assertCompanyPermission(user, 'trips.publish');
+  }
+
   async publish(
     id: string,
     dto: PublishTripDto,
     user: Principal,
+    transaction?: Prisma.TransactionClient,
   ) {
-    return this.prisma.$transaction(async (tx) => {
+    const write = async (tx: Prisma.TransactionClient) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${LOCK_NAMESPACE_TRIP_COMMAND}::int4, hashtext(${`PUBLISH_TRIP:${id}`})::int4)`;
       const trip = await tx.trip.findUnique({
         where: { id },
@@ -1676,6 +1942,7 @@ export class TripsService {
         throw new NotFoundException(`Không tìm thấy chuyến đi [${id}]`);
       }
       this.assertTripAccess(trip, user);
+      assertPermission(user, 'trips.publish', trip.managingBranchId ?? trip.vehicle.homeBranchId);
       if (
         trip.status !== TripStatus.PLANNED &&
         trip.status !== TripStatus.DRAFT
@@ -1689,7 +1956,12 @@ export class TripsService {
           `Chuyến đi đã thay đổi (version ${trip.version}); hãy tải lại trước khi phát hành`,
         );
       }
-      if (trip.approvedPlanVersion !== dto.expectedVersion) { throw new ConflictException('Kế hoạch cần được Trưởng chi nhánh duyệt đúng phiên bản trước khi phát hành'); }
+      if (trip.approvedPlanVersion !== dto.expectedVersion) {
+        throw new ConflictException({
+          code: 'TRIP_PLAN_APPROVAL_REQUIRED',
+          message: 'Trưởng chi nhánh cần duyệt phiên bản kế hoạch hiện tại trước khi phát hành chuyến.',
+        });
+      }
       if (!trip.assignments.some((assignment) => assignment.role === 'PRIMARY')) {
         throw new ConflictException(
           'Chuyến đi chưa có tài xế PRIMARY nên không thể phát hành',
@@ -1730,6 +2002,7 @@ export class TripsService {
       const rawSnapshot = trip.planningSnapshot;
       const recovery = !!rawSnapshot && typeof rawSnapshot === 'object' && !Array.isArray(rawSnapshot) && rawSnapshot.hubPartialRecovery === true;
       await assertHubPlanningOrders(tx, orderIds, 'ALLOCATED', id, leg, trip.managingBranchId ?? undefined, recovery);
+      await tx.$queryRaw`SELECT id FROM vehicles WHERE id=${trip.vehicleId} FOR SHARE`;
       const [currentOrders, currentVehicle, currentDriver, vehicleOverlap, driverOverlap] =
         await Promise.all([
         tx.order.findMany({
@@ -1738,7 +2011,7 @@ export class TripsService {
         }),
         tx.vehicle.findUnique({
           where: { id: trip.vehicleId },
-          include: { vehicleTypeRecord: true },
+          include: { vehicleTypeRecord: true, warehousePresenceLocation: { select: HUB_PLANNING_WAREHOUSE_SELECT } },
         }),
         tx.driver.findUnique({ where: { id: primaryAssignment.driverId } }),
         tx.trip.findFirst({
@@ -1754,6 +2027,7 @@ export class TripsService {
         tx.driverAssignment.findFirst({
           where: {
             driverId: primaryAssignment.driverId,
+            ...occupyingAssignment,
             tripId: { not: id },
             trip: { status: { in: ACTIVE_TRIP_STATUSES } },
             startTime: { lt: trip.plannedEndTime },
@@ -1769,10 +2043,22 @@ export class TripsService {
         const raw = trip.planningSnapshot;
         const evidence = parseDriverArrivalEvidence(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw.driverArrival : null);
         const depot = trip.stops.find(stop => stop.stopType === 'DEPOT_START');
-        if (!currentVehicle || !depot?.locationId || evidence.depotLatitude !== depot.latitude || evidence.depotLongitude !== depot.longitude
+        if (!currentVehicle || !trip.managingBranchId || !depot?.locationId || evidence.depotLatitude !== depot.latitude || evidence.depotLongitude !== depot.longitude
           || Date.parse(evidence.readyAt) + evidence.travelSeconds * 1000 > trip.plannedStartTime.getTime()) throw new ConflictException('Bằng chứng tài xế đến kho không khớp lịch xuất phát.');
+        if (primaryAssignment.driver.homeBranchId !== trip.managingBranchId || !await tx.vehicle.count({ where: { id: trip.vehicleId, ...vehicleWithoutReleasedHubTrip } })) {
+          throw new ConflictException('Xe đang thực hiện chuyến khác hoặc tài xế ngoài phạm vi chi nhánh quản lý.');
+        }
+        await requireHubDriverAccount(tx, primaryAssignment.driverId, trip.managingBranchId);
         assertHubVehicleAtDepot(currentVehicle, { locationId: depot.locationId, latitude: depot.latitude, longitude: depot.longitude });
+        await requireHubVehicleUse(tx, currentVehicle, trip.managingBranchId, id);
         await assertDriverArrivalCurrent(tx, evidence, primaryAssignment.driverId);
+        if (raw && typeof raw === 'object' && !Array.isArray(raw) && raw.replacementDriverAssignment === true) {
+          const branch = await tx.branch.findUniqueOrThrow({ where: { id: trip.managingBranchId }, select: { timezone: true } });
+          if (Math.max(Date.now(), Date.parse(evidence.readyAt)) + evidence.travelSeconds * 1000 > trip.plannedStartTime.getTime()) {
+            throw new ConflictException('Tài xế thay thế không còn đủ thời gian đến kho theo lịch. Hãy điều chỉnh phương án của chuyến.');
+          }
+          await assertReplacementDriverSchedule(tx, trip, primaryAssignment.driverId, branch.timezone, Date.parse(evidence.readyAt), evidence.travelSeconds);
+        }
       }
       if (
         currentOrders.length !== planningSnapshot.orders.length ||
@@ -1848,6 +2134,8 @@ export class TripsService {
           'Chuyến đi đã được thay đổi bởi request khác; hãy tải lại',
         );
       }
+      const publishedAt = new Date();
+      await tx.driverAssignment.update({ where: { id: primaryAssignment.id }, data: { offeredAt: publishedAt } });
       const activatedReservations = await tx.resourceReservation.updateMany({
         where: {
           tripId: id,
@@ -1870,18 +2158,24 @@ export class TripsService {
             tripId: id,
             branchId: trip.managingBranchId ?? trip.vehicle.homeBranchId,
             publishedBy: user.id,
+            publishedAt: publishedAt.toISOString(),
             loadPlanId: loadPlan.id,
             routeGeometrySha256: trip.routeGeometry ? createHash("sha256").update(trip.routeGeometry).digest("hex") : null,
           },
         },
         tx,
+        { createdAt: publishedAt },
       );
       return {
         ...trip,
+        assignments: trip.assignments.map(assignment => assignment.id === primaryAssignment.id
+          ? { ...assignment, offeredAt: publishedAt } : assignment),
         status: TripStatus.DISPATCHED,
         version: dto.expectedVersion + 1,
+        publishedAt,
       };
-    });
+    };
+    return transaction ? write(transaction) : this.prisma.$transaction(write);
   }
 
   /**
@@ -1938,14 +2232,13 @@ export class TripsService {
         homeBranch: true,
         homeDepotLocation: { select: VEHICLE_HOME_DEPOT_SELECT },
         endDepotLocation: { select: VEHICLE_HOME_DEPOT_SELECT },
+        warehousePresenceLocation: { select: HUB_PLANNING_WAREHOUSE_SELECT },
         vehicleTypeRecord: true,
       },
     });
     if (!vehicle) {
       throw new NotFoundException("Không tìm thấy xe");
     }
-    const planningStart = resolveVehiclePlanningStart(vehicle);
-    const endDepot = vehicle.endDepotLocation?.active ? vehicle.endDepotLocation : null;
 
     const [orders, warehouses] = await Promise.all([
       this.prisma.order.findMany({
@@ -2006,17 +2299,23 @@ export class TripsService {
       orders.find((order) => order.id === id)!,
     );
     const hubMode = orders.some(isHubOrder);
+    if (hubMode && !await this.prisma.vehicle.count({ where: { id: vehicle.id, status: 'AVAILABLE', ...vehicleWithoutReleasedHubTrip } })) {
+      throw new ConflictException('Xe không khả dụng hoặc đang thực hiện chuyến.');
+    }
+    const departure = hubMode ? await requireHubVehicleUse(this.prisma, vehicle, branchId) : null;
+    const planningStart = departure ? warehousePlanningStart(departure.location, 'CONFIRMED_WAREHOUSE') : resolveVehiclePlanningStart(vehicle);
+    const planningTimezone = departure?.location.managingBranch?.timezone ?? vehicle.homeBranch.timezone;
+    const endDepot = !hubMode && vehicle.endDepotLocation?.active ? vehicle.endDepotLocation : null;
     if (hubMode) {
       await assertHubPlanningOrders(this.prisma, body.orderIds, 'READY');
-      assertHubVehicleAtDepot(vehicle, planningStart);
     }
     const planningEpoch = getPlanningEpoch(
       orderedOrders.map(order => order.orderedAt),
-      vehicle.homeBranch.timezone,
+      planningTimezone,
       ...(hubMode ? [new Date()] : []),
     );
     const activeZones = this.zonesService
-      ? await this.zonesService.findActiveByBranch(vehicle.homeBranchId)
+      ? await this.zonesService.findActiveByBranch(branchId)
       : [];
     const drivingRestPolicy = await this.manualDrivingRestPolicy(planningEpoch);
     const optimizerOrders = this.buildOptimizerOrders(
@@ -2024,7 +2323,7 @@ export class TripsService {
       planningEpoch,
       INITIAL_PLANNING_DAYS * 86400,
       activeZones,
-      vehicle.homeBranch.timezone,
+      planningTimezone,
       warehouses,
     );
     const matrixCoordinates: [number, number][] = [
@@ -2077,7 +2376,7 @@ export class TripsService {
         ...planningStart.locationConstraints,
       },
       orders: optimizerOrders,
-      return_to_depot: vehicle.returnToDepot ?? true,
+      return_to_depot: hubMode || (vehicle.returnToDepot ?? true),
       ...(endDepot ? { end_depot: {
         id: `end_depot:${endDepot.id}`,
         source_location_id: endDepot.id,
@@ -2178,16 +2477,17 @@ export class TripsService {
     const [branch, availableVehicles, availableDrivers, candidateOrders, workPolicies, activeWarehouses] = await Promise.all([
       anchor ?? this.prisma.branch.findFirst({ where: { id: branchId, active: true } }),
       this.prisma.vehicle.findMany({
-        where: {
+        where: hubMode ? hubPlanningVehicleWhere(branchScope) : {
           homeBranchId: branchScope,
           status: 'AVAILABLE',
           homeDepotLocationId: { not: null },
-          ...(hubMode ? hubPlanningVehicleWhere : {}),
         },
         include: {
           homeBranch: true,
           homeDepotLocation: { select: VEHICLE_HOME_DEPOT_SELECT },
           endDepotLocation: { select: VEHICLE_HOME_DEPOT_SELECT },
+          warehousePresenceLocation: { select: HUB_PLANNING_WAREHOUSE_SELECT },
+          hubUseApprovals: { where: { tripId: null, ownerBranch: { active: true } } },
           vehicleTypeRecord: true,
         },
         orderBy: { plateNumber: 'asc' },
@@ -2197,6 +2497,7 @@ export class TripsService {
           homeBranchId: branchScope,
           status: 'AVAILABLE',
           licenseExpiry: { gte: minimumLicenseDate(new Date()) },
+          ...(hubMode ? { OR: (companyWide ? companyBranches.map(branch => branch.id) : [branchId]).map(driverWithHubAccount) } : {}),
         },
         include: {
           homeLocation: {
@@ -2215,7 +2516,10 @@ export class TripsService {
       this.prisma.order.findMany({
         where: {
           ...orderScope,
-          ...(hubMode ? {} : { NOT: hubOrderWhere }),
+          ...(hubMode ? {} : {
+            NOT: hubOrderWhere,
+            ...withoutOutstandingPackageTasks(replacementTrips.map(trip => trip.id)),
+          }),
           orderType: 'B2B_TRANSPORT',
           ...(reoptimizeRemaining ? {
             OR: [
@@ -2285,15 +2589,14 @@ export class TripsService {
         status: { in: [TripStatus.DISPATCHED, TripStatus.IN_PROGRESS] },
         OR: [
           { vehicleId: { in: availableVehicles.map(vehicle => vehicle.id) } },
-          { assignments: { some: { driverId: { in: availableDrivers.map(driver => driver.id) } } } },
+          { assignments: { some: { driverId: { in: availableDrivers.map(driver => driver.id) }, ...occupyingAssignment } } },
         ],
       },
-      select: { vehicleId: true, assignments: { select: { driverId: true } } },
+      select: { vehicleId: true, assignments: { where: occupyingAssignment, select: { driverId: true } } },
     }) : [];
     const lockedVehicles = new Set(lockedTrips.map(trip => trip.vehicleId));
     const lockedDrivers = new Set(lockedTrips.flatMap(trip => trip.assignments.map(assignment => assignment.driverId)));
-    const unreservedVehicles = availableVehicles.filter(vehicle => !lockedVehicles.has(vehicle.id));
-    const vehicles = hubMode ? unreservedVehicles.filter(vehicle => !hubVehiclePlanningIssue(vehicle)) : unreservedVehicles;
+    const vehicles = availableVehicles.filter(vehicle => !lockedVehicles.has(vehicle.id));
     const drivers = availableDrivers.filter(driver => !lockedDrivers.has(driver.id));
     const warehouseIds = new Set(activeWarehouses.map(warehouse => warehouse.id));
     let readyOrders = candidateOrders.map(order => {
@@ -2342,12 +2645,9 @@ export class TripsService {
       throw new NotFoundException('Không tìm thấy chi nhánh đang hoạt động');
     if (activeSuffixes.plans.length && (!vehicles.length || !drivers.length || !orders.length)) return activeOnly();
     if (hubMode && vehicles.length === 0) {
-      const needsMeasurements = unreservedVehicles.some(vehicle => hubVehiclePlanningIssue(vehicle) === 'DOOR_MEASUREMENTS_REQUIRED');
       throw new BadRequestException({
         code: 'HUB_NO_PLANNING_VEHICLE',
-        message: needsMeasurements
-          ? 'Xe đã xác nhận tại kho đỗ chưa có kích thước cửa sau hợp lệ. Hãy cập nhật số đo loại xe trong Kho và tuyến phục vụ.'
-          : 'Không có xe đủ điều kiện xuất phát. Hãy kiểm tra kho đỗ, lịch xe và xác nhận xe có mặt tại kho.',
+        message: 'Không có xe đủ điều kiện xuất phát. Hãy kiểm tra lịch xe và đối soát vị trí xe tại kho.',
       });
     }
     if (vehicles.length === 0)
@@ -2355,7 +2655,9 @@ export class TripsService {
         'Không có xe khả dụng đã được gán kho đỗ trong chi nhánh',
       );
     if (drivers.length === 0)
-      throw new BadRequestException('Không có tài xế khả dụng trong chi nhánh');
+      throw new BadRequestException(hubMode
+        ? 'Không có tài xế khả dụng có tài khoản nhận chuyến liên kho trong phạm vi lập kế hoạch.'
+        : 'Không có tài xế khả dụng trong chi nhánh');
     if (orders.length === 0)
       throw new BadRequestException(rollingDispatch ? 'Không có đơn chuyển giữa hai kho đã sẵn sàng.' : 'Không có đơn CONFIRMED để tối ưu');
 
@@ -2368,15 +2670,34 @@ export class TripsService {
     const effectiveWorkEndTime =
       effectiveSettings?.costPenalty.workEndTime ?? branch.workEndTime;
 
-    const candidateVehicles = vehicles
-      .map((vehicle) => ({
-        ...vehicle,
-        planningStart: resolveVehiclePlanningStart(vehicle),
-      }));
+    let invalidDoorCount = 0;
+    const eligibleVehicles = vehicles.flatMap(vehicle => {
+      if (!hubMode) return [{ ...vehicle, operatingBranchId: vehicle.homeBranchId, planningStart: resolveVehiclePlanningStart(vehicle) }];
+      const departure = hubVehicleDeparture(vehicle);
+      if (!departure || (departure.branchId !== vehicle.homeBranchId && !matchingHubVehicleApproval(vehicle, vehicle.hubUseApprovals))) return [];
+      if (!hasHubDoorMeasurements(vehicle.vehicleTypeRecord)) {
+        invalidDoorCount += 1;
+        return [];
+      }
+      return [{ ...vehicle, operatingBranchId: departure.branchId, planningStart: warehousePlanningStart(departure.location, 'CONFIRMED_WAREHOUSE') }];
+    });
+    if (!eligibleVehicles.length) {
+      if (invalidDoorCount) {
+        const message = 'Xe đủ điều kiện tại kho xuất phát chưa có kích thước cửa sau hợp lệ. Hãy cập nhật số đo loại xe.';
+        if (activeSuffixes.plans.length) return activeOnly([message]);
+        throw new ConflictException({ code: 'HUB_DOOR_MEASUREMENTS_REQUIRED', message });
+      }
+      if (activeSuffixes.plans.length) return activeOnly(['Chưa có xe rảnh với vị trí hợp lệ tại kho xuất phát cho chuyến mới.']);
+      throw new ConflictException({ code: 'HUB_VEHICLE_CHECK_IN_REQUIRED', message: 'Chưa có xe khả dụng với vị trí hợp lệ tại kho xuất phát. Điều phối viên cần đối soát vị trí xe.' });
+    }
+    const vehicleDiagnostics: string[] = [];
+    const unavailableAtDeparture = vehicles.length - eligibleVehicles.length - invalidDoorCount;
+    if (unavailableAtDeparture) vehicleDiagnostics.push(`Đã loại ${unavailableAtDeparture} xe thiếu xác nhận có mặt hoặc phê duyệt sử dụng hợp lệ tại kho xuất phát.`);
+    if (invalidDoorCount) vehicleDiagnostics.push(`Đã loại ${invalidDoorCount} xe thiếu kích thước cửa sau hợp lệ.`);
 
     const resolvedSearchBudget = searchBudgetSeconds;
     const effectiveMaxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 120;
-    const usableCrewEstimate = Math.max(1, Math.min(candidateVehicles.length, drivers.length));
+    const usableCrewEstimate = Math.max(1, Math.min(eligibleVehicles.length, drivers.length));
     const initialRollingCeiling = estimateMaxRollingCandidateCeiling(
       usableCrewEstimate,
       replacementOrderIds.size,
@@ -2395,8 +2716,8 @@ export class TripsService {
     const budgetPlan = resolveAutomaticOptimizationBudget({
       orderCount: planningOrders.length,
       itemCount: totalItemCount,
-      physicalVehicleCount: Math.max(1, Math.min(candidateVehicles.length, drivers.length)),
-      virtualVehicleCount: candidateVehicles.length * INITIAL_PLANNING_DAYS,
+      physicalVehicleCount: Math.max(1, Math.min(eligibleVehicles.length, drivers.length)),
+      virtualVehicleCount: eligibleVehicles.length * INITIAL_PLANNING_DAYS,
       maxTimeSeconds: effectiveMaxTimeSeconds,
       requestedSearchBudgetSeconds: resolvedSearchBudget,
     });
@@ -2466,6 +2787,19 @@ export class TripsService {
       );
     }
 
+    const warehouseQueue = new Map<string, { locationId: string; presentSinceMs: number }>();
+    if (hubMode) {
+      const [shift] = buildServiceDayWindows(planningEpoch, branch.timezone, effectiveWorkStartTime, effectiveWorkEndTime, 1);
+      for (const vehicle of eligibleVehicles) {
+        const presentSince = confirmedVehiclePresence(vehicle, vehicle.planningStart);
+        if (presentSince) warehouseQueue.set(vehicle.id, {
+          locationId: vehicle.planningStart.locationId,
+          presentSinceMs: Math.max(+presentSince, +shift.startsAt),
+        });
+      }
+    }
+    const candidateVehicles = hubMode ? prioritizeHubVehiclesAtWarehouse(eligibleVehicles, warehouseQueue) : eligibleVehicles;
+
     if (rollingDispatch && replacementTrips.length) {
       const [first] = buildServiceDayWindows(
         planningEpoch, branch.timezone, effectiveWorkStartTime, effectiveWorkEndTime, 1,
@@ -2515,6 +2849,7 @@ export class TripsService {
         ? await this.prisma.driverAssignment.findMany({
             where: {
               driverId: { in: drivers.map((driver) => driver.id) },
+              ...occupyingAssignment,
               startTime: { lt: historyCutoff },
               endTime: { gt: new Date(Math.min(weekStart.getTime(), historyCutoff.getTime() - restMs)) },
               trip: {
@@ -2553,7 +2888,7 @@ export class TripsService {
       return {
         id: vehicle.id,
         source_vehicle_id: vehicle.id,
-        ...(companyWide ? { crew_branch_id: vehicle.homeBranchId } : {}),
+        ...(companyWide ? { crew_branch_id: vehicle.operatingBranchId } : {}),
         plate_number: vehicle.plateNumber,
         model: vehicle.model,
         vehicle_type: vehicle.vehicleTypeRecord.name,
@@ -2619,7 +2954,7 @@ export class TripsService {
     const existingReservations = await this.prisma.resourceReservation.findMany({ where: {
       status: { in: [ReservationStatus.HELD, ReservationStatus.ACTIVE, ReservationStatus.COMMITTED] },
       ...(reoptimizeRemaining ? { tripId: { notIn: replacementTripIds } } : {}),
-      OR: [{ vehicle: { homeBranchId: branchScope } }, { driver: { homeBranchId: branchScope } }],
+      OR: [{ vehicleId: { in: candidateVehicles.map(vehicle => vehicle.id) } }, { driver: { homeBranchId: branchScope } }],
     } });
     const heldResources = [
       ...existingReservations,
@@ -3268,8 +3603,9 @@ export class TripsService {
       };
     };
     const candidates: StoredOptimizationCandidate[] = [];
-    for (const candidate of rankedResults) {
-      const result = { ...candidate.result };
+    const orderedResults = hubMode ? prioritizeEquivalentHubPlans(rankedResults, warehouseQueue) : rankedResults;
+    for (const candidate of orderedResults) {
+      const result = { ...candidate.result, diagnostics: [...candidate.result.diagnostics, ...vehicleDiagnostics] };
       const deferred = new Set(result.unassigned_orders.map(order => order.order_id));
       const scheduledOrders = rollingPool ? orders.filter(order => !deferred.has(order.id)) : orders;
       const scheduledIds = new Set(scheduledOrders.map(order => order.id));
@@ -3381,7 +3717,7 @@ export class TripsService {
           if (companyWide) {
             const physicalVehicle = candidateVehicles.find(item => item.id === route.vehicle_id);
             if (!physicalVehicle) throw new ServiceUnavailableException('Optimizer trả xe ngoài danh sách ứng viên');
-            route.managing_branch_id = physicalVehicle.homeBranchId;
+            route.managing_branch_id = physicalVehicle.operatingBranchId;
           }
           route.depot = vehicle.depot;
           route.route_geometry = routeDetails.geometry;
@@ -3607,6 +3943,7 @@ export class TripsService {
               ...(proposal.transportMode === 'HUB_TO_HUB'
                 ? automaticHubOrderScope(companyWide ? undefined : branchId)
                 : companyWide ? {} : planningOrderScope(branchId)),
+              ...(proposal.transportMode === 'HUB_TO_HUB' ? {} : withoutOutstandingPackageTasks()),
             },
             include: {
               stops: { include: { location: true } },
@@ -3632,8 +3969,9 @@ export class TripsService {
             },
           }),
           tx.vehicle.findMany({
-            where: { id: { in: vehicleIds }, ...(companyWide ? {} : { homeBranchId: branchId }) },
-            include: { vehicleTypeRecord: true },
+            where: { id: { in: vehicleIds },
+              ...(proposal.transportMode === 'HUB_TO_HUB' ? vehicleWithoutReleasedHubTrip : companyWide ? {} : { homeBranchId: branchId }) },
+            include: { vehicleTypeRecord: true, warehousePresenceLocation: { select: HUB_PLANNING_WAREHOUSE_SELECT } },
           }),
           tx.driver.findMany({
             where: { id: { in: driverIds }, ...(companyWide ? {} : { homeBranchId: branchId }) },
@@ -3665,6 +4003,9 @@ export class TripsService {
 
         await assertHubPlanningOrders(tx, orderIds, 'READY');
 
+        if (proposal.transportMode !== 'HUB_TO_HUB' && orders.length !== orderIds.length) {
+          throw new ConflictException('Có đơn không còn đủ điều kiện hoặc đã được gắn nhiệm vụ ở chuyến khác. Hãy chạy tối ưu lại.');
+        }
         this.assertProposalResourcesCurrent(
           proposal,
           orders,
@@ -3738,7 +4079,8 @@ export class TripsService {
           }
         }
 
-        const managingBranchByVehicle = new Map(vehicles.map(vehicle => [vehicle.id, vehicle.homeBranchId]));
+        const vehiclesById = new Map(vehicles.map(vehicle => [vehicle.id, vehicle]));
+        const driversById = new Map(drivers.map(driver => [driver.id, driver]));
         const tripNumbers = await this.allocateTripNumbers(
           tx,
           plannedTrips.length,
@@ -3753,19 +4095,17 @@ export class TripsService {
           plannedEndTime: Date;
         }> = [];
         for (let index = 0; index < plannedTrips.length; index++) {
-          const managingBranchId = companyWide ? managingBranchByVehicle.get(plannedTrips[index].vehicleId) : branchId;
+          const plan = plannedTrips[index];
+          const vehicle = vehiclesById.get(plan.vehicleId);
+          const managingBranchId = companyWide ? proposal.result.routes[index].managing_branch_id ?? vehicle?.homeBranchId : branchId;
           if (!managingBranchId) throw new ConflictException('Thiếu chi nhánh quản lý của chuyến');
-          createdTrips.push(
-            await this.persistAutomaticTrip(
-              tx,
-              plannedTrips[index],
-              tripNumbers[index],
-              managingBranchId,
-              sourceJobId,
-              sourceCandidateNumber,
-              packageIdByCargoUnit,
-            ),
-          );
+          if (!vehicle || driversById.get(plan.driverId)?.homeBranchId !== managingBranchId) throw new ConflictException('Xe hoặc tài xế ngoài phạm vi lập chuyến.');
+          if (plan.hubDepot) await requireHubDriverAccount(tx, plan.driverId, managingBranchId);
+          const approvalId = plan.hubDepot ? (await requireHubVehicleUse(tx, vehicle, managingBranchId)).approvalId : null;
+          if (!plan.hubDepot && vehicle.homeBranchId !== managingBranchId) throw new ConflictException('Xe khác chi nhánh chỉ dùng cho chuyến liên kho.');
+          const created = await this.persistAutomaticTrip(tx, plan, tripNumbers[index], managingBranchId, sourceJobId, sourceCandidateNumber, packageIdByCargoUnit);
+          await bindHubVehicleUse(tx, approvalId, created.id);
+          createdTrips.push(created);
         }
         const allocatedPackages = await tx.package.updateMany({
           where: {
@@ -3859,7 +4199,7 @@ export class TripsService {
         status: { in: [TripStatus.DISPATCHED, TripStatus.IN_PROGRESS] },
         OR: [
           { vehicleId: { in: vehicleIds } },
-          { assignments: { some: { driverId: { in: driverIds } } } },
+          { assignments: { some: { driverId: { in: driverIds }, ...occupyingAssignment } } },
         ],
       },
       select: { id: true },
@@ -3946,20 +4286,22 @@ export class TripsService {
   }
 
   private async assertManualCurfews(
-    vehicle: VehicleRecordWithType & { homeBranch: { timezone: string } },
+    vehicle: VehicleRecordWithType,
     stops: DispatchStopWithItems[],
     schedule: ReturnType<TripsService['serviceSchedule']>,
     start: Date,
     end: Date,
+    branchId: string,
+    timezone: string,
   ) {
-    const zones = await this.zonesService?.findActiveByBranch(vehicle.homeBranchId) ?? [];
+    const zones = await this.zonesService?.findActiveByBranch(branchId) ?? [];
     if (!zones.length) return;
     const days = (end.getTime() - start.getTime()) / 86_400_000;
     for (const [index, { orderStop }] of stops.entries()) {
       const arrival = (schedule[index].plannedArrivalTime.getTime() - start.getTime()) / 1000;
       const departure = (schedule[index].plannedDepartureTime.getTime() - start.getTime()) / 1000;
       const windows = expandZoneCurfewsRelativeToEpoch(
-        zones, orderStop.latitude, orderStop.longitude, start, days, vehicle.homeBranch.timezone,
+        zones, orderStop.latitude, orderStop.longitude, start, days, timezone,
       );
       if (windows.some(window =>
         vehicle.vehicleTypeRecord.payloadCapacityKg > window.max_payload_kg + 1e-6 &&
@@ -4009,6 +4351,7 @@ export class TripsService {
     const prior = await this.prisma.driverAssignment?.findMany?.({
       where: {
         driverId,
+        ...occupyingAssignment,
         startTime: { lt: start },
         endTime: { gt: new Date(Math.min(weekStartMs, dayStartMs, startMs - restMs)) },
         ...(excludeTripId ? { tripId: { not: excludeTripId } } : {}),
@@ -4146,9 +4489,11 @@ export class TripsService {
   }
 
   private async validateSpatialPlan(
-    vehicle: VehicleRecordWithType & { homeBranch: { timezone: string } },
+    vehicle: VehicleRecordWithType,
     stopsWithItems: DispatchStopWithItems[],
     schedule: ReturnType<TripsService['serviceSchedule']>,
+    branchId: string,
+    timezone: string,
   ) {
     const cargoByOrderId = new Map<string, ReturnType<typeof packagesToCargoUnits>>();
     for (const entry of stopsWithItems) {
@@ -4189,7 +4534,7 @@ export class TripsService {
     const locationById = new Map(locations.map(location => [location.id, location]));
     const warehouses = locations.filter(location => location.active && location.type === LocationType.CENTRAL_WAREHOUSE);
     const clock = new Intl.DateTimeFormat('en-GB', {
-      timeZone: vehicle.homeBranch?.timezone ?? 'Asia/Ho_Chi_Minh',
+      timeZone: timezone,
       hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit',
     });
     const locationsByStopId = Object.fromEntries(stopsWithItems.flatMap(({ orderStop }, index) => {
@@ -4243,7 +4588,7 @@ export class TripsService {
           },
           stops,
           locations_by_stop_id: locationsByStopId,
-          demo_stacking: await this.resolveManualStackingPolicy(vehicle.homeBranchId),
+          demo_stacking: await this.resolveManualStackingPolicy(branchId),
         },
         { timeout: 10_000 },
       );
@@ -4737,7 +5082,6 @@ export class TripsService {
         const depotId = route.depot.id.replace(/^depot:/, '');
         const departure = { locationId: depotId, latitude: route.depot.latitude, longitude: route.depot.longitude };
         assertHubVehicleAtDepot(vehicle, departure);
-        if (!hasHubVehicleCheckIn(vehicle, departure)) throw new ConflictException('Xác nhận có mặt của xe tại kho đã thay đổi. Hãy chạy tối ưu lại.');
         hubVehicleGeometry(vehicle.vehicleTypeRecord);
         const end = route.end_location ?? route.depot;
         if (end.id !== route.depot.id || end.latitude !== route.depot.latitude || end.longitude !== route.depot.longitude) throw new ConflictException('Phương án liên kho này chưa có bằng chứng điểm kết thúc phù hợp.');
@@ -4926,6 +5270,7 @@ export class TripsService {
     const driverOverlap = await tx.driverAssignment.findFirst({
       where: {
         driverId: plannedTrip.driverId,
+        ...occupyingAssignment,
         trip: { status: { in: ACTIVE_TRIP_STATUSES } },
         startTime: { lt: driverEndWithRest },
         endTime: { gt: driverStartWithRest },
@@ -4990,6 +5335,7 @@ export class TripsService {
     });
     const allocationIdByPackageId = new Map<string, string>();
     if (plannedTrip.hubDepot) {
+      await tx.$queryRaw`SELECT id FROM locations WHERE id=${plannedTrip.hubDepot.id} FOR SHARE`;
       const depot = await tx.location.findFirst({ where: { id: plannedTrip.hubDepot.id, active: true, type: 'CENTRAL_WAREHOUSE' } });
       if (!depot || depot.latitude !== plannedTrip.hubDepot.latitude || depot.longitude !== plannedTrip.hubDepot.longitude) throw new ConflictException('Kho xuất phát đã thay đổi.');
       for (const [sequence, stopType, time] of [[1, StopType.DEPOT_START, plannedTrip.plannedStartTime], [plannedTrip.stops.length + 2, StopType.DEPOT_END, plannedTrip.plannedEndTime]] as const) {
@@ -5055,6 +5401,7 @@ export class TripsService {
       plannedTrip.vehicleId,
       orders,
       plannedTrip.spatialValidation,
+      branchId,
       1,
       new Map([...packageIdByCargoUnit].filter(([id]) => plannedTrip.cargoUnitIds.includes(id))),
       orderStopIdByOptimizerStopId,
@@ -5124,6 +5471,7 @@ export class TripsService {
     vehicleId: string,
     orders: OrderWithStopsAndItems[],
     spatialValidation: OptimizedRouteResult['spatial_validation'],
+    branchId: string,
     revision = 1,
     packageIdByCargoUnit?: Map<string, string>,
     orderStopIdByOptimizerStopId = new Map<string, string>(),
@@ -5165,7 +5513,7 @@ export class TripsService {
     }));
     const customerByPackageId = new Map(orders.flatMap(order => order.items.flatMap(item => item.packages.map(pkg => [pkg.id, order.customerId] as const))));
     const hasStackedCargo = spatialValidation.step_states.some(state => state.placed_items.some(item => (item.z ?? 0) > 0));
-    const stackingPolicy = (await this.resolveBranchStackingPolicy(companyWide ? null : vehicle.homeBranchId, tx)).policy;
+    const stackingPolicy = (await this.resolveBranchStackingPolicy(companyWide ? null : branchId, tx)).policy;
     if (hasStackedCargo && !matchesDemoStackingPolicy(stackingPolicy, spatialValidation.demo_stacking)) {
       throw new ConflictException('Cấu hình nâng kiện đã đổi. Hãy chạy lại phương án xếp chồng');
     }
@@ -5291,9 +5639,11 @@ export class TripsService {
     }
   }
 
-  private async assertHubEndpoints(start: { locationId?: string; latitude: number; longitude: number }, end: { locationId?: string; latitude: number; longitude: number }, depotId: string | null) {
+  private async assertHubEndpoints(start: { locationId?: string; latitude: number; longitude: number }, end: { locationId?: string; latitude: number; longitude: number }, depotId: string | null, tx?: Prisma.TransactionClient) {
     if (!start.locationId || !end.locationId || start.locationId !== depotId) throw new ConflictException('Chuyến liên kho cần kho xuất phát đúng vị trí xe và kho kết thúc rõ ràng.');
-    const endpoints = await this.prisma.location.findMany({ where: { id: { in: [start.locationId, end.locationId] }, active: true, type: 'CENTRAL_WAREHOUSE', managingBranch: { active: true } } });
+    const ids = [start.locationId, end.locationId];
+    if (tx) await tx.$queryRaw(Prisma.sql`SELECT id FROM locations WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR SHARE`);
+    const endpoints = await (tx ?? this.prisma).location.findMany({ where: { id: { in: ids }, active: true, type: 'CENTRAL_WAREHOUSE', managingBranch: { active: true } } });
     if ([start, end].some(point => !endpoints.some(l => l.id === point.locationId && l.latitude === point.latitude && l.longitude === point.longitude))) throw new ConflictException('Điểm đầu/cuối không khớp tọa độ kho đang hoạt động.');
   }
 
@@ -5815,7 +6165,7 @@ export class TripsService {
       planning_mode: optimization.planningMode,
     };
     let timeout = 90_000;
-    if (path === '/replan/jobs') timeout = 25_000;
+    if (path === '/replan/jobs' || path.startsWith('/replan/jobs/') && path.endsWith('/cancel')) timeout = 25_000;
     if (path === '/replan' && solverSettings) timeout = (solverSettings.max_time_seconds + 90) * 1000;
     try {
       if (body) {
@@ -6009,7 +6359,7 @@ export class TripsService {
           if (waypoints.length >= 2) {
             const cacheKey = JSON.stringify(waypoints);
             try {
-              if (requireRoadGeometry || process.env.VALHALLA_URL?.trim() || process.env.MAPBOX_ACCESS_TOKEN) {
+              if (requireRoadGeometry || this.mapboxService.routingSource?.provider === 'VALHALLA' || process.env.MAPBOX_ACCESS_TOKEN) {
                 let geometry = routeGeometryCache.get(cacheKey);
                 if (!geometry) {
                   const routeDetails = await this.mapboxService.getRoute(waypoints);

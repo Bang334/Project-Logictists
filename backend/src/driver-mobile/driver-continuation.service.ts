@@ -565,6 +565,8 @@ export class DriverContinuationService {
       where: { id: trip.vehicleId },
       data: {
         status: 'AVAILABLE',
+        warehousePresenceLocationId: null,
+        warehousePresentSince: null,
         ...(endWarehouse
           ? {
               currentLatitude: endWarehouse.latitude,

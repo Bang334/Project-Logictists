@@ -29,10 +29,14 @@ const testUrl = 'postgresql://tms_test:isolated_roles_test_only@127.0.0.1:55432/
 const password = 'Roles-test-only-2026!';
 function configure() {
   const target = new URL(launchDatabaseUrl || testUrl);
-  if (!['127.0.0.1', 'localhost'].includes(target.hostname) || target.port !== '55432' || target.pathname !== '/tms_roles_test') throw new Error('Only isolated localhost:55432/tms_roles_test is allowed');
+  const namedTarget = ['55432/tms_roles_test', '55433/tms_vehicle_use_test', '55433/tms_roles_handoff_test'].includes(target.port + target.pathname);
+  const freshHandoffTarget = target.port === '55433' && /^\/tms_roles_handoff_[a-z0-9]+_test$/.test(target.pathname);
+  if (!['127.0.0.1', 'localhost'].includes(target.hostname) || (!namedTarget && !freshHandoffTarget)) throw new Error('Use an isolated roles-test PostgreSQL target.');
+  const redis = new URL(process.env.ROLES_TEST_REDIS_URL || 'redis://127.0.0.1:56379');
+  if (redis.protocol !== 'redis:' || !['127.0.0.1', 'localhost'].includes(redis.hostname) || !['56379', '56380'].includes(redis.port)) throw new Error('Use an isolated local roles-test Redis port.');
   Object.assign(process.env, { DATABASE_URL: target.toString(), DIRECT_URL: target.toString(),
     JWT_SECRET: 'isolated-three-roles-secret-at-least-32-characters', CORS_ORIGIN: 'http://127.0.0.1:5182',
-    REDIS_URL: 'redis://127.0.0.1:56379', MAPBOX_ACCESS_TOKEN: '',
+    REDIS_URL: redis.toString(), MAPBOX_ACCESS_TOKEN: '',
     CLOUDINARY_CLOUD_NAME: '', CLOUDINARY_API_KEY: '', CLOUDINARY_API_SECRET: '', OUTBOX_WORKER_ENABLED: 'false',
     AUTH_LOGIN_MAX_ATTEMPTS: '100', AUTH_LOGIN_IP_MAX_ATTEMPTS: '1000', AUTH_LOGIN_WINDOW_SECONDS: '60' });
 }

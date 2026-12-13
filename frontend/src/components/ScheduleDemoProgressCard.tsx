@@ -183,7 +183,7 @@ export default function ScheduleDemoProgressCard({
 
       {onCancel && (
         <div className="demo-live-progress__actions">
-          <Button size="small" danger icon={<StopOutlined />} onClick={onCancel}>
+          <Button size="small" danger icon={<StopOutlined />} onClick={onCancel} disabled={isCanceling}>
             Dừng tính lịch ngày {day}
           </Button>
         </div>

@@ -10,6 +10,15 @@ import { HubPageDto } from './hub.dto';
 
 const states = ['OPEN', 'IN_PROGRESS', 'PENDING_REVIEW', 'RESOLVED'] as const;
 const actions = ['take', 'update', 'submit', 'approve', 'return', 'withdraw', 'resolve', 'revoke_recovery'] as const;
+const incidentSelect = {
+  id: true, kind: true, status: true, version: true, dueAt: true, proposalTripVersion: true,
+  stop: { select: { address: true } }, assignee: { select: { id: true, fullName: true } },
+  returnRequested: true, returnApprovedPlanVersion: true,
+  package: { select: { packageCode: true, currentLocation: { select: { name: true } }, currentTrip: { select: { tripNumber: true } },
+    order: { select: { orderNumber: true } } } },
+  events: { where: { receiptItemId: { not: null } }, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], take: 1,
+    select: { receiptItem: { select: { result: true, condition: true, discrepancyReason: true } } } },
+} satisfies Prisma.HubIncidentSelect;
 
 export class HubIncidentQuery extends HubPageDto {
   @IsOptional() @IsIn(states) status?: typeof states[number];
@@ -70,17 +79,17 @@ export class HubIncidentsService {
     const [total, items] = await this.db.$transaction([
       this.db.hubIncident.count({ where }),
       this.db.hubIncident.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize,
-        select: { id: true, kind: true, status: true, version: true, dueAt: true, proposalTripVersion: true,
-          stop: { select: { address: true } }, assignee: { select: { id: true, fullName: true } },
-          returnRequested: true, returnApprovedPlanVersion: true,
-          package: { select: { packageCode: true, currentLocation: { select: { name: true } }, currentTrip: { select: { tripNumber: true } },
-            order: { select: { orderNumber: true } } } },
-          events: { where: { receiptItemId: { not: null } }, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], take: 1,
-            select: { receiptItem: { select: { result: true, condition: true, discrepancyReason: true } } } },
-        },
+        select: incidentSelect,
       }),
     ]);
     return { total, items, page: q.page, pageSize: q.pageSize };
+  }
+
+  async detail(user: Principal, tripId: string, id: string) {
+    await this.trip(this.db, user, tripId, 'trips.read');
+    const incident = await this.db.hubIncident.findFirst({ where: { id, stop: { tripId } }, select: incidentSelect });
+    if (!incident) throw new NotFoundException('Không tìm thấy hồ sơ sự cố trên chuyến.');
+    return incident;
   }
 
   async history(user: Principal, tripId: string, id: string, q: HubPageDto) {
