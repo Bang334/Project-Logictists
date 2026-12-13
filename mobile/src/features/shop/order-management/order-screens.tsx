@@ -15,6 +15,8 @@ import { ShopButton, ShopCard, ShopHeading, ShopPage, ShopReference, ShopRoute, 
 import { orderFilters } from "./order-projections";
 import type { OrderFilter, ShopOrderDetail, ShopOrderList } from "./order-projections";
 import { formatOrderTime, orderNumber, orderTimingLabel } from "./order-format";
+import { Wizard } from "../create-order/wizard-screen";
+import type { ShopDraft } from "../create-order/draft";
 import { useOrderRead } from "./use-order-read";
 import { shipmentViews } from "../shipment/shipment-model";
 import type { ShipmentView } from "../shipment/shipment-model";
@@ -125,17 +127,27 @@ export function ShopOrderDetailScreen() {
   const { repository } = useShopFixture();
   const router = useRouter();
   const load = useCallback((session: ShopFixtureSession) => repository.orderDetail(session, id), [repository, id]);
-  const { loading, outcome, reload } = useOrderRead(id ?? "", load);
+  const { state } = useShopFixture();
+  const [editor, setEditor] = useState<{ session: ShopFixtureSession; draft: ShopDraft }>();
+  const [command, setCommand] = useState<{ session: ShopFixtureSession; id: string }>();
+  const confirming = state.phase === "ACTIVE" && command?.session === state.session && command.id === id;
+  const editing = state.phase === "ACTIVE" && editor?.session === state.session && editor.draft.editing?.id === id;
+  const { loading, outcome, reload } = useOrderRead(id ?? "", load, repository.live ? 15000 : undefined, editing || confirming);
   const order = outcome && "data" in outcome ? outcome.data : undefined;
 
   useFocusEffect(useCallback(() => {
+    if (editing) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       if (router.canGoBack()) return false;
       router.replace("/shop/orders");
       return true;
     });
     return () => subscription.remove();
-  }, [router]));
+  }, [router, editing]));
+
+  if (editing && editor) return <SafeAreaView style={styles.screen}>
+    <Wizard session={editor.session} initial={editor.draft} close={() => { setEditor(undefined); reload(); }} />
+  </SafeAreaView>;
 
   function back() {
     if (router.canGoBack()) router.back();
@@ -148,18 +160,35 @@ export function ShopOrderDetailScreen() {
       <ScreenMessage message={outcome.message} />
       {!outcome.notFound && <ShopButton label="Thử tải lại" onPress={reload} />}
     </>}
-    {order && <DetailContent key={order.id} order={order} reload={reload} />}
+    {order && <DetailContent confirming={confirming} setConfirming={busy => {
+      if (state.phase !== "ACTIVE") return;
+      setCommand(current => busy ? { session: state.session, id: order.id }
+        : current?.session === state.session && current.id === order.id ? undefined : current);
+    }} onEdit={(session, draft) => setEditor({ session, draft })} key={order.id} order={order} reload={reload} />}
   </ShopPage></SafeAreaView>;
 }
 
-function DetailContent({ order, reload }: { order: ShopOrderDetail; reload: () => void }) {
+function DetailContent({ order, reload, onEdit, confirming, setConfirming }: { confirming: boolean; setConfirming: (busy: boolean) => void; onEdit: (session: ShopFixtureSession, draft: ShopDraft) => void; order: ShopOrderDetail; reload: () => void }) {
   const router = useRouter();
   const { state, repository, expire } = useShopFixture();
-  const [confirming, setConfirming] = useState(false);
   const [confirmationError, setConfirmationError] = useState("");
   const confirmation = useRef<{ version: number; fee: number; key: string } | undefined>(undefined);
   const sending = useRef(false);
 
+  const submitKey = useRef<{ version: number; key: string } | undefined>(undefined);
+  async function resume() {
+    if (sending.current || state.phase !== "ACTIVE" || !order.live?.canResume || !repository.resumeSubmit) return;
+    const session = state.session, version = order.live.version;
+    if (submitKey.current?.version !== version) submitKey.current = { version, key: randomUUID() };
+    sending.current = true;
+    setConfirming(true);
+    try {
+      await repository.resumeSubmit(session, order.id, version, submitKey.current.key);
+    } catch (error) {
+      if (error instanceof ShopFixtureError && error.code === "SESSION_EXPIRED") expire(session);
+      else setConfirmationError("Chưa gửi được. Kiểm tra phiên bản đơn trước khi thử lại.");
+    } finally { sending.current = false; setConfirming(false); reload(); }
+  }
   async function confirm() {
     if (sending.current || state.phase !== "ACTIVE" || !order.live?.canConfirmService || !repository.confirmService) return;
     const { session } = state;
@@ -197,6 +226,18 @@ function DetailContent({ order, reload }: { order: ShopOrderDetail; reload: () =
       {updated && <Text style={styles.meta}>Cập nhật · {updated}</Text>}
       {timing && <Text style={styles.meta}>{timing}</Text>}
     </ShopCard>
+    {order.live?.reviewNote && <ShopCard>
+      <Text style={styles.heading}>Ghi chú của điều phối</Text>
+      <Text style={styles.body}>{order.live.reviewNote}</Text>
+    </ShopCard>}
+    {order.live?.needsInformation && repository.editDraft && <ShopButton label="Sửa và gửi lại" primary onPress={() => {
+      if (state.phase !== "ACTIVE") return;
+      try { onEdit(state.session, repository.editDraft!(state.session, order.id, order.live!.version)); }
+      catch { setConfirmationError("Thông tin đơn chưa đủ hoặc đã thay đổi. Vui lòng tải lại."); reload(); }
+    }} />}
+    {order.live?.canResume && repository.resumeSubmit && <ShopButton label="Gửi duyệt đơn hiện tại" primary
+      disabled={confirming} onPress={() => void resume()} />}
+    {!order.live?.canConfirmService && confirmationError && <ScreenMessage message={confirmationError} />}
     {order.live?.canConfirmService && repository.confirmService && <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>Xác nhận dịch vụ</Text>
       <Text style={styles.body}>Phí bảo vệ hàng · {orderNumber.format(order.live.serviceFeeVnd)} ₫</Text>

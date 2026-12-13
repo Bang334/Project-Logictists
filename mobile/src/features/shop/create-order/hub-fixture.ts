@@ -85,6 +85,17 @@ export function availablePairs(result: ReturnType<typeof recommendForDraft>) {
   return result.status === "RANKING_UNAVAILABLE" ? result.eligible : [];
 }
 
+export function editCatalog(source: HubCatalog, edit?: ShopDraft["editing"]): HubCatalog {
+  if (!edit) return source;
+  const routes = source.allowlist.pairs;
+  const origins = new Set(source.catalog.hubs.filter(hub => !edit.branchId || hub.zone === edit.branchId).map(hub => hub.id));
+  const pairs = routes.filter(p => origins.has(p.sourceId)).flatMap(p => edit.relay
+    ? p.destinationId === edit.relay ? routes.filter(q => q.sourceId === edit.relay && q.destinationId !== p.sourceId)
+      .map(q => ({ sourceId: p.sourceId, destinationId: q.destinationId })) : []
+    : [p]);
+  return { ...source, allowlist: { ...source.allowlist, pairs } };
+}
+
 export function selectHubPair(draft: Addresses, pair: Pair, source = defaultHubCatalog): HubSelection {
   return { pair: { sourceId: pair.sourceId, destinationId: pair.destinationId },
     version: source.catalog.version, addressesKey: addressesKey(draft) };

@@ -17,6 +17,8 @@ export type ShopSelection = {
 export type ShopRepository = Omit<ShopFixtureRepository, "signIn"> & {
   signIn(username: string, password: string): Promise<ShopFixtureSession | ShopSelection>;
   live?: true;
+  resumeSubmit?(session: ShopFixtureSession, id: string, version: number, key: string): Promise<void>;
+  editDraft?(session: ShopFixtureSession, id: string, version: number): import("./create-order/draft").ShopDraft;
   refreshCatalog?(session: ShopFixtureSession): Promise<ReturnType<ShopFixtureRepository["hubCatalog"]>>;
   confirmService?(session: ShopFixtureSession, orderId: string, version: number, fee: number, key: string): Promise<void>;
 };

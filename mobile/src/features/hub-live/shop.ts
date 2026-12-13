@@ -86,22 +86,32 @@ export function order(value: unknown, authorizedCustomerId: string) {
     const item = object(itemValue);
     const packages = list(item.packages, value => {
       ensure(object(value).orderId === dto.id, "WRONG_ORDER");
-      return packageProjection(value);
+      const pkg = object(value);
+      const options = Object.fromEntries(["cargoKind", "allowUpperTier", "noTopLoadRequested", "maxTopLoadG",
+        "allowedOrientations", "requiredTemperature", "cargoGroup", "incompatibleCargoGroups", "requiresLiftEquipment"]
+        .filter(key => pkg[key] != null).map(key => [key, pkg[key]]));
+      return { ...packageProjection(value), options };
     });
-    return { id: text(item.id), description: text(item.description), packages };
+    return { id: text(item.id), packageType: typeof item.packageType === "string" ? item.packageType : undefined,
+      sku: typeof item.sku === "string" ? item.sku : undefined, description: text(item.description), packages };
   }), item => item.id);
   unique(items.flatMap(item => item.packages), pkg => pkg.id);
   return { id: text(dto.id), orderNumber: text(dto.orderNumber), version: integer(dto.version, 1), customerId: authorizedCustomerId,
     status: choices(dto.status, orderStatuses), review: nullable(dto.reviewStatus, x => choices(x, reviewStatuses)),
     serviceConfirmedAt: nullable(dto.serviceConfirmedAt, time), protectionFeeVnd: integer(dto.protectionFeeVnd),
     manifestState: text(dto.packageDataStatus), items,
+    reviewNote: typeof dto.reviewNote === "string" ? dto.reviewNote.trim() : undefined,
+    notes: typeof dto.notes === "string" ? dto.notes : undefined,
+    branchId: typeof dto.branchId === "string" ? dto.branchId : undefined,
+    relayId: typeof dto.hubRelayLocationId === "string" ? dto.hubRelayLocationId : undefined,
     createdAt: dto.createdAt === undefined ? undefined : time(dto.createdAt),
     updatedAt: dto.updatedAt === undefined ? undefined : time(dto.updatedAt),
     reviewedAt: dto.reviewedAt === undefined ? null : nullable(dto.reviewedAt, time),
     stops: dto.stops === undefined ? [] : list(dto.stops, value => {
       const stop = object(value);
       return { type: text(stop.type), locationId: nullable(stop.locationId, text), address: text(stop.address),
-        contact: text(stop.contactName), phone: text(stop.contactPhone) };
+        minutes: stop.serviceDurationMinutes == null ? undefined : integer(stop.serviceDurationMinutes, 0, 1440),
+        email: typeof stop.contactEmail === "string" ? stop.contactEmail : undefined, contact: text(stop.contactName), phone: text(stop.contactPhone) };
     }),
   };
 }

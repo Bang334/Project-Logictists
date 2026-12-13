@@ -3,7 +3,7 @@ import { ensure, object, text } from "./checks";
 
 export type HubSession = ReturnType<typeof authResponse>;
 export type HubTransport = ReturnType<typeof createHubTransport>;
-export type Wire = Readonly<{ method: "POST"; path: string; body: string; key: string }>;
+export type Wire = Readonly<{ method: "POST" | "PATCH"; path: string; body: string; key: string }>;
 
 export class HubHttpError extends Error {
   constructor(readonly status: number, readonly code: string) {
@@ -26,7 +26,7 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     (base.protocol === "https:" || (base.protocol === "http:" && ["127.0.0.1", "10.0.2.2", "localhost"].includes(base.hostname))), "UNSAFE_HUB_ORIGIN");
   const conflictAudit = new WeakMap<HubSession, readonly Wire[]>();
   const root = base.href.replace(/\/$/, "");
-  async function send(path: string, method: "GET" | "POST", session?: HubSession, body?: string | FormData, key?: string,
+  async function send(path: string, method: "GET" | "POST" | "PATCH", session?: HubSession, body?: string | FormData, key?: string,
     signal?: AbortSignal) {
     if (session && Date.parse(session.expiresAt) <= Date.now()) throw new HubHttpError(401, "SESSION_EXPIRED");
     const response = await request(root + path, {

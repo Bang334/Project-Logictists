@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useFocusEffect } from "expo-router";
 import { AppState } from "react-native";
 import { ShopFixtureError, fixtureErrorText } from "../fixture-repository";
@@ -11,6 +11,7 @@ export function useOrderRead<T>(
   key: string,
   load: (session: ShopFixtureSession) => Promise<T>,
   pollMs?: number,
+  paused = false,
 ) {
   const { state, expire } = useShopFixture();
   const session = state.phase === "ACTIVE" ? state.session : null;
@@ -19,34 +20,39 @@ export function useOrderRead<T>(
     session: ShopFixtureSession; key: string; revision: number; outcome: Outcome<T>;
   }>();
 
+  const inFlight = useRef<Promise<void> | undefined>(undefined);
   useFocusEffect(useCallback(() => {
-    if (!session) return;
-    let current = true, fetching = false;
-    const read = () => {
-      if (fetching) return;
-      fetching = true;
-      void load(session).then(data => {
-        if (current) setResult({ session, key, revision, outcome: { data } });
+    if (!session || paused) return;
+    let current = true, active = !pollMs || AppState.currentState !== "background" && AppState.currentState !== "inactive";
+    let epoch = 0;
+    const read = (immediate = false) => {
+      if (!current || !active) return;
+      const token = epoch;
+      if (inFlight.current) {
+        if (immediate) void inFlight.current.then(() => { if (token === epoch) read(); });
+        return;
+      }
+      inFlight.current = load(session).then(data => {
+        if (current && active && token === epoch) setResult({ session, key, revision, outcome: { data } });
       }, (error: unknown) => {
-        if (!current) return;
+        if (!current || !active || token !== epoch) return;
         if (error instanceof ShopFixtureError && error.code === "SESSION_EXPIRED") { expire(session); return; }
-        const notFound = error instanceof ShopFixtureError && error.code === "ORDER_NOT_FOUND";
+        const notFound = error instanceof ShopFixtureError && ["ORDER_NOT_FOUND", "NO_SHOP_ACCESS"].includes(error.code);
         setResult({ session, key, revision, outcome: {
           notFound, message: notFound ? fixtureErrorText.ORDER_NOT_FOUND : fixtureErrorText.ORDERS_UNAVAILABLE,
         } });
-      }).finally(() => { fetching = false; });
+      }).finally(() => { inFlight.current = undefined; });
     };
-    read();
+    read(true);
     if (pollMs === undefined) return () => { current = false; };
-    const timer = setInterval(() => { if (AppState.currentState === "active") read(); }, pollMs);
+    const timer = setInterval(() => read(), pollMs);
     const listener = AppState.addEventListener("change", state => {
-      if (state === "active") {
-        setResult(previous => previous?.session === session && previous.key === key ? undefined : previous);
-        read();
-      }
+      active = state === "active";
+      epoch++;
+      if (active) read(true);
     });
     return () => { current = false; clearInterval(timer); listener.remove(); };
-  }, [session, key, revision, load, expire, pollMs]));
+  }, [session, key, revision, load, expire, pollMs, paused]));
 
   const saved = result?.session === session && result.key === key ? result : undefined;
   const loading = !saved || saved.revision !== revision;
