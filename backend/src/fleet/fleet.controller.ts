@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, Header, Headers, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Query, Req } from '@nestjs/common';
 import { AuthRequest, RequirePermission } from '../auth/access';
 import { FleetService } from './fleet.service';
 import { CancelScheduleDto, CreateDriverDto, CreateVehicleDto, FleetQueryDto, IntervalQueryDto, LinkEmployeeDto, ScheduleDto, UpdateScheduleDto } from './fleet.dto';
@@ -6,6 +6,8 @@ enum Kind { vehicles = 'vehicles', drivers = 'drivers' }
 @Controller('fleet')
 export class FleetController {
   constructor(private readonly service: FleetService) {}
+  @RequirePermission('drivers.read') @Get('drivers/:id/presence') @Header('Cache-Control', 'private, no-store')
+  driverPresence(@Param('id', ParseUUIDPipe) id: string, @Req() req: AuthRequest) { return this.service.driverPresence(id, req.user); }
   @RequirePermission('drivers.manage') @Get('employees')
   employees(@Query() query: FleetQueryDto, @Req() req: AuthRequest) { return this.service.employees(query, req.user); }
   @RequirePermission('vehicles.manage') @Post('vehicles')

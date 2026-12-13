@@ -9,6 +9,19 @@ export class DriverPageDto {
   limit = 25;
 }
 
+export class DriverPresenceQueryDto {
+  @IsOptional() @IsString() @MaxLength(100)
+  search?: string;
+}
+
+export class ConfirmDriverPresenceDto {
+  @IsUUID()
+  shiftId!: string;
+
+  @IsUUID()
+  warehouseId!: string;
+}
+
 export class DriverVersionDto {
   @IsInt() @Min(1) @Max(2147483647)
   expectedAssignmentVersion!: number;

@@ -1,3 +1,4 @@
+import { readDriverPresence } from './driver-presence';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, VehicleStatus, DriverStatus } from '@prisma/client';
 import { Principal, assertPermission, branchFilter, hasPermission, tripFilter } from '../auth/access';
@@ -17,6 +18,12 @@ export const normalizedPlate = (plate: string) => plate.toUpperCase().replace(/[
 @Injectable()
 export class FleetService {
   constructor(private readonly db: PrismaService) {}
+  async driverPresence(id: string, user: Principal) {
+    return this.db.$transaction(async tx => {
+      await this.resource(tx, 'drivers', id, user);
+      return readDriverPresence(tx, id);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
   private permission(kind: ResourceKind, write = false) { return `${kind}.${write ? 'manage' : 'read'}` as 'vehicles.read' | 'vehicles.manage' | 'drivers.read' | 'drivers.manage'; }
   private async resource(tx: Prisma.TransactionClient, kind: ResourceKind, id: string, user: Principal, write = false) {
     const where = { id, homeBranchId: branchFilter(user, this.permission(kind, write)) };
