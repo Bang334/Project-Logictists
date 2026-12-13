@@ -21,6 +21,7 @@ export class CreateHubOrderDto {
   @IsOptional() @IsString() @MaxLength(5000) notes?: string;
 }
 export class HubVersionDto { @IsInt() @Min(1) version!: number; }
+export class WarehouseMilestoneDto extends HubVersionDto { @IsOptional() @IsBoolean() visit?: boolean; }
 export class HubCancelDto extends HubVersionDto {
   @IsString() @Matches(/\S/) @MaxLength(2000) reason!: string;
 }
@@ -130,4 +131,4 @@ export class CreateWarehouseReceiptDto {
 }
 export class ConfirmWarehouseReceiptDto extends HubVersionDto {}
 export class UpdateWarehouseReceiptDto extends CreateWarehouseReceiptDto { @IsInt() @Min(1) version!: number; }
-export class LoadWarehouseStopDto { @IsInt() @Min(1) expectedTripVersion!: number; }
+export class LoadWarehouseStopDto { @IsInt() @Min(1) expectedTripVersion!: number; @IsOptional() @IsBoolean() visit?: boolean; }

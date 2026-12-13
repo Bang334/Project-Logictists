@@ -35,6 +35,17 @@ test("finish candidate requires arrived final depot and all preceding departures
   expect(select([departed, { ...end, arrivedAt: null }]).finishCandidate).toBe(false);
   expect(select([departed]).finishCandidate).toBe(false);
 });
+test("a warehouse visit waits for handover and departure only at its last completed stop", () => {
+  const arrived = { ...pickup, arrivedAt: time, status: "ARRIVED" };
+  expect(operationalTask({ ...detail, stops: [first, arrived] }))
+    .toMatchObject({ phase: "HANDOVER", current: { id: "pickup" } });
+  const loaded = { ...arrived, status: "COMPLETED", tasks: arrived.tasks.map(task => ({ ...task, actualQuantity: 1 })) };
+  expect(operationalTask({ ...detail, stops: [first, loaded] }))
+    .toMatchObject({ phase: "DEPART", current: { id: "pickup" } });
+  const unload = { ...end, id: "unload", stopType: "DELIVERY" };
+  expect(operationalTask({ ...detail, trip: { ...detail.trip, status: "IN_PROGRESS", actualStartTime: time },
+    stops: [departed, { ...unload, sequence: 2 }, end] }).phase).toBe("FINISH_CHECK");
+});
 test("collector, measured sample, server ACK and queue are independent", () => {
   const now = Date.parse(time);
   const result = gpsDisplay("OFF", { measured: now, confirmed: now - 900000, received: now - 890000,

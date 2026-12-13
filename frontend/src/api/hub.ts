@@ -59,9 +59,11 @@ export const hubApi = {
   confirmCancellationUnload: async (locationId: string, stopId: string, orderId: string, version: number, key: string) => {
     await apiClient.post(`/warehouses/${locationId}/stops/${stopId}/orders/${orderId}/cancellation-unload`, { version }, command(key));
   },
-  load: async (locationId: string, stopId: string, expectedTripVersion: number, key: string) => { await apiClient.post<unknown>(`/warehouses/${locationId}/stops/${stopId}/load`, { expectedTripVersion }, command(key)); },
-  milestone: async (locationId: string, tripId: string, stopId: string, action: 'arrive' | 'depart', version: number, key: string) => {
-    await apiClient.post<unknown>(`/warehouses/${locationId}/trips/${tripId}/stops/${stopId}/${action}`, { version }, command(key));
+  load: async (locationId: string, stopId: string, expectedTripVersion: number, key: string, visit?: boolean) => {
+    await apiClient.post<unknown>(`/warehouses/${locationId}/stops/${stopId}/load`, { expectedTripVersion, ...(visit ? { visit } : {}) }, command(key));
+  },
+  milestone: async (locationId: string, tripId: string, stopId: string, action: 'arrive' | 'depart', version: number, key: string, visit?: boolean) => {
+    await apiClient.post<unknown>(`/warehouses/${locationId}/trips/${tripId}/stops/${stopId}/${action}`, { version, ...(visit ? { visit } : {}) }, command(key));
   },
   completeTrip: async (tripId: string, version: number, key: string) => {
     await apiClient.post<unknown>(`/hub/trips/${tripId}/complete`, { version }, command(key));

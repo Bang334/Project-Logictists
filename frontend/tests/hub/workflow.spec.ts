@@ -749,6 +749,50 @@ test('warehouse confirms arrival and departure at a depot with the displayed ver
   expect(writes).toEqual(['arrive', 'depart']);
 });
 
+test('warehouse groups a depot and pickup into one set of visit actions', async ({ page }) => {
+  await fixture(page, true);
+  const tripId = 'trip-visit', stamp = '2026-12-05T02:00:00Z';
+  let action = 0;
+  const commands: unknown[] = [];
+  const warehousePath = `https://hub-api.test/warehouses/${sourceId}`;
+  await page.route(`${warehousePath}/stops?**`, route => {
+    const trip = { id: tripId, tripNumber: 'HUB-VISIT', version: action + 1,
+      status: action === 3 ? 'IN_PROGRESS' : 'DISPATCHED', departureDriverStatus: 'ACCEPTED' };
+    const stop = { trip, visitId: 'depot', actualArrivalTime: action ? stamp : null,
+      actualDepartureTime: action === 3 ? stamp : null, plannedArrivalTime: stamp };
+    return route.fulfill({ json: { total: 1, page: 1, pageSize: 25, items: [
+      { ...stop, id: 'depot', sequence: 0, stopType: 'DEPOT_START', status: action ? 'COMPLETED' : 'PENDING', tasks: [] },
+      { ...stop, id: 'pickup', sequence: 1, stopType: 'PICKUP', status: action >= 2 ? 'COMPLETED' : action ? 'ARRIVED' : 'PENDING',
+        tasks: [{ id: 'load', action: 'LOAD', actualQuantity: action >= 2 ? 1 : null, package: null }] },
+    ] } });
+  });
+  const record = async (route: import('@playwright/test').Route) => {
+    expect(route.request().headers()['idempotency-key']).toMatch(/^[a-f0-9-]{36}$/);
+    commands.push([new URL(route.request().url()).pathname.split('/').at(-1), route.request().postDataJSON()]);
+    action++;
+    await route.fulfill({ status: 201, json: { id: tripId, version: action + 1 } });
+  };
+  await page.route(`${warehousePath}/trips/${tripId}/stops/depot/*`, record);
+  await page.route(`${warehousePath}/stops/pickup/load`, record);
+  await page.goto('/warehouses');
+  await page.getByRole('tab', { name: 'Chuyến tại kho', exact: true }).click();
+  await page.getByRole('button', { name: 'Điểm dừng chuyến HUB-VISIT' }).click();
+  await expect(page.getByRole('button', { name: 'Xác nhận xe đến' })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Xác nhận xuất kiện' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Xác nhận xe đến' }).click();
+  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Xác nhận xuất kiện' }).click();
+  await page.getByRole('button', { name: 'Xác nhận đã xuất' }).click();
+  await page.getByRole('button', { name: 'Xác nhận xe rời' }).click();
+  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  await expect.poll(() => commands).toEqual([
+    ['arrive', { version: 1, visit: true }],
+    ['load', { expectedTripVersion: 2, visit: true }],
+    ['depart', { version: 3, visit: true }],
+  ]);
+});
+
 test('dispatcher closes an eligible trip after reviewing the recorded depot arrival', async ({ page }) => {
   await fixture(page, false);
   const tripId = 'trip-ready-to-close', stamp = '2026-12-05T02:00:00Z';

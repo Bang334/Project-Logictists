@@ -14,6 +14,7 @@ import { recordHubIncidentEvidence } from './hub-incidents.service';
 import { confirmedVehiclePresence, hubVehicleGeometry, vehicleWithoutReleasedHubTrip, warehouseArrivalData } from './hub-planning';
 import { assertProvinceBranch } from './hub-geography';
 import { activeHubTask, cancellationInstructions, executableHubStop } from './hub-order-cancellation';
+import { groupWarehouseVisits } from './warehouse-visits';
 import { getNextDayPlanningEpoch, getPlanningEpoch } from '../trips/service-day';
 import { lockResourceProfile, nextProfileTimestamp } from '../vehicles/resource-profile';
 
@@ -351,7 +352,7 @@ export class WarehousesService {
           orderBy: [{ offeredAt: 'desc' }, { id: 'desc' }], take: 1, select: { status: true } } } },
         hubIncidents: { where: { returnApprovedPlanVersion: { not: null } }, select: { packageId: true, returnApprovedPlanVersion: true } },
         tasks: { where: activeHubTask, include: { package: true, order: { select: { id: true, orderNumber: true, hubCancelUnload: true } } } } } satisfies Prisma.TripStopInclude;
-    const [total, items] = page.pageBy === 'trip'
+    const [total, items, visitIds] = page.pageBy === 'trip'
       ? await this.prisma.$transaction(async tx => {
         const total = await tx.trip.count({ where: { stops: { some: where } } });
         const trips = await tx.tripStop.groupBy({ by: ['tripId'], where, ...pagination,
@@ -359,13 +360,28 @@ export class WarehousesService {
         const tripIds = trips.map(trip => trip.tripId);
         const stops = await tx.tripStop.findMany({ where: { ...where, tripId: { in: tripIds } }, include,
           orderBy: [{ sequence: 'asc' }, { id: 'asc' }] });
+        const route = await tx.tripStop.findMany({ where: { ...executableHubStop, tripId: { in: tripIds } },
+          orderBy: [{ tripId: 'asc' }, { sequence: 'asc' }],
+          select: { id: true, tripId: true, locationId: true, stopType: true, actualDepartureTime: true } });
+        const visits = new Map<string, string>();
+        const routeByTrip = new Map<string, typeof route>();
+        for (const stop of route) {
+          const group = routeByTrip.get(stop.tripId) ?? [];
+          group.push(stop);
+          routeByTrip.set(stop.tripId, group);
+        }
+        for (const tripRoute of routeByTrip.values()) {
+          for (const visit of groupWarehouseVisits(tripRoute)) {
+            for (const member of visit) visits.set(member.id, visit[0].id);
+          }
+        }
         const byTrip = new Map<string, typeof stops>();
         for (const stop of stops) {
           const group = byTrip.get(stop.tripId) ?? [];
           group.push(stop);
           byTrip.set(stop.tripId, group);
         }
-        return [total, tripIds.flatMap(id => byTrip.get(id) ?? [])] as const;
+        return [total, tripIds.flatMap(id => byTrip.get(id) ?? []), visits] as const;
       }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
       : await this.prisma.$transaction([this.prisma.tripStop.count({ where }), this.prisma.tripStop.findMany({ where,
         orderBy: [{ plannedArrivalTime: 'asc' }, { id: 'asc' }], ...pagination, include })]);
@@ -378,7 +394,7 @@ export class WarehousesService {
         return order && row ? [[order.id, { orderId: order.id, orderNumber: order.orderNumber, packageCodes: row.packageIds.map(id =>
           tasks.find(t => t.packageId === id || t.package?.id === id)?.package?.packageCode ?? id) }] as const] : [];
       }));
-      return { ...stop, trip: { ...trip, departureDriverStatus: assignments[0]?.status ?? null },
+      return { ...stop, ...(visitIds ? { visitId: visitIds.get(stop.id) } : {}), trip: { ...trip, departureDriverStatus: assignments[0]?.status ?? null },
         plannedArrivalTime: plannedArrivalTime ?? null, tasks: tasks.map(({ order: _order, ...task }) => task), cancellations: [...cancellations.values()],
         recoveryPackageIds: hubIncidents.filter(i => i.returnApprovedPlanVersion === stop.trip.approvedPlanVersion).map(i => i.packageId) };
     })), page: page.page, pageSize: page.pageSize };
