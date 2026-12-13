@@ -295,6 +295,7 @@ export default function WarehousesPage() {
   const { message } = App.useApp();
   const [page, setPage] = useState(1), [selected, setSelected] = useState<Warehouse>(), [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Warehouse>();
+  const [deactivationTarget, setDeactivationTarget] = useState<Warehouse>();
   const load = useCallback(() => hubApi.warehouses(page), [page]); const r = useHubResource(load), mutation = useHubMutation();
   const [form] = Form.useForm<CreateWarehouseValues>();
   if (!can('warehouses.read')) return <Alert type="warning" message="Bạn chưa được cấp quyền kho" />;
@@ -323,14 +324,15 @@ export default function WarehousesPage() {
   };
   const deactivate = async (warehouse: Warehouse) => {
     const version = warehouse.updatedAt;
-    if (!version) return;
+    if (!version || mutation.saving) return;
+    setDeactivationTarget(undefined);
     const result = await mutation.run('deactivate-warehouse', { id: warehouse.id, version },
       key => hubApi.deactivateWarehouse(warehouse.id, version, key));
     if (result.ok) {
       setSelected(current => current?.id === warehouse.id ? result.value : current);
       r.reload();
       void message.success('Đã ngừng hoạt động kho');
-    }
+    } else if (result.status === 409) r.reload();
   };
   return <main id="main-content" className="tms-page" style={{ padding: 20 }}>
     <Typography.Title level={2}>{admin ? 'Kho và tuyến phục vụ' : operating ? 'Kho & giao nhận kiện' : 'Tra cứu kho'}</Typography.Title>
@@ -359,11 +361,8 @@ export default function WarehousesPage() {
             }} />
           </Tooltip>}
           {canManage && w.active !== false && <Tooltip title="Ngừng hoạt động" trigger={['hover', 'focus']}>
-            <Popconfirm title={`Ngừng hoạt động kho ${w.code}?`}
-              description="Kho sẽ được loại khỏi lựa chọn vận hành. Lịch sử giao nhận vẫn được lưu."
-              disabled={!w.updatedAt || mutation.saving} okText="Ngừng hoạt động" cancelText="Quay lại" onConfirm={() => deactivate(w)}>
-              <Button aria-label="Ngừng hoạt động" icon={<StopOutlined />} danger disabled={!w.updatedAt || mutation.saving} />
-            </Popconfirm>
+            <Button aria-label="Ngừng hoạt động" icon={<StopOutlined />} danger disabled={!w.updatedAt || mutation.saving || r.loading}
+              onClick={() => setDeactivationTarget(w)} />
           </Tooltip>}
         </Space> : <Button disabled={w.active === false} onClick={() => setSelected(w)}>Mở kho</Button> },
       ]} />
@@ -381,6 +380,12 @@ export default function WarehousesPage() {
         { key: 'coordinates', label: 'Tọa độ', children: `${selected.latitude}, ${selected.longitude}` },
       ]} /> : <WarehouseOperations key={selected.id} warehouse={selected} showHeading={false} />)}
     </Drawer>}
+    <Modal title={deactivationTarget ? `Ngừng hoạt động kho ${deactivationTarget.code}?` : undefined}
+      open={!!deactivationTarget} okText="Ngừng hoạt động" cancelText="Quay lại" okButtonProps={{ danger: true }}
+      onCancel={() => setDeactivationTarget(undefined)}
+      onOk={() => { if (deactivationTarget) void deactivate(deactivationTarget); }}>
+      Kho sẽ được loại khỏi lựa chọn vận hành. Lịch sử giao nhận vẫn được lưu.
+    </Modal>
     <Modal title={editing ? `Cập nhật kho ${editing.code}` : 'Thêm kho vận tải'} open={open} footer={null} onCancel={() => { if (!mutation.saving) closeForm(); }}>
       {mutation.error && <Alert type="error" showIcon message={mutation.error} />}
       <Form form={form} layout="vertical" disabled={mutation.saving} onFinish={save}>

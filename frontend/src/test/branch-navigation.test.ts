@@ -35,7 +35,7 @@ describe('role-based navigation', () => {
     for (const tab of ['accounts','dispatch-auto','dispatch-manual','dispatch-publish','demo-lich-tai-xe','hub-orders']) expect(canOpenTab(profile, tab, can, 'a')).toBe(false);
     expect(canOpenTab(profile, 'warehouses', can, 'b')).toBe(false);
   });
-  it('lets a company ADMIN with planning permission open optimization and demos', () => {
+  it('limits company ADMIN to its management workspace even with planning permission', () => {
     const customer = { ...user('CUSTOMER', []), role: 'CUSTOMER' as const };
     expect(defaultTab(customer, () => false)).toBe('');
     expect(canOpenTab(customer, 'delivery-appointments', () => true)).toBe(false);
@@ -47,12 +47,8 @@ describe('role-based navigation', () => {
     for (const tab of ['accounts', 'dashboard', 'orders', 'trips', 'branches', 'branch-detail', 'warehouses', 'fleet', 'customers', 'settings']) {
       expect(canOpenTab(admin, tab, can, 'a')).toBe(true);
     }
-    for (const tab of ['dispatch-auto', 'tracking-demo', 'demo-lich-tai-xe']) {
-      expect(canOpenTab(admin, tab, can)).toBe(true);
-      expect(canOpenTab(admin, tab, can, 'a')).toBe(true);
-      expect(canOpenTab(admin, tab, p => p !== 'trips.plan' && can(p), 'a')).toBe(false);
-    }
-    for (const tab of ['hub-orders', 'dispatch', 'dispatch-manual', 'dispatch-publish']) {
+    for (const tab of ['hub-orders', 'dispatch', 'dispatch-manual', 'dispatch-publish', 'dispatch-auto', 'tracking-demo', 'demo-lich-tai-xe']) {
+      expect(canOpenTab(admin, tab, can)).toBe(false);
       expect(canOpenTab(admin, tab, can, 'a')).toBe(false);
     }
     expect(canOpenTab(admin, 'branches', p => p === 'branches.read')).toBe(false);

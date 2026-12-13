@@ -158,7 +158,8 @@ export default function HubIncidentsPanel({ detail, openReceipt }: { detail: Mon
         {selected.status === 'PENDING_REVIEW' && selected.proposalTripVersion !== detail.version &&
           <Alert showIcon type="warning" message="Chuyến đã đổi phiên bản. Phương án cần được trả lại để trình lại." />}
         {mutation.error && <Alert showIcon type="error" message={mutation.error}
-          action={needsRefresh && <Button onClick={refreshSelected} loading={refreshing}>Tải lại hồ sơ</Button>} />}
+          action={needsRefresh && <Button aria-label="Tải lại hồ sơ" onClick={refreshSelected}
+            disabled={refreshing} loading={refreshing}>Tải lại hồ sơ</Button>} />}
         {refreshError && <Alert showIcon type="error" message={refreshError} />}
         {!available.length && draftNote && <Typography.Paragraph>
           <label>Nội dung chưa lưu<Input.TextArea value={draftNote} readOnly /></label>
@@ -175,7 +176,8 @@ export default function HubIncidentsPanel({ detail, openReceipt }: { detail: Mon
             <Input maxLength={500} placeholder={goodReceipt ? 'Đã có phiếu nhận tốt bổ sung' : 'Nhập mã chứng từ xác nhận kết quả'} />
           </Form.Item>}
           <Form.Item name="note" label="Nội dung / lý do" rules={[{ required: true, whitespace: true }]}><Input.TextArea maxLength={2000} /></Form.Item>
-          <Button htmlType="submit" type="primary" loading={mutation.saving}>Lưu xử lý</Button>
+          <Button htmlType="submit" type="primary" aria-label="Lưu xử lý"
+            disabled={needsRefresh || refreshing || mutation.saving} loading={mutation.saving}>Lưu xử lý</Button>
         </Form>}
         <Typography.Title level={4}>Lịch sử xử lý</Typography.Title>
         {history.error && <Alert showIcon type="error" message={history.error} action={<Button onClick={history.reload}>Tải lại</Button>} />}

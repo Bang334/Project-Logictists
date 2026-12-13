@@ -30,7 +30,7 @@ async function fixture(page: Page, warehouseRole: boolean, admin = false, lead =
   const warehouseRows = warehouses.map(w => ({ ...w, timezone: 'Asia/Ho_Chi_Minh', updatedAt: '2026-12-01T00:00:00.000Z' }));
   const confirmations: Array<{ key: string | undefined; body: unknown }> = [];
   const writes: Array<{ path: string; key: string | undefined; body: unknown }> = [];
-  const permissions = warehouseRole ? ['warehouses.read','warehouses.receive','warehouses.release'] : admin ? ['warehouses.read','warehouses.manage','branches.manage'] : lead ? ['trips.read', 'trips.approve', 'warehouses.read'] : ['orders.read','orders.write','customers.read','warehouses.read','trips.read','trips.plan','trips.publish'];
+  const permissions = warehouseRole ? ['warehouses.read','warehouses.receive','warehouses.release'] : admin ? ['warehouses.read','warehouses.manage','branches.manage','trips.plan'] : lead ? ['trips.read', 'trips.approve', 'warehouses.read'] : ['orders.read','orders.write','customers.read','warehouses.read','trips.read','trips.plan','trips.publish'];
   await page.addInitScript(() => { sessionStorage.setItem('tms_token', 'test-fixture-token'); });
   await page.route('**/*', async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
@@ -470,6 +470,19 @@ test('branch lead opens warehouse lookup above the list with read-only tabs', as
   await expect(open).toBeVisible();
 });
 
+test('admin cannot open optimization and demo screens even with planning permission', async ({ page }) => {
+  await fixture(page, false, true);
+  await page.goto('/warehouses');
+  await expect(page.getByRole('heading', { name: 'Kho và tuyến phục vụ' })).toBeVisible();
+  for (const label of ['Tối ưu và mô phỏng', 'Điều phối tự động', 'Demo lịch tài xế']) {
+    await expect(page.getByRole('complementary').getByText(label, { exact: true })).toHaveCount(0);
+  }
+  for (const path of ['/dispatch-auto', '/demo-lich-tai-xe', '/tracking-demo']) {
+    await page.goto(path);
+    await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn')).toBeVisible();
+  }
+});
+
 test('admin updates warehouse details and sees a deactivation conflict before retrying', async ({ page }) => {
   await fixture(page, false, true);
   let warehouse = { ...warehouses[0], workStartTime: '07:00', workEndTime: '17:00', updatedAt: '2026-12-01T00:00:00Z' };
@@ -480,8 +493,11 @@ test('admin updates warehouse details and sees a deactivation conflict before re
   await page.route(`https://hub-api.test/warehouses/${sourceId}**`, route => {
     const body = route.request().postDataJSON();
     if (route.request().url().endsWith('/deactivate')) {
-      expect(body).toEqual({ expectedUpdatedAt: '2026-12-01T00:00:01Z' });
-      if (inUse) return route.fulfill({ status: 409, json: { message: 'Kho còn đơn, chuyến, kiện hàng hoặc phiếu nháp cần xử lý.' } });
+      expect(body).toEqual({ expectedUpdatedAt: inUse ? '2026-12-01T00:00:01Z' : '2026-12-01T00:00:02Z' });
+      if (inUse) {
+        warehouse = { ...warehouse, updatedAt: '2026-12-01T00:00:02Z' };
+        return route.fulfill({ status: 409, json: { message: 'Kho còn đơn, chuyến, kiện hàng hoặc phiếu nháp cần xử lý.' } });
+      }
       warehouse = { ...warehouse, active: false };
     } else {
       expect(body).toEqual({ name: 'Kho HCM sau cập nhật', address: warehouse.address,
@@ -500,7 +516,9 @@ test('admin updates warehouse details and sees a deactivation conflict before re
   await expect(row).toBeVisible();
   const disable = async () => {
     await row.getByRole('button', { name: 'Ngừng hoạt động', exact: true }).click();
-    await page.locator('.ant-popconfirm:visible').getByRole('button', { name: 'Ngừng hoạt động', exact: true }).click();
+    const confirmation = page.getByRole('dialog', { name: 'Ngừng hoạt động kho HCM?', exact: true });
+    await confirmation.getByRole('button', { name: 'Ngừng hoạt động', exact: true }).click();
+    await expect(confirmation).toBeHidden();
   };
   await disable();
   await expect(page.getByText('Kho còn đơn, chuyến, kiện hàng hoặc phiếu nháp cần xử lý.', { exact: true })).toBeVisible();
