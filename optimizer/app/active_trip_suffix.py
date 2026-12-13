@@ -3,7 +3,8 @@ from time import monotonic
 from pydantic import Field, model_validator
 
 from .inprogress_evaluator import _build_placed_nodes, _try_unload_stop_items
-from .models import DemoStackingPolicy, FloorState, PlacedOnboardItem, StopAction, StrictContractModel, VehicleFloor
+from .models import DemoStackingPolicy, FloorState, PlacedOnboardItem, SpatialValidationResult, StopAction, StrictContractModel, VehicleFloor
+from .route_timeline import build_unload_paths
 from .packing_rules import build_weight_balance_metrics, is_floor_rotation_locked, weight_balance_exceeds_limit
 from .spatial_validator import SpatialValidator, _StepSnapshot
 from .stacking_unequal import _build_unequal_floor_states
@@ -128,11 +129,19 @@ def optimize_active_suffix(request: ActiveSuffixRequest) -> ActiveSuffixResult:
             actions.append(StopAction(stop_id=delivery.id, sequence=index + 1, stop_type="DELIVERY", address=delivery.address))
             snapshots.append((index, nodes, tuple(unload_sequence)))
         if request.stacking:
-            return _build_unequal_floor_states(request.stacking, vehicle, validator, actions, snapshots, 0)
-        return validator._build_floor_states(actions, [
-            _StepSnapshot(index, tuple(node.placed for node in nodes), unload_sequence)
-            for index, nodes, unload_sequence in snapshots
-        ])
+            steps = _build_unequal_floor_states(request.stacking, vehicle, validator, actions, snapshots, 0)
+        else:
+            steps = validator._build_floor_states(actions, [
+                _StepSnapshot(index, tuple(node.placed for node in nodes), unload_sequence)
+                for index, nodes, unload_sequence in snapshots
+            ])
+        validation = SpatialValidationResult(is_valid=True, step_states=steps, demo_stacking=request.stacking)
+        paths = build_unload_paths(validation, vehicle, tuple(node.placed for node in initial.values()))
+        for step, unload_paths in zip(steps, paths):
+            if len(unload_paths) != len(step.unload_sequence):
+                return []
+            step.unload_paths = unload_paths
+        return steps
 
     alternatives = []
     # Preserve the final delivery location and hence any leg beyond this suffix.

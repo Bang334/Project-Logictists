@@ -2,6 +2,7 @@ import { hubOrderWhere } from '../orders/hub-order-mode';
 import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { hubStopTimings } from './hub-stop-timing';
+import { readPublishedSchedule, readScheduledRests } from '../trips/trip-timeline';
 
 export async function isHubTrip(db: Prisma.TransactionClient, tripId: string) {
   const hub = await db.stopTask.count({ where: { tripStop: { tripId }, order: hubOrderWhere } });
@@ -61,13 +62,9 @@ export async function hubMonitoringDetail(db: Prisma.TransactionClient, tripId: 
     throw new ConflictException({ code: 'MONITORING_LINK_CONFLICT', message: 'Bố trí hàng tham chiếu ngoài chuyến.' });
   }
   const route = await db.trip.findUniqueOrThrow({ where: { id: tripId }, select: { routeGeometry: true, planningSnapshot: true, version: true } });
-  const snap = route.planningSnapshot && !Array.isArray(route.planningSnapshot) && typeof route.planningSnapshot === 'object'
-    ? route.planningSnapshot as Record<string, unknown>
-    : null;
-  const rawBreaks = Array.isArray(snap?.restBreaks) ? snap.restBreaks : [];
+  const schedule = readPublishedSchedule(route.planningSnapshot);
+  const rawBreaks = readScheduledRests(route.planningSnapshot) ?? [];
   const restBreaks = rawBreaks
-    .filter((b): b is { startAt: string; endAt: string; durationSec: number } =>
-      Boolean(b && typeof b === 'object' && typeof (b as Record<string, unknown>).startAt === 'string' && typeof (b as Record<string, unknown>).endAt === 'string'))
     .map(b => ({ startAt: new Date(b.startAt), endAt: new Date(b.endAt), durationSec: Number(b.durationSec ?? 0) }));
   const timings = hubStopTimings(stops, status, now, restBreaks);
   // Null legacy fields mean this workflow has no mobile pickup/delivery record.
@@ -78,9 +75,9 @@ export async function hubMonitoringDetail(db: Prisma.TransactionClient, tripId: 
     warehouseReceipts,
     loadPlan,
     snapshot: null,
-    timelineRevision: typeof snap?.timelineRevision === 'number' ? snap.timelineRevision : route.version,
+    timelineRevision: schedule?.timelineRevision ?? route.version,
     restBreaks: rawBreaks,
-    timeline: Array.isArray(snap?.timeline) ? snap.timeline : [],
+    timeline: schedule?.timeline ?? [],
     stops: stops.map((s, index) => ({ ...s, timing: timings[index], tasks: s.tasks.map(({ allocation: _allocation, ...t }) => ({ ...t, pickupResult: null, deliveryState: null, deliveryResults: [] })) })),
   };
 }

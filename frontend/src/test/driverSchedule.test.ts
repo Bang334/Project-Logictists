@@ -2,6 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { buildDriverSchedule } from '../utils/driverSchedule';
 import type { OptimizedRouteUI } from '../types';
 
+it('uses the optimizer timeline when legacy stop totals differ', () => {
+  const route = makeRoute();
+  const start = route.start_time_sec;
+  route.end_time_sec = start + 180;
+  route.timeline = (['DRIVE', 'REST_CONTINUOUS', 'DRIVE'] as const).map((type, index) => ({
+    type, leg_after_sequence: 0, stop_sequence: 1,
+    start_time_sec: start + index * 60, end_time_sec: start + (index + 1) * 60,
+  }));
+  const schedule = buildDriverSchedule(route);
+  expect(schedule.items.map(item => item.type)).toEqual(['DEPOT_START', 'TRAVEL', 'REST', 'TRAVEL', 'DEPOT_END']);
+  expect(schedule.restDurationMinutes).toBe(1);
+});
+
 const makeRoute = (): OptimizedRouteUI => ({
   route_id: 'route-1',
   vehicle_id: 'vehicle-1',

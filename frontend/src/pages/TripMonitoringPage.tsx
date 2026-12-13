@@ -23,6 +23,17 @@ const timingLabels: Record<string, { text: string; color: string }> = {
   ARRIVAL_UNCONFIRMED: { text: 'Quá mốc kế hoạch, chờ xác nhận đến', color: 'orange' },
   AWAITING_ARRIVAL: { text: 'Chờ xác nhận đến', color: 'default' },
 };
+const scheduleLabels: Record<string, string> = {
+  DRIVE: 'Lái xe', WAIT: 'Chờ', SERVICE: 'Phục vụ tại điểm',
+  REST_CONTINUOUS: 'Nghỉ giữa chặng', REST_DAILY: 'Nghỉ ngày',
+};
+const duration = (seconds: number) => {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const remainder = seconds % 60;
+  return [hours && `${hours} giờ`, minutes && `${minutes} phút`, remainder && `${remainder} giây`]
+    .filter(Boolean).join(' ') || '0 giây';
+};
 const status = (value: string) => labels[value] || value;
 const timeZone = 'Asia/Ho_Chi_Minh';
 const time = (value: string | null) => value ? new Date(value).toLocaleString('vi-VN', { timeZone }) : 'Chưa ghi nhận';
@@ -414,6 +425,16 @@ export default function TripMonitoringPage() {
       {detail.hubRelayLeg && <Tag color="blue">{detail.hubRelayLeg === 'INBOUND' ? 'Chặng đến kho trung chuyển' : 'Chặng từ kho trung chuyển'}</Tag>}
       <Typography.Title id="trip-monitor-route" className="trip-monitor-section" tabIndex={-1} level={3}>Kế hoạch và thực tế từng điểm</Typography.Title>
       {(detail.status === 'IN_PROGRESS' || detail.status === 'COMPLETED' || detail.routeGeometry) && <TripPosition key={`${branchId}:${detail.id}:${detail.status}`} trip={detail} />}
+      {detail.timeline?.length ? <Collapse items={[{
+        key: 'schedule', label: 'Lịch lái, chờ, phục vụ và nghỉ theo kế hoạch',
+        children: <Table rowKey="sequence" size="small" dataSource={detail.timeline} pagination={{ pageSize: 10 }} scroll={{ x: 590 }}
+          columns={[
+            { title: 'Hoạt động', render: (_, segment) => scheduleLabels[segment.type] ?? segment.type },
+            { title: 'Bắt đầu', render: (_, segment) => time(segment.startAt) },
+            { title: 'Kết thúc', render: (_, segment) => time(segment.endAt) },
+            { title: 'Thời lượng', render: (_, segment) => duration(segment.durationSec) },
+          ]} />,
+      }]} /> : null}
       {!detail.stops.length && <Empty description="Chưa có điểm dừng" />}
       <Collapse items={detail.stops.map(stop => {
         const timing = stop.timing && timingLabels[stop.timing.status];
@@ -424,6 +445,7 @@ export default function TripMonitoringPage() {
         <p>Kế hoạch đến/rời: {time(stop.plannedArrivalTime)} → {time(stop.plannedDepartureTime)}</p><p>Thực tế đến/rời: {time(stop.actualArrivalTime)} → {time(stop.actualDepartureTime)}</p>
         {stop.timing && !stop.actualArrivalTime && <Typography.Paragraph type="secondary">
             {stop.timing.eta ? `ETA ${time(stop.timing.eta)} · Ước tính từ lúc rời kho ${time(stop.timing.basedOnDepartureAt)}` : 'Chưa đủ dữ liệu ước tính ETA'}
+            {stop.timing.eta && stop.timing.includedRestSec ? ` · Đã tính ${duration(stop.timing.includedRestSec)} nghỉ theo kế hoạch` : ''}
           </Typography.Paragraph>}
         {stop.tasks.map(task => <Card key={task.id} size="small" title={`${status(task.action)} · ${task.package?.packageCode || 'Chưa có định danh kiện'}`} style={{ marginBottom: 12 }}>
           <p>Đơn vận tải: {task.order?.orderNumber || 'Chưa xác định'}. Task: {task.id}.</p>

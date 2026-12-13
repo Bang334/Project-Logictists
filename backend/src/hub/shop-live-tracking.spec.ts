@@ -1,9 +1,26 @@
-import { arrivalTime, presentShopLiveTrips, shopDelayRisk, type ShopLiveTrip } from './shop-live-tracking';
+import { arrivalTime, estimatedLegRestSeconds, presentShopLiveTrips, shopDelayRisk, type ShopLiveTrip } from './shop-live-tracking';
 
 const asOf = new Date('2026-12-09T03:00:00Z');
 const at = (seconds: number) => new Date(+asOf + seconds * 1000);
 
 describe('Shop live arrival projection', () => {
+  it('uses remaining shifted rest on the active leg and full rest on later legs', () => {
+    const rests = [{ legAfterSequence: 2, reason: 'CONTINUOUS_DRIVING' as const,
+      startAt: at(600).toISOString(), endAt: at(900).toISOString(), durationSec: 300 }];
+    expect(estimatedLegRestSeconds(rests, at(0), at(1500), at(700), 200_000)).toBe(300);
+    expect(estimatedLegRestSeconds(rests, at(0), at(1500), at(950), 200_000)).toBe(150);
+    expect(estimatedLegRestSeconds(rests, at(0), at(1500), at(1100), 200_000)).toBe(0);
+    expect(estimatedLegRestSeconds(rests, at(0), at(1500), at(1100), 200_000,
+      new Map([[rests[0].startAt, { startAt: at(1000) }]]))).toBe(200);
+    expect(estimatedLegRestSeconds(rests, at(0), at(1500), at(2000), 200_000,
+      new Map([[rests[0].startAt, { startAt: at(1000), endAt: at(1350) }]]))).toBe(0);
+    expect(estimatedLegRestSeconds(rests, at(0), at(1500), at(2000), null)).toBe(300);
+    expect(estimatedLegRestSeconds(rests, at(1500), at(2000), at(1500), null)).toBe(0);
+    expect(arrivalTime(at(950), [300], [
+      { point: [106, 10], windowStart: at(3000), serviceMinutes: 20, estimatedRestSec: 150 },
+    ])).toEqual(at(1400));
+  });
+
   it('uses the departure reference, per-leg seconds and recalculated wait, excluding destination service', () => {
     expect(arrivalTime(asOf, [120, 180], [
       { point: [106, 10], windowStart: at(300), serviceMinutes: 2 },

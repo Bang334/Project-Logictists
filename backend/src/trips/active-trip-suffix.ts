@@ -9,8 +9,16 @@ import { expandZoneCurfewsRelativeToEpoch } from '../zones/geo.utils';
 import { findActiveTripStop, STOP_EN_ROUTE } from './active-trip-stop';
 import { expectedWarehouseStopServiceSec, findMatchingWarehouseLocation, parseOperatingWindows } from './interprovincial-policy';
 import { OptimizedRouteResult } from './optimizer-contract';
+import { readPublishedSchedule, type PublishedTripScheduleTimeline, type TripTimelineSegment } from './trip-timeline';
 
 const APPROVED = 'ACTIVE_SUFFIX_APPROVED';
+
+async function recordSuffixCommand(tx: Prisma.TransactionClient, actorUserId: string, commandType: string, idempotencyKey: string) {
+  return tx.processedCommand.create({ data: {
+    actorUserId, commandType, idempotencyKey, status: 'COMPLETED',
+    requestHash: createHash('sha256').update(idempotencyKey).digest('hex'),
+  }, select: { id: true } });
+}
 type Scope = string | { in: string[] };
 type FloorState = OptimizedRouteResult['spatial_validation']['step_states'][number];
 type Coordinate = [number, number];
@@ -38,6 +46,7 @@ export type ActiveTripSuffix = {
   savedDistanceKm: number;
   routeGeometry: string;
   steps: FloorState[];
+  schedule?: PublishedTripScheduleTimeline;
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -102,6 +111,44 @@ const readTrip = (tx: Prisma.TransactionClient, id: string) => tx.trip.findUniqu
 
 type ActiveTrip = NonNullable<Awaited<ReturnType<typeof readTrip>>>;
 type ActiveStop = ActiveTrip['stops'][number];
+
+async function findSuffixAnchor(tx: Prisma.TransactionClient, tripId: string) {
+  const active = await findActiveTripStop(tx, tripId);
+  if (active) return { ...active, warehouse: false };
+  const warehouse = await tx.tripStop.findFirst({
+    where: { tripId, locationId: { not: null }, status: 'ARRIVED', actualArrivalTime: { not: null }, actualDepartureTime: null },
+    orderBy: { sequence: 'asc' }, select: { id: true, status: true, sequence: true },
+  });
+  return warehouse ? { ...warehouse, warehouse: true } : null;
+}
+
+export function replaceSuffixDrive(
+  schedule: PublishedTripScheduleTimeline,
+  changes: { from: Date; to: Date; durationSec: number }[],
+): PublishedTripScheduleTimeline | null {
+  const replacementByStart = new Map(changes.map(change => [change.from.toISOString(), change]));
+  let matched = 0;
+  const segments: TripTimelineSegment[] = [];
+  for (const segment of schedule.timeline) {
+    const change = replacementByStart.get(segment.startAt);
+    if (!change) {
+      segments.push(segment);
+      continue;
+    }
+    // Only change slots certified as entirely driving in the issued schedule.
+    if (segment.type !== 'DRIVE' || segment.endAt !== change.to.toISOString() ||
+        change.durationSec < 0 || change.durationSec > segment.durationSec) return null;
+    matched++;
+    const arrivalAt = new Date(+change.from + change.durationSec * 1000).toISOString();
+    if (change.durationSec > 0) segments.push({ ...segment, endAt: arrivalAt, durationSec: change.durationSec });
+    if (arrivalAt !== segment.endAt) segments.push({
+      ...segment, type: 'WAIT', startAt: arrivalAt, durationSec: segment.durationSec - change.durationSec,
+    });
+  }
+  return matched === changes.length
+    ? { ...schedule, timeline: segments.map((segment, index) => ({ ...segment, sequence: index + 1 })) }
+    : null;
+}
 
 function getSuffix(trip: ActiveTrip, anchor: ActiveStop) {
   const future = trip.stops.filter(stop => stop.sequence > anchor.sequence);
@@ -242,7 +289,7 @@ export async function prepareActiveTripSuffixes(
     signal?.throwIfAborted();
     if (!row.managingBranchId || !hasPermission(user, 'trips.publish', row.managingBranchId)) continue;
     const trip = await readTrip(db, row.id);
-    const active = await findActiveTripStop(db, row.id);
+    const active = await findSuffixAnchor(db, row.id);
     const anchor = trip?.stops.find(stop => stop.id === active?.id);
     const plan = trip?.LoadPlan[0];
     const geometry = plan?.geometrySnapshot;
@@ -334,6 +381,7 @@ export async function prepareActiveTripSuffixes(
       }
       let previousNode = 0;
       let computedSaving = 0;
+      const changes: { from: Date; to: Date; durationSec: number }[] = [];
       for (const [slot, step] of data.steps.entries()) {
         const target = stops.findIndex(stop => stop.id === step.stop_id) + 1;
         const drive = matrix.durationsSeconds[previousNode]?.[target];
@@ -346,6 +394,12 @@ export async function prepareActiveTripSuffixes(
           throw new Error('Active suffix changes a protected time slot');
         }
         computedSaving += oldMeters - meters;
+        if (previousNode !== slot || target !== slot + 1) {
+          const from = (slot === 0 ? anchor : stops[slot - 1]).plannedDepartureTime;
+          const to = stops[slot].plannedArrivalTime;
+          if (!from || !to) throw new Error('Missing active suffix time slot');
+          changes.push({ from, to, durationSec: Math.ceil(drive) });
+        }
         previousNode = target;
       }
       if (Math.abs(computedSaving - data.saved_distance_m) > 0.01) throw new Error('Invalid active suffix road distance');
@@ -358,11 +412,14 @@ export async function prepareActiveTripSuffixes(
       const replacement = readWaypointGeometry(directions.geometry);
       const routeGeometry = replacement && replaceRouteBetweenWaypoints(original, replacement, firstIndex, lastIndex);
       if (!routeGeometry) throw new Error('Missing compatible route geometry');
+      const issued = readPublishedSchedule(trip.planningSnapshot);
+      const schedule = issued && replaceSuffixDrive(issued, changes);
+      if (!schedule) continue;
       plans.push({ tripId: trip.id, tripNumber: trip.tripNumber, anchorId: anchor.id, anchorAddress: anchor.address,
-        version: trip.version, completionVersion: trip.version + anchorRemaining.length, loadPlanId: plan.id,
+        version: trip.version, completionVersion: trip.version + (active?.warehouse ? 2 : anchorRemaining.length), loadPlanId: plan.id,
         assignmentId: trip.assignments[0].id, assignmentVersion: trip.assignments[0].version,
         vehicleTypeUpdatedAt: vehicleType.updatedAt.toISOString(), zonesFingerprint: fingerprint, savedDistanceKm: data.saved_distance_m / 1000,
-        routeGeometry: JSON.stringify(routeGeometry), steps: data.steps });
+        routeGeometry: JSON.stringify(routeGeometry), steps: data.steps, schedule });
     } catch (error) {
       if (signal?.aborted) throw error;
       unavailableCount++;
@@ -377,14 +434,15 @@ export async function approveActiveTripSuffix(
   await tx.$queryRaw`SELECT id FROM trips WHERE id = ${plan.tripId} FOR UPDATE`;
   const trip = await tx.trip.findUnique({ where: { id: plan.tripId, managingBranchId: scope },
     select: { status: true, version: true, managingBranchId: true } });
-  const anchor = await findActiveTripStop(tx, plan.tripId);
+  const anchor = await findSuffixAnchor(tx, plan.tripId);
   if (!trip?.managingBranchId || !hasPermission(user, 'trips.publish', trip.managingBranchId)) {
     throw new ForbiddenException('Không có quyền thay đổi chuyến đang chạy ngoài phạm vi được cấp');
   }
   if (trip.status !== 'IN_PROGRESS' || trip.version !== plan.version || anchor?.id !== plan.anchorId) return false;
+  const command = await recordSuffixCommand(tx, user.id, APPROVED, `${sourceJobId}:${plan.tripId}`);
   await tx.executionEvent.create({ data: {
     tripId: plan.tripId, tripStopId: plan.anchorId, eventType: APPROVED, actorUserId: user.id,
-    occurredAt: new Date(), commandId: `${sourceJobId}:${plan.tripId}:active-suffix`,
+    occurredAt: new Date(), commandId: command.id,
     payload: plan as unknown as Prisma.InputJsonValue,
   } });
   return true;
@@ -398,6 +456,10 @@ export async function activateApprovedTripSuffix(
     orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }], select: { id: true, payload: true },
   });
   if (!approved) return;
+  if (await tx.executionEvent.findFirst({ where: { tripId, tripStopId: anchorId,
+    eventType: { in: ['ACTIVE_SUFFIX_SKIPPED', 'ACTIVE_SUFFIX_ACTIVATED'] },
+    payload: { path: ['approvalId'], equals: approved.id },
+  }, select: { id: true } })) return;
   // The only writer is approval of the server-signed optimization result.
   const plan = approved.payload as unknown as ActiveTripSuffix;
   const trip = await readTrip(tx, tripId);
@@ -418,10 +480,12 @@ export async function activateApprovedTripSuffix(
     trip.vehicle.vehicleTypeRecord.updatedAt.toISOString() === plan.vehicleTypeUpdatedAt &&
     suffix && originalDeliveries && finalStep && anchorStep && isRecord(geometry) && onboardIds.size === anchorStep.placements.length &&
     anchorStep.placements.every(p => onboardIds.has(p.packageId)) && locationRules?.fingerprint === plan.zonesFingerprint &&
+    plan.schedule && readPublishedSchedule(plan.schedule) && isRecord(trip.planningSnapshot) &&
     validateStepStates(plan.steps, suffix, anchorStep, finalStep, locationRules.sites, trip.vehicle.vehicleTypeRecord);
   if (!valid) {
+    const command = await recordSuffixCommand(tx, actorUserId, 'ACTIVE_SUFFIX_SKIPPED', approved.id);
     await tx.executionEvent.create({ data: { tripId, tripStopId: anchorId, eventType: 'ACTIVE_SUFFIX_SKIPPED',
-      commandId: `${approved.id}:skip`, actorUserId, occurredAt, payload: { approvalId: approved.id } } });
+      commandId: command.id, actorUserId, occurredAt, payload: { approvalId: approved.id } } });
     return;
   }
 
@@ -448,7 +512,8 @@ export async function activateApprovedTripSuffix(
     });
   }
   steps.push(...laterSteps.map(copyStep));
-  await tx.loadPlan.create({ data: { tripId, revision: latest.revision + 1,
+  const revisedPlan = await tx.loadPlan.create({ data: { tripId, revision: latest.revision + 1,
+    sourceTripVersion: latest.sourceTripVersion,
     initialStateSnapshot: latest.initialStateSnapshot ?? Prisma.JsonNull,
     geometrySnapshot: { ...geometry, spatialValidation: fullSpatial } as Prisma.InputJsonValue,
     validatorVersion: latest.validatorVersion, validationStatus: 'VALID',
@@ -467,18 +532,24 @@ export async function activateApprovedTripSuffix(
     FROM (VALUES ${Prisma.join(slotUpdates)}) AS slot(id, sequence, arrival, departure)
     WHERE stop.id = slot.id AND stop."tripId" = ${tripId}
   `);
-  await tx.trip.update({ where: { id: tripId }, data: { routeGeometry: plan.routeGeometry, totalDistanceKm: { decrement: plan.savedDistanceKm } } });
+  await tx.trip.update({ where: { id: tripId }, data: {
+    routeGeometry: plan.routeGeometry, totalDistanceKm: { decrement: plan.savedDistanceKm },
+    planningSnapshot: { ...trip.planningSnapshot as Prisma.JsonObject, ...plan.schedule } as Prisma.InputJsonObject,
+  } });
+  const command = await recordSuffixCommand(tx, actorUserId, 'ACTIVE_SUFFIX_ACTIVATED', approved.id);
   await tx.executionEvent.create({ data: { tripId, tripStopId: anchorId, eventType: 'ACTIVE_SUFFIX_ACTIVATED',
-    commandId: `${approved.id}:activate`, actorUserId, occurredAt, payload: { approvalId: approved.id, version: nextVersion,
+    commandId: command.id, actorUserId, occurredAt, payload: { approvalId: approved.id, version: nextVersion,
       previousRouteGeometry: trip.routeGeometry, previousLoadPlanId: latest.id,
       previousStops: suffix.map(stop => ({ id: stop.id, sequence: stop.sequence,
         plannedArrivalTime: stop.plannedArrivalTime?.toISOString() ?? null, plannedDepartureTime: stop.plannedDepartureTime?.toISOString() ?? null })),
     } } });
   await tx.outboxEvent.create({ data: { eventId: randomUUID(), aggregateType: 'Trip', aggregateId: tripId,
-    aggregateVersion: nextVersion, eventType: 'TRIP_PLAN_UPDATED', payload: { tripId, anchorId } } });
+    aggregateVersion: nextVersion, eventType: 'TRIP_PLAN_UPDATED', payload: {
+      tripId, anchorId, loadPlanId: revisedPlan.id, routeGeometrySha256: createHash('sha256').update(plan.routeGeometry).digest('hex'),
+    } } });
 }
 
 function placementData(placement: ActiveTrip['LoadPlan'][number]['steps'][number]['placements'][number]) {
-  const { packageId, xMm, yMm, zMm, orientation, effectiveLengthMm, effectiveWidthMm, effectiveHeightMm } = placement;
-  return { packageId, xMm, yMm, zMm, orientation, effectiveLengthMm, effectiveWidthMm, effectiveHeightMm };
+  const { packageId, xMm, yMm, zMm, orientation, effectiveLengthMm, effectiveWidthMm, effectiveHeightMm, supportPackageId } = placement;
+  return { packageId, xMm, yMm, zMm, orientation, effectiveLengthMm, effectiveWidthMm, effectiveHeightMm, supportPackageId };
 }

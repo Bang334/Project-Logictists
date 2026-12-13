@@ -5,7 +5,7 @@ import { assertPermission, hasPermission, Principal } from '../auth/access';
 import { AuthService } from '../auth/auth.service';
 import { HubCommandService, hubJson } from '../hub/hub-command.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { AssignmentResponseDto, ConfirmDriverPresenceDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPackageTargetDto, DriverPageDto, DriverPresenceQueryDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
+import { AssignmentResponseDto, ConfirmDriverPresenceDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPackageTargetDto, DriverPageDto, DriverPresenceQueryDto, DriverRestDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
 import { assignmentSelect, projectStop, stopSelect, tripSelect } from './driver.projection';
 import { driverIdentity, hubTripWhere, primary, singleOwner } from './driver.scope';
 
@@ -16,6 +16,7 @@ import { PrivateDriverProofStorage } from './private-proof-storage';
 import { readDriverPublishedPlan } from './published-plan';
 import { driverPresenceWarehouseScope, presenceConfirmation, presenceWarehouse, readDriverPresence } from '../fleet/driver-presence';
 import { lockResourceProfile } from '../vehicles/resource-profile';
+import { driverRestEventTypes } from '../trips/trip-timeline';
 
 const responseCommand = 'HUB_DRIVER_ASSIGNMENT_RESPONSE';
 const startCommand = 'HUB_DRIVER_EXPLICIT_START';
@@ -139,7 +140,20 @@ export class HubDriverService {
     return this.prisma.$transaction(async tx => {
       const data = await this.scope(tx, actor, tripId);
       if (data.assignment.status === 'REJECTED' || data.assignment.status === 'CANCELLED') throw new NotFoundException({ code: 'ASSIGNMENT_NOT_FOUND' });
-      return { tripId, plan: await readDriverPublishedPlan(tx, tripId) };
+      const plan = await readDriverPublishedPlan(tx, tripId);
+      const restEvents = plan?.schedule?.restBreaks.length ? await tx.executionEvent.findMany({
+        where: { tripId, eventType: { in: [...driverRestEventTypes] },
+          payload: { path: ['assignmentId'], equals: data.assignment.id } },
+        orderBy: [{ occurredAt: 'asc' }, { receivedAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, eventType: true, occurredAt: true, payload: true },
+      }) : [];
+      return { tripId, plan, restEvents: restEvents.flatMap(event => {
+        const payload = event.payload;
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+            typeof payload.plannedStartAt !== 'string') return [];
+        return [{ id: event.id, action: event.eventType === driverRestEventTypes[0] ? 'START' : 'END',
+          plannedStartAt: payload.plannedStartAt, occurredAt: event.occurredAt }];
+      }) };
     }, snapshot);
   }
 
@@ -281,6 +295,52 @@ export class HubDriverService {
         expiresAt: new Date(Math.min(now.getTime() + leaseMs, auth.expiresAt.getTime())),
       } }));
     });
+  }
+
+  async recordRest(actor: Principal, tripId: string, executionId: string, dto: DriverRestDto, key?: string) {
+    const kind = 'HUB_DRIVER_REST';
+    const receipt = await this.commands.run(actor, kind, key, { ...dto, tripId, executionId },
+      async (tx, current) => { await this.activeLease(tx, current, tripId, executionId); },
+      async (tx, commandId, current) => {
+        const { data, lease, now } = await this.activeLease(tx, current, tripId, executionId);
+        this.verifyVersions(data, lease.assignmentId, dto);
+        const plan = await readDriverPublishedPlan(tx, tripId);
+        const plannedStartMs = Date.parse(dto.plannedStartAt);
+        const rest = plan?.schedule?.restBreaks.find(item => Date.parse(item.startAt) === plannedStartMs);
+        if (!rest) throw new ConflictException({ code: 'REST_PLAN_CHANGED' });
+        const preceding = await tx.tripStop.findFirst({
+          where: { tripId, actualDepartureTime: { lte: now } }, orderBy: { sequence: 'desc' },
+          select: { sequence: true },
+        });
+        const target = await tx.tripStop.findFirst({
+          where: { tripId, sequence: { gt: preceding?.sequence ?? 0 }, status: { not: 'SKIPPED' } },
+          orderBy: { sequence: 'asc' }, select: { actualArrivalTime: true },
+        });
+        if ((preceding?.sequence ?? 0) !== rest.legAfterSequence || target?.actualArrivalTime) {
+          throw new ConflictException({ code: 'REST_WRONG_LEG' });
+        }
+        const events = await tx.executionEvent.findMany({
+          where: { tripId, eventType: { in: [...driverRestEventTypes] },
+            payload: { path: ['assignmentId'], equals: lease.assignmentId } },
+          orderBy: [{ occurredAt: 'desc' }, { receivedAt: 'desc' }, { id: 'desc' }],
+          select: { eventType: true, payload: true },
+        });
+        const last = events[0];
+        const matches = (event: typeof last) => event.payload && typeof event.payload === 'object' &&
+          !Array.isArray(event.payload) && event.payload.plannedStartAt === rest.startAt;
+        const open = last?.eventType === driverRestEventTypes[0];
+        if ((dto.action === 'START' && (open || events.some(matches))) ||
+            (dto.action === 'END' && (!open || !matches(last)))) {
+          throw new ConflictException({ code: 'REST_STATE_CONFLICT' });
+        }
+        const event = await tx.executionEvent.create({
+          data: { tripId, actorUserId: current.id, commandId, occurredAt: now,
+            eventType: driverRestEventTypes[dto.action === 'START' ? 0 : 1],
+            payload: { plannedStartAt: rest.startAt, assignmentId: lease.assignmentId } },
+        });
+        return hubJson({ commandId, eventId: event.id, action: dto.action, plannedStartAt: rest.startAt, occurredAt: now });
+      });
+    return this.durableReceipt(actor, kind, key, receipt);
   }
 
   async ingest(actor: Principal, tripId: string, executionId: string, batch: GpsBatchDto) {
