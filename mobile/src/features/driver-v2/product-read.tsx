@@ -7,7 +7,7 @@ import type { DriverViewState } from "../../driver-readonly/screens";
 import { AccountScreen, HomeScreen, LoginScreen, ScheduleScreen } from "../../driver-readonly/screens";
 import { Action, Screen, styles } from "../../driver-readonly/ui";
 import { assignmentWire, createDriverHubAdapter } from "../hub-live/driver-adapter";
-import { createHubTransport, HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
+import { createHubTransport, loginFailure, HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
 import { ProductTripExecution } from "./product-execution";
 import { ProductTripOverview } from "./product-overview";
 import { DriverSection, DriverWorkspaceNav, type WorkspaceTab } from "./product-ui";
@@ -138,9 +138,16 @@ function useProductController(transport: HubTransport) {
       void refreshAssignments(result);
     } catch (error) {
       if (auth) void transport.logout(auth).catch(() => undefined);
-      if (mounted.current) setState({ ...initial, error: error instanceof HubHttpError && error.status === 429
-        ? "Bạn đã thử đăng nhập nhiều lần. Vui lòng chờ rồi thử lại."
-        : "Không xác thực được tài khoản tài xế hoặc phạm vi phân công." });
+      const messages = {
+        INVALID_CREDENTIALS: "Sai tên đăng nhập hoặc mật khẩu.",
+        SESSION_EXPIRED: "Phiên đã hết hạn. Đăng nhập lại.",
+        NO_ACCESS: "Tài khoản chưa có quyền đọc phân công tài xế.",
+        RATE_LIMIT: "Bạn đã thử đăng nhập nhiều lần. Vui lòng chờ rồi thử lại.",
+        NETWORK: "Không kết nối được máy chủ. Kiểm tra kết nối và thử lại.",
+        SERVER: "Máy chủ đang gặp lỗi. Vui lòng thử lại sau.",
+        INVALID_PROFILE: "Không đọc được hồ sơ hoặc danh sách phân công tài xế.",
+      };
+      if (mounted.current) setState({ ...initial, error: messages[loginFailure(error, !!auth)] });
     } finally {
       loginBusy.current = false;
     }

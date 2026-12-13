@@ -11,9 +11,13 @@ import { shipmentFixture, shipmentScenarios } from "./shipment/shipment-fixtures
 import { isShipmentView, projectShipment } from "./shipment/shipment-model";
 import type { ShipmentScope } from "./shipment/shipment-model";
 
-export type FixtureErrorCode = "INVALID_CREDENTIALS" | "SESSION_EXPIRED" | "NO_SHOP_ACCESS" | "HOME_UNAVAILABLE"
+export type FixtureErrorCode = "NETWORK" | "RATE_LIMIT" | "SERVER" | "INVALID_PROFILE" | "INVALID_CREDENTIALS" | "SESSION_EXPIRED" | "NO_SHOP_ACCESS" | "HOME_UNAVAILABLE"
   | "VALIDATION_ERROR" | "HUB_PAIR_STALE" | "REJECTED" | "SENT_UNCERTAIN" | "ORDERS_UNAVAILABLE" | "ORDER_NOT_FOUND";
 export const fixtureErrorText: Record<FixtureErrorCode, string> = {
+  NETWORK: "Không kết nối được máy chủ. Kiểm tra kết nối và thử lại.",
+  RATE_LIMIT: "Đã thử đăng nhập nhiều lần. Vui lòng chờ rồi thử lại.",
+  SERVER: "Máy chủ đang gặp lỗi. Vui lòng thử lại sau.",
+  INVALID_PROFILE: "Không đọc được thông tin tài khoản Shop.",
   INVALID_CREDENTIALS: "Sai tên đăng nhập hoặc mật khẩu.",
   SESSION_EXPIRED: "Phiên đã hết hạn. Vui lòng đăng nhập lại.",
   NO_SHOP_ACCESS: "Tài khoản chưa có quyền truy cập Shop.",

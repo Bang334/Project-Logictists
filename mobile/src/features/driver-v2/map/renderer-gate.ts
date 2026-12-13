@@ -8,6 +8,6 @@ export function canLoadMapRenderer(runtime: {
 }) {
   const approvedPackage =
     (runtime.driverFixture && runtime.applicationId === "com.smarttms.driver.dv5qa") ||
-    (runtime.driverQaRelease && runtime.applicationId === "com.smarttms.driver.releaseqa");
+    (runtime.driverQaRelease && ["com.smarttms.driver", "com.smarttms.driver.releaseqa", "com.smarttms.driver.v6qa"].includes(runtime.applicationId ?? ""));
   return Boolean(approvedPackage) && runtime.android && !runtime.storeClient && runtime.hasNativeMap();
 }

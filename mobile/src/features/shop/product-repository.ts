@@ -1,6 +1,6 @@
 import { randomUUID } from "expo-crypto";
 import { createShopHubAdapter } from "../hub-live/shop-adapter";
-import { HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
+import { loginFailure, HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
 import { ensure } from "../hub-live/checks";
 import { emptyAddress, serviceMinutes, type ShopDraft } from "./create-order/draft";
 import { validateDraft, editCatalog, selectHubPair, type HubCatalog } from "./create-order/hub-fixture";
@@ -187,8 +187,9 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
         return selection.customers.length === 1 ? selection.choose(selection.customers[0].id) : selection;
       } catch (error) {
         if (auth) void transport.logout(auth).catch(() => undefined);
-        if (!auth && error instanceof HubHttpError && error.status === 401) throw new ShopFixtureError("INVALID_CREDENTIALS");
-        translate(error);
+        if (error instanceof ShopFixtureError) throw error;
+        const failure = loginFailure(error, !!auth);
+        throw new ShopFixtureError(failure === "NO_ACCESS" ? "NO_SHOP_ACCESS" : failure);
       }
     },
     logout(session) {

@@ -11,6 +11,17 @@ export class HubHttpError extends Error {
   }
 }
 
+export function loginFailure(error: unknown, authenticated: boolean) {
+  if (error instanceof HubHttpError) {
+    if (error.status === 401) return authenticated ? "SESSION_EXPIRED" : "INVALID_CREDENTIALS";
+    if (error.status === 403) return "NO_ACCESS";
+    if (error.status === 429) return "RATE_LIMIT";
+    if (error.status === 408) return "NETWORK";
+    if (error.status >= 500) return "SERVER";
+  }
+  return error instanceof TypeError && /network|fetch|connection/i.test(error.message) ? "NETWORK" : "INVALID_PROFILE";
+}
+
 const readTimeoutMs = 12_000;
 
 export const responseAction = (status: number, code: string) => {
