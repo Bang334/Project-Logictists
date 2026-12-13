@@ -448,9 +448,15 @@ export function expectedWarehouseStopServiceSec(params: {
   }
   const perTon = Math.max(0, location.handlingSecPerTon ?? 0);
   const perPkg = Math.max(0, location.handlingSecPerPackage ?? 0);
+  const weightHandlingSec = perTon * (totalWeightKg / 1000);
+  const wholeSeconds = Math.floor(weightHandlingSec);
+  // The optimizer uses Python round(), which rounds exact halves to the even integer.
+  const roundedWeightHandlingSec = weightHandlingSec - wholeSeconds === 0.5 && wholeSeconds % 2 === 0
+    ? wholeSeconds
+    : Math.round(weightHandlingSec);
   const dynamicHandling =
     perTon > 0 || perPkg > 0
-      ? Math.max(0, Math.round(perTon * (totalWeightKg / 1000)) + perPkg * packageCount)
+      ? Math.max(0, roundedWeightHandlingSec + perPkg * packageCount)
       : 0;
   const docking = Math.max(0, location.dockingTimeSec ?? 0);
   const locationKey = location.id;

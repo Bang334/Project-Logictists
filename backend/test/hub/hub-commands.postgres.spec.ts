@@ -75,18 +75,24 @@ suite('Hub commands: PostgreSQL transactions and concurrent receipts', () => {
     expect(await db.auditLog.count({ where: { entityType: 'Branch', entityId: { in: branches.map(b => b.id) }, action: 'HUB_BRANCH_REGION_UPDATED' } })).toBe(1);
   });
 
-  async function fixture() {
+  async function fixture(packageCount = 1) {
     return db.$transaction(async tx => {
       const order = await tx.order.create({ data: { orderNumber: 'HUB-' + randomUUID(), branchId, customerId, status: 'CONFIRMED', packageDataStatus: 'COMPLETE', reviewStatus: 'APPROVED', submittedAt: new Date(), reviewedAt: new Date(), reviewedByUserId: actor.id, serviceConfirmedAt: new Date(),
         notes: 'READY private fixture note',
         stops: { create: (['PICKUP', 'DELIVERY'] as const).map((type, index) => ({ type, sequence: index + 1, locationId: index ? destinationId : sourceId, address: 'Legacy private fixture address', latitude: 10 + index, longitude: 106, contactName: 'READY private fixture name', contactPhone: '0900000001', contactEmail: 'ready-fixture@example.test', serviceDurationMinutes: 1 })) } } });
-      const item = await tx.orderItem.create({ data: { orderId: order.id, description: 'Fixture package', quantity: 1, weightKg: 1, volumeM3: 0.001 } });
-      const pkg = await tx.package.create({ data: { orderId: order.id, orderItemId: item.id, packageCode: 'HUB-' + randomUUID(), status: 'DRAFT', cargoKind: 'STANDARD', allowUpperTier: true, lengthMm: 100, widthMm: 100, heightMm: 100, weightG: 1000n, declaredLengthMm: 100, declaredWidthMm: 100, declaredHeightMm: 100, declaredWeightG: 1000n, measurementSource: 'CUSTOMER_DECLARED' } });
-      return { order, pkg };
+      const item = await tx.orderItem.create({ data: { orderId: order.id, description: 'Fixture package', quantity: packageCount, weightKg: 1, volumeM3: 0.001 } });
+      const packages = await tx.package.createManyAndReturn({ data: Array.from({ length: packageCount }, () => ({
+        orderId: order.id, orderItemId: item.id, packageCode: 'HUB-' + randomUUID(), status: 'DRAFT', cargoKind: 'STANDARD', allowUpperTier: true,
+        lengthMm: 100, widthMm: 100, heightMm: 100, weightG: 1000n, declaredLengthMm: 100, declaredWidthMm: 100, declaredHeightMm: 100,
+        declaredWeightG: 1000n, measurementSource: 'CUSTOMER_DECLARED',
+      })) });
+      return { order, pkg: packages[0], packages };
     });
   }
+  const measuredPackage = (packageId: string) => ({ packageId, result: 'RECEIVED', condition: 'GOOD', measuredLengthMm: 100,
+    measuredWidthMm: 100, measuredHeightMm: 100, measuredWeightG: '1000' } as const);
   async function receipt(packageId: string) {
-    const result = await warehouse.createReceipt(actor, sourceId, { receiptType: 'FROM_SHIPPER', items: [{ packageId, result: 'RECEIVED', condition: 'GOOD', measuredLengthMm: 100, measuredWidthMm: 100, measuredHeightMm: 100, measuredWeightG: '1000' }] }, randomUUID());
+    const result = await warehouse.createReceipt(actor, sourceId, { receiptType: 'FROM_SHIPPER', items: [measuredPackage(packageId)] }, randomUUID());
     if (!result || typeof result !== 'object' || Array.isArray(result) || !('id' in result) || typeof result.id !== 'string') throw new Error('Receipt result contract invalid');
     return db.warehouseReceipt.findUniqueOrThrow({ where: { id: result.id } });
   }
@@ -159,9 +165,40 @@ suite('Hub commands: PostgreSQL transactions and concurrent receipts', () => {
     expect(await db.packageEvent.count({ where: { packageId: pkg.id, eventType: 'WAREHOUSE_RECEIVED' } })).toBe(1);
     expect((await warehouse.inventory(actor, sourceId, new HubPageDto())).items).toBeDefined();
   });
-  it('serializes different receipts for the same physical package', async () => {
+  it('hides only the packages in a draft, restores them after cancellation, and keeps confirmed packages out of the queue', async () => {
+    const { order, packages: [first, second] } = await fixture(2);
+    const page = new HubPageDto();
+    const inbound = async () => (await warehouse.inbound(actor, sourceId, page)).items;
+    const draft = await receipt(first.id);
+    const rows = await inbound();
+    expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ id: order.id, packages: [expect.objectContaining({ id: second.id })] })]));
+    expect(await db.package.findUniqueOrThrow({ where: { id: first.id } })).toMatchObject({ status: 'DRAFT', currentLocationId: null });
+    expect(await warehouse.inventory(actor, sourceId, page)).toMatchObject({ items: expect.not.arrayContaining([expect.objectContaining({ id: first.id })]) });
+
+    const secondDraft = await receipt(second.id);
+    expect(await inbound()).toEqual(expect.not.arrayContaining([expect.objectContaining({ id: order.id })]));
+    await warehouse.cancelReceipt(actor, sourceId, draft.id, { version: 1, reason: 'Cancelled test draft' }, randomUUID());
+    expect(await inbound()).toEqual(expect.arrayContaining([expect.objectContaining({ id: order.id, packages: [expect.objectContaining({ id: first.id })] })]));
+    const edited = await warehouse.updateReceipt(actor, sourceId, secondDraft.id, {
+      version: 1, receiptType: 'FROM_SHIPPER', items: [measuredPackage(second.id), measuredPackage(first.id)],
+    }, randomUUID());
+    expect(edited).toMatchObject({ version: 2 });
+    await warehouse.confirmReceipt(actor, sourceId, secondDraft.id, 2, randomUUID());
+    expect(await inbound()).toEqual(expect.not.arrayContaining([expect.objectContaining({ id: order.id })]));
+  });
+  it('allows only one draft with the same package when two creation commands arrive together', async () => {
     const { pkg } = await fixture();
-    const first = await receipt(pkg.id), second = await receipt(pkg.id);
+    const results = await Promise.allSettled([receipt(pkg.id), receipt(pkg.id)]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results).toContainEqual(expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ status: 409 }) }));
+    expect(await db.warehouseReceipt.count({ where: { status: 'DRAFT', items: { some: { packageId: pkg.id } } } })).toBe(1);
+  });
+  it('serializes confirmation of duplicate drafts saved before the duplicate check', async () => {
+    const { pkg } = await fixture();
+    const first = await receipt(pkg.id);
+    const second = await db.warehouseReceipt.create({ data: { receiptNumber: 'LEGACY-' + randomUUID(), locationId: sourceId,
+      receiptType: 'FROM_SHIPPER', items: { create: { ...measuredPackage(pkg.id), measuredWeightG: 1000n } },
+    } });
     expect(first.id).not.toBe(second.id);
     const results = await Promise.allSettled([warehouse.confirmReceipt(actor, sourceId, first.id, 1, randomUUID()), warehouse.confirmReceipt(actor, sourceId, second.id, 1, randomUUID())]);
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);

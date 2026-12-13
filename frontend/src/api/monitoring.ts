@@ -40,7 +40,7 @@ const header = {
   managingBranch: nullable(named), vehicle: object({ id: str, plateNumber: str }),
   assignments: array(object({ id: str, status: str, role: str, startTime: str, endTime: str, actualEndTime: nullable(str), respondedAt: nullable(str), rejectionReason: nullable(str), startStopId: nullable(str), endStopId: nullable(str), driver: object({ id: str, fullName: str }) })),
 };
-const row = object({ ...header, stopCount: num, completedStopCount: num, packageCount: num, deliveredCount: num });
+const row = object({ ...header, stopCount: num, completedStopCount: num, packageCount: num, deliveredCount: num, pendingDriverIncidentCount: optional(num) });
 const page = object({ items: array(row), total: num, page: num, pageSize: num, fetchedAt: str });
 const detail = object({ ...header, fetchedAt: str, routeGeometry: nullable(str),
   executionSource: optional(str),
@@ -91,7 +91,8 @@ const incident = object({
   stop: object({ address: str }), assignee: nullable(object({ id: str, fullName: str })),
   package: object({ packageCode: str, currentLocation: nullable(object({ name: str })), currentTrip: nullable(object({ tripNumber: str })),
     order: nullable(object({ orderNumber: str })) }),
-  events: array(object({ receiptItem: nullable(object({ result: str, condition: nullable(str), discrepancyReason: nullable(str) })) })),
+  events: array(object({ note: optional(nullable(str)), occurredAt: optional(str),
+    receiptItem: nullable(object({ result: str, condition: nullable(str), discrepancyReason: nullable(str) })) })),
 });
 const incidentEvent = object({
   id: str, action: str, note: nullable(str), evidenceRef: nullable(str), occurredAt: str, tripVersion: nullable(num), incidentVersion: nullable(num),
@@ -118,8 +119,8 @@ export const monitoringApi = {
   reportBreakdown: async (tripId: string, data: { taskId: string; note: string }, key: string) => {
     await apiClient.post(`${incidentsPath(tripId)}/breakdown`, data, { headers: { 'Idempotency-Key': key }, timeout: 25000 });
   },
-  incidents: async (tripId: string, page: number, status?: string) => incidentPage((await apiClient.get<unknown>(incidentsPath(tripId),
-    { params: { page, pageSize: 20, status } })).data),
+  incidents: async (tripId: string, page: number, status?: string, source?: 'DRIVER') => incidentPage((await apiClient.get<unknown>(incidentsPath(tripId),
+    { params: { page, pageSize: 20, status, source } })).data),
   incidentDetail: async (tripId: string, id: string) => incident((await apiClient.get<unknown>(
     `${incidentsPath(tripId)}/${encodeURIComponent(id)}`, { timeout: 12000 })).data),
   incidentHistory: async (tripId: string, id: string, page: number) => incidentHistory((await apiClient.get<unknown>(

@@ -9,6 +9,7 @@ import { OrdersService } from '../orders/orders.service';
 import { CreateOrderDto } from '../orders/dto/create-order.dto';
 import { newDispatchOrderWhere, orderInclude, serializeOrder, validateOrderInput } from '../orders/order-contract';
 import { hubReadyOrderSelect, serializeHubReadyOrder } from '../orders/hub-ready-order';
+import { hubDemoCohort, withOperationalOrders } from '../orders/hub-demo-cohort';
 import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService, hubJson } from './hub-command.service';
 import { ConfirmHubServiceDto, CreateHubOrderDto, HubCancelDto, HubOrderQueryDto, ReviewHubOrderDto, UpdateHubOrderDto } from './hub.dto';
@@ -30,11 +31,15 @@ export class HubOrdersService {
       : { branchId: branchFilter(user, permission) }) };
   }
   async list(user: Principal, query: HubOrderQueryDto) {
-    const where: Prisma.OrderWhereInput = { AND: [this.filter(user, 'orders.read'), hubOrderQuery(query), ...(query.branchId ? [{ branchId: query.branchId }] : [])] };
-    const [total, rows] = await this.prisma.$transaction([
-      this.prisma.order.count({ where }), this.prisma.order.findMany({ where, include: orderInclude,
-        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (query.page - 1) * query.pageSize, take: query.pageSize }),
-    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const [total, rows] = await this.prisma.$transaction(async tx => {
+      const cohort = user.role === 'CUSTOMER' ? undefined : await hubDemoCohort(tx);
+      const where: Prisma.OrderWhereInput = { AND: [
+        this.filter(user, 'orders.read'), hubOrderQuery(query), withOperationalOrders(cohort),
+        ...(query.branchId ? [{ branchId: query.branchId }] : []),
+      ] };
+      return Promise.all([tx.order.count({ where }), tx.order.findMany({ where, include: orderInclude,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (query.page - 1) * query.pageSize, take: query.pageSize })]);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     return { total, page: query.page, pageSize: query.pageSize, items: rows.map(serializeOrder) };
   }
   async readyQueue(user: Principal, query: HubOrderQueryDto) {
@@ -42,7 +47,8 @@ export class HubOrdersService {
     const filters = hubOrderQuery(query, 'READY');
     const [total, rows] = await this.prisma.$transaction(async tx => {
       const routes = await hubDispatchRouteFilters(tx, new Date());
-      const where: Prisma.OrderWhereInput = { AND: [newDispatchOrderWhere, hubOrderWhere, filters, routes.fromOrigin] };
+      const scope = withOperationalOrders(await hubDemoCohort(tx, routes.direct));
+      const where: Prisma.OrderWhereInput = { AND: [newDispatchOrderWhere, hubOrderWhere, filters, routes.fromOrigin, scope] };
       return Promise.all([tx.order.count({ where }), tx.order.findMany({ where,
         select: hubReadyOrderSelect, orderBy: [{ orderedAt: 'asc' }, { id: 'asc' }],
         skip: (query.page - 1) * query.pageSize, take: query.pageSize })]);

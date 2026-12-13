@@ -2,6 +2,7 @@ import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { MapboxService } from '../mapbox/mapbox.service';
 import { driverWithHubAccount } from '../auth/access';
+import { MANUAL_PLANNING_RADIUS_KM, manualPlanningDistanceKm } from './manual-planning-radius';
 
 export async function requireHubDriverAccount(db: Prisma.TransactionClient, driverId: string, branchId: string) {
   if (!await db.driver.count({ where: { id: driverId, ...driverWithHubAccount(branchId) } })) {
@@ -18,6 +19,7 @@ export async function driverArrivalEvidence(
   driverId: string,
   departureAt: Date,
   depot: { latitude: number; longitude: number },
+  manualHubPlan = false,
 ) {
   const shift = await db.driverShift.findFirst({ where: {
     driverId, status: 'ACTIVE', startsAt: { lte: departureAt }, endsAt: { gt: departureAt },
@@ -25,13 +27,21 @@ export async function driverArrivalEvidence(
   if (!shift || !shift.readyAt || shift.readyLatitude === null || shift.readyLongitude === null || !shift.readyAddress) {
     throw new ConflictException({ code: 'DRIVER_READY_LOCATION_MISSING', message: 'Ca tài xế chưa có điểm và thời gian sẵn sàng nhận việc.' });
   }
-  const route = await mapbox.getRoute([
-    [shift.readyLongitude, shift.readyLatitude], [depot.longitude, depot.latitude],
-  ]);
-  if (!Number.isFinite(route.durationMinutes) || route.durationMinutes < 0) {
-    throw new ServiceUnavailableException('Không xác minh được thời gian tài xế đến nhận xe');
+  if (manualHubPlan && manualPlanningDistanceKm(
+    { latitude: shift.readyLatitude, longitude: shift.readyLongitude }, depot,
+  ) > MANUAL_PLANNING_RADIUS_KM) {
+    throw new ConflictException({ code: 'DRIVER_OUTSIDE_MANUAL_PLANNING_RADIUS', message: 'Điểm sẵn sàng của tài xế cách kho xuất phát quá 50 km.' });
   }
-  const travelSeconds = Math.ceil(route.durationMinutes * 60);
+  let travelSeconds = 0;
+  if (shift.readyLatitude !== depot.latitude || shift.readyLongitude !== depot.longitude) {
+    const route = await mapbox.getRoute([
+      [shift.readyLongitude, shift.readyLatitude], [depot.longitude, depot.latitude],
+    ]);
+    if (!Number.isFinite(route.durationMinutes) || route.durationMinutes < 0) {
+      throw new ServiceUnavailableException('Không xác minh được thời gian tài xế đến nhận xe');
+    }
+    travelSeconds = Math.ceil(route.durationMinutes * 60);
+  }
   if (shift.readyAt.getTime() + travelSeconds * 1000 > departureAt.getTime()) {
     throw new ConflictException({ code: 'DRIVER_CANNOT_REACH_START', message: 'Tài xế không đủ thời gian đi từ điểm sẵn sàng đến nhận xe.' });
   }

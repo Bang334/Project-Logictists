@@ -115,6 +115,8 @@ enum PaymentStatus {
 }
 
 model User {
+  requestedManualShifts ManualDriverShiftRequest[] @relation("RequestedManualShifts")
+  decidedManualShifts ManualDriverShiftRequest[] @relation("DecidedManualShifts")
   approvedHubVehicleUses HubVehicleUseApproval[]
   assignedHubIncidents HubIncident[] @relation("HubIncidentAssignee")
   hubIncidentEvents HubIncidentEvent[] @relation("HubIncidentActor")
@@ -168,6 +170,7 @@ model User {
 }
 
 model Branch {
+  manualDriverShiftRequests ManualDriverShiftRequest[]
   approvedOutboundVehicleUses HubVehicleUseApproval[] @relation("VehicleUseOwner")
   approvedInboundVehicleUses HubVehicleUseApproval[] @relation("VehicleUseRecipient")
   regionId String?
@@ -276,6 +279,7 @@ model HubVehicleUseApproval {
 }
 
 model Driver {
+  manualShiftRequests ManualDriverShiftRequest[]
   shifts DriverShift[]
   id            String   @id @default(uuid())
   userId        String?  @unique
@@ -1461,6 +1465,7 @@ enum PackageEventType {
 }
 
 model Location {
+  manualDriverShiftRequests ManualDriverShiftRequest[]
   driverPresenceConfirmations DriverPresenceConfirmation[]
   hubVehicleUseApprovals HubVehicleUseApproval[]
   hubRelayOrders Order[] @relation("HubRelayOrderLocation")
@@ -1869,6 +1874,7 @@ model VehicleUnavailability {
 }
 
 model DriverShift {
+  manualRequest ManualDriverShiftRequest?
   presenceConfirmations DriverPresenceConfirmation[]
   id String @id @default(uuid())
   readyAt DateTime? @db.Timestamptz(3)
@@ -1888,6 +1894,30 @@ model DriverShift {
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
   @@index([driverId, startsAt, endsAt])
   @@map("driver_shifts")
+}
+
+model ManualDriverShiftRequest {
+  id String @id @default(uuid())
+  branchId String
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  warehouseId String
+  warehouse Location @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  driverId String
+  driver Driver @relation(fields: [driverId], references: [id], onDelete: Restrict)
+  startsAt DateTime @db.Timestamptz(3)
+  endsAt DateTime @db.Timestamptz(3)
+  reason String
+  status String @default("PENDING")
+  requestedById String
+  requestedBy User @relation("RequestedManualShifts", fields: [requestedById], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  decidedById String?
+  decidedBy User? @relation("DecidedManualShifts", fields: [decidedById], references: [id], onDelete: Restrict)
+  decidedAt DateTime? @db.Timestamptz(3)
+  shiftId String? @unique
+  shift DriverShift? @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  @@index([branchId, status, createdAt], map: "manual_driver_shift_requests_branchid_status_createdat_idx")
+  @@map("manual_driver_shift_requests")
 }
 
 model DriverPresenceConfirmation {

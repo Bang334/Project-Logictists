@@ -9,7 +9,7 @@ import { dashboardApi, DashboardItem, incidentLabels, ItemMetric, issueLabels, M
 import { monitoringApi, MonitoringRow } from '../api/monitoring';
 import { getRealtimeSocket } from '../api/realtime';
 import BranchPerformance from '../components/BranchPerformance';
-import { isCompanyAdmin } from '../utils/navigationAccess';
+import { canOpenTab, isCompanyAdmin } from '../utils/navigationAccess';
 import './Dashboard.css';
 
 const time = (v: string | null) => v ? new Date(v).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }) : 'Chưa ghi nhận';
@@ -75,6 +75,7 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
   const operations = useSnapshot(`${scope}:${from}:${to}:${incidentFilter}:${incidentPage}`, refresh,
     () => dashboardApi.operations({ from, to, branchId, incidents: incidentFilter, page: incidentPage }), !blocked && validRange && can('trips.read'));
   const admin = isCompanyAdmin(user);
+  const canMonitorTrips = canOpenTab(user, 'trips', can, branchId);
   const companyReport = admin && can('orders.read') && can('trips.read');
   const leadReport = Boolean(can('orders.read') && can('trips.read') && can('trips.approve') &&
     user?.grants.some(grant => grant.role === 'BRANCH_DISPATCH_LEAD' && grant.scopeType === 'BRANCH' &&
@@ -171,7 +172,9 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
         pagination={{ current: incidentPage, pageSize: 20, total: (incidentFilter === 'overdue' ? operations.data?.overdueCount : operations.data?.openCount) ?? 0,
           showSizeChanger: false, onChange: p => navigate({ incidentPage: String(p) }) }}
         columns={[
-          { title: 'Chuyến / kho', render: (_, row) => <><Button type="link" onClick={() => onNavigate('trips?trip=' + row.tripId)}>{row.tripNumber}</Button><div>{row.branch} · {row.address}</div></> },
+          { title: 'Chuyến / kho', render: (_, row) => <>{canMonitorTrips
+            ? <Button type="link" onClick={() => onNavigate('trips?trip=' + row.tripId)}>{row.tripNumber}</Button>
+            : <Typography.Text strong>{row.tripNumber}</Typography.Text>}<div>{row.branch} · {row.address}</div></> },
           { title: 'Kiện / sự cố', render: (_, row) => <>{row.packageCode}<div>{incidentLabels[row.kind] ?? row.kind}</div></> },
           { title: 'Trạng thái', render: (_, row) => incidentLabels[row.status] ?? row.status },
           { title: 'Phụ trách', render: (_, row) => row.assignee ?? 'Chưa tiếp nhận' },
@@ -211,7 +214,9 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
       {error(trips.error, !!trips.data)}
       <Typography.Paragraph>Snapshot: {trips.data ? time(trips.data.fetchedAt) : 'Chưa có'} · Tổng: {trips.data?.total ?? '—'}</Typography.Paragraph>
       {!can('trips.read') ? <Empty description="Không có quyền xem chuyến" /> : <Table<MonitoringRow> rowKey="id" loading={trips.busy} dataSource={trips.data?.items} scroll={{ x: 1200 }} pagination={{ current: page('tripPage'), total: trips.data?.total || 0, pageSize: 10, showSizeChanger: false, onChange: p => navigate({ tripPage: String(p) }) }} locale={{ emptyText: trips.error ? 'Không tải được dữ liệu' : 'Không có chuyến khớp bộ lọc' }} columns={[
-        { title: 'Chuyến / chi nhánh', render: (_, r) => <><Button type="link" onClick={() => onNavigate('trips?trip=' + r.id)}>{r.tripNumber}</Button><div>{r.managingBranch?.name || 'Chưa ghi nhận'}</div></> },
+        { title: 'Chuyến / chi nhánh', render: (_, r) => <>{canMonitorTrips
+          ? <Button type="link" onClick={() => onNavigate('trips?trip=' + r.id)}>{r.tripNumber}</Button>
+          : <Typography.Text strong>{r.tripNumber}</Typography.Text>}<div>{r.managingBranch?.name || 'Chưa ghi nhận'}</div></> },
         { title: 'Xe / tài xế', render: (_, r) => <>{r.vehicle.plateNumber}<div>{r.assignments.map(a => a.driver.fullName + ' (' + a.status + ')').join(', ') || 'Chưa phân công'}</div></> },
         { title: 'Trạng thái', render: (_, r) => labels[r.status] || r.status },
         { title: 'Kế hoạch bắt đầu / kết thúc', render: (_, r) => <>{time(r.plannedStartTime)}<br />{time(r.plannedEndTime)}</> },

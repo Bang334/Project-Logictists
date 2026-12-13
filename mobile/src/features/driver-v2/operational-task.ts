@@ -28,7 +28,15 @@ function describe(stop: Stop) {
 export function operationalTask({ stops, trip, assignment, tracking }: Snapshot, serverNow?: string) {
   const route = operationalRoute(stops);
   const end = route.at(-1);
-  const index = route.findIndex(s => !settled(s));
+  const completed = route.map((stop, i) => {
+    if (settled(stop)) return true;
+    // Warehouse confirms departure at the end of the visit, after all its handovers.
+    const next = route[i + 1];
+    return stop.status === "COMPLETED" && Boolean(stop.arrivedAt && stop.locationId &&
+      next?.arrivedAt && next.locationId === stop.locationId && stop.departedAt === next.departedAt) &&
+      stop.tasks.every(task => task.actualQuantity === task.plannedQuantity);
+  });
+  const index = completed.indexOf(false);
   const closed = ["COMPLETED", "CANCELLED"].includes(trip.status);
   const current = !closed && index >= 0 ? describe(route[index]) : undefined;
   const next = current && route[index + 1] ? describe(route[index + 1]) : undefined;
@@ -37,7 +45,7 @@ export function operationalTask({ stops, trip, assignment, tracking }: Snapshot,
   const earliestDeparture = current?.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
     current.arrivedAt && !trip.actualStartTime ? trip.plannedStartTime : undefined;
   const base = { current, next, earliestDeparture, finishCandidate, started: Boolean(trip.actualStartTime), sessionOpen: Boolean(tracking),
-    completed: route.filter(settled).length, total: route.length };
+    completed: completed.filter(Boolean).length, total: route.length };
   function state<P extends string>(phase: P, actor: "DRIVER" | "WAREHOUSE" | "SERVER", missing: string) {
     return { ...base, phase, actor, missing };
   }

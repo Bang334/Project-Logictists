@@ -115,6 +115,7 @@ test('Hub Driver scope, GPS lease and completion evidence on PostgreSQL', { time
     const offer = await request(secondDriverPath, bToken, undefined, 200);
     assert.equal(offer.assignment.status, 'ASSIGNED');
     const dispatcher = (await login('roles_test_transport')).accessToken;
+    const lead = (await login('roles_test_lead')).accessToken;
     const otherDispatcher = (await login('roles_test_other')).accessToken;
     assert.notEqual(branch.id, otherBranch.id);
     const warehouseRole = await db.accessRole.findUniqueOrThrow({ where: { code: 'WAREHOUSE_OPERATOR' } });
@@ -177,10 +178,54 @@ test('Hub Driver scope, GPS lease and completion evidence on PostgreSQL', { time
     await assert.rejects(db.hubIncidentEvent.create({ data: { ...report, actorId: b.user.id } }), /HUB_DRIVER_INCIDENT_EVIDENCE_SCOPE/);
     const reported = await db.hubIncidentEvent.create({ data: report });
     assert.deepEqual(reported.observedAt, photo.capturedAt);
+    const reportPath = '/hub/driver/assignments/' + first.trip.id + '/executions/' + session.id + '/package-incidents';
+    const reportBody = {
+      stopId: first.from.id, taskId: first.task.id, packageId: first.pkg.id, allocationId: first.allocation.id,
+      expectedTripVersion: first.trip.version, expectedAssignmentVersion: first.assignment.version + 1,
+      expectedIncidentVersion: incident.version, kind: 'DAMAGED', note: 'Kiện bị móp', observedAt: photo.capturedAt.toISOString(), proofId: proof.id,
+    };
+    const reportKey = randomUUID();
+    const saved = await request(reportPath, aToken, reportBody, 201, reportKey);
+    assert.deepEqual(await request(reportPath, aToken, reportBody, 201, reportKey), saved);
+    const webReports = '/hub/driver-incident-reports';
+    const visible = await request(webReports, dispatcher, undefined, 200);
+    const matching = visible.items.filter(row => row.id === saved.eventId);
+    assert.equal(matching.length, 1);
+    assert.equal(matching[0].note, reportBody.note);
+    assert.equal(matching[0].tripNumber, first.trip.tripNumber);
+    assert.equal(matching[0].packageCode, first.pkg.packageCode);
+    assert.equal((await request(webReports, otherDispatcher, undefined, 200)).items.some(row => row.id === saved.eventId), false);
+    await request(webReports + '?branchId=' + branch.id, otherDispatcher, undefined, 403);
+    await request(webReports, warehouseToken, undefined, 403);
+    await request(webReports, aToken, undefined, 403);
     const depart = await request(warehouseStop(first.trip, first.from) + '/depart', warehouseToken, { version: first.trip.version }, 201);
     const started = await db.trip.findUniqueOrThrow({ where: { id: first.trip.id } });
     assert.equal(started.status, 'IN_PROGRESS');
     assert.ok(started.actualStartTime);
+    const monitoring = '/trip-monitoring?search=' + encodeURIComponent(first.trip.tripNumber);
+    const pendingDriverIncidents = async () => (await request(monitoring, dispatcher, undefined, 200))
+      .items.find(row => row.id === first.trip.id)?.pendingDriverIncidentCount;
+    assert.equal(await pendingDriverIncidents(), 1, 'Multiple app reports for one incident count once');
+    const tripIncidents = '/hub/trips/' + first.trip.id + '/incidents';
+    const incidentPage = await request(tripIncidents + '?source=DRIVER', dispatcher, undefined, 200);
+    const entry = incidentPage.items.find(row => row.id === saved.incidentId);
+    assert.equal(entry.events[0].note, reportBody.note);
+    await request(tripIncidents + '?source=DRIVER', otherDispatcher, undefined, 404);
+    const take = { action: 'take', version: entry.version, note: 'Điều phối viên đã tiếp nhận báo cáo.' };
+    const takeKey = randomUUID();
+    const acknowledged = await request(tripIncidents + '/' + entry.id + '/actions', dispatcher, take, 201, takeKey);
+    assert.deepEqual(await request(tripIncidents + '/' + entry.id + '/actions', dispatcher, take, 201, takeKey), acknowledged);
+    assert.equal(await pendingDriverIncidents(), 0);
+    const mobileIncidents = await request('/hub/driver/assignments/' + first.trip.id + '/package-incidents', aToken, undefined, 200);
+    assert.equal(mobileIncidents.find(row => row.id === entry.id)?.status, 'IN_PROGRESS');
+    const costList = '/trip-costs/actual';
+    const confirmCosts = costList + '/' + first.trip.id + '/confirm';
+    const entryPath = '/trips/' + first.trip.id + '/costs/actual';
+    const costBody = { category: 'FUEL', amountVnd: '100000', occurredAt: startTime.toISOString(), sourceReference: 'QA-FUEL', commandId: randomUUID() };
+    await request(entryPath, dispatcher, costBody, 201);
+    const readCost = async () => (await request(costList, lead, undefined, 200)).items.find(row => row.id === first.trip.id);
+    assert.equal((await readCost()).confirmationToken, null);
+    await request(confirmCosts, lead, { confirmationToken: 'a'.repeat(64) }, 409);
     const final = await request(warehouseStop(first.trip, first.end) + '/arrive', warehouseToken, { version: depart.version }, 201);
     const complete = '/hub/trips/' + first.trip.id + '/complete';
     const key = randomUUID();
@@ -220,6 +265,23 @@ test('Hub Driver scope, GPS lease and completion evidence on PostgreSQL', { time
     const event = await db.executionEvent.findFirstOrThrow({ where: { tripId: actual.id, eventType: 'TRIP_COMPLETED' } });
     const assignment = await db.driverAssignment.findUniqueOrThrow({ where: { id: first.assignment.id } });
     assert.equal(actual.status, 'COMPLETED');
+    await db.tripCostEstimate.create({ data: { tripId: actual.id, planVersion: actual.approvedPlanVersion ?? actual.version,
+      amountVnd: '120000', source: 'MANUAL', approvedAt: startTime } });
+    const quote = await readCost();
+    assert.equal(quote.estimateVnd, '120000.0000');
+    assert.equal(quote.differenceVnd, '-20000.0000');
+    assert.equal(quote.actual[0].approved, null);
+    await request(costList, dispatcher, undefined, 403);
+    await request(costList + '?branchId=' + otherBranch.id, lead, undefined, 403);
+    await request(entryPath, dispatcher, { ...costBody, category: 'TOLL', amountVnd: '50000', commandId: randomUUID() }, 201);
+    await request(confirmCosts, lead, { confirmationToken: quote.confirmationToken }, 409);
+    const currentCost = await readCost();
+    assert.equal(currentCost.differenceVnd, '30000.0000');
+    await Promise.all([0, 1].map(() => request(confirmCosts, lead, { confirmationToken: currentCost.confirmationToken }, 201)));
+    const confirmedCost = await readCost();
+    assert.equal(confirmedCost.actual[0].approved, '150000.0000');
+    assert.equal(confirmedCost.pendingCount, 0);
+    assert.equal(await db.auditLog.count({ where: { entityType: 'Trip', entityId: actual.id, action: 'TRIP_ACTUAL_COSTS_CONFIRMED' } }), 1);
     assert.equal(event.actorUserId, f.users.transport.id);
     assert.equal(event.id, assignment.completionEventId);
     assert.deepEqual(event.occurredAt, assignment.actualEndTime);

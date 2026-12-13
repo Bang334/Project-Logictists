@@ -50,6 +50,10 @@ Kịch bản **Xếp chồng cùng khách và khác khách** cho thấy kiện c
 
 ## Chạy bản chính — một nhóm Docker
 
+Docker mặc định dùng phạm vi đơn thông thường. Đặt `TMS_HUB_DEMO_COHORT_BRANCH=BRANCH-SGN` nếu cần chọn 10 đơn demo HCM, ưu tiên tuyến kho đang hiệu lực. Yêu cầu liên kho hiển thị nhóm demo này cùng các đơn nghiệp vụ. Điều phối tự động chỉ lấy các đơn đủ điều kiện trong nhóm demo đã chọn. Lập kế hoạch thủ công vẫn chọn được đơn Mobile/QA có đủ điều kiện. Demo lịch tài xế dùng bộ dữ liệu đầy đủ.
+
+Có thể chọn chính xác bộ đơn demo bằng `TMS_HUB_AUTO_DEMO_ORDER_IDS` trong `backend/.env`, dùng danh sách ID phân cách bởi dấu phẩy. Đặt thêm `TMS_HUB_DEMO_COHORT_BRANCH=BRANCH-SGN` để Yêu cầu liên kho hiện đúng nhóm demo đã chọn cùng các đơn nghiệp vụ. `TMS_HUB_AUTO_DEMO_RESOURCE_TAG=DEMO89-SGN` giới hạn job vào đội xe và tài xế demo dành riêng. Phạm vi đơn áp dụng trước phân trang preview, khi chạy job và khi áp dụng phương án. Để trống cả danh sách ID và mã chi nhánh demo để quay về phạm vi thông thường.
+
 Trang đăng nhập tại **http://localhost:5173** có bốn ô vai trò. Với cấu hình
 `TMS_DEMO_LOGIN_ENABLED=true` trong `backend/.env`, nhấn ô tài khoản là đăng nhập
 ngay bằng phiên thật, không cần nhập mật khẩu: `admin`, `hcm_lead`,

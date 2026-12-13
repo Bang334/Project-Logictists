@@ -4,14 +4,20 @@ import {
   Injectable,
   NotFoundException,
   ConflictException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { DriverStatus, LocationType } from '@prisma/client';
+import { DriverStatus, LocationType, Prisma } from '@prisma/client';
 import { isISO8601 } from 'class-validator';
 import { EventsGateway } from '../events/events.gateway';
 import { UpdateDriverDto } from './dto/update-driver.dto';
-import { minimumLicenseDate } from '../fleet/availability';
+import { interval, minimumLicenseDate, uncoveredIntervals, zonedInterval } from '../fleet/availability';
+import { hubDepartureLocation } from '../hub/hub-planning';
+import { MANUAL_PLANNING_RADIUS_KM, manualPlanningDistanceKm } from '../trips/manual-planning-radius';
 import { assertProfileVersion, assertStatusChangeAllowed, lockResourceProfile, nextProfileTimestamp } from '../vehicles/resource-profile';
+
+import { fleetCommand } from '../fleet/fleet-command';
+import { DecideManualShiftDto, RequestManualShiftDto } from './dto/manual-shift.dto';
 
 const DRIVER_HOME_LOCATION_SELECT = {
   id: true,
@@ -160,6 +166,150 @@ export class DriversService {
       },
     });
     return rows.map(listDriver);
+  }
+
+  async manualPlanning(user: Principal, branchId: string, warehouseId: string, at: string, until: string) {
+    assertPermission(user, 'trips.plan', branchId);
+    branchFilter(user, 'drivers.read', branchId);
+    const { start, end } = zonedInterval(at, until);
+    return (await this.manualPlanningCandidates(this.prisma, branchId, warehouseId, start, end)).candidates;
+  }
+
+  private async manualPlanningCandidates(db: Prisma.TransactionClient, branchId: string, warehouseId: string, start: Date, end: Date, driverId?: string) {
+    const depot = await db.location.findFirst({
+      where: { id: warehouseId, ...hubDepartureLocation, managingBranchId: branchId },
+      select: { latitude: true, longitude: true, address: true },
+    });
+    if (!depot) throw new NotFoundException('Kho xuất phát không thuộc phạm vi lập kế hoạch.');
+    const overlap = { startsAt: { lt: end }, endsAt: { gt: start } };
+    const rows = await db.driver.findMany({
+      where: {
+        id: driverId,
+        ...driverWithHubAccount(branchId),
+        status: DriverStatus.AVAILABLE,
+        licenseExpiry: { gte: minimumLicenseDate(new Date(end.getTime() - 1)) },
+        employee: {
+          branchId, employmentStatus: 'ACTIVE',
+          leaveRecords: { none: { ...overlap, approvalStatus: 'APPROVED' } },
+        },
+        reservations: { none: { ...overlap, status: { in: ['HELD', 'ACTIVE'] } } },
+        assignments: { none: { startTime: { lt: end }, endTime: { gt: start },
+          trip: { status: { in: ['PLANNED', 'DISPATCHED', 'IN_PROGRESS'] } } } },
+      },
+      select: {
+        id: true, fullName: true, licenseClass: true,
+        homeLocation: { select: { active: true, latitude: true, longitude: true } },
+        shifts: { where: { ...overlap, status: 'ACTIVE' }, orderBy: { startsAt: 'asc' } },
+      },
+      orderBy: { fullName: 'asc' },
+    });
+    const candidates = rows.flatMap(({ id, fullName, licenseClass, homeLocation, shifts }) => {
+      const shift = shifts.find(row => row.startsAt <= start);
+      const point = shift?.readyAt && shift.readyAddress && shift.readyAt <= start
+        && shift.readyLatitude !== null && shift.readyLongitude !== null
+        ? { latitude: shift.readyLatitude, longitude: shift.readyLongitude }
+        : !shift && homeLocation?.active ? homeLocation : null;
+      if (!point) return [];
+      const distanceKm = manualPlanningDistanceKm(point, depot);
+      if (distanceKm > MANUAL_PLANNING_RADIUS_KM) return [];
+      const shiftGaps = uncoveredIntervals(shifts, start, end);
+      return [{ id, fullName, licenseClass, distanceKm, eligibility: shiftGaps.length ? 'NEEDS_SHIFT' : 'COVERED', shiftGaps }];
+    });
+    return { candidates, depot };
+  }
+
+  async manualShiftRequests(user: Principal, branchId: string) {
+    const approver = hasPermission(user, 'trips.approve', branchId);
+    if (!approver) assertPermission(user, 'trips.plan', branchId);
+    await this.requireManualShiftStorage();
+    return this.prisma.manualDriverShiftRequest.findMany({
+      where: { branchId, ...(approver ? { status: 'PENDING' } : { requestedById: user.id }) },
+      select: { id: true, driverId: true, warehouseId: true, startsAt: true, endsAt: true, status: true, reason: true,
+        driver: { select: { fullName: true } }, warehouse: { select: { name: true } } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50,
+    });
+  }
+
+  async requestManualShift(user: Principal, dto: RequestManualShiftDto, key?: string) {
+    assertPermission(user, 'trips.plan', dto.branchId);
+    await this.requireManualShiftStorage();
+    const { start, end } = interval(dto.startsAt, dto.endsAt);
+    return fleetCommand(this.prisma, user, 'MANUAL_DRIVER_SHIFT_REQUEST', key, dto, async tx => {
+      await lockResourceProfile(tx, 'driver', dto.driverId);
+      const { candidates } = await this.manualPlanningCandidates(tx, dto.branchId, dto.warehouseId, start, end, dto.driverId);
+      if (candidates[0]?.eligibility !== 'NEEDS_SHIFT') {
+        throw new ConflictException('Tài xế không còn đủ điều kiện để gửi yêu cầu bổ sung ca.');
+      }
+      const existing = await tx.manualDriverShiftRequest.findFirst({ where: {
+        driverId: dto.driverId, warehouseId: dto.warehouseId, startsAt: start, endsAt: end, status: 'PENDING',
+      }, select: { id: true } });
+      if (existing) throw new ConflictException('Đã có yêu cầu chờ duyệt cho tài xế, kho và khung giờ này.');
+      const request = await tx.manualDriverShiftRequest.create({ data: {
+        branchId: dto.branchId, warehouseId: dto.warehouseId, driverId: dto.driverId,
+        startsAt: start, endsAt: end, reason: dto.reason, requestedById: user.id,
+      }, select: { id: true } });
+      return request.id;
+    }, (tx, id) => tx.manualDriverShiftRequest.findFirstOrThrow({
+      where: { id, branchId: dto.branchId, requestedById: user.id }, select: { id: true, status: true },
+    }));
+  }
+
+  async decideManualShift(user: Principal, id: string, dto: DecideManualShiftDto, key?: string) {
+    assertPermission(user, 'trips.approve', dto.branchId);
+    if (dto.decision === 'APPROVED' && !dto.readyAtWarehouse) {
+      throw new BadRequestException('Cần xác nhận tài xế có thể nhận việc tại kho đúng giờ.');
+    }
+    await this.requireManualShiftStorage();
+    return fleetCommand(this.prisma, user, 'MANUAL_DRIVER_SHIFT_DECISION', key, { id, ...dto }, async tx => {
+      const where = { id, branchId: dto.branchId };
+      const request = await tx.manualDriverShiftRequest.findFirst({ where });
+      if (!request) throw new NotFoundException('Không tìm thấy yêu cầu ca trong chi nhánh.');
+      await lockResourceProfile(tx, 'driver', request.driverId);
+      const current = await tx.manualDriverShiftRequest.findFirstOrThrow({ where });
+      if (current.status !== 'PENDING') throw new ConflictException('Yêu cầu đã được xử lý.');
+      let shiftId: string | undefined;
+      if (dto.decision === 'APPROVED') {
+        const { candidates, depot } = await this.manualPlanningCandidates(tx, request.branchId, request.warehouseId,
+          request.startsAt, request.endsAt, request.driverId);
+        if (candidates[0]?.eligibility !== 'NEEDS_SHIFT') {
+          throw new ConflictException('Tài xế không còn đủ điều kiện bổ sung ca. Từ chối yêu cầu hoặc đối soát lại lịch.');
+        }
+        for (const gap of candidates[0].shiftGaps) {
+          const shift = await tx.driverShift.create({ data: {
+            driverId: request.driverId, ...gap, recordedById: user.id, reason: request.reason,
+            ...(gap.startsAt.getTime() === request.startsAt.getTime() ? {
+              readyAt: gap.startsAt, readyAddress: depot.address,
+              readyLatitude: depot.latitude, readyLongitude: depot.longitude,
+            } : {}),
+          }, select: { id: true } });
+          shiftId ??= shift.id;
+          await tx.auditLog.create({ data: {
+            entityType: 'DriverShift', entityId: shift.id, action: 'CREATE', performedBy: user.fullName, actorUserId: user.id,
+            changeSummary: { auditBranchIds: [request.branchId], requestId: id, driverId: request.driverId, reason: request.reason },
+          } });
+        }
+        const driver = await tx.driver.findUniqueOrThrow({ where: { id: request.driverId }, select: { updatedAt: true } });
+        await tx.driver.update({ where: { id: request.driverId }, data: { updatedAt: nextProfileTimestamp(driver.updatedAt) } });
+      }
+      await tx.manualDriverShiftRequest.update({ where: { id }, data: {
+        status: dto.decision, decidedById: user.id, decidedAt: new Date(), shiftId,
+      } });
+      return id;
+    }, (tx, id) => tx.manualDriverShiftRequest.findFirstOrThrow({
+      where: { id, branchId: dto.branchId }, select: { id: true, status: true },
+    }));
+  }
+
+  private async requireManualShiftStorage() {
+    const [storage] = await this.prisma.$queryRaw<Array<{ ready: boolean }>>`
+      SELECT to_regclass('public.manual_driver_shift_requests') IS NOT NULL AS ready
+    `;
+    if (!storage?.ready) {
+      throw new ServiceUnavailableException({
+        code: 'MANUAL_SHIFT_STORAGE_UNAVAILABLE',
+        message: 'Môi trường này chưa bật duyệt ca bổ sung.',
+      });
+    }
   }
 
   async update(

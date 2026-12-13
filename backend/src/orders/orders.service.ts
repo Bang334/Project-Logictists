@@ -1,4 +1,5 @@
 import { automaticHubOrderScope, hubOrderWhere, isHubOrder } from './hub-order-mode';
+import { configuredAutomaticDemoOrders, hubDemoCohort, withOperationalOrders } from './hub-demo-cohort';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { OrderStatus, PackageStatus, Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
@@ -77,8 +78,11 @@ export class OrdersService {
     };
     return this.prisma.$transaction(async tx => {
       const routes = await hubDispatchRouteFilters(tx, new Date());
+      const cohort = await hubDemoCohort(tx, routes.direct);
+      const manualScope = withOperationalOrders(cohort);
       const hubOrders = tx.order.findMany({
-        where: { AND: [hubScope, automatic ? routes.direct : routes.fromOrigin] },
+        where: { AND: [hubScope, automatic ? routes.direct : routes.fromOrigin,
+          automatic ? configuredAutomaticDemoOrders() ?? cohort ?? {} : manualScope] },
         select: hubReadyOrderSelect, orderBy, take: 501,
       });
       if (!automatic && transportMode && relayBranch && hasPermission(user, 'trips.plan', relayBranch)) {
@@ -89,8 +93,8 @@ export class OrdersService {
           } } },
         });
         const [inbound, outbound, recovery] = await Promise.all([hubOrders,
-          selectSubset({ AND: [relayOrdersReady(relayBranch), routes.fromRelay] }, relayPackageReady),
-          selectSubset({ AND: [recoveryOrdersReady(relayBranch), routes.direct] }, recoveryPackageReady),
+          selectSubset({ AND: [relayOrdersReady(relayBranch), routes.fromRelay, manualScope] }, relayPackageReady),
+          selectSubset({ AND: [recoveryOrdersReady(relayBranch), routes.direct, manualScope] }, recoveryPackageReady),
         ]);
         if (inbound.length + outbound.length + recovery.length > 500) throw new BadRequestException('Có hơn 500 đơn/chặng chờ lập chuyến.');
         return [...inbound.map(row => serializeHubReadyOrder(row)), ...outbound.map(row => serializeHubReadyOrder(row, true)),
@@ -171,7 +175,9 @@ export class OrdersService {
     };
     const [rows, totals] = await this.prisma.$transaction(async tx => {
       const routes = await hubDispatchRouteFilters(tx, new Date());
-      const where: Prisma.OrderWhereInput = { AND: [scope, routes.direct] };
+      const cohort = await hubDemoCohort(tx, routes.direct);
+      const where: Prisma.OrderWhereInput = { AND: [scope, routes.direct,
+        automatic ? configuredAutomaticDemoOrders() ?? cohort ?? {} : withOperationalOrders(cohort)] };
       return Promise.all([
         tx.order.findMany({ where, select: hubReadyOrderSelect, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], skip: offset, take: limit }),
         tx.order.aggregate({ where, _count: { _all: true }, _sum: { totalPackages: true, totalWeightKg: true, totalVolumeM3: true } }),

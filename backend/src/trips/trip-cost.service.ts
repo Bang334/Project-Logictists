@@ -1,11 +1,12 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Principal, tripFilter } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { RecordTripCostDto, ReviewTripCostDto, SaveTripEstimateDto, SelectCostOptionDto } from './trip-cost.dto';
 import { findTripCostDraft, presentCostBreakdown } from './trip-cost-estimate';
 import { OptimizationJobsService } from './optimization-jobs.service';
+import { HubPageDto } from '../hub/hub.dto';
 
 const entryFields = {
   id: true, category: true, amount: true, currency: true, occurredAt: true,
@@ -18,9 +19,92 @@ const tripCostFields = {
   assignments: { where: { role: 'PRIMARY' }, select: { driverId: true } },
 } satisfies Prisma.TripSelect;
 
+function branchLead(user: Principal): Principal {
+  return { ...user, grants: user.grants.filter(grant => grant.role === 'BRANCH_DISPATCH_LEAD' && grant.scopeType === 'BRANCH') };
+}
+
+function costConfirmationToken(version: number, entries: { id: string; updatedAt: Date }[]) {
+  return createHash('sha256').update(JSON.stringify([version, entries.map(entry => [entry.id, entry.updatedAt.toISOString()])])).digest('hex');
+}
+
 @Injectable()
 export class TripCostService {
   constructor(private readonly prisma: PrismaService, private readonly jobs: OptimizationJobsService) {}
+
+  listActualCosts(user: Principal, page: HubPageDto) {
+    const where: Prisma.TripWhereInput = {
+      AND: [tripFilter(branchLead(user), 'trips.approve', page.branchId)],
+      status: { in: ['DISPATCHED', 'IN_PROGRESS', 'COMPLETED'] },
+    };
+    return this.prisma.$transaction(async tx => {
+      const total = await tx.trip.count({ where });
+      const trips = await tx.trip.findMany({
+        where, orderBy: [{ plannedStartTime: 'desc' }, { id: 'desc' }],
+        skip: (page.page - 1) * page.pageSize, take: page.pageSize,
+        select: {
+          id: true, tripNumber: true, status: true, version: true, actualEndTime: true, approvedPlanVersion: true,
+          assignments: { where: { role: 'PRIMARY', status: { in: ['ASSIGNED', 'ACCEPTED', 'COMPLETED'] } },
+            orderBy: [{ startTime: 'desc' }, { id: 'desc' }], take: 1, select: { driver: { select: { fullName: true } } } },
+          costEntries: { where: { basis: 'ACTUAL', approvalStatus: { in: ['PENDING', 'APPROVED'] } },
+            orderBy: { id: 'asc' }, select: { id: true, updatedAt: true, currency: true, amount: true, approvalStatus: true } },
+        },
+      });
+      const estimateKeys = trips.map(trip => ({ tripId: trip.id, planVersion: trip.approvedPlanVersion ?? trip.version }));
+      const estimates = estimateKeys.length ? await tx.tripCostEstimate.findMany({
+        where: { approvedAt: { not: null }, OR: estimateKeys }, select: { tripId: true, amountVnd: true },
+      }) : [];
+      const estimateByTrip = new Map(estimates.map(estimate => [estimate.tripId, estimate.amountVnd]));
+      return { total, page: page.page, pageSize: page.pageSize, items: trips.map(trip => {
+        const pending = trip.costEntries.filter(entry => entry.approvalStatus === 'PENDING');
+        const totals = new Map<string, { reported: Prisma.Decimal; approved: Prisma.Decimal | null }>();
+        for (const entry of trip.costEntries) {
+          const row = totals.get(entry.currency) ?? { reported: new Prisma.Decimal(0), approved: null };
+          row.reported = row.reported.plus(entry.amount);
+          if (entry.approvalStatus === 'APPROVED') row.approved = row.approved?.plus(entry.amount) ?? entry.amount;
+          totals.set(entry.currency, row);
+        }
+        const estimate = estimateByTrip.get(trip.id);
+        const reportedVnd = totals.get('VND')?.reported;
+        return {
+          id: trip.id, tripNumber: trip.tripNumber, status: trip.status, actualEndTime: trip.actualEndTime,
+          driverName: trip.assignments[0]?.driver.fullName ?? null,
+          estimateVnd: estimate?.toFixed(4) ?? null,
+          actual: [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([currency, row]) => ({
+            currency, reported: row.reported.toFixed(4), approved: row.approved?.toFixed(4) ?? null,
+          })),
+          differenceVnd: estimate && reportedVnd ? reportedVnd.minus(estimate).toFixed(4) : null,
+          pendingCount: pending.length,
+          confirmationToken: trip.status === 'COMPLETED' && pending.length ? costConfirmationToken(trip.version, pending) : null,
+        };
+      }) };
+    }, { isolationLevel: 'RepeatableRead' });
+  }
+
+  confirmActualCosts(id: string, confirmationToken: string, user: Principal) {
+    const action = 'TRIP_ACTUAL_COSTS_CONFIRMED';
+    return this.prisma.$transaction(async tx => {
+      // Recording and reviewing individual expenses use the same trip lock.
+      const trip = await this.lockTrip(tx, id, branchLead(user), 'trips.approve');
+      if (trip.status !== 'COMPLETED') throw new ConflictException('Chỉ xác nhận chi phí sau khi chuyến kết thúc.');
+      const previous = await tx.auditLog.findFirst({
+        where: { entityType: 'Trip', entityId: id, action, changeSummary: { path: ['confirmationToken'], equals: confirmationToken } },
+        select: { id: true },
+      });
+      if (previous) return { confirmed: true };
+      const where = { tripId: id, basis: 'ACTUAL', approvalStatus: 'PENDING' } as const;
+      const pending = await tx.costEntry.findMany({ where, orderBy: { id: 'asc' }, select: { id: true, updatedAt: true } });
+      if (!pending.length || costConfirmationToken(trip.version, pending) !== confirmationToken) {
+        throw new ConflictException('Các khoản chi đã thay đổi. Hãy tải lại để đối soát trước khi xác nhận.');
+      }
+      const ids = pending.map(entry => entry.id);
+      const updated = await tx.costEntry.updateMany({
+        where: { ...where, id: { in: ids } }, data: { approvalStatus: 'APPROVED', reviewReason: null },
+      });
+      if (updated.count !== ids.length) throw new ConflictException('Các khoản chi đã thay đổi. Hãy tải lại trước khi xác nhận.');
+      await this.audit(tx, id, user, action, { confirmationToken, costEntryIds: ids });
+      return { confirmed: true };
+    });
+  }
 
   async applyOption(jobId: string, dto: SelectCostOptionDto, user: Principal) {
     const job = await this.jobs.get(user, jobId);

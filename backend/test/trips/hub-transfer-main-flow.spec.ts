@@ -678,24 +678,21 @@ describe('Main-Flow 2-Leg Hub Transfer (Contract, Persistence & Mobile Handoff)'
         findMany: jest.fn().mockResolvedValue(order.items[0].packages),
       },
       tripStop: {
-        create: jest.fn().mockImplementation(async ({ data }) => {
-          const row = { id: `ts-${++seqId}`, orderStopId: null, ...data };
-          createdStops.push(row);
-          return row;
+        createMany: jest.fn().mockImplementation(async ({ data }) => {
+          createdStops.push(...data.map((row: Record<string, unknown>) => ({ orderStopId: null, ...row })));
+          return { count: data.length };
         }),
       },
       allocation: {
-        create: jest.fn().mockImplementation(async ({ data }) => {
-          const row = { id: `alloc-${++seqId}`, ...data };
-          createdAllocs.push(row);
-          return row;
+        createMany: jest.fn().mockImplementation(async ({ data }) => {
+          createdAllocs.push(...data);
+          return { count: data.length };
         }),
       },
       stopTask: {
-        create: jest.fn().mockImplementation(async ({ data }) => {
-          const row = { id: `task-${++seqId}`, ...data };
-          createdTasks.push(row);
-          return row;
+        createMany: jest.fn().mockImplementation(async ({ data }) => {
+          createdTasks.push(...data.map((row: Record<string, unknown>) => ({ id: `task-${++seqId}`, ...row })));
+          return { count: data.length };
         }),
         findMany: jest.fn().mockImplementation(async ({ where }) => {
           const tripStopIds = new Set(
@@ -741,6 +738,9 @@ describe('Main-Flow 2-Leg Hub Transfer (Contract, Persistence & Mobile Handoff)'
     );
 
     expect(createdAllocs.map((a) => a.legNumber)).toEqual([1, 2]);
+    expect(tx.tripStop.createMany).toHaveBeenCalledTimes(2);
+    expect(tx.allocation.createMany).toHaveBeenCalledTimes(2);
+    expect(tx.stopTask.createMany).toHaveBeenCalledTimes(2);
     const hubDropStopRow = createdStops.find(
       (s) => s.stopType === StopType.DELIVERY && s.hubLocationId === 'wh-1',
     );

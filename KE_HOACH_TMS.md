@@ -1,5 +1,7 @@
 > **Chốt 12/12/2026 — phạm vi điều phối tự động liên kho:** Khi chọn một chi nhánh, danh sách xem trước và hai chế độ tối ưu lấy đơn theo chi nhánh quản lý kho xuất phát. Kho đích có thể thuộc chi nhánh khác. Quản trị viên có quyền tối ưu toàn công ty có thể chọn tất cả chi nhánh đang hoạt động. Điều phối thủ công dùng hàng đợi READY toàn mạng để ghép hàng theo quy tắc hiện hành.
 
+> **Cập nhật 14/12/2026 — xác nhận giao nhận theo lượt ghé kho.** Các điểm dừng liên tiếp cùng kho được gom thành một lượt ghé. Nhân viên kho xác nhận xe đến một lần và có thể xác nhận xuất các kiện theo thứ tự bố trí đã duyệt trong một thao tác. Phiếu nhận và kết quả bàn giao vẫn ghi theo từng kiện. Chỉ xác nhận xe rời sau khi hoàn tất lượt ghé. Nếu xe quay lại sau khi đi qua điểm khác, hệ thống ghi lượt ghé riêng. Tại kho kết thúc, xe xác nhận đến và hoàn tất bàn giao để tài xế kết thúc chuyến.
+
 > **Cập nhật 07/12/2026 — xác nhận rời kho khi xe chở nhiều đơn (§6.12).** Một lần xác nhận ghi một sự kiện cho mỗi đơn đang trên xe. Tất cả sự kiện giữ cùng mã lệnh để truy vết, và mỗi cặp mã lệnh–đơn chỉ ghi được một lần. Migration bổ sung thay ràng buộc duy nhất và giữ dữ liệu sự kiện đã lưu. Muốn khôi phục ràng buộc cũ sau khi đã phát sinh lệnh nhiều đơn cần xử lý riêng để bảo toàn lịch sử. [Migration](backend/prisma/migrations/20261207110000_order_event_command_per_order/migration.sql).
 
 > **Cập nhật 06/12/2026 — thực hiện phương án sự cố liên kho và tổng kết vận hành (§6.10, §6.12–6.13).** Khi kho từ chối kiện hoặc xe gặp sự cố, Điều phối viên trình phương án giữ kiện tại kho dỡ của kiện theo kế hoạch đã duyệt. Trưởng chi nhánh duyệt hoặc thu hồi phương án. Sau khi xe đến, Nhân viên kho xác nhận trên phiếu kiểm đếm và ghi người bàn giao. TMS lưu vị trí kiện, tình trạng thực nhận, người thao tác và lịch sử quyết định. Kiện giữ tại kho chờ đối soát tiếp, đơn vẫn có thể còn chưa hoàn tất khi chuyến kết thúc. Chuyển tải, thay xe và giữ tại kho ngoài kế hoạch cần phương án xếp dỡ, bàn giao và lập lại phần tuyến còn lại.
@@ -314,6 +316,9 @@ Tổng thể tích nhỏ hơn thể tích thùng **không chứng minh** xếp v
 ### 6.9. Điều phối và thay đổi kế hoạch
 
 - Điều phối thủ công phải hoạt động được trước khi có optimizer.
+- Bàn lập kế hoạch thủ công bắt đầu từ đơn sẵn sàng. Hệ thống gợi ý thứ tự lấy/giao, kho đầu/cuối và tra tài nguyên sau khi điều phối viên chọn giờ xuất phát và giờ đến. Giữ quy tắc lấy trước giao và kiểm tra tải từng chặng theo BR03/BR04.
+- Gợi ý xe và tài xế trong bán kính 50 km tính từ kho xuất phát. Xe được gán khi đã có mặt tại kho. Với tài xế ở điểm sẵn sàng khác kho, khi tạo chuyến vẫn kiểm tra thời gian đi đường đến nhận việc.
+- Điều phối viên gửi yêu cầu ca bổ sung từ bàn lập kế hoạch. Trưởng điều phối duyệt hoặc từ chối trong cùng chi nhánh. Khi duyệt, hệ thống ghi các khoảng ca còn thiếu, giữ nguyên ca đã có và kiểm tra xung đột trước khi ghi.
 - Optimizer tạo phương án nháp; không tự thay đổi chuyến đã phát hành.
 - Kéo một đơn sang xe khác phải kiểm tra cả xe nguồn và xe đích, hàng đã lấy, lịch và thứ tự giao.
 - Phân biệt “kiểm tra tính hợp lệ” với “tối ưu lại”: bản chỉnh thủ công luôn được kiểm tra; chạy tối ưu lại theo lựa chọn.
@@ -388,6 +393,8 @@ Tracking nền cần quyền và cấu hình ứng dụng; phải thử nghiệm
 
 **Hành vi trang web.** Trong chi tiết chuyến, mục **Sự cố cần xử lý** hiển thị loại sự cố, kiện, vị trí ghi nhận gần nhất, người phụ trách, hạn và trạng thái. Lọc theo trạng thái, mở được phiếu liên quan và xem lịch sử quyết định. Trạng thái **Quá hạn** tính từ hạn đã nhập cho hồ sơ. Hồ sơ chưa có hạn hiển thị **Chưa đặt hạn**.
 
+Điều phối viên có trang **Sự cố phát sinh** để xem báo cáo tài xế đã gửi thành công từ app theo phạm vi chi nhánh. Danh sách đọc các sự kiện `DRIVER_REPORTED` từ hồ sơ sự cố liên kho, hiển thị chuyến, kiện và nội dung báo cáo. Thao tác xử lý sự cố tại trang này sẽ được xác định sau.
+
 **Điều kiện nghiệm thu**
 
 1. Một phiếu có kiện A nhận tốt, B nhận hỏng và C báo thiếu tạo hai hồ sơ đúng kiện. Lặp xác nhận phiếu vẫn chỉ có hai hồ sơ. B hiển thị tại kho đích, C hiển thị dấu vết trên chuyến và cần xác minh.
@@ -409,6 +416,8 @@ Tracking nền cần quyền và cấu hình ứng dụng; phải thử nghiệm
 Mục **Chi tiết chi phí tối ưu** trong thẻ **Dự toán chuyến** hiển thị số tiền và căn cứ của từng khoản trước khi duyệt. Nhiên liệu tách phần nền và phụ trội theo tải. Chi phí tài xế tách lương cố định phân bổ và thù lao chuyến. Chi phí giữ hàng, trễ giao và mất cân bằng tải được trình bày ở nhóm mô hình tối ưu, bên ngoài tổng dự toán vận hành. Khi duyệt, lưu cả chi tiết cùng phiên bản kế hoạch. Bản đã duyệt từ trước hiển thị theo mức chi tiết đã lưu.
 
 Trong Giám sát chuyến, Điều phối viên ghi khoản thực tế bằng VND và mã chứng từ hoặc căn cứ phát sinh. Trưởng chi nhánh xác nhận hoặc trả lại có lý do. Admin tra cứu và số liệu Tổng quan chỉ cộng khoản đã xác nhận. Chênh lệch so với dự toán đã duyệt phản ánh các khoản đã xác nhận đến thời điểm tra cứu. Nhân viên kho tiếp tục dùng phiếu và mốc tại kho để cung cấp bằng chứng bàn giao. Chưa đặt ngưỡng vượt dự toán tự động.
+
+Trang **Chi phí thực tế** của Trưởng chi nhánh so sánh dự toán đã duyệt với tổng khoản thực tế đang chờ và đã xác nhận của từng chuyến. Trang hiển thị riêng tổng đã xác nhận và chỉ tính chênh lệch VND khi đủ hai số liệu. Khi chuyến kết thúc, Trưởng chi nhánh có thể xác nhận cùng lúc các khoản đang chờ. Khoản phát sinh sau đó phải được xác nhận trong lượt mới.
 
 **Dashboard chi nhánh.** Trưởng chi nhánh xem số liệu chi nhánh được cấp. Admin xem tổng công ty và mở cùng màn chi tiết theo từng chi nhánh đang hoạt động, giữ kỳ lọc. Số đơn căn cứ ngày đặt đơn vận tải và chi nhánh quản lý đơn. Đơn trung chuyển được đếm một lần, còn chi phí từng chuyến thuộc chi nhánh quản lý chuyến.
 

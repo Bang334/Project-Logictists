@@ -12,6 +12,7 @@ const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage'));
 const BranchDetailPage = lazy(() => import('./pages/BranchDetailPage'));
 const BranchAdminPanel = lazy(() => import('./components/BranchAdminPanel'));
 const TripMonitoringPage = lazy(() => import('./pages/TripMonitoringPage'));
+const TripActualCostsPage = lazy(() => import('./pages/TripActualCostsPage'));
 const OrdersPage = lazy(() => import('./pages/OrdersPage'));
 const HubOrdersPage = lazy(() => import('./pages/HubOrdersPage'));
 const WarehousesPage = lazy(() => import('./pages/WarehousesPage'));
@@ -19,7 +20,6 @@ const CustomersPage = lazy(() => import('./pages/CustomersPage'));
 const FleetPage = lazy(() => import('./pages/FleetPage'));
 const DispatchPage = lazy(() => import('./pages/DispatchPage'));
 const AutomaticDispatchPage = lazy(() => import('./pages/AutomaticDispatchPage'));
-const DriverScheduleDemoPage = lazy(() => import('./pages/DriverScheduleDemoPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
 const { Content } = Layout;
@@ -62,6 +62,8 @@ const MainLayout: React.FC = () => {
       case 'branch-detail': return <BranchDetailPage />;
       case 'trips':
         return <TripMonitoringPage />;
+      case 'actual-costs':
+        return <TripActualCostsPage />;
       case 'dashboard':
         return <DashboardPage onNavigate={setCurrentTab} />;
       case 'orders':
@@ -78,8 +80,6 @@ const MainLayout: React.FC = () => {
       case 'dispatch-auto':
       case 'tracking-demo':
         return <AutomaticDispatchPage onNavigate={setCurrentTab} />;
-      case 'demo-lich-tai-xe':
-        return <DriverScheduleDemoPage userId={user.id} />;
       case 'settings':
         return <SettingsPage />;
       default:

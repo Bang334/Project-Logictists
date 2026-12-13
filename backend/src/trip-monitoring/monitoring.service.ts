@@ -78,7 +78,9 @@ export class MonitoringService {
       const total = await db.trip.count({ where });
       const trips = await db.trip.findMany({ where, select: headerSelect, orderBy: [{ plannedStartTime: 'desc' }, { id: 'desc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize });
       const ids = trips.map(t => t.id);
-      const stops = await db.tripStop.findMany({ where: { tripId: { in: ids } }, select: { tripId: true, status: true, tasks: { select: { packageId: true, order: { select: hubOrderModeSelect }, allocation: { select: { packageId: true } } } } } });
+      const stops = await db.tripStop.findMany({ where: { tripId: { in: ids } }, select: { tripId: true, status: true,
+        _count: { select: { hubIncidents: { where: { status: 'OPEN', events: { some: { action: 'DRIVER_REPORTED' } } } } } },
+        tasks: { select: { packageId: true, order: { select: hubOrderModeSelect }, allocation: { select: { packageId: true } } } } } });
       const hubIds = ids.filter(id => stops.some(s => s.tripId === id && s.tasks.some(t => isHubOrder(t.order))));
       if (stops.some(s => hubIds.includes(s.tripId) && s.tasks.some(t => !isHubOrder(t.order)))) throw new ConflictException({ code: 'MONITORING_LINK_CONFLICT', message: 'Chuyến trộn nhiệm vụ liên kho và nhiệm vụ cũ.' });
       const legacyIds = ids.filter(id => !hubIds.includes(id));
@@ -92,7 +94,8 @@ export class MonitoringService {
         const own = stops.filter(s => s.tripId === t.id);
         const packages = new Set(own.flatMap(s => s.tasks.flatMap(task => task.packageId || task.allocation?.packageId ? [task.packageId || task.allocation?.packageId] : [])));
         const deliveredCount = hubIds.includes(t.id) ? new Set(received.filter(r => r.tripId === t.id).map(r => r.packageId)).size : new Set(delivered.filter(r => r.stopTask.tripStop.tripId === t.id && r.deliveryAttempt.tripStopId === r.stopTask.tripStop.id && r.packageId === (r.stopTask.packageId || r.stopTask.allocation?.packageId)).map(r => r.packageId)).size;
-        return { ...t, stopCount: own.length, completedStopCount: own.filter(s => s.status === 'COMPLETED').length, packageCount: packages.size, deliveredCount };
+        return { ...t, stopCount: own.length, completedStopCount: own.filter(s => s.status === 'COMPLETED').length, packageCount: packages.size, deliveredCount,
+          pendingDriverIncidentCount: own.reduce((sum, stop) => sum + stop._count.hubIncidents, 0) };
       }), total, page: q.page, pageSize: q.pageSize, fetchedAt: new Date() };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }

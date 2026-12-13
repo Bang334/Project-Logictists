@@ -1,9 +1,11 @@
-﻿import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Query, Req, ParseEnumPipe } from '@nestjs/common';
+﻿import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Query, Req, ParseEnumPipe } from '@nestjs/common';
 import { DriverStatus } from '@prisma/client';
 import { TransportMode } from '../orders/hub-order-mode';
 import { DriversService } from './drivers.service';
 import { UpdateDriverDto } from './dto/update-driver.dto';
 import { AuthRequest, RequirePermission } from '../auth/access';
+
+import { DecideManualShiftDto, RequestManualShiftDto } from './dto/manual-shift.dto';
 
 @Controller('drivers')
 export class DriversController {
@@ -36,6 +38,29 @@ export class DriversController {
     @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode,
     @Query('at') at?: string) {
     return this.service.getAvailable(req.user, branchId, transportMode === TransportMode.HUB_TO_HUB, at);
+  }
+  @RequirePermission('drivers.read')
+  @Get('manual-planning')
+  manualPlanning(@Req() req: AuthRequest, @Query('branchId', ParseUUIDPipe) branchId: string,
+    @Query('warehouseId', ParseUUIDPipe) warehouseId: string, @Query('at') at: string, @Query('until') until: string) {
+    return this.service.manualPlanning(req.user, branchId, warehouseId, at, until);
+  }
+  @RequirePermission('authenticated')
+  @Get('manual-shift-requests')
+  manualShiftRequests(@Req() req: AuthRequest, @Query('branchId', ParseUUIDPipe) branchId: string) {
+    return this.service.manualShiftRequests(req.user, branchId);
+  }
+  @RequirePermission('trips.plan')
+  @Post('manual-shift-requests')
+  requestManualShift(@Req() req: AuthRequest, @Body() dto: RequestManualShiftDto,
+    @Headers('idempotency-key') key?: string) {
+    return this.service.requestManualShift(req.user, dto, key);
+  }
+  @RequirePermission('trips.approve')
+  @Post('manual-shift-requests/:id/decision')
+  decideManualShift(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: DecideManualShiftDto, @Headers('idempotency-key') key?: string) {
+    return this.service.decideManualShift(req.user, id, dto, key);
   }
   @RequirePermission('drivers.read')
   @Get(':id')

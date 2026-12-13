@@ -1,6 +1,7 @@
 import { BadRequestException, Body, Controller, DefaultValuePipe, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Put, Query, Req } from '@nestjs/common';
 import { AuthRequest, RequirePermission } from '../auth/access';
-import { RecordTripCostDto, ReviewTripCostDto, SaveTripEstimateDto, SelectCostOptionDto } from './trip-cost.dto';
+import { HubPageDto } from '../hub/hub.dto';
+import { ConfirmTripActualCostsDto, RecordTripCostDto, ReviewTripCostDto, SaveTripEstimateDto, SelectCostOptionDto } from './trip-cost.dto';
 import { TripCostService } from './trip-cost.service';
 
 @Controller('trips/:tripId/costs')
@@ -42,5 +43,21 @@ export class TripCostOptionController {
   @Post(':jobId/apply')
   apply(@Param('jobId', ParseUUIDPipe) jobId: string, @Body() dto: SelectCostOptionDto, @Req() req: AuthRequest) {
     return this.costs.applyOption(jobId, dto, req.user);
+  }
+}
+
+@Controller('trip-costs/actual')
+@RequirePermission('trips.approve')
+export class TripActualCostController {
+  constructor(private readonly costs: TripCostService) {}
+
+  @Get() @Header('Cache-Control', 'private, no-store')
+  list(@Req() req: AuthRequest, @Query() query: HubPageDto) {
+    return this.costs.listActualCosts(req.user, query);
+  }
+
+  @Post(':tripId/confirm')
+  confirm(@Param('tripId', ParseUUIDPipe) id: string, @Body() body: ConfirmTripActualCostsDto, @Req() req: AuthRequest) {
+    return this.costs.confirmActualCosts(id, body.confirmationToken, req.user);
   }
 }

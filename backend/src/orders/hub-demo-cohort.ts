@@ -1,0 +1,32 @@
+import type { Prisma } from '@prisma/client';
+import { hubDispatchRouteFilters } from '../hub/hub-service-routes';
+
+export function configuredAutomaticDemoOrders(): Prisma.OrderWhereInput | undefined {
+  const ids = process.env.TMS_HUB_AUTO_DEMO_ORDER_IDS?.split(',').map(id => id.trim()).filter(Boolean);
+  return ids?.length ? { id: { in: ids } } : undefined;
+}
+
+export async function hubDemoCohort(
+  db: Prisma.TransactionClient,
+  directRoutes?: Prisma.OrderWhereInput,
+): Promise<Prisma.OrderWhereInput | undefined> {
+  const branchCode = process.env.TMS_HUB_DEMO_COHORT_BRANCH?.trim();
+  if (!branchCode) return undefined;
+  const configured = configuredAutomaticDemoOrders();
+  if (configured) return configured;
+  const route = directRoutes ?? (await hubDispatchRouteFilters(db, new Date())).direct;
+  const orders: Prisma.OrderWhereInput = {
+    branch: { code: branchCode, active: true },
+    OR: [{ orderNumber: { startsWith: 'DEMO-400-' } }, { orderNumber: { startsWith: 'DEMO-500-' } }],
+  };
+  const sample = (where: Prisma.OrderWhereInput, take: number) => db.scheduleDemoOrder.findMany({
+    where: { order: { AND: [orders, where] } }, orderBy: { position: 'asc' }, take, select: { orderId: true },
+  });
+  const selected = await sample(route, 10);
+  if (selected.length < 10) selected.push(...await sample({ NOT: route }, 10 - selected.length));
+  return { id: { in: selected.map(row => row.orderId) } };
+}
+
+export function withOperationalOrders(cohort: Prisma.OrderWhereInput | undefined): Prisma.OrderWhereInput {
+  return cohort ? { OR: [{ scheduleDemoOrder: { is: null } }, cohort] } : {};
+}

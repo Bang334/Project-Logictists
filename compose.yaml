@@ -65,6 +65,9 @@ services:
       OPTIMIZER_URL: http://optimizer:8000
       TMS_ROUTING_PROVIDER: VALHALLA
       VALHALLA_URL: http://valhalla:8002
+      TMS_HUB_DEMO_COHORT_BRANCH: "${TMS_HUB_DEMO_COHORT_BRANCH:-}"
+      TMS_HUB_AUTO_DEMO_ORDER_IDS: "${TMS_HUB_AUTO_DEMO_ORDER_IDS:-}"
+      TMS_HUB_AUTO_DEMO_RESOURCE_TAG: "${TMS_HUB_AUTO_DEMO_RESOURCE_TAG:-}"
       STORAGE_ROOT: /app/uploads
       DRIVER_PROOF_STORAGE_ROOT: /app/driver-proofs
     ports:

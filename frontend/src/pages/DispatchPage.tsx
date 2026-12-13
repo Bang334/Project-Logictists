@@ -1,5 +1,6 @@
 import dayjs, { Dayjs } from 'dayjs';
 import { useAuth } from '../context/AuthContext';
+import { canOpenTab } from '../utils/navigationAccess';
 import { getRealtimeSocket } from '../api/realtime';
 import React, { startTransition, useCallback, useMemo, useEffect, useRef, useState } from 'react';
 import {
@@ -18,6 +19,7 @@ import {
   Spin,
   Alert,
   Input,
+  Modal,
   DatePicker,
   App as AntdApp,
 } from 'antd';
@@ -33,6 +35,8 @@ import {
   PlayCircleOutlined,
   PauseCircleOutlined,
 } from '@ant-design/icons';
+import type { ManualPlanningDriver, ManualShiftRequest } from '../api/client';
+import { suggestManualStops } from '../utils/manualDispatchRoute';
 import { apiErrorMessage, branchesApi, vehiclesApi, driversApi, ordersApi, tripsApi, mapboxApi } from '../api/client';
 import {
   Vehicle,
@@ -40,6 +44,7 @@ import {
   Trip,
   Branch,
   LoadProfileResult,
+  LegLoadStatus,
   OptimizationResultUI,
 } from '../types';
 import type { HubReadyOrder } from '../types/hub';
@@ -52,13 +57,21 @@ import { formatDecimal } from '../utils/format';
 import { ResourceAvailabilityNotice } from '../components/ResourceAvailabilityNotice';
 import { HubVehicleUseApprovals } from '../components/HubVehicleUseApprovals';
 import { useHubMutation } from '../utils/useHubResource';
-import { buildRouteProfile, calculateStopMilestonesKm, getStepIndexForDistance } from '../utils/geoSimulation';
+import { calculateDistanceKm, buildRouteProfile, calculateStopMilestonesKm, getStepIndexForDistance } from '../utils/geoSimulation';
 
 const { Title, Text } = Typography;
+const loadNumber = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 });
+const loadPercent = new Intl.NumberFormat('vi-VN', { style: 'percent', maximumFractionDigits: 2 });
+
+function formatLoadPercent(percent: number) {
+  if (percent > 0 && percent < 0.01) return '<0,01%';
+  if (percent > 100 && percent < 100.005) return '>100%';
+  return loadPercent.format(percent / 100);
+}
 
 const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false }) => {
   const createCommandRef = useRef<{ payloadHash: string; key: string } | null>(null);
-  const { message } = AntdApp.useApp();
+  const { message, modal } = AntdApp.useApp();
   const { can, branchId, user } = useAuth();
   const publishMutation = useHubMutation();
   const [pendingPublish, setPendingPublish] = useState<{ id: string; version: number; tripNumber: string }>();
@@ -66,7 +79,19 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
   const approvalOnly = !publishView && !canPlan && can('trips.approve');
   const canLoadPlanningInputs = canPlan && Boolean(branchId);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [windowVehicles, setWindowVehicles] = useState<Vehicle[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
+  const [manualDrivers, setManualDrivers] = useState<ManualPlanningDriver[]>([]);
+  const [shiftDriver, setShiftDriver] = useState('');
+  const [shiftReason, setShiftReason] = useState('');
+  const [shiftRequests, setShiftRequests] = useState<ManualShiftRequest[]>([]);
+  const [shiftRequestsError, setShiftRequestsError] = useState('');
+  const [shiftRequestsLoading, setShiftRequestsLoading] = useState(false);
+  const [shiftRefresh, setShiftRefresh] = useState(0);
+  const decisionKeys = useRef(new Map<string, string>());
+  const [savingShift, setSavingShift] = useState(false);
+  const [shiftError, setShiftError] = useState('');
+  const shiftCommand = useRef<{ payload: string; key: string } | undefined>(undefined);
   const [driversLoading, setDriversLoading] = useState(false);
   const [driverRefresh, setDriverRefresh] = useState(0);
   const [driverLoadError, setDriverLoadError] = useState('');
@@ -125,23 +150,120 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
   }, [optimizationInputKey]);
 
   const planningStartAt = plannedTimes[0].toISOString();
+  const planningEndAt = plannedTimes[1].toISOString();
+  const departureId = startLocation?.locationId;
   useEffect(() => {
-    if (!canLoadPlanningInputs) return;
+    if (!canLoadPlanningInputs || !branchId || (!editingTripId && !departureId)) {
+      setManualDrivers([]);
+      setWindowVehicles([]);
+      setDriversLoading(false);
+      setDriverLoadError('');
+      return;
+    }
     let current = true;
     setDriversLoading(true);
     setDriverLoadError('');
-    void driversApi.getAvailable(branchId, 'HUB_TO_HUB', planningStartAt).then(({ data }) => {
-      if (!current) return;
-      setDrivers(data);
-      setSelectedDriverId(id => data.some(driver => driver.id === id) ? id : editingTripId ? '' : data[0]?.id ?? '');
-    }).catch(error => {
-      if (!current) return;
-      setDrivers([]);
-      setSelectedDriverId('');
-      setDriverLoadError(apiErrorMessage(error));
-    }).finally(() => { if (current) setDriversLoading(false); });
+    const loadDrivers = async () => {
+      try {
+        if (editingTripId) {
+          const { data } = await driversApi.getAvailable(branchId, 'HUB_TO_HUB', planningStartAt);
+          if (!current) return;
+          setDrivers(data);
+        } else if (departureId) {
+          const [{ data }, { data: availableVehicles }] = await Promise.all([
+            driversApi.manualPlanning(branchId, departureId, planningStartAt, planningEndAt),
+            vehiclesApi.getAvailable(branchId, 'HUB_TO_HUB', planningStartAt, planningEndAt),
+          ]);
+          if (!current) return;
+          setManualDrivers(data);
+          setWindowVehicles(availableVehicles);
+          setSelectedVehicleId(id => availableVehicles.some(vehicle => vehicle.id === id
+            && vehicle.planningDepotLocation?.id === departureId) ? id : '');
+          setSelectedDriverId(id => data.some(driver => driver.id === id && driver.eligibility === 'COVERED') ? id : '');
+        }
+      } catch (error) {
+        if (!current) return;
+        setDrivers([]);
+        setManualDrivers([]);
+        setWindowVehicles([]);
+        setDriverLoadError(apiErrorMessage(error));
+      } finally {
+        if (current) setDriversLoading(false);
+      }
+    };
+    void loadDrivers();
     return () => { current = false; };
-  }, [branchId, canLoadPlanningInputs, driverRefresh, editingTripId, planningStartAt]);
+  }, [branchId, canLoadPlanningInputs, departureId, driverRefresh, editingTripId, planningStartAt, planningEndAt]);
+
+  const canApproveShift = Boolean(branchId && !publishView && can('trips.approve', { branchId }));
+  const canSeeShiftRequests = canLoadPlanningInputs || canApproveShift;
+  useEffect(() => {
+    if (!branchId || !canSeeShiftRequests) return;
+    let current = true;
+    setShiftRequestsLoading(true);
+    setShiftRequestsError('');
+    void driversApi.manualShiftRequests(branchId).then(({ data }) => {
+      if (current) setShiftRequests(data);
+    }).catch(error => {
+      if (current) {
+        setShiftRequests([]);
+        setShiftRequestsError(apiErrorMessage(error));
+      }
+    }).finally(() => { if (current) setShiftRequestsLoading(false); });
+    return () => { current = false; };
+  }, [branchId, canSeeShiftRequests, shiftRefresh]);
+
+  const saveAdditionalShift = async () => {
+    if (!shiftDriver || !shiftReason.trim() || !branchId || !departureId || savingShift) return;
+    const payload = {
+      branchId, warehouseId: departureId, driverId: shiftDriver,
+      startsAt: planningStartAt, endsAt: planningEndAt, reason: shiftReason.trim(),
+    };
+    const fingerprint = JSON.stringify(payload);
+    if (shiftCommand.current?.payload !== fingerprint) {
+      shiftCommand.current = { payload: fingerprint, key: crypto.randomUUID() };
+    }
+    setSavingShift(true);
+    setShiftError('');
+    try {
+      await driversApi.requestManualShift(payload, shiftCommand.current.key);
+      setShiftDriver('');
+      setShiftRefresh(value => value + 1);
+      message.success('Đã gửi yêu cầu duyệt ca bổ sung cho trưởng điều phối.');
+    } catch (error) {
+      setShiftError(apiErrorMessage(error));
+    } finally {
+      setSavingShift(false);
+    }
+  };
+
+  const decideShift = (request: ManualShiftRequest, decision: 'APPROVED' | 'REJECTED') => {
+    if (!branchId || !canApproveShift) return;
+    const approve = decision === 'APPROVED';
+    modal.confirm({
+      title: approve ? 'Duyệt ca bổ sung' : 'Từ chối ca bổ sung',
+      content: approve
+        ? `Xác nhận ${request.driver.fullName} có thể nhận việc đúng giờ tại ${request.warehouse.name} và làm việc trong khung giờ đã yêu cầu.`
+        : `Từ chối yêu cầu ca của ${request.driver.fullName}?`,
+      okText: approve ? 'Xác nhận duyệt' : 'Từ chối',
+      cancelText: 'Quay lại',
+      onOk: async () => {
+        const action = `${request.id}:${decision}`;
+        const key = decisionKeys.current.get(action) ?? crypto.randomUUID();
+        decisionKeys.current.set(action, key);
+        try {
+          await driversApi.decideManualShift(request.id, branchId, decision, key);
+          decisionKeys.current.delete(action);
+          setShiftRefresh(value => value + 1);
+          setDriverRefresh(value => value + 1);
+          message.success(approve ? 'Đã duyệt ca bổ sung.' : 'Đã từ chối yêu cầu.');
+        } catch (error) {
+          message.error(apiErrorMessage(error));
+          throw error;
+        }
+      },
+    });
+  };
 
   const fetchData = async () => {
     const request = ++dataRequest.current;
@@ -163,7 +285,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
         : tRes.data;
       setTrips(visibleTrips);
 
-      if (!editingTripId) setSelectedVehicleId(id => vRes.data.some(vehicle => vehicle.id === id) ? id : vRes.data[0]?.id ?? '');
+      if (!editingTripId) setSelectedVehicleId(id => vRes.data.some(vehicle => vehicle.id === id) ? id : '');
       const selected = visibleTrips.find(trip => trip.id === activeTrip?.id) ?? visibleTrips[0];
       setActiveTrip(selected ?? null);
       if (selected) {
@@ -375,6 +497,10 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       setActiveTrip(res.data);
       createCommandRef.current = null;
       setSelectedOrderIds([]);
+      setOrderedStopIds([]);
+      setSelectedVehicleId('');
+      setSelectedDriverId('');
+      setOptimization(null);
       fetchLoadProfile(res.data.id);
       fetchData();
     } catch (err: any) {
@@ -453,44 +579,30 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
         void message.warning('Chặng trung chuyển hoặc phần kiện cần xếp lại phải lập chuyến riêng.');
         return;
       }
-      setSelectedOrderIds((current) => [...current, order.id]);
-      setOrderedStopIds((current) => [
-        ...current,
-        ...order.stops
-          .slice()
-          .sort((a, b) => a.sequence - b.sequence)
-          .map((stop) => stop.id),
-      ]);
-    } else {
-      const stopIds = new Set(order.stops.map((stop) => stop.id));
-      setSelectedOrderIds((current) => current.filter((id) => id !== order.id));
-      setOrderedStopIds((current) => current.filter((id) => !stopIds.has(id)));
     }
+    const next = checked ? [...selectedOrderIds, order.id] : selectedOrderIds.filter(id => id !== order.id);
+    setSelectedOrderIds(next);
+    setOrderedStopIds(suggestManualStops(orders.filter(row => next.includes(row.id))));
     setOptimization(null);
   };
 
   const moveStop = (index: number, offset: -1 | 1) => {
     const target = index + offset;
     if (target < 0 || target >= orderedStopIds.length) return;
+    const next = [...orderedStopIds];
+    [next[index], next[target]] = [next[target], next[index]];
+    if (!editingTripId && chosenOrders.some(order => {
+      const orderStops = [...order.stops].sort((a, b) => a.sequence - b.sequence);
+      return orderStops.some((stop, i) => i > 0 && next.indexOf(stop.id) < next.indexOf(orderStops[i - 1].id));
+    })) {
+      void message.warning('Điểm lấy hàng phải đứng trước điểm giao của cùng đơn.');
+      return;
+    }
     setOptimization(null);
-    setOrderedStopIds((current) => {
-      const next = [...current];
-      [next[index], next[target]] = [next[target], next[index]];
-      return next;
-    });
+    setOrderedStopIds(next);
   };
 
   const editingVehicle = editingTripId === activeTrip?.id ? activeTrip.vehicle : undefined;
-  const vehicleOptions = editingVehicle && !vehicles.some(vehicle => vehicle.id === editingVehicle.id) ? [editingVehicle, ...vehicles] : vehicles;
-  const selectedVehicle = vehicleOptions.find(v => v.id === selectedVehicleId);
-  const departureDepot = selectedVehicle?.planningDepotLocation;
-
-  useEffect(() => {
-    if (editingTripId) return;
-    const depot = departureDepot;
-    setStartLocation(depot ? { locationId: depot.id, address: depot.address, latitude: depot.latitude, longitude: depot.longitude } : null);
-    setEndLocation(null);
-  }, [editingTripId, departureDepot]);
 
   // Tính tổng trọng tải tạm tính của các đơn đang chọn
   const chosenOrders = useMemo(
@@ -525,6 +637,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
           if (task?.orderStopId) {
             map.set(task.orderStopId, {
               id: task.orderStopId,
+              locationId: stop.locationId,
               type: stop.stopType === 'PICKUP' ? 'PICKUP' : 'DELIVERY',
               address: stop.address,
               latitude: stop.latitude,
@@ -536,6 +649,51 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     }
     return map;
   }, [activeTrip, chosenOrders, editingTripId]);
+
+  const endpointOptions = useMemo(() => {
+    const pickups = new Map<string, { label: string; location: NonNullable<typeof startLocation> }>();
+    const deliveries = new Map<string, { label: string; location: NonNullable<typeof endLocation> }>();
+    for (const id of orderedStopIds) {
+      const stop = selectedStopById.get(id);
+      if (!stop?.locationId) continue;
+      const warehouse = chosenOrders.flatMap(order => order.stops).find(row => row.id === id);
+      const label = warehouse ? readyWarehouseLabel(warehouse) : stop.address;
+      const location = { locationId: stop.locationId, address: stop.address, latitude: stop.latitude, longitude: stop.longitude };
+      (stop.type === 'PICKUP' ? pickups : deliveries).set(stop.locationId, { label, location });
+    }
+    return { pickups, deliveries };
+  }, [chosenOrders, orderedStopIds, selectedStopById]);
+
+  useEffect(() => {
+    if (editingTripId) return;
+    const { pickups, deliveries } = endpointOptions;
+    setStartLocation(current => current?.locationId && pickups.has(current.locationId)
+      ? current : pickups.values().next().value?.location ?? null);
+    const finalDelivery = [...orderedStopIds].reverse().map(id => selectedStopById.get(id))
+      .find(stop => stop?.type === 'DELIVERY');
+    setEndLocation(current => current?.locationId && deliveries.has(current.locationId)
+      ? current : finalDelivery?.locationId ? deliveries.get(finalDelivery.locationId)?.location ?? null : null);
+  }, [editingTripId, endpointOptions, orderedStopIds, selectedStopById]);
+
+  const eligibleVehicles = editingTripId ? vehicles : windowVehicles.filter(vehicle =>
+    departureId && vehicle.planningDepotLocation?.id === departureId);
+  const vehicleOptions = editingVehicle && !eligibleVehicles.some(vehicle => vehicle.id === editingVehicle.id)
+    ? [editingVehicle, ...eligibleVehicles] : eligibleVehicles;
+  const selectedVehicle = vehicleOptions.find(vehicle => vehicle.id === selectedVehicleId);
+  const nearbyVehicles = !editingTripId && startLocation ? windowVehicles.flatMap(vehicle => {
+    const depot = vehicle.planningDepotLocation;
+    if (!depot || depot.id === departureId) return [];
+    const distanceKm = calculateDistanceKm(
+      startLocation.latitude, startLocation.longitude, depot.latitude, depot.longitude,
+    );
+    return distanceKm <= 50 ? [{ vehicle, distanceKm }] : [];
+  }).sort((a, b) => a.distanceKm - b.distanceKm) : [];
+  const coveredDrivers = manualDrivers.filter(driver => driver.eligibility === 'COVERED');
+  const supplementalDrivers = manualDrivers.filter(driver => driver.eligibility === 'NEEDS_SHIFT'
+    && !shiftRequests.some(request => request.driverId === driver.id && request.warehouseId === departureId
+      && request.status === 'PENDING' && new Date(request.startsAt).toISOString() === planningStartAt
+      && new Date(request.endsAt).toISOString() === planningEndAt));
+
 
   // Tự động kết nối tuyến đường qua dịch vụ routing ngay khi người dùng chọn đơn / đổi thứ tự điểm dừng
   useEffect(() => {
@@ -707,7 +865,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     {
       title: 'Chặng / Điểm Dừng',
       key: 'stop',
-      render: (_: any, r: any) => (
+      render: (_: unknown, r: LegLoadStatus) => (
         <div>
           <Tag color={r.stopType === 'PICKUP' ? 'green' : 'orange'}>
             #{r.stopIndex} {r.action === 'LOAD' ? 'BỐC HÀNG (+)' : 'DỠ HÀNG (-)'}
@@ -719,11 +877,12 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     {
       title: 'Tải Trọng Trên Xe (kg)',
       key: 'weight',
-      render: (_: any, r: any) => (
+      render: (_: unknown, r: LegLoadStatus) => (
         <div>
-          <strong>{r.currentWeightKg.toLocaleString()} kg</strong>
+          <strong>{loadNumber.format(r.currentWeightKg)} kg</strong>
           <Progress
             percent={r.weightUtilizationPercent}
+            format={() => formatLoadPercent(r.weightUtilizationPercent)}
             size="small"
             status={r.weightUtilizationPercent > 100 ? 'exception' : 'active'}
           />
@@ -733,11 +892,12 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     {
       title: 'Thể Tích (m³)',
       key: 'volume',
-      render: (_: any, r: any) => (
+      render: (_: unknown, r: LegLoadStatus) => (
         <div>
-          <span>{r.currentVolumeM3} m³</span>
+          <span>{loadNumber.format(r.currentVolumeM3)} m³</span>
           <Progress
             percent={r.volumeUtilizationPercent}
+            format={() => formatLoadPercent(r.volumeUtilizationPercent)}
             size="small"
             strokeColor="#10b981"
             status={r.volumeUtilizationPercent > 100 ? 'exception' : 'normal'}
@@ -757,7 +917,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
   }
 
   return (
-    <div className="tms-page">
+    <div className="tms-page dispatch-planning">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
         <div>
           <Title level={4} style={{ margin: 0 }}>
@@ -783,88 +943,11 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
         <Col xs={24} xl={10}>
           {canPlan && !branchId && <Alert type="info" showIcon message="Chọn chi nhánh làm việc để lập kế hoạch." style={{ marginBottom: 20 }} />}
           {canLoadPlanningInputs && <Card
-            title="1. Thiết Lập Chuyến Đi Mới"
+            title={editingTripId ? "Chỉnh kế hoạch chuyến" : "Lập kế hoạch thủ công"}
             variant="borderless"
             className="card-elevation"
             style={{ marginBottom: '20px' }}
           >
-            <div style={{ marginBottom: '16px' }}>
-              <label style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '13px' }}>
-                <CarOutlined /> Xe khả dụng tại kho xuất phát
-              </label>
-              <Select
-                style={{ width: '100%' }}
-                value={selectedVehicleId}
-                onChange={(id: string) => {
-                  setSelectedVehicleId(id);
-                  const depot = vehicles.find(vehicle => vehicle.id === id)?.planningDepotLocation;
-                  if (editingTripId && depot) setStartLocation({ locationId: depot.id, address: depot.address, latitude: depot.latitude, longitude: depot.longitude });
-                }}
-                disabled={!!editingVehicle && editingVehicle.homeBranchId !== branchId}
-                placeholder="Chọn xe tải"
-              >
-                {vehicleOptions.map((v) => (
-                  <Select.Option key={v.id} value={v.id}>
-                    {v.plateNumber} — {v.planningDepotLocation?.name ?? v.model} ({v.payloadCapacityKg.toLocaleString()} kg / {v.volumeCapacityM3} m³)
-                  </Select.Option>
-                ))}
-              </Select>
-              {!loading && !vehicleOptions.length && <Typography.Text type="secondary">
-                Chưa có xe khả dụng tại kho xuất phát. <a href="/warehouses">Mở tra cứu kho để đối soát vị trí xe</a>
-              </Typography.Text>}
-              {selectedVehicle && (
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
-                  Chi nhánh sở hữu: {selectedVehicle.homeBranch?.name} | Kích thước thùng: {selectedVehicle.lengthCm}x
-                  {selectedVehicle.widthCm}x{selectedVehicle.heightCm} cm
-                </div>
-              )}
-            </div>
-
-            <div style={{ marginBottom: '16px' }}>
-              <label style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '13px' }}>
-                <UserOutlined /> Phân Công Tài Xế (Available Drivers)
-              </label>
-              <Select
-                style={{ width: '100%' }}
-                value={selectedDriverId}
-                onChange={setSelectedDriverId}
-                placeholder="Chọn tài xế"
-                loading={driversLoading}
-                disabled={driversLoading}
-                notFoundContent="Chưa có tài xế trong ca tại giờ bắt đầu"
-              >
-                {drivers.map((d) => (
-                  <Select.Option key={d.id} value={d.id}>
-                    {d.fullName} — Bằng {d.licenseClass} ({d.phone})
-                  </Select.Option>
-                ))}
-              </Select>
-              {driverLoadError && <Alert type="error" showIcon message={driverLoadError}
-                action={<Button onClick={() => setDriverRefresh(value => value + 1)}>Tải lại tài xế</Button>} />}
-            </div>
-
-            <div style={{ marginBottom: 16 }}>
-              <label style={{ display: 'block', fontWeight: 600, marginBottom: 6, fontSize: 13 }}>
-                Khung thời gian kế hoạch
-              </label>
-              <DatePicker.RangePicker
-                showTime
-                value={plannedTimes}
-                onChange={(values) => {
-                  if (values?.[0] && values[1]) setPlannedTimes([values[0], values[1]]);
-                }}
-                style={{ width: '100%' }}
-              />
-            </div>
-
-            <ResourceAvailabilityNotice vehicleId={selectedVehicleId} driverId={selectedDriverId} startsAt={plannedTimes[0].toISOString()} endsAt={plannedTimes[1].toISOString()} />
-            <Row gutter={8} style={{ marginBottom: 16 }}>
-              <Col xs={24} sm={12}><Text strong>Kho xuất phát</Text><Input value={startLocation?.address ?? ''} readOnly placeholder="Chọn xe đã xác nhận có mặt" /></Col>
-              <Col xs={24} sm={12}><Text strong>Kho kết thúc</Text><WarehouseSelect label="Kho kết thúc chuyến" value={endLocation?.locationId} selectedLabel={endLocation?.address} onWarehouse={w => setEndLocation({ locationId: w.id, address: w.address, latitude: w.latitude, longitude: w.longitude })} /></Col>
-            </Row>
-
-            <Divider style={{ margin: '16px 0' }} />
-
             <div>
               {editingTripId && (
                 <Alert
@@ -877,7 +960,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
               )}
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
                 <span style={{ fontWeight: 600, fontSize: '13px' }}>
-                  2. Chọn Đơn Hàng Cần Ghép ({orders.length} đơn sẵn sàng)
+                  Chọn đơn hàng cần ghép ({orders.length} đơn sẵn sàng)
                 </span>
                 <span style={{ fontSize: '12px', color: '#64748b' }}>
                   Đã chọn: <strong>{selectedOrderIds.length}</strong> đơn
@@ -885,7 +968,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
               </div>
 
               {orders.length === 0 ? (
-                <Alert type="info" message="Tất cả đơn hàng hiện tại đã được gán vào chuyến xe." showIcon />
+                <Alert type="info" message="Chưa có đơn sẵn sàng lập chuyến." showIcon />
               ) : (
                 <div style={{ maxHeight: '220px', overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '8px' }}>
                   {orders.map((o) => (
@@ -900,6 +983,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                       }}
                     >
                       <Checkbox
+                        aria-label={o.orderNumber}
                         checked={selectedOrderIds.includes(o.id)}
                         disabled={Boolean(editingTripId)}
                         onChange={(e) => handleOrderToggle(o, e.target.checked)}
@@ -922,28 +1006,13 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
               )}
             </div>
 
-            {selectedVehicle && selectedOrderIds.length > 0 && (
-              <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '6px', marginTop: '16px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px' }}>
-                  <span>Tải trọng tạm tính:</span>
-                  <strong>
-                    {estimatedWeight} / {selectedVehicle.payloadCapacityKg} kg (
-                    {Math.round((estimatedWeight / selectedVehicle.payloadCapacityKg) * 100)}%)
-                  </strong>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', marginTop: '4px' }}>
-                  <span>Thể tích tạm tính:</span>
-                  <strong>
-                    {estimatedVolume.toFixed(1)} / {selectedVehicle.volumeCapacityM3} m³ (
-                    {Math.round((estimatedVolume / selectedVehicle.volumeCapacityM3) * 100)}%)
-                  </strong>
-                </div>
-              </div>
-            )}
-
             {orderedStopIds.length > 0 && (
               <div style={{ marginTop: 16 }}>
-                <Text strong>3. Thứ tự điểm dừng</Text>
+                <Text strong>Thứ tự lấy và giao gợi ý</Text>
+                {!editingTripId && <Button size="small" style={{ marginLeft: 8 }} onClick={() => {
+                  setOrderedStopIds(suggestManualStops(chosenOrders));
+                  setOptimization(null);
+                }}>Khôi phục thứ tự gợi ý</Button>}
                 <div className="dispatch-stop-list" style={{ marginTop: 8 }}>
                   {orderedStopIds.map((stopId, index) => {
                     const stop = selectedStopById.get(stopId);
@@ -978,7 +1047,170 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
               </div>
             )}
 
-            <Space direction="vertical" style={{ width: '100%', marginTop: '16px' }}>
+            <Divider />
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ display: 'block', fontWeight: 600, marginBottom: 6, fontSize: 13 }}>
+                Khung thời gian kế hoạch
+              </label>
+              <DatePicker.RangePicker
+                showTime
+                format="DD/MM/YYYY HH:mm"
+                placeholder={['Giờ xuất phát', 'Giờ đến']}
+                value={plannedTimes}
+                onChange={(values) => {
+                  if (values?.[0] && values[1]) setPlannedTimes([values[0], values[1]]);
+                }}
+                style={{ width: '100%' }}
+              />
+            </div>
+
+            <div className="dispatch-warehouse-fields">
+              <div>
+                <Text strong>Kho xuất phát</Text>
+                <Select
+                  aria-label="Kho xuất phát"
+                  style={{ width: '100%' }}
+                  placeholder="Chọn đơn để xem kho lấy hàng"
+                  showSearch optionFilterProp="label"
+                  value={departureId}
+                  disabled={Boolean(editingTripId) || !endpointOptions.pickups.size}
+                  options={editingTripId && startLocation ? [{ value: departureId, label: startLocation.address }]
+                    : [...endpointOptions.pickups].map(([value, option]) => ({ value, label: option.label }))}
+                  onChange={id => {
+                    setStartLocation(endpointOptions.pickups.get(id)?.location ?? null);
+                    setManualDrivers([]);
+                    setSelectedDriverId('');
+                    setSelectedVehicleId('');
+                    setOptimization(null);
+                  }}
+                />
+              </div>
+              <div>
+                <Text strong>Kho kết thúc</Text>
+                {editingTripId
+                  ? <WarehouseSelect label="Kho kết thúc chuyến" value={endLocation?.locationId} selectedLabel={endLocation?.address}
+                    onWarehouse={w => setEndLocation({ locationId: w.id, address: w.address, latitude: w.latitude, longitude: w.longitude })} />
+                  : <Select
+                    aria-label="Kho kết thúc"
+                    style={{ width: '100%' }}
+                    placeholder="Chọn đơn để xem kho giao hàng"
+                    showSearch optionFilterProp="label"
+                    value={endLocation?.locationId}
+                    disabled={!endpointOptions.deliveries.size}
+                    options={[...endpointOptions.deliveries].map(([value, option]) => ({ value, label: option.label }))}
+                    onChange={id => setEndLocation(endpointOptions.deliveries.get(id)?.location ?? null)}
+                  />}
+              </div>
+            </div>
+
+            <div style={{ marginBottom: '16px' }}>
+              <label style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '13px' }}>
+                <UserOutlined /> Tài xế khả dụng
+              </label>
+              <Select
+                style={{ width: '100%' }}
+                value={selectedDriverId || undefined}
+                onChange={setSelectedDriverId}
+                placeholder="Chọn tài xế"
+                loading={driversLoading}
+                disabled={driversLoading || (!editingTripId && !departureId)}
+                notFoundContent="Chưa có tài xế đủ điều kiện cho khung giờ này"
+              >
+                {editingTripId ? drivers.map((d) => (
+                  <Select.Option key={d.id} value={d.id}>
+                    {d.fullName} — Bằng {d.licenseClass} ({d.phone})
+                  </Select.Option>
+                )) : coveredDrivers.map(driver => (
+                  <Select.Option key={driver.id} value={driver.id}>
+                    {driver.fullName} — Bằng {driver.licenseClass} · {formatDecimal(driver.distanceKm)} km
+                  </Select.Option>
+                ))}
+              </Select>
+              {!editingTripId && !driversLoading && !shiftRequestsLoading && !shiftRequestsError && departureId && supplementalDrivers.length > 0 && (
+                <div style={{ marginTop: 8 }}>
+                  <Select
+                    aria-label="Yêu cầu duyệt ca bổ sung"
+                    placeholder="Yêu cầu duyệt ca bổ sung"
+                    style={{ width: '100%' }}
+                    options={supplementalDrivers.map(driver => ({
+                      value: driver.id,
+                      label: `${driver.fullName} · Cách kho ${formatDecimal(driver.distanceKm)} km`,
+                    }))}
+                    onChange={id => {
+                      setShiftDriver(id);
+                      setShiftReason('');
+                      setShiftError('');
+                    }}
+                  />
+                </div>
+              )}
+              {driverLoadError && <Alert type="error" showIcon message={driverLoadError}
+                action={<Button onClick={() => setDriverRefresh(value => value + 1)}>Tải lại tài nguyên</Button>} />}
+            </div>
+
+            <div style={{ marginBottom: '16px' }}>
+              <label style={{ display: 'block', fontWeight: 600, marginBottom: '6px', fontSize: '13px' }}>
+                <CarOutlined /> Xe khả dụng tại kho xuất phát
+              </label>
+              <Select
+                style={{ width: '100%' }}
+                value={selectedVehicle?.id}
+                onChange={(id: string) => {
+                  setSelectedVehicleId(id);
+                  const depot = vehicles.find(vehicle => vehicle.id === id)?.planningDepotLocation;
+                  if (editingTripId && depot) setStartLocation({ locationId: depot.id, address: depot.address, latitude: depot.latitude, longitude: depot.longitude });
+                }}
+                placeholder="Chọn xe tải"
+                loading={loading || driversLoading}
+                disabled={(!editingTripId && !departureId) || driversLoading || (!!editingVehicle && editingVehicle.homeBranchId !== branchId)}
+              >
+                {vehicleOptions.map((v) => (
+                  <Select.Option key={v.id} value={v.id}>
+                    {v.plateNumber} — {v.planningDepotLocation?.name ?? v.model} ({v.payloadCapacityKg.toLocaleString()} kg / {v.volumeCapacityM3} m³)
+                  </Select.Option>
+                ))}
+              </Select>
+              {departureId && !loading && !vehicleOptions.length && <Typography.Text type="secondary">
+                Chưa có xe khả dụng tại kho xuất phát.{canOpenTab(user, 'warehouses', can, branchId) && <> <a href="/warehouses">Mở tra cứu kho để đối soát vị trí xe</a></>}
+              </Typography.Text>}
+              {nearbyVehicles.length > 0 && (
+                <details style={{ marginTop: 8 }}>
+                  <summary>{nearbyVehicles.length} xe khả dụng trong bán kính 50 km cần điều chuyển</summary>
+                  <ul>{nearbyVehicles.map(({ vehicle, distanceKm }) => (
+                    <li key={vehicle.id}>{vehicle.plateNumber} · {vehicle.planningDepotLocation?.name} · {formatDecimal(distanceKm)} km</li>
+                  ))}</ul>
+                </details>
+              )}
+              {selectedVehicle && (
+                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
+                  Chi nhánh sở hữu: {selectedVehicle.homeBranch?.name} | Kích thước thùng: {selectedVehicle.lengthCm}x
+                  {selectedVehicle.widthCm}x{selectedVehicle.heightCm} cm
+                </div>
+              )}
+            </div>
+
+            {selectedVehicle && selectedDriverId && <ResourceAvailabilityNotice vehicleId={selectedVehicle.id} driverId={selectedDriverId}
+              startsAt={planningStartAt} endsAt={planningEndAt} />}
+            {selectedVehicle && selectedOrderIds.length > 0 && (
+              <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '6px', marginTop: '16px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px' }}>
+                  <span>Tải trọng tạm tính:</span>
+                  <strong>
+                    {estimatedWeight} / {selectedVehicle.payloadCapacityKg} kg (
+                    {Math.round((estimatedWeight / selectedVehicle.payloadCapacityKg) * 100)}%)
+                  </strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', marginTop: '4px' }}>
+                  <span>Thể tích tạm tính:</span>
+                  <strong>
+                    {estimatedVolume.toFixed(1)} / {selectedVehicle.volumeCapacityM3} m³ (
+                    {Math.round((estimatedVolume / selectedVehicle.volumeCapacityM3) * 100)}%)
+                  </strong>
+                </div>
+              </div>
+            )}
+
+            <Space direction="vertical" className="dispatch-form-actions" style={{ width: '100%', marginTop: '16px' }}>
               <Button
                 type="default"
                 size="large"
@@ -986,7 +1218,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                 icon={<ThunderboltOutlined style={{ color: '#d97706' }} />}
                 onClick={handleRunOptimization}
                 loading={optimizing}
-                disabled={selectedOrderIds.length === 0}
+                disabled={!selectedVehicle || selectedOrderIds.length === 0}
                 hidden={Boolean(editingTripId)}
                 style={{
                   borderColor: '#f59e0b',
@@ -995,7 +1227,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                   fontWeight: 600,
                 }}
               >
-                Gợi Ý Thứ Tự Tuyến Cho Các Đơn Đã Chọn
+                Kiểm tra tuyến và xếp dỡ
               </Button>
 
               <Button
@@ -1005,11 +1237,12 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                 icon={<SendOutlined />}
                 onClick={editingTripId ? handleUpdateTripPlan : handleCreateTrip}
                 loading={submitting}
-                disabled={selectedOrderIds.length === 0}
+                disabled={!editingTripId && (!selectedVehicle || !coveredDrivers.some(driver => driver.id === selectedDriverId)
+                  || driversLoading || Boolean(driverLoadError) || !startLocation || !endLocation || selectedOrderIds.length === 0)}
               >
                 {editingTripId
                   ? 'Lưu Chỉnh Sửa Trip Plan'
-                  : 'Tạo Chuyến Đi & Kiểm Tra Bất Biến (BR03 / BR04)'}
+                  : 'Tạo chuyến'}
               </Button>
               {editingTripId && (
                 <Button block onClick={() => setEditingTripId(null)} disabled={submitting}>
@@ -1017,7 +1250,54 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                 </Button>
               )}
             </Space>
+            <Modal
+              title="Yêu cầu ca bổ sung"
+              open={Boolean(shiftDriver)}
+              confirmLoading={savingShift}
+              onCancel={() => { if (!savingShift) setShiftDriver(''); }}
+              onOk={saveAdditionalShift}
+              okText="Gửi duyệt"
+              cancelText="Quay lại"
+              okButtonProps={{ disabled: !shiftReason.trim() }}
+            >
+              <Space direction="vertical" style={{ width: '100%' }}>
+                <Text strong>{supplementalDrivers.find(driver => driver.id === shiftDriver)?.fullName}</Text>
+                <Text>{plannedTimes[0].format('DD/MM/YYYY HH:mm')} → {plannedTimes[1].format('DD/MM/YYYY HH:mm')}</Text>
+                <Text>Điểm nhận việc: {startLocation?.address}</Text>
+                <Input.TextArea aria-label="Lý do bổ sung ca" placeholder="Lý do bổ sung ca" maxLength={1000}
+                  value={shiftReason} onChange={event => setShiftReason(event.target.value)} />
+                {shiftError && <Alert type="error" showIcon message={shiftError} />}
+              </Space>
+            </Modal>
           </Card>}
+
+          {canSeeShiftRequests && (
+            <Card title={canApproveShift ? 'Ca bổ sung chờ duyệt' : 'Yêu cầu ca bổ sung đã gửi'}
+              style={{ marginBottom: 20 }}
+              extra={<Button loading={shiftRequestsLoading} onClick={() => {
+                setShiftRefresh(value => value + 1);
+                setDriverRefresh(value => value + 1);
+              }}>Tải lại</Button>}>
+              {shiftRequestsError ? <Alert type="error" showIcon message={shiftRequestsError} />
+                : shiftRequestsLoading ? <Spin />
+                  : !shiftRequests.length ? <Text type="secondary">Chưa có yêu cầu.</Text>
+                    : <Space direction="vertical" style={{ width: '100%' }}>
+                      {shiftRequests.map(request => (
+                        <div key={request.id}>
+                          <Text strong>{request.driver.fullName} · {request.warehouse.name}</Text>
+                          <div>{dayjs(request.startsAt).format('DD/MM HH:mm')} → {dayjs(request.endsAt).format('DD/MM HH:mm')}</div>
+                          <div>{request.reason}</div>
+                          {canApproveShift ? <Space wrap>
+                            <Button onClick={() => decideShift(request, 'APPROVED')}>Duyệt ca</Button>
+                            <Button danger onClick={() => decideShift(request, 'REJECTED')}>Từ chối</Button>
+                          </Space> : <Tag color={request.status === 'APPROVED' ? 'green' : request.status === 'REJECTED' ? 'red' : 'gold'}>
+                            {{ PENDING: 'Chờ duyệt', APPROVED: 'Đã duyệt', REJECTED: 'Đã từ chối' }[request.status]}
+                          </Tag>}
+                        </div>
+                      ))}
+                    </Space>}
+            </Card>
+          )}
 
           {/* DANH SÁCH CÁC CHUYẾN ĐI ĐÃ TẠO */}
           <Card title={publishView ? 'Kế hoạch chờ phát hành' : approvalOnly ? 'Kế hoạch chờ duyệt' : 'Chuyến đi đang quản lý'}
@@ -1041,8 +1321,8 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                     transition: 'all 0.2s',
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <strong style={{ color: '#1d4ed8', fontSize: '14px' }}>{t.tripNumber}</strong>
+                  <div className="dispatch-trip-card-heading">
+                    <strong className="dispatch-trip-code" style={{ color: '#1d4ed8', fontSize: '14px' }}>{t.tripNumber}</strong>
                     <Tag color={t.status === 'DISPATCHED' ? 'cyan' : 'gold'}>{t.status === 'PLANNED'
                       ? t.approvedPlanVersion === t.version ? 'Đã duyệt' : 'Chờ duyệt'
                       : t.status}</Tag>
@@ -1071,7 +1351,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
             title={
               chosenOrders.length > 0 ? (
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                  <span>Bản đồ phương án đang thiết lập (Đường nối tuyến thực tế)</span>
+                  <span>Bản đồ phương án</span>
                   <Space wrap>
                     <Tag color="blue">{orderedStopIds.length} điểm dừng</Tag>
                     {draftRouteStats && (
@@ -1093,9 +1373,10 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                 </div>
               ) : activeTrip ? (
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                  <span>
-                    Bản đồ lộ trình chuyến <strong>{activeTrip.tripNumber}</strong>
-                  </span>
+                  <div className="dispatch-map-title">
+                    <span>Bản đồ lộ trình</span>
+                    <Text type="secondary" className="dispatch-trip-code">{activeTrip.tripNumber}</Text>
+                  </div>
                   <Space wrap>
                     <Tag color="blue">{formatDecimal(activeTrip.totalDistanceKm)} km</Tag>
                     <Tag color="purple">~{formatDecimal(activeTrip.totalDurationMinutes)} phút</Tag>
@@ -1129,7 +1410,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
               ) : 'Bản đồ chi nhánh — chưa chọn chuyến'
             }
             variant="borderless"
-            className="card-elevation"
+            className="card-elevation dispatch-detail-card"
             style={{ marginBottom: '20px' }}
           >
             {!hasDraft && activeTrip && <TripCosts
@@ -1215,25 +1496,28 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
           {retainedStops.length === 0 && loadProfile && (
             <Card
               title={
-                <Space>
-                  <span>Phân Tích Tải Trọng Từng Chặng (Stop-by-Stop Load Profile)</span>
-                  <Tag color="green">Bất Biến BR03 & BR04 Đạt Chuẩn</Tag>
+                <Space wrap>
+                  <span>Tải trọng từng chặng</span>
+                  <Tag color={loadProfile.isValid ? 'green' : 'red'}>{loadProfile.isValid ? 'BR03 và BR04 đạt' : 'Cần kiểm tra'}</Tag>
                 </Space>
               }
               variant="borderless"
-              className="card-elevation"
+              className="card-elevation dispatch-detail-card"
             >
               <Alert
-                type="success"
+                type={loadProfile.isValid ? 'success' : 'error'}
                 showIcon
-                message="Kiểm chứng bất biến tải trọng thành công:"
+                message={loadProfile.isValid ? 'Đã kiểm tra tải trọng và thứ tự lấy/giao' : 'Kế hoạch chưa đạt kiểm tra tải trọng'}
                 description={
-                  <span style={{ fontSize: '13px' }}>
-                    Tải trọng tối đa trên xe đạt <strong>{loadProfile.maxWeightKg} kg</strong> (Giới hạn xe:{' '}
-                    {activeTrip?.vehicle.payloadCapacityKg} kg). Thể tích tối đa đạt{' '}
-                    <strong>{loadProfile.maxVolumeM3} m³</strong> (Dung tích xe:{' '}
-                    {activeTrip?.vehicle.volumeCapacityM3} m³). Điểm lấy hàng luôn đi trước điểm giao hàng.
-                  </span>
+                  <div style={{ fontSize: '13px' }}>
+                    Tải tối đa <strong>{loadNumber.format(loadProfile.maxWeightKg)} kg</strong>
+                    {activeTrip && <> trên {loadNumber.format(activeTrip.vehicle.payloadCapacityKg)} kg tải trọng xe</>}.
+                    {' '}Thể tích tối đa <strong>{loadNumber.format(loadProfile.maxVolumeM3)} m³</strong>
+                    {activeTrip && <> trên {loadNumber.format(activeTrip.vehicle.volumeCapacityM3)} m³ dung tích xe</>}.
+                    {!loadProfile.isValid && loadProfile.errors.length > 0 && (
+                      <ul>{loadProfile.errors.map(error => <li key={error}>{error}</li>)}</ul>
+                    )}
+                  </div>
                 }
                 style={{ marginBottom: '16px' }}
               />
@@ -1243,6 +1527,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                 columns={loadColumns}
                 rowKey="stopIndex"
                 pagination={false}
+                scroll={{ x: 420 }}
                 size="small"
               />
             </Card>

@@ -12,6 +12,7 @@ import { monitoringApi, MonitoringDetail, MonitoringEvents, MonitoringGps, Monit
 import HubMonitoringEvidence from '../components/HubMonitoringEvidence';
 import TripCosts from '../components/TripCosts';
 import TripDriverReplacement from '../components/TripDriverReplacement';
+import TripDriverIncidents from '../components/TripDriverIncidents';
 import MapboxMap from '../components/MapboxMap';
 import axios from 'axios';
 import './TripMonitoringPage.css';
@@ -172,6 +173,12 @@ export default function TripMonitoringPage() {
   const [connected, setConnected] = useState(false);
   const [subscriptionBranch, setSubscriptionBranch] = useState<string>();
   const [refresh, setRefresh] = useState(0);
+  const [incidentTrip, setIncidentTrip] = useState<Pick<MonitoringRow, 'id' | 'tripNumber' | 'managingBranch'>>();
+  const dispatcher = user?.grants.some(grant => grant.role === 'TRANSPORT_DISPATCHER' &&
+    grant.scopeType === 'BRANCH' && (!branchId || grant.branchId === branchId));
+  const canConfirmIncident = (row: Pick<MonitoringRow, 'managingBranch'>) => !!row.managingBranch &&
+    user?.grants.some(grant => grant.role === 'TRANSPORT_DISPATCHER' && grant.scopeType === 'BRANCH' &&
+      grant.branchId === row.managingBranch?.id) && can('trips.publish', { branchId: row.managingBranch.id });
   const [pod, setPod] = useState<MonitoringPod | null>(null);
   const [podUrl, setPodUrl] = useState<string>();
   const [podError, setPodError] = useState<string>();
@@ -229,7 +236,7 @@ export default function TripMonitoringPage() {
     applyQuery(next);
   };
   useEffect(() => { const back = () => { setPod(null); setEventPage(1); setQuery(queryFromUrl()); }; window.addEventListener('popstate', back); return () => window.removeEventListener('popstate', back); }, []);
-  useEffect(() => { setData(null); setDetail(null); setEvents(null); setPod(null); }, [queryKey, branchId, eventPage]);
+  useEffect(() => { setData(null); setDetail(null); setEvents(null); setPod(null); setIncidentTrip(undefined); }, [queryKey, branchId, eventPage]);
 
   useEffect(() => {
     let disposed = false; let timer: ReturnType<typeof setTimeout>; let failures = 0;
@@ -333,9 +340,17 @@ export default function TripMonitoringPage() {
       {row.stopCount > 0 && <progress aria-label="Điểm dừng hoàn tất" max={row.stopCount} value={row.completedStopCount} />}
       <span className="trip-monitor-secondary" title="Số kiện đã giao, mỗi kiện chỉ đếm một lần">Đã giao {row.deliveredCount}/{row.packageCount} kiện</span>
     </div> },
+    ...(dispatcher ? [{ title: 'Sự cố phát sinh', key: 'driver-incidents', width: 150,
+      render: (_: unknown, row: MonitoringRow) => canConfirmIncident(row) && (row.pendingDriverIncidentCount ?? 0) > 0
+        ? <Button size="small" onClick={() => setIncidentTrip(row)}>Xác nhận ({row.pendingDriverIncidentCount})</Button>
+        : '—',
+    }] : []),
     { title: 'Cập nhật', dataIndex: 'updatedAt', width: '10%', render: (value: string) => <TimeCell start={value} /> },
   ];
   return <main id="main-content" className="tms-page trip-monitor">
+    {incidentTrip && canConfirmIncident(incidentTrip) && <TripDriverIncidents key={incidentTrip.id}
+      tripId={incidentTrip.id} tripNumber={incidentTrip.tripNumber} close={() => setIncidentTrip(undefined)}
+      onConfirmed={() => setRefresh(value => value + 1)} />}
     <header className="tms-page-header trip-monitor-header">
       <div>
         <Typography.Title level={2}>Tra cứu và giám sát chuyến</Typography.Title>

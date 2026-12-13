@@ -142,7 +142,11 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
         items: [{ packageId: a.id, result: 'RECEIVED', condition: 'GOOD' }] });
       const draft = await request(receiptPath, warehouse, 201, pending);
       await request(receiptPath + '/' + draft.id + '/confirm', warehouse, 409, { version: draft.version });
-      const changed = await receipt([measure(a.id, { measuredLengthMm: 105 }), measure(b.id)]);
+      const measuredItems = [measure(a.id, { measuredLengthMm: 105 }), measure(b.id)];
+      await request(receiptPath, warehouse, 409, { receiptType: 'FROM_SHIPPER', items: measuredItems });
+      const changed = await request(receiptPath + '/' + draft.id, warehouse, 200, {
+        receiptType: 'FROM_SHIPPER', version: draft.version, items: measuredItems,
+      }, 'PATCH');
       await request(receiptPath + '/' + changed.id + '/confirm', warehouse, 400, { version: changed.version });
       const fixed = await request(receiptPath + '/' + changed.id, warehouse, 200, {
         receiptType: 'FROM_SHIPPER', version: changed.version,
