@@ -423,6 +423,11 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
       const dispatcher: Principal = { ...user, role: Role.DISPATCHER,
         grants: [{ role: 'DISPATCHER', scopeType: 'BRANCH', branchId: ids.branch, permissions: ['trips.plan'] }] };
       await expect(apply(dto, dispatcher)).rejects.toMatchObject({ status: 403 });
+      const wrongBranch = structuredClone(proposal);
+      wrongBranch.result.routes[1].managing_branch_id = ids.branch;
+      await expect(apply({
+        proposal: wrongBranch, signature: signOptimizationProposal(wrongBranch, secret),
+      })).rejects.toMatchObject({ status: 403 });
     }
 
     // Fail on the second trip after the first was inserted: the whole order must roll back.

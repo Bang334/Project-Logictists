@@ -3576,7 +3576,8 @@ export class TripsService {
           await tx.$queryRaw(Prisma.sql`SELECT id FROM orders WHERE id IN (${Prisma.join(orderIds)}) ORDER BY id FOR UPDATE`);
         }
         for (const route of proposal.result.routes) {
-          await this.access.tripInputs(user, branchId, {
+          const routeBranchId = companyWide ? route.managing_branch_id ?? branchId : branchId;
+          await this.access.tripInputs(user, routeBranchId, {
             vehicleId: route.vehicle_id,
             driverId: route.driver_id || undefined,
             orderIds: [...new Set(route.stops.map(stop => stop.order_id))],
