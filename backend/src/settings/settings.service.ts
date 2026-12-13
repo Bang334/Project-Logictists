@@ -204,6 +204,7 @@ export class SettingsService {
             defaultSearchBudgetSeconds: nextOptimization.defaultSearchBudgetSeconds,
             maxOptimizationTimeSeconds: nextOptimization.maxTimeSeconds,
             hybridSeedCount: nextOptimization.hybridSeedCount,
+            planningMode: nextOptimization.planningMode,
             earlyStopPatience: null,
             dispatchPreparationMinutes: nextOptimization.dispatchPreparationMinutes,
             unassignedOrderPenaltyVnd: null,
@@ -370,6 +371,7 @@ export class SettingsService {
           maxLateralImbalancePercent: nextOverrideOptimization ? nextOptimization.maxLateralImbalancePercent : null,
           maxLongitudinalImbalancePercent: nextOverrideOptimization ? nextOptimization.maxLongitudinalImbalancePercent : null,
           hybridSeedCount: nextOverrideOptimization ? nextOptimization.hybridSeedCount : null,
+          planningMode: nextOverrideOptimization ? nextOptimization.planningMode : null,
           earlyStopPatience: null,
           dispatchPreparationMinutes: nextOverrideOptimization
             ? nextOptimization.dispatchPreparationMinutes
@@ -545,6 +547,7 @@ export class SettingsService {
               defaultSearchBudgetSeconds: null,
               maxOptimizationTimeSeconds: null,
               hybridSeedCount: null,
+              planningMode: null,
               earlyStopPatience: null,
               dispatchPreparationMinutes: null,
               unassignedOrderPenaltyVnd: null,

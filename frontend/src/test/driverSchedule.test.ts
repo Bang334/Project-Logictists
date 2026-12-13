@@ -133,4 +133,29 @@ describe('buildDriverSchedule', () => {
       );
     }
   });
+
+  it('classifies continuous, daily and overnight rests identically in timeline mode', () => {
+    const route = makeRoute();
+    route.start_time_sec = 61_200; // 17:00
+    route.end_time_sec = 122_400; // 10:00 next day
+    route.timeline = [
+      { type: 'DRIVE', leg_after_sequence: 0, stop_sequence: 1, start_time_sec: 61_200, end_time_sec: 75_600 },
+      { type: 'REST_CONTINUOUS', leg_after_sequence: 0, stop_sequence: 1, start_time_sec: 75_600, end_time_sec: 76_500 },
+      { type: 'DRIVE', leg_after_sequence: 0, stop_sequence: 1, start_time_sec: 76_500, end_time_sec: 79_200 },
+      { type: 'REST_DAILY', leg_after_sequence: 0, stop_sequence: 1, start_time_sec: 79_200, end_time_sec: 108_000 },
+      { type: 'DRIVE', leg_after_sequence: 0, stop_sequence: 1, start_time_sec: 108_000, end_time_sec: 111_600 },
+      { type: 'WAIT', leg_after_sequence: 0, stop_sequence: 1, start_time_sec: 111_600, end_time_sec: 113_400 },
+      { type: 'SERVICE', leg_after_sequence: 0, stop_sequence: 1, start_time_sec: 113_400, end_time_sec: 115_200 },
+      { type: 'DRIVE', leg_after_sequence: 1, stop_sequence: null, start_time_sec: 115_200, end_time_sec: 122_400 },
+    ];
+
+    const schedule = buildDriverSchedule(route);
+    const restItems = schedule.items.filter((item) => item.type === 'REST');
+    expect(restItems.map((item) => [item.title, item.notes])).toEqual([
+      ['Nghỉ giữa chặng (lái liên tục)', 'Nghỉ bắt buộc giữa ca lái liên tục'],
+      ['Nghỉ qua đêm bắt buộc', 'Nghỉ qua đêm cố định (22:00–06:00) / đủ giới hạn lái ngày'],
+    ]);
+    expect(schedule.restDurationMinutes).toBe(15 + 480);
+    expect(schedule.waitingDurationMinutes).toBe(30);
+  });
 });

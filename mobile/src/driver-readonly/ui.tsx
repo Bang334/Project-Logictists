@@ -84,14 +84,16 @@ export function StatusLabels({ assignmentStatus, tripStatus }: Pick<AssignmentCa
   );
 }
 
-export function AssignmentTile({ item, onOpen, showAssignmentTime = false, compact = false }: {
+export function AssignmentTile({ item, onOpen, showAssignmentTime = false, compact = false, emphasis }: {
   item: AssignmentCard;
   onOpen: (assignmentId: string) => void;
   showAssignmentTime?: boolean;
   compact?: boolean;
+  emphasis?: "current" | "upcoming";
 }) {
   if (compact) {
-    return <Pressable style={({ pressed }) => [styles.card, styles.productCard, pressed && styles.dimmed]}
+    return <Pressable style={({ pressed }) => [styles.card, styles.productCard, emphasis === "current" && styles.currentTrip,
+      emphasis === "upcoming" && styles.upcomingTrip, pressed && styles.dimmed]}
       accessibilityRole="button" accessibilityLabel={"Xem " + item.tripNumber} onPress={() => onOpen(item.assignmentId)}>
       <View style={styles.row}>
         <View style={styles.productIcon}><StitchIcon name="truck" /></View>
@@ -99,7 +101,7 @@ export function AssignmentTile({ item, onOpen, showAssignmentTime = false, compa
           <Text style={styles.heading}>{compactReference(item.tripNumber)}</Text>
           <Text style={styles.meta}>{item.vehicle.plateNumber} · {item.vehicle.model}</Text>
         </View>
-        <StitchIcon name="chevron" size={16} />
+        <StitchIcon name={emphasis === "current" ? "arrow" : "chevron"} size={16} />
       </View>
       <StatusLabels assignmentStatus={item.assignmentStatus} tripStatus={item.tripStatus} />
       <View style={styles.row}><StitchIcon name="clock" size={16} />
@@ -132,6 +134,8 @@ export function AssignmentTile({ item, onOpen, showAssignmentTime = false, compa
 }
 
 export const styles = StyleSheet.create({
+  currentTrip: { borderColor: colors.focus, backgroundColor: colors.infoSurface },
+  upcomingTrip: { borderLeftColor: colors.border, backgroundColor: colors.surface },
   screen: { flex: 1, backgroundColor: colors.background },
   content: { paddingHorizontal: spacing.md, paddingTop: spacing.md, paddingBottom: spacing.xl, gap: spacing.md },
   title: { ...type.title, color: colors.text },

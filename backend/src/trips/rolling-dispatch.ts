@@ -1,10 +1,28 @@
 import { isDriverCompatibleWithVehicleSlot } from './interprovincial-policy';
+import {
+  isCargoUnitHazmat,
+  isTemperatureCompatible,
+  type OptimizerCargoTemperature,
+  type OptimizerTemperatureMode,
+  vehicleAllowsHazmat,
+} from './optimizer-payload';
 
-type Point = { latitude: number; longitude: number };
+type Point = {
+  latitude: number;
+  longitude: number;
+  requires_dock_or_lift?: boolean;
+  allows_hazmat?: boolean;
+};
 type Crew = Parameters<typeof isDriverCompatibleWithVehicleSlot>[0];
 type Vehicle = Crew['vehicle'] & {
+  id?: string;
+  source_vehicle_id?: string;
+  temperature_mode?: OptimizerTemperatureMode;
+  allows_hazmat?: boolean;
+  has_tail_lift?: boolean;
   depot: Crew['vehicle']['depot'] & Point;
   end_depot?: Point;
+  return_to_depot?: boolean;
   available_start_sec: number;
   available_end_sec: number;
 };
@@ -13,11 +31,19 @@ type Driver = Crew['driver'] & {
   allows_overnight?: boolean;
   initial_weekly_driving_sec?: number;
 };
+type OrderItem = {
+  weight_kg: number;
+  is_hazmat?: boolean;
+  required_temperature?: OptimizerCargoTemperature | null;
+  cargo_group?: string | null;
+  requires_lift_equipment?: boolean;
+};
 type Order = {
   id: string;
   source_order_id?: string;
   ordered_at_sec?: number;
   order_value_vnd?: number;
+  allowed_source_vehicle_ids?: readonly string[];
   pickup_window_start_sec?: number;
   pickup_window_end_sec?: number;
   delivery_window_end_sec?: number;
@@ -25,14 +51,22 @@ type Order = {
   delivery_location: Point;
   pickup_service_time_sec: number;
   delivery_service_time_sec: number;
-  items?: readonly { weight_kg: number }[];
+  items?: readonly OrderItem[];
+};
+
+export type RollingRoadMatrix = {
+  durationsSeconds: readonly (readonly number[])[];
+  coordIndexByKey: ReadonlyMap<string, number>;
 };
 
 export type RollingDispatchSizingOptions = {
+  candidateMultiplier?: number;
   maxPackages?: number;
   effectiveSearchSeconds?: number;
   routingProvider?: 'VALHALLA' | 'MAPBOX';
   hubClusterRadiusKm?: number;
+  hubClusterRadiusSec?: number;
+  roadMatrix?: RollingRoadMatrix;
   shiftEndSec?: number;
   nextDispatchSec?: number;
   maxDailyDrivingSec?: number;
@@ -43,19 +77,24 @@ export type RollingDispatchSizingOptions = {
   urgentOrderIds?: ReadonlySet<string>;
 };
 
-export const ROLLING_CANDIDATE_MULTIPLIER = 2;
+// Mirrors optimizer/app/rolling_candidate_selector.py (`candidate_multiplier=3.0`): one 3x pass
+// replaced the former 2x -> 3x expansion, which rarely had budget left to run.
+export const ROLLING_CANDIDATE_MULTIPLIER = 3;
 export const BASE_SHARD_CREW_COUNT = 50;
 export const MAX_ROLLING_CANDIDATES = 500;
 export const HARD_MAX_ROLLING_CANDIDATES = 10_000;
 export const MAX_ROLLING_PACKAGES = 4_000;
 export const HARD_MAX_ROLLING_PACKAGES = 80_000;
 const BASE_ROLLING_MATRIX_POINTS = 512;
-const MAX_VALHALLA_ROLLING_MATRIX_POINTS = 2_500;
+export const MAX_VALHALLA_ROLLING_MATRIX_POINTS = 2_500;
 const MAX_SCAN_ORDER_GROUPS = 25_000;
 const DEFAULT_HUB_CLUSTER_RADIUS_KM = 45;
+export const DEFAULT_HUB_RADIUS_SEC = 4_500;
 const AGE_BUCKET_SIZE = 24;
-// Used only for sizing the search. Solver travel still comes from the road matrix.
-const SECONDS_PER_STRAIGHT_LINE_KM = 100;
+const AGE_PRIORITY_BUCKET_SEC = 7_200;
+// Used only for sizing the search (calibrated to Vietnam road-time median ~60-65s per
+// straight-line km for the full crew loop). Solver travel still comes from the road matrix.
+const SECONDS_PER_STRAIGHT_LINE_KM = 65;
 const EARTH_RADIUS_KM = 6371;
 
 export type FleetScaledRollingCapsInput = {
@@ -100,9 +139,13 @@ export function computeFleetScaledRollingCaps(
   const requiredCount = Math.max(0, Math.trunc(input.requiredOrderCount ?? 0));
   const multiplier = input.candidateMultiplier ?? ROLLING_CANDIDATE_MULTIPLIER;
   const maxOrderCeiling = estimateMaxRollingCandidateCeiling(safeCrews, requiredCount);
-  const orderCap = Math.min(
-    maxOrderCeiling,
-    Math.max(Math.ceil(input.estimatedOrderCount * multiplier), requiredCount),
+  // Required orders sit on top of the estimated pool, as in compute_fleet_scaled_rolling_caps.
+  const orderCap = Math.max(
+    requiredCount,
+    Math.min(
+      maxOrderCeiling,
+      Math.ceil(Math.max(1, input.estimatedOrderCount) * multiplier) + requiredCount,
+    ),
   );
   const perShardPackageCap =
     input.effectiveSearchSeconds !== undefined
@@ -144,7 +187,94 @@ function distanceKm(from: Point, to: Point): number {
   return 2 * EARTH_RADIUS_KM * Math.asin(Math.sqrt(Math.min(1, a)));
 }
 
-const coordinateKey = (point: Point) => `${point.latitude.toFixed(6)}:${point.longitude.toFixed(6)}`;
+export const rollingCoordinateKey = (point: Point) => `${point.latitude.toFixed(6)}:${point.longitude.toFixed(6)}`;
+const coordinateKey = rollingCoordinateKey;
+
+function isOrderCompatibleWithVehicle(order: Order, vehicle: Vehicle): boolean {
+  const allowed = order.allowed_source_vehicle_ids;
+  if (allowed?.length) {
+    const vPhys = vehicle.source_vehicle_id ?? vehicle.id;
+    if (!((vPhys && allowed.includes(vPhys)) || (vehicle.id && allowed.includes(vehicle.id)))) {
+      return false;
+    }
+  }
+  const vHazmat = vehicleAllowsHazmat(vehicle);
+  let requiresLift = false;
+  let requiresHazmat = false;
+  for (const item of order.items ?? []) {
+    if (isCargoUnitHazmat(item)) {
+      requiresHazmat = true;
+      if (!vHazmat) return false;
+    }
+    if (!isTemperatureCompatible(item.required_temperature, vehicle.temperature_mode, vHazmat)) {
+      return false;
+    }
+    if (item.requires_lift_equipment) {
+      requiresLift = true;
+    }
+  }
+  for (const loc of [order.pickup_location, order.delivery_location]) {
+    if (requiresHazmat && loc.allows_hazmat === false) return false;
+    if (requiresLift && loc.requires_dock_or_lift && vehicle.has_tail_lift === false) return false;
+  }
+  return true;
+}
+
+function lookupRoadDurationSec(
+  roadMatrix: RollingRoadMatrix | undefined,
+  fromKey: string,
+  toKey: string,
+): number | null {
+  if (!roadMatrix) return null;
+  const fromIdx = roadMatrix.coordIndexByKey.get(fromKey);
+  const toIdx = roadMatrix.coordIndexByKey.get(toKey);
+  if (fromIdx === undefined || toIdx === undefined) return null;
+  const sec = roadMatrix.durationsSeconds[fromIdx]?.[toIdx];
+  return typeof sec === 'number' && Number.isFinite(sec) && sec >= 0 ? sec : null;
+}
+
+function clusterPointsIntoRoadHubs(
+  pointsByKey: Map<string, Point>,
+  roadMatrix: RollingRoadMatrix,
+  radiusSec: number,
+  pointWeights?: ReadonlyMap<string, number>,
+): Map<string, string> {
+  const keys = [...pointsByKey.keys()];
+  if (radiusSec <= 0 || keys.length <= 1) {
+    return new Map(keys.map(key => [key, key]));
+  }
+  const orderedKeys = [...keys].sort((a, b) => {
+    const wDiff = (pointWeights?.get(b) ?? 1) - (pointWeights?.get(a) ?? 1);
+    if (wDiff !== 0) return wDiff;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  const pairSec = (keyA: string, keyB: string): number => {
+    if (keyA === keyB) return 0;
+    const ab = lookupRoadDurationSec(roadMatrix, keyA, keyB);
+    const ba = lookupRoadDurationSec(roadMatrix, keyB, keyA);
+    if (ab !== null && ba !== null) return Math.min(ab, ba);
+    return Infinity;
+  };
+  const centers: string[] = [];
+  for (const key of orderedKeys) {
+    if (centers.some(center => pairSec(key, center) <= radiusSec)) continue;
+    centers.push(key);
+  }
+  const assignments = new Map<string, string>();
+  for (const key of keys) {
+    let bestCenter = key;
+    let bestDur = Infinity;
+    for (const center of centers) {
+      const dur = pairSec(key, center);
+      if (dur <= radiusSec && dur < bestDur - 1e-9) {
+        bestDur = dur;
+        bestCenter = center;
+      }
+    }
+    assignments.set(key, bestCenter);
+  }
+  return assignments;
+}
 
 function clusterPointsIntoHubs(
   pointsByKey: Map<string, Point>,
@@ -214,6 +344,7 @@ function clusterPointsIntoHubs(
 type OrderGroupEntry = {
   id: string;
   rankIndex: number;
+  orderedAtSec?: number;
   isRequired: boolean;
   isUrgent: boolean;
   maxDirectSec: number;
@@ -279,11 +410,13 @@ export function sizeRollingDispatch(
   }
   if (!byOrder.size) return { estimatedOrderCount: 0, orderIds: [] };
 
-  const maxPayloadKg = Math.max(...matchedVehicles.map(vehicle => vehicle.payload_limit_kg));
-  const uniqueMatchedDepots = [
-    ...new Map(matchedVehicles.map(vehicle => [coordinateKey(vehicle.depot), vehicle.depot])).values(),
-  ];
+  const uniqueMatchedVehicles = matchedVehicles.map(vehicle => ({
+    vehicle,
+    depotKey: coordinateKey(vehicle.depot),
+    returnsToDepot: vehicle.return_to_depot !== false,
+  }));
   let estimatedSeconds = 0;
+  let workloadGroupCount = 0;
   const pointsByKey = new Map<string, Point>();
   const pointWeights = new Map<string, number>();
   const addPointWeight = (key: string, weight: number) => {
@@ -314,13 +447,40 @@ export function sizeRollingDispatch(
     let weightKg = 0;
     let maxDirectSec = 0;
     let isUrgent = Boolean(explicitUrgentIds?.has(id));
+    let groupEstimatedSeconds = 0;
+    let groupHasCompatibleVehicle = false;
     const pointKeys: string[] = [];
     for (const part of parts) {
-      const deadhead = Math.min(...uniqueMatchedDepots.map(depot => distanceKm(part.pickup_location, depot)));
+      const pKey = coordinateKey(part.pickup_location);
+      const dKey = coordinateKey(part.delivery_location);
       const tripKm = distanceKm(part.pickup_location, part.delivery_location);
-      const directSec = Math.ceil(tripKm * SECONDS_PER_STRAIGHT_LINE_KM);
+      const roadDirectSec = lookupRoadDurationSec(options.roadMatrix, pKey, dKey);
+      const directSec = roadDirectSec ?? Math.ceil(tripKm * SECONDS_PER_STRAIGHT_LINE_KM);
+      const partWeightKg = part.items?.reduce((sum, item) => sum + item.weight_kg, 0) ?? 0;
+      const handlingSec = part.pickup_service_time_sec + part.delivery_service_time_sec;
+      let bestPartWorkSec = Infinity;
+      const compatibleVehicles = uniqueMatchedVehicles.filter(({ vehicle }) =>
+        isOrderCompatibleWithVehicle(part, vehicle));
+      if (compatibleVehicles.length > 0) {
+        groupHasCompatibleVehicle = true;
+        for (const { vehicle, depotKey, returnsToDepot } of compatibleVehicles) {
+          let loopSec: number | null = null;
+          if (roadDirectSec !== null) {
+            const d1 = lookupRoadDurationSec(options.roadMatrix, depotKey, pKey);
+            const d2 = returnsToDepot ? lookupRoadDurationSec(options.roadMatrix, dKey, depotKey) : 0;
+            if (d1 !== null && d2 !== null) loopSec = d1 + roadDirectSec + d2;
+          }
+          if (loopSec === null) {
+            const loopKm = distanceKm(vehicle.depot, part.pickup_location) + tripKm +
+              (returnsToDepot ? distanceKm(part.delivery_location, vehicle.depot) : 0);
+            loopSec = loopKm * SECONDS_PER_STRAIGHT_LINE_KM;
+          }
+          const loads = Math.max(1, Math.ceil(partWeightKg / vehicle.payload_limit_kg));
+          bestPartWorkSec = Math.min(bestPartWorkSec, Math.max(60, loopSec * loads + handlingSec));
+        }
+      }
       maxDirectSec = Math.max(maxDirectSec, directSec);
-      if (!isUrgent && nextDispatchSec !== undefined) {
+      if (!isUrgent && nextDispatchSec !== undefined && compatibleVehicles.length > 0) {
         const minDeliveryIfDeferred = nextDispatchSec + directSec;
         const expiresPickup = part.pickup_window_end_sec !== undefined && part.pickup_window_end_sec < nextDispatchSec;
         const missesHardDelivery =
@@ -333,23 +493,25 @@ export function sizeRollingDispatch(
           isUrgent = true;
         }
       }
-      const partWeightKg = part.items?.reduce((sum, item) => sum + item.weight_kg, 0) ?? 0;
-      const minimumLoads = Math.max(1, Math.ceil(partWeightKg / maxPayloadKg));
-      estimatedSeconds += Math.max(60, (deadhead + tripKm) * SECONDS_PER_STRAIGHT_LINE_KM * minimumLoads +
-        part.pickup_service_time_sec + part.delivery_service_time_sec);
+      if (Number.isFinite(bestPartWorkSec)) {
+        groupEstimatedSeconds += bestPartWorkSec;
+      }
       packages += part.items?.length ?? 0;
       weightKg += partWeightKg;
-      const pKey = coordinateKey(part.pickup_location);
-      const dKey = coordinateKey(part.delivery_location);
       pointsByKey.set(pKey, part.pickup_location);
       pointsByKey.set(dKey, part.delivery_location);
       addPointWeight(pKey, 2);
       addPointWeight(dKey, 1);
       pointKeys.push(pKey, dKey);
     }
+    if (groupHasCompatibleVehicle) {
+      estimatedSeconds += groupEstimatedSeconds;
+      workloadGroupCount += 1;
+    }
     entries.push({
       id,
       rankIndex: rankIndex++,
+      orderedAtSec: parts[0].ordered_at_sec,
       isRequired: requiredOrderIds.has(id),
       isUrgent,
       maxDirectSec,
@@ -361,10 +523,13 @@ export function sizeRollingDispatch(
     });
   }
 
-  const estimatedOrderCount = Math.max(1, Math.floor(crewSeconds * byOrder.size / estimatedSeconds));
+  const estimatedOrderCount = workloadGroupCount > 0 && estimatedSeconds > 0
+    ? Math.max(1, Math.floor(crewSeconds * workloadGroupCount / estimatedSeconds))
+    : 0;
   const { orderCap, packageCap, matrixPointCap } = computeFleetScaledRollingCaps({
     matchedCrewCount: matchedVehicles.length,
     estimatedOrderCount,
+    candidateMultiplier: options.candidateMultiplier,
     requiredOrderCount: requiredOrderIds.size,
     effectiveSearchSeconds: options.effectiveSearchSeconds,
     explicitMaxPackages: options.maxPackages,
@@ -376,7 +541,14 @@ export function sizeRollingDispatch(
 
   const baseCoordinates = new Set(coordinates);
   const hubRadiusKm = options.hubClusterRadiusKm ?? DEFAULT_HUB_CLUSTER_RADIUS_KM;
-  const hubOf = clusterPointsIntoHubs(pointsByKey, hubRadiusKm, pointWeights);
+  const hubOf = options.roadMatrix
+    ? clusterPointsIntoRoadHubs(
+        pointsByKey,
+        options.roadMatrix,
+        options.hubClusterRadiusSec ?? DEFAULT_HUB_RADIUS_SEC,
+        pointWeights,
+      )
+    : clusterPointsIntoHubs(pointsByKey, hubRadiusKm, pointWeights);
   const distinctPickupHubs = new Set(entries.map(entry => hubOf.get(entry.pickupKey)!));
 
   // Single-hub or full-fit fast path: preserve age sequence (after required & urgent orders)
@@ -458,16 +630,24 @@ export function sizeRollingDispatch(
     else hubEntries.set(pHub, [entry]);
   }
 
+  const ageBucketOf = (list: readonly OrderGroupEntry[]): number => {
+    const timestamps = list
+      .map(item => item.orderedAtSec)
+      .filter((ts): ts is number => ts !== undefined);
+    if (timestamps.length === list.length && list.length > 0) {
+      return Math.floor(Math.min(...timestamps) / AGE_PRIORITY_BUCKET_SEC);
+    }
+    return Math.floor(list[0].rankIndex / AGE_BUCKET_SIZE);
+  };
+
   const rankedHubs = [...hubEntries.entries()].sort(([hubA, listA], [hubB, listB]) => {
     const forcedDiff = (forcedHubs.has(hubA) ? 0 : 1) - (forcedHubs.has(hubB) ? 0 : 1);
     if (forcedDiff !== 0) return forcedDiff;
-    const firstA = listA[0].rankIndex;
-    const firstB = listB[0].rankIndex;
-    const bucketDiff = Math.floor(firstA / AGE_BUCKET_SIZE) - Math.floor(firstB / AGE_BUCKET_SIZE);
+    const bucketDiff = ageBucketOf(listA) - ageBucketOf(listB);
     if (bucketDiff !== 0) return bucketDiff;
     const fleetDiff = ((hubVehicles.get(hubB) ?? 0) > 0 ? 1 : 0) - ((hubVehicles.get(hubA) ?? 0) > 0 ? 1 : 0);
     if (fleetDiff !== 0) return fleetDiff;
-    return firstA - firstB;
+    return listA[0].rankIndex - listB[0].rankIndex;
   });
 
   const openedHubs = new Set<string>(forcedHubs);
@@ -586,7 +766,7 @@ export function sizeRollingDispatch(
         const linkA = openedHubs.has(dA) || openedDestHubs.has(dA) ? 0 : 1;
         const linkB = openedHubs.has(dB) || openedDestHubs.has(dB) ? 0 : 1;
         if (linkA !== linkB) return linkA - linkB;
-        const bucketDiff = Math.floor(lA[0].rankIndex / AGE_BUCKET_SIZE) - Math.floor(lB[0].rankIndex / AGE_BUCKET_SIZE);
+        const bucketDiff = ageBucketOf(lA) - ageBucketOf(lB);
         if (bucketDiff !== 0) return bucketDiff;
         const revDiff = (hasReverseBackhaulFor(dA) ? 0 : 1) - (hasReverseBackhaulFor(dB) ? 0 : 1);
         if (revDiff !== 0) return revDiff;

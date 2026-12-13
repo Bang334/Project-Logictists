@@ -2042,6 +2042,7 @@ model SystemSetting {
   defaultSearchBudgetSeconds  Int?
   maxOptimizationTimeSeconds  Int?
   hybridSeedCount             Int?
+  planningMode                String?
   earlyStopPatience           Int?
   unassignedOrderPenaltyVnd   BigInt?
   maxRoutesPerDay             Int?

@@ -238,6 +238,7 @@ export type RollingDispatchSummary = {
 };
 
 export type FleetOptimizationResult = {
+  package_contract_version?: string;
   job_id: string;
   status: 'SUCCESS' | 'PARTIAL' | 'INFEASIBLE' | 'TIMEOUT' | 'ERROR';
   routes: OptimizedRouteResult[];
@@ -288,6 +289,10 @@ export type FleetOptimizationCandidateResult = {
   search_strategy: string;
   solver_objective: number;
   is_best_found: boolean;
+  comparison_role?: 'ECONOMY' | 'BALANCED' | null;
+  peak_driving_sec?: number | null;
+  p90_driving_sec?: number | null;
+  delivered_p90_sec?: number | null;
   result: FleetOptimizationResult;
 };
 
@@ -1133,6 +1138,9 @@ export function assertFleetOptimizationBatchResult(
   for (let index = 1; index < value.candidates.length; index += 1) {
     const prev = value.candidates[index - 1];
     const curr = value.candidates[index];
+    if (prev.comparison_role === 'BALANCED') {
+      continue;
+    }
     if (rollingDispatch) {
       const prevPending = prev.result.unassigned_orders.length;
       const currPending = curr.result.unassigned_orders.length;

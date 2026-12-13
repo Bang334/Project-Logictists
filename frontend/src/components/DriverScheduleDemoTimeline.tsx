@@ -36,6 +36,15 @@ import {
   stopLookupKey,
   stopToneClass,
 } from '../utils/scheduleDemoFormat';
+import {
+  collectInterTripRestIntervals,
+  sliceIntervalByDay,
+  summarizePlanRest,
+  summarizeShiftRest,
+  type DemoInterTripRestInterval,
+  type DemoRestInterval,
+  type DemoWaitInterval,
+} from '../utils/scheduleDemoRest';
 import DriverScheduleCompareModal from './DriverScheduleCompareModal';
 import './DriverScheduleDemoTimeline.css';
 
@@ -68,9 +77,21 @@ interface NormalizedStop extends ScheduleDemoStop {
   orderCode: string;
 }
 
+type DayBreakdownEntry =
+  | { kind: 'STOP'; startSec: number; endSec: number; stop: NormalizedStop }
+  | {
+      kind: 'REST';
+      startSec: number;
+      endSec: number;
+      rest: DemoRestInterval;
+      isContinuationStart: boolean;
+      isContinuationEnd: boolean;
+    }
+  | { kind: 'WAIT'; startSec: number; endSec: number; wait: DemoWaitInterval };
+
 interface DayBreakdownRow {
   day: number;
-  stops: NormalizedStop[];
+  entries: DayBreakdownEntry[];
   transitNote: string | null;
 }
 
@@ -81,6 +102,24 @@ type HoverPreviewState =
       shift: ScheduleDemoShift;
       versionLabel: string;
       statusBadge?: string;
+      left: number;
+      top: number;
+      height: number;
+    }
+  | {
+      kind: 'rest';
+      rest: DemoRestInterval;
+      shift: ScheduleDemoShift;
+      versionLabel: string;
+      left: number;
+      top: number;
+      height: number;
+    }
+  | {
+      kind: 'intertrip';
+      interval: DemoInterTripRestInterval;
+      minInterTripRestSec: number;
+      versionLabel: string;
       left: number;
       top: number;
       height: number;
@@ -172,17 +211,60 @@ function isDriverMultiDay(shifts: ScheduleDemoShift[]): boolean {
 function buildDayBreakdown(shift: ScheduleDemoShift, stops: NormalizedStop[]): DayBreakdownRow[] {
   const startDay = dayNumber(shift.start_sec);
   const endDay = dayNumber(Math.max(shift.start_sec, shift.end_sec - 1));
+  const restSummary = summarizeShiftRest(shift);
   const rows: DayBreakdownRow[] = [];
 
   for (let day = startDay; day <= endDay; day++) {
     const dayStart = (day - 1) * DAY;
     const dayEnd = day * DAY;
     const stopsOnDay = stops.filter(stop => stop.finished_sec >= dayStart && stop.at_sec < dayEnd);
+    const entries: DayBreakdownEntry[] = stopsOnDay.map(stop => ({
+      kind: 'STOP',
+      startSec: stop.at_sec,
+      endSec: stop.finished_sec,
+      stop,
+    }));
+
+    for (const rest of restSummary.breaks) {
+      for (const slice of sliceIntervalByDay(rest.startSec, rest.endSec)) {
+        if (slice.day !== day) continue;
+        entries.push({
+          kind: 'REST',
+          startSec: slice.startSec,
+          endSec: slice.endSec,
+          rest,
+          isContinuationStart: slice.isContinuationStart,
+          isContinuationEnd: slice.isContinuationEnd,
+        });
+      }
+    }
+
+    for (const wait of restSummary.waits) {
+      if (wait.durationSec < 60) continue;
+      for (const slice of sliceIntervalByDay(wait.startSec, wait.endSec)) {
+        if (slice.day !== day) continue;
+        entries.push({
+          kind: 'WAIT',
+          startSec: slice.startSec,
+          endSec: slice.endSec,
+          wait,
+        });
+      }
+    }
+
+    entries.sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
+
     let transitNote: string | null = null;
     if (stopsOnDay.length === 0) {
       const prevStop = [...stops].reverse().find(stop => stop.at_sec < dayStart);
       const nextStop = stops.find(stop => stop.at_sec >= dayEnd);
-      if (prevStop && nextStop) {
+      if (entries.length > 0) {
+        if (nextStop) {
+          transitNote = `Di chuyển nối chặng tới ${shortLocation(nextStop.location_name)} (Ngày ${dayNumber(nextStop.at_sec)} · ${clockTime(nextStop.at_sec)})`;
+        } else if (prevStop) {
+          transitNote = `Di chuyển nối chặng về kho kết thúc sau ${shortLocation(prevStop.location_name)}`;
+        }
+      } else if (prevStop && nextStop) {
         transitNote = `Di chuyển đường dài / nghỉ dọc tuyến: ${shortLocation(prevStop.location_name)} → ${shortLocation(nextStop.location_name)}`;
       } else if (nextStop) {
         transitNote = `Đang di chuyển tới điểm ${nextStop.stop_type === 'PICKUP' ? 'lấy hàng' : 'giao hàng'}: ${shortLocation(nextStop.location_name)} (Ngày ${dayNumber(nextStop.at_sec)} · ${clockTime(nextStop.at_sec)})`;
@@ -192,7 +274,7 @@ function buildDayBreakdown(shift: ScheduleDemoShift, stops: NormalizedStop[]): D
         transitNote = 'Đang thực hiện hành trình nhiều ngày';
       }
     }
-    rows.push({ day, stops: stopsOnDay, transitNote });
+    rows.push({ day, entries, transitNote });
   }
   return rows;
 }
@@ -204,6 +286,8 @@ function buildDriverSummary(shifts: ScheduleDemoShift[], orders: Map<string, Sch
       orderCount: 0,
       spanLabel: 'Chưa có chuyến',
       drivingSec: 0,
+      restSec: 0,
+      nightRestCount: 0,
     };
   }
   let earliest = Infinity;
@@ -218,11 +302,14 @@ function buildDriverSummary(shifts: ScheduleDemoShift[], orders: Map<string, Sch
       orderIds.add(stop.order_id);
     }
   }
+  const restTotals = summarizePlanRest(shifts);
   return {
     shiftCount: shifts.length,
     orderCount: orderIds.size,
     spanLabel: formatDayRange(earliest, latest),
     drivingSec,
+    restSec: restTotals.totalRestSec,
+    nightRestCount: restTotals.nightRestCount,
   };
 }
 
@@ -324,6 +411,71 @@ function StopHoverContent({
   );
 }
 
+function RestHoverContent({
+  rest,
+  shift,
+  versionLabel,
+}: {
+  rest: DemoRestInterval;
+  shift: ScheduleDemoShift;
+  versionLabel: string;
+}) {
+  const isDaily = rest.kind === 'NIGHT_REST' || rest.kind === 'DAILY_REST';
+  return (
+    <div className="demo-tl-popover demo-tl-popover--single">
+      <div className="demo-tl-popover__head">
+        <span className={`demo-tl-stop-pill ${isDaily ? 'is-daily-rest' : 'is-continuous-rest'}`}>
+          {rest.shortLabel}
+        </span>
+        <strong>{rest.title}</strong>
+      </div>
+      <dl className="demo-tl-popover__facts">
+        <dt>Thời gian</dt>
+        <dd>{formatStopWindow(rest.startSec, rest.endSec)}</dd>
+        <dt>Thời lượng</dt>
+        <dd>{formatSharedDuration(rest.durationSec)}</dd>
+        <dt>Quy định</dt>
+        <dd>{rest.notes}</dd>
+        <dt>Chuyến</dt>
+        <dd>{versionLabel} · {formatDayRange(shift.start_sec, shift.end_sec)}</dd>
+      </dl>
+    </div>
+  );
+}
+
+function InterTripRestHoverContent({
+  interval,
+  minInterTripRestSec,
+  versionLabel,
+}: {
+  interval: DemoInterTripRestInterval;
+  minInterTripRestSec: number;
+  versionLabel: string;
+}) {
+  return (
+    <div className="demo-tl-popover demo-tl-popover--single">
+      <div className="demo-tl-popover__head">
+        <span className="demo-tl-stop-pill is-daily-rest">Nghỉ giữa chuyến</span>
+        <strong>Nghỉ chuyển tiếp giữa 2 chuyến</strong>
+      </div>
+      <dl className="demo-tl-popover__facts">
+        <dt>Thời gian</dt>
+        <dd>{formatStopWindow(interval.startSec, interval.endSec)}</dd>
+        <dt>Tổng nghỉ</dt>
+        <dd>{formatSharedDuration(interval.durationSec)}</dd>
+        {minInterTripRestSec > 0 && (
+          <>
+            <dt>Tối thiểu</dt>
+            <dd>Yêu cầu ≥ {formatSharedDuration(minInterTripRestSec)} trước chuyến kế tiếp</dd>
+          </>
+        )}
+        <dt>Phiên bản</dt>
+        <dd>{versionLabel}</dd>
+      </dl>
+    </div>
+  );
+}
+
 function ShiftHoverContent({
   shift,
   orders,
@@ -336,10 +488,16 @@ function ShiftHoverContent({
   diffBadge?: string;
 }) {
   const stops = getShiftStops(shift, orders);
+  const restSummary = summarizeShiftRest(shift);
   const pickups = stops.filter(stop => stop.stop_type === 'PICKUP' && !stop.transfer_role).length;
   const deliveries = stops.filter(stop => stop.stop_type === 'DELIVERY' && !stop.transfer_role).length;
   const handoffOuts = stops.filter(stop => stop.transfer_role === 'HANDOFF_OUT').length;
   const handoffIns = stops.filter(stop => stop.transfer_role === 'HANDOFF_IN').length;
+  const restParts = [
+    restSummary.nightRestCount > 0 ? `${restSummary.nightRestCount} nghỉ đêm` : '',
+    restSummary.dailyRestCount > 0 ? `${restSummary.dailyRestCount} nghỉ ngày` : '',
+    restSummary.continuousRestCount > 0 ? `${restSummary.continuousRestCount} nghỉ giữa chặng` : '',
+  ].filter(Boolean);
 
   return (
     <div className="demo-tl-popover">
@@ -353,6 +511,15 @@ function ShiftHoverContent({
           {pickups > 0 ? `${pickups} điểm lấy · ` : ''}{deliveries} điểm giao
           {shift.total_driving_sec ? ` · ${formatDuration(shift.total_driving_sec)} lái xe` : ''}
         </span>
+        {restSummary.totalRestSec > 0 && (
+          <span>
+            Nghỉ quy định: <strong>{formatDuration(restSummary.totalRestSec)}</strong>
+            {restParts.length > 0 ? ` (${restParts.join(' · ')})` : ''}
+          </span>
+        )}
+        {restSummary.totalWaitSec >= 60 && (
+          <span>Chờ khung giờ: {formatDuration(restSummary.totalWaitSec)}</span>
+        )}
         {(handoffOuts > 0 || handoffIns > 0) && (
           <span className="demo-tl-popover__transfer">
             <NodeIndexOutlined /> Trung chuyển kho đầu mối:
@@ -368,7 +535,7 @@ function ShiftHoverContent({
         )}
       </div>
       <div className="demo-tl-popover__tip">
-        Rê chuột vào từng ô màu (Lấy/Giao/Kho TC) để xem riêng từng đơn · Bấm vào thanh này để mở bản đồ &amp; đối chiếu chi phí.
+        Rê chuột vào ô Lấy/Giao/Nghỉ để xem chi tiết · Bấm vào thanh chuyến để mở bản đồ &amp; đối chiếu chi phí.
       </div>
     </div>
   );
@@ -382,12 +549,15 @@ function TimelineTrack({
   axisStart,
   axisEnd,
   checkpointSec,
+  minInterTripRestSec,
   variant,
   versionLabel,
   emphasizedOrderIds,
   onSelectShift,
   onHoverBar,
   onHoverStop,
+  onHoverRest,
+  onHoverInterTripRest,
   onLeaveHover,
 }: {
   shifts: ScheduleDemoShift[];
@@ -397,12 +567,15 @@ function TimelineTrack({
   axisStart: number;
   axisEnd: number;
   checkpointSec: number | null;
+  minInterTripRestSec: number;
   variant: 'single' | 'past' | 'before' | 'after';
   versionLabel: string;
   emphasizedOrderIds: Set<string>;
   onSelectShift: (shift: ScheduleDemoShift, variant: 'single' | 'past' | 'before' | 'after') => void;
   onHoverBar: (event: MouseEvent<HTMLButtonElement>, shift: ScheduleDemoShift, versionLabel: string, diffBadge?: string) => void;
   onHoverStop: (event: MouseEvent<HTMLSpanElement>, stop: NormalizedStop, shift: ScheduleDemoShift, versionLabel: string, statusBadge?: string) => void;
+  onHoverRest: (event: MouseEvent<HTMLSpanElement>, rest: DemoRestInterval, shift: ScheduleDemoShift, versionLabel: string) => void;
+  onHoverInterTripRest: (event: MouseEvent<HTMLSpanElement>, interval: DemoInterTripRestInterval, minInterTripRestSec: number, versionLabel: string) => void;
   onLeaveHover: () => void;
 }) {
   const totalSpan = Math.max(1, axisEnd - axisStart);
@@ -411,9 +584,16 @@ function TimelineTrack({
       .map(shift => shiftSignature(shift, orders, axisStart, axisEnd))),
     [peerShifts, orders, axisStart, axisEnd],
   );
+  const interTripRests = useMemo(
+    () =>
+      collectInterTripRestIntervals(shifts, minInterTripRestSec).filter(
+        interval => interval.endSec > axisStart && interval.startSec < axisEnd,
+      ),
+    [shifts, minInterTripRestSec, axisStart, axisEnd],
+  );
   const visibleShifts = shifts.filter(shift => shift.end_sec > axisStart && shift.start_sec < axisEnd);
 
-  if (!visibleShifts.length) {
+  if (!visibleShifts.length && !interTripRests.length) {
     if (variant === 'past') {
       return <div className="demo-tl-track is-past is-empty" />;
     }
@@ -426,6 +606,28 @@ function TimelineTrack({
 
   return (
     <div className={`demo-tl-track is-${variant}`}>
+      {interTripRests.map(interval => {
+        const clippedStart = Math.max(axisStart, interval.startSec);
+        const clippedEnd = Math.min(axisEnd, interval.endSec);
+        const gapLeft = ((clippedStart - axisStart) / totalSpan) * 100;
+        const gapWidth = Math.min(100 - gapLeft, ((clippedEnd - clippedStart) / totalSpan) * 100);
+        if (gapWidth <= 0) return null;
+        return (
+          <span
+            key={interval.id}
+            className="demo-tl-intertrip-rest"
+            style={{ left: `${gapLeft}%`, width: `${gapWidth}%` }}
+            aria-label={`Nghỉ giữa 2 chuyến ${formatSharedDuration(interval.durationSec)}`}
+            onMouseEnter={event => {
+              event.stopPropagation();
+              onHoverInterTripRest(event, interval, minInterTripRestSec, versionLabel);
+            }}
+            onMouseLeave={onLeaveHover}
+          >
+            {gapWidth >= 5 ? `Nghỉ ${formatDuration(interval.durationSec)}` : ''}
+          </span>
+        );
+      })}
       {visibleShifts.map(shift => {
         const clippedStart = Math.max(axisStart, shift.start_sec);
         const clippedEnd = Math.min(axisEnd, shift.end_sec);
@@ -499,6 +701,13 @@ function TimelineTrack({
         const stopSummaryText = stopSummaryParts.length > 0 ? stopSummaryParts.join(', ') : `${deliveries} giao`;
         const barLabel = `${formatDayRange(shift.start_sec, shift.end_sec)} · ${stopSummaryText}`;
         const barDuration = Math.max(1, clippedEnd - clippedStart);
+        const { breaks, waits } = summarizeShiftRest(shift);
+        const visibleRestBreaks = breaks.filter(
+          br => br.endSec > clippedStart && br.startSec < clippedEnd,
+        );
+        const visibleWaits = waits.filter(
+          wait => wait.durationSec >= 60 && wait.endSec > clippedStart && wait.startSec < clippedEnd,
+        );
 
         return (
           <button
@@ -518,6 +727,56 @@ function TimelineTrack({
             aria-label={`${tripLabel} · ${formatSpanText(shift.start_sec, shift.end_sec)} · ${stopSummaryText}`}
           >
             <span className="demo-tl-bar__markers">
+              {visibleWaits.map(wait => {
+                const waitStart = Math.max(clippedStart, wait.startSec);
+                const waitEnd = Math.min(clippedEnd, wait.endSec);
+                return (
+                  <span
+                    key={wait.id}
+                    className="demo-tl-wait-marker"
+                    style={{
+                      left: `${((waitStart - clippedStart) / barDuration) * 100}%`,
+                      width: `${((waitEnd - waitStart) / barDuration) * 100}%`,
+                    }}
+                    title={`${wait.title} · ${formatStopWindow(wait.startSec, wait.endSec)}`}
+                  />
+                );
+              })}
+              {visibleRestBreaks.map(rest => {
+                const rStart = Math.max(clippedStart, rest.startSec);
+                const rEnd = Math.min(clippedEnd, rest.endSec);
+                const rLeft = ((rStart - clippedStart) / barDuration) * 100;
+                const rWidth = Math.max(1.2, ((rEnd - rStart) / barDuration) * 100);
+                const isDaily = rest.kind === 'NIGHT_REST' || rest.kind === 'DAILY_REST';
+                return (
+                  <span
+                    key={rest.id}
+                    className={`demo-tl-rest-marker ${isDaily ? 'is-daily-rest' : 'is-continuous-rest'}`}
+                    style={{ left: `${rLeft}%`, width: `${Math.min(100 - rLeft, rWidth)}%` }}
+                    onMouseEnter={event => {
+                      event.stopPropagation();
+                      onHoverRest(event, rest, shift, tripLabel);
+                    }}
+                    onMouseMove={event => {
+                      event.stopPropagation();
+                    }}
+                    onMouseLeave={event => {
+                      event.stopPropagation();
+                      const barButton = event.currentTarget.closest('button');
+                      if (barButton && barButton.matches(':hover')) {
+                        onHoverBar(
+                          { ...event, currentTarget: barButton } as unknown as MouseEvent<HTMLButtonElement>,
+                          shift,
+                          tripLabel,
+                          diffBadge,
+                        );
+                      } else {
+                        onLeaveHover();
+                      }
+                    }}
+                  />
+                );
+              })}
               {visibleStops.map((stop, idx) => {
                 const stopStart = Math.max(clippedStart, stop.at_sec);
                 const stopEnd = Math.min(clippedEnd, Math.max(stop.finished_sec, stop.at_sec + 900));
@@ -594,6 +853,7 @@ function DriverItineraryColumn({
   checkpointSec,
   handoffByOrder,
   driverNames,
+  minInterTripRestSec,
   minDay,
   maxDayLimit,
 }: {
@@ -605,10 +865,12 @@ function DriverItineraryColumn({
   checkpointSec: number | null;
   handoffByOrder: ReadonlyMap<string, ScheduleDemoHandoff>;
   driverNames: ReadonlyMap<string, string>;
+  minInterTripRestSec: number;
   minDay?: number;
   maxDayLimit?: number;
 }) {
-  const filteredShifts = shifts
+  const filteredShifts = [...shifts]
+    .sort((a, b) => a.start_sec - b.start_sec || a.end_sec - b.end_sec)
     .map(shift => {
       const stops = getShiftStops(shift, orders);
       const breakdown = buildDayBreakdown(shift, stops).filter(row => {
@@ -616,7 +878,7 @@ function DriverItineraryColumn({
         if (maxDayLimit !== undefined && row.day > maxDayLimit) return false;
         return true;
       });
-      return { shift, breakdown };
+      return { shift, breakdown, restSummary: summarizeShiftRest(shift) };
     })
     .filter(item => item.breakdown.length > 0);
 
@@ -630,89 +892,157 @@ function DriverItineraryColumn({
         <div className="demo-tl-detail-empty">Không có lịch trong giai đoạn này.</div>
       ) : (
         <div className="demo-tl-detail-shifts">
-          {filteredShifts.map(({ shift, breakdown }) => {
+          {filteredShifts.map(({ shift, breakdown, restSummary }, shiftIdx) => {
             const isLockedCarryover = checkpointSec !== null && shift.start_sec < checkpointSec && shift.end_sec > checkpointSec;
             const isPast = checkpointSec !== null && shift.end_sec <= checkpointSec;
+            const prevShift = shiftIdx > 0 ? filteredShifts[shiftIdx - 1].shift : null;
+            const interTripGapSec = prevShift ? shift.start_sec - prevShift.end_sec : 0;
+            const showInterTripBanner = Boolean(
+              prevShift && minInterTripRestSec > 0 && interTripGapSec >= minInterTripRestSec,
+            );
             return (
-              <div key={shift.id} className="demo-tl-detail-shift">
-                <div className="demo-tl-detail-shift__head">
-                  <div>
-                    <strong>{formatDayRange(shift.start_sec, shift.end_sec)}</strong>
-                    <span className="demo-tl-detail-shift__span">
-                      <ClockCircleOutlined /> {formatSpanText(shift.start_sec, shift.end_sec)}
+              <div key={shift.id}>
+                {showInterTripBanner && prevShift && (
+                  <div className="demo-tl-intertrip-banner" style={{ marginBottom: 10 }}>
+                    <span>
+                      <strong>Nghỉ giữa 2 chuyến:</strong>{' '}
+                      {formatStopWindow(prevShift.end_sec, shift.start_sec)}
                     </span>
+                    <Tag color="geekblue" style={{ margin: 0 }}>
+                      {formatSharedDuration(interTripGapSec)} (tối thiểu {formatSharedDuration(minInterTripRestSec)})
+                    </Tag>
                   </div>
-                  <div className="demo-tl-detail-shift__tags">
-                    {shift.total_driving_sec ? <Tag style={{ margin: 0 }}>{formatDuration(shift.total_driving_sec)} lái xe</Tag> : null}
-                    {isPast && <Tag color="default" icon={<CheckCircleOutlined />} style={{ margin: 0 }}>Đã chốt</Tag>}
-                    {(isLockedCarryover || shift.locked) && (
-                      <Tag color="gold" icon={<LockOutlined />} style={{ margin: 0 }}>
-                        Chuyển tiếp{shift.onboard_count > 0 ? ` · ${shift.onboard_count} kiện trên xe` : ''}
-                      </Tag>
-                    )}
+                )}
+                <div className="demo-tl-detail-shift">
+                  <div className="demo-tl-detail-shift__head">
+                    <div>
+                      <strong>{formatDayRange(shift.start_sec, shift.end_sec)}</strong>
+                      <span className="demo-tl-detail-shift__span">
+                        <ClockCircleOutlined /> {formatSpanText(shift.start_sec, shift.end_sec)}
+                      </span>
+                    </div>
+                    <div className="demo-tl-detail-shift__tags">
+                      {shift.total_driving_sec ? <Tag style={{ margin: 0 }}>{formatDuration(shift.total_driving_sec)} lái xe</Tag> : null}
+                      {restSummary.totalRestSec > 0 && (
+                        <Tag color="purple" style={{ margin: 0 }}>
+                          {formatDuration(restSummary.totalRestSec)} nghỉ
+                        </Tag>
+                      )}
+                      {isPast && <Tag color="default" icon={<CheckCircleOutlined />} style={{ margin: 0 }}>Đã chốt</Tag>}
+                      {(isLockedCarryover || shift.locked) && (
+                        <Tag color="gold" icon={<LockOutlined />} style={{ margin: 0 }}>
+                          Chuyển tiếp{shift.onboard_count > 0 ? ` · ${shift.onboard_count} kiện trên xe` : ''}
+                        </Tag>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <div className="demo-tl-detail-days">
-                  {breakdown.map(row => {
-                    const dayClosed = checkpointSec !== null && row.day * DAY <= checkpointSec;
-                    return (
-                      <div key={row.day} className={`demo-tl-detail-day ${dayClosed ? 'is-closed-day' : ''}`}>
-                        <div className="demo-tl-detail-day__label">
-                          <span>Ngày {row.day}</span>
-                          {dayClosed && <small>Đã chốt</small>}
-                        </div>
-                        <div className="demo-tl-detail-day__body">
-                          {row.stops.length > 0 ? (
-                            <ul>
-                              {row.stops.map((stop, idx) => {
-                                const order = orders.get(stop.order_id);
-                                const isChanged = !dayClosed && emphasizedOrderIds.has(stop.order_id);
-                                const handoffLine = formatTransferSummaryLine(
-                                  stop,
-                                  handoffByOrder.get(stop.order_id),
-                                  order,
-                                  driverNames,
-                                );
-                                return (
-                                  <li
-                                    key={`${stop.order_id}-${stop.stop_type}-${idx}`}
-                                    className={[
-                                      isChanged ? 'is-changed' : '',
-                                      stop.transfer_role ? 'is-transfer-stop' : '',
-                                    ].filter(Boolean).join(' ') || undefined}
-                                  >
-                                    <span className={`demo-tl-stop-pill ${stopMarkerToneClass(stop)}`}>
-                                      {stopActionLabel(stop)}
-                                    </span>
-                                    <time>{clockTime(stop.at_sec)}–{clockTime(stop.finished_sec)}</time>
-                                    <div className="demo-tl-detail-stop__info">
-                                      <strong>{stop.orderCode}</strong>
-                                      <span className="demo-tl-detail-stop__loc">
-                                        <EnvironmentOutlined /> {stop.location_name}
+                  <div className="demo-tl-detail-days">
+                    {breakdown.map(row => {
+                      const dayClosed = checkpointSec !== null && row.day * DAY <= checkpointSec;
+                      return (
+                        <div key={row.day} className={`demo-tl-detail-day ${dayClosed ? 'is-closed-day' : ''}`}>
+                          <div className="demo-tl-detail-day__label">
+                            <span>Ngày {row.day}</span>
+                            {dayClosed && <small>Đã chốt</small>}
+                          </div>
+                          <div className="demo-tl-detail-day__body">
+                            {row.entries.length > 0 && (
+                              <ul>
+                                {row.entries.map((entry, idx) => {
+                                  if (entry.kind === 'REST') {
+                                    const isDaily = entry.rest.kind === 'NIGHT_REST' || entry.rest.kind === 'DAILY_REST';
+                                    const spanNote = entry.isContinuationStart
+                                      ? `Tiếp tục qua 00:00 sang Ngày ${endDayNumber(entry.rest.startSec, entry.rest.endSec)} · tổng ${formatSharedDuration(entry.rest.durationSec)}`
+                                      : entry.isContinuationEnd
+                                        ? `Hoàn tất nghỉ từ Ngày ${dayNumber(entry.rest.startSec)} · tổng ${formatSharedDuration(entry.rest.durationSec)}`
+                                        : entry.rest.notes;
+                                    return (
+                                      <li
+                                        key={`${entry.rest.id}-${idx}`}
+                                        className={isDaily ? 'is-daily-rest' : 'is-continuous-rest'}
+                                      >
+                                        <span className={`demo-tl-stop-pill ${isDaily ? 'is-daily-rest' : 'is-continuous-rest'}`}>
+                                          {entry.rest.shortLabel}
+                                        </span>
+                                        <time>{clockTime(entry.startSec)}–{clockTime(entry.endSec)}</time>
+                                        <div className="demo-tl-detail-stop__info">
+                                          <strong>{entry.rest.title}</strong>
+                                          <span className="demo-tl-detail-stop__loc">{spanNote}</span>
+                                          <small>
+                                            Nghỉ {formatSharedDuration(entry.endSec - entry.startSec)}
+                                            {entry.isContinuationStart || entry.isContinuationEnd
+                                              ? ` trong ngày ${row.day}`
+                                              : ''}
+                                          </small>
+                                        </div>
+                                      </li>
+                                    );
+                                  }
+                                  if (entry.kind === 'WAIT') {
+                                    return (
+                                      <li key={`${entry.wait.id}-${idx}`} className="is-wait-item">
+                                        <span className="demo-tl-stop-pill is-wait-item">Chờ</span>
+                                        <time>{clockTime(entry.startSec)}–{clockTime(entry.endSec)}</time>
+                                        <div className="demo-tl-detail-stop__info">
+                                          <strong>{entry.wait.title}</strong>
+                                          <span className="demo-tl-detail-stop__loc">
+                                            Chờ đúng khung giờ nhận/giao quy định ({formatSharedDuration(entry.endSec - entry.startSec)})
+                                          </span>
+                                        </div>
+                                      </li>
+                                    );
+                                  }
+                                  const { stop } = entry;
+                                  const order = orders.get(stop.order_id);
+                                  const isChanged = !dayClosed && emphasizedOrderIds.has(stop.order_id);
+                                  const handoffLine = formatTransferSummaryLine(
+                                    stop,
+                                    handoffByOrder.get(stop.order_id),
+                                    order,
+                                    driverNames,
+                                  );
+                                  return (
+                                    <li
+                                      key={`${stop.order_id}-${stop.stop_type}-${idx}`}
+                                      className={[
+                                        isChanged ? 'is-changed' : '',
+                                        stop.transfer_role ? 'is-transfer-stop' : '',
+                                      ].filter(Boolean).join(' ') || undefined}
+                                    >
+                                      <span className={`demo-tl-stop-pill ${stopMarkerToneClass(stop)}`}>
+                                        {stopActionLabel(stop)}
                                       </span>
-                                      {handoffLine && (
-                                        <span className="demo-tl-detail-stop__handoff">
-                                          <NodeIndexOutlined /> {handoffLine}
+                                      <time>{clockTime(stop.at_sec)}–{clockTime(stop.finished_sec)}</time>
+                                      <div className="demo-tl-detail-stop__info">
+                                        <strong>{stop.orderCode}</strong>
+                                        <span className="demo-tl-detail-stop__loc">
+                                          <EnvironmentOutlined /> {stop.location_name}
+                                        </span>
+                                        {handoffLine && (
+                                          <span className="demo-tl-detail-stop__handoff">
+                                            <NodeIndexOutlined /> {handoffLine}
+                                          </span>
+                                        )}
+                                        <small>{stop.package_count} kiện</small>
+                                      </div>
+                                      {isChanged && (
+                                        <span className={`demo-tl-diff-chip ${order?.is_new ? 'is-new' : 'is-edited'}`}>
+                                          {order?.is_new ? 'Mới' : 'Đổi'}
                                         </span>
                                       )}
-                                      <small>{stop.package_count} kiện</small>
-                                    </div>
-                                    {isChanged && (
-                                      <span className={`demo-tl-diff-chip ${order?.is_new ? 'is-new' : 'is-edited'}`}>
-                                        {order?.is_new ? 'Mới' : 'Đổi'}
-                                      </span>
-                                    )}
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          ) : (
-                            <div className="demo-tl-detail-transit">{row.transitNote}</div>
-                          )}
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                            {row.transitNote && (
+                              <div className="demo-tl-detail-transit">{row.transitNote}</div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             );
@@ -906,7 +1236,52 @@ function DriverScheduleDemoTimeline({
     });
   };
 
+  const handleHoverRest = (
+    event: MouseEvent<HTMLSpanElement>,
+    rest: DemoRestInterval,
+    shift: ScheduleDemoShift,
+    versionLabel: string,
+  ) => {
+    if (!containerRef.current) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const boxRect = containerRef.current.getBoundingClientRect();
+    setHoverPreview({
+      kind: 'rest',
+      rest,
+      shift,
+      versionLabel,
+      left: (rect.left + rect.right) / 2 - boxRect.left,
+      top: rect.top - boxRect.top,
+      height: rect.height,
+    });
+  };
+
+  const handleHoverInterTripRest = (
+    event: MouseEvent<HTMLSpanElement>,
+    interval: DemoInterTripRestInterval,
+    minInterTripRestSec: number,
+    versionLabel: string,
+  ) => {
+    if (!containerRef.current) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const boxRect = containerRef.current.getBoundingClientRect();
+    setHoverPreview({
+      kind: 'intertrip',
+      interval,
+      minInterTripRestSec,
+      versionLabel,
+      left: (rect.left + rect.right) / 2 - boxRect.left,
+      top: rect.top - boxRect.top,
+      height: rect.height,
+    });
+  };
+
   const clearHover = () => setHoverPreview(null);
+
+  const activeMinInterTripRestSec =
+    (compareMode ? comparePlan?.min_inter_trip_rest_sec : undefined) ??
+    primaryPlan.min_inter_trip_rest_sec ??
+    0;
 
   const shiftsByDriverPrimary = useMemo(() => {
     const map = new Map<string, ScheduleDemoShift[]>();
@@ -1226,6 +1601,12 @@ function DriverScheduleDemoTimeline({
         <li><span className="demo-tl-swatch is-route" />Chuyến di chuyển</li>
         <li><span className="demo-tl-swatch is-pickup" />Lấy hàng</li>
         <li><span className="demo-tl-swatch is-delivery" />Giao hàng</li>
+        <li><span className="demo-tl-swatch is-wait" />Chờ khung giờ</li>
+        <li><span className="demo-tl-swatch is-continuous-rest" />Nghỉ giữa chặng</li>
+        <li><span className="demo-tl-swatch is-daily-rest" />Nghỉ ngày / qua đêm</li>
+        {activeMinInterTripRestSec > 0 && (
+          <li><span className="demo-tl-swatch is-intertrip-rest" />Nghỉ giữa 2 chuyến</li>
+        )}
         {(activeHandoffs.length > 0 || (primaryPlan.handoffs?.length ?? 0) > 0) && (
           <>
             <li><span className="demo-tl-swatch is-transfer-out" />Giao vào kho ĐM</li>
@@ -1336,10 +1717,16 @@ function DriverScheduleDemoTimeline({
                               <strong>{driver.name}</strong>
                               <small>
                                 {driver.summary.spanLabel} · {driver.summary.orderCount} đơn
-                                {driver.summary.drivingSec > 0 ? ` · ${formatDuration(driver.summary.drivingSec)} lái toàn lịch` : ''}
+                                {driver.summary.drivingSec > 0 ? ` · ${formatDuration(driver.summary.drivingSec)} lái` : ''}
+                                {driver.summary.restSec > 0 ? ` · ${formatDuration(driver.summary.restSec)} nghỉ` : ''}
                               </small>
                               <span className="demo-tl-driver-tags">
                                 {driver.multiDay && <span className="demo-tl-mini-tag is-multi">Nhiều ngày</span>}
+                                {driver.summary.nightRestCount > 0 && (
+                                  <span className="demo-tl-mini-tag is-night-rest">
+                                    Nghỉ đêm ({driver.summary.nightRestCount})
+                                  </span>
+                                )}
                                 {driver.transferOutCount > 0 && (
                                   <span className="demo-tl-mini-tag is-transfer-out">Giao kho TC ({driver.transferOutCount})</span>
                                 )}
@@ -1428,12 +1815,19 @@ function DriverScheduleDemoTimeline({
                                           axisStart={start}
                                           axisEnd={end}
                                           checkpointSec={checkpointSec}
+                                          minInterTripRestSec={
+                                            after || kind === 'same'
+                                              ? (comparePlan?.min_inter_trip_rest_sec ?? primaryPlan.min_inter_trip_rest_sec ?? 0)
+                                              : (primaryPlan.min_inter_trip_rest_sec ?? 0)
+                                          }
                                           variant={variant}
                                           versionLabel={label}
                                           emphasizedOrderIds={emphasizedOrderIds}
                                           onSelectShift={(clickedShift, clickedVariant) => openShiftComparison(driver, clickedShift, clickedVariant)}
                                           onHoverBar={handleHoverBar}
                                           onHoverStop={handleHoverStop}
+                                          onHoverRest={handleHoverRest}
+                                          onHoverInterTripRest={handleHoverInterTripRest}
                                           onLeaveHover={clearHover}
                                         />
                                       </div>
@@ -1486,6 +1880,11 @@ function DriverScheduleDemoTimeline({
                                   maxDayLimit={endDay}
                                   handoffByOrder={kind === 'changed' || kind === 'past' ? primaryHandoffByOrder : activeHandoffByOrder}
                                   driverNames={driverNames}
+                                  minInterTripRestSec={
+                                    kind === 'same'
+                                      ? (comparePlan?.min_inter_trip_rest_sec ?? primaryPlan.min_inter_trip_rest_sec ?? 0)
+                                      : (primaryPlan.min_inter_trip_rest_sec ?? 0)
+                                  }
                                 />
                                 {kind === 'changed' && (
                                   <DriverItineraryColumn
@@ -1499,6 +1898,7 @@ function DriverScheduleDemoTimeline({
                                     maxDayLimit={endDay}
                                     handoffByOrder={activeHandoffByOrder}
                                     driverNames={driverNames}
+                                    minInterTripRestSec={comparePlan?.min_inter_trip_rest_sec ?? primaryPlan.min_inter_trip_rest_sec ?? 0}
                                   />
                                 )}
                               </div>
@@ -1513,6 +1913,7 @@ function DriverScheduleDemoTimeline({
                               checkpointSec={checkpointSec}
                               handoffByOrder={activeHandoffByOrder}
                               driverNames={driverNames}
+                              minInterTripRestSec={primaryPlan.min_inter_trip_rest_sec ?? 0}
                             />
                           )}
                         </div>
@@ -1541,7 +1942,11 @@ function DriverScheduleDemoTimeline({
           key={
             hoverPreview.kind === 'stop'
               ? `stop-${hoverPreview.stop.order_id}-${hoverPreview.stop.stop_type}-${hoverPreview.stop.at_sec}`
-              : `shift-${hoverPreview.shift.id}-${hoverPreview.versionLabel}`
+              : hoverPreview.kind === 'rest'
+                ? `rest-${hoverPreview.rest.id}`
+                : hoverPreview.kind === 'intertrip'
+                  ? `intertrip-${hoverPreview.interval.id}`
+                  : `shift-${hoverPreview.shift.id}-${hoverPreview.versionLabel}`
           }
           open
           trigger={[]}
@@ -1561,6 +1966,18 @@ function DriverScheduleDemoTimeline({
                     : activeHandoffByOrder
                 }
                 driverNames={driverNames}
+              />
+            ) : hoverPreview.kind === 'rest' ? (
+              <RestHoverContent
+                rest={hoverPreview.rest}
+                shift={hoverPreview.shift}
+                versionLabel={hoverPreview.versionLabel}
+              />
+            ) : hoverPreview.kind === 'intertrip' ? (
+              <InterTripRestHoverContent
+                interval={hoverPreview.interval}
+                minInterTripRestSec={hoverPreview.minInterTripRestSec}
+                versionLabel={hoverPreview.versionLabel}
               />
             ) : (
               <ShiftHoverContent

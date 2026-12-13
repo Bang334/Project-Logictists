@@ -2148,16 +2148,26 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     <b>{schedule.drivingDuration}</b> ({formatDecimal(route.total_distance_km)} km)
                   </div>
                 </Col>
-                <Col span={12}>
+                <Col span={8}>
                   <span style={{ color: '#64748b' }}>Bốc/dỡ tại kho:</span>
                   <div>
                     <b>{schedule.serviceDuration}</b> ({route.stops.length} điểm)
                   </div>
                 </Col>
-                <Col span={12}>
+                <Col span={8}>
                   <span style={{ color: '#64748b' }}>Chờ khung giờ:</span>
                   <div>
                     <b>{schedule.waitingDurationMinutes} phút</b>
+                  </div>
+                </Col>
+                <Col span={8}>
+                  <span style={{ color: '#64748b' }}>Nghỉ bắt buộc:</span>
+                  <div>
+                    <b>
+                      {schedule.restDurationMinutes >= 60
+                        ? `${Math.floor(schedule.restDurationMinutes / 60)}g${schedule.restDurationMinutes % 60 > 0 ? ` ${schedule.restDurationMinutes % 60}p` : ''}`
+                        : `${schedule.restDurationMinutes} phút`}
+                    </b>
                   </div>
                 </Col>
               </Row>
@@ -2350,14 +2360,16 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                               {item.durationMinutes === 0
                                 ? 'Mốc thời gian'
                                 : item.durationMinutes >= 120
-                                  ? `${item.type === 'TRAVEL' ? 'Di chuyển' : 'Nghỉ/chờ'} ${(item.durationMinutes / 60).toFixed(1)}h`
+                                  ? `${item.type === 'TRAVEL' ? 'Di chuyển' : item.type === 'REST' ? 'Nghỉ' : 'Chờ'} ${(item.durationMinutes / 60).toFixed(1)}h`
                                   : item.type === 'TRAVEL'
                                     ? `Di chuyển ${item.durationMinutes}p`
-                                    : item.type === 'WAIT' || item.type === 'REST'
-                                      ? `Nghỉ/chờ ${item.durationMinutes}p`
-                                      : item.type === 'TRANSIT'
-                                        ? `Di chuyển/chờ ${item.durationMinutes}p`
-                                        : `Thao tác ${item.durationMinutes}p`}
+                                    : item.type === 'REST'
+                                      ? `Nghỉ ${item.durationMinutes}p`
+                                      : item.type === 'WAIT'
+                                        ? `Chờ ${item.durationMinutes}p`
+                                        : item.type === 'TRANSIT'
+                                          ? `Di chuyển/chờ ${item.durationMinutes}p`
+                                          : `Thao tác ${item.durationMinutes}p`}
                             </Tag>
                           </div>
                           {item.address && (
@@ -3372,6 +3384,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 {deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)
               </Tag>
               <Tag>Số seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
+              <Tag color={effectiveSettings.optimization.planningMode === 'BALANCED' ? 'purple' : 'default'}>
+                Chế độ: {effectiveSettings.optimization.planningMode === 'BALANCED' ? 'Cân bằng giờ lái' : 'Tiết kiệm'}
+              </Tag>
             </Space>
             {onNavigate && can('settings.read') && (
               <Button
@@ -3471,7 +3486,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               )}
               {result.routes.length === 0 && (
                 <Text type="secondary">
-                  Toàn bộ đơn hàng chưa thể ghép vào tuyến. Hãy chọn "Ngày tiếp theo (ca mai)" hoặc chỉnh thời gian xuất bến về 08:00 sáng để xe và tài xế có trọn vẹn ca làm việc.
+                  Toàn bộ đơn hàng chưa thể ghép vào tuyến. Hãy chỉnh "Ngày, giờ bắt đầu tối ưu" sang ca ngày tiếp theo hoặc về 08:00 sáng để xe và tài xế có trọn vẹn ca làm việc.
                 </Text>
               )}
             </div>
@@ -3989,7 +4004,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     {showingDirect && <Tag color="blue" style={{ margin: 0 }}>Chuyến đơn lẻ · Tuyến đường Valhalla</Tag>}
                     {optimization?.scheduleMode === 'CURRENT_TIME' ? (
                       <Tag color="cyan" icon={<ClockCircleOutlined />} style={{ margin: 0 }}>
-                        Khởi hành theo giờ yêu cầu và ca làm việc
+                        {optimization.earliestDepartureAt
+                          ? `Khởi hành từ ${new Date(optimization.earliestDepartureAt).toLocaleString('vi-VN', {
+                            timeZone: planningTimezone, dateStyle: 'short', timeStyle: 'short',
+                          })}`
+                          : 'Khởi hành theo giờ yêu cầu và ca làm việc'}
                       </Tag>
                     ) : optimization?.scheduleMode === 'NEXT_DAY' ? (
                       <Tag color="purple" icon={<ScheduleOutlined />} style={{ margin: 0 }}>

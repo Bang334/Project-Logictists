@@ -43,6 +43,61 @@ export interface DriverScheduleResult {
 
 const SECONDS_PER_DAY = 24 * 60 * 60;
 
+export type RestBreakKind = 'NIGHT_REST' | 'DAILY_REST' | 'CONTINUOUS_REST';
+
+export interface RestSegmentDescription {
+  kind: RestBreakKind;
+  isDailyRest: boolean;
+  isNightRest: boolean;
+  title: string;
+  shortLabel: string;
+  notes: string;
+}
+
+/** Classifies a mandatory rest break into overnight, daily-limit, or continuous-driving rest. */
+export const describeRestSegment = (
+  startSec: number,
+  endSec: number,
+  reason: 'CONTINUOUS_DRIVING' | 'DAILY_LIMIT',
+): RestSegmentDescription => {
+  const isDailyRest = reason === 'DAILY_LIMIT';
+  const startTod = ((startSec % SECONDS_PER_DAY) + SECONDS_PER_DAY) % SECONDS_PER_DAY;
+  const endTod = ((endSec % SECONDS_PER_DAY) + SECONDS_PER_DAY) % SECONDS_PER_DAY;
+  const crossesMidnight =
+    Math.floor(startSec / SECONDS_PER_DAY) !== Math.floor(endSec / SECONDS_PER_DAY);
+  const isNightRest =
+    isDailyRest &&
+    (crossesMidnight || startTod >= 20 * 3600 || endTod <= 8 * 3600);
+  if (isNightRest) {
+    return {
+      kind: 'NIGHT_REST',
+      isDailyRest: true,
+      isNightRest: true,
+      title: 'Nghỉ qua đêm bắt buộc',
+      shortLabel: 'Nghỉ đêm',
+      notes: 'Nghỉ qua đêm cố định (22:00–06:00) / đủ giới hạn lái ngày',
+    };
+  }
+  if (isDailyRest) {
+    return {
+      kind: 'DAILY_REST',
+      isDailyRest: true,
+      isNightRest: false,
+      title: 'Nghỉ hết hạn mức lái ngày',
+      shortLabel: 'Nghỉ ngày',
+      notes: 'Nghỉ dài bắt buộc theo giới hạn lái xe tối đa trong ngày',
+    };
+  }
+  return {
+    kind: 'CONTINUOUS_REST',
+    isDailyRest: false,
+    isNightRest: false,
+    title: 'Nghỉ giữa chặng (lái liên tục)',
+    shortLabel: 'Nghỉ chặng',
+    notes: 'Nghỉ bắt buộc giữa ca lái liên tục',
+  };
+};
+
 const formatSecondsToTime = (seconds: number): string => {
   const rounded = Math.round(seconds);
   const dayOffset = Math.floor(rounded / SECONDS_PER_DAY);
@@ -108,15 +163,27 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
   if (route.timeline?.length) {
     const totals = { DRIVE: 0, WAIT: 0, SERVICE: 0, REST_CONTINUOUS: 0, REST_DAILY: 0 };
     const kinds = { DRIVE: 'TRAVEL', WAIT: 'WAIT', SERVICE: 'STOP', REST_CONTINUOUS: 'REST', REST_DAILY: 'REST' } as const;
-    const labels = { DRIVE: 'Lái xe', WAIT: 'Chờ', SERVICE: 'Phục vụ', REST_CONTINUOUS: 'Nghỉ giữa chặng', REST_DAILY: 'Nghỉ ngày' };
     const scheduleItems = route.timeline.map((segment, index) => {
       const stopIndex = route.stops.findIndex(stop => stop.sequence === segment.stop_sequence);
       const stop = route.stops[stopIndex];
       totals[segment.type] += segment.end_time_sec - segment.start_time_sec;
+      const restDesc =
+        segment.type === 'REST_DAILY'
+          ? describeRestSegment(segment.start_time_sec, segment.end_time_sec, 'DAILY_LIMIT')
+          : segment.type === 'REST_CONTINUOUS'
+            ? describeRestSegment(segment.start_time_sec, segment.end_time_sec, 'CONTINUOUS_DRIVING')
+            : null;
+      const title = restDesc
+        ? restDesc.title
+        : segment.type === 'WAIT'
+          ? 'Chờ'
+          : segment.type === 'SERVICE'
+            ? 'Phục vụ'
+            : 'Lái xe';
       return makeTimedItem({
         id: `schedule-${index}`, type: kinds[segment.type],
         startTimeSec: segment.start_time_sec, endTimeSec: segment.end_time_sec,
-        title: labels[segment.type], address: stop?.location_name,
+        title, address: stop?.location_name,
         orderNumber: segment.type === 'SERVICE' && stop?.order_id
           ? (stop.order_id.length > 10 ? `DH-${stop.order_id.slice(-6).toUpperCase()}` : stop.order_id) : undefined,
         stopIndex: segment.type === 'SERVICE' && stop ? stopIndex : undefined,
@@ -125,6 +192,9 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
         deltaPackages: segment.type === 'SERVICE' && stop
           ? (stop.items_loaded?.length ?? 0) - (stop.items_unloaded?.length ?? 0) : undefined,
         weightKg: segment.type === 'SERVICE' ? stop?.current_weight_kg : undefined,
+        notes: restDesc?.notes ?? (segment.type === 'WAIT'
+          ? (stop ? `Chờ mở khung giờ tại ${stop.location_name}` : 'Chờ tới khung giờ quy định')
+          : undefined),
       });
     });
     return {
@@ -216,29 +286,15 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
         totalWaitSec += preWait;
         pos = bStart;
       }
-      const isDailyRest = br.reason === 'DAILY_LIMIT';
       const breakSec = bEnd - bStart;
-      const startTod = ((bStart % 86400) + 86400) % 86400;
-      const endTod = ((bEnd % 86400) + 86400) % 86400;
-      const crossesMidnight = Math.floor(bStart / 86400) !== Math.floor(bEnd / 86400);
-      const isNightRest =
-        isDailyRest &&
-        (crossesMidnight || startTod >= 20 * 3600 || endTod <= 8 * 3600);
+      const restDesc = describeRestSegment(bStart, bEnd, br.reason);
       items.push(makeTimedItem({
         id: `${params.legIdPrefix}-rest-${brIdx}`,
         type: 'REST',
         startTimeSec: bStart,
         endTimeSec: bEnd,
-        title: isNightRest
-          ? 'Nghỉ qua đêm bắt buộc'
-          : isDailyRest
-            ? 'Nghỉ hết hạn mức lái ngày'
-            : 'Nghỉ giữa chặng (lái liên tục)',
-        notes: isNightRest
-          ? 'Nghỉ qua đêm cố định (22:00–06:00) / đủ giới hạn lái ngày'
-          : isDailyRest
-            ? 'Nghỉ dài bắt buộc theo giới hạn lái xe tối đa trong ngày'
-            : 'Nghỉ bắt buộc giữa ca lái liên tục',
+        title: restDesc.title,
+        notes: restDesc.notes,
       }));
       totalRestSec += breakSec;
       pos = bEnd;

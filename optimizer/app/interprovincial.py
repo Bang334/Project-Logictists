@@ -1348,7 +1348,11 @@ def schedule_route_timeline(
             return_travel_time_sec=return_travel,
             return_waiting_time_sec=return_waiting,
             mandatory_rest_sec=total_mandatory_rest,
-            total_driving_sec=state.total_driving_sec - prior_driving_sec,
+            total_driving_sec=(
+                state.total_driving_sec - prior_driving_sec
+                if rest_enabled
+                else return_travel + sum(stop.travel_time_sec for stop in scheduled)
+            ),
             rest_breaks=all_breaks,
             total_distance_meters=total_distance,
             province_hops=hops,

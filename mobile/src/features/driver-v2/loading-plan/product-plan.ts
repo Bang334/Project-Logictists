@@ -1,7 +1,8 @@
 import { choices, ensure, integer, list, object, text } from "../../hub-live/checks";
 import type { createDriverHubAdapter } from "../../hub-live/driver-adapter";
 import type { Vector } from "./geometry";
-import { validateProjection, type LoadingPlan, type ManifestTask, type Parcel } from "./model";
+import { validateProjection, type LoadingPlan, type ManifestTask, type Parcel, type PlannedPlacement } from "./model";
+import { readAccessPaths, readUnloadPaths, readWeightBalance } from "./published-spatial";
 
 type Detail = Awaited<ReturnType<ReturnType<typeof createDriverHubAdapter>["detail"]>>;
 
@@ -36,11 +37,11 @@ export function projectPublishedPlan(value: unknown, detail: Detail): LoadingPla
   }
   const tasks = new Map<string, ManifestTask>();
   let previous = -1;
+  let previousPlacements: readonly PlannedPlacement[] | undefined;
   const steps = list(raw.steps, value => {
     const row = object(value);
     const sequence = integer(row.stepNumber);
     ensure(sequence > previous, "INVALID_PLAN_SEQUENCE");
-    previous = sequence;
     const id = String(sequence);
     const taskIds = list(row.taskIds, value => {
       const taskId = text(value);
@@ -60,7 +61,16 @@ export function projectPublishedPlan(value: unknown, detail: Detail): LoadingPla
         orientation: choices(box.orientation, ["ALIGNED_0", "ROTATED_90"] as const),
         supportedBy: box.supportPackageId === null ? undefined : text(box.supportPackageId) };
     });
-    return { id, placements, taskIds };
+    const unloadIds = new Set(taskIds.flatMap(taskId => {
+      const task = tasks.get(taskId);
+      return task?.action === "UNLOAD" ? [task.packageId] : [];
+    }));
+    const accessPaths = readAccessPaths(row.accessPaths, placements, vehicleMm);
+    const unloadPaths = readUnloadPaths(row.unloadPaths, sequence === previous + 1 ? previousPlacements : undefined,
+      placements, unloadIds, vehicleMm);
+    previous = sequence;
+    previousPlacements = placements;
+    return { id, placements, taskIds, accessPaths, unloadPaths, weightBalance: readWeightBalance(row.weightBalance, vehicleMm) };
   });
   return validateProjection({ id: text(raw.id), ...scope, scope, revision, publishedRevision: revision, publishedVersion, vehicleMm,
     steps, parcels: [...parcels.values()], tasks: [...tasks.values()] }, scope, revision);

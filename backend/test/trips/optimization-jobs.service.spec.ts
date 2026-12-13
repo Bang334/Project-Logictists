@@ -30,6 +30,7 @@ function job(overrides: Record<string, unknown> = {}) {
 }
 
 describe('OptimizationJobsService', () => {
+  const originalOutboxInstanceId = process.env.TMS_OUTBOX_INSTANCE_ID;
   const queue = {
     add: jest.fn(),
     getJob: jest.fn(),
@@ -55,6 +56,7 @@ describe('OptimizationJobsService', () => {
   let service: OptimizationJobsService;
 
   beforeEach(() => {
+    delete process.env.TMS_OUTBOX_INSTANCE_ID;
     jest.clearAllMocks();
     prisma.optimizationResult.findUnique.mockResolvedValue(null);
     prisma.optimizationResult.findMany.mockResolvedValue([]);
@@ -64,6 +66,11 @@ describe('OptimizationJobsService', () => {
       trips as never,
       outbox as never,
     );
+  });
+
+  afterAll(() => {
+    if (originalOutboxInstanceId === undefined) delete process.env.TMS_OUTBOX_INSTANCE_ID;
+    else process.env.TMS_OUTBOX_INSTANCE_ID = originalOutboxInstanceId;
   });
 
   it('keeps a repeated cancellation pending until the worker confirms it stopped', async () => {
@@ -129,10 +136,37 @@ describe('OptimizationJobsService', () => {
         eventType: 'OPTIMIZATION_JOB_CREATED',
       }),
       prisma,
+      undefined,
     );
     expect(queue.add).not.toHaveBeenCalled();
     expect(result).toMatchObject({ id: 'job-1', status: 'PENDING' });
     expect(result.progress).toMatchObject({ stage: 'QUEUED' });
+  });
+
+  it('dispatches directly with publishedAt when TMS_OUTBOX_INSTANCE_ID is configured', async () => {
+    process.env.TMS_OUTBOX_INSTANCE_ID = 'local-dev-1';
+    prisma.optimizationJob.findUnique.mockResolvedValue(null);
+    prisma.$transaction.mockImplementation(async (callback: (tx: typeof prisma) => unknown) => {
+      prisma.optimizationJob.create.mockResolvedValue(job({ idempotencyKey: 'idem-direct' }));
+      return callback(prisma);
+    });
+    outbox.enqueue.mockResolvedValue(undefined);
+
+    await service.create(
+      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+      { idempotencyKey: 'idem-direct' },
+    );
+
+    expect(outbox.enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        aggregateType: 'OptimizationJob',
+        aggregateId: 'job-1',
+        eventType: 'OPTIMIZATION_JOB_CREATED',
+      }),
+      prisma,
+      expect.objectContaining({ publishedAt: expect.any(Date) }),
+    );
+    expect(queue.add).toHaveBeenCalledTimes(1);
   });
 
   it('persists the user-selected search budget in the idempotent job request', async () => {
@@ -162,6 +196,48 @@ describe('OptimizationJobsService', () => {
       }),
     });
     expect(result).toMatchObject({ searchBudgetSeconds: 90 });
+  });
+
+  it('keeps searchBudgetSeconds null in Auto mode even when settings define maxTimeSeconds', async () => {
+    const settings = {
+      resolveEffectiveSettings: jest.fn().mockResolvedValue({
+        policyVersion: 'v1',
+        optimization: { maxTimeSeconds: 600 },
+      }),
+    };
+    const autoService = new OptimizationJobsService(
+      prisma as never,
+      queue as never,
+      trips as never,
+      outbox as never,
+      settings as never,
+    );
+    prisma.optimizationJob.findUnique.mockResolvedValue(null);
+    prisma.$transaction.mockImplementation(async (callback: (tx: typeof prisma) => unknown) => {
+      prisma.optimizationJob.create.mockResolvedValue(job({
+        requestSnapshot: {
+          branchId: 'branch-1',
+          scheduleMode: null,
+          customStartTime: null,
+          searchBudgetSeconds: null,
+        },
+      }));
+      return callback(prisma);
+    });
+    outbox.enqueue.mockResolvedValue(undefined);
+
+    const result = await autoService.create(
+      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+      { idempotencyKey: 'idem-auto', rollingDispatch: true },
+    );
+
+    expect(prisma.optimizationJob.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        requestSnapshot: expect.objectContaining({ searchBudgetSeconds: null }),
+        parameters: expect.objectContaining({ searchBudgetSeconds: null }),
+      }),
+    });
+    expect(result).toMatchObject({ searchBudgetSeconds: null });
   });
 
   it('returns the existing job for the same idempotency key and payload', async () => {

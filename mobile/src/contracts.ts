@@ -18,6 +18,8 @@ const trip = z.object({
   version: z.number().int().positive(),
   plannedStartTime: z.string().datetime(),
   plannedEndTime: z.string().datetime(),
+  actualStartTime: nullableDate.optional(),
+  actualEndTime: nullableDate.optional(),
   vehicle: z.object({
     id: z.string(),
     plateNumber: z.string(),
@@ -70,6 +72,8 @@ export const detailSchema = assignment.extend({
         contactPhone: z.string().nullable(),
         plannedArrivalTime: nullableDate,
         plannedDepartureTime: nullableDate,
+        actualArrivalTime: nullableDate.optional(),
+        actualDepartureTime: nullableDate.optional(),
         tasks: z.array(
           z.object({
             id: z.string(),

@@ -44,12 +44,40 @@ export interface ScheduleDemoHandoff {
   fee_vnd?: number;
 }
 
+export type ScheduleDemoRestReason = 'CONTINUOUS_DRIVING' | 'DAILY_LIMIT';
+
+export interface ScheduleDemoRestBreak {
+  leg_after_sequence: number;
+  reason: ScheduleDemoRestReason;
+  start_time_sec: number;
+  end_time_sec: number;
+  duration_sec: number;
+}
+
+export type ScheduleDemoTimelineSegmentType =
+  | 'DRIVE'
+  | 'WAIT'
+  | 'SERVICE'
+  | 'REST_CONTINUOUS'
+  | 'REST_DAILY';
+
+export interface ScheduleDemoTimelineSegment {
+  type: ScheduleDemoTimelineSegmentType;
+  leg_after_sequence: number;
+  stop_sequence?: number | null;
+  start_time_sec: number;
+  end_time_sec: number;
+}
+
 export interface ScheduleDemoShift {
   id: string;
   driver_id: string;
   start_sec: number;
   end_sec: number;
   total_driving_sec?: number;
+  mandatory_rest_sec?: number;
+  rest_breaks?: ScheduleDemoRestBreak[];
+  timeline?: ScheduleDemoTimelineSegment[];
   total_distance_meters?: number;
   cost_vnd?: number;
   cost_breakdown?: DemoCost;
@@ -66,6 +94,7 @@ export interface ScheduleDemoShift {
 export interface ScheduleDemoPlan {
   shifts: ScheduleDemoShift[];
   handoffs?: ScheduleDemoHandoff[];
+  min_inter_trip_rest_sec?: number;
 }
 
 export interface ScheduleDemoDatasetOption {
@@ -181,6 +210,8 @@ export interface ScheduleDemoJob {
   progress?: ScheduleDemoProgress;
   candidates: { number: number; trip_count: number; driver_count: number; orders_day_one: number; cost_vnd: number;
     scheduled_order_count?: number; transfer_order_count?: number;
+    comparison_role?: 'ECONOMY' | 'BALANCED';
+    peak_driving_sec?: number; p90_driving_sec?: number; delivered_p90_sec?: number;
     cost_breakdown?: DemoCost; planning_objective?: DemoObjective }[];
 }
 
@@ -263,13 +294,17 @@ export function parseScheduleDemoJob(value: unknown): ScheduleDemoJob {
   if (!isRecord(value) || !nonempty(value.id) || !Array.isArray(value.candidates)) throw new Error('Lượt tối ưu không hợp lệ.');
   const status = JOB_STATUSES.find(item => item === value.status);
   const progress = parseScheduleDemoProgress(value.progress);
-  const candidates = (value.candidates as unknown[]).map(item => {
+  const candidates = (value.candidates as unknown[]).map((item): ScheduleDemoJob['candidates'][number] => {
     if (!isRecord(item) || !seconds(item.number) || !seconds(item.trip_count) || !seconds(item.driver_count) ||
         !seconds(item.orders_day_one) || !seconds(item.cost_vnd)) throw new Error('Phương án demo không hợp lệ.');
     return { number: item.number, trip_count: item.trip_count, driver_count: item.driver_count,
       orders_day_one: item.orders_day_one, cost_vnd: item.cost_vnd,
       scheduled_order_count: seconds(item.scheduled_order_count) ? item.scheduled_order_count : undefined,
       transfer_order_count: seconds(item.transfer_order_count) ? item.transfer_order_count : undefined,
+      comparison_role: item.comparison_role === 'ECONOMY' || item.comparison_role === 'BALANCED' ? item.comparison_role : undefined,
+      peak_driving_sec: seconds(item.peak_driving_sec) ? item.peak_driving_sec : undefined,
+      p90_driving_sec: seconds(item.p90_driving_sec) ? item.p90_driving_sec : undefined,
+      delivered_p90_sec: seconds(item.delivered_p90_sec) ? item.delivered_p90_sec : undefined,
       cost_breakdown: parseDemoCost(item.cost_breakdown), planning_objective: parseDemoObjective(item.planning_objective) };
   });
   if (!status || (status === 'SUCCEEDED' && !candidates.length)) throw new Error('Lượt tối ưu không hợp lệ.');
@@ -356,15 +391,22 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
     return true;
   }
 
+  const isRestReason = (v: unknown): v is ScheduleDemoRestReason =>
+    v === 'CONTINUOUS_DRIVING' || v === 'DAILY_LIMIT';
+  const isTimelineType = (v: unknown): v is ScheduleDemoTimelineSegmentType =>
+    v === 'DRIVE' || v === 'WAIT' || v === 'SERVICE' || v === 'REST_CONTINUOUS' || v === 'REST_DAILY';
+
   function readPlan(plan: unknown): plan is ScheduleDemoPlan {
     if (!isRecord(plan) || !Array.isArray(plan.shifts)) return false;
     if (plan.handoffs !== undefined && (!Array.isArray(plan.handoffs) || !plan.handoffs.every(readHandoff))) return false;
+    if (!optionalSeconds(plan.min_inter_trip_rest_sec)) return false;
     const listed = new Set<string>();
     return (plan.shifts as unknown[]).every(shift => {
       if (!isRecord(shift) || !nonempty(shift.id) || !nonempty(shift.driver_id) || !driverIds.has(shift.driver_id) ||
           typeof shift.locked !== 'boolean' || !seconds(shift.onboard_count) || listed.has(shift.id) ||
           !seconds(shift.start_sec) || !seconds(shift.end_sec) || !Array.isArray(shift.deliveries)) return false;
       if (shift.total_driving_sec !== undefined && !seconds(shift.total_driving_sec)) return false;
+      if (!optionalSeconds(shift.mandatory_rest_sec)) return false;
       if (!optionalSeconds(shift.total_distance_meters) || !optionalSeconds(shift.cost_vnd)) return false;
       if (!optionalString(shift.vehicle_plate) || !optionalString(shift.depot_name)) return false;
       if (!validLatLngPair(shift.depot_latitude, shift.depot_longitude)) return false;
@@ -372,6 +414,37 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
       const start = shift.start_sec;
       const end = shift.end_sec;
       if (end <= start) return false;
+      if (shift.rest_breaks !== undefined) {
+        if (!Array.isArray(shift.rest_breaks)) return false;
+        const restsValid = (shift.rest_breaks as unknown[]).every(item =>
+          isRecord(item) &&
+          seconds(item.leg_after_sequence) &&
+          isRestReason(item.reason) &&
+          seconds(item.start_time_sec) &&
+          seconds(item.end_time_sec) &&
+          seconds(item.duration_sec) &&
+          item.duration_sec > 0 &&
+          item.end_time_sec > item.start_time_sec &&
+          item.start_time_sec >= start &&
+          item.end_time_sec <= end,
+        );
+        if (!restsValid) return false;
+      }
+      if (shift.timeline !== undefined) {
+        if (!Array.isArray(shift.timeline)) return false;
+        const timelineValid = (shift.timeline as unknown[]).every(item =>
+          isRecord(item) &&
+          isTimelineType(item.type) &&
+          seconds(item.leg_after_sequence) &&
+          (item.stop_sequence === undefined || item.stop_sequence === null || seconds(item.stop_sequence)) &&
+          seconds(item.start_time_sec) &&
+          seconds(item.end_time_sec) &&
+          item.end_time_sec > item.start_time_sec &&
+          item.start_time_sec >= start &&
+          item.end_time_sec <= end,
+        );
+        if (!timelineValid) return false;
+      }
       const deliveriesValid = (shift.deliveries as unknown[]).every(delivery => {
         if (!isRecord(delivery) || !nonempty(delivery.order_id) || !orderIds.has(delivery.order_id) ||
             !seconds(delivery.at_sec) || !seconds(delivery.finished_sec) || !seconds(delivery.package_count) || delivery.package_count < 1 ||
@@ -415,6 +488,9 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
   const normalizedShifts: ScheduleDemoShift[] = value.plan.shifts.map(shift => ({
     ...shift,
     total_driving_sec: shift.total_driving_sec ?? 0,
+    mandatory_rest_sec: typeof shift.mandatory_rest_sec === 'number' ? shift.mandatory_rest_sec : undefined,
+    rest_breaks: shift.rest_breaks ? shift.rest_breaks.map(item => ({ ...item })) : undefined,
+    timeline: shift.timeline ? shift.timeline.map(item => ({ ...item })) : undefined,
     total_distance_meters: typeof shift.total_distance_meters === 'number' ? shift.total_distance_meters : undefined,
     cost_vnd: typeof shift.cost_vnd === 'number' ? shift.cost_vnd : undefined,
     cost_breakdown: parseDemoCost(shift.cost_breakdown),
@@ -443,7 +519,13 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
     dataset_name: value.dataset_name, package_count: value.package_count,
     replan_candidate_count: value.replan_candidate_count, drivers,
     orders: normalizedOrders, catalog: normalizedCatalog,
-    plan: { shifts: normalizedShifts, ...(normalizedHandoffs ? { handoffs: normalizedHandoffs } : {}) },
+    plan: {
+      shifts: normalizedShifts,
+      ...(normalizedHandoffs ? { handoffs: normalizedHandoffs } : {}),
+      ...(typeof value.plan.min_inter_trip_rest_sec === 'number'
+        ? { min_inter_trip_rest_sec: value.plan.min_inter_trip_rest_sec }
+        : {}),
+    },
     completed_order_ids: value.completed_order_ids,
     ...(value.daily_dispatch === true ? { daily_dispatch: true,
       pending_order_ids: normalizedOrders.filter(order => Array.isArray(pending) && pending.includes(order.id)).map(order => order.id),

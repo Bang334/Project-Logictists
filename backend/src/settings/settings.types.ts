@@ -10,10 +10,13 @@ export interface StackingSettings {
   maxTopLoadPercent: number;
 }
 
+export type OptimizationPlanningMode = 'ECONOMY' | 'BALANCED';
+
 export interface OptimizationSettings {
   defaultSearchBudgetSeconds: number;
   maxTimeSeconds: number;
   hybridSeedCount: number;
+  planningMode: OptimizationPlanningMode;
   dispatchPreparationMinutes: number;
   enforceWeightBalance: boolean;
   maxLateralImbalancePercent: number | null;
@@ -123,6 +126,7 @@ export const COMPANY_SETTING_DEFAULTS: {
     defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(600),
     maxTimeSeconds: 600,
     hybridSeedCount: 0,
+    planningMode: 'ECONOMY',
     dispatchPreparationMinutes: 20,
     enforceWeightBalance: false,
     maxLateralImbalancePercent: null,

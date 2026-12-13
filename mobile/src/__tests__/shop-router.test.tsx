@@ -355,7 +355,7 @@ test("S4 opens tracking, changes Trip without leaking other packages, and opens 
   await login("shop.qa");
   fireEvent.press(await screen.findByRole("button", { name: "Chi tiết REQ-001" }));
   fireEvent.press(await screen.findByRole("button", { name: "Theo dõi vận chuyển" }));
-  await screen.findByText("Kiện trên TRP-01");
+  await screen.findByText("Kiện của chuyến TRP-01");
   expect(screen.getByText(/PKG-01 · Thùng/)).toBeTruthy();
   expect(screen.queryByText(/REQ-006-PKG-01/)).toBeNull();
   expect(screen.queryByText(/PKG-03 · Ví/)).toBeNull();
@@ -368,7 +368,7 @@ test("S4 opens tracking, changes Trip without leaking other packages, and opens 
   expect(screen.getByText(/Dự báo · 10:27/)).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Quay lại" }));
   await waitFor(() => expect(rendered.getPathname()).toBe("/shop/orders/REQ-001/tracking"));
-  expect(await screen.findByText("Kiện trên TRP-02")).toBeTruthy();
+  expect(await screen.findByText("Kiện của chuyến TRP-02")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Xem timeline chuyến" }));
   expect(await screen.findByText("Kế hoạch đã phát hành")).toBeTruthy();
   expect(screen.queryByText("Đã gửi yêu cầu")).toBeNull();
@@ -382,7 +382,7 @@ test("S4 tracks retry, blocks wrong Shop deep links, and displays receipt and ha
   fireEvent.press(await screen.findByRole("button", { name: "Theo dõi vận chuyển" }));
   expect(await screen.findByText("Không tải được đơn hàng. Vui lòng thử lại.")).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Thử tải lại" }));
-  await screen.findByText("Kiện trên TRP-01");
+  await screen.findByText("Kiện của chuyến TRP-01");
   const open = (orderId: string, view: string) => act(() => router.push({
     pathname: "/shop/orders/[orderId]/[view]", params: { orderId, view },
   }));

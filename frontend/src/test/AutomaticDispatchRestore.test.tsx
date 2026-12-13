@@ -1,7 +1,7 @@
 import { App } from 'antd';
 import { AxiosError, AxiosHeaders } from 'axios';
 import dayjs from 'dayjs';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ordersApi, tripsApi } from '../api/client';
 import AutomaticDispatchPage from '../pages/AutomaticDispatchPage';
@@ -52,6 +52,7 @@ vi.mock('../components/FloorPackingVisualizer', () => ({
     <output aria-label="Bước xếp dỡ">{selectedStepIndex}</output>
   ),
 }));
+vi.mock('../pages/DriverScheduleDemoPage', () => ({ default: () => null }));
 vi.mock('../components/BenchmarkCostComparisonCard', () => ({ BenchmarkCostComparisonCard: () => null }));
 vi.mock('../components/MapboxMap', () => ({
   MAP_ROUTE_COLORS: ['#1677ff'],
@@ -259,12 +260,18 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(await screen.findByText('Đã xếp 1/2 đơn ứng viên')).toBeInTheDocument();
     expect(screen.getByText(/3 đơn ngoài đợt xét/)).toBeInTheDocument();
     expect(screen.getByText('KH-02')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Áp dụng phương án #1/ })).toBeEnabled();
-    expect(screen.getByRole('columnheader', { name: 'Đơn chờ đợt sau' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'So sánh phương án #2' }));
+    const candidateCard = screen.getByText('So sánh phương án điều phối').closest('.ant-card') as HTMLElement | null;
+    if (!candidateCard) throw new Error('Missing candidate card');
+    const approve1 = screen.getByText(/Áp dụng phương án #1/).closest('button');
+    if (!approve1) throw new Error('Missing apply button #1');
+    expect(approve1).toBeEnabled();
+    expect(within(candidateCard).getByRole('columnheader', { name: 'Đơn chờ đợt sau' })).toBeInTheDocument();
+    fireEvent.click(within(candidateCard).getByRole('button', { name: 'So sánh phương án #2' }));
     expect(await screen.findByText('Đã xếp 2/2 đơn ứng viên')).toBeInTheDocument();
     expect(screen.queryByText('KH-02')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Áp dụng phương án #2/ })).toBeEnabled();
+    const approve2 = screen.getByText(/Áp dụng phương án #2/).closest('button');
+    if (!approve2) throw new Error('Missing apply button #2');
+    expect(approve2).toBeEnabled();
   }, 45_000);
 
   it('enables both run modes after cancellation and keeps retries scoped to the selected mode', async () => {

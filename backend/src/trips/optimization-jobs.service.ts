@@ -17,7 +17,6 @@ import { RunAutomaticOptimizationDto } from './dto/run-automatic-optimization.dt
 import { TripsService } from './trips.service';
 import { OutboxService } from '../common/services/outbox.service';
 import { SettingsService } from '../settings/settings.service';
-import { deriveSearchBudgetSeconds } from '../settings/settings.types';
 import { EventsGateway } from '../events/events.gateway';
 import { OptimizationJobControlService } from './optimization-job-control.service';
 import * as ExcelJS from 'exceljs';
@@ -119,11 +118,6 @@ export class OptimizationJobsService {
     const effectiveSettings = this.settingsService
       ? await this.settingsService.resolveEffectiveSettings(companyWide ? null : branchId)
       : null;
-    const effectiveSearchBudget =
-      dto.searchBudgetSeconds ??
-      (effectiveSettings
-        ? deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)
-        : null);
     const request = {
       ...(dto.transportMode ? { transportMode: dto.transportMode } : {}),
       ...(dto.rollingDispatch ? { rollingDispatch: true } : {}),
@@ -222,12 +216,11 @@ export class OptimizationJobsService {
             createdById: user.id,
             idempotencyKey: dto.idempotencyKey,
             requestHash,
-            requestSnapshot: { ...request, searchBudgetSeconds: effectiveSearchBudget },
+            requestSnapshot: request,
             schemaVersion: '2',
             policyVersion: effectiveSettings?.policyVersion ?? null,
             parameters: {
               ...request,
-              searchBudgetSeconds: effectiveSearchBudget,
               policyVersion: effectiveSettings?.policyVersion ?? null,
               progress: {
                 stage: 'QUEUED',

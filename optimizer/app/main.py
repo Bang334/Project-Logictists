@@ -45,6 +45,7 @@ from .models import (
 )
 from .spatial_validator import SpatialValidator
 from .routing_solver import OrToolsRoutingSolver
+from .demo_workload import annotate_batch_candidates
 from .multi_start import MultiStartFleetOptimizer
 from .schedule_demo_transfers import refine_batch_candidates_with_transfers
 from .demo import router as demo_router
@@ -241,12 +242,15 @@ async def _run_cancellable_fleet_solve(
             request,
             cancel_event=cancel_event,
         ).solve(max_candidates=max_candidates)
-        return refine_batch_candidates_with_transfers(
+        refined = refine_batch_candidates_with_transfers(
             request,
             batch,
             started_at=started_at,
             cancel_event=cancel_event,
         )
+        return refined.model_copy(update={
+            "candidates": annotate_batch_candidates(request, refined.candidates),
+        })
 
     solve_task = asyncio.create_task(anyio.to_thread.run_sync(_run_sync))
     try:

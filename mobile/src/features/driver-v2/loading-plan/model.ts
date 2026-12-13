@@ -1,4 +1,5 @@
 import { resolveStep, validatePlan, type Placement, type Plan } from "./geometry";
+import type { PublishedPath, WeightBalance } from "./published-spatial";
 
 export interface Scope {
   driverId: string;
@@ -29,6 +30,9 @@ export interface PlannedStep {
   id: string;
   placements: readonly PlannedPlacement[];
   taskIds: readonly string[];
+  accessPaths?: readonly PublishedPath[];
+  unloadPaths?: readonly PublishedPath[];
+  weightBalance?: WeightBalance | null;
 }
 export interface LoadingPlan extends Plan {
   id: string;
@@ -112,4 +116,14 @@ export function sequenceFor(plan: LoadingPlan, action: ManifestTask["action"]) {
     const tasks = plan.tasks.filter(task => step.taskIds.includes(task.id) && task.action === action);
     return tasks.length ? [{ step, number: index + 1, tasks }] : [];
   });
+}
+
+export function unloadPreview(plan: LoadingPlan, stepIndex: number, completed: number) {
+  const previous = plan.steps[stepIndex - 1];
+  const paths = plan.steps[stepIndex]?.unloadPaths;
+  if (!previous?.placements.length || !paths?.length) return null;
+  const count = Math.max(0, Math.min(completed, paths.length));
+  const removed = new Set(paths.slice(0, count).map(path => path.packageId));
+  const scene = loadStep(plan, previous.id).scene;
+  return { count, paths, current: paths[count], scene: { ...scene, boxes: scene.boxes.filter(box => !removed.has(box.packageId)) } };
 }

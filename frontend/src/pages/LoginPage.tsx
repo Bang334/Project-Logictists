@@ -29,15 +29,27 @@ export default function LoginPage() {
   const [selectedRole, setSelectedRole] = useState<DemoRole>();
   const [rolesOpen, setRolesOpen] = useState(false);
   const submitting = useRef(false);
-  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
+  const demoLookup = useRef<Promise<DemoAccount[] | null> | null>(null);
+  const pendingClick = useRef<{ role: DemoRole } | undefined>(undefined);
+  const [checkingRole, setCheckingRole] = useState<DemoRole>();
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>();
   useEffect(() => {
     const controller = new AbortController();
-    authApi.demoAccounts(controller.signal).then(accounts => {
-      if (!controller.signal.aborted) setDemoAccounts(accounts);
+    demoLookup.current = authApi.demoAccounts(controller.signal).then(accounts => {
+      if (controller.signal.aborted) return null;
+      setDemoAccounts(accounts);
+      return accounts;
     }).catch(() => {
-      if (!controller.signal.aborted) setError('Không tải được tài khoản demo. Bạn vẫn có thể nhập tài khoản và mật khẩu.');
+      if (!controller.signal.aborted) {
+        setDemoAccounts([]);
+        setError('Không tải được tài khoản demo. Bạn vẫn có thể nhập tài khoản và mật khẩu.');
+      }
+      return null;
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      pendingClick.current = undefined;
+    };
   }, []);
 
   const quickLogin = async (role: DemoRole) => {
@@ -51,8 +63,14 @@ export default function LoginPage() {
     finally { submitting.current = false; setLoading(false); }
   };
 
+  const cancelPendingClick = () => {
+    pendingClick.current = undefined;
+    setCheckingRole(undefined);
+  };
+
   const submit = async (values: { username: string; password: string }) => {
     if (submitting.current) return;
+    cancelPendingClick();
     submitting.current = true;
     setLoading(true);
     setError(undefined);
@@ -66,11 +84,32 @@ export default function LoginPage() {
     }
   };
 
-  const selectRole = (account: typeof LOGIN_ROLES[number]) => {
+  const selectRole = (account: typeof LOGIN_ROLES[number], clearError = true) => {
     form.setFieldsValue({ username: account.username, password: '' });
     setSelectedRole(account.role);
-    setError(undefined);
+    if (clearError) setError(undefined);
     form.getFieldInstance('password')?.focus();
+  };
+
+  const clickRole = async (account: typeof LOGIN_ROLES[number]) => {
+    if (submitting.current || pendingClick.current) return;
+    let accounts = demoAccounts;
+    if (!accounts) {
+      const click = { role: account.role };
+      pendingClick.current = click;
+      setCheckingRole(click.role);
+      const loaded = await demoLookup.current;
+      if (pendingClick.current !== click) return;
+      cancelPendingClick();
+      if (!loaded) {
+        selectRole(account, false);
+        return;
+      }
+      accounts = loaded;
+    }
+    const demo = accounts.find(item => item.role === account.role);
+    if (demo) await quickLogin(demo.role);
+    else selectRole(account);
   };
 
   return (
@@ -114,6 +153,7 @@ export default function LoginPage() {
             onFinish={submit}
             disabled={loading}
             onValuesChange={(changed) => {
+              if (pendingClick.current) cancelPendingClick();
               if ('username' in changed) setSelectedRole(undefined);
             }}
           >
@@ -174,14 +214,16 @@ export default function LoginPage() {
             </button>
 
             <div id="login-role-accounts" className="login-quick-list" hidden={!rolesOpen}>
-              <p className="login-quick-hint">
-                {demoAccounts.length > 0
+              <p className="login-quick-hint" aria-live="polite">
+                {demoAccounts === undefined
+                  ? 'Đang kiểm tra tài khoản demo. Bạn có thể chọn vai trò ngay.'
+                  : demoAccounts.length > 0
                   ? 'Tài khoản demo có thể đăng nhập ngay. Tài khoản khác cần nhập mật khẩu.'
                   : 'Chọn vai trò để điền tài khoản, rồi nhập mật khẩu ở trên.'}
               </p>
               {LOGIN_ROLES.map(account => {
-                const demo = demoAccounts.find(item => item.role === account.role);
-                const isSelected = selectedRole === account.role;
+                const demo = demoAccounts?.find(item => item.role === account.role);
+                const isSelected = (checkingRole ?? selectedRole) === account.role;
                 const label = roleLabel(account.role);
                 return (
                   <button
@@ -190,14 +232,12 @@ export default function LoginPage() {
                     className={`login-quick-btn${isSelected ? ' login-quick-btn--active' : ''}`}
                     aria-label={`${demo ? 'Tài khoản demo' : 'Chọn vai trò'} ${label}`}
                     aria-pressed={demo ? undefined : isSelected}
-                    disabled={loading}
-                    onClick={() => {
-                      if (demo) void quickLogin(demo.role);
-                      else selectRole(account);
-                    }}
+                    disabled={loading || checkingRole !== undefined}
+                    aria-busy={checkingRole === account.role || (loading && isSelected)}
+                    onClick={() => void clickRole(account)}
                   >
                     <span className="login-quick-icon" aria-hidden="true">
-                      {loading && isSelected ? <LoadingOutlined /> : <UserOutlined />}
+                      {(checkingRole || loading) && isSelected ? <LoadingOutlined /> : <UserOutlined />}
                     </span>
                     <span className="login-quick-copy">
                       <span className="login-quick-label">{label}</span>

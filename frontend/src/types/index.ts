@@ -713,6 +713,10 @@ export interface OptimizationCandidateSummaryUI {
   driverIdleSalaryAllocationVnd: number;
   operationalLatePenaltyVnd: number;
   isBestFound: boolean;
+  comparisonRole?: 'ECONOMY' | 'BALANCED' | null;
+  peakDrivingSec?: number | null;
+  p90DrivingSec?: number | null;
+  deliveredP90Sec?: number | null;
   feasibilityStatus: string;
   totalCostVnd: number;
   totalDistanceKm: number;

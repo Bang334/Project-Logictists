@@ -39,6 +39,7 @@ from .models import (
     materialize_road_matrix,
 )
 from .planning_objective import apply_planning_objective
+from .demo_workload import keep_balanced_demo_plan
 from .rolling_candidate_selector import DEFAULT_HUB_RADIUS_SEC, group_locations_into_hubs
 from .search_policy import derive_search_seconds_from_ceiling
 from .search_strategies import DEFAULT_SEARCH_STRATEGY, SearchStrategy
@@ -876,7 +877,12 @@ def solve_sharded_fleet(
                 diagnostics=[shard_diag, *shard_errors[:2]],
             )
         candidates: List[FleetOptimizationCandidate] = []
-        for rank, plan in enumerate(checked_plans[:max_candidates], start=1):
+        indexes = (
+            keep_balanced_demo_plan(request, checked_plans, max_candidates)
+            if optimizer.preserve_demo_balance else range(min(len(checked_plans), max_candidates))
+        )
+        for rank, index in enumerate(indexes, start=1):
+            plan = checked_plans[index]
             obj = apply_planning_objective(request, plan)
             plan.diagnostics = [shard_diag, *plan.diagnostics]
             candidates.append(FleetOptimizationCandidate(

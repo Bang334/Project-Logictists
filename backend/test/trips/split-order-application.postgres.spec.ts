@@ -96,9 +96,18 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
         homeBranchId: companyWide && index === 1 ? ids.otherBranch : ids.branch,
       })),
     });
+    // Cover the initial allocation and replan with real fleet eligibility.
+    await prisma.employee.createMany({
+      data: [ids.driverOne, ids.driverTwo].map((id, index) => ({
+        id, employeeCode: `SPLIT-${id}`, fullName: `Integration driver ${index + 1}`,
+        joinedOn: new Date('2026-01-01'),
+        branchId: companyWide && index === 1 ? ids.otherBranch : ids.branch,
+      })),
+    });
     await prisma.driver.createMany({
       data: [ids.driverOne, ids.driverTwo].map((id, index) => ({
         id,
+        employeeId: id,
         fullName: `Integration driver ${index + 1}`,
         citizenId: `CIT-${suffix}-${index}`,
         phone: `DRV-${suffix}-${index}`,
@@ -106,6 +115,13 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
         licenseClass: 'C',
         licenseExpiry: new Date('2035-01-01T00:00:00.000Z'),
         homeBranchId: companyWide && index === 1 ? ids.otherBranch : ids.branch,
+      })),
+    });
+    const shiftStart = new Date();
+    await prisma.driverShift.createMany({
+      data: [ids.driverOne, ids.driverTwo].map(driverId => ({
+        driverId, startsAt: shiftStart, endsAt: new Date(+shiftStart + 2 * 3600_000),
+        recordedById: ids.actor, reason: 'Split apply and replan test',
       })),
     });
     await prisma.order.create({
@@ -200,7 +216,9 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
     await prisma.trip.deleteMany({ where: { id: { in: tripIds } } });
     await prisma.package.deleteMany({ where: { orderId: ids.order } });
     await prisma.order.deleteMany({ where: { id: { in: [ids.order, ids.deferredOrder] } } });
+    await prisma.driverShift.deleteMany({ where: { driverId: { in: [ids.driverOne, ids.driverTwo] } } });
     await prisma.driver.deleteMany({ where: { homeBranchId: { in: [ids.branch, ids.otherBranch] } } });
+    await prisma.employee.deleteMany({ where: { id: { in: [ids.driverOne, ids.driverTwo] } } });
     await prisma.vehicle.deleteMany({ where: { homeBranchId: { in: [ids.branch, ids.otherBranch] } } });
     await prisma.vehicleType.deleteMany({ where: { id: ids.vehicleType } });
     await prisma.customer.deleteMany({ where: { id: ids.customer } });
@@ -258,6 +276,8 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
       return {
         route_id: `route-${index + 1}`,
         vehicle_id: vehicles[index].id,
+        // The producer signs the operating branch for each company-wide route.
+        ...(companyWide ? { managing_branch_id: vehicles[index].homeBranchId } : {}),
         service_day_index: 0,
         start_time_sec: 0,
         end_time_sec: 1800,
@@ -403,6 +423,11 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
       const dispatcher: Principal = { ...user, role: Role.DISPATCHER,
         grants: [{ role: 'DISPATCHER', scopeType: 'BRANCH', branchId: ids.branch, permissions: ['trips.plan'] }] };
       await expect(apply(dto, dispatcher)).rejects.toMatchObject({ status: 403 });
+      const wrongBranch = structuredClone(proposal);
+      wrongBranch.result.routes[1].managing_branch_id = ids.branch;
+      await expect(apply({
+        proposal: wrongBranch, signature: signOptimizationProposal(wrongBranch, secret),
+      })).rejects.toMatchObject({ status: 403 });
     }
 
     // Fail on the second trip after the first was inserted: the whole order must roll back.
@@ -496,6 +521,12 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
       { proposal: input, signature: signOptimizationProposal(input, secret) }, user, replanJob.id,
     );
     const oneOldTrip = originalTrips[0].id;
+    const oldScope = { tripId: { in: originalTrips.map(trip => trip.id) } };
+    const readAssignments = () => prisma.driverAssignment.findMany({
+      where: oldScope, orderBy: { id: 'asc' },
+    });
+    const before = await readAssignments();
+    expect(before).toHaveLength(2);
     await prisma.trip.update({ where: { id: oneOldTrip }, data: { status: TripStatus.DISPATCHED } });
     await expect(replan()).rejects.toThrow(/phát hành/);
     expect(await prisma.allocation.count({ where: { packageId: { in: packageIds }, releasedAt: null } })).toBe(2);
@@ -504,12 +535,20 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
     const invalidReplan = structuredClone(replanProposal);
     invalidReplan.result.routes[1].spatial_validation.step_states[0].placed_items[0].weight_kg = 601;
     await expect(replan(invalidReplan)).rejects.toThrow(/Package/);
+    expect(await readAssignments()).toEqual(before);
+    expect(await prisma.resourceReservation.count({ where: { ...oldScope, status: 'HELD' } })).toBe(4);
     expect(await prisma.trip.count({ where: {
       id: { in: originalTrips.map(trip => trip.id) }, status: TripStatus.PLANNED,
     } })).toBe(2);
 
     const results = await Promise.allSettled([replan(), replan()]);
     expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(await readAssignments()).toEqual(before.map(row => ({
+      ...row, status: 'CANCELLED', version: row.version + 1,
+    })));
+    expect(await prisma.driverAssignment.count({ where: {
+      driverId: { in: [ids.driverOne, ids.driverTwo] }, status: 'ASSIGNED',
+    } })).toBe(2);
     expect(await prisma.trip.count({ where: {
       id: { in: originalTrips.map(trip => trip.id) }, status: TripStatus.CANCELLED,
     } })).toBe(2);

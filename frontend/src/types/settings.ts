@@ -17,10 +17,13 @@ export interface StackingSettings {
   maxTopLoadPercent: number;
 }
 
+export type OptimizationPlanningMode = 'ECONOMY' | 'BALANCED';
+
 export interface OptimizationSettings {
   defaultSearchBudgetSeconds: number;
   maxTimeSeconds: number;
   hybridSeedCount: number;
+  planningMode?: OptimizationPlanningMode;
   dispatchPreparationMinutes: number;
   enforceWeightBalance?: boolean;
   maxLateralImbalancePercent?: number | null;
@@ -180,6 +183,7 @@ export const SETTING_FIELD_LABELS: Record<string, string> = {
   'optimization.defaultSearchBudgetSeconds': 'Ngân sách tìm kiếm mặc định (giây)',
   'optimization.maxTimeSeconds': 'Trần thời gian tối đa (giây)',
   'optimization.hybridSeedCount': 'Số seed Hybrid ALNS',
+  'optimization.planningMode': 'Chế độ tối ưu tuyến',
   'optimization.earlyStopPatience': 'Ngưỡng dừng sớm',
   'optimization.dispatchPreparationMinutes': 'Thời gian chuẩn bị trước khi xuất phát (phút)',
   'optimization.unassignedOrderPenaltyVnd': 'Phạt đơn không xếp được (VNĐ)',

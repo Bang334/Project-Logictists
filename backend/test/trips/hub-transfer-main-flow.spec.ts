@@ -4,7 +4,6 @@ import {
   PackageEventType,
   PackageStatus,
   StopType,
-  TaskAction,
   TripStatus,
 } from '@prisma/client';
 import { DriverContinuationService } from '../../src/driver-mobile/driver-continuation.service';
@@ -481,6 +480,7 @@ describe('Main-Flow 2-Leg Hub Transfer (Contract, Persistence & Mobile Handoff)'
                   stop_id: 'stop-pick-1',
                   stop_type: 'PICKUP',
                   action_description: 'Load pkg-1',
+                  package_access_paths: [],
                   placed_items: [
                     {
                       item_id: 'pkg-1',
@@ -506,6 +506,7 @@ describe('Main-Flow 2-Leg Hub Transfer (Contract, Persistence & Mobile Handoff)'
                   stop_id: 'wh-1::ord-1::transfer:in',
                   stop_type: 'DELIVERY',
                   action_description: 'Unload pkg-1 at Hub',
+                  package_access_paths: [],
                   placed_items: [],
                   current_weight_kg: 0,
                   current_occupied_area_cm2: 0,
@@ -574,6 +575,7 @@ describe('Main-Flow 2-Leg Hub Transfer (Contract, Persistence & Mobile Handoff)'
                   stop_id: 'wh-1::ord-1::transfer:out',
                   stop_type: 'PICKUP',
                   action_description: 'Load pkg-1 at Hub',
+                  package_access_paths: [],
                   placed_items: [
                     {
                       item_id: 'pkg-1',
@@ -599,6 +601,7 @@ describe('Main-Flow 2-Leg Hub Transfer (Contract, Persistence & Mobile Handoff)'
                   stop_id: 'stop-deliv-1',
                   stop_type: 'DELIVERY',
                   action_description: 'Deliver pkg-1',
+                  package_access_paths: [],
                   placed_items: [],
                   current_weight_kg: 0,
                   current_occupied_area_cm2: 0,
@@ -799,6 +802,7 @@ describe('Main-Flow 2-Leg Hub Transfer (Contract, Persistence & Mobile Handoff)'
             endTime: new Date('2026-12-06T18:00:00Z'),
           }),
         },
+        processedCommand: { create: jest.fn().mockResolvedValue({}) },
         executionEvent: {
           findUnique: jest.fn().mockResolvedValue(null),
           findFirst: jest.fn().mockResolvedValue(null),

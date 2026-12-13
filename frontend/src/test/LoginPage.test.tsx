@@ -46,6 +46,46 @@ afterEach(() => {
 });
 
 describe('LoginPage', () => {
+  it('honors one role click while the demo account lookup is pending', async () => {
+    let resolveAccounts: (accounts: { role: 'ADMIN'; username: string }[]) => void = () => {};
+    authMocks.demoAccounts.mockImplementationOnce(() => new Promise(resolve => { resolveAccounts = resolve; }));
+    render(<AntdApp><LoginPage /></AntdApp>);
+    fireEvent.click(screen.getByRole('button', { name: /Đăng nhập nhanh/ }));
+    const card = screen.getByRole('button', { name: /Quản trị viên/ });
+    fireEvent.click(card);
+    expect(card).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(card);
+
+    expect(authMocks.loginDemo).not.toHaveBeenCalled();
+    resolveAccounts([{ role: 'ADMIN', username: 'admin' }]);
+    await waitFor(() => expect(authMocks.loginDemo).toHaveBeenCalledExactlyOnceWith('ADMIN'));
+    expect(authMocks.login).not.toHaveBeenCalled();
+  });
+  it('fills the selected role when a pending lookup confirms demo login is unavailable', async () => {
+    let resolveAccounts: (accounts: []) => void = () => {};
+    authMocks.demoAccounts.mockImplementationOnce(() => new Promise(resolve => { resolveAccounts = resolve; }));
+    render(<AntdApp><LoginPage /></AntdApp>);
+    fireEvent.click(screen.getByRole('button', { name: /Đăng nhập nhanh/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Quản trị viên/ }));
+    resolveAccounts([]);
+
+    await waitFor(() => expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('admin'));
+    expect(screen.getByLabelText('Mật khẩu')).toHaveFocus();
+    expect(authMocks.loginDemo).not.toHaveBeenCalled();
+  });
+  it('cancels a queued demo login when the user starts entering credentials', async () => {
+    let resolveAccounts: (accounts: { role: 'ADMIN'; username: string }[]) => void = () => {};
+    authMocks.demoAccounts.mockImplementationOnce(() => new Promise(resolve => { resolveAccounts = resolve; }));
+    render(<AntdApp><LoginPage /></AntdApp>);
+    fireEvent.click(screen.getByRole('button', { name: /Đăng nhập nhanh/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Quản trị viên/ }));
+    fireEvent.change(screen.getByLabelText('Tên đăng nhập'), { target: { value: 'my-account' } });
+    resolveAccounts([{ role: 'ADMIN', username: 'admin' }]);
+
+    await screen.findByRole('button', { name: 'Tài khoản demo Quản trị viên' });
+    expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('my-account');
+    expect(authMocks.loginDemo).not.toHaveBeenCalled();
+  });
   it('logs in from the demo account card without collecting a password', async () => {
     authMocks.demoAccounts.mockResolvedValue([{ role: 'WAREHOUSE_OPERATOR', username: 'hcm_warehouse' }]);
     render(<AntdApp><LoginPage /></AntdApp>);
@@ -88,7 +128,7 @@ describe('LoginPage', () => {
     });
   }, 10_000);
 
-  it('discloses four role choices and fills the selected account without submitting', () => {
+  it('discloses four role choices and fills the selected account without submitting', async () => {
     jsdom.reconfigure({ url: 'http://localhost:5173' });
     render(
       <AntdApp>
@@ -104,7 +144,7 @@ describe('LoginPage', () => {
     expect(screen.getAllByRole('button', { name: /^Chọn vai trò/ })).toHaveLength(4);
     fireEvent.click(screen.getByRole('button', { name: 'Chọn vai trò Trưởng chi nhánh' }));
 
-    expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('hcm_lead');
+    await waitFor(() => expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('hcm_lead'));
     expect(screen.getByLabelText('Mật khẩu')).toHaveValue('');
     expect(screen.queryByRole('link', { name: /Mở trang đăng nhập demo/ })).not.toBeInTheDocument();
     expect(authMocks.login).not.toHaveBeenCalled();
@@ -119,7 +159,7 @@ describe('LoginPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Đăng nhập nhanh/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Chọn vai trò Quản trị viên' }));
-    expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('admin');
+    await waitFor(() => expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('admin'));
     const password = screen.getByLabelText('Mật khẩu');
     const form = password.closest('form');
     if (!form) throw new Error('Login form not found');
@@ -147,21 +187,23 @@ describe('LoginPage', () => {
     expect(card).toContainElement(screen.getByLabelText('Tên đăng nhập'));
   });
 
-  it('clears the previous password when switching accounts', () => {
+  it('clears the previous password when switching accounts', async () => {
     render(<AntdApp><LoginPage /></AntdApp>);
     fireEvent.change(screen.getByLabelText('Mật khẩu'), { target: { value: 'test-password' } });
     fireEvent.click(screen.getByRole('button', { name: /Đăng nhập nhanh/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Chọn vai trò Điều phối viên vận tải' }));
-    expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('hcm_transport');
-    expect(screen.getByLabelText('Mật khẩu')).toHaveValue('');
+    await waitFor(() => {
+      expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('hcm_transport');
+      expect(screen.getByLabelText('Mật khẩu')).toHaveValue('');
+    });
     expect(authMocks.login).not.toHaveBeenCalled();
   });
 
-  it('fills the warehouse account and permits entering another assigned username', () => {
+  it('fills the warehouse account and permits entering another assigned username', async () => {
     render(<AntdApp><LoginPage /></AntdApp>);
     fireEvent.click(screen.getByRole('button', { name: /Đăng nhập nhanh/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Chọn vai trò Nhân viên kho' }));
-    expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('hcm_warehouse');
+    await waitFor(() => expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('hcm_warehouse'));
     expect(screen.getByLabelText('Mật khẩu')).toHaveFocus();
     fireEvent.change(screen.getByLabelText('Tên đăng nhập'), { target: { value: 'assigned-warehouse-user' } });
     expect(screen.getByRole('button', { name: 'Chọn vai trò Nhân viên kho' })).toHaveAttribute('aria-pressed', 'false');

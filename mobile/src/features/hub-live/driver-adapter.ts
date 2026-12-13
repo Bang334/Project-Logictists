@@ -103,9 +103,10 @@ export function createDriverHubAdapter(transport: HubTransport) {
       ensure(confirmation.warehouse.id === warehouseId, "WRONG_WAREHOUSE_SCOPE");
       return confirmation;
     },
-    async list(session: HubSession, offset = 0) {
+    async list(session: HubSession, offset = 0, limit = 25) {
       requireDriver(session);
-      const dto = object(await transport.get(session, "/hub/driver/assignments?offset=" + integer(offset, 0, 100000)));
+      const dto = object(await transport.get(session, "/hub/driver/assignments?offset=" + integer(offset, 0, 100000) +
+        (limit === 25 ? "" : "&limit=" + integer(limit, 1, 100))));
       const driver = object(dto.driver), driverId = text(driver.id);
       const branch = driver.homeBranch === undefined ? undefined : object(driver.homeBranch);
       return { driver: { id: driverId, fullName: text(driver.fullName),

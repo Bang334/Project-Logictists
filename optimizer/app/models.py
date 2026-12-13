@@ -558,6 +558,7 @@ class FleetOptimizationRequest(StrictContractModel):
     rolling_required_order_ids: List[str] = Field(default_factory=list, max_length=10_000)
     early_stop_patience: int = Field(default=0, ge=0, le=1000)
     hybrid_seed_count: int = Field(default=0, ge=0, le=20)
+    planning_mode: Literal["ECONOMY", "BALANCED"] = "ECONOMY"
     calendar_work_minutes_by_day: Dict[int, Annotated[float, Field(ge=0, le=1440)]] = Field(default_factory=dict)
     distance_matrix_meters: RoadMatrix
     duration_matrix_seconds: RoadMatrix
@@ -885,6 +886,10 @@ class FleetOptimizationCandidate(StrictContractModel):
     search_strategy: str
     solver_objective: int = Field(ge=0)
     is_best_found: bool = False
+    comparison_role: Optional[Literal["ECONOMY", "BALANCED"]] = None
+    peak_driving_sec: Optional[int] = None
+    p90_driving_sec: Optional[int] = None
+    delivered_p90_sec: Optional[int] = None
     result: FleetOptimizationResponse
 
 

@@ -86,6 +86,8 @@ export function assignmentOverview(detail: AssignmentDetail) {
     vehicle: trip.vehicle,
     plannedStartTime: trip.plannedStartTime,
     plannedEndTime: trip.plannedEndTime,
+    actualStartTime: trip.actualStartTime,
+    actualEndTime: trip.actualEndTime,
     stops,
     completedStopCount: stops.filter((stop) => stop.status === "COMPLETED").length,
     unknownStopCount: stops.filter((stop) => !stop.status).length,
@@ -104,6 +106,19 @@ export function driverDay(date: Date) {
   return ["year", "month", "day"].map((part) => parts.find(({ type }) => type === part)?.value).join("-");
 }
 
+export function groupByVietnamDay<T>(items: readonly T[], timestamp: (item: T) => string | null | undefined) {
+  const groups = new Map<string | null, T[]>();
+  for (const item of items) {
+    const at = timestamp(item);
+    const time = at ? Date.parse(at) : NaN;
+    const day = Number.isFinite(time) ? driverDay(new Date(time)) : null;
+    const group = groups.get(day);
+    if (group) group.push(item);
+    else groups.set(day, [item]);
+  }
+  return [...groups];
+}
+
 export function shiftDriverDay(day: string, days: number) {
   const date = new Date(day + "T00:00:00Z");
   date.setUTCDate(date.getUTCDate() + days);
@@ -116,6 +131,15 @@ export function assignmentOnDay(item: AssignmentCard, day: string) {
   const from = Date.parse(day + "T00:00:00+07:00");
   const to = Date.parse(shiftDriverDay(day, 1) + "T00:00:00+07:00");
   return start < to && end >= start && (end > from || (end === start && start >= from));
+}
+
+export function driverHighlights(items: readonly AssignmentCard[], now: number) {
+  const active = items.filter(item => item.tripStatus === "IN_PROGRESS" && item.assignmentStatus === "ACCEPTED");
+  const upcoming = items.filter(item => item.tripStatus === "DISPATCHED" && item.assignmentStatus !== "REJECTED" &&
+    Date.parse(item.plannedStartTime) >= now)
+    .sort((a, b) => Date.parse(a.plannedStartTime) - Date.parse(b.plannedStartTime) ||
+      a.tripId.localeCompare(b.tripId))[0];
+  return { active, upcoming };
 }
 
 export function displayDay(day: string) {

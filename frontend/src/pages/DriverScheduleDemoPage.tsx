@@ -19,7 +19,7 @@ import {
   type ScheduleDemoReplanJob,
   type ScheduleDemoResult,
 } from '../types/scheduleDemo';
-import { clockTime, formatDayClock, formatVnd } from '../utils/scheduleDemoFormat';
+import { clockTime, formatDayClock, formatDuration, formatVnd } from '../utils/scheduleDemoFormat';
 import { buildTransferredOrdersSummary } from '../utils/scheduleDemoTransfers';
 import './DriverScheduleDemoPage.css';
 
@@ -470,6 +470,7 @@ export default function DriverScheduleDemoPage({
   const afterHeaderLabel = isProposalCompare
     ? `Đề xuất ngày ${afterResult?.day}`
     : `Lịch ngày ${afterResult?.day}`;
+  const economyCandidate = job?.candidates.find(candidate => candidate.comparison_role === 'ECONOMY');
   const RootTag = embedded ? 'section' : 'main';
 
   return (
@@ -566,9 +567,21 @@ export default function DriverScheduleDemoPage({
           )}
           {job?.status === 'SUCCEEDED' && <ul className="demo-initial-candidates">
             {job.candidates.map(candidate => <li key={candidate.number}>
-              <div><strong>Phương án #{candidate.number}</strong><small>{candidate.trip_count} chuyến · {candidate.driver_count} tài xế · dự kiến giao {candidate.orders_day_one} đơn trong ngày 1{candidate.transfer_order_count ? ` · ${candidate.transfer_order_count} đơn trung chuyển kho` : ''}</small>
+              <div><strong>Phương án #{candidate.number}
+                {candidate.comparison_role === 'ECONOMY' && ' · Mốc tiết kiệm'}
+                {candidate.comparison_role === 'BALANCED' && ' · Cân bằng giờ lái'}
+              </strong><small>{candidate.trip_count} chuyến · {candidate.driver_count} tài xế · dự kiến giao {candidate.orders_day_one} đơn trong ngày 1{candidate.transfer_order_count ? ` · ${candidate.transfer_order_count} đơn trung chuyển kho` : ''}</small>
                 {candidate.scheduled_order_count !== undefined && <small>Đã phân {candidate.scheduled_order_count}{input ? `/${input.order_count}` : ''} đơn trong đợt ngày 1</small>}
-                <small>{formatVnd(candidate.cost_vnd)} chi phí vận hành dự kiến</small></div>
+                {candidate.peak_driving_sec !== undefined && candidate.p90_driving_sec !== undefined && (
+                  <small>Giờ lái cao nhất {formatDuration(candidate.peak_driving_sec)} · P90 {formatDuration(candidate.p90_driving_sec)}</small>
+                )}
+                {candidate.delivered_p90_sec !== undefined && <small>Giao xong 90% số đơn đã phân vào {formatDayClock(candidate.delivered_p90_sec)}</small>}
+                <small>{formatVnd(candidate.cost_vnd)} chi phí vận hành dự kiến</small>
+                {candidate.comparison_role === 'BALANCED' && economyCandidate && (
+                  <small>Chênh chi phí so với mốc {candidate.cost_vnd >= economyCandidate.cost_vnd ? '+' : '−'}
+                    {formatVnd(Math.abs(candidate.cost_vnd - economyCandidate.cost_vnd))}</small>
+                )}
+              </div>
               <Button
                 type={candidate.number === 1 ? 'primary' : 'default'}
                 loading={busy === 'apply' && applyingCandidate === candidate.number}
@@ -592,6 +605,11 @@ export default function DriverScheduleDemoPage({
               </details>
             </li>)}
           </ul>}
+          {job?.status === 'SUCCEEDED' && economyCandidate?.peak_driving_sec !== undefined &&
+            !job.candidates.some(candidate => candidate.comparison_role === 'BALANCED') && (
+              <Alert showIcon type="info"
+                message="Lượt tìm kiếm này chưa có phương án giảm tải đáp ứng cùng tập giao, mức trễ và trần chi phí." />
+            )}
           {job && !jobRunning && job.status !== 'SUCCEEDED' && <Alert showIcon type="warning" message={
             job.status === 'TIMEOUT' ? 'Hết thời gian tìm phương án cho ca ngày 1.' : job.status === 'CANCELLED' ? 'Lượt tối ưu đã dừng.' :
               job.status === 'NO_COMPLETE_PLAN' ? 'Chưa tìm được phương án khả thi cho ca ngày 1.' : 'Lượt tối ưu gặp lỗi.'

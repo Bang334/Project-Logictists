@@ -85,6 +85,7 @@ import { resolveAutomaticOptimizationBudget } from './optimization-budget';
 import {
   assertFleetOptimizationBatchResult,
   extractCandidateCostBreakdown,
+  type FleetOptimizationCandidateResult,
   OptimizedRouteResult,
 } from "./optimizer-contract";
 import { resolveBranchScope } from "../auth/branch-scope";
@@ -133,6 +134,8 @@ import {
 } from './interprovincial-policy';
 import {
   estimateMaxRollingCandidateCeiling,
+  MAX_VALHALLA_ROLLING_MATRIX_POINTS,
+  rollingCoordinateKey,
   sizeRollingDispatch,
 } from './rolling-dispatch';
 import { OptimizationProgressReporter } from './optimization-progress';
@@ -246,6 +249,10 @@ export type StoredOptimizationCandidate = {
   improvementSequence?: number;
   solverObjective: number;
   isBestFound: boolean;
+  comparisonRole?: 'ECONOMY' | 'BALANCED' | null;
+  peakDrivingSec?: number | null;
+  p90DrivingSec?: number | null;
+  deliveredP90Sec?: number | null;
 };
 
 export type StoredOptimizationCandidateBatch = {
@@ -2973,7 +2980,12 @@ export class TripsService {
       : readDemoStackingPolicy(process.env);
     let searchDeadline: number | undefined;
     let cachedCoreMatrix: { key: string; matrix: RoadMatrixResult; queriedAt: Date } | undefined;
-    const runHorizon = async (dayCount: number, remainingSeconds: number, useRemainingBudget = false) => {
+    const runHorizon = async (
+      dayCount: number,
+      remainingSeconds: number,
+      useRemainingBudget = false,
+    ) => {
+      const attemptSignal = signal;
       let serviceDays: ServiceDayWindow[];
       try {
         serviceDays = buildServiceDayWindows(
@@ -3103,6 +3115,7 @@ export class TripsService {
         ...(effectiveSettings?.optimization.hybridSeedCount
           ? { hybrid_seed_count: effectiveSettings.optimization.hybridSeedCount }
           : {}),
+        planning_mode: effectiveSettings?.optimization.planningMode ?? 'ECONOMY',
         ...(useRemainingBudget
           ? { search_time_seconds: remainingSeconds }
           : boundedSearchBudgetSeconds !== undefined
@@ -3110,9 +3123,42 @@ export class TripsService {
             : {}),
       };
       if (!snapshot.vehicles.length || !snapshot.drivers.length) return null;
+      let preFetchedRollingMatrix:
+        | { coordIndexByKey: Map<string, number>; matrix: RoadMatrixResult; queriedAt: Date }
+        | undefined;
       if (rollingDispatch) {
         const firstDayEnd = departureDays[0].endSec;
         if (!rollingPool) {
+          if (this.mapboxService.routingSource?.provider === 'VALHALLA') {
+            const preCoords: [number, number][] = [];
+            const preIndexByKey = new Map<string, number>();
+            const addPreCoord = (pt: { latitude: number; longitude: number }) => {
+              const key = rollingCoordinateKey(pt);
+              if (preIndexByKey.has(key)) return;
+              preIndexByKey.set(key, preCoords.length);
+              preCoords.push([pt.longitude, pt.latitude]);
+            };
+            for (const vehicle of snapshot.vehicles) {
+              addPreCoord(vehicle.depot);
+              if (vehicle.end_depot) addPreCoord(vehicle.end_depot);
+            }
+            for (const order of optimizerOrders) {
+              addPreCoord(order.pickup_location);
+              addPreCoord(order.delivery_location);
+            }
+            if (preCoords.length > 0 && preCoords.length <= MAX_VALHALLA_ROLLING_MATRIX_POINTS) {
+              throwIfOptimizationAborted(attemptSignal);
+              const preMatrix = await this.mapboxService.getRoadMatrix(
+                preCoords,
+                attemptSignal ? { signal: attemptSignal } : undefined,
+              );
+              preFetchedRollingMatrix = {
+                coordIndexByKey: preIndexByKey,
+                matrix: preMatrix,
+                queriedAt: new Date(),
+              };
+            }
+          }
           const effectiveRollingSearchSec =
             boundedSearchBudgetSeconds ?? deriveSearchBudgetSeconds(effectiveMaxTimeSeconds);
           const sizing = sizeRollingDispatch(
@@ -3123,6 +3169,14 @@ export class TripsService {
             {
               effectiveSearchSeconds: effectiveRollingSearchSec,
               routingProvider: this.mapboxService.routingSource?.provider,
+              ...(preFetchedRollingMatrix
+                ? {
+                    roadMatrix: {
+                      durationsSeconds: preFetchedRollingMatrix.matrix.durationsSeconds,
+                      coordIndexByKey: preFetchedRollingMatrix.coordIndexByKey,
+                    },
+                  }
+                : {}),
               shiftEndSec: firstDayEnd,
               ...(serviceDays[1] ? { nextDispatchSec: serviceDays[1].startSec } : {}),
               ...(drivingRestPolicy?.enabled
@@ -3162,8 +3216,9 @@ export class TripsService {
           }
         }
         const selection = new Set(orders.map(order => order.id));
-        snapshot.orders = snapshot.orders.filter(order => selection.has(order.source_order_id ?? order.id))
-          .map(order => ({ ...order, pickup_window_end_sec: Math.min(order.pickup_window_end_sec, firstDayEnd) }));
+        // Keep each order's full pickup window (like DEMO_SELECTOR) so multi-day overnight
+        // trips departing on Day 1 can still pick up return/backhaul loads on Day 2+.
+        snapshot.orders = snapshot.orders.filter(order => selection.has(order.source_order_id ?? order.id));
       }
       if (!demoStacking) snapshot.orders = splitOversizedOrdersAcrossFleet(snapshot.orders, baseVehicles);
       if (rollingDispatch && !useRemainingBudget) {
@@ -3172,7 +3227,7 @@ export class TripsService {
           itemCount: snapshot.orders.reduce((sum, order) => sum + order.items.length, 0),
           physicalVehicleCount: Math.min(snapshot.vehicles.length, snapshot.drivers.length),
           virtualVehicleCount: snapshot.vehicles.length,
-          maxTimeSeconds: effectiveMaxTimeSeconds,
+          maxTimeSeconds: remainingSeconds,
           requestedSearchBudgetSeconds: resolvedSearchBudget,
         }).searchTimeSeconds;
       }
@@ -3251,14 +3306,31 @@ export class TripsService {
         }
       }
       const coreKey = JSON.stringify(coordinates);
-      const matrixOptions = signal ? { signal } : undefined;
+      const matrixOptions = attemptSignal ? { signal: attemptSignal } : undefined;
       if (cachedCoreMatrix?.key !== coreKey) {
-        throwIfOptimizationAborted(signal);
-        const matrix = await this.mapboxService.getRoadMatrix(coordinates.slice(), matrixOptions);
-        cachedCoreMatrix = { key: coreKey, matrix, queriedAt: new Date() };
+        const preIndices = preFetchedRollingMatrix
+          ? coordinates.map(([lng, lat]) =>
+              preFetchedRollingMatrix!.coordIndexByKey.get(rollingCoordinateKey({ latitude: lat, longitude: lng })))
+          : null;
+        if (preFetchedRollingMatrix && preIndices && preIndices.every((idx): idx is number => idx !== undefined)) {
+          const src = preFetchedRollingMatrix.matrix;
+          cachedCoreMatrix = {
+            key: coreKey,
+            matrix: {
+              distancesMeters: preIndices.map(i => preIndices.map(j => src.distancesMeters[i][j])),
+              durationsSeconds: preIndices.map(i => preIndices.map(j => src.durationsSeconds[i][j])),
+            },
+            queriedAt: preFetchedRollingMatrix.queriedAt,
+          };
+        } else {
+          throwIfOptimizationAborted(attemptSignal);
+          const matrix = await this.mapboxService.getRoadMatrix(coordinates.slice(), matrixOptions);
+          cachedCoreMatrix = { key: coreKey, matrix, queriedAt: new Date() };
+        }
       }
       const { matrix, queriedAt: matrixQueriedAt } = cachedCoreMatrix;
 
+      const requiredForAttempt = replacementOrderIds;
       const payload = {
         job_id: persistedJobId ?? `request-${randomUUID()}`,
         vehicles: snapshot.vehicles,
@@ -3268,11 +3340,12 @@ export class TripsService {
         policy: snapshot.policy,
         demo_stacking: demoStacking,
         ...(rollingDispatch ? { rolling_next_dispatch_sec: serviceDays[1].startSec } : {}),
-        ...(rollingDispatch && replacementOrderIds.size
-          ? { rolling_required_order_ids: [...replacementOrderIds] }
+        ...(rollingDispatch && requiredForAttempt.size
+          ? { rolling_required_order_ids: [...requiredForAttempt] }
           : {}),
         max_time_seconds: snapshot.max_time_seconds,
         ...(snapshot.hybrid_seed_count !== undefined ? { hybrid_seed_count: snapshot.hybrid_seed_count } : {}),
+        ...(snapshot.planning_mode ? { planning_mode: snapshot.planning_mode } : {}),
         ...(snapshot.search_time_seconds !== undefined
           ? { search_time_seconds: snapshot.search_time_seconds }
           : {}),
@@ -3370,8 +3443,8 @@ export class TripsService {
         details: progressDetails,
       });
 
-      throwIfOptimizationAborted(signal);
-      let rankedResults;
+      throwIfOptimizationAborted(attemptSignal);
+      let rankedResults: FleetOptimizationCandidateResult[];
       searchDeadline ??= Date.now() + effectiveMaxTimeSeconds * 1000;
       try {
         const response = await axios.post(
@@ -3387,7 +3460,7 @@ export class TripsService {
                 (orders.length >= 50 ? 240 : 120)) *
                 1000,
             ),
-            ...(signal ? { signal } : {}),
+            ...(attemptSignal ? { signal: attemptSignal } : {}),
           },
         );
         assertFleetOptimizationBatchResult(response.data, rollingDispatch);
@@ -3399,7 +3472,7 @@ export class TripsService {
           throw new OptimizerCompatibilityException();
         }
       } catch (error: any) {
-        if (isOptimizationAbortError(error, signal)) {
+        if (isOptimizationAbortError(error, attemptSignal)) {
           throw new OptimizationCancelledError();
         }
         if (error instanceof OptimizerCompatibilityException) throw error;
@@ -3688,6 +3761,10 @@ export class TripsService {
         searchStrategy: candidate.search_strategy,
         solverObjective: candidate.solver_objective,
         isBestFound: candidate.is_best_found,
+        ...(candidate.comparison_role !== undefined ? { comparisonRole: candidate.comparison_role } : {}),
+        ...(candidate.peak_driving_sec !== undefined ? { peakDrivingSec: candidate.peak_driving_sec } : {}),
+        ...(candidate.p90_driving_sec !== undefined ? { p90DrivingSec: candidate.p90_driving_sec } : {}),
+        ...(candidate.delivered_p90_sec !== undefined ? { deliveredP90Sec: candidate.delivered_p90_sec } : {}),
       });
     }
 
@@ -4153,6 +4230,18 @@ export class TripsService {
         data: { status: TripStatus.CANCELLED, version: { increment: 1 } },
       });
       if (changed.count !== 1) throw new ConflictException('Chuyến đã thay đổi trong lúc tái tối ưu.');
+      // The exclusion constraint checks assignment status independently of Trip.
+      const cancelled = await tx.driverAssignment.updateMany({
+        where: {
+          tripId: trip.id, status: 'ASSIGNED', respondedAt: null,
+          actualEndTime: null, completionEventId: null,
+          OR: trip.assignments.map(({ id, driverId, version }) => ({ id, driverId, version })),
+        },
+        data: { status: 'CANCELLED', version: { increment: 1 } },
+      });
+      if (cancelled.count !== trip.assignments.length) {
+        throw new ConflictException('Phân công đã thay đổi trong lúc tái tối ưu.');
+      }
       await this.outbox.enqueue({
         aggregateType: 'Trip', aggregateId: trip.id, aggregateVersion: trip.version + 1,
         eventType: 'TRIP_PLAN_UPDATED', payload: { tripId: trip.id, optimizationJobId: sourceJobId ?? null },
@@ -6073,6 +6162,7 @@ export class TripsService {
       max_time_seconds: optimization.maxTimeSeconds,
       hybrid_seed_count: optimization.hybridSeedCount,
       early_stop_patience: 0,
+      planning_mode: optimization.planningMode,
     };
     let timeout = 90_000;
     if (path === '/replan/jobs' || path.startsWith('/replan/jobs/') && path.endsWith('/cancel')) timeout = 25_000;

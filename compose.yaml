@@ -7,8 +7,11 @@ services:
     command:
       - |
         serve_tiles=False /valhalla/scripts/docker-entrypoint.sh build_tiles
-        jq '.service_limits.auto.max_matrix_distance = 2500000' /custom_files/valhalla.json | sponge /custom_files/valhalla.json
-        exec valhalla_service /custom_files/valhalla.json "$$server_threads"
+        config=/custom_files/valhalla.json
+        jq '.service_limits.auto.max_matrix_distance = 3000000 |
+            .service_limits.auto.max_matrix_location_pairs = 10000' "$$config" > "$$config.tmp"
+        mv "$$config.tmp" "$$config"
+        exec valhalla_service "$$config" "$$server_threads"
     environment:
       tile_urls: https://download.geofabrik.de/asia/vietnam/vietnam-latest.osm.pbf
       server_threads: "4"

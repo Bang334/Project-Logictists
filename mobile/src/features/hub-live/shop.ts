@@ -114,6 +114,13 @@ function event(value: unknown) {
   return { id: text(obj.id), type: text(obj.eventType), at: time(obj.occurredAt),
     location: obj.location === undefined ? null : location(obj.location) };
 }
+type EtaRestMetadata = { restBasis?: "PLANNED_TIMELINE" | "DRIVER_REPORTED"; includedRestSec?: number };
+export function readEtaRestMetadata(basis: unknown, seconds: unknown): EtaRestMetadata {
+  if ((basis !== "PLANNED_TIMELINE" && basis !== "DRIVER_REPORTED") ||
+    typeof seconds !== "number" || !Number.isSafeInteger(seconds) || seconds < 0) return {};
+  return { restBasis: basis, includedRestSec: seconds };
+}
+
 export type ShopLiveTracking = ReturnType<typeof readLiveTracking>;
 function readLiveTracking(value: unknown) {
   const root = object(value);
@@ -138,6 +145,7 @@ function readLiveTracking(value: unknown) {
       return { stopId: text(arrival.stopId), sequence: integer(arrival.sequence, 1), packageIds: ids,
         milestone: choices(arrival.milestone, ["ARRIVAL"]), plannedAt: nullable(arrival.plannedAt, time),
         actualAt, predictedAt, predictionSource, deadlineAt: nullable(arrival.deadlineAt, time),
+        ...(predictedAt ? readEtaRestMetadata(arrival.restBasis, arrival.includedRestSec) : {}),
         risk: choices(arrival.risk, ["ON_TRACK", "AT_RISK", "LATE", "UNKNOWN"]) };
     }), arrival => arrival.stopId);
     return { tripId: text(trip.tripId), packageIds, position, freshness, arrivals };

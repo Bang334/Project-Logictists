@@ -116,7 +116,7 @@ def test_daily_dispatch_reconsiders_original_backlog_without_sample_orders(tmp_p
     issued = []
 
     class TimedOutOptimizer:
-        def __init__(self, request):
+        def __init__(self, request, *, cancel_event=None):
             issued.append(request)
 
         def solve(self, *, max_candidates):
@@ -724,3 +724,97 @@ def test_dataset_200_loads_30_warehouses_17_crews_and_supports_job_apply(tmp_pat
     assert body['dataset_name'] == 'deploy_200_orders.json'
     assert len(body['orders']) == 200
     assert len(body['drivers']) == 17
+
+
+def test_to_schedule_exports_rest_breaks_timeline_and_inter_trip_rest_from_500_replay():
+    import gzip
+    import json
+
+    replay = load_replay('500')
+    raw = json.loads(gzip.decompress(schedule_demo.DEFAULT_REPLAY.read_bytes()).decode('utf-8'))
+    routes = tuple(schedule_demo.ReplayRoute.model_validate(item) for item in raw['routes'])
+    plan = schedule_demo.to_schedule(routes, DAY, replay=replay)
+
+    assert plan.min_inter_trip_rest_sec > 0
+    assert len(plan.shifts) == len(routes)
+
+    shifts_with_rest = [shift for shift in plan.shifts if shift.rest_breaks]
+    assert shifts_with_rest
+    for shift in shifts_with_rest:
+        assert shift.mandatory_rest_sec == sum(item.duration_sec for item in shift.rest_breaks)
+        assert shift.mandatory_rest_sec > 0
+        rest_segments = [seg for seg in shift.timeline if seg.type in ('REST_CONTINUOUS', 'REST_DAILY')]
+        assert len(rest_segments) == len(shift.rest_breaks)
+        for br, seg in zip(shift.rest_breaks, rest_segments, strict=True):
+            assert (seg.start_time_sec, seg.end_time_sec) == (br.start_time_sec, br.end_time_sec)
+            expected_type = 'REST_DAILY' if br.reason == 'DAILY_LIMIT' else 'REST_CONTINUOUS'
+            assert seg.type == expected_type
+
+
+def test_project_route_preserves_rest_breaks_and_timeline():
+    from app.models import (
+        OptimizedRoute,
+        RestBreakRecord,
+        ScheduledStop,
+        SpatialValidationResult,
+    )
+
+    route = OptimizedRoute(
+        route_id='v-1',
+        vehicle_id='v-1',
+        driver_id='d-1',
+        service_day_index=0,
+        start_time_sec=28_800,
+        end_time_sec=48_600,
+        plate_number='43C-001.01',
+        vehicle_length_cm=500,
+        vehicle_width_cm=200,
+        total_distance_km=120.0,
+        total_duration_minutes=330.0,
+        return_travel_time_sec=3600,
+        mandatory_rest_sec=900,
+        total_driving_sec=14_400 + 3600,
+        rest_breaks=[
+            RestBreakRecord(
+                leg_after_sequence=0,
+                reason='CONTINUOUS_DRIVING',
+                start_time_sec=43_200,
+                end_time_sec=44_100,
+                duration_sec=900,
+            ),
+        ],
+        stops=[
+            ScheduledStop(
+                sequence=1,
+                location_id='loc-1',
+                location_name='Kho Giao',
+                stop_type='PICKUP',
+                order_id='ord-1',
+                latitude=16.05,
+                longitude=108.2,
+                arrival_time_sec=44_100,
+                departure_time_sec=45_000,
+                travel_time_sec=14_400,
+                service_time_sec=900,
+                items_loaded=['pkg-1'],
+            ),
+        ],
+        spatial_validation=SpatialValidationResult(is_valid=True),
+    )
+
+    projected = schedule_demo.project_route(route)
+    assert projected.mandatory_rest_sec == 900
+    assert len(projected.rest_breaks) == 1
+    assert [seg.type for seg in projected.timeline] == ['DRIVE', 'REST_CONTINUOUS', 'SERVICE', 'DRIVE']
+
+    plan = schedule_demo.to_schedule((projected,), DAY)
+    assert len(plan.shifts) == 1
+    shift = plan.shifts[0]
+    assert shift.mandatory_rest_sec == 900
+    assert len(shift.rest_breaks) == 1
+    assert [(seg.type, seg.start_time_sec, seg.end_time_sec) for seg in shift.timeline] == [
+        ('DRIVE', 28_800, 43_200),
+        ('REST_CONTINUOUS', 43_200, 44_100),
+        ('SERVICE', 44_100, 45_000),
+        ('DRIVE', 45_000, 48_600),
+    ]
