@@ -3,6 +3,7 @@ import { useOrderRead } from "../features/shop/order-management/use-order-read";
 import { ShopShipmentScreen } from "../features/shop/shipment/shipment-screen";
 import type { Shipment } from "../features/shop/shipment/shipment-model";
 import ShopVehicleMap from "../features/shop/shipment/shop-vehicle-map";
+import { readEtaRestMetadata } from "../features/hub-live/shop";
 
 jest.mock("expo-router", () => ({
   useFocusEffect: jest.fn(),
@@ -113,4 +114,26 @@ it("changes package and trip without displaying the previous GPS or another pack
   fireEvent.press(screen.getByLabelText("TRIP-B"));
   expect(screen.getByText("Chưa có GPS")).toBeTruthy();
   expect(screen.queryByLabelText("PA")).toBeNull();
+});
+
+it("labels rest included by the server without shifting the ETA, then removes it on stale GPS or lost custody", () => {
+  read(tracking);
+  const { rerender } = render(<ShopShipmentScreen />);
+  const eta = screen.getByText(/^Dự báo · /).props.children;
+  const withRest = { ...tracking, arrivals: tracking.arrivals.map(row => ({
+    ...row, ...readEtaRestMetadata("DRIVER_REPORTED", 1800),
+  })) };
+  read(withRest);
+  rerender(<ShopShipmentScreen />);
+  expect(screen.getByText(/^Dự báo · /).props.children).toEqual(eta);
+  expect(screen.getByText("Ước tính nghỉ còn lại theo ghi nhận tài xế · 30 phút")).toBeTruthy();
+  read({ ...withRest, freshness: "STALE" });
+  rerender(<ShopShipmentScreen />);
+  expect(screen.queryByText(/^Ước tính nghỉ còn lại/)).toBeNull();
+  read();
+  rerender(<ShopShipmentScreen />);
+  expect(screen.queryByText(/^Ước tính nghỉ còn lại/)).toBeNull();
+  expect(readEtaRestMetadata("PLANNED_TIMELINE", 0)).toEqual({ restBasis: "PLANNED_TIMELINE", includedRestSec: 0 });
+  expect(readEtaRestMetadata("UNKNOWN", 60)).toEqual({});
+  expect(readEtaRestMetadata("DRIVER_REPORTED", -1)).toEqual({});
 });

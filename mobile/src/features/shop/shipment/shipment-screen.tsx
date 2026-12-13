@@ -217,6 +217,10 @@ function LiveArrivalSummary({ trip, expanded, packageId }: {
         ? <Text style={styles.body}>Thực tế · {formatOrderTime(arrival.actualAt)}</Text>
         : <Text style={styles.body}>Dự báo · {formatOrderTime(predictedAt ?? undefined) ?? "Chưa có"}</Text>}
       {predictedAt && <Text style={styles.meta}>Dự báo theo tuyến Valhalla, chưa có dữ liệu giao thông trực tiếp.</Text>}
+      {predictedAt && arrival.restBasis && arrival.includedRestSec !== undefined && <Text style={styles.meta}>
+        {arrival.restBasis === "DRIVER_REPORTED" ? "Ước tính nghỉ còn lại theo ghi nhận tài xế"
+          : "Ước tính nghỉ còn lại theo kế hoạch"} · {orderNumber.format(arrival.includedRestSec / 60)} phút
+      </Text>}
       {expanded && <Text style={styles.meta}>Hạn cam kết · {formatOrderTime(arrival.deadlineAt ?? undefined) ?? "Chưa có"}</Text>}
       <Text style={styles.badge}>{riskLabels[risk]}</Text>
     </View>;
