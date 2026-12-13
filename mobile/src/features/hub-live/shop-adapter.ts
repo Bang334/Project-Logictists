@@ -24,10 +24,15 @@ export function createShopHubAdapter(transport: HubTransport) {
       ensure(customerId === draft.customerId, "WRONG_ORDER_SCOPE");
       return order(await transport.command(session, { method: "POST", path: "/hub/orders", key, body: JSON.stringify(orderBody(draft)) }), customerId);
     },
-    async list(session: HubSession, customerId: string, pageNumber = 1, pageSize = 25) {
+    async list(session: HubSession, customerId: string, pageNumber = 1, pageSize = 25,
+      filter?: { search?: string; status?: "IN_TRANSIT" | "COMPLETED" }) {
       requireCustomer(session);
-      const url = "/hub/orders" + query(pageNumber, pageSize) + "&customerId=" + encodeURIComponent(customerId);
-      return transport.get(session, url).then(data => orderPage(data, customerId));
+      const url = "/hub/orders" + query(pageNumber, pageSize) + "&customerId=" + encodeURIComponent(customerId) +
+        (filter?.search ? "&search=" + encodeURIComponent(filter.search) : "") +
+        (filter?.status ? "&status=" + filter.status : "");
+      const result = orderPage(await transport.get(session, url), customerId);
+      ensure(result.page === pageNumber && result.pageSize === pageSize, "WRONG_ORDER_PAGE");
+      return result;
     },
     async detail(session: HubSession, customerId: string, id: string) {
       requireCustomer(session);

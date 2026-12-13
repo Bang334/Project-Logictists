@@ -189,7 +189,19 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
       if (state) void transport.logout(state.auth).catch(() => undefined);
     },
     async home(session) { return projectHome(session.member.shop.id, await list(session)); },
-    async listOrders(session, query) { return projectOrderList(await list(session), query); },
+    async listOrders(session, query) {
+      const state = active(session);
+      const status = query.filter === "IN_TRANSIT" || query.filter === "COMPLETED" ? query.filter : undefined;
+      const search = query.search.trim();
+      try {
+        const result = await api.list(state.auth, session.member.shop.id, query.page ?? 1, 50, { search, status });
+        active(session);
+        const projected = projectOrderList(result.items.map(order => readModel(order, state.catalog)), query);
+        return { ...projected, total: result.total, pagination: { page: result.page, pageSize: result.pageSize,
+          hasNext: result.page * result.pageSize < result.total,
+          localFilter: Boolean(search) || (!status && query.filter !== "ALL") } };
+      } catch (error) { translate(error); }
+    },
     async orderDetail(session, id) { return projectOrderDetail(await detail(session, id)); },
     async shipment(session, id, view, scope) {
       if (!isShipmentView(view)) throw new ShopFixtureError("ORDER_NOT_FOUND");

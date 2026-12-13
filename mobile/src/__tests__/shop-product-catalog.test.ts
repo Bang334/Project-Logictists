@@ -17,6 +17,7 @@ async function open() {
   const get = jest.fn<ReturnType<HubTransport["get"]>, Parameters<HubTransport["get"]>>();
   const repository = createShopProductRepository({
     login: jest.fn().mockResolvedValue(auth), get,
+    logout: jest.fn().mockResolvedValue(undefined),
     profile: jest.fn().mockResolvedValue({ name: "QA Shop", customers: [{ id: "shop-a", code: "QA", name: "QA Shop" }] }),
   } as unknown as HubTransport);
   get.mockImplementation(async (_session, url) =>
@@ -42,6 +43,43 @@ it("projects the observed HTTP pages into a single directed Hub pair", async () 
   expect(get.mock.calls.map(([, url]) => url).sort()).toEqual([
     "/warehouses/network?page=1&pageSize=50", "/warehouses/service-routes?page=1&pageSize=50",
   ]);
+});
+
+it.each([50, 51, 200])("reads one authorized page at a time from a customer with %i orders", async total => {
+  const { get, repository, session } = await open();
+  const [pair] = catalog.routes.items;
+  const row = (index: number, customerId = "shop-a") => ({
+    id: "order-" + index, orderNumber: "QA-" + index, customerId, createdAt: "2026-12-12T09:00:00Z", version: 1,
+    status: "IN_TRANSIT", reviewStatus: "APPROVED", serviceConfirmedAt: "2026-12-12T09:00:00Z",
+    protectionFeeVnd: 0, packageDataStatus: "READY", items: [],
+    stops: [{ type: "PICKUP", locationId: pair.sourceLocationId, address: "From", contactName: "QA", contactPhone: "0900000123" },
+      { type: "DELIVERY", locationId: pair.destinationLocationId, address: "To", contactName: "QA", contactPhone: "0900000124" }],
+  });
+  get.mockClear();
+  get.mockResolvedValueOnce({ items: Array.from({ length: 50 }, (_, i) => row(i)), total, page: 1, pageSize: 50 });
+  await expect(repository.listOrders(session, { search: "QA-", filter: "IN_TRANSIT" })).resolves.toMatchObject({
+    total, items: expect.arrayContaining([expect.objectContaining({ id: "order-0" })]),
+    pagination: { page: 1, hasNext: total > 50 },
+  });
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(get.mock.calls[0][1]).toContain("&customerId=shop-a&search=QA-&status=IN_TRANSIT");
+
+  get.mockResolvedValueOnce({ items: [row(50)], total: total + 1, page: 2, pageSize: 50 });
+  await expect(repository.listOrders(session, { search: "", filter: "ALL", page: 2 })).resolves.toMatchObject({
+    total: total + 1, items: [expect.objectContaining({ id: "order-50" })],
+  });
+  expect(get).toHaveBeenCalledTimes(2);
+  get.mockResolvedValueOnce({ items: [row(50, "shop-b")], total: total + 1, page: 2, pageSize: 50 });
+  await expect(repository.listOrders(session, { search: "", filter: "ALL", page: 2 })).rejects.toMatchObject({
+    code: "ORDERS_UNAVAILABLE",
+  });
+
+  let finish!: (data: unknown) => void;
+  get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const read = repository.listOrders(session, { search: "", filter: "ALL" });
+  repository.logout(session);
+  finish({ items: [row(1)], total, page: 1, pageSize: 50 });
+  await expect(read).rejects.toMatchObject({ code: "SESSION_EXPIRED" });
 });
 
 it("keeps the valid snapshot on a failed refresh and invalidates a choice when its route closes", async () => {

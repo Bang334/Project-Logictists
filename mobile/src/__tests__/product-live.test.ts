@@ -25,6 +25,10 @@ it("binds the Android QA release to its embedded role, package and loopback API"
   expect(selectAndroidQaRelease(false, "driver", "driver", "com.smarttms.driver.releaseqa",
     "https://example.com", "https://example.com")).toBe("CONFLICT");
   expect(selectAndroidQaRelease(false, undefined, undefined, "com.smarttms.driver.dv5qa", origin, undefined)).toBeUndefined();
+  expect(selectAndroidQaRelease(false, "driver", "driver", "com.smarttms.driver.v6qa", origin, origin, "v6", "v6")).toBe("DRIVER_LIVE");
+  expect(selectAndroidQaRelease(false, "shop", "shop", "com.smarttms.shop.v6qa", origin, origin, "v6", "v6")).toBe("SHOP_LIVE");
+  expect(selectAndroidQaRelease(false, "driver", "driver", "com.smarttms.driver.releaseqa", origin, origin, "v6", "v6")).toBe("CONFLICT");
+  expect(selectAndroidQaRelease(false, "shop", "shop", "com.smarttms.shop.v6qa", origin, origin, undefined, "v6")).toBe("CONFLICT");
 });
 
 it("does not fall back to a fixture for a live account without a customer binding", async () => {

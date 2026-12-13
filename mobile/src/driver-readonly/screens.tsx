@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, Text, TextInput, View } from "react-native";
 import type { State } from "../store";
 import type { AssignmentDetail, AssignmentList } from "../contracts";
@@ -6,7 +6,7 @@ import { FullScreenLoader } from "../shared/components/FullScreenLoader";
 import { ScreenMessage } from "../shared/components/ScreenMessage";
 import {
   assignmentCard, assignmentOnDay, assignmentOverview, displayDay,
-  displayTime, driverDay, shiftDriverDay, stopStatusLabel, stopTypeLabel, type AssignmentCard,
+  displayTime, driverDay, driverHighlights, shiftDriverDay, stopStatusLabel, stopTypeLabel, type AssignmentCard,
 } from "./model";
 import { Action, AssignmentTile, Card, Screen, StatusLabels, styles } from "./ui";
 
@@ -68,9 +68,11 @@ type AssignmentScreenProps = {
   onPage: (page: number) => void;
   onOpen: (assignmentId: string) => void;
   product?: boolean;
+  allAssignments?: AssignmentList["data"];
+  onRefresh?: () => void;
 };
 
-function AssignmentPage({ state, onPage, onOpen, items, empty, calendar = false, product }: AssignmentScreenProps & {
+function AssignmentPage({ state, onPage, onOpen, items, empty, calendar = false, product, onRefresh }: AssignmentScreenProps & {
   items: AssignmentCard[];
   empty: string;
   calendar?: boolean;
@@ -82,7 +84,7 @@ function AssignmentPage({ state, onPage, onOpen, items, empty, calendar = false,
       {state.error && <ScreenMessage message={state.error} />}
       <Action
         label={state.error ? "Thử tải lại" : "Tải lại danh sách"}
-        onPress={() => onPage(page)} disabled={state.loadingList || state.busy}
+        onPress={onRefresh ?? (() => onPage(page))} disabled={state.loadingList || state.busy}
       />
       {state.loadingList && <ActivityIndicator accessibilityLabel="Đang tải phân công" />}
       {items.map((item) => (
@@ -91,7 +93,7 @@ function AssignmentPage({ state, onPage, onOpen, items, empty, calendar = false,
       {list && !state.loadingList && !state.error && items.length === 0 && (
         <Card><Text style={styles.body}>{empty}</Text></Card>
       )}
-      {list && (
+      {list && (!product || page > 1 || list.hasNext) && (
         <View style={styles.row}>
           <Action label="Trang trước" onPress={() => onPage(page - 1)} disabled={page <= 1 || state.loadingList || state.busy} />
           <Text style={styles.meta}>Trang {page}{list.total !== undefined && " · " + list.total + " phân công"}</Text>
@@ -106,29 +108,44 @@ function AssignmentPage({ state, onPage, onOpen, items, empty, calendar = false,
 }
 
 export function HomeScreen(props: AssignmentScreenProps & {
+  presence?: ReactNode;
   onSchedule: () => void;
   onAccount: () => void;
   onLogout: () => void;
+  loadedAt?: string;
+  readProgress?: (id: string) => Promise<AssignmentDetail | null>;
 }) {
   const { state, onOpen } = props;
   const items = state.list?.data.map(assignmentCard) ?? [];
-  const active = items.filter((item) => item.tripStatus === "IN_PROGRESS" && item.assignmentStatus === "ACCEPTED");
   const [now, setNow] = useState(Date.now);
+  const [progress, setProgress] = useState<{ id: string; loadedAt?: string; count: number; total: number }>();
   useEffect(() => {
     const clock = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(clock);
   }, []);
-  const upcoming = items.filter((item) =>
-    item.tripStatus === "DISPATCHED" && item.assignmentStatus !== "REJECTED" &&
-    Date.parse(item.plannedStartTime) >= now,
-  ).sort((left, right) => Date.parse(left.plannedStartTime) - Date.parse(right.plannedStartTime))[0];
+  const { active, upcoming } = driverHighlights((props.allAssignments?.map(assignmentCard) ?? items), now);
+  const activeId = active.length === 1 ? active[0].tripId : undefined;
+  const { readProgress, loadedAt } = props;
+  useEffect(() => {
+    if (!activeId || !readProgress) return;
+    let current = true;
+    void readProgress(activeId).then(detail => {
+      if (!current || !detail || detail.trip.id !== activeId) return;
+      const overview = assignmentOverview(detail);
+      setProgress({ id: activeId, loadedAt, count: overview.completedStopCount, total: overview.stops.length });
+    }, () => { if (current) setProgress(undefined); });
+    return () => { current = false; };
+  }, [activeId, loadedAt, readProgress]);
   const featured = active.length === 1 ? active[0] : active.length === 0 ? upcoming : undefined;
+  const showUpcoming = props.product && upcoming && upcoming.assignmentId !== featured?.assignmentId;
   if (!state.profile) return <FullScreenLoader />;
   return (
-    <Screen title="Chuyến của tôi" page={state.list?.page} refreshing={state.loadingList} onRefresh={() => props.onPage(state.list?.page ?? 1)}>
+    <Screen title="Chuyến của tôi" page={state.list?.page} refreshing={state.loadingList}
+      onRefresh={props.onRefresh ?? (() => props.onPage(state.list?.page ?? 1))}>
       <Card>
         <Text style={styles.heading}>{state.profile.fullName}</Text>
         <Text style={styles.meta}>{state.profile.homeBranch.name}</Text>
+        {props.product && loadedAt && <Text style={styles.meta}>Phân công tải lúc {displayTime(loadedAt)}</Text>}
         {!props.product && <View style={styles.row}>
           <Action label="Lịch phân công" onPress={props.onSchedule} />
           <Action label="Tài khoản" onPress={props.onAccount} />
@@ -141,13 +158,20 @@ export function HomeScreen(props: AssignmentScreenProps & {
             {props.product && active.length ? "Chuyến đang thực hiện" : props.product ? "Chuyến sắp tới"
               : active.length ? "Đang thực hiện trên trang này" : "Sắp tới trên trang này"}
           </Text>
-          <AssignmentTile item={featured} onOpen={onOpen} compact={props.product} />
+          <AssignmentTile item={featured} onOpen={onOpen} compact={props.product}
+            emphasis={props.product ? active.length ? "current" : "upcoming" : undefined} />
+          {props.product && featured.tripId === activeId && progress && progress.id === activeId && progress.loadedAt === loadedAt &&
+            <Text style={styles.meta}>Đã hoàn thành {progress.count}/{progress.total} điểm dừng</Text>}
         </>
       )}
-      {active.length > 1 && <Text style={styles.meta}>Trang này có nhiều chuyến đang thực hiện.</Text>}
+      {active.length > 1 && <Text style={styles.meta}>{props.product ? "Có nhiều chuyến đang thực hiện. Chọn chuyến để xem chi tiết." : "Trang này có nhiều chuyến đang thực hiện."}</Text>}
+      {showUpcoming && <><Text accessibilityRole="header" style={styles.heading}>Chuyến sắp tới</Text>
+        <AssignmentTile item={upcoming} onOpen={onOpen} compact emphasis="upcoming" /></>}
+      {props.presence}
       <Text accessibilityRole="header" style={styles.heading}>Danh sách phân công</Text>
       <AssignmentPage
-        {...props} items={items.filter((item) => item.assignmentId !== featured?.assignmentId)}
+        {...props} items={items.filter(item => item.assignmentId !== featured?.assignmentId &&
+          (!showUpcoming || item.assignmentId !== upcoming.assignmentId))}
         empty={featured ? "Trang này không có phân công khác." : "Chưa có phân công."}
       />
     </Screen>
@@ -157,18 +181,29 @@ export function HomeScreen(props: AssignmentScreenProps & {
 export function ScheduleScreen(props: AssignmentScreenProps & { onBack: () => void }) {
   const [weekStart, setWeekStart] = useState(() => driverDay(new Date()));
   const [selectedDay, setSelectedDay] = useState(weekStart);
+  const [page, setPage] = useState(1);
   const dateStrip = useRef<ScrollView>(null);
-  const items = (props.state.list?.data.map(assignmentCard) ?? [])
-    .filter((item) => assignmentOnDay(item, selectedDay));
+  const all = (props.allAssignments ?? props.state.list?.data ?? []).map(assignmentCard);
+  const items = all.filter(item => assignmentOnDay(item, selectedDay));
+  const size = props.state.list?.limit ?? 25;
+  const safePage = Math.min(page, Math.max(1, Math.ceil(items.length / size)));
+  const { state } = props;
+  const productState = props.product && state.list ? { ...state, list: { ...state.list, page: safePage,
+    total: items.length, hasNext: safePage * size < items.length } } : state;
+  function selectDay(day: string) {
+    setSelectedDay(day);
+    setPage(1);
+  }
   function moveWeek(days: number) {
     const next = shiftDriverDay(weekStart, days);
     setWeekStart(next);
-    setSelectedDay(next);
+    selectDay(next);
     dateStrip.current?.scrollTo({ x: 0, animated: false });
   }
   if (!props.state.profile) return <FullScreenLoader />;
   return (
-    <Screen title="Lịch phân công" refreshing={props.state.loadingList} onRefresh={() => props.onPage(props.state.list?.page ?? 1)}>
+    <Screen title="Lịch phân công" refreshing={props.state.loadingList}
+      onRefresh={props.onRefresh ?? (() => props.onPage(props.state.list?.page ?? 1))}>
       {!props.product && <Action label="Về danh sách" onPress={props.onBack} />}
       <Card>
         {props.product && <Text accessibilityRole="header" style={styles.heading}>
@@ -180,14 +215,20 @@ export function ScheduleScreen(props: AssignmentScreenProps & { onBack: () => vo
           <Action label="7 ngày sau" onPress={() => moveWeek(7)} />
         </View>
         <ScrollView ref={dateStrip} horizontal contentContainerStyle={styles.dateStrip} accessibilityLabel="Bộ chọn ngày">
-          {Array.from({ length: 7 }, (_, index) => shiftDriverDay(weekStart, index)).map((day) => (
-            <Action label={displayDay(day)} displayLabel={props.product ? displayDay(day).slice(0, 5) : undefined}
-              selected={day === selectedDay} primary={day === selectedDay} key={day} onPress={() => setSelectedDay(day)} />
-          ))}
+          {Array.from({ length: 7 }, (_, index) => shiftDriverDay(weekStart, index)).map(day => {
+            const count = props.product ? all.filter(item => assignmentOnDay(item, day)).length : 0;
+            return <View key={day}>
+              <Action label={displayDay(day)} displayLabel={props.product ? displayDay(day).slice(0, 5) : undefined}
+                selected={day === selectedDay} primary={day === selectedDay} onPress={() => selectDay(day)} />
+              {count > 0 && <Text style={styles.meta}>{count} chuyến</Text>}
+            </View>;
+          })}
         </ScrollView>
       </Card>
       {props.product && <Text accessibilityRole="header" style={styles.heading}>Chuyến ngày {displayDay(selectedDay)}</Text>}
-      <AssignmentPage {...props} items={items} empty="Trang này không có phân công trong ngày đã chọn." calendar />
+      <AssignmentPage {...props} state={productState} onPage={props.product ? setPage : props.onPage}
+        items={props.product ? items.slice((safePage - 1) * size, safePage * size) : items}
+        empty={props.product ? "Không có phân công trong ngày đã chọn." : "Trang này không có phân công trong ngày đã chọn."} calendar />
     </Screen>
   );
 }
