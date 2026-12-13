@@ -128,6 +128,8 @@ import {
 } from './interprovincial-policy';
 import {
   estimateMaxRollingCandidateCeiling,
+  MAX_VALHALLA_ROLLING_MATRIX_POINTS,
+  rollingCoordinateKey,
   sizeRollingDispatch,
 } from './rolling-dispatch';
 import { OptimizationProgressReporter } from './optimization-progress';
@@ -2781,9 +2783,42 @@ export class TripsService {
             : {}),
       };
       if (!snapshot.vehicles.length || !snapshot.drivers.length) return null;
+      let preFetchedRollingMatrix:
+        | { coordIndexByKey: Map<string, number>; matrix: RoadMatrixResult; queriedAt: Date }
+        | undefined;
       if (rollingDispatch) {
         const firstDayEnd = departureDays[0].endSec;
         if (!rollingPool) {
+          if (this.mapboxService.routingSource?.provider === 'VALHALLA') {
+            const preCoords: [number, number][] = [];
+            const preIndexByKey = new Map<string, number>();
+            const addPreCoord = (pt: { latitude: number; longitude: number }) => {
+              const key = rollingCoordinateKey(pt);
+              if (preIndexByKey.has(key)) return;
+              preIndexByKey.set(key, preCoords.length);
+              preCoords.push([pt.longitude, pt.latitude]);
+            };
+            for (const vehicle of snapshot.vehicles) {
+              addPreCoord(vehicle.depot);
+              if (vehicle.end_depot) addPreCoord(vehicle.end_depot);
+            }
+            for (const order of optimizerOrders) {
+              addPreCoord(order.pickup_location);
+              addPreCoord(order.delivery_location);
+            }
+            if (preCoords.length > 0 && preCoords.length <= MAX_VALHALLA_ROLLING_MATRIX_POINTS) {
+              throwIfOptimizationAborted(attemptSignal);
+              const preMatrix = await this.mapboxService.getRoadMatrix(
+                preCoords,
+                attemptSignal ? { signal: attemptSignal } : undefined,
+              );
+              preFetchedRollingMatrix = {
+                coordIndexByKey: preIndexByKey,
+                matrix: preMatrix,
+                queriedAt: new Date(),
+              };
+            }
+          }
           const effectiveRollingSearchSec =
             boundedSearchBudgetSeconds ?? deriveSearchBudgetSeconds(effectiveMaxTimeSeconds);
           const sizing = sizeRollingDispatch(
@@ -2794,6 +2829,14 @@ export class TripsService {
             {
               effectiveSearchSeconds: effectiveRollingSearchSec,
               routingProvider: this.mapboxService.routingSource?.provider,
+              ...(preFetchedRollingMatrix
+                ? {
+                    roadMatrix: {
+                      durationsSeconds: preFetchedRollingMatrix.matrix.durationsSeconds,
+                      coordIndexByKey: preFetchedRollingMatrix.coordIndexByKey,
+                    },
+                  }
+                : {}),
               shiftEndSec: firstDayEnd,
               ...(serviceDays[1] ? { nextDispatchSec: serviceDays[1].startSec } : {}),
               ...(drivingRestPolicy?.enabled
@@ -2925,9 +2968,25 @@ export class TripsService {
       const coreKey = JSON.stringify(coordinates);
       const matrixOptions = attemptSignal ? { signal: attemptSignal } : undefined;
       if (cachedCoreMatrix?.key !== coreKey) {
-        throwIfOptimizationAborted(attemptSignal);
-        const matrix = await this.mapboxService.getRoadMatrix(coordinates.slice(), matrixOptions);
-        cachedCoreMatrix = { key: coreKey, matrix, queriedAt: new Date() };
+        const preIndices = preFetchedRollingMatrix
+          ? coordinates.map(([lng, lat]) =>
+              preFetchedRollingMatrix!.coordIndexByKey.get(rollingCoordinateKey({ latitude: lat, longitude: lng })))
+          : null;
+        if (preFetchedRollingMatrix && preIndices && preIndices.every((idx): idx is number => idx !== undefined)) {
+          const src = preFetchedRollingMatrix.matrix;
+          cachedCoreMatrix = {
+            key: coreKey,
+            matrix: {
+              distancesMeters: preIndices.map(i => preIndices.map(j => src.distancesMeters[i][j])),
+              durationsSeconds: preIndices.map(i => preIndices.map(j => src.durationsSeconds[i][j])),
+            },
+            queriedAt: preFetchedRollingMatrix.queriedAt,
+          };
+        } else {
+          throwIfOptimizationAborted(attemptSignal);
+          const matrix = await this.mapboxService.getRoadMatrix(coordinates.slice(), matrixOptions);
+          cachedCoreMatrix = { key: coreKey, matrix, queriedAt: new Date() };
+        }
       }
       const { matrix, queriedAt: matrixQueriedAt } = cachedCoreMatrix;
 

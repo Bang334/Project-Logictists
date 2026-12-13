@@ -1,4 +1,4 @@
-import { computeFleetScaledRollingCaps, sizeRollingDispatch } from '../../src/trips/rolling-dispatch';
+import { computeFleetScaledRollingCaps, rollingCoordinateKey, sizeRollingDispatch } from '../../src/trips/rolling-dispatch';
 import { OrdersService } from '../../src/orders/orders.service';
 import { retainCompleteTripReplacements } from '../../src/trips/remaining-trip-plans';
 
@@ -12,6 +12,34 @@ describe('rolling dispatch search pool', () => {
     depot: location, payload_limit_kg: 5_000, available_start_sec: 0, available_end_sec: 1_200,
   }));
   const drivers = Array.from({ length: 100 }, () => ({ license_class: 'C', available_end_sec: 1_200 }));
+
+  it('uses real Valhalla roadMatrix durations for workload estimation and road-time hub clustering', () => {
+    const a = { id: 'a', latitude: 21.0, longitude: 105.0 };
+    const b = { id: 'b', latitude: 21.1, longitude: 105.0 }; // ~11km straight line, but separated by mountain pass (6000s)
+    const c = { id: 'c', latitude: 21.05, longitude: 105.0 };
+    const matrixOrders = [
+      { id: 'ab-1', pickup_location: a, delivery_location: c, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: [{ weight_kg: 100 }] },
+      { id: 'b-1', pickup_location: b, delivery_location: c, pickup_service_time_sec: 300, delivery_service_time_sec: 300, items: [{ weight_kg: 100 }] },
+    ];
+    const fleet = [{ depot: a, payload_limit_kg: 5_000, available_start_sec: 0, available_end_sec: 36_000 }];
+    const drv = [{ license_class: 'C', available_end_sec: 36_000 }];
+    const coordIndexByKey = new Map([
+      [rollingCoordinateKey(a), 0],
+      [rollingCoordinateKey(b), 1],
+      [rollingCoordinateKey(c), 2],
+    ]);
+    const durationsSeconds = [
+      [0, 6_000, 1_800],
+      [6_000, 0, 1_800],
+      [1_800, 1_800, 0],
+    ];
+    const res = sizeRollingDispatch(matrixOrders, fleet, drv, new Set(), {
+      roadMatrix: { durationsSeconds, coordIndexByKey },
+      hubClusterRadiusSec: 4_500,
+    });
+    expect(res.estimatedOrderCount).toBe(5);
+    expect(res.orderIds).toEqual(['ab-1', 'b-1']);
+  });
 
   it('opens the oldest 300 orders (3x, like the demo selector) when the matched crew would serve about 100', () => {
     const result = sizeRollingDispatch(orders, vehicles, drivers);

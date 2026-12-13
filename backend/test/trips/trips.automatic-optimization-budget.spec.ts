@@ -1019,6 +1019,25 @@ describe('TripsService automatic optimization search budget', () => {
         candidateOrderCount: 1, scheduledOrderCount: 1, outsideCandidateCount: 1,
       });
       expect(singlePass.best.proposal.resources.orders).toEqual([{ id: order.id, version: 1 }]);
+
+      // VALHALLA rolling dispatch pre-fetches road matrix before sizeRollingDispatch and slices it
+      const valhallaMapbox = {
+        ...mapbox,
+        routingSource: { provider: 'VALHALLA' as const, profile: 'auto' },
+        getRoadMatrix: jest.fn(async (coords: [number, number][]) => ({
+          distancesMeters: coords.map((_, i) => coords.map((__, j) => (i === j ? 0 : 12_000))),
+          durationsSeconds: coords.map((_, i) => coords.map((__, j) => (i === j ? 0 : 900))),
+        })),
+      };
+      const valhallaService = new TripsService(rollingPrisma as never, valhallaMapbox as never, {} as never, {} as never);
+      sizing.mockReturnValueOnce({ estimatedOrderCount: 1, orderIds: [order.id] });
+      axiosPost.mockResolvedValueOnce({ data: firstOnly });
+      await valhallaService.executeAutomaticOptimization(user, { idempotencyKey: 'rolling-valhalla', branchId, rollingDispatch: true });
+      expect(valhallaMapbox.getRoadMatrix).toHaveBeenCalledTimes(1);
+      expect(sizing.mock.calls.at(-1)?.[4]).toMatchObject({
+        routingProvider: 'VALHALLA',
+        roadMatrix: expect.objectContaining({ durationsSeconds: expect.any(Array) }),
+      });
     } finally {
       sizing.mockRestore();
       prisma.order.findMany.mockResolvedValue([order, assigned]);

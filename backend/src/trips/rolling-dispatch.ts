@@ -29,12 +29,19 @@ type Order = {
   items?: readonly { weight_kg: number }[];
 };
 
+export type RollingRoadMatrix = {
+  durationsSeconds: readonly (readonly number[])[];
+  coordIndexByKey: ReadonlyMap<string, number>;
+};
+
 export type RollingDispatchSizingOptions = {
   candidateMultiplier?: number;
   maxPackages?: number;
   effectiveSearchSeconds?: number;
   routingProvider?: 'VALHALLA' | 'MAPBOX';
   hubClusterRadiusKm?: number;
+  hubClusterRadiusSec?: number;
+  roadMatrix?: RollingRoadMatrix;
   shiftEndSec?: number;
   nextDispatchSec?: number;
   maxDailyDrivingSec?: number;
@@ -54,9 +61,10 @@ export const HARD_MAX_ROLLING_CANDIDATES = 10_000;
 export const MAX_ROLLING_PACKAGES = 4_000;
 export const HARD_MAX_ROLLING_PACKAGES = 80_000;
 const BASE_ROLLING_MATRIX_POINTS = 512;
-const MAX_VALHALLA_ROLLING_MATRIX_POINTS = 2_500;
+export const MAX_VALHALLA_ROLLING_MATRIX_POINTS = 2_500;
 const MAX_SCAN_ORDER_GROUPS = 25_000;
 const DEFAULT_HUB_CLUSTER_RADIUS_KM = 45;
+export const DEFAULT_HUB_RADIUS_SEC = 4_500;
 const AGE_BUCKET_SIZE = 24;
 // Used only for sizing the search (calibrated to Vietnam road-time median ~60-65s per
 // straight-line km for the full crew loop). Solver travel still comes from the road matrix.
@@ -153,7 +161,64 @@ function distanceKm(from: Point, to: Point): number {
   return 2 * EARTH_RADIUS_KM * Math.asin(Math.sqrt(Math.min(1, a)));
 }
 
-const coordinateKey = (point: Point) => `${point.latitude.toFixed(6)}:${point.longitude.toFixed(6)}`;
+export const rollingCoordinateKey = (point: Point) => `${point.latitude.toFixed(6)}:${point.longitude.toFixed(6)}`;
+const coordinateKey = rollingCoordinateKey;
+
+function lookupRoadDurationSec(
+  roadMatrix: RollingRoadMatrix | undefined,
+  fromKey: string,
+  toKey: string,
+): number | null {
+  if (!roadMatrix) return null;
+  const fromIdx = roadMatrix.coordIndexByKey.get(fromKey);
+  const toIdx = roadMatrix.coordIndexByKey.get(toKey);
+  if (fromIdx === undefined || toIdx === undefined) return null;
+  const sec = roadMatrix.durationsSeconds[fromIdx]?.[toIdx];
+  return typeof sec === 'number' && Number.isFinite(sec) && sec >= 0 ? sec : null;
+}
+
+function clusterPointsIntoRoadHubs(
+  pointsByKey: Map<string, Point>,
+  roadMatrix: RollingRoadMatrix,
+  radiusSec: number,
+  pointWeights?: ReadonlyMap<string, number>,
+): Map<string, string> {
+  const keys = [...pointsByKey.keys()];
+  if (radiusSec <= 0 || keys.length <= 1) {
+    return new Map(keys.map(key => [key, key]));
+  }
+  const orderedKeys = [...keys].sort((a, b) => {
+    const wDiff = (pointWeights?.get(b) ?? 1) - (pointWeights?.get(a) ?? 1);
+    if (wDiff !== 0) return wDiff;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  const pairSec = (keyA: string, keyB: string): number => {
+    if (keyA === keyB) return 0;
+    const ab = lookupRoadDurationSec(roadMatrix, keyA, keyB);
+    const ba = lookupRoadDurationSec(roadMatrix, keyB, keyA);
+    if (ab !== null && ba !== null) return Math.min(ab, ba);
+    return Infinity;
+  };
+  const centers: string[] = [];
+  for (const key of orderedKeys) {
+    if (centers.some(center => pairSec(key, center) <= radiusSec)) continue;
+    centers.push(key);
+  }
+  const assignments = new Map<string, string>();
+  for (const key of keys) {
+    let bestCenter = key;
+    let bestDur = Infinity;
+    for (const center of centers) {
+      const dur = pairSec(key, center);
+      if (dur <= radiusSec && dur < bestDur - 1e-9) {
+        bestDur = dur;
+        bestCenter = center;
+      }
+    }
+    assignments.set(key, bestCenter);
+  }
+  return assignments;
+}
 
 function clusterPointsIntoHubs(
   pointsByKey: Map<string, Point>,
@@ -294,7 +359,8 @@ export function sizeRollingDispatch(
   const matchedCrewBases = [
     ...new Map(matchedVehicles.map(vehicle => {
       const returnsToDepot = vehicle.return_to_depot !== false;
-      return [`${coordinateKey(vehicle.depot)}:${returnsToDepot}`, { depot: vehicle.depot, returnsToDepot }];
+      const depotKey = coordinateKey(vehicle.depot);
+      return [`${depotKey}:${returnsToDepot}`, { depot: vehicle.depot, depotKey, returnsToDepot }];
     })).values(),
   ];
   let estimatedSeconds = 0;
@@ -330,11 +396,27 @@ export function sizeRollingDispatch(
     let isUrgent = Boolean(explicitUrgentIds?.has(id));
     const pointKeys: string[] = [];
     for (const part of parts) {
+      const pKey = coordinateKey(part.pickup_location);
+      const dKey = coordinateKey(part.delivery_location);
       const tripKm = distanceKm(part.pickup_location, part.delivery_location);
-      const crewLoopKm = Math.min(...matchedCrewBases.map(({ depot, returnsToDepot }) =>
-        distanceKm(depot, part.pickup_location) + tripKm +
-        (returnsToDepot ? distanceKm(part.delivery_location, depot) : 0)));
-      const directSec = Math.ceil(tripKm * SECONDS_PER_STRAIGHT_LINE_KM);
+      const roadDirectSec = lookupRoadDurationSec(options.roadMatrix, pKey, dKey);
+      const directSec = roadDirectSec ?? Math.ceil(tripKm * SECONDS_PER_STRAIGHT_LINE_KM);
+      let crewLoopSec = Infinity;
+      if (roadDirectSec !== null) {
+        for (const { depotKey, returnsToDepot } of matchedCrewBases) {
+          const d1 = lookupRoadDurationSec(options.roadMatrix, depotKey, pKey);
+          const d2 = returnsToDepot ? lookupRoadDurationSec(options.roadMatrix, dKey, depotKey) : 0;
+          if (d1 !== null && d2 !== null) {
+            crewLoopSec = Math.min(crewLoopSec, d1 + roadDirectSec + d2);
+          }
+        }
+      }
+      if (!Number.isFinite(crewLoopSec)) {
+        const crewLoopKm = Math.min(...matchedCrewBases.map(({ depot, returnsToDepot }) =>
+          distanceKm(depot, part.pickup_location) + tripKm +
+          (returnsToDepot ? distanceKm(part.delivery_location, depot) : 0)));
+        crewLoopSec = crewLoopKm * SECONDS_PER_STRAIGHT_LINE_KM;
+      }
       maxDirectSec = Math.max(maxDirectSec, directSec);
       if (!isUrgent && nextDispatchSec !== undefined) {
         const minDeliveryIfDeferred = nextDispatchSec + directSec;
@@ -351,12 +433,10 @@ export function sizeRollingDispatch(
       }
       const partWeightKg = part.items?.reduce((sum, item) => sum + item.weight_kg, 0) ?? 0;
       const minimumLoads = Math.max(1, Math.ceil(partWeightKg / maxPayloadKg));
-      estimatedSeconds += Math.max(60, crewLoopKm * SECONDS_PER_STRAIGHT_LINE_KM * minimumLoads +
+      estimatedSeconds += Math.max(60, crewLoopSec * minimumLoads +
         part.pickup_service_time_sec + part.delivery_service_time_sec);
       packages += part.items?.length ?? 0;
       weightKg += partWeightKg;
-      const pKey = coordinateKey(part.pickup_location);
-      const dKey = coordinateKey(part.delivery_location);
       pointsByKey.set(pKey, part.pickup_location);
       pointsByKey.set(dKey, part.delivery_location);
       addPointWeight(pKey, 2);
@@ -393,7 +473,14 @@ export function sizeRollingDispatch(
 
   const baseCoordinates = new Set(coordinates);
   const hubRadiusKm = options.hubClusterRadiusKm ?? DEFAULT_HUB_CLUSTER_RADIUS_KM;
-  const hubOf = clusterPointsIntoHubs(pointsByKey, hubRadiusKm, pointWeights);
+  const hubOf = options.roadMatrix
+    ? clusterPointsIntoRoadHubs(
+        pointsByKey,
+        options.roadMatrix,
+        options.hubClusterRadiusSec ?? DEFAULT_HUB_RADIUS_SEC,
+        pointWeights,
+      )
+    : clusterPointsIntoHubs(pointsByKey, hubRadiusKm, pointWeights);
   const distinctPickupHubs = new Set(entries.map(entry => hubOf.get(entry.pickupKey)!));
 
   // Single-hub or full-fit fast path: preserve age sequence (after required & urgent orders)
