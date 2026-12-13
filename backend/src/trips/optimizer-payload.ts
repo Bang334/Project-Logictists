@@ -131,17 +131,24 @@ export type OptimizerOrder = {
   service_time_sec: number;
 };
 
-function isCargoUnitHazmat(cargo: OptimizerCargoUnit): boolean {
+export function isCargoUnitHazmat(cargo: {
+  is_hazmat?: boolean;
+  required_temperature?: OptimizerCargoTemperature | null;
+  cargo_group?: string | null;
+}): boolean {
   return Boolean(cargo.is_hazmat) ||
     cargo.required_temperature === 'HAZMAT' ||
     cargo.cargo_group?.trim().toUpperCase() === 'HAZMAT';
 }
 
-function vehicleAllowsHazmat(vehicle: OptimizerFleetVehicle): boolean {
+export function vehicleAllowsHazmat(vehicle: {
+  allows_hazmat?: boolean;
+  temperature_mode?: OptimizerTemperatureMode;
+}): boolean {
   return Boolean(vehicle.allows_hazmat) || vehicle.temperature_mode === 'HAZMAT';
 }
 
-function isTemperatureCompatible(
+export function isTemperatureCompatible(
   requiredTemperature: OptimizerCargoTemperature | null | undefined,
   vehicleMode: OptimizerTemperatureMode | undefined,
   allowsHazmat = false,
