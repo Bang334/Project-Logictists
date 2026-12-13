@@ -45,6 +45,9 @@ def test_three_tiers_restore_physical_ids_and_unload_top_first():
     assert delivery["unload_sequence"] == ["C", "B", "A"]
     top_path = next(path for path in pickup["package_access_paths"] if path["item_id"] == "C")
     assert top_path["is_clear"] and top_path["points"][1]["z"] == 55
+    assert [path["item_id"] for path in delivery["unload_paths"]] == ["C", "B", "A"]
+    assert [path["points"][0]["z"] for path in delivery["unload_paths"]] == [50, 25, 0]
+    assert [path["points"][-1]["z"] for path in delivery["unload_paths"]] == [55, 30, 0]
 
 
 def test_top_load_percent_boundary_allows_exact_limit_and_honors_custom_percent():

@@ -335,6 +335,7 @@ class FloorState(StrictContractModel):
     is_valid: bool
     unload_sequence: List[str] = Field(default_factory=list)
     package_access_paths: List[PackageAccessPath] = Field(default_factory=list)
+    unload_paths: List[PackageAccessPath] = Field(default_factory=list)
     weight_balance: Optional[WeightBalanceMetrics] = None
     error_code: Optional[str] = None
     error_message: Optional[str] = None
@@ -721,6 +722,14 @@ class RouteCostBreakdown(StrictContractModel):
     total_cost_vnd: int
 
 
+class RouteTimelineSegment(StrictContractModel):
+    type: Literal["DRIVE", "WAIT", "SERVICE", "REST_CONTINUOUS", "REST_DAILY"]
+    leg_after_sequence: int
+    stop_sequence: Optional[int]
+    start_time_sec: int
+    end_time_sec: int
+
+
 class OptimizedRoute(StrictContractModel):
     route_id: Optional[str] = None
     vehicle_id: str
@@ -742,6 +751,7 @@ class OptimizedRoute(StrictContractModel):
     mandatory_rest_sec: int = Field(default=0, ge=0)
     total_driving_sec: int = Field(default=0, ge=0)
     rest_breaks: List[RestBreakRecord] = Field(default_factory=list)
+    timeline: Optional[List[RouteTimelineSegment]] = None
     province_hops: List[str] = Field(default_factory=list)
     stops: List[ScheduledStop]
     spatial_validation: SpatialValidationResult
@@ -749,6 +759,32 @@ class OptimizedRoute(StrictContractModel):
     route_geometry: Optional[Dict] = None
     depot: Optional[LocationPoint] = None
     end_location: Optional[LocationPoint] = None
+
+    @model_serializer(mode="wrap", when_used="json")
+    def serialize_published_schedule(self, handler):
+        from .route_timeline import build_route_timeline, build_unload_paths
+
+        data = handler(self)
+        timeline = build_route_timeline(self)
+        data["timeline"] = [segment.model_dump() for segment in timeline] if timeline is not None else None
+        spatial = data.get("spatial_validation")
+        if spatial and spatial.get("step_states") and self.spatial_validation.is_valid and any(
+            step.unload_sequence for step in self.spatial_validation.step_states
+        ):
+            vehicle = VehicleFloor(
+                id=self.vehicle_id, plate_number=self.plate_number,
+                length_cm=self.vehicle_length_cm, width_cm=self.vehicle_width_cm,
+                height_cm=self.vehicle_height_cm or 1, payload_limit_kg=1,
+                door_position="REAR",
+            )
+            for step, paths in zip(spatial["step_states"], build_unload_paths(self.spatial_validation, vehicle)):
+                step["unload_paths"] = [path.model_dump() for path in paths]
+                if len(paths) != len(step.get("unload_sequence", ())):
+                    spatial["is_valid"] = False
+                    spatial["violation_code"] = "UNLOAD_PATH_UNVERIFIED"
+                    spatial["error_message"] = f"Chưa xác minh được toàn bộ đường dỡ tại bước {step.get('step_index')}."
+                    break
+        return data
 
 
 class UnassignedOrder(StrictContractModel):

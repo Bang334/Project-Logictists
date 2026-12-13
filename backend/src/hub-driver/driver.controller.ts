@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Get, Header, Headers, Param, ParseUUIDPipe, Post, Query, Req, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { AuthRequest, RequirePermission } from '../auth/access';
-import { AssignmentResponseDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPageDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
+import { AssignmentResponseDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPageDto, DriverRestDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
 import { HubDriverService } from './driver.service';
 import { GpsBatchDto } from './gps.boundary';
 
@@ -44,6 +44,13 @@ export class HubDriverController {
   renew(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
     @Param('executionId', ParseUUIDPipe) executionId: string) {
     return this.driver.renew(req.user, tripId, executionId);
+  }
+
+  @Post('assignments/:tripId/executions/:executionId/rest')
+  rest(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('executionId', ParseUUIDPipe) executionId: string, @Body() body: DriverRestDto,
+    @Headers('idempotency-key') key: string | undefined) {
+    return this.driver.recordRest(req.user, tripId, executionId, body, key);
   }
 
   @Post('assignments/:tripId/executions/:executionId/gps')

@@ -9,6 +9,7 @@ import { hubExecutionTripFilter, requireWarehouse } from './hub-access';
 import { assertHubPackingState, hubStopPlan } from './hub-packing';
 import { HubCancelDto, HubPageDto } from './hub.dto';
 import { activeHubTask, executableHubStop } from './hub-order-cancellation';
+import { activateApprovedTripSuffix } from '../trips/active-trip-suffix';
 
 type ExecutionScope = 'driver' | 'dispatcher' | { locationId: string; stopId: string };
 const currentPrimaryAssignment = { role: 'PRIMARY', status: { in: ['ASSIGNED', 'ACCEPTED'] }, actualEndTime: null } satisfies Prisma.DriverAssignmentWhereInput;
@@ -179,6 +180,7 @@ export class HubExecutionService {
       }
       for (const pkg of cargo) await tx.packageEvent.create({ data: { packageId: pkg.id, eventType: 'DEPARTED', tripId, locationId: stop.locationId, actorUserId: current.id, occurredAt: now, metadata: { commandId } } });
       const updated = await this.event(tx, commandId, current, tripId, stopId, 'warehouse.hub.departed');
+      await activateApprovedTripSuffix(tx, tripId, stopId, updated.version, now, current.id);
       return hubJson({ id: updated.id, version: updated.version, status: updated.status });
     });
   }

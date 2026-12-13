@@ -10,6 +10,7 @@ import { DriverContinuationService } from '../../src/driver-mobile/driver-contin
 import { MapboxService } from '../../src/mapbox/mapbox.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { TripsService } from '../../src/trips/trips.service';
+import { readPublishedSchedule } from '../../src/trips/trip-timeline';
 
 const dbUrl = process.env.TEST_DATABASE_URL;
 const optimizerUrl = process.env.TEST_ACTIVE_SUFFIX_OPTIMIZER_URL;
@@ -44,7 +45,7 @@ describeIntegration('Reoptimization after the active delivery with PostgreSQL an
     const driverRow = await prisma.driver.create({ data: { fullName: tag, citizenId: tag, licenseNumber: tag, phone: tag, licenseExpiry: new Date('2035-01-01'), licenseClass: 'C', userId, homeBranchId: branchId } });
     driverId = driverRow.id;
     const identity = { id: userId, username: tag, fullName: tag, sessionId: tag, branchId };
-    dispatcher = { ...identity, grants: [{ role: 'DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan', 'trips.publish'] }] };
+    dispatcher = { ...identity, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan', 'trips.publish'] }] };
     driver = { ...identity, grants: [{ role: 'DRIVER', scopeType: 'BRANCH', branchId, permissions: ['driver.assignments.respond'] }] };
     const auth = new AuthService(prisma, new JwtService(), new ConfigService({ JWT_SECRET: `test-${tag}` }));
     jest.spyOn(auth, 'authenticatePayload').mockResolvedValue(driver);
@@ -79,6 +80,7 @@ describeIntegration('Reoptimization after the active delivery with PostgreSQL an
       await tx.vehicle.deleteMany({ where: { id: vehicleId } });
       await tx.vehicleType.deleteMany({ where: { id: vehicleTypeId } });
       await tx.driver.deleteMany({ where: { id: driverId } });
+      await tx.processedCommand.deleteMany({ where: { actorUserId: userId } });
       await tx.user.deleteMany({ where: { id: userId } });
       await tx.branch.delete({ where: { id: branchId } });
     });
@@ -95,6 +97,18 @@ describeIntegration('Reoptimization after the active delivery with PostgreSQL an
     const trip = await prisma.trip.create({ data: { tripNumber: run, vehicleId, managingBranchId: branchId,
       plannedStartTime: new Date(anchorTime.getTime() - 10 * 3600_000), actualStartTime: new Date(anchorTime.getTime() - 10 * 3600_000),
       plannedEndTime: departure(7), totalDistanceKm: 100, status: 'IN_PROGRESS',
+      planningSnapshot: {
+        timelineRevision: 2, restBreaks: [],
+        timeline: [1, 2, 3].flatMap(index => {
+          const arrival = new Date(+departure(index) - 60_000);
+          return [
+            { sequence: index * 2 - 1, type: 'DRIVE', legAfterSequence: index, stopSequence: index + 1,
+              startAt: departure(index - 1).toISOString(), endAt: arrival.toISOString(), durationSec: 60 },
+            { sequence: index * 2, type: 'SERVICE', legAfterSequence: index, stopSequence: index + 1,
+              startAt: arrival.toISOString(), endAt: departure(index).toISOString(), durationSec: 60 },
+          ];
+        }),
+      },
       routeGeometry: JSON.stringify({ type: 'LineString', coordinates, waypoint_indices: coordinates.map((_, index) => index) }),
       assignments: { create: { driverId, startTime: new Date(anchorTime.getTime() - 10 * 3600_000), endTime: departure(7), status: 'ACCEPTED' } },
     }, include: { assignments: true } });
@@ -178,6 +192,9 @@ describeIntegration('Reoptimization after the active delivery with PostgreSQL an
     expect(stops[0]).toMatchObject({ status: 'COMPLETED', sequence: 1, plannedDepartureTime: anchorTime });
     expect(stops.slice(1).map(stop => stop.plannedDepartureTime)).toEqual(manifest.slice(1).map((_, index) => departure(index + 1)));
     const newPlan = await prisma.loadPlan.findFirstOrThrow({ where: { tripId: trip.id, revision: 2 }, include: { steps: { include: { placements: true } } } });
+    const revisedTrip = await prisma.trip.findUniqueOrThrow({ where: { id: trip.id } });
+    const schedule = readPublishedSchedule(revisedTrip.planningSnapshot);
+    expect(schedule?.timeline.some(segment => segment.type === 'WAIT' && segment.durationSec === 10)).toBe(true);
     expect(newPlan.steps.find(step => step.stepNumber === 2)?.placements.map(p => [p.packageId, p.xMm, p.yMm])).toEqual(
       expect.arrayContaining([[b.parcel.id, b.pose.xMm, b.pose.yMm], [d.parcel.id, d.pose.xMm, d.pose.yMm]]),
     );

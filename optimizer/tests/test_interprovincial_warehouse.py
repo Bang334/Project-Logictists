@@ -252,6 +252,14 @@ def test_mandatory_rest_and_open_route_across_all_solvers(solver_cls) -> None:
     assert route.stops[0].service_time_sec == 1200
     assert route.stops[1].service_time_sec == 1200
     assert route.stops[1].waiting_time_sec == 900
+    serialized = route.model_dump(mode="json")
+    timeline = serialized["timeline"]
+    assert [segment["type"] for segment in timeline] == [
+        "SERVICE", "DRIVE", "REST_CONTINUOUS", "DRIVE", "SERVICE",
+    ]
+    assert all(left["end_time_sec"] == right["start_time_sec"] for left, right in zip(timeline, timeline[1:]))
+    assert sum(seg["end_time_sec"] - seg["start_time_sec"] for seg in timeline if seg["type"] == "DRIVE") == 18000
+    assert [path["item_id"] for path in serialized["spatial_validation"]["step_states"][-1]["unload_paths"]] == ["I1"]
 
 
 def test_mandatory_daily_rest_and_infeasible_tight_shift() -> None:

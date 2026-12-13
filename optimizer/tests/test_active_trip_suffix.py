@@ -36,6 +36,7 @@ def test_safe_reorder_leaves_remaining_parcels_in_their_original_positions():
     assert result.saved_distance_m == 60
     assert [step.stop_id for step in result.steps] == ["C", "B", "D"]
     assert result.steps[0].unload_sequence == ["C"]
+    assert [[path.item_id for path in step.unload_paths] for step in result.steps] == [["C"], ["B"], ["D"]]
     assert [(p.item_id, p.x, p.y, p.z) for p in result.steps[0].placed_items] == [("B", 80, 0, 0), ("D", 80, 60, 0)]
 
 

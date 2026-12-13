@@ -50,6 +50,7 @@ from .schedule_demo_transfers import refine_batch_candidates_with_transfers
 from .demo import router as demo_router
 from .schedule_demo import router as schedule_demo_router
 from .stacking import validate_stop_actions
+from .route_timeline import build_unload_paths
 from .inprogress_evaluator import evaluate_inprogress_trip
 from .active_trip_suffix import ActiveSuffixRequest, ActiveSuffixResult, optimize_active_suffix
 
@@ -182,7 +183,16 @@ def validate_spatial(request: ValidatePlanRequest):
                 error_message=f"Hàng không tương thích với xe hoặc hàng đang chở tại điểm {stop.sequence}",
             )
         aboard.update((item.id, item) for item in incoming)
-    return validate_stop_actions(request.demo_stacking, vehicle, request.stops)
+    result = validate_stop_actions(request.demo_stacking, vehicle, request.stops)
+    if result.is_valid:
+        for step, paths in zip(result.step_states, build_unload_paths(result, vehicle)):
+            if len(paths) != len(step.unload_sequence):
+                return result.model_copy(update={
+                    "is_valid": False, "violation_code": "UNLOAD_PATH_UNVERIFIED",
+                    "error_message": f"Chưa xác minh được toàn bộ đường dỡ tại bước {step.step_index}.",
+                })
+            step.unload_paths = paths
+    return result
 
 
 @app.post("/evaluate-inprogress-trip", response_model=InProgressEvaluationResponse)

@@ -439,6 +439,13 @@ export interface OptimizedRouteUI {
   total_distance_km: number;
   total_duration_minutes: number;
   return_travel_time_sec?: number;
+  timeline?: {
+    type: 'DRIVE' | 'WAIT' | 'SERVICE' | 'REST_CONTINUOUS' | 'REST_DAILY';
+    leg_after_sequence: number;
+    stop_sequence: number | null;
+    start_time_sec: number;
+    end_time_sec: number;
+  }[] | null;
   return_waiting_time_sec?: number;
   depot?: {
     id: string;

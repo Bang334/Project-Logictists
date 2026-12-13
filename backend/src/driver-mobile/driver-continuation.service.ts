@@ -659,6 +659,15 @@ export class DriverContinuationService {
     }
   }
 
+  private async recordExecutionCommand(
+    tx: Prisma.TransactionClient, user: Principal, commandId: string, requestHash: string, commandType: string,
+  ) {
+    await tx.processedCommand.create({ data: {
+      id: commandId, actorUserId: user.id, commandType,
+      idempotencyKey: commandId, requestHash, status: 'COMPLETED',
+    } });
+  }
+
   async startStop(user: Principal, assignmentId: string, stopId: string, key: string | undefined, dto: StartStopDto) {
     const commandId = this.commandHash(user.id, 'start-stop', this.assertKey(key));
     const requestHash = createHash('sha256')
@@ -690,6 +699,7 @@ export class DriverContinuationService {
         select: { version: true },
       });
       const response = { stopId, tripVersion: updatedTrip.version };
+      await this.recordExecutionCommand(tx, user, commandId, requestHash, 'DRIVER_START_STOP');
       await tx.executionEvent.create({
         data: { tripId: trip.id, tripStopId: stopId, eventType: STOP_EN_ROUTE, occurredAt, actorUserId: user.id, commandId, payload: { requestHash, response } },
       });
@@ -745,6 +755,7 @@ export class DriverContinuationService {
       if (locked.replayResponse) return locked.replayResponse;
 
       const { assignment, trip } = locked;
+      await this.recordExecutionCommand(tx, user, commandId, requestHash, 'DRIVER_PICKUP_CONFIRM');
       const task = await tx.stopTask.findFirst({
         where: { id: taskId, action: TaskAction.LOAD, tripStop: { tripId: trip.id } },
         select: {
@@ -950,6 +961,7 @@ export class DriverContinuationService {
       if (locked.replayResponse) return locked.replayResponse;
 
       const { assignment, trip } = locked;
+      await this.recordExecutionCommand(tx, user, commandId, requestHash, 'DRIVER_DELIVERY_CONFIRM');
       const task = await tx.stopTask.findFirst({
         where: {
           id: taskId,

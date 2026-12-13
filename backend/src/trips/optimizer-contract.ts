@@ -36,6 +36,21 @@ export type OptimizerWeightBalanceMetrics = {
   status: 'EMPTY' | 'BALANCED' | 'MODERATE' | 'IMBALANCED';
 };
 
+export type OptimizerTimelineSegment = {
+  type: 'DRIVE' | 'WAIT' | 'SERVICE' | 'REST_CONTINUOUS' | 'REST_DAILY';
+  leg_after_sequence: number;
+  stop_sequence: number | null;
+  start_time_sec: number;
+  end_time_sec: number;
+};
+
+type OptimizerAccessPath = {
+  item_id: string;
+  is_clear: boolean;
+  points: Array<{ x: number; y: number; z?: number }>;
+  blocker_item_ids: string[];
+};
+
 export type OptimizedRouteResult = {
   managing_branch_id?: string;
   route_id: string;
@@ -56,6 +71,7 @@ export type OptimizedRouteResult = {
   return_waiting_time_sec?: number;
   mandatory_rest_sec?: number;
   total_driving_sec?: number;
+  timeline?: OptimizerTimelineSegment[] | null;
   rest_breaks?: Array<{
     leg_after_sequence: number;
     reason: 'CONTINUOUS_DRIVING' | 'DAILY_LIMIT';
@@ -120,12 +136,8 @@ export type OptimizedRouteResult = {
       weight_balance?: OptimizerWeightBalanceMetrics | null;
       is_valid: boolean;
       unload_sequence?: string[];
-      package_access_paths: Array<{
-        item_id: string;
-        is_clear: boolean;
-        points: Array<{ x: number; y: number }>;
-        blocker_item_ids: string[];
-      }>;
+      package_access_paths: OptimizerAccessPath[];
+      unload_paths?: OptimizerAccessPath[];
       error_code?: string;
       error_message?: string;
     }>;
@@ -667,6 +679,22 @@ export function assertFleetOptimizationResult(
       if (step.weight_balance !== undefined && step.weight_balance !== null) {
         assertWeightBalanceMetrics(step.weight_balance);
       }
+      const isAccessPath = (path: unknown) => isRecord(path) &&
+        typeof path.item_id === 'string' && typeof path.is_clear === 'boolean' &&
+        Array.isArray(path.blocker_item_ids) && path.blocker_item_ids.every(id => typeof id === 'string') &&
+        Array.isArray(path.points) && path.points.every(point => isRecord(point) &&
+          isFiniteNumber(point.x) && isFiniteNumber(point.y) &&
+          (point.z === undefined || isFiniteNumber(point.z)));
+      if (!step.package_access_paths.every(isAccessPath) ||
+          (step.unload_paths !== undefined && (!Array.isArray(step.unload_paths) || !step.unload_paths.every(isAccessPath)))) {
+        throw new Error('Optimizer trả đường thao tác kiện không hợp lệ');
+      }
+      if (Array.isArray(step.unload_paths) && Array.isArray(step.unload_sequence) &&
+          (step.unload_paths.length !== step.unload_sequence.length ||
+           step.unload_paths.some((path, index) => !isRecord(path) || path.item_id !== (step.unload_sequence as unknown[])[index] ||
+             path.is_clear !== true || !Array.isArray(path.points) || !path.points.length))) {
+        throw new Error(`Chưa xác minh đủ đường dỡ tại bước ${step.step_index}`);
+      }
       for (const placed of step.placed_items) {
         if (!isRecord(placed) || typeof placed.item_id !== 'string') {
           throw new Error('Optimizer trả placement không hợp lệ');
@@ -822,6 +850,14 @@ export function assertFleetOptimizationResult(
           throw new Error('Optimizer trả rest_break không hợp lệ');
         }
       }
+    }
+    if (route.timeline != null && (!Array.isArray(route.timeline) ||
+        !route.timeline.every(segment => isRecord(segment) &&
+          ['DRIVE', 'WAIT', 'SERVICE', 'REST_CONTINUOUS', 'REST_DAILY'].includes(String(segment.type)) &&
+          Number.isInteger(segment.leg_after_sequence) &&
+          (segment.stop_sequence === null || Number.isInteger(segment.stop_sequence)) &&
+          Number.isInteger(segment.start_time_sec) && Number.isInteger(segment.end_time_sec)))) {
+      throw new Error('Optimizer trả timeline không hợp lệ');
     }
     if (route.province_hops !== undefined) {
       if (

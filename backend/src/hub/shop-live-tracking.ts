@@ -1,14 +1,16 @@
 import { Prisma } from '@prisma/client';
 import { readDriverPublishedPlan } from '../hub-driver/published-plan';
 import { ValhallaRouting } from '../mapbox/valhalla-routing';
+import { driverRestEventTypes, readScheduledRests, type PublishedRestBreak } from '../trips/trip-timeline';
 
 type Point = [number, number];
-type Leg = { point: Point; serviceMinutes: number; windowStart: Date | null };
+type Leg = { point: Point; serviceMinutes: number; windowStart: Date | null; estimatedRestSec?: number; observedRest?: boolean };
 type Arrival = { stopId: string; sequence: number; packageIds: string[]; plannedAt: Date | null; actualAt: Date | null;
   legs: Leg[] | null };
 const freshMs = 120_000;
 
 type Position = { latitude: number; longitude: number; measuredAt: Date };
+type ObservedRest = { startAt: Date; endAt?: Date };
 
 export function arrivalTime(asOf: Date, travelSeconds: number[], legs: Leg[]) {
   if (!legs.length || travelSeconds.length !== legs.length) return null;
@@ -16,11 +18,30 @@ export function arrivalTime(asOf: Date, travelSeconds: number[], legs: Leg[]) {
   for (const [index, leg] of legs.entries()) {
     const duration = travelSeconds[index];
     if (!Number.isFinite(duration) || duration < 0 || !Number.isFinite(leg.serviceMinutes) || leg.serviceMinutes < 0) return null;
-    time += duration * 1000;
+    time += (duration + (leg.estimatedRestSec ?? 0)) * 1000;
     // Arrival at the target precedes its wait and service.
     if (index < legs.length - 1) time = Math.max(time, leg.windowStart?.getTime() ?? time) + leg.serviceMinutes * 60_000;
   }
   return Number.isFinite(time) ? new Date(time) : null;
+}
+
+export function estimatedLegRestSeconds(
+  rests: readonly PublishedRestBreak[], start: Date, end: Date,
+  asOf: Date, departureDelayMs: number | null,
+  observed = new Map<string, ObservedRest>(),
+) {
+  return rests.reduce((total, rest) => {
+    const restStart = Date.parse(rest.startAt);
+    const restEnd = Date.parse(rest.endAt);
+    if (restStart < +start || restEnd > +end) return total;
+    const actual = observed.get(rest.startAt);
+    if (actual) {
+      const elapsed = Math.floor(Math.max(0, +(actual.endAt ?? asOf) - +actual.startAt) / 1000);
+      return total + Math.max(0, rest.durationSec - elapsed);
+    }
+    if (departureDelayMs === null) return total + rest.durationSec;
+    return total + Math.ceil(Math.max(0, restEnd + departureDelayMs - Math.max(+asOf, restStart + departureDelayMs)) / 1000);
+  }, 0);
 }
 
 export function shopDelayRisk(times: { actualAt: Date | null; predictedAt: Date | null; deadlineAt: Date | null }) {
@@ -43,11 +64,11 @@ export async function readShopLiveTrips(tx: Prisma.TransactionClient, orderId: s
       stops: { some: { locationId: { not: null }, actualDepartureTime: { lte: asOf } } },
       currentPackages: { some: { orderId, status: 'LOADED' } } },
     orderBy: { id: 'asc' },
-    select: { id: true, version: true, approvedPlanVersion: true,
+    select: { id: true, version: true, approvedPlanVersion: true, planningSnapshot: true, plannedStartTime: true,
       currentPackages: { where: { orderId, status: 'LOADED' }, orderBy: { id: 'asc' }, select: { id: true } },
       stops: { orderBy: { sequence: 'asc' }, select: {
         id: true, sequence: true, locationId: true, latitude: true, longitude: true, status: true,
-        plannedArrivalTime: true, actualArrivalTime: true, actualDepartureTime: true,
+        plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
         tasks: { where: { cancelledAt: null }, orderBy: [{ operationSequence: 'asc' }, { id: 'asc' }], select: {
           id: true, orderId: true, action: true, packageId: true, operationSequence: true,
           allocation: { select: { packageId: true, releasedAt: true } },
@@ -62,11 +83,29 @@ export async function readShopLiveTrips(tx: Prisma.TransactionClient, orderId: s
         authSession: { revokedAt: null, expiresAt: { gt: asOf }, user: { active: true, role: 'DRIVER' } },
         assignment: { tripId: trip.id, status: 'ACCEPTED', role: 'PRIMARY', actualEndTime: null } } },
       orderBy: [{ measuredAt: 'desc' }, { sequence: 'desc' }, { id: 'desc' }],
-      select: { id: true, measuredAt: true, latitude: true, longitude: true },
+      select: { id: true, measuredAt: true, latitude: true, longitude: true,
+        executionSession: { select: { assignmentId: true } } },
     });
     const position = row ? { latitude: Number(row.latitude), longitude: Number(row.longitude), measuredAt: row.measuredAt } : null;
     const packageIds = trip.currentPackages.map(pkg => pkg.id);
     const plan = hasFreshPosition(position, asOf) ? await readDriverPublishedPlan(tx, trip.id) : null;
+    const scheduledRests = readScheduledRests(trip.planningSnapshot);
+    const assignmentId = row?.executionSession?.assignmentId;
+    const observedRests = plan && scheduledRests?.length && assignmentId ? await tx.executionEvent.findMany({
+      where: { tripId: trip.id, occurredAt: { lte: asOf }, eventType: { in: [...driverRestEventTypes] },
+        payload: { path: ['assignmentId'], equals: assignmentId } },
+      orderBy: [{ occurredAt: 'asc' }, { receivedAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, occurredAt: true, eventType: true, payload: true },
+    }) : [];
+    const observed = new Map<string, ObservedRest>();
+    for (const event of observedRests) {
+      const payload = event.payload;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || typeof payload.plannedStartAt !== 'string') continue;
+      const key = payload.plannedStartAt;
+      const current = observed.get(key);
+      if (event.eventType === driverRestEventTypes[0] && !current) observed.set(key, { startAt: event.occurredAt });
+      if (event.eventType === driverRestEventTypes[1] && current && !current.endAt) current.endAt = event.occurredAt;
+    }
     const orderedTasks = plan?.steps.flatMap(step => step.taskIds) ?? [];
     const arrivals = trip.stops.flatMap(target => {
       if (!target.locationId || target.status === 'SKIPPED') return [];
@@ -89,15 +128,27 @@ export async function readShopLiveTrips(tx: Prisma.TransactionClient, orderId: s
       const canPredict = plan?.route && matchingTasks && remaining.length && remaining.every((stop, index) => {
         const coords = point(stop);
         if (!realPoint(coords) || stop.actualArrivalTime || stop.status !== 'PENDING' || !stop.tasks.length) return false;
+        const preceding = trip.stops.find(candidate => candidate.sequence === stop.sequence - 1);
+        const start = preceding?.plannedDepartureTime ?? (preceding ? null : trip.plannedStartTime);
+        const delay = index === 0 && preceding?.actualDepartureTime && preceding.actualDepartureTime <= asOf && start
+          ? +preceding.actualDepartureTime - +start : null;
+        const estimatedRestSec = scheduledRests && start && stop.plannedArrivalTime
+          ? estimatedLegRestSeconds(scheduledRests, start, stop.plannedArrivalTime, asOf, delay, index === 0 ? observed : undefined)
+          : undefined;
+        const plannedArrival = stop.plannedArrivalTime;
+        const observedRest = index === 0 && start && plannedArrival && scheduledRests?.some(rest =>
+          observed.has(rest.startAt) && Date.parse(rest.startAt) >= +start && Date.parse(rest.endAt) <= +plannedArrival);
+        if (scheduledRests?.length && (estimatedRestSec === undefined ||
+            (index === 0 && delay === null) || preceding?.status === 'SKIPPED')) return false;
         if (index === remaining.length - 1) {
-          legs.push({ point: coords, serviceMinutes: 0, windowStart: null });
+          legs.push({ point: coords, serviceMinutes: 0, windowStart: null, estimatedRestSec, observedRest: Boolean(observedRest) });
           return true;
         }
         const source = stop.tasks[0].orderStop;
         if (!source || source.locationId !== stop.locationId ||
           stop.tasks.some(task => task.orderStop?.id !== source.id) ||
           (source.windowStart && source.windowBasis !== 'SERVICE_START')) return false;
-        legs.push({ point: coords, serviceMinutes: source.serviceDurationMinutes, windowStart: source.windowStart });
+        legs.push({ point: coords, serviceMinutes: source.serviceDurationMinutes, windowStart: source.windowStart, estimatedRestSec, observedRest: Boolean(observedRest) });
         return true;
       });
       const arrival: Arrival = { stopId: target.id, sequence: target.sequence, packageIds: [...new Set(targetIds)],
@@ -106,13 +157,14 @@ export async function readShopLiveTrips(tx: Prisma.TransactionClient, orderId: s
       return [arrival];
     });
     const version = JSON.stringify([trip.version, trip.approvedPlanVersion, plan?.id, plan?.revision, plan?.route, row?.id,
-      packageIds, arrivals]);
+      packageIds, scheduledRests, observedRests.map(event => event.id), trip.stops.map(stop => stop.actualDepartureTime),
+      arrivals.map(arrival => ({ ...arrival, legs: arrival.legs?.map(({ estimatedRestSec, ...leg }) => leg) }))]);
     return { tripId: trip.id, packageIds, position, arrivals, version };
   }));
 }
 
 export type ShopLiveTrip = Awaited<ReturnType<typeof readShopLiveTrips>>[number];
-export type ShopPredictions = Map<string, { version: string; times: Map<string, Date> }>;
+export type ShopPredictions = Map<string, { version: string; times: Map<string, Date>; restSeconds?: Map<string, number> }>;
 
 export async function predictShopArrivals(trips: ShopLiveTrip[], asOf: Date): Promise<ShopPredictions> {
   const base = process.env.VALHALLA_URL?.trim();
@@ -120,6 +172,7 @@ export async function predictShopArrivals(trips: ShopLiveTrip[], asOf: Date): Pr
   const routing = new ValhallaRouting(base);
   const calculated = await Promise.all(trips.map(async trip => {
     const times = new Map<string, Date>();
+    const restSeconds = new Map<string, number>();
     const position = trip.position;
     if (position && realPoint(point(position)) && hasFreshPosition(position, asOf)) {
       await Promise.all(trip.arrivals.map(async arrival => {
@@ -128,13 +181,18 @@ export async function predictShopArrivals(trips: ShopLiveTrip[], asOf: Date): Pr
           const seconds = await routing.travelSeconds([point(position), ...arrival.legs.map(leg => leg.point)],
             AbortSignal.timeout(3500));
           const predicted = arrivalTime(asOf, seconds, arrival.legs);
-          if (predicted) times.set(arrival.stopId, predicted);
+          if (predicted) {
+            times.set(arrival.stopId, predicted);
+            if (arrival.legs.every(leg => leg.estimatedRestSec !== undefined)) {
+              restSeconds.set(arrival.stopId, arrival.legs.reduce((sum, leg) => sum + (leg.estimatedRestSec ?? 0), 0));
+            }
+          }
         } catch {
           // Map/provider availability cannot grant authority or fabricate an estimate.
         }
       }));
     }
-    return [trip.tripId, { version: trip.version, times }] as const;
+    return [trip.tripId, { version: trip.version, times, restSeconds }] as const;
   }));
   return new Map(calculated);
 }
@@ -148,11 +206,15 @@ export function presentShopLiveTrips(trips: ShopLiveTrip[], asOf: Date, predicti
       arrivals: trip.arrivals.map(arrival => {
         const predictedAt = !arrival.actualAt && freshness === 'FRESH' && result?.version === trip.version
           ? result.times.get(arrival.stopId) ?? null : null;
+        const includedRestSec = predictedAt ? result?.restSeconds?.get(arrival.stopId) ?? null : null;
         // Existing OrderStop windows are planner service constraints, not a scoped arrival commitment.
         const times = { actualAt: arrival.actualAt, predictedAt, deadlineAt: null };
         return { stopId: arrival.stopId, sequence: arrival.sequence, packageIds: arrival.packageIds,
           milestone: 'ARRIVAL', plannedAt: arrival.plannedAt, ...times,
           predictionSource: predictedAt ? 'VALHALLA_PUBLISHED_PLAN' : null,
+          restBasis: includedRestSec === null ? null
+            : arrival.legs?.some(leg => leg.observedRest) ? 'DRIVER_REPORTED' : 'PLANNED_TIMELINE',
+          includedRestSec,
           risk: shopDelayRisk(times) };
       }),
     };

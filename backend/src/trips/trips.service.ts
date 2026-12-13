@@ -4703,7 +4703,10 @@ export class TripsService {
             id: driver.id,
             updatedAt: driver.updatedAt.toISOString(),
           },
-          ...buildTripScheduleTimeline(route, planningEpoch, 1),
+          ...(route.stops.every(stop => stop.travel_time_sec !== undefined) &&
+              (route.return_travel_time_sec !== undefined ||
+                route.end_time_sec === route.stops.at(-1)?.departure_time_sec)
+            ? buildTripScheduleTimeline(route, planningEpoch, 2, hubDepot ? 1 : 0) : {}),
         },
         stops: plannedStops,
       };
@@ -5108,6 +5111,18 @@ export class TripsService {
         ? tasks.filter(task => task.tripStopId === targetTripStopId)
         : tasks.filter(task => task.orderStopId === (orderStopIdByOptimizerStopId.get(state.stop_id) ?? state.stop_id));
       if (!matchingTasks.length) throw new ConflictException(`Spatial stop ${state.stop_id} has no tasks`);
+      const resolvePackage = (id: string) => {
+        const packageId = resolvedPackageIdByCargoUnit.get(id);
+        if (!packageId) throw new ConflictException(`Không ánh xạ được đường thao tác của kiện [${id}]`);
+        return packageId;
+      };
+      const mapCargoPath = (path: (typeof state.package_access_paths)[number]) => ({
+        ...path,
+        item_id: resolvePackage(path.item_id),
+        blocker_item_ids: path.blocker_item_ids.map(resolvePackage),
+      });
+      const accessPaths = state.package_access_paths.map(mapCargoPath);
+      const unloadPaths = state.unload_paths?.map(mapCargoPath);
       const savedStep = await tx.loadPlanStep.create({
         data: {
           loadPlanId: loadPlan.id,
@@ -5115,8 +5130,12 @@ export class TripsService {
           tasks: { connect: matchingTasks.map(task => ({ id: task.id })) },
           operationType: state.stop_type,
           handlingPath:
-            state.package_access_paths as unknown as Prisma.InputJsonValue,
-          validationResult: state as unknown as Prisma.InputJsonValue,
+            accessPaths as unknown as Prisma.InputJsonValue,
+          validationResult: {
+            ...state,
+            ...(state.unload_sequence ? { unload_sequence: state.unload_sequence.map(resolvePackage) } : {}),
+            ...(unloadPaths ? { unload_paths: unloadPaths } : {}),
+          } as unknown as Prisma.InputJsonValue,
           placements: {
             create: state.placed_items.map((placed) => {
               const packageId = resolvedPackageIdByCargoUnit.get(

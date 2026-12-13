@@ -26,6 +26,14 @@ export class AssignmentResponseDto extends DriverVersionDto {
   reason?: string;
 }
 
+export class DriverRestDto extends DriverVersionDto {
+  @IsIn(['START', 'END'])
+  action!: 'START' | 'END';
+
+  @IsISO8601({ strict: true })
+  plannedStartAt!: string;
+}
+
 export const maxDriverPhotoBytes = 5 * 1024 * 1024;
 
 export class DriverPackageTargetDto extends DriverVersionDto {

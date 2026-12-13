@@ -126,3 +126,21 @@ Sau thay đổi, chạy lại preset mặc định 30 giây:
 | `scenario_8_dense_fragmentation.json` | SUCCESS | 16/16 | PASS | 2 | 3.275.179 VND | 53,292s | 1 Hybrid |
 
 Đây là benchmark hồi quy trên fixture đã biết, không phải SLA hoặc bằng chứng tối ưu toàn cục. OR-Tools fallback chưa được kích hoạt trong hai lần chạy sau thay đổi vì Hybrid đã trả tuyến hợp lệ.
+## Kiểm định timeline và đường dỡ ngày 13/12/2026
+
+Đọc lại hai snapshot kết quả của job 297 đơn và dựng timeline với backend hiện tại. Phương án thứ nhất có 20 tuyến và 137 khoảng nghỉ. Phương án thứ hai có 21 tuyến và 148 khoảng nghỉ. Cả hai đều có 0 đoạn chồng, tổng thời lượng khớp trên từng tuyến, và đủ đường thao tác cho 1.438 lượt dỡ mỗi phương án.
+
+| Bộ dữ liệu | Thuật toán | Đơn đã xếp | Xe vật lý | Km | Thời gian giải |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 100 đơn, dataset 07 | Direct, ngân sách 20 giây | 100 | 10 | 2.783,74 | 0,80 giây |
+| 100 đơn, dataset 07 | Hybrid, ngân sách 20 giây | 100 | 5 | 1.690,57 | 24,51 giây |
+| Replay 300 đơn | Hybrid chạy trực tiếp, yêu cầu 45 giây, trần request 15 giây | 185 | 31 | 101.677,63 | 15,74 giây |
+| Replay 500 đơn | Hybrid chạy trực tiếp, yêu cầu 45 giây, trần request 15 giây | 278 | 46 | 172.166,07 | 18,01 giây |
+
+Direct hết ngân sách 20 giây trên replay 300 đơn. Với 500 đơn, Direct báo chưa tìm được lịch phục vụ đủ trong các ca khả dụng. Chỉ so sánh km và chi phí trực tiếp khi số đơn được phục vụ tương đương. Thời gian dựng timeline và đường dỡ khi xuất các kết quả Hybrid trong bảng nằm trong khoảng 0,09–0,22 giây mỗi phương án.
+
+Lượt đo Hybrid ở trên truyền cả 7 ngày ca xe và tài xế vào một lần gọi solver. File replay thiếu `max_time_seconds` nên request dùng mặc định 15 giây. Số liệu hai dòng lớn thể hiện nghiệm đã tìm được trong lượt giới hạn này.
+
+Lượt đối chứng dùng cùng dữ liệu, seed 0, `time_budget_seconds=45`, `search_time_seconds=45` và trần toàn lượt `max_time_seconds=70`. Bộ 300 đạt `SUCCESS`, xếp đủ 300 đơn trong 56,70 giây với 34 tuyến xuất phát Ngày 1 và 15 tuyến Ngày 2. Bộ 500 đạt `SUCCESS`, xếp đủ 500 đơn trong 57,14 giây với 45 tuyến xuất phát Ngày 1, 4 tuyến Ngày 2, 2 tuyến Ngày 3 và 1 tuyến Ngày 6. Đây là phép đo gọi Hybrid trực tiếp cho cả horizon.
+
+Luồng cuốn chiếu chọn ứng viên và ca xuất phát theo ngày, giữ chuyến đang thực hiện và cho phép chuyến qua đêm khi ca cho phép. Với ngân sách tìm kiếm 132 giây, kiểm tra đầu vào Ngày 1 cho thấy bộ 300 có 285 đơn đã phát sinh và đưa cả 285 vào lượt giải. Bộ 500 có 320 đơn đã phát sinh và đưa cả 320 vào lượt giải. Các đơn còn lại phát sinh trong Ngày 2–4. Hai snapshot replay có đủ lượt giao cho toàn bộ 300 và 500 đơn. Báo cáo cuốn chiếu là một phép đo lịch sử riêng.

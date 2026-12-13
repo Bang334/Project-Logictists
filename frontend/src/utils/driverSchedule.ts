@@ -105,6 +105,41 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
   const routeEndSec = Math.max(routeStartSec, Math.round(route.end_time_sec));
   const depotName = route.depot?.name || 'Chi nhánh / Kho xuất phát';
   const endLocationName = route.end_location?.name || depotName;
+  if (route.timeline?.length) {
+    const totals = { DRIVE: 0, WAIT: 0, SERVICE: 0, REST_CONTINUOUS: 0, REST_DAILY: 0 };
+    const kinds = { DRIVE: 'TRAVEL', WAIT: 'WAIT', SERVICE: 'STOP', REST_CONTINUOUS: 'REST', REST_DAILY: 'REST' } as const;
+    const labels = { DRIVE: 'Lái xe', WAIT: 'Chờ', SERVICE: 'Phục vụ', REST_CONTINUOUS: 'Nghỉ giữa chặng', REST_DAILY: 'Nghỉ ngày' };
+    const scheduleItems = route.timeline.map((segment, index) => {
+      const stopIndex = route.stops.findIndex(stop => stop.sequence === segment.stop_sequence);
+      const stop = route.stops[stopIndex];
+      totals[segment.type] += segment.end_time_sec - segment.start_time_sec;
+      return makeTimedItem({
+        id: `schedule-${index}`, type: kinds[segment.type],
+        startTimeSec: segment.start_time_sec, endTimeSec: segment.end_time_sec,
+        title: labels[segment.type], address: stop?.location_name,
+        orderNumber: segment.type === 'SERVICE' && stop?.order_id
+          ? (stop.order_id.length > 10 ? `DH-${stop.order_id.slice(-6).toUpperCase()}` : stop.order_id) : undefined,
+        stopIndex: segment.type === 'SERVICE' && stop ? stopIndex : undefined,
+        stopSequence: stop?.sequence, legIndex: segment.leg_after_sequence,
+        actionType: segment.type === 'SERVICE' ? stop?.stop_type : undefined,
+        deltaPackages: segment.type === 'SERVICE' && stop
+          ? (stop.items_loaded?.length ?? 0) - (stop.items_unloaded?.length ?? 0) : undefined,
+        weightKg: segment.type === 'SERVICE' ? stop?.current_weight_kg : undefined,
+      });
+    });
+    return {
+      items: [
+        makeTimedItem({ id: 'depot-start', type: 'DEPOT_START', startTimeSec: routeStartSec, endTimeSec: routeStartSec, title: `Xuất bến tại ${depotName}` }),
+        ...scheduleItems,
+        makeTimedItem({ id: 'depot-end', type: 'DEPOT_END', startTimeSec: routeEndSec, endTimeSec: routeEndSec, title: `Về bến: ${endLocationName}` }),
+      ],
+      startTime: formatSecondsToTime(routeStartSec), endTime: formatSecondsToTime(routeEndSec),
+      totalWorkDuration: formatShiftDuration(routeEndSec - routeStartSec),
+      drivingDuration: formatHours(totals.DRIVE), serviceDuration: formatHours(totals.SERVICE),
+      waitingDurationMinutes: toMinutes(totals.WAIT),
+      restDurationMinutes: toMinutes(totals.REST_CONTINUOUS + totals.REST_DAILY), hasUnclassifiedTransit: false,
+    };
+  }
 
   items.push(makeTimedItem({
     id: 'depot-start',
