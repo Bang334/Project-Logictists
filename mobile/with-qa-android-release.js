@@ -56,14 +56,15 @@ module.exports = config => {
     android: {
       ...config.android,
       package: "com.smarttms." + role + (team ? "" : review ? ".reviewqa" : v6 ? ".v6qa" : ".releaseqa"),
-      versionCode: team ? (driver ? 10 : 12) : review ? 7 : v6 ? 6 : 4,
+      versionCode: team ? (driver ? 10 : 13) : review ? 7 : v6 ? 6 : 4,
       allowBackup: false,
       adaptiveIcon: { foregroundImage: driver ? "./assets/qa-release-driver.png" : "./assets/qa-release-shop.png",
         backgroundColor: driver ? "#172D74" : "#0E5475" },
-      permissions: driver ? ["android.permission.POST_NOTIFICATIONS", "android.permission.RECEIVE_BOOT_COMPLETED"] : [],
+      permissions: driver ? ["android.permission.POST_NOTIFICATIONS", "android.permission.RECEIVE_BOOT_COMPLETED"] :
+        team ? ["android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"] : [],
       blockedPermissions: driver ? ["android.permission.RECORD_AUDIO"] :
-        ["android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.ACCESS_COARSE_LOCATION",
-          "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_BACKGROUND_LOCATION",
+        ["android.permission.CAMERA", "android.permission.RECORD_AUDIO",
+          ...(team ? [] : ["android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"]), "android.permission.ACCESS_BACKGROUND_LOCATION",
           "android.permission.FOREGROUND_SERVICE_LOCATION", "android.permission.POST_NOTIFICATIONS"],
     },
     plugins: [

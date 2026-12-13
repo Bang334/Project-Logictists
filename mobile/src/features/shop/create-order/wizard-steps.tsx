@@ -1,3 +1,5 @@
+import { AddressLocation } from "./address-location";
+import { destinationGap, type PinProps, type Pins, type Side } from "./shop-location";
 import { publicLandmark } from "./public-landmark";
 import { useState } from "react";
 import { PlacePicker, type Place, type Lookup } from "./place-picker";
@@ -34,13 +36,13 @@ function Field({ label, group, value, onChange, error, keyboardType, maxLength }
   </View>;
 }
 
-export function AddressStep({ draft, showErrors, live, landmarks, onChange }: {
+export function AddressStep({ draft, showErrors, live, landmarks, onChange, pins, onPin }: PinProps & {
   draft: ShopDraft; showErrors: boolean; live?: boolean; landmarks?: boolean;
   onChange: (side: "sender" | "buyer", address: AddressInput) => void;
 }) {
   return <>
-    <Text style={styles.meta}>{live ? "Chuyến bắt đầu ở kho nguồn và kết thúc ở kho đích. Địa chỉ ngoài kho chỉ dùng để tham khảo trên biểu mẫu." : "Hai địa chỉ chỉ dùng để đề xuất kho. Vận chuyển bắt đầu tại kho nguồn và kết thúc tại kho đích."}</Text>
-    {landmarks && !draft.editing && <Text style={styles.meta}>Gợi ý kho thử nghiệm chỉ hỗ trợ địa danh công cộng: Chợ Bến Thành, Chợ Đà Lạt, Ga Sài Gòn, Cầu Long Biên, Hồ Hoàn Kiếm. Địa chỉ khác vẫn chọn tuyến thủ công.</Text>}
+    <Text style={styles.meta}>Chuyến đi từ kho đến kho. Vị trí chỉ dùng để gợi ý kho, bạn có thể chọn tuyến thủ công.</Text>
+    {landmarks && !draft.editing && <Text style={styles.meta}>Có thể tra cứu một số địa danh công cộng ở bước chọn kho.</Text>}
     {(["sender", "buyer"] as const).map(side => {
       const value = draft[side], issues = addressIssues(value);
       const title = side === "sender" ? "Địa chỉ gửi" : "Địa chỉ người mua";
@@ -52,6 +54,8 @@ export function AddressStep({ draft, showErrors, live, landmarks, onChange }: {
           onPress={() => onChange(side, { sampleId: item.sampleId, address: item.address, contact: item.contact, phone: item.phone })} />)}
         {draft.editing ? <Text style={styles.meta}>{title} · {value.address}</Text> : <Field label={title} value={value.address} onChange={address => onChange(side, { ...value, address, sampleId: undefined })}
           error={showErrors ? issues.address : undefined} maxLength={160} />}
+        {live && !draft.editing && onPin && <AddressLocation key={JSON.stringify([draft.draftId, side, value.address])}
+          side={side} address={value.address} point={pins?.[side]} onChange={point => onPin(side, point)} />}
         <Field label={side === "sender" ? "Liên hệ người gửi" : "Liên hệ người mua"} value={value.contact}
           onChange={contact => onChange(side, { ...value, contact })} error={showErrors ? issues.contact : undefined} maxLength={80} />
         <Field label={side === "sender" ? "Điện thoại người gửi" : "Điện thoại người mua"} value={value.phone}
@@ -63,7 +67,7 @@ export function AddressStep({ draft, showErrors, live, landmarks, onChange }: {
   </>;
 }
 
-type HubStepProps = {
+type HubStepProps = PinProps & {
   draft: ShopDraft; catalog: HubCatalog; loading: boolean; manifest?: readonly NormalizedLine[]; lookup?: Lookup; usable: boolean;
   onSelect: (pair: Pair) => void; onEdit: () => void; onRetry: () => void;
 };
@@ -73,34 +77,34 @@ export function HubStep(props: HubStepProps) {
   return <HubChoices key={JSON.stringify([draft.draftId, draft.shopId, addressesKey(draft)])} {...props} />;
 }
 
-function HubChoices({ draft, manifest, lookup, usable, catalog, loading, onSelect, onEdit, onRetry }: HubStepProps) {
-  const [sender, setSender] = useState<Place>();
-  const [buyer, setBuyer] = useState<Place>();
+function HubChoices({ draft, pins, onPin, manifest, lookup, usable, catalog, loading, onSelect, onEdit, onRetry }: HubStepProps) {
+  const [localPins, setLocal] = useState<Pins>({});
   const live = catalog.source === "LIVE";
-  const supported = publicLandmark(draft.sender.address) && publicLandmark(draft.buyer.address);
-  const canSearch = live && !draft.editing && supported && lookup;
-  const verified = canSearch && sender && buyer ? { sender, buyer, addressesKey: addressesKey(draft) } : undefined;
+  const { sender, buyer } = live && !draft.editing ? pins ?? localPins : {};
+  function change(side: Side, place?: Place) {
+    if (onPin) onPin(side, place);
+    else setLocal(current => ({ ...current, [side]: place }));
+  }
+  const canSearch = live && !draft.editing && lookup &&
+    ((!sender && publicLandmark(draft.sender.address)) || (!buyer && publicLandmark(draft.buyer.address))) ? lookup : undefined;
+  const verified = sender && buyer ? { sender, buyer, addressesKey: addressesKey(draft) } : undefined;
   const result = recommendForDraft(draft, manifest, catalog, verified);
   const pairs: (Pair | RankedPair)[] = availablePairs(result);
   if (loading) return <Text accessibilityLiveRegion="polite" style={styles.meta}>Đang tải danh mục kho…</Text>;
   return <>
     <Text style={styles.meta}>{draft.editing?.relay ? "Qua kho trung chuyển " + hubName(draft.editing.relay, catalog) : live ? "Chọn cặp kho có tuyến phục vụ trực tiếp." : "Cặp kho trực tiếp được lọc theo dữ liệu QA hiện có. Năng lực sẽ được kiểm tra lại sau khi khai kiện."}</Text>
-    {live && lookup && !draft.editing && !supported && pairs.length > 0 && <Text style={styles.meta}>Chưa hỗ trợ gợi ý cho địa chỉ này. Hãy chọn tuyến thủ công.</Text>}
+    {live && result.status !== "INVALID_CATALOG" && buyer && <NetworkNotice catalog={catalog} pairs={pairs} pins={{ sender, buyer }} />}
     {canSearch && pairs.length > 0 && <>
-      {!sender ? <PlacePicker key="sender" side="người gửi" address={draft.sender.address}
-        lookup={canSearch} onConfirm={setSender} />
-        : !buyer ? <PlacePicker key="buyer" side="người nhận" address={draft.buyer.address}
-          lookup={canSearch} onConfirm={setBuyer} />
-        : <ShopCard>
-          <Text style={styles.meta}>Gửi · {sender.label}</Text>
-          <Text style={styles.meta}>Nhận · {buyer.label}</Text>
-          <Text style={styles.body}>{result.status === "RANKED"
-            ? "Xếp theo tổng khoảng cách đường chim bay ở hai đầu. Hãy xác nhận tuyến bên dưới."
-            : "Thiếu tọa độ kho để xếp hạng. Vui lòng chọn tuyến thủ công."}</Text>
-        </ShopCard>}
-      {sender && <ShopButton label="Chọn lại vị trí" onPress={() => { setSender(undefined); setBuyer(undefined); }} />}
+      {!sender && publicLandmark(draft.sender.address) ? <PlacePicker key="sender" side="người gửi" address={draft.sender.address}
+        lookup={canSearch} onConfirm={place => change("sender", place)} />
+        : <PlacePicker key="buyer" side="người nhận" address={draft.buyer.address}
+          lookup={canSearch} onConfirm={place => change("buyer", place)} />}
       <Text style={styles.meta}>Địa danh · © OpenStreetMap contributors (ODbL)</Text>
     </>}
+    {live && !draft.editing && pairs.length > 0 && <Text style={styles.meta}>{result.status === "RANKED"
+      ? "Xếp theo tổng khoảng cách đường chim bay ở hai đầu. Hãy xác nhận tuyến bên dưới."
+      : "Chọn tuyến thủ công hoặc xác nhận cả hai vị trí để xem gợi ý."}</Text>}
+    {live && !draft.editing && (sender || buyer) && <ShopButton label="Chỉnh vị trí" onPress={onEdit} />}
     {draft.selection && !usable && <ScreenMessage message="Cặp Hub đã chọn cần xác minh lại. Hãy chọn một cặp hợp lệ." />}
     {result.status === "NO_ELIGIBLE_PAIR" && <ShopCard>
       <Text style={styles.heading}>Chưa tìm thấy cặp kho phù hợp</Text>
@@ -132,6 +136,17 @@ function HubChoices({ draft, manifest, lookup, usable, catalog, loading, onSelec
       </ShopCard>;
     })}
   </>;
+}
+
+function NetworkNotice({ catalog, pairs, pins }: { catalog: HubCatalog; pairs: Pair[]; pins: Pins }) {
+  const gap = destinationGap(catalog, pairs, pins);
+  if (!gap) return null;
+  return <Text accessibilityRole="alert" style={styles.body}>
+    Kho gần người nhận nhất · {gap.destination.name} ({nf.format(gap.destination.meters / 1000)} km).
+    {gap.origin ? " Chưa có tuyến trực tiếp từ kho gần người gửi nhất (" + gap.origin.name + ") đến đây."
+      : " Chưa có tuyến trực tiếp phù hợp đến kho này."}
+    {pairs.length > 0 && " Hãy kiểm tra khoảng cách trước khi chọn tuyến khác."}
+  </Text>;
 }
 
 const fields = [

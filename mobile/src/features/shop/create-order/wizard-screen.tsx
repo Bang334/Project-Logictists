@@ -14,6 +14,8 @@ import { blankLine, normalizeManifest, sampleLines, setDraftLine, validAddress }
 import type { ShopDraft } from "./draft";
 import { editCatalog, pairStillValid, selectHubPair, validateDraft } from "./hub-fixture";
 import { useOrderRead } from "../order-management/use-order-read";
+import type { Pins, Side } from "./shop-location";
+import type { Place } from "./place-picker";
 import { AddressStep, HubStep, PackageStep, ReviewStep } from "./wizard-steps";
 
 const steps = ["ADDRESS", "HUBS", "PACKAGES", "REVIEW"] as const;
@@ -27,7 +29,7 @@ type Submission =
 
 export default function CreateOrderScreen() {
   const { state } = useShopFixture();
-  return state.phase === "ACTIVE" ? <Wizard key={state.session.member.userId} session={state.session} /> : null;
+  return state.phase === "ACTIVE" ? <Wizard key={JSON.stringify([state.session.member.userId, state.session.member.shop.id, state.session.expiresAt])} session={state.session} /> : null;
 }
 
 export function Wizard({ session, initial, close }: { session: ShopFixtureSession; initial?: ShopDraft; close?: () => void }) {
@@ -36,6 +38,13 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
   const wrapSteps = width / fontScale < 320;
   const { repository, expire } = useShopFixture();
   const [draft, setDraft] = useState(() => initial ?? repository.createDraft(session));
+  // Pins belong only to this Wizard. Never include them in a saved draft or command.
+  const [pins, setPins] = useState<Pins>({});
+  function onPin(side: Side, point?: Place) {
+    if (draft.editing) return;
+    setPins(current => ({ ...current, [side]: point }));
+    setDraft(current => ({ ...current, selection: undefined }));
+  }
   const [catalog, setCatalog] = useState(() => editCatalog(repository.hubCatalog(session), initial?.editing));
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [step, setStep] = useState<Step>("ADDRESS");
@@ -61,6 +70,7 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
   const beginAgain = useCallback(() => {
     try {
       setDraft(repository.createDraft(session));
+      setPins({});
       setStep("ADDRESS");
       setReturnToReview(false);
       setShowErrors(false);
@@ -243,10 +253,12 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
           : fixtureErrorText[failed]} />}
         {initial && (failed === "REJECTED" || failed === "SENT_UNCERTAIN") && close &&
           <ShopButton label="Quay lại kiểm tra đơn" onPress={close} />}
-        {step === "ADDRESS" && <AddressStep landmarks={!!repository.geocode} draft={draft} live={repository.live} showErrors={showErrors}
-          onChange={(side, address) => setDraft(previous => ({ ...previous, [side]: address,
-            selection: !previous.editing && previous[side].address !== address.address ? undefined : previous.selection }))} />}
-        {step === "HUBS" && <HubStep
+        {step === "ADDRESS" && <AddressStep pins={pins} onPin={onPin} landmarks={!!repository.geocode} draft={draft} live={repository.live} showErrors={showErrors}
+          onChange={(side, address) => {
+            if (draft[side].address !== address.address) onPin(side);
+            setDraft(previous => ({ ...previous, [side]: address }));
+          }} />}
+        {step === "HUBS" && <HubStep pins={pins} onPin={onPin}
           lookup={repository.geocode && (address => repository.geocode!(session, address))}
           draft={draft} manifest={manifest} usable={hubValid && !catalogLoading} catalog={catalog} loading={catalogLoading}
           onEdit={() => move("ADDRESS")} onRetry={refreshCatalog}
