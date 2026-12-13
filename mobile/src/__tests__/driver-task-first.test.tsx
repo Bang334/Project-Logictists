@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
 import { CurrentWork, type LiveDetail } from "../features/driver-v2/task-first";
-import { VisitTimeline } from "../features/driver-v2/visit-timeline";
+import { timelineDays, VisitTimeline } from "../features/driver-v2/visit-timeline";
 import { groupVisits } from "../features/driver-v2/visits";
 import { operationalTask } from "../features/driver-v2/operational-task";
 import { evidenceTargets, evidenceChoices } from "../features/driver-v2/evidence-choices";
@@ -50,4 +50,15 @@ test("evidence search prioritizes current stop and never substitutes another all
   expect(evidenceChoices(targets,"stop2","","","code").map(t=>t.taskId)).toEqual(["task2","task1"]);
   expect(evidenceChoices(targets,"stop2","A","LOAD","01")).toMatchObject([{taskId:"task1",allocationId:"allocation1",packageId:"p"}]);
   expect(evidenceChoices(targets,"stop2","A","UNLOAD","")).toEqual([]);
+});
+
+test("published services, both breaks and the return remain in order in the unified journey", () => {
+  const start=Date.parse(time);
+  const types=["SERVICE","DRIVE","REST_CONTINUOUS","DRIVE","SERVICE","DRIVE","REST_CONTINUOUS","DRIVE"] as const;
+  const segments=types.map((type,i)=>({type, sequence:i+1, start:start+i*60000, end:start+(i+1)*60000,
+    stopSequence:i===0?2:i===4?3:undefined,legAfterSequence:i===0?1:i<=4?2:3}));
+  const [{blocks}]=timelineDays(stops,{id:"j",revision:1,sourceTripVersion:1,segments});
+  expect(blocks.flatMap(b=>b.kind==="visit"?b.parts:[b.part])).toEqual(segments);
+  expect(blocks.flatMap(b=>b.kind==="visit"?b.stops:[])).toEqual(stops);
+  expect(blocks.filter(b=>b.kind==="leg"&&b.part.type==="REST_CONTINUOUS")).toHaveLength(2);
 });

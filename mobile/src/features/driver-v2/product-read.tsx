@@ -431,7 +431,7 @@ export function DriverProductAssignment({ product, execution }: {
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
   if (execution) return <ProductTripExecution key={id} tripId={id} read={product.readExecution} adapter={product.adapter}
     authority={product.authority} isCurrent={product.isCurrent} onError={product.handleExecutionError} onBack={back}
-    readJourney={product.readJourney} onPlan={() => router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id } })}
+    readJourney={product.readJourney} onPlan={sequence => router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id, sequence } })}
     openJournal={openExecutionJournal} onMap={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })} />;
   return <ProductTripOverview key={id} detail={outcome?.detail ?? null} loading={!outcome} error={outcome?.error}
     journey={outcome?.journey}

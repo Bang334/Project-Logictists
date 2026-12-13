@@ -12,7 +12,7 @@ export default function LoadingPlanRoute() {
 }
 
 function ProductPlan({ read }: { read: (id: string) => Promise<LoadingPlan | null> }) {
-  const { id } = useLocalSearchParams();
+  const { id, sequence } = useLocalSearchParams();
   const router = useRouter();
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ id: string; attempt: number; plan?: LoadingPlan; message?: string }>();
@@ -29,7 +29,7 @@ function ProductPlan({ read }: { read: (id: string) => Promise<LoadingPlan | nul
   }, [attempt, id, read]));
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
   const active = result?.id === id && result?.attempt === attempt ? result : undefined;
-  if (active?.plan) return <LoadingPlanViewer
+  if (active?.plan) return <LoadingPlanViewer initialSequence={Number(sequence)}
     key={active.plan.id + ":" + active.plan.revision + ":" + active.plan.publishedVersion} plan={active.plan} back={back}
     refresh={() => setAttempt(n => n + 1)} live />;
   return <Screen title="Kế hoạch xếp hàng">

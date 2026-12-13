@@ -3,7 +3,7 @@ import { colors, spacing } from './theme';
 export const driverTheme = {
   colors: {
     ...colors,
-    background: '#F8FAFC',
+    background: '#F5F7FA',
     primary: '#1E3A8A',
     text: '#0F172A',
     textMuted: '#475569',

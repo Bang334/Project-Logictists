@@ -150,22 +150,21 @@ export function HomeScreen(props: AssignmentScreenProps & {
   return (
     <Screen title="Chuyến của tôi" page={state.list?.page} refreshing={state.loadingList}
       onRefresh={props.onRefresh ?? (() => props.onPage(state.list?.page ?? 1))}>
-      <Card>
+      {!props.product && <Card>
         <Text style={styles.heading}>{state.profile.fullName}</Text>
         <Text style={styles.meta}>{state.profile.homeBranch.name}</Text>
-        {props.product && loadedAt && <Text style={styles.meta}>Cập nhật lúc {displayTime(loadedAt)}</Text>}
         {!props.product && <View style={styles.row}>
           <Action label="Lịch phân công" onPress={props.onSchedule} />
           <Action label="Tài khoản" onPress={props.onAccount} />
           <Action label="Đăng xuất" onPress={props.onLogout} disabled={state.busy} />
         </View>}
-      </Card>
+      </Card>}
       {featured && (
         <>
-          <Text accessibilityRole="header" style={styles.heading}>
+          {(!props.product || !progress?.operation) && <Text accessibilityRole="header" style={styles.heading}>
             {props.product && active.length ? "Chuyến đang thực hiện" : accepted ? "Chuyến đã nhận" : props.product ? "Chuyến sắp tới"
               : active.length ? "Đang thực hiện trên trang này" : "Sắp tới trên trang này"}
-          </Text>
+          </Text>}
           {props.product && progress?.operation && progress.id === featured.tripId && progress.loadedAt === loadedAt &&
             featured.assignmentStatus === "ACCEPTED" && props.onExecute ?
             <TripFocus item={featured} operation={progress.operation} route={progress.route}

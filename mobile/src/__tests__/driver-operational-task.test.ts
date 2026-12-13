@@ -47,3 +47,12 @@ test("collector, measured sample, server ACK and queue are independent", () => {
   expect(unknown.server).toContain("cũ");
   expect(unknown.queue).toContain("Chưa rõ");
 });
+
+test("measurement never supplies receipt or local ACK time",()=>{
+  const now=Date.parse(time);
+  expect(gpsDisplay("OFF",undefined,{measuredAt:time,freshness:"FRESH"},now)).toMatchObject({received:"Chưa xác minh",ack:"Chưa xác minh"});
+  const info=gpsDisplay("OFF",undefined,{measuredAt:"bad",receivedAt:time,freshness:"STALE"},now);
+  expect(info.server).toMatch(/không hợp lệ/);
+  expect(info.received).toBe(new Date(now).toLocaleString("vi-VN"));
+  expect(info.ack).toBe("Chưa xác minh");
+});

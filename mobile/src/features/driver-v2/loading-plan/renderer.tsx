@@ -7,9 +7,10 @@ import type { PublishedPath } from "./published-spatial";
 type Scene = NonNullable<ReturnType<typeof import("./geometry").resolveStep>>;
 const shades = [[82, 188, 230], [71, 203, 157], [251, 180, 87], [149, 156, 239]] as const;
 const width = 480;
-const height = 330;
+const defaultHeight = 330;
 
-export function paintScene(scene: Scene, camera: Camera, zoom: number, selected?: string, grid = false, path?: PublishedPath) {
+export function paintScene(scene: Scene, camera: Camera, zoom: number, selected?: string, grid = false, path?: PublishedPath, focus = false, height = defaultHeight) {
+  const vertical = height > width && camera !== "rear";
   const [l, w, h] = scene.vehicleCm;
   const corners: Vector[] = [[0, 0, 0], [l, 0, 0], [l, w, 0], [0, w, 0],
     [0, 0, h], [l, 0, h], [l, w, h], [0, w, h]];
@@ -18,9 +19,10 @@ export function paintScene(scene: Scene, camera: Camera, zoom: number, selected?
   const ys = projected.map(point => point.y);
   const midX = (Math.min(...xs) + Math.max(...xs)) / 2;
   const midY = (Math.min(...ys) + Math.max(...ys)) / 2;
-  const scale = Math.min((width - 34) / (Math.max(...xs) - Math.min(...xs)),
-    (height - 34) / (Math.max(...ys) - Math.min(...ys))) * zoom;
+  const scale = Math.min(((vertical ? height : width) - 24) / (Math.max(...xs) - Math.min(...xs)),
+    ((vertical ? width : height) - 24) / (Math.max(...ys) - Math.min(...ys))) * zoom;
   const screenPoint = (point: { x: number; y: number }) =>
+    vertical ? { x: width / 2 - (point.y-midY)*scale, y: height / 2 + (point.x-midX)*scale } :
     ({ x: width / 2 + (point.x - midX) * scale, y: height / 2 + (point.y - midY) * scale });
   const points = projected.map(screenPoint);
   const raster = createRaster(width, height, [15, 23, 42]);
@@ -50,7 +52,7 @@ export function paintScene(scene: Scene, camera: Camera, zoom: number, selected?
     const hash = [...box.packageId].reduce((value, char) => value + char.charCodeAt(0), 0);
     const highlighted = box.packageId === selected;
     const blocked = blockers.has(box.packageId);
-    const [r, g, b] = highlighted ? [254, 240, 138] : blocked ? [255, 154, 88] : shades[hash % shades.length];
+    const [r, g, b] = highlighted ? [254, 240, 138] : blocked ? [255, 154, 88] : focus && selected ? [66, 84, 110] : shades[hash % shades.length];
     for (const face of visibleFaces(box, camera)) {
       const polygon = face.points.map(screenPoint);
       const shade = face.face === "side" ? 0.76 : face.face === "rear" ? 0.59 : 1;
@@ -73,13 +75,13 @@ export function paintScene(scene: Scene, camera: Camera, zoom: number, selected?
   return raster.png();
 }
 
-export const LoadingPlanRenderer = memo(function LoadingPlanRenderer({ scene, camera, zoom, selected, grid = false, path }: {
+export const LoadingPlanRenderer = memo(function LoadingPlanRenderer({ scene, camera, zoom, selected, grid = false, path, focus, height = defaultHeight }: {
   scene: Scene; camera: Camera; zoom: number; selected?: string;
-  grid?: boolean;
+  grid?: boolean; focus?: boolean; height?: number;
   path?: PublishedPath;
 }) {
-  const uri = useMemo(() => paintScene(scene, camera, zoom, selected, grid, path), [scene, camera, zoom, selected, grid, path]);
-  return <View style={styles.viewport}>
+  const uri = useMemo(() => paintScene(scene, camera, zoom, selected, grid, path, focus, height), [scene, camera, zoom, selected, grid, path, focus, height]);
+  return <View style={[styles.viewport,{aspectRatio:width/height}]}>
     <Image testID="loading-plan-canvas" accessibilityLabel="Hình chiếu thùng xe và các kiện hàng"
       source={{ uri }} style={styles.image} resizeMode="contain" fadeDuration={0} />
   </View>;
@@ -87,6 +89,6 @@ export const LoadingPlanRenderer = memo(function LoadingPlanRenderer({ scene, ca
 
 const styles = StyleSheet.create({
   viewport: { backgroundColor: "#0f172a", borderRadius: 12, overflow: "hidden", alignSelf: "stretch",
-    aspectRatio: width / height },
+    aspectRatio: width / defaultHeight },
   image: { width: "100%", height: "100%" },
 });

@@ -78,6 +78,7 @@ test("jumps directly to step 78 and searches packages in the approved plan", () 
   fireEvent.changeText(screen.getByLabelText("Số bước"), "78");
   fireEvent.press(screen.getByLabelText("Đến bước"));
   expect(screen.getByText("Bước 78 / 78")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button",{name:"Tìm kiện"}));
   fireEvent.changeText(screen.getByLabelText("Tìm mã kiện"), "P-C");
   fireEvent.press(screen.getByLabelText("Chọn kiện P-C"));
   expect(screen.getByText("Bước 1 / 78")).toBeTruthy();

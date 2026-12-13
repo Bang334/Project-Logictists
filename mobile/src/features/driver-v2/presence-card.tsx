@@ -1,3 +1,4 @@
+import { Row } from "./compact";
 import { useCallback, useRef, useState } from "react";
 import { useFocusEffect } from "expo-router";
 import { randomUUID } from "expo-crypto";
@@ -71,6 +72,10 @@ export function DriverPresenceCard({ read, confirm }: {
     }
   }
 
+  if (data && !loading && !loadError && data.status !== "AVAILABLE" ) {
+    return <Row title={labels[data.status]} hint={data.confirmation ? "Đã xác nhận tại " + data.confirmation.warehouse.name + " · " + new Date(data.confirmation.confirmedAt).toLocaleString("vi-VN", { timeZone:"Asia/Ho_Chi_Minh" }) : undefined} label="Tải lại thông tin ca" press={() => setQuery(value => ({ ...value }))}
+      end={<Text style={styles.meta}>Cập nhật ca</Text>} />;
+  }
   return <Card>
     <Text accessibilityRole="header" style={styles.heading}>Có mặt tại kho</Text>
     {loading && <ActivityIndicator accessibilityLabel="Đang tải thông tin có mặt tại kho" />}
