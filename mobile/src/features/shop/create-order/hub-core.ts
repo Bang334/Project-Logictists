@@ -1,5 +1,5 @@
 // Ported from the TV3 isolated prototype hub-recommendation-core/recommend.ts (2026-12-01).
-// Fixture ranking only. Catalog ownership, capability policy and geocoding remain outside this core.
+// Catalog ownership, capability policy and geocoding remain outside this core.
 export interface Coordinates {
   readonly latitude: number;
   readonly longitude: number;
@@ -14,9 +14,10 @@ export interface Pair {
   readonly sourceId: string;
   readonly destinationId: string;
 }
-interface RankedPair extends Pair {
+export interface RankedPair extends Pair {
   readonly accessMeters: number;
   readonly sourceMeters: number;
+  readonly destinationMeters: number;
 }
 export interface Input {
   readonly catalog: { readonly version: string; readonly hubs: readonly Hub[] };
@@ -102,9 +103,11 @@ export function recommendHubs(input: Input): Result {
       return { status: "RANKING_UNAVAILABLE", reason: "MISSING_GEOCODE", eligible };
     }
     const sourceMeters = haversineMeters(sender, source);
+    const destinationMeters = haversineMeters(buyer, destination);
     ranked.push({
       ...pair,
-      accessMeters: rounded(sourceMeters + haversineMeters(buyer, destination)),
+      accessMeters: rounded(sourceMeters + destinationMeters),
+      destinationMeters: rounded(destinationMeters),
       sourceMeters: rounded(sourceMeters),
     });
   }

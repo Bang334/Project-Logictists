@@ -5,13 +5,15 @@ export type FixtureMode = "LEGACY" | "SHOP" | "SHOP_LIVE" | "DRIVER_V2" | "DRIVE
 export function selectAndroidQaRelease(development: boolean, bundleRole: unknown, nativeRole: unknown,
   packageName: unknown, bundleOrigin: unknown, nativeOrigin: unknown, bundleChannel?: unknown,
   nativeChannel?: unknown): "SHOP_LIVE" | "DRIVER_LIVE" | "CONFLICT" | undefined {
-  const nativeQa = typeof packageName === "string" && /^com\.smarttms\.(shop|driver)\.(releaseqa|v6qa|reviewqa)$/.test(packageName);
+  const nativeQa = typeof packageName === "string" && /^com\.smarttms\.(shop|driver)(\.(releaseqa|v6qa|reviewqa))?$/.test(packageName);
   if (bundleRole === undefined && nativeRole === undefined && bundleChannel === undefined && nativeChannel === undefined && !nativeQa) return undefined;
+  const team = nativeChannel === "team";
   const review = nativeChannel === "review" && nativeRole === "shop";
   const suffix = review ? "reviewqa" : nativeChannel === "v6" ? "v6qa" : "releaseqa";
   if (development || (bundleRole !== "shop" && bundleRole !== "driver") ||
       nativeRole !== bundleRole || nativeChannel !== bundleChannel ||
-      (nativeChannel !== undefined && nativeChannel !== "v6" && !review) || packageName !== `com.smarttms.${bundleRole}.${suffix}` ||
+      (nativeChannel !== undefined && nativeChannel !== "v6" && !review && !team) ||
+      packageName !== (team ? `com.smarttms.${bundleRole}` : `com.smarttms.${bundleRole}.${suffix}`) ||
       typeof bundleOrigin !== "string" || bundleOrigin !== nativeOrigin ||
       !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(bundleOrigin) ||
       Number(bundleOrigin.split(":").at(-1)) > 65535) return "CONFLICT";

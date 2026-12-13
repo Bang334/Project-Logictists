@@ -56,6 +56,8 @@ test("one registration, durable window check, SQLite dedup and offline buffering
   const pending = await store.list(scope, true);
   expect(pending[0]).toMatchObject({ sample: { scope, measuredAt: fix.measuredAt, capturedAt: epoch } });
   expect(pending).toHaveLength(1);
+  expect(await store.summary(scope)).toMatchObject({ measured: fix.measuredAt, pending: 1, confirmed: null });
+  expect(await store.summary({ ...scope, executionId: "other" })).toMatchObject({ measured: null, pending: 0 });
   const send = jest.fn(async () => []);
   await new TelemetrySync(store, { send }, () => scope, () => false).sync();
   expect(send).not.toHaveBeenCalled();

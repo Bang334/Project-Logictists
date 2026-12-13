@@ -1,3 +1,4 @@
+import type { SavedSession } from "./team-session";
 import { authResponse, customerBindings, refreshedSession } from "./auth";
 import { ensure, object, text } from "./checks";
 
@@ -9,6 +10,17 @@ export class HubHttpError extends Error {
   constructor(readonly status: number, readonly code: string) {
     super(code);
   }
+}
+
+export function loginFailure(error: unknown, authenticated: boolean) {
+  if (error instanceof HubHttpError) {
+    if (error.status === 401) return authenticated ? "SESSION_EXPIRED" : "INVALID_CREDENTIALS";
+    if (error.status === 403) return "NO_ACCESS";
+    if (error.status === 429) return "RATE_LIMIT";
+    if (error.status === 0 || error.status === 408) return "NETWORK";
+    if (error.status >= 500) return "SERVER";
+  }
+  return error instanceof TypeError && /network|fetch|connection/i.test(error.message) ? "NETWORK" : "INVALID_PROFILE";
 }
 
 const readTimeoutMs = 12_000;
@@ -36,6 +48,11 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
         ...(typeof body === "string" ? { "Content-Type": "application/json" } : {}),
         ...(key ? { "Idempotency-Key": key } : {}),
       }, body, ...(signal ? { signal } : {}),
+    }).catch(error => {
+      // RN fetch can reject with a plain Error. No response means no HTTP
+      // status and no profile to validate. Preserve uncertain mutation errors.
+      if (method === "GET" || path === "/auth/login") throw new HubHttpError(0, "NETWORK");
+      throw error;
     });
     const dto: unknown = await response.json().catch(() => null);
     if (!response.ok) {
@@ -66,6 +83,14 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     async login(username: string, password: string) {
       return authResponse(await send("/auth/login", "POST", undefined, JSON.stringify({ username, password })));
     },
+    async resume(saved: SavedSession) {
+      const { accessToken, expiresAt } = saved;
+      const user = object(await read("/auth/profile", { accessToken, expiresAt,
+        user: { id: saved.userId, role: saved.role, grants: [] } }));
+      ensure(user.id === saved.userId && user.role === saved.role, "WRONG_OWNER");
+      const auth = authResponse({ accessToken, expiresAt, user });
+      return { auth, username: text(user.username), name: text(user.fullName), customers: auth.user.customers ?? [] };
+    },
     async profile(session: HubSession) {
       const dto = object(await read("/auth/profile", session));
       ensure(dto.id === session.user.id && dto.role === session.user.role, "WRONG_OWNER");
@@ -81,6 +106,10 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     async logout(session: HubSession) {
       conflictAudit.delete(session);
       ensure(object(await send("/auth/logout", "POST", session)).loggedOut === true, "LOGOUT_UNCONFIRMED");
+    },
+    geocode(session: HubSession, landmarkId: string) {
+      ensure(/^[a-z-]{3,40}$/.test(landmarkId), "INVALID_LANDMARK_ID");
+      return read("/routing/geocode?q=" + encodeURIComponent(landmarkId), session);
     },
     get(session: HubSession, path: string) {
       ensure(path.startsWith("/hub/") || path.startsWith("/warehouses/"), "INVALID_HUB_PATH");

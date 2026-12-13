@@ -24,7 +24,7 @@ test("S1/S2 retain actual fixture geometry, units, step tasks and removed parcel
   const rotated = selectPackage(plan, plan, { stepId: "S1", packageId: "P-B" });
   expect(rotated).toMatchObject({ originCm: [70, 35, 80], originalCm: [60, 100, 50], effectiveCm: [100, 60, 50] });
   expect(selectPackage(plan, plan, { stepId: "S2", packageId: "P-C" })).toBeUndefined();
-  expect(sequenceFor(plan, "UNLOAD")[0].tasks[0]).toMatchObject({ action: "UNLOAD", packageId: "P-C", stopId: scope.tripId + "-DEST" });
+  expect(sequenceFor(plan, "UNLOAD", false)[0].tasks[0]).toMatchObject({ action: "UNLOAD", packageId: "P-C", stopId: scope.tripId + "-DEST" });
   expect(() => loadStep(plan, "unknown")).toThrow("INVALID");
 });
 

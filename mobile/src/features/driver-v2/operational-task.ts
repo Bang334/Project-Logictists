@@ -1,0 +1,75 @@
+type Stop = {
+  id: string; sequence: number; status: string; stopType: string; address?: string;
+  arrivedAt: string | null; departedAt: string | null; locationId: string | null;
+  plannedArrivalTime?: string | null; plannedDepartureTime?: string | null;
+  tasks: readonly { id: string; action: string; package: { id: string } | null; actualQuantity: number | null; plannedQuantity: number }[];
+};
+type Snapshot = {
+  stops: readonly Stop[];
+  trip: { status: string; actualStartTime: string | null; plannedStartTime: string };
+  assignment: { status: string };
+  tracking: unknown;
+};
+export function settled(stop: Pick<Stop, "status" | "stopType" | "arrivedAt" | "departedAt">) {
+  return stop.status === "COMPLETED" && Boolean(stop.stopType === "DEPOT_END" ? stop.arrivedAt : stop.departedAt);
+}
+
+export function operationalRoute<T extends { sequence: number; status: string; tasks?: readonly unknown[] }>(stops: readonly T[]) {
+  return stops.filter(s => s.status !== "SKIPPED" || s.tasks?.length).sort((a, b) => a.sequence - b.sequence);
+}
+
+function describe(stop: Stop) {
+  const packages = new Set(stop.tasks.flatMap(task => task.package ? [task.package.id] : []));
+  return { ...stop, actions: [...new Set(stop.tasks.map(t => t.action))], packageCount: packages.size, pendingTasks: stop.tasks.filter(task =>
+    task.actualQuantity !== task.plannedQuantity) };
+}
+
+// Mirror hub-execution.service arrival/departure guards. Never authorize a command here.
+export function operationalTask({ stops, trip, assignment, tracking }: Snapshot, serverNow?: string) {
+  const route = operationalRoute(stops);
+  const end = route.at(-1);
+  const index = route.findIndex(s => !settled(s));
+  const closed = ["COMPLETED", "CANCELLED"].includes(trip.status);
+  const current = !closed && index >= 0 ? describe(route[index]) : undefined;
+  const next = current && route[index + 1] ? describe(route[index + 1]) : undefined;
+  const finishCandidate = assignment.status === "ACCEPTED" && trip.status === "IN_PROGRESS" &&
+    Boolean(trip.actualStartTime && index < 0 && end?.stopType === "DEPOT_END" && end.locationId);
+  const earliestDeparture = current?.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
+    current.arrivedAt && !trip.actualStartTime ? trip.plannedStartTime : undefined;
+  const base = { current, next, earliestDeparture, finishCandidate, started: Boolean(trip.actualStartTime), sessionOpen: Boolean(tracking),
+    completed: route.filter(settled).length, total: route.length };
+  function state<P extends string>(phase: P, actor: "DRIVER" | "WAREHOUSE" | "SERVER", missing: string) {
+    return { ...base, phase, actor, missing };
+  }
+  if (closed) return state("CLOSED", "SERVER", "Chuyến đã kết thúc");
+  if (assignment.status !== "ACCEPTED") return state("ASSIGNMENT", "DRIVER", "Chưa nhận phân công");
+  if (finishCandidate) return state("FINISH_CHECK", "DRIVER", "Có thể yêu cầu hoàn thành. Máy chủ kiểm tra hàng còn trên xe.");
+  if (!tracking) return state("NO_SESSION", "DRIVER", "Chưa mở phiên thực hiện");
+  if (!current || current.status === "SKIPPED" || (current.status === "COMPLETED" && !current.arrivedAt))
+    return state("INCOMPLETE", "SERVER", "Chưa đủ xác nhận điểm dừng để hoàn thành");
+  if (current.arrivedAt && current.pendingTasks.length) {
+    const unloading = current.pendingTasks.some(t => t.action === "UNLOAD");
+    return state("HANDOVER", "WAREHOUSE", unloading ? "Chờ kho xác nhận dỡ hàng" : "Chờ kho xác nhận xếp hàng");
+  }
+  if (current.status === "COMPLETED") {
+    if (earliestDeparture && serverNow && Date.parse(serverNow) < Date.parse(earliestDeparture))
+      return state("TOO_EARLY", "WAREHOUSE", "Chưa đến giờ kho được xác nhận rời");
+    return state("DEPART", "WAREHOUSE", "Chờ kho xác nhận rời");
+  }
+  if (current.arrivedAt || current.status === "ARRIVED")
+    return state("HANDOVER", "WAREHOUSE", "Chờ kho hoàn tất nhiệm vụ");
+  const previous = route[index - 1];
+  if (previous?.departedAt && previous.locationId && current.locationId && previous.locationId !== current.locationId)
+    return state("TRANSIT", "DRIVER", "Đến điểm tiếp theo để kho xác nhận đến");
+  return state("ARRIVE", "WAREHOUSE", "Chờ kho xác nhận đến");
+}
+
+export type OperationalTask = ReturnType<typeof operationalTask> & { route?: string };
+export function taskHint(task: OperationalTask) {
+  return [task.missing, cargoHint(task.current)].filter(Boolean).join(" · ");
+}
+export function cargoHint(stop: OperationalTask["current"]) {
+  if (!stop?.tasks.length) return "";
+  const actions = stop.actions.map(action => action === "LOAD" ? "Xếp" : "Dỡ");
+  return actions.join("/") + " · " + (stop.tasks.every(t => t.package) ? stop.packageCount + " kiện" : stop.tasks.length + " nhiệm vụ");
+}

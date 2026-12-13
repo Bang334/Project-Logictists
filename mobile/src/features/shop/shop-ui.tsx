@@ -56,6 +56,12 @@ export function ShopHeading({ icon, title, detail }: { icon: StitchIconName; tit
   </View>;
 }
 
+export function OrderBadge({ lifecycle, label }: { lifecycle: string; label: string }) {
+  const tone = lifecycle === "COMPLETED" ? styles.success
+    : lifecycle === "REVIEW" || lifecycle === "RECEIPT" ? styles.waiting : undefined;
+  return <Text style={[styles.badge, tone]}>{label}</Text>;
+}
+
 export function ShopRoute({ source, destination }: { source: string; destination: string }) {
   return <View style={styles.route}>
     <View style={styles.routeMarker}>
@@ -100,6 +106,8 @@ export const styles = StyleSheet.create({
   body: { fontSize: 14, lineHeight: 20, color: colors.text },
   meta: { fontSize: 13, lineHeight: 18, color: colors.textMuted },
   eyebrow: { ...type.label, color: colors.info, fontWeight: "700", letterSpacing: 0.5 },
+  waiting: { color: colors.warning, backgroundColor: colors.warningSurface },
+  success: { color: colors.success, backgroundColor: colors.successSurface },
   badge: { ...type.label, color: colors.info, fontWeight: "700", alignSelf: "flex-start",
     backgroundColor: colors.infoSurface, borderRadius: radius.pill, paddingVertical: 4, paddingHorizontal: 10 },
   card: { backgroundColor: colors.surface, borderRadius: radius.card, borderWidth: 1, borderColor: "#E2E7F5",

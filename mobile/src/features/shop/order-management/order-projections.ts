@@ -109,3 +109,15 @@ export function projectOrderDetail(order: ShopOrder) {
 export type ShopOrderDetail = ReturnType<typeof projectOrderDetail>;
 export const validOrderId = (id: unknown): id is string =>
   typeof id === "string" && (/^[A-Z0-9][A-Z0-9-]{0,63}$/.test(id) || /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id));
+
+export function groupPackages(items: ShopOrderDetail["packages"]) {
+  const groups = new Map<string, typeof items>();
+  for (const item of items) {
+    const key = JSON.stringify([item.name, item.dimensionsCm, item.weightKg, item.custody, item.currentTripId,
+      item.tripIds, item.received, item.reported, item.accepted, item.exception ? item.packageId : null]);
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  return [...groups.values()];
+}

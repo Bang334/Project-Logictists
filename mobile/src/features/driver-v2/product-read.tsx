@@ -1,13 +1,16 @@
+import { routeTitle } from "./task-first";
+import { operationalTask, type OperationalTask } from "./operational-task";
+import { teamSession, type SavedSession } from "../hub-live/team-session";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Redirect, Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
-import { Text, TextInput, View } from "react-native";
+import { AppState, Text, TextInput, View } from "react-native";
 import type { AssignmentDetail, AssignmentList } from "../../contracts";
 import type { DriverViewState } from "../../driver-readonly/screens";
 import { AccountScreen, HomeScreen, LoginScreen, ScheduleScreen } from "../../driver-readonly/screens";
 import { Action, Screen, styles } from "../../driver-readonly/ui";
 import { assignmentWire, createDriverHubAdapter } from "../hub-live/driver-adapter";
-import { createHubTransport, HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
+import { createHubTransport, loginFailure, HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
 import { ProductTripExecution } from "./product-execution";
 import { ProductTripOverview } from "./product-overview";
 import { DriverSection, DriverWorkspaceNav, type WorkspaceTab } from "./product-ui";
@@ -44,9 +47,9 @@ function projectAssignment({ trip, assignment }: Listed): AssignmentList["data"]
     trip: { ...trip, vehicle: trip.vehicle, status: trip.status as AssignmentDetail["trip"]["status"], start: null, end: null } };
 }
 
-export function projectDriverDetail(detail: Detail): AssignmentDetail {
+export function projectDriverDetail(detail: Detail): AssignmentDetail & { operation: OperationalTask; liveStops: Detail["stops"] } {
   const assignment = projectAssignment(detail);
-  return { ...assignment, trip: { ...assignment.trip, stops: detail.stops.map(stop => {
+  return { ...assignment, liveStops: detail.stops, operation: { ...operationalTask(detail), route: routeTitle(detail.stops) }, trip: { ...assignment.trip, stops: detail.stops.map(stop => {
     if (!stop.address || stop.latitude === undefined || stop.longitude === undefined) throw new Error("DRIVER_STOP_UNAVAILABLE");
     return { ...stop, actualArrivalTime: stop.arrivedAt, actualDepartureTime: stop.departedAt,
       address: stop.address, latitude: stop.latitude, longitude: stop.longitude,
@@ -58,6 +61,7 @@ export function projectDriverDetail(detail: Detail): AssignmentDetail {
 
 function useProductController(transport: HubTransport) {
   const adapter = useMemo(() => createDriverHubAdapter(transport), [transport]);
+  const vault = useMemo(() => teamSession("DRIVER", transport.authority), [transport]);
   const [state, setState] = useState(initial);
   const active = useRef<{ auth: HubSession; driverId: string } | null>(null);
   const loginBusy = useRef(false);
@@ -75,8 +79,11 @@ function useProductController(transport: HubTransport) {
       setAssignments(undefined);
       setLoadedAt(undefined);
     }
-    if (auth) void transport.logout(auth).catch(() => undefined);
-  }, [transport]);
+    if (auth) {
+      vault.clear();
+      void transport.logout(auth).catch(() => undefined);
+    }
+  }, [transport, vault]);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; logout(); };
@@ -121,29 +128,65 @@ function useProductController(transport: HubTransport) {
     if (assignments && page > 0) setState(old => ({ ...old, list: assignmentPage(assignments, page) }));
   };
 
-  async function login(username: string, password: string) {
-    if (loginBusy.current || active.current || !username.trim() || !password) return;
+  const connect = useCallback(async (input: SavedSession | { username: string; password: string }) => {
+    if (loginBusy.current || active.current) return;
     loginBusy.current = true;
     let auth: HubSession | undefined;
     setState({ ...initial, busy: true });
     try {
-      auth = await transport.login(username.trim(), password);
+      if ("accessToken" in input) auth = (await transport.resume(input)).auth;
+      else {
+        vault.clear();
+        auth = await transport.login(input.username.trim(), input.password);
+      }
       if (auth.user.role !== "DRIVER") throw new Error("WRONG_DRIVER_SCOPE");
       const result = await adapter.list(auth, 0, readPageSize);
       if (!result.driver.homeBranch || !mounted.current) throw new Error("DRIVER_PROFILE_UNAVAILABLE");
+      if ("scopeId" in input && input.scopeId !== result.driver.id) throw new Error("WRONG_DRIVER_SCOPE");
+      vault.save(auth, result.driver.id);
       active.current = { auth, driverId: result.driver.id };
       setState({ ...initial, authenticated: true, loadingList: true,
         profile: { id: result.driver.id, fullName: result.driver.fullName, phone: "",
           homeBranch: result.driver.homeBranch, homeBranchId: result.driver.homeBranch.id } });
       void refreshAssignments(result);
     } catch (error) {
-      if (auth) void transport.logout(auth).catch(() => undefined);
-      if (mounted.current) setState({ ...initial, error: error instanceof HubHttpError && error.status === 429
-        ? "Bạn đã thử đăng nhập nhiều lần. Vui lòng chờ rồi thử lại."
-        : "Không xác thực được tài khoản tài xế hoặc phạm vi phân công." });
+      if ("accessToken" in input) {
+        if (!["NETWORK", "SERVER"].includes(loginFailure(error, true))) vault.clear();
+      } else if (auth) void transport.logout(auth).catch(() => undefined);
+      const messages = {
+        INVALID_CREDENTIALS: "Sai tên đăng nhập hoặc mật khẩu.",
+        SESSION_EXPIRED: "Phiên đã hết hạn. Đăng nhập lại.",
+        NO_ACCESS: "Tài khoản chưa có quyền đọc phân công tài xế.",
+        RATE_LIMIT: "Bạn đã thử đăng nhập nhiều lần. Vui lòng chờ rồi thử lại.",
+        NETWORK: "Không kết nối được máy chủ. Kiểm tra kết nối và thử lại.",
+        SERVER: "Máy chủ đang gặp lỗi. Vui lòng thử lại sau.",
+        INVALID_PROFILE: "Không đọc được hồ sơ hoặc danh sách phân công tài xế.",
+      };
+      if (mounted.current) setState({ ...initial, error: messages[loginFailure(error, !!auth || "accessToken" in input)] });
     } finally {
       loginBusy.current = false;
     }
+  }, [adapter, refreshAssignments, transport, vault]);
+
+  useEffect(() => {
+    const saved = vault.read();
+    if (saved) void Promise.resolve().then(() => { if (mounted.current) void connect(saved); });
+  }, [connect, vault]);
+
+  useEffect(() => {
+    const current = active.current;
+    if (!state.authenticated || !current) return;
+    const expires = Date.parse(current.auth.expiresAt);
+    const check = () => {
+      if (active.current === current && Date.now() >= expires) logout("Phiên đã hết hạn. Đăng nhập lại.");
+    };
+    const timer = setTimeout(check, Math.max(0, expires - Date.now()));
+    const sub = AppState.addEventListener("change", status => { if (status === "active") check(); });
+    return () => { clearTimeout(timer); sub.remove(); };
+  }, [logout, state.authenticated]);
+
+  async function login(username: string, password: string) {
+    if (username.trim() && password) await connect({ username, password });
   }
 
   const read = useCallback(async (id: string) => {
@@ -206,7 +249,7 @@ function useProductController(transport: HubTransport) {
     }
   }, [adapter, logout, transport]);
 
-  const readJourney = useCallback(async (trip: AssignmentDetail["trip"]) => {
+  const readJourney = useCallback(async (trip: Pick<AssignmentDetail["trip"], "id" | "version"> & { stops: readonly { sequence: number }[] }) => {
     const current = active.current;
     if (!current) return null;
     try {
@@ -350,7 +393,7 @@ export function DriverProductWorkspace({ product, kind }: {
       : <HomeScreen product state={state} onOpen={open} onPage={showPage} onSchedule={() => navigate("schedule")}
         presence={<DriverPresenceCard read={product.readPresence} confirm={product.confirmPresence} />}
         onAccount={() => navigate("account")} onLogout={() => logout()} allAssignments={assignments} loadedAt={loadedAt}
-        onRefresh={() => void refreshAssignments()} readProgress={product.read} />}
+        onRefresh={() => void refreshAssignments()} readProgress={product.read} onExecute={id => router.push({ pathname: "/driver-v2/execution/[id]", params: { id } })} />}
     <DriverWorkspaceNav selected={kind} onSelect={navigate} />
   </View>;
 }
@@ -388,6 +431,7 @@ export function DriverProductAssignment({ product, execution }: {
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
   if (execution) return <ProductTripExecution key={id} tripId={id} read={product.readExecution} adapter={product.adapter}
     authority={product.authority} isCurrent={product.isCurrent} onError={product.handleExecutionError} onBack={back}
+    readJourney={product.readJourney} onPlan={() => router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id } })}
     openJournal={openExecutionJournal} onMap={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })} />;
   return <ProductTripOverview key={id} detail={outcome?.detail ?? null} loading={!outcome} error={outcome?.error}
     journey={outcome?.journey}

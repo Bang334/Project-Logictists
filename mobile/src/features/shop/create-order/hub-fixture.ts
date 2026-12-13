@@ -59,7 +59,9 @@ export function addressesKey(input: Addresses) {
     input.buyer.address.trim(), sampleFor(input.buyer, "buyer")?.sampleId]);
 }
 
-export function recommendForDraft(draft: Addresses, manifest?: readonly NormalizedLine[], source = defaultHubCatalog) {
+export function recommendForDraft(draft: Addresses, manifest?: readonly NormalizedLine[], source = defaultHubCatalog,
+  resolved?: { addressesKey: string; sender: Coordinates; buyer: Coordinates }) {
+  const verified = source.source === "LIVE" && resolved?.addressesKey === addressesKey(draft) ? resolved : undefined;
   const sender = source.source === "LIVE" ? undefined : sampleFor(draft.sender, "sender");
   const buyer = source.source === "LIVE" ? undefined : sampleFor(draft.buyer, "buyer");
   const sourceCapabilities = ["SEND"], destinationCapabilities = ["RECEIVE"];
@@ -76,7 +78,7 @@ export function recommendForDraft(draft: Addresses, manifest?: readonly Normaliz
   if (valid.status === "INVALID_SNAPSHOT") return { status: "INVALID_CATALOG" } as const;
   const ranked = recommendHubs({ ...source, allowlist: { ...source.allowlist, pairs },
     sourceCapabilities, destinationCapabilities, resolutionMeters: 1,
-    sender: sender?.location, buyer: buyer?.location });
+    sender: verified?.sender ?? sender?.location, buyer: verified?.buyer ?? buyer?.location });
   return ranked.status === "INVALID_SNAPSHOT" ? { status: "INVALID_CATALOG" } as const : ranked;
 }
 

@@ -17,6 +17,8 @@ export type ShopSelection = {
 export type ShopRepository = Omit<ShopFixtureRepository, "signIn"> & {
   signIn(username: string, password: string): Promise<ShopFixtureSession | ShopSelection>;
   live?: true;
+  geocode?(session: ShopFixtureSession, address: string): Promise<unknown>;
+  restore?(): Promise<ShopFixtureSession | ShopSelection> | undefined;
   resumeSubmit?(session: ShopFixtureSession, id: string, version: number, key: string): Promise<void>;
   editDraft?(session: ShopFixtureSession, id: string, version: number): import("./create-order/draft").ShopDraft;
   refreshCatalog?(session: ShopFixtureSession): Promise<ReturnType<ShopFixtureRepository["hubCatalog"]>>;
@@ -33,7 +35,7 @@ interface ShopSessionValue {
 const ShopSessionContext = createContext<ShopSessionValue | null>(null);
 
 export function ShopFixtureProvider({ children, repository }: PropsWithChildren<{ repository?: ShopRepository }>) {
-  const [fixture] = useState(() => repository ?? createShopFixtureRepository());
+  const [fixture] = useState<ShopRepository>(() => repository ?? createShopFixtureRepository());
   const [state, setState] = useState<SessionState>({ phase: "ANONYMOUS" });
   const active = useRef<ShopFixtureSession | null>(null);
   const signingIn = useRef(false);
@@ -45,6 +47,41 @@ export function ShopFixtureProvider({ children, repository }: PropsWithChildren<
     fixture.logout(session);
     setState({ phase: "ANONYMOUS", message: fixtureErrorText.SESSION_EXPIRED });
   }, [fixture]);
+
+  const authenticate = useCallback(async (result: Promise<ShopFixtureSession | ShopSelection>) => {
+    signingIn.current = true;
+    const request = ++generation.current;
+    setState({ phase: "SIGNING_IN" });
+    try {
+      const signedIn = await result;
+      if ("choose" in signedIn) {
+        if (generation.current !== request) { signedIn.cancel(); return; }
+        choice.current = signedIn;
+        setState({ phase: "CHOOSE_SHOP", selection: signedIn });
+        return;
+      }
+      if (generation.current !== request) { fixture.logout(signedIn); return; }
+      active.current = signedIn;
+      setState({ phase: "ACTIVE", session: signedIn });
+    } catch (error) {
+      if (generation.current === request) setState({
+        phase: "ANONYMOUS",
+        message: error instanceof ShopFixtureError ? error.message : "Không thể xác thực phiên Shop. Vui lòng thử lại.",
+      });
+    } finally {
+      if (generation.current === request) signingIn.current = false;
+    }
+  }, [fixture]);
+
+  useEffect(() => {
+    let disposed = false;
+    void Promise.resolve().then(() => {
+      if (disposed || active.current || signingIn.current) return;
+      const restored = fixture.restore?.();
+      if (restored) void authenticate(restored);
+    });
+    return () => { disposed = true; };
+  }, [authenticate, fixture]);
 
   useEffect(() => () => {
     generation.current++;
@@ -69,28 +106,7 @@ export function ShopFixtureProvider({ children, repository }: PropsWithChildren<
 
   async function signIn(username: string, password: string) {
     if (signingIn.current || active.current || choice.current) return;
-    signingIn.current = true;
-    const request = ++generation.current;
-    setState({ phase: "SIGNING_IN" });
-    try {
-      const signedIn = await fixture.signIn(username, password);
-      if ("choose" in signedIn) {
-        if (generation.current !== request) { signedIn.cancel(); return; }
-        choice.current = signedIn;
-        setState({ phase: "CHOOSE_SHOP", selection: signedIn });
-        return;
-      }
-      if (generation.current !== request) { fixture.logout(signedIn); return; }
-      active.current = signedIn;
-      setState({ phase: "ACTIVE", session: signedIn });
-    } catch (error) {
-      if (generation.current === request) setState({
-        phase: "ANONYMOUS",
-        message: error instanceof ShopFixtureError ? error.message : "Không thể xác thực phiên Shop. Vui lòng thử lại.",
-      });
-    } finally {
-      if (generation.current === request) signingIn.current = false;
-    }
+    return authenticate(fixture.signIn(username, password));
   }
 
   function logout() {

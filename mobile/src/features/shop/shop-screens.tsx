@@ -11,7 +11,7 @@ import type { ShopFixtureSession } from "./fixture-repository";
 import { orderLifecycle, orderLabels, summarizePackages } from "./read-model";
 import type { OrderStage, ShopHomeReadModel } from "./read-model";
 import { useShopFixture } from "./shop-session";
-import { ShopButton, ShopCard, ShopHeading, ShopPage, ShopReference, ShopRoute, styles } from "./shop-ui";
+import { OrderBadge, ShopButton, ShopCard, ShopHeading, ShopPage, ShopReference, ShopRoute, styles } from "./shop-ui";
 import { orderNumber as vnNumber, orderTimingLabel } from "./order-management/order-format";
 
 const metrics: OrderStage[] = ["REVIEW", "RECEIPT", "RECEIVED", "PLANNING", "IN_TRANSIT",
@@ -89,7 +89,7 @@ export function ShopHomeScreen() {
   if (!session) return null;
   const loaded = result?.session === session && result.attempt === attempt ? result : undefined;
   return <ShopPage title="Trang chủ" onAccount={() => router.navigate("/shop/account")}
-    onRefresh={() => setAttempt(value => value + 1)} refreshing={!loaded}>
+    onRefresh={() => setAttempt(value => value + 1)}>
     <ShopCard>
       <ShopHeading icon="hub" title={session.member.shop.name} />
       <Text style={styles.badge} accessibilityLabel={session.member.shop.code ?? session.member.shop.id}>
@@ -118,6 +118,7 @@ export function ShopHomeScreen() {
 function HomeOrders({ data, onOpenOrders, onOpenDetail, live }: {
   data: ShopHomeReadModel; onOpenOrders: () => void; onOpenDetail: (orderId: string) => void; live?: boolean;
 }) {
+  if (!data.total) return <ShopCard><Text style={styles.meta}>Shop chưa có đơn liên kho.</Text></ShopCard>;
   const displayedMetrics = live ? (["REVIEW", "RECEIPT", "IN_TRANSIT", "COMPLETED", "EXCEPTION"] as const) : metrics;
   return <>
     <ShopCard>
@@ -134,7 +135,6 @@ function HomeOrders({ data, onOpenOrders, onOpenDetail, live }: {
     </ShopCard>
     <View style={styles.list}>
       <Text accessibilityRole="header" style={styles.heading}>Đơn liên kho gần đây</Text>
-      {data.recent.length === 0 && <ShopCard><Text style={styles.meta}>Shop chưa có đơn liên kho.</Text></ShopCard>}
       {data.recent.map(order => {
         const totals = summarizePackages(order.packages);
         const timing = orderTimingLabel(order.timing);
@@ -145,7 +145,7 @@ function HomeOrders({ data, onOpenOrders, onOpenDetail, live }: {
             <View style={styles.headerText}><ShopReference code={order.number ?? order.id} /></View>
             {live && <StitchIcon name="chevron" size={15} />}
           </View>
-          <Text style={styles.badge}>{order.live?.label ?? orderLabels[orderLifecycle(order)]}</Text>
+          <OrderBadge lifecycle={orderLifecycle(order)} label={order.live?.label ?? orderLabels[orderLifecycle(order)]} />
           <ShopRoute source={order.source.name} destination={order.destination.name} />
           <Text style={styles.meta}>{totals.quantity} kiện · {vnNumber.format(totals.weightKg)} kg · {vnNumber.format(totals.volumeM3)} m³</Text>
           {timing && <Text style={styles.meta}>{timing}</Text>}
@@ -166,9 +166,7 @@ export function ShopAccountScreen() {
     <ShopCard>
       <ShopHeading icon="account" title={member.fullName} detail={member.username} />
       {member.email ? <Text style={styles.meta}>{member.email}</Text> : null}
-    </ShopCard>
-    <ShopCard>
-      <ShopHeading icon="hub" title={member.shop.name} />
+      {member.fullName.trim() !== member.shop.name.trim() && <ShopHeading icon="hub" title={member.shop.name} />}
       {member.shop.code && <Text style={styles.badge}>Mã Shop · {compactReference(member.shop.code)}</Text>}
       <Text style={styles.body}>{member.membershipLabel}</Text>
       {member.shop.contact ? <Text style={styles.meta}>Liên hệ Shop · {member.shop.contact}</Text> : null}

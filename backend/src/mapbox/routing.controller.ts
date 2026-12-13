@@ -1,10 +1,12 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, Post, Query, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Header, HttpCode, Post, Query, Req } from '@nestjs/common';
 import { AuthRequest, hasPermission, RequirePermission } from '../auth/access';
-import { MapboxService } from './mapbox.service';
+import { LandmarkSearch } from './landmark-search';
+import { MapboxService, type GeocodeResult } from './mapbox.service';
 
 @Controller('routing')
 @RequirePermission('authenticated')
 export class RoutingController {
+  private readonly landmarks = new LandmarkSearch<GeocodeResult[]>();
   constructor(private readonly routing: MapboxService) {}
 
   @Post('route')
@@ -22,14 +24,28 @@ export class RoutingController {
   }
 
   @Get('geocode')
+  @Header('Cache-Control', 'private, no-store')
   geocode(@Req() req: AuthRequest, @Query('q') query = '') {
+    // SessionGuard calls authenticatePayload on each request. CUSTOMER requires
+    // an active customerAccountFilter binding and gets no business grants.
+    if (req.user.role === 'CUSTOMER') {
+      if (typeof query !== 'string' || query.length > 40) throw new BadRequestException('INVALID_LANDMARK');
+      return this.landmarks.find(req.user.id, query, async name => {
+        const places = await this.routing.geocode(name, true);
+        // Distinct OSM features may share the same display name.
+        return places.map(place => ({ ...place,
+          placeName: place.placeName + ' · ' + place.latitude.toFixed(6) + ', ' + place.longitude.toFixed(6),
+        }));
+      });
+    }
     if (!hasPermission(req.user, 'trips.read')
       && !hasPermission(req.user, 'orders.read')
       && !hasPermission(req.user, 'branches.read')
       && !hasPermission(req.user, 'warehouses.read')) {
       throw new ForbiddenException('Bạn không có quyền tìm kiếm địa chỉ.');
     }
-    const trimmed = String(query ?? '').trim();
+    if (typeof query !== 'string' || /\p{Cc}/u.test(query)) throw new BadRequestException('INVALID_QUERY');
+    const trimmed = query.trim();
     if (trimmed.length < 2 || trimmed.length > 300) {
       return [];
     }

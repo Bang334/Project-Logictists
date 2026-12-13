@@ -96,6 +96,7 @@ test("Shop home handles fixture load error and explicit retry", async () => {
   await login("shop.error");
   expect(await screen.findByText("Không tải được dữ liệu Shop. Vui lòng thử lại.")).toBeTruthy();
   expect(screen.queryByText("REQ-001")).toBeNull();
+  expect(screen.getAllByText("Thử tải lại")).toHaveLength(1);
   fireEvent.press(screen.getByRole("button", { name: "Thử tải lại" }));
   expect(await screen.findByText("REQ-001")).toBeTruthy();
 });
@@ -105,7 +106,9 @@ test("Shop shows empty state after loading and hides all home data when a sessio
   const rendered = renderRouter(routes, { initialUrl: "/shop" });
   await login("shop.empty");
   expect(await screen.findByText("Shop chưa có đơn liên kho.")).toBeTruthy();
-  expect(screen.getByText("Tổng số đơn · 0")).toBeTruthy();
+  expect(screen.queryByText("Tổng số đơn · 0")).toBeNull();
+  expect(screen.getAllByText("Shop chưa có đơn liên kho.")).toHaveLength(1);
+  expect(screen.queryByText("Thử tải lại")).toBeNull();
   fireEvent.press(screen.getByTestId("shop-account-tab"));
   fireEvent.press(await screen.findByRole("button", { name: "Đăng xuất" }));
   await login("shop.expired");
@@ -158,9 +161,9 @@ test("S2 edit address and packages from review, back preserves draft, receipt up
   fireEvent.press(screen.getByRole("button", { name: "Tiếp tục" }));
   expect(await screen.findByText(/Đã sửa liên hệ/)).toBeTruthy();
   fireEvent.press(screen.getByRole("button", { name: "Sửa khai báo kiện" }));
-  fireEvent.changeText(screen.getByLabelText("Số lượng, dòng 1"), "2");
-  fireEvent.press(screen.getByRole("button", { name: "Thêm dòng khai báo" }));
-  fireEvent.press(screen.getByRole("button", { name: "Xóa dòng 4" }));
+  fireEvent.changeText(screen.getByLabelText("Số lượng kiện, nhóm 1"), "2");
+  fireEvent.press(screen.getByRole("button", { name: "Thêm nhóm hàng" }));
+  fireEvent.press(screen.getByRole("button", { name: "Xóa nhóm 4" }));
   fireEvent.press(screen.getByRole("button", { name: "Tiếp tục" }));
   expect(await screen.findByText("4 kiện · 66,5 kg · 0,275 m³")).toBeTruthy();
   expect(screen.getByText("Hub Cầu Giấy")).toBeTruthy();
@@ -209,7 +212,7 @@ test("S2 stale pair after package change returns to Hub without auto-selecting a
   fireEvent.press(await screen.findByTestId("shop-create-tab"));
   await openReview();
   fireEvent.press(screen.getByRole("button", { name: "Sửa khai báo kiện" }));
-  fireEvent.changeText(screen.getByLabelText("Kg mỗi kiện, dòng 1"), "31");
+  fireEvent.changeText(screen.getByLabelText("Khối lượng mỗi kiện (kg), nhóm 1"), "31");
   fireEvent.press(screen.getByRole("button", { name: "Tiếp tục" }));
   expect(await screen.findByText(/không còn phù hợp sau khi khai kiện/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Tiếp tục" })).toBeDisabled();
@@ -321,13 +324,15 @@ test("S3 list errors retry and an empty Shop can open Create", async () => {
   fireEvent.press(await screen.findByTestId("shop-orders-tab"));
   await screen.findByLabelText("Đang tải đơn hàng");
   expect(await screen.findByText("Không tải được đơn hàng. Vui lòng thử lại.")).toBeTruthy();
+  expect(screen.getAllByText("Thử tải lại")).toHaveLength(1);
   fireEvent.press(screen.getByRole("button", { name: "Thử tải lại" }));
   expect(await screen.findByText("9 / 9 đơn")).toBeTruthy();
   fireEvent.press(screen.getByTestId("shop-account-tab"));
   fireEvent.press(await screen.findByRole("button", { name: "Đăng xuất" }));
   await login("shop.empty");
   fireEvent.press(await screen.findByTestId("shop-orders-tab"));
-  expect(await screen.findByText("Shop chưa có đơn hàng.")).toBeTruthy();
+  expect(await screen.findAllByText("Shop chưa có đơn hàng.")).toHaveLength(1);
+  expect(screen.queryByText("Thử tải lại")).toBeNull();
   fireEvent.press(screen.getByRole("button", { name: "Tạo yêu cầu mới" }));
   expect(await screen.findByText("Bước 1/4 · Địa chỉ")).toBeTruthy();
 }, 20000);
@@ -338,6 +343,7 @@ test("S3 detail transient errors retry and an expired Detail closes without leak
   await login("shop.detail-error");
   fireEvent.press(await screen.findByRole("button", { name: "Chi tiết REQ-001" }));
   expect(await screen.findByText("Không tải được đơn hàng. Vui lòng thử lại.")).toBeTruthy();
+  expect(screen.getAllByText("Thử tải lại")).toHaveLength(1);
   fireEvent.press(screen.getByRole("button", { name: "Thử tải lại" }));
   await screen.findByText("TRP-01");
   fireEvent.press(screen.getByRole("button", { name: "Quay lại" }));
@@ -381,6 +387,7 @@ test("S4 tracks retry, blocks wrong Shop deep links, and displays receipt and ha
   fireEvent.press(await screen.findByRole("button", { name: "Chi tiết REQ-001" }));
   fireEvent.press(await screen.findByRole("button", { name: "Theo dõi vận chuyển" }));
   expect(await screen.findByText("Không tải được đơn hàng. Vui lòng thử lại.")).toBeTruthy();
+  expect(screen.getAllByText("Thử tải lại")).toHaveLength(1);
   fireEvent.press(screen.getByRole("button", { name: "Thử tải lại" }));
   await screen.findByText("Kiện của chuyến TRP-01");
   const open = (orderId: string, view: string) => act(() => router.push({

@@ -1,14 +1,19 @@
+import { publicLandmark } from "./create-order/public-landmark";
+import { teamSession, type SavedSession } from "../hub-live/team-session";
 import { randomUUID } from "expo-crypto";
 import { createShopHubAdapter } from "../hub-live/shop-adapter";
-import { HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
+import { loginFailure, HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
 import { ensure } from "../hub-live/checks";
-import { emptyAddress, serviceMinutes, type ShopDraft } from "./create-order/draft";
+import { emptyAddress, type ShopDraft } from "./create-order/draft";
 import { validateDraft, editCatalog, selectHubPair, type HubCatalog } from "./create-order/hub-fixture";
 import { ShopFixtureError, type ShopFixtureSession } from "./fixture-repository";
 import { projectOrderDetail, projectOrderList, validOrderId } from "./order-management/order-projections";
 import { projectHome, type OrderLifecycle, type ShopOrder } from "./read-model";
 import { isShipmentView, projectShipment } from "./shipment/shipment-model";
 import type { ShopRepository, ShopSelection } from "./shop-session";
+
+// CreateHubOrderDto requires both fields. Match OrderStop.serviceDurationMinutes @default(15).
+const defaultStopMinutes = 15;
 
 type Order = Awaited<ReturnType<ReturnType<typeof createShopHubAdapter>["detail"]>>;
 type Tracking = Awaited<ReturnType<ReturnType<typeof createShopHubAdapter>["tracking"]>>;
@@ -110,6 +115,7 @@ function translate(error: unknown, action = false): never {
 }
 
 export function createShopProductRepository(transport: HubTransport): ShopRepository {
+  const vault = teamSession("CUSTOMER", transport.authority);
   const api = createShopHubAdapter(transport);
   const sessions = new WeakMap<ShopFixtureSession, State>();
 
@@ -157,41 +163,76 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
     } catch (error) { translate(error); }
   }
 
+  async function connect(input: SavedSession | { username: string; password: string }) {
+    let auth: HubSession | undefined;
+    try {
+      let username: string;
+      let profile: { name: string; customers: ShopSelection["customers"] };
+      if ("accessToken" in input) {
+        const restored = await transport.resume(input);
+        auth = restored.auth;
+        username = restored.username;
+        profile = restored;
+      } else {
+        username = input.username;
+        auth = await transport.login(username, input.password);
+        if (auth.user.role !== "CUSTOMER") throw new ShopFixtureError("NO_SHOP_ACCESS");
+        profile = await transport.profile(auth);
+      }
+      if (!profile.customers.length) throw new ShopFixtureError("NO_SHOP_ACCESS");
+      const sessionAuth = auth;
+      const catalog = await readCatalog(auth).catch(() => unavailable);
+      let chosen = false;
+      const selection: ShopSelection = {
+        customers: profile.customers,
+        choose(id) {
+          const customer = profile.customers.find(row => row.id === id);
+          if (chosen || !customer || Date.parse(sessionAuth.expiresAt) <= Date.now()) throw new ShopFixtureError("NO_SHOP_ACCESS");
+          chosen = true;
+          const session: ShopFixtureSession = { expiresAt: Date.parse(sessionAuth.expiresAt), member: {
+            userId: sessionAuth.user.id, username, fullName: profile.name, membershipLabel: "Thành viên Shop", email: "",
+            shop: { id: customer.id, code: customer.code, name: customer.name, contact: "" },
+          } };
+          vault.save(sessionAuth, customer.id);
+          sessions.set(session, { auth: sessionAuth, catalog, details: new Map(), edits: new Map(), drafts: new Set(), wires: new Map() });
+          return session;
+        },
+        cancel() { if (!chosen) { chosen = true; void transport.logout(sessionAuth).catch(() => undefined); } },
+      };
+      if ("scopeId" in input) return selection.choose(input.scopeId);
+      return selection.customers.length === 1 ? selection.choose(selection.customers[0].id) : selection;
+    } catch (error) {
+      if (auth && "username" in input) void transport.logout(auth).catch(() => undefined);
+      if (error instanceof ShopFixtureError) throw error;
+      const failure = loginFailure(error, !!auth);
+      throw new ShopFixtureError(failure === "NO_ACCESS" ? "NO_SHOP_ACCESS" : failure);
+    }
+  }
   return {
     live: true,
-    async signIn(username, password) {
-      let auth: HubSession | undefined;
-      try {
-        auth = await transport.login(username, password);
-        if (auth.user.role !== "CUSTOMER") throw new ShopFixtureError("NO_SHOP_ACCESS");
-        const profile = await transport.profile(auth);
-        if (!profile.customers.length) throw new ShopFixtureError("NO_SHOP_ACCESS");
-        const sessionAuth = auth;
-        const catalog = await readCatalog(auth).catch(() => unavailable);
-        let chosen = false;
-        const selection: ShopSelection = {
-          customers: profile.customers,
-          choose(id) {
-            const customer = profile.customers.find(row => row.id === id);
-            if (chosen || !customer || Date.parse(sessionAuth.expiresAt) <= Date.now()) throw new ShopFixtureError("NO_SHOP_ACCESS");
-            chosen = true;
-            const session: ShopFixtureSession = { expiresAt: Date.parse(sessionAuth.expiresAt), member: {
-              userId: sessionAuth.user.id, username, fullName: profile.name, membershipLabel: "Thành viên Shop", email: "",
-              shop: { id: customer.id, code: customer.code, name: customer.name, contact: "" },
-            } };
-            sessions.set(session, { auth: sessionAuth, catalog, details: new Map(), edits: new Map(), drafts: new Set(), wires: new Map() });
-            return session;
-          },
-          cancel() { if (!chosen) { chosen = true; void transport.logout(sessionAuth).catch(() => undefined); } },
-        };
-        return selection.customers.length === 1 ? selection.choose(selection.customers[0].id) : selection;
-      } catch (error) {
-        if (auth) void transport.logout(auth).catch(() => undefined);
-        if (!auth && error instanceof HubHttpError && error.status === 401) throw new ShopFixtureError("INVALID_CREDENTIALS");
-        translate(error);
-      }
+    // Keep disabled until CUSTOMER authorization and address handling are approved.
+    geocode: process.env.EXPO_PUBLIC_SHOP_GEOCODING_APPROVED === "public-landmarks" ? async (session, address) => {
+      const state = active(session);
+      const key = publicLandmark(address);
+      if (!key) return [];
+      const results = await transport.geocode(state.auth, key);
+      active(session);
+      return results;
+    } : undefined,
+    signIn(username, password) {
+      vault.clear();
+      return connect({ username, password });
+    },
+    restore() {
+      const saved = vault.read();
+      if (!saved) return;
+      return connect(saved).catch(error => {
+        if (error instanceof ShopFixtureError && !["NETWORK", "SERVER"].includes(error.code)) vault.clear();
+        throw error;
+      });
     },
     logout(session) {
+      vault.clear();
       const state = sessions.get(session);
       sessions.delete(session);
       if (state) void transport.logout(state.auth).catch(() => undefined);
@@ -249,8 +290,7 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
       });
       state.edits.set(draftId, order);
       state.drafts.add(draftId);
-      return { draftId, shopId: order.customerId, sender, buyer, lines, pickupMinutes: String(sender.minutes),
-        deliveryMinutes: String(buyer.minutes), editing: { id, number: order.orderNumber, version, note: order.reviewNote,
+      return { draftId, shopId: order.customerId, sender, buyer, lines, editing: { id, number: order.orderNumber, version, note: order.reviewNote,
           branchId: order.branchId, relay: order.relayId },
         selection: selectHubPair({ sender, buyer }, { sourceId: sender.locationId, destinationId: buyer.locationId }, state.catalog) };
     },
@@ -271,8 +311,7 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
     },
     async submitDraft(session, submissionId, draft: ShopDraft) {
       const state = active(session), customerId = session.member.shop.id;
-      const pickupMinutes = serviceMinutes(draft.pickupMinutes), deliveryMinutes = serviceMinutes(draft.deliveryMinutes);
-      if (!state.drafts.has(draft.draftId) || draft.shopId !== customerId || pickupMinutes === undefined || deliveryMinutes === undefined) {
+      if (!state.drafts.has(draft.draftId) || draft.shopId !== customerId) {
         throw new ShopFixtureError("VALIDATION_ERROR");
       }
       const packageTypes = new Map(draft.lines.map(line => [line.id, line.packageType?.trim()]));
@@ -287,6 +326,9 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
       const original = state.edits.get(draft.draftId);
       if (draft.editing ? !original || original.id !== draft.editing.id || original.version !== draft.editing.version : original)
         throw new ShopFixtureError("REJECTED");
+      const pickupMinutes = original ? original.stops.find(stop => stop.type === "PICKUP")?.minutes : defaultStopMinutes;
+      const deliveryMinutes = original ? original.stops.find(stop => stop.type === "DELIVERY")?.minutes : defaultStopMinutes;
+      if (pickupMinutes === undefined || deliveryMinutes === undefined) throw new ShopFixtureError("VALIDATION_ERROR");
       const checked = validateDraft(draft, editCatalog(state.catalog, draft.editing));
       if ("error" in checked) throw new ShopFixtureError(checked.error);
       wire ??= { snapshot, createKey: randomUUID(), submitKey: randomUUID() };

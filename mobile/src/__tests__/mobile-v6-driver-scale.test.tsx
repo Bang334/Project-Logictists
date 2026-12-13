@@ -74,6 +74,7 @@ test("jumps directly to step 78 and searches packages in the approved plan", () 
     ({ ...source.steps[index === 77 ? 1 : 0], id: String(index + 1) })) };
   const { unmount } = render(<SafeAreaProvider initialMetrics={metrics}><LoadingPlanViewer plan={plan} live back={jest.fn()} /></SafeAreaProvider>);
   expect(screen.getByText("Bước 1 / 78")).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Chọn lượt ghé, điểm và bước"));
   fireEvent.changeText(screen.getByLabelText("Số bước"), "78");
   fireEvent.press(screen.getByLabelText("Đến bước"));
   expect(screen.getByText("Bước 78 / 78")).toBeTruthy();

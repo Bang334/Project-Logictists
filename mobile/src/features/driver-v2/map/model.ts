@@ -1,3 +1,4 @@
+import { operationalRoute, settled } from "../operational-task";
 import { evaluateFreshness, sameScope, type Scope } from "../gps/lifecycle";
 import { validSample, type Row } from "../gps/telemetry";
 import { isPosition, normalizeGeometry, type Position } from "./route-geometry";
@@ -59,10 +60,10 @@ type LiveStop = Omit<Stop, "address" | "longitude" | "latitude"> & {
 export function projectLiveStops(stops: readonly LiveStop[], tripStatus: string) {
   const actual = Object.fromEntries(stops.map(stop => [stop.id, {
     arrivedAt: stop.arrivedAt ? Date.parse(stop.arrivedAt) : undefined,
-    completed: Boolean(stop.departedAt || (stop.stopType === "DEPOT_END" && stop.status === "COMPLETED" && stop.arrivedAt)),
+    completed: settled(stop),
   }]));
   const current = ["COMPLETED", "CANCELLED"].includes(tripStatus) ? undefined
-    : stops.find(stop => stop.status !== "SKIPPED" && !actual[stop.id]?.completed);
+    : operationalRoute(stops).find(stop => !actual[stop.id]?.completed);
   return projectStops(stops.map(stop => ({ ...stop, address: stop.address ?? "Điểm dừng",
     latitude: stop.latitude ?? null, longitude: stop.longitude ?? null })), actual, current?.id);
 }

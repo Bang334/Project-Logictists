@@ -28,8 +28,9 @@ module.exports = config => {
   const channel = process.env.SMART_TMS_ANDROID_QA_CHANNEL;
   const origin = process.env.EXPO_PUBLIC_API_URL;
   if (role !== "shop" && role !== "driver") throw new Error("Invalid Smart TMS Android QA role");
+  const team = channel === "team";
   const review = channel === "review" && role === "shop";
-  if ((channel !== undefined && channel !== "v6" && !review) || channel !== process.env.EXPO_PUBLIC_ANDROID_QA_CHANNEL) {
+  if ((channel !== undefined && channel !== "v6" && !review && !team) || channel !== process.env.EXPO_PUBLIC_ANDROID_QA_CHANNEL) {
     throw new Error("Android QA requires a matching build channel");
   }
   if (process.env.EXPO_PUBLIC_ANDROID_QA_ROLE !== role || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin ?? "") ||
@@ -43,26 +44,27 @@ module.exports = config => {
   }
   const driver = role === "driver";
   const v6 = channel === "v6";
-  const suffix = review ? "-review-qa" : v6 ? "-v6-qa" : "-qa";
+  const suffix = team ? "" : review ? "-review-qa" : v6 ? "-v6-qa" : "-qa";
   const result = withLoopbackHttp({
     ...config,
-    name: (driver ? "Smart TMS Driver" : "Smart TMS Shop") + (review ? " Review QA" : v6 ? " v6 QA" : " QA"),
+    name: (driver ? "Smart TMS Driver" : "Smart TMS Shop") + (team ? "" : review ? " Review QA" : v6 ? " v6 QA" : " QA"),
     slug: "smart-tms-" + role + suffix,
     icon: driver ? "./assets/qa-release-driver.png" : "./assets/qa-release-shop.png",
     scheme: "smart-tms-" + role + suffix,
     updates: { ...config.updates, enabled: false },
-    extra: { ...config.extra, androidQaRole: role, androidQaOrigin: origin, ...(v6 || review ? { androidQaChannel: channel } : {}) },
+    extra: { ...config.extra, androidQaRole: role, androidQaOrigin: origin, ...(team || v6 || review ? { androidQaChannel: channel } : {}) },
     android: {
       ...config.android,
-      package: "com.smarttms." + role + (review ? ".reviewqa" : v6 ? ".v6qa" : ".releaseqa"),
-      versionCode: review ? 7 : v6 ? 6 : 4,
+      package: "com.smarttms." + role + (team ? "" : review ? ".reviewqa" : v6 ? ".v6qa" : ".releaseqa"),
+      versionCode: team ? (driver ? 11 : 13) : review ? 7 : v6 ? 6 : 4,
       allowBackup: false,
       adaptiveIcon: { foregroundImage: driver ? "./assets/qa-release-driver.png" : "./assets/qa-release-shop.png",
         backgroundColor: driver ? "#172D74" : "#0E5475" },
-      permissions: driver ? ["android.permission.POST_NOTIFICATIONS", "android.permission.RECEIVE_BOOT_COMPLETED"] : [],
+      permissions: driver ? ["android.permission.POST_NOTIFICATIONS", "android.permission.RECEIVE_BOOT_COMPLETED"] :
+        team ? ["android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"] : [],
       blockedPermissions: driver ? ["android.permission.RECORD_AUDIO"] :
-        ["android.permission.CAMERA", "android.permission.RECORD_AUDIO", "android.permission.ACCESS_COARSE_LOCATION",
-          "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_BACKGROUND_LOCATION",
+        ["android.permission.CAMERA", "android.permission.RECORD_AUDIO",
+          ...(team ? [] : ["android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"]), "android.permission.ACCESS_BACKGROUND_LOCATION",
           "android.permission.FOREGROUND_SERVICE_LOCATION", "android.permission.POST_NOTIFICATIONS"],
     },
     plugins: [
