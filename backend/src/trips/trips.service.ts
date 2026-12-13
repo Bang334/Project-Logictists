@@ -2833,8 +2833,9 @@ export class TripsService {
           }
         }
         const selection = new Set(orders.map(order => order.id));
-        snapshot.orders = snapshot.orders.filter(order => selection.has(order.source_order_id ?? order.id))
-          .map(order => ({ ...order, pickup_window_end_sec: Math.min(order.pickup_window_end_sec, firstDayEnd) }));
+        // Keep each order's full pickup window (like DEMO_SELECTOR) so multi-day overnight
+        // trips departing on Day 1 can still pick up return/backhaul loads on Day 2+.
+        snapshot.orders = snapshot.orders.filter(order => selection.has(order.source_order_id ?? order.id));
       }
       if (!demoStacking) snapshot.orders = splitOversizedOrdersAcrossFleet(snapshot.orders, baseVehicles);
       if (rollingDispatch && !useRemainingBudget) {
