@@ -8,7 +8,20 @@ import {
   resolveCurrentDispatchStart,
 } from '../../src/trips/service-day';
 
-import { estimateAssignmentDrivingSeconds } from '../../src/trips/interprovincial-policy';
+import { estimateAssignmentDrivingSeconds, expectedWarehouseStopServiceSec } from '../../src/trips/interprovincial-policy';
+
+describe('warehouse service duration', () => {
+  it.each([
+    [225, 370],
+    [225.001, 371],
+    [375, 398],
+  ])('matches optimizer rounding for %s kg at a continuing warehouse stop', (weightKg, expectedSec) => {
+    const location = { id: 'warehouse', handlingSecPerTon: 180, handlingSecPerPackage: 15, dockingTimeSec: 720 };
+    expect(expectedWarehouseStopServiceSec({
+      baseServiceSec: 300, location, previousLocationKey: location.id, totalWeightKg: weightKg, packageCount: 2,
+    })).toEqual({ expectedSec, locationKey: location.id });
+  });
+});
 
 describe('service day planning', () => {
   it('excludes only confirmed stop dwell inside the counted assignment window', () => {

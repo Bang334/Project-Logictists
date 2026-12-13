@@ -76,12 +76,19 @@ describe('warehouse operational reads (repository mocks)', () => {
       order: { count: jest.fn().mockResolvedValue(1), findMany: jest.fn().mockResolvedValue([{ id: 'order', packages: [{ declaredWeightG: 1000n }] }]) },
       vehicle: { count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockResolvedValue([]) },
       tripStop: { count: jest.fn().mockResolvedValue(1), findMany: jest.fn() },
-      warehouseReceipt: { findFirst: jest.fn() },
+      warehouseReceipt: { findFirst: jest.fn(), count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn(async (queries: Promise<unknown>[]) => Promise.all(queries)),
     };
     return { tx, service: new WarehousesService(tx as unknown as PrismaService, {} as HubCommandService, {} as OutboxService) };
   }
   const reader: Principal = { ...actor, grants: [{ ...actor.grants[0], permissions: ['warehouses.read'] }] };
+  it('filters receipt numbers before pagination within the authorized warehouse', async () => {
+    const { tx, service } = reads();
+    await service.receipts(reader, 'warehouse', { page: 2, pageSize: 25, receiptNumber: '  wrc-ab_%  ' });
+    const where = { locationId: 'warehouse', receiptNumber: { contains: 'wrc-ab\\_\\%', mode: 'insensitive' } };
+    expect(tx.warehouseReceipt.count).toHaveBeenCalledWith({ where });
+    expect(tx.warehouseReceipt.findMany).toHaveBeenCalledWith(expect.objectContaining({ where, skip: 25, take: 25 }));
+  });
   it('returns current approved recovery packages when reopening a draft receipt', async () => {
     const { tx, service } = reads();
     tx.warehouseReceipt.findFirst.mockResolvedValue({ id: 'receipt', status: 'DRAFT', items: [], tripStop: {
@@ -92,13 +99,30 @@ describe('warehouse operational reads (repository mocks)', () => {
     });
     expect(tx.warehouseReceipt.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'receipt', locationId: 'warehouse' } }));
   });
-  it('lists only confirmed source orders with unreceived packages and serializes declared weights', async () => {
+  it('lists only confirmed source orders with uncounted packages and serializes declared weights', async () => {
     const { tx, service } = reads();
+    tx.order.findMany.mockResolvedValue([{
+      id: 'order',
+      packages: [{ declaredWeightG: 1000n }],
+      stops: [
+        { type: 'PICKUP', contactName: 'Người gửi mẫu', location: { name: 'Kho nguồn' } },
+        { type: 'DELIVERY', contactName: 'Người nhận mẫu', location: { name: 'Kho đích' } },
+      ],
+    }]);
     const result = await service.inbound(reader, 'warehouse', { page: 2, pageSize: 25 });
+    const uncountedPackages = {
+      status: 'DRAFT', currentTripId: null, currentLocationId: null,
+      warehouseReceiptItems: { none: { receipt: { locationId: 'warehouse', receiptType: 'FROM_SHIPPER', status: 'DRAFT' } } },
+    };
     expect(tx.order.findMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 25, take: 25,
       where: expect.objectContaining({ status: 'CONFIRMED', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
-        stops: { some: { type: 'PICKUP', locationId: 'warehouse' } }, packages: { some: { status: 'DRAFT', currentTripId: null, currentLocationId: null } } }) }));
-    expect(result.items).toEqual([{ id: 'order', packages: [{ declaredWeightG: '1000' }] }]);
+        stops: { some: { type: 'PICKUP', locationId: 'warehouse' } }, packages: { some: uncountedPackages } }),
+      select: expect.objectContaining({ packages: expect.objectContaining({ where: uncountedPackages }) }) }));
+    expect(tx.order.count).toHaveBeenCalledWith({ where: expect.objectContaining({ packages: { some: uncountedPackages } }) });
+    expect(result.items).toEqual([{
+      id: 'order', declaredSenderName: 'Người gửi mẫu', destinationWarehouseName: 'Kho đích',
+      packages: [{ declaredWeightG: '1000' }],
+    }]);
     expect(tx.location.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ OR: [{ id: 'warehouse', managingBranchId: 'branch' }] }) }));
   });
   it('exposes minimal available vehicle data for the assigned warehouse', async () => {

@@ -12,7 +12,7 @@ import { OptimizationProcessor } from './optimization.processor';
 import { OptimizationRecoveryService } from './optimization-recovery.service';
 import { OptimizationJobMetricsService } from './optimization-job-metrics.service';
 import { OptimizationJobMetricsController } from './optimization-job-metrics.controller';
-import { TripCostController, TripCostOptionController } from './trip-cost.controller';
+import { TripActualCostController, TripCostController, TripCostOptionController } from './trip-cost.controller';
 import { TripCostService } from './trip-cost.service';
 import { HubCommandService } from '../hub/hub-command.service';
 
@@ -55,7 +55,7 @@ function redisConnection(urlValue: string | undefined) {
     OptimizationRecoveryService,
     OptimizationJobMetricsService,
   ],
-  controllers: [TripsController, OptimizationJobMetricsController, TripCostController, TripCostOptionController],
+  controllers: [TripsController, OptimizationJobMetricsController, TripCostController, TripCostOptionController, TripActualCostController],
   exports: [TripsService, OptimizationJobsService],
 })
 export class TripsModule {}

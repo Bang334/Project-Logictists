@@ -22,6 +22,7 @@ const incidentSelect = {
 
 export class HubIncidentQuery extends HubPageDto {
   @IsOptional() @IsIn(states) status?: typeof states[number];
+  @IsOptional() @IsIn(['DRIVER']) source?: 'DRIVER';
 }
 
 export class HubIncidentCommand {
@@ -75,13 +76,52 @@ export class HubIncidentsService {
 
   async list(user: Principal, tripId: string, q: HubIncidentQuery) {
     await this.trip(this.db, user, tripId, 'trips.read');
-    const where: Prisma.HubIncidentWhereInput = { stop: { tripId }, status: q.status };
+    const where: Prisma.HubIncidentWhereInput = { stop: { tripId }, status: q.status,
+      ...(q.source === 'DRIVER' ? { events: { some: { action: 'DRIVER_REPORTED' } } } : {}) };
     const [total, items] = await this.db.$transaction([
       this.db.hubIncident.count({ where }),
       this.db.hubIncident.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize,
-        select: incidentSelect,
+        select: q.source === 'DRIVER' ? { ...incidentSelect, events: {
+          where: { action: 'DRIVER_REPORTED' }, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], take: 1,
+          select: { note: true, occurredAt: true, receiptItem: { select: { result: true, condition: true, discrepancyReason: true } } },
+        } } : incidentSelect,
       }),
     ]);
+    return { total, items, page: q.page, pageSize: q.pageSize };
+  }
+
+  async driverReports(user: Principal, q: HubPageDto) {
+    const dispatcher = {
+      ...user,
+      grants: user.grants.filter(grant => grant.role === 'TRANSPORT_DISPATCHER' && grant.scopeType === 'BRANCH'),
+    };
+    const where: Prisma.HubIncidentEventWhereInput = {
+      action: 'DRIVER_REPORTED',
+      incident: { stop: { trip: tripFilter(dispatcher, 'trips.read', q.branchId) } },
+    };
+    const [total, rows] = await this.db.$transaction([
+      this.db.hubIncidentEvent.count({ where }),
+      this.db.hubIncidentEvent.findMany({
+        where, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+        skip: (q.page - 1) * q.pageSize, take: q.pageSize,
+        select: {
+          id: true, note: true, observedAt: true, occurredAt: true,
+          actor: { select: { fullName: true } },
+          incident: { select: {
+            package: { select: { packageCode: true, order: { select: { orderNumber: true } } } },
+            stop: { select: { address: true, location: { select: { name: true } }, trip: { select: { tripNumber: true } } } },
+          } },
+        },
+      }),
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const items = rows.map(({ actor, incident: { stop, package: pkg }, ...event }) => ({
+      ...event,
+      driverName: actor?.fullName ?? null,
+      tripNumber: stop.trip.tripNumber,
+      locationName: stop.location?.name ?? stop.address,
+      packageCode: pkg.packageCode,
+      orderNumber: pkg.order?.orderNumber ?? null,
+    }));
     return { total, items, page: q.page, pageSize: q.pageSize };
   }
 

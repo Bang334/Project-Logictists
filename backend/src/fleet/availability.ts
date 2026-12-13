@@ -1,7 +1,17 @@
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { isISO8601 } from 'class-validator';
 
 export type ResourceKind = 'vehicles' | 'drivers';
+export function zonedInterval(startsAt: unknown, endsAt: unknown) {
+  const isTimestamp = (value: unknown): value is string => typeof value === 'string'
+    && isISO8601(value, { strict: true, strictSeparator: true }) && /T.+(?:Z|[+-]\d{2}:\d{2})$/i.test(value);
+  if (!isTimestamp(startsAt) || !isTimestamp(endsAt)) {
+    throw new BadRequestException('Khung kế hoạch cần ngày, giờ và múi giờ hợp lệ.');
+  }
+  return interval(startsAt, endsAt);
+}
+
 export function interval(startsAt: string, endsAt: string) {
   const start = new Date(startsAt), end = new Date(endsAt);
   if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) throw new BadRequestException({ code: 'INVALID_INTERVAL', message: 'Thời điểm kết thúc phải sau bắt đầu' });
@@ -14,14 +24,22 @@ export function minimumLicenseDate(instant: Date): Date {
   const local = new Date(instant.getTime() + 7 * 3600000);
   return new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()));
 }
-export function coversInterval(shifts: Array<{ startsAt: Date; endsAt: Date }>, start: Date, end: Date): boolean {
-  let cursor = start.getTime();
+export function uncoveredIntervals(shifts: Array<{ startsAt: Date; endsAt: Date }>, start: Date, end: Date) {
+  const gaps: Array<{ startsAt: Date; endsAt: Date }> = [];
+  let cursor = start;
   for (const shift of [...shifts].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())) {
-    if (shift.startsAt.getTime() > cursor) return false;
-    cursor = Math.max(cursor, shift.endsAt.getTime());
-    if (cursor >= end.getTime()) return true;
+    if (shift.endsAt <= cursor) continue;
+    if (shift.startsAt >= end) break;
+    if (shift.startsAt > cursor) gaps.push({ startsAt: cursor, endsAt: shift.startsAt });
+    cursor = shift.endsAt;
+    if (cursor >= end) break;
   }
-  return false;
+  if (cursor < end) gaps.push({ startsAt: cursor, endsAt: end });
+  return gaps;
+}
+
+export function coversInterval(shifts: Array<{ startsAt: Date; endsAt: Date }>, start: Date, end: Date): boolean {
+  return uncoveredIntervals(shifts, start, end).length === 0;
 }
 
 /** Shared temporal data checks, not a routing/spatial/rest validator. Caller holds resource locks on publish. */

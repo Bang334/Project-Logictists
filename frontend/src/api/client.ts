@@ -54,6 +54,7 @@ export function updateApiToken(token: string) { currentToken = token; }
 export function resetRequests() { generation++; abort.abort(); abort = new AbortController(); }
 export function apiErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
+    if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') return 'Máy chủ phản hồi quá lâu. Vui lòng thử lại.';
     if (!error.response) return 'Không kết nối được backend. Vui lòng kiểm tra kết nối và thử lại.';
     const message: unknown = error.response.data?.message;
     if (typeof message === 'string') return message;
@@ -187,8 +188,8 @@ export const customersApi = {
 export const vehiclesApi = {
   getAll: (branchId?: string, status?: string) =>
     apiClient.get<Vehicle[]>('/vehicles', { params: { branchId, status } }),
-  getAvailable: (branchId?: string, transportMode?: 'HUB_TO_HUB') =>
-    apiClient.get<Vehicle[]>('/vehicles/available', { params: { branchId, transportMode } }),
+  getAvailable: (branchId?: string, transportMode?: 'HUB_TO_HUB', at?: string, until?: string) =>
+    apiClient.get<Vehicle[]>('/vehicles/available', { params: { branchId, transportMode, at, until } }),
   getHubUseCandidates: async (branchId: string) => {
     const { data } = await apiClient.get<unknown>('/vehicles/hub-use-approvals', { params: { branchId } });
     if (!Array.isArray(data) || !data.every((row): row is HubVehicleUseCandidate => hubRecord(row) &&
@@ -206,11 +207,40 @@ export const vehiclesApi = {
     apiClient.patch<Vehicle>(`/vehicles/${id}`, data),
 };
 
+export interface ManualPlanningDriver {
+  id: string;
+  fullName: string;
+  licenseClass: string;
+  distanceKm: number;
+  eligibility: 'COVERED' | 'NEEDS_SHIFT';
+}
+
+export interface ManualShiftRequest {
+  id: string;
+  driverId: string;
+  warehouseId: string;
+  startsAt: string;
+  endsAt: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  reason: string;
+  driver: { fullName: string };
+  warehouse: { name: string };
+}
+
 export const driversApi = {
   getAll: (branchId?: string, status?: string) =>
     apiClient.get<Driver[]>('/drivers', { params: { branchId, status } }),
   getAvailable: (branchId?: string, transportMode?: 'HUB_TO_HUB', at?: string) =>
     apiClient.get<Driver[]>('/drivers/available', { params: { branchId, transportMode, at } }),
+  manualPlanning: (branchId: string, warehouseId: string, at: string, until: string) =>
+    apiClient.get<ManualPlanningDriver[]>('/drivers/manual-planning', { params: { branchId, warehouseId, at, until } }),
+  manualShiftRequests: (branchId: string) =>
+    apiClient.get<ManualShiftRequest[]>('/drivers/manual-shift-requests', { params: { branchId } }),
+  requestManualShift: (data: { branchId: string; driverId: string; warehouseId: string; startsAt: string; endsAt: string; reason: string }, key: string) =>
+    apiClient.post('/drivers/manual-shift-requests', data, { headers: { 'Idempotency-Key': key } }),
+  decideManualShift: (id: string, branchId: string, decision: 'APPROVED' | 'REJECTED', key: string) =>
+    apiClient.post(`/drivers/manual-shift-requests/${id}/decision`, { branchId, decision, readyAtWarehouse: decision === 'APPROVED' },
+      { headers: { 'Idempotency-Key': key } }),
   getById: (id: string) => apiClient.get<Driver>(`/drivers/${id}`),
   update: (id: string, data: Partial<Driver> & { expectedUpdatedAt: string }) =>
     apiClient.patch<Driver>(`/drivers/${id}`, data),

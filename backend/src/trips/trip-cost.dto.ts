@@ -46,6 +46,11 @@ export class ReviewTripCostDto {
   reason?: string;
 }
 
+export class ConfirmTripActualCostsDto {
+  @Matches(/^[0-9a-f]{64}$/)
+  confirmationToken!: string;
+}
+
 export class SelectCostOptionDto {
   @IsInt()
   @Min(1)

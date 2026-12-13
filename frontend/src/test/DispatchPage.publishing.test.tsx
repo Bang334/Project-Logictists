@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from 'antd';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import DispatchPage from '../pages/DispatchPage';
@@ -8,6 +8,7 @@ const fixture = vi.hoisted(() => ({
   getLoadProfile: vi.fn(),
   getVehicles: vi.fn(),
   getDrivers: vi.fn(),
+  getManualDrivers: vi.fn(),
   getOrders: vi.fn(),
   join: vi.fn<(event: string, branch: string, callback: () => void) => void>(),
   listeners: new Map<string, () => void>(),
@@ -23,8 +24,12 @@ vi.mock('../api/client', () => ({
   } }) },
   tripsApi: { getAll: fixture.getTrips, getLoadProfile: fixture.getLoadProfile },
   vehiclesApi: { getAvailable: fixture.getVehicles },
-  driversApi: { getAvailable: fixture.getDrivers },
+  driversApi: { getAvailable: fixture.getDrivers, manualPlanning: fixture.getManualDrivers,
+    manualShiftRequests: vi.fn().mockResolvedValue({ data: [] }) },
   ordersApi: { getAvailableForDispatch: fixture.getOrders },
+  mapboxApi: { getDrivingRouteThrough: vi.fn().mockResolvedValue({
+    coordinates: [[106.7, 10.9], [107.1, 11]], distanceMeters: 72000, durationSeconds: 6000,
+  }) },
 }));
 vi.mock('../api/realtime', () => ({ getRealtimeSocket: () => ({
   on: (event: string, listener: () => void) => fixture.listeners.set(event, listener),
@@ -48,6 +53,56 @@ beforeEach(() => {
   fixture.getLoadProfile.mockReset().mockResolvedValue({ data: null });
 });
 afterEach(cleanup);
+
+it('keeps load figures compact and shows failed validation as an error', async () => {
+  fixture.getTrips.mockResolvedValueOnce({ data: [{
+    id: 'load-check', tripNumber: 'TRIP-LONG-EXAMPLE-1234567890', status: 'PLANNED',
+    version: 2, approvedPlanVersion: 2, assignments: [], stops: [],
+    vehicle: { plateNumber: '51C-012.34', model: 'Xe tải', payloadCapacityKg: 5000, volumeCapacityM3: 27.6 },
+    totalDistanceKm: 12, totalDurationMinutes: 40,
+  }] });
+  fixture.getLoadProfile.mockResolvedValueOnce({ data: {
+    isValid: false, maxWeightKg: 257.5, maxVolumeM3: 0.101394, errors: ['Vượt giới hạn tải'],
+    loadProfile: [{ stopIndex: 1, stopAddress: 'Kho Sóng Thần', stopType: 'PICKUP', action: 'LOAD',
+      currentWeightKg: 257.5, currentVolumeM3: 0.101394,
+      weightUtilizationPercent: 5.1499999999999995, volumeUtilizationPercent: 0.3673695652173913 }],
+  } });
+  render(<App><DispatchPage publishView /></App>);
+  expect(await screen.findByText('Kế hoạch chưa đạt kiểm tra tải trọng')).toBeVisible();
+  expect(screen.getByText('Vượt giới hạn tải')).toBeVisible();
+  expect(screen.getByText('5,15%')).toBeVisible();
+  expect(screen.getByText('0,37%')).toBeVisible();
+  expect(screen.queryByText(/0\.367369565/)).not.toBeInTheDocument();
+});
+
+it('builds a pickup-first draft and loads resources for the suggested warehouse and time window', async () => {
+  const pickup = { id: 'pickup', type: 'PICKUP', sequence: 1, locationId: 'source', latitude: 10.9, longitude: 106.7,
+    warehouseCode: 'SGN', warehouseName: 'Kho nguồn', address: 'Địa chỉ nguồn' };
+  const delivery = { ...pickup, id: 'delivery', type: 'DELIVERY', sequence: 2, locationId: 'destination',
+    warehouseCode: 'DAD', warehouseName: 'Kho đích', address: 'Địa chỉ đích', latitude: 11, longitude: 107.1 };
+  fixture.getOrders.mockResolvedValueOnce({ data: [{
+    id: 'order', orderNumber: 'DEMO-400-065', totalPackages: 2, totalWeightKg: 20, totalVolumeM3: 1,
+    stops: [pickup, delivery],
+  }] });
+  fixture.getVehicles.mockResolvedValue({ data: [] });
+  fixture.getManualDrivers.mockResolvedValueOnce({ data: [] });
+  render(<App><DispatchPage /></App>);
+  const order = await screen.findByRole('checkbox', { name: /DEMO-400-065/ });
+  expect(fixture.getManualDrivers).not.toHaveBeenCalled();
+  fireEvent.click(order);
+  await waitFor(() => expect(fixture.getManualDrivers).toHaveBeenCalledWith(
+    'branch-hcm', 'source', expect.any(String), expect.any(String),
+  ));
+  expect(screen.getByText('1. NHẬN')).toBeVisible();
+  expect(screen.getByText('2. GIAO')).toBeVisible();
+  expect(screen.getByRole('combobox', { name: 'Kho xuất phát' })).toBeEnabled();
+  expect(screen.getByRole('combobox', { name: 'Kho kết thúc' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Đưa điểm 1 xuống sau' }));
+  expect(screen.getByText('1. NHẬN')).toBeVisible();
+  expect(screen.getByRole('button', { name: /Tạo chuyến/ })).toBeDisabled();
+  fixture.getVehicles.mockReset();
+  fixture.getManualDrivers.mockReset();
+});
 
 it('keeps publishing filters and branch map after realtime updates', async () => {
   render(<App><DispatchPage publishView /></App>);

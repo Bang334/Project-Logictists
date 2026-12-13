@@ -5,7 +5,6 @@ import { Button, Drawer, Grid, Layout, Menu, Tooltip } from 'antd';
 import {
   CarOutlined,
   BankOutlined,
-  CalendarOutlined,
   CheckCircleOutlined,
   CompassOutlined,
   DashboardOutlined,
@@ -17,15 +16,11 @@ import {
   SettingOutlined,
   ThunderboltOutlined,
   UserOutlined,
+  WalletOutlined,
 } from '@ant-design/icons';
 import { useAuth } from '../context/AuthContext';
 
 const { Sider } = Layout;
-
-const optimizationItems = [
-  { key: 'dispatch-auto', icon: <ThunderboltOutlined />, label: 'Điều phối tự động' },
-  { key: 'demo-lich-tai-xe', icon: <CalendarOutlined />, label: 'Demo lịch tài xế' },
-];
 
 interface SidebarProps {
   currentTab: string;
@@ -64,12 +59,14 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, 
       { key: 'dashboard', icon: <DashboardOutlined />, label: 'Tổng quan vận hành' },
       { key: 'hub-orders', icon: <InboxOutlined />, label: 'Yêu cầu liên kho' },
       { key: 'dispatch-manual', icon: approvalDesk ? <CheckCircleOutlined /> : <CompassOutlined />, label: approvalDesk ? 'Duyệt kế hoạch' : 'Lập kế hoạch' },
-      ...optimizationItems,
+      { key: 'dispatch-auto', icon: <ThunderboltOutlined />, label: 'Điều phối tự động' },
       { key: 'dispatch-publish', icon: <SendOutlined />, label: 'Phát hành chuyến' },
       { key: 'trips', icon: <CarOutlined />, label: 'Giám sát chuyến' },
-      { key: 'warehouses', icon: <DatabaseOutlined />, label: warehouseOperations ? 'Kho & giao nhận kiện' : 'Tra cứu kho' },
+      { key: 'actual-costs', icon: <WalletOutlined />, label: 'Chi phí thực tế' },
+      ...(warehouseOperations ? [{ key: 'warehouses', icon: <DatabaseOutlined />, label: 'Kho & giao nhận kiện' }] : []),
     ] },
     { label: 'Tra cứu', items: [
+      ...(!warehouseOperations ? [{ key: 'warehouses', icon: <DatabaseOutlined />, label: 'Tra cứu kho' }] : []),
       { key: 'fleet', icon: <CarOutlined />, label: can('vehicles.manage') || can('drivers.manage') ? 'Quản lý xe và tài xế' : 'Tra cứu xe và tài xế' },
       { key: 'customers', icon: <UserOutlined />, label: 'Khách hàng vận tải' },
       { key: 'orders', icon: <InboxOutlined />, label: 'Đơn vận chuyển hiện có' },

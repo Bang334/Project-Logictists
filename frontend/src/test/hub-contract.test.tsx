@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseHubPage, parseHubReadyOrder, parseReceipt, parseWarehousePackage } from '../types/hub';
-import { useHubMutation } from '../utils/useHubResource';
+import { useHubMutation, useHubResource } from '../utils/useHubResource';
 
 describe('hub response contracts', () => {
   it('rejects invalid package measurements and preserves unknown declared measurements', () => {
@@ -27,6 +27,33 @@ describe('hub response contracts', () => {
     expect(parsed.packages[0].weightG).toBe('1000');
     expect(JSON.stringify(parsed)).not.toContain('test-');
     expect(() => parseHubReadyOrder({ ...payload, packages: [{ ...payload.packages[0], weightG: 1000 }] })).toThrow();
+  });
+});
+
+describe('hub resource refresh', () => {
+  it('keeps displayed rows and coalesces realtime updates during a read', async () => {
+    const reads: Array<(rows: string[]) => void> = [];
+    const load = vi.fn(() => new Promise<string[]>(resolve => { reads.push(resolve); }));
+    const { result, rerender } = renderHook(({ revision }) => useHubResource(load, revision), {
+      initialProps: { revision: 0 },
+    });
+
+    expect(result.current.loading).toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(async () => reads[0](['current']));
+    expect(result.current).toMatchObject({ loading: false, data: ['current'] });
+
+    rerender({ revision: 1 });
+    rerender({ revision: 2 });
+    rerender({ revision: 3 });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ loading: false, data: ['current'] });
+
+    await act(async () => reads[1](['updated']));
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(result.current).toMatchObject({ loading: false, data: ['updated'] });
+    await act(async () => reads[2](['latest']));
+    expect(result.current).toMatchObject({ loading: false, data: ['latest'] });
   });
 });
 

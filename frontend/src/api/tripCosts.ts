@@ -1,4 +1,5 @@
 import { apiClient } from './client';
+import { parseHubPage } from '../types/hub';
 
 export const costCategories = {
   FUEL: 'Nhiên liệu', TOLL: 'Cầu đường', VEHICLE: 'Vận hành xe', DRIVER: 'Tài xế',
@@ -14,6 +15,25 @@ const nullableText = (value: unknown): value is string | null => value === null 
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const money = (value: unknown): value is string => text(value) && signedAmount.test(value);
 const invalid = () => new Error('Contract chi phí chuyến không hợp lệ');
+
+function readActualCostSummary(value: unknown) {
+  if (!record(value) || !text(value.id) || !text(value.tripNumber) || !text(value.status)
+    || !nullableText(value.driverName) || !nullableText(value.actualEndTime)
+    || (value.actualEndTime !== null && !Number.isFinite(Date.parse(value.actualEndTime)))
+    || (value.estimateVnd !== null && !money(value.estimateVnd)) || (value.differenceVnd !== null && !money(value.differenceVnd))
+    || !integer(value.pendingCount) || !nullableText(value.confirmationToken) || !Array.isArray(value.actual)) throw invalid();
+  const actual: unknown[] = value.actual;
+  return {
+    id: value.id, tripNumber: value.tripNumber, status: value.status, driverName: value.driverName, actualEndTime: value.actualEndTime,
+    estimateVnd: value.estimateVnd, differenceVnd: value.differenceVnd, pendingCount: value.pendingCount, confirmationToken: value.confirmationToken,
+    actual: actual.map(row => {
+      if (!record(row) || !text(row.currency) || !money(row.reported) || (row.approved !== null && !money(row.approved))) throw invalid();
+      return { currency: row.currency, reported: row.reported, approved: row.approved };
+    }),
+  };
+}
+
+export type TripActualCostSummary = ReturnType<typeof readActualCostSummary>;
 
 function readCostAmounts(value: unknown) {
   if (!record(value)) throw invalid();
@@ -71,6 +91,12 @@ export function parseTripCostLedger(value: unknown) {
 }
 
 export const tripCostsApi = {
+  async actualCosts(page: number) {
+    const { data } = await apiClient.get<unknown>('/trip-costs/actual', { params: { page, pageSize: 25 }, timeout: 15000 });
+    return parseHubPage(data, readActualCostSummary);
+  },
+  confirmActualCosts: (id: string, confirmationToken: string) =>
+    apiClient.post(`/trip-costs/actual/${id}/confirm`, { confirmationToken }),
   async ledger(id: string, page: number) {
     const { data } = await apiClient.get<unknown>(`/trips/${id}/costs`, { params: { page } });
     return parseTripCostLedger(data);

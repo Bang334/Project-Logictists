@@ -13,6 +13,7 @@ import { assertProfileVersion, assertStatusChangeAllowed, lockResourceProfile, n
 import { hasHubDoorMeasurements, hubDepartureLocation, hubPlanningVehicleWhere, hubVehicleDeparture, hubVehiclePresenceSelect, matchingHubVehicleApproval, vehicleWithoutReleasedHubTrip } from '../hub/hub-planning';
 import { ApproveHubVehicleUseDto } from './dto/approve-hub-vehicle-use.dto';
 import { fleetCommand } from '../fleet/fleet-command';
+import { zonedInterval } from '../fleet/availability';
 
 const HOME_DEPOT_SUMMARY_SELECT = {
   id: true,
@@ -63,10 +64,22 @@ export class VehiclesService {
     return flattenVehicleType(result);
   }
 
-  async getAvailable(user: Principal, branchId?: string, hubOnly = false) {
+  async getAvailable(user: Principal, branchId?: string, hubOnly = false, at?: string, until?: string) {
     const scope = branchFilter(user, 'vehicles.read', branchId);
+    const window = hubOnly && (at !== undefined || until !== undefined) ? zonedInterval(at, until) : null;
+    const overlaps = window && { startsAt: { lt: window.end }, endsAt: { gt: window.start } };
     const vehicles = await this.prisma.vehicle.findMany({
-      where: hubOnly ? hubPlanningVehicleWhere(scope) : { status: VehicleStatus.AVAILABLE, homeBranchId: scope },
+      where: hubOnly ? {
+        ...hubPlanningVehicleWhere(scope),
+        ...(window && overlaps ? {
+          AND: [
+            { reservations: { none: { ...overlaps, status: { in: ['HELD', 'ACTIVE'] } } } },
+            { unavailability: { none: { status: 'ACTIVE', startsAt: overlaps.startsAt,
+              OR: [{ endsAt: null }, { endsAt: overlaps.endsAt }] } } },
+            { trips: { none: { status: 'PLANNED', plannedStartTime: { lt: window.end }, plannedEndTime: { gt: window.start } } } },
+          ],
+        } : {}),
+      } : { status: VehicleStatus.AVAILABLE, homeBranchId: scope },
       include: {
         homeBranch: true,
         vehicleTypeRecord: true,

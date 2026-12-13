@@ -866,6 +866,8 @@ def solve_sharded_fleet(
                 if sig not in seen_sigs:
                     seen_sigs.add(sig)
                     checked_plans.append(valid)
+        for plan in checked_plans:
+            apply_planning_objective(request, plan)
         checked_plans.sort(key=_rolling_key)
         if not checked_plans:
             return FleetOptimizationBatchResponse(

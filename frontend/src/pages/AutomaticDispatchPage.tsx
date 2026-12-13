@@ -94,6 +94,7 @@ import {
   STACKING_OWNER_MODE_LABELS,
 } from '../types/settings';
 import { useAuth } from '../context/AuthContext';
+import { canOpenTab } from '../utils/navigationAccess';
 import {
   calculateDistanceKm,
   calculateStopMilestonesKm,
@@ -3388,7 +3389,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 Chế độ: {effectiveSettings.optimization.planningMode === 'BALANCED' ? 'Cân bằng giờ lái' : 'Tiết kiệm'}
               </Tag>
             </Space>
-            {onNavigate && can('settings.read') && (
+            {onNavigate && canOpenTab(user, 'settings', can, branchId) && (
               <Button
                 size="small"
                 type="link"

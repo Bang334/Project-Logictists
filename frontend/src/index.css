@@ -1671,6 +1671,53 @@ body {
   overflow-y: auto;
 }
 
+.dispatch-planning .dispatch-detail-card .ant-card-head-title {
+  padding-block: 10px;
+  white-space: normal;
+}
+
+.dispatch-map-title {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.dispatch-trip-code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dispatch-trip-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dispatch-trip-card-heading .ant-tag {
+  flex-shrink: 0;
+  margin-inline-end: 0;
+}
+
+.dispatch-form-actions .ant-btn {
+  height: auto;
+  min-height: 44px;
+  padding-block: 8px;
+  white-space: normal;
+}
+
+.dispatch-warehouse-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.dispatch-warehouse-fields .ant-select {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .dispatch-stop-row {
   display: flex;
   align-items: center;

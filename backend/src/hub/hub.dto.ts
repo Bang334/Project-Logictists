@@ -60,6 +60,10 @@ export class WarehouseVehicleLookupDto {
 }
 export class WarehouseStopsQueryDto extends HubPageDto {
   @IsOptional() @IsIn(['today']) view?: 'today';
+  @IsOptional() @IsIn(['trip']) pageBy?: 'trip';
+}
+export class WarehouseReceiptsQueryDto extends HubPageDto {
+  @IsOptional() @IsString() @MaxLength(80) receiptNumber?: string;
 }
 export class HubOrderQueryDto extends HubPageDto {
   @IsOptional() @IsString() @MaxLength(150) search?: string;

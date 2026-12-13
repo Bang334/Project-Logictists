@@ -3,8 +3,8 @@ import { canReadAudit } from '../types/audit';
 import { canManageAccounts } from '../types/accounts';
 
 const branchPages: Record<string, readonly string[]> = {
-  BRANCH_DISPATCH_LEAD: ['dashboard', 'orders', 'hub-orders', 'warehouses', 'dispatch-manual', 'trips', 'fleet', 'settings', 'customers'],
-  TRANSPORT_DISPATCHER: ['dashboard', 'orders', 'hub-orders', 'warehouses', 'customers', 'dispatch-manual', 'dispatch-auto', 'dispatch-publish', 'demo-lich-tai-xe', 'trips', 'settings', 'fleet'],
+  BRANCH_DISPATCH_LEAD: ['dashboard', 'orders', 'warehouses', 'dispatch-manual', 'actual-costs', 'fleet', 'settings', 'customers'],
+  TRANSPORT_DISPATCHER: ['hub-orders', 'customers', 'dispatch-manual', 'dispatch-auto', 'dispatch-publish', 'trips'],
   WAREHOUSE_OPERATOR: ['warehouses'],
 };
 
@@ -33,6 +33,9 @@ export function canOpenTab(user: User | null, tab: string, can: (permission: str
   if (tab === 'hub-orders') return can('orders.read');
   if (tab === 'warehouses') return can('warehouses.read');
   if (tab === 'trips') return can('trips.read');
+  if (tab === 'actual-costs') return can('trips.approve') && user.grants.some(grant =>
+    grant.role === 'BRANCH_DISPATCH_LEAD' && grant.scopeType === 'BRANCH' && !!grant.branchId &&
+    (!branchId || grant.branchId === branchId) && grant.permissions.includes('trips.approve'));
   if (tab === 'dashboard') return ['orders.read', 'trips.read', 'vehicles.read', 'drivers.read'].some(can);
   if (tab === 'fleet') return can('vehicles.read') || can('drivers.read');
   if (tab === 'dispatch-manual') return can('trips.plan') || can('trips.approve');

@@ -18,8 +18,9 @@ export class VehiclesController {
   @RequirePermission('vehicles.read')
   @Get('available')
   available(@Req() req: AuthRequest, @Query('branchId') branchId?: string,
-    @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode) {
-    return this.service.getAvailable(req.user, branchId, transportMode === TransportMode.HUB_TO_HUB);
+    @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode,
+    @Query('at') at?: string, @Query('until') until?: string) {
+    return this.service.getAvailable(req.user, branchId, transportMode === TransportMode.HUB_TO_HUB, at, until);
   }
   @RequirePermission('vehicles.read')
   @Get('types')

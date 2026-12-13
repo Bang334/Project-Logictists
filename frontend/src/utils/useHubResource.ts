@@ -21,15 +21,47 @@ async function rememberCommand(scope: string, fingerprint: string, fallbackKey: 
   }
 }
 
-export function useHubResource<T>(load: () => Promise<T>) {
+export function useHubResource<T>(load: () => Promise<T>, backgroundRevision?: number) {
   const [data, setData] = useState<T>(), [error, setError] = useState(''), [loading, setLoading] = useState(false), [revision, setRevision] = useState(0);
+  const refreshInBackground = useRef<() => void>(() => undefined);
+  const lastBackgroundRevision = useRef(backgroundRevision);
   const reload = useCallback(() => setRevision(n => n + 1), []);
   useEffect(() => {
     let live = true;
+    let inFlight = false;
+    let refreshQueued = false;
+    async function read() {
+      inFlight = true;
+      try {
+        const value = await load();
+        if (live) { setData(value); setError(''); }
+      } catch (e) {
+        if (live && !axios.isCancel(e)) setError(apiErrorMessage(e));
+      } finally {
+        inFlight = false;
+        if (live) {
+          setLoading(false);
+          if (refreshQueued) {
+            refreshQueued = false;
+            void read();
+          }
+        }
+      }
+    }
+
+    refreshInBackground.current = () => {
+      if (inFlight) refreshQueued = true;
+      else void read();
+    };
     setData(undefined); setError(''); setLoading(true);
-    void load().then(value => { if (live) setData(value); }).catch(e => { if (live && !axios.isCancel(e)) setError(apiErrorMessage(e)); }).finally(() => { if (live) setLoading(false); });
-    return () => { live = false; };
+    void read();
+    return () => { live = false; refreshInBackground.current = () => undefined; };
   }, [load, revision]);
+  useEffect(() => {
+    if (lastBackgroundRevision.current === backgroundRevision) return;
+    lastBackgroundRevision.current = backgroundRevision;
+    refreshInBackground.current();
+  }, [backgroundRevision]);
   return { data, error, loading, reload };
 }
 
