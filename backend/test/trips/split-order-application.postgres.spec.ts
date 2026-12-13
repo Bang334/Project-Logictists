@@ -96,9 +96,18 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
         homeBranchId: companyWide && index === 1 ? ids.otherBranch : ids.branch,
       })),
     });
+    // Cover the initial allocation and replan with real fleet eligibility.
+    await prisma.employee.createMany({
+      data: [ids.driverOne, ids.driverTwo].map((id, index) => ({
+        id, employeeCode: `SPLIT-${id}`, fullName: `Integration driver ${index + 1}`,
+        joinedOn: new Date('2026-01-01'),
+        branchId: companyWide && index === 1 ? ids.otherBranch : ids.branch,
+      })),
+    });
     await prisma.driver.createMany({
       data: [ids.driverOne, ids.driverTwo].map((id, index) => ({
         id,
+        employeeId: id,
         fullName: `Integration driver ${index + 1}`,
         citizenId: `CIT-${suffix}-${index}`,
         phone: `DRV-${suffix}-${index}`,
@@ -106,6 +115,13 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
         licenseClass: 'C',
         licenseExpiry: new Date('2035-01-01T00:00:00.000Z'),
         homeBranchId: companyWide && index === 1 ? ids.otherBranch : ids.branch,
+      })),
+    });
+    const shiftStart = new Date();
+    await prisma.driverShift.createMany({
+      data: [ids.driverOne, ids.driverTwo].map(driverId => ({
+        driverId, startsAt: shiftStart, endsAt: new Date(+shiftStart + 2 * 3600_000),
+        recordedById: ids.actor, reason: 'Split apply and replan test',
       })),
     });
     await prisma.order.create({
@@ -200,7 +216,9 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
     await prisma.trip.deleteMany({ where: { id: { in: tripIds } } });
     await prisma.package.deleteMany({ where: { orderId: ids.order } });
     await prisma.order.deleteMany({ where: { id: { in: [ids.order, ids.deferredOrder] } } });
+    await prisma.driverShift.deleteMany({ where: { driverId: { in: [ids.driverOne, ids.driverTwo] } } });
     await prisma.driver.deleteMany({ where: { homeBranchId: { in: [ids.branch, ids.otherBranch] } } });
+    await prisma.employee.deleteMany({ where: { id: { in: [ids.driverOne, ids.driverTwo] } } });
     await prisma.vehicle.deleteMany({ where: { homeBranchId: { in: [ids.branch, ids.otherBranch] } } });
     await prisma.vehicleType.deleteMany({ where: { id: ids.vehicleType } });
     await prisma.customer.deleteMany({ where: { id: ids.customer } });
