@@ -16,7 +16,8 @@ export interface Account {
   roleScopes: Array<{ scopeType: 'BRANCH' | 'COMPANY' | 'LOCATION'; locationId?: string | null; location?: { id: string; code: string; name: string } | null; role: { code: string; name: string }; branch: { id: string; code: string; name: string } | null }>;
 }
 export interface AccountList { items: Account[]; total: number; page: number; pageSize: number }
-export interface AccountDetail extends Account { scopeHistory: Array<Account['roleScopes'][number] & { active: boolean; role: { code: string; name: string; active: boolean }; branch: { id: string; code: string; name: string; active: boolean } | null }> }
+export interface EmployeeProfile { id: string; employeeCode: string; fullName: string }
+export interface AccountDetail extends Account { employee?: EmployeeProfile | null; scopeHistory: Array<Account['roleScopes'][number] & { active: boolean; role: { code: string; name: string; active: boolean }; branch: { id: string; code: string; name: string; active: boolean } | null }> }
 export function parseAccountDetail(value: unknown): AccountDetail {
   const account = parseAccount(value);
   if (!record(value) || !Array.isArray(value.scopeHistory)) throw new Error('Chi tiết phạm vi không hợp lệ');
@@ -34,7 +35,7 @@ export function parseAccountDetail(value: unknown): AccountDetail {
       ? { id: scope.location.id, code: scope.location.code, name: scope.location.name } : null;
     return { scopeType: scope.scopeType, active: scope.active, role: { code: scope.role.code, name: scope.role.name, active: scope.role.active }, branch, locationId: typeof scope.locationId === 'string' ? scope.locationId : null, location };
   });
-  return { ...account, scopeHistory };
+  return { ...account, employee: value.employee == null ? null : parseEmployeeProfile(value.employee), scopeHistory };
 }
 export interface AccountQuery { page: number; pageSize: number; search?: string; status?: 'active' | 'locked'; branchId?: string }
 export const branchRoleLabels = {
@@ -49,9 +50,17 @@ export function roleLabel(code: string): string {
   const labels: Record<string, string> = { ...branchRoleLabels, ADMIN: 'Quản trị viên', RESOURCE_MANAGER: 'Nhân viên quản lý tài nguyên', DRIVER: 'Tài xế', CUSTOMER: 'Khách hàng', ORDER_SCHEDULER: 'Xử lý đơn' };
   return labels[code] ?? code;
 }
-export interface CreateAccount { username: string; fullName: string; password: string; roleCode: keyof typeof branchRoleLabels; branchIds: string[]; locationId?: string }
+export interface CreateAccount { username: string; fullName: string; password: string; roleCode: keyof typeof branchRoleLabels; branchIds: string[]; locationId?: string; employeeId?: string }
 
 function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object'; }
+function parseEmployeeProfile(value: unknown): EmployeeProfile {
+  if (!record(value) || typeof value.id !== 'string' || typeof value.employeeCode !== 'string' || typeof value.fullName !== 'string') throw new Error('Hồ sơ nhân viên không hợp lệ');
+  return { id: value.id, employeeCode: value.employeeCode, fullName: value.fullName };
+}
+export function parseEmployeeProfiles(value: unknown): EmployeeProfile[] {
+  if (!Array.isArray(value)) throw new Error('Danh sách hồ sơ nhân viên không hợp lệ');
+  return value.map(parseEmployeeProfile);
+}
 export function parseAccount(value: unknown): Account {
   const isAccount = (value: unknown): value is Account => {
     if (!record(value) || typeof value.id !== 'string' || typeof value.username !== 'string' || typeof value.fullName !== 'string' || typeof value.role !== 'string'

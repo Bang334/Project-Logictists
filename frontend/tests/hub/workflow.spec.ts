@@ -30,7 +30,7 @@ async function fixture(page: Page, warehouseRole: boolean, admin = false, lead =
   const warehouseRows = warehouses.map(w => ({ ...w, timezone: 'Asia/Ho_Chi_Minh', updatedAt: '2026-12-01T00:00:00.000Z' }));
   const confirmations: Array<{ key: string | undefined; body: unknown }> = [];
   const writes: Array<{ path: string; key: string | undefined; body: unknown }> = [];
-  const permissions = warehouseRole ? ['warehouses.read','warehouses.receive','warehouses.release'] : admin ? ['warehouses.read','warehouses.manage','branches.manage','trips.plan'] : lead ? ['trips.read', 'trips.approve', 'warehouses.read'] : ['orders.read','orders.write','customers.read','warehouses.read','trips.read','trips.plan','trips.publish'];
+  const permissions = warehouseRole ? ['warehouses.read','warehouses.receive','warehouses.release'] : admin ? ['warehouses.read','warehouses.manage','branches.manage','trips.plan','users.read','users.create','users.lock'] : lead ? ['trips.read', 'trips.approve', 'warehouses.read'] : ['orders.read','orders.write','customers.read','warehouses.read','trips.read','trips.plan','trips.publish'];
   await page.addInitScript(() => { sessionStorage.setItem('tms_token', 'test-fixture-token'); });
   await page.route('**/*', async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
@@ -747,6 +747,66 @@ test('warehouse confirms arrival and departure at a depot with the displayed ver
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
   await expect(page.getByText(/Thực rời/)).toBeVisible();
   expect(writes).toEqual(['arrive', 'depart']);
+});
+
+test('account table keeps long names legible and lock accessible on narrow screens', async ({ page }) => {
+  await fixture(page, false, true);
+  const username = 'nvk_kho_phan_phoi_nam_tu_liem_ha_noi';
+  const account = { id: 'warehouse-account', username, fullName: 'NVK - Kho Phân phối Nam Từ Liêm - Hà Nội', role: 'STAFF', active: true,
+    createdAt: '2026-12-14T08:00:00+07:00', updatedAt: '2026-12-14T08:00:00+07:00', roleScopes: [{ scopeType: 'LOCATION',
+      role: { code: 'WAREHOUSE_OPERATOR', name: 'Nhân viên kho' }, branch: { id: branchId, code: 'HAN', name: 'Kho Vận Miền Bắc - Chi nhánh Hà Nội' } }] };
+  await page.route('https://hub-api.test/users?**', route => route.fulfill({ json: { items: [account], page: 1, pageSize: 20, total: 1 } }));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/accounts');
+  const row = page.getByRole('row').filter({ hasText: username });
+  await expect(row.getByRole('cell', { name: username, exact: true })).toHaveAttribute('title', username);
+  const name = row.getByRole('cell', { name: account.fullName, exact: true });
+  expect((await name.boundingBox())?.width).toBeGreaterThan(140);
+  expect((await row.boundingBox())?.height).toBeLessThan(125);
+  await page.setViewportSize({ width: 1024, height: 800 });
+  const lock = row.getByRole('button', { name: 'Khóa', exact: true });
+  await expect(lock).toBeInViewport({ ratio: 1 });
+  await lock.click();
+  await expect(page.getByRole('button', { name: 'Xác nhận khóa', exact: true })).toBeVisible();
+});
+
+test('admin searches for an employee and creates a linked account', async ({ page }) => {
+  await fixture(page, false, true);
+  const employee = { id: '00000000-0000-4000-8000-000000000024', employeeCode: 'NV-HCM-24', fullName: 'Nguyễn Minh An' };
+  const created = { id: 'new-account', username: 'an.qa', fullName: employee.fullName, role: 'DISPATCHER', active: true, roleScopes: [],
+    createdAt: '2026-12-14T08:00:00+07:00', updatedAt: '2026-12-14T08:00:00+07:00' };
+  let saved = false;
+  await page.route('https://hub-api.test/users?**', route => route.fulfill({ json: { items: saved ? [created] : [], page: 1, pageSize: 20, total: saved ? 1 : 0 } }));
+  await page.route('https://hub-api.test/users/employee-profiles?**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get('branchId')).toBe(branchId);
+    return route.fulfill({ json: query.get('search') === employee.employeeCode ? [employee] : [] });
+  });
+  await page.route('https://hub-api.test/users', route => {
+    expect(route.request().postDataJSON()).toMatchObject({ employeeId: employee.id, fullName: employee.fullName, branchIds: [branchId] });
+    saved = true;
+    return route.fulfill({ status: 201, json: created });
+  });
+  await page.route('https://hub-api.test/users/new-account', route => route.fulfill({ json: { ...created, scopeHistory: [], employee } }));
+  await page.goto('/accounts');
+  await page.getByRole('button', { name: 'Tạo tài khoản', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Vai trò', { exact: true }).click();
+  await page.getByRole('option', { name: 'Điều phối viên vận tải', exact: true }).click();
+  await dialog.getByLabel('Chi nhánh được cấp').click();
+  await page.locator('.ant-select-item-option').filter({ hasText: 'Chi nhánh HCM' }).click();
+  const picker = dialog.getByRole('combobox', { name: 'Hồ sơ nhân viên', exact: true });
+  await picker.fill(employee.employeeCode);
+  await page.locator('.ant-select-item-option').filter({ hasText: employee.employeeCode }).click();
+  await expect(dialog.getByLabel('Họ tên')).toHaveValue(employee.fullName);
+  await dialog.getByLabel('Username').fill(created.username);
+  await dialog.getByLabel('Mật khẩu', { exact: true }).fill('Fixture-Password12');
+  await dialog.getByLabel('Xác nhận mật khẩu').fill('Fixture-Password12');
+  await dialog.getByRole('button', { name: 'Lưu tài khoản' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.reload();
+  await page.getByRole('row').filter({ hasText: created.username }).getByRole('button', { name: 'Chi tiết / sửa' }).click();
+  await expect(page.getByRole('dialog')).toContainText(`Hồ sơ nhân viên · ${employee.employeeCode} — ${employee.fullName}`);
 });
 
 test('warehouse groups a depot and pickup into one set of visit actions', async ({ page }) => {

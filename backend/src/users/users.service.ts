@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsGateway } from '../events/events.gateway';
-import { AccountVersionDto, CreateUserDto, ListUsersDto, ProvisionMobileAccountDto, UpdateUserDto } from './users.dto';
+import { AccountVersionDto, CreateUserDto, EmployeeProfileQueryDto, ListUsersDto, ProvisionMobileAccountDto, UpdateUserDto } from './users.dto';
 import { createHmac } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { activeLoginScope, DRIVER_PERMISSIONS, isAssignableWebRole } from '../auth/access';
@@ -17,6 +17,11 @@ const userSelect = {
     orderBy: { createdAt: 'asc' },
   },
 } satisfies Prisma.UserSelect;
+const employeeSummary = { id: true, employeeCode: true, fullName: true } satisfies Prisma.EmployeeSelect;
+
+function unlinkedEmployees(branchId: string): Prisma.EmployeeWhereInput {
+  return { branchId, branch: { active: true }, userId: null, employmentStatus: 'ACTIVE', driverProfile: null };
+}
 
 @Injectable()
 export class UsersService {
@@ -38,7 +43,7 @@ export class UsersService {
   }
 
   async detail(id: string) {
-    const user = await this.prisma.user.findUnique({ where: { id }, select: { ...userSelect, roleScopes: { select: { active: true, scopeType: true, locationId: true, location: { select: { id: true, code: true, name: true, active: true, type: true, managingBranchId: true } }, role: { select: { code: true, name: true, active: true } }, branch: { select: { id: true, code: true, name: true, active: true } } }, orderBy: { createdAt: 'asc' } } } });
+    const user = await this.prisma.user.findUnique({ where: { id }, select: { ...userSelect, employee: { select: employeeSummary }, roleScopes: { select: { active: true, scopeType: true, locationId: true, location: { select: { id: true, code: true, name: true, active: true, type: true, managingBranchId: true } }, role: { select: { code: true, name: true, active: true } }, branch: { select: { id: true, code: true, name: true, active: true } } }, orderBy: { createdAt: 'asc' } } } });
     if (!user) throw new NotFoundException('Không tìm thấy tài khoản');
     const roleScopes = user.roleScopes.filter(scope => {
       if (!scope.active || !scope.role.active) return false;
@@ -49,6 +54,16 @@ export class UsersService {
         scope.location.managingBranchId === scope.branch.id;
     });
     return { ...user, roleScopes, scopeHistory: user.roleScopes };
+  }
+
+  employeeProfiles({ branchId, search }: EmployeeProfileQueryDto) {
+    return this.prisma.employee.findMany({
+      where: { ...unlinkedEmployees(branchId), ...(search ? { OR: [
+        { fullName: { contains: search, mode: 'insensitive' } },
+        { employeeCode: { contains: search, mode: 'insensitive' } },
+      ] } : {}) },
+      select: employeeSummary, orderBy: [{ fullName: 'asc' }, { employeeCode: 'asc' }], take: 25,
+    });
   }
 
   async edit(id: string, dto: UpdateUserDto | AccountVersionDto, actorId: string, unlock = false) {
@@ -122,13 +137,20 @@ export class UsersService {
         const locations = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM locations WHERE id=${dto.locationId} AND "managingBranchId"=${dto.branchIds[0]} AND active=true AND type='CENTRAL_WAREHOUSE' FOR SHARE`;
         if (!locations.length) throw new BadRequestException('Kho không hoạt động hoặc không thuộc chi nhánh đã chọn.');
       }
+      if (dto.employeeId) {
+        await tx.$queryRaw`SELECT id FROM employees WHERE id = ${dto.employeeId} FOR UPDATE`;
+        if (!await tx.employee.findFirst({ where: { id: dto.employeeId, ...unlinkedEmployees(dto.branchIds[0]) }, select: { id: true } })) {
+          throw new ConflictException({ code: 'EMPLOYEE_PROFILE_UNAVAILABLE', field: 'employeeId', message: 'Hồ sơ đã liên kết, đã ngừng hoạt động hoặc không thuộc chi nhánh được cấp.' });
+        }
+      }
       const user = await tx.user.create({
         data: { role: dto.roleCode === 'WAREHOUSE_OPERATOR' ? 'STAFF' : 'DISPATCHER', username: dto.username, fullName: dto.fullName, password,
           ...(dto.locationId ? { locationId: dto.locationId, branchId: dto.branchIds[0] } : {}),
           roleScopes: { create: dto.branchIds.map(branchId => ({ roleId: roles[0].id, scopeType: dto.roleCode === 'WAREHOUSE_OPERATOR' ? 'LOCATION' : 'BRANCH', branchId, ...(dto.locationId ? { locationId: dto.locationId } : {}) })) } },
         select: { id: true },
       });
-      return { user, summary: { roleCode: dto.roleCode, branchIds: dto.branchIds } };
+      if (dto.employeeId) await tx.employee.update({ where: { id: dto.employeeId }, data: { userId: user.id, version: { increment: 1 } } });
+      return { user, summary: { roleCode: dto.roleCode, branchIds: dto.branchIds, ...(dto.employeeId ? { employeeId: dto.employeeId } : {}) } };
     });
   }
 
@@ -191,7 +213,7 @@ export class UsersService {
     const password = await bcrypt.hash(dto.password, 12);
     // Keep credentials out of the command log and preserve the digest used by existing Web clients.
     const requestHash = createHmac('sha256', this.config.getOrThrow<string>('JWT_SECRET'))
-      .update(JSON.stringify([dto.username, dto.fullName, dto.password, dto.roleCode, branchIds, 'profileId' in dto ? dto.profileId : null, locationId])).digest('hex');
+      .update(JSON.stringify([dto.username, dto.fullName, dto.password, dto.roleCode, branchIds, 'profileId' in dto ? dto.profileId : dto.employeeId ?? null, locationId])).digest('hex');
     try {
       return await this.prisma.$transaction(async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(4204, hashtext(${actorId + ':' + idempotencyKey}))`;

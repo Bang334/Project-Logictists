@@ -5,7 +5,7 @@ import { Order, OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../ty
 import { hubRecord, parseHubReadyOrder, type HubReadyOrder } from '../types/hub';
 import { CustomerInput, CustomerQuery, parseCustomer, parseChoice, parsePage, parseCustomerOrder } from '../types/customers';
 import axios, { AxiosResponse, CanceledError, InternalAxiosRequestConfig } from 'axios';
-import { AccountQuery, CreateAccount, parseAccountDetail, parseAccount, parseAccountList } from '../types/accounts';
+import { AccountQuery, CreateAccount, parseAccountDetail, parseAccount, parseAccountList, parseEmployeeProfiles } from '../types/accounts';
 import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, parseScheduleDemoReplanJob, type ScheduleDemoReplanJob, type ScheduleDemoStep } from '../types/scheduleDemo';
 import {
   EffectiveSettings,
@@ -157,6 +157,7 @@ export const authApi = {
 };
 
 export const accountsApi = {
+  employeeProfiles: async (branchId: string, search: string, signal: AbortSignal) => parseEmployeeProfiles((await client.get<unknown>('/users/employee-profiles', { params: { branchId, search }, signal, timeout: 10000 })).data),
   detail: async (id: string) => parseAccountDetail((await client.get<unknown>(`/users/${id}`)).data),
   update: async (id: string, body: { fullName: string; branchIds?: string[]; roleCode?: Exclude<CreateAccount['roleCode'], 'DRIVER'>; locationId?: string; expectedUpdatedAt: string }) => parseAccount((await client.patch<unknown>(`/users/${id}`, body)).data),
   unlock: async (id: string, expectedUpdatedAt: string) => parseAccount((await client.patch<unknown>(`/users/${id}/unlock`, { expectedUpdatedAt })).data),

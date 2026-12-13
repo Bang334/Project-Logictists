@@ -1,0 +1,293 @@
+{
+  "info": {
+    "name": "TMS • 10 đơn demo xuất phát từ kho miền Nam",
+    "description": "Mười yêu cầu vận tải liên kho giả lập. Dùng token của tài khoản được phép tạo đơn cho hồ sơ DEMO-HUB-CUSTOMER, hoặc đổi customerId sang hồ sơ được phục vụ ở chi nhánh miền Nam. Mỗi request tạo một đơn nháp. Sau khi duyệt và xác nhận dịch vụ, kho nguồn kiểm đếm và xác nhận phiếu trước khi đưa đơn vào lập kế hoạch. Mỗi request có Idempotency-Key riêng. Giữ nguyên khi thử gửi lại cùng nội dung và đổi key khi tạo lô mới.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:4000"
+    },
+    {
+      "key": "accessToken",
+      "value": ""
+    },
+    {
+      "key": "customerId",
+      "value": "8642c310-b543-41a6-9ec9-6ee22aa31396"
+    }
+  ],
+  "item": [
+    {
+      "name": "DEMO-SOUTH-10-01 · WH-SGN-01 → WH-LAN-01",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "193d6407-2683-48fd-9ba9-b79534bcc001"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"sourceLocationId\": \"b8a04362-af71-4c60-b981-e73e121aa603\",\n  \"destinationLocationId\": \"a285d47a-6e36-4c37-a3c7-03447a8a0907\",\n  \"sender\": {\n    \"name\": \"[DEMO] Người gửi 01\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"recipient\": {\n    \"name\": \"[DEMO] Người nhận 01\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"pickupServiceDurationMinutes\": 10,\n  \"deliveryServiceDurationMinutes\": 15,\n  \"notes\": \"[DEMO] DEMO-SOUTH-10-01 · WH-SGN-01 → WH-LAN-01\",\n  \"items\": [\n    {\n      \"description\": \"Bao bì carton\",\n      \"packageType\": \"CARTON\",\n      \"packages\": [\n        {\n          \"lengthMm\": 600,\n          \"widthMm\": 450,\n          \"heightMm\": 420,\n          \"weightG\": \"20000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 600,\n          \"widthMm\": 450,\n          \"heightMm\": 420,\n          \"weightG\": \"20000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 600,\n          \"widthMm\": 450,\n          \"heightMm\": 420,\n          \"weightG\": \"20000\",\n          \"cargoKind\": \"STANDARD\"\n        }\n      ]\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/hub/orders"
+      }
+    },
+    {
+      "name": "DEMO-SOUTH-10-02 · WH-SGN-01 → WH-CTO-01",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "193d6407-2683-48fd-9ba9-b79534bcc002"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"sourceLocationId\": \"b8a04362-af71-4c60-b981-e73e121aa603\",\n  \"destinationLocationId\": \"a530ee32-b14e-4c90-be8a-e5bb2e180015\",\n  \"sender\": {\n    \"name\": \"[DEMO] Người gửi 02\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"recipient\": {\n    \"name\": \"[DEMO] Người nhận 02\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"pickupServiceDurationMinutes\": 10,\n  \"deliveryServiceDurationMinutes\": 15,\n  \"notes\": \"[DEMO] DEMO-SOUTH-10-02 · WH-SGN-01 → WH-CTO-01\",\n  \"items\": [\n    {\n      \"description\": \"Văn phòng phẩm\",\n      \"packageType\": \"CARTON\",\n      \"packages\": [\n        {\n          \"lengthMm\": 500,\n          \"widthMm\": 380,\n          \"heightMm\": 320,\n          \"weightG\": \"17000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 500,\n          \"widthMm\": 380,\n          \"heightMm\": 320,\n          \"weightG\": \"17000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 500,\n          \"widthMm\": 380,\n          \"heightMm\": 320,\n          \"weightG\": \"17000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 500,\n          \"widthMm\": 380,\n          \"heightMm\": 320,\n          \"weightG\": \"17000\",\n          \"cargoKind\": \"STANDARD\"\n        }\n      ]\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/hub/orders"
+      }
+    },
+    {
+      "name": "DEMO-SOUTH-10-03 · WH-SGN-01 → WH-DNI-01",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "193d6407-2683-48fd-9ba9-b79534bcc003"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"sourceLocationId\": \"b8a04362-af71-4c60-b981-e73e121aa603\",\n  \"destinationLocationId\": \"b8e2abb5-ea24-403c-96b3-33e071de95f9\",\n  \"sender\": {\n    \"name\": \"[DEMO] Người gửi 03\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"recipient\": {\n    \"name\": \"[DEMO] Người nhận 03\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"pickupServiceDurationMinutes\": 10,\n  \"deliveryServiceDurationMinutes\": 15,\n  \"notes\": \"[DEMO] DEMO-SOUTH-10-03 · WH-SGN-01 → WH-DNI-01\",\n  \"items\": [\n    {\n      \"description\": \"Đồ gia dụng đóng hộp\",\n      \"packageType\": \"CARTON\",\n      \"packages\": [\n        {\n          \"lengthMm\": 650,\n          \"widthMm\": 450,\n          \"heightMm\": 400,\n          \"weightG\": \"26000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 650,\n          \"widthMm\": 450,\n          \"heightMm\": 400,\n          \"weightG\": \"26000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 650,\n          \"widthMm\": 450,\n          \"heightMm\": 400,\n          \"weightG\": \"26000\",\n          \"cargoKind\": \"STANDARD\"\n        }\n      ]\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/hub/orders"
+      }
+    },
+    {
+      "name": "DEMO-SOUTH-10-04 · WH-SGN-01 → WH-LDG-01",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "193d6407-2683-48fd-9ba9-b79534bcc004"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"sourceLocationId\": \"b8a04362-af71-4c60-b981-e73e121aa603\",\n  \"destinationLocationId\": \"e0e1f026-a436-4732-b637-11ec6d396583\",\n  \"sender\": {\n    \"name\": \"[DEMO] Người gửi 04\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"recipient\": {\n    \"name\": \"[DEMO] Người nhận 04\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"pickupServiceDurationMinutes\": 10,\n  \"deliveryServiceDurationMinutes\": 15,\n  \"notes\": \"[DEMO] DEMO-SOUTH-10-04 · WH-SGN-01 → WH-LDG-01\",\n  \"items\": [\n    {\n      \"description\": \"Vật tư nhà vườn đóng hộp\",\n      \"packageType\": \"CARTON\",\n      \"packages\": [\n        {\n          \"lengthMm\": 600,\n          \"widthMm\": 400,\n          \"heightMm\": 380,\n          \"weightG\": \"24000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 600,\n          \"widthMm\": 400,\n          \"heightMm\": 380,\n          \"weightG\": \"24000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 600,\n          \"widthMm\": 400,\n          \"heightMm\": 380,\n          \"weightG\": \"24000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 600,\n          \"widthMm\": 400,\n          \"heightMm\": 380,\n          \"weightG\": \"24000\",\n          \"cargoKind\": \"STANDARD\"\n        }\n      ]\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/hub/orders"
+      }
+    },
+    {
+      "name": "DEMO-SOUTH-10-05 · WH-BDU-01 → WH-LAN-01",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "193d6407-2683-48fd-9ba9-b79534bcc005"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"sourceLocationId\": \"aebfe42b-4034-4a6b-acae-3505f3e459a0\",\n  \"destinationLocationId\": \"a285d47a-6e36-4c37-a3c7-03447a8a0907\",\n  \"sender\": {\n    \"name\": \"[DEMO] Người gửi 05\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"recipient\": {\n    \"name\": \"[DEMO] Người nhận 05\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"pickupServiceDurationMinutes\": 10,\n  \"deliveryServiceDurationMinutes\": 15,\n  \"notes\": \"[DEMO] DEMO-SOUTH-10-05 · WH-BDU-01 → WH-LAN-01\",\n  \"items\": [\n    {\n      \"description\": \"Vật tư đóng gói\",\n      \"packageType\": \"CARTON\",\n      \"packages\": [\n        {\n          \"lengthMm\": 700,\n          \"widthMm\": 450,\n          \"heightMm\": 420,\n          \"weightG\": \"25000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 700,\n          \"widthMm\": 450,\n          \"heightMm\": 420,\n          \"weightG\": \"25000\",\n          \"cargoKind\": \"STANDARD\"\n        }\n      ]\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/hub/orders"
+      }
+    },
+    {
+      "name": "DEMO-SOUTH-10-06 · WH-BDU-01 → WH-CTO-01",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "193d6407-2683-48fd-9ba9-b79534bcc006"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"sourceLocationId\": \"aebfe42b-4034-4a6b-acae-3505f3e459a0\",\n  \"destinationLocationId\": \"a530ee32-b14e-4c90-be8a-e5bb2e180015\",\n  \"sender\": {\n    \"name\": \"[DEMO] Người gửi 06\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"recipient\": {\n    \"name\": \"[DEMO] Người nhận 06\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"pickupServiceDurationMinutes\": 10,\n  \"deliveryServiceDurationMinutes\": 15,\n  \"notes\": \"[DEMO] DEMO-SOUTH-10-06 · WH-BDU-01 → WH-CTO-01\",\n  \"items\": [\n    {\n      \"description\": \"Hàng tiêu dùng đóng thùng\",\n      \"packageType\": \"CARTON\",\n      \"packages\": [\n        {\n          \"lengthMm\": 520,\n          \"widthMm\": 420,\n          \"heightMm\": 360,\n          \"weightG\": \"21000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 520,\n          \"widthMm\": 420,\n          \"heightMm\": 360,\n          \"weightG\": \"21000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 520,\n          \"widthMm\": 420,\n          \"heightMm\": 360,\n          \"weightG\": \"21000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 520,\n          \"widthMm\": 420,\n          \"heightMm\": 360,\n          \"weightG\": \"21000\",\n          \"cargoKind\": \"STANDARD\"\n        }\n      ]\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/hub/orders"
+      }
+    },
+    {
+      "name": "DEMO-SOUTH-10-07 · WH-BDU-01 → WH-CTO-01",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "193d6407-2683-48fd-9ba9-b79534bcc007"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"sourceLocationId\": \"aebfe42b-4034-4a6b-acae-3505f3e459a0\",\n  \"destinationLocationId\": \"a530ee32-b14e-4c90-be8a-e5bb2e180015\",\n  \"sender\": {\n    \"name\": \"[DEMO] Người gửi 07\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"recipient\": {\n    \"name\": \"[DEMO] Người nhận 07\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"pickupServiceDurationMinutes\": 10,\n  \"deliveryServiceDurationMinutes\": 15,\n  \"notes\": \"[DEMO] DEMO-SOUTH-10-07 · WH-BDU-01 → WH-CTO-01\",\n  \"items\": [\n    {\n      \"description\": \"Khăn và vải đóng thùng\",\n      \"packageType\": \"CARTON\",\n      \"packages\": [\n        {\n          \"lengthMm\": 620,\n          \"widthMm\": 450,\n          \"heightMm\": 420,\n          \"weightG\": \"27000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 620,\n          \"widthMm\": 450,\n          \"heightMm\": 420,\n          \"weightG\": \"27000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 620,\n          \"widthMm\": 450,\n          \"heightMm\": 420,\n          \"weightG\": \"27000\",\n          \"cargoKind\": \"STANDARD\"\n        }\n      ]\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/hub/orders"
+      }
+    },
+    {
+      "name": "DEMO-SOUTH-10-08 · WH-DNI-01 → WH-LDG-01",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "193d6407-2683-48fd-9ba9-b79534bcc008"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"sourceLocationId\": \"b8e2abb5-ea24-403c-96b3-33e071de95f9\",\n  \"destinationLocationId\": \"e0e1f026-a436-4732-b637-11ec6d396583\",\n  \"sender\": {\n    \"name\": \"[DEMO] Người gửi 08\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"recipient\": {\n    \"name\": \"[DEMO] Người nhận 08\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"pickupServiceDurationMinutes\": 10,\n  \"deliveryServiceDurationMinutes\": 15,\n  \"notes\": \"[DEMO] DEMO-SOUTH-10-08 · WH-DNI-01 → WH-LDG-01\",\n  \"items\": [\n    {\n      \"description\": \"Phụ kiện tưới cây\",\n      \"packageType\": \"CARTON\",\n      \"packages\": [\n        {\n          \"lengthMm\": 650,\n          \"widthMm\": 450,\n          \"heightMm\": 360,\n          \"weightG\": \"30000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 650,\n          \"widthMm\": 450,\n          \"heightMm\": 360,\n          \"weightG\": \"30000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 650,\n          \"widthMm\": 450,\n          \"heightMm\": 360,\n          \"weightG\": \"30000\",\n          \"cargoKind\": \"STANDARD\"\n        }\n      ]\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/hub/orders"
+      }
+    },
+    {
+      "name": "DEMO-SOUTH-10-09 · WH-DNI-01 → WH-LDG-01",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "193d6407-2683-48fd-9ba9-b79534bcc009"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"sourceLocationId\": \"b8e2abb5-ea24-403c-96b3-33e071de95f9\",\n  \"destinationLocationId\": \"e0e1f026-a436-4732-b637-11ec6d396583\",\n  \"sender\": {\n    \"name\": \"[DEMO] Người gửi 09\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"recipient\": {\n    \"name\": \"[DEMO] Người nhận 09\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"pickupServiceDurationMinutes\": 10,\n  \"deliveryServiceDurationMinutes\": 15,\n  \"notes\": \"[DEMO] DEMO-SOUTH-10-09 · WH-DNI-01 → WH-LDG-01\",\n  \"items\": [\n    {\n      \"description\": \"Dụng cụ cơ khí nhỏ\",\n      \"packageType\": \"CARTON\",\n      \"packages\": [\n        {\n          \"lengthMm\": 520,\n          \"widthMm\": 380,\n          \"heightMm\": 300,\n          \"weightG\": \"32000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 520,\n          \"widthMm\": 380,\n          \"heightMm\": 300,\n          \"weightG\": \"32000\",\n          \"cargoKind\": \"STANDARD\"\n        }\n      ]\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/hub/orders"
+      }
+    },
+    {
+      "name": "DEMO-SOUTH-10-10 · WH-CTO-01 → WH-LAN-01",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "193d6407-2683-48fd-9ba9-b79534bcc010"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"sourceLocationId\": \"a530ee32-b14e-4c90-be8a-e5bb2e180015\",\n  \"destinationLocationId\": \"a285d47a-6e36-4c37-a3c7-03447a8a0907\",\n  \"sender\": {\n    \"name\": \"[DEMO] Người gửi 10\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"recipient\": {\n    \"name\": \"[DEMO] Người nhận 10\",\n    \"phone\": \"DEMO-KHONG-GOI\"\n  },\n  \"pickupServiceDurationMinutes\": 10,\n  \"deliveryServiceDurationMinutes\": 15,\n  \"notes\": \"[DEMO] DEMO-SOUTH-10-10 · WH-CTO-01 → WH-LAN-01\",\n  \"items\": [\n    {\n      \"description\": \"Hàng khô đóng hộp\",\n      \"packageType\": \"CARTON\",\n      \"packages\": [\n        {\n          \"lengthMm\": 540,\n          \"widthMm\": 420,\n          \"heightMm\": 360,\n          \"weightG\": \"18000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 540,\n          \"widthMm\": 420,\n          \"heightMm\": 360,\n          \"weightG\": \"18000\",\n          \"cargoKind\": \"STANDARD\"\n        },\n        {\n          \"lengthMm\": 540,\n          \"widthMm\": 420,\n          \"heightMm\": 360,\n          \"weightG\": \"18000\",\n          \"cargoKind\": \"STANDARD\"\n        }\n      ]\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/hub/orders"
+      }
+    }
+  ]
+}

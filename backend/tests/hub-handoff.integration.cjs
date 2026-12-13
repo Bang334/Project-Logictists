@@ -15,7 +15,7 @@ const optimizer = 'http://127.0.0.1:' + optimizerPort;
 const millimeters = centimeters => Math.round(centimeters * 10);
 const handoffCases = ['automatic-borrowed', 'automatic-shared', 'same-branch-end', 'foreign-branch-end', 'departure-shared', 'grouped-visit',
   'spatial', 'routing', 'cancel-ready', 'cancel-assigned', 'cancel-loaded', 'cancel-shared', 'cancel-race', 'cancel-trip',
-  'cancel-trip-race', 'cancel-trip-split', 'relay', 'recovery-rejection', 'recovery-breakdown', 'warehouse-admin', 'account-admin',
+  'cancel-trip-race', 'cancel-trip-split', 'relay', 'recovery-rejection', 'recovery-breakdown', 'warehouse-admin', 'account-admin', 'account-employee-profile',
   'driver-replacement-fallback', 'driver-replacement'];
 const selectedCases = process.env.HUB_HANDOFF_CASES?.split(',').map(name => name.trim()) ?? handoffCases;
 
@@ -311,6 +311,40 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           call('/warehouses/' + raceWarehouse.id + '/deactivate', admin, { expectedUpdatedAt: raceWarehouse.updatedAt }, [200, 409], undefined, 'PATCH'),
         ]);
         assert.deepEqual([createdOrder.status, deactivated.status], createdOrder.status === 201 ? [201, 409] : [400, 200]);
+        return;
+      }
+      if (mode === 'account-employee-profile') {
+        const fixtureCode = 'ACCOUNT-QA-' + randomUUID();
+        const employee = (suffix, branchId, employmentStatus = 'ACTIVE') => db.employee.create({ data: {
+          employeeCode: fixtureCode + suffix, branchId, fullName: 'QA employee ' + suffix, joinedOn: new Date(), employmentStatus,
+        } });
+        const available = await employee('A', source.managingBranchId);
+        const other = await employee('B', destination.managingBranchId);
+        const inactive = await employee('C', source.managingBranchId, 'TERMINATED');
+        const query = `/users/employee-profiles?branchId=${source.managingBranchId}&search=${fixtureCode}`;
+        await call(query, dispatcher, undefined, 403, undefined, 'GET');
+        const list = () => call(query, admin, undefined, 200, undefined, 'GET');
+        const employeeSummary = { id: available.id, employeeCode: available.employeeCode, fullName: available.fullName };
+        assert.deepEqual(await list(), [employeeSummary]);
+        const body = { fullName: available.fullName, password, roleCode: 'WAREHOUSE_OPERATOR', branchIds: [source.managingBranchId], locationId: source.id };
+        const create = (employeeId, username = 'qa-user-' + randomUUID(), key) => call('/users', admin, { ...body, employeeId, username }, [201, 409], key);
+        for (const invalid of [other, inactive]) assert.equal((await create(invalid.id)).result.code, 'EMPLOYEE_PROFILE_UNAVAILABLE');
+        const attempts = Array.from({ length: 2 }, () => ({ username: 'qa-user-' + randomUUID(), key: randomUUID() }));
+        const results = await Promise.all(attempts.map(({ username, key }) => create(available.id, username, key)));
+        assert.deepEqual(results.map(row => row.status).sort(), [201, 409]);
+        const winner = results.findIndex(row => row.status === 201);
+        const userId = results[winner].result.id;
+        const replay = await create(available.id, attempts[winner].username, attempts[winner].key);
+        assert.equal(replay.result.id, userId);
+        assert.equal((await create(other.id, attempts[winner].username, attempts[winner].key)).result.code, 'IDEMPOTENCY_CONFLICT');
+        assert.equal(await db.user.count({ where: { username: { in: attempts.map(row => row.username) } } }), 1);
+        assert.equal((await db.employee.findUniqueOrThrow({ where: { id: available.id } })).userId, userId);
+        const detail = await call('/users/' + userId, admin, undefined, 200, undefined, 'GET');
+        assert.deepEqual(detail.employee, employeeSummary);
+        const audit = await db.auditLog.findFirstOrThrow({ where: { entityId: userId, action: 'ACCOUNT_CREATED' } });
+        assert.equal(audit.changeSummary.employeeId, available.id);
+        assert.deepEqual(await list(), []);
+        assert.equal((await create(undefined)).status, 201);
         return;
       }
       if (mode === 'account-admin') {

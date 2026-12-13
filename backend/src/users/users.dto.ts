@@ -41,12 +41,18 @@ export class CreateUserDto {
   @IsIn(ASSIGNABLE_WEB_ROLES)
   roleCode!: typeof ASSIGNABLE_WEB_ROLES[number];
   @IsOptional() @IsUUID() locationId?: string;
+  @IsOptional() @IsUUID() employeeId?: string;
 
   @IsArray()
   @ArrayMinSize(1)
   @ArrayUnique()
   @IsUUID('all', { each: true })
   branchIds!: string[];
+}
+
+export class EmployeeProfileQueryDto {
+  @IsUUID() branchId!: string;
+  @IsOptional() @Transform(trim) @IsString() @Length(0, 100) search?: string;
 }
 
 export class ProvisionMobileAccountDto {
