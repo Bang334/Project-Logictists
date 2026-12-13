@@ -42,7 +42,8 @@ test("replaces the visible timeline when the published revision changes and fall
   ] };
   const { rerender } = render(view(journey));
   fireEvent.press(screen.getByRole("button", { name: "Xem điểm dừng và mã chuyến" }));
-  expect(screen.getByText("13/12/2026")).toBeTruthy();
+  expect(screen.getByText("Ngày 2 · 13/12/2026")).toBeTruthy();
+  expect(screen.getByText("23:30 → 00:00 (+1 ngày) · 30 phút")).toBeTruthy();
   expect(screen.getAllByText("Nghỉ theo giới hạn ngày")).toHaveLength(2);
   fireEvent.press(screen.getByRole("button", { name: "Tải lại hành trình" }));
   expect(onRetry).toHaveBeenCalledTimes(1);

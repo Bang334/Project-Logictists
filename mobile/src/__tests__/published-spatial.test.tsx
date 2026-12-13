@@ -61,7 +61,8 @@ test("shows blockers and supports previous, next and reset without changing the 
   fireEvent.press(screen.getByLabelText("Chọn kiện BASE"));
   expect(screen.getByText("Đường lấy kiện bị cản theo kế hoạch")).toBeTruthy();
   expect(screen.getByText("Kiện cản · TOP")).toBeTruthy();
-  expect(screen.getByText("Trọng tâm X · Chưa có dữ liệu")).toBeTruthy();
+  expect(screen.getByText("Trọng tâm X")).toBeTruthy();
+  expect(screen.getAllByText("Chưa có dữ liệu").length).toBeGreaterThan(0);
   fireEvent.press(screen.getByLabelText("Bước sau"));
   fireEvent.press(screen.getByLabelText("Xem từng kiện dỡ"));
   expect(screen.getByText("Kiện TOP")).toBeTruthy();

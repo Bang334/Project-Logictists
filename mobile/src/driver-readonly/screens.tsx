@@ -152,21 +152,22 @@ export function HomeScreen(props: AssignmentScreenProps & {
           <Action label="Đăng xuất" onPress={props.onLogout} disabled={state.busy} />
         </View>}
       </Card>
-      {props.presence}
       {featured && (
         <>
           <Text accessibilityRole="header" style={styles.heading}>
             {props.product && active.length ? "Chuyến đang thực hiện" : props.product ? "Chuyến sắp tới"
               : active.length ? "Đang thực hiện trên trang này" : "Sắp tới trên trang này"}
           </Text>
-          <AssignmentTile item={featured} onOpen={onOpen} compact={props.product} />
+          <AssignmentTile item={featured} onOpen={onOpen} compact={props.product}
+            emphasis={props.product ? active.length ? "current" : "upcoming" : undefined} />
           {props.product && featured.tripId === activeId && progress && progress.id === activeId && progress.loadedAt === loadedAt &&
             <Text style={styles.meta}>Đã hoàn thành {progress.count}/{progress.total} điểm dừng</Text>}
         </>
       )}
       {active.length > 1 && <Text style={styles.meta}>{props.product ? "Có nhiều chuyến đang thực hiện. Chọn chuyến để xem chi tiết." : "Trang này có nhiều chuyến đang thực hiện."}</Text>}
       {showUpcoming && <><Text accessibilityRole="header" style={styles.heading}>Chuyến sắp tới</Text>
-        <AssignmentTile item={upcoming} onOpen={onOpen} compact /></>}
+        <AssignmentTile item={upcoming} onOpen={onOpen} compact emphasis="upcoming" /></>}
+      {props.presence}
       <Text accessibilityRole="header" style={styles.heading}>Danh sách phân công</Text>
       <AssignmentPage
         {...props} items={items.filter(item => item.assignmentId !== featured?.assignmentId &&

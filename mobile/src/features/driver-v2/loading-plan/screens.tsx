@@ -10,6 +10,7 @@ import type { WeightBalance } from "./published-spatial";
 import { useLoadingPlan } from "./use-loading-plan";
 import { compactReference } from "../../../shared/format-reference";
 import { DriverHeader } from "../product-ui";
+import { StitchIcon } from "../../../shared/components/StitchIcon";
 import { driverTheme } from "../../../shared/theme/driver-theme";
 
 const cameras: readonly { id: Camera; label: string }[] = [
@@ -131,15 +132,7 @@ export function LoadingPlanViewer({ plan, back, live, refresh }: {
       <Text accessibilityRole="header" style={styles.title}>Kế hoạch xếp hàng</Text></>}
     {live ? <Card>
       <Text style={styles.meta}>Đã công bố · Bản {plan.revision} · Chỉ xem</Text>
-      <View style={planStyles.metrics}>
-        <View style={planStyles.metric}><Text style={styles.meta}>KIỆN SAU BƯỚC</Text><Text style={styles.heading}>{current.scene.boxes.length}</Text></View>
-        <View style={planStyles.metric}><Text style={styles.meta}>KHỐI LƯỢNG</Text><Text style={styles.heading}>{current.totalKg} kg</Text></View>
-        <View style={planStyles.metric}><Text style={styles.meta}>THỂ TÍCH KIỆN</Text><Text style={styles.heading}>
-          {current.totalM3.toLocaleString("vi-VN", { maximumFractionDigits: 3 })} m³
-        </Text></View>
-      </View>
       <Text style={styles.meta}>Khoang xe · {dimensions(current.scene.vehicleCm)}</Text>
-      {refresh && <Action label="Tải lại kế hoạch" onPress={refresh} />}
     </Card> : <Text style={styles.meta}>Fixture QA · Đã công bố · Bản {plan.revision} · Chỉ xem</Text>}
     <View style={styles.row}>
       <Action label="Mô hình" segment={live} selected={panel === "viewer"} primary={panel === "viewer"} onPress={() => setPanel("viewer")} />
@@ -151,10 +144,10 @@ export function LoadingPlanViewer({ plan, back, live, refresh }: {
     {panel === "viewer" ? <>
       {live && <>
         <Card>
-          <Text accessibilityRole="header" style={styles.heading}>Bước {stepIndex + 1} / {plan.steps.length}</Text>
-          <View style={styles.row}>
-            <Action label="Bước trước" disabled={stepIndex <= 0} onPress={() => changeStep(plan.steps[stepIndex - 1].id)} />
-            <Action label="Bước sau" disabled={stepIndex >= plan.steps.length - 1} onPress={() => changeStep(plan.steps[stepIndex + 1].id)} />
+          <View style={planStyles.stepNav}>
+            <Action label="Bước trước" displayLabel="‹" disabled={stepIndex <= 0} onPress={() => changeStep(plan.steps[stepIndex - 1].id)} />
+            <Text accessibilityRole="header" style={[styles.heading, planStyles.stepTitle]}>Bước {stepIndex + 1} / {plan.steps.length}</Text>
+            <Action label="Bước sau" displayLabel="›" disabled={stepIndex >= plan.steps.length - 1} onPress={() => changeStep(plan.steps[stepIndex + 1].id)} />
           </View>
           <View style={styles.row}>
             <TextInput style={styles.input} accessibilityLabel="Số bước" placeholder="Số bước" inputMode="numeric"
@@ -162,8 +155,11 @@ export function LoadingPlanViewer({ plan, back, live, refresh }: {
             <Action label="Đến bước" disabled={!targetStep} onPress={jumpToStep} />
           </View>
         </Card>
-        <TextInput accessibilityLabel="Tìm mã kiện" placeholder="Tìm mã kiện" style={styles.input}
-          value={search} onChangeText={setSearch} autoCorrect={false} maxLength={80} />
+        <View style={[styles.row, planStyles.search]}>
+          <StitchIcon name="search" />
+          <TextInput accessibilityLabel="Tìm mã kiện" placeholder="Tìm mã kiện" style={[styles.input, planStyles.searchInput]}
+            value={search} onChangeText={setSearch} autoCorrect={false} maxLength={80} />
+        </View>
       </>}
       <View style={planStyles.cameraGroups}>
         {cameraRows.map(row => <View key={row[0].id} style={styles.row}>
@@ -234,11 +230,17 @@ export function LoadingPlanViewer({ plan, back, live, refresh }: {
           <Text selectable style={styles.meta}>Đơn {parcel.orderNumber ?? parcel.orderId}</Text>
         </>}
       </Card>}
-      {live && !preview && <BalanceSummary balance={current.step.weightBalance} />}
+      {live && !preview && <>
+        <BalanceSummary balance={current.step.weightBalance} />
+        <Text style={styles.meta}>{current.scene.boxes.length} kiện · {current.totalKg} kg · {
+          current.totalM3.toLocaleString("vi-VN", { maximumFractionDigits: 3 })
+        } m³ sau bước này</Text>
+      </>}
       {!preview && <Text style={styles.meta}>{term ? (results.length ? "Kiện khớp tìm kiếm trong kế hoạch" : "Không tìm thấy mã kiện.") :
         "Chọn kiện trong danh sách, kể cả kiện bị che trên hình."}</Text>}
     </> : <Sequence plan={plan} parcelCode={id => compactReference(parcels.get(id)?.code ?? id)}
       action={panel} onOpen={id => { changeStep(id); setPanel("viewer"); }} />}
+    {live && refresh && <Action label="Tải lại kế hoạch" onPress={refresh} />}
   </>;
   const content = <FlatList ref={list} style={styles.screen} contentContainerStyle={styles.content}
     keyboardShouldPersistTaps="handled" data={panel === "viewer" && !preview ? results : []} keyExtractor={box => box.packageId}
@@ -256,7 +258,11 @@ export function LoadingPlanViewer({ plan, back, live, refresh }: {
 const planStyles = StyleSheet.create({
   cameraGroups: { gap: driverTheme.spacing.sm },
   metrics: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  metric: { flexGrow: 1, flexBasis: 85, padding: 8, borderRadius: 10, backgroundColor: "#F2F3FF", gap: 2 },
+  metric: { flexGrow: 1, flexBasis: 112, padding: 8, borderRadius: 10, backgroundColor: driverTheme.colors.neutralSurface, gap: 2 },
+  stepNav: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 },
+  stepTitle: { flex: 1, minWidth: 0, textAlign: "center" },
+  search: { flexWrap: "nowrap" },
+  searchInput: { flex: 1, minWidth: 0 },
   legend: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 4,
     borderRadius: 8, padding: 7, backgroundColor: "#0F172A" },
   legendText: { ...driverTheme.type.label, color: "#C5D6F1" },
@@ -270,12 +276,24 @@ function BalanceSummary({ balance }: { balance?: WeightBalance | null }) {
   return <Card>
     <Text accessibilityRole="header" style={styles.heading}>Cân bằng tải theo kế hoạch</Text>
     {balance ? <>
-      <Text style={styles.body}>{labels[balance.status]}</Text>
-      <Text style={styles.meta}>Trọng tâm X · {metric(balance.cgXMm, "mm")}</Text>
-      <Text style={styles.meta}>Trọng tâm Y · {metric(balance.cgYMm, "mm")}</Text>
-      <Text style={styles.meta}>Lệch ngang · {metric(balance.lateralImbalancePercent, "%")}</Text>
-      <Text style={styles.meta}>Lệch dọc · {metric(balance.longitudinalImbalancePercent, "%")}</Text>
-      <Text style={styles.meta}>Tổng tải hàng · {metric(balance.totalWeightKg, "kg")}</Text>
+      <View style={[planStyles.metric, {
+        backgroundColor: balance.status === "BALANCED" ? driverTheme.colors.successSurface :
+          balance.status === "IMBALANCED" ? driverTheme.colors.dangerSurface :
+            balance.status === "MODERATE" ? driverTheme.colors.warningSurface : driverTheme.colors.neutralSurface,
+        flexBasis: "auto",
+      }]}><Text style={styles.body}>{labels[balance.status]}</Text></View>
+      <View style={planStyles.metrics}>
+        {([
+          ["Trọng tâm X", balance.cgXMm, "mm"],
+          ["Trọng tâm Y", balance.cgYMm, "mm"],
+          ["Lệch ngang", balance.lateralImbalancePercent, "%"],
+          ["Lệch dọc", balance.longitudinalImbalancePercent, "%"],
+          ["Tổng tải hàng", balance.totalWeightKg, "kg"],
+        ] as const).map(([label, value, unit]) => <View key={label} style={planStyles.metric}>
+          <Text style={styles.meta}>{label}</Text>
+          <Text style={styles.body}>{metric(value, unit)}</Text>
+        </View>)}
+      </View>
     </> : <Text style={styles.meta}>Chưa có dữ liệu cân bằng tải cho bước này.</Text>}
   </Card>;
 }
