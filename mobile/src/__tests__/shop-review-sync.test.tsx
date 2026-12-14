@@ -262,3 +262,188 @@ it("preserves the draft and asks to reload after PATCH conflict", async () => {
   expect(screen.getByLabelText("Liên hệ người gửi").props.value).toBe("Tên đã sửa");
   expect(ctx.command).toHaveBeenCalledTimes(1);
 });
+
+// Exercise the live detail screen through its authenticated repository and DTO parser.
+async function intakeSetup() {
+  jest.useFakeTimers();
+  const ctx = await setup();
+  const review = { state: "AWAITING_CUSTOMER", declaredCount: 2, receivedCount: 1, damagedCount: 0,
+    missingPackageIds: [id(6)], extraPackageIds: [] as string[], priorAmountVnd: "250000" as string | null,
+    amountVnd: 180000 as number | null, receiptId: id(8) };
+  const order = { ...ctx.current, status: "CONFIRMED", serviceConfirmedAt: createdAt, reviewStatus: "APPROVED",
+    reviewNote: undefined, packageDataStatus: "INTAKE_REVIEW", hubIntakeReview: review,
+    items: [{ ...ctx.current.items[0], packages: [
+      { ...ctx.current.items[0].packages[0], status: "READY", currentLocationId: id(2) },
+      { ...ctx.current.items[0].packages[0], id: id(6), packageCode: "PKG2" },
+    ] }] };
+  const get = async (_: unknown, path: string) => path.endsWith("/tracking")
+    ? { id: order.id, status: order.status, reviewStatus: "APPROVED", packages: [], itinerary: [], events: [],
+      itineraryLimit: 10, eventLimitPerStream: 10 } : order;
+  (ctx.get as jest.Mock).mockImplementation(get);
+  return { ...ctx, review, order };
+}
+const pressIntake = async (text: string) => {
+  await act(async () => { fireEvent.press(screen.getByText(text)); });
+};
+const showIntake = async () => {
+  render(<ShopOrderDetailScreen />);
+  await act(async () => {});
+};
+const acceptIntake = "Đồng ý vận chuyển số kiện thực nhận";
+const sendIntake = "Xác nhận quyết định";
+
+it("double tap sends one exact intake quote, then reads back accepted state", async () => {
+  const { command, order, review } = await intakeSetup();
+  await showIntake();
+  expect(screen.getByText(/Kho nhận thiếu 1/)).toBeTruthy();
+  expect(screen.queryByText("Sửa và gửi lại")).toBeNull();
+  await pressIntake(acceptIntake);
+  expect(screen.getByText(/Vận chuyển 1 kiện với tổng cước 180.000/)).toBeTruthy();
+  (command as jest.Mock).mockImplementationOnce(async () => {
+    review.state = "ACCEPTED"; order.version++; order.packageDataStatus = "COMPLETE";
+    return order;
+  });
+  const button = screen.getByText(sendIntake);
+  await act(async () => { fireEvent.press(button); fireEvent.press(button); });
+  expect(command).toHaveBeenCalledTimes(1);
+  const wire = command.mock.calls[0][1];
+  expect(wire.path).toBe("/hub/orders/ORDER-A/intake/decision");
+  expect(JSON.parse(wire.body)).toEqual({ version: 4, decision: "ACCEPT", acceptedAmountVnd: 180000 });
+  expect(screen.getByText("Đã xác nhận cước đối soát")).toBeTruthy();
+  expect(screen.queryByText("Hủy đơn")).toBeNull();
+});
+
+it("retains the card on poll and temporary failure but invalidates an open confirmation on repricing", async () => {
+  const { get, command, order, review } = await intakeSetup();
+  await showIntake();
+  await pressIntake(acceptIntake);
+  const card = screen.getByText("Đối soát tại kho nguồn");
+  await act(async () => jest.advanceTimersByTime(15000));
+  expect(screen.getByText(sendIntake)).toBeTruthy();
+  get.mockRejectedValueOnce(new HubHttpError(503, "ERROR"));
+  await act(async () => jest.advanceTimersByTime(15000));
+  expect(screen.getByText("Đối soát tại kho nguồn")).toBe(card);
+  await pressIntake(sendIntake);
+  expect(command).not.toHaveBeenCalled();
+  order.version++; review.amountVnd = 190000;
+  await act(async () => jest.advanceTimersByTime(15000));
+  expect(screen.queryByText(sendIntake)).toBeNull();
+  expect(screen.getByText(/Tổng cước mới: 190.000/)).toBeTruthy();
+  expect(screen.getByText(/Vui lòng xem lại/)).toBeTruthy();
+});
+
+it("replays uncertain decisions with the same wire and forces fresh consent on 409", async () => {
+  const { command, order, review } = await intakeSetup();
+  command.mockRejectedValueOnce(Error("response lost")).mockImplementationOnce(async () => {
+    order.version++; review.amountVnd = 220000;
+    throw new HubHttpError(409, "HUB_INTAKE_PRICE_CHANGED");
+  }).mockRejectedValueOnce(new HubHttpError(409, "ORDER_VERSION_CONFLICT"));
+  await showIntake();
+  await pressIntake(acceptIntake);
+  await pressIntake(sendIntake);
+  await pressIntake(sendIntake);
+  expect(command).toHaveBeenCalledTimes(2);
+  expect(command.mock.calls[1][1]).toEqual(command.mock.calls[0][1]);
+  expect(screen.getByText(/Đối soát đã thay đổi/)).toBeTruthy();
+  expect(screen.queryByText(sendIntake)).toBeNull();
+  await pressIntake(acceptIntake);
+  await pressIntake(sendIntake);
+  expect(command.mock.calls[2][1].key).not.toEqual(command.mock.calls[0][1].key);
+  expect(JSON.parse(command.mock.calls[2][1].body)).toEqual({ decision: "ACCEPT", version: 5, acceptedAmountVnd: 220000 });
+});
+
+it("supports supplemental receipt without releasing all READY packages before final consent", async () => {
+  const { order, command, review } = await intakeSetup();
+  (command as jest.Mock).mockImplementationOnce(async () => {
+    order.version++; review.state = "AWAITING_SUPPLEMENT"; review.amountVnd = null;
+    return order;
+  });
+  await showIntake();
+  await pressIntake("Bổ sung kiện còn thiếu");
+  await pressIntake(sendIntake);
+  expect(JSON.parse(command.mock.calls[0][1].body)).toEqual({ version: 4, decision: "SUPPLEMENT" });
+  expect(screen.getByText(/Tiến độ nhận bổ sung: 1\/2/)).toBeTruthy();
+  Object.assign(order.items[0].packages[1], { status: "READY", currentLocationId: id(2) });
+  order.version++; review.state = "AWAITING_FINAL_QUOTE"; review.receivedCount++; review.missingPackageIds = [];
+  await act(async () => jest.advanceTimersByTime(15000));
+  expect(screen.getByText("Đã nhận đủ kiện, chờ cước cuối")).toBeTruthy();
+  expect(screen.queryByText(/sẵn sàng lập chuyến/)).toBeNull();
+  expect(screen.queryByText("Xác nhận cước cuối")).toBeNull();
+  order.version++; review.state = "AWAITING_FINAL_CUSTOMER"; review.amountVnd = 250000;
+  await act(async () => jest.advanceTimersByTime(15000));
+  expect(screen.getByText("Xác nhận cước cuối")).toBeTruthy();
+  expect(screen.queryByText("Bổ sung kiện còn thiếu")).toBeNull();
+});
+
+it("allows extra package cancellation without a price in the wire and shows return custody", async () => {
+  const { order, review, command } = await intakeSetup();
+  Object.assign(order.items[0].packages[1], { status: "READY", currentLocationId: id(2) });
+  Object.assign(review, { receivedCount: 2, declaredCount: 1, missingPackageIds: [], extraPackageIds: [id(6)] });
+  (command as jest.Mock).mockImplementationOnce(async () => {
+    order.version++; review.state = "CANCELLED"; order.status = "CANCELLED";
+    order.items[0].packages.forEach(p => { p.status = "RETURN_HELD"; });
+    return order;
+  });
+  await showIntake();
+  expect(screen.queryByText("Bổ sung kiện còn thiếu")).toBeNull();
+  expect(screen.getByText(acceptIntake)).toBeTruthy();
+  await pressIntake("Hủy đơn");
+  expect(command).not.toHaveBeenCalled();
+  await pressIntake("Xác nhận hủy đơn");
+  expect(JSON.parse(command.mock.calls[0][1].body)).toEqual({ decision: "CANCEL", version: 4 });
+  expect(screen.getByText(/2 kiện chờ bạn nhận lại/)).toBeTruthy();
+});
+
+it("does not invent prices, expose damaged acceptance or allow non-confirmed orders", async () => {
+  const { review, order } = await intakeSetup();
+  review.amountVnd = null; review.priorAmountVnd = null;
+  await showIntake();
+  expect(screen.queryByText(acceptIntake)).toBeNull();
+  expect(screen.queryByText(/Tổng cước mới/)).toBeNull();
+  review.amountVnd = 90000; review.damagedCount = 1;
+  await act(async () => jest.advanceTimersByTime(15000));
+  expect(screen.queryByText(acceptIntake)).toBeNull();
+  order.status = "CANCELLED";
+  await act(async () => jest.advanceTimersByTime(15000));
+  expect(screen.queryByText("Hủy đơn")).toBeNull();
+});
+
+it("uses a new key for a different decision, while replaying the same key across a detail remount", async () => {
+  const { command } = await intakeSetup();
+  command.mockRejectedValue(Error("response lost"));
+  const first = render(<ShopOrderDetailScreen />);
+  await act(async () => {});
+  await pressIntake(acceptIntake);
+  await pressIntake(sendIntake);
+  first.unmount();
+  await showIntake();
+  await pressIntake(acceptIntake);
+  await pressIntake(sendIntake);
+  expect(command.mock.calls[0][1]).toEqual(command.mock.calls[1][1]);
+  await pressIntake("Quay lại lựa chọn");
+  await pressIntake("Hủy đơn");
+  await pressIntake("Xác nhận hủy đơn");
+  expect(command.mock.calls[2][1].key).not.toBe(command.mock.calls[0][1].key);
+});
+
+it.each([401, 403, 400])("never acknowledges an HTTP %i rejection", async status => {
+  const { command } = await intakeSetup();
+  command.mockRejectedValueOnce(new HubHttpError(status, "REJECTED"));
+  await showIntake();
+  await pressIntake(acceptIntake);
+  await pressIntake(sendIntake);
+  expect(screen.queryByText("Đã xác nhận cước đối soát")).toBeNull();
+  if (status === 401) expect((mockScope as { expire: jest.Mock }).expire).toHaveBeenCalledTimes(1);
+  if (status === 403) expect(screen.queryByText(acceptIntake)).toBeNull();
+  if (status === 400) expect(screen.getByText(/Không thể gửi quyết định/)).toBeTruthy();
+});
+
+it("clears the quote when a customer loses access", async () => {
+  const { get } = await intakeSetup();
+  await showIntake();
+  await pressIntake(acceptIntake);
+  get.mockRejectedValueOnce(new HubHttpError(404, "NOT_FOUND"));
+  await act(async () => jest.advanceTimersByTime(15000));
+  expect(screen.queryByText(sendIntake)).toBeNull();
+  expect(screen.queryByText("Đối soát tại kho nguồn")).toBeNull();
+});

@@ -1,3 +1,4 @@
+import type { IntakeCommand } from "./shop-intake";
 import type { HubSession, HubTransport } from "./transport";
 import { directedRoute, hub, order, orderBody, orderPage, tracking } from "./shop";
 import { ensure, integer, page } from "./checks";
@@ -76,6 +77,27 @@ export function createShopHubAdapter(transport: HubTransport) {
         body: JSON.stringify({ version }), key }), customerId);
       ensure(result.id === id && result.version === version + 1, "UNCONFIRMED_ORDER_MUTATION");
       return result;
+    },
+    async decideIntake(session: HubSession, customerId: string, id: string, input: IntakeCommand, key: string) {
+      requireCustomer(session);
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const data = await Promise.race([
+          transport.command(session, { method: "POST", path: path(id) + "/intake/decision",
+            body: JSON.stringify(input), key }, controller.signal),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => { controller.abort(); reject(new Error("INTAKE_TIMEOUT")); }, 15000);
+          }),
+        ]);
+        const result = order(data, customerId);
+        const expected = { ACCEPT: "ACCEPTED", CANCEL: "CANCELLED", SUPPLEMENT: "AWAITING_SUPPLEMENT" };
+        ensure(result.id === id && result.version === input.version + 1 &&
+          result.status === (input.decision === "CANCEL" ? "CANCELLED" : "CONFIRMED") &&
+          result.intake?.state === expected[input.decision] &&
+          (input.decision !== "ACCEPT" || result.intake.amount === input.acceptedAmountVnd), "UNCONFIRMED_ORDER_MUTATION");
+        return result;
+      } finally { clearTimeout(timer); }
     },
     async confirmService(session: HubSession, customerId: string, id: string, version: number, acceptedProtectionFeeVnd: number, key: string) {
       requireCustomer(session);

@@ -12,7 +12,7 @@ import { isShipmentView, projectShipment } from "./shipment/shipment-model";
 import type { ShipmentScope } from "./shipment/shipment-model";
 
 export type FixtureErrorCode = "NETWORK" | "RATE_LIMIT" | "SERVER" | "INVALID_PROFILE" | "INVALID_CREDENTIALS" | "SESSION_EXPIRED" | "NO_SHOP_ACCESS" | "HOME_UNAVAILABLE"
-  | "VALIDATION_ERROR" | "HUB_PAIR_STALE" | "REJECTED" | "SENT_UNCERTAIN" | "ORDERS_UNAVAILABLE" | "ORDER_NOT_FOUND";
+  | "INTAKE_CONFLICT" | "VALIDATION_ERROR" | "HUB_PAIR_STALE" | "REJECTED" | "SENT_UNCERTAIN" | "ORDERS_UNAVAILABLE" | "ORDER_NOT_FOUND";
 export const fixtureErrorText: Record<FixtureErrorCode, string> = {
   NETWORK: "Không kết nối được máy chủ. Kiểm tra kết nối và thử lại.",
   RATE_LIMIT: "Đã thử đăng nhập nhiều lần. Vui lòng chờ rồi thử lại.",
@@ -22,6 +22,7 @@ export const fixtureErrorText: Record<FixtureErrorCode, string> = {
   SESSION_EXPIRED: "Phiên đã hết hạn. Vui lòng đăng nhập lại.",
   NO_SHOP_ACCESS: "Tài khoản chưa có quyền truy cập Shop.",
   HOME_UNAVAILABLE: "Không tải được dữ liệu Shop. Vui lòng thử lại.",
+  INTAKE_CONFLICT: "Đối soát đã thay đổi. Vui lòng đọc lại số kiện và cước trước khi xác nhận.",
   VALIDATION_ERROR: "Yêu cầu còn dữ liệu không hợp lệ. Vui lòng kiểm tra lại.",
   HUB_PAIR_STALE: "Cặp Hub đã chọn cần xác minh lại.",
   REJECTED: "Yêu cầu mẫu bị từ chối hoặc mã gửi không khớp nội dung.",

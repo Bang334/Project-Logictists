@@ -1,3 +1,4 @@
+import { readIntake } from "./shop-intake";
 import { choices, ensure, finite, integer, list, nullable, object, page, stopStatuses, stopTypes, text, time, tripStatuses, unique } from "./checks";
 
 const orderStatuses = ["DRAFT", "CONFIRMED", "ASSIGNED", "IN_TRANSIT", "COMPLETED", "CANCELLED"] as const;
@@ -96,7 +97,9 @@ export function order(value: unknown, authorizedCustomerId: string) {
       sku: typeof item.sku === "string" ? item.sku : undefined, description: text(item.description), packages };
   }), item => item.id);
   unique(items.flatMap(item => item.packages), pkg => pkg.id);
-  return { id: text(dto.id), orderNumber: text(dto.orderNumber), version: integer(dto.version, 1), customerId: authorizedCustomerId,
+  const source = Array.isArray(dto.stops) ? dto.stops.find(stop => stop?.type === "PICKUP")?.locationId : undefined;
+  const intake = readIntake(dto.hubIntakeReview, dto.status, source, items.flatMap(row => row.packages));
+  return { intake, id: text(dto.id), orderNumber: text(dto.orderNumber), version: integer(dto.version, 1), customerId: authorizedCustomerId,
     status: choices(dto.status, orderStatuses), review: nullable(dto.reviewStatus, x => choices(x, reviewStatuses)),
     serviceConfirmedAt: nullable(dto.serviceConfirmedAt, time), protectionFeeVnd: integer(dto.protectionFeeVnd),
     manifestState: text(dto.packageDataStatus), items,
