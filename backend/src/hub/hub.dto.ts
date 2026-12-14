@@ -131,4 +131,9 @@ export class CreateWarehouseReceiptDto {
 }
 export class ConfirmWarehouseReceiptDto extends HubVersionDto {}
 export class UpdateWarehouseReceiptDto extends CreateWarehouseReceiptDto { @IsInt() @Min(1) version!: number; }
-export class LoadWarehouseStopDto { @IsInt() @Min(1) expectedTripVersion!: number; @IsOptional() @IsBoolean() visit?: boolean; }
+export class LoadWarehouseStopDto {
+  @IsInt() @Min(1) expectedTripVersion!: number;
+  @IsOptional() @IsBoolean() visit?: boolean;
+  @IsOptional() @IsArray() @ArrayMinSize(1) @ArrayUnique() @IsUUID(undefined, { each: true })
+  checkedTaskIds?: string[];
+}

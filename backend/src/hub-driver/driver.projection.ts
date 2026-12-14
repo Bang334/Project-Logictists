@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { gpsWarehouseDepartureEnabled, warehouseDepartureReadyEvent } from '../hub/warehouse-departure';
 
 export const assignmentSelect = {
   id: true, driverId: true, role: true, status: true, version: true, offeredAt: true,
@@ -15,6 +16,8 @@ export const stopSelect = {
   id: true, sequence: true, locationId: true, status: true, stopType: true, address: true,
   latitude: true, longitude: true,
   plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
+  executionEvents: { where: { eventType: warehouseDepartureReadyEvent }, orderBy: { occurredAt: 'desc' },
+    take: 1, select: { occurredAt: true, payload: true } },
   tasks: {
     where: { cancelledAt: null },
     orderBy: [{ operationSequence: 'asc' }, { id: 'asc' }],
@@ -37,8 +40,13 @@ export const stopSelect = {
 
 type StopRow = Prisma.TripStopGetPayload<{ select: typeof stopSelect }>;
 
-export function projectStop(row: StopRow, tripId: string) {
-  const { tasks, warehouseReceipts, ...stop } = row;
+export function projectStop(row: StopRow, tripId: string, version?: number) {
+  const { tasks, warehouseReceipts, executionEvents, ...stop } = row;
+  const readiness = executionEvents?.[0];
+  const payload = readiness?.payload;
+  const readyAt = readiness && (row.actualDepartureTime ||
+    (payload && typeof payload === 'object' && !Array.isArray(payload) && payload.version === version))
+    ? readiness.occurredAt : null;
   const safeTasks = tasks.map(({ allocation, ...task }) => ({
     ...task,
     package: task.package && { ...task.package, weightG: task.package.weightG?.toString() ?? null },
@@ -55,5 +63,6 @@ export function projectStop(row: StopRow, tripId: string) {
       ? [{ ...receipt, items: matched }]
       : [];
   });
-  return { ...stop, tasks: safeTasks, warehouseReceipts: receipts };
+  return { ...stop, tasks: safeTasks, warehouseReceipts: receipts,
+    ...(gpsWarehouseDepartureEnabled() ? { gpsDeparture: true, departureReadyAt: readyAt } : {}) };
 }

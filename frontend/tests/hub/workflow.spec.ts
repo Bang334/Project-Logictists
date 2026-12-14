@@ -809,7 +809,7 @@ test('admin searches for an employee and creates a linked account', async ({ pag
   await expect(page.getByRole('dialog')).toContainText(`Hồ sơ nhân viên · ${employee.employeeCode} — ${employee.fullName}`);
 });
 
-test('warehouse groups a depot and pickup into one set of visit actions', async ({ page }) => {
+for (const gpsDeparture of [false, true]) test(`warehouse groups a depot and pickup into one set of visit actions (${gpsDeparture ? 'GPS' : 'manual'})`, async ({ page }) => {
   await fixture(page, true);
   const tripId = 'trip-visit', stamp = '2026-12-05T02:00:00Z';
   let action = 0;
@@ -818,12 +818,15 @@ test('warehouse groups a depot and pickup into one set of visit actions', async 
   await page.route(`${warehousePath}/stops?**`, route => {
     const trip = { id: tripId, tripNumber: 'HUB-VISIT', version: action + 1,
       status: action === 3 ? 'IN_PROGRESS' : 'DISPATCHED', departureDriverStatus: 'ACCEPTED' };
-    const stop = { trip, visitId: 'depot', actualArrivalTime: action ? stamp : null,
+    const stop = { trip, visitId: 'depot', gpsDeparture, departureReadyAt: action >= 2 ? stamp : null, actualArrivalTime: action ? stamp : null,
       actualDepartureTime: action === 3 ? stamp : null, plannedArrivalTime: stamp };
     return route.fulfill({ json: { total: 1, page: 1, pageSize: 25, items: [
       { ...stop, id: 'depot', sequence: 0, stopType: 'DEPOT_START', status: action ? 'COMPLETED' : 'PENDING', tasks: [] },
       { ...stop, id: 'pickup', sequence: 1, stopType: 'PICKUP', status: action >= 2 ? 'COMPLETED' : action ? 'ARRIVED' : 'PENDING',
-        tasks: [{ id: 'load', action: 'LOAD', actualQuantity: action >= 2 ? 1 : null, package: null }] },
+        tasks: ['one', 'two'].map(id => ({
+          id, action: 'LOAD', actualQuantity: action >= 2 ? 1 : null,
+          package: { id: 'pkg-' + id, packageCode: id === 'one' ? 'KIEN-01' : 'KIEN-02' },
+        })) },
     ] } });
   });
   const record = async (route: import('@playwright/test').Route) => {
@@ -842,13 +845,27 @@ test('warehouse groups a depot and pickup into one set of visit actions', async 
   await page.getByRole('button', { name: 'Xác nhận xe đến' }).click();
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
+  await page.getByRole('checkbox', { name: 'Tích kiện KIEN-01', exact: true }).check();
+  await expect(page.getByText('Đã tích 1/2 kiện')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Xác nhận xuất kiện' })).toBeDisabled();
+  await page.getByRole('checkbox', { name: 'Tích tất cả', exact: true }).check();
+  await expect(page.getByRole('checkbox', { name: 'Tích kiện KIEN-02', exact: true })).toBeChecked();
+  await page.getByRole('checkbox', { name: 'Tích tất cả', exact: true }).uncheck();
+  await expect(page.getByRole('button', { name: 'Xác nhận xuất kiện' })).toBeDisabled();
+  await page.getByRole('checkbox', { name: 'Tích tất cả', exact: true }).check();
   await page.getByRole('button', { name: 'Xác nhận xuất kiện' }).click();
   await page.getByRole('button', { name: 'Xác nhận đã xuất' }).click();
+  if (gpsDeparture) {
+    await expect(page.getByText('Được phép rời kho · Chờ GPS xác nhận xe đã rời', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
+    expect(commands).toEqual([['arrive', { version: 1, visit: true }], ['load', { expectedTripVersion: 2, visit: true, checkedTaskIds: ['one', 'two'] }]]);
+    return;
+  }
   await page.getByRole('button', { name: 'Xác nhận xe rời' }).click();
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
   await expect.poll(() => commands).toEqual([
     ['arrive', { version: 1, visit: true }],
-    ['load', { expectedTripVersion: 2, visit: true }],
+    ['load', { expectedTripVersion: 2, visit: true, checkedTaskIds: ['one', 'two'] }],
     ['depart', { version: 3, visit: true }],
   ]);
 });

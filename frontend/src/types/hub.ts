@@ -51,7 +51,7 @@ export interface InboundOrder {
   destinationWarehouseName?: string | null;
   packages: WarehousePackage[];
 }
-export interface WarehouseStop { id: string; sequence?: number; visitId?: string; stopType: string; status: string; actualArrivalTime: string | null; actualDepartureTime: string | null; plannedArrivalTime: string | null; trip: { id: string; tripNumber: string; version: number; status: string; departureDriverStatus?: 'ASSIGNED' | 'ACCEPTED' | 'REJECTED' | null; hubRelayLeg?: 'INBOUND' | 'OUTBOUND' | null; vehicle?: { plateNumber: string; status?: string } }; tasks: Array<{ id: string; action: 'LOAD' | 'UNLOAD'; actualQuantity: number | null; package: WarehousePackage | null }>; cancellations?: Array<{ orderId: string; orderNumber: string; packageCodes: string[] }>; recoveryPackageIds?: string[] }
+export interface WarehouseStop { id: string; sequence?: number; visitId?: string; blockedByPreviousVisit?: boolean; visitSize?: number; gpsDeparture?: boolean; departureReadyAt?: string | null; stopType: string; status: string; actualArrivalTime: string | null; actualDepartureTime: string | null; plannedArrivalTime: string | null; trip: { id: string; tripNumber: string; version: number; status: string; departureDriverStatus?: 'ASSIGNED' | 'ACCEPTED' | 'REJECTED' | null; hubRelayLeg?: 'INBOUND' | 'OUTBOUND' | null; vehicle?: { plateNumber: string; status?: string } }; tasks: Array<{ id: string; action: 'LOAD' | 'UNLOAD'; plannedQuantity?: number; actualQuantity: number | null; package: WarehousePackage | null }>; cancellations?: Array<{ orderId: string; orderNumber: string; packageCodes: string[] }>; recoveryPackageIds?: string[] }
 export interface ServiceRoute { id: string; sourceLocationId: string; destinationLocationId: string; effectiveFrom: string; effectiveTo: string | null; active: boolean; updatedAt?: string }
 export interface WarehouseVehicleIdentity { id: string; plateNumber: string; updatedAt: string }
 export type ParkedWarehouseVehicle = WarehouseVehicleIdentity & { status: string } & (
@@ -202,7 +202,11 @@ export function parseInbound(v: unknown): InboundOrder {
 function assertWarehouseStop(v: unknown): asserts v is WarehouseStop {
   if (!hubRecord(v) || !text(v.id) || !text(v.status) || !text(v.stopType) || !hubRecord(v.trip) || !text(v.trip.id) || !text(v.trip.tripNumber) || !text(v.trip.status) || !number(v.trip.version) || !Array.isArray(v.tasks)) throw new Error('Nhiệm vụ kho không hợp lệ');
   if (v.sequence !== undefined && (!number(v.sequence) || !Number.isInteger(v.sequence))) throw new Error('Thứ tự điểm dừng tại kho không hợp lệ');
+  if (v.blockedByPreviousVisit !== undefined && typeof v.blockedByPreviousVisit !== 'boolean') throw new Error('Trạng thái lượt ghé không hợp lệ');
+  if (v.visitSize !== undefined && (!number(v.visitSize) || !Number.isInteger(v.visitSize) || v.visitSize < 1)) throw new Error('Số điểm không hợp lệ');
   if (v.visitId !== undefined && !text(v.visitId)) throw new Error('Lượt ghé kho không hợp lệ');
+  if (v.gpsDeparture !== undefined && typeof v.gpsDeparture !== 'boolean') throw new Error('Chế độ xác nhận rời kho không hợp lệ');
+  if (v.departureReadyAt != null && (!text(v.departureReadyAt) || !Number.isFinite(Date.parse(v.departureReadyAt)))) throw new Error('Mốc được phép rời kho không hợp lệ');
   if (v.trip.hubRelayLeg != null && v.trip.hubRelayLeg !== 'INBOUND' && v.trip.hubRelayLeg !== 'OUTBOUND') throw new Error('Chặng của chuyến tại kho không hợp lệ');
   const driverStatus = v.trip.departureDriverStatus;
   if (driverStatus != null && driverStatus !== 'ASSIGNED' && driverStatus !== 'ACCEPTED' && driverStatus !== 'REJECTED') throw new Error('Trạng thái nhận chuyến của tài xế không hợp lệ');
@@ -211,6 +215,7 @@ function assertWarehouseStop(v: unknown): asserts v is WarehouseStop {
   if (v.recoveryPackageIds !== undefined && (!Array.isArray(v.recoveryPackageIds) || !v.recoveryPackageIds.every(text))) throw new Error('Danh sách kiện cần giữ không hợp lệ');
   for (const t of v.tasks) {
     if (!hubRecord(t) || !text(t.id) || !['LOAD','UNLOAD'].includes(String(t.action)) || (t.actualQuantity !== null && !number(t.actualQuantity))) throw new Error('Tác vụ kiện không hợp lệ');
+    if (t.plannedQuantity !== undefined && (!number(t.plannedQuantity) || !Number.isSafeInteger(t.plannedQuantity) || t.plannedQuantity < 1)) throw new Error('Số lượng kiện kế hoạch không hợp lệ');
     if (t.package != null) parseWarehousePackage(t.package);
   }
   if (v.cancellations !== undefined && (!Array.isArray(v.cancellations) || v.cancellations.some(c =>

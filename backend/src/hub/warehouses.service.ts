@@ -15,6 +15,7 @@ import { confirmedVehiclePresence, hubVehicleGeometry, vehicleWithoutReleasedHub
 import { assertProvinceBranch } from './hub-geography';
 import { activeHubTask, cancellationInstructions, executableHubStop } from './hub-order-cancellation';
 import { groupWarehouseVisits } from './warehouse-visits';
+import { gpsWarehouseDepartureEnabled, recordWarehouseDepartureReady, warehouseDepartureReadyEvent } from './warehouse-departure';
 import { getNextDayPlanningEpoch, getPlanningEpoch } from '../trips/service-day';
 import { lockResourceProfile, nextProfileTimestamp } from '../vehicles/resource-profile';
 
@@ -351,7 +352,10 @@ export class WarehousesService {
         assignments: { where: { role: 'PRIMARY', actualEndTime: null, status: { in: ['ASSIGNED', 'ACCEPTED', 'REJECTED'] } },
           orderBy: [{ offeredAt: 'desc' }, { id: 'desc' }], take: 1, select: { status: true } } } },
         hubIncidents: { where: { returnApprovedPlanVersion: { not: null } }, select: { packageId: true, returnApprovedPlanVersion: true } },
-        tasks: { where: activeHubTask, include: { package: true, order: { select: { id: true, orderNumber: true, hubCancelUnload: true } } } } } satisfies Prisma.TripStopInclude;
+        executionEvents: { where: { eventType: warehouseDepartureReadyEvent }, orderBy: { occurredAt: 'desc' }, take: 1,
+          select: { occurredAt: true, payload: true } },
+        tasks: { where: activeHubTask, include: { package: true, allocation: { select: { tripId: true, package: true } },
+          order: { select: { id: true, orderNumber: true, hubCancelUnload: true } } } } } satisfies Prisma.TripStopInclude;
     const [total, items, visitIds] = page.pageBy === 'trip'
       ? await this.prisma.$transaction(async tx => {
         const total = await tx.trip.count({ where: { stops: { some: where } } });
@@ -362,8 +366,8 @@ export class WarehousesService {
           orderBy: [{ sequence: 'asc' }, { id: 'asc' }] });
         const route = await tx.tripStop.findMany({ where: { ...executableHubStop, tripId: { in: tripIds } },
           orderBy: [{ tripId: 'asc' }, { sequence: 'asc' }],
-          select: { id: true, tripId: true, locationId: true, stopType: true, actualDepartureTime: true } });
-        const visits = new Map<string, string>();
+          select: { id: true, tripId: true, locationId: true, stopType: true, status: true, actualDepartureTime: true } });
+        const visits = new Map<string, { visitId: string; blockedByPreviousVisit: boolean; visitSize: number }>();
         const routeByTrip = new Map<string, typeof route>();
         for (const stop of route) {
           const group = routeByTrip.get(stop.tripId) ?? [];
@@ -371,8 +375,11 @@ export class WarehousesService {
           routeByTrip.set(stop.tripId, group);
         }
         for (const tripRoute of routeByTrip.values()) {
+          let blockedByPreviousVisit = false;
           for (const visit of groupWarehouseVisits(tripRoute)) {
-            for (const member of visit) visits.set(member.id, visit[0].id);
+            const info = { visitId: visit[0].id, blockedByPreviousVisit, visitSize: visit.length };
+            for (const member of visit) visits.set(member.id, info);
+            blockedByPreviousVisit ||= visit.some(s => s.status !== 'COMPLETED' || !s.actualDepartureTime);
           }
         }
         const byTrip = new Map<string, typeof stops>();
@@ -394,8 +401,18 @@ export class WarehousesService {
         return order && row ? [[order.id, { orderId: order.id, orderNumber: order.orderNumber, packageCodes: row.packageIds.map(id =>
           tasks.find(t => t.packageId === id || t.package?.id === id)?.package?.packageCode ?? id) }] as const] : [];
       }));
-      return { ...stop, ...(visitIds ? { visitId: visitIds.get(stop.id) } : {}), trip: { ...trip, departureDriverStatus: assignments[0]?.status ?? null },
-        plannedArrivalTime: plannedArrivalTime ?? null, tasks: tasks.map(({ order: _order, ...task }) => task), cancellations: [...cancellations.values()],
+      const { executionEvents, ...publicStop } = stop;
+      const readiness = executionEvents[0];
+      const payload = readiness?.payload;
+      const readyAt = readiness && (stop.actualDepartureTime ||
+        (payload && typeof payload === 'object' && !Array.isArray(payload) && payload.version === trip.version))
+        ? readiness.occurredAt : null;
+      return { ...publicStop, ...visitIds?.get(stop.id),
+        ...(gpsWarehouseDepartureEnabled() ? { gpsDeparture: true, departureReadyAt: readyAt } : {}),
+        trip: { ...trip, departureDriverStatus: assignments[0]?.status ?? null },
+        plannedArrivalTime: plannedArrivalTime ?? null, tasks: tasks.map(({ order: _order, allocation, ...task }) => ({
+          ...task, package: task.package ?? (allocation?.tripId === stop.tripId ? allocation.package : null),
+        })), cancellations: [...cancellations.values()],
         recoveryPackageIds: hubIncidents.filter(i => i.returnApprovedPlanVersion === stop.trip.approvedPlanVersion).map(i => i.packageId) };
     })), page: page.page, pageSize: page.pageSize };
   }
@@ -567,6 +584,7 @@ export class WarehousesService {
         if (complete && packing) assertHubPackingState(packing.step.placements, await tx.package.findMany({ where: { currentTripId: stop.tripId } }), packing.step.validationResult);
         await tx.tripStop.update({ where: { id: stop.id }, data: { status: complete ? 'COMPLETED' : 'ARRIVED', actualArrivalTime: stop.actualArrivalTime ?? now } });
         const trip = await tx.trip.update({ where: { id: stop.tripId }, data: { version: { increment: 1 } } });
+        await recordWarehouseDepartureReady(tx, trip.id, commandId, current.id, now);
         await this.outbox.enqueue({ aggregateType: 'Trip', aggregateId: trip.id, aggregateVersion: trip.version, eventType: 'HUB_TRIP_UPDATED', payload: { tripId: trip.id } }, tx);
       }
       await this.emit(tx, id, locationId, version + 1);

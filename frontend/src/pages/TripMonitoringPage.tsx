@@ -477,7 +477,10 @@ export default function TripMonitoringPage() {
         </Space>, children: <>
         <p>Kế hoạch đến/rời: {time(stop.plannedArrivalTime)} → {time(stop.plannedDepartureTime)}</p><p>Thực tế đến/rời: {time(stop.actualArrivalTime)} → {time(stop.actualDepartureTime)}</p>
         {stop.timing && !stop.actualArrivalTime && <Typography.Paragraph type="secondary">
-            {stop.timing.eta ? `ETA ${time(stop.timing.eta)} · Ước tính từ lúc rời kho ${time(stop.timing.basedOnDepartureAt)}` : 'Chưa đủ dữ liệu ước tính ETA'}
+            {stop.timing.eta ? `ETA ${time(stop.timing.eta)}${stop.timing.basedOnDepartureAt
+              ? ` · Ước tính từ lúc rời kho ${time(stop.timing.basedOnDepartureAt)}` : ' · Dự báo từ GPS'}`
+              : !stop.actualArrivalTime && stop.plannedArrivalTime ? `Dự kiến theo kế hoạch ${time(stop.plannedArrivalTime)}`
+                : 'Chưa đủ dữ liệu ước tính ETA'}
             {stop.timing.eta && stop.timing.includedRestSec ? ` · Đã tính ${duration(stop.timing.includedRestSec)} nghỉ theo kế hoạch` : ''}
           </Typography.Paragraph>}
         {stop.tasks.map(task => <Card key={task.id} size="small" title={`${status(task.action)} · ${task.package?.packageCode || 'Chưa có định danh kiện'}`} style={{ marginBottom: 12 }}>

@@ -137,6 +137,8 @@ export function createDriverHubAdapter(transport: HubTransport) {
             arrivedAt: stop.actualArrivalTime === undefined ? null : nullable(stop.actualArrivalTime, time),
             plannedArrivalTime: stop.plannedArrivalTime === undefined ? null : nullable(stop.plannedArrivalTime, time),
             plannedDepartureTime: stop.plannedDepartureTime === undefined ? null : nullable(stop.plannedDepartureTime, time),
+            ...(stop.gpsDeparture === true ? { gpsDeparture: true,
+              departureReadyAt: stop.departureReadyAt === undefined ? null : nullable(stop.departureReadyAt, time) } : {}),
             locationId: nullable(stop.locationId, text), departedAt: nullable(stop.actualDepartureTime, time),
             tasks: unique(list(stop.tasks, rawTask => {
               const t = object(rawTask);

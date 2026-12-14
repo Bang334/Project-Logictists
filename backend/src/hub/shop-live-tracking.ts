@@ -58,14 +58,15 @@ const point = (stop: { latitude: number; longitude: number }): Point => [stop.lo
 const realPoint = ([lon, lat]: Point) =>
   Number.isFinite(lon) && Math.abs(lon) <= 180 && Number.isFinite(lat) && Math.abs(lat) <= 90;
 
-export async function readShopLiveTrips(tx: Prisma.TransactionClient, orderId: string, asOf: Date) {
+export async function readShopLiveTrips(tx: Prisma.TransactionClient, orderId: string | null, asOf: Date, tripId?: string) {
+  if (orderId === null && !tripId) return [];
   const trips = await tx.trip.findMany({
-    where: { status: 'IN_PROGRESS', actualStartTime: { lte: asOf },
+    where: { ...(tripId ? { id: tripId } : {}), status: 'IN_PROGRESS', actualStartTime: { lte: asOf },
       stops: { some: { locationId: { not: null }, actualDepartureTime: { lte: asOf } } },
-      currentPackages: { some: { orderId, status: 'LOADED' } } },
+      currentPackages: { some: { ...(orderId ? { orderId } : {}), status: 'LOADED' } } },
     orderBy: { id: 'asc' },
     select: { id: true, version: true, approvedPlanVersion: true, planningSnapshot: true, plannedStartTime: true,
-      currentPackages: { where: { orderId, status: 'LOADED' }, orderBy: { id: 'asc' }, select: { id: true } },
+      currentPackages: { where: { ...(orderId ? { orderId } : {}), status: 'LOADED' }, orderBy: { id: 'asc' }, select: { id: true } },
       stops: { orderBy: { sequence: 'asc' }, select: {
         id: true, sequence: true, locationId: true, latitude: true, longitude: true, status: true,
         plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
@@ -111,7 +112,7 @@ export async function readShopLiveTrips(tx: Prisma.TransactionClient, orderId: s
       if (!target.locationId || target.status === 'SKIPPED') return [];
       const targetIds = target.tasks.flatMap(task => {
         const id = task.packageId ?? task.allocation?.packageId;
-        return task.action === 'UNLOAD' && task.orderId === orderId && id && packageIds.includes(id)
+        return task.action === 'UNLOAD' && (!orderId || task.orderId === orderId) && id && packageIds.includes(id)
           && !task.allocation?.releasedAt ? [id] : [];
       });
       if (!targetIds.length) return [];

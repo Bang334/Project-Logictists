@@ -997,7 +997,12 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.ok(arrived.every(stop => stop.actualArrivalTime?.getTime() === arrived[0].actualArrivalTime.getTime()));
         await call(departure, sourceToken, { version: atSource.version, visit: true }, 409);
         await call(load, driverToken, { expectedTripVersion: atSource.version, visit: true }, 403);
-        const loadBody = { expectedTripVersion: atSource.version, visit: true };
+        const checkedTaskIds = trip.stops.filter(stop => visitStops.includes(stop.id))
+          .flatMap(stop => stop.tasks.filter(task => task.action === 'LOAD').map(task => task.id));
+        const loadBody = { expectedTripVersion: atSource.version, visit: true, checkedTaskIds };
+        const incomplete = await call(load, sourceToken, { ...loadBody, checkedTaskIds: checkedTaskIds.slice(0, -1) }, 409);
+        assert.equal(incomplete.code, 'WAREHOUSE_LOAD_SELECTION_MISMATCH');
+        assert.equal(await db.package.count({ where: { currentTripId: trip.id } }), 0);
         const [lastPackage] = packages.slice(2);
         await db.package.update({ where: { id: lastPackage.id }, data: { weightG: lastPackage.weightG + 1000n } });
         const changedPacking = await call(load, sourceToken, loadBody, 409);
@@ -1015,7 +1020,35 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         const beforeDeparture = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
         assert.equal(beforeDeparture.status, 'DISPATCHED');
         assert.equal(beforeDeparture.actualStartTime, null);
-        const departed = await call(departure, sourceToken, { version: accepted.version, visit: true }, 201);
+        let departed;
+        if (process.env.TMS_HUB_GPS_DEPARTURE === 'true') {
+          const forbidden = await call(departure, sourceToken, { version: accepted.version, visit: true }, 409);
+          assert.equal(forbidden.code, 'HUB_GPS_DEPARTURE_REQUIRED');
+          const ready = await db.executionEvent.findFirstOrThrow({ where: { tripId: trip.id, eventType: 'warehouse.hub.departure_ready' } });
+          assert.equal(ready.tripStopId, startStop.id);
+          const assignment = await db.driverAssignment.findUniqueOrThrow({ where: { id: accepted.assignmentId } });
+          const driverPath = '/hub/driver/assignments/' + trip.id;
+          const { execution } = await call(driverPath + '/' + assignment.id + '/explicit-start', driverToken,
+            { expectedTripVersion: accepted.version, expectedAssignmentVersion: assignment.version }, 201);
+          const gps = driverPath + '/executions/' + execution.id + '/gps';
+          const sample = (sequence, offset) => ({
+            sequence: String(sequence), measuredAt: new Date().toISOString(),
+            latitude: Number((source.latitude + offset).toFixed(6)), longitude: source.longitude, accuracyM: 10,
+          });
+          await call(gps, driverToken, { samples: [sample(1, 0)] }, 201);
+          const outside = sample(2, 0.003);
+          await call(gps, driverToken, { samples: [outside] }, 201);
+          assert.equal((await db.trip.findUniqueOrThrow({ where: { id: trip.id } })).actualStartTime, null);
+          await new Promise(resolve => setTimeout(resolve, 5100));
+          const outsideAgain = sample(3, 0.004);
+          await call(gps, driverToken, { samples: [outsideAgain] }, 201);
+          await call(gps, driverToken, { samples: [outsideAgain] }, 201);
+          departed = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
+          assert.equal(departed.actualStartTime?.toISOString(), outside.measuredAt);
+          assert.equal(await db.executionEvent.count({ where: { tripId: trip.id, eventType: 'warehouse.hub.departed_gps' } }), 1);
+        } else {
+          departed = await call(departure, sourceToken, { version: accepted.version, visit: true }, 201);
+        }
         const departedStops = await db.tripStop.findMany({ where: { id: { in: visitStops } } });
         assert.equal(departed.status, 'IN_PROGRESS');
         assert.ok(departedStops[0].actualDepartureTime);
