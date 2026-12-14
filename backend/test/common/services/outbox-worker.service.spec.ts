@@ -123,4 +123,29 @@ describe('OutboxWorkerService', () => {
     expect(JSON.stringify(callArgs)).toContain('may-dev-1');
     expect(JSON.stringify(callArgs)).toContain('originInstanceId');
   });
+
+  it('tăng backoff sau nhiều lỗi liên tiếp và đặt lại khi DB phục hồi', async () => {
+    jest.useFakeTimers();
+    const log = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    (prisma.$queryRaw as jest.Mock)
+      .mockRejectedValueOnce(new Error('fail-1'))
+      .mockRejectedValueOnce(new Error('fail-2'))
+      .mockResolvedValue([]);
+
+    try {
+      worker.onModuleInit();
+      // 1st retry still at base 2000ms
+      await jest.advanceTimersByTimeAsync(2000);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+      // 2nd consecutive failure backs off to 4000ms (not firing again at +2000ms)
+      await jest.advanceTimersByTimeAsync(2000);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(2000);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(3);
+    } finally {
+      worker.onModuleDestroy();
+      log.mockRestore();
+      jest.useRealTimers();
+    }
+  });
 });

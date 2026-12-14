@@ -11,6 +11,8 @@ export class OutboxWorkerService implements OnModuleInit, OnModuleDestroy {
   private readonly workerId = `outbox-${process.pid}-${randomUUID()}`;
   private timer?: NodeJS.Timeout;
   private processing = false;
+  private stopped = false;
+  private consecutiveFailures = 0;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -20,14 +22,14 @@ export class OutboxWorkerService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     if (this.config.get<string>('OUTBOX_WORKER_ENABLED') === 'false') return;
+    this.stopped = false;
     const pollMs = this.numberConfig('OUTBOX_POLL_INTERVAL_MS', 2000, 250);
-    this.timer = setInterval(() => this.scheduleBatch(), pollMs);
-    this.timer.unref();
-    this.scheduleBatch();
+    void this.runCycle(pollMs);
   }
 
   onModuleDestroy() {
-    if (this.timer) clearInterval(this.timer);
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
   }
 
   async processBatch(): Promise<number> {
@@ -42,13 +44,27 @@ export class OutboxWorkerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private scheduleBatch() {
-    void this.processBatch().catch((error: unknown) => {
+  private async runCycle(pollMs: number): Promise<void> {
+    if (this.stopped) return;
+    try {
+      await this.processBatch();
+      this.consecutiveFailures = 0;
+    } catch (error: unknown) {
+      this.consecutiveFailures += 1;
       const code = error instanceof Prisma.PrismaClientKnownRequestError
         ? ` (${error.code})`
         : '';
       this.logger.error(`Outbox worker không thể claim/process batch${code}. Sẽ thử lại ở chu kỳ sau.`);
-    });
+    }
+    if (this.stopped) return;
+    // Keep 1st retry at pollMs; back off on repeated DB/pooler errors so polling does not flood recovery.
+    const delayMs = this.consecutiveFailures <= 1
+      ? pollMs
+      : Math.min(pollMs * 2 ** (this.consecutiveFailures - 1), 30_000);
+    this.timer = setTimeout(() => {
+      void this.runCycle(pollMs);
+    }, delayMs);
+    this.timer.unref();
   }
 
   private async claimBatch(): Promise<OutboxEvent[]> {

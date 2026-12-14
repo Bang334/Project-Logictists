@@ -12,6 +12,18 @@ import { DEMO_ACCOUNTS, DemoRole } from './demo-login.dto';
 import { ChangePasswordDto } from './change-password.dto';
 import { customerAccountFilter } from './customer-access';
 
+type RawScopeRow = {
+  scopeType: 'COMPANY' | 'BRANCH' | 'LOCATION';
+  branchId: string | null;
+  locationId: string | null;
+  role: {
+    code: string;
+    permissions: Array<{ permission: { code: string } }>;
+  };
+  location: { managingBranchId: string | null } | null;
+  user?: { driver: { homeBranchId: string } | null } | null;
+};
+
 @Injectable()
 export class AuthService {
   private readonly settings;
@@ -96,6 +108,30 @@ export class AuthService {
     });
     if (counts[0] > this.settings.limit || counts[1] > this.settings.ipLimit) throw new HttpException({ code: 'LOGIN_RATE_LIMITED', message: 'Quá nhiều lần thử đăng nhập. Vui lòng thử lại sau cửa sổ giới hạn', retryAfterSeconds: this.settings.window }, 429);
   }
+  private mapScopesToGrants(
+    scopes: RawScopeRow[],
+    driverHomeBranchId?: string | null,
+  ): AccessGrant[] {
+    return scopes
+      .filter((s) => s.scopeType !== 'LOCATION' || s.location?.managingBranchId === s.branchId)
+      .filter((s) => {
+        const homeBranchId = s.user ? s.user.driver?.homeBranchId : driverHomeBranchId;
+        return s.role.code !== 'DRIVER' || homeBranchId === s.branchId;
+      })
+      .map((s) => {
+        const grant: AccessGrant = {
+          role: s.role.code,
+          scopeType: s.scopeType,
+          branchId: s.branchId,
+          ...(s.locationId ? { locationId: s.locationId } : {}),
+          permissions: s.role.permissions.map((p) => p.permission.code),
+        };
+        return {
+          ...grant,
+          permissions: grant.permissions.filter((permission) => grantAllows(grant, permission)),
+        };
+      });
+  }
   private async loadGrants(userId: string, db: Prisma.TransactionClient = this.prisma): Promise<AccessGrant[]> {
     const scopes = await db.userRoleScope.findMany({
       where: { userId, ...activeLoginScope },
@@ -113,12 +149,7 @@ export class AuthService {
         user: { select: { driver: { select: { homeBranchId: true } } } },
       },
     });
-    return scopes.filter(s => s.scopeType !== 'LOCATION' || s.location?.managingBranchId === s.branchId)
-      .filter(s => s.role.code !== 'DRIVER' || s.user.driver?.homeBranchId === s.branchId)
-      .map(s => {
-        const grant: AccessGrant = { role: s.role.code, scopeType: s.scopeType, branchId: s.branchId, ...(s.locationId ? { locationId: s.locationId } : {}), permissions: s.role.permissions.map(p => p.permission.code) };
-        return { ...grant, permissions: grant.permissions.filter(permission => grantAllows(grant, permission)) };
-      });
+    return this.mapScopesToGrants(scopes);
   }
   private async sessionGrants(user: Pick<User, 'id' | 'role'>, db: Prisma.TransactionClient): Promise<AccessGrant[] | null> {
     if (user.role === 'CUSTOMER') {
@@ -130,7 +161,7 @@ export class AuthService {
   }
   async authenticatePayload(payload: unknown, db: Prisma.TransactionClient = this.prisma): Promise<Principal> {
     if (!payload || typeof payload !== 'object' || !('sub' in payload) || typeof payload.sub !== 'string' || !('sid' in payload) || typeof payload.sid !== 'string') throw new UnauthorizedException({ code: 'SESSION_INVALID', message: 'Phiên không hợp lệ' });
-    const sessionQuery = db.authSession.findUnique({
+    const session = await db.authSession.findUnique({
       where: { id: payload.sid },
       select: {
         id: true,
@@ -148,20 +179,39 @@ export class AuthService {
             locationId: true,
             phone: true,
             email: true,
+            driver: { select: { homeBranchId: true } },
+            roleScopes: {
+              where: activeLoginScope,
+              select: {
+                scopeType: true,
+                branchId: true,
+                locationId: true,
+                role: {
+                  select: {
+                    code: true,
+                    permissions: { select: { permission: { select: { code: true } } } },
+                  },
+                },
+                location: { select: { managingBranchId: true } },
+              },
+            },
           },
         },
       },
     });
-    const canPrefetchGrants = db === this.prisma && typeof db.userRoleScope?.findMany === 'function';
-    const [session, prefetchedGrants] = canPrefetchGrants
-      ? await Promise.all([sessionQuery, this.loadGrants(payload.sub, db)])
-      : [await sessionQuery, null];
     const now = Date.now();
     if (!session || session.userId !== payload.sub || session.revokedAt || session.expiresAt.getTime() <= now) throw new UnauthorizedException({ code: 'SESSION_INVALID', message: 'Phiên đã hết hạn hoặc đã đăng xuất' });
     if (!session.user.active) throw new UnauthorizedException({ code: 'ACCOUNT_DISABLED', message: 'Tài khoản đã bị khóa' });
-    const grants = session.user.role === 'CUSTOMER' || prefetchedGrants === null
-      ? await this.sessionGrants(session.user, db)
-      : (prefetchedGrants.length ? prefetchedGrants : null);
+    const sessionWithScopes = session.user as typeof session.user & {
+      roleScopes?: RawScopeRow[];
+      driver?: { homeBranchId: string } | null;
+    };
+    const grants = session.user.role !== 'CUSTOMER' && Array.isArray(sessionWithScopes.roleScopes)
+      ? (() => {
+          const mapped = this.mapScopesToGrants(sessionWithScopes.roleScopes, sessionWithScopes.driver?.homeBranchId);
+          return mapped.length ? mapped : null;
+        })()
+      : await this.sessionGrants(session.user, db);
     if (!grants) throw new UnauthorizedException({ code: 'NO_SCOPE', message: 'Tài khoản chưa được cấp vai trò và phạm vi đang áp dụng' });
     return { id: session.userId, username: session.user.username, fullName: session.user.fullName, sessionId: session.id, role: session.user.role, branchId: session.user.branchId, locationId: session.user.locationId, phone: session.user.phone, email: session.user.email, grants };
   }
