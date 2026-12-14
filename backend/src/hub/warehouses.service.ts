@@ -362,8 +362,8 @@ export class WarehousesService {
           orderBy: [{ sequence: 'asc' }, { id: 'asc' }] });
         const route = await tx.tripStop.findMany({ where: { ...executableHubStop, tripId: { in: tripIds } },
           orderBy: [{ tripId: 'asc' }, { sequence: 'asc' }],
-          select: { id: true, tripId: true, locationId: true, stopType: true, actualDepartureTime: true } });
-        const visits = new Map<string, string>();
+          select: { id: true, tripId: true, locationId: true, stopType: true, status: true, actualDepartureTime: true } });
+        const visits = new Map<string, { visitId: string; blockedByPreviousVisit: boolean; visitSize: number }>();
         const routeByTrip = new Map<string, typeof route>();
         for (const stop of route) {
           const group = routeByTrip.get(stop.tripId) ?? [];
@@ -371,8 +371,11 @@ export class WarehousesService {
           routeByTrip.set(stop.tripId, group);
         }
         for (const tripRoute of routeByTrip.values()) {
+          let blockedByPreviousVisit = false;
           for (const visit of groupWarehouseVisits(tripRoute)) {
-            for (const member of visit) visits.set(member.id, visit[0].id);
+            const info = { visitId: visit[0].id, blockedByPreviousVisit, visitSize: visit.length };
+            for (const member of visit) visits.set(member.id, info);
+            blockedByPreviousVisit ||= visit.some(s => s.status !== 'COMPLETED' || !s.actualDepartureTime);
           }
         }
         const byTrip = new Map<string, typeof stops>();
@@ -394,7 +397,7 @@ export class WarehousesService {
         return order && row ? [[order.id, { orderId: order.id, orderNumber: order.orderNumber, packageCodes: row.packageIds.map(id =>
           tasks.find(t => t.packageId === id || t.package?.id === id)?.package?.packageCode ?? id) }] as const] : [];
       }));
-      return { ...stop, ...(visitIds ? { visitId: visitIds.get(stop.id) } : {}), trip: { ...trip, departureDriverStatus: assignments[0]?.status ?? null },
+      return { ...stop, ...visitIds?.get(stop.id), trip: { ...trip, departureDriverStatus: assignments[0]?.status ?? null },
         plannedArrivalTime: plannedArrivalTime ?? null, tasks: tasks.map(({ order: _order, ...task }) => task), cancellations: [...cancellations.values()],
         recoveryPackageIds: hubIncidents.filter(i => i.returnApprovedPlanVersion === stop.trip.approvedPlanVersion).map(i => i.packageId) };
     })), page: page.page, pageSize: page.pageSize };

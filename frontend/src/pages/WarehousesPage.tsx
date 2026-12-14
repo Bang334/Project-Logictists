@@ -69,8 +69,11 @@ function WarehouseMilestoneActions({ stops, saving, onConfirm }: {
   const [stop] = stops;
   const visit = stops.length > 1;
   if (!['DISPATCHED', 'IN_PROGRESS'].includes(stop.trip.status) || stop.status === 'SKIPPED' || stop.actualDepartureTime) return null;
-  if (stops.some(row => !row.actualArrivalTime)) return <Popconfirm title="Xe đã đến kho cho lượt ghé này?" disabled={saving} okText="Xác nhận" onConfirm={() => onConfirm(stop, 'arrive', visit)}>
-    <Button disabled={saving}>Xác nhận xe đến</Button>
+  if (stop.blockedByPreviousVisit) return <Typography.Text type="secondary">Chờ hoàn tất và rời lượt ghé trước.</Typography.Text>;
+  if (stop.visitSize && stop.visitSize !== stops.length) return <Typography.Text type="warning">Chưa hiển thị đủ điểm của lượt ghé.</Typography.Text>;
+  const resume = stops.some(row => row.actualArrivalTime);
+  if (stops.some(row => !row.actualArrivalTime)) return <Popconfirm title={resume ? 'Áp dụng giờ đến đã ghi nhận cho các điểm còn lại trong lượt ghé?' : 'Xe đã đến kho cho lượt ghé này?'} disabled={saving} okText="Xác nhận" onConfirm={() => onConfirm(stop, 'arrive', visit)}>
+    <Button disabled={saving}>{resume ? 'Tiếp tục lượt ghé' : 'Xác nhận xe đến'}</Button>
   </Popconfirm>;
   if (stops.some(row => row.stopType === 'DEPOT_END' || row.status !== 'COMPLETED' || row.cancellations?.length ||
     row.tasks.some(task => task.actualQuantity !== 1))) return null;
@@ -85,7 +88,7 @@ function WarehouseMilestoneActions({ stops, saving, onConfirm }: {
   </Popconfirm>;
 }
 
-function WarehouseStops({ warehouse, revision, canReceive, canRelease, canConfirmMilestones, onReceipt }: WarehouseResource & { canReceive: boolean; canRelease: boolean; canConfirmMilestones: boolean; onReceipt: (context: ReceiptContext) => void }) {
+export function WarehouseStops({ warehouse, revision, canReceive, canRelease, canConfirmMilestones, onReceipt }: WarehouseResource & { canReceive: boolean; canRelease: boolean; canConfirmMilestones: boolean; onReceipt: (context: ReceiptContext) => void }) {
   const { message } = App.useApp();
   const [page, setPage] = useState(1);
   const load = useCallback(() => hubApi.stops(warehouse.id, page), [warehouse.id, page]);
@@ -98,7 +101,7 @@ function WarehouseStops({ warehouse, revision, canReceive, canRelease, canConfir
   };
   const confirmMilestone = async (stop: WarehouseStop, action: Milestone, visit: boolean) => {
     const result = await recordWarehouseMilestone(mutation.run, warehouse.id, stop, action, visit);
-    if (result.ok) { r.reload(); void message.success(action === 'arrive' ? 'Đã xác nhận xe đến kho' : 'Đã xác nhận xe rời kho'); }
+    if (result.ok) { r.reload(); void message.success(action === 'arrive' ? (stop.actualArrivalTime ? 'Đã tiếp tục lượt ghé' : 'Đã xác nhận xe đến kho') : 'Đã xác nhận xe rời kho'); }
   };
   const receiveCancelled = async (stop: WarehouseStop, orderId: string) => {
     const version = stop.trip.version;
@@ -151,7 +154,8 @@ function WarehouseStops({ warehouse, revision, canReceive, canRelease, canConfir
             {[...visits].map(([id, stops]) => {
               const next = stops.find(stop => stop.status !== 'COMPLETED');
               const hasLoad = stops.some(stop => stop.tasks.some(task => task.action === 'LOAD' && task.actualQuantity === null));
-              const canLoadNow = next?.actualArrivalTime && !next.actualDepartureTime &&
+              const canLoadNow = !stops[0].blockedByPreviousVisit && (!stops[0].visitSize || stops[0].visitSize === stops.length) &&
+                stops.every(s => s.actualArrivalTime) && next?.actualArrivalTime && !next.actualDepartureTime &&
                 next.tasks.some(task => task.action === 'LOAD' && task.actualQuantity === null) &&
                 next.tasks.every(task => task.action !== 'UNLOAD' || task.actualQuantity === 1) &&
                 stops.every(stop => !stop.cancellations?.length) && ['DISPATCHED', 'IN_PROGRESS'].includes(row.trip.status);

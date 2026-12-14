@@ -21,9 +21,10 @@ const op = operationalTask({ stops, assignment: {status:"ACCEPTED"}, tracking: {
 test("a session does not imply departure, the first warehouse owns the missing confirmation", () => {
   render(<CurrentWork op={op} />);
   expect(screen.getByText(/Đã mở phiên · Chưa khởi hành/)).toBeTruthy();
-  expect(screen.getByText("Chờ kho xác nhận rời điểm 1")).toBeTruthy();
+  expect(screen.getByText("Chờ kho tiếp tục lượt ghé cho điểm 2")).toBeTruthy();
+  expect(screen.queryByText(/Chờ kho xác nhận rời/)).toBeNull();
   expect(screen.getByText(/Nhân viên kho/)).toBeTruthy();
-  expect(screen.getByText(/Mốc rời sớm nhất/)).toBeTruthy();
+  expect(screen.queryByText(/Mốc rời sớm nhất/)).toBeNull();
   expect(op.next?.sequence).toBe(2);
 });
 test("visits keep return legs separate and keep task ids", () => {

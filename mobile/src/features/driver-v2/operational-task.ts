@@ -42,9 +42,17 @@ export function operationalTask({ stops, trip, assignment, tracking }: Snapshot,
   const next = current && route[index + 1] ? describe(route[index + 1]) : undefined;
   const finishCandidate = assignment.status === "ACCEPTED" && trip.status === "IN_PROGRESS" &&
     Boolean(trip.actualStartTime && index < 0 && end?.stopType === "DEPOT_END" && end.locationId);
-  const earliestDeparture = current?.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
+  // A legacy single-stop arrival may only cover the start of a physical visit.
+  let visitStart = index;
+  while (visitStart > 0 && !route[visitStart - 1].departedAt &&
+    route[visitStart - 1].locationId === current?.locationId) visitStart--;
+  const partialVisit = Boolean(current?.arrivedAt && !current.departedAt && current.locationId &&
+    next && next.locationId === current.locationId && next.status === "PENDING" &&
+    !next.arrivedAt && !next.departedAt &&
+    !(next.stopType === "DEPOT_END" && route[visitStart].stopType === "DEPOT_START"));
+  const earliestDeparture = !partialVisit && current?.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
     current.arrivedAt && !trip.actualStartTime ? trip.plannedStartTime : undefined;
-  const base = { current, next, earliestDeparture, finishCandidate, started: Boolean(trip.actualStartTime), sessionOpen: Boolean(tracking),
+  const base = { current, next, partialVisit, earliestDeparture, finishCandidate, started: Boolean(trip.actualStartTime), sessionOpen: Boolean(tracking),
     completed: completed.filter(Boolean).length, total: route.length };
   function state<P extends string>(phase: P, actor: "DRIVER" | "WAREHOUSE" | "SERVER", missing: string) {
     return { ...base, phase, actor, missing };
@@ -55,6 +63,7 @@ export function operationalTask({ stops, trip, assignment, tracking }: Snapshot,
   if (!tracking) return state("NO_SESSION", "DRIVER", "Chưa mở phiên thực hiện");
   if (!current || current.status === "SKIPPED" || (current.status === "COMPLETED" && !current.arrivedAt))
     return state("INCOMPLETE", "SERVER", "Chưa đủ xác nhận điểm dừng để hoàn thành");
+  if (partialVisit) return state("RESUME_VISIT", "WAREHOUSE", "Chờ kho tiếp tục lượt ghé cho điểm " + next?.sequence);
   if (current.arrivedAt && current.pendingTasks.length) {
     const unloading = current.pendingTasks.some(t => t.action === "UNLOAD");
     return state("HANDOVER", "WAREHOUSE", unloading ? "Chờ kho xác nhận dỡ hàng" : "Chờ kho xác nhận xếp hàng");

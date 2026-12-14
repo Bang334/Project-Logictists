@@ -61,7 +61,8 @@ export function CurrentWork({ op }: { op: OperationalTask }) {
       {earliestDeparture && <Text style={ux.body}>Mốc rời sớm nhất · {displayTime(earliestDeparture)}</Text>}
       <Text style={ux.meta}>Phụ trách · {actor === "WAREHOUSE" ? "Nhân viên kho" : actor === "DRIVER" ? "Tài xế" : "Hệ thống"}</Text>
     </View></View>
-    {phase === "NO_SESSION" && current?.arrivedAt && !current.departedAt && current.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
+    {phase === "NO_SESSION" && op.partialVisit && <Text style={ux.body}>Chờ kho tiếp tục lượt ghé cho điểm {op.next?.sequence}.</Text>}
+    {phase === "NO_SESSION" && !op.partialVisit && current?.arrivedAt && !current.departedAt && current.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
       <Text style={ux.body}>Kho chưa xác nhận rời điểm {current.sequence}.</Text>}
     {depart && <Text style={ux.meta}>Giữ xe tại vị trí theo hướng dẫn của kho.</Text>}
     {phase === "TRANSIT" && <Text style={ux.meta}>Chỉ thao tác khi đã dừng xe.</Text>}

@@ -184,8 +184,20 @@ export class HubExecutionService {
       if (!pending.length) throw new ConflictException('Xe đã được xác nhận đến lượt ghé này.');
       if (await tx.tripStop.count({ where: { ...executableHubStop, tripId, sequence: { lt: stops[0].sequence }, OR: [{ status: { not: 'COMPLETED' } }, { actualDepartureTime: null }] } })) throw new ConflictException('Phải hoàn tất và rời điểm dừng trước.');
       if (stops.length === 1 && stop.stopType === 'DEPOT_END' && await tx.package.count({ where: { currentTripId: tripId } })) throw new ConflictException('Còn hàng chưa bàn giao trên xe.');
-      const now = new Date();
+      // A legacy arrival can cover just the first stop of this physical visit.
+      // Extend its timestamp without registering another vehicle arrival.
+      const recorded = stops.find(row => row.actualArrivalTime)?.actualArrivalTime;
+      if (recorded && (stops[0].actualArrivalTime == null || stops.some(row =>
+        row.actualDepartureTime || (row.actualArrivalTime && row.actualArrivalTime.getTime() !== recorded.getTime())))) {
+        throw new ConflictException('Giờ đến của lượt ghé không nhất quán. Cần kiểm tra lịch sử tại kho.');
+      }
+      const now = recorded ?? new Date();
       for (const row of pending) await tx.tripStop.update({ where: { id: row.id }, data: { status: row.tasks.length ? 'ARRIVED' : 'COMPLETED', actualArrivalTime: now } });
+      if (recorded) {
+        const updated = await this.event(tx, commandId, current, tripId, pending[0].id,
+          'warehouse.hub.visit.resumed', pending.map(row => row.id));
+        return hubJson({ id: updated.id, version: updated.version, status: updated.status });
+      }
       await tx.$queryRaw`SELECT id FROM vehicles WHERE id=${trip.vehicleId} FOR UPDATE`;
       const vehicle = await tx.vehicle.findUniqueOrThrow({ where: { id: trip.vehicleId } });
       const position = { locationId, latitude: stop.latitude, longitude: stop.longitude };
