@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { DownOutlined, EditOutlined, EyeOutlined, RightOutlined, StopOutlined } from '@ant-design/icons';
-import { Alert, App, Button, Card, Col, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Popconfirm, Row, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Select, type TableColumnsType } from 'antd';
+import { Alert, App, Button, Card, Checkbox, Col, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Popconfirm, Row, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Select, type TableColumnsType } from 'antd';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
@@ -22,15 +22,35 @@ function paging<T>(page: number, data: HubPage<T> | undefined, setPage: (n: numb
 
 type WarehouseResource = { warehouse: Warehouse; revision: number };
 
-function WarehouseInventory({ warehouse, revision }: WarehouseResource) {
+function WarehouseInventory({ warehouse, revision, canReceive }: WarehouseResource & { canReceive: boolean }) {
   const [page, setPage] = useState(1);
   const load = useCallback(() => hubApi.inventory(warehouse.id, page), [warehouse.id, page]);
-  const r = useHubResource(load, revision);
-  return <><ResourceError error={r.error} reload={r.reload} /><Button onClick={r.reload} disabled={r.loading}>Tải lại kiện tại kho</Button><Table<WarehousePackage>
+  const r = useHubResource(load, revision), mutation = useHubMutation();
+  const [returning, setReturning] = useState<WarehousePackage>();
+  const [form] = Form.useForm<{ recipientName: string }>();
+  return <><ResourceError error={r.error || mutation.error} reload={r.reload} /><Button onClick={r.reload} disabled={r.loading}>Tải lại kiện tại kho</Button><Table<WarehousePackage>
     rowKey="id" loading={r.loading} locale={{ emptyText: r.loading || r.error ? null : 'Chưa có kiện tại kho' }}
     dataSource={r.data?.items ?? []} pagination={paging(page, r.data, setPage)} scroll={{ x: 700 }} columns={[
-    { title: 'Mã kiện', dataIndex: 'packageCode' }, { title: 'Trạng thái', dataIndex: 'status', render: status => status === 'RETURN_HELD' ? 'Đang giữ để đối soát' : status }, { title: 'Khối lượng (g)', dataIndex: 'weightG' }, { title: 'Kích thước (mm)', render: (_, p) => `${p.lengthMm} × ${p.widthMm} × ${p.heightMm}` },
-  ]} /></>;
+    { title: 'Mã kiện', dataIndex: 'packageCode' }, { title: 'Trạng thái', dataIndex: 'status', render: (status, pkg) => pkg.intakeReturnPending ? 'Chờ trả khách' : status === 'RETURN_HELD' ? 'Đang giữ để đối soát' : status }, { title: 'Khối lượng (g)', dataIndex: 'weightG' }, { title: 'Kích thước (mm)', render: (_, p) => `${p.lengthMm} × ${p.widthMm} × ${p.heightMm}` },
+    ...(canReceive ? [{ title: 'Thao tác', render: (_: unknown, p: WarehousePackage) => p.intakeReturnPending && <Button onClick={() => {
+      mutation.clearError(); form.resetFields(); setReturning(p);
+    }}>Trả kiện cho khách</Button> }] : []),
+  ]} />
+    <Modal title={returning ? `Xác nhận trả ${returning.packageCode}` : 'Xác nhận trả kiện'} open={!!returning}
+      footer={null} onCancel={() => { if (!mutation.saving) setReturning(undefined); }}>
+      {mutation.error && <Alert type="error" message={mutation.error} />}
+      <Form form={form} layout="vertical" disabled={mutation.saving} onFinish={async ({ recipientName }) => {
+        const version = returning?.version;
+        if (!returning || version === undefined) return;
+        const result = await mutation.run('return-intake', { id: returning.id, version, recipientName },
+          key => hubApi.returnIntakePackage(warehouse.id, returning.id, version, recipientName, key));
+        if (result.ok) { setReturning(undefined); r.reload(); }
+      }}>
+        <Form.Item name="recipientName" label="Người nhận lại kiện" rules={[{ required: true, whitespace: true, max: 150 }]}><Input /></Form.Item>
+        <Button type="primary" htmlType="submit" loading={mutation.saving}>Xác nhận đã trả kiện</Button>
+      </Form>
+    </Modal>
+  </>;
 }
 function WarehouseInbound({ warehouse, revision, canReceive, onReceipt }: WarehouseResource & { canReceive: boolean; onReceipt: (context: ReceiptContext) => void }) {
   const [page, setPage] = useState(1), [chosen, setChosen] = useState<InboundOrder>(), [keys, setKeys] = useState<React.Key[]>([]);
@@ -40,7 +60,7 @@ function WarehouseInbound({ warehouse, revision, canReceive, onReceipt }: Wareho
     rowKey="id" loading={r.loading} locale={{ emptyText: r.loading || r.error ? null : 'Chưa có đơn chờ người gửi bàn giao' }}
     dataSource={r.data?.items ?? []} pagination={paging(page, r.data, setPage)} scroll={{ x: 600 }} columns={[
     { title: 'Yêu cầu', dataIndex: 'orderNumber' }, { title: 'Khách gửi', render: (_, o) => o.customer.name }, { title: 'Kiện chưa lập phiếu', render: (_, o) => o.packages.length },
-    ...(canReceive ? [{ title: 'Kiểm đếm', render: (_: unknown, o: InboundOrder) => <Button onClick={() => { setChosen(o); setKeys([]); }}>Chọn kiện lập phiếu nhận</Button> }] : []),
+    ...(canReceive ? [{ title: 'Kiểm đếm', render: (_: unknown, o: InboundOrder) => <Button onClick={() => { setChosen(o); setKeys([]); }}>{o.intakeSupplement ? 'Nhận kiện bổ sung' : 'Chọn kiện lập phiếu nhận'}</Button> }] : []),
   ]} />
     <Modal title="Chọn các kiện đang được bàn giao" open={!!chosen} width={850} onCancel={() => setChosen(undefined)} okText="Lập phiếu kiểm đếm" okButtonProps={{ disabled: !keys.length || keys.length > 500 }} onOk={() => {
       if (!chosen) return;
@@ -50,6 +70,7 @@ function WarehouseInbound({ warehouse, revision, canReceive, onReceipt }: Wareho
     }}>
       {chosen && <Typography.Paragraph><Typography.Text strong>{chosen.orderNumber}</Typography.Text> · {chosen.customer.name}</Typography.Paragraph>}
       <Typography.Paragraph type="secondary">Đã chọn {keys.length}/{chosen?.packages.length ?? 0} kiện. Mỗi phiếu nhận tối đa 500 kiện.</Typography.Paragraph>
+      {chosen && !chosen.intakeSupplement && <Typography.Paragraph type="secondary">Nếu khách giao thiếu, chọn cả kiện chưa được giao rồi đánh dấu Thiếu trong phiếu.</Typography.Paragraph>}
       <Table<WarehousePackage> rowKey="id" size="small" dataSource={chosen?.packages ?? []} pagination={{ pageSize: 25 }} rowSelection={{ selectedRowKeys: keys, preserveSelectedRowKeys: true, onChange: setKeys }} columns={[{ title: 'Mã kiện', dataIndex: 'packageCode' }, { title: 'Bản khai (mm / g)', render: (_, p) => `${p.declaredLengthMm} × ${p.declaredWidthMm} × ${p.declaredHeightMm} / ${p.declaredWeightG}` }]} />
     </Modal>
   </>;
@@ -69,8 +90,11 @@ function WarehouseMilestoneActions({ stops, saving, onConfirm }: {
   const [stop] = stops;
   const visit = stops.length > 1;
   if (!['DISPATCHED', 'IN_PROGRESS'].includes(stop.trip.status) || stop.status === 'SKIPPED' || stop.actualDepartureTime) return null;
-  if (stops.some(row => !row.actualArrivalTime)) return <Popconfirm title="Xe đã đến kho cho lượt ghé này?" disabled={saving} okText="Xác nhận" onConfirm={() => onConfirm(stop, 'arrive', visit)}>
-    <Button disabled={saving}>Xác nhận xe đến</Button>
+  if (stop.blockedByPreviousVisit) return <Typography.Text type="secondary">Chờ hoàn tất và rời lượt ghé trước.</Typography.Text>;
+  if (stop.visitSize && stop.visitSize !== stops.length) return <Typography.Text type="warning">Chưa hiển thị đủ điểm của lượt ghé.</Typography.Text>;
+  const resume = stops.some(row => row.actualArrivalTime);
+  if (stops.some(row => !row.actualArrivalTime)) return <Popconfirm title={resume ? 'Áp dụng giờ đến đã ghi nhận cho các điểm còn lại trong lượt ghé?' : 'Xe đã đến kho cho lượt ghé này?'} disabled={saving} okText="Xác nhận" onConfirm={() => onConfirm(stop, 'arrive', visit)}>
+    <Button disabled={saving}>{resume ? 'Tiếp tục lượt ghé' : 'Xác nhận xe đến'}</Button>
   </Popconfirm>;
   if (stops.some(row => row.stopType === 'DEPOT_END' || row.status !== 'COMPLETED' || row.cancellations?.length ||
     row.tasks.some(task => task.actualQuantity !== 1))) return null;
@@ -80,25 +104,62 @@ function WarehouseMilestoneActions({ stops, saving, onConfirm }: {
     if (stop.trip.departureDriverStatus === 'REJECTED') reason = 'Tài xế đã từ chối. Chờ Điều phối viên đổi tài xế.';
     return <Typography.Text type="warning">{reason}</Typography.Text>;
   }
+  if (stop.gpsDeparture) return <Typography.Text type={stop.departureReadyAt ? 'success' : 'warning'}>
+    {stop.departureReadyAt ? 'Được phép rời kho · Chờ GPS xác nhận xe đã rời' : 'Đã bàn giao · Chờ đủ điều kiện rời kho'}
+  </Typography.Text>;
   return <Popconfirm title="Xe đã rời kho sau khi hoàn tất bàn giao?" disabled={saving} okText="Xác nhận" onConfirm={() => onConfirm(stop, 'depart', visit)}>
     <Button disabled={saving}>Xác nhận xe rời</Button>
   </Popconfirm>;
 }
 
-function WarehouseStops({ warehouse, revision, canReceive, canRelease, canConfirmMilestones, onReceipt }: WarehouseResource & { canReceive: boolean; canRelease: boolean; canConfirmMilestones: boolean; onReceipt: (context: ReceiptContext) => void }) {
+const pendingWarehouseLoads = (stop: WarehouseStop) => stop.tasks.filter(task => task.action === 'LOAD' && task.actualQuantity === null);
+
+function WarehouseVisitTable({ stops, loadsByStop, disabled, columns, onConfirm }: {
+  stops: WarehouseStop[];
+  loadsByStop: Map<string, WarehouseStop['tasks']>;
+  disabled: boolean;
+  columns: (renderLoadChecks: (stop: WarehouseStop) => ReactNode) => TableColumnsType<WarehouseStop>;
+  onConfirm: (ids: string[]) => Promise<void>;
+}) {
+  const [checked, setChecked] = useState<string[]>([]);
+  const allIds = [...loadsByStop.values()].flatMap(tasks => tasks.map(task => task.id));
+  const selected = allIds.filter(id => checked.includes(id));
+  const allChecked = allIds.length > 0 && selected.length === allIds.length;
+  const renderLoadChecks = (stop: WarehouseStop) => loadsByStop.has(stop.id) && <Space direction="vertical" size={2}>
+    {loadsByStop.get(stop.id)?.map(task => <Checkbox key={task.id} aria-label={`Tích kiện ${task.package?.packageCode ?? task.id}`}
+      checked={selected.includes(task.id)} disabled={disabled}
+      onChange={event => setChecked(event.target.checked ? [...selected, task.id] : selected.filter(id => id !== task.id))}>
+      {task.package?.packageCode ?? 'Thiếu mã kiện'}
+    </Checkbox>)}
+  </Space>;
+  return <Table<WarehouseStop> rowKey="id" size="small" dataSource={stops} pagination={false} scroll={{ x: 720 }}
+    columns={columns(renderLoadChecks)}
+    footer={allIds.length ? () => <Space wrap>
+      <Checkbox checked={allChecked} indeterminate={selected.length > 0 && !allChecked}
+        disabled={disabled} onChange={event => setChecked(event.target.checked ? allIds : [])}>Tích tất cả</Checkbox>
+      <Typography.Text type="secondary">Đã tích {selected.length}/{allIds.length} kiện</Typography.Text>
+      <Popconfirm title={`Xác nhận đã xếp đủ ${allIds.length} kiện theo bố trí được duyệt?`}
+        okText="Xác nhận đã xuất" onConfirm={() => onConfirm(selected)} disabled={disabled || !allChecked}>
+        <Button type="primary" disabled={disabled || !allChecked}>Xác nhận xuất kiện</Button>
+      </Popconfirm>
+    </Space> : undefined}
+  />;
+}
+
+export function WarehouseStops({ warehouse, revision, canReceive, canRelease, canConfirmMilestones, onReceipt }: WarehouseResource & { canReceive: boolean; canRelease: boolean; canConfirmMilestones: boolean; onReceipt: (context: ReceiptContext) => void }) {
   const { message } = App.useApp();
   const [page, setPage] = useState(1);
   const load = useCallback(() => hubApi.stops(warehouse.id, page), [warehouse.id, page]);
-  const r = useHubResource(load, revision), mutation = useHubMutation();
+  const r = useHubResource(load, revision, 15_000), mutation = useHubMutation();
   const formatStopTime = (value: string) => new Date(value).toLocaleString('vi-VN', { timeZone: warehouse.timezone ?? 'Asia/Ho_Chi_Minh' });
-  const loadPackages = async (stop: WarehouseStop, visit: boolean) => {
-    const result = await mutation.run('warehouse-load', { warehouseId: warehouse.id, stopId: stop.id, version: stop.trip.version, visit },
-      key => hubApi.load(warehouse.id, stop.id, stop.trip.version, key, visit));
+  const loadPackages = async (stop: WarehouseStop, visit: boolean, checkedTaskIds: string[]) => {
+    const result = await mutation.run('warehouse-load', { warehouseId: warehouse.id, stopId: stop.id, version: stop.trip.version, visit, checkedTaskIds },
+      key => hubApi.load(warehouse.id, stop.id, stop.trip.version, key, visit, checkedTaskIds));
     if (result.ok) { r.reload(); void message.success('Đã xác nhận xuất kiện lên xe'); }
   };
   const confirmMilestone = async (stop: WarehouseStop, action: Milestone, visit: boolean) => {
     const result = await recordWarehouseMilestone(mutation.run, warehouse.id, stop, action, visit);
-    if (result.ok) { r.reload(); void message.success(action === 'arrive' ? 'Đã xác nhận xe đến kho' : 'Đã xác nhận xe rời kho'); }
+    if (result.ok) { r.reload(); void message.success(action === 'arrive' ? (stop.actualArrivalTime ? 'Đã tiếp tục lượt ghé' : 'Đã xác nhận xe đến kho') : 'Đã xác nhận xe rời kho'); }
   };
   const receiveCancelled = async (stop: WarehouseStop, orderId: string) => {
     const version = stop.trip.version;
@@ -112,25 +173,27 @@ function WarehouseStops({ warehouse, revision, canReceive, canRelease, canConfir
     if (row) row.stops.push(stop);
     else trips.set(stop.trip.id, { trip: stop.trip, stops: [stop] });
   }
-  const stopColumns: TableColumnsType<WarehouseStop> = [
+  const stopColumns = (visitAvailable: boolean, nextStopId: string | undefined, renderLoadChecks: (stop: WarehouseStop) => ReactNode): TableColumnsType<WarehouseStop> => [
       { title: 'Điểm kho', render: (_, s) => <>{stopLabels[s.stopType] ?? s.stopType}
         {s.sequence !== undefined && <> · Điểm {s.sequence}</>}<br /><Tag>{s.status}</Tag></> },
       { title: 'Đến và rời kho (giờ địa phương)', render: (_, s) => <>
         <div>Kế hoạch đến {s.plannedArrivalTime ? formatStopTime(s.plannedArrivalTime) : 'chưa có'}</div>
         <div>Thực đến {s.actualArrivalTime ? formatStopTime(s.actualArrivalTime) : 'chưa xác nhận'}</div>
+        {s.departureReadyAt && <div>Được phép rời {formatStopTime(s.departureReadyAt)}</div>}
         {s.actualDepartureTime && <div>Thực rời {formatStopTime(s.actualDepartureTime)}</div>}
       </> },
       { title: 'Nhiệm vụ', render: (_, s) => <>{s.tasks.filter(t => t.action === 'LOAD').length} kiện lấy / {s.tasks.filter(t => t.action === 'UNLOAD').length} kiện giao</> },
       ...(canReceive || canRelease ? [{ title: 'Thao tác kho', render: (_: unknown, s: WarehouseStop) => <Space wrap>
+        {renderLoadChecks(s)}
         {canConfirmMilestones && canReceive && s.cancellations?.map(c => <Popconfirm key={c.orderId} title={`Đã dỡ và nhận lại đủ kiện của đơn ${c.orderNumber}?`}
           description={<div><strong>Thứ tự dỡ kiện đã kiểm tra</strong><ol>{c.packageCodes.map(code => <li key={code}>{code}</li>)}</ol></div>}
           okText="Xác nhận nhận lại" disabled={mutation.saving} onConfirm={() => receiveCancelled(s, c.orderId)}>
           <Button disabled={mutation.saving}>Nhận lại kiện · {c.orderNumber}</Button>
         </Popconfirm>)}
-        {canReceive && s.tasks.some(t => t.action === 'UNLOAD' && t.actualQuantity !== 1) && <Button disabled={!s.actualArrivalTime || !!s.actualDepartureTime || s.trip.status !== 'IN_PROGRESS'} onClick={() => onReceipt({ stop: s, packages: s.tasks.filter(t => t.action === 'UNLOAD' && t.actualQuantity !== 1).flatMap(t => t.package ? [t.package] : []) })}>Lập phiếu nhận từ chuyến</Button>}
+        {canReceive && s.tasks.some(t => t.action === 'UNLOAD' && t.actualQuantity !== 1) && <Button disabled={!visitAvailable || s.id !== nextStopId || !s.actualArrivalTime || !!s.actualDepartureTime || s.trip.status !== 'IN_PROGRESS'} onClick={() => onReceipt({ stop: s, packages: s.tasks.filter(t => t.action === 'UNLOAD' && t.actualQuantity !== 1).flatMap(t => t.package ? [t.package] : []) })}>Lập phiếu nhận từ chuyến</Button>}
       </Space> }] : []),
   ];
-  return <><ResourceError error={r.error || mutation.error} reload={r.reload} /><Alert type="info" message="Xác nhận xe đến kho trước khi giao nhận. Chỉ xác nhận xe rời kho sau khi hoàn tất bàn giao." /><Button onClick={r.reload}>Tải lại chuyến tại kho</Button>
+  return <><ResourceError error={r.error || mutation.error} reload={r.reload} /><Alert type="info" message="Xác nhận xe đến trước khi giao nhận. Hoàn tất bàn giao trước khi xe rời kho." /><Button onClick={r.reload}>Tải lại chuyến tại kho</Button>
     <Table rowKey={row => row.trip.id} loading={r.loading} dataSource={[...trips.values()]} pagination={paging(page, r.data, setPage)} scroll={{ x: 560 }}
       locale={{ emptyText: r.loading || r.error ? null : 'Chưa có chuyến tại kho' }}
       expandable={{
@@ -149,22 +212,34 @@ function WarehouseStops({ warehouse, revision, canReceive, canRelease, canConfir
           }
           return <div role="region" aria-label={`Điểm dừng tại kho của ${row.trip.tripNumber}`}>
             {[...visits].map(([id, stops]) => {
-              const next = stops.find(stop => stop.status !== 'COMPLETED');
-              const hasLoad = stops.some(stop => stop.tasks.some(task => task.action === 'LOAD' && task.actualQuantity === null));
-              const canLoadNow = next?.actualArrivalTime && !next.actualDepartureTime &&
-                next.tasks.some(task => task.action === 'LOAD' && task.actualQuantity === null) &&
-                next.tasks.every(task => task.action !== 'UNLOAD' || task.actualQuantity === 1) &&
-                stops.every(stop => !stop.cancellations?.length) && ['DISPATCHED', 'IN_PROGRESS'].includes(row.trip.status);
+              const visitAvailable = !stops[0].blockedByPreviousVisit &&
+                (!stops[0].visitSize || stops[0].visitSize === stops.length) &&
+                stops.every(stop => Boolean(stop.actualArrivalTime));
+              const pending = stops.filter(stop => stop.status !== 'COMPLETED');
+              const batch: WarehouseStop[] = [];
+              for (const stop of pending) {
+                if (!stop.actualArrivalTime || stop.actualDepartureTime || !pendingWarehouseLoads(stop).length ||
+                    stop.tasks.some(task => task.action === 'UNLOAD' && task.actualQuantity !== (task.plannedQuantity ?? 1))) break;
+                batch.push(stop);
+              }
+              const next = batch[0];
+              const canLoadNow = Boolean(next) && visitAvailable && stops.every(stop => !stop.cancellations?.length) &&
+                ['DISPATCHED', 'IN_PROGRESS'].includes(row.trip.status);
+              const loadsByStop = new Map<string, WarehouseStop['tasks']>();
+              if (canRelease) for (const stop of next ? batch : pending) {
+                const tasks = pendingWarehouseLoads(stop);
+                if (tasks.length) loadsByStop.set(stop.id, tasks);
+              }
+              const loads = [...loadsByStop.values()].flat();
               return <Card key={id} size="small" style={{ marginBottom: 8 }}
                 title={`Lượt ghé · Điểm ${stops[0].sequence ?? 'tại kho'}${stops.length > 1 ? `–${stops[stops.length - 1].sequence ?? ''}` : ''}`}>
-                {(canConfirmMilestones || (canRelease && hasLoad)) && <Space wrap style={{ marginBottom: 8 }}>
-                  {canConfirmMilestones && <WarehouseMilestoneActions stops={stops} saving={mutation.saving} onConfirm={confirmMilestone} />}
-                  {canRelease && hasLoad && <Popconfirm title="Đã xếp đủ các kiện có thể xuất theo thứ tự bố trí?"
-                    okText="Xác nhận đã xuất" onConfirm={() => next && loadPackages(next, stops.length > 1)} disabled={!canLoadNow || mutation.saving}>
-                    <Button disabled={!canLoadNow || mutation.saving}>Xác nhận xuất kiện</Button>
-                  </Popconfirm>}
+                {canConfirmMilestones && <Space wrap style={{ marginBottom: 8 }}>
+                  <WarehouseMilestoneActions stops={stops} saving={mutation.saving} onConfirm={confirmMilestone} />
                 </Space>}
-                <Table<WarehouseStop> rowKey="id" size="small" dataSource={stops} pagination={false} scroll={{ x: 720 }} columns={stopColumns} />
+                <WarehouseVisitTable key={JSON.stringify([row.trip.version, loads.map(task => task.id)])}
+                  stops={stops} loadsByStop={loadsByStop} disabled={!canLoadNow || mutation.saving || loads.some(task => !task.package)}
+                  columns={renderLoadChecks => stopColumns(visitAvailable, pending[0]?.id, renderLoadChecks)}
+                  onConfirm={async ids => { if (next) await loadPackages(next, stops.length > 1, ids); }} />
               </Card>;
             })}
           </div>;
@@ -329,7 +404,7 @@ function WarehouseOperations({ warehouse, showHeading = true }: { warehouse: War
   return <Card title={showHeading ? `${warehouse.code} — ${warehouse.name}` : undefined}><Typography.Paragraph>{warehouse.address}</Typography.Paragraph>
     <Tabs activeKey={tab} onChange={setTab} destroyOnHidden items={[
       { key: 'inbound', label: 'Người gửi bàn giao', children: <WarehouseInbound warehouse={warehouse} revision={revision} canReceive={canReceive} onReceipt={setReceipt} /> },
-      { key: 'packages', label: 'Kiện tại kho', children: <WarehouseInventory warehouse={warehouse} revision={revision} /> },
+      { key: 'packages', label: 'Kiện tại kho', children: <WarehouseInventory warehouse={warehouse} revision={revision} canReceive={canReceive} /> },
       { key: 'stops', label: 'Chuyến tại kho', children: <WarehouseStops warehouse={warehouse} revision={revision} canReceive={canReceive} canRelease={canRelease} canConfirmMilestones={canConfirmMilestones} onReceipt={setReceipt} /> },
       ...(canReconcileVehicles ? [{ key: 'parking-reconciliation', label: 'Đối soát vị trí xe',
         children: <DispatchVehicleReconciliation key={revision} warehouse={warehouse} /> }] : []),

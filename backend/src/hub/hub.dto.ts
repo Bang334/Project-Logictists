@@ -121,6 +121,23 @@ export class ReceiptPackageDto {
   @IsOptional() @IsString() @Matches(/^[1-9][0-9]{0,18}$/) measuredWeightG?: string;
   @IsOptional() @IsString() @MaxLength(2000) discrepancyReason?: string;
 }
+export class IntakeExtraDto {
+  @IsUUID() orderId!: string;
+  @IsString() @Matches(/\S/) @MaxLength(500) description!: string;
+  @IsInt() @Min(1) @Max(2147483647) lengthMm!: number;
+  @IsInt() @Min(1) @Max(2147483647) widthMm!: number;
+  @IsInt() @Min(1) @Max(2147483647) heightMm!: number;
+  @IsString() @Matches(/^[1-9][0-9]{0,15}$/) weightG!: string;
+  @IsIn(['GOOD', 'DAMAGED']) condition!: 'GOOD' | 'DAMAGED';
+  @IsIn(['STANDARD', 'FRAGILE', 'FROZEN']) cargoKind!: 'STANDARD' | 'FRAGILE' | 'FROZEN';
+}
+export class IntakeQuoteDto extends HubVersionDto {
+  @IsInt() @Min(0) @Max(999999999) amountVnd!: number;
+}
+export class IntakeDecisionDto extends HubVersionDto {
+  @IsIn(['ACCEPT', 'SUPPLEMENT', 'CANCEL']) decision!: 'ACCEPT' | 'SUPPLEMENT' | 'CANCEL';
+  @IsOptional() @IsInt() @Min(0) @Max(999999999) acceptedAmountVnd?: number;
+}
 export class CreateWarehouseReceiptDto {
   @IsEnum(WarehouseReceiptType) receiptType!: WarehouseReceiptType;
   @IsOptional() @IsUUID() tripStopId?: string;
@@ -128,7 +145,14 @@ export class CreateWarehouseReceiptDto {
   @IsOptional() @IsString() @MaxLength(2000) notes?: string;
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(500) @ArrayUnique((item: ReceiptPackageDto) => item.packageId)
   @ValidateNested({ each: true }) @Type(() => ReceiptPackageDto) items!: ReceiptPackageDto[];
+  @IsOptional() @IsArray() @ArrayMaxSize(50)
+  @ValidateNested({ each: true }) @Type(() => IntakeExtraDto) intakeExtras?: IntakeExtraDto[];
 }
 export class ConfirmWarehouseReceiptDto extends HubVersionDto {}
 export class UpdateWarehouseReceiptDto extends CreateWarehouseReceiptDto { @IsInt() @Min(1) version!: number; }
-export class LoadWarehouseStopDto { @IsInt() @Min(1) expectedTripVersion!: number; @IsOptional() @IsBoolean() visit?: boolean; }
+export class LoadWarehouseStopDto {
+  @IsInt() @Min(1) expectedTripVersion!: number;
+  @IsOptional() @IsBoolean() visit?: boolean;
+  @IsOptional() @IsArray() @ArrayMinSize(1) @ArrayUnique() @IsUUID(undefined, { each: true })
+  checkedTaskIds?: string[];
+}

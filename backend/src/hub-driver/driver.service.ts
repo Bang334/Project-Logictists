@@ -6,6 +6,8 @@ import { AuthService } from '../auth/auth.service';
 import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService, hubJson } from '../hub/hub-command.service';
 import { publishHubTripUpdate } from '../hub/hub-trip-updates';
+import { HubExecutionService } from '../hub/hub-execution.service';
+import { gpsWarehouseDepartureEnabled, recordWarehouseDepartureReady } from '../hub/warehouse-departure';
 import { PrismaService } from '../prisma/prisma.service';
 import { AssignmentResponseDto, ConfirmDriverPresenceDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPackageTargetDto, DriverPageDto, DriverPresenceQueryDto, DriverRestDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
 import { assignmentSelect, projectStop, stopSelect, tripSelect } from './driver.projection';
@@ -48,7 +50,8 @@ export class HubDriverService {
   private readonly logger = new Logger(HubDriverService.name);
 
   constructor(private readonly prisma: PrismaService, private readonly commands: HubCommandService,
-    private readonly auth: AuthService, private readonly storage: PrivateDriverProofStorage, private readonly outbox: OutboxService) {}
+    private readonly auth: AuthService, private readonly storage: PrivateDriverProofStorage, private readonly outbox: OutboxService,
+    private readonly hubExecution: HubExecutionService) {}
 
   private async presenceDriver(tx: Prisma.TransactionClient, actor: Principal) {
     const driver = await driverIdentity(tx, actor, 'driver.profile.read');
@@ -132,7 +135,7 @@ export class HubDriverService {
         where: { tripId }, orderBy: { sequence: 'asc' }, select: stopSelect,
       });
       return {
-        ...scoped, stops: stops.map(stop => projectStop(stop, tripId)),
+        ...scoped, stops: stops.map(stop => projectStop(stop, tripId, scoped.trip.version)),
         tracking: await this.tracking(tx, actor, scoped),
       };
     }, snapshot);
@@ -213,6 +216,7 @@ export class HubDriverService {
         payload: { assignmentId, version: data.trip.version },
       } });
       await publishHubTripUpdate(this.outbox, tx, data.trip, true);
+      if (accepted) await recordWarehouseDepartureReady(tx, tripId, commandId, current.id, respondedAt);
       const assignment = await tx.driverAssignment.findUniqueOrThrow({ where: { id: assignmentId }, select: assignmentSelect });
       return hubJson({ commandId, trip: data.trip, assignment });
     });
@@ -377,9 +381,11 @@ export class HubDriverService {
         driverId: data.driver.id, vehicleId, tripId, executionSessionId: executionId,
         deviceCode: 'hub-driver', deviceSessionId: executionId,
       })) });
+      if (newRows.length) await this.hubExecution.observeGpsDeparture(tx, actor, tripId, executionId, now);
       const newest = newRows.reduce<GpsSample | undefined>((current, sample) =>
         !current || sample.measuredAt > current.measuredAt ? sample : current, undefined);
       if (newest && vehicleId) await tx.vehicle.updateMany({ where: { id: vehicleId,
+        ...(gpsWarehouseDepartureEnabled() ? { warehousePresenceLocationId: null } : {}),
         OR: [{ lastLocationAt: null }, { lastLocationAt: { lt: newest.measuredAt } }],
       }, data: { currentLatitude: newest.latitude, currentLongitude: newest.longitude, lastLocationAt: newest.measuredAt } });
       return { executionId, samples: samples.map(sample => ({ sequence: sample.sequence.toString(),

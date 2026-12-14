@@ -2,7 +2,7 @@ import { routeTitle } from "./task-first";
 import { operationalTask, type OperationalTask } from "./operational-task";
 import { teamSession, type SavedSession } from "../hub-live/team-session";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Redirect, Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { Redirect, Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import { AppState, Text, TextInput, View } from "react-native";
 import type { AssignmentDetail, AssignmentList } from "../../contracts";
@@ -66,7 +66,7 @@ function useProductController(transport: HubTransport) {
   const active = useRef<{ auth: HubSession; driverId: string } | null>(null);
   const loginAttempt = useRef<symbol | null>(null);
   const pendingList = useRef(0);
-  const readingList = useRef(false);
+  const readingList = useRef<AbortController | null>(null);
   const mounted = useRef(true);
   const [assignments, setAssignments] = useState<AssignmentList["data"]>();
   const [loadedAt, setLoadedAt] = useState<string>();
@@ -75,6 +75,8 @@ function useProductController(transport: HubTransport) {
     if (!mounted.current) return;
     const auth = active.current?.auth;
     active.current = null;
+    readingList.current?.abort();
+    readingList.current = null;
     if (mounted.current) {
       setState({ ...initial, error: message });
       setAssignments(undefined);
@@ -91,34 +93,38 @@ function useProductController(transport: HubTransport) {
       // Android can recreate the Activity. Detach this controller, never revoke the saved session.
       mounted.current = false;
       active.current = null;
-      readingList.current = false;
+      readingList.current?.abort();
+      readingList.current = null;
       loginAttempt.current = null;
     };
   }, []);
 
-  const refreshAssignments = useCallback(async (seed?: Awaited<ReturnType<Adapter["list"]>>, automatic = false) => {
+  const refreshAssignments = useCallback(async (seed?: Awaited<ReturnType<Adapter["list"]>>, automatic = false, focus?: AbortSignal) => {
     const current = active.current;
-    if (!current || (automatic && readingList.current)) return;
+    if (!current || focus?.aborted || (readingList.current && !readingList.current.signal.aborted)) return;
     const ticket = ++pendingList.current;
-    readingList.current = true;
-    const isLatest = () => active.current === current && pendingList.current === ticket;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    focus?.addEventListener("abort", cancel);
+    readingList.current = controller;
+    const isLatest = () => !controller.signal.aborted && active.current === current && pendingList.current === ticket;
     if (!automatic) setState(old => ({ ...old, loadingList: true, error: null }));
     try {
-      const first = seed ?? await adapter.list(current.auth, 0, readPageSize);
+      const first = seed ?? await adapter.list(current.auth, 0, readPageSize, controller.signal);
       if (!isLatest()) return;
       if (first.driver.id !== current.driverId) throw new Error("WRONG_DRIVER_SCOPE");
-      const rows = await readAssignmentPages(first, offset => adapter.list(current.auth, offset, readPageSize), isLatest);
+      const rows = await readAssignmentPages(first, offset => adapter.list(current.auth, offset, readPageSize, controller.signal), isLatest);
       if (!rows || !isLatest()) return;
       const result = rows.map(projectAssignment);
       setAssignments(result);
-      setLoadedAt(new Date().toISOString());
+      setLoadedAt(String(ticket));
       setState(old => ({ ...old, list: assignmentPage(result, old.list?.page ?? 1), loadingList: false, error: null }));
     } catch (error) {
       if (!isLatest()) return;
       if (error instanceof HubHttpError && error.status === 401) logout("Phiên đã hết hạn. Đăng nhập lại.");
       else {
         const denied = error instanceof HubHttpError && [403, 404].includes(error.status);
-        const keepList = automatic && !denied;
+        const keepList = !denied && !(error instanceof Error && error.message === "WRONG_DRIVER_SCOPE");
         if (!keepList) {
           setAssignments(undefined);
           setLoadedAt(undefined);
@@ -127,7 +133,8 @@ function useProductController(transport: HubTransport) {
           error: "Chưa tải được danh sách phân công.", loadingList: false }));
       }
     } finally {
-      if (pendingList.current === ticket) readingList.current = false;
+      focus?.removeEventListener("abort", cancel);
+      if (pendingList.current === ticket) readingList.current = null;
     }
   }, [adapter, logout]);
 
@@ -203,13 +210,14 @@ function useProductController(transport: HubTransport) {
     if (username.trim() && password) await connect({ username, password });
   }
 
-  const read = useCallback(async (id: string) => {
+  const read = useCallback(async (id: string, signal?: AbortSignal) => {
     const current = active.current;
     if (!current) return null;
     try {
-      const detail = await adapter.detail(current.auth, id, current.driverId);
-      return active.current === current ? projectDriverDetail(detail) : null;
+      const detail = await adapter.detail(current.auth, id, current.driverId, signal);
+      return active.current === current && !signal?.aborted ? projectDriverDetail(detail) : null;
     } catch (error) {
+      if (signal?.aborted) return null;
       if (active.current === current && error instanceof HubHttpError && error.status === 401) logout("Phiên đã hết hạn. Đăng nhập lại.");
       throw error;
     }
@@ -393,7 +401,8 @@ export function DriverProductWorkspace({ product, kind }: {
 }) {
   const router = useRouter();
   const { state, showPage, logout, assignments, loadedAt, refreshAssignments } = product;
-  const refreshList = useCallback(() => { void refreshAssignments(undefined, true); }, [refreshAssignments]);
+  const focused = useIsFocused();
+  const refreshList = useCallback((signal: AbortSignal) => { void refreshAssignments(undefined, true, signal); }, [refreshAssignments]);
   useForegroundRefresh(state.authenticated && kind !== "account", refreshList, true);
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
   const open = (assignmentId: string) => {
@@ -409,7 +418,7 @@ export function DriverProductWorkspace({ product, kind }: {
       : <HomeScreen product state={state} onOpen={open} onPage={showPage} onSchedule={() => navigate("schedule")}
         presence={<DriverPresenceCard read={product.readPresence} confirm={product.confirmPresence} />}
         onAccount={() => navigate("account")} onLogout={() => logout()} allAssignments={assignments} loadedAt={loadedAt}
-        onRefresh={() => void refreshAssignments()} readProgress={product.read} onExecute={id => router.push({ pathname: "/driver-v2/execution/[id]", params: { id } })} />}
+        onRefresh={() => void refreshAssignments()} readProgress={focused ? product.read : undefined} onExecute={id => router.push({ pathname: "/driver-v2/execution/[id]", params: { id } })} />}
     <DriverWorkspaceNav selected={kind} onSelect={navigate} />
   </View>;
 }

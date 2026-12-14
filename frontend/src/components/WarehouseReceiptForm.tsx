@@ -80,12 +80,14 @@ export default function WarehouseReceiptForm({ locationId, warehouseName, operat
   const canSave = !needsRefresh && !blockedReason && overlappingEdits.length === 0;
   const source = draft ? draft.receiptType === 'FROM_SHIPPER' : !context?.stop;
   const recoveryPackages = draft?.recoveryPackageIds ?? context?.stop?.recoveryPackageIds ?? [];
+  const draftOrderIds = new Set(draft?.items.map(item => item.package?.orderId));
+  const extraOrderId = context?.order?.id ?? draft?.intakeExtras?.[0]?.orderId ?? (draftOrderIds.size === 1 ? draft?.items[0].package?.orderId : undefined);
   const items = Form.useWatch('items', form);
   const hasRecovery = items?.some(item => item?.result === 'RETURNED_TO_WAREHOUSE') ?? false;
   useEffect(() => {
     if (!context) return;
     form.resetFields();
-    form.setFieldsValue(context.draft ?? { receiptType: context.stop ? 'FROM_TRIP' : 'FROM_SHIPPER', tripStopId: context.stop?.id,
+    form.setFieldsValue(context.draft ? { ...context.draft, intakeExtras: context.draft.intakeExtras ?? [] } : { receiptType: context.stop ? 'FROM_TRIP' : 'FROM_SHIPPER', tripStopId: context.stop?.id,
       handedOverByName: context.order?.declaredSenderName?.trim() || undefined,
       items: context.packages.map(p => ({ packageId: p.id, result: 'PENDING' })) });
   }, [context, form]);
@@ -135,6 +137,14 @@ export default function WarehouseReceiptForm({ locationId, warehouseName, operat
         return mine;
       });
       form.setFieldsValue({ handedOverByName: mergeText('handedOverByName'), notes: mergeText('notes') });
+      const originalExtras = JSON.stringify(draft.intakeExtras ?? []);
+      const savedExtras = JSON.stringify(latest.intakeExtras ?? []);
+      const localExtras = JSON.stringify(local.intakeExtras ?? []);
+      if (localExtras === originalExtras) form.setFieldValue('intakeExtras', latest.intakeExtras ?? []);
+      else if (savedExtras !== originalExtras && savedExtras !== localExtras) {
+        setBlockedReason('Danh sách kiện dư đã thay đổi. Mở lại phiếu để đối chiếu trước khi sửa.');
+        return;
+      }
       form.setFieldValue('items', mergedItems);
       setOverlappingEdits(conflicts);
       setRefreshedDraft(latest);
@@ -154,6 +164,9 @@ export default function WarehouseReceiptForm({ locationId, warehouseName, operat
         ...(item.result === 'RETURNED_TO_WAREHOUSE' ? { condition: item.condition ?? undefined } : {}),
         ...(item.result === 'RECEIVED' ? { condition: item.condition ?? undefined, measuredLengthMm: item.measuredLengthMm ?? undefined, measuredWidthMm: item.measuredWidthMm ?? undefined, measuredHeightMm: item.measuredHeightMm ?? undefined,
           measuredWeightG: item.measuredWeightG == null ? undefined : String(item.measuredWeightG) } : {}), discrepancyReason: item.discrepancyReason ?? undefined })) };
+    if (source && extraOrderId && values.intakeExtras?.length) {
+      body.intakeExtras = values.intakeExtras.map(extra => ({ ...extra, orderId: extraOrderId, weightG: String(extra.weightG) }));
+    }
     // A new receipt with the same packages should have the same payload even if the list order has changed.
     if (!draft) body.items.sort((a, b) => a.packageId.localeCompare(b.packageId));
     const result = await mutation.run('save-receipt', { locationId, id: draft?.id, version: draft?.version, ...body },
@@ -205,6 +218,19 @@ export default function WarehouseReceiptForm({ locationId, warehouseName, operat
           context?.packages[field.name] ?? { id: '', packageCode: '' };
         return <ReceiptRow key={field.key} index={field.name} source={source} info={info} recovery={recoveryPackages.includes(info.id)} />;
       })}</>}</Form.List>
+      {source && extraOrderId && !context?.order?.intakeSupplement && <Form.List name="intakeExtras">{(fields, { add, remove }) => <>
+        {fields.map(field => <Card key={field.key} size="small" title="Kiện ngoài bản khai"
+          extra={<Button type="text" danger onClick={() => remove(field.name)}>Bỏ kiện dư</Button>}>
+          <Form.Item name={[field.name, 'description']} label="Mô tả kiện" rules={[{ required: true, whitespace: true }]}><Input maxLength={500} /></Form.Item>
+          <Form.Item name={[field.name, 'condition']} label="Tình trạng" rules={[{ required: true }]}><Select options={[{ value: 'GOOD', label: 'Nguyên vẹn' }, { value: 'DAMAGED', label: 'Hư hỏng' }]} /></Form.Item>
+          <Form.Item name={[field.name, 'cargoKind']} label="Loại kiện" rules={[{ required: true }]}><Select options={[{ value: 'STANDARD', label: 'Thông thường' }, { value: 'FRAGILE', label: 'Dễ vỡ' }, { value: 'FROZEN', label: 'Đông lạnh' }]} /></Form.Item>
+          <Row gutter={12}>{([{ key: 'lengthMm', label: 'Dài (mm)' }, { key: 'widthMm', label: 'Rộng (mm)' }, { key: 'heightMm', label: 'Cao (mm)' }]).map(({ key, label }) =>
+            <Col xs={12} md={6} key={key}><Form.Item name={[field.name, key]} label={label} rules={[{ required: true }]}><InputNumber min={1} max={2147483647} precision={0} /></Form.Item></Col>)}
+            <Col xs={12} md={6}><Form.Item name={[field.name, 'weightG']} label="Khối lượng (g)" rules={[{ required: true, pattern: /^[1-9][0-9]{0,15}$/ }]}><InputNumber<string> stringMode min="1" precision={0} /></Form.Item></Col>
+          </Row>
+        </Card>)}
+        <Button disabled={fields.length >= 50} onClick={() => add({ condition: 'GOOD' })}>Thêm kiện ngoài bản khai</Button>
+      </>}</Form.List>}
       <Form.Item name="notes" label="Ghi chú phiếu"><Input.TextArea rows={2} maxLength={2000} /></Form.Item>
     </Form>
   </Modal>;

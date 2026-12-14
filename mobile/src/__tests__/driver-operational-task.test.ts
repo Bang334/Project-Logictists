@@ -12,10 +12,14 @@ const departed = { ...first, departedAt: time };
 const end = { ...first, id: "end", stopType: "DEPOT_END", sequence: 3, locationId: "depot" };
 
 test("DM890901: completed origin remains current before departure even with a pending pickup", () => {
-  expect(operationalTask(detail)).toMatchObject({ phase: "DEPART", actor: "WAREHOUSE", current: { id: "first" },
-    completed: 0, earliestDeparture: time, next: { id: "pickup", packageCount: 1 }, finishCandidate: false });
-  expect(operationalTask(detail, "2026-12-14T07:59:59+07:00").phase).toBe("TOO_EARLY");
-  expect(operationalTask(detail, time).phase).toBe("DEPART");
+  expect(operationalTask(detail)).toMatchObject({ phase: "RESUME_VISIT", actor: "WAREHOUSE", current: { id: "first" },
+    completed: 0, earliestDeparture: undefined, next: { id: "pickup", packageCount: 1 }, finishCandidate: false });
+  expect(operationalTask({ ...detail, tracking: null })).toMatchObject({phase: "NO_SESSION", partialVisit: true});
+});
+test("a separate visit still requires departure and respects the server clock", () => {
+  const separate = { ...detail, stops: [first, { ...pickup, locationId: "other" }] };
+  expect(operationalTask(separate, "2026-12-14T07:59:59+07:00").phase).toBe("TOO_EARLY");
+  expect(operationalTask(separate, time).phase).toBe("DEPART");
   expect(operationalTask({ ...detail, tracking: null }).phase).toBe("NO_SESSION");
 });
 test("same depot waits for arrival; other location is transit; pending tasks require warehouse", () => {

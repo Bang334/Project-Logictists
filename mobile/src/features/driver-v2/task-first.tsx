@@ -41,7 +41,7 @@ export function TripFocus({ item, operation: op, route, open, detail }: {
 export function CurrentWork({ op }: { op: OperationalTask }) {
   const { current, phase, actor, earliestDeparture } = op;
   const depart = phase === "DEPART" || phase === "TOO_EARLY";
-  const action = depart ? "Chờ kho xác nhận rời điểm " + current?.sequence :
+  const action = depart && !op.gpsDeparture ? "Chờ kho xác nhận rời điểm " + current?.sequence :
     phase === "ARRIVE" ? "Báo nhân viên kho khi đến" :
     phase === "TRANSIT" ? "Di chuyển đến điểm kế tiếp" :
     phase === "NO_SESSION" ? "Kiểm tra phân công trước khi mở phiên" : op.missing;
@@ -61,9 +61,10 @@ export function CurrentWork({ op }: { op: OperationalTask }) {
       {earliestDeparture && <Text style={ux.body}>Mốc rời sớm nhất · {displayTime(earliestDeparture)}</Text>}
       <Text style={ux.meta}>Phụ trách · {actor === "WAREHOUSE" ? "Nhân viên kho" : actor === "DRIVER" ? "Tài xế" : "Hệ thống"}</Text>
     </View></View>
-    {phase === "NO_SESSION" && current?.arrivedAt && !current.departedAt && current.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
+    {phase === "NO_SESSION" && op.partialVisit && <Text style={ux.body}>Chờ kho tiếp tục lượt ghé cho điểm {op.next?.sequence}.</Text>}
+    {phase === "NO_SESSION" && !op.partialVisit && !op.gpsDeparture && current?.arrivedAt && !current.departedAt && current.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
       <Text style={ux.body}>Kho chưa xác nhận rời điểm {current.sequence}.</Text>}
-    {depart && <Text style={ux.meta}>Giữ xe tại vị trí theo hướng dẫn của kho.</Text>}
+    {depart && !op.departureReadyAt && <Text style={ux.meta}>Giữ xe tại vị trí theo hướng dẫn của kho.</Text>}
     {phase === "TRANSIT" && <Text style={ux.meta}>Chỉ thao tác khi đã dừng xe.</Text>}
   </>;
 }

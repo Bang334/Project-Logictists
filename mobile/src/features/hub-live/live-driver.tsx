@@ -187,7 +187,13 @@ function Board({detail, locked, reason, onReason, onRespond, onStart, startLocke
   const state = driverLifecycle({ assignment: assignment.status, tripStatus: trip.status,
     authorizedTracking: detail.tracking !== null, warehouseAcceptancePending: pending, finishPending: false, authoritativeCompletion: confirmedCompletion(detail) });
   return <>
-    <ShopCard><Text style={styles.heading}>{trip.tripNumber}</Text><Text>{labels[state]}</Text>
+    <ShopCard><Text style={styles.heading}>{trip.tripNumber}</Text><Text>{
+      state === "AWAITING_WAREHOUSE_DEPART" && detail.stops.some(stop => stop.gpsDeparture)
+        ? detail.stops.some(stop => stop.departureReadyAt && !stop.departedAt)
+          ? "Được phép rời kho · GPS sẽ tự ghi nhận"
+          : "Chờ hoàn tất bàn giao và đủ điều kiện rời kho"
+        : labels[state]
+    }</Text>
       <Text>Phiên bản chuyến {trip.version} · Phân công {assignment.version}</Text>
       {assignment.status === "ASSIGNED" && trip.status === "DISPATCHED" && <>
         <ShopButton label="Nhận chuyến" disabled={locked} primary onPress={() => onRespond("ACCEPT")} />

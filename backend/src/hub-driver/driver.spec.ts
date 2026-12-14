@@ -48,7 +48,8 @@ describe('Hub Driver independent scope', () => {
     const db = { processedCommand: { findFirst } } as unknown as ConstructorParameters<typeof HubDriverService>[0];
     const commands = { run: jest.fn().mockResolvedValue({ commandId: 'c' }) } as unknown as ConstructorParameters<typeof HubDriverService>[1];
     const service = new HubDriverService(db, commands, {} as ConstructorParameters<typeof HubDriverService>[2],
-      {} as ConstructorParameters<typeof HubDriverService>[3], {} as ConstructorParameters<typeof HubDriverService>[4]);
+      {} as ConstructorParameters<typeof HubDriverService>[3], {} as ConstructorParameters<typeof HubDriverService>[4],
+      {} as ConstructorParameters<typeof HubDriverService>[5]);
     const dto = { decision: 'ACCEPT' as const, expectedAssignmentVersion: 1, expectedTripVersion: 2 };
     await expect(service.respond(actor, 't', 'a', dto, 'repeat-key-00000000')).rejects.toBeInstanceOf(ServiceUnavailableException);
     await expect(service.respond(actor, 't', 'a', dto, 'repeat-key-00000000')).resolves.toEqual({ commandId: 'c' });

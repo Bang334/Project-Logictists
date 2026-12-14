@@ -19,6 +19,9 @@ import { requireRelayWarehouse } from './hub-relay';
 import { hubDispatchRouteFilters } from './hub-service-routes';
 import { predictShopArrivals, presentShopLiveTrips, readShopLiveTrips } from './shop-live-tracking';
 import { cancellationInstructions, checkCancellationLayouts, lockHubCancellation, prepareWarehouseUnload, releaseCancelledHubOrder } from './hub-order-cancellation';
+import { IntakeDecisionDto, IntakeQuoteDto } from './hub.dto';
+import { intakeJson, readIntake } from './source-intake';
+import { packageTotals } from '../orders/package-measurements';
 
 @Injectable()
 export class HubOrdersService {
@@ -233,6 +236,10 @@ export class HubOrdersService {
     }, async (tx, commandId, current) => {
       const tripIds = await lockHubCancellation(tx, id);
       const order = await this.lock(tx, current, id, input.version);
+      const intake = readIntake(order.hubIntakeReview);
+      if (intake && !['ACCEPTED', 'CANCELLED'].includes(intake.state)) {
+        throw new ConflictException('Đơn đang đối soát kiện. Hãy xử lý hủy trong yêu cầu chênh lệch.');
+      }
       if (order.hubCancelReason || !['DRAFT', 'CONFIRMED', 'ASSIGNED'].includes(order.status)) {
         throw new ConflictException('Đơn đã được xử lý hủy hoặc chưa ở trạng thái cho phép hủy.');
       }
@@ -262,6 +269,91 @@ export class HubOrdersService {
           eventType: 'HUB_TRIP_UPDATED', payload: { tripId } }, tx);
       }
       return this.emit(tx, id, current, commandId, 'HUB_CANCELLATION_REQUESTED', { reason, instructions: hubJson(instructions) });
+    });
+  }
+
+  async quoteIntake(user: Principal, id: string, input: IntakeQuoteDto, key?: string) {
+    return this.commands.run(user, 'HUB_INTAKE_QUOTE', key, { id, ...input }, async (tx, current) => {
+      if (current.role === 'CUSTOMER') throw new ForbiddenException('Chỉ điều phối viên được gửi báo giá.');
+      const order = await this.detail(tx, current, id, 'orders.write');
+      if (!current.grants.some(g => g.role === 'TRANSPORT_DISPATCHER' && g.branchId === order.branchId && grantAllows(g, 'orders.write'))) {
+        throw new ForbiddenException('Chỉ điều phối viên chi nhánh nguồn được gửi báo giá.');
+      }
+    }, async (tx, commandId, current) => {
+      const order = await this.lock(tx, current, id, input.version);
+      const review = readIntake(order.hubIntakeReview);
+      if (order.status !== 'CONFIRMED' || !review || !['AWAITING_QUOTE', 'AWAITING_CUSTOMER', 'AWAITING_FINAL_QUOTE', 'AWAITING_FINAL_CUSTOMER'].includes(review.state)) {
+        throw new ConflictException('Đơn chưa ở bước gửi báo giá đối soát.');
+      }
+      const final = review.state === 'AWAITING_FINAL_QUOTE' || review.state === 'AWAITING_FINAL_CUSTOMER';
+      const next = intakeJson({ ...review, state: final ? 'AWAITING_FINAL_CUSTOMER' : 'AWAITING_CUSTOMER', amountVnd: input.amountVnd });
+      await tx.order.update({ where: { id }, data: { hubIntakeReview: next, version: { increment: 1 } } });
+      return this.emit(tx, id, current, commandId, 'HUB_INTAKE_QUOTED', { intake: next });
+    });
+  }
+
+  async resolveIntake(user: Principal, id: string, input: IntakeDecisionDto, key?: string) {
+    return this.commands.run(user, 'HUB_INTAKE_DECISION', key, { id, ...input }, async (tx, current) => {
+      if (current.role !== 'CUSTOMER') throw new ForbiddenException('Chỉ khách hàng của đơn được phản hồi.');
+      await this.detail(tx, current, id, 'orders.write');
+    }, async (tx, commandId, current) => {
+      const order = await this.lock(tx, current, id, input.version);
+      const review = readIntake(order.hubIntakeReview);
+      if (order.status !== 'CONFIRMED' || !review ||
+          !['AWAITING_CUSTOMER', 'AWAITING_FINAL_CUSTOMER', 'AWAITING_SUPPLEMENT', 'AWAITING_FINAL_QUOTE'].includes(review.state)) {
+        throw new ConflictException('Yêu cầu chênh lệch đã thay đổi hoặc chưa gửi cho khách.');
+      }
+      const packages = order.items.flatMap(item => item.packages);
+      if (packages.some(pkg => pkg.currentTripId || !['DRAFT', 'READY', 'DAMAGED'].includes(pkg.status)) ||
+        await tx.allocation.count({ where: { orderItem: { orderId: id }, releasedAt: null } })) {
+        throw new ConflictException('Đơn hoặc kiện đã được phân bổ. Cần kho đối soát lại.');
+      }
+      if (input.decision === 'SUPPLEMENT') {
+        if (review.state !== 'AWAITING_CUSTOMER' || !review.missingPackageIds.length || review.extraPackageIds.length) {
+          throw new ConflictException('Bổ sung chỉ áp dụng khi còn thiếu kiện khai ban đầu và không có kiện dư.');
+        }
+        await tx.order.update({ where: { id }, data: { hubIntakeReview: intakeJson({ ...review, state: 'AWAITING_SUPPLEMENT', amountVnd: null }), version: { increment: 1 } } });
+        return this.emit(tx, id, current, commandId, 'HUB_INTAKE_SUPPLEMENT_REQUESTED');
+      }
+      if (input.decision === 'CANCEL') {
+        await tx.package.updateMany({ where: { orderId: id, currentLocationId: null }, data: { status: 'CANCELLED', version: { increment: 1 } } });
+        await tx.package.updateMany({ where: { orderId: id, currentLocationId: { not: null } }, data: { status: 'RETURN_HELD', version: { increment: 1 } } });
+        await tx.order.update({ where: { id }, data: { status: 'CANCELLED', hubIntakeReview: intakeJson({ ...review, state: 'CANCELLED' }), version: { increment: 1 } } });
+        return this.emit(tx, id, current, commandId, 'CANCELLED', { reason: 'Khách hủy khi đối soát số kiện tại kho nguồn' });
+      }
+      if (!['AWAITING_CUSTOMER', 'AWAITING_FINAL_CUSTOMER'].includes(review.state) ||
+          review.amountVnd === null || input.acceptedAmountVnd !== review.amountVnd) {
+        throw new ConflictException({ code: 'HUB_INTAKE_PRICE_CHANGED', message: 'Cước đã thay đổi hoặc chưa được gửi. Hãy tải lại báo giá.' });
+      }
+      const sourceId = order.stops.find(stop => stop.type === 'PICKUP')?.locationId;
+      const received = packages.filter(pkg => pkg.currentLocationId === sourceId);
+      const omitted = packages.filter(pkg => !pkg.currentLocationId);
+      if (!sourceId || !received.length || received.length + omitted.length !== packages.length ||
+          received.some(pkg => pkg.status !== 'READY' || pkg.cargoKind === 'FROZEN') || (review.state === 'AWAITING_FINAL_CUSTOMER' && omitted.length)) {
+        throw new ConflictException('Kiện thực nhận chưa đủ điều kiện vận chuyển.');
+      }
+      const originalManifest = hubJson(order.items.map(item => ({ id: item.id, description: item.description, packageType: item.packageType,
+        quantity: item.quantity, packages: item.packages.map(pkg => ({ id: pkg.id, code: pkg.packageCode })) })));
+      if (omitted.length) {
+        const removedIds = omitted.map(pkg => pkg.id);
+        await tx.package.updateMany({ where: { id: { in: removedIds } }, data: { orderItemId: null, status: 'CANCELLED', version: { increment: 1 } } });
+        for (const item of order.items.filter(line => line.packages.some(pkg => removedIds.includes(pkg.id)))) {
+          const kept = item.packages.filter(pkg => !removedIds.includes(pkg.id));
+          if (!kept.length) await tx.orderItem.delete({ where: { id: item.id } });
+          else {
+            const totals = packageTotals(kept);
+            await tx.orderItem.update({ where: { id: item.id }, data: { quantity: kept.length, weightKg: Number(totals.weightG) / 1000,
+              volumeM3: Number(totals.volumeMm3) / 1e9 } });
+          }
+        }
+      }
+      const totals = packageTotals(received);
+      await tx.order.update({ where: { id }, data: {
+        hubIntakeReview: intakeJson({ ...review, state: 'ACCEPTED' }), packageDataStatus: 'COMPLETE',
+        totalPackages: received.length, totalWeightKg: Number(totals.weightG) / 1000, totalVolumeM3: Number(totals.volumeMm3) / 1e9,
+        totalAmount: review.amountVnd, version: { increment: 1 },
+      } });
+      return this.emit(tx, id, current, commandId, 'HUB_INTAKE_ACCEPTED', { originalManifest, amountVnd: review.amountVnd });
     });
   }
 

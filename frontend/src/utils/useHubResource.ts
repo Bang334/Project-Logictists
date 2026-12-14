@@ -21,7 +21,7 @@ async function rememberCommand(scope: string, fingerprint: string, fallbackKey: 
   }
 }
 
-export function useHubResource<T>(load: () => Promise<T>, backgroundRevision?: number) {
+export function useHubResource<T>(load: () => Promise<T>, backgroundRevision?: number, pollMs?: number) {
   const [data, setData] = useState<T>(), [error, setError] = useState(''), [loading, setLoading] = useState(false), [revision, setRevision] = useState(0);
   const refreshInBackground = useRef<() => void>(() => undefined);
   const lastBackgroundRevision = useRef(backgroundRevision);
@@ -62,6 +62,13 @@ export function useHubResource<T>(load: () => Promise<T>, backgroundRevision?: n
     lastBackgroundRevision.current = backgroundRevision;
     refreshInBackground.current();
   }, [backgroundRevision]);
+  useEffect(() => {
+    if (pollMs === undefined) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') refreshInBackground.current();
+    }, pollMs);
+    return () => window.clearInterval(timer);
+  }, [pollMs]);
   return { data, error, loading, reload };
 }
 

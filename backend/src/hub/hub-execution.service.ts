@@ -1,5 +1,6 @@
 import { isHubOrder } from '../orders/hub-order-mode';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { Principal, assertPermission, grantAllows, isWarehouseGrant, tripFilter } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
@@ -12,7 +13,10 @@ import { HubCancelDto, HubPageDto } from './hub.dto';
 import { activeHubTask, executableHubStop } from './hub-order-cancellation';
 import { confirmedVehiclePresence, warehouseArrivalData } from './hub-planning';
 import { activateApprovedTripSuffix } from '../trips/active-trip-suffix';
+import { lockResourceProfile } from '../vehicles/resource-profile';
 import { groupWarehouseVisits, visitRoute } from './warehouse-visits';
+
+import { findWarehouseDepartureReady, gpsWarehouseDepartureEnabled, readyWarehouseVisit, recordWarehouseDepartureReady, warehouseDepartureEvidence } from './warehouse-departure';
 
 type ExecutionScope = 'driver' | 'dispatcher' | { locationId: string; stopId: string };
 const currentPrimaryAssignment = { role: 'PRIMARY', status: { in: ['ASSIGNED', 'ACCEPTED'] }, actualEndTime: null } satisfies Prisma.DriverAssignmentWhereInput;
@@ -80,19 +84,22 @@ export class HubExecutionService {
         payload: { assignmentId: assignment.id, version: updatedTrip.version },
       } });
       await publishHubTripUpdate(this.outbox, tx, updatedTrip, true);
+      await recordWarehouseDepartureReady(tx, tripId, commandId, current.id, respondedAt);
       return hubJson({ id: tripId, version: updatedTrip.version, assignmentId: assignment.id, status: 'ACCEPTED', respondedAt });
     });
   }
 
-  private async event(tx: Prisma.TransactionClient, commandId: string, user: Principal, tripId: string, tripStopId: string | undefined, eventType: string, visitStopIds?: string[]) {
+  private async event(tx: Prisma.TransactionClient, commandId: string, user: Principal, tripId: string, tripStopId: string | undefined, eventType: string, visitStopIds?: string[], occurredAt = new Date(), evidence?: Prisma.InputJsonObject) {
     const trip = await tx.trip.update({ where: { id: tripId }, data: { version: { increment: 1 } } });
-    await tx.executionEvent.create({ data: { tripId, tripStopId, eventType, occurredAt: new Date(), actorUserId: user.id, commandId, payload: { version: trip.version, ...(visitStopIds ? { visitStopIds } : {}) } } });
+    await tx.executionEvent.create({ data: { tripId, tripStopId, eventType, occurredAt, actorUserId: user.id, commandId, payload: { version: trip.version, ...evidence, ...(visitStopIds ? { visitStopIds } : {}) } } });
     await publishHubTripUpdate(this.outbox, tx, trip, eventType.startsWith('warehouse.') || eventType === 'dispatcher.hub.cancelled');
     return trip;
   }
 
-  async load(user: Principal, locationId: string, stopId: string, expectedTripVersion: number, key?: string, visit?: boolean) {
-    return this.commands.run(user, 'HUB_WAREHOUSE_LOAD', key, { locationId, stopId, expectedTripVersion, ...(visit ? { visit } : {}) }, async (tx, current) => {
+  async load(user: Principal, locationId: string, stopId: string, expectedTripVersion: number, key?: string, visit?: boolean, checkedTaskIds?: string[]) {
+    const selection = checkedTaskIds?.slice().sort();
+    return this.commands.run(user, 'HUB_WAREHOUSE_LOAD', key, { locationId, stopId, expectedTripVersion, ...(visit ? { visit } : {}),
+      ...(selection ? { checkedTaskIds: selection } : {}) }, async (tx, current) => {
       await requireWarehouse(tx, current, locationId, 'warehouses.release');
       if (!await tx.tripStop.findFirst({ where: { id: stopId, locationId }, select: { id: true } })) throw new NotFoundException('Điểm dừng không thuộc kho.');
     }, async (tx, commandId, current) => {
@@ -103,6 +110,9 @@ export class HubExecutionService {
       if (stop.locationId !== locationId || !['DISPATCHED', 'IN_PROGRESS'].includes(trip.status) || trip.version !== expectedTripVersion || !stop.actualArrivalTime || stop.actualDepartureTime) throw new ConflictException('Chuyến chưa phát hành, chưa đến kho hoặc phiên bản đã thay đổi.');
       await this.assertNoPendingCancellation(tx, trip.id);
       const stops = visit ? await this.warehouseVisit(tx, trip.id, stopId, locationId) : null;
+      if (stops?.some(row => !row.actualArrivalTime || row.actualDepartureTime)) {
+        throw new ConflictException('Chưa hoàn tất xác nhận xe đến cho lượt ghé.');
+      }
       const pending = stops?.filter(row => row.status !== 'COMPLETED');
       const batch: string[] = [];
       if (pending) for (const row of pending) {
@@ -113,8 +123,19 @@ export class HubExecutionService {
       }
       if (pending && batch[0] !== stopId) throw new ConflictException('Chưa thể xuất kiện. Hãy hoàn tất nhiệm vụ trước theo thứ tự xếp dỡ.');
       const loadIds = pending ? batch : [stopId];
+      if (selection) {
+        const required = await tx.stopTask.findMany({ where: {
+          ...activeHubTask, tripStopId: { in: loadIds }, action: 'LOAD', actualQuantity: null,
+        }, select: { id: true } });
+        const checked = new Set(selection);
+        if (selection.length !== required.length || required.some(task => !checked.has(task.id))) {
+          throw new ConflictException({ code: 'WAREHOUSE_LOAD_SELECTION_MISMATCH', message: 'Danh sách đã tích chưa khớp các kiện cần xuất. Hãy tải lại và đối chiếu đủ kiện.' });
+        }
+      }
       for (const id of loadIds) await this.loadAtStop(tx, trip, id, locationId, commandId, current);
-      return hubJson(await this.event(tx, commandId, current, trip.id, loadIds[0], 'warehouse.packages.loaded', visit ? loadIds : undefined));
+      const updated = await this.event(tx, commandId, current, trip.id, loadIds[0], 'warehouse.packages.loaded', visit ? loadIds : undefined);
+      await recordWarehouseDepartureReady(tx, trip.id, commandId, current.id, new Date());
+      return hubJson(updated);
     });
   }
 
@@ -184,8 +205,21 @@ export class HubExecutionService {
       if (!pending.length) throw new ConflictException('Xe đã được xác nhận đến lượt ghé này.');
       if (await tx.tripStop.count({ where: { ...executableHubStop, tripId, sequence: { lt: stops[0].sequence }, OR: [{ status: { not: 'COMPLETED' } }, { actualDepartureTime: null }] } })) throw new ConflictException('Phải hoàn tất và rời điểm dừng trước.');
       if (stops.length === 1 && stop.stopType === 'DEPOT_END' && await tx.package.count({ where: { currentTripId: tripId } })) throw new ConflictException('Còn hàng chưa bàn giao trên xe.');
-      const now = new Date();
+      // A legacy arrival can cover just the first stop of this physical visit.
+      // Extend its timestamp without registering another vehicle arrival.
+      const recorded = stops.find(row => row.actualArrivalTime)?.actualArrivalTime;
+      if (recorded && (stops[0].actualArrivalTime == null || stops.some(row =>
+        row.actualDepartureTime || (row.actualArrivalTime && row.actualArrivalTime.getTime() !== recorded.getTime())))) {
+        throw new ConflictException('Giờ đến của lượt ghé không nhất quán. Cần kiểm tra lịch sử tại kho.');
+      }
+      const now = recorded ?? new Date();
       for (const row of pending) await tx.tripStop.update({ where: { id: row.id }, data: { status: row.tasks.length ? 'ARRIVED' : 'COMPLETED', actualArrivalTime: now } });
+      if (recorded) {
+        const updated = await this.event(tx, commandId, current, tripId, pending[0].id,
+          'warehouse.hub.visit.resumed', pending.map(row => row.id));
+        await recordWarehouseDepartureReady(tx, tripId, commandId, current.id, new Date());
+        return hubJson({ id: updated.id, version: updated.version, status: updated.status });
+      }
       await tx.$queryRaw`SELECT id FROM vehicles WHERE id=${trip.vehicleId} FOR UPDATE`;
       const vehicle = await tx.vehicle.findUniqueOrThrow({ where: { id: trip.vehicleId } });
       const position = { locationId, latitude: stop.latitude, longitude: stop.longitude };
@@ -193,6 +227,7 @@ export class HubExecutionService {
         await tx.vehicle.update({ where: { id: vehicle.id }, data: warehouseArrivalData(position, now) });
       }
       const updated = await this.event(tx, commandId, current, tripId, stopId, 'warehouse.hub.arrived', visit ? pending.map(row => row.id) : undefined);
+      await recordWarehouseDepartureReady(tx, tripId, commandId, current.id, now);
       return hubJson({ id: updated.id, version: updated.version, status: updated.status });
     });
   }
@@ -240,26 +275,78 @@ export class HubExecutionService {
           message: `Xe hoặc tài xế đang thực hiện chuyến trước (${activePriorTrip.tripNumber}) chưa hoàn tất. Hãy hoàn tất chuyến trước hoặc điều phối lại.`,
         });
       }
-      const boundary = stops.at(-1) ?? stop;
-      await tx.tripStop.updateMany({ where: { id: { in: stops.map(row => row.id) } }, data: { actualDepartureTime: now } });
-      await tx.trip.update({ where: { id: tripId }, data: { status: 'IN_PROGRESS', actualStartTime: trip.actualStartTime ?? now } });
-      await tx.vehicle.update({ where: { id: trip.vehicleId }, data: {
-        status: 'ON_TRIP', warehousePresenceLocationId: null, warehousePresentSince: null,
-      } });
-      await tx.driver.update({ where: { id: assignment.driverId }, data: { status: 'ON_DUTY' } });
-      const cargo = await tx.package.findMany({ where: { currentTripId: tripId } });
-      const orderIds = [...new Set(cargo.flatMap(p => p.orderId ? [p.orderId] : []))].sort();
-      for (const orderId of orderIds) {
-        const order = await tx.order.update({ where: { id: orderId }, data: { status: 'IN_TRANSIT', version: { increment: 1 } } });
-        await tx.orderEvent.create({ data: { orderId, commandId, actorUserId: current.id, eventType: 'HUB_DEPARTED', toStatus: order.status, payload: { tripId, stopId: boundary.id, auditBranchIds: [order.branchId] } } });
-        await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: orderId, aggregateVersion: order.version, eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: order.customerId, locationIds: [stop.locationId] } }, tx);
-      }
-      for (const pkg of cargo) await tx.packageEvent.create({ data: { packageId: pkg.id, eventType: 'DEPARTED', tripId, locationId: stop.locationId, actorUserId: current.id, occurredAt: now, metadata: { commandId } } });
-      const updated = await this.event(tx, commandId, current, tripId, boundary.id, 'warehouse.hub.departed', visit ? stops.map(row => row.id) : undefined);
-      await activateApprovedTripSuffix(tx, tripId, boundary.id, updated.version, now, current.id);
-      return hubJson({ id: updated.id, version: updated.version, status: updated.status });
+      if (gpsWarehouseDepartureEnabled()) throw new ConflictException({
+        code: 'HUB_GPS_DEPARTURE_REQUIRED', message: 'Xe rời kho được xác nhận tự động bằng GPS.',
+      });
+      return this.applyDeparture(tx, trip, stops, assignment.driverId, commandId, current, now, visit);
     });
   }
+
+  private async applyDeparture(tx: Prisma.TransactionClient, trip: { id: string; vehicleId: string; actualStartTime: Date | null },
+    stops: { id: string; locationId: string | null }[], driverId: string, commandId: string, actor: Principal,
+    now: Date, visit?: boolean, evidence?: Prisma.InputJsonObject) {
+    const tripId = trip.id;
+    const boundary = stops.at(-1) ?? stops[0];
+    await tx.tripStop.updateMany({ where: { id: { in: stops.map(row => row.id) } }, data: { actualDepartureTime: now } });
+    await tx.trip.update({ where: { id: tripId }, data: { status: 'IN_PROGRESS', actualStartTime: trip.actualStartTime ?? now } });
+    await tx.vehicle.update({ where: { id: trip.vehicleId }, data: {
+      status: 'ON_TRIP', warehousePresenceLocationId: null, warehousePresentSince: null,
+    } });
+    await tx.driver.update({ where: { id: driverId }, data: { status: 'ON_DUTY' } });
+    const cargo = await tx.package.findMany({ where: { currentTripId: tripId } });
+    const orderIds = [...new Set(cargo.flatMap(p => p.orderId ? [p.orderId] : []))].sort();
+    for (const orderId of orderIds) {
+      const order = await tx.order.update({ where: { id: orderId }, data: { status: 'IN_TRANSIT', version: { increment: 1 } } });
+      await tx.orderEvent.create({ data: { orderId, commandId, actorUserId: actor.id, eventType: 'HUB_DEPARTED', toStatus: order.status, payload: { tripId, stopId: boundary.id, auditBranchIds: [order.branchId] } } });
+      await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: orderId, aggregateVersion: order.version, eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: order.customerId, locationIds: [stops[0].locationId] } }, tx);
+    }
+    for (const pkg of cargo) await tx.packageEvent.create({ data: { packageId: pkg.id, eventType: 'DEPARTED', tripId, locationId: stops[0].locationId, actorUserId: actor.id, occurredAt: now, metadata: { commandId } } });
+    const updated = await this.event(tx, commandId, actor, tripId, boundary.id, evidence ? 'warehouse.hub.departed_gps' : 'warehouse.hub.departed', visit ? stops.map(row => row.id) : undefined, now, evidence);
+    await activateApprovedTripSuffix(tx, tripId, boundary.id, updated.version, now, actor.id);
+    return hubJson({ id: updated.id, version: updated.version, status: updated.status });
+  }
+
+  async observeGpsDeparture(tx: Prisma.TransactionClient, actor: Principal, tripId: string, executionId: string, now: Date) {
+    if (!gpsWarehouseDepartureEnabled()) return;
+    const candidate = await readyWarehouseVisit(tx, tripId, now);
+    if (!candidate || !candidate.first.actualArrivalTime) return;
+    const readiness = await findWarehouseDepartureReady(tx, candidate);
+    if (!readiness) {
+      const command = await this.gpsObservationCommand(tx, actor.id, tripId, executionId);
+      await recordWarehouseDepartureReady(tx, tripId, command, actor.id, now);
+      return;
+    }
+    const rows = await tx.gpsEvent.findMany({
+      where: { tripId, executionSessionId: executionId, measuredAt: { gte: new Date(Math.max(
+        +candidate.first.actualArrivalTime, +now - 120_000,
+      )), lte: now }, receivedAt: { lte: now } },
+      orderBy: [{ measuredAt: 'desc' }, { sequence: 'desc' }], take: 30,
+      select: { measuredAt: true, latitude: true, longitude: true, accuracyM: true },
+    });
+    const samples = rows.reverse().map(row => ({
+      measuredAt: row.measuredAt, latitude: row.latitude.toNumber(), longitude: row.longitude.toNumber(),
+      accuracyM: row.accuracyM?.toNumber() ?? null,
+    }));
+    const departedAt = warehouseDepartureEvidence(candidate.first, samples, readiness.occurredAt);
+    if (departedAt) {
+      await lockResourceProfile(tx, 'vehicle', candidate.trip.vehicleId);
+      await lockResourceProfile(tx, 'driver', candidate.assignment.driverId);
+      if (!await readyWarehouseVisit(tx, tripId, now)) return;
+      const token = await this.gpsObservationCommand(tx, actor.id, tripId, executionId);
+      await this.applyDeparture(tx, candidate.trip, candidate.stops, candidate.assignment.driverId, token, actor,
+        departedAt, true, { source: 'GPS', executionSessionId: executionId, readyAt: readiness.occurredAt.toISOString() });
+    }
+  }
+
+  private async gpsObservationCommand(tx: Prisma.TransactionClient, actorUserId: string, tripId: string, executionId: string) {
+    const id = randomUUID();
+    await tx.processedCommand.create({ data: {
+      id, actorUserId, commandType: 'HUB_GPS_WAREHOUSE_OBSERVATION', idempotencyKey: id,
+      requestHash: id, status: 'COMPLETED', result: { tripId, executionId },
+    } });
+    return id;
+  }
+
   private async assertNoPendingCancellation(tx: Prisma.TransactionClient, tripId: string) {
     if (await tx.stopTask.count({ where: { tripStop: { tripId }, ...activeHubTask, order: { hubCancelReason: { not: null } } } })) {
       throw new ConflictException({ code: 'HUB_CANCEL_UNLOAD_PENDING', message: 'Chờ kho xác nhận nhận lại kiện của đơn đang yêu cầu hủy.' });

@@ -33,7 +33,7 @@ function configure() {
   const freshHandoffTarget = target.port === '55433' && /^\/tms_roles_handoff_[a-z0-9]+_test$/.test(target.pathname);
   if (!['127.0.0.1', 'localhost'].includes(target.hostname) || (!namedTarget && !freshHandoffTarget)) throw new Error('Use an isolated roles-test PostgreSQL target.');
   const redis = new URL(process.env.ROLES_TEST_REDIS_URL || 'redis://127.0.0.1:56379');
-  if (redis.protocol !== 'redis:' || !['127.0.0.1', 'localhost'].includes(redis.hostname) || !['56379', '56380'].includes(redis.port)) throw new Error('Use an isolated local roles-test Redis port.');
+  if (redis.protocol !== 'redis:' || !['127.0.0.1', 'localhost'].includes(redis.hostname) || !['56379', '56380', '16389'].includes(redis.port)) throw new Error('Use an isolated local roles-test Redis port.');
   Object.assign(process.env, { DATABASE_URL: target.toString(), DIRECT_URL: target.toString(),
     JWT_SECRET: 'isolated-three-roles-secret-at-least-32-characters', CORS_ORIGIN: 'http://127.0.0.1:5182',
     REDIS_URL: redis.toString(), MAPBOX_ACCESS_TOKEN: '',

@@ -10,5 +10,6 @@ import { HubDriverIncidentReportsController, HubExecutionController, HubIncident
 import { HubIncidentsService } from './hub-incidents.service';
 
 @Module({ imports: [OrdersModule], controllers: [HubOrdersController, WarehousesController, HubExecutionController, HubVehicleTypesController, HubNetworkController, HubIncidentsController, HubDriverIncidentReportsController],
-  providers: [HubCommandService, HubOrdersService, WarehousesService, HubExecutionService, HubNetworkService, HubIncidentsService] })
+  providers: [HubCommandService, HubOrdersService, WarehousesService, HubExecutionService, HubNetworkService, HubIncidentsService],
+  exports: [HubExecutionService] })
 export class HubModule {}

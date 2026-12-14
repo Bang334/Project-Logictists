@@ -8,6 +8,8 @@ import { StorageService } from '../common/services/storage.service';
 import { MonitoringPageQuery, MonitoringQuery } from './monitoring.dto';
 import { hubDeliveredPackages, hubMonitoringDetail, isHubTrip } from './hub-monitoring';
 import { driverGpsFreshnessMs } from '../hub-driver/gps.boundary';
+import { predictShopArrivals, presentShopLiveTrips, readShopLiveTrips } from '../hub/shop-live-tracking';
+import { gpsWarehouseDepartureEnabled } from '../hub/warehouse-departure';
 
 const headerSelect = {
   id: true, tripNumber: true, status: true, version: true, updatedAt: true, hubRelayLeg: true,
@@ -101,11 +103,12 @@ export class MonitoringService {
   }
 
   async detail(user: Principal, id: string) {
-    return this.prisma.$transaction(async db => {
+    const result = await this.prisma.$transaction(async db => {
       const trip = await this.trip(db, user, id);
       if (await isHubTrip(db, id)) {
         const fetchedAt = new Date();
-        return { ...trip, ...await hubMonitoringDetail(db, id, trip.status, fetchedAt), fetchedAt };
+        return { ...trip, ...await hubMonitoringDetail(db, id, trip.status, fetchedAt), fetchedAt,
+          liveEta: gpsWarehouseDepartureEnabled() ? await readShopLiveTrips(db, null, fetchedAt, id) : undefined };
       }
       const stops = await db.tripStop.findMany({ where: { tripId: id }, orderBy: { sequence: 'asc' }, select: {
         id: true, sequence: true, stopType: true, address: true, status: true,
@@ -152,6 +155,20 @@ export class MonitoringService {
         deliveryResults: t.deliveryResults.map(r => ({ ...r, deliveryAttempt: { ...r.deliveryAttempt, podFiles: r.deliveryAttempt.podFiles.map(p => ({ id: p.id, uploadStatus: p.uploadStatus, mediaType: p.mediaType, sizeBytes: p.sizeBytes, capturedAt: p.capturedAt, uploadedAt: p.uploadedAt, discardedAt: p.discardedAt })) } })),
       })) })), snapshot, loadPlan, fetchedAt: new Date() };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    if (!('liveEta' in result) || !result.liveEta || result.executionSource !== 'HUB_WAREHOUSE') return result;
+    const { liveEta, ...detail } = result;
+    const predictions = await predictShopArrivals(liveEta, detail.fetchedAt);
+    const liveStops = presentShopLiveTrips(liveEta, detail.fetchedAt, predictions).trips[0]?.arrivals ?? [];
+    const byStop = new Map(liveStops.map(stop => [stop.stopId, stop]));
+    return { ...detail, stops: detail.stops.map(stop => {
+      if (!stop.timing || stop.actualArrivalTime) return stop;
+      const live = byStop.get(stop.id);
+      const eta = live?.predictedAt ?? null;
+      return { ...stop, timing: { status: eta && stop.plannedArrivalTime && eta > stop.plannedArrivalTime
+        ? 'AT_RISK' : !eta && stop.plannedArrivalTime && detail.fetchedAt > stop.plannedArrivalTime
+          ? 'ARRIVAL_UNCONFIRMED' : 'AWAITING_ARRIVAL', eta, basedOnDepartureAt: null,
+        ...(live?.includedRestSec != null ? { includedRestSec: live.includedRestSec } : {}) } };
+    }) };
   }
   async events(user: Principal, id: string, q: MonitoringPageQuery) {
     return this.prisma.$transaction(async db => {
