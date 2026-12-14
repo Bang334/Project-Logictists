@@ -11,10 +11,16 @@ const RETRYABLE_READ_ACTIONS = new Set<Prisma.PrismaAction>([
   'aggregate',
   'groupBy',
 ]);
-const TRANSIENT_DB_CODES = new Set(['P1001', 'P1002', 'P1008', 'P1017', 'P2024']);
+const TRANSIENT_DB_CODES = new Set(['P1001', 'P1002', 'P1008', 'P1017']);
 const TRANSIENT_DB_PATTERN =
   /Server has closed the connection|ConnectionReset|ECONNRESET|ETIMEDOUT|Can't reach database server/i;
 const RETRY_DELAYS_MS = [200, 500];
+
+export const READ_REPEATABLE_TX_OPTIONS = {
+  isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+  maxWait: 10_000,
+  timeout: 20_000,
+} as const;
 
 export function isTransientDbError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;

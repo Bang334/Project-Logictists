@@ -525,4 +525,18 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     expect(zonePopup?.content).toHaveTextContent('Hạn chế xe > 2.500 kg');
     expect(zonePopup?.content).toHaveTextContent('Khung giờ cấm: 06:00–09:00, 16:00–20:00');
   });
+
+  it('defers MapLibre initialization and displays loading state until loading finishes', () => {
+    const { getByRole, queryByRole, rerender } = render(
+      <MapboxMap loading loadingMessage="Đang tải bản đồ tuyến đường bộ…" />,
+    );
+    expect(getByRole('status')).toHaveTextContent('Đang tải bản đồ tuyến đường bộ…');
+    expect(mapboxMocks.mapInstances).toHaveLength(0);
+
+    rerender(
+      <MapboxMap loading={false} routeGeometry={firstRoute} />,
+    );
+    expect(queryByRole('status')).not.toBeInTheDocument();
+    expect(mapboxMocks.mapInstances).toHaveLength(1);
+  });
 });

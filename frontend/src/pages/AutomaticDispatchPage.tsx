@@ -3128,23 +3128,23 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   }, [branchScopeOptions]);
 
   const scopeSelect = (
-    <div>
-            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
-              Phạm vi tối ưu
-            </Text>
-            <Select
-              aria-label="Chọn chi nhánh điều phối tự động"
-              value={selectedScopeValue}
-              loading={loadingBranches}
-              disabled={starting || applying}
-              placeholder="Chọn phạm vi tối ưu hoặc kịch bản Demo"
-              showSearch
-              optionFilterProp="label"
-              popupMatchSelectWidth={false}
-              style={{ minWidth: 340, maxWidth: '100%' }}
-              onChange={changeScopeSelection}
-              options={scopeSelectOptions}
-            />
+    <div className="dispatch-filter-field">
+      <Text type="secondary" className="dispatch-field-label">
+        Phạm vi tối ưu
+      </Text>
+      <Select
+        aria-label="Chọn chi nhánh điều phối tự động"
+        className="dispatch-scope-select"
+        value={selectedScopeValue}
+        loading={loadingBranches}
+        disabled={starting || applying}
+        placeholder="Chọn phạm vi tối ưu hoặc kịch bản Demo"
+        showSearch
+        optionFilterProp="label"
+        popupMatchSelectWidth={false}
+        onChange={changeScopeSelection}
+        options={scopeSelectOptions}
+      />
     </div>
   );
 
@@ -3200,69 +3200,62 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
 
   return (
     <main className="dispatch-page" aria-labelledby="automatic-dispatch-title">
-      <div className="dispatch-page-header">
-        <div className="dispatch-header-filters">
-          {scopeSelect}
-          {pageMode === 'BRANCH' && (
-            <div>
-              <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
-                Ngày, giờ khởi hành yêu cầu
-              </Text>
-              <DatePicker
-                aria-label="Ngày, giờ khởi hành yêu cầu"
-                showTime={{ format: 'HH:mm', minuteStep: 5 }}
-                format="DD/MM/YYYY HH:mm"
-                allowClear={false}
-                value={requestedStartTime}
-                presets={[
-                  { label: 'Bây giờ', value: () => planningClock(dayjs(), planningTimezone) },
-                  {
-                    label: '08:00 hôm nay',
-                    value: () => planningClock(dayjs(), planningTimezone).startOf('day').hour(8),
-                  },
-                  {
-                    label: '08:00 ngày mai',
-                    value: () => planningClock(dayjs(), planningTimezone).add(1, 'day').startOf('day').hour(8),
-                  },
-                ]}
-                onChange={(value) => {
-                  if (!value) return;
-                  editedStartTime.current = { branchId: selectedBranchId ?? null, value };
-                  setCustomStartTime(value);
-                }}
-                style={{ width: 195 }}
-                disabled={loadingBranches || starting || applying}
-              />
-              <div><Text type="secondary">Múi giờ lập kế hoạch · {planningTimezone}. Hệ thống sẽ đối chiếu với ca làm việc.</Text></div>
-              {optimization?.earliestDepartureAt && (
-                <div><Text strong>Mốc sớm nhất của phương án đang xem · {new Date(optimization.earliestDepartureAt).toLocaleString('vi-VN', {
-                  timeZone: planningTimezone, dateStyle: 'short', timeStyle: 'short',
-                })}</Text></div>
-              )}
-            </div>
-          )}
-        </div>
-        <div className="dispatch-header-actions">
+      <div className="dispatch-page-header dispatch-toolbar-card">
+        <div className="dispatch-toolbar-top">
+          <div className="dispatch-header-filters">
+            {scopeSelect}
+            {pageMode === 'BRANCH' && (
+              <div className="dispatch-filter-field">
+                <Text type="secondary" className="dispatch-field-label">
+                  Ngày, giờ khởi hành yêu cầu
+                </Text>
+                <DatePicker
+                  aria-label="Ngày, giờ khởi hành yêu cầu"
+                  className="dispatch-start-picker"
+                  showTime={{ format: 'HH:mm', minuteStep: 5 }}
+                  format="DD/MM/YYYY HH:mm"
+                  allowClear={false}
+                  value={requestedStartTime}
+                  presets={[
+                    { label: 'Bây giờ', value: () => planningClock(dayjs(), planningTimezone) },
+                    {
+                      label: '08:00 hôm nay',
+                      value: () => planningClock(dayjs(), planningTimezone).startOf('day').hour(8),
+                    },
+                    {
+                      label: '08:00 ngày mai',
+                      value: () => planningClock(dayjs(), planningTimezone).add(1, 'day').startOf('day').hour(8),
+                    },
+                  ]}
+                  onChange={(value) => {
+                    if (!value) return;
+                    editedStartTime.current = { branchId: selectedBranchId ?? null, value };
+                    setCustomStartTime(value);
+                  }}
+                  disabled={loadingBranches || starting || applying}
+                />
+              </div>
+            )}
+          </div>
+          <div className="dispatch-header-actions">
           {pageMode === 'DEMO' ? (
             <>
               {Boolean(result) && (
-                <Button size="large" danger icon={<DeleteOutlined />} onClick={clearDemoOptimization} disabled={runningDemo}>
+                <Button danger icon={<DeleteOutlined />} onClick={clearDemoOptimization} disabled={runningDemo}>
                   Xóa kết quả Demo
                 </Button>
               )}
               <Button
                 type="primary"
-                size="large"
-                icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 18, color: '#fbbf24' }} />}
+                icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 16, color: '#fbbf24' }} />}
                 loading={runningDemo}
                 onClick={() => void startDemoOptimization()}
                 style={{
                   background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
-                  boxShadow: '0 4px 14px rgba(109, 40, 217, 0.3)',
+                  boxShadow: '0 4px 14px rgba(109, 40, 217, 0.25)',
                   border: 'none',
                   fontWeight: 700,
-                  height: 40,
-                  padding: '0 24px',
+                  padding: '0 20px',
                   borderRadius: 8,
                 }}
               >
@@ -3272,7 +3265,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           ) : (
             <>
               <Button
-                size="large"
                 loading={submittingOptimization === 'BATCH'}
                 disabled={optimizationDisabled}
                 onClick={() => void startOptimization('BATCH')}
@@ -3281,25 +3273,22 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               </Button>
               <Button
                 type="primary"
-                size="large"
-                icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 18, color: '#fbbf24' }} />}
+                icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 16, color: '#fbbf24' }} />}
                 loading={submittingOptimization === 'ALL'}
                 disabled={optimizationDisabled}
                 onClick={() => void startOptimization('ALL')}
                 style={{
                   background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
-                  boxShadow: '0 4px 14px rgba(37, 99, 235, 0.35)',
+                  boxShadow: '0 4px 14px rgba(37, 99, 235, 0.28)',
                   border: 'none',
                   fontWeight: 600,
-                  height: 40,
-                  padding: '0 22px',
+                  padding: '0 18px',
                   borderRadius: 8,
                 }}
               >
                 {canceling ? 'Đang hủy lượt tối ưu…' : 'Tối ưu tất cả'}
               </Button>
               <Button
-                size="large"
                 icon={<CheckCircleOutlined />}
                 loading={applying}
                 disabled={
@@ -3340,7 +3329,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 <>
                   {Boolean(result?.routes.length) && <Button
                     type="primary"
-                    size="large"
                     icon={<ArrowRightOutlined />}
                     style={{ background: '#059669', borderColor: '#059669' }}
                     onClick={() => {
@@ -3351,7 +3339,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     Mở Bàn điều phối để Phát hành
                   </Button>}
                   <Button
-                    size="large"
                     icon={<ReloadOutlined />}
                     onClick={clearOptimization}
                     disabled={applying}
@@ -3368,7 +3355,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               {!isApplied && isOptimizationValid && optimization && (
                 ['FAILED', 'TIMEOUT', 'CANCELLED', 'INFEASIBLE'].includes(optimization.status) ? (
                   <Button
-                    size="large"
                     danger
                     icon={<DeleteOutlined />}
                     onClick={clearOptimization}
@@ -3386,7 +3372,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     disabled={applying || requestingCancellation}
                   >
                     <Button
-                      size="large"
                       danger
                       icon={<DeleteOutlined />}
                       disabled={applying || requestingCancellation}
@@ -3398,7 +3383,22 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               )}
             </>
           )}
+          </div>
         </div>
+        {pageMode === 'BRANCH' && (
+          <div className="dispatch-filter-meta">
+            <Text type="secondary" className="dispatch-meta-note">
+              Múi giờ lập kế hoạch · {planningTimezone}. Hệ thống sẽ đối chiếu với ca làm việc.
+            </Text>
+            {optimization?.earliestDepartureAt && (
+              <Text strong className="dispatch-meta-note">
+                Mốc sớm nhất của phương án đang xem · {new Date(optimization.earliestDepartureAt).toLocaleString('vi-VN', {
+                  timeZone: planningTimezone, dateStyle: 'short', timeStyle: 'short',
+                })}
+              </Text>
+            )}
+          </div>
+        )}
       </div>
 
       {pageMode === 'DEMO' && (
@@ -3430,22 +3430,30 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       {effectiveSettings && (
         <Card size="small" style={{ marginBottom: 16, background: '#f8fafc', borderRadius: 10 }}>
           <div className="dispatch-effective-policy-row">
-            <Space wrap size={[8, 6]} className="dispatch-effective-policy-tags">
+            <Space wrap size={[6, 6]} className="dispatch-effective-policy-tags">
               <Text strong style={{ fontSize: 13 }}>
                 Cấu hình hiệu lực:
               </Text>
-              <Tag color={effectiveSettings.stacking.enabled ? 'green' : 'default'}>
-                {effectiveSettings.stacking.enabled
-                  ? `Xếp chồng: Bật · ${STACKING_OWNER_MODE_LABELS[effectiveSettings.stacking.ownerMode]} · Tối đa ${effectiveSettings.stacking.maxTiers} tầng · Tải đè ≤ ${effectiveSettings.stacking.maxTopLoadPercent}%`
-                  : 'Xếp chồng: Tắt (chỉ xếp 1 lớp)'}
-              </Tag>
+              <Tooltip
+                title={
+                  effectiveSettings.stacking.enabled
+                    ? `Xếp chồng: Bật · ${STACKING_OWNER_MODE_LABELS[effectiveSettings.stacking.ownerMode]} · Tối đa ${effectiveSettings.stacking.maxTiers} tầng · Tải đè ≤ ${effectiveSettings.stacking.maxTopLoadPercent}%`
+                    : 'Xếp chồng: Tắt (chỉ xếp 1 lớp)'
+                }
+              >
+                <Tag color={effectiveSettings.stacking.enabled ? 'green' : 'default'}>
+                  {effectiveSettings.stacking.enabled
+                    ? `Xếp chồng: ${effectiveSettings.stacking.ownerMode === 'ANY_CUSTOMER' ? 'Khác khách' : 'Cùng khách'} · ≤${effectiveSettings.stacking.maxTiers}T · Đè ≤${effectiveSettings.stacking.maxTopLoadPercent}%`
+                    : 'Xếp chồng: Tắt (1 lớp)'}
+                </Tag>
+              </Tooltip>
               <Tag color="blue">
-                Trần tối ưu: {effectiveSettings.optimization.maxTimeSeconds}s (tìm kiếm ≤{' '}
+                Trần: {effectiveSettings.optimization.maxTimeSeconds}s (tìm ≤{' '}
                 {deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)
               </Tag>
-              <Tag>Số seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
+              <Tag>Seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
               <Tag color={effectiveSettings.optimization.planningMode === 'BALANCED' ? 'purple' : 'default'}>
-                Chế độ: {effectiveSettings.optimization.planningMode === 'BALANCED' ? 'Cân bằng giờ lái' : 'Tiết kiệm'}
+                {effectiveSettings.optimization.planningMode === 'BALANCED' ? 'Cân bằng giờ lái' : 'Tiết kiệm'}
               </Tag>
             </Space>
             {onNavigate && canOpenTab(user, 'settings', can, branchId) && (
@@ -4238,6 +4246,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 <MapboxMap
                   markers={mapMarkers}
                   routeGeometry={routeGeometry}
+                  loading={loadingDirectRoad}
+                  loadingMessage="Đang tải bản đồ và tuyến đường bộ thực tế…"
                   height={mapLayoutMode === 'FULL' ? 620 : 480}
                   enableSimulation={showSimulation}
                   autoPlaySimulation={isSimulating}

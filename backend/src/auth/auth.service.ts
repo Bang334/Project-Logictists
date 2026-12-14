@@ -99,8 +99,19 @@ export class AuthService {
   private async loadGrants(userId: string, db: Prisma.TransactionClient = this.prisma): Promise<AccessGrant[]> {
     const scopes = await db.userRoleScope.findMany({
       where: { userId, ...activeLoginScope },
-      include: { role: { include: { permissions: { include: { permission: true } } } }, location: { select: { managingBranchId: true } },
-        user: { select: { driver: { select: { homeBranchId: true } } } } },
+      select: {
+        scopeType: true,
+        branchId: true,
+        locationId: true,
+        role: {
+          select: {
+            code: true,
+            permissions: { select: { permission: { select: { code: true } } } },
+          },
+        },
+        location: { select: { managingBranchId: true } },
+        user: { select: { driver: { select: { homeBranchId: true } } } },
+      },
     });
     return scopes.filter(s => s.scopeType !== 'LOCATION' || s.location?.managingBranchId === s.branchId)
       .filter(s => s.role.code !== 'DRIVER' || s.user.driver?.homeBranchId === s.branchId)
@@ -119,11 +130,38 @@ export class AuthService {
   }
   async authenticatePayload(payload: unknown, db: Prisma.TransactionClient = this.prisma): Promise<Principal> {
     if (!payload || typeof payload !== 'object' || !('sub' in payload) || typeof payload.sub !== 'string' || !('sid' in payload) || typeof payload.sid !== 'string') throw new UnauthorizedException({ code: 'SESSION_INVALID', message: 'Phiên không hợp lệ' });
-    const session = await db.authSession.findUnique({ where: { id: payload.sid }, include: { user: true } });
+    const sessionQuery = db.authSession.findUnique({
+      where: { id: payload.sid },
+      select: {
+        id: true,
+        userId: true,
+        revokedAt: true,
+        expiresAt: true,
+        user: {
+          select: {
+            id: true,
+            username: true,
+            fullName: true,
+            active: true,
+            role: true,
+            branchId: true,
+            locationId: true,
+            phone: true,
+            email: true,
+          },
+        },
+      },
+    });
+    const canPrefetchGrants = db === this.prisma && typeof db.userRoleScope?.findMany === 'function';
+    const [session, prefetchedGrants] = canPrefetchGrants
+      ? await Promise.all([sessionQuery, this.loadGrants(payload.sub, db)])
+      : [await sessionQuery, null];
     const now = Date.now();
     if (!session || session.userId !== payload.sub || session.revokedAt || session.expiresAt.getTime() <= now) throw new UnauthorizedException({ code: 'SESSION_INVALID', message: 'Phiên đã hết hạn hoặc đã đăng xuất' });
     if (!session.user.active) throw new UnauthorizedException({ code: 'ACCOUNT_DISABLED', message: 'Tài khoản đã bị khóa' });
-    const grants = await this.sessionGrants(session.user, db);
+    const grants = session.user.role === 'CUSTOMER' || prefetchedGrants === null
+      ? await this.sessionGrants(session.user, db)
+      : (prefetchedGrants.length ? prefetchedGrants : null);
     if (!grants) throw new UnauthorizedException({ code: 'NO_SCOPE', message: 'Tài khoản chưa được cấp vai trò và phạm vi đang áp dụng' });
     return { id: session.userId, username: session.user.username, fullName: session.user.fullName, sessionId: session.id, role: session.user.role, branchId: session.user.branchId, locationId: session.user.locationId, phone: session.user.phone, email: session.user.email, grants };
   }

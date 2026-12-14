@@ -21,6 +21,7 @@ import {
   hydrateShiftCoords,
   shiftToOptimizedRoute,
   useShiftRoad,
+  type ShiftRoadCache,
 } from '../utils/scheduleDemoMap';
 import MapboxMap, { MAP_ROUTE_COLORS, type MapMarker } from './MapboxMap';
 import { ShiftPlaybackPair } from './ShiftPlaybackPair';
@@ -98,6 +99,7 @@ export function ScheduleDemoSimulationPanel({
   const [initialFocusStep, setInitialFocusStep] = useState<number | null>(null);
   const [overviewLayoutMode, setOverviewLayoutMode] = useState<'HALF' | 'FULL'>('HALF');
   const [retryRoadAttempt, setRetryRoadAttempt] = useState(0);
+  const [roadCache] = useState<ShiftRoadCache>(() => new Map());
 
   const resolvedShiftSelection = useMemo(() => {
     if (selectedShiftId !== undefined && selectedShiftId !== null) {
@@ -132,7 +134,7 @@ export function ScheduleDemoSimulationPanel({
     [displayedResult.snapshot_id, onSelectShiftId],
   );
 
-  const road = useShiftRoad(Boolean(activeShift), activeShift, retryRoadAttempt);
+  const road = useShiftRoad(Boolean(activeShift), activeShift, retryRoadAttempt, roadCache);
 
   const handoffByOrder = useMemo(() => {
     const map = new Map<string, ScheduleDemoHandoff>();

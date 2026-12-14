@@ -5,7 +5,7 @@ import { OrderStatus, PackageStatus, Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { Principal, assertCompanyPermission, branchFilter, requireBranch, hasPermission } from '../auth/access';
 import { ResourceAccess } from '../auth/resource-access.service';
-import { PrismaService } from '../prisma/prisma.service';
+import { READ_REPEATABLE_TX_OPTIONS, PrismaService } from '../prisma/prisma.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { ConfirmOrderDto, UpdateOrderDto } from './dto/update-order.dto';
 import { assertDispatchableOrder, assertPackageManifest, newDispatchOrderWhere, packageHistory, orderFieldError, orderInclude, OrderRecord, serializeOrder, validateOrderInput } from './order-contract';
@@ -113,7 +113,7 @@ export class OrdersService {
         }),
       ].sort((a, b) => a.row.createdAt.getTime() - b.row.createdAt.getTime() || a.row.id.localeCompare(b.row.id))
         .map(entry => entry.data);
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }, READ_REPEATABLE_TX_OPTIONS);
   }
   async getAvailableForDispatchWithSummary(
     user: Principal,
@@ -182,7 +182,7 @@ export class OrdersService {
         tx.order.findMany({ where, select: hubReadyOrderSelect, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], skip: offset, take: limit }),
         tx.order.aggregate({ where, _count: { _all: true }, _sum: { totalPackages: true, totalWeightKg: true, totalVolumeM3: true } }),
       ]);
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }, READ_REPEATABLE_TX_OPTIONS);
     return {
       items: rows.map(row => serializeHubReadyOrder(row)),
       totalCount: totals._count._all,

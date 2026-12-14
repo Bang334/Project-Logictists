@@ -293,11 +293,13 @@ export function ShiftPlaybackPair({
     ],
   );
 
+  const isRoadLoading = activeWaypoints.length >= 2 && (road.status === 'idle' || road.status === 'loading');
+
   const routeGeometry = useMemo(() => {
     const coords =
       road.status === 'ready' && road.coordinates
         ? road.coordinates
-        : activeWaypoints.length >= 2
+        : road.status === 'failed' && activeWaypoints.length >= 2
           ? activeWaypoints
           : null;
     if (!coords) return undefined;
@@ -535,6 +537,8 @@ export function ShiftPlaybackPair({
             height={mapLayoutMode === 'FULL' ? 580 : mapHeightHalf}
             markers={markers}
             routeGeometry={routeGeometry}
+            loading={isRoadLoading}
+            loadingMessage="Đang tải bản đồ và tuyến đường bộ thực tế…"
             enableSimulation={showSimulation}
             autoPlaySimulation={isSimulating}
             followSimulationVehicle

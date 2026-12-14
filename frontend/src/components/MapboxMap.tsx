@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback, useLayoutEffect, useImperativeHandle } from 'react';
-import { Alert } from 'antd';
+import { Alert, Spin } from 'antd';
 import * as maplibregl from 'maplibre-gl';
 import { OPERATIONS_MAP_STYLE } from '../utils/operationsMap';
 import {
@@ -45,6 +45,8 @@ interface MapboxMapProps {
   markers?: MapMarker[];
   routeGeometry?: any; // GeoJSON LineString or FeatureCollection
   connectMarkers?: boolean; // Chỉ tự động vẽ line nối các markers khi được bật tường minh (mặc định false)
+  loading?: boolean;
+  loadingMessage?: string;
   height?: string | number;
   interactive?: boolean;
   emptyCenter?: [number, number];
@@ -166,6 +168,8 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   markers = EMPTY_MAP_MARKERS,
   routeGeometry,
   connectMarkers = false,
+  loading = false,
+  loadingMessage = 'Đang tải bản đồ và tuyến đường bộ…',
   height = '100%',
   interactive = true,
   emptyCenter,
@@ -190,6 +194,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   const initialEmptyCenterRef = useRef(emptyCenter);
   const mapContainer = useRef<HTMLDivElement>(null);
   const [mapLoadError, setMapLoadError] = useState(false);
+  const [isMapReady, setIsMapReady] = useState(false);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const zonePopupRef = useRef<maplibregl.Popup | null>(null);
@@ -285,7 +290,10 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 
   // Khởi tạo bản đồ ở góc nhìn phẳng (pitch = 0, bearing = 0).
   useEffect(() => {
-    if (!mapContainer.current) return;
+    if (loading || !mapContainer.current) return;
+
+    setMapLoadError(false);
+    setIsMapReady(false);
 
     const initialMarkers = initialMarkersRef.current;
     const initialCenter: [number, number] =
@@ -367,10 +375,20 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         .setDOMContent(popupEl)
         .addTo(map);
     };
-    const handleMapError = () => setMapLoadError(true);
-    const handleMapLoad = () => setMapLoadError(false);
+    const handleMapError = () => {
+      setMapLoadError(true);
+      setIsMapReady(true);
+    };
+    const handleMapLoad = () => {
+      setMapLoadError(false);
+      setIsMapReady(true);
+    };
     map.on('error', handleMapError);
+    map.on('style.load', handleMapLoad);
     map.on('load', handleMapLoad);
+    if (map.isStyleLoaded()) {
+      handleMapLoad();
+    }
     map.on('zoomstart', rememberManualZoom);
     map.on('mouseenter', 'restricted-zones-fill', handleZoneEnter);
     map.on('mouseleave', 'restricted-zones-fill', handleZoneLeave);
@@ -385,6 +403,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 
     return () => {
       map.off('error', handleMapError);
+      map.off('style.load', handleMapLoad);
       map.off('load', handleMapLoad);
       map.off('zoomstart', rememberManualZoom);
       map.off('mouseenter', 'restricted-zones-fill', handleZoneEnter);
@@ -405,7 +424,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       map.remove();
       mapRef.current = null;
     };
-  }, [interactive, routeCoordinates]);
+  }, [interactive, routeCoordinates, loading]);
 
   // Reset tiến độ xe khi đổi tuyến / xe
   useEffect(() => {
@@ -433,7 +452,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   // Vẽ Tuyến đường và Markers
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (loading || !map) return;
 
     // Xóa markers cũ
     markersRef.current.forEach((m) => m.remove());
@@ -803,15 +822,30 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       if (!simulationFocusRef.current && !bounds.isEmpty()) {
         map.fitBounds(bounds, { padding: 50, maxZoom: 14.5, duration: 1000 });
       }
+      setIsMapReady(true);
     }
 
     if (map.getSource('route') || map.isStyleLoaded()) {
       setupRouteLayers();
     } else {
-      map.once('load', setupRouteLayers);
-      return () => { map.off('load', setupRouteLayers); };
+      let settled = false;
+      const onStyleOrLoad = () => {
+        if (settled) return;
+        settled = true;
+        map.off('style.load', onStyleOrLoad);
+        map.off('load', onStyleOrLoad);
+        setupRouteLayers();
+      };
+      map.once('style.load', onStyleOrLoad);
+      map.once('load', onStyleOrLoad);
+      return () => {
+        settled = true;
+        map.off('style.load', onStyleOrLoad);
+        map.off('load', onStyleOrLoad);
+      };
     }
   }, [
+    loading,
     markers,
     routeGeometry,
     routeCoordinates,
@@ -1062,19 +1096,42 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     onSimulationPlayingChange?.(isPlaying);
   }, [isPlaying, onSimulationPlayingChange]);
 
+  const containerHeight = typeof height === 'number' ? `${height}px` : height;
+
   return (
     <div
+      className="tms-map-shell"
       style={{
-        position: 'relative',
-        width: '100%',
-        height: typeof height === 'number' ? `${height}px` : height,
-        borderRadius: '8px',
-        overflow: 'hidden',
+        height: containerHeight,
       }}
     >
-      <div ref={mapContainer} style={{ width: '100%', height: '100%', position: 'relative' }} />
+      {loading ? (
+        <div className="tms-map-loading-box" role="status" aria-live="polite">
+          <Spin size="large" />
+          <span>{loadingMessage}</span>
+        </div>
+      ) : (
+        <>
+          <div
+            ref={mapContainer}
+            style={{
+              width: '100%',
+              height: '100%',
+              position: 'relative',
+              opacity: isMapReady ? 1 : 0,
+              transition: 'opacity 180ms ease',
+            }}
+          />
+          {!isMapReady && !mapLoadError && (
+            <div className="tms-map-loading-overlay" role="status" aria-live="polite">
+              <Spin size="large" />
+              <span>{loadingMessage}</span>
+            </div>
+          )}
+        </>
+      )}
 
-      {mapLoadError && (
+      {!loading && mapLoadError && (
         <Alert
           type="error"
           showIcon
@@ -1082,7 +1139,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
           style={{ position: 'absolute', top: 12, left: 12, right: 56 }}
         />
       )}
-      {!mapLoadError && enableSimulation && showControls && routeProfile.totalDistanceKm > 0 && (
+      {!loading && !mapLoadError && enableSimulation && showControls && routeProfile.totalDistanceKm > 0 && (
         <MapSimulationOverlay
           isPlaying={isPlaying}
           progress={progress}

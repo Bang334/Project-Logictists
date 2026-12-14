@@ -37,6 +37,7 @@ import {
   useShiftRoad,
   type FallbackShiftCoords,
   type FetchedRoad,
+  type ShiftRoadCache,
 } from '../utils/scheduleDemoMap';
 import MapboxMap, { type MapMarker } from './MapboxMap';
 import { ShiftPlaybackPair } from './ShiftPlaybackPair';
@@ -88,6 +89,7 @@ export interface DriverScheduleCompareModalProps {
   afterPlan?: ScheduleDemoPlan | null;
   fallbackCoords?: FallbackShiftCoords;
   autoOpenPlayback?: boolean;
+  roadCache?: ShiftRoadCache;
 }
 
 function formatKm(meters: number): string {
@@ -338,6 +340,7 @@ export default function DriverScheduleCompareModal({
   afterPlan,
   fallbackCoords,
   autoOpenPlayback = false,
+  roadCache,
 }: DriverScheduleCompareModalProps) {
   const beforeShift = useMemo(
     () => hydrateShiftCoords(rawBeforeShift, rawAfterShift, fallbackCoords),
@@ -359,8 +362,8 @@ export default function DriverScheduleCompareModal({
   const [beforeRoadAttempt, setBeforeRoadAttempt] = useState(0);
   const [afterRoadAttempt, setAfterRoadAttempt] = useState(0);
 
-  const beforeRoad = useShiftRoad(open, beforeShift, beforeRoadAttempt);
-  const afterRoad = useShiftRoad(open, afterShift, afterRoadAttempt);
+  const beforeRoad = useShiftRoad(open, beforeShift, beforeRoadAttempt, roadCache);
+  const afterRoad = useShiftRoad(open, afterShift, afterRoadAttempt, roadCache);
 
   const beforeOrderIds = useMemo(() => new Set((beforeShift?.stops ?? []).map(s => s.order_id)), [beforeShift]);
   const afterOrderIds = useMemo(() => new Set((afterShift?.stops ?? []).map(s => s.order_id)), [afterShift]);
@@ -760,6 +763,8 @@ export default function DriverScheduleCompareModal({
                   <MapboxMap
                     markers={beforeMarkers}
                     routeGeometry={beforeGeo}
+                    loading={beforeRoad.status === 'loading'}
+                    loadingMessage="Đang tải bản đồ và tuyến đường bộ thực tế…"
                     height={360}
                     interactive
                     showControls
@@ -783,6 +788,8 @@ export default function DriverScheduleCompareModal({
                 <MapboxMap
                   markers={afterMarkers}
                   routeGeometry={afterGeo}
+                  loading={afterRoad.status === 'loading'}
+                  loadingMessage="Đang tải bản đồ và tuyến đường bộ thực tế…"
                   height={360}
                   interactive
                   showControls
@@ -806,6 +813,8 @@ export default function DriverScheduleCompareModal({
               <MapboxMap
                 markers={hasBoth ? [...beforeMarkers, ...afterMarkers] : (afterShift ? afterMarkers : beforeMarkers)}
                 routeGeometry={hasBoth ? overlayGeo : (afterShift ? afterGeo : beforeGeo)}
+                loading={beforeRoad.status === 'loading' || afterRoad.status === 'loading'}
+                loadingMessage="Đang tải bản đồ và tuyến đường bộ thực tế…"
                 height={420}
                 interactive
                 showControls

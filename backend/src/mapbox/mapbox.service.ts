@@ -11,6 +11,7 @@ import {
 import { InjectQueue } from '@nestjs/bullmq';
 import axios from 'axios';
 import type { Queue } from 'bullmq';
+import { createHash } from 'crypto';
 import { ValhallaRouting } from './valhalla-routing';
 
 export class MapboxMatrixRateLimitException extends ServiceUnavailableException {
@@ -32,7 +33,20 @@ type CachedMatrixPair = {
 const MATRIX_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const MATRIX_CACHE_TTL_SECONDS = 12 * 60 * 60;
 const MAX_LOCAL_MATRIX_CACHE_ENTRIES = 50_000;
+const MAX_LOCAL_ROUTE_CACHE_ENTRIES = 500;
 const MATRIX_REDIS_KEY_PREFIX = 'mapbox:matrix:v1:driving:';
+const ROUTE_REDIS_KEY_PREFIX = 'mapbox:route:v1:';
+
+function evictOldestCacheEntries<T>(cache: Map<string, T>, maxEntries: number): void {
+  if (cache.size < maxEntries) return;
+  const evictCount = Math.max(1, Math.floor(maxEntries * 0.1));
+  let removed = 0;
+  for (const oldKey of cache.keys()) {
+    cache.delete(oldKey);
+    removed += 1;
+    if (removed >= evictCount) break;
+  }
+}
 
 function createAbortError(): Error {
   const err = new Error('Mapbox request aborted');
@@ -98,6 +112,11 @@ type RedisMatrixClient = {
   pipeline?: () => RedisPipeline;
 };
 
+type CachedRouteEntry = {
+  value: DirectionsResult;
+  expiresAt: number;
+};
+
 @Injectable()
 export class MapboxService {
   get routingSource(): { provider: 'MAPBOX' | 'VALHALLA'; profile: string } {
@@ -111,6 +130,7 @@ export class MapboxService {
   private matrixQueue: Promise<unknown> = Promise.resolve();
   private nextMatrixRequestAt = 0;
   private readonly localMatrixCache = new Map<string, CachedMatrixPair>();
+  private readonly localRouteCache = new Map<string, CachedRouteEntry>();
 
   constructor(
     @Optional()
@@ -206,20 +226,91 @@ export class MapboxService {
     const pairKey = `${originKey}->${destKey}`;
     if (this.localMatrixCache.has(pairKey)) {
       this.localMatrixCache.delete(pairKey);
-    } else if (this.localMatrixCache.size >= MAX_LOCAL_MATRIX_CACHE_ENTRIES) {
-      const evictCount = Math.max(1, Math.floor(MAX_LOCAL_MATRIX_CACHE_ENTRIES * 0.1));
-      let removed = 0;
-      for (const oldKey of this.localMatrixCache.keys()) {
-        this.localMatrixCache.delete(oldKey);
-        removed += 1;
-        if (removed >= evictCount) break;
-      }
+    } else {
+      evictOldestCacheEntries(this.localMatrixCache, MAX_LOCAL_MATRIX_CACHE_ENTRIES);
     }
     this.localMatrixCache.set(pairKey, {
       distanceMeters,
       durationSeconds,
       expiresAt: now + MATRIX_CACHE_TTL_MS,
     });
+  }
+
+  private routeCacheKey(coordinates: [number, number][]): { redisKey: string; field: string; localKey: string } {
+    const source = this.routingSource;
+    const raw = coordinates.map((point) => this.coordCacheKey(point)).join(';');
+    const field = createHash('sha256').update(raw).digest('hex');
+    const redisKey = `${ROUTE_REDIS_KEY_PREFIX}${source.provider}:${source.profile}`;
+    return { redisKey, field, localKey: `${redisKey}:${field}` };
+  }
+
+  private setLocalRouteEntry(localKey: string, value: DirectionsResult, now: number): void {
+    if (this.localRouteCache.has(localKey)) {
+      this.localRouteCache.delete(localKey);
+    } else {
+      evictOldestCacheEntries(this.localRouteCache, MAX_LOCAL_ROUTE_CACHE_ENTRIES);
+    }
+    this.localRouteCache.set(localKey, {
+      value,
+      expiresAt: now + MATRIX_CACHE_TTL_MS,
+    });
+  }
+
+  private isValidCachedRoute(candidate: unknown): candidate is DirectionsResult {
+    if (!candidate || typeof candidate !== 'object') return false;
+    const route = candidate as Partial<DirectionsResult>;
+    return (
+      typeof route.distanceKm === 'number'
+      && Number.isFinite(route.distanceKm)
+      && typeof route.durationMinutes === 'number'
+      && Number.isFinite(route.durationMinutes)
+      && route.geometry?.type === 'LineString'
+      && Array.isArray(route.geometry?.coordinates)
+      && route.geometry.coordinates.length >= 2
+      && Array.isArray(route.waypoints)
+    );
+  }
+
+  private async readCachedRoute(coordinates: [number, number][]): Promise<DirectionsResult | null> {
+    const { redisKey, field, localKey } = this.routeCacheKey(coordinates);
+    const now = Date.now();
+    const local = this.localRouteCache.get(localKey);
+    if (local) {
+      if (local.expiresAt > now) return local.value;
+      this.localRouteCache.delete(localKey);
+    }
+    const redisClient = await this.getRedisMatrixClient();
+    if (!redisClient?.pipeline) return null;
+    try {
+      const pipeline = redisClient.pipeline();
+      pipeline.hmget(redisKey, field);
+      const results = await pipeline.exec();
+      const raw = results?.[0]?.[1];
+      const serialized = Array.isArray(raw) ? raw[0] : undefined;
+      if (typeof serialized !== 'string') return null;
+      const parsed: unknown = JSON.parse(serialized);
+      if (!this.isValidCachedRoute(parsed)) return null;
+      this.setLocalRouteEntry(localKey, parsed, now);
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  private async writeCachedRoute(coordinates: [number, number][], result: DirectionsResult): Promise<void> {
+    if (!this.isValidCachedRoute(result)) return;
+    const { redisKey, field, localKey } = this.routeCacheKey(coordinates);
+    this.setLocalRouteEntry(localKey, result, Date.now());
+    const redisClient = await this.getRedisMatrixClient();
+    if (!redisClient?.pipeline) return;
+    try {
+      const pipeline = redisClient.pipeline();
+      pipeline.hset(redisKey, { [field]: JSON.stringify(result) });
+      pipeline.expire(redisKey, MATRIX_CACHE_TTL_SECONDS);
+      await pipeline.exec();
+    } catch {
+      // Cache persistence is best-effort.
+    }
   }
 
   private async populateCachedMatrixPairs(
@@ -487,11 +578,11 @@ export class MapboxService {
 
     const routeLimit = this.valhalla ? 20 : 25;
     if (coordinates.length > routeLimit) {
-      const parts: DirectionsResult[] = [];
+      const chunks: [number, number][][] = [];
       for (let start = 0; start < coordinates.length - 1; start += routeLimit - 1) {
-        if (signal?.aborted) throw createAbortError();
-        parts.push(await this.getRoute(coordinates.slice(start, start + routeLimit), options));
+        chunks.push(coordinates.slice(start, start + routeLimit));
       }
+      const parts = await Promise.all(chunks.map((chunk) => this.getRoute(chunk, options)));
       return {
         distanceKm: Math.round(parts.reduce((sum, part) => sum + part.distanceKm, 0) * 10) / 10,
         durationMinutes: parts.reduce((sum, part) => sum + part.durationMinutes, 0),
@@ -510,7 +601,14 @@ export class MapboxService {
       };
     }
 
-    if (this.valhalla) return this.valhalla.route(coordinates, signal);
+    const cachedRoute = await this.readCachedRoute(coordinates);
+    if (cachedRoute) return cachedRoute;
+
+    if (this.valhalla) {
+      const result = await this.valhalla.route(coordinates, signal);
+      await this.writeCachedRoute(coordinates, result);
+      return result;
+    }
     try {
       // Coordinates format for Mapbox: lng,lat;lng,lat;...
       const coordsString = coordinates.map((c) => `${c[0]},${c[1]}`).join(';');
@@ -544,12 +642,14 @@ export class MapboxService {
       const distanceKm = Math.round((route.distance / 1000) * 10) / 10;
       const durationMinutes = route.duration / 60;
 
-      return {
+      const result: DirectionsResult = {
         distanceKm,
         durationMinutes,
         geometry,
         waypoints: response.data.waypoints || [],
       };
+      await this.writeCachedRoute(coordinates, result);
+      return result;
     } catch (error) {
       if (isAbortSignalOrCancel(error, signal)) throw error;
       this.logger.error('Directions API error:', error.message);

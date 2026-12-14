@@ -3,7 +3,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { PodFile, Prisma } from '@prisma/client';
 import { Principal } from '../auth/access';
 import { monitoringScope } from './monitoring-scope';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaService, READ_REPEATABLE_TX_OPTIONS } from '../prisma/prisma.service';
 import { StorageService } from '../common/services/storage.service';
 import { MonitoringPageQuery, MonitoringQuery } from './monitoring.dto';
 import { hubDeliveredPackages, hubMonitoringDetail, isHubTrip } from './hub-monitoring';
@@ -56,7 +56,7 @@ export class MonitoringService {
       return { position: { latitude: Number(gps.latitude), longitude: Number(gps.longitude),
         measuredAt: gps.measuredAt, receivedAt: gps.receivedAt, freshness: fresh ? 'FRESH' : 'STALE',
       } };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }, READ_REPEATABLE_TX_OPTIONS);
   }
   async resources(user: Principal, q: MonitoringQuery) {
     const trips = this.scope(user, q.branchId);
@@ -99,7 +99,7 @@ export class MonitoringService {
         return { ...t, stopCount: own.length, completedStopCount: own.filter(s => s.status === 'COMPLETED').length, packageCount: packages.size, deliveredCount,
           pendingDriverIncidentCount: own.reduce((sum, stop) => sum + stop._count.hubIncidents, 0) };
       }), total, page: q.page, pageSize: q.pageSize, fetchedAt: new Date() };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }, READ_REPEATABLE_TX_OPTIONS);
   }
 
   async detail(user: Principal, id: string) {
@@ -154,7 +154,7 @@ export class MonitoringService {
         deliveryState: t.deliveryState ? { state: t.deliveryState.state, lastEvent: t.deliveryState.lastEvent } : null,
         deliveryResults: t.deliveryResults.map(r => ({ ...r, deliveryAttempt: { ...r.deliveryAttempt, podFiles: r.deliveryAttempt.podFiles.map(p => ({ id: p.id, uploadStatus: p.uploadStatus, mediaType: p.mediaType, sizeBytes: p.sizeBytes, capturedAt: p.capturedAt, uploadedAt: p.uploadedAt, discardedAt: p.discardedAt })) } })),
       })) })), snapshot, loadPlan, fetchedAt: new Date() };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }, READ_REPEATABLE_TX_OPTIONS);
     if (!('liveEta' in result) || !result.liveEta || result.executionSource !== 'HUB_WAREHOUSE') return result;
     const { liveEta, ...detail } = result;
     const predictions = await predictShopArrivals(liveEta, detail.fetchedAt);
@@ -177,7 +177,7 @@ export class MonitoringService {
       const total = await db.executionEvent.count({ where });
       const items = await db.executionEvent.findMany({ where, select: eventSelect, orderBy: [{ receivedAt: 'asc' }, { id: 'asc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize });
       return { items, total, page: q.page, pageSize: q.pageSize, version: trip.version };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }, READ_REPEATABLE_TX_OPTIONS);
   }
   async packageEvents(user: Principal, id: string, q: MonitoringPageQuery) {
     return this.prisma.$transaction(async db => {
@@ -187,7 +187,7 @@ export class MonitoringService {
       const items = await db.packageEvent.findMany({ where, select: { id: true, packageId: true, eventType: true, locationId: true, warehouseReceiptItemId: true, occurredAt: true },
         orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize });
       return { items, total, page: q.page, pageSize: q.pageSize, version: trip.version };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }, READ_REPEATABLE_TX_OPTIONS);
   }
   async pod(user: Principal, id: string, podId: string) {
     await this.trip(this.prisma, user, id);

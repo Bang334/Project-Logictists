@@ -29,6 +29,8 @@ export interface FetchedRoad {
   distanceMeters?: number;
 }
 
+export type ShiftRoadCache = Map<string, { coordinates: Coordinate[]; distanceMeters: number }>;
+
 export interface FallbackShiftCoords {
   byOrderStop: Map<string, Coordinate>;
   byLocationName: Map<string, Coordinate>;
@@ -149,13 +151,19 @@ export async function fetchRealRoad(
     const res = await mapboxApi.getDrivingRouteThrough(waypoints, signal);
     return res ? { coordinates: res.coordinates, distanceMeters: res.distanceMeters } : null;
   }
-  const merged: Coordinate[] = [];
-  let totalMeters = 0;
+  const chunks: Coordinate[][] = [];
   for (let start = 0; start < waypoints.length - 1; start += MAX_CHUNK_WAYPOINTS - 1) {
     const chunk = waypoints.slice(start, start + MAX_CHUNK_WAYPOINTS);
-    if (chunk.length < 2) break;
-    const res = await mapboxApi.getDrivingRouteThrough(chunk, signal);
-    if (!res || signal.aborted) return null;
+    if (chunk.length >= 2) chunks.push(chunk);
+  }
+  const parts = await Promise.all(
+    chunks.map((chunk) => mapboxApi.getDrivingRouteThrough(chunk, signal)),
+  );
+  if (signal.aborted || parts.some((res) => !res)) return null;
+  const merged: Coordinate[] = [];
+  let totalMeters = 0;
+  for (const res of parts) {
+    if (!res) return null;
     totalMeters += res.distanceMeters;
     if (merged.length > 0) merged.push(...res.coordinates.slice(1));
     else merged.push(...res.coordinates);
@@ -167,6 +175,7 @@ export function useShiftRoad(
   enabled: boolean,
   shift?: ScheduleDemoShift,
   retryAttempt = 0,
+  roadCache?: ShiftRoadCache,
 ): FetchedRoad {
   const waypoints = useMemo(() => extractWaypoints(shift), [shift]);
   const key = useMemo(
@@ -183,14 +192,21 @@ export function useShiftRoad(
     road: { status: 'idle', coordinates: null },
   });
 
+  const [localRoadCache] = useState<ShiftRoadCache>(() => new Map());
+  const activeCache = roadCache ?? localRoadCache;
+  const cachedHit = enabled && waypoints.length >= 2 && retryAttempt === 0 ? activeCache.get(key) : undefined;
+
   useEffect(() => {
-    if (!enabled || waypoints.length < 2) {
+    if (!enabled || waypoints.length < 2 || cachedHit) {
       return;
     }
     const controller = new AbortController();
     void fetchRealRoad(waypoints, controller.signal)
       .then(result => {
         if (controller.signal.aborted) return;
+        if (result) {
+          activeCache.set(key, result);
+        }
         setResolved({
           key,
           retryAttempt,
@@ -209,10 +225,13 @@ export function useShiftRoad(
         }
       });
     return () => controller.abort();
-  }, [enabled, key, waypoints, retryAttempt]);
+  }, [enabled, key, waypoints, retryAttempt, cachedHit, activeCache]);
 
   if (!enabled || waypoints.length < 2) {
     return { status: 'idle', coordinates: null };
+  }
+  if (cachedHit) {
+    return { status: 'ready', coordinates: cachedHit.coordinates, distanceMeters: cachedHit.distanceMeters };
   }
   if (resolved.key !== key || resolved.retryAttempt !== retryAttempt) {
     return { status: 'loading', coordinates: null };

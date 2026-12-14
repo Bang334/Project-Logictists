@@ -82,6 +82,8 @@ Chạy từ PowerShell tại thư mục gốc:
 
 ```powershell
 .\start_tms.ps1
+# Build lại image khi có thay đổi code hoặc biến Vite:
+.\start_tms.ps1 -Build
 # Không tự mở trình duyệt:
 .\start_tms.ps1 -NoBrowser
 # Dừng, giữ container và dữ liệu:
