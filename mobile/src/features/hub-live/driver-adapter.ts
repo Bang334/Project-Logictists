@@ -103,10 +103,10 @@ export function createDriverHubAdapter(transport: HubTransport) {
       ensure(confirmation.warehouse.id === warehouseId, "WRONG_WAREHOUSE_SCOPE");
       return confirmation;
     },
-    async list(session: HubSession, offset = 0, limit = 25) {
+    async list(session: HubSession, offset = 0, limit = 25, signal?: AbortSignal) {
       requireDriver(session);
       const dto = object(await transport.get(session, "/hub/driver/assignments?offset=" + integer(offset, 0, 100000) +
-        (limit === 25 ? "" : "&limit=" + integer(limit, 1, 100))));
+        (limit === 25 ? "" : "&limit=" + integer(limit, 1, 100)), signal));
       const driver = object(dto.driver), driverId = text(driver.id);
       const branch = driver.homeBranch === undefined ? undefined : object(driver.homeBranch);
       return { driver: { id: driverId, fullName: text(driver.fullName),
@@ -116,9 +116,9 @@ export function createDriverHubAdapter(transport: HubTransport) {
           return { trip: readTrip(item.trip), assignment: readAssignment(item.assignment, driverId) };
         }), item => item.trip.id) };
     },
-    async detail(session: HubSession, tripId: string, driverId: string) {
+    async detail(session: HubSession, tripId: string, driverId: string, signal?: AbortSignal) {
       requireDriver(session);
-      const dto = object(await transport.get(session, "/hub/driver/assignments/" + encodeURIComponent(tripId)));
+      const dto = object(await transport.get(session, "/hub/driver/assignments/" + encodeURIComponent(tripId), signal));
       const trip = readTrip(dto.trip);
       ensure(trip.id === tripId && object(dto.driver).id === driverId, "WRONG_DRIVER_SCOPE");
       const assignment = readAssignment(dto.assignment, driverId);

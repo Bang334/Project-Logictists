@@ -1,3 +1,4 @@
+import { HubHttpError } from "../features/hub-live/transport";
 import { TripFocus } from "../features/driver-v2/task-first";
 import type { OperationalTask } from "../features/driver-v2/operational-task";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -116,12 +117,15 @@ export function HomeScreen(props: AssignmentScreenProps & {
   onLogout: () => void;
   loadedAt?: string;
   onExecute?: (id: string) => void;
-  readProgress?: (id: string) => Promise<AssignmentDetail | null>;
+  readProgress?: (id: string, signal: AbortSignal) => Promise<AssignmentDetail | null>;
 }) {
   const { state, onOpen } = props;
   const items = state.list?.data.map(assignmentCard) ?? [];
   const [now, setNow] = useState(Date.now);
-  const [progress, setProgress] = useState<{ id: string; loadedAt?: string; operation?: OperationalTask; route: string }>();
+  const [snapshot, setSnapshot] = useState<{
+    owner: DriverViewState["profile"]; tripId: string; assignmentId: string;
+    operation?: OperationalTask; stale?: boolean; unavailable?: boolean;
+  }>();
   useEffect(() => {
     const clock = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(clock);
@@ -135,16 +139,44 @@ export function HomeScreen(props: AssignmentScreenProps & {
   const featured = active.length === 1 ? active[0] : active.length === 0 ? accepted ?? upcoming : undefined;
   const activeId = featured?.assignmentStatus === "ACCEPTED" ? featured.tripId : undefined;
   const { readProgress, loadedAt } = props;
+  // The controller creates a new profile on each login, even for the same driver.
+  const owner = state.authenticated ? state.profile : null;
+  const assignmentId = featured?.assignmentId;
+  const progress = owner && activeId && snapshot?.owner === owner && snapshot.tripId === activeId &&
+    snapshot.assignmentId === assignmentId ? snapshot : undefined;
+  // Discard the old scope before committing a different assignment to the UI.
+  if (snapshot && !progress) setSnapshot(undefined);
+  const lastList = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!activeId || !readProgress) return;
-    let current = true;
-    void readProgress(activeId).then(detail => {
-      if (!current || !detail || detail.trip.id !== activeId) return;
-      const overview = assignmentOverview(detail);
-      setProgress({ id: activeId, loadedAt, operation: overview.operation, route: overview.operation?.route ?? "" });
-    }, () => { if (current) setProgress(undefined); });
-    return () => { current = false; };
-  }, [activeId, loadedAt, readProgress]);
+    if (!activeId || !assignmentId || !owner) {
+      lastList.current = undefined;
+      return;
+    }
+    // Focus already triggers a list refresh. Avoid reading the pre-blur list twice.
+    if (!readProgress) { lastList.current = loadedAt; return; }
+    if (loadedAt && lastList.current === loadedAt) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const scope = { owner, tripId: activeId, assignmentId };
+    void readProgress(activeId, signal).then(detail => {
+      if (signal.aborted) return;
+      if (!detail || detail.trip.id !== activeId || detail.id !== assignmentId || detail.status !== "ACCEPTED" ||
+          !["DISPATCHED", "IN_PROGRESS"].includes(detail.trip.status)) {
+        setSnapshot({ ...scope, unavailable: true });
+        return;
+      }
+      setSnapshot({ ...scope, operation: assignmentOverview(detail).operation });
+    }, error => {
+      if (signal.aborted) return;
+      const transient = error instanceof HubHttpError &&
+        ([0, 408, 429].includes(error.status) || error.status >= 500);
+      setSnapshot(previous => transient && previous?.owner === owner && previous.tripId === activeId &&
+        previous.assignmentId === assignmentId && previous.operation
+        ? { ...previous, stale: true }
+        : { ...scope, unavailable: true });
+    });
+    return () => controller.abort();
+  }, [activeId, assignmentId, owner, loadedAt, readProgress]);
   const showUpcoming = props.product && upcoming && upcoming.assignmentId !== featured?.assignmentId;
   if (!state.profile) return <FullScreenLoader />;
   return (
@@ -161,13 +193,14 @@ export function HomeScreen(props: AssignmentScreenProps & {
       </Card>}
       {featured && (
         <>
-          {(!props.product || !progress?.operation) && <Text accessibilityRole="header" style={styles.heading}>
+          {(!props.product || (!progress?.operation && !progress?.unavailable)) && <Text accessibilityRole="header" style={styles.heading}>
             {props.product && active.length ? "Chuyến đang thực hiện" : accepted ? "Chuyến đã nhận" : props.product ? "Chuyến sắp tới"
               : active.length ? "Đang thực hiện trên trang này" : "Sắp tới trên trang này"}
           </Text>}
-          {props.product && progress?.operation && progress.id === featured.tripId && progress.loadedAt === loadedAt &&
-            featured.assignmentStatus === "ACCEPTED" && props.onExecute ?
-            <TripFocus item={featured} operation={progress.operation} route={progress.route}
+          {props.product && progress?.stale && <Text style={styles.meta}>Chưa cập nhật được nhiệm vụ · Đang hiển thị lần tải gần nhất.</Text>}
+          {props.product && progress?.unavailable ? <ScreenMessage message="Chưa xác minh được phân công. Hãy tải lại danh sách." /> :
+            props.product && progress?.operation && props.onExecute ?
+            <TripFocus item={featured} operation={progress.operation} route={progress.operation.route ?? ""}
               open={() => props.onExecute?.(featured.tripId)} detail={() => onOpen(featured.assignmentId)} /> :
             <AssignmentTile item={featured} onOpen={onOpen} compact={props.product}
               emphasis={props.product ? active.length ? "current" : "upcoming" : undefined} />}
