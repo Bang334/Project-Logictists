@@ -184,7 +184,7 @@ async function seedWorkflow(db, seed) {
           where: { entityType: 'Vehicle', entityId: vehicle.id, action: 'WAREHOUSE_CHECK_IN' },
         });
         if (checkIns === 0) {
-          await post(dispatcher, `/warehouses/${location.id}/vehicles/${vehicle.id}/check-in`,
+          await post(token, `/warehouses/${location.id}/vehicles/${vehicle.id}/check-in`,
             { expectedUpdatedAt: vehicle.updatedAt.toISOString() }, 'arrival:' + vehicle.plateNumber);
         }
       }

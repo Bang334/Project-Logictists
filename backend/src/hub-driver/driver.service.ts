@@ -19,7 +19,6 @@ import { readDriverPublishedPlan } from './published-plan';
 import { driverPresenceWarehouseScope, presenceConfirmation, presenceWarehouse, readDriverPresence } from '../fleet/driver-presence';
 import { lockResourceProfile } from '../vehicles/resource-profile';
 import { driverRestEventTypes } from '../trips/trip-timeline';
-import { qaAllowsEarlyDeparture } from '../hub/qa-departure';
 
 const responseCommand = 'HUB_DRIVER_ASSIGNMENT_RESPONSE';
 const startCommand = 'HUB_DRIVER_EXPLICIT_START';
@@ -134,7 +133,6 @@ export class HubDriverService {
       });
       return {
         ...scoped, stops: stops.map(stop => projectStop(stop, tripId)),
-        ...(qaAllowsEarlyDeparture() ? { qaEarlyDeparture: true } : {}),
         tracking: await this.tracking(tx, actor, scoped),
       };
     }, snapshot);

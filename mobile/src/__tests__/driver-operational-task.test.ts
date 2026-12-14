@@ -18,10 +18,6 @@ test("DM890901: completed origin remains current before departure even with a pe
   expect(operationalTask(detail, time).phase).toBe("DEPART");
   expect(operationalTask({ ...detail, tracking: null }).phase).toBe("NO_SESSION");
 });
-test("the QA API policy hides the scheduled departure gate while warehouse confirmation is still required", () => {
-  expect(operationalTask({ ...detail, qaEarlyDeparture: true }, "2026-12-14T07:59:59+07:00"))
-    .toMatchObject({ phase: "DEPART", actor: "WAREHOUSE", earliestDeparture: undefined, started: false });
-});
 test("same depot waits for arrival; other location is transit; pending tasks require warehouse", () => {
   expect(operationalTask({ ...detail, stops: [departed, pickup] }).phase).toBe("ARRIVE");
   expect(operationalTask({ ...detail, stops: [departed, { ...pickup, locationId: "elsewhere" }] }).phase).toBe("TRANSIT");

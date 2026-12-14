@@ -13,7 +13,6 @@ import { activeHubTask, executableHubStop } from './hub-order-cancellation';
 import { confirmedVehiclePresence, warehouseArrivalData } from './hub-planning';
 import { activateApprovedTripSuffix } from '../trips/active-trip-suffix';
 import { groupWarehouseVisits, visitRoute } from './warehouse-visits';
-import { qaAllowsEarlyDeparture } from './qa-departure';
 
 type ExecutionScope = 'driver' | 'dispatcher' | { locationId: string; stopId: string };
 const currentPrimaryAssignment = { role: 'PRIMARY', status: { in: ['ASSIGNED', 'ACCEPTED'] }, actualEndTime: null } satisfies Prisma.DriverAssignmentWhereInput;
@@ -85,9 +84,9 @@ export class HubExecutionService {
     });
   }
 
-  private async event(tx: Prisma.TransactionClient, commandId: string, user: Principal, tripId: string, tripStopId: string | undefined, eventType: string, visitStopIds?: string[], qaEarlyDeparture = false) {
+  private async event(tx: Prisma.TransactionClient, commandId: string, user: Principal, tripId: string, tripStopId: string | undefined, eventType: string, visitStopIds?: string[]) {
     const trip = await tx.trip.update({ where: { id: tripId }, data: { version: { increment: 1 } } });
-    await tx.executionEvent.create({ data: { tripId, tripStopId, eventType, occurredAt: new Date(), actorUserId: user.id, commandId, payload: { version: trip.version, ...(visitStopIds ? { visitStopIds } : {}), ...(qaEarlyDeparture ? { qaEarlyDeparture } : {}) } } });
+    await tx.executionEvent.create({ data: { tripId, tripStopId, eventType, occurredAt: new Date(), actorUserId: user.id, commandId, payload: { version: trip.version, ...(visitStopIds ? { visitStopIds } : {}) } } });
     await publishHubTripUpdate(this.outbox, tx, trip, eventType.startsWith('warehouse.') || eventType === 'dispatcher.hub.cancelled');
     return trip;
   }
@@ -210,9 +209,7 @@ export class HubExecutionService {
         throw new ConflictException('Chưa hoàn tất bàn giao tại lượt ghé hoặc chuyến đã thay đổi.');
       }
       const now = new Date();
-      const beforeScheduledStart = !trip.actualStartTime && now < trip.plannedStartTime;
-      const qaEarlyDeparture = beforeScheduledStart && qaAllowsEarlyDeparture();
-      if (beforeScheduledStart && !qaEarlyDeparture) {
+      if (!trip.actualStartTime && now < trip.plannedStartTime) {
         throw new ConflictException({
           code: 'HUB_TRIP_DEPARTURE_TOO_EARLY',
           message: `Chưa đến giờ khởi hành theo kế hoạch (${trip.plannedStartTime.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}).`,
@@ -258,7 +255,7 @@ export class HubExecutionService {
         await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: orderId, aggregateVersion: order.version, eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: order.customerId, locationIds: [stop.locationId] } }, tx);
       }
       for (const pkg of cargo) await tx.packageEvent.create({ data: { packageId: pkg.id, eventType: 'DEPARTED', tripId, locationId: stop.locationId, actorUserId: current.id, occurredAt: now, metadata: { commandId } } });
-      const updated = await this.event(tx, commandId, current, tripId, boundary.id, 'warehouse.hub.departed', visit ? stops.map(row => row.id) : undefined, qaEarlyDeparture);
+      const updated = await this.event(tx, commandId, current, tripId, boundary.id, 'warehouse.hub.departed', visit ? stops.map(row => row.id) : undefined);
       await activateApprovedTripSuffix(tx, tripId, boundary.id, updated.version, now, current.id);
       return hubJson({ id: updated.id, version: updated.version, status: updated.status });
     });
