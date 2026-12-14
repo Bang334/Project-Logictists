@@ -52,7 +52,7 @@ describe('OptimizationJobsService', () => {
     $queryRaw: jest.fn(),
     $transaction: jest.fn(),
   };
-  const trips = { applyAutomaticOptimization: jest.fn() };
+  const trips = { applyAutomaticOptimization: jest.fn(), openRollingScheduleDemo: jest.fn() };
   let service: OptimizationJobsService;
 
   beforeEach(() => {
@@ -71,6 +71,27 @@ describe('OptimizationJobsService', () => {
   afterAll(() => {
     if (originalOutboxInstanceId === undefined) delete process.env.TMS_OUTBOX_INSTANCE_ID;
     else process.env.TMS_OUTBOX_INSTANCE_ID = originalOutboxInstanceId;
+  });
+
+  it('opens a simulation for the selected rolling candidate and checks job scope', async () => {
+    const user = {
+      id: 'user-1', role: Role.DISPATCHER,
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.plan'] }],
+    } as Parameters<OptimizationJobsService['openRollingScheduleDemo']>[0];
+    const seed = { request: { orders: [{ id: 'backlog' }] }, service_windows: [[28800, 61200], [115200, 147600]] };
+    const result = { status: 'SUCCESS', routes: [{ route_id: 'selected-route' }], unassigned_orders: [], rolling_dispatch: {} };
+    prisma.optimizationJob.findUnique.mockResolvedValue(job({ status: 'SUCCEEDED', requestSnapshot: { scheduleDemoSeed: seed } }));
+    prisma.optimizationResult.findUnique.mockResolvedValue({ feasibilityStatus: 'FEASIBLE', resultSnapshot: { proposal: { result } } });
+    trips.openRollingScheduleDemo.mockResolvedValue({ day: 1, snapshot_id: 'simulation' });
+
+    await expect(service.openRollingScheduleDemo({ ...user, grants: [] }, 'job-1', 2)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(trips.openRollingScheduleDemo).not.toHaveBeenCalled();
+    await expect(service.openRollingScheduleDemo(user, 'job-1', 2)).resolves.toMatchObject({ day: 1 });
+    expect(prisma.optimizationResult.findUnique).toHaveBeenCalledWith({
+      where: { optimizationJobId_candidateNumber: { optimizationJobId: 'job-1', candidateNumber: 2 } },
+    });
+    expect(trips.openRollingScheduleDemo).toHaveBeenCalledWith(user.id, 'job-1', 2, seed, result);
+    expect(trips.applyAutomaticOptimization).not.toHaveBeenCalled();
   });
 
   it('keeps a repeated cancellation pending until the worker confirms it stopped', async () => {

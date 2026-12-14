@@ -450,6 +450,25 @@ export class OptimizationJobsService {
     };
   }
 
+  async authorizeRollingScheduleDemo(user: JobUser, id: string) {
+    const job = await this.getAuthorizedJob(user, id);
+    const seed = (job.requestSnapshot as { scheduleDemoSeed?: unknown } | null)?.scheduleDemoSeed;
+    if ((job.status !== 'SUCCEEDED' && job.status !== 'APPLIED') || !seed) {
+      throw new ConflictException('Hãy chạy một đợt tối ưu mới để tạo lịch mô phỏng từ ngày 1.');
+    }
+    return seed;
+  }
+
+  async openRollingScheduleDemo(user: JobUser, id: string, candidateNumber: number) {
+    const seed = await this.authorizeRollingScheduleDemo(user, id);
+    const candidate = await this.getCandidate(user, id, candidateNumber);
+    const result = candidate.result as FleetOptimizationResult;
+    if (!result.rolling_dispatch || !result.routes.length || result.active_trip_suffixes?.plans.length) {
+      throw new ConflictException('Phương án này không có lịch cuốn chiếu đầy đủ để tiếp tục mô phỏng.');
+    }
+    return this.tripsService.openRollingScheduleDemo(user.id, id, candidateNumber, seed, result);
+  }
+
   async cancel(user: JobUser, id: string) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const job = await this.getAuthorizedJob(user, id);

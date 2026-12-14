@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Empty, Tag } from 'antd';
+import { Alert, Button, Empty, Modal, Space, Tag } from 'antd';
 import {
   ArrowRightOutlined, BankOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined,
   HistoryOutlined, NodeIndexOutlined, PlusOutlined, ReloadOutlined, ThunderboltOutlined,
@@ -8,6 +8,7 @@ import { isAxiosError, isCancel } from 'axios';
 import { tripsApi } from '../api/client';
 import DriverScheduleDemoTimeline, { type DriverFilterMode } from '../components/DriverScheduleDemoTimeline';
 import DriverScheduleTransferredOrders from '../components/DriverScheduleTransferredOrders';
+import ScheduleDemoSimulationPanel from '../components/ScheduleDemoSimulationPanel';
 import ScheduleDemoProgressCard from '../components/ScheduleDemoProgressCard';
 import {
   demoCostLabels,
@@ -25,6 +26,7 @@ import './DriverScheduleDemoPage.css';
 
 const LAST_DAY = 7;
 const DEFAULT_DATASET_ID = '500';
+const FILE_DATASET_IDS = new Set(['500', '200', 'rolling_500_20_30']);
 const EMPTY_STATE: DemoState = { days: [], selected: [], jobId: null, replanJobId: null, closedThrough: 0 };
 
 function storageKeyFor(source: 'file' | 'database', userId: string, datasetId: string) {
@@ -34,17 +36,19 @@ function storageKeyFor(source: 'file' | 'database', userId: string, datasetId: s
     : `tms.driver-schedule-demo.v4.${datasetId}.${userId}`;
 }
 
-function readDatasetPreference(source: 'file' | 'database', userId: string): string {
+function readDatasetPreference(source: 'file' | 'database', userId: string, initialDatasetId?: string): string {
   if (source === 'database') return DEFAULT_DATASET_ID;
+  if (initialDatasetId && FILE_DATASET_IDS.has(initialDatasetId)) return initialDatasetId;
   try {
     const saved = localStorage.getItem(`tms.driver-schedule-demo.dataset.${userId}`);
-    return saved === '200' ? '200' : DEFAULT_DATASET_ID;
+    return saved && FILE_DATASET_IDS.has(saved) ? saved : DEFAULT_DATASET_ID;
   } catch {
     return DEFAULT_DATASET_ID;
   }
 }
 
 type DemoState = { days: ScheduleDemoResult[]; selected: string[]; jobId: string | null; replanJobId: string | null; closedThrough: number };
+export type RollingDemoProgress = Pick<DemoState, 'days' | 'closedThrough'> & { sourceJobId: string };
 const savedJobId = (id: unknown) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id : null;
 type DeliverySlot = { driverIds: string[]; at: number; finished: number; signature: string };
 
@@ -117,22 +121,31 @@ function differs(before: DeliverySlot | undefined, after: DeliverySlot | undefin
 const changedDriver = (before?: DeliverySlot, after?: DeliverySlot) => before?.driverIds.join('|') !== after?.driverIds.join('|');
 
 export interface DriverScheduleDemoPageProps {
+  continuation?: RollingDemoProgress;
+  onContinuationChange?: (progress: RollingDemoProgress) => void;
   userId: string;
   embedded?: boolean;
   source?: 'file' | 'database';
+  initialDatasetId?: string;
 }
 
 export default function DriverScheduleDemoPage({
   userId,
   embedded = false,
   source = 'file',
+  initialDatasetId,
+  continuation,
+  onContinuationChange,
 }: DriverScheduleDemoPageProps) {
-  const [datasetId, setDatasetId] = useState<string>(() => readDatasetPreference(source, userId));
+  const isContinuation = Boolean(continuation);
+  const continuationJobId = continuation?.sourceJobId;
+  const [datasetId, setDatasetId] = useState<string>(() => readDatasetPreference(source, userId, initialDatasetId));
   const storageKey = storageKeyFor(source, userId, datasetId);
   const inputError = source === 'database' ? 'Chưa tải được bộ đơn demo từ database.' : 'Chưa đọc được tệp đầu vào demo.';
-  const initialProgress = useMemo(() => readProgress(storageKey), [storageKey]);
+  const initialProgress = useMemo(() => isContinuation ? null : readProgress(storageKey), [isContinuation, storageKey]);
   const [state, setState] = useState<DemoState>(() =>
-    initialProgress && !initialProgress.days.length && initialProgress.jobId ? initialProgress : EMPTY_STATE,
+    continuation ? { ...EMPTY_STATE, ...continuation } :
+      initialProgress && !initialProgress.days.length && initialProgress.jobId ? initialProgress : EMPTY_STATE,
   );
   const [resume, setResume] = useState<DemoState | null>(() =>
     initialProgress && initialProgress.days.length > 0 ? initialProgress : null,
@@ -158,6 +171,7 @@ export default function DriverScheduleDemoPage({
   const [showHistory, setShowHistory] = useState(false);
   const [focusedOrderId, setFocusedOrderId] = useState<string | null>(null);
   const [selectedHubId, setSelectedHubId] = useState<string | null>(null);
+  const [fleetMapOpen, setFleetMapOpen] = useState(false);
   const [timelineFilterReq, setTimelineFilterReq] = useState<{ mode: DriverFilterMode; seq: number } | null>(null);
   const scheduleSectionRef = useRef<HTMLElement>(null);
   const transfersSectionRef = useRef<HTMLDivElement>(null);
@@ -188,6 +202,7 @@ export default function DriverScheduleDemoPage({
   useEffect(() => () => replanRequest.current?.abort(), []);
 
   useEffect(() => {
+    if (isContinuation) return;
     const controller = new AbortController();
     void (datasetId !== DEFAULT_DATASET_ID && source !== 'database'
       ? tripsApi.getDriverScheduleDemo(controller.signal, source, datasetId)
@@ -201,7 +216,7 @@ export default function DriverScheduleDemoPage({
         if (!controller.signal.aborted) setError(inputError);
       });
     return () => controller.abort();
-  }, [inputAttempt, inputError, source, datasetId]);
+  }, [inputAttempt, inputError, source, datasetId, isContinuation]);
 
   useEffect(() => {
     if (!jobId) return;
@@ -232,12 +247,16 @@ export default function DriverScheduleDemoPage({
   }, [jobId, pollAttempt]);
 
   useEffect(() => {
+    if (continuationJobId) {
+      onContinuationChange?.({ days: state.days, closedThrough: state.closedThrough, sourceJobId: continuationJobId });
+      return;
+    }
     try {
       if (state.days.length || state.jobId) localStorage.setItem(storageKey, JSON.stringify(state));
     } catch {
       // The demo also works for the current tab while browser storage is disabled.
     }
-  }, [state, storageKey]);
+  }, [state, storageKey, continuationJobId, onContinuationChange]);
 
   const beforePlan = beforeResult?.plan;
   const afterPlan = afterResult?.plan;
@@ -360,7 +379,9 @@ export default function DriverScheduleDemoPage({
     setSendingReplanCancel(true);
     setError(null);
     try {
-      const updated = await tripsApi.cancelDriverScheduleDemoReplan(replanJob.id, controller.signal);
+      const updated = await tripsApi.cancelDriverScheduleDemoReplan(
+        replanJob.id, controller.signal, ...(continuationJobId ? [continuationJobId] as const : []),
+      );
       if (replanRequest.current === controller) setReplanJob(updated);
     } catch (cause) {
       if (!isCancel(cause) && replanRequest.current === controller) {
@@ -415,9 +436,12 @@ export default function DriverScheduleDemoPage({
             shown.status === 'CANCEL_REQUESTED' && update.status === 'RUNNING' ? shown : update);
         };
         const result = progress.replanJobId
-          ? await tripsApi.resumeDriverScheduleDemoReplan(progress.replanJobId, controller.signal, onJob)
+          ? await tripsApi.resumeDriverScheduleDemoReplan(
+            progress.replanJobId, controller.signal, onJob, ...(continuationJobId ? [continuationJobId] as const : []),
+          )
           : await tripsApi.replanDriverScheduleDemo({
             day, previousSnapshotId: previous.snapshot_id, addedOrderIds: progress.selected,
+            ...(continuationJobId ? { sourceJobId: continuationJobId } : {}),
             ...(activeDatasetId && activeDatasetId !== DEFAULT_DATASET_ID ? { datasetId: activeDatasetId } : {}),
           }, controller.signal, onJob);
         if (controller.signal.aborted) return;
@@ -434,7 +458,9 @@ export default function DriverScheduleDemoPage({
         else advanceTo(result);
       } else if (action === 'apply-day' && proposal) {
         const proposalDatasetId = proposal.dataset_id ?? activeDatasetId;
-        advanceTo(await (proposalDatasetId && proposalDatasetId !== DEFAULT_DATASET_ID
+        advanceTo(await (continuationJobId
+          ? tripsApi.applyDriverScheduleDemoDay(proposal.snapshot_id, undefined, continuationJobId)
+          : proposalDatasetId && proposalDatasetId !== DEFAULT_DATASET_ID
           ? tripsApi.applyDriverScheduleDemoDay(proposal.snapshot_id, proposalDatasetId)
           : tripsApi.applyDriverScheduleDemoDay(proposal.snapshot_id)));
         setProposal(null);
@@ -484,14 +510,15 @@ export default function DriverScheduleDemoPage({
           <span className="driver-demo__eyebrow"><CalendarOutlined /> MÔ PHỎNG ĐIỀU PHỐI CUỐN CHIẾU</span>
           {embedded ? (
             <h2 id="driver-demo-title" className="driver-demo__heading">
-              {source === 'database' ? 'Bộ 500 đơn demo từ database' : 'Demo lịch tài xế nhiều ngày'}
+              {isContinuation ? 'Tiếp tục lịch từ ngày 1'
+                : source === 'database' ? 'Bộ 500 đơn demo từ database' : 'Demo lịch tài xế nhiều ngày'}
             </h2>
           ) : (
             <h1 id="driver-demo-title">Demo lịch tài xế</h1>
           )}
           <p>Phân đơn theo năng lực từng ca, đưa đơn còn chờ và đơn mới vào đợt tiếp theo, rồi đối chiếu lịch trước khi áp dụng.</p>
         </div>
-        {current && <Button ghost icon={<ReloadOutlined />} disabled={!!busy} onClick={reset}>Lượt demo mới</Button>}
+        {current && !isContinuation && <Button ghost icon={<ReloadOutlined />} disabled={!!busy} onClick={reset}>Lượt demo mới</Button>}
       </header>
 
       {replanNotice && <Alert type="info" showIcon message={replanNotice} />}
@@ -708,7 +735,11 @@ export default function DriverScheduleDemoPage({
               <h2>Phương án đã áp dụng</h2><p>Chốt ngày để ghi nhận giao hàng theo lịch mô phỏng và mở bước tiếp theo.</p>
               <Button type="primary" block icon={<CheckCircleOutlined />} onClick={() => setState(previous => ({ ...previous, closedThrough: current.day }))}>Chốt kết quả ngày {current.day}</Button>
             </section> : nextDay ? <section className="demo-panel driver-demo__orders">
-              <header><div><h2>Thêm đơn ngày {nextDay}</h2><p>{current.daily_dispatch
+              <header><div><h2>{isContinuation || current.catalog.length === 0 ? `Đơn chờ ngày ${nextDay}` : `Thêm đơn ngày ${nextDay}`}</h2><p>{isContinuation
+                ? `${current.pending_order_ids?.length ?? 0} đơn còn chờ từ đợt điều phối đã chọn.`
+                : current.daily_dispatch && current.catalog.length === 0
+                ? `${current.pending_order_ids?.length ?? 0} đơn đang chờ phân cho đợt ngày ${nextDay}.`
+                : current.daily_dispatch
                 ? `${current.pending_order_ids?.length ?? 0} đơn đang chờ phân. Bạn có thể thêm đơn mẫu cho đợt này.`
                 : `Mỗi mẫu tạo một đơn mới với mã riêng của ngày ${nextDay}.`}</p></div></header>
               <ul className="demo-order-list">
@@ -763,7 +794,18 @@ export default function DriverScheduleDemoPage({
                       : `Toàn bộ hành trình nhiều ngày của từng tài xế (đang xem Ngày ${viewed.day})`}
                 </p>
               </div>
-              {compare && <Tag color={changes.length ? 'blue' : 'default'}>{changes.length} đơn mới hoặc đổi lịch</Tag>}
+              <Space wrap>
+                {compare && <Tag color={changes.length ? 'blue' : 'default'}>{changes.length} đơn mới hoặc đổi lịch</Tag>}
+                {activeInspectResult && activeInspectResult.plan.shifts.length > 0 && (
+                  <Button
+                    size="small"
+                    icon={<NodeIndexOutlined />}
+                    onClick={() => setFleetMapOpen(true)}
+                  >
+                    Xem bản đồ đội xe &amp; 3D
+                  </Button>
+                )}
+              </Space>
             </div>
 
             {compareDays && !isProposalCompare && <div className="demo-compare-picker">
@@ -825,6 +867,26 @@ export default function DriverScheduleDemoPage({
               onSelectWarehouse={setSelectedHubId}
             />
           </div>
+        )}
+
+        {fleetMapOpen && beforeResult && activeInspectResult && (
+          <Modal
+            open
+            onCancel={() => setFleetMapOpen(false)}
+            footer={null}
+            width={1280}
+            destroyOnHidden
+            title="Bản đồ đội xe & Mô phỏng xếp dỡ 3D"
+          >
+            <ScheduleDemoSimulationPanel
+              activeResult={activeInspectResult}
+              beforeResult={compare && beforeResult && beforeResult.snapshot_id !== activeInspectResult.snapshot_id ? beforeResult : undefined}
+              beforeLabel={beforeHeaderLabel}
+              afterLabel={afterHeaderLabel}
+              drivers={drivers}
+              orders={orders}
+            />
+          </Modal>
         )}
 
         {compare && beforeResult && afterResult && <section className="demo-panel driver-demo__changes" aria-labelledby="driver-demo-changes">

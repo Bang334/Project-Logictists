@@ -117,6 +117,11 @@ describe('VehiclesService vehicle types', () => {
       warehousePresenceLocation: expect.objectContaining({ managingBranchId: { equals: 'branch' } }),
       trips: { none: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } },
     }) }));
+    expect(await service.getAvailable(admin, 'ALL', true)).toHaveLength(1);
+    const allWhere = prisma.vehicle.findMany.mock.calls.at(-1)?.[0]?.where;
+    expect(allWhere).not.toHaveProperty('OR');
+    expect(allWhere?.homeBranch).toEqual({ active: true });
+    expect(allWhere?.warehousePresenceLocation).not.toHaveProperty('managingBranchId');
     expect(await service.getAvailable(admin, 'branch')).toHaveLength(5);
   });
 

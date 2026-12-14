@@ -62,6 +62,29 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it('continues day two directly from an imported day-one snapshot without starting the sample solver', async () => {
+  const seed = { ...first, daily_dispatch: true, catalog: [], pending_order_ids: ['old-b'] };
+  const dayTwo = { ...seed, day: 2, snapshot_id: 'rolling-day-2', pending_order_ids: [] };
+  vi.mocked(tripsApi.replanDriverScheduleDemo).mockResolvedValueOnce(dayTwo);
+  vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValueOnce(dayTwo);
+
+  render(<DriverScheduleDemoPage embedded userId="dispatcher" continuation={{ days: [seed], closedThrough: 1, sourceJobId: 'source-job' }} />);
+  expect(screen.getByText('Tiếp tục lịch từ ngày 1')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Tối ưu ngày 2'));
+  expect(await screen.findByText('Áp dụng lịch ngày 2')).toBeInTheDocument();
+  expect(tripsApi.replanDriverScheduleDemo).toHaveBeenCalledWith(
+    { day: 2, previousSnapshotId: seed.snapshot_id, addedOrderIds: [], sourceJobId: 'source-job' },
+    expect.any(AbortSignal),
+    expect.any(Function),
+  );
+  expect(tripsApi.getDriverScheduleDemo).not.toHaveBeenCalled();
+  expect(tripsApi.startDriverScheduleDemo).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Áp dụng lịch ngày 2'));
+  expect(await screen.findByText('Chốt kết quả ngày 2')).toBeInTheDocument();
+  expect(tripsApi.applyDriverScheduleDemoDay).toHaveBeenCalledWith(dayTwo.snapshot_id, undefined, 'source-job');
+  expect(localStorage.getItem('tms.driver-schedule-demo.v4.dispatcher')).toBeNull();
+});
+
 it('shows the balanced proposal and applies the displayed candidate number', async () => {
   const job = parseScheduleDemoJob({ id: 'balance-job', status: 'SUCCEEDED', candidates: [
     { number: 1, trip_count: 1, driver_count: 1, orders_day_one: 1, cost_vnd: 10000,
@@ -633,6 +656,7 @@ it('allows switching between 500-order and 200-order datasets and forwards datas
   const datasets = [
     { id: '500', label: 'Bộ 500 đơn toàn quốc', dataset_name: 'deploy_500_orders.json', order_count: 500, package_count: 2542 },
     { id: '200', label: 'Bộ 200 đơn · 30 kho (17 xe/tài xế · ~5 ngày)', dataset_name: 'deploy_200_orders.json', order_count: 200, package_count: 800 },
+    { id: 'rolling_500_20_30', label: 'Bộ 500 đơn · 20 kho (30 xe/tài xế · 7 ngày cuốn chiếu)', dataset_name: 'rolling_500_orders_20_warehouses_30_crews.json', order_count: 500, package_count: 2542 },
   ];
   vi.mocked(tripsApi.getDriverScheduleDemo)
     .mockResolvedValueOnce({ dataset_id: '500', dataset_name: 'deploy_500_orders.json', order_count: 500, package_count: 2542, search_budget_sec: 126, available_datasets: datasets })
@@ -678,4 +702,38 @@ it('allows switching between 500-order and 200-order datasets and forwards datas
   fireEvent.click(applyDay2);
   await screen.findByText(/Chốt kết quả ngày 2/);
   expect(tripsApi.applyDriverScheduleDemoDay).toHaveBeenCalledWith('snap-200-d2', '200');
+});
+
+it('opens directly on rolling_500_20_30 when initialDatasetId is provided and renders empty catalog day-2 wording cleanly', async () => {
+  const datasets = [
+    { id: '500', label: 'Bộ 500 đơn toàn quốc', dataset_name: 'deploy_500_orders.json', order_count: 500, package_count: 2542 },
+    { id: 'rolling_500_20_30', label: 'Bộ 500 đơn · 20 kho (30 xe/tài xế · 7 ngày cuốn chiếu)', dataset_name: 'rolling_500_orders_20_warehouses_30_crews.json', order_count: 500, package_count: 2542 },
+  ];
+  vi.mocked(tripsApi.getDriverScheduleDemo).mockResolvedValueOnce({
+    dataset_id: 'rolling_500_20_30',
+    dataset_name: 'rolling_500_orders_20_warehouses_30_crews.json',
+    order_count: 500,
+    package_count: 2542,
+    search_budget_sec: 132,
+    available_datasets: datasets,
+  });
+  vi.mocked(tripsApi.applyDriverScheduleDemo).mockResolvedValueOnce({
+    ...first,
+    dataset_id: 'rolling_500_20_30',
+    dataset_name: 'rolling_500_orders_20_warehouses_30_crews.json',
+    snapshot_id: 'snap-roll500-d1',
+    catalog: [],
+    daily_dispatch: true,
+    pending_order_ids: ['old-b'],
+  });
+
+  render(<DriverScheduleDemoPage embedded source="file" initialDatasetId="rolling_500_20_30" userId="admin-1" />);
+  expect(await screen.findByText(/500 đơn · 2\.542 kiện · rolling_500_orders_20_warehouses_30_crews\.json/)).toBeInTheDocument();
+  expect(tripsApi.getDriverScheduleDemo).toHaveBeenCalledWith(expect.any(AbortSignal), 'file', 'rolling_500_20_30');
+
+  fireEvent.click(screen.getByText(/Tối ưu ngày 1/).closest('button')!);
+  fireEvent.click((await screen.findByText('Áp dụng #1')).closest('button')!);
+  fireEvent.click((await screen.findByText(/Chốt kết quả ngày 1/)).closest('button')!);
+  expect(screen.getByText('Đơn chờ ngày 2')).toBeInTheDocument();
+  expect(screen.getByText('1 đơn đang chờ phân cho đợt ngày 2.')).toBeInTheDocument();
 });

@@ -1,6 +1,5 @@
 import { demoScenarios, demoCases } from '../demoScenarios';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import DriverScheduleDemoPage from './DriverScheduleDemoPage';
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import axios from 'axios';
 import { DispatchScheduleControls } from '../components/DispatchScheduleControls';
@@ -16,6 +15,7 @@ import {
   Row,
   Select,
   Space,
+  Spin,
   Table,
   Tag,
   Typography,
@@ -38,6 +38,7 @@ import {
   NodeIndexOutlined,
   ThunderboltOutlined,
   UserOutlined,
+  ArrowLeftOutlined,
   ArrowRightOutlined,
   BankOutlined,
   CloseOutlined,
@@ -116,6 +117,8 @@ import { buildRouteStopLabels } from '../utils/routeStopLabels';
 import { summarizeDriverActivity } from '../utils/dispatchDriverActivity';
 import { formatDecimal } from '../utils/format';
 
+const DriverScheduleDemoPage = lazy(() => import('./DriverScheduleDemoPage'));
+
 dayjs.extend(utc);
 dayjs.extend(timezone);
 const PLANNING_CLOCK_FORMAT = 'YYYY-MM-DDTHH:mm:ss.SSS';
@@ -143,6 +146,7 @@ const ACTIVE_OPTIMIZATION_STATUSES = new Set(['PENDING', 'RUNNING', 'RETRYING', 
 const DEMO_CUSTOM_JSON_SCOPE = 'demo:custom-json';
 const DEMO_CASE_PREFIX = 'demo:case:';
 const DATABASE_DEMO_SCOPE = 'demo:database-500';
+const ROLLING_500_20_30_DEMO_SCOPE = 'demo:dataset:rolling_500_20_30';
 
 function RouteDetails({ route, render }: { route: OptimizedRouteUI; render: (route: OptimizedRouteUI) => React.ReactNode }) {
   return <>{render(route)}</>;
@@ -150,13 +154,28 @@ function RouteDetails({ route, render }: { route: OptimizedRouteUI; render: (rou
 
 interface AutomaticDispatchPageProps {
   onNavigate?: (tab: string) => void;
+  scheduleDemoOpen?: boolean;
 }
 
 const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   onNavigate,
+  scheduleDemoOpen,
 }) => {
   const { message } = AntdApp.useApp();
   const { user, can, branchId, setBranchId, scopeVersion } = useAuth();
+  const [localScheduleDemoOpen, setLocalScheduleDemoOpen] = useState(false);
+  const showScheduleDemo = scheduleDemoOpen ?? localScheduleDemoOpen;
+  const scheduleDemoMainRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (showScheduleDemo) scheduleDemoMainRef.current?.focus();
+  }, [showScheduleDemo]);
+  const changeScheduleDemo = (open: boolean) => {
+    if (scheduleDemoOpen !== undefined && onNavigate) {
+      onNavigate(open ? 'demo-lich-tai-xe' : 'dispatch-auto');
+    } else {
+      setLocalScheduleDemoOpen(open);
+    }
+  };
   const [branches, setBranches] = useState<Branch[]>([]);
   const canOptimizeCompany = Boolean(user?.companyScope && can('trips.plan'));
   const selectedBranchId = branchId ?? (canOptimizeCompany ? 'ALL' : undefined);
@@ -3081,6 +3100,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const scopeSelectOptions = useMemo(() => {
     const demoGroupOptions = [
       { value: DATABASE_DEMO_SCOPE, label: 'Bộ demo 500 đơn từ database' },
+      { value: ROLLING_500_20_30_DEMO_SCOPE, label: 'Bộ demo cuốn chiếu 500 đơn · 20 kho (30 xe/tài xế)' },
       ...demoCases.map((c) => ({
         value: `${DEMO_CASE_PREFIX}${c.id}`,
         label: `🧪 Demo: ${c.name} (${c.orders_count} đơn · ${c.vehicles_count} xe)`,
@@ -3128,13 +3148,52 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     </div>
   );
 
-  if (demoScope === DATABASE_DEMO_SCOPE && user) {
+  if (showScheduleDemo && user) {
+    return (
+      <main
+        id="main-content"
+        ref={scheduleDemoMainRef}
+        tabIndex={-1}
+        className="dispatch-page"
+        aria-label="Tối ưu theo đợt · Demo lịch tài xế"
+      >
+        <div className="dispatch-page-header">
+          <Space wrap>
+            <Button icon={<ArrowLeftOutlined />} onClick={() => changeScheduleDemo(false)}>
+              Quay lại điều phối
+            </Button>
+            <Text type="secondary">Điều phối tự động / Tối ưu theo đợt</Text>
+          </Space>
+        </div>
+        <Alert
+          showIcon
+          type="info"
+          message="Demo dùng dữ liệu mẫu. Áp dụng trong demo chỉ cập nhật lịch mô phỏng."
+          style={{ marginBottom: 16 }}
+        />
+        <Suspense fallback={<Spin aria-label="Đang tải demo lịch tài xế" />}>
+          <DriverScheduleDemoPage embedded source="file" userId={user.id} />
+        </Suspense>
+      </main>
+    );
+  }
+
+  if ((demoScope === DATABASE_DEMO_SCOPE || demoScope === ROLLING_500_20_30_DEMO_SCOPE) && user) {
+    const isRollingDataset = demoScope === ROLLING_500_20_30_DEMO_SCOPE;
     return (
       <main className="dispatch-page" aria-label="Điều phối tự động">
         <div className="dispatch-page-header">
           <div className="dispatch-header-filters">{scopeSelect}</div>
         </div>
-        <DriverScheduleDemoPage embedded source="database" userId={user.id} />
+        <Suspense fallback={<Spin aria-label="Đang tải demo lịch tài xế" />}>
+          <DriverScheduleDemoPage
+            key={isRollingDataset ? 'rolling_500_20_30' : 'database'}
+            embedded
+            source={isRollingDataset ? 'file' : 'database'}
+            initialDatasetId={isRollingDataset ? 'rolling_500_20_30' : undefined}
+            userId={user.id}
+          />
+        </Suspense>
       </main>
     );
   }

@@ -1,0 +1,121 @@
+.schedule-demo-sim {
+  padding: 16px 18px;
+}
+
+.schedule-demo-sim__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+}
+
+.schedule-demo-sim__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.schedule-demo-sim__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.schedule-demo-sim__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+
+.schedule-demo-sim__grid.is-full {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 1199px) {
+  .schedule-demo-sim__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.schedule-demo-sim__overview-list {
+  display: grid;
+  gap: 8px;
+  max-height: 455px;
+  overflow-y: auto;
+  padding-right: 2px;
+  margin-top: 12px;
+}
+
+.schedule-demo-sim__shift-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #162c43;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+
+.schedule-demo-sim__shift-item:hover {
+  border-color: #60a5fa;
+  background: #eff6ff;
+}
+
+.schedule-demo-sim__shift-item:focus-visible {
+  outline: 2px solid #0b568d;
+  outline-offset: 2px;
+}
+
+.schedule-demo-sim__shift-main {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.schedule-demo-sim__shift-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.schedule-demo-sim__shift-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #50657a;
+}
+
+.schedule-demo-sim__road-tag {
+  margin-left: auto;
+}
+
+.journey-node-transfer-out {
+  background: #ea580c;
+  padding: 0 8px;
+}
+
+.journey-node-transfer-in {
+  background: #db2777;
+  padding: 0 8px;
+}
+
+@media (max-width: 580px) {
+  .schedule-demo-sim {
+    padding: 12px;
+  }
+}

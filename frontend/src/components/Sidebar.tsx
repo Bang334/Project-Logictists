@@ -43,6 +43,9 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, 
       { key: 'orders', icon: <InboxOutlined />, label: 'Tra cứu đơn vận tải' },
       { key: 'trips', icon: <CarOutlined />, label: 'Giám sát chuyến' },
     ] },
+    { label: 'Tối ưu và mô phỏng', items: [
+      { key: 'dispatch-auto', icon: <ThunderboltOutlined />, label: 'Điều phối tự động' },
+    ] },
     { label: 'Danh mục & mạng lưới', items: [
       { key: 'branches', icon: <BankOutlined />, label: 'Quản lý chi nhánh' },
       { key: 'warehouses', icon: <DatabaseOutlined />, label: 'Kho và tuyến phục vụ' },

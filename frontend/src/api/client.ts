@@ -100,9 +100,13 @@ const demoReplanPath = '/trips/demo/driver-schedule/replan/jobs';
 
 async function followDemoReplan(
   jobId: string, pollingSignal: AbortSignal, signal?: AbortSignal,
-  onJob?: (job: ScheduleDemoReplanJob) => void, initial?: ScheduleDemoReplanJob,
+  onJob?: (job: ScheduleDemoReplanJob) => void, initial?: ScheduleDemoReplanJob, sourceJobId?: string,
 ) {
-  const requestConfig = signal ? { timeout: 30_000, signal } : { timeout: 30_000 };
+  const requestConfig = {
+    timeout: 30_000,
+    ...(signal ? { signal } : {}),
+    ...(sourceJobId ? { params: { sourceJobId } } : {}),
+  };
   let job = initial;
   if (job) onJob?.(job);
   let consecutiveFailures = 0;
@@ -479,6 +483,15 @@ export const tripsApi = {
       data: job.result,
     };
   },
+  openRollingScheduleDemo: async (jobId: string, candidateNumber: number, signal?: AbortSignal) => parseScheduleDemo((await apiClient.post<unknown>(
+    `/trips/automatic-optimization/jobs/${encodeURIComponent(jobId)}/candidates/${candidateNumber}/schedule-demo`,
+    undefined, { timeout: 120_000, signal },
+  )).data),
+  getRollingScheduleDemoSnapshot: async (jobId: string, snapshotId: string, signal?: AbortSignal) => parseScheduleDemo((
+    await apiClient.get<unknown>(
+      `/trips/automatic-optimization/jobs/${encodeURIComponent(jobId)}/schedule-demo/snapshots/${encodeURIComponent(snapshotId)}`, { signal },
+    )
+  ).data),
   getDriverScheduleDemo: async (signal?: AbortSignal, source: 'file' | 'database' = 'file', datasetId?: string) =>
     parseScheduleDemoInput((await apiClient.get<unknown>(
       source === 'database' ? '/trips/demo/database-schedule' : '/trips/demo/driver-schedule',
@@ -498,22 +511,22 @@ export const tripsApi = {
       `/trips/demo/driver-schedule/jobs/${jobId}/apply`,
       datasetId && datasetId !== '500' ? { candidateNumber, datasetId } : { candidateNumber },
     )).data),
-  cancelDriverScheduleDemoReplan: async (jobId: string, signal?: AbortSignal) =>
+  cancelDriverScheduleDemoReplan: async (jobId: string, signal?: AbortSignal, sourceJobId?: string) =>
     parseScheduleDemoReplanJob((await apiClient.post<unknown>(
-      `${demoReplanPath}/${encodeURIComponent(jobId)}/cancel`, {}, { timeout: 30_000, signal },
+      `${demoReplanPath}/${encodeURIComponent(jobId)}/cancel`, sourceJobId ? { sourceJobId } : {}, { timeout: 30_000, signal },
     )).data),
   replanDriverScheduleDemo: async (step: ScheduleDemoStep, signal?: AbortSignal, onJob?: (job: ScheduleDemoReplanJob) => void) => {
     const pollingSignal = combineAbortSignals(abort.signal, signal);
     const requestConfig = signal ? { timeout: 30_000, signal } : { timeout: 30_000 };
     const job = parseScheduleDemoReplanJob((await apiClient.post<unknown>(demoReplanPath, step, requestConfig)).data);
-    return followDemoReplan(job.id, pollingSignal, signal, onJob, job);
+    return followDemoReplan(job.id, pollingSignal, signal, onJob, job, step.sourceJobId);
   },
-  resumeDriverScheduleDemoReplan: (jobId: string, signal?: AbortSignal, onJob?: (job: ScheduleDemoReplanJob) => void) =>
-    followDemoReplan(jobId, combineAbortSignals(abort.signal, signal), signal, onJob),
-  applyDriverScheduleDemoDay: async (snapshotId: string, datasetId?: string) =>
+  resumeDriverScheduleDemoReplan: (jobId: string, signal?: AbortSignal, onJob?: (job: ScheduleDemoReplanJob) => void, sourceJobId?: string) =>
+    followDemoReplan(jobId, combineAbortSignals(abort.signal, signal), signal, onJob, undefined, sourceJobId),
+  applyDriverScheduleDemoDay: async (snapshotId: string, datasetId?: string, sourceJobId?: string) =>
     parseScheduleDemo((await apiClient.post<unknown>(
       `/trips/demo/driver-schedule/snapshots/${snapshotId}/apply`,
-      datasetId && datasetId !== '500' ? { datasetId } : undefined,
+      sourceJobId ? { sourceJobId } : datasetId && datasetId !== '500' ? { datasetId } : undefined,
     )).data),
 };
 

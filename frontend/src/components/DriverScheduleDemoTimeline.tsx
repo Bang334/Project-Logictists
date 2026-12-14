@@ -33,9 +33,9 @@ import {
   shortLocation,
   sortScheduleDemoStops,
   stopActionLabel,
-  stopLookupKey,
   stopToneClass,
 } from '../utils/scheduleDemoFormat';
+import { buildFallbackCoords } from '../utils/scheduleDemoMap';
 import {
   collectInterTripRestIntervals,
   sliceIntervalByDay,
@@ -1119,28 +1119,10 @@ function DriverScheduleDemoTimeline({
     beforeShift?: ScheduleDemoShift;
     afterShift?: ScheduleDemoShift;
   } | null>(null);
-  const fallbackCoords = useMemo(() => {
-    const byOrderStop = new Map<string, [number, number]>();
-    const byLocationName = new Map<string, [number, number]>();
-    for (const handoff of [...(primaryPlan.handoffs ?? []), ...(comparePlan?.handoffs ?? [])]) {
-      const hubCoord: [number, number] = [handoff.warehouse_longitude, handoff.warehouse_latitude];
-      byOrderStop.set(`${handoff.order_id}:DELIVERY:HANDOFF_OUT`, hubCoord);
-      byOrderStop.set(`${handoff.order_id}:PICKUP:HANDOFF_IN`, hubCoord);
-      byLocationName.set(handoff.warehouse_name, hubCoord);
-    }
-    for (const shift of [...primaryPlan.shifts, ...(comparePlan?.shifts ?? [])]) {
-      if (shift.depot_name && shift.depot_longitude !== undefined && shift.depot_latitude !== undefined) {
-        byLocationName.set(shift.depot_name, [shift.depot_longitude, shift.depot_latitude]);
-      }
-      for (const stop of shift.stops ?? []) {
-        if (stop.longitude !== undefined && stop.latitude !== undefined) {
-          byOrderStop.set(stopLookupKey(stop), [stop.longitude, stop.latitude]);
-          byLocationName.set(stop.location_name, [stop.longitude, stop.latitude]);
-        }
-      }
-    }
-    return { byOrderStop, byLocationName };
-  }, [primaryPlan, comparePlan]);
+  const fallbackCoords = useMemo(
+    () => buildFallbackCoords([primaryPlan, comparePlan]),
+    [primaryPlan, comparePlan],
+  );
 
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -1615,7 +1597,7 @@ function DriverScheduleDemoTimeline({
         )}
         <li><span className="demo-tl-swatch is-carryover" />Chuyển tiếp / Đã chốt</li>
         {compareMode && <li><span className="demo-tl-swatch is-changed" />Mới / Tối ưu lại</li>}
-        <li className="demo-tl-legend__hint">Rê chuột vào ô màu để xem đơn · Bấm thanh chuyến để mở bản đồ so sánh · Bấm tên tài xế để xổ chi tiết</li>
+        <li className="demo-tl-legend__hint">Rê chuột vào ô màu để xem đơn · Bấm thanh chuyến để xem mô phỏng chạy xe &amp; xếp dỡ 3D · Bấm tên tài xế để xổ chi tiết</li>
       </ul>
 
       {filteredDrivers.length === 0 ? (
@@ -2011,6 +1993,7 @@ function DriverScheduleDemoTimeline({
           fallbackCoords={fallbackCoords}
           handoffs={activeHandoffs}
           driverNames={driverNames}
+          autoOpenPlayback={!compareMode}
         />
       )}
     </div>

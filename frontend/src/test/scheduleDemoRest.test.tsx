@@ -1,8 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mapboxApi } from '../api/client';
 import DriverScheduleCompareModal from '../components/DriverScheduleCompareModal';
 import DriverScheduleDemoTimeline from '../components/DriverScheduleDemoTimeline';
 import { parseScheduleDemo, type ScheduleDemoResult } from '../types/scheduleDemo';
+import { formatDayClock } from '../utils/scheduleDemoFormat';
 import {
   collectInterTripRestIntervals,
   extractShiftRestIntervals,
@@ -11,7 +13,18 @@ import {
 } from '../utils/scheduleDemoRest';
 
 vi.mock('../components/MapboxMap', () => ({
-  default: () => <div data-testid="mock-mapbox" />,
+  default: ({ enableSimulation, onSimulationProgress }: {
+    enableSimulation?: boolean;
+    onSimulationProgress?: (progress: number, coord: [number, number], speed: number, km: number, source: 'animation') => void;
+  }) => <div data-testid="mock-mapbox">
+    {enableSimulation && <button onClick={() => onSimulationProgress?.(1, [105, 21], 0, 1_000, 'animation')}>
+      Kết thúc chạy thử
+    </button>}
+  </div>,
+}));
+
+vi.mock('../components/FloorPackingVisualizer', () => ({
+  default: ({ selectedStepIndex }: { selectedStepIndex: number }) => <output>Xếp dỡ bước {selectedStepIndex}</output>,
 }));
 
 vi.mock('../api/client', async () => {
@@ -20,7 +33,7 @@ vi.mock('../api/client', async () => {
     ...actual,
     mapboxApi: {
       ...actual.mapboxApi,
-      directions: vi.fn().mockRejectedValue(new Error('skip network in unit test')),
+      getDrivingRouteThrough: vi.fn().mockResolvedValue(null),
     },
   };
 });
@@ -297,5 +310,81 @@ describe('Demo rest visibility end-to-end', () => {
     expect(screen.getByText('Chờ qua đêm')).toBeInTheDocument();
     expect(screen.getByText('Ngày 1 · 17:59 → Ngày 2 · 07:00')).toBeInTheDocument();
     expect(screen.getByText(/1 lần nghỉ \(15p\)/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['Về kho xuất phát', 'Kho Hà Nội', 21, 105],
+    ['Kết thúc chuyến', 'Kho Huế', 16.5, 107.5],
+  ])('shows %s after the final rest and includes it in the road request', (label, name, latitude, longitude) => {
+    const demo = makeDemoWithRests();
+    const shift = demo.plan.shifts[0];
+    shift.depot_name = 'Kho Hà Nội';
+    shift.depot_latitude = 21;
+    shift.depot_longitude = 105;
+    shift.end_location = { name, latitude, longitude };
+    Object.assign(shift.stops![1], { latitude: 16, longitude: 108 });
+    shift.timeline = undefined;
+    shift.rest_breaks = [...(shift.rest_breaks ?? []), {
+      reason: 'CONTINUOUS_DRIVING',
+      leg_after_sequence: 2,
+      start_time_sec: DAY + 37_800,
+      end_time_sec: DAY + 38_700,
+      duration_sec: 900,
+    }];
+    const parsed = parseScheduleDemo(demo);
+
+    render(
+      <DriverScheduleCompareModal
+        open
+        onClose={() => {}}
+        driverName="Nguyễn Văn Nghỉ"
+        afterShift={parsed.plan.shifts[0]}
+        beforeLabel="Trước"
+        afterLabel="Lịch ngày 1"
+        orders={new Map(parsed.orders.map(order => [order.id, order]))}
+        checkpointSec={null}
+      />,
+    );
+
+    const rows = screen.getAllByRole('listitem');
+    expect(rows[rows.length - 2]).toHaveTextContent('Nghỉ giữa chặng (lái liên tục)');
+    const lastRow = within(rows[rows.length - 1]);
+    expect(lastRow.getByText(label)).toBeInTheDocument();
+    expect(lastRow.getByText(name)).toBeInTheDocument();
+    expect(lastRow.getByText(formatDayClock(shift.end_sec))).toBeInTheDocument();
+    expect(mapboxApi.getDrivingRouteThrough).toHaveBeenCalledWith(
+      [[105, 21], [108, 16], [longitude, latitude]],
+      expect.any(AbortSignal),
+    );
+  });
+
+  it('plays a route and switches the audited packing view as the truck reaches stops', async () => {
+    const demo = makeDemoWithRests();
+    const shift = demo.plan.shifts[0];
+    shift.depot_latitude = 21;
+    shift.depot_longitude = 105;
+    Object.assign(shift.stops![0], { latitude: 20, longitude: 106 });
+    Object.assign(shift.stops![1], { latitude: 19, longitude: 107 });
+    shift.packing = {
+      length_cm: 600, width_cm: 240, height_cm: 220,
+      steps: shift.stops!.map((stop, index) => ({
+        step_index: index + 1, stop_id: stop.order_id, stop_type: stop.stop_type,
+        action_description: stop.location_name, placed_items: [], is_valid: true,
+        current_weight_kg: 0, current_occupied_area_cm2: 0, floor_area_cm2: 144_000,
+        weight_utilization_percent: 0, area_utilization_percent: 0,
+      })),
+    };
+    vi.mocked(mapboxApi.getDrivingRouteThrough).mockResolvedValueOnce({
+      coordinates: [[105, 21], [106, 20], [107, 19]], distanceMeters: 300_000, durationSeconds: 18_000,
+    });
+    const data = parseScheduleDemo(demo);
+    render(<DriverScheduleCompareModal open onClose={() => {}} driverName="Nguyễn Văn Nghỉ"
+      afterShift={data.plan.shifts[0]} beforeLabel="Ngày 1" afterLabel="Ngày 2"
+      checkpointSec={null} orders={new Map(data.orders.map(order => [order.id, order]))} />);
+
+    fireEvent.click(screen.getByText('Mô phỏng xe và 3D · Ngày 2'));
+    expect(screen.getByText('Xếp dỡ bước 0')).toBeInTheDocument();
+    fireEvent.click(await screen.findByText('Kết thúc chạy thử'));
+    expect(screen.getByText('Xếp dỡ bước 2')).toBeInTheDocument();
   });
 });

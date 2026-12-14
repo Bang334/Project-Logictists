@@ -485,17 +485,16 @@ test('branch lead opens warehouse lookup above the list with read-only tabs', as
   await expect(open).toBeVisible();
 });
 
-test('admin cannot open optimization and demo screens even with planning permission', async ({ page }) => {
+test('admin can open automatic dispatch with planning permission while standalone schedule demo stays merged', async ({ page }) => {
   await fixture(page, false, true);
   await page.goto('/warehouses');
   await expect(page.getByRole('heading', { name: 'Kho và tuyến phục vụ' })).toBeVisible();
-  for (const label of ['Tối ưu và mô phỏng', 'Điều phối tự động', 'Demo lịch tài xế']) {
-    await expect(page.getByRole('complementary').getByText(label, { exact: true })).toHaveCount(0);
-  }
-  for (const path of ['/dispatch-auto', '/demo-lich-tai-xe', '/tracking-demo']) {
-    await page.goto(path);
-    await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn')).toBeVisible();
-  }
+  await expect(page.getByRole('complementary').getByText('Điều phối tự động', { exact: true })).toBeVisible();
+  await expect(page.getByRole('complementary').getByText('Demo lịch tài xế', { exact: true })).toHaveCount(0);
+  await page.goto('/dispatch-auto');
+  await expect(page.getByRole('button', { name: 'Tối ưu theo đợt' })).toBeVisible();
+  await page.goto('/demo-lich-tai-xe');
+  await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn')).toBeVisible();
 });
 
 test('admin updates warehouse details and sees a deactivation conflict before retrying', async ({ page }) => {

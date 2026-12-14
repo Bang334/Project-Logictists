@@ -31,6 +31,8 @@ vi.mock('../api/client', async (importOriginal) => {
       getAutomaticOptimizationCandidate: vi.fn(),
       cancelAutomaticOptimization: vi.fn(),
       applyAutomaticOptimization: vi.fn(),
+      openRollingScheduleDemo: vi.fn(),
+      getRollingScheduleDemoSnapshot: vi.fn(),
       runAutomaticOptimization: vi.fn(),
     },
   };
@@ -52,7 +54,11 @@ vi.mock('../components/FloorPackingVisualizer', () => ({
     <output aria-label="Bước xếp dỡ">{selectedStepIndex}</output>
   ),
 }));
-vi.mock('../pages/DriverScheduleDemoPage', () => ({ default: () => null }));
+vi.mock('../pages/DriverScheduleDemoPage', () => ({
+  default: ({ source, userId, initialDatasetId, continuation }: { source: string; userId: string; initialDatasetId?: string; continuation?: { days: unknown[] } }) => (
+    <><p>Demo {source} {initialDatasetId ?? 'default'} của {userId}</p>{continuation && <p>{continuation.days.length} ngày từ phương án thật</p>}</>
+  ),
+}));
 vi.mock('../components/BenchmarkCostComparisonCard', () => ({ BenchmarkCostComparisonCard: () => null }));
 vi.mock('../components/MapboxMap', () => ({
   MAP_ROUTE_COLORS: ['#1677ff'],
@@ -187,6 +193,46 @@ function axiosResponse<T>(data: T) {
 }
 
 describe('AutomaticDispatchPage reload restore', () => {
+  it('hides redundant rolling schedule buttons on branch toolbar and keeps the live plan intact when switching scope to demo and back', async () => {
+    const job = makeJob();
+    job.result!.rolling_dispatch = {
+      readyOrderCount: 10, estimatedOrderCount: 2, candidateOrderCount: 4,
+      scheduledOrderCount: 1, outsideCandidateCount: 6, deferredOrders: [], deferredLatePenaltyEstimateVnd: 0,
+    };
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    render(<App><AutomaticDispatchPage /></App>);
+
+    const apply = await screen.findByText('Áp dụng phương án #1');
+    expect(apply.closest('button')).toBeEnabled();
+    expect(screen.queryByText('Xem demo lịch tài xế')).toBeNull();
+    expect(screen.queryByText('Tiếp tục tối ưu ngày 2')).toBeNull();
+    expect(await screen.findByTestId('mapbox-map')).toBeInTheDocument();
+
+    const scopeSelect = screen.getByRole('combobox', { name: 'Chọn chi nhánh điều phối tự động' });
+    fireEvent.mouseDown(scopeSelect);
+    fireEvent.click(await screen.findByText('Bộ demo cuốn chiếu 500 đơn · 20 kho (30 xe/tài xế)'));
+    expect(await screen.findByText('Demo file rolling_500_20_30 của admin-1')).toBeInTheDocument();
+    expect(tripsApi.runAutomaticOptimization).not.toHaveBeenCalled();
+
+    const demoScopeSelect = screen.getByRole('combobox', { name: 'Chọn chi nhánh điều phối tự động' });
+    fireEvent.mouseDown(demoScopeSelect);
+    fireEvent.click(await screen.findByText('BRANCH-DAD · Kho Vận Miền Trung - Chi nhánh Đà Nẵng'));
+
+    expect((await screen.findByText('Áp dụng phương án #1')).closest('button')).toBeEnabled();
+    expect(screen.getByText('Tối ưu theo đợt').closest('button')).toBeInTheDocument();
+    expect(tripsApi.applyAutomaticOptimization).not.toHaveBeenCalled();
+  });
+
+  it('opens the new rolling 500-order 20-warehouse 30-crew dataset from the scope dropdown without touching operational data', async () => {
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(null));
+    render(<App><AutomaticDispatchPage /></App>);
+
+    const scopeSelect = await screen.findByRole('combobox', { name: 'Chọn chi nhánh điều phối tự động' });
+    fireEvent.mouseDown(scopeSelect);
+    fireEvent.click(await screen.findByText('Bộ demo cuốn chiếu 500 đơn · 20 kho (30 xe/tài xế)'));
+    expect(await screen.findByText('Demo file rolling_500_20_30 của admin-1')).toBeInTheDocument();
+  });
+
   it('requests the automatic dispatch preview for the selected branch', async () => {
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(null));
     render(<App><AutomaticDispatchPage /></App>);

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Alert, Collapse, Empty, Modal, Segmented, Spin, Tag } from 'antd';
+import { useMemo, useState } from 'react';
+import { Alert, Button, Collapse, Empty, Modal, Segmented, Space, Spin, Tag } from 'antd';
 import {
   ArrowRightOutlined,
   ClockCircleOutlined,
@@ -9,7 +9,6 @@ import {
   NodeIndexOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
-import { mapboxApi } from '../api/client';
 import {
   demoCostLabels,
   type DemoCost,
@@ -24,23 +23,52 @@ import {
   formatStopWindow,
   formatVnd,
   shortLocation,
-  sortScheduleDemoStops,
   stopActionLabel,
   stopLookupKey,
   stopToneClass,
 } from '../utils/scheduleDemoFormat';
 import { summarizeShiftRest } from '../utils/scheduleDemoRest';
+import {
+  buildShiftMarkers,
+  formatTransferPartnerNote,
+  hydrateShiftCoords,
+  isDepotEndpoint,
+  useShiftRoad,
+  type FallbackShiftCoords,
+  type FetchedRoad,
+} from '../utils/scheduleDemoMap';
 import MapboxMap, { type MapMarker } from './MapboxMap';
+import { ShiftPlaybackPair } from './ShiftPlaybackPair';
 import './DriverScheduleCompareModal.css';
 
-const MAX_CHUNK_WAYPOINTS = 24;
-
-type Coordinate = [number, number];
-
-interface FetchedRoad {
-  status: 'idle' | 'loading' | 'ready' | 'failed';
-  coordinates: Coordinate[] | null;
-  distanceMeters?: number;
+function TripPlayback({ shift, road, markers, driverName, routeIndex, orders, handoffByOrder, driverNames, onRetryRoad }: {
+  shift: ScheduleDemoShift;
+  road: FetchedRoad;
+  markers: MapMarker[];
+  driverName: string;
+  routeIndex: number;
+  orders: Map<string, ScheduleDemoOrder>;
+  handoffByOrder?: ReadonlyMap<string, ScheduleDemoHandoff>;
+  driverNames?: ReadonlyMap<string, string>;
+  onRetryRoad: () => void;
+}) {
+  return (
+    <section aria-label="Mô phỏng xe và xếp dỡ">
+      <ShiftPlaybackPair
+        shift={shift}
+        driverName={driverName}
+        orders={orders}
+        road={road}
+        routeIndex={routeIndex}
+        handoffByOrder={handoffByOrder}
+        driverNames={driverNames}
+        markersOverride={markers}
+        onRetryRoad={onRetryRoad}
+        alwaysEnableSimulationWhenReady
+        mapHeightHalf={400}
+      />
+    </section>
+  );
 }
 
 export interface DriverScheduleCompareModalProps {
@@ -55,159 +83,12 @@ export interface DriverScheduleCompareModalProps {
   checkpointSec: number | null;
   handoffs?: readonly ScheduleDemoHandoff[];
   driverNames?: ReadonlyMap<string, string>;
-  fallbackCoords?: {
-    byOrderStop: Map<string, Coordinate>;
-    byLocationName: Map<string, Coordinate>;
-  };
+  fallbackCoords?: FallbackShiftCoords;
+  autoOpenPlayback?: boolean;
 }
 
 function formatKm(meters: number): string {
   return `${(meters / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} km`;
-}
-
-function sameCoord(a: Coordinate, b: Coordinate): boolean {
-  return Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6;
-}
-
-function extractWaypoints(shift?: ScheduleDemoShift): Coordinate[] {
-  if (!shift) return [];
-  const raw: Coordinate[] = [];
-  if (shift.depot_longitude !== undefined && shift.depot_latitude !== undefined) {
-    raw.push([shift.depot_longitude, shift.depot_latitude]);
-  }
-  for (const stop of shift.stops ?? []) {
-    if (stop.longitude !== undefined && stop.latitude !== undefined) {
-      raw.push([stop.longitude, stop.latitude]);
-    }
-  }
-  const deduped: Coordinate[] = [];
-  for (const pt of raw) {
-    if (!deduped.length || !sameCoord(deduped[deduped.length - 1], pt)) {
-      deduped.push(pt);
-    }
-  }
-  return deduped;
-}
-
-async function fetchRealRoad(waypoints: Coordinate[], signal: AbortSignal): Promise<{ coordinates: Coordinate[]; distanceMeters: number } | null> {
-  if (waypoints.length < 2) return null;
-  if (waypoints.length <= MAX_CHUNK_WAYPOINTS) {
-    const res = await mapboxApi.getDrivingRouteThrough(waypoints, signal);
-    return res ? { coordinates: res.coordinates, distanceMeters: res.distanceMeters } : null;
-  }
-  const merged: Coordinate[] = [];
-  let totalMeters = 0;
-  for (let start = 0; start < waypoints.length - 1; start += MAX_CHUNK_WAYPOINTS - 1) {
-    const chunk = waypoints.slice(start, start + MAX_CHUNK_WAYPOINTS);
-    if (chunk.length < 2) break;
-    const res = await mapboxApi.getDrivingRouteThrough(chunk, signal);
-    if (!res || signal.aborted) return null;
-    totalMeters += res.distanceMeters;
-    if (merged.length > 0) merged.push(...res.coordinates.slice(1));
-    else merged.push(...res.coordinates);
-  }
-  return merged.length >= 2 ? { coordinates: merged, distanceMeters: totalMeters } : null;
-}
-
-function useShiftRoad(open: boolean, shift?: ScheduleDemoShift): FetchedRoad {
-  const waypoints = useMemo(() => extractWaypoints(shift), [shift]);
-  const key = useMemo(() => waypoints.map(pt => `${pt[0].toFixed(5)},${pt[1].toFixed(5)}`).join(';'), [waypoints]);
-  const [state, setState] = useState<FetchedRoad>({ status: 'idle', coordinates: null });
-
-  useEffect(() => {
-    if (!open || waypoints.length < 2) {
-      setState({ status: 'idle', coordinates: null });
-      return;
-    }
-    const controller = new AbortController();
-    setState({ status: 'loading', coordinates: null });
-    void fetchRealRoad(waypoints, controller.signal)
-      .then(result => {
-        if (controller.signal.aborted) return;
-        if (result) {
-          setState({ status: 'ready', coordinates: result.coordinates, distanceMeters: result.distanceMeters });
-        } else {
-          setState({ status: 'failed', coordinates: null });
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setState({ status: 'failed', coordinates: null });
-        }
-      });
-    return () => controller.abort();
-  }, [open, key, waypoints]);
-
-  return state;
-}
-
-function formatTransferPartnerNote(
-  stop: ScheduleDemoStop,
-  handoff: ScheduleDemoHandoff | undefined,
-  order: ScheduleDemoOrder | undefined,
-  driverNames?: ReadonlyMap<string, string>,
-): string | null {
-  if (!stop.transfer_role || !handoff) return null;
-  if (stop.transfer_role === 'HANDOFF_OUT') {
-    const outName = driverNames?.get(handoff.outbound_driver_id) ?? handoff.outbound_driver_id;
-    const plate = handoff.outbound_vehicle_plate ? ` (${handoff.outbound_vehicle_plate})` : '';
-    const dest = order ? ` → Đích ${shortLocation(order.destination)}` : '';
-    return `Bàn giao cho ${outName}${plate} · Nhận lúc ${formatDayClock(handoff.outbound_pickup_sec)}${dest}`;
-  }
-  const inName = driverNames?.get(handoff.inbound_driver_id) ?? handoff.inbound_driver_id;
-  const plate = handoff.inbound_vehicle_plate ? ` (${handoff.inbound_vehicle_plate})` : '';
-  const waitSec = Math.max(0, handoff.outbound_pickup_sec - handoff.received_sec);
-  return `Nhận từ ${inName}${plate} hạ kho lúc ${formatDayClock(handoff.received_sec)} · Chờ ${formatDuration(waitSec)}`;
-}
-
-function buildMarkers(
-  shift: ScheduleDemoShift | undefined,
-  orders: Map<string, ScheduleDemoOrder>,
-  routeIndex: number,
-  prefix: string,
-  highlightOrderIds: Set<string>,
-  highlightColor: string,
-  a1Stop?: ScheduleDemoStop,
-  handoffByOrder?: ReadonlyMap<string, ScheduleDemoHandoff>,
-  driverNames?: ReadonlyMap<string, string>,
-): MapMarker[] {
-  if (!shift) return [];
-  const markers: MapMarker[] = [];
-  if (shift.depot_longitude !== undefined && shift.depot_latitude !== undefined) {
-    markers.push({
-      id: `${prefix}-depot`,
-      longitude: shift.depot_longitude,
-      latitude: shift.depot_latitude,
-      title: `Kho xuất phát · ${shortLocation(shift.depot_name ?? 'Kho chính')}`,
-      subtitle: shift.vehicle_plate ? `Xe ${shift.vehicle_plate}` : undefined,
-      type: 'DEPOT',
-      routeIndex,
-    });
-  }
-  (shift.stops ?? []).forEach((stop, index) => {
-    if (stop.longitude === undefined || stop.latitude === undefined) return;
-    const order = orders.get(stop.order_id);
-    const code = order?.code ?? stop.order_id;
-    const isHighlighted = highlightOrderIds.has(stop.order_id);
-    const isA1 = a1Stop !== undefined
-      && stop.order_id === a1Stop.order_id
-      && stop.stop_type === a1Stop.stop_type
-      && stop.at_sec === a1Stop.at_sec;
-    const transferNote = formatTransferPartnerNote(stop, handoffByOrder?.get(stop.order_id), order, driverNames);
-    const transferColor = stop.transfer_role === 'HANDOFF_OUT' ? '#ea580c' : stop.transfer_role === 'HANDOFF_IN' ? '#db2777' : undefined;
-    markers.push({
-      id: `${prefix}-stop-${index}-${stop.order_id}-${stop.stop_type}`,
-      longitude: stop.longitude,
-      latitude: stop.latitude,
-      title: `${stopActionLabel(stop, true)} ${code}`,
-      subtitle: `${formatDayClock(stop.at_sec)} · ${shortLocation(stop.location_name)} (${stop.package_count} kiện)${transferNote ? ` · ${transferNote}` : ''}${isA1 ? ' · Điểm A1 giữ nguyên' : isHighlighted ? ' · Khác biệt' : ''}`,
-      type: stop.stop_type,
-      sequence: index + 1,
-      routeIndex,
-      color: isHighlighted ? highlightColor : transferColor,
-    });
-  });
-  return markers;
 }
 
 function findCommittedA1(shift: ScheduleDemoShift | undefined, checkpointSec: number | null): ScheduleDemoStop | undefined {
@@ -410,44 +291,22 @@ function StopTable({
             </li>
           );
         })}
+        {shift.end_location && (
+          <li className="demo-cmp-stop-row">
+            <span className="demo-cmp-stop-row__seq"><EnvironmentOutlined /></span>
+            <span className="demo-cmp-stop-row__type">Đến</span>
+            <div className="demo-cmp-stop-row__main">
+              <div className="demo-cmp-stop-row__head">
+                <strong>{isDepotEndpoint(shift) ? 'Về kho xuất phát' : 'Kết thúc chuyến'}</strong>
+                <span className="demo-cmp-stop-row__time">{formatDayClock(shift.end_sec)}</span>
+              </div>
+              <div className="demo-cmp-stop-row__place">{shortLocation(shift.end_location.name)}</div>
+            </div>
+          </li>
+        )}
       </ol>
     </div>
   );
-}
-
-function hydrateShiftCoords(
-  shift: ScheduleDemoShift | undefined,
-  peerShift: ScheduleDemoShift | undefined,
-  fallbackCoords?: {
-    byOrderStop: Map<string, Coordinate>;
-    byLocationName: Map<string, Coordinate>;
-  },
-): ScheduleDemoShift | undefined {
-  if (!shift) return undefined;
-  let depotLat = shift.depot_latitude;
-  let depotLng = shift.depot_longitude;
-  let depotName = shift.depot_name;
-  let vehiclePlate = shift.vehicle_plate;
-  if ((depotLat === undefined || depotLng === undefined) && peerShift) {
-    depotLat = peerShift.depot_latitude;
-    depotLng = peerShift.depot_longitude;
-    depotName = depotName ?? peerShift.depot_name;
-    vehiclePlate = vehiclePlate ?? peerShift.vehicle_plate;
-  }
-  const stops = sortScheduleDemoStops(shift.stops ?? []).map(stop => {
-    if (stop.latitude !== undefined && stop.longitude !== undefined) return stop;
-    const hit = fallbackCoords?.byOrderStop.get(stopLookupKey(stop))
-      ?? fallbackCoords?.byLocationName.get(stop.location_name);
-    return hit ? { ...stop, longitude: hit[0], latitude: hit[1] } : stop;
-  });
-  return {
-    ...shift,
-    depot_latitude: depotLat,
-    depot_longitude: depotLng,
-    depot_name: depotName,
-    vehicle_plate: vehiclePlate,
-    stops,
-  };
 }
 
 export default function DriverScheduleCompareModal({
@@ -463,6 +322,7 @@ export default function DriverScheduleCompareModal({
   handoffs,
   driverNames,
   fallbackCoords,
+  autoOpenPlayback = false,
 }: DriverScheduleCompareModalProps) {
   const beforeShift = useMemo(
     () => hydrateShiftCoords(rawBeforeShift, rawAfterShift, fallbackCoords),
@@ -481,9 +341,11 @@ export default function DriverScheduleCompareModal({
   }, [handoffs]);
   const hasBoth = Boolean(beforeShift && afterShift);
   const [mapMode, setMapMode] = useState<'SPLIT' | 'OVERLAY'>('SPLIT');
+  const [beforeRoadAttempt, setBeforeRoadAttempt] = useState(0);
+  const [afterRoadAttempt, setAfterRoadAttempt] = useState(0);
 
-  const beforeRoad = useShiftRoad(open, beforeShift);
-  const afterRoad = useShiftRoad(open, afterShift);
+  const beforeRoad = useShiftRoad(open, beforeShift, beforeRoadAttempt);
+  const afterRoad = useShiftRoad(open, afterShift, afterRoadAttempt);
 
   const beforeOrderIds = useMemo(() => new Set((beforeShift?.stops ?? []).map(s => s.order_id)), [beforeShift]);
   const afterOrderIds = useMemo(() => new Set((afterShift?.stops ?? []).map(s => s.order_id)), [afterShift]);
@@ -502,11 +364,11 @@ export default function DriverScheduleCompareModal({
 
   // Colors in MapboxMap MAP_ROUTE_COLORS: index 4 = #e11d48 (crimson red, Old), index 1 = #059669 (emerald green, New)
   const beforeMarkers = useMemo(
-    () => buildMarkers(beforeShift, orders, 4, 'before', removedOrderIds, '#dc2626', beforeA1, handoffByOrder, driverNames),
+    () => buildShiftMarkers(beforeShift, orders, 4, 'before', removedOrderIds, '#dc2626', beforeA1, handoffByOrder, driverNames),
     [beforeShift, orders, removedOrderIds, beforeA1, handoffByOrder, driverNames],
   );
   const afterMarkers = useMemo(
-    () => buildMarkers(afterShift, orders, 1, 'after', addedOrderIds, '#d97706', afterA1, handoffByOrder, driverNames),
+    () => buildShiftMarkers(afterShift, orders, 1, 'after', addedOrderIds, '#d97706', afterA1, handoffByOrder, driverNames),
     [afterShift, orders, addedOrderIds, afterA1, handoffByOrder, driverNames],
   );
 
@@ -589,6 +451,18 @@ export default function DriverScheduleCompareModal({
   }, [beforeShift, afterShift]);
 
   const hasCoords = beforeMarkers.length > 0 || afterMarkers.length > 0;
+  const singleSide: 'before' | 'after' | null = !hasBoth
+    ? (afterShift ? 'after' : beforeShift ? 'before' : null)
+    : null;
+  const singleShift = singleSide === 'before' ? beforeShift : singleSide === 'after' ? afterShift : undefined;
+  const modalShiftKey = `${open}:${beforeShift?.id ?? ''}:${afterShift?.id ?? ''}`;
+  const defaultPlaybackSide: 'before' | 'after' | null =
+    autoOpenPlayback && singleSide && (hasCoords || Boolean(singleShift?.packing)) ? singleSide : null;
+  const [playbackState, setPlaybackState] = useState<{ key: string; side: 'before' | 'after' | null } | null>(null);
+  const playbackSide = playbackState?.key === modalShiftKey ? playbackState.side : defaultPlaybackSide;
+  const setPlaybackSide = (side: 'before' | 'after' | null) => setPlaybackState({ key: modalShiftKey, side });
+  const playbackShift = playbackSide === 'before' ? beforeShift : playbackSide === 'after' ? afterShift : undefined;
+
   const costKeys = Object.keys(demoCostLabels) as (keyof DemoCost)[];
   const hasBreakdown = Boolean(beforeShift?.cost_breakdown || afterShift?.cost_breakdown);
   const transferStopCount = (activeShift?.stops ?? []).filter(s => Boolean(s.transfer_role)).length;
@@ -596,9 +470,9 @@ export default function DriverScheduleCompareModal({
   return (
     <Modal
       open={open}
-      onCancel={onClose}
+      onCancel={() => { setPlaybackSide(null); onClose(); }}
       footer={null}
-      width={1160}
+      width={playbackShift ? 1260 : 1160}
       destroyOnHidden
       className="demo-cmp-modal"
       title={
@@ -717,7 +591,48 @@ export default function DriverScheduleCompareModal({
           </div>
         </section>
 
-        {/* Map Section */}
+        {/* Integrated 2-column Vehicle Simulation & 3D Cargo Playback */}
+        {(beforeShift?.packing || afterShift?.packing || (!hasBoth && hasCoords && autoOpenPlayback)) && (
+          <Space wrap>
+            {beforeShift && (beforeShift.packing || (!hasBoth && hasCoords && autoOpenPlayback)) && (
+              <Button
+                type={playbackSide === 'before' ? 'default' : 'primary'}
+                onClick={() => setPlaybackSide(playbackSide === 'before' ? null : 'before')}
+              >
+                {playbackSide === 'before' ? 'Đóng mô phỏng' : `Mô phỏng xe và 3D · ${beforeLabel}`}
+              </Button>
+            )}
+            {afterShift && (afterShift.packing || (!hasBoth && hasCoords && autoOpenPlayback)) && (
+              <Button
+                type={playbackSide === 'after' ? 'default' : 'primary'}
+                onClick={() => setPlaybackSide(playbackSide === 'after' ? null : 'after')}
+              >
+                {playbackSide === 'after' ? 'Đóng mô phỏng' : `Mô phỏng xe và 3D · ${afterLabel}`}
+              </Button>
+            )}
+          </Space>
+        )}
+        {playbackShift && (
+          <TripPlayback
+            key={`${playbackSide}:${playbackShift.id}`}
+            shift={playbackShift}
+            driverName={driverName}
+            routeIndex={playbackSide === 'before' ? 4 : 1}
+            road={playbackSide === 'before' ? beforeRoad : afterRoad}
+            markers={playbackSide === 'before' ? beforeMarkers : afterMarkers}
+            orders={orders}
+            handoffByOrder={handoffByOrder}
+            driverNames={driverNames}
+            onRetryRoad={() =>
+              playbackSide === 'before'
+                ? setBeforeRoadAttempt(n => n + 1)
+                : setAfterRoadAttempt(n => n + 1)
+            }
+          />
+        )}
+
+        {/* Map Section (hidden when single-shift mode already opens interactive playback map above) */}
+        {!(!hasBoth && playbackShift) && (
         <section className="demo-cmp-map-section" aria-label="Bản đồ lộ trình thực tế">
           <div className="demo-cmp-map-toolbar">
             <div className="demo-cmp-map-legend">
@@ -827,6 +742,7 @@ export default function DriverScheduleCompareModal({
             </div>
           )}
         </section>
+        )}
 
         {/* Detailed Cost Breakdown */}
         {hasBreakdown && (
@@ -872,7 +788,6 @@ export default function DriverScheduleCompareModal({
           />
         )}
 
-        {/* Side-by-side Stop Comparison */}
         <section className={`demo-cmp-stops-grid ${hasBoth ? 'is-two-col' : ''}`} aria-label="Danh sách điểm dừng">
           {beforeShift && (
             <StopTable

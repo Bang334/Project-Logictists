@@ -88,6 +88,7 @@ import {
   assertFleetOptimizationBatchResult,
   extractCandidateCostBreakdown,
   type FleetOptimizationCandidateResult,
+  type FleetOptimizationResult,
   OptimizedRouteResult,
 } from "./optimizer-contract";
 import { resolveBranchScope } from "../auth/branch-scope";
@@ -3036,14 +3037,14 @@ export class TripsService {
         where: {
           driverId: { in: baseDrivers.map(driver => driver.source_driver_id) },
           status: 'ACTIVE',
-          startsAt: { lte: departureDays[departureDays.length - 1].startsAt },
+          startsAt: { lte: (rollingDispatch ? serviceDays[serviceDays.length - 1] : departureDays[departureDays.length - 1]).startsAt },
           endsAt: { gt: departureDays[0].startsAt },
         },
         select: { driverId: true, startsAt: true, endsAt: true, readyAt: true, readyAddress: true,
           readyLatitude: true, readyLongitude: true },
         orderBy: { startsAt: 'desc' },
       }) : [];
-      const driverSlots = departureDays.flatMap(day => {
+      const driversForDays = (days: ServiceDayWindow[], lastEnd: Date) => days.flatMap(day => {
         const slotWeek = startOfWeekInTimeZone(day.startsAt, branch.timezone);
         const calendarWeekIndex = Math.round((slotWeek.getTime() - weekStart.getTime()) / (7 * 86_400_000));
         return baseDrivers.flatMap(driver => {
@@ -3051,7 +3052,7 @@ export class TripsService {
             row.startsAt <= day.startsAt && row.endsAt > day.startsAt) : undefined;
           if (hubMode && (!shift?.readyAt || shift.readyAt > day.startsAt || !shift.readyAddress?.trim() ||
               shift.readyLatitude === null || shift.readyLongitude === null)) return [];
-          const driverWindowEnd = driver.allows_overnight ? horizonEndsAt : undefined;
+          const driverWindowEnd = driver.allows_overnight ? lastEnd : undefined;
           const freeEndSec = freePrefixEnd(
             driver.source_driver_id,
             day,
@@ -3072,7 +3073,11 @@ export class TripsService {
           }];
         });
       });
-      if (hubMode && !driverSlots.length && rollingDispatch) {
+      const driverSlots = driversForDays(serviceDays, horizonEndsAt);
+      const departureDriverSlots = rollingDispatch
+        ? driverSlots.filter(slot => departureDays.some(day => day.serviceDayIndex === slot.service_day_index))
+        : driverSlots;
+      if (hubMode && !departureDriverSlots.length && rollingDispatch) {
         throw new ConflictException({
           code: 'HUB_NO_READY_DRIVER_SHIFT',
           message: 'Không có tài xế có ca làm việc và điểm, giờ sẵn sàng phù hợp lúc xuất phát.',
@@ -3085,42 +3090,43 @@ export class TripsService {
           branch.lateDeliveryPenaltyValue,
           0,
         );
-      const snapshot = {
-        vehicles: departureDays.flatMap(day => {
-          const dayDriverSlots = driverSlots.filter(
-            slot => slot.service_day_index === day.serviceDayIndex,
+      const vehiclesForDays = (days: ServiceDayWindow[], slots = driverSlots, lastEnd = horizonEndsAt) => days.flatMap(day => {
+        const dayDriverSlots = slots.filter(
+          slot => slot.service_day_index === day.serviceDayIndex,
+        );
+        return baseVehicles.flatMap(vehicle => {
+          const vehicleDayEndSec = freePrefixEnd(vehicle.source_vehicle_id, day, 'vehicleId');
+          const returnsToStart = vehicle.end_depot
+            ? vehicle.end_depot.source_location_id === vehicle.depot.source_location_id
+            : vehicle.return_to_depot;
+          // Preserve the departure location assumed by the following booking.
+          if (vehicleDayEndSec < day.endSec && !returnsToStart) return [];
+          const compatibleDrivers = dayDriverSlots.filter(driver =>
+            isDriverCompatibleWithVehicleSlot({ driver, vehicle }),
           );
-          return baseVehicles.flatMap(vehicle => {
-            const vehicleDayEndSec = freePrefixEnd(vehicle.source_vehicle_id, day, 'vehicleId');
-            const returnsToStart = vehicle.end_depot
-              ? vehicle.end_depot.source_location_id === vehicle.depot.source_location_id
-              : vehicle.return_to_depot;
-            // Preserve the departure location assumed by the following booking.
-            if (vehicleDayEndSec < day.endSec && !returnsToStart) return [];
-            const compatibleDrivers = dayDriverSlots.filter(driver =>
-              isDriverCompatibleWithVehicleSlot({ driver, vehicle }),
-            );
-            const maxCompatibleDriverEndSec = compatibleDrivers.reduce(
-              (best, driver) => Math.max(best, driver.available_end_sec),
-              0,
-            );
-            const canExtendOvernight =
-              maxCompatibleDriverEndSec > day.endSec && vehicleDayEndSec >= day.endSec;
-            const vehicleMaxEndSec = canExtendOvernight
-              ? freePrefixEnd(vehicle.source_vehicle_id, day, 'vehicleId', horizonEndsAt)
-              : vehicleDayEndSec;
-            const availableEndSec = Math.min(vehicleMaxEndSec, maxCompatibleDriverEndSec);
-            if (availableEndSec <= day.startSec) return [];
-            return [{
-              ...vehicle,
-              id: `${vehicle.source_vehicle_id}::day:${day.serviceDayIndex}`,
-              service_day_index: day.serviceDayIndex,
-              available_start_sec: day.startSec,
-              available_end_sec: availableEndSec,
-            }];
-          });
-        }),
-        drivers: driverSlots,
+          const maxCompatibleDriverEndSec = compatibleDrivers.reduce(
+            (best, driver) => Math.max(best, driver.available_end_sec),
+            0,
+          );
+          const canExtendOvernight =
+            maxCompatibleDriverEndSec > day.endSec && vehicleDayEndSec >= day.endSec;
+          const vehicleMaxEndSec = canExtendOvernight
+            ? freePrefixEnd(vehicle.source_vehicle_id, day, 'vehicleId', lastEnd)
+            : vehicleDayEndSec;
+          const availableEndSec = Math.min(vehicleMaxEndSec, maxCompatibleDriverEndSec);
+          if (availableEndSec <= day.startSec) return [];
+          return [{
+            ...vehicle,
+            id: `${vehicle.source_vehicle_id}::day:${day.serviceDayIndex}`,
+            service_day_index: day.serviceDayIndex,
+            available_start_sec: day.startSec,
+            available_end_sec: availableEndSec,
+          }];
+        });
+      });
+      const snapshot = {
+        vehicles: vehiclesForDays(departureDays, departureDriverSlots),
+        drivers: departureDriverSlots,
         calendar_work_minutes_by_day: Object.fromEntries(serviceDays.map(day => [
           day.serviceDayIndex, Math.max(0, (day.endSec - day.startSec) / 60),
         ])),
@@ -3460,6 +3466,29 @@ export class TripsService {
             },
           },
           optimizerPayloadHash: createHash('sha256').update(JSON.stringify(payload)).digest('hex'),
+          ...(rollingDispatch ? {
+            scheduleDemoSeed: {
+              service_windows: serviceDays.map(day => [day.startSec, day.endSec]),
+              request: {
+                job_id: payload.job_id,
+                orders: demoStacking
+                  ? this.buildOptimizerOrders(readyOrders, planningEpoch, horizonSeconds, activeZones, branch.timezone, activeWarehouses)
+                  : splitOversizedOrdersAcrossFleet(
+                    this.buildOptimizerOrders(readyOrders, planningEpoch, horizonSeconds, activeZones, branch.timezone, activeWarehouses),
+                    baseVehicles,
+                  ),
+                vehicles: vehiclesForDays(serviceDays),
+                drivers: driverSlots,
+                calendar_work_minutes_by_day: snapshot.calendar_work_minutes_by_day,
+                policy: payload.policy,
+                demo_stacking: payload.demo_stacking,
+                max_time_seconds: payload.max_time_seconds,
+                ...(payload.planning_mode ? { planning_mode: payload.planning_mode } : {}),
+                ...(payload.search_time_seconds !== undefined ? { search_time_seconds: payload.search_time_seconds } : {}),
+                ...(payload.hybrid_seed_count !== undefined ? { hybrid_seed_count: payload.hybrid_seed_count } : {}),
+              },
+            },
+          } : {}),
         };
         await this.prisma.optimizationJob.update({
           where: { id: persistedJobId },
@@ -6228,6 +6257,61 @@ export class TripsService {
       search_budget_sec: deriveSearchBudgetSeconds(optimization.maxTimeSeconds),
       max_time_sec: optimization.maxTimeSeconds,
     };
+  }
+
+  private async buildRollingScheduleSeedRequest(storedSeed: unknown) {
+    type Point = { latitude: number; longitude: number };
+    type SeedRequest = {
+      vehicles: { depot: Point; end_depot?: Point | null }[];
+      orders: { id: string; source_order_id?: string; pickup_location: Point; delivery_location: Point }[];
+    };
+    const seed = storedSeed as {
+      service_windows: [number, number][];
+      request: SeedRequest;
+    };
+    const request = seed.request;
+    // Rolling dispatch serves hub-to-hub trips whose endpoint uses the departure depot.
+    if (request.vehicles.some(vehicle => vehicle.end_depot != null)) {
+      throw new ConflictException('Không thể mở mô phỏng với kho kết thúc riêng trong đợt này.');
+    }
+    const orders = request.orders;
+    const coordinates: [number, number][] = [];
+    const byCoordinate = new Map<string, number>();
+    const indexes = [
+      ...request.vehicles.map(vehicle => vehicle.depot),
+      ...orders.flatMap(order => [order.pickup_location, order.delivery_location]),
+    ].map(point => {
+      const key = rollingCoordinateKey(point);
+      const known = byCoordinate.get(key);
+      if (known !== undefined) return known;
+      const index = coordinates.length;
+      coordinates.push([point.longitude, point.latitude]);
+      byCoordinate.set(key, index);
+      return index;
+    });
+    const matrix = await this.mapboxService.getRoadMatrix(coordinates);
+    return {
+      service_windows: seed.service_windows,
+      request: {
+        ...request,
+        orders,
+        distance_matrix_meters: matrix.distancesMeters,
+        duration_matrix_seconds: matrix.durationsSeconds,
+        matrix_node_indexes: indexes,
+      },
+    };
+  }
+
+  async openRollingScheduleDemo(
+    ownerId: string, jobId: string, candidateNumber: number, storedSeed: unknown,
+    result: FleetOptimizationResult,
+  ) {
+    const seed = await this.buildRollingScheduleSeedRequest(storedSeed);
+    return this.requestDriverScheduleDemo('/rolling-seeds', {
+      owner_id: ownerId, job_id: jobId, candidate_number: candidateNumber,
+      ...seed, routes: result.routes,
+      handoffs: result.transfer_handoffs ?? [],
+    });
   }
 
   async requestDriverScheduleDemo(path = '', body?: Record<string, unknown>, params?: Record<string, string>) {

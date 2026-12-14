@@ -40,12 +40,20 @@ export const hubVehiclePresenceSelect = {
   active: true, type: true, managingBranchId: true, managingBranch: { select: { active: true, timezone: true } },
 } satisfies Prisma.LocationSelect;
 
+function hasBranchConstraint(branch: string | Prisma.StringFilter): boolean {
+  return typeof branch === 'string' || Object.values(branch).some(value => value !== undefined);
+}
+
 export function hubPlanningVehicleWhere(branch: string | Prisma.StringFilter): Prisma.VehicleWhereInput {
+  const constrained = hasBranchConstraint(branch);
   return {
     status: 'AVAILABLE', ...vehicleWithoutReleasedHubTrip,
     warehousePresentSince: { not: null },
-    warehousePresenceLocation: { ...hubDepartureLocation, managingBranchId: branch },
-    OR: [{ homeBranchId: branch }, { hubUseApprovals: { some: { recipientBranchId: branch, tripId: null } } }],
+    warehousePresenceLocation: constrained ? { ...hubDepartureLocation, managingBranchId: branch } : { ...hubDepartureLocation },
+    // Prisma drops `{ homeBranchId: {} }` inside `OR`, reducing unconstrained ALL queries to approvals only.
+    ...(constrained
+      ? { OR: [{ homeBranchId: branch }, { hubUseApprovals: { some: { recipientBranchId: branch, tripId: null } } }] }
+      : { homeBranch: { active: true } }),
   };
 }
 
