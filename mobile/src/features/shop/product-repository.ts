@@ -1,3 +1,4 @@
+import { intakeLabels } from "../hub-live/shop-intake";
 import { publicLandmark } from "./create-order/public-landmark";
 import { teamSession, type SavedSession } from "../hub-live/team-session";
 import { randomUUID } from "expo-crypto";
@@ -51,10 +52,12 @@ function readModel(order: Order, catalog: HubCatalog, tracking?: Tracking): Shop
   const handled = order.items.flatMap(item => item.packages);
   const manifestIds = new Set(handled.map(pkg => pkg.id));
   const status = tracking?.status ?? order.status;
+  const intake = order.intake && status !== order.status ? { ...order.intake, actions: [] } : order.intake;
   const review = tracking?.review ?? order.review;
   const received = trackedReceipts(tracking, pickup.locationId);
   const accepted = trackedReceipts(tracking, dropoff.locationId).map(item => ({ ...item, hubId: dropoff.locationId!, outcome: "ACCEPTED" as const }));
-  const waiting = status === "CONFIRMED" && handled.length > 0 && handled.every(pkg => pkg.status === "READY");
+  const held = order.manifestState === "INTAKE_REVIEW" || order.intake?.state.startsWith("AWAITING_");
+  const waiting = !held && status === "CONFIRMED" && handled.length > 0 && handled.every(pkg => pkg.status === "READY");
   const stage: OrderLifecycle = status === "COMPLETED" ? "COMPLETED" : status === "IN_TRANSIT" ? "IN_TRANSIT" :
     status === "ASSIGNED" || waiting ? "PLANNING" : status === "CONFIRMED" ? "RECEIPT" : "REVIEW";
   const labels = { DRAFT: review === "APPROVED" ? "Chờ xác nhận dịch vụ" : review === "REJECTED" ? "Đã từ chối" :
@@ -87,7 +90,8 @@ function readModel(order: Order, catalog: HubCatalog, tracking?: Tracking): Shop
     request: { sender: pickup, buyer: dropoff }, packages, allocations, approved: review === "APPROVED", approvedAt: order.reviewedAt ?? undefined,
     sourceReceipts: received, destinationAcceptances: accepted, waitingForPlanning: waiting, traveling: status === "IN_TRANSIT",
     ...(status === "COMPLETED" ? { completion: { confirmed: true, at: tracking?.events.find(event => event.type === "HUB_COMPLETED")?.at } } : {}),
-    live: { stage, label: labels[status], version: order.version, serviceFeeVnd: order.protectionFeeVnd,
+    live: { stage, intake,
+      label: held && intake && status === "CONFIRMED" ? intakeLabels[intake.state] : labels[status], version: order.version, serviceFeeVnd: order.protectionFeeVnd,
       reviewNote: order.reviewNote, needsInformation: status === "DRAFT" && review === "NEEDS_INFORMATION",
       canResume: status === "DRAFT" && review === null,
       canConfirmService: status === "DRAFT" && review === "APPROVED" && !order.serviceConfirmedAt },
@@ -115,6 +119,8 @@ function translate(error: unknown, action = false): never {
 }
 
 export function createShopProductRepository(transport: HubTransport): ShopRepository {
+  // Keep an uncertain wire across detail remounts, scoped to one authenticated session.
+  const decisions = new WeakMap<ShopFixtureSession, Map<string, { body: string; key: string; busy: boolean }>>();
   const vault = teamSession("CUSTOMER", transport.authority);
   const api = createShopHubAdapter(transport);
   const sessions = new WeakMap<ShopFixtureSession, State>();
@@ -374,6 +380,28 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
         return { submissionId, draftId: draft.draftId, shopId: customerId, order: readModel(saved, state.catalog) };
       } catch (error) { translate(error, true); }
       finally { wire.busy = false; }
+    },
+    async decideIntake(session, orderId, input, key, receipt) {
+      const state = active(session);
+      const attempts = decisions.get(session) ?? new Map();
+      decisions.set(session, attempts);
+      const body = JSON.stringify([receipt, input]);
+      const prior = attempts.get(orderId);
+      if (prior?.busy) throw new ShopFixtureError("SENT_UNCERTAIN");
+      const attempt = prior?.body === body ? prior : { body, key, busy: false };
+      attempts.set(orderId, attempt);
+      attempt.busy = true;
+      try {
+        await api.decideIntake(state.auth, session.member.shop.id, orderId, input, attempt.key);
+        attempts.delete(orderId);
+        active(session);
+      } catch (error) {
+        if (error instanceof HubHttpError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
+          attempts.delete(orderId);
+          if (error.status === 409) throw new ShopFixtureError("INTAKE_CONFLICT");
+        }
+        translate(error, true);
+      } finally { attempt.busy = false; }
     },
     async confirmService(session, orderId, version, fee, key) {
       const state = active(session);

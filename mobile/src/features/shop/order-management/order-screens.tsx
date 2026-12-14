@@ -1,3 +1,4 @@
+import { IntakeCard } from "./intake-card";
 import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
@@ -119,6 +120,8 @@ const tripLabels = {
   COMPLETED: "Chuyến đã kết thúc",
 };
 
+const retainIntake = (order: ShopOrderDetail) => !!order.live?.intake;
+
 export function ShopOrderDetailScreen() {
   const { orderId } = useLocalSearchParams<{ orderId?: string | string[] }>();
   const id = typeof orderId === "string" ? orderId : undefined;
@@ -130,7 +133,7 @@ export function ShopOrderDetailScreen() {
   const [command, setCommand] = useState<{ session: ShopFixtureSession; id: string }>();
   const confirming = state.phase === "ACTIVE" && command?.session === state.session && command.id === id;
   const editing = state.phase === "ACTIVE" && editor?.session === state.session && editor.draft.editing?.id === id;
-  const { loading, outcome, reload } = useOrderRead(id ?? "", load, repository.live ? 15000 : undefined, editing || confirming);
+  const { loading, outcome, reload, stale } = useOrderRead(id ?? "", load, repository.live ? 15000 : undefined, editing || confirming, retainIntake);
   const order = outcome && "data" in outcome ? outcome.data : undefined;
 
   useFocusEffect(useCallback(() => {
@@ -158,7 +161,7 @@ export function ShopOrderDetailScreen() {
       <ScreenMessage message={outcome.message} />
       {!outcome.notFound && <ShopButton label="Thử tải lại" onPress={reload} />}
     </>}
-    {order && <DetailContent confirming={confirming} setConfirming={busy => {
+    {order && <DetailContent outdated={loading || !!stale} stale={!!stale} confirming={confirming} setConfirming={busy => {
       if (state.phase !== "ACTIVE") return;
       setCommand(current => busy ? { session: state.session, id: order.id }
         : current?.session === state.session && current.id === order.id ? undefined : current);
@@ -205,7 +208,7 @@ function PackageSummary({ order }: { order: ShopOrderDetail }) {
   </>;
 }
 
-function DetailContent({ order, reload, onEdit, confirming, setConfirming }: { confirming: boolean; setConfirming: (busy: boolean) => void; onEdit: (session: ShopFixtureSession, draft: ShopDraft) => void; order: ShopOrderDetail; reload: () => void }) {
+function DetailContent({ order, reload, onEdit, confirming, setConfirming, outdated, stale }: { stale: boolean; outdated: boolean; confirming: boolean; setConfirming: (busy: boolean) => void; onEdit: (session: ShopFixtureSession, draft: ShopDraft) => void; order: ShopOrderDetail; reload: () => void }) {
   const router = useRouter();
   const { state, repository, expire } = useShopFixture();
   const [confirmationError, setConfirmationError] = useState("");
@@ -263,6 +266,9 @@ function DetailContent({ order, reload, onEdit, confirming, setConfirming }: { c
       {updated && <Text style={styles.meta}>Cập nhật · {updated}</Text>}
       {timing && <Text style={styles.meta}>{timing}</Text>}
     </ShopCard>
+    {order.live?.intake && state.phase === "ACTIVE" && <IntakeCard orderId={order.id}
+      review={order.live.intake} version={order.live.version} session={state.session}
+      busy={confirming} setBusy={setConfirming} outdated={outdated} stale={stale} reload={reload} />}
     {order.live?.reviewNote && <ShopCard>
       <Text style={styles.heading}>Ghi chú của điều phối</Text>
       <Text style={styles.body}>{order.live.reviewNote}</Text>

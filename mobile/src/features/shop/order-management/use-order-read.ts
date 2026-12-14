@@ -12,12 +12,13 @@ export function useOrderRead<T>(
   load: (session: ShopFixtureSession) => Promise<T>,
   pollMs?: number,
   paused = false,
+  retainOnError?: (data: T) => boolean,
 ) {
   const { state, expire } = useShopFixture();
   const session = state.phase === "ACTIVE" ? state.session : null;
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{
-    session: ShopFixtureSession; key: string; revision: number; outcome: Outcome<T>;
+    session: ShopFixtureSession; key: string; revision: number; stale?: boolean; outcome: Outcome<T>;
   }>();
 
   const inFlight = useRef<Promise<void> | undefined>(undefined);
@@ -38,7 +39,10 @@ export function useOrderRead<T>(
         if (!current || !active || token !== epoch) return;
         if (error instanceof ShopFixtureError && error.code === "SESSION_EXPIRED") { expire(session); return; }
         const notFound = error instanceof ShopFixtureError && ["ORDER_NOT_FOUND", "NO_SHOP_ACCESS"].includes(error.code);
-        setResult({ session, key, revision, outcome: {
+        setResult(previous => !notFound && previous?.session === session && previous.key === key &&
+          "data" in previous.outcome && retainOnError?.(previous.outcome.data)
+          ? { ...previous, revision, stale: true }
+          : { session, key, revision, outcome: {
           notFound, message: notFound ? fixtureErrorText.ORDER_NOT_FOUND : fixtureErrorText.ORDERS_UNAVAILABLE,
         } });
       }).finally(() => { inFlight.current = undefined; });
@@ -52,10 +56,10 @@ export function useOrderRead<T>(
       if (active) read(true);
     });
     return () => { current = false; clearInterval(timer); listener.remove(); };
-  }, [session, key, revision, load, expire, pollMs, paused]));
+  }, [session, key, revision, load, expire, pollMs, paused, retainOnError]));
 
   const saved = result?.session === session && result.key === key ? result : undefined;
   const loading = !saved || saved.revision !== revision;
   const outcome = saved?.outcome;
-  return { loading, outcome, reload: () => setRevision(current => current + 1) };
+  return { loading, outcome, ...(saved?.stale ? { stale: true } : {}), reload: () => setRevision(current => current + 1) };
 }

@@ -83,7 +83,7 @@ export interface ShopOrder {
   exception?: { packageId: string; message: string };
   timing?: Timing;
   number?: string;
-  live?: { reviewNote?: string; needsInformation?: boolean; canResume?: boolean; stage: OrderLifecycle; label: string; version: number; serviceFeeVnd: number; canConfirmService: boolean };
+  live?: { intake?: import("../hub-live/shop-intake").ShopIntake; reviewNote?: string; needsInformation?: boolean; canResume?: boolean; stage: OrderLifecycle; label: string; version: number; serviceFeeVnd: number; canConfirmService: boolean };
 }
 
 export type OrderStage = "REVIEW" | "RECEIPT" | "RECEIVED" | "PLANNING" | "IN_TRANSIT" |
