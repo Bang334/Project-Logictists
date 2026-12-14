@@ -7,10 +7,14 @@ import { HubCommandService } from './hub-command.service';
 import { HubExecutionService } from './hub-execution.service';
 
 const actor: Principal = { id: 'dispatcher-user', username: 'd', fullName: 'Dispatcher', sessionId: 's', role: 'DISPATCHER', grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch', permissions: ['trips.publish'] }] };
+const endStop = {
+  id: 'end', sequence: 2, stopType: 'DEPOT_END', status: 'COMPLETED', locationId: 'warehouse',
+  latitude: 11, longitude: 107, actualArrivalTime: new Date(), actualDepartureTime: null, tasks: [],
+};
 function setup() {
   const trip = { id: 'trip', vehicleId: 'vehicle', status: 'IN_PROGRESS', version: 5, actualStartTime: new Date() };
   const tx = { $queryRaw: jest.fn(), $executeRaw: jest.fn(), trip: { findFirst: jest.fn().mockResolvedValue(trip), update: jest.fn().mockResolvedValue({ ...trip, version: 6 }) },
-    tripStop: { count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue({ id: 'end', stopType: 'DEPOT_END', status: 'COMPLETED', locationId: 'warehouse', latitude: 11, longitude: 107, actualArrivalTime: new Date() }) },
+    tripStop: { findMany: jest.fn().mockResolvedValue([endStop]) },
     package: { count: jest.fn().mockResolvedValue(0) }, vehicle: { update: jest.fn() }, driver: { update: jest.fn() },
     driverAssignment: { findFirst: jest.fn().mockResolvedValue({ id: 'assignment', driverId: 'driver' }), update: jest.fn() },
     driverExecutionSession: { updateMany: jest.fn() },
@@ -23,14 +27,18 @@ function setup() {
 describe('hub trip completion guards', () => {
   it('requires arrival at the planned endpoint even after every delivery is done', async () => {
     const { service, tx } = setup();
-    tx.tripStop.findFirst.mockResolvedValue(null);
+    tx.tripStop.findMany.mockResolvedValue([{ ...endStop, status: 'PENDING', actualArrivalTime: null }]);
     await expect(service.finish(actor, 'trip', 5, undefined, 'dispatcher')).rejects.toBeInstanceOf(ConflictException);
     expect(tx.trip.update).not.toHaveBeenCalled();
   });
   it.each(['cargo', 'tasks'])('does not release a trip with remaining %s', async kind => {
     const { service, tx } = setup();
     if (kind === 'cargo') tx.package.count.mockResolvedValue(1);
-    else tx.tripStop.count.mockResolvedValue(1);
+    else tx.tripStop.findMany.mockResolvedValue([
+      { id: 'delivery', sequence: 1, locationId: 'destination', stopType: 'DELIVERY', status: 'COMPLETED',
+        actualArrivalTime: new Date(), actualDepartureTime: new Date(), tasks: [{ actualQuantity: 0, plannedQuantity: 1 }] },
+      endStop,
+    ]);
     await expect(service.finish(actor, 'trip', 5, undefined, 'dispatcher')).rejects.toBeInstanceOf(ConflictException);
     expect(tx.resourceReservation.updateMany).not.toHaveBeenCalled();
   });
