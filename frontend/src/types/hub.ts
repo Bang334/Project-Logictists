@@ -6,7 +6,12 @@ export interface HubPage<T> { items: T[]; total: number; page: number; pageSize:
 export interface Warehouse { id: string; code: string; name: string; managingBranchId: string; address: string; provinceCode?: string | null; latitude: number; longitude: number; active?: boolean; timezone?: string; workStartTime?: string; workEndTime?: string; updatedAt?: string }
 export interface HubRegion { id: string; code: string; name: string; active: boolean }
 export interface HubNetworkBranch { id: string; code: string; name: string; active: boolean; regionId: string | null; updatedAt: string; warehouseCount: number }
-export interface HubOrder extends Order { transportMode: 'HUB_TO_HUB'; reviewStatus: 'SUBMITTED' | 'NEEDS_INFORMATION' | 'APPROVED' | 'REJECTED' | null; hubCancellationPending?: boolean; hubRelayLocationId?: string }
+export interface HubIntakeReview {
+  state: 'AWAITING_QUOTE' | 'AWAITING_CUSTOMER' | 'AWAITING_SUPPLEMENT' | 'AWAITING_FINAL_QUOTE' | 'AWAITING_FINAL_CUSTOMER' | 'ACCEPTED' | 'CANCELLED';
+  declaredCount: number; receivedCount: number; damagedCount: number; priorAmountVnd: string;
+  amountVnd: number | null; missingPackageIds: string[]; extraPackageIds: string[];
+}
+export interface HubOrder extends Order { transportMode: 'HUB_TO_HUB'; reviewStatus: 'SUBMITTED' | 'NEEDS_INFORMATION' | 'APPROVED' | 'REJECTED' | null; hubCancellationPending?: boolean; hubRelayLocationId?: string; hubIntakeReview?: HubIntakeReview | null }
 export interface HubReadyStop {
   id: string; type: 'PICKUP' | 'DELIVERY'; sequence: number; locationId: string;
   warehouseCode: string; warehouseName: string; address: string; latitude: number; longitude: number;
@@ -39,11 +44,13 @@ export function parseHubRelayTracking(value: unknown) {
   return { packages, trips: [...trips.values()] };
 }
 export interface Contact { name: string; phone: string; email?: string }
-export interface WarehousePackage { id: string; packageCode: string; status?: string; orderId?: string | null; weightG?: string; lengthMm?: number; widthMm?: number; heightMm?: number; declaredLengthMm?: number | null; declaredWidthMm?: number | null; declaredHeightMm?: number | null; declaredWeightG?: string | null }
+export interface WarehousePackage { id: string; packageCode: string; status?: string; orderId?: string | null; version?: number; intakeReturnPending?: boolean; weightG?: string; lengthMm?: number; widthMm?: number; heightMm?: number; declaredLengthMm?: number | null; declaredWidthMm?: number | null; declaredHeightMm?: number | null; declaredWeightG?: string | null }
 export interface ReceiptItem { id?: string; packageId: string; result: 'PENDING' | 'RECEIVED' | 'MISSING' | 'REJECTED' | 'RETURNED_TO_WAREHOUSE'; condition?: 'GOOD' | 'DAMAGED' | null; measuredLengthMm?: number | null; measuredWidthMm?: number | null; measuredHeightMm?: number | null; measuredWeightG?: string | null; discrepancyReason?: string | null }
-export interface ReceiptInput { receiptType: 'FROM_SHIPPER' | 'FROM_TRIP'; tripStopId?: string | null; handedOverByName?: string | null; notes?: string | null; items: ReceiptItem[] }
+export interface IntakeExtra { orderId: string; description: string; lengthMm: number; widthMm: number; heightMm: number; weightG: string; condition: 'GOOD' | 'DAMAGED'; cargoKind: 'STANDARD' | 'FRAGILE' | 'FROZEN' }
+export interface ReceiptInput { receiptType: 'FROM_SHIPPER' | 'FROM_TRIP'; tripStopId?: string | null; handedOverByName?: string | null; notes?: string | null; items: ReceiptItem[]; intakeExtras?: IntakeExtra[] | null }
 export interface Receipt extends ReceiptInput { id: string; receiptNumber: string; version: number; status: 'DRAFT' | 'CONFIRMED' | 'CANCELLED'; receivedAt?: string | null; recoveryPackageIds?: string[]; items: Array<ReceiptItem & { package?: WarehousePackage }> }
 export interface InboundOrder {
+  intakeSupplement?: boolean;
   id: string;
   orderNumber: string;
   customer: { name: string };
@@ -114,9 +121,18 @@ export function parseHubNetworkBranch(v: unknown): HubNetworkBranch {
 export function parseHubOrder(v: unknown): HubOrder {
   const order = parseOrder(v);
   if (order.transportMode !== 'HUB_TO_HUB' || ![null, 'SUBMITTED', 'NEEDS_INFORMATION', 'APPROVED', 'REJECTED'].includes(order.reviewStatus ?? null)) throw new Error('Yêu cầu không thuộc luồng liên kho');
+  const intake = hubRecord(v) ? v.hubIntakeReview : undefined;
   return { ...order, transportMode: 'HUB_TO_HUB', reviewStatus: order.reviewStatus ?? null,
+    ...(intake != null ? { hubIntakeReview: parseHubIntake(intake) } : {}),
     hubCancellationPending: hubRecord(v) && v.hubCancellationPending === true,
     ...(hubRecord(v) && typeof v.hubRelayLocationId === 'string' ? { hubRelayLocationId: v.hubRelayLocationId } : {}) };
+}
+function parseHubIntake(v: unknown): HubIntakeReview {
+  if (!hubRecord(v) || !['AWAITING_QUOTE', 'AWAITING_CUSTOMER', 'AWAITING_SUPPLEMENT', 'AWAITING_FINAL_QUOTE', 'AWAITING_FINAL_CUSTOMER', 'ACCEPTED', 'CANCELLED'].includes(String(v.state))
+    || ![v.declaredCount, v.receivedCount, v.damagedCount].every(n => number(n) && Number.isSafeInteger(n) && n >= 0)
+    || !text(v.priorAmountVnd) || !(v.amountVnd === null || (number(v.amountVnd) && Number.isSafeInteger(v.amountVnd) && v.amountVnd >= 0))
+    || ![v.missingPackageIds, v.extraPackageIds].every(ids => Array.isArray(ids) && ids.every(text))) throw new Error('Dữ liệu đối soát kiện không hợp lệ');
+  return v as unknown as HubIntakeReview;
 }
 const positiveInteger = (value: unknown): value is number => number(value) && Number.isSafeInteger(value) && value > 0;
 const nullableTimestamp = (value: unknown): value is string | null => value === null || (text(value) && Number.isFinite(Date.parse(value)));
@@ -173,6 +189,12 @@ function assertReceipt(v: unknown): asserts v is Receipt {
   if (!hubRecord(v) || !text(v.id) || !text(v.receiptNumber) || !number(v.version) || !Number.isInteger(v.version) || !['DRAFT','CONFIRMED','CANCELLED'].includes(String(v.status)) || !['FROM_SHIPPER','FROM_TRIP'].includes(String(v.receiptType)) || !Array.isArray(v.items)) throw new Error('Phiếu kho không hợp lệ');
   for (const key of ['tripStopId', 'handedOverByName', 'notes', 'receivedAt']) if (v[key] != null && !text(v[key])) throw new Error('Thông tin phiếu không hợp lệ');
   if (v.recoveryPackageIds !== undefined && (!Array.isArray(v.recoveryPackageIds) || !v.recoveryPackageIds.every(text))) throw new Error('Danh sách kiện cần giữ không hợp lệ');
+  if (v.intakeExtras != null && (!Array.isArray(v.intakeExtras) || !v.intakeExtras.every(row => hubRecord(row) &&
+      text(row.orderId) && text(row.description) && text(row.weightG) && /^[1-9][0-9]{0,15}$/.test(row.weightG) &&
+      [row.lengthMm, row.widthMm, row.heightMm].every(positiveInteger) && ['GOOD', 'DAMAGED'].includes(String(row.condition)) &&
+      ['STANDARD', 'FRAGILE', 'FROZEN'].includes(String(row.cargoKind))))) {
+    throw new Error('Kiện ngoài bản khai không hợp lệ');
+  }
   for (const i of v.items) {
     if (!hubRecord(i) || !text(i.packageId) || !['PENDING','RECEIVED','MISSING','REJECTED','RETURNED_TO_WAREHOUSE'].includes(String(i.result)) || (i.condition != null && !['GOOD','DAMAGED'].includes(String(i.condition)))) throw new Error('Chi tiết kiểm đếm không hợp lệ');
     if (i.package !== undefined) {
@@ -193,6 +215,7 @@ export function parseInbound(v: unknown): InboundOrder {
   return {
     id: v.id,
     orderNumber: v.orderNumber,
+    intakeSupplement: v.intakeSupplement === true,
     customer: { name: v.customer.name },
     declaredSenderName,
     destinationWarehouseName,

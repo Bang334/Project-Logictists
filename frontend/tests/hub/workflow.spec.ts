@@ -20,6 +20,33 @@ function makeOrder(input: HubOrderInput): HubOrder {
       packages: i.packages.map(p => ({ ...p, id: packageId, packageCode: 'PKG-TEST', orderId, orderItemId: 'line-' + index, status: 'DRAFT', version: 1, pickupStopId: 'stop-0', deliveryStopId: 'stop-1' })) })),
   };
 }
+test('dispatcher sends a concrete warehouse intake quote using the current order version', async ({ page }) => {
+  await fixture(page, false);
+  const base = makeOrder({ customerId, sourceLocationId: sourceId, destinationLocationId: destId,
+    sender: { name: 'Người gửi', phone: '000' }, recipient: { name: 'Người nhận', phone: '000' },
+    pickupServiceDurationMinutes: 10, deliveryServiceDurationMinutes: 10,
+    items: [{ description: 'Hàng mẫu', packageType: 'CARTON', packages: [{ lengthMm: 100, widthMm: 100, heightMm: 100, weightG: '1000' }] }] });
+  let current: HubOrder = { ...base, status: 'CONFIRMED', reviewStatus: 'APPROVED', version: 4, hubIntakeReview: {
+    state: 'AWAITING_QUOTE', declaredCount: 2, receivedCount: 1, damagedCount: 0,
+    priorAmountVnd: '200000', amountVnd: null, missingPackageIds: [packageId], extraPackageIds: [],
+  } };
+  await page.route('**/hub/orders?**', route => route.fulfill({ json: { items: [current], total: 1, page: 1, pageSize: 25 } }));
+  await page.route(`**/hub/orders/${orderId}/intake/quote`, route => {
+    expect(route.request().postDataJSON()).toEqual({ version: 4, amountVnd: 125000 });
+    expect(route.request().headers()['idempotency-key']).toBeTruthy();
+    current = { ...current, version: 5, hubIntakeReview: { ...current.hubIntakeReview!, state: 'AWAITING_CUSTOMER', amountVnd: 125000 } };
+    return route.fulfill({ status: 201, json: current });
+  });
+  await page.goto('/hub-orders');
+  await page.getByRole('button', { name: 'Gửi cước đối soát', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText(/Đã nhận 1\/2 kiện/)).toBeVisible();
+  await dialog.getByRole('spinbutton', { name: 'Tổng cước khách phải trả (VND)' }).fill('125000');
+  await dialog.getByRole('button', { name: 'Gửi cước', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('Chờ khách xử lý chênh lệch', { exact: true })).toBeVisible();
+});
+
 async function fixture(page: Page, warehouseRole: boolean, admin = false, lead = false, warehouseLookupGrant = false) {
   let receipt: Receipt | undefined, order: HubOrder | undefined, confirmed = false, firstConfirm = true;
   let regionId: string | null = null;
@@ -822,11 +849,12 @@ for (const gpsDeparture of [false, true]) test(`warehouse groups a depot and pic
       actualDepartureTime: action === 3 ? stamp : null, plannedArrivalTime: stamp };
     return route.fulfill({ json: { total: 1, page: 1, pageSize: 25, items: [
       { ...stop, id: 'depot', sequence: 0, stopType: 'DEPOT_START', status: action ? 'COMPLETED' : 'PENDING', tasks: [] },
-      { ...stop, id: 'pickup', sequence: 1, stopType: 'PICKUP', status: action >= 2 ? 'COMPLETED' : action ? 'ARRIVED' : 'PENDING',
-        tasks: ['one', 'two'].map(id => ({
-          id, action: 'LOAD', actualQuantity: action >= 2 ? 1 : null,
-          package: { id: 'pkg-' + id, packageCode: id === 'one' ? 'KIEN-01' : 'KIEN-02' },
-        })) },
+      ...['one', 'two'].map((id, index) => ({
+        ...stop, id: index === 0 ? 'pickup' : 'pickup-two', sequence: index + 1, stopType: 'PICKUP',
+        status: action >= 2 ? 'COMPLETED' : action ? 'ARRIVED' : 'PENDING',
+        tasks: [{ id, action: 'LOAD', actualQuantity: action >= 2 ? 1 : null,
+          package: { id: 'pkg-' + id, packageCode: index === 0 ? 'KIEN-01' : 'KIEN-02' } }],
+      })),
     ] } });
   });
   const record = async (route: import('@playwright/test').Route) => {
@@ -845,11 +873,16 @@ for (const gpsDeparture of [false, true]) test(`warehouse groups a depot and pic
   await page.getByRole('button', { name: 'Xác nhận xe đến' }).click();
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
-  await page.getByRole('checkbox', { name: 'Tích kiện KIEN-01', exact: true }).check();
+  const firstPickup = page.getByRole('row').filter({ has: page.getByRole('cell', { name: /Lấy hàng · Điểm 1/ }) }).last();
+  const secondPickup = page.getByRole('row').filter({ has: page.getByRole('cell', { name: /Lấy hàng · Điểm 2/ }) }).last();
+  await firstPickup.getByRole('checkbox', { name: 'Tích kiện KIEN-01', exact: true }).check();
+  await expect(firstPickup.getByRole('checkbox')).toHaveCount(1);
+  const secondPackage = secondPickup.getByRole('checkbox', { name: 'Tích kiện KIEN-02', exact: true });
+  await expect(secondPackage).not.toBeChecked();
   await expect(page.getByText('Đã tích 1/2 kiện')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Xác nhận xuất kiện' })).toBeDisabled();
   await page.getByRole('checkbox', { name: 'Tích tất cả', exact: true }).check();
-  await expect(page.getByRole('checkbox', { name: 'Tích kiện KIEN-02', exact: true })).toBeChecked();
+  await expect(secondPackage).toBeChecked();
   await page.getByRole('checkbox', { name: 'Tích tất cả', exact: true }).uncheck();
   await expect(page.getByRole('button', { name: 'Xác nhận xuất kiện' })).toBeDisabled();
   await page.getByRole('checkbox', { name: 'Tích tất cả', exact: true }).check();

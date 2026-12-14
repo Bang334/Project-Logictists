@@ -112,7 +112,8 @@ export function warehouseArrivalData(warehouse: WarehousePosition, observedAt: D
 
 export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids: string[], status: 'READY' | 'ALLOCATED', tripId?: string,
   relayLeg?: 'INBOUND' | 'OUTBOUND', branchId?: string, partialRecovery = false) {
-  const orders = await tx.order.findMany({ where: { id: { in: ids } }, include: { stops: true, packages: true } });
+  const orders = await tx.order.findMany({ where: { id: { in: ids } }, include: { stops: true,
+    packages: { where: { NOT: { status: 'CANCELLED', orderItemId: null } } } } });
   const hubs = orders.filter(isHubOrder);
   if (!hubs.length) return;
   if (hubs.length !== orders.length) throw new ConflictException('Không ghép luồng liên kho với luồng giao địa chỉ cũ.');
@@ -135,7 +136,8 @@ export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids:
     }
     const source = relayLeg === 'OUTBOUND' ? relay?.id : origin;
     const destination = relayLeg === 'INBOUND' ? relay?.id : final;
-    if (!source || !destination || source === destination || order.reviewStatus !== 'APPROVED' || !order.serviceConfirmedAt || order.hubCancelReason) throw new ConflictException('Đơn chưa đủ điều kiện vận chuyển liên kho hoặc đang chờ hủy.');
+    if (!source || !destination || source === destination || order.reviewStatus !== 'APPROVED' || !order.serviceConfirmedAt ||
+      order.packageDataStatus === 'INTAKE_REVIEW' || order.hubCancelReason) throw new ConflictException('Đơn chưa đủ điều kiện vận chuyển liên kho hoặc đang chờ hủy.');
     const routeWhere = { ...currentHubRouteWhere(now), sourceLocationId: source, destinationLocationId: destination };
     const route = await tx.warehouseServiceRoute.findFirst({ where: routeWhere });
     if (!route) throw new ConflictException('Tuyến phục vụ hoặc kho không còn hoạt động.');

@@ -6,6 +6,7 @@ import { HubExecutionService } from './hub-execution.service';
 import { HubBreakdownReport, HubIncidentCommand, HubIncidentQuery, HubIncidentsService } from './hub-incidents.service';
 import { ConfirmHubServiceDto, ConfirmWarehouseReceiptDto, CreateHubOrderDto, CreateServiceRouteDto, CreateWarehouseDto,
   CreateWarehouseReceiptDto, HubCancelDto, HubOrderQueryDto, HubPageDto, HubRouteQueryDto, HubTimestampDto, HubVehicleDoorDto, HubVersionDto, LoadWarehouseStopDto, ReviewHubOrderDto, UpdateHubOrderDto, UpdateServiceRouteDto, UpdateWarehouseDto, UpdateWarehouseReceiptDto, VehicleCheckInDto, WarehouseVehicleLookupDto, WarehouseVehiclesQueryDto, WarehouseStopsQueryDto, WarehouseReceiptsQueryDto, WarehouseMilestoneDto } from './hub.dto';
+import { IntakeDecisionDto, IntakeQuoteDto } from './hub.dto';
 
 @Controller('hub/driver-incident-reports')
 export class HubDriverIncidentReportsController {
@@ -55,6 +56,8 @@ export class HubOrdersController {
   @Post(':id/submit') @RequirePermission('authenticated') submit(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: HubVersionDto, @Headers('idempotency-key') key?: string) { return this.service.submit(req.user, id, dto.version, key); }
   @Post(':id/review') @RequirePermission('orders.write') review(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ReviewHubOrderDto, @Headers('idempotency-key') key?: string) { return this.service.review(req.user, id, dto, key); }
   @Post(':id/confirm-service') @RequirePermission('authenticated') confirm(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ConfirmHubServiceDto, @Headers('idempotency-key') key?: string) { return this.service.confirm(req.user, id, dto, key); }
+  @Post(':id/intake/quote') @RequirePermission('orders.write') quoteIntake(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: IntakeQuoteDto, @Headers('idempotency-key') key?: string) { return this.service.quoteIntake(req.user, id, dto, key); }
+  @Post(':id/intake/decision') @RequirePermission('authenticated') resolveIntake(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: IntakeDecisionDto, @Headers('idempotency-key') key?: string) { return this.service.resolveIntake(req.user, id, dto, key); }
 }
 
 @Controller('warehouses')
@@ -75,6 +78,10 @@ export class WarehousesController {
   @Post('service-routes') @RequirePermission('warehouses.manage') route(@Req() req: AuthRequest, @Body() dto: CreateServiceRouteDto, @Headers('idempotency-key') key?: string) { return this.service.createRoute(req.user, dto, key); }
   @Patch('service-routes/:routeId') @RequirePermission('warehouses.manage') updateRoute(@Req() req: AuthRequest, @Param('routeId', ParseUUIDPipe) routeId: string, @Body() dto: UpdateServiceRouteDto, @Headers('idempotency-key') key?: string) { return this.service.updateRoute(req.user, routeId, dto, key); }
   @Get(':id/packages') @RequirePermission('warehouses.read') inventory(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) { return this.service.inventory(req.user, id, query); }
+  @Post(':id/packages/:packageId/intake-return') @RequirePermission('warehouses.receive')
+  returnIntakePackage(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('packageId', ParseUUIDPipe) packageId: string, @Body() dto: HubCancelDto, @Headers('idempotency-key') key?: string) {
+    return this.service.returnIntakePackage(req.user, id, packageId, dto, key);
+  }
   @Get(':id/inbound-orders') @RequirePermission('warehouses.read') inbound(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) { return this.service.inbound(req.user, id, query); }
   @Get(':id/vehicles') @RequirePermission('warehouses.read') vehicles(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: WarehouseVehiclesQueryDto) { return this.service.vehicles(req.user, id, query); }
   @Get(':id/vehicles/lookup') @RequirePermission('trips.plan') vehicleLookup(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: WarehouseVehicleLookupDto) { return this.service.lookupVehicle(req.user, id, query.plateNumber); }

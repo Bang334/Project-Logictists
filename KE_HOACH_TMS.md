@@ -30,6 +30,8 @@
 
 > **Chốt tiếp phần backend liên kho:** Điều phối viên lập kế hoạch/phát hành, Trưởng chi nhánh duyệt; Điều phối viên được xem và xếp đơn liên kho READY toàn mạng. Quyền sửa/duyệt đơn gốc và nhận hàng vẫn thuộc chi nhánh/kho tương ứng. Đã bổ sung mã backend theo quyết định này; migration quyền mới, kiểm thử PostgreSQL và luồng tích hợp còn giới hạn được ghi rõ tại [HUB_BACKEND.md](docs/HUB_BACKEND.md). Quyết định này thay mô tả Trưởng chi nhánh lập kế hoạch bên dưới.
 
+> **Chốt 14/12/2026 — chênh lệch số kiện tại kho nguồn.** Kiện dư, thiếu được ghi cùng phiếu kho. Đơn chờ đối soát nằm ngoài hàng chờ lập kế hoạch. Khách xem cước cụ thể trước khi chấp nhận số kiện thực nhận, có thể hủy hoặc chọn bổ sung nếu chỉ thiếu kiện. Khi bổ sung đủ, Điều phối viên gửi cước cuối và khách xác nhận riêng. Đơn hủy giữ kiện đã nhận tại kho đến khi xác nhận trả khách. [Hợp đồng bàn giao Mobile](docs/HUB_SOURCE_INTAKE_MOBILE_HANDOFF.md).
+
 # KẾ HOẠCH XÂY DỰNG LOGISTICS / TRANSPORTATION MANAGEMENT SYSTEM
 
 > **Chốt 22/11/2026 — phân quyền:** web quản lý dùng ba vai trò chi nhánh: Trưởng chi nhánh, Quản lý tài nguyên, Điều phối viên vận tải. Điều phối viên tiếp nhận nghiệp vụ Xử lý đơn; quyền duyệt vẫn thuộc Trưởng chi nhánh và phát hành thuộc Điều phối viên. Nhóm lập kế hoạch, điều phối thủ công/tự động và tối ưu do Người 1 xây dựng trên web admin thuộc chức năng của Trưởng chi nhánh; người phát triển không phải vai trò sử dụng. [Phạm vi và giới hạn triển khai](docs/PHAN_QUYEN_BA_VAI_TRO.md).

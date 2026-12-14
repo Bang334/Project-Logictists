@@ -363,6 +363,7 @@ model Order {
   @@index([hubRelayLocationId])
   hubCancelReason String?
   hubCancelUnload Json?
+  hubIntakeReview Json?
   // Null identifies legacy orders; never infer hub endpoints from free-text addresses.
   reviewStatus TransportReviewStatus?
   submittedAt DateTime? @db.Timestamptz(3)
@@ -2228,6 +2229,7 @@ model WarehouseReceipt {
   receivedAt DateTime? @db.Timestamptz(3)
   version Int @default(1)
   notes String?
+  intakeExtras Json?
   items WarehouseReceiptItem[]
   podFiles PodFile[]
   createdAt DateTime @default(now()) @db.Timestamptz(3)

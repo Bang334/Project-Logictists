@@ -15,9 +15,12 @@ import HubRelayTracking from '../components/HubRelayTracking';
 
 const required = [{ required: true, message: 'Vui lòng nhập thông tin' }];
 const reviewLabels: Record<string, string> = { SUBMITTED: 'Chờ duyệt yêu cầu', NEEDS_INFORMATION: 'Cần bổ sung', APPROVED: 'Đã duyệt yêu cầu', REJECTED: 'Đã từ chối' };
+const intakeLabels = { AWAITING_QUOTE: 'Chờ gửi cước đối soát', AWAITING_CUSTOMER: 'Chờ khách xử lý chênh lệch',
+  AWAITING_SUPPLEMENT: 'Chờ bổ sung kiện', AWAITING_FINAL_QUOTE: 'Đủ kiện · Chờ gửi cước cuối',
+  AWAITING_FINAL_CUSTOMER: 'Chờ khách xác nhận cước cuối', ACCEPTED: 'Đã xác nhận đối soát', CANCELLED: 'Đã hủy khi đối soát' };
 
 export default function HubOrdersPage() {
-  const { can, branchId } = useAuth();
+  const { can, branchId, user } = useAuth();
   const { message, modal } = App.useApp();
   const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(25), [ready, setReady] = useState(false);
   const [filters, setFilters] = useState<HubOrderFilters>({}), [filterForm] = Form.useForm<HubOrderFilters>();
@@ -31,6 +34,8 @@ export default function HubOrdersPage() {
   const [readyDetail, setReadyDetail] = useState<HubReadyOrder | null>(null);
   const [trackingRelay, setTrackingRelay] = useState<HubOrder>();
   const [reviewing, setReviewing] = useState<HubOrder>(), [cancelling, setCancelling] = useState<HubOrder>();
+  const [quoting, setQuoting] = useState<HubOrder>();
+  const [quoteForm] = Form.useForm<{ amountVnd: number }>();
   const [sourceBranch, setSourceBranch] = useState<string>();
   const [form] = Form.useForm<HubOrderInput>(), [reviewForm] = Form.useForm<{ decision: string; note?: string }>(), [cancelForm] = Form.useForm<{ reason: string }>();
   useEffect(() => {
@@ -108,21 +113,40 @@ export default function HubOrdersPage() {
       { title: 'Kho nguồn → kho đích', render: (_, o) => 'packages' in o
         ? o.stops.map(s => <div key={s.id}>{s.type === 'PICKUP' ? 'Lấy' : 'Giao'}: {readyWarehouseLabel(s)}</div>)
         : o.stops.map(s => <div key={s.id}>{s.type === 'PICKUP' ? 'Lấy' : 'Giao'}: {s.address}</div>) },
-      { title: 'Xử lý', render: (_, o) => 'packages' in o ? <Tag color="green">READY</Tag> : <><Tag>{o.status}</Tag>{o.hubCancellationPending && <Tag color="orange">Chờ kho nhận lại kiện</Tag>}<Tag color={o.reviewStatus === 'APPROVED' ? 'green' : 'orange'}>{o.reviewStatus ? reviewLabels[o.reviewStatus] : 'Bản nháp'}</Tag>{o.reviewNote && <div>{o.reviewNote}</div>}</> },
+      { title: 'Xử lý', render: (_, o) => 'packages' in o ? <Tag color="green">READY</Tag> : <><Tag>{o.status}</Tag>{o.hubCancellationPending && <Tag color="orange">Chờ kho nhận lại kiện</Tag>}<Tag color={o.reviewStatus === 'APPROVED' ? 'green' : 'orange'}>{o.reviewStatus ? reviewLabels[o.reviewStatus] : 'Bản nháp'}</Tag>{o.hubIntakeReview && <Tag color="gold">{intakeLabels[o.hubIntakeReview.state]}</Tag>}{o.reviewNote && <div>{o.reviewNote}</div>}</> },
       { title: 'Kiện', render: (_, o) => <>{o.totalPackages} kiện · {o.totalWeightKg} kg</> },
       { title: 'Thao tác', render: (_, o) => 'packages' in o ? <Button onClick={() => setReadyDetail(o)}>Thông tin ghép chuyến</Button> : <Space wrap>
         <Button onClick={() => { void hubApi.order(o.id).then(setDetail).catch(() => { void message.error('Không đọc được yêu cầu trong phạm vi hiện tại'); }); }}>Chi tiết</Button>
         {o.hubRelayLocationId && <Button onClick={() => setTrackingRelay(o)}>Hành trình trung chuyển</Button>}
+        {o.hubIntakeReview && ['AWAITING_QUOTE', 'AWAITING_CUSTOMER', 'AWAITING_FINAL_QUOTE', 'AWAITING_FINAL_CUSTOMER'].includes(o.hubIntakeReview.state) &&
+          canWrite(o) && user?.grants.some(g => g.role === 'TRANSPORT_DISPATCHER' && g.branchId === o.branchId) &&
+          <Button onClick={() => { mutation.clearError(); quoteForm.resetFields(); quoteForm.setFieldsValue({ amountVnd: o.hubIntakeReview?.amountVnd ?? undefined }); setQuoting(o); }}>Gửi cước đối soát</Button>}
         {canWrite(o) && o.status === 'DRAFT' && <>
           {(!o.reviewStatus || o.reviewStatus === 'NEEDS_INFORMATION') && <><Button disabled={mutation.saving} onClick={() => void begin(o)}>Sửa bản khai</Button><Button disabled={mutation.saving} onClick={() => void act(o, 'submit')}>Gửi duyệt yêu cầu</Button></>}
           {o.reviewStatus === 'SUBMITTED' && <Button onClick={() => { reviewForm.resetFields(); mutation.clearError(); setReviewing(o); }}>Duyệt yêu cầu</Button>}
           {o.reviewStatus === 'APPROVED' && <Button disabled={mutation.saving} onClick={() => confirmService(o)}>Chốt dịch vụ</Button>}
         </>}
-        {canWrite(o) && !o.hubCancellationPending && ['DRAFT','CONFIRMED','ASSIGNED'].includes(o.status) && <Button danger onClick={() => { cancelForm.resetFields(); mutation.clearError(); setCancelling(o); }}>Hủy đơn</Button>}
+        {canWrite(o) && (!o.hubIntakeReview || o.hubIntakeReview.state === 'ACCEPTED') && !o.hubCancellationPending && ['DRAFT','CONFIRMED','ASSIGNED'].includes(o.status) && <Button danger onClick={() => { cancelForm.resetFields(); mutation.clearError(); setCancelling(o); }}>Hủy đơn</Button>}
       </Space> },
     ]} />
     <OrderDetailDrawer open={!ready && !!detail} order={ready ? null : detail ?? null} onClose={() => setDetail(undefined)} />
     <HubReadyOrderDrawer order={ready ? readyDetail : null} onClose={() => setReadyDetail(null)} />
+    <Modal title="Gửi cước đối soát cho khách" open={!!quoting} onCancel={() => { if (!mutation.saving) setQuoting(undefined); }} footer={null}>
+      {quoting?.hubIntakeReview && <Typography.Paragraph>{quoting.orderNumber} · Đã nhận {quoting.hubIntakeReview.receivedCount}/{quoting.hubIntakeReview.declaredCount} kiện
+        {quoting.hubIntakeReview.damagedCount > 0 && ` · ${quoting.hubIntakeReview.damagedCount} kiện hỏng`}</Typography.Paragraph>}
+      {mutation.error && <Alert type="error" message={mutation.error} />}
+      <Form form={quoteForm} layout="vertical" disabled={mutation.saving} onFinish={async ({ amountVnd }) => {
+        if (!quoting) return;
+        const body = { version: quoting.version, amountVnd };
+        const result = await mutation.run('intake-quote', { id: quoting.id, ...body }, key => hubApi.quoteIntake(quoting.id, body, key));
+        if (result.ok) { setQuoting(undefined); reload(); void message.success('Đã gửi cước đối soát cho khách'); }
+      }}>
+        <Form.Item name="amountVnd" label="Tổng cước khách phải trả (VND)" rules={[{ required: true, type: 'integer', min: 0, max: 999999999 }]}>
+          <InputNumber min={0} max={999999999} precision={0} style={{ width: '100%' }} />
+        </Form.Item>
+        <Button type="primary" htmlType="submit" loading={mutation.saving}>Gửi cước</Button>
+      </Form>
+    </Modal>
     {trackingRelay && <HubRelayTracking order={trackingRelay} onClose={() => setTrackingRelay(undefined)} />}
     <Modal title={editing ? `Sửa ${editing.orderNumber}` : 'Tạo yêu cầu liên kho'} open={open} width={1000} footer={null} maskClosable={false} closable={!mutation.saving} onCancel={() => { if (!mutation.saving) setOpen(false); }}>
       {mutation.error && <Alert type="error" message={mutation.error} />}
