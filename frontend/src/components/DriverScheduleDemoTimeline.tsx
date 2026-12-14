@@ -1993,6 +1993,8 @@ function DriverScheduleDemoTimeline({
           fallbackCoords={fallbackCoords}
           handoffs={activeHandoffs}
           driverNames={driverNames}
+          beforePlan={compareMode ? primaryPlan : undefined}
+          afterPlan={compareMode ? comparePlan : undefined}
           autoOpenPlayback={!compareMode}
         />
       )}

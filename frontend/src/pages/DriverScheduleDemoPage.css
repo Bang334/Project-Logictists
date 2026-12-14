@@ -77,7 +77,6 @@
 .demo-candidate-cost dd { margin: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .demo-candidate-cost__total { border-top: 1px solid var(--demo-line); padding-top: 6px; font-weight: 700; }
 .demo-candidate-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.driver-demo__checkpoint > button { margin-top: 10px; }
 
 .driver-demo__stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
 
@@ -95,60 +94,6 @@
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 4px;
-}
-
-.driver-demo__transfer-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 14px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: linear-gradient(90deg, #fff7ed 0%, #fffbeb 100%);
-  border: 1px solid #fdba74;
-}
-
-.driver-demo__transfer-strip__head {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  color: #7c2d12;
-  font-size: 13px;
-}
-
-.driver-demo__transfer-strip__head span {
-  font-size: 12px;
-  color: #9a3412;
-}
-
-.driver-demo__transfer-strip__hubs {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.driver-demo__hub-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  border: 1px solid #fb923c;
-  background: #ffffff;
-  color: #9a3412;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.driver-demo__hub-chip:hover,
-.driver-demo__hub-chip.is-active {
-  background: #ea580c;
-  border-color: #c2410c;
-  color: #ffffff;
 }
 
 @media (max-width: 1180px) {
@@ -169,24 +114,24 @@
 .driver-demo__stats strong { font-size: 29px; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .driver-demo__stats small { color: var(--demo-muted); font-size: 11px; }
 
-.driver-demo__body { display: grid; grid-template-columns: minmax(224px, 267px) minmax(0, 1fr); gap: 17px; align-items: start; }
-.driver-demo__controls { display: grid; gap: 14px; }
-.driver-demo__controls .demo-panel { padding: 16px; }
-.driver-demo__controls header { display: flex; justify-content: space-between; align-items: start; gap: 7px; }
-.driver-demo__controls header .ant-tag { margin: 0; white-space: normal; }
-.demo-checkpoint-list { display: grid; gap: 0; padding: 0; margin: 12px 0; list-style: none; }
-.demo-checkpoint-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 7px; padding: 7px 0; border-bottom: 1px solid #edf1f4; font-size: 12px; }
-.demo-checkpoint-list li span { display: grid; gap: 3px; }
-.demo-checkpoint-list small, .demo-checkpoint-list time { color: var(--demo-muted); font-size: 11px; }
-.demo-history-toggle.ant-btn { height: auto; margin: 0 0 8px; padding: 2px 0; }
 .demo-order-list { display: grid; width: 100%; gap: 7px; margin: 13px 0; padding: 0; list-style: none; }
-.demo-order-list li { display: flex; justify-content: space-between; align-items: center; gap: 7px; padding: 8px; border: 1px solid var(--demo-line); border-radius: 8px; }
+.demo-order-list--inline { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+.demo-order-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--demo-line); border-radius: 8px; background: #fff; }
+.demo-order-list--inline li { flex: 1 1 250px; max-width: 340px; }
 .demo-order-list li.is-staged { background: #eaf5fc; border-color: #8cbdd8; }
-.demo-order-list__item { display: grid; gap: 2px; font-size: 12px; }
+.demo-order-list__item { display: grid; gap: 2px; font-size: 12px; min-width: 0; }
 .demo-order-list__item small { color: var(--demo-muted); font-size: 10px; }
 
-.driver-demo__schedule { overflow: hidden; }
-.driver-demo__section-head { display: flex; align-items: start; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 16px 18px; }
+.driver-demo__schedule { width: 100%; overflow: hidden; }
+.driver-demo__section-head { display: flex; align-items: start; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; padding: 16px 18px; }
+.driver-demo__section-actions { justify-content: flex-end; align-items: center; }
+.driver-demo__stage-note { margin: 4px 0 0; color: var(--demo-teal); font-size: 12px; font-weight: 500; }
+.driver-demo__dispatch-bar { margin: 0 18px 14px; padding: 11px 14px; border: 1px solid var(--demo-line); border-radius: 10px; background: #f8fbfd; }
+.driver-demo__dispatch-summary { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px; }
+.driver-demo__dispatch-summary h3 { margin: 0; font-size: 14px; font-weight: 700; color: var(--demo-ink); }
+.driver-demo__dispatch-summary p { margin: 0; color: var(--demo-muted); font-size: 12px; line-height: 1.5; }
+.driver-demo__proposal-note { flex-basis: 100%; display: grid; gap: 6px; margin-top: 4px; }
+.driver-demo__proposal-note p { color: var(--demo-blue); font-weight: 600; }
 .driver-demo__loading { margin: 0 18px 14px; }
 .demo-compare-picker { display: flex; flex-wrap: wrap; gap: 10px 15px; padding: 0 18px 12px; }
 .demo-compare-picker label { display: flex; gap: 7px; align-items: center; font-size: 12px; font-weight: 600; }
@@ -204,13 +149,6 @@
 .demo-change-scroll tbody tr { border-top: 1px solid var(--demo-line); }
 .demo-change-scroll small { display: block; margin-top: 3px; color: var(--demo-muted); font-size: 11px; font-weight: 400; }
 
-@media (max-width: 1180px) {
-  .driver-demo__body { grid-template-columns: minmax(196px, 228px) minmax(0, 1fr); }
-}
-@media (max-width: 900px) {
-  .driver-demo__body { grid-template-columns: 1fr; }
-  .driver-demo__controls { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-}
 @media (max-width: 580px) {
   .tms-app:has(.driver-demo) .tms-navbar-actions { flex-shrink: 1; gap: 5px; }
   .tms-app:has(.driver-demo) .tms-user-pill { min-width: 0; }
@@ -222,5 +160,4 @@
   .demo-calendar-days .ant-btn { padding-inline: 9px; }
   .driver-demo__stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .driver-demo__stats > div { padding: 11px; }
-  .driver-demo__controls { grid-template-columns: 1fr; }
 }

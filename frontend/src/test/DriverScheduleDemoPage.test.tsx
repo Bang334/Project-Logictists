@@ -227,14 +227,19 @@ it('adds sample orders on successive days, restores history, and reopens day 1 w
     expect(tripsApi.replanDriverScheduleDemo).toHaveBeenLastCalledWith({ day, addedOrderIds: ['MOI-01'],
       previousSnapshotId: `snapshot-day-${day - 1}` }, expect.any(AbortSignal), expect.any(Function));
   }
-  expect(screen.getByRole('heading', { name: 'Dự kiến giao ngày 5' })).toBeInTheDocument();
+  expect(screen.getByText('Dự kiến giao ngày 5')).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: /Giao xong ngày|Dự kiến giao ngày/ })).toBeNull();
+  const scheduleRegion = screen.getByRole('region', { name: 'Sơ đồ lịch theo tài xế' });
+  expect(within(scheduleRegion).getByRole('button', { name: /Chốt kết quả ngày 5/ })).toBeInTheDocument();
   page.unmount();
   render(<DriverScheduleDemoPage userId="dispatcher" />);
   expect(screen.queryByRole('button', { name: 'Ngày 1' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục lượt trước' }));
-  expect(screen.getByRole('heading', { name: 'Dự kiến giao ngày 5' })).toBeInTheDocument();
+  expect(screen.getByText('Dự kiến giao ngày 5')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Ngày 2' }));
-  expect(screen.getByRole('heading', { name: 'Giao xong ngày 2' })).toBeInTheDocument();
+  expect(screen.getByText('Đã giao ngày 2')).toBeInTheDocument();
+  expect(screen.getByText(/Toàn bộ hành trình nhiều ngày của từng tài xế \(đang xem Ngày 2\)/)).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Giao xong ngày 2' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /Lượt demo mới/ }));
   expect(await screen.findByRole('heading', { name: 'Đơn chờ điều phối' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Ngày 1' })).toBeNull();
@@ -548,8 +553,7 @@ it('displays warehouse transfers, multi-vehicle splits, and cross-day trip reass
 
   const statsBand = screen.getByRole('region', { name: 'Tổng quan đơn và lịch demo' });
   expect(within(statsBand).getByText('Trung chuyển qua kho')).toBeInTheDocument();
-  const transferStrip = screen.getByRole('region', { name: 'Tóm tắt đơn trung chuyển qua kho đầu mối' });
-  expect(within(transferStrip).getByText('Kho Trung Chuyển Hải Dương')).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Tóm tắt đơn trung chuyển qua kho đầu mối' })).toBeNull();
 
   const timeline = screen.getByRole('region', { name: 'Sơ đồ lịch theo tài xế' });
   const tlFilterGroup = within(timeline).getByRole('group', { name: 'Lọc tài xế' });

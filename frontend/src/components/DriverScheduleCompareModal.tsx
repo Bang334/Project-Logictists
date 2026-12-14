@@ -14,6 +14,7 @@ import {
   type DemoCost,
   type ScheduleDemoHandoff,
   type ScheduleDemoOrder,
+  type ScheduleDemoPlan,
   type ScheduleDemoShift,
   type ScheduleDemoStop,
 } from '../types/scheduleDemo';
@@ -83,6 +84,8 @@ export interface DriverScheduleCompareModalProps {
   checkpointSec: number | null;
   handoffs?: readonly ScheduleDemoHandoff[];
   driverNames?: ReadonlyMap<string, string>;
+  beforePlan?: ScheduleDemoPlan | null;
+  afterPlan?: ScheduleDemoPlan | null;
   fallbackCoords?: FallbackShiftCoords;
   autoOpenPlayback?: boolean;
 }
@@ -309,6 +312,16 @@ function StopTable({
   );
 }
 
+function collectPlanOrderIds(plan: ScheduleDemoPlan | null | undefined, excludeShiftId?: string): Set<string> {
+  const ids = new Set<string>();
+  for (const shift of plan?.shifts ?? []) {
+    if (shift.id === excludeShiftId) continue;
+    for (const stop of shift.stops ?? []) ids.add(stop.order_id);
+    for (const delivery of shift.deliveries) ids.add(delivery.order_id);
+  }
+  return ids;
+}
+
 export default function DriverScheduleCompareModal({
   open,
   onClose,
@@ -321,6 +334,8 @@ export default function DriverScheduleCompareModal({
   checkpointSec,
   handoffs,
   driverNames,
+  beforePlan,
+  afterPlan,
   fallbackCoords,
   autoOpenPlayback = false,
 }: DriverScheduleCompareModalProps) {
@@ -358,6 +373,36 @@ export default function DriverScheduleCompareModal({
     () => new Set([...beforeOrderIds].filter(id => !afterOrderIds.has(id))),
     [beforeOrderIds, afterOrderIds],
   );
+  const keptOrderCount = useMemo(
+    () => [...beforeOrderIds].filter(id => afterOrderIds.has(id)).length,
+    [beforeOrderIds, afterOrderIds],
+  );
+  const beforeOtherOrderIds = useMemo(
+    () => collectPlanOrderIds(beforePlan, beforeShift?.id),
+    [beforePlan, beforeShift?.id],
+  );
+  const afterOtherOrderIds = useMemo(
+    () => collectPlanOrderIds(afterPlan, afterShift?.id),
+    [afterPlan, afterShift?.id],
+  );
+  const removedToOtherCount = useMemo(
+    () => [...removedOrderIds].filter(id => afterOtherOrderIds.has(id)).length,
+    [removedOrderIds, afterOtherOrderIds],
+  );
+  const removedUnassignedCount = removedOrderIds.size - removedToOtherCount;
+  const addedFromOtherCount = useMemo(
+    () => [...addedOrderIds].filter(id => beforeOtherOrderIds.has(id)).length,
+    [addedOrderIds, beforeOtherOrderIds],
+  );
+  const addedNewOrPendingIds = useMemo(
+    () => [...addedOrderIds].filter(id => !beforeOtherOrderIds.has(id)),
+    [addedOrderIds, beforeOtherOrderIds],
+  );
+  const addedNewCount = useMemo(
+    () => addedNewOrPendingIds.filter(id => orders.get(id)?.is_new).length,
+    [addedNewOrPendingIds, orders],
+  );
+  const addedWaitingCount = addedNewOrPendingIds.length - addedNewCount;
 
   const beforeA1 = useMemo(() => findCommittedA1(beforeShift, checkpointSec), [beforeShift, checkpointSec]);
   const afterA1 = useMemo(() => findCommittedA1(afterShift, checkpointSec), [afterShift, checkpointSec]);
@@ -578,11 +623,38 @@ export default function DriverScheduleCompareModal({
                   <strong className="is-after">{afterOrderIds.size} đơn</strong>
                 </div>
                 <div className="demo-cmp-kpi__delta">
-                  {addedOrderIds.size > 0 && <Tag color="green">+{addedOrderIds.size} thêm vào</Tag>}
-                  {removedOrderIds.size > 0 && <Tag color="red">−{removedOrderIds.size} chuyển đi</Tag>}
+                  {removedOrderIds.size > 0 && (
+                    afterPlan ? (
+                      <>
+                        {removedToOtherCount > 0 && (
+                          <Tag color="red">−{removedToOtherCount} qua xe khác</Tag>
+                        )}
+                        {removedUnassignedCount > 0 && (
+                          <Tag color="volcano">−{removedUnassignedCount} chưa xếp</Tag>
+                        )}
+                      </>
+                    ) : (
+                      <Tag color="red">−{removedOrderIds.size} chuyển đi</Tag>
+                    )
+                  )}
+                  {addedOrderIds.size > 0 && (
+                    <Tag color="green">+{addedOrderIds.size} thêm vào</Tag>
+                  )}
                   {addedOrderIds.size === 0 && removedOrderIds.size === 0 && (
                     stopsSequenceChanged ? <Tag color="gold">Đổi thứ tự / giờ</Tag> : <Tag color="default">Giữ nguyên lịch</Tag>
                   )}
+                  <small>
+                    {addedOrderIds.size > 0 || removedOrderIds.size > 0
+                      ? [
+                          `Giữ ${keptOrderCount} đơn`,
+                          addedNewCount > 0 && beforePlan ? `+${addedNewCount} đơn mới` : null,
+                          addedWaitingCount > 0 && beforePlan ? `+${addedWaitingCount} từ đơn chờ` : null,
+                          addedFromOtherCount > 0 && beforePlan ? `+${addedFromOtherCount} từ xe khác` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : `−0 · +0 · Giữ cả ${beforeOrderIds.size} đơn`}
+                  </small>
                 </div>
               </>
             ) : (

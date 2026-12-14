@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Empty, Modal, Space, Tag } from 'antd';
 import {
-  ArrowRightOutlined, BankOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined,
+  ArrowRightOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined,
   HistoryOutlined, NodeIndexOutlined, PlusOutlined, ReloadOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { isAxiosError, isCancel } from 'axios';
@@ -20,7 +20,7 @@ import {
   type ScheduleDemoReplanJob,
   type ScheduleDemoResult,
 } from '../types/scheduleDemo';
-import { clockTime, formatDayClock, formatDuration, formatVnd } from '../utils/scheduleDemoFormat';
+import { formatDayClock, formatDuration, formatVnd } from '../utils/scheduleDemoFormat';
 import { buildTransferredOrdersSummary } from '../utils/scheduleDemoTransfers';
 import './DriverScheduleDemoPage.css';
 
@@ -168,7 +168,6 @@ export default function DriverScheduleDemoPage({
   const [error, setError] = useState<string | null>(null);
   const [viewDay, setViewDay] = useState<number | null>(null);
   const [compareDays, setCompareDays] = useState<{ older: number; newer: number } | null>(null);
-  const [showHistory, setShowHistory] = useState(false);
   const [focusedOrderId, setFocusedOrderId] = useState<string | null>(null);
   const [selectedHubId, setSelectedHubId] = useState<string | null>(null);
   const [fleetMapOpen, setFleetMapOpen] = useState(false);
@@ -262,7 +261,6 @@ export default function DriverScheduleDemoPage({
   const afterPlan = afterResult?.plan;
   const before = useMemo(() => deliveryIndex(beforePlan), [beforePlan]);
   const after = useMemo(() => deliveryIndex(afterPlan), [afterPlan]);
-  const dayDeliveries = useMemo(() => deliveryIndex(viewed?.plan), [viewed?.plan]);
   const orders = useMemo(
     () => new Map((afterResult?.orders ?? viewed?.orders)?.map(order => [order.id, order])),
     [afterResult, viewed],
@@ -271,8 +269,7 @@ export default function DriverScheduleDemoPage({
   const names = useMemo(() => new Map(drivers.map(driver => [driver.id, driver.name])), [drivers]);
   const showDriverNames = (slot: DeliverySlot) => slot.driverIds.map(id => names.get(id) ?? id).join(', ');
   const previousDayCompleted = new Set(days[(viewed?.day ?? 1) - 2]?.completed_order_ids);
-  const history = (viewed?.completed_order_ids ?? []).filter(id => !previousDayCompleted.has(id))
-    .sort((a, b) => (dayDeliveries.get(a)?.finished ?? 0) - (dayDeliveries.get(b)?.finished ?? 0));
+  const dayCompletedCount = (viewed?.completed_order_ids ?? []).filter(id => !previousDayCompleted.has(id)).length;
   const changes = useMemo(
     () =>
       afterResult?.orders.filter(
@@ -300,12 +297,12 @@ export default function DriverScheduleDemoPage({
     () =>
       activeInspectResult
         ? buildTransferredOrdersSummary({
-            activeResult: activeInspectResult,
-            versionTimeline,
-            isProposalPreview: isProposalCompare,
-            driverNames: names,
-            ordersById: orders,
-          })
+          activeResult: activeInspectResult,
+          versionTimeline,
+          isProposalPreview: isProposalCompare,
+          driverNames: names,
+          ordersById: orders,
+        })
         : null,
     [activeInspectResult, versionTimeline, isProposalCompare, names, orders],
   );
@@ -322,7 +319,6 @@ export default function DriverScheduleDemoPage({
   function openDay(day: number) {
     setViewDay(day);
     setCompareDays(null);
-    setShowHistory(false);
     setFocusedOrderId(null);
   }
 
@@ -461,8 +457,8 @@ export default function DriverScheduleDemoPage({
         advanceTo(await (continuationJobId
           ? tripsApi.applyDriverScheduleDemoDay(proposal.snapshot_id, undefined, continuationJobId)
           : proposalDatasetId && proposalDatasetId !== DEFAULT_DATASET_ID
-          ? tripsApi.applyDriverScheduleDemoDay(proposal.snapshot_id, proposalDatasetId)
-          : tripsApi.applyDriverScheduleDemoDay(proposal.snapshot_id)));
+            ? tripsApi.applyDriverScheduleDemoDay(proposal.snapshot_id, proposalDatasetId)
+            : tripsApi.applyDriverScheduleDemoDay(proposal.snapshot_id)));
         setProposal(null);
       }
     } catch (cause) {
@@ -487,8 +483,10 @@ export default function DriverScheduleDemoPage({
   function toggleOrder(id: string) {
     setError(null);
     setProposal(null);
-    setState(previous => ({ ...previous, replanJobId: null, selected: previous.selected.includes(id)
-      ? previous.selected.filter(code => code !== id) : [...previous.selected, id] }));
+    setState(previous => ({
+      ...previous, replanJobId: null, selected: previous.selected.includes(id)
+        ? previous.selected.filter(code => code !== id) : [...previous.selected, id]
+    }));
   }
 
   const dayOptions = days.map(day => ({ value: day.day, label: `Ngày ${day.day}` }));
@@ -675,7 +673,7 @@ export default function DriverScheduleDemoPage({
         </section>
 
         <section className="driver-demo__stats" aria-label="Tổng quan đơn và lịch demo">
-          <div><span><CheckCircleOutlined /> {completed ? 'Đã giao' : 'Dự kiến giao'} ngày {viewed.day}</span><strong>{history.length}</strong><small>{viewed.completed_order_ids.length} đơn {completed ? 'đã giao' : 'dự kiến giao'} lũy kế</small></div>
+          <div><span><CheckCircleOutlined /> {completed ? 'Đã giao' : 'Dự kiến giao'} ngày {viewed.day}</span><strong>{dayCompletedCount}</strong><small>{viewed.completed_order_ids.length} đơn {completed ? 'đã giao' : 'dự kiến giao'} lũy kế</small></div>
           {viewed.daily_dispatch ? <div><span><CalendarOutlined /> Đơn chờ phân</span><strong>{viewed.pending_order_ids?.length ?? 0}</strong><small>{viewed.orders.length - viewed.completed_order_ids.length - (viewed.pending_order_ids?.length ?? 0)} đơn đã phân, chờ giao</small></div>
             : <div><span><CalendarOutlined /> {completed ? 'Đơn còn lại cuối ngày' : 'Dự kiến còn cuối ngày'}</span><strong>{viewed.orders.length - viewed.completed_order_ids.length}</strong><small>trong {viewed.orders.length} đơn của lượt</small></div>}
           <div><span><PlusOutlined /> Đơn mới ngày {viewed.day}</span><strong>{viewed.orders.length - (days[viewed.day - 2]?.orders.length ?? viewed.orders.length)}</strong><small>{viewed.orders.filter(order => !order.is_new).length} đơn · {viewed.package_count.toLocaleString('vi-VN')} kiện gốc</small></div>
@@ -701,112 +699,115 @@ export default function DriverScheduleDemoPage({
           </div>
         </section>
 
-        {transferredSummary && transferredSummary.counts.transfer > 0 && (
-          <section className="driver-demo__transfer-strip" aria-label="Tóm tắt đơn trung chuyển qua kho đầu mối">
-            <div className="driver-demo__transfer-strip__head">
-              <strong><BankOutlined /> Đang có {transferredSummary.counts.transfer} đơn ({transferredSummary.transferPackageCount} kiện) trung chuyển qua {transferredSummary.hubSummaries.length} kho đầu mối</strong>
-              <span>{transferredSummary.transferDriverIds.length} tài xế tham gia đổi chặng (Chặng 1 giao vào kho TC · Chặng 2 nhận tại kho TC). Bấm kho để lọc chi tiết:</span>
-            </div>
-            <div className="driver-demo__transfer-strip__hubs">
-              {transferredSummary.hubSummaries.map((hub) => {
-                const active = selectedHubId === hub.warehouseId;
-                return (
-                  <button
-                    key={hub.warehouseId}
-                    type="button"
-                    className={`driver-demo__hub-chip${active ? ' is-active' : ''}`}
-                    onClick={() => handleInspectTransfers(active ? null : hub.warehouseId)}
-                  >
-                    <span>{hub.warehouseName}</span>
-                    <span>· {hub.orderCount} đơn ({hub.packageCount} kiện)</span>
-                  </button>
-                );
-              })}
-              <Button size="small" type="primary" ghost onClick={handleFilterTransferTimeline}>
-                Lọc tài xế trung chuyển
-              </Button>
-            </div>
-          </section>
-        )}
-
-        <div className="driver-demo__body">
-          <aside className="driver-demo__controls" aria-label="Thao tác demo">
-            {closedThrough < current.day ? <section className="demo-panel driver-demo__checkpoint">
-              <h2>Phương án đã áp dụng</h2><p>Chốt ngày để ghi nhận giao hàng theo lịch mô phỏng và mở bước tiếp theo.</p>
-              <Button type="primary" block icon={<CheckCircleOutlined />} onClick={() => setState(previous => ({ ...previous, closedThrough: current.day }))}>Chốt kết quả ngày {current.day}</Button>
-            </section> : nextDay ? <section className="demo-panel driver-demo__orders">
-              <header><div><h2>{isContinuation || current.catalog.length === 0 ? `Đơn chờ ngày ${nextDay}` : `Thêm đơn ngày ${nextDay}`}</h2><p>{isContinuation
-                ? `${current.pending_order_ids?.length ?? 0} đơn còn chờ từ đợt điều phối đã chọn.`
-                : current.daily_dispatch && current.catalog.length === 0
-                ? `${current.pending_order_ids?.length ?? 0} đơn đang chờ phân cho đợt ngày ${nextDay}.`
-                : current.daily_dispatch
-                ? `${current.pending_order_ids?.length ?? 0} đơn đang chờ phân. Bạn có thể thêm đơn mẫu cho đợt này.`
-                : `Mỗi mẫu tạo một đơn mới với mã riêng của ngày ${nextDay}.`}</p></div></header>
-              <ul className="demo-order-list">
-                {current.catalog.map(order => {
-                  const staged = selected.includes(order.id);
-                  const weightLabel = order.total_weight_kg && order.total_weight_kg > 15_000
-                    ? ` · ${(order.total_weight_kg / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} tấn (tách xe)`
-                    : '';
-                  return <li key={order.id} className={staged ? 'is-staged' : undefined}>
-                    <span className="demo-order-list__item"><strong>{order.code}</strong><span>{order.destination}</span><small>{order.package_count} kiện{weightLabel}</small></span>
-                    <Button size="small" type={staged ? 'default' : 'primary'} disabled={!!busy || (!!state.replanJobId && !proposal)} aria-label={`${staged ? 'Bỏ' : 'Thêm'} ${order.code}`} onClick={() => toggleOrder(order.id)}>
-                      {staged ? 'Bỏ' : 'Thêm'}
-                    </Button>
-                  </li>;
-                })}
-              </ul>
-              {proposal ? <>
-                {proposal.daily_dispatch ? <>
-                  <p>Đã có lịch cho {proposal.orders.length - (proposal.pending_order_ids?.length ?? 0)}/{proposal.orders.length} đơn. Còn {proposal.pending_order_ids?.length ?? 0} đơn chờ phân.</p>
-                  {proposal.dispatch_status && <Alert type="warning" showIcon message={proposal.dispatch_status === 'TIMEOUT'
-                    ? 'Hết thời gian tìm phương án cho đơn chờ. Phần chưa xếp được chuyển sang đợt sau.'
-                    : 'Chưa xếp được thêm chuyến cho ca này. Đơn chưa xếp tiếp tục chờ điều phối.'} />}
-                </> : <p>Ngày {proposal.day} có phương án giao đủ {proposal.orders.length} đơn của lượt.</p>}
-                <Button type="primary" block icon={<CheckCircleOutlined />} loading={busy === 'apply-day'} onClick={() => void run('apply-day')}>Áp dụng lịch ngày {nextDay}</Button>
-              </> : <Button type="primary" block icon={<ThunderboltOutlined />} loading={busy === 'advance'} disabled={!!busy} onClick={() => void run('advance')}>
-                  {state.replanJobId ? `Kiểm tra trạng thái ngày ${nextDay}` : selected.length
-                    ? `Tối ưu ngày ${nextDay} (${selected.length} đơn mới)` : current.daily_dispatch ? `Tối ưu ngày ${nextDay}` : `Giữ lịch sang ngày ${nextDay}`}
-                </Button>}
-            </section> : <section className="demo-panel driver-demo__checkpoint"><h2>Đã đến hết kỳ demo</h2><p>Các lịch trong lượt vẫn có thể mở lại và so sánh.</p></section>}
-
-            <section className="demo-panel driver-demo__checkpoint">
-              <header><div><h2>{completed ? 'Giao xong' : 'Dự kiến giao'} ngày {viewed.day}</h2><p>Kết quả theo lịch mô phỏng</p></div><Tag color={completed ? 'success' : 'blue'}>{history.length} đơn</Tag></header>
-              {history.length ? <ul className="demo-checkpoint-list">
-                {(showHistory ? history : history.slice(0, 5)).map(id => {
-                  const slot = dayDeliveries.get(id);
-                  return <li key={id}><span><strong>{orders.get(id)?.code}</strong><small>{orders.get(id)?.destination}</small>{slot && <small>{showDriverNames(slot)}</small>}</span><time>{slot ? clockTime(slot.finished) : '—'}</time></li>;
-                })}
-              </ul> : <p>Chưa có đơn hoàn tất trong ngày này.</p>}
-              {history.length > 5 && <Button type="link" className="demo-history-toggle" onClick={() => setShowHistory(open => !open)}>{showHistory ? 'Thu gọn' : `Xem ${history.length} đơn ${completed ? 'đã giao' : 'dự kiến giao'}`}</Button>}
-            </section>
-          </aside>
-
-          <section ref={scheduleSectionRef} className="demo-panel driver-demo__schedule" aria-labelledby="driver-demo-schedule" aria-busy={busy === 'advance'}>
-            <div className="driver-demo__section-head">
-              <div>
-                <h2 id="driver-demo-schedule">Sơ đồ lịch theo tài xế</h2>
-                <p>
-                  {isProposalCompare
-                    ? `Xem trước đối chiếu 2 phần giữa ${beforeHeaderLabel.toLowerCase()} (đã chốt) và ${afterHeaderLabel.toLowerCase()}`
-                    : compare
-                      ? `Đối chiếu 2 phần trên cùng trục thời gian giữa ${beforeHeaderLabel.toLowerCase()} và ${afterHeaderLabel.toLowerCase()}`
-                      : `Toàn bộ hành trình nhiều ngày của từng tài xế (đang xem Ngày ${viewed.day})`}
+        <section ref={scheduleSectionRef} className="demo-panel driver-demo__schedule" aria-labelledby="driver-demo-schedule" aria-busy={busy === 'advance'}>
+          <div className="driver-demo__section-head">
+            <div>
+              <h2 id="driver-demo-schedule">Sơ đồ lịch theo tài xế</h2>
+              <p>
+                {isProposalCompare
+                  ? `Xem trước đối chiếu 2 phần giữa ${beforeHeaderLabel.toLowerCase()} (đã chốt) và ${afterHeaderLabel.toLowerCase()}`
+                  : compare
+                    ? `Đối chiếu 2 phần trên cùng trục thời gian giữa ${beforeHeaderLabel.toLowerCase()} và ${afterHeaderLabel.toLowerCase()}`
+                    : `Toàn bộ hành trình nhiều ngày của từng tài xế (đang xem Ngày ${viewed.day})`}
+              </p>
+              {closedThrough < current.day && (
+                <p className="driver-demo__stage-note">
+                  Phương án đã áp dụng · Chốt ngày để ghi nhận giao hàng theo lịch mô phỏng và mở bước tiếp theo.
                 </p>
-              </div>
-              <Space wrap>
-                {compare && <Tag color={changes.length ? 'blue' : 'default'}>{changes.length} đơn mới hoặc đổi lịch</Tag>}
-                {activeInspectResult && activeInspectResult.plan.shifts.length > 0 && (
-                  <Button
-                    size="small"
-                    icon={<NodeIndexOutlined />}
-                    onClick={() => setFleetMapOpen(true)}
-                  >
-                    Xem bản đồ đội xe &amp; 3D
-                  </Button>
-                )}
-              </Space>
+              )}
             </div>
+            <Space wrap className="driver-demo__section-actions">
+              {compare && <Tag color={changes.length ? 'blue' : 'default'}>{changes.length} đơn mới hoặc đổi lịch</Tag>}
+              {activeInspectResult && activeInspectResult.plan.shifts.length > 0 && (
+                <Button
+                  icon={<NodeIndexOutlined />}
+                  onClick={() => setFleetMapOpen(true)}
+                >
+                  Xem bản đồ đội xe &amp; 3D
+                </Button>
+              )}
+              {closedThrough < current.day ? (
+                <Button
+                  type="primary"
+                  icon={<CheckCircleOutlined />}
+                  onClick={() => setState(previous => ({ ...previous, closedThrough: current.day }))}
+                >
+                  Chốt kết quả ngày {current.day}
+                </Button>
+              ) : nextDay ? (
+                proposal ? (
+                  <Button
+                    type="primary"
+                    icon={<CheckCircleOutlined />}
+                    loading={busy === 'apply-day'}
+                    onClick={() => void run('apply-day')}
+                  >
+                    Áp dụng lịch ngày {nextDay}
+                  </Button>
+                ) : (
+                  <Button
+                    type="primary"
+                    icon={<ThunderboltOutlined />}
+                    loading={busy === 'advance'}
+                    disabled={!!busy}
+                    onClick={() => void run('advance')}
+                  >
+                    {state.replanJobId ? `Kiểm tra trạng thái ngày ${nextDay}` : selected.length
+                      ? `Tối ưu ngày ${nextDay} (${selected.length} đơn mới)` : current.daily_dispatch ? `Tối ưu ngày ${nextDay}` : `Giữ lịch sang ngày ${nextDay}`}
+                  </Button>
+                )
+              ) : (
+                <Tag color="default">Đã đến hết kỳ demo</Tag>
+              )}
+            </Space>
+          </div>
+
+          {closedThrough >= current.day && nextDay && (
+            <div className="driver-demo__dispatch-bar">
+              <div className="driver-demo__dispatch-summary">
+                <h3>{isContinuation || current.catalog.length === 0 ? `Đơn chờ ngày ${nextDay}` : `Thêm đơn ngày ${nextDay}`}</h3>
+                <p>
+                  {isContinuation
+                    ? `${current.pending_order_ids?.length ?? 0} đơn còn chờ từ đợt điều phối đã chọn.`
+                    : current.daily_dispatch && current.catalog.length === 0
+                    ? `${current.pending_order_ids?.length ?? 0} đơn đang chờ phân cho đợt ngày ${nextDay}.`
+                    : current.daily_dispatch
+                    ? `${current.pending_order_ids?.length ?? 0} đơn đang chờ phân. Bạn có thể thêm đơn mẫu cho đợt này.`
+                    : `Mỗi mẫu tạo một đơn mới với mã riêng của ngày ${nextDay}.`}
+                </p>
+                {proposal && (
+                  <div className="driver-demo__proposal-note">
+                    {proposal.daily_dispatch ? (
+                      <>
+                        <p>Đã có lịch cho {proposal.orders.length - (proposal.pending_order_ids?.length ?? 0)}/{proposal.orders.length} đơn. Còn {proposal.pending_order_ids?.length ?? 0} đơn chờ phân.</p>
+                        {proposal.dispatch_status && <Alert type="warning" showIcon message={proposal.dispatch_status === 'TIMEOUT'
+                          ? 'Hết thời gian tìm phương án cho đơn chờ. Phần chưa xếp được chuyển sang đợt sau.'
+                          : 'Chưa xếp được thêm chuyến cho ca này. Đơn chưa xếp tiếp tục chờ điều phối.'} />}
+                      </>
+                    ) : (
+                      <p>Ngày {proposal.day} có phương án giao đủ {proposal.orders.length} đơn của lượt.</p>
+                    )}
+                  </div>
+                )}
+              </div>
+              {current.catalog.length > 0 && (
+                <ul className="demo-order-list demo-order-list--inline">
+                  {current.catalog.map(order => {
+                    const staged = selected.includes(order.id);
+                    const weightLabel = order.total_weight_kg && order.total_weight_kg > 15_000
+                      ? ` · ${(order.total_weight_kg / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} tấn (tách xe)`
+                      : '';
+                    return <li key={order.id} className={staged ? 'is-staged' : undefined}>
+                      <span className="demo-order-list__item"><strong>{order.code}</strong><span>{order.destination}</span><small>{order.package_count} kiện{weightLabel}</small></span>
+                      <Button size="small" type={staged ? 'default' : 'primary'} disabled={!!busy || (!!state.replanJobId && !proposal)} aria-label={`${staged ? 'Bỏ' : 'Thêm'} ${order.code}`} onClick={() => toggleOrder(order.id)}>
+                        {staged ? 'Bỏ' : 'Thêm'}
+                      </Button>
+                    </li>;
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
 
             {compareDays && !isProposalCompare && <div className="demo-compare-picker">
               <label>Phiên bản trước <select value={compareDays.older} onChange={event => {
@@ -852,9 +853,8 @@ export default function DriverScheduleDemoPage({
                 onClearFocus={handleClearFocus}
                 filterRequest={timelineFilterReq}
               />
-            )}
-          </section>
-        </div>
+          )}
+        </section>
 
         {transferredSummary && activeInspectResult && (
           <div ref={transfersSectionRef}>

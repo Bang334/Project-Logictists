@@ -432,4 +432,70 @@ describe('ScheduleDemoSimulationPanel', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Chạy tới cuối tuyến' }));
     expect(screen.getByText('3D xe 29H-111.11 bước 2')).toBeInTheDocument();
   });
+
+  it('shows explicit minus/plus order movement breakdown in DriverScheduleCompareModal', () => {
+    const mkShift = (id: string, driverId: string, orderIds: string[]) => ({
+      id,
+      driver_id: driverId,
+      vehicle_plate: id,
+      start_sec: 28800,
+      end_sec: 50000,
+      locked: false,
+      onboard_count: 0,
+      stops: orderIds.map((orderId, idx) => ({
+        stop_type: 'DELIVERY' as const,
+        order_id: orderId,
+        location_name: `Kho ${orderId}`,
+        at_sec: 30000 + idx * 1200,
+        finished_sec: 30600 + idx * 1200,
+        package_count: 1,
+      })),
+      deliveries: orderIds.map((orderId, idx) => ({
+        order_id: orderId,
+        at_sec: 30000 + idx * 1200,
+        finished_sec: 30600 + idx * 1200,
+        package_count: 1,
+      })),
+    });
+
+    const beforeShift = mkShift('v1', 'd1', ['o1', 'o2', 'o3', 'o4', 'o5']);
+    const afterShift = mkShift('v1', 'd1', ['o5', 'n1', 'n2', 'n3']);
+    const otherAfterShift = mkShift('v2', 'd2', ['o1', 'o2', 'o3', 'o4']);
+    const orderMap = new Map(
+      ['o1', 'o2', 'o3', 'o4', 'o5', 'n1', 'n2', 'n3'].map(id => [
+        id,
+        {
+          id,
+          code: id.toUpperCase(),
+          destination: `Kho ${id}`,
+          window_start_sec: 0,
+          window_end_sec: 86400,
+          is_new: id.startsWith('n'),
+          package_count: 1,
+        },
+      ]),
+    );
+
+    render(
+      <DriverScheduleCompareModal
+        open
+        onClose={() => {}}
+        driverName="Demo Driver 10"
+        beforeShift={beforeShift}
+        afterShift={afterShift}
+        beforeLabel="Lịch ngày 1"
+        afterLabel="Đề xuất ngày 2"
+        orders={orderMap}
+        checkpointSec={null}
+        beforePlan={{ shifts: [beforeShift] }}
+        afterPlan={{ shifts: [afterShift, otherAfterShift] }}
+      />,
+    );
+
+    expect(screen.getByText('5 đơn')).toBeInTheDocument();
+    expect(screen.getByText('4 đơn')).toBeInTheDocument();
+    expect(screen.getByText('−4 qua xe khác')).toBeInTheDocument();
+    expect(screen.getByText('+3 thêm vào')).toBeInTheDocument();
+    expect(screen.getByText('Giữ 1 đơn · +3 đơn mới')).toBeInTheDocument();
+  });
 });
