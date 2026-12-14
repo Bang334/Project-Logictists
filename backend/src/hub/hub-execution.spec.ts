@@ -35,7 +35,11 @@ describe('hub trip completion guards', () => {
   it.each(['cargo', 'tasks'])('does not release a trip with remaining %s', async kind => {
     const { service, tx, end } = setup();
     if (kind === 'cargo') tx.package.count.mockResolvedValue(1);
-    else tx.tripStop.findMany.mockResolvedValue([{ ...end, tasks: [{ actualQuantity: null, plannedQuantity: 1 }] }]);
+    else tx.tripStop.findMany.mockResolvedValue([
+      { id: 'delivery', sequence: 1, locationId: 'destination', stopType: 'DELIVERY', status: 'COMPLETED',
+        actualArrivalTime: new Date(), actualDepartureTime: new Date(), tasks: [{ actualQuantity: 0, plannedQuantity: 1 }] },
+      end,
+    ]);
     await expect(service.finish(actor, 'trip', 5, undefined, 'dispatcher')).rejects.toBeInstanceOf(ConflictException);
     expect(tx.resourceReservation.updateMany).not.toHaveBeenCalled();
   });
