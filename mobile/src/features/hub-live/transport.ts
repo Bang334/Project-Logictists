@@ -61,8 +61,11 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     }
     return dto;
   }
-  async function read(path: string, session: HubSession) {
+  async function read(path: string, session: HubSession, signal?: AbortSignal) {
     const controller = new AbortController();
+    const cancel = () => controller.abort();
+    if (signal?.aborted) throw new HubHttpError(0, "CANCELLED");
+    signal?.addEventListener("abort", cancel);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -75,6 +78,7 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
         }),
       ]);
     } finally {
+      signal?.removeEventListener("abort", cancel);
       clearTimeout(timer);
     }
   }
@@ -111,9 +115,9 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
       ensure(/^[a-z-]{3,40}$/.test(landmarkId), "INVALID_LANDMARK_ID");
       return read("/routing/geocode?q=" + encodeURIComponent(landmarkId), session);
     },
-    get(session: HubSession, path: string) {
+    get(session: HubSession, path: string, signal?: AbortSignal) {
       ensure(path.startsWith("/hub/") || path.startsWith("/warehouses/"), "INVALID_HUB_PATH");
-      return read(path, session);
+      return read(path, session, signal);
     },
     uploadPhoto(session: HubSession, path: string, body: FormData, key: string) {
       ensure(path.startsWith("/hub/driver/") && /^[a-zA-Z0-9_-]{16,100}$/.test(key), "INVALID_HUB_WIRE");
