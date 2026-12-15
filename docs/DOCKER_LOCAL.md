@@ -37,6 +37,13 @@ khác, không reset hay xóa dữ liệu. File migration có thể chạy lại 
 Script `backend/scripts/prepare-demo-login.cjs` là thao tác chuẩn bị tường minh,
 không chạy khi khởi động và không sửa tài khoản đã tồn tại sai phạm vi.
 
+Nếu Backend cục bộ đang giới hạn dữ liệu bằng `TMS_HUB_AUTO_DEMO_ORDER_IDS`,
+có thể thêm danh sách ID khách demo qua `TMS_HUB_AUTO_DEMO_CUSTOMER_IDS`.
+Điều phối tự động xét cả các đơn được chỉ định và các đơn của khách demo đã
+qua điều kiện lập kế hoạch. Cấu hình này vẫn áp dụng phạm vi chi nhánh của
+người dùng. Để demo ở nhiều chi nhánh, để trống
+`TMS_HUB_AUTO_DEMO_RESOURCE_TAG` nếu nhãn cũ chỉ trỏ đến một đội xe.
+
 Kiểm chứng cho đăng nhập một chạm: backend build/lint đạt, 27 ca kiểm thử
 auth/quyền đạt; frontend build/lint đạt, 10 ca đăng nhập/phiên đạt. Trình duyệt
 đã nhấn từng tài khoản, tải lại trang, đọc profile, đăng xuất và xác nhận token
