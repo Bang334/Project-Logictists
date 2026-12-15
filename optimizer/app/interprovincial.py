@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .models import (
     LocationPoint,
@@ -1010,6 +1010,77 @@ def route_driving_seconds(route: Any) -> int:
     return max(0, stop_drive + ret_drive)
 
 
+ROLLING_DRIVING_WINDOW_SEC = 7 * 86_400
+
+
+def published_driving_intervals(route: Any) -> list[tuple[int, int]] | None:
+    from .route_timeline import build_route_timeline
+
+    timeline = getattr(route, "timeline", None)
+    if not timeline and all(hasattr(route, attr) for attr in ("rest_breaks", "stops", "return_travel_time_sec")):
+        if not route.stops or hasattr(route.stops[0], "travel_time_sec"):
+            timeline = build_route_timeline(route)
+    if timeline is None or not timeline:
+        return None
+    drives = [(segment.start_time_sec, segment.end_time_sec) for segment in timeline if segment.type == "DRIVE"]
+    known = route_driving_seconds(route)
+    return drives if not known or sum(end - start for start, end in drives) == known else None
+
+
+def route_driving_reservation(route: Any) -> tuple[list[tuple[int, int]], tuple[int, int, int] | None]:
+    drives = published_driving_intervals(route)
+    if drives is not None:
+        return drives, None
+    known = route_driving_seconds(route)
+    start = int(getattr(route, "start_time_sec", 0) or 0)
+    end = int(getattr(route, "end_time_sec", 0) or 0)
+    # Old snapshots have a verified driving total but no timestamps for each leg.
+    # In each window, reserve up to that total, bounded by the overlap with the trip.
+    return [], (start, max(end, start + known), known) if known else None
+
+
+def driver_driving_history(drivers: Iterable[Any]) -> dict[str, list[tuple[int, int]]]:
+    history: dict[str, list[tuple[int, int]]] = {}
+    legacy: dict[str, tuple[int, int]] = {}
+    for driver in drivers:
+        physical = str(getattr(driver, "source_driver_id", None) or driver.id)
+        intervals = getattr(driver, "driving_history_intervals_sec", None)
+        if intervals is not None:
+            history[physical] = list(intervals)
+            continue
+        seconds = int(getattr(driver, "initial_weekly_driving_sec", 0) or 0)
+        if seconds > legacy.get(physical, (0, 0))[0]:
+            legacy[physical] = (seconds, int(getattr(driver, "service_day_index", 0) or 0) * 86_400)
+    for physical, (seconds, cutoff) in legacy.items():
+        history.setdefault(physical, [(cutoff - seconds, cutoff)])
+    return history
+
+
+def max_rolling_driving_seconds(
+    intervals: list[tuple[int, int]], reservations: Sequence[tuple[int, int, int]] = (),
+) -> int:
+    changes: dict[int, int] = {}
+    for start, end in intervals:
+        if end <= start:
+            continue
+        for at, delta in ((start, 1), (end, -1), (start + ROLLING_DRIVING_WINDOW_SEC, -1),
+                          (end + ROLLING_DRIVING_WINDOW_SEC, 1)):
+            changes[at] = changes.get(at, 0) + delta
+    for start, end, seconds in reservations:
+        capped = min(seconds, end - start, ROLLING_DRIVING_WINDOW_SEC)
+        for at, delta in ((start, 1), (start + capped, -1),
+                          (end + ROLLING_DRIVING_WINDOW_SEC - capped, -1),
+                          (end + ROLLING_DRIVING_WINDOW_SEC, 1)):
+            changes[at] = changes.get(at, 0) + delta
+    current = peak = slope = previous = 0
+    for at, delta in sorted(changes.items()):
+        current += slope * (at - previous)
+        peak = max(peak, current)
+        slope += delta
+        previous = at
+    return peak
+
+
 def driver_week_index(driver: Any, service_day_index: int) -> int:
     week_index = getattr(driver, "calendar_week_index", None)
     return service_day_index // 7 if week_index is None else week_index
@@ -1027,22 +1098,13 @@ def check_cross_day_resource_conflicts(
     day_drivers: set[Tuple[int, str]] = set()
     vehicle_intervals: Dict[str, List[Tuple[int, int, int]]] = {}
     driver_intervals: Dict[str, List[Tuple[int, int, int]]] = {}
-    driver_weekly_driving: Dict[Tuple[str, int], int] = {}
-
+    driving_reservations: dict[str, list[tuple[int, int, int]]] = {}
+    driving_intervals = driver_driving_history((driver_by_id or {}).values()) if max_weekly_driving_sec else {}
     drivers_by_slot = {
         (str(getattr(driver, "source_driver_id", None) or driver.id),
          getattr(driver, "service_day_index", 0)): driver
         for driver in (driver_by_id or {}).values()
     }
-    if driver_by_id and max_weekly_driving_sec is not None and max_weekly_driving_sec > 0:
-        for drv in driver_by_id.values():
-            phys_d = str(getattr(drv, "source_driver_id", None) or getattr(drv, "id", "") or "")
-            init_sec = int(getattr(drv, "initial_weekly_driving_sec", 0) or 0)
-            if phys_d and init_sec > 0:
-                key = (phys_d, driver_week_index(drv, int(getattr(drv, "service_day_index", 0) or 0)))
-                if init_sec > driver_weekly_driving.get(key, 0):
-                    driver_weekly_driving[key] = init_sec
-
     for route in routes:
         day_idx = int(getattr(route, "service_day_index", 0) or 0)
         start_s = int(getattr(route, "start_time_sec", 0) or 0)
@@ -1089,12 +1151,16 @@ def check_cross_day_resource_conflicts(
                 (day_idx, start_s, end_s)
             )
             if max_weekly_driving_sec is not None and max_weekly_driving_sec > 0:
-                w_key = (phys_driver, driver_week_index(slot_driver, day_idx))
-                driver_weekly_driving[w_key] = (
-                    driver_weekly_driving.get(w_key, 0) + route_driving_seconds(route)
-                )
-                if driver_weekly_driving[w_key] > int(max_weekly_driving_sec):
-                    return True
+                drives, reservation = route_driving_reservation(route)
+                driving_intervals.setdefault(phys_driver, []).extend(drives)
+                if reservation is not None:
+                    driving_reservations.setdefault(phys_driver, []).append(reservation)
+
+    if max_weekly_driving_sec is not None and any(
+        max_rolling_driving_seconds(drives, driving_reservations.get(driver_id, ())) > max_weekly_driving_sec
+        for driver_id, drives in driving_intervals.items() if driver_id in driver_intervals
+    ):
+        return True
 
     rest_gap = max(0, int(min_inter_trip_rest_sec or 0))
     for intervals in driver_intervals.values():

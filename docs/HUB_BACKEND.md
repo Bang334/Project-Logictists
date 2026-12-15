@@ -8,7 +8,7 @@ Yêu cầu đã cho phép triển khai. Quyết định mới của người dù
 
 | Vai trò | Trách nhiệm |
 |---|---|
-| ADMIN | Quản trị mạng kho, tuyến phục vụ, tài khoản và cấu hình; không thay Trưởng chi nhánh duyệt/phát hành |
+| ADMIN | Quản trị mạng kho, tuyến phục vụ, tài khoản và cấu hình. Admin cấp công ty có thể phát hành chuyến đã duyệt. Khi Admin áp dụng job tối ưu tự động, hệ thống duyệt và phát hành chuyến mới trong cùng transaction. |
 | TRANSPORT_DISPATCHER | Xử lý đơn thuộc chi nhánh; lập, sửa và phát hành kế hoạch của chi nhánh quản lý xe |
 | BRANCH_DISPATCH_LEAD | Đọc và duyệt đúng phiên bản kế hoạch của chi nhánh; không lập kế hoạch |
 | WAREHOUSE_OPERATOR | Đọc, tiếp nhận và xuất kiện tại đúng kho được cấp bằng scope LOCATION |
@@ -26,7 +26,7 @@ Giữ mọi bảng cũ và đơn legacy `transportMode = null`; không tự chuy
 3. Chốt dịch vụ: xác nhận đúng phụ phí đã báo, Order thành `CONFIRMED`, lưu `serviceConfirmedAt`. **Kiện vẫn DRAFT**, không coi xác nhận dịch vụ là hàng đã có trong kho.
 4. Kho nguồn lập phiếu `FROM_SHIPPER`, kiểm đếm từng kiện, lưu kích thước mm/gram thực tế và tình trạng. Kiện tốt đã xác nhận mới `READY` và có `currentLocationId`. Bản khai giữ ở `declared*`; đo khác bản khai phải có lý do. Hàng hỏng không được đưa vào hàng đợi sẵn sàng.
 5. Điều phối viên lập kế hoạch từ hàng đợi toàn mạng; vẫn kiểm tra nguồn vật lý, tuyến, khả dụng tài nguyên, pickup trước delivery, tải mỗi chặng và bố trí động từ optimizer hiện hữu. Khi áp dụng và phát hành, backend kiểm tra lại dữ liệu trong transaction. Không trộn HUB_TO_HUB với luồng giao địa chỉ trong một kế hoạch.
-6. Trưởng chi nhánh duyệt version; Điều phối viên phát hành đúng version đã duyệt. Sửa kế hoạch làm mất phê duyệt trước đó. `LoadPlan.sourceTripVersion` gắn với phiên bản đã duyệt; `supportPackageId` được lưu theo bước sau khi các placement trong bước đã tồn tại.
+6. Trưởng chi nhánh duyệt phiên bản. Điều phối viên vận tải hoặc Admin cấp công ty phát hành đúng phiên bản đã duyệt. Sửa kế hoạch làm mất phê duyệt trước đó. `LoadPlan.sourceTripVersion` gắn với phiên bản đã duyệt; `supportPackageId` được lưu theo bước sau khi các placement trong bước đã tồn tại.
 7. Tài xế xác nhận đến/rời các điểm đúng thứ tự. Kho nguồn xác nhận LOAD theo nhiệm vụ và phương án bố trí đã duyệt; kiện chuyển từ kho sang `currentTripId`. Kho đích xác nhận phiếu `FROM_TRIP` sau khi tài xế đã đến kho; không dùng việc tài xế đến/rời để tự xác nhận hàng đích.
 8. `RECEIVED + GOOD` ở đích đưa kiện về kho đích và `DELIVERED`. `DAMAGED` giữ trạng thái hỏng; `MISSING/REJECTED` không xóa hàng còn trên xe, nhiệm vụ nhận ghi 0 và điểm dừng chưa hoàn tất. Phiếu xác nhận bất biến. Có thể tạo phiếu tiếp theo để thực nhận kiện còn thiếu; không sửa chứng từ cũ.
 9. Order chỉ hoàn tất khi mọi kiện `DELIVERED`; Trip chỉ hoàn tất khi hết hàng trên xe, xong nhiệm vụ và tài xế đã xác nhận đến `DEPOT_END`. Kết thúc Trip không tự hoàn tất mọi Order.

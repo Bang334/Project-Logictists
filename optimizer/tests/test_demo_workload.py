@@ -185,3 +185,27 @@ def test_balance_rejects_negligible_peak_drop_with_worse_p90():
     ]
     assert balanced_demo_plan_index(plans) == 2
     assert balanced_demo_plan_index(plans[:2]) is None
+
+
+
+def test_rolling_balance_keeps_other_candidates_in_contract_order(monkeypatch):
+    from app import demo_workload
+    from app.models import FleetOptimizationCandidate
+
+    workload = DemoWorkload(36, 30, 100, frozenset({("order", "item")}), 0, 0)
+    rows = [(100, 110, 36), (105, 115, 25), (102, 109, 36)]
+    candidates = []
+    for rank, (cost, score, peak) in enumerate(rows, start=1):
+        plan = FleetOptimizationResponse.model_construct(total_cost_vnd=cost)
+        candidates.append(FleetOptimizationCandidate(
+            rank=rank, search_strategy=str(peak), solver_objective=score,
+            is_best_found=rank == 1, result=plan,
+        ))
+    monkeypatch.setattr(demo_workload, "measure_demo_workload", lambda _, plan:
+                        replace(workload, peak_driving_sec=25) if plan.total_cost_vnd == 105 else workload)
+    request = FleetOptimizationRequest.model_construct(planning_mode="BALANCED", rolling_next_dispatch_sec=86400)
+    ranked = demo_workload.annotate_batch_candidates(request, candidates)
+    assert [candidate.solver_objective for candidate in ranked] == [115, 109, 110]
+    assert [candidate.comparison_role for candidate in ranked] == ["BALANCED", None, "ECONOMY"]
+    assert [candidate.rank for candidate in ranked] == [1, 2, 3]
+    assert [candidate.is_best_found for candidate in ranked] == [True, False, False]

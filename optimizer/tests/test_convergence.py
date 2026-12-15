@@ -717,3 +717,37 @@ def test_single_pass_rolling_immediate_ingestion_hits_ready_grace(monkeypatch):
     assert batch.stop_reason == "USER_STOP"
     assert batch.candidates
     assert batch.candidates[0].result.total_cost_vnd == 88_000
+
+
+
+def test_staged_convergence_passes_constructed_plan_to_alns(monkeypatch):
+    from app import multi_start
+
+    request = comparison_request()
+    request.rolling_next_dispatch_sec = 86400
+    request.construction_patience_seconds = 0.6
+    request.convergence_patience_seconds = 1.1
+    request.safety_limit_seconds = 12
+    request.hybrid_seed_count = 1
+    original_worker = multi_start._run_hybrid_pool_worker
+    calls = []
+    progress = []
+
+    def track_worker(*args, **kwargs):
+        calls.append((kwargs.get("construction_only", False), args[4]))
+        return original_worker(*args, **kwargs)
+
+    monkeypatch.setattr(multi_start, "_run_hybrid_pool_worker", track_worker)
+    batch = multi_start.MultiStartFleetOptimizer(
+        request, progress_callback=progress.append, _allow_process_pool=False,
+    ).solve(max_candidates=1)
+    assert batch.candidates
+    assert batch.stop_reason == "CONVERGED"
+    assert calls[0] == (True, None)
+    first_alns = next(warm for constructing, warm in calls if not constructing)
+    assert first_alns and first_alns["routes"]
+    construction = next(point for point in progress if point["phase"] == "P1_CONSTRUCT")
+    alns = next(point for point in progress if point["phase"] == "ALNS")
+    assert construction["patience_sec"] == 0.6
+    assert alns["patience_sec"] == 1.1
+    assert alns["stagnant_sec"] == 0

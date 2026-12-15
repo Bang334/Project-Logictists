@@ -112,6 +112,7 @@ class DriverOption(StrictContractModel):
     strict_home_location: bool = False
     initial_weekly_driving_sec: int = Field(default=0, ge=0)
     calendar_week_index: Optional[int] = Field(default=None, ge=0)
+    driving_history_intervals_sec: Optional[list[tuple[int, int]]] = None
     available_end_sec: Optional[int] = Field(default=None, gt=0)
     allows_overnight: bool = False
 
@@ -561,12 +562,15 @@ class FleetOptimizationRequest(StrictContractModel):
     )
     convergence_min_explore_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
     convergence_patience_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
+    construction_patience_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
     convergence_min_cycles: Optional[int] = Field(default=None, ge=1, le=100)
     convergence_patience: Optional[int] = Field(default=None, ge=1, le=500)
     convergence_min_delta: Optional[float] = Field(default=None, ge=0.0, le=0.5)
     convergence_max_restarts: Optional[int] = Field(default=None, ge=0, le=20)
     rolling_next_dispatch_sec: Optional[int] = Field(default=None, ge=1)
     rolling_required_order_ids: List[str] = Field(default_factory=list, max_length=10_000)
+    rolling_benchmark_vehicles: Optional[List[FleetVehicle]] = None
+    rolling_benchmark_drivers: Optional[List[DriverOption]] = None
     early_stop_patience: int = Field(default=0, ge=0, le=1000)
     hybrid_seed_count: int = Field(default=0, ge=0, le=20)
     planning_mode: Literal["ECONOMY", "BALANCED"] = "ECONOMY"

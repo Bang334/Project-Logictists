@@ -1,7 +1,7 @@
 import { App } from 'antd';
 import { AxiosError, AxiosHeaders } from 'axios';
 import dayjs from 'dayjs';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ordersApi, tripsApi } from '../api/client';
 import AutomaticDispatchPage from '../pages/AutomaticDispatchPage';
@@ -193,20 +193,31 @@ function axiosResponse<T>(data: T) {
 }
 
 describe('AutomaticDispatchPage reload restore', () => {
-  it('hides redundant rolling schedule buttons on branch toolbar and keeps the live plan intact when switching scope to demo and back', async () => {
+  it('opens day two from the current plan without running optimization and keeps the live plan intact', async () => {
     const job = makeJob();
     job.result!.rolling_dispatch = {
       readyOrderCount: 10, estimatedOrderCount: 2, candidateOrderCount: 4,
       scheduledOrderCount: 1, outsideCandidateCount: 6, deferredOrders: [], deferredLatePenaltyEstimateVnd: 0,
     };
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    vi.mocked(tripsApi.openRollingScheduleDemo).mockResolvedValue({
+      day: 1, snapshot_id: 'current-plan-day-1', dataset_name: 'Phương án hiện tại',
+      package_count: 2, replan_candidate_count: 0, drivers: [], catalog: [], orders: [],
+      plan: { shifts: [] }, completed_order_ids: [],
+    });
     render(<App><AutomaticDispatchPage /></App>);
 
-    const apply = await screen.findByText('Áp dụng phương án #1');
+    const apply = await screen.findByText('Áp dụng');
     expect(apply.closest('button')).toBeEnabled();
     expect(screen.queryByText('Xem demo lịch tài xế')).toBeNull();
-    expect(screen.queryByText('Tiếp tục tối ưu ngày 2')).toBeNull();
+    expect(screen.queryByText('Tối ưu theo đợt')).toBeNull();
     expect(await screen.findByTestId('mapbox-map')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Demo tối ưu ngày 2'));
+    expect(await screen.findByText('1 ngày từ phương án thật')).toBeInTheDocument();
+    expect(tripsApi.openRollingScheduleDemo).toHaveBeenCalledWith(job.id, 1, expect.any(AbortSignal));
+    expect(tripsApi.runAutomaticOptimization).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Quay lại điều phối'));
 
     const scopeSelect = screen.getByRole('combobox', { name: 'Chọn chi nhánh điều phối tự động' });
     fireEvent.mouseDown(scopeSelect);
@@ -218,8 +229,8 @@ describe('AutomaticDispatchPage reload restore', () => {
     fireEvent.mouseDown(demoScopeSelect);
     fireEvent.click(await screen.findByText('BRANCH-DAD · Kho Vận Miền Trung - Chi nhánh Đà Nẵng'));
 
-    expect((await screen.findByText('Áp dụng phương án #1')).closest('button')).toBeEnabled();
-    expect(screen.getByText('Tối ưu theo đợt').closest('button')).toBeInTheDocument();
+    expect((await screen.findByText('Áp dụng')).closest('button')).toBeEnabled();
+    expect(screen.getByText('Demo tối ưu ngày 2').closest('button')).toBeInTheDocument();
     expect(tripsApi.applyAutomaticOptimization).not.toHaveBeenCalled();
   });
 
@@ -306,18 +317,12 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(await screen.findByText('Đã xếp 1/2 đơn ứng viên')).toBeInTheDocument();
     expect(screen.getByText(/3 đơn ngoài đợt xét/)).toBeInTheDocument();
     expect(screen.getByText('KH-02')).toBeInTheDocument();
-    const candidateCard = screen.getByText('So sánh phương án điều phối').closest('.ant-card') as HTMLElement | null;
-    if (!candidateCard) throw new Error('Missing candidate card');
-    const approve1 = screen.getByText(/Áp dụng phương án #1/).closest('button');
-    if (!approve1) throw new Error('Missing apply button #1');
-    expect(approve1).toBeEnabled();
-    expect(within(candidateCard).getByRole('columnheader', { name: 'Đơn chờ đợt sau' })).toBeInTheDocument();
-    fireEvent.click(within(candidateCard).getByRole('button', { name: 'So sánh phương án #2' }));
-    expect(await screen.findByText('Đã xếp 2/2 đơn ứng viên')).toBeInTheDocument();
-    expect(screen.queryByText('KH-02')).not.toBeInTheDocument();
-    const approve2 = screen.getByText(/Áp dụng phương án #2/).closest('button');
-    if (!approve2) throw new Error('Missing apply button #2');
-    expect(approve2).toBeEnabled();
+    expect(screen.getByText('Chi tiết chi phí phương án tốt nhất')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Phương án #1' })).toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: 'Phương án #2' })).not.toBeInTheDocument();
+    expect(screen.queryByText('So sánh phương án điều phối')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Áp dụng$/ })).toBeEnabled();
+    expect(tripsApi.getAutomaticOptimizationCandidate).not.toHaveBeenCalled();
   }, 45_000);
 
   it('enables both run modes after cancellation and keeps retries scoped to the selected mode', async () => {
@@ -424,7 +429,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(await screen.findByText('Không tải được phương án tối ưu đã lưu')).toBeInTheDocument();
     expect(screen.getByText('Hãy tải lại trang hoặc chạy tối ưu mới.')).toBeInTheDocument();
     expect(screen.queryByText('Job tối ưu: SUCCEEDED')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Áp dụng phương án #1/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Áp dụng$/ })).toBeDisabled();
   }, 30_000);
 
   it('matches delivery numbers to pickups without changing the simulated stop sequence', async () => {
@@ -547,14 +552,16 @@ describe('AutomaticDispatchPage reload restore', () => {
 
   it('displays applied actions when an APPLIED job is restored without localStorage', async () => {
     const job = makeJob({ status: 'APPLIED' });
+    const onNavigate = vi.fn();
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
 
-    render(<App><AutomaticDispatchPage /></App>);
+    render(<App><AutomaticDispatchPage onNavigate={onNavigate} /></App>);
 
     await waitFor(() => {
       expect(screen.getByText('Đã áp dụng phương án')).toBeInTheDocument();
     });
-    expect(screen.getByText('Mở Bàn điều phối để Phát hành')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Mở trang Phát hành chuyến'));
+    expect(onNavigate).toHaveBeenCalledWith('dispatch-publish');
     const resetBtn = screen.getByText('Bắt đầu đợt điều phối mới');
     expect(resetBtn).toBeInTheDocument();
 
@@ -578,12 +585,12 @@ describe('AutomaticDispatchPage reload restore', () => {
 
     render(<App><AutomaticDispatchPage /></App>);
     expect(await screen.findByText(/CHUYEN-A · sau Điểm A1/)).toBeInTheDocument();
-    const approve = await screen.findByRole('button', { name: /Áp dụng phương án #1/ });
+    const approve = await screen.findByRole('button', { name: /Áp dụng$/ });
     expect(approve).toBeEnabled();
     fireEvent.click(approve);
     expect(tripsApi.applyAutomaticOptimization).toHaveBeenCalledExactlyOnceWith(job.id, 1, undefined);
     expect(await screen.findByText('Đã duyệt phương án sau điểm hiện tại')).toBeInTheDocument();
-    expect(screen.queryByText('Mở Bàn điều phối để Phát hành')).toBeNull();
+    expect(screen.queryByText('Mở trang Phát hành chuyến')).toBeNull();
   });
 
   it('uses tomorrow for a new request and shows the saved job’s effective time separately', async () => {

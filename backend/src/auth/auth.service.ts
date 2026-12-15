@@ -5,7 +5,7 @@ import * as bcrypt from 'bcryptjs';
 import { createHmac } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { authConfig } from './auth.config';
-import { AccessGrant, Principal, activeLoginScope, grantAllows, isWarehouseGrant } from './access';
+import { AccessGrant, Principal, TRIP_SCHEDULE_PUBLISH, activeLoginScope, grantAllows, isWarehouseGrant } from './access';
 import { LoginDto } from './login.dto';
 import { Prisma, User } from '@prisma/client';
 import { DEMO_ACCOUNTS, DemoRole } from './demo-login.dto';
@@ -128,7 +128,8 @@ export class AuthService {
         };
         return {
           ...grant,
-          permissions: grant.permissions.filter((permission) => grantAllows(grant, permission)),
+          permissions: [...new Set([...grant.permissions, TRIP_SCHEDULE_PUBLISH]
+            .filter((permission) => grantAllows(grant, permission)))],
         };
       });
   }

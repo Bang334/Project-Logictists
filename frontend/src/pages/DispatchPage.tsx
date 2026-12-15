@@ -1347,7 +1347,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                     {canLoadPlanningInputs && !activeTrip.hubRelayLeg && !activeTrip.planningSnapshot?.hubPartialRecovery && ['DRAFT', 'PLANNED'].includes(activeTrip.status) && (
                       <Button size="small" onClick={() => handleStartEdit(activeTrip)}>Chỉnh sửa kế hoạch</Button>
                     )}
-                    {publishView && activeTrip.status === 'PLANNED' && can('trips.publish') && (
+                    {publishView && activeTrip.status === 'PLANNED' && can('trips.publishSchedule') && (
                       <Button
                         type="primary"
                         size="small"

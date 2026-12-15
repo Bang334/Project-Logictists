@@ -11,7 +11,7 @@ const branchPages: Record<string, readonly string[]> = {
 const adminPages = new Set([
   'dashboard', 'orders', 'trips', 'branches', 'branch-detail', 'warehouses',
   'fleet', 'customers', 'accounts', 'settings', 'audit-logs',
-  'dispatch-auto', 'tracking-demo',
+  'dispatch-auto', 'dispatch-publish', 'tracking-demo',
 ]);
 
 export function isCompanyAdmin(user: User | null | undefined): boolean {
@@ -40,7 +40,7 @@ export function canOpenTab(user: User | null, tab: string, can: (permission: str
   if (tab === 'dashboard') return ['orders.read', 'trips.read', 'vehicles.read', 'drivers.read'].some(can);
   if (tab === 'fleet') return can('vehicles.read') || can('drivers.read');
   if (tab === 'dispatch-manual') return can('trips.plan') || can('trips.approve');
-  if (tab === 'dispatch-publish') return can('trips.publish');
+  if (tab === 'dispatch-publish') return can('trips.publishSchedule');
   const tms: Record<string, string> = { orders: 'orders.read', 'dispatch-auto': 'trips.plan', 'tracking-demo': 'trips.plan', 'demo-lich-tai-xe': 'trips.plan', settings: 'settings.read' };
   if (tms[tab]) return can(tms[tab]);
   return false;

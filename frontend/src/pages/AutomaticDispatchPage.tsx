@@ -9,7 +9,6 @@ import {
   Card,
   Col,
   Collapse,
-  Descriptions,
   Empty,
   Input,
   Modal,
@@ -60,13 +59,12 @@ import {
   DeleteOutlined,
   ReloadOutlined,
   SettingOutlined,
-  SwapOutlined,
 } from '@ant-design/icons';
-import { branchesApi, driversApi, mapboxApi, ordersApi, settingsApi, tripsApi, vehiclesApi, zonesApi, type AvailableDispatchOrdersSummary } from '../api/client';
+import { apiErrorMessage, branchesApi, driversApi, ordersApi, settingsApi, tripsApi, vehiclesApi, zonesApi, type AvailableDispatchOrdersSummary } from '../api/client';
 import { getRealtimeSocket } from '../api/realtime';
 import MapboxMap, { MAP_ROUTE_COLORS, MapMarker, type MapSimulationControls, type SimulationPositionSource } from '../components/MapboxMap';
 import FloorPackingVisualizer from '../components/FloorPackingVisualizer';
-import { BenchmarkCostComparisonCard } from '../components/BenchmarkCostComparisonCard';
+import { DispatchPlanCostTable } from '../components/DispatchPlanCostTable';
 import { EditDriverModal } from '../components/EditDriverModal';
 import { EditVehicleModal } from '../components/EditVehicleModal';
 import { HubReadyOrderDrawer, HubReadyPackageTable, readyWarehouseLabel } from '../components/HubReadyOrderDrawer';
@@ -84,8 +82,6 @@ import {
   Branch,
   Driver,
   OptimizedRouteUI,
-  OptimizationCandidateSummaryUI,
-  FleetOptimizationResultUI,
   PlanningObjectiveBreakdownUI,
   RunAutomaticOptimizationPayloadUI,
   Vehicle,
@@ -118,6 +114,8 @@ import { buildRouteStopLabels } from '../utils/routeStopLabels';
 import { summarizeDriverActivity } from '../utils/dispatchDriverActivity';
 import { formatDecimal } from '../utils/format';
 
+import type { RollingDemoProgress } from './DriverScheduleDemoPage';
+
 const DriverScheduleDemoPage = lazy(() => import('./DriverScheduleDemoPage'));
 
 dayjs.extend(utc);
@@ -142,7 +140,7 @@ const getStopAction = (stop: OptimizedRouteUI['stops'][number]) => {
   }
   return stop.stop_type === 'PICKUP' ? 'Nhận hàng' : 'Trả hàng';
 };
-const DIRECT_COMPARISON = 0;
+const selectedCandidateNumber = 1;
 const ACTIVE_OPTIMIZATION_STATUSES = new Set(['PENDING', 'RUNNING', 'STOP_REQUESTED', 'RETRYING', 'CANCEL_REQUESTED']);
 const DEMO_CUSTOM_JSON_SCOPE = 'demo:custom-json';
 const DEMO_CASE_PREFIX = 'demo:case:';
@@ -166,10 +164,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const { user, can, branchId, setBranchId, scopeVersion } = useAuth();
   const [localScheduleDemoOpen, setLocalScheduleDemoOpen] = useState(false);
   const showScheduleDemo = scheduleDemoOpen ?? localScheduleDemoOpen;
+  const [rollingDemoOpen, setRollingDemoOpen] = useState(false);
+  const [rollingDemo, setRollingDemo] = useState<RollingDemoProgress>();
+  const [openingRollingDemo, setOpeningRollingDemo] = useState(false);
+  const rollingDemoRequest = useRef<AbortController | null>(null);
   const scheduleDemoMainRef = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (showScheduleDemo) scheduleDemoMainRef.current?.focus();
-  }, [showScheduleDemo]);
+    if (showScheduleDemo || rollingDemoOpen) scheduleDemoMainRef.current?.focus();
+  }, [showScheduleDemo, rollingDemoOpen]);
   const changeScheduleDemo = (open: boolean) => {
     if (scheduleDemoOpen !== undefined && onNavigate) {
       onNavigate(open ? 'demo-lich-tai-xe' : 'dispatch-auto');
@@ -194,17 +196,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const [loadingCounts, setLoadingCounts] = useState({ orders: true, vehicles: true, drivers: true });
   const countRequest = useRef(0);
   const [optimization, setOptimization] = useState<AutomaticOptimizationResponseUI | null>(null);
-  const [selectedCandidateNumber, setSelectedCandidateNumber] = useState(1);
-  const [lastNonDirectCandidateNumber, setLastNonDirectCandidateNumber] = useState(1);
-  const [selectedCandidateResult, setSelectedCandidateResult] = useState<FleetOptimizationResultUI | null>(null);
-  const [loadedCandidateResults, setLoadedCandidateResults] = useState<Record<number, FleetOptimizationResultUI>>({});
-  const [loadingCandidate, setLoadingCandidate] = useState(false);
-  const candidateRequest = useRef<symbol | null>(null);
-  const applyingRequest = useRef(false);
-  const [exportingCandidates, setExportingCandidates] = useState(false);
+  useEffect(() => () => {
+    rollingDemoRequest.current?.abort();
+  }, [optimization?.id, selectedBranchId]);
   const [submittingOptimization, setSubmittingOptimization] = useState<'BATCH' | 'ALL' | null>(null);
   const [requestingStop, setRequestingStop] = useState(false);
   const [requestingCancellation, setRequestingCancellation] = useState(false);
+  const applyingRequest = useRef(false);
   const [applying, setApplying] = useState(false);
   const [costReasonPrompt, setCostReasonPrompt] = useState<{ jobId: string; candidateNumber: number; amount: number } | null>(null);
   const [costReason, setCostReason] = useState('');
@@ -215,12 +213,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const [enableSim, setEnableSim] = useState<boolean>(false);
   const simulationControlsRef = useRef<MapSimulationControls>(null);
   const [mapPlaying, setMapPlaying] = useState(false);
-  const [directRoadAttempt, setDirectRoadAttempt] = useState(0);
-  const [directRoad, setDirectRoad] = useState<{
-    route: OptimizedRouteUI;
-    attempt: number;
-    coordinates: [number, number][] | null;
-  }>();
   const [activeStepIndex, setActiveStepIndex] = useState<number>(0);
   const displayedStepRef = useRef(0);
   useLayoutEffect(() => {
@@ -245,7 +237,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const selectedScopeValue = demoScope ?? selectedBranchId;
   const [effectiveSettings, setEffectiveSettings] = useState<EffectiveSettings | null>(null);
   const [restrictedZones, setRestrictedZones] = useState<import('../types').LoadRestrictionZone[]>([]);
-  const [demoCandidatesMap, setDemoCandidatesMap] = useState<Record<number, FleetOptimizationResultUI> | null>(null);
   const [runningDemo, setRunningDemo] = useState<boolean>(false);
   const [demoProgress, setDemoProgress] = useState<DemoRunProgressUI | null>(null);
   const [demoPollFailed, setDemoPollFailed] = useState<boolean>(false);
@@ -593,10 +584,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     restoreRequestIdRef.current += 1;
     optimizationRequestRef.current = null;
     setOptimization(null);
-    setSelectedCandidateNumber(1);
-    setLastNonDirectCandidateNumber(1);
-    setSelectedCandidateResult(null);
-    setLoadedCandidateResults({});
     setAppliedTripCount(null);
     setSelectedVehicleForMap('ALL');
     setEnableSim(false);
@@ -612,13 +599,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   }, [message, optimization, requestingCancellation, resetOptimizationView]);
 
   useEffect(() => {
-    const initialCandidate = appliedCandidateNumber ?? 1;
-    setSelectedCandidateNumber(initialCandidate);
-    setLastNonDirectCandidateNumber(initialCandidate);
-    setSelectedCandidateResult(null);
-    setLoadedCandidateResults({});
-    candidateRequest.current = null;
-    setLoadingCandidate(false);
     const stored = activeOptimizationBranchId ? getAutoDispatchState(activeOptimizationBranchId) : null;
     setSelectedVehicleForMap(stored && stored.optimizationJobId === activeOptimizationJobId
       ? stored.selectedVehicleForMap ?? 'ALL'
@@ -768,8 +748,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   };
 
   const applyOptimization = async (reason?: string) => {
-    if (!optimization || optimization.status !== 'SUCCEEDED' || selectedCandidateNumber === DIRECT_COMPARISON
-      || candidateRequest.current || applyingRequest.current || appliedTripCount !== null) return;
+    if (!optimization || optimization.status !== 'SUCCEEDED' || applyingRequest.current || appliedTripCount !== null) return;
     if (optimization.branchId !== selectedBranchId) {
       message.error(
         'Phương án tối ưu không thuộc chi nhánh đang chọn! Vui lòng chọn lại hoặc chạy tối ưu mới.',
@@ -784,7 +763,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     }
     const job = optimization;
     const candidateNumber = selectedCandidateNumber;
-    const candidateResult = selectedCandidateResult ?? job.result;
     const requestId = restoreRequestIdRef.current;
     try {
       applyingRequest.current = true;
@@ -799,7 +777,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       const tripCount = response.data.trips.length;
       setAppliedTripCount(tripCount);
       setOptimization(current => current?.id === job.id
-        ? { ...current, status: 'APPLIED', appliedCandidateNumber: candidateNumber, result: candidateResult }
+        ? { ...current, status: 'APPLIED', appliedCandidateNumber: candidateNumber }
         : current);
 
       if (selectedBranchId) {
@@ -816,8 +794,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       }
 
       const pending = response.data.pendingActiveTripCount ?? 0;
+      const published = response.data.publishedTripCount ?? 0;
       message.success([
-        tripCount ? `Đã tạo ${tripCount} chuyến và phân công tài xế.` : '',
+        published ? `Đã phát hành ${published} chuyến. Tài xế có thể xem lịch trong ứng dụng.`
+          : tripCount ? `Đã tạo ${tripCount} chuyến và phân công tài xế.` : '',
         pending ? `Đã duyệt ${pending} thay đổi cho chuyến đang chạy. Hệ thống kiểm tra lại khi tài xế xác nhận xong điểm hiện tại.` : '',
       ].filter(Boolean).join(' '));
       if (response.data.skippedActiveTripCount) {
@@ -912,11 +892,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     setDemoPollFailed(false);
     setDemoStopping(false);
     setDemoCanceling(false);
-    setSelectedCandidateNumber(1);
-    setLastNonDirectCandidateNumber(1);
-    setSelectedCandidateResult(null);
-    setLoadedCandidateResults({});
-    setDemoCandidatesMap(null);
     setAppliedTripCount(null);
     setSelectedVehicleForMap('ALL');
     setEnableSim(false);
@@ -1001,11 +976,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       setDemoStopping(false);
       setDemoCanceling(false);
       setOptimization(null);
-      setDemoCandidatesMap(null);
-      setSelectedCandidateResult(null);
-      setLoadedCandidateResults({});
-      setSelectedCandidateNumber(1);
-      setLastNonDirectCandidateNumber(1);
       setSelectedVehicleForMap('ALL');
       setActiveStepIndex(0);
       setEnableSim(false);
@@ -1037,9 +1007,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       });
       if (demoRunAbortRef.current !== controller) return;
       setOptimization(res.data);
-      if (res.data.candidateResults) {
-        setDemoCandidatesMap(res.data.candidateResults);
-      }
       const caseName = isCustomDemoUpload
         ? customDemoFileName || 'JSON tùy chỉnh'
         : (demoCases.find((c) => c.id === selectedDemoCaseId)?.name || selectedDemoCaseId);
@@ -1073,14 +1040,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     setDemoPollFailed(false);
     setDemoStopping(false);
     setDemoCanceling(false);
-    setSelectedCandidateNumber(1);
-    setLastNonDirectCandidateNumber(1);
-    setSelectedCandidateResult(null);
-    setLoadedCandidateResults({});
     setSelectedVehicleForMap('ALL');
     setActiveStepIndex(0);
     setEnableSim(false);
-    setDemoCandidatesMap(null);
     message.success('Đã làm mới dữ liệu thử nghiệm Demo');
   };
 
@@ -1090,87 +1052,52 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       : Boolean(optimization && selectedBranchId && optimization.branchId === selectedBranchId),
   );
   const isApplied = appliedTripCount !== null || (isOptimizationValid && optimization?.status === 'APPLIED');
-  const optimizerResult = isOptimizationValid
-    ? selectedCandidateResult ?? optimization?.result
-    : null;
-  const directMetric = optimizerResult?.benchmarks?.direct_dedicated ?? optimization?.result?.benchmarks?.direct_dedicated;
-  const directRoutes = directMetric?.is_feasible ? directMetric.routes : undefined;
-  const showingDirect = selectedCandidateNumber === DIRECT_COMPARISON && Boolean(directRoutes?.length);
-  const result = useMemo(() => showingDirect && optimizerResult && directMetric && directRoutes?.length ? {
-    ...optimizerResult,
-    routes: directRoutes,
-    unassigned_orders: [],
-    transfer_handoffs: [],
-    total_cost_vnd: directMetric.total_cost_vnd,
-    total_distance_km: directMetric.total_distance_km,
-    total_duration_minutes: directMetric.total_duration_minutes,
-    diagnostics: [],
-  } : optimizerResult, [showingDirect, optimizerResult, directMetric, directRoutes]);
+  const result = isOptimizationValid ? optimization?.result : null;
+  const canOpenRollingDemo = Boolean(
+    (optimization?.status === 'SUCCEEDED' || optimization?.status === 'APPLIED') &&
+    result?.rolling_dispatch && result.routes.length && !result.active_trip_suffixes?.plans.length,
+  );
+  const openRollingDemo = async () => {
+    if (!optimization || !canOpenRollingDemo || (rollingDemoRequest.current && !rollingDemoRequest.current.signal.aborted)) return;
+    const sourceJobId = optimization.id;
+    if (rollingDemo?.sourceJobId === sourceJobId) {
+      setRollingDemoOpen(true);
+      return;
+    }
+    const request = new AbortController();
+    rollingDemoRequest.current = request;
+    setOpeningRollingDemo(true);
+    try {
+      const dayOne = await tripsApi.openRollingScheduleDemo(sourceJobId, selectedCandidateNumber, request.signal);
+      if (request.signal.aborted) return;
+      setRollingDemo({ sourceJobId, days: [dayOne], closedThrough: dayOne.day });
+      setRollingDemoOpen(true);
+    } catch (error) {
+      if (!request.signal.aborted) message.error(apiErrorMessage(error));
+    } finally {
+      if (rollingDemoRequest.current === request) {
+        rollingDemoRequest.current = null;
+        setOpeningRollingDemo(false);
+      }
+    }
+  };
   const driverActivity = useMemo(
     () => summarizeDriverActivity(result?.routes ?? []),
     [result],
   );
-  const directCandidate: OptimizationCandidateSummaryUI | undefined = directMetric && directRoutes?.length ? {
-    candidateNumber: DIRECT_COMPARISON,
-    searchStrategy: 'Chuyến đơn lẻ',
-    improvementSequence: 0,
-    solverObjective: directMetric.selection_score_vnd || directMetric.total_cost_vnd,
-    planningSpanDays: directMetric.planning_span_days ?? 0,
-    driverCalendarSalaryVnd: directMetric.driver_calendar_salary_vnd ?? 0,
-    driverIdleSalaryAllocationVnd: directMetric.driver_idle_salary_allocation_vnd ?? 0,
-    operationalLatePenaltyVnd: directMetric.operational_late_penalty_vnd ?? 0,
-    isBestFound: false,
-    feasibilityStatus: 'SUCCESS',
-    totalCostVnd: directMetric.total_cost_vnd,
-    totalDistanceKm: directMetric.total_distance_km,
-    totalDurationMinutes: directMetric.total_duration_minutes,
-    routeCount: directRoutes.length,
-    physicalVehicleCount: directMetric.physical_vehicle_count ?? new Set(directRoutes.map(route => route.vehicle_id)).size,
-    deliveryVisitCount: directRoutes.reduce((total, route) => total + route.stops.filter(stop => stop.stop_type === 'DELIVERY').length, 0),
-    unassignedOrderCount: 0,
-  } : undefined;
   const completeCandidates = optimization?.candidates.filter(candidate =>
     candidate.unassignedOrderCount === 0 && !candidate.deferredOrderCount && Number.isFinite(candidate.totalCostVnd)) ?? [];
   const comparableCandidate = completeCandidates.find(candidate => candidate.candidateNumber === selectedCandidateNumber);
-  const unassignedOrderIds = new Set(result?.unassigned_orders.map(order => order.order_id));
-  const plannedOrderIds = new Set(result?.routes.flatMap(route => route.stops.flatMap(stop =>
-    stop.stop_type === 'DELIVERY' && stop.order_id && !unassignedOrderIds.has(stop.order_id) ? [stop.order_id] : [])));
-  const candidateOrderCount = plannedOrderIds.size + unassignedOrderIds.size;
-  const candidateCoverage = candidateOrderCount ? `Dự kiến phục vụ ${plannedOrderIds.size}/${candidateOrderCount} đơn ứng viên` : 'Phạm vi đơn chưa được ghi trong kết quả này';
   const higherCostDelta = comparableCandidate
     ? comparableCandidate.totalCostVnd - Math.min(...completeCandidates.map(candidate => candidate.totalCostVnd))
     : 0;
-  const displayedCandidateNumber =
-    selectedCandidateNumber === DIRECT_COMPARISON
-      ? lastNonDirectCandidateNumber
-      : selectedCandidateNumber;
-  const comparisonCandidateResults = useMemo(() => {
-    const merged: Record<number, FleetOptimizationResultUI> = {
-      ...(demoCandidatesMap ?? {}),
-      ...loadedCandidateResults,
-    };
-    if (optimization?.result) {
-      merged[appliedCandidateNumber ?? 1] = optimization.result;
-    }
-    if (selectedCandidateResult && selectedCandidateNumber !== DIRECT_COMPARISON) {
-      merged[selectedCandidateNumber] = selectedCandidateResult;
-    }
-    return merged;
-  }, [
-    demoCandidatesMap,
-    loadedCandidateResults,
-    appliedCandidateNumber,
-    optimization?.result,
-    selectedCandidateNumber,
-    selectedCandidateResult,
-  ]);
   const activePlanningObjective = useMemo<PlanningObjectiveBreakdownUI | null>(() => {
-    if (!optimizerResult) return null;
-    if (optimizerResult.planning_objective && optimizerResult.planning_objective.selection_score_vnd > 0) {
-      return optimizerResult.planning_objective;
+    if (!result) return null;
+    if (result.planning_objective && result.planning_objective.selection_score_vnd > 0) {
+      return result.planning_objective;
     }
     const matchedCandidate = optimization?.candidates.find(
-      (candidate) => candidate.candidateNumber === displayedCandidateNumber,
+      (candidate) => candidate.candidateNumber === selectedCandidateNumber,
     ) ?? optimization?.candidates[0];
     if (
       matchedCandidate &&
@@ -1188,7 +1115,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       };
     }
     return null;
-  }, [displayedCandidateNumber, optimizerResult, optimization]);
+  }, [result, optimization]);
   const transferredOrderIds = useMemo(
     () => new Set((result?.transfer_handoffs ?? []).map((handoff) => handoff.order_id)),
     [result],
@@ -1211,80 +1138,19 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     );
   }, [result]);
 
-  const selectCandidate = async (candidateNumber: number) => {
-    if (!optimization || candidateRequest.current || applyingRequest.current || candidateNumber === selectedCandidateNumber) return;
-    if (candidateNumber === DIRECT_COMPARISON) {
-      if (!directRoutes?.length) return;
-      setSelectedCandidateNumber(DIRECT_COMPARISON);
-      setSelectedVehicleForMap(getRouteKey(directRoutes[0]));
-      setActiveStepIndex(0);
-      setEnableSim(false);
-      return;
-    }
-    if (pageMode === 'DEMO' && demoCandidatesMap && demoCandidatesMap[candidateNumber]) {
-      setSelectedCandidateNumber(candidateNumber);
-      setLastNonDirectCandidateNumber(candidateNumber);
-      setSelectedCandidateResult(demoCandidatesMap[candidateNumber]);
-      setSelectedVehicleForMap('ALL');
-      setActiveStepIndex(0);
-      setEnableSim(false);
-      return;
-    }
-    const request = Symbol();
-    const restoreId = restoreRequestIdRef.current;
-    candidateRequest.current = request;
-    try {
-      setLoadingCandidate(true);
-      const response = await tripsApi.getAutomaticOptimizationCandidate(
-        optimization.id,
-        candidateNumber,
-      );
-      if (candidateRequest.current !== request || restoreRequestIdRef.current !== restoreId) return;
-      setSelectedCandidateNumber(candidateNumber);
-      setLastNonDirectCandidateNumber(candidateNumber);
-      setSelectedCandidateResult(response.data.result);
-      setLoadedCandidateResults((prev) => ({
-        ...prev,
-        [candidateNumber]: response.data.result,
-      }));
-      setSelectedVehicleForMap('ALL');
-      setActiveStepIndex(0);
-      setEnableSim(false);
-    } catch (error: any) {
-      if (candidateRequest.current === request && restoreRequestIdRef.current === restoreId) {
-        message.error(error.response?.data?.message || 'Không tải được phương án đã chọn');
-      }
-    } finally {
-      if (candidateRequest.current === request) {
-        candidateRequest.current = null;
-        setLoadingCandidate(false);
-      }
-    }
-  };
+  const routeDate = (seconds: number) =>
+    dayjs(optimization?.planningEpochIso).add(seconds, 'second').tz(planningTimezone);
 
-  const exportCandidates = async () => {
-    if (!optimization) return;
-    try {
-      setExportingCandidates(true);
-      const response = await tripsApi.exportAutomaticOptimizationCandidates(optimization.id);
-      const url = URL.createObjectURL(response.data);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `phuong-an-toi-uu-${optimization.id}.xlsx`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
-    } catch (error: any) {
-      message.error(error.response?.data?.message || 'Không thể xuất file Excel');
-    } finally {
-      setExportingCandidates(false);
-    }
-  };
   const formatRouteStart = (route: OptimizedRouteUI) =>
-    dayjs(optimization?.planningEpochIso)
-      .add(route.start_time_sec, 'second')
-      .format('DD/MM/YYYY HH:mm');
+    routeDate(route.start_time_sec).format('DD/MM/YYYY HH:mm');
+
+  const formatRouteDays = (route: OptimizedRouteUI) => {
+    const firstDay = route.service_day_index + 1;
+    const start = routeDate(route.start_time_sec).startOf('day');
+    const end = routeDate(route.end_time_sec).startOf('day');
+    const lastDay = firstDay + Math.max(0, end.diff(start, 'day'));
+    return lastDay > firstDay ? `Ngày ${firstDay} – Ngày ${lastDay}` : `Ngày ${firstDay}`;
+  };
 
   // Lọc danh sách tuyến hiển thị trên bản đồ (xem tất cả hoặc xem riêng 1 xe)
   const activeRoutesForMap = useMemo(() => {
@@ -1300,33 +1166,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     return result.routes.find((route) => getRouteKey(route) === selectedVehicleForMap) || null;
   }, [result, selectedVehicleForMap]);
 
-  useEffect(() => {
-    if (!showingDirect || !selectedRouteInfo) return;
-    const route = selectedRouteInfo;
-    const controller = new AbortController();
-    const loadRoad = async () => {
-      const depot = route.depot;
-      const end = route.end_location ?? depot;
-      const waypoints: [number, number][] = depot ? [
-        [depot.longitude, depot.latitude],
-        ...route.stops.map((stop): [number, number] => [stop.longitude, stop.latitude]),
-      ] : [];
-      const last = waypoints[waypoints.length - 1];
-      if (last && end && (last[0] !== end.longitude || last[1] !== end.latitude)) {
-        waypoints.push([end.longitude, end.latitude]);
-      }
-      const road = await mapboxApi.getDrivingRouteThrough(waypoints, controller.signal);
-      if (!controller.signal.aborted) {
-        setDirectRoad({ route, attempt: directRoadAttempt, coordinates: road?.coordinates ?? null });
-      }
-    };
-    void loadRoad();
-    return () => controller.abort();
-  }, [showingDirect, selectedRouteInfo, directRoadAttempt]);
-
-  const currentDirectRoad = directRoad?.route === selectedRouteInfo && directRoad.attempt === directRoadAttempt
-    ? directRoad : undefined;
-  const loadingDirectRoad = showingDirect && Boolean(selectedRouteInfo) && !currentDirectRoad;
   const selectMapRoute = useCallback((routeKey: string, stepIndex?: number) => {
     setSelectedVehicleForMap(routeKey);
     setActiveStepIndex(stepIndex ?? 0);
@@ -1372,7 +1211,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
 
   const getRouteCoordinates = useCallback(
     (route: OptimizedRouteUI): [number, number][] => {
-      if (showingDirect) return currentDirectRoad?.route === route ? currentDirectRoad.coordinates ?? [] : [];
       if (route.route_geometry?.coordinates && route.route_geometry.coordinates.length >= 2) {
         return route.route_geometry.coordinates;
       }
@@ -1387,7 +1225,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       }
       return coords;
     },
-    [showingDirect, currentDirectRoad, resolveDepot],
+    [resolveDepot],
   );
 
   const routeProfileForSim = useMemo(() => {
@@ -1405,8 +1243,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const stopMilestonesKm = useMemo(() => {
     if (!routeProfileForSim || !currentActiveRoute?.stops) return [];
     return calculateStopMilestonesKm(routeProfileForSim, currentActiveRoute.stops,
-      showingDirect ? undefined : currentActiveRoute.route_geometry?.waypoint_indices);
-  }, [routeProfileForSim, currentActiveRoute, showingDirect]);
+      currentActiveRoute.route_geometry?.waypoint_indices);
+  }, [routeProfileForSim, currentActiveRoute]);
 
   const stopCoordinatesOnRoute = useMemo(() => {
     if (!routeProfileForSim || routeProfileForSim.totalDistanceKm <= 0) return [];
@@ -1497,7 +1335,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
             id: `depot-${depotKey}`,
             latitude: depot.latitude,
             longitude: depot.longitude,
-            title: `${showingDirect ? 'Điểm xuất phát' : 'Công ty / chi nhánh'}: ${depot.name}`,
+            title: `Công ty / chi nhánh: ${depot.name}`,
             subtitle: `${depotRouteCounts.get(depotKey) || 1} tuyến xe`,
             type: 'DEPOT',
             color: '#0f3d5e',
@@ -1535,7 +1373,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     });
 
     return [...depotMarkers.values(), ...stopMarkers];
-  }, [activeRoutesForMap, currentActiveRoute, result, resolveDepot, selectedStopLabels, showingDirect, stopCoordinatesOnRoute]);
+  }, [activeRoutesForMap, currentActiveRoute, result, resolveDepot, selectedStopLabels, stopCoordinatesOnRoute]);
 
   const routeGeometry = useMemo(
     () => ({
@@ -1866,7 +1704,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               }}
             >
               <Space size={8} wrap>
-                <Tag color="geekblue">Ngày {route.service_day_index + 1} · {formatRouteStart(route)}</Tag>
+                <Tag color="geekblue">{formatRouteDays(route)} · {formatRouteStart(route)}</Tag>
                 {/* Hover vào Xe */}
                 <Popover
                   content={renderVehiclePopover(route)}
@@ -3143,12 +2981,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     );
   };
 
-  const hasCandidateComparison = Boolean(optimization && (optimization.candidates.length > 0 || directCandidate));
   const isTransferDemoResult = optimization?.id.startsWith('demo-transfer_workshop_60-');
-  const transferSchedule = pageMode === 'DEMO' && !showingDirect && selectedCandidateNumber === 1
+  const transferSchedule = pageMode === 'DEMO'
     ? optimization?.transferComparison?.schedule
     : undefined;
-  const scheduleControls = result && !starting && !loadingCandidate && (
+  const scheduleControls = result && !starting && (
     <DispatchScheduleControls
       key={`${optimization?.id}:${selectedCandidateNumber}`}
       result={result}
@@ -3160,7 +2997,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           : null
       }
       transferSchedule={transferSchedule}
-      planLabel={showingDirect ? 'Chuyến đơn lẻ' : `Phương án #${displayedCandidateNumber}`}
+      planLabel="Phương án #1"
     />
   );
 
@@ -3233,7 +3070,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     </div>
   );
 
-  if (showScheduleDemo && user) {
+  if ((showScheduleDemo || rollingDemoOpen) && user) {
     return (
       <main
         id="main-content"
@@ -3244,20 +3081,31 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       >
         <div className="dispatch-page-header">
           <Space wrap>
-            <Button icon={<ArrowLeftOutlined />} onClick={() => changeScheduleDemo(false)}>
+            <Button icon={<ArrowLeftOutlined />} onClick={() => {
+              if (rollingDemoOpen) setRollingDemoOpen(false);
+              else changeScheduleDemo(false);
+            }}>
               Quay lại điều phối
             </Button>
-            <Text type="secondary">Điều phối tự động / Tối ưu theo đợt</Text>
+            <Text type="secondary">Điều phối tự động / {rollingDemoOpen ? 'Demo tối ưu ngày 2' : 'Tối ưu theo đợt'}</Text>
           </Space>
         </div>
         <Alert
           showIcon
           type="info"
-          message="Demo dùng dữ liệu mẫu. Áp dụng trong demo chỉ cập nhật lịch mô phỏng."
+          message={rollingDemoOpen
+            ? 'Lịch ngày 1 lấy từ phương án đang xem. Áp dụng trong demo chỉ cập nhật lịch mô phỏng.'
+            : 'Demo dùng dữ liệu mẫu. Áp dụng trong demo chỉ cập nhật lịch mô phỏng.'}
           style={{ marginBottom: 16 }}
         />
         <Suspense fallback={<Spin aria-label="Đang tải demo lịch tài xế" />}>
-          <DriverScheduleDemoPage embedded source="file" userId={user.id} />
+          <DriverScheduleDemoPage
+            embedded
+            source="file"
+            userId={user.id}
+            continuation={rollingDemoOpen ? rollingDemo : undefined}
+            onContinuationChange={rollingDemoOpen ? setRollingDemo : undefined}
+          />
         </Suspense>
       </main>
     );
@@ -3350,11 +3198,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           ) : (
             <>
               <Button
-                loading={submittingOptimization === 'BATCH'}
-                disabled={optimizationDisabled}
-                onClick={() => void startOptimization('BATCH')}
+                loading={openingRollingDemo || submittingOptimization === 'BATCH'}
+                disabled={canOpenRollingDemo ? applying || Boolean(submittingOptimization) : optimizationDisabled}
+                onClick={() => void (canOpenRollingDemo ? openRollingDemo() : startOptimization('BATCH'))}
               >
-                Tối ưu theo đợt
+                {canOpenRollingDemo ? 'Demo tối ưu ngày 2' : 'Tối ưu theo đợt'}
               </Button>
               <Button
                 type="primary"
@@ -3381,31 +3229,27 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 icon={<CheckCircleOutlined />}
                 loading={applying}
                 disabled={
-                  showingDirect ||
                   !isOptimizationValid ||
                   !optimization ||
                   !result ||
                   (result.routes.length === 0 && !result.active_trip_suffixes?.plans.length) ||
                   optimization.status !== 'SUCCEEDED' ||
-                  loadingCandidate ||
                   isApplied ||
                   starting
                 }
                 onClick={() => void applyOptimization()}
               >
-                {showingDirect
-                  ? 'Chuyến đơn lẻ · Chỉ xem'
-                  : isApplied
+                {isApplied
                     ? (result?.active_trip_suffixes?.plans.length && !result.routes.length
                       ? 'Đã duyệt phương án sau điểm hiện tại'
-                      : appliedCandidateNumber ? `Đã áp dụng phương án #${appliedCandidateNumber}` : 'Đã áp dụng lượt tối ưu')
+                      : appliedCandidateNumber ? `Đã áp dụng phương án #${appliedCandidateNumber}` : 'Đã áp dụng phương án')
                     : result?.remaining_replan
                       ? `Thay lịch chưa phát hành · #${selectedCandidateNumber}`
-                      : `Áp dụng phương án #${selectedCandidateNumber}`}
+                      : 'Áp dụng'}
               </Button>
               <Modal title="Lý do chọn phương án có chi phí cao hơn" open={!!costReasonPrompt}
                 okText="Áp dụng phương án" cancelText="Quay lại" confirmLoading={applying}
-                okButtonProps={{ disabled: loadingCandidate || !costReason.trim() || costReasonPrompt?.jobId !== optimization?.id ||
+                okButtonProps={{ disabled: !costReason.trim() || costReasonPrompt?.jobId !== optimization?.id ||
                   costReasonPrompt?.candidateNumber !== selectedCandidateNumber }}
                 onCancel={() => { if (!applying) setCostReasonPrompt(null); }}
                 onOk={() => void applyOptimization(costReason.trim())}>
@@ -3417,16 +3261,16 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               </Modal>
               {isApplied && (
                 <>
-                  {Boolean(result?.routes.length) && <Button
+                  {Boolean(result?.routes.length) && canOpenTab(user, 'dispatch-publish', can, branchId) && <Button
                     type="primary"
                     icon={<ArrowRightOutlined />}
                     style={{ background: '#059669', borderColor: '#059669' }}
                     onClick={() => {
-                      if (onNavigate) onNavigate('dispatch-manual');
-                      else window.location.hash = 'dispatch-manual';
+                      if (onNavigate) onNavigate('dispatch-publish');
+                      else window.location.assign('/dispatch-publish');
                     }}
                   >
-                    Mở Bàn điều phối để Phát hành
+                    Mở trang Phát hành chuyến
                   </Button>}
                   <Button
                     icon={<ReloadOutlined />}
@@ -3538,18 +3382,15 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 </Tag>
               </Tooltip>
               <Tag color="blue">
-                Theo đợt: tối thiểu 60s · dừng sau 60s không cải thiện
+                Theo đợt: khởi tạo 60s · ALNS 80s không cải thiện
               </Tag>
               <Tag color="blue">
                 {(effectiveSettings.optimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE' &&
                 effectiveSettings.optimization.defaultSearchBudgetSeconds === 0
-                  ? `Tất cả: hội tụ mức ${effectiveSettings.optimization.earlyStopPatience ?? 3}`
+                  ? 'Tất cả: khởi tạo 60s · ALNS 80s không cải thiện'
                   : `Tất cả: trần ${effectiveSettings.optimization.maxTimeSeconds}s (tìm ≤ ${deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)`}
               </Tag>
               <Tag>Seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
-              <Tag color={effectiveSettings.optimization.planningMode === 'BALANCED' ? 'purple' : 'default'}>
-                {effectiveSettings.optimization.planningMode === 'BALANCED' ? 'Cân bằng giờ lái' : 'Tiết kiệm'}
-              </Tag>
             </Space>
             {onNavigate && canOpenTab(user, 'settings', can, branchId) && (
               <Button
@@ -3882,242 +3723,43 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       )}
       {result && (result.routes.length > 0 || !result.active_trip_suffixes?.plans.length) ? (
         <>
-          {!hasCandidateComparison && scheduleControls && (
-            <div style={{ marginBottom: 12 }}>{scheduleControls}</div>
-          )}
-          {optimizerResult?.benchmarks && (
-            <BenchmarkCostComparisonCard
-              benchmarks={optimizerResult.benchmarks}
-              optimizationStatus={optimizerResult.status}
-              unassignedOrderCount={optimizerResult.unassigned_orders.length}
-              planningObjective={activePlanningObjective}
-              candidates={optimization?.candidates}
-              candidateResults={comparisonCandidateResults}
-              selectedCandidateNumber={selectedCandidateNumber}
-              displayedCandidateNumber={displayedCandidateNumber}
-              onSelectDirect={directCandidate ? () => void selectCandidate(DIRECT_COMPARISON) : undefined}
-              showingDirect={showingDirect}
+          <DispatchPlanCostTable
+            result={result}
+            objective={activePlanningObjective}
+          />
+          {result.remaining_replan && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={`Lịch cũ ${result.remaining_replan.replacedTripCount} chuyến · ${formatDecimal(result.remaining_replan.previousDistanceKm)} km. Phương án mới ${result.routes.length} chuyến · ${formatDecimal(result.total_distance_km)} km.`}
+              description={`Phương án mới gồm ${result.remaining_replan.replannedOrderCount} đơn đã có lịch và ${result.remaining_replan.newOrderCount} đơn chờ.`}
             />
           )}
-          {optimization && hasCandidateComparison && (
-            <Card
-              title="So sánh phương án điều phối"
-              role="region"
-              aria-label="So sánh phương án điều phối"
-              extra={
-                pageMode === 'BRANCH' && optimization.candidates.length > 0 && <Button
-                  icon={<ExportOutlined />}
-                  loading={exportingCandidates}
-                  onClick={exportCandidates}
-                >
-                  Xuất Excel
-                </Button>
-              }
-              className="dispatch-candidate-card"
-            >
-              {isApplied && appliedCandidateNumber === null && (
-                <Alert type="info" showIcon style={{ marginBottom: 12 }}
-                  message="Lượt tối ưu cũ chưa lưu số phương án đã áp dụng." />
-              )}
-              {result.remaining_replan && (
-                <Alert
-                  type="info"
-                  showIcon
-                  style={{ marginBottom: 12 }}
-                  message={`Lịch cũ ${result.remaining_replan.replacedTripCount} chuyến · ${formatDecimal(result.remaining_replan.previousDistanceKm)} km. Phương án mới ${result.routes.length} chuyến · ${formatDecimal(result.total_distance_km)} km.`}
-                  description={`Phương án mới gồm ${result.remaining_replan.replannedOrderCount} đơn đã có lịch và ${result.remaining_replan.newOrderCount} đơn chờ.`}
-                />
-              )}
-              {result.rolling_dispatch ? (
-                <Alert
-                  type="info"
-                  showIcon
-                  style={{ marginBottom: 12 }}
-                  message={`Dự kiến xếp ${result.rolling_dispatch.scheduledOrderCount}/${result.rolling_dispatch.candidateOrderCount} đơn ứng viên`}
-                  description={[
-                    `${result.rolling_dispatch.deferredOrders.length} ứng viên chờ đợt sau`,
-                    `${result.rolling_dispatch.outsideCandidateCount} đơn ngoài đợt xét`,
-                    `${result.rolling_dispatch.readyOrderCount} đơn sẵn sàng`,
-                    result.rolling_dispatch.deferredLatePenaltyEstimateVnd > 0
-                      ? `Phạt trễ ước tính của ứng viên chờ: ${result.rolling_dispatch.deferredLatePenaltyEstimateVnd.toLocaleString('vi-VN')} đ`
-                      : '',
-                  ].filter(Boolean).join(' · ')}
-                />
-              ) : optimization.candidates.length > 0 && (
-                <Alert
-                  type={unassignedOrderIds.size ? 'warning' : 'info'}
-                  showIcon
-                  message={candidateCoverage}
-                  description={unassignedOrderIds.size
-                    ? 'Xem mục Đơn chưa xếp để kiểm tra nguyên nhân trước khi áp dụng.'
-                    : `${optimization.candidates.length} phương án để so sánh. Các số liệu là dự kiến theo kế hoạch.`}
-                  style={{ marginBottom: 12 }}
-                />
-              )}
-              {(scheduleControls || driverActivity.length > 0) && (
-                <Space wrap style={{ marginBottom: 12 }}>
-                  {scheduleControls}
-                  {driverActivity.length > 0 && <Text strong>Cao điểm tài xế có chuyến đồng thời</Text>}
-                  {driverActivity.map(({ day, peak }) => (
-                    <Tag key={day}>Ngày {day} · {peak} tài xế</Tag>
-                  ))}
-                </Space>
-              )}
-              <Table
-                className="dispatch-candidate-table"
-                size="small"
-                rowKey="candidateNumber"
-                loading={loadingCandidate}
-                pagination={false}
-                scroll={{ x: 760 }}
-                expandable={{ fixed: 'left', expandedRowRender: candidate => {
-                  const best = optimization.candidates[0];
-                  const comparable = !candidate.unassignedOrderCount && !candidate.deferredOrderCount
-                    && candidate.candidateNumber !== DIRECT_COMPARISON;
-                  const usesHubTransfer = Boolean(candidate.searchStrategy?.toLowerCase().includes('trung chuyển'))
-                    || (candidate.costBreakdown?.transferFeeVnd ?? 0) > 0
-                    || (candidate.candidateNumber === selectedCandidateNumber && (result.transfer_handoffs?.length ?? 0) > 0);
-                  return <Descriptions size="small" column={{ xs: 1, md: 2 }} items={[
-                    { key: 'strategy', label: 'Chiến lược tìm kiếm', children: <Space wrap>
-                      {candidate.searchStrategy || `Lần #${candidate.improvementSequence}`}
-                      {usesHubTransfer && <Tag color="orange" icon={<SwapOutlined />}>Trung chuyển Hub</Tag>}
-                    </Space> },
-                    { key: 'distance', label: 'Lộ trình dự kiến', children: `${formatDecimal(candidate.totalDistanceKm)} km · ${formatDecimal(candidate.totalDurationMinutes)} phút` },
-                    { key: 'salary', label: 'Lương chờ lịch', children: currency.format(candidate.driverIdleSalaryAllocationVnd) },
-                    { key: 'penalty', label: 'Điểm phạt trễ vận hành', children: currency.format(candidate.operationalLatePenaltyVnd) },
-                    { key: 'direct', label: 'Chênh dự toán so với chạy từng đơn', children: comparable && directCandidate && !result.rolling_dispatch
-                      ? currency.format(candidate.totalCostVnd - directCandidate.totalCostVnd) : '—' },
-                    { key: 'rank', label: 'Chênh điểm chi phí với #1', children: !candidate.unassignedOrderCount && best && !best.unassignedOrderCount
-                      && (!result.rolling_dispatch || candidate.deferredOrderCount === best.deferredOrderCount)
-                      ? currency.format(candidate.solverObjective - best.solverObjective) : '—' },
-                  ]} />;
-                } }}
-                dataSource={directCandidate ? [...optimization.candidates, directCandidate] : optimization.candidates}
-                rowClassName={(candidate) =>
-                  candidate.candidateNumber === selectedCandidateNumber
-                    ? 'dispatch-candidate-selected'
-                    : ''
-                }
-                onRow={(candidate) => ({
-                  onClick: () => void selectCandidate(candidate.candidateNumber),
-                  style: { cursor: 'pointer' },
-                })}
-                columns={[
-                  {
-                    title: 'Hạng',
-                    dataIndex: 'candidateNumber',
-                    fixed: 'left',
-                    width: 96,
-                    render: (value: number) =>
-                      value === DIRECT_COMPARISON ? <Tag color="blue">Đối chuẩn</Tag>
-                        : <Space size={2} wrap>
-                          {value === 1 ? <Tag color="green">#1 tốt nhất</Tag> : `#${value}`}
-                          {value === appliedCandidateNumber && <Tag color="blue">Đã áp dụng</Tag>}
-                        </Space>,
-                  },
-                  {
-                    title: 'Chi phí chạy chuyến',
-                    dataIndex: 'totalCostVnd',
-                    render: (value: number, candidate) => (
-                      <Space direction="vertical" size={0}>
-                        <Text strong style={{ whiteSpace: 'nowrap' }}>{currency.format(value)}</Text>
-                        {candidate.driverIdleSalaryAllocationVnd > 0 && (
-                          <Text type="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
-                            +{currency.format(candidate.driverIdleSalaryAllocationVnd)} lương chờ lịch
-                          </Text>
-                        )}
-                      </Space>
-                    ),
-                  },
-                  {
-                    title: 'Điểm chi phí xếp hạng',
-                    dataIndex: 'solverObjective',
-                    render: (value: number, candidate) => (
-                      <Tooltip
-                        title={`Chi phí chạy chuyến ${currency.format(candidate.totalCostVnd)} + Lương tài xế chờ lịch ${currency.format(candidate.driverIdleSalaryAllocationVnd)} (Tổng lương lịch ${candidate.planningSpanDays} ngày: ${currency.format(candidate.driverCalendarSalaryVnd)}) + Penalty trễ vận hành ${currency.format(candidate.operationalLatePenaltyVnd)}`}
-                      >
-                        <Space direction="vertical" size={0}>
-                          <Text strong style={{ color: '#047857', whiteSpace: 'nowrap' }}>{currency.format(value)}</Text>
-                          <Text type="secondary" style={{ fontSize: 12 }}>
-                            {candidate.planningSpanDays > 0
-                              ? `Hoàn tất trong ${candidate.planningSpanDays} ngày · Lương lịch ${currency.format(candidate.driverCalendarSalaryVnd)}`
-                              : 'Kết quả cũ chưa có breakdown'}
-                          </Text>
-                        </Space>
-                      </Tooltip>
-                    ),
-                  },
-                  {
-                    title: 'Gom đơn & Xe',
-                    key: 'grouping',
-                    render: (_, candidate) => {
-                      const extraTrips = candidate.extraOrderTrips ?? 0;
-                      const splitOrders = candidate.splitOrderCount ?? 0;
-                      const physicalVehicles =
-                        candidate.physicalVehicleCount ?? candidate.routeCount;
-                      const visits = candidate.deliveryVisitCount ?? 0;
-                      return (
-                        <Space size={4} wrap>
-                          {candidate.candidateNumber === DIRECT_COMPARISON ? (
-                            <Tag>Không ghép đơn</Tag>
-                          ) : extraTrips === 0 ? (
-                            <Tag color="cyan" style={{ margin: 0 }}>
-                              Gom 1 chuyến/đơn
-                            </Tag>
-                          ) : (
-                            <Tooltip
-                              title={`${splitOrders} đơn phải tách chuyến (+${extraTrips} chuyến bổ sung)`}
-                            >
-                              <Tag color="purple" style={{ margin: 0 }}>
-                                {splitOrders} đơn tách (+{extraTrips} chuyến)
-                              </Tag>
-                            </Tooltip>
-                          )}
-                          <Tag color="blue" style={{ margin: 0 }}>
-                            {candidate.routeCount} chuyến / {physicalVehicles} xe
-                          </Tag>
-                          {visits > 0 && (
-                            <Tag color="default" style={{ margin: 0 }}>
-                              {visits} lần giao
-                            </Tag>
-                          )}
-                        </Space>
-                      );
-                    },
-                  },
-                  {
-                    title: result.rolling_dispatch ? 'Đơn chờ đợt sau' : 'Đơn chưa xếp',
-                    dataIndex: 'unassignedOrderCount',
-                    render: (value: number, candidate) => {
-                      if (result.rolling_dispatch) {
-                        const deferred = candidate.deferredOrderCount ??
-                          (candidate.candidateNumber === selectedCandidateNumber ? result.rolling_dispatch.deferredOrders.length : undefined);
-                        return deferred === undefined ? '—' : <Tag color={deferred ? 'warning' : 'success'}>{deferred} đơn</Tag>;
-                      }
-                      return value === 0 ? (
-                        <Tag color="success">0 (Đủ 100%)</Tag>
-                      ) : (
-                        <Tag color="error">{value} đơn</Tag>
-                      );
-                    },
-                  },
-                  {
-                    title: 'Xem',
-                    render: (_, candidate) => (
-                      <Button
-                        size="small"
-                        onClick={(event) => { event.stopPropagation(); void selectCandidate(candidate.candidateNumber); }}
-                        aria-pressed={candidate.candidateNumber === selectedCandidateNumber}
-                        aria-label={candidate.candidateNumber === DIRECT_COMPARISON ? 'So sánh Chuyến đơn lẻ' : `So sánh phương án #${candidate.candidateNumber}`}
-                        type={candidate.candidateNumber === selectedCandidateNumber ? 'primary' : 'default'}
-                      >
-                        {candidate.candidateNumber === selectedCandidateNumber ? 'Đang chọn' : 'So sánh'}
-                      </Button>
-                    ),
-                  },
-                ]}
-              />
-            </Card>
+          {result.rolling_dispatch ? (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={`Đã xếp ${result.rolling_dispatch.scheduledOrderCount}/${result.rolling_dispatch.candidateOrderCount} đơn ứng viên`}
+              description={[
+                `${result.rolling_dispatch.deferredOrders.length} ứng viên chờ đợt sau`,
+                `${result.rolling_dispatch.outsideCandidateCount} đơn ngoài đợt xét`,
+                `${result.rolling_dispatch.readyOrderCount} đơn sẵn sàng`,
+                result.rolling_dispatch.deferredLatePenaltyEstimateVnd > 0
+                  ? `Phạt trễ ước tính của ứng viên chờ: ${result.rolling_dispatch.deferredLatePenaltyEstimateVnd.toLocaleString('vi-VN')} đ`
+                  : '',
+              ].filter(Boolean).join(' · ')}
+            />
+          ) : null}
+          {(scheduleControls || driverActivity.length > 0) && (
+            <Space wrap style={{ marginBottom: 12 }}>
+              {scheduleControls}
+              {driverActivity.length > 0 && <Text strong>Cao điểm tài xế có chuyến đồng thời</Text>}
+              {driverActivity.map(({ day, peak }) => (
+                <Tag key={day}>Ngày {day} · {peak} tài xế</Tag>
+              ))}
+            </Space>
           )}
           {(result.transfer_handoffs?.length ?? 0) > 0 && (
             <HubTransferSummaryCard
@@ -4146,7 +3788,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   <Space wrap size={[6, 6]} style={{ paddingBlock: 2 }}>
                     <NodeIndexOutlined style={{ color: '#1677ff', fontSize: 16 }} />
                     <span>Bản đồ lộ trình</span>
-                    {showingDirect && <Tag color="blue" style={{ margin: 0 }}>Chuyến đơn lẻ · Tuyến đường Valhalla</Tag>}
                     {optimization?.scheduleMode === 'CURRENT_TIME' ? (
                       <Tag color="cyan" icon={<ClockCircleOutlined />} style={{ margin: 0 }}>
                         {optimization.earliestDepartureAt
@@ -4209,8 +3850,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                                 }}
                                 aria-hidden="true"
                               />
-                              Ngày {route.service_day_index + 1} · {route.plate_number} · {route.driver_name || 'Chưa có tài xế'}
-                              {showingDirect && ` · ${dayjs(optimization?.planningEpochIso).add(route.start_time_sec, 'second').format('HH:mm')}`}
+                              {formatRouteDays(route)} · {route.plate_number} · {route.driver_name || 'Chưa có tài xế'}
                             </span>
                           ),
                         })),
@@ -4220,7 +3860,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   <Button
                     type={showSimulation ? 'default' : 'primary'}
                     icon={showSimulation ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
-                    loading={loadingDirectRoad}
                     disabled={!canSimulate && !showSimulation}
                     onClick={() => {
                       setMapStopSelection(undefined);
@@ -4233,14 +3872,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 </div>
 
                 {!selectedRouteInfo && <Alert type="info" showIcon message="Chọn một tuyến xe để xem sơ đồ xếp dỡ và mô phỏng." />}
-                {showingDirect && currentDirectRoad?.coordinates === null && (
-                  <Alert type="error" showIcon message="Không tải được tuyến đường từ Valhalla."
-                    action={<Button size="small" onClick={() => setDirectRoadAttempt(attempt => attempt + 1)}>Thử lại</Button>} />
-                )}
-
                 <div className="automatic-map-legend" aria-label="Chú giải bản đồ">
                   <span className="map-legend-item map-legend-depot">
-                    <BankOutlined /> {showingDirect ? 'Điểm xuất phát' : 'Công ty'}
+                    <BankOutlined /> Công ty
                   </span>
                   <ArrowRightOutlined aria-hidden="true" />
                   <span className="map-legend-item map-legend-sequence">1 · 2 · 3 · … Điểm dừng</span>
@@ -4286,7 +3920,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           onClick={() => selectMapRoute(getRouteKey(selectedRouteInfo), 0)}
                         >
                           <BankOutlined />
-                          <span>{showingDirect ? 'Xuất phát' : 'Công ty'}</span>
+                          <span>Công ty</span>
                         </button>
                       </Tooltip>
                       {selectedRouteInfo.stops.map((stop, index) => (
@@ -4323,7 +3957,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 <MapboxMap
                   markers={mapMarkers}
                   routeGeometry={routeGeometry}
-                  loading={loadingDirectRoad}
                   loadingMessage="Đang tải bản đồ và tuyến đường bộ thực tế…"
                   height={mapLayoutMode === 'FULL' ? 620 : 480}
                   enableSimulation={showSimulation}
@@ -4351,7 +3984,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               style={{ display: mapLayoutMode === 'FULL' ? 'none' : 'flex' }}
             >
               {currentActiveRoute ? <FloorPackingVisualizer
-                key={JSON.stringify([activeOptimizationJobId, selectedCandidateNumber, showingDirect, currentActiveRoute.route_id])}
+                key={JSON.stringify([activeOptimizationJobId, selectedCandidateNumber, currentActiveRoute.route_id])}
                 route={currentActiveRoute}
                 vehicle={availableVehicles.find(vehicle => vehicle.id === currentActiveRoute.vehicle_id)}
                 allRoutes={result.routes}

@@ -109,6 +109,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         diversification_mode: str = "standard",
         stop_event: Optional[Any] = None,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        construction_only: bool = False,
     ) -> None:
         super().__init__(
             request,
@@ -121,6 +122,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             progress_callback=progress_callback,
         )
         self._in_native_alns = False
+        self._construction_only = construction_only
         self.initial_plan = initial_plan
         self._initial_plan_is_verified = initial_plan_is_verified
         self.diversification_mode = str(diversification_mode or "standard")
@@ -4334,6 +4336,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     initial_weekly_driving_sec=int(
                         getattr(driver, "initial_weekly_driving_sec", 0) or 0
                     ),
+                    driving_history_intervals_sec=driver.driving_history_intervals_sec,
                 )
             )
             original_vehicle_indices.append(original_vehicle_index)
@@ -5526,7 +5529,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             )
         operator_weights: Dict[str, Dict[str, float]] = {}
         solution: Optional[HybridOptimizationSolution] = None
-        if run_native:
+        if run_native and not self._construction_only:
             effective_max_iterations = (
                 self.max_iterations
                 if self.max_iterations < 800

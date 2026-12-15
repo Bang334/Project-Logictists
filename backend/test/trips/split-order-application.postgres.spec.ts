@@ -11,7 +11,7 @@ import { TripsService } from '../../src/trips/trips.service';
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const describePostgres = testDatabaseUrl ? describe : describe.skip;
 
-describePostgres.each([false, true])('Split-order application (company-wide: %s)', (companyWide) => {
+describePostgres.each([[false, false], [true, false], [true, true]])('Split-order application (company-wide: %s, publish: %s)', (companyWide, publishOnApply) => {
   let prisma: PrismaService;
   let service: TripsService;
   const suffix = randomUUID();
@@ -204,6 +204,7 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
     await prisma.outboxEvent.deleteMany({
       where: { aggregateId: { in: tripIds } },
     });
+    await prisma.auditLog.deleteMany({ where: { actorUserId: ids.actor } });
     await prisma.loadPlan.deleteMany({ where: { tripId: { in: tripIds } } });
     await prisma.resourceReservation.deleteMany({
       where: { tripId: { in: tripIds } },
@@ -410,7 +411,7 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
       proposal,
       signature: signOptimizationProposal(proposal, secret),
     };
-    const user: Principal = { id: ids.actor, role: Role.ADMIN, username: 'test', fullName: 'Test', sessionId: 'test', grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan', 'trips.read'] }] };
+    const user: Principal = { id: ids.actor, role: Role.ADMIN, username: 'test', fullName: 'Test', sessionId: 'test', grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan', 'trips.read', ...(publishOnApply ? ['trips.publishSchedule'] : [])] }] };
 
     const sourceJob = companyWide ? await prisma.optimizationJob.create({ data: {
       branchId: ids.branch, createdById: ids.actor, idempotencyKey: suffix,
@@ -448,6 +449,7 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
     expect(await prisma.allocation.count({ where: { packageId: { in: packageIds } } })).toBe(0);
     expect(await prisma.package.count({ where: { id: { in: packageIds }, status: PackageStatus.READY } })).toBe(2);
 
+    const startedAt = new Date();
     const outcomes = await Promise.allSettled([
       apply(dto),
       apply(dto),
@@ -490,6 +492,16 @@ describePostgres.each([false, true])('Split-order application (company-wide: %s)
       expect(new Set(tasks.map(task => task.tripStop.tripId)).size).toBe(2);
       const trips = await prisma.trip.findMany({ where: { id: { in: tasks.map(task => task.tripStop.tripId) } } });
       expect(trips.map(trip => trip.managingBranchId).sort()).toEqual([ids.branch, ids.otherBranch].sort());
+      if (publishOnApply) {
+        expect(outcomes).toContainEqual(expect.objectContaining({ status: 'fulfilled', value: expect.objectContaining({ publishedTripCount: 2 }) }));
+        expect(trips).toEqual(expect.arrayContaining(trips.map(trip => expect.objectContaining({
+          id: trip.id, status: TripStatus.DISPATCHED, version: 2, approvedPlanVersion: 1, approvedPlanById: ids.actor,
+        }))));
+        const tripIds = trips.map(trip => trip.id);
+        expect(await prisma.driverAssignment.count({ where: { tripId: { in: tripIds }, offeredAt: { gte: startedAt } } })).toBe(2);
+        expect(await prisma.outboxEvent.count({ where: { aggregateId: { in: tripIds }, eventType: 'TRIP_PUBLISHED' } })).toBe(2);
+        return;
+      }
     }
     for (const packageId of packageIds) {
       expect(

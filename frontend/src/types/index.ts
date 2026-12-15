@@ -781,6 +781,7 @@ export interface ApplyOptimizationResponseUI {
   jobId: string;
   status: 'APPLIED';
   appliedAt: string;
+  publishedTripCount?: number;
   pendingActiveTripCount?: number;
   skippedActiveTripCount?: number;
   trips: Array<{

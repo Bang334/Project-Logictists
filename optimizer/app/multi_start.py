@@ -426,6 +426,7 @@ def _solve_hybrid_worker_bundle(
     parent_deadline_epoch: Optional[float] = None,
     stop_event_proxy: Optional[Any] = None,
     progress_queue: Optional[Any] = None,
+    construction_only: bool = False,
 ) -> Tuple[int, Optional[dict], Optional[dict], List[dict], Optional[str]]:
     """Run Hybrid ALNS worker and return winner plus distinct audited alternative routes."""
     try:
@@ -449,7 +450,7 @@ def _solve_hybrid_worker_bundle(
         compare_horizons = len(distinct_days) > 1
         compact_days_hint = (
             _estimate_hybrid_lower_bound_days(request)
-            if seed == 0 and compare_horizons and 12 <= len(request.orders) < 80
+            if not construction_only and seed == 0 and compare_horizons and 12 <= len(request.orders) < 80
             else None
         )
 
@@ -623,6 +624,7 @@ def _solve_hybrid_worker_bundle(
             diversification_mode=diversification_mode,
             stop_event=stop_event_proxy,
             progress_callback=live_cb,
+            **({"construction_only": True} if construction_only else {}),
         )
         explicit_safety = effective_safety_limit_seconds(request)
         if explicit_safety is not None and worker_deadline is not None:
@@ -706,6 +708,7 @@ def _run_hybrid_pool_worker(
     parent_deadline_epoch: Optional[float] = None,
     stop_event_proxy: Optional[Any] = None,
     progress_queue: Optional[Any] = None,
+    construction_only: bool = False,
 ) -> Tuple[int, Optional[dict], Optional[dict], List[dict], Optional[str]]:
     """Pool worker wrapper carrying deduplicated audited alternative routes across IPC."""
     extra_kw: Dict[str, Any] = {}
@@ -713,6 +716,8 @@ def _run_hybrid_pool_worker(
         extra_kw["stop_event_proxy"] = stop_event_proxy
     if progress_queue is not None:
         extra_kw["progress_queue"] = progress_queue
+    if construction_only:
+        extra_kw["construction_only"] = True
     return _solve_hybrid_worker_bundle(
         request_dict,
         objective_request_dict,
@@ -1301,6 +1306,75 @@ class MultiStartFleetOptimizer:
             diagnostics=["Job tối ưu đã bị hủy."],
         )
 
+    def attach_rolling_benchmarks(
+        self, candidates: List[FleetOptimizationCandidate], deadline: float,
+    ) -> None:
+        if self.objective_request.rolling_next_dispatch_sec is None or not self._include_benchmarks or not candidates:
+            return
+        request = self.objective_request
+        def coordinate(point):
+            return round(point.latitude, 6), round(point.longitude, 6)
+
+        locations = [vehicle.depot for vehicle in request.vehicles]
+        locations.extend(point for order in request.orders for point in
+                         (order.pickup_location, order.delivery_location))
+        by_coordinate = {coordinate(point): i for i, point in enumerate(locations)}
+        for vehicle in request.vehicles:
+            end = vehicle.end_depot
+            if end is not None and coordinate(end) not in by_coordinate:
+                by_coordinate[coordinate(end)] = len(locations)
+                locations.append(end)
+        vehicles = [vehicle for vehicle in (request.rolling_benchmark_vehicles or request.vehicles)
+                    if coordinate(vehicle.depot) in by_coordinate and
+                    (vehicle.end_depot is None or coordinate(vehicle.end_depot) in by_coordinate)]
+        cache = {}
+        for candidate in candidates:
+            plan = candidate.result
+            served = {stop.order_id for route in plan.routes for stop in route.stops
+                      if stop.stop_type == "DELIVERY"}
+            order_indexes = [i for i, order in enumerate(request.orders)
+                             if (order.source_order_id or order.id) in served or order.id in served]
+            matched = {key for i in order_indexes
+                       for key in (request.orders[i].id, request.orders[i].source_order_id)}
+            if not order_indexes or not served.issubset(matched) or self._is_cancelled():
+                continue
+            key = tuple(order_indexes)
+            if key not in cache:
+                node_indexes = [by_coordinate[coordinate(vehicle.depot)] for vehicle in vehicles]
+                for i in order_indexes:
+                    pickup = len(request.vehicles) + 2 * i
+                    node_indexes.extend((pickup, pickup + 1))
+                selected_coordinates = {coordinate(locations[i]) for i in node_indexes}
+                for vehicle in vehicles:
+                    end = vehicle.end_depot
+                    if end is not None and coordinate(end) not in selected_coordinates:
+                        selected_coordinates.add(coordinate(end))
+                        node_indexes.append(by_coordinate[coordinate(end)])
+                try:
+                    subset = FleetOptimizationRequest.model_validate({
+                        **request.model_dump(exclude={"distance_matrix_meters", "duration_matrix_seconds",
+                                                      "toll_matrix_vnd", "matrix_node_indexes",
+                                                      "rolling_benchmark_vehicles", "rolling_benchmark_drivers"}),
+                        "vehicles": vehicles,
+                        "drivers": request.rolling_benchmark_drivers or request.drivers,
+                        "orders": [request.orders[i] for i in order_indexes],
+                        **request.matrix_payload_for_nodes(node_indexes),
+                    })
+                    calculator = BaselineCostCalculator(
+                        subset, FleetRoutingSolver(subset, should_split_orders=False).nodes,
+                        deadline=min(deadline, time.perf_counter() + 45),
+                        cancel_event=self.cancel_event,
+                    )
+                    cache[key] = calculator, calculator.compute_direct_dedicated()
+                except (ValueError, IndexError) as error:
+                    plan.diagnostics.append(f"Không dựng được dữ liệu đối chuẩn từng đơn: {error}")
+                    continue
+            calculator, direct = cache[key]
+            plan.benchmarks = calculator.build_comparison(
+                plan.routes, plan.total_cost_vnd, plan.total_distance_km,
+                plan.total_duration_minutes, direct_metric=direct,
+            )
+
     def _direct_benchmark(self, *, use_full_ceiling: bool = False) -> Tuple[BaselineCostCalculator, BenchmarkMetric]:
         full_ceiling = bool(use_full_ceiling or getattr(self, "_direct_use_full_ceiling", False))
         nodes = FleetRoutingSolver(self.objective_request, should_split_orders=False).nodes
@@ -1528,6 +1602,15 @@ class MultiStartFleetOptimizer:
             requested_patience_seconds=self.request.convergence_patience_seconds,
         )
         monitor = ConvergenceMonitor(conv_policy, started_at=job_started_at)
+        construction_patience = self.request.construction_patience_seconds
+        staged_search = construction_patience is not None
+        constructing = staged_search
+        construction_stopping = False
+        phase_last_improved_at = time.perf_counter()
+        warm_plan: Optional[dict] = None
+        if construction_patience is not None:
+            monitor.state.patience_sec = construction_patience
+            monitor.state.min_explore_sec = 0.0
         safety_deadline: Optional[float] = (
             job_started_at + conv_policy.safety_limit_seconds
             if conv_policy.safety_limit_seconds is not None
@@ -1626,7 +1709,8 @@ class MultiStartFleetOptimizer:
             hybrid_seeds = (0,)
 
         run_concurrent_ils = (
-            getattr(self, "_allow_process_pool", True)
+            not staged_search
+            and getattr(self, "_allow_process_pool", True)
             and _run_hybrid_seed_worker is _REAL_HYBRID_WORKER
             and PackingAwareILSOptimizer is _REAL_ILS_OPTIMIZER
             and not is_tiny_or_small_fast
@@ -2020,6 +2104,7 @@ class MultiStartFleetOptimizer:
                 min_polish = 5.0 if len(self.objective_request.orders) >= 150 else 2.2
                 if (
                     not user_stopped
+                    and not staged_search
                     and len(self.objective_request.orders) >= 40
                     and rem_polish >= min_polish
                     and not self._is_cancelled()
@@ -2208,14 +2293,14 @@ class MultiStartFleetOptimizer:
                     is_complete=is_complete,
                     verified=is_verified,
                     balance_peak_sec=(int(bal_peak) if isinstance(bal_peak, (int, float)) else None),
-                    phase=phase_str,
+                    phase="P1_CONSTRUCT" if constructing else phase_str,
                 )
                 if imp or previous_low != monitor.state.lowest_operating_cost_vnd:
                     improved_any = True
             return improved_any
 
         try:
-            monitor.set_phase("FINDING_FIRST_SOLUTION")
+            monitor.set_phase("P1_CONSTRUCT" if constructing else "FINDING_FIRST_SOLUTION")
             self._emit_progress(monitor.state.to_payload())
 
             if use_process_pool:
@@ -2248,10 +2333,11 @@ class MultiStartFleetOptimizer:
                         objective_request_dict,
                         eff_seed,
                         worker_budget,
-                        None,
+                        warm_plan,
                         worker_wall_deadline,
                         worker_stop_event,
                         telemetry_queue,
+                        **({"construction_only": True} if constructing else {}),
                     )
                 else:
                     fut = executor.submit(
@@ -2267,6 +2353,7 @@ class MultiStartFleetOptimizer:
                 futures[fut] = (kind, eff_seed)
                 return fut
 
+            phase_last_improved_at = time.perf_counter()
             pending = {submit_worker(kind, seed) for kind, seed in worker_specs}
             next_seed = max(seed for _, seed in worker_specs) + 1
             last_progress_emit_at = time.perf_counter()
@@ -2279,6 +2366,7 @@ class MultiStartFleetOptimizer:
                     termination_needed = True
                     return self._cancelled_response(total_solver_runs, convergence_progress=monitor.state.to_payload())
 
+                previous_improvement = monitor.state.last_improved_at
                 improved_now = _drain_live_queue()
                 done_now, pending = concurrent.futures.wait(
                     pending,
@@ -2309,7 +2397,7 @@ class MultiStartFleetOptimizer:
                                     served_count=srv_now,
                                     active_routes=(tie_now[1] if tie_now and len(tie_now) >= 2 else monitor.state.active_routes),
                                     is_complete=True,
-                                    phase="ALNS",
+                                    phase="P1_CONSTRUCT" if constructing else "ALNS",
                                     record_history=(not stop_explicit),
                                 )
                                 monitor.state.candidate_count = max(monitor.state.candidate_count, cand_now)
@@ -2323,27 +2411,65 @@ class MultiStartFleetOptimizer:
                 improved_now = _drain_live_queue() or improved_now
                 now_perf = time.perf_counter()
                 if not stop_explicit:
-                    if monitor.first_complete_at is None:
-                        monitor.set_phase("FINDING_FIRST_SOLUTION")
-                    elif (now_perf - monitor.started_at) < conv_policy.min_explore_seconds:
-                        monitor.set_phase("EXPLORING")
+                    if staged_search:
+                        if monitor.state.last_improved_at != previous_improvement and not construction_stopping:
+                            phase_last_improved_at = now_perf
+                        patience = construction_patience if constructing else conv_policy.patience_seconds
+                        idle = now_perf - phase_last_improved_at
+                        monitor.last_significant_at = phase_last_improved_at
+                        monitor.state.stagnant_sec = round(min(idle, patience), 2)
+                        monitor.set_phase("P1_CONSTRUCT" if constructing else "ALNS")
+                        safety_expired = safety_deadline is not None and now_perf >= safety_deadline
+                        tick_action = "STOP_SAFETY_LIMIT" if safety_expired else "CONTINUE"
+                        if constructing and idle >= patience and not safety_expired and not self._is_stop_requested():
+                            construction_stopping = True
+                            worker_stop_event.set()
+                            if not pending:
+                                if is_rolling and rolling_checked_by_sig:
+                                    candidates_for_seed = (plan for _, plan in rolling_checked_by_sig.values())
+                                    warm_plan = min(candidates_for_seed, key=_rolling_key).model_dump()
+                                elif evaluated_runs:
+                                    candidates_for_seed = (plan for _, plan, _ in evaluated_runs)
+                                    warm_plan = min(candidates_for_seed, key=plan_objective_first_key).model_dump()
+                                constructing = False
+                                construction_stopping = False
+                                worker_stop_event = manager.Event() if manager is not None else threading.Event()
+                                phase_last_improved_at = now_perf
+                                monitor.last_significant_at = now_perf
+                                monitor.state.patience_sec = conv_policy.patience_seconds
+                                monitor.state.stagnant_sec = 0.0
+                                monitor.set_phase("ALNS")
+                                pending = {submit_worker("hybrid", next_seed + i) for i in range(parallel_workers)}
+                                next_seed += parallel_workers
+                                improved_now = True
+                        elif not constructing and idle >= patience and not safety_expired:
+                            tick_action = "STOP_CONVERGED"
+                        elif (not pending and tick_action == "CONTINUE"
+                              and not self._is_stop_requested() and not construction_stopping):
+                            pending.add(submit_worker("hybrid", next_seed))
+                            next_seed += 1
                     else:
-                        monitor.set_phase("CONVERGING")
+                        if monitor.first_complete_at is None:
+                            monitor.set_phase("FINDING_FIRST_SOLUTION")
+                        elif (now_perf - monitor.started_at) < conv_policy.min_explore_seconds:
+                            monitor.set_phase("EXPLORING")
+                        else:
+                            monitor.set_phase("CONVERGING")
 
-                    tick_action = monitor.evaluate_single_pass_tick()
-                    if (
-                        not pending
-                        and is_rolling
-                        and safety_deadline is None
-                        and self.request.convergence_min_explore_seconds is not None
-                        and _current_verified_summary()[0]
-                        and not self._is_stop_requested()
-                        and tick_action == "CONTINUE"
-                    ):
-                        # A seed can exhaust its moves before the global idle window elapses.
-                        pending.add(submit_worker("hybrid", next_seed))
-                        next_seed += 1
-                    if pending:
+                        tick_action = monitor.evaluate_single_pass_tick()
+                        if (
+                            not pending
+                            and is_rolling
+                            and safety_deadline is None
+                            and self.request.convergence_min_explore_seconds is not None
+                            and _current_verified_summary()[0]
+                            and not self._is_stop_requested()
+                            and tick_action == "CONTINUE"
+                        ):
+                            # A seed can exhaust its moves before the global idle window elapses.
+                            pending.add(submit_worker("hybrid", next_seed))
+                            next_seed += 1
+                    if pending or staged_search:
                         if self._is_stop_requested():
                             stop_reason = "USER_STOP"
                             stop_explicit = True
@@ -2452,6 +2578,7 @@ class MultiStartFleetOptimizer:
                     or had_worker_timeout
                     or stop_explicit
                     or had_live_verified
+                    or (staged_search and stop_reason == "CONVERGED")
                 )
                 if user_stopped:
                     final_reason: StopReason = "USER_STOP"
@@ -2530,10 +2657,16 @@ class MultiStartFleetOptimizer:
 
         # Finalize top distinct verified candidates
         conv_note = (
-            f"Tìm kiếm 1 lượt liên tục ({stop_reason}): kết thúc khám phá ở {search_stopped_sec:.1f}s "
+            f"Tìm kiếm hội tụ ({stop_reason}): kết thúc khám phá ở {search_stopped_sec:.1f}s "
             f"(tối thiểu {conv_policy.min_explore_seconds:.0f}s, kiên nhẫn đứng yên {conv_policy.patience_seconds:.0f}s), "
             f"kiểm chứng 3D hoàn tất ở {time.perf_counter() - job_started_at:.1f}s."
         )
+        if staged_search:
+            conv_note = (
+                f"Khởi tạo dừng sau {construction_patience:g}s không cải thiện; "
+                f"ALNS dừng sau {conv_policy.patience_seconds:g}s không cải thiện "
+                f"({stop_reason}; kết thúc tìm kiếm ở {search_stopped_sec:.1f}s)."
+            )
         if is_rolling:
             entries = sorted(rolling_checked_by_sig.values(), key=lambda entry: _rolling_key(entry[1]))
             indexes = (

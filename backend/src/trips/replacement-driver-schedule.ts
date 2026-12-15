@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { Prisma, TripStatus } from '@prisma/client';
-import { resolveVietnamDrivingRestPolicy, startOfWeekInTimeZone } from './interprovincial-policy';
+import { maximumRollingDrivingSeconds, resolveVietnamDrivingRestPolicy, rollingDrivingWindowMs, startOfWeekInTimeZone } from './interprovincial-policy';
 import { readPublishedSchedule } from './trip-timeline';
 
 export const formerPrimaryRole = 'FORMER_PRIMARY';
@@ -16,7 +16,6 @@ type FixedTrip = {
 };
 
 const dayMs = 86_400_000;
-const weekMs = dayMs * 7;
 type Interval = { start: number; end: number };
 
 function drivingIntervals(snapshot: Prisma.JsonValue, start: number, end: number): Interval[] {
@@ -43,14 +42,15 @@ export async function assertReplacementDriverSchedule(
   const policy = resolveVietnamDrivingRestPolicy(policies, trip.plannedStartTime);
   const restMs = policy?.enabled ? policy.min_inter_trip_rest_sec * 1000 : 0;
   const weekStart = startOfWeekInTimeZone(trip.plannedStartTime, timezone).getTime();
-  const tripWeekEnd = startOfWeekInTimeZone(new Date(end - 1), timezone).getTime() + weekMs;
+  const drivingHistoryStart = policy?.enabled ? start - rollingDrivingWindowMs : start;
+  const drivingHistoryEnd = policy?.enabled ? end + rollingDrivingWindowMs : end;
   const rows = await db.driverAssignment.findMany({
     where: {
       driverId, tripId: { not: trip.id }, ...occupyingAssignment,
       trip: { status: { in: [TripStatus.PLANNED, TripStatus.DISPATCHED, TripStatus.IN_PROGRESS, TripStatus.COMPLETED] } },
-      startTime: { lt: new Date(Math.max(tripWeekEnd, end + restMs)) },
-      OR: [{ actualEndTime: { gt: new Date(Math.min(weekStart, start - restMs, readyAt)) } },
-        { actualEndTime: null, endTime: { gt: new Date(Math.min(weekStart, start - restMs, readyAt)) } }],
+      startTime: { lt: new Date(Math.max(drivingHistoryEnd, end + restMs)) },
+      OR: [{ actualEndTime: { gt: new Date(Math.min(drivingHistoryStart, start - restMs, readyAt)) } },
+        { actualEndTime: null, endTime: { gt: new Date(Math.min(drivingHistoryStart, start - restMs, readyAt)) } }],
     },
     select: { startTime: true, endTime: true, actualEndTime: true,
       trip: { select: { actualStartTime: true, status: true, planningSnapshot: true } } },
@@ -93,9 +93,6 @@ export async function assertReplacementDriverSchedule(
   for (let day = weekStart + Math.floor((start - weekStart) / dayMs) * dayMs; day < end; day += dayMs) {
     if (sum(day, day + dayMs) > policy.max_daily_driving_sec) throw invalid();
   }
-  if (policy.max_weekly_driving_sec !== undefined) {
-    for (let week = weekStart; week < tripWeekEnd; week += weekMs) {
-      if (sum(week, week + weekMs) > policy.max_weekly_driving_sec) throw invalid();
-    }
-  }
+  if (policy.max_weekly_driving_sec !== undefined &&
+      maximumRollingDrivingSeconds(allDrive) > policy.max_weekly_driving_sec) throw invalid();
 }

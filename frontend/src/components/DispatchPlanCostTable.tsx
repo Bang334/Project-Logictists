@@ -1,0 +1,108 @@
+import {
+  BankOutlined, CalculatorOutlined, CarOutlined, ClockCircleOutlined, DashboardOutlined,
+  DollarOutlined, FieldTimeOutlined, InboxOutlined, MoonOutlined, SwapOutlined,
+  ThunderboltOutlined, WalletOutlined,
+} from '@ant-design/icons';
+import { Card, Table, Typography } from 'antd';
+import type { FleetOptimizationResultUI, PlanningObjectiveBreakdownUI, RouteCostBreakdownUI } from '../types';
+import { formatCurrency } from '../utils/format';
+import './DispatchPlanCostTable.css';
+
+type Props = {
+  result: FleetOptimizationResultUI;
+  objective: PlanningObjectiveBreakdownUI | null;
+};
+
+type CostRow = {
+  label: string;
+  amount: number | undefined;
+  icon: typeof CalculatorOutlined;
+  tone: string;
+  summary?: "subtotal" | "total";
+};
+
+export function DispatchPlanCostTable({ result, objective }: Props) {
+  const sumRouteCost = (field: keyof RouteCostBreakdownUI) => {
+    if (!result.routes.length || result.routes.some(route => typeof route.cost?.[field] !== 'number')) {
+      return undefined;
+    }
+    return result.routes.reduce((total, route) => total + (route.cost?.[field] ?? 0), 0);
+  };
+  const optimized = result.benchmarks?.or_tools;
+  const salaryInRouteCost = sumRouteCost('driver_fixed_salary_allocation_vnd') ??
+    (objective ? Math.max(0, objective.driver_calendar_salary_vnd - objective.driver_idle_salary_allocation_vnd) : undefined);
+  const rows: CostRow[] = [
+    { label: 'Nhiên liệu xăng dầu', icon: ThunderboltOutlined, tone: 'amber', amount: sumRouteCost('fuel_cost_vnd') ?? optimized?.fuel_cost_vnd },
+    { label: 'Khấu hao & phí cố định xe', icon: CarOutlined, tone: 'blue', amount: sumRouteCost('vehicle_fixed_cost_vnd') ?? optimized?.vehicle_fixed_cost_vnd },
+    { label: 'Lương chạy chuyến', icon: WalletOutlined, tone: 'violet', amount: sumRouteCost('driver_trip_pay_vnd') ??
+      (optimized && salaryInRouteCost !== undefined ? Math.max(0, optimized.driver_cost_vnd - salaryInRouteCost) : undefined) },
+    { label: 'Chi phí lưu hàng trên xe', icon: InboxOutlined, tone: 'teal', amount: sumRouteCost('cargo_holding_cost_vnd') ?? optimized?.cargo_holding_cost_vnd },
+    { label: 'Phụ cấp qua đêm', icon: MoonOutlined, tone: 'violet', amount: sumRouteCost('overnight_allowance_vnd') },
+    { label: 'Phạt lệch tải', icon: DashboardOutlined, tone: 'amber', amount: sumRouteCost('weight_balance_penalty_vnd') },
+  ];
+  for (const [field, label, icon] of [
+    ['toll_cost_vnd', 'Phí đường bộ', CarOutlined],
+    ['transfer_fee_vnd', 'Phí trung chuyển', SwapOutlined],
+    ['late_delivery_penalty_vnd', 'Phạt giao trễ tính vào chuyến', ClockCircleOutlined],
+  ] as const) {
+    const amount = sumRouteCost(field);
+    if (amount) rows.push({ label, amount, icon, tone: 'blue' });
+  }
+
+  if (objective && salaryInRouteCost !== undefined) {
+    rows.push({
+      label: 'Tổng chi phí vận hành trực tiếp các chuyến',
+      amount: Math.max(0, result.total_cost_vnd - Math.min(salaryInRouteCost, objective.driver_calendar_salary_vnd)),
+      icon: CalculatorOutlined, tone: 'blue', summary: 'subtotal',
+    });
+  } else {
+    rows.push({ label: 'Tổng chi phí chạy chuyến', amount: result.total_cost_vnd, icon: CalculatorOutlined, tone: 'teal', summary: 'total' });
+  }
+  if (objective) {
+    rows.push(
+      { label: `Lương cứng (${objective.planning_span_days} ngày)`, amount: objective.driver_calendar_salary_vnd, icon: BankOutlined, tone: 'violet' },
+      { label: 'Phạt trễ vận hành quy đổi', amount: objective.operational_late_penalty_vnd, icon: FieldTimeOutlined, tone: 'amber' },
+      { label: 'Tổng chi phí toàn đội (Điểm xếp hạng)', amount: objective.selection_score_vnd, icon: DollarOutlined, tone: 'teal', summary: 'total' },
+    );
+  }
+
+  return (
+    <Card
+      className="dispatch-plan-cost"
+      title={<span className="dispatch-plan-cost__heading">
+        <CalculatorOutlined aria-hidden="true" />
+        Chi tiết chi phí phương án tốt nhất
+      </span>}
+    >
+      <Table
+        size="small"
+        pagination={false}
+        rowKey="label"
+        dataSource={rows}
+        rowClassName={row => row.summary ? `dispatch-plan-cost__${row.summary}` : ''}
+        columns={[
+          {
+            title: 'Khoản mục chi phí',
+            dataIndex: 'label',
+            render: (label: string, { icon: Icon, tone, summary }: CostRow) => (
+              <span className="dispatch-plan-cost__label">
+                <span className={`dispatch-plan-cost__icon is-${tone}`} aria-hidden="true"><Icon /></span>
+                <Typography.Text strong={Boolean(summary)}>{label}</Typography.Text>
+              </span>
+            ),
+          },
+          {
+            title: 'Phương án #1',
+            dataIndex: 'amount',
+            align: 'right',
+            render: (amount: number | undefined, row: CostRow) => (
+              <Typography.Text strong={Boolean(row.summary)} className="dispatch-plan-cost__amount">
+                {amount === undefined ? '—' : formatCurrency(amount)}
+              </Typography.Text>
+            ),
+          },
+        ]}
+      />
+    </Card>
+  );
+}

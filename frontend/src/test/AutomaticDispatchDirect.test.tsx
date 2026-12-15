@@ -99,7 +99,7 @@ it('gộp các kịch bản test Demo vào chung dropdown Phạm vi tối ưu (k
   expect(screen.getByRole('button', { name: /Chạy tối ưu Demo/ })).toBeInTheDocument();
 }, 20_000);
 
-it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc đổi phương án', async () => {
+it('hiển thị chi phí phương án tốt nhất và vẫn cho mô phỏng tuyến đã chọn', async () => {
   const hybridRoute: OptimizedRouteUI = {
     route_id: 'hybrid-1', vehicle_id: 'vehicle-1', plate_number: 'HYBRID-01',
     driver_name: 'Tài xế A', service_day_index: 0, start_time_sec: 28_800, end_time_sec: 29_400,
@@ -119,11 +119,6 @@ it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc
         arrival_time_sec: 29_100, departure_time_sec: 29_110, items_loaded: [], items_unloaded: ['kiện'], current_weight_kg: 0 },
     ],
   };
-  const waypoints = [[105, 21], [105.01, 21.01], [105.02, 21.02]];
-  const roadCoordinates: [number, number][] = [[105, 21], [105.009, 21], [105.01, 21.01], [105.012, 21.019], [105.02, 21.02]];
-  vi.mocked(mapboxApi.getDrivingRouteThrough).mockResolvedValueOnce(null).mockResolvedValueOnce({
-    coordinates: roadCoordinates, distanceMeters: 5100, durationSeconds: 450,
-  });
   const metric = {
     method_name: 'Đối chuẩn', description: 'Đối chuẩn trong demo',
     total_cost_vnd: 200, total_distance_km: 3, total_duration_minutes: 10, vehicles_used: 1,
@@ -157,8 +152,12 @@ it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc
   fireEvent.click(await screen.findByText(/Đà Nẵng 3D/));
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Chạy tối ưu Demo/ })); });
   expect(screen.getAllByText(/HYBRID-01/).length).toBeGreaterThan(0);
-  const comparison = screen.getByRole('region', { name: 'So sánh phương án điều phối' });
-  fireEvent.click(within(comparison).getByRole('button', { name: /Tổng quan lịch tài xế/ }));
+  expect(screen.getByText('Chi tiết chi phí phương án tốt nhất')).toBeInTheDocument();
+  expect(screen.getByRole('columnheader', { name: 'Phương án #1' })).toBeInTheDocument();
+  expect(within(screen.getByRole('row', { name: /Nhiên liệu xăng dầu/ })).getByText(/100/)).toBeInTheDocument();
+  expect(screen.queryByText('So sánh phương án điều phối')).not.toBeInTheDocument();
+  expect(screen.queryByText(/Chuyến Đơn Lẻ/i)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Tổng quan lịch tài xế/ }));
   expect(screen.getByText('Tổng quan lịch tài xế · Phương án #1')).toBeInTheDocument();
   expect(within(screen.getByLabelText('Sơ đồ lịch theo tài xế')).getByText('HYBRID-01')).toBeInTheDocument();
   fireEvent.click(screen.getByLabelText('Close', { selector: 'button' }));
@@ -170,28 +169,5 @@ it('chỉ mô phỏng tuyến đã chọn và dừng khi về tổng quan hoặc
   expect(screen.getByLabelText('Trạng thái bản đồ')).not.toHaveTextContent('đang chạy');
   expect(screen.getByText('Mô phỏng xe').closest('button')).toBeDisabled();
 
-  await act(async () => { fireEvent.click(screen.getByLabelText('So sánh Chuyến đơn lẻ')); });
-  expect(screen.getAllByText(/DIRECT-02/).length).toBeGreaterThan(0);
-  fireEvent.click(within(comparison).getByRole('button', { name: /Tổng quan lịch tài xế/ }));
-  expect(screen.getByText('Tổng quan lịch tài xế · Chuyến đơn lẻ')).toBeInTheDocument();
-  const directOverview = within(screen.getByLabelText('Sơ đồ lịch theo tài xế'));
-  expect(directOverview.getByText('DIRECT-02')).toBeInTheDocument();
-  expect(directOverview.queryByText('HYBRID-01')).not.toBeInTheDocument();
-  fireEvent.click(screen.getByLabelText('Close', { selector: 'button' }));
-  expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveTextContent('DIRECT-02 đang xem');
-  expect(screen.getByText('Không tải được tuyến đường từ Valhalla.')).toBeInTheDocument();
-  expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveAttribute('data-coordinates', '[]');
-  expect(screen.getByText('Mô phỏng xe').closest('button')).toBeDisabled();
-  expect(mapboxApi.getDrivingRouteThrough).toHaveBeenCalledWith(waypoints, expect.any(AbortSignal));
-
-  await act(async () => { fireEvent.click(screen.getByText('Thử lại')); });
-  expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveAttribute('data-coordinates', JSON.stringify(roadCoordinates));
-
-  fireEvent.click(screen.getByText('Mô phỏng xe'));
-  expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveTextContent('DIRECT-02 đang chạy');
-  expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveAttribute('data-coordinates', JSON.stringify(roadCoordinates));
-
-  fireEvent.click(screen.getByLabelText('So sánh phương án #1'));
-  expect(screen.getByLabelText('Trạng thái bản đồ')).toHaveTextContent('đang xem');
-  expect(screen.getByText('Mô phỏng xe').closest('button')).toBeDisabled();
+  expect(mapboxApi.getDrivingRouteThrough).not.toHaveBeenCalled();
 }, 40_000);

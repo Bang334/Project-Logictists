@@ -1,0 +1,70 @@
+.dispatch-plan-cost {
+  margin-bottom: 16px;
+  overflow: hidden;
+}
+
+.dispatch-plan-cost .ant-card-head {
+  background: linear-gradient(105deg, #edf9f6, #f5f9ff 75%);
+}
+
+.dispatch-plan-cost__heading,
+.dispatch-plan-cost__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dispatch-plan-cost__heading > .anticon,
+.dispatch-plan-cost__icon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 15px;
+}
+
+.dispatch-plan-cost__heading > .anticon {
+  width: 34px;
+  height: 34px;
+  color: #fff;
+  background: #087568;
+}
+
+.dispatch-plan-cost__icon.is-amber { color: #9a5309; background: #fff1d9; }
+.dispatch-plan-cost__icon.is-blue { color: #215ba8; background: #eaf2ff; }
+.dispatch-plan-cost__icon.is-violet { color: #6744a7; background: #f0eafd; }
+.dispatch-plan-cost__icon.is-teal { color: #087568; background: #e3f5ef; }
+
+.dispatch-plan-cost__amount {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dispatch-plan-cost .ant-table-tbody > tr.dispatch-plan-cost__subtotal > td {
+  background: #eaf3ff;
+}
+
+.dispatch-plan-cost .ant-table-tbody > tr.dispatch-plan-cost__total > td {
+  background: #07584f;
+  border-bottom-color: #07584f;
+}
+
+.dispatch-plan-cost__total .ant-typography {
+  color: #fff;
+}
+
+.dispatch-plan-cost__total .dispatch-plan-cost__amount {
+  font-size: 1.15em;
+}
+
+@media (max-width: 600px) {
+  .dispatch-plan-cost .ant-card-body {
+    padding: 12px;
+  }
+
+  .dispatch-plan-cost__label {
+    gap: 6px;
+  }
+}

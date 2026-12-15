@@ -178,13 +178,32 @@ def annotate_batch_candidates(
             "p90_driving_sec": wl.p90_driving_sec if wl else None,
             "delivered_p90_sec": wl.delivered_p90_sec if wl else None,
         }))
-    if getattr(request, "planning_mode", "ECONOMY") == "BALANCED" and balanced_idx is not None:
+    prefer_balanced = getattr(request, "planning_mode", "ECONOMY") == "BALANCED"
+    rolling = request.rolling_next_dispatch_sec is not None
+    order = list(range(len(annotated)))
+    if rolling:
+        def rolling_rank(index: int) -> tuple[int, int, int, int]:
+            candidate = annotated[index]
+            result = candidate.result
+            return (
+                len(result.unassigned_orders),
+                candidate.solver_objective + (result.deferred_late_penalty_estimate_vnd or 0),
+                result.total_cost_vnd,
+                len(result.routes),
+            )
+
+        order.sort(key=rolling_rank)
+        if (prefer_balanced and balanced_idx is not None
+                and rolling_rank(balanced_idx)[0] == rolling_rank(order[0])[0]):
+            order.remove(balanced_idx)
+            order.insert(0, balanced_idx)
+    elif prefer_balanced and balanced_idx is not None:
         order = [balanced_idx]
         if economy_idx is not None and economy_idx != balanced_idx:
             order.append(economy_idx)
         order.extend(i for i in range(len(annotated)) if i not in set(order))
-        annotated = [
-            annotated[src_i].model_copy(update={"rank": rank, "is_best_found": rank == 1})
-            for rank, src_i in enumerate(order, start=1)
-        ]
-    return annotated
+
+    return [
+        annotated[src_i].model_copy(update={"rank": rank, "is_best_found": rank == 1})
+        for rank, src_i in enumerate(order, start=1)
+    ]

@@ -1,6 +1,7 @@
 """Shared route scheduling and economic evaluation for algorithm benchmarks."""
 
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..interprovincial import (
@@ -10,6 +11,7 @@ from ..interprovincial import (
     is_order_compatible_with_vehicle_and_warehouses,
     items_have_compatibility_conflict,
     resolve_vehicle_end_node_index,
+    published_driving_intervals,
     schedule_route_timeline,
 )
 from ..models import advance_past_curfews
@@ -40,6 +42,7 @@ class RouteEvaluation:
     distance_km: float = 0.0
     duration_minutes: float = 0.0
     total_driving_sec: int = 0
+    driving_intervals: tuple[tuple[int, int], ...] = ()
 
 
 def clone_stops(stops: Sequence[ScheduledStop]) -> List[ScheduledStop]:
@@ -85,6 +88,7 @@ def clone_route_evaluation(evaluation: RouteEvaluation) -> RouteEvaluation:
         distance_km=evaluation.distance_km,
         duration_minutes=evaluation.duration_minutes,
         total_driving_sec=evaluation.total_driving_sec,
+        driving_intervals=evaluation.driving_intervals,
     )
 
 
@@ -350,4 +354,9 @@ def schedule_and_evaluate_route(
         distance_km=distance_km,
         duration_minutes=duration_minutes,
         total_driving_sec=timeline.total_driving_sec,
+        driving_intervals=tuple(published_driving_intervals(SimpleNamespace(
+            start_time_sec=timeline.route_start_sec, end_time_sec=timeline.route_end_sec,
+            stops=scheduled, return_travel_time_sec=timeline.return_travel_time_sec,
+            rest_breaks=timeline.rest_breaks, total_driving_sec=timeline.total_driving_sec,
+        )) or ()) if getattr(policy, "driving_rest_policy", None) else (),
     )

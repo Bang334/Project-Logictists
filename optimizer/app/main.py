@@ -16,6 +16,7 @@ from pydantic import Field
 from typing import Dict, List, Optional
 
 from .interprovincial import (
+    max_rolling_driving_seconds,
     DriverRestState,
     apply_driver_rest_credit,
     is_item_hazmat,
@@ -96,6 +97,7 @@ class ManualScheduleRequest(StrictContractModel):
     start_time_of_day_sec: Optional[int] = Field(default=None, ge=0, lt=86400)
     initial_daily_driving_sec: int = Field(default=0, ge=0)
     initial_weekly_driving_sec: int = Field(default=0, ge=0)
+    driving_history_intervals_sec: Optional[list[tuple[int, int]]] = None
     driving_rest_policy: DrivingRestPolicy
 
 
@@ -113,16 +115,27 @@ def schedule_manual(request: ManualScheduleRequest):
     departure = offset
     stops = []
     policy = request.driving_rest_policy
+    rolling_limit = policy.max_weekly_driving_sec
+    drives = list(request.driving_history_intervals_sec or ())
+    if request.driving_history_intervals_sec is not None:
+        policy = policy.model_copy(update={"max_weekly_driving_sec": None})
     if request.start_time_of_day_sec is None and policy.night_rest_window_start_sec is not None:
         policy = policy.model_copy(
             update={"night_rest_window_start_sec": None, "night_rest_window_end_sec": None}
         )
     for index, travel in enumerate(request.travel_sec):
-        arrival, _, _, state, error = simulate_driving_leg(
+        arrival, _, rests, state, error = simulate_driving_leg(
             departure, travel, state, policy, index,
         )
         if error:
             raise HTTPException(422, "Lịch chuyến vượt giới hạn giờ lái của tài xế")
+        cursor = departure
+        for rest in rests:
+            if rest.start_time_sec > cursor:
+                drives.append((round(cursor - offset), round(rest.start_time_sec - offset)))
+            cursor = rest.end_time_sec
+        if arrival > cursor:
+            drives.append((round(cursor - offset), round(arrival - offset)))
         departure = arrival
         if 0 < index <= len(request.stops):
             stop = request.stops[index - 1]
@@ -132,6 +145,9 @@ def schedule_manual(request: ManualScheduleRequest):
             stops.append({"arrival_sec": arrival - offset, "departure_sec": departure - offset})
     if departure > offset + request.latest_end_sec:
         raise HTTPException(422, "Khung giờ chuyến không đủ sau khi tính thời gian nghỉ bắt buộc")
+    if (request.driving_history_intervals_sec is not None and request.driving_rest_policy.enabled
+            and rolling_limit is not None and max_rolling_driving_seconds(drives) > rolling_limit):
+        raise HTTPException(422, "Lịch chuyến vượt giới hạn giờ lái trong 7 ngày liên tiếp")
     return {"stops": stops}
 
 
@@ -289,12 +305,13 @@ def _fleet_job_worker(job_id: str, request: FleetOptimizationRequest, max_candid
 
     try:
         started_at = time.perf_counter()
-        batch = MultiStartFleetOptimizer(
+        optimizer = MultiStartFleetOptimizer(
             request,
             cancel_event=cancel_event,
             stop_event=stop_event,
             progress_callback=_on_progress,
-        ).solve(max_candidates=max_candidates)
+        )
+        batch = optimizer.solve(max_candidates=max_candidates)
         if not cancel_event.is_set() and not stop_event.is_set():
             batch = refine_batch_candidates_with_transfers(
                 request,
@@ -302,6 +319,11 @@ def _fleet_job_worker(job_id: str, request: FleetOptimizationRequest, max_candid
                 started_at=started_at,
                 cancel_event=cancel_event,
             )
+        if request.rolling_next_dispatch_sec is not None and not cancel_event.is_set():
+            benchmark_deadline = time.perf_counter() + 60
+            if request.stop_mode == "FIXED_CEILING" and request.max_time_seconds is not None:
+                benchmark_deadline = min(benchmark_deadline, started_at + request.max_time_seconds)
+            optimizer.attach_rolling_benchmarks(batch.candidates, benchmark_deadline)
         batch = _published_fleet_batch(request, batch)
         # OptimizedRoute builds the timeline and unload paths only in JSON mode.
         # Keep this work outside the registry lock so polling and cancellation stay responsive.
@@ -471,11 +493,12 @@ async def _run_cancellable_fleet_solve(
 
     def _run_sync() -> FleetOptimizationBatchResponse:
         started_at = time.perf_counter()
-        batch = MultiStartFleetOptimizer(
+        optimizer = MultiStartFleetOptimizer(
             request,
             cancel_event=cancel_event,
             stop_event=stop_event,
-        ).solve(max_candidates=max_candidates)
+        )
+        batch = optimizer.solve(max_candidates=max_candidates)
         if not cancel_event.is_set() and not stop_event.is_set():
             batch = refine_batch_candidates_with_transfers(
                 request,
@@ -483,6 +506,11 @@ async def _run_cancellable_fleet_solve(
                 started_at=started_at,
                 cancel_event=cancel_event,
             )
+        if request.rolling_next_dispatch_sec is not None and not cancel_event.is_set():
+            benchmark_deadline = time.perf_counter() + 60
+            if request.stop_mode == "FIXED_CEILING" and request.max_time_seconds is not None:
+                benchmark_deadline = min(benchmark_deadline, started_at + request.max_time_seconds)
+            optimizer.attach_rolling_benchmarks(batch.candidates, benchmark_deadline)
         return _published_fleet_batch(request, batch)
 
     solve_task = asyncio.create_task(anyio.to_thread.run_sync(_run_sync))
@@ -531,9 +559,11 @@ async def optimize_fleet(request: FleetOptimizationRequest, raw_request: Request
 
 
 @app.post("/optimize-fleet/candidates", response_model=FleetOptimizationBatchResponse)
-async def optimize_fleet_candidates(request: FleetOptimizationRequest, raw_request: Request):
+async def optimize_fleet_candidates(
+    request: FleetOptimizationRequest, raw_request: Request, max_candidates: int = 3,
+):
     """Chạy Hybrid-first, ghép chéo CP-SAT, dự phòng Direct khả thi và trả tối đa 3 phương án đã kiểm chứng."""
-    return await _run_cancellable_fleet_solve(raw_request, request, max_candidates=3)
+    return await _run_cancellable_fleet_solve(raw_request, request, max_candidates=max(1, min(10, max_candidates)))
 
 if __name__ == "__main__":
     import uvicorn

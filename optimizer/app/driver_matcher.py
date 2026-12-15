@@ -13,11 +13,12 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from .interprovincial import (
-    driver_week_index,
+    driver_driving_history,
+    max_rolling_driving_seconds,
     is_driver_compatible_with_vehicle,
     is_driver_eligible_for_route_end,
     is_rest_policy_enabled,
-    route_driving_seconds,
+    route_driving_reservation,
 )
 from .models import (
     DriverOption,
@@ -55,15 +56,8 @@ class DriverMatcher:
             else None
         )
         driver_intervals_by_phys: Dict[str, List[Tuple[int, int]]] = {}
-        driver_weekly_driving_by_key: Dict[Tuple[str, int], int] = {}
-        if max_weekly_driving is not None:
-            for drv in self.request.drivers:
-                phys_drv = drv.source_driver_id or drv.id
-                init_sec = int(getattr(drv, "initial_weekly_driving_sec", 0) or 0)
-                key = (phys_drv, driver_week_index(drv, int(getattr(drv, "service_day_index", 0) or 0)))
-                driver_weekly_driving_by_key[key] = max(
-                    init_sec, driver_weekly_driving_by_key.get(key, 0)
-                )
+        reservations_by_driver: dict[str, list[tuple[int, int, int]]] = {}
+        driving_by_driver = driver_driving_history(self.request.drivers) if max_weekly_driving is not None else {}
 
         # Group routes and drivers by service_day_index
         day_indices = sorted({r.service_day_index for r in routes})
@@ -92,7 +86,7 @@ class DriverMatcher:
                 payload = veh.payload_limit_kg if veh else 0.0
                 r_start = int(getattr(route, "start_time_sec", 0) or 0)
                 r_end = int(getattr(route, "end_time_sec", 0) or 0)
-                r_drive = route_driving_seconds(route)
+                r_drive, reservation = route_driving_reservation(route) if max_weekly_driving is not None else ([], None)
 
                 for d_idx, driver in enumerate(day_drivers):
                     if veh is not None:
@@ -112,7 +106,10 @@ class DriverMatcher:
                     if has_cross_day_conflict:
                         continue
                     if max_weekly_driving is not None and (
-                        driver_weekly_driving_by_key.get((phys_drv, driver_week_index(driver, day)), 0) + r_drive
+                        max_rolling_driving_seconds(
+                            driving_by_driver.get(phys_drv, []) + r_drive,
+                            reservations_by_driver.get(phys_drv, []) + ([reservation] if reservation else []),
+                        )
                         > max_weekly_driving
                     ):
                         continue
@@ -147,11 +144,10 @@ class DriverMatcher:
                     )
                 )
                 if max_weekly_driving is not None:
-                    w_key = (phys_drv, driver_week_index(assigned_driver, day))
-                    driver_weekly_driving_by_key[w_key] = (
-                        driver_weekly_driving_by_key.get(w_key, 0)
-                        + route_driving_seconds(route)
-                    )
+                    drives, reservation = route_driving_reservation(route)
+                    driving_by_driver.setdefault(phys_drv, []).extend(drives)
+                    if reservation is not None:
+                        reservations_by_driver.setdefault(phys_drv, []).append(reservation)
 
                 route.driver_id = assigned_driver.source_driver_id or assigned_driver.id
                 route.driver_name = assigned_driver.full_name

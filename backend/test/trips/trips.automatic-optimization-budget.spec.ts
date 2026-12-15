@@ -261,7 +261,7 @@ describe('TripsService automatic optimization search budget', () => {
           service_day_index: 0, calendar_week_index: 0, initial_weekly_driving_sec: 5 * 3600,
         }),
         expect.objectContaining({
-          service_day_index: 1, calendar_week_index: 1, initial_weekly_driving_sec: 0,
+          service_day_index: 1, calendar_week_index: 1, initial_weekly_driving_sec: 5 * 3600,
         }),
       ]),
     });
@@ -1018,8 +1018,8 @@ describe('TripsService automatic optimization search budget', () => {
       const rollingPayload = axiosPost.mock.calls[callsBefore][1];
       expect(rollingPayload).toMatchObject({
         stop_mode: 'CONVERGENCE',
-        convergence_min_explore_seconds: 60,
-        convergence_patience_seconds: 60,
+        construction_patience_seconds: 60,
+        convergence_patience_seconds: 80,
       });
       expect(rollingPayload).not.toHaveProperty('max_time_seconds');
       expect(rollingPayload).not.toHaveProperty('safety_limit_seconds');
@@ -2316,7 +2316,7 @@ describe('TripsService automatic optimization search budget', () => {
     );
 
     expect(axiosPost).toHaveBeenCalledWith(
-      expect.stringContaining('/optimize-fleet/jobs?max_candidates=3'),
+      expect.stringContaining('/optimize-fleet/jobs?max_candidates=1'),
       expect.objectContaining({
         stop_mode: 'CONVERGENCE',
         convergence_patience: 3,

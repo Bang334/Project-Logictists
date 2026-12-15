@@ -19,7 +19,8 @@ export function isBranchWebRole(role: string): role is typeof BRANCH_WEB_ROLES[n
 export function isAssignableWebRole(role: string): role is typeof ASSIGNABLE_WEB_ROLES[number] {
   return ASSIGNABLE_WEB_ROLES.some(code => code === role);
 }
-export type PermissionCode = typeof PERMISSIONS[number] | typeof DRIVER_PERMISSIONS[number];
+export const TRIP_SCHEDULE_PUBLISH = 'trips.publishSchedule';
+export type PermissionCode = typeof PERMISSIONS[number] | typeof DRIVER_PERMISSIONS[number] | typeof TRIP_SCHEDULE_PUBLISH;
 export const RequirePermission = (permission: PermissionCode | 'authenticated') => SetMetadata('permission', permission);
 export const Public = () => SetMetadata('public', true);
 export interface AccessGrant {
@@ -85,6 +86,11 @@ export function driverWithHubAccount(branchId: string): Prisma.DriverWhereInput 
   };
 }
 export function grantAllows(grant: AccessGrant, permission: string): boolean {
+  if (permission === TRIP_SCHEDULE_PUBLISH) {
+    if (grant.role !== 'ADMIN') return grantAllows(grant, 'trips.publish');
+    return grant.scopeType === 'COMPANY' && grant.branchId === null &&
+      (grant.permissions.includes('trips.publish') || grant.permissions.includes(TRIP_SCHEDULE_PUBLISH));
+  }
   if (!grant.permissions.includes(permission)) return false;
   if (grant.role === 'ADMIN') return grant.scopeType === 'COMPANY' && grant.branchId === null && !permission.startsWith('driver.') && permission !== 'trips.approve' && permission !== 'trips.publish';
   if (grant.role === 'DRIVER') return grant.scopeType === 'BRANCH' && !!grant.branchId && !grant.locationId &&
@@ -135,7 +141,7 @@ export function tripFilter(user: Principal, permission: PermissionCode = 'trips.
 
 export function hasCompanyPermission(user: Principal, permission: PermissionCode): boolean {
   return user.grants.some(grant => grant.role === 'ADMIN' && grant.scopeType === 'COMPANY'
-    && grant.branchId === null && grant.permissions.includes(permission));
+    && grant.branchId === null && (permission === TRIP_SCHEDULE_PUBLISH ? grantAllows(grant, permission) : grant.permissions.includes(permission)));
 }
 
 export function assertCompanyPermission(user: Principal, permission: PermissionCode) {

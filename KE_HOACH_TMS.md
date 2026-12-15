@@ -850,7 +850,7 @@ Khi phân công tài xế có mốc kết thúc thực tế mới hơn lần xá
 
 Cập nhật quyết định 22/11/2026: Web quản lý có Admin và ba vai trò theo chi nhánh: Trưởng điều phối (Trưởng chi nhánh), Quản lý tài nguyên và Điều phối viên vận tải. Điều phối viên tiếp nhận quyền xử lý đơn/lịch hẹn của vai trò Xử lý đơn cũ. Mã ORDER_SCHEDULER được ngừng và có migration đối soát sang TRANSPORT_DISPATCHER; không tự suy vai trò từ DISPATCHER cũ. Admin dùng trang Tài khoản để gán vai trò quản lý và chi nhánh. Tài khoản quản lý cũ cần được gán vai trò mới trước khi có thể làm việc theo chính sách này. DRIVER phục vụ mobile và CUSTOMER tiếp tục dùng lịch hẹn giao hiện hành.
 
-Bộ tối ưu hoặc Trưởng điều phối lập kế hoạch. Trưởng điều phối duyệt phiên bản cụ thể trong chi nhánh quản lý. Điều phối viên vận tải phát hành phiên bản đó. Chỉnh sửa tăng version và làm mất hiệu lực duyệt cho phiên bản hiện hành. Khi phát hành, API tiếp tục kiểm tra tải, phương án xếp/dỡ, xe, tài xế và reservation trong transaction.
+Bộ tối ưu hoặc Trưởng điều phối lập kế hoạch. Trưởng điều phối duyệt phiên bản cụ thể trong chi nhánh quản lý. Điều phối viên vận tải hoặc Admin cấp công ty có thể phát hành phiên bản đã duyệt. Theo cập nhật ngày 15/12/2026, khi Admin cấp công ty bấm **Áp dụng** cho một job tối ưu tự động, hệ thống ghi nhận Admin duyệt và phát hành các chuyến mới trong cùng transaction để tài xế có thể xem lịch. Chỉnh sửa tăng version và làm mất hiệu lực duyệt cho phiên bản hiện hành. Khi phát hành, API tiếp tục kiểm tra tải, phương án xếp/dỡ, xe, tài xế và reservation trong transaction.
 
 Migration thêm cột duyệt nullable và danh mục vai trò. Chuyến đã phát hành giữ lịch sử. Kế hoạch cũ còn chờ phát hành cần được duyệt theo luồng mới. Không tự gán quyền từ tài khoản cũ. Việc gán vai trò thu hồi phiên cũ để áp dụng quyền mới.
 
@@ -919,7 +919,7 @@ Các quyết định dưới đây áp dụng cho đơn vận tải do khách đ
 |---|---|
 | Khi lập lịch tuần | Quản lý tài nguyên xếp người đi làm và nhóm chạy thường/trực hỏa tốc từng ngày. |
 | Sau 16:00 | Hệ thống ngừng nhận đơn hỏa tốc mới. Đơn thường hẹn lấy ngày mai vẫn có thể vào danh sách xếp lịch nếu khách đặt trước 17:00. |
-| Sau 17:00 ngày trước | Trưởng chi nhánh lập và chốt lịch chuyến thường cho ngày mai, gồm cả phần việc ngày mai của chuyến đang tiếp diễn. Trưởng chi nhánh duyệt phiên bản kế hoạch. Điều phối viên vận tải phát hành phiên bản đã duyệt trong ngày trước ngày chạy theo phân quyền hiện hành. |
+| Sau 17:00 ngày trước | Trưởng chi nhánh lập và chốt lịch chuyến thường cho ngày mai, gồm cả phần việc ngày mai của chuyến đang tiếp diễn. Trưởng chi nhánh duyệt phiên bản kế hoạch. Điều phối viên vận tải hoặc Admin cấp công ty phát hành phiên bản đã duyệt trong ngày trước ngày chạy. |
 | 07:30 ngày chạy | Hệ thống gửi thông báo và app hiển thị lịch trong mục Hôm nay. Với chuyến nhiều ngày, lịch đầu ca hiển thị phần việc của ngày đó. Nhóm hỏa tốc thấy trạng thái trực. Khi thiết bị mất mạng, lịch được tải lại khi kết nối. |
 
 - Đề xuất dùng trạng thái **Đã xem** để điều phối biết tài xế đã mở lịch. Quy trình nhận hoặc từ chối chuyến trong 30 giây áp dụng cho hỏa tốc theo điểm 2.

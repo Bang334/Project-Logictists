@@ -1307,18 +1307,19 @@ def test_cross_day_vehicle_and_driver_overlap_and_min_inter_trip_rest() -> None:
     assert len(assigned) == 2
     assert check_cross_day_resource_conflicts(assigned, veh_map, min_inter_trip_rest_sec=28_800) is False
 
-    # A Sunday snapshot must drop the previous week's hours on Monday.
+    # Sunday driving remains in Monday's rolling window.
     sunday = d_day0.model_copy(update={"calendar_week_index": 0, "initial_weekly_driving_sec": 47 * 3600})
     monday = d_day1.model_copy(update={"calendar_week_index": 1})
     weekly_request = req.model_copy(update={"drivers": [sunday, monday]})
     monday_route = r1_rested.model_copy(update={"total_driving_sec": 2 * 3600})
     sunday_route = r0.model_copy(update={"total_driving_sec": 2 * 3600})
-    assert DriverMatcher(weekly_request).assign_drivers_to_routes([monday_route])
+    with pytest.raises(ValueError):
+        DriverMatcher(weekly_request).assign_drivers_to_routes([monday_route])
     with pytest.raises(ValueError):
         DriverMatcher(weekly_request).assign_drivers_to_routes([sunday_route])
     driver_slots = {driver.id: driver for driver in weekly_request.drivers}
-    assert not check_cross_day_resource_conflicts(
-        [monday_route], veh_map, max_weekly_driving_sec=48 * 3600, driver_by_id=driver_slots,
+    assert check_cross_day_resource_conflicts(
+        [monday_route.model_copy(update={"driver_id": "D-PHYS"})], veh_map, max_weekly_driving_sec=48 * 3600, driver_by_id=driver_slots,
     )
     assert check_cross_day_resource_conflicts(
         [sunday_route.model_copy(update={"driver_id": "D-PHYS"})],
@@ -1329,6 +1330,20 @@ def test_cross_day_vehicle_and_driver_overlap_and_min_inter_trip_rest() -> None:
     r0_d = r0.model_copy(update={"driver_id": "D-PHYS"})
     r1_d = r1_other_veh.model_copy(update={"driver_id": "D-PHYS"})
     assert check_cross_day_resource_conflicts([r0_d, r1_d], veh_map, min_inter_trip_rest_sec=28_800) is True
+
+
+def test_rolling_driving_limit_expires_at_the_seven_day_boundary():
+    from app.interprovincial import max_rolling_driving_seconds
+
+    hour = 3600
+    day = 24 * hour
+    # 8 h/day from Tuesday through Sunday, with two Sunday hours after midnight.
+    drives = [(d * day + 8 * hour, d * day + 16 * hour) for d in range(5)]
+    drives.append((5 * day + 18 * hour, 6 * day + 2 * hour))
+    assert max_rolling_driving_seconds(drives) == 48 * hour
+    assert max_rolling_driving_seconds(drives + [(6 * day + 8 * hour, 6 * day + 9 * hour)]) == 49 * hour
+    # On day 8 the same hours leave the window as the new drive enters it.
+    assert max_rolling_driving_seconds(drives + [(7 * day + 8 * hour, 7 * day + 16 * hour)]) == 48 * hour
 
 
 def test_order_splitting_preserves_warehouse_metadata_and_toll_matrix() -> None:

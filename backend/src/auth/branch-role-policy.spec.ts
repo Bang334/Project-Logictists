@@ -1,4 +1,4 @@
-import { branchFilter, BRANCH_ROLE_PERMISSIONS, hasPermission, PERMISSIONS, Principal } from './access';
+import { branchFilter, BRANCH_ROLE_PERMISSIONS, hasCompanyPermission, hasPermission, PERMISSIONS, Principal, TRIP_SCHEDULE_PUBLISH } from './access';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { CreateUserDto } from '../users/users.dto';
@@ -8,7 +8,7 @@ function principal(role: string): Principal {
     grants: [{ role, scopeType: 'BRANCH', branchId: 'branch-a', permissions: [...PERMISSIONS] }] };
 }
 describe('four login roles', () => {
-  it('keeps approval with the lead, planning/order processing/publishing with transport, and resource writes with admin', () => {
+  it('lets company admins and transport dispatchers publish, while approval stays with the branch lead', () => {
     const lead = principal('BRANCH_DISPATCH_LEAD'), transport = principal('TRANSPORT_DISPATCHER');
     const admin = { ...principal('ADMIN'), grants: [{ role: 'ADMIN', scopeType: 'COMPANY' as const, branchId: null, permissions: [...PERMISSIONS] }] };
     expect(hasPermission(lead, 'trips.approve', 'branch-a')).toBe(true);
@@ -17,6 +17,13 @@ describe('four login roles', () => {
     expect(hasPermission(transport, 'trips.plan', 'branch-a')).toBe(true);
     expect(hasPermission(transport, 'orders.write', 'branch-a')).toBe(true);
     expect(hasPermission(transport, 'trips.publish', 'branch-a')).toBe(true);
+    expect(hasPermission(transport, TRIP_SCHEDULE_PUBLISH, 'branch-a')).toBe(true);
+    expect(hasPermission(lead, TRIP_SCHEDULE_PUBLISH, 'branch-a')).toBe(false);
+    expect(hasPermission(admin, TRIP_SCHEDULE_PUBLISH, 'branch-a')).toBe(true);
+    expect(hasCompanyPermission(admin, TRIP_SCHEDULE_PUBLISH)).toBe(true);
+    expect(hasPermission({ ...admin, selectedBranchId: 'branch-a' }, TRIP_SCHEDULE_PUBLISH, 'branch-b')).toBe(false);
+    expect(hasPermission(admin, 'trips.publish', 'branch-a')).toBe(false);
+    expect(hasPermission(admin, 'trips.approve', 'branch-a')).toBe(false);
     expect(hasPermission(lead, 'orders.write', 'branch-a')).toBe(false);
     expect(hasPermission(lead, 'trips.publish', 'branch-a')).toBe(false);
     for (const permission of ['drivers.manage', 'vehicles.manage'] as const) {

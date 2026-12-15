@@ -115,15 +115,7 @@ export class TripCostService {
     if (!reason && chosen && comparable.some(option => option.totalCostVnd < chosen.totalCostVnd)) {
       throw new BadRequestException('Cần ghi lý do khi chọn phương án có chi phí cao hơn phương án giao đủ đơn.');
     }
-    const applied = await this.jobs.apply(user, jobId, dto.candidateNumber);
-    if (reason && applied.trips.length) {
-      await this.prisma.auditLog.createMany({ data: applied.trips.map(trip => ({
-        entityType: 'Trip', entityId: trip.id, action: 'TRIP_COST_OPTION_SELECTED',
-        performedBy: user.id, actorUserId: user.id,
-        changeSummary: { jobId, candidateNumber: dto.candidateNumber, reason },
-      })) });
-    }
-    return applied;
+    return this.jobs.apply(user, jobId, dto.candidateNumber, reason);
   }
 
   ledger(id: string, user: Principal, page: number) {

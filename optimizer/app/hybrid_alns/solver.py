@@ -21,6 +21,9 @@ if project_root not in sys.path:
 
 from ..interprovincial import (
     driver_week_index,
+    driver_driving_history,
+    max_rolling_driving_seconds,
+    ROLLING_DRIVING_WINDOW_SEC,
     is_order_compatible_with_vehicle_and_warehouses,
     resolve_rest_policy_limits,
 )
@@ -99,6 +102,7 @@ class HybridALNSSolver:
             raise ValueError("Mỗi xe ứng viên phải có một tài xế trong benchmark")
         self.vehicles = vehicles
         self.drivers = drivers
+        self._driver_driving_history = driver_driving_history(drivers)
         self.orders = orders
         self.order_by_id = {order.id: order for order in orders}
         self.cargo_by_id = {item.id: item for order in orders for item in order.items}
@@ -581,7 +585,7 @@ class HybridALNSSolver:
         candidate_v_idx: int,
         cand_start: int,
         cand_end: int,
-        cand_drive: int,
+        cand_drives: tuple[tuple[int, int], ...],
     ) -> bool:
         """Enforce cross-day physical truck, driver rest, and weekly driving limits."""
         cand_v = self.vehicles[candidate_v_idx]
@@ -592,10 +596,7 @@ class HybridALNSSolver:
         )
         cand_d = self.drivers[candidate_v_idx] if candidate_v_idx < len(self.drivers) else None
         phys_d = (cand_d.source_driver_id or cand_d.id) if cand_d is not None else None
-        cand_week = driver_week_index(cand_d, cand_day) if cand_d is not None else (cand_day // 7)
-        weekly_drive = cand_drive + (
-            int(getattr(cand_d, "initial_weekly_driving_sec", 0) or 0) if cand_d is not None else 0
-        )
+        drives = list(self._driver_driving_history.get(phys_d, ())) + list(cand_drives)
 
         for other_idx, other_stops in enumerate(routes):
             if not other_stops or other_idx == candidate_v_idx:
@@ -612,20 +613,18 @@ class HybridALNSSolver:
                 return True
             if same_drv and ov.service_day_index == cand_day:
                 return True
-            o_win = self._route_window_and_driving(other_idx, other_stops)
+            other_eval = self._evaluate_route_without_packing(other_idx, list(other_stops))
+            o_win = self._route_window_and_driving(other_idx, other_stops, other_eval) if other_eval.feasible else None
             if o_win is None:
                 continue
-            o_start, o_end, o_drive = o_win
+            o_start, o_end, _ = o_win
             if same_veh and cand_start < o_end and o_start < cand_end:
                 return True
             if same_drv:
                 if cand_start < o_end + rest_gap and o_start < cand_end + rest_gap:
                     return True
-                if max_weekly is not None and driver_week_index(od, ov.service_day_index) == cand_week:
-                    weekly_drive += o_drive
-                    if weekly_drive > max_weekly:
-                        return True
-        return False
+                drives.extend(other_eval.driving_intervals)
+        return max_weekly is not None and max_rolling_driving_seconds(drives) > max_weekly
 
     def _representative_empty_vehicle_indices(
         self, routes: Sequence[Sequence[ScheduledStop]]
@@ -1210,7 +1209,7 @@ class HybridALNSSolver:
                     continue
                 cand_win = self._route_window_and_driving(vehicle_index, quick.stops, quick)
                 if cand_win is not None and self._has_cross_day_resource_conflict(
-                    routes, vehicle_index, cand_win[0], cand_win[1], cand_win[2]
+                    routes, vehicle_index, cand_win[0], cand_win[1], quick.driving_intervals
                 ):
                     continue
                 span = max(existing_span, self._route_span_day(vehicle_index, quick.stops, quick))
@@ -3614,11 +3613,11 @@ class HybridALNSSolver:
                         if src_end <= goal_end and win_tgt[1] >= src_end - 1800:
                             continue
                         if self._has_cross_day_resource_conflict(
-                            trial_routes, src_idx, win_src[0], win_src[1], win_src[2]
+                            trial_routes, src_idx, win_src[0], win_src[1], ev_src.driving_intervals
                         ):
                             continue
                         if self._has_cross_day_resource_conflict(
-                            trial_routes, tgt_idx, win_tgt[0], win_tgt[1], win_tgt[2]
+                            trial_routes, tgt_idx, win_tgt[0], win_tgt[1], ev_tgt.driving_intervals
                         ):
                             continue
                         if e_prof is not None:
@@ -3856,7 +3855,7 @@ class HybridALNSSolver:
                         if new_span > span_cap:
                             continue
                         if self._has_cross_day_resource_conflict(
-                            trial_routes, tgt_idx, win_tgt[0], win_tgt[1], win_tgt[2]
+                            trial_routes, tgt_idx, win_tgt[0], win_tgt[1], ev_tgt.driving_intervals
                         ):
                             continue
                         new_tgt_late = self._route_operational_late_vnd(ev_tgt.stops)
@@ -3959,8 +3958,7 @@ class HybridALNSSolver:
         day_driver_to_routes: Dict[Tuple[int, str], List[int]] = {}
         by_phys_veh: Dict[str, List[Tuple[int, int, int, int]]] = {}
         by_phys_drv: Dict[str, List[Tuple[int, int, int, int, int]]] = {}
-        by_drv_week: Dict[Tuple[str, int], List[Tuple[int, int]]] = {}
-        drv_init_weekly: Dict[Tuple[str, int], int] = {}
+        drives_by_driver: dict[str, list[tuple[int, tuple[tuple[int, int], ...]]]] = {}
         rest_gap, max_weekly = resolve_rest_policy_limits(
             getattr(self.policy, "driving_rest_policy", None)
         )
@@ -3984,11 +3982,8 @@ class HybridALNSSolver:
                         (route_idx, vehicle.service_day_index, win[0], win[1], win[2])
                     )
                     if max_weekly is not None:
-                        w_key = (phys_d, driver_week_index(driver, vehicle.service_day_index))
-                        by_drv_week.setdefault(w_key, []).append((route_idx, win[2]))
-                        init_s = int(getattr(driver, "initial_weekly_driving_sec", 0) or 0)
-                        if init_s > drv_init_weekly.get(w_key, 0):
-                            drv_init_weekly[w_key] = init_s
+                        evaluation = self._evaluate_route_without_packing(v_idx, list(stops))
+                        drives_by_driver.setdefault(phys_d, []).append((route_idx, evaluation.driving_intervals))
         for day_key, route_indices in day_plate_to_routes.items():
             if len(route_indices) > 1:
                 model.Add(sum(route_vars[r_i] for r_i in route_indices) <= 1)
@@ -4014,11 +4009,20 @@ class HybridALNSSolver:
                     if da != db and sa < eb + rest_gap and sb < ea + rest_gap:
                         model.Add(route_vars[ra] + route_vars[rb] <= 1)
         if max_weekly is not None:
-            for w_key, w_entries in by_drv_week.items():
-                limit_rem = int(max_weekly) - drv_init_weekly.get(w_key, 0)
-                model.Add(
-                    sum(drv_sec * route_vars[r_i] for r_i, drv_sec in w_entries) <= max(0, limit_rem)
-                )
+            for driver_id, entries in drives_by_driver.items():
+                history = self._driver_driving_history.get(driver_id, [])
+                endpoints = {at for start, end in history + [interval for _, drives in entries for interval in drives]
+                             for at in (start, end, start + ROLLING_DRIVING_WINDOW_SEC,
+                                        end + ROLLING_DRIVING_WINDOW_SEC)}
+                for end in endpoints:
+                    start = end - ROLLING_DRIVING_WINDOW_SEC
+                    overlap = lambda intervals: sum(
+                        max(0, min(end, right) - max(start, left)) for left, right in intervals
+                    )
+                    coefficients = [(idx, overlap(drives)) for idx, drives in entries]
+                    remaining = max(0, max_weekly - overlap(history))
+                    if sum(seconds for _, seconds in coefficients) > remaining:
+                        model.Add(sum(seconds * route_vars[idx] for idx, seconds in coefficients if seconds) <= remaining)
 
         span_terms = []
         max_span = max(
