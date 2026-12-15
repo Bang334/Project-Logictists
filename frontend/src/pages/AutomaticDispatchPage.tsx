@@ -1770,6 +1770,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     const routeKey = getRouteKey(route);
     const isThisRouteActive = currentActiveRoute ? getRouteKey(currentActiveRoute) === routeKey : false;
     const schedule = buildDriverSchedule(route);
+    const restMinutes = Number(formatDecimal(schedule.restDurationMinutes));
+    const restHours = Math.floor(restMinutes / 60);
+    const remainingRestMinutes = Number(formatDecimal(restMinutes % 60));
     const currentViewMode = routeViewMode[routeKey] || 'TIMELINE';
     const baseEpoch = optimization?.planningEpochIso ? dayjs(optimization.planningEpochIso) : dayjs();
     const epochDayStart = baseEpoch.startOf('day');
@@ -2233,9 +2236,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   <span style={{ color: '#64748b' }}>Nghỉ bắt buộc:</span>
                   <div>
                     <b>
-                      {schedule.restDurationMinutes >= 60
-                        ? `${Math.floor(schedule.restDurationMinutes / 60)}g${schedule.restDurationMinutes % 60 > 0 ? ` ${schedule.restDurationMinutes % 60}p` : ''}`
-                        : `${schedule.restDurationMinutes} phút`}
+                      {restHours > 0
+                        ? `${restHours}g${remainingRestMinutes > 0 ? ` ${remainingRestMinutes}p` : ''}`
+                        : `${restMinutes} phút`}
                     </b>
                   </div>
                 </Col>
