@@ -144,12 +144,23 @@ def calculate_search_policy(
     )
 
 
-def effective_safety_limit_seconds(request: FleetOptimizationRequest) -> int:
-    """Resolve the wall-clock safety limit without forcing fixed-ceiling cutoffs."""
+def optional_safety_limit_seconds(request: FleetOptimizationRequest) -> Optional[int]:
+    """Return explicit wall-clock safety limit in seconds, or None when CONVERGENCE has no ceiling."""
     raw = getattr(request, "safety_limit_seconds", None)
-    if raw is None:
-        raw = request.max_time_seconds
-    return max(1, min(int(raw), 86_400))
+    if raw is not None:
+        return max(1, int(raw))
+    stop_mode = getattr(request, "stop_mode", "CONVERGENCE")
+    legacy_max = getattr(request, "max_time_seconds", None)
+    if stop_mode == "FIXED_CEILING":
+        return max(1, int(legacy_max or MAX_SEARCH_BUDGET_SECONDS))
+    if legacy_max is not None and int(legacy_max) < MAX_SEARCH_BUDGET_SECONDS:
+        return max(1, int(legacy_max))
+    return None
+
+
+def effective_safety_limit_seconds(request: FleetOptimizationRequest) -> Optional[int]:
+    """Return explicit wall-clock ceiling in seconds if configured, else None (uncapped)."""
+    return optional_safety_limit_seconds(request)
 
 
 def derive_search_policy(request: FleetOptimizationRequest) -> AdaptiveSearchPolicy:
@@ -163,12 +174,17 @@ def derive_search_policy(request: FleetOptimizationRequest) -> AdaptiveSearchPol
         1,
         min(len(physical_vehicle_ids), len(physical_driver_ids)),
     )
+    requested_max = effective_safety_limit_seconds(request)
     return calculate_search_policy(
         order_count=len(request.orders),
         item_count=sum(len(order.items) for order in request.orders),
         physical_vehicle_count=usable_physical_resources,
         virtual_vehicle_count=len(request.vehicles),
-        requested_max_time_seconds=effective_safety_limit_seconds(request),
+        requested_max_time_seconds=(
+            requested_max
+            if requested_max is not None
+            else max(MAX_SEARCH_BUDGET_SECONDS, int(request.search_time_seconds or MAX_SEARCH_BUDGET_SECONDS))
+        ),
         requested_search_time_seconds=request.search_time_seconds,
     )
 

@@ -543,12 +543,12 @@ class FleetOptimizationRequest(StrictContractModel):
         default_factory=default_stacking_policy
     )
     policy: CostPolicy
-    max_time_seconds: int = Field(
-        default=3600, ge=1, le=86400,
-        description="Legacy upper limit or safety ceiling (seconds) for the fleet solver.",
+    max_time_seconds: Optional[int] = Field(
+        default=None, ge=1,
+        description="Optional legacy ceiling (seconds) for FIXED_CEILING mode or bounded tests; None means no time ceiling.",
     )
     search_time_seconds: Optional[int] = Field(
-        default=None, ge=1, le=3600,
+        default=None, ge=1,
         description=(
             "Optional explicit search budget when stop_mode is FIXED_CEILING. "
             "Ignored as a stop cutoff in CONVERGENCE mode."
@@ -556,9 +556,11 @@ class FleetOptimizationRequest(StrictContractModel):
     )
     stop_mode: Literal["CONVERGENCE", "FIXED_CEILING"] = "CONVERGENCE"
     safety_limit_seconds: Optional[int] = Field(
-        default=None, ge=1, le=86400,
-        description="Safety wall-clock watchdog limit (seconds) to guard against hangs/deadlocks.",
+        default=None, ge=1,
+        description="Optional explicit wall-clock limit (seconds); None means completely uncapped once searching/converging.",
     )
+    convergence_min_explore_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
+    convergence_patience_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
     convergence_min_cycles: Optional[int] = Field(default=None, ge=1, le=100)
     convergence_patience: Optional[int] = Field(default=None, ge=1, le=500)
     convergence_min_delta: Optional[float] = Field(default=None, ge=0.0, le=0.5)
@@ -930,11 +932,14 @@ class ConvergenceProgress(StrictContractModel):
     max_restarts: int = 0
     best_score: Optional[int] = None
     best_operating_cost_vnd: Optional[int] = None
+    initial_operating_cost_vnd: Optional[int] = Field(default=None, ge=0)
+    lowest_operating_cost_vnd: Optional[int] = Field(default=None, ge=0)
     served_count: int = 0
     candidate_count: int = 0
     last_improved_at: Optional[float] = None
     last_improved_sec_ago: Optional[float] = None
     has_verified_solution: bool = False
+    last_reset_reason: Optional[str] = None
     stop_reason: Optional[StopReason] = None
     score_history: List[Dict[str, Any]] = Field(default_factory=list)
 

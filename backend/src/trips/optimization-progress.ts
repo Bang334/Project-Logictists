@@ -47,6 +47,8 @@ export type OptimizationProgressDetails = {
   maxRestarts?: number;
   bestScore?: number | null;
   bestOperatingCostVnd?: number | null;
+  initialOperatingCostVnd?: number | null;
+  lowestOperatingCostVnd?: number | null;
   servedCount?: number;
   lastImprovedAt?: number | null;
   lastImprovedSecAgo?: number | null;
@@ -55,6 +57,22 @@ export type OptimizationProgressDetails = {
   stopRequested?: boolean;
   scoreHistory?: OptimizationConvergencePoint[];
 };
+
+function asCost(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+export function operatingCostProgress(progress: {
+  best_operating_cost_vnd?: unknown;
+  initial_operating_cost_vnd?: unknown;
+  lowest_operating_cost_vnd?: unknown;
+}) {
+  return {
+    bestOperatingCostVnd: asCost(progress.best_operating_cost_vnd),
+    initialOperatingCostVnd: asCost(progress.initial_operating_cost_vnd),
+    lowestOperatingCostVnd: asCost(progress.lowest_operating_cost_vnd),
+  };
+}
 
 export type OptimizationProgressUpdate = {
   stage: OptimizationProgressStage;

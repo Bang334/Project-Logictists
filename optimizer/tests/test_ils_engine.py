@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -104,6 +105,35 @@ def _request(*, available_end_sec: int = 2_000) -> FleetOptimizationRequest:
             ],
         }
     )
+
+
+def test_rolling_ceiling_keeps_time_for_3d_without_idle_stop(monkeypatch) -> None:
+    request = _request().model_copy(update={
+        "rolling_next_dispatch_sec": 86400,
+        "stop_mode": "FIXED_CEILING",
+        "max_time_seconds": 120,
+        "search_time_seconds": 76,
+    })
+    optimizer = PackingAwareILSOptimizer(request, time_budget_seconds=76, random_seed=7)
+    optimizer.max_iterations = 1
+    deadline = time.perf_counter() + 76
+    budgets = []
+    build = optimizer._build_final_response
+
+    def audited(*args, **kwargs):
+        assert kwargs["absolute_spatial_deadline"] == deadline
+        budgets.append(kwargs["spatial_time_budget_seconds"])
+        return build(*args, **kwargs)
+
+    def unexpected_idle_stop(**kwargs):
+        raise AssertionError("Fixed rolling search must not arm an idle timer")
+
+    monkeypatch.setattr(optimizer, "_build_final_response", audited)
+    monkeypatch.setattr("app.ils_engine.resolve_auto_convergence_thresholds", unexpected_idle_stop)
+    result = optimizer.solve(hard_deadline=deadline)
+    assert result.status == "SUCCESS"
+    assert result.routes[0].spatial_validation.is_valid
+    assert 3 < budgets[0] <= 30
 
 
 def test_ils_returns_audited_timeline_with_waiting_and_return_leg() -> None:

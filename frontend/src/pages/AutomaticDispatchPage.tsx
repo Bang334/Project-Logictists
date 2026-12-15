@@ -3501,10 +3501,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 </Tag>
               </Tooltip>
               <Tag color="blue">
+                Theo đợt: tối thiểu 60s · dừng sau 60s không cải thiện
+              </Tag>
+              <Tag color="blue">
                 {(effectiveSettings.optimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE' &&
                 effectiveSettings.optimization.defaultSearchBudgetSeconds === 0
-                  ? `Hội tụ 1 lượt liên tục (kiên nhẫn mức ${effectiveSettings.optimization.earlyStopPatience ?? 3})`
-                  : `Trần: ${effectiveSettings.optimization.maxTimeSeconds}s (tìm ≤ ${deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)`}
+                  ? `Tất cả: hội tụ mức ${effectiveSettings.optimization.earlyStopPatience ?? 3}`
+                  : `Tất cả: trần ${effectiveSettings.optimization.maxTimeSeconds}s (tìm ≤ ${deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)`}
               </Tag>
               <Tag>Seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
               <Tag color={effectiveSettings.optimization.planningMode === 'BALANCED' ? 'purple' : 'default'}>

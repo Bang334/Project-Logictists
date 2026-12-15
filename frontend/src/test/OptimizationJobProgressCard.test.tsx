@@ -182,6 +182,9 @@ describe('OptimizationJobProgressCard', () => {
               patienceSec: 80,
               activeRoutes: 16,
               bestOperatingCostVnd: 240_862_213,
+              bestScore: 895_631_758,
+              initialOperatingCostVnd: 268_483_525,
+              lowestOperatingCostVnd: 240_000_000,
               servedCount: 165,
               lastImprovedSecAgo: 42,
               hasVerifiedSolution: true,
@@ -193,7 +196,34 @@ describe('OptimizationJobProgressCard', () => {
 
     expect(screen.getByText(/Đứng yên 42\/80s/)).toBeInTheDocument();
     expect(screen.getByText(/16 chuyến/)).toBeInTheDocument();
-    expect(screen.getByText(/Chi phí tốt nhất \(ước tính\):/)).toBeInTheDocument();
-    expect(screen.getByText(/240\.862\.213 đ/)).toBeInTheDocument();
+    expect(screen.getByText(/Chi phí thấp nhất hiện tại \(ước tính\)/)).toHaveTextContent('240.000.000 đ');
+    expect(screen.getAllByText(/\d đ$/)).toHaveLength(1);
+    expect(screen.queryByText(/240\.862\.213|268\.483\.525|so với ước tính đầu tiên/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/895\.631\.758/)).not.toBeInTheDocument();
+  });
+
+  it('không lấy điểm mục tiêu làm tiền khi chưa có chi phí vận hành', () => {
+    render(<OptimizationJobProgressCard job={makeRunningJob({
+      progress: {
+        stage: 'SEARCHING_SOLUTIONS',
+        updatedAt: '2026-12-15T04:00:00.000Z',
+        details: { stopMode: 'CONVERGENCE', cycle: 1, bestScore: 895_631_758, servedCount: 183 },
+      },
+    })} />);
+    expect(screen.getByText(/Chi phí thấp nhất hiện tại/)).toHaveTextContent('—');
+    expect(screen.queryByText(/895\.631\.758|so với ước tính đầu tiên/)).not.toBeInTheDocument();
+  });
+
+  it('chỉ hiển thị chi phí phương án đã chọn sau kiểm chứng', () => {
+    render(<OptimizationJobProgressCard job={makeRunningJob({
+      progress: {
+        stage: 'SEARCHING_SOLUTIONS',
+        updatedAt: '2026-12-15T04:00:00.000Z',
+        details: { stopMode: 'CONVERGENCE', phase: 'COMPLETED', hasVerifiedSolution: true,
+          bestOperatingCostVnd: 272_300_599, lowestOperatingCostVnd: 257_400_418, servedCount: 183 },
+      },
+    })} />);
+    expect(screen.getByText(/Chi phí phương án đã chọn/)).toHaveTextContent('272.300.599 đ');
+    expect(screen.queryByText(/257\.400\.418/)).not.toBeInTheDocument();
   });
 });

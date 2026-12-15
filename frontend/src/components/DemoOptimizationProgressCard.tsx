@@ -226,7 +226,7 @@ export default function DemoOptimizationProgressCard({
           restartCount={progress.restart_count}
           maxRestarts={progress.max_restarts}
           bestOperatingCostVnd={progress.best_operating_cost_vnd}
-          bestScore={progress.best_score}
+          lowestOperatingCostVnd={progress.lowest_operating_cost_vnd}
           servedCount={progress.served_count}
           lastImprovedSecAgo={progress.last_improved_sec_ago}
           hasVerifiedSolution={progress.has_verified_solution}

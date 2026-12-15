@@ -240,7 +240,12 @@ class ALNSFleetOptimizer:
         self.policy = request.policy
 
         self.max_iterations = max_iterations
-        self.time_limit_sec = time_budget_seconds or min(request.max_time_seconds, 15.0)
+        if time_budget_seconds is not None:
+            self.time_limit_sec: Optional[float] = float(time_budget_seconds)
+        elif request.max_time_seconds is not None:
+            self.time_limit_sec = float(min(request.max_time_seconds, 15.0))
+        else:
+            self.time_limit_sec = None
         self.random_seed = random_seed
         self.rng = random.Random(random_seed)
 
@@ -532,6 +537,13 @@ class ALNSFleetOptimizer:
     def _evaluate_plan_cost(
         self, routes_stops: List[List[ScheduledStop]], unassigned_ids: List[str]
     ) -> Tuple[int, int, float]:
+        penalized, economic, distance, _ = self._plan_cost_components(routes_stops, unassigned_ids)
+        return penalized, economic, distance
+
+    def _plan_cost_components(
+        self, routes_stops: List[List[ScheduledStop]], unassigned_ids: List[str]
+    ) -> Tuple[int, int, float, Optional[int]]:
+        """Return the existing ranking costs and a separate route-only estimate for progress."""
         total_economic = 0
         total_km = 0.0
         req = getattr(self, "request", None)
@@ -764,6 +776,8 @@ class ALNSFleetOptimizer:
                 + late_penalty
             )
 
+        # Infeasible legs have a search penalty, not an operating cost.
+        operating_cost = total_economic if math.isfinite(total_km) else None
         obj_req = getattr(self, "objective_request", getattr(self, "request", None))
         span = max(
             (
@@ -790,7 +804,7 @@ class ALNSFleetOptimizer:
             total_economic
             + len(unassigned_ids) * self.policy.unassigned_order_penalty_vnd
         )
-        return penalized, total_economic, total_km
+        return penalized, total_economic, total_km, operating_cost
 
     def _order_allows_vehicle(self, order: OrderPair, vehicle: FleetVehicle) -> bool:
         """Enforces allowlist, thermal mode, warehouse truck limits & lift gear."""
@@ -1317,7 +1331,7 @@ class ALNSFleetOptimizer:
             )
 
         effective_deadline = deadline
-        if start_time is not None:
+        if start_time is not None and self.time_limit_sec is not None:
             start_deadline = start_time + self.time_limit_sec
             effective_deadline = (
                 min(effective_deadline, start_deadline)
@@ -1326,7 +1340,10 @@ class ALNSFleetOptimizer:
             )
 
         for order_idx, order in enumerate(orders_to_insert):
-            if effective_deadline is not None and time.perf_counter() >= effective_deadline:
+            stopped_cb = getattr(self, "_is_stopped", None)
+            if (callable(stopped_cb) and stopped_cb()) or (
+                effective_deadline is not None and time.perf_counter() >= effective_deadline
+            ):
                 still_unassigned.extend(o.id for o in orders_to_insert[order_idx:])
                 break
 
@@ -1351,7 +1368,10 @@ class ALNSFleetOptimizer:
 
             timed_out = False
             for v_idx in range(len(self.vehicles)):
-                if effective_deadline is not None and time.perf_counter() >= effective_deadline:
+                stopped_cb = getattr(self, "_is_stopped", None)
+                if (callable(stopped_cb) and stopped_cb()) or (
+                    effective_deadline is not None and time.perf_counter() >= effective_deadline
+                ):
                     timed_out = True
                     break
                 curr_stops = routes_stops[v_idx]
@@ -1555,7 +1575,7 @@ class ALNSFleetOptimizer:
         iteration = 0
 
         while iteration < self.max_iterations:
-            if time.perf_counter() - start_time >= self.time_limit_sec:
+            if self.time_limit_sec is not None and time.perf_counter() - start_time >= self.time_limit_sec:
                 break
             iteration += 1
 
@@ -2072,6 +2092,87 @@ class ALNSFleetOptimizer:
         )
         return route, final_reason
 
+    def _rescue_spatial_failed_route(
+        self,
+        v_idx: int,
+        stops: List[ScheduledStop],
+        spatial_res: SpatialValidationResult,
+        *,
+        route_audit_deadline: Optional[float] = None,
+    ) -> Optional[Tuple[Any, Any, SpatialValidationResult, List[str]]]:
+        """Rescue multi-order routes failing 3D/LIFO checks by isolating blocking order(s)."""
+        route_order_ids = list(
+            dict.fromkeys(
+                stop.allocation_id or stop.order_id
+                for stop in stops
+                if stop.stop_type == "PICKUP" and (stop.allocation_id or stop.order_id)
+            )
+        )
+        if len(route_order_ids) < 2:
+            return None
+
+        err_text = (spatial_res.error_message or "").lower()
+        rescue_cap = 1.2
+        if route_audit_deadline is not None:
+            rem_total = route_audit_deadline - time.perf_counter()
+            if rem_total <= 0.12:
+                return None
+            rescue_cap = min(rescue_cap, max(0.12, rem_total * 0.45))
+        rescue_deadline = time.perf_counter() + rescue_cap
+
+        def _drop_priority(oid: str) -> Tuple[int, float, int]:
+            order = self.order_by_id.get(oid)
+            mentioned = 1 if (oid.lower() in err_text or (order and (order.order_number or "").lower() in err_text)) else 0
+            weight = float(sum(it.weight_kg for it in order.items)) if order else 0.0
+            items_cnt = len(order.items) if order else 0
+            return (mentioned, weight, items_cnt)
+
+        ranked_drops = sorted(route_order_ids, key=_drop_priority, reverse=True)
+        for drop_oid in ranked_drops[:6]:
+            rem = rescue_deadline - time.perf_counter()
+            if rem <= 0.08:
+                break
+            cand_stops = [
+                s for s in stops if (s.allocation_id or s.order_id) != drop_oid
+            ]
+            if not cand_stops:
+                continue
+            cand_wrapped, _, _ = self._prepare_scheduled_route_with_timeline(v_idx, cand_stops)
+            if cand_wrapped is None:
+                continue
+            cand_prep, cand_tl = cand_wrapped
+            cand_spatial = self._validate_spatial_actions(
+                v_idx, cand_prep[2], max_time_seconds=min(0.45, rem),
+            )
+            if cand_spatial.is_valid:
+                return cand_prep, cand_tl, cand_spatial, [drop_oid]
+
+        if len(route_order_ids) >= 4 and (rescue_deadline - time.perf_counter()) >= 0.20:
+            candidate_groups: List[List[str]] = [
+                ranked_drops[:2],
+                list(route_order_ids[len(route_order_ids) // 2 :]),
+            ]
+            for dropped in candidate_groups:
+                rem = rescue_deadline - time.perf_counter()
+                if rem <= 0.08:
+                    break
+                dropped_set = set(dropped)
+                cand_stops = [
+                    s for s in stops if (s.allocation_id or s.order_id) not in dropped_set
+                ]
+                if not cand_stops:
+                    continue
+                cand_wrapped, _, _ = self._prepare_scheduled_route_with_timeline(v_idx, cand_stops)
+                if cand_wrapped is None:
+                    continue
+                cand_prep, cand_tl = cand_wrapped
+                cand_spatial = self._validate_spatial_actions(
+                    v_idx, cand_prep[2], max_time_seconds=min(0.45, rem),
+                )
+                if cand_spatial.is_valid:
+                    return cand_prep, cand_tl, cand_spatial, list(dropped)
+        return None
+
     def _build_final_response(
         self,
         routes_stops: List[List[ScheduledStop]],
@@ -2251,17 +2352,41 @@ class ALNSFleetOptimizer:
             if not spatial_res.is_valid:
                 if polish_checkpoint is not None:
                     return polish_checkpoint[1]
-                final_unassigned_ids.extend(
-                    stop.allocation_id or stop.order_id
-                    for stop in formatted_stops
-                    if stop.stop_type == "PICKUP"
-                    and (stop.allocation_id or stop.order_id)
+                rescued = self._rescue_spatial_failed_route(
+                    v_idx,
+                    stops,
+                    spatial_res,
+                    route_audit_deadline=route_audit_deadline,
                 )
+                if rescued is None:
+                    final_unassigned_ids.extend(
+                        stop.allocation_id or stop.order_id
+                        for stop in formatted_stops
+                        if stop.stop_type == "PICKUP"
+                        and (stop.allocation_id or stop.order_id)
+                    )
+                    diagnostics.append(
+                        f"Bộ tìm kiếm loại tuyến {v.plate_number}: "
+                        f"{spatial_res.error_message or spatial_res.violation_code or 'bố trí không hợp lệ'}."
+                    )
+                    continue
+                rescued_prep, timeline, spatial_res, dropped_oids = rescued
+                (
+                    v,
+                    formatted_stops,
+                    stop_actions,
+                    route_start_sec,
+                    route_end_sec,
+                    route_dist_km,
+                    route_dur_min,
+                    return_travel_sec,
+                ) = rescued_prep
+                if self.request.demo_stacking is not None:
+                    formatted_stops = sync_route_stacking_unloads(formatted_stops, spatial_res)
+                final_unassigned_ids.extend(dropped_oids)
                 diagnostics.append(
-                    f"Bộ tìm kiếm loại tuyến {v.plate_number}: "
-                    f"{spatial_res.error_message or spatial_res.violation_code or 'bố trí không hợp lệ'}."
+                    f"Cứu tuyến {v.plate_number}: tách {len(dropped_oids)} đơn để giữ phần còn lại hợp lệ 3D."
                 )
-                continue
 
             opt_route = self._finalize_optimized_route(
                 v,

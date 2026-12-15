@@ -3085,6 +3085,8 @@ class DemoJobProgress(StrictContractModel):
     max_restarts: int = Field(default=0, ge=0)
     best_score: int | None = None
     best_operating_cost_vnd: int | None = None
+    initial_operating_cost_vnd: int | None = Field(default=None, ge=0)
+    lowest_operating_cost_vnd: int | None = Field(default=None, ge=0)
     served_count: int = Field(default=0, ge=0)
     last_improved_at: float | None = None
     last_improved_sec_ago: float | None = None
@@ -3183,6 +3185,8 @@ def _compute_live_progress(
         max_restarts=int(conv.get('max_restarts', 0) or 0),
         best_score=conv.get('best_score'),
         best_operating_cost_vnd=conv.get('best_operating_cost_vnd'),
+        initial_operating_cost_vnd=conv.get('initial_operating_cost_vnd'),
+        lowest_operating_cost_vnd=conv.get('lowest_operating_cost_vnd'),
         served_count=int(conv.get('served_count', 0) or 0),
         last_improved_at=last_imp,
         last_improved_sec_ago=sec_ago,

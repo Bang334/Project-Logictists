@@ -713,10 +713,19 @@ def refine_batch_candidates_with_transfers(
         return batch
     warehouses_by_id = {w.location.id: w for w in warehouses}
 
-    ceiling_deadline = started_at + float(request.max_time_seconds) - 0.6
-    remaining_ceiling = ceiling_deadline - perf_counter()
-    if remaining_ceiling < 1.5:
-        return batch
+    explicit_ceiling = (
+        request.stop_mode == "FIXED_CEILING"
+        or request.safety_limit_seconds is not None
+        or (request.max_time_seconds is not None and int(request.max_time_seconds) < 3600)
+    )
+    if explicit_ceiling:
+        limit_sec = float(request.safety_limit_seconds or request.max_time_seconds or 3600)
+        ceiling_deadline = started_at + limit_sec - 0.6
+        remaining_ceiling = ceiling_deadline - perf_counter()
+        if remaining_ceiling < 1.5:
+            return batch
+    else:
+        remaining_ceiling = 18.0
 
     transfer_budget_total = min(10.0, max(1.5, remaining_ceiling * 0.55))
     transfer_deadline = perf_counter() + transfer_budget_total

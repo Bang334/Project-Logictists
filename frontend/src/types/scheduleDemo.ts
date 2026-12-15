@@ -193,6 +193,8 @@ export interface ScheduleDemoProgress {
   max_restarts?: number;
   best_score?: number | null;
   best_operating_cost_vnd?: number | null;
+  initial_operating_cost_vnd?: number | null;
+  lowest_operating_cost_vnd?: number | null;
   served_count?: number;
   last_improved_at?: number | null;
   last_improved_sec_ago?: number | null;
@@ -257,6 +259,10 @@ export interface ScheduleDemoJob {
     cost_breakdown?: DemoCost; planning_objective?: DemoObjective }[];
 }
 
+function parseOperatingCost(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 export function parseScheduleDemoProgress(value: unknown): ScheduleDemoProgress | undefined {
   if (!isRecord(value)) return undefined;
   if (
@@ -301,10 +307,9 @@ export function parseScheduleDemoProgress(value: unknown): ScheduleDemoProgress 
     restart_count: typeof value.restart_count === 'number' && Number.isFinite(value.restart_count) ? value.restart_count : undefined,
     max_restarts: typeof value.max_restarts === 'number' && Number.isFinite(value.max_restarts) ? value.max_restarts : undefined,
     best_score: typeof value.best_score === 'number' && Number.isFinite(value.best_score) ? value.best_score : null,
-    best_operating_cost_vnd:
-      typeof value.best_operating_cost_vnd === 'number' && Number.isFinite(value.best_operating_cost_vnd)
-        ? value.best_operating_cost_vnd
-        : null,
+    best_operating_cost_vnd: parseOperatingCost(value.best_operating_cost_vnd),
+    initial_operating_cost_vnd: parseOperatingCost(value.initial_operating_cost_vnd),
+    lowest_operating_cost_vnd: parseOperatingCost(value.lowest_operating_cost_vnd),
     served_count: typeof value.served_count === 'number' && Number.isFinite(value.served_count) ? value.served_count : undefined,
     last_improved_at:
       typeof value.last_improved_at === 'number' && Number.isFinite(value.last_improved_at)

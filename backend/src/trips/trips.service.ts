@@ -41,6 +41,7 @@ import {
   isOptimizationAbortError,
   OptimizationCancelledError,
   OptimizationJobControlService,
+  InvalidOptimizerResultException,
   OptimizerCompatibilityException,
   throwIfOptimizationAborted,
 } from './optimization-job-control.service';
@@ -143,7 +144,7 @@ import {
   rollingCoordinateKey,
   sizeRollingDispatch,
 } from './rolling-dispatch';
-import { OptimizationProgressDetails, OptimizationProgressReporter } from './optimization-progress';
+import { operatingCostProgress, OptimizationProgressDetails, OptimizationProgressReporter } from './optimization-progress';
 import {
   flattenVehicleType,
   vehicleCapabilities,
@@ -2713,8 +2714,9 @@ export class TripsService {
     const resolvedSearchBudget = searchBudgetSeconds;
     const explicitSearchBudget =
       typeof resolvedSearchBudget === 'number' && resolvedSearchBudget > 0;
+    const rollingConvergence = rollingDispatch && !explicitSearchBudget;
     const stopMode: 'CONVERGENCE' | 'FIXED_CEILING' =
-      explicitSearchBudget || optimizationSettings.stopMode === 'FIXED_CEILING'
+      !rollingConvergence && (explicitSearchBudget || optimizationSettings.stopMode === 'FIXED_CEILING')
         ? 'FIXED_CEILING'
         : 'CONVERGENCE';
     const effectiveMaxTimeSeconds =
@@ -3309,10 +3311,10 @@ export class TripsService {
         driverCount: drivers.length,
         serviceSlotCount: vehicleCount,
         stopMode,
-        safetyLimitSeconds: snapshot.max_time_seconds,
+        ...(rollingConvergence ? {} : { safetyLimitSeconds: snapshot.max_time_seconds }),
         ...(routingProvider ? { routingProvider } : {}),
         ...(snapshot.search_time_seconds !== undefined ? { searchBudgetSeconds: snapshot.search_time_seconds } : {}),
-        maxSolverSeconds: snapshot.max_time_seconds,
+        ...(rollingConvergence ? {} : { maxSolverSeconds: snapshot.max_time_seconds }),
       };
       await reportProgress?.({
         stage: 'BUILDING_MATRIX',
@@ -3411,8 +3413,12 @@ export class TripsService {
           ? { rolling_required_order_ids: [...requiredForAttempt] }
           : {}),
         stop_mode: snapshot.stop_mode,
-        max_time_seconds: snapshot.max_time_seconds,
-        safety_limit_seconds: snapshot.safety_limit_seconds,
+        ...(rollingConvergence
+          ? { convergence_min_explore_seconds: 60, convergence_patience_seconds: 60 }
+          : {
+              max_time_seconds: snapshot.max_time_seconds,
+              safety_limit_seconds: snapshot.safety_limit_seconds,
+            }),
         ...(snapshot.convergence_patience !== undefined
           ? { convergence_patience: snapshot.convergence_patience }
           : {}),
@@ -3516,8 +3522,8 @@ export class TripsService {
                 policy: payload.policy,
                 demo_stacking: payload.demo_stacking,
                 stop_mode: payload.stop_mode,
-                max_time_seconds: payload.max_time_seconds,
-                safety_limit_seconds: payload.safety_limit_seconds,
+                max_time_seconds: snapshot.max_time_seconds,
+                safety_limit_seconds: snapshot.safety_limit_seconds,
                 ...(payload.planning_mode ? { planning_mode: payload.planning_mode } : {}),
                 ...(payload.search_time_seconds !== undefined ? { search_time_seconds: payload.search_time_seconds } : {}),
                 ...(payload.convergence_patience !== undefined ? { convergence_patience: payload.convergence_patience } : {}),
@@ -3544,7 +3550,7 @@ export class TripsService {
       throwIfOptimizationAborted(attemptSignal);
       let rankedResults: FleetOptimizationCandidateResult[];
       searchDeadline ??= Date.now() + effectiveMaxTimeSeconds * 1000;
-      const solveTimeoutMs = Math.max(
+      const solveTimeoutMs = rollingConvergence ? 0 : Math.max(
         120000,
         (Math.max(
           snapshot.max_time_seconds,
@@ -3575,7 +3581,13 @@ export class TripsService {
           );
           responseData = response.data;
         }
-        assertFleetOptimizationBatchResult(responseData, rollingDispatch);
+        try {
+          assertFleetOptimizationBatchResult(responseData, rollingDispatch);
+        } catch (validationError) {
+          throw new InvalidOptimizerResultException(
+            validationError instanceof Error ? validationError.message : 'Kết quả tối ưu không hợp lệ.',
+          );
+        }
         if (!responseData.candidates.length) {
           return { timedOut: responseData.no_plan_status === 'TIMEOUT' } as const;
         }
@@ -3609,7 +3621,7 @@ export class TripsService {
                     restartCount: finalConv.restart_count,
                     maxRestarts: finalConv.max_restarts,
                     bestScore: finalConv.best_score ?? null,
-                    bestOperatingCostVnd: finalConv.best_operating_cost_vnd ?? null,
+                    ...operatingCostProgress(finalConv),
                     servedCount: finalConv.served_count,
                     lastImprovedAt: finalConv.last_improved_at ?? null,
                     lastImprovedSecAgo: finalConv.last_improved_sec_ago ?? null,
@@ -3625,7 +3637,7 @@ export class TripsService {
         if (isOptimizationAbortError(error, attemptSignal)) {
           throw new OptimizationCancelledError();
         }
-        if (error instanceof OptimizerCompatibilityException) throw error;
+        if (error instanceof OptimizerCompatibilityException || error instanceof InvalidOptimizerResultException) throw error;
         const detail = error.response?.data?.detail;
         if (error.response?.status === 422 && Array.isArray(detail) &&
           detail.some(issue => issue?.type === 'extra_forbidden' &&
@@ -7005,15 +7017,47 @@ export class TripsService {
       },
     );
     const jobKey = String(startRes.data?.id ?? payload.job_id);
-    const deadlineMs = Date.now() + Math.max(120_000, options.timeoutMs);
+    const deadlineMs = options.timeoutMs > 0
+      ? Date.now() + Math.max(120_000, options.timeoutMs)
+      : undefined;
     let stopForwarded = false;
     let lastFingerprint = '';
     let lastReportAt = 0;
+    let consecutivePollErrors = 0;
+
+    const sleepWithAbort = (ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        if (options.attemptSignal?.aborted) {
+          reject(new OptimizationCancelledError());
+          return;
+        }
+        const onAbort = () => {
+          clearTimeout(timer);
+          options.attemptSignal?.removeEventListener('abort', onAbort);
+          reject(new OptimizationCancelledError());
+        };
+        const timer = setTimeout(() => {
+          options.attemptSignal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        options.attemptSignal?.addEventListener('abort', onAbort, { once: true });
+      });
+
+    const isTransientPollError = (error: any): boolean => {
+      const code = String(error?.code ?? '');
+      const status = Number(error?.response?.status ?? 0);
+      const msg = String(error?.message ?? '');
+      return (
+        ['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'ECONNABORTED', 'ERR_NETWORK'].includes(code) ||
+        [502, 503, 504].includes(status) ||
+        /ECONNRESET|socket hang up|timeout of \d+ms exceeded/i.test(msg)
+      );
+    };
 
     try {
       while (true) {
         throwIfOptimizationAborted(options.attemptSignal);
-        if (Date.now() > deadlineMs) {
+        if (deadlineMs !== undefined && Date.now() > deadlineMs) {
           void this.jobControl?.notifyPythonCancel(jobKey);
           throw new GatewayTimeoutException('Hết thời gian an toàn khi chờ bộ tối ưu hội tụ.');
         }
@@ -7023,13 +7067,35 @@ export class TripsService {
           await this.jobControl.notifyPythonStop(jobKey).catch(() => undefined);
         }
 
-        const pollRes = await axios.get(
-          `${this.optimizerUrl}/optimize-fleet/jobs/${encodeURIComponent(jobKey)}`,
-          {
-            timeout: 15_000,
-            ...(options.attemptSignal ? { signal: options.attemptSignal } : {}),
-          },
-        );
+        let pollRes: any;
+        try {
+          pollRes = await axios.get(
+            `${this.optimizerUrl}/optimize-fleet/jobs/${encodeURIComponent(jobKey)}`,
+            {
+              timeout: 15_000,
+              headers: { Connection: 'close' },
+              ...(options.attemptSignal ? { signal: options.attemptSignal } : {}),
+            },
+          );
+          consecutivePollErrors = 0;
+        } catch (pollErr: any) {
+          if (isOptimizationAbortError(pollErr, options.attemptSignal)) {
+            throw pollErr;
+          }
+          consecutivePollErrors += 1;
+          if (
+            isTransientPollError(pollErr) &&
+            consecutivePollErrors <= 6 &&
+            (deadlineMs === undefined || Date.now() + 700 < deadlineMs)
+          ) {
+            this.logger.warn(
+              `Transient poll error for optimizer job ${jobKey} (${consecutivePollErrors}/6): ${pollErr?.code || pollErr?.message}`,
+            );
+            await sleepWithAbort(700);
+            continue;
+          }
+          throw pollErr;
+        }
         const data = pollRes.data ?? {};
         const conv = data.progress && typeof data.progress === 'object' ? data.progress : undefined;
         if (options.reportProgress && conv) {
@@ -7051,8 +7117,7 @@ export class TripsService {
             restartCount: typeof conv.restart_count === 'number' ? conv.restart_count : undefined,
             maxRestarts: typeof conv.max_restarts === 'number' ? conv.max_restarts : undefined,
             bestScore: typeof conv.best_score === 'number' ? conv.best_score : null,
-            bestOperatingCostVnd:
-              typeof conv.best_operating_cost_vnd === 'number' ? conv.best_operating_cost_vnd : null,
+            ...operatingCostProgress(conv),
             servedCount: typeof conv.served_count === 'number' ? conv.served_count : undefined,
             candidateCount: typeof conv.candidate_count === 'number' ? conv.candidate_count : undefined,
             lastImprovedAt: typeof conv.last_improved_at === 'number' ? conv.last_improved_at : null,
@@ -7066,7 +7131,12 @@ export class TripsService {
               Boolean(this.jobControl?.isStopRequested(options.persistedJobId)),
             scoreHistory: Array.isArray(conv.score_history) ? conv.score_history : undefined,
           };
-          const fingerprint = `${data.status}|${mappedDetails.phase ?? ''}|${mappedDetails.cycle ?? 0}|${mappedDetails.bestScore ?? ''}|${Math.floor(mappedDetails.stagnantSec ?? 0)}|${mappedDetails.activeRoutes ?? 0}|${mappedDetails.stopRequested ? 1 : 0}`;
+          const fingerprint = [
+            data.status, mappedDetails.phase, mappedDetails.cycle, mappedDetails.bestScore,
+            mappedDetails.servedCount, mappedDetails.bestOperatingCostVnd,
+            mappedDetails.initialOperatingCostVnd, mappedDetails.lowestOperatingCostVnd,
+            Math.floor(mappedDetails.stagnantSec ?? 0), mappedDetails.activeRoutes, mappedDetails.stopRequested,
+          ].join('|');
           const nowMs = Date.now();
           if (fingerprint !== lastFingerprint || nowMs - lastReportAt >= 1500) {
             lastFingerprint = fingerprint;
@@ -7090,22 +7160,7 @@ export class TripsService {
           );
         }
 
-        await new Promise<void>((resolve, reject) => {
-          if (options.attemptSignal?.aborted) {
-            reject(new OptimizationCancelledError());
-            return;
-          }
-          const onAbort = () => {
-            clearTimeout(timer);
-            options.attemptSignal?.removeEventListener('abort', onAbort);
-            reject(new OptimizationCancelledError());
-          };
-          const timer = setTimeout(() => {
-            options.attemptSignal?.removeEventListener('abort', onAbort);
-            resolve();
-          }, 700);
-          options.attemptSignal?.addEventListener('abort', onAbort, { once: true });
-        });
+        await sleepWithAbort(700);
       }
     } finally {
       if (options.attemptSignal?.aborted) {

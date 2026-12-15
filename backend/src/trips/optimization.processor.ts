@@ -27,13 +27,14 @@ import {
 import {
   isOptimizationAbortError,
   OptimizationJobControlService,
+  InvalidOptimizerResultException,
   OptimizerCompatibilityException,
 } from './optimization-job-control.service';
 import { extractCandidateCostBreakdown } from './optimizer-contract';
 import { encodeCandidateSnapshot } from './optimization-result-store';
 
 type QueuePayload = { jobId: string };
-const OPTIMIZATION_LEASE_DURATION_MS = 45_000;
+const OPTIMIZATION_LEASE_DURATION_MS = 90_000;
 const OPTIMIZATION_HEARTBEAT_INTERVAL_MS = 10_000;
 
 @Processor(OPTIMIZATION_QUEUE, { concurrency: 1, lockDuration: 120_000 })
@@ -462,6 +463,7 @@ export class OptimizationProcessor extends WorkerHost {
       const isHttpTimeout = error instanceof GatewayTimeoutException;
       const isNonRetryable = isHttpTimeout || error instanceof BadRequestException
         || error instanceof MapboxMatrixRateLimitException
+        || error instanceof InvalidOptimizerResultException
         || error instanceof OptimizerCompatibilityException;
       const finalAttempt =
         isNonRetryable || job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
@@ -525,6 +527,7 @@ export class OptimizationProcessor extends WorkerHost {
   }
 
   private errorCode(error: unknown) {
+    if (error instanceof InvalidOptimizerResultException) return 'OPTIMIZER_INVALID_RESULT';
     if (error instanceof OptimizerCompatibilityException) return 'OPTIMIZER_VERSION_MISMATCH';
     if (error instanceof Prisma.PrismaClientKnownRequestError) return error.code;
     if (error instanceof GatewayTimeoutException) {

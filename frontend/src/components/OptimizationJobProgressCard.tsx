@@ -48,13 +48,7 @@ export function OptimizationJobProgressCard({
   useEffect(() => {
     if (!isActive) return undefined;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    const details = job.progress?.details;
-  const hasVerified = Boolean(details?.hasVerifiedSolution);
-  const stopPending = isStopping || job.status === 'STOP_REQUESTED' || Boolean(details?.stopRequested);
-  const cancelPending = isCanceling || job.status === 'CANCEL_REQUESTED';
-  const showConvergenceBox = Boolean(view.isConvergence && details);
-
-  return () => window.clearInterval(timer);
+    return () => window.clearInterval(timer);
   }, [isActive]);
 
   const elapsedSeconds = useMemo(() => {
@@ -163,7 +157,7 @@ export function OptimizationJobProgressCard({
           restartCount={details.restartCount}
           maxRestarts={details.maxRestarts}
           bestOperatingCostVnd={details.bestOperatingCostVnd}
-          bestScore={details.bestScore}
+          lowestOperatingCostVnd={details.lowestOperatingCostVnd}
           servedCount={details.servedCount}
           lastImprovedSecAgo={details.lastImprovedSecAgo}
           hasVerifiedSolution={details.hasVerifiedSolution}
@@ -216,13 +210,7 @@ export function OptimizationJobProgressCard({
               : idx === view.currentStep
                 ? 'is-active'
                 : 'is-pending';
-          const details = job.progress?.details;
-  const hasVerified = Boolean(details?.hasVerifiedSolution);
-  const stopPending = isStopping || job.status === 'STOP_REQUESTED' || Boolean(details?.stopRequested);
-  const cancelPending = isCanceling || job.status === 'CANCEL_REQUESTED';
-  const showConvergenceBox = Boolean(view.isConvergence && details);
-
-  return (
+          return (
             <li
               key={step.title}
               className={`demo-live-steps__item ${stateClass}`}
