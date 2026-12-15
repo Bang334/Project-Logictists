@@ -7,6 +7,7 @@ import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService, hubJson } from '../hub/hub-command.service';
 import { publishHubTripUpdate } from '../hub/hub-trip-updates';
 import { HubExecutionService } from '../hub/hub-execution.service';
+import { checkTripFinish } from '../hub/trip-finish-readiness';
 import { gpsWarehouseDepartureEnabled, recordWarehouseDepartureReady } from '../hub/warehouse-departure';
 import { PrismaService } from '../prisma/prisma.service';
 import { AssignmentResponseDto, ConfirmDriverPresenceDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPackageTargetDto, DriverPageDto, DriverPresenceQueryDto, DriverRestDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
@@ -134,11 +135,26 @@ export class HubDriverService {
       const stops = await tx.tripStop.findMany({
         where: { tripId }, orderBy: { sequence: 'asc' }, select: stopSelect,
       });
+      const { readiness } = await checkTripFinish(tx, scoped.trip, {
+        allowed: hasPermission(actor, 'driver.trips.execute'),
+        acceptedPrimary: scoped.assignment.status === 'ACCEPTED' && scoped.assignment.actualEndTime === null,
+      });
+      const visitReadiness = await this.hubExecution.driverVisitReadiness(tx, { ...scoped.trip, vehicleId: scoped.trip.vehicle.id }, {
+        allowed: hasPermission(actor, 'driver.trips.execute'),
+        acceptedPrimary: scoped.assignment.status === 'ACCEPTED' && scoped.assignment.actualEndTime === null,
+        driverId: scoped.driver.id,
+      });
       return {
         ...scoped, stops: stops.map(stop => projectStop(stop, tripId, scoped.trip.version)),
+        finishReadiness: readiness,
+        ...visitReadiness,
         tracking: await this.tracking(tx, actor, scoped),
       };
     }, snapshot);
+  }
+
+  visitMilestone(actor: Principal, tripId: string, stopId: string, action: 'arrive' | 'depart', version: number, key?: string) {
+    return this.hubExecution[action](actor, tripId, stopId, version, key);
   }
 
   async publishedPlan(actor: Principal, tripId: string) {
