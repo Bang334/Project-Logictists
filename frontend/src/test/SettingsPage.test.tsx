@@ -443,40 +443,12 @@ it('cho phép Admin lưu trần thời gian tối đa lên tới 3600 giây ở 
   );
 }, 15_000);
 
-it('mặc định dùng chế độ Hội tụ tự động, ẩn giới hạn an toàn và chỉ cho lưu ngưỡng kiên nhẫn', async () => {
-  const saved = makeCompanyResponse({
-    version: 2,
-    optimization: {
-      ...makeCompanyResponse().company.optimization,
-      stopMode: 'CONVERGENCE',
-      earlyStopPatience: 5,
-      defaultSearchBudgetSeconds: 0,
-      maxTimeSeconds: 3600,
-    },
-  });
-  vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
-
+it('hiển thị hai mốc dừng sớm của chế độ hội tụ và ẩn trần cố định', async () => {
   render(<App><SettingsPage /></App>);
-  const patienceInput = await screen.findByLabelText('Ngưỡng kiên nhẫn hội tụ');
+  expect(await screen.findByText(/Khởi tạo chuyển sang ALNS sau 60 giây/)).toHaveTextContent(
+    'ALNS dừng sau 80 giây không cải thiện.',
+  );
+  expect(screen.queryByLabelText('Ngưỡng kiên nhẫn hội tụ')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Giới hạn an toàn tối đa')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Trần thời gian tối ưu tối đa')).not.toBeInTheDocument();
-
-  fireEvent.change(patienceInput, { target: { value: '5' } });
-
-  await waitFor(() => expect(screen.getByText('Lưu thay đổi').closest('button')).not.toBeDisabled());
-  fireEvent.click(screen.getByText('Lưu thay đổi'));
-
-  await waitFor(() =>
-    expect(settingsApi.updateCompany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        expectedVersion: 1,
-        optimization: expect.objectContaining({
-          stopMode: 'CONVERGENCE',
-          earlyStopPatience: 5,
-          defaultSearchBudgetSeconds: 0,
-          maxTimeSeconds: 3600,
-        }),
-      }),
-    ),
-  );
 }, 15_000);

@@ -1,5 +1,5 @@
 import { TransportMode } from '../orders/hub-order-mode';
-import { AuthRequest, RequirePermission } from '../auth/access';
+import { AuthRequest, RequirePermission, TRIP_SCHEDULE_PUBLISH } from '../auth/access';
 import {
   BadRequestException,
   Body,
@@ -455,7 +455,7 @@ export class TripsController {
   }
 
   @Patch(':id/publish')
-  @RequirePermission('trips.publish')
+  @RequirePermission(TRIP_SCHEDULE_PUBLISH)
   publish(
     @Req() req: AuthRequest,
     @Param('id') id: string,

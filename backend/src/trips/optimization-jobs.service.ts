@@ -4,11 +4,14 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
   Optional,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
-import { Prisma } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { createHash } from 'crypto';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
@@ -104,13 +107,25 @@ type ExportRoute = {
   stops?: Array<Record<string, unknown>>;
 };
 
+function buildDirectResultDatasourceUrl(rawUrl: string): string {
+  const sep = rawUrl.includes('?') ? '&' : '?';
+  let next = rawUrl;
+  if (!/([?&])connection_limit=/.test(next)) next += `${next.includes('?') ? '&' : '?'}connection_limit=1`;
+  else next = next.replace(/([?&])connection_limit=\d+/, '$1connection_limit=1');
+  if (!/([?&])pool_timeout=/.test(next)) next += `${sep.startsWith('?') && !next.includes('?') ? '?' : '&'}pool_timeout=15`;
+  return next;
+}
+
 @Injectable()
-export class OptimizationJobsService {
+export class OptimizationJobsService implements OnApplicationBootstrap, OnModuleDestroy {
+  private readonly logger = new Logger(OptimizationJobsService.name);
   private readonly memoryJobCache = new Map<string, CachedPublicJobPayload>();
   private readonly inFlightPublicJobLoads = new Map<
     string,
     Promise<ReturnType<OptimizationJobsService['toPublicJob']>>
   >();
+  private directResultPrisma?: PrismaClient;
+  private warmupTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -121,6 +136,66 @@ export class OptimizationJobsService {
     @Optional() private readonly jobControl?: OptimizationJobControlService,
     @Optional() private readonly events?: EventsGateway,
   ) {}
+
+  onApplicationBootstrap() {
+    if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID !== undefined) return;
+    this.warmupTimer = setTimeout(() => {
+      void this.warmLatestHubJob();
+    }, 1500);
+    this.warmupTimer.unref();
+  }
+
+  async onModuleDestroy() {
+    if (this.warmupTimer) clearTimeout(this.warmupTimer);
+    if (this.directResultPrisma) {
+      await this.directResultPrisma.$disconnect().catch(() => undefined);
+      this.directResultPrisma = undefined;
+    }
+  }
+
+  private getDirectResultPrisma(): PrismaClient | null {
+    if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID !== undefined) return null;
+    const directUrl = process.env.DIRECT_URL?.trim();
+    if (!directUrl) return null;
+    if (!this.directResultPrisma) {
+      this.directResultPrisma = new PrismaClient({
+        datasources: { db: { url: buildDirectResultDatasourceUrl(directUrl) } },
+      });
+    }
+    return this.directResultPrisma;
+  }
+
+  private async warmLatestHubJob(): Promise<void> {
+    try {
+      const redis = await getQueueRedisClient(this.queue);
+      if (!redis) return;
+      const [meta] = await this.prisma.$queryRaw<
+        Array<Omit<Parameters<OptimizationJobsService['toPublicJob']>[0], 'result'>>
+      >`
+        SELECT j.id, j."branchId", j.status, j."schemaVersion", j.parameters,
+          j."errorCode", j."errorMessage", j."attemptCount", j."startedAt", j."completedAt",
+          j."createdAt", j."updatedAt",
+          jsonb_build_object(
+            'transportMode', j."requestSnapshot"->'transportMode',
+            'planningEpochIso', j."requestSnapshot"->'planningEpochIso',
+            'earliestDepartureAt', j."requestSnapshot"->'earliestDepartureAt',
+            'scheduleMode', j."requestSnapshot"->'scheduleMode',
+            'searchBudgetSeconds', j."requestSnapshot"->'searchBudgetSeconds'
+          ) AS "requestSnapshot"
+        FROM optimization_jobs j
+        WHERE COALESCE(j."requestSnapshot"->>'transportMode', j.parameters->>'transportMode') = 'HUB_TO_HUB'
+          AND j.status IN ('SUCCEEDED', 'APPLIED')
+        ORDER BY j."createdAt" DESC, j.id DESC
+        LIMIT 1`;
+      if (!meta) return;
+      await this.resolveMetaWithCache(meta, redis);
+      this.logger.log(`Đã làm ấm cache Redis cho optimization job ${meta.id}`);
+    } catch (error) {
+      this.logger.warn(
+        `Không thể pre-warm optimization job cache: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
 
   async create(user: JobUser, dto: RunAutomaticOptimizationDto) {
     const companyWide = dto.companyWide === true;
@@ -477,7 +552,8 @@ export class OptimizationJobsService {
               COALESCE(SUM(COALESCE((rt->'cost'->>'transfer_fee_vnd')::bigint, 0)), 0) AS "transferFeeVnd"
             FROM jsonb_array_elements(
               CASE
-                WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array'
+                WHEN NOT (r."objectiveBreakdown" ? 'fuelCostVnd')
+                  AND jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array'
                   THEN r."resultSnapshot"->'proposal'->'result'->'routes'
                 ELSE '[]'::jsonb
               END
@@ -485,6 +561,59 @@ export class OptimizationJobsService {
           ) rt_agg ON TRUE
           WHERE r."optimizationJobId" = j.id), '[]'::jsonb) AS summaries
       FROM optimization_jobs j ${filter}`;
+  }
+
+  private async queryJobSummariesOnly(jobId: string) {
+    type SummaryRow = Parameters<OptimizationJobsService['toCandidateSummary']>[0];
+    return this.prisma.$queryRaw<SummaryRow[]>`
+      SELECT
+        r."candidateNumber",
+        r."feasibilityStatus",
+        r."objectiveBreakdown",
+        CASE
+          WHEN r."objectiveBreakdown" ? 'fuelCostVnd' THEN NULL
+          ELSE jsonb_build_object(
+            'fuelCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'fuel_cost_vnd',
+            'vehicleFixedCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'vehicle_fixed_cost_vnd',
+            'driverCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'driver_cost_vnd',
+            'cargoHoldingCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'cargo_holding_cost_vnd',
+            'lateDeliveryPenaltyVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'late_delivery_penalty_vnd',
+            'tollCostVnd', CASE
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."tollCostVnd"
+              ELSE NULL
+            END,
+            'overnightAllowanceVnd', CASE
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."overnightAllowanceVnd"
+              ELSE NULL
+            END,
+            'weightBalancePenaltyVnd', CASE
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."weightBalancePenaltyVnd"
+              ELSE NULL
+            END,
+            'transferFeeVnd', CASE
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."transferFeeVnd"
+              ELSE NULL
+            END
+          )
+        END AS "costBreakdown"
+      FROM optimization_results r
+      LEFT JOIN LATERAL (
+        SELECT
+          COALESCE(SUM(COALESCE((rt->'cost'->>'toll_cost_vnd')::bigint, 0)), 0) AS "tollCostVnd",
+          COALESCE(SUM(COALESCE((rt->'cost'->>'overnight_allowance_vnd')::bigint, 0)), 0) AS "overnightAllowanceVnd",
+          COALESCE(SUM(COALESCE((rt->'cost'->>'weight_balance_penalty_vnd')::bigint, 0)), 0) AS "weightBalancePenaltyVnd",
+          COALESCE(SUM(COALESCE((rt->'cost'->>'transfer_fee_vnd')::bigint, 0)), 0) AS "transferFeeVnd"
+        FROM jsonb_array_elements(
+          CASE
+            WHEN NOT (r."objectiveBreakdown" ? 'fuelCostVnd')
+              AND jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array'
+              THEN r."resultSnapshot"->'proposal'->'result'->'routes'
+            ELSE '[]'::jsonb
+          END
+        ) rt
+      ) rt_agg ON TRUE
+      WHERE r."optimizationJobId" = ${jobId}
+      ORDER BY r."candidateNumber"`;
   }
 
   private async readPublicJob(user: JobUser, filter: Prisma.Sql) {
@@ -512,7 +641,13 @@ export class OptimizationJobsService {
       FROM optimization_jobs j ${filter}`;
     if (!meta) return null;
     this.authorizePublicJob(user, meta);
+    return this.resolveMetaWithCache(meta, redis);
+  }
 
+  private async resolveMetaWithCache(
+    meta: Omit<Parameters<OptimizationJobsService['toPublicJob']>[0], 'result'>,
+    redis: NonNullable<Awaited<ReturnType<typeof getQueueRedisClient>>>,
+  ) {
     const updatedAtIso = meta.updatedAt instanceof Date
       ? meta.updatedAt.toISOString()
       : new Date(meta.updatedAt).toISOString();
@@ -540,7 +675,33 @@ export class OptimizationJobsService {
     let inFlight = this.inFlightPublicJobLoads.get(flightKey);
     if (!inFlight) {
       inFlight = (async () => {
-        const [fullRow] = await this.queryFullPublicJobRows(Prisma.sql`WHERE j.id = ${meta.id}`);
+        const direct = this.getDirectResultPrisma();
+        let fullRow:
+          | (Parameters<OptimizationJobsService['toPublicJob']>[0] & {
+              summaries: Parameters<OptimizationJobsService['toCandidateSummary']>[0][];
+            })
+          | undefined;
+        if (direct) {
+          try {
+            // Session pooler (5432) streams multi-megabyte JSONB ~5x faster than transaction pooler (6543).
+            const [resultRows, summaries] = await Promise.all([
+              direct.$queryRaw<Array<{ result: Prisma.JsonValue | null }>>`
+                SELECT result FROM optimization_jobs WHERE id = ${meta.id}`,
+              this.queryJobSummariesOnly(meta.id),
+            ]);
+            if (resultRows[0]) {
+              fullRow = { ...meta, result: resultRows[0].result, summaries };
+            }
+          } catch (error) {
+            this.logger.warn(
+              `Direct result lookup failed for job ${meta.id}, falling back to default pooler: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
+        if (!fullRow) {
+          const [fallbackRow] = await this.queryFullPublicJobRows(Prisma.sql`WHERE j.id = ${meta.id}`);
+          fullRow = fallbackRow;
+        }
         if (!fullRow) {
           return this.toPublicJob({ ...meta, result: null });
         }
@@ -720,7 +881,7 @@ export class OptimizationJobsService {
     throw new ConflictException('Trạng thái job vừa thay đổi. Vui lòng thử hủy lại.');
   }
 
-  async apply(user: JobUser, id: string, candidateNumber = 1) {
+  async apply(user: JobUser, id: string, candidateNumber = 1, costSelectionReason?: string) {
     const job = await this.getAuthorizedJob(user, id);
     if (job.status !== 'SUCCEEDED') {
       throw new ConflictException(`Job ${id} chưa sẵn sàng để áp dụng`);
@@ -750,6 +911,7 @@ export class OptimizationJobsService {
       { ...user, branchId: user.branchId ?? undefined },
       id,
       candidateNumber,
+      costSelectionReason,
     );
     return { jobId: id, status: 'APPLIED', ...applied };
   }

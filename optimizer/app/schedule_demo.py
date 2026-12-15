@@ -36,6 +36,8 @@ from .interprovincial import (
     resolve_vehicle_end_node_index,
     route_stops_have_cargo_conflict,
     schedule_route_timeline,
+    ROLLING_DRIVING_WINDOW_SEC,
+    route_driving_reservation,
     simulate_driving_leg,
 )
 from .models import (
@@ -1766,6 +1768,18 @@ def _find_a1_empty_split(route: ReplayRoute, checkpoint: int) -> tuple[list[Repl
     return prefix, suffix
 
 
+def _driving_carried_to_slot(routes: list[ReplayRoute], starts: int) -> int:
+    cutoff = starts - ROLLING_DRIVING_WINDOW_SEC
+    carried = 0
+    for route in routes:
+        drives, reservation = route_driving_reservation(route)
+        carried += sum(max(0, min(end, starts) - max(begin, cutoff)) for begin, end in drives)
+        if reservation is not None:
+            begin, end, total = reservation
+            carried += min(total, max(0, min(end, starts) - max(begin, cutoff)))
+    return carried
+
+
 def eligible_routes(replay: Replay, routes: tuple[ReplayRoute, ...], day: int) -> tuple[tuple[ReplayRoute, ...], tuple[ReplayRoute, ...]]:
     vehicles = {vehicle.id: vehicle for vehicle in replay.request.vehicles}
     candidate_ids = {index for index, route in enumerate(routes) if route.start_time_sec >= shift_start(day)
@@ -1859,7 +1873,6 @@ def _solve_rolling_horizon_pool(
 
     rest = original.policy.driving_rest_policy
     gap = rest.min_inter_trip_rest_sec if rest and rest.enabled else 0
-    driver_weeks = {(d.source_driver_id or d.id, d.service_day_index): d.calendar_week_index for d in original.drivers}
 
     def stop_node_index(stop: ReplayStop) -> int:
         oi = order_idx_by_id[stop.order_id]
@@ -1920,10 +1933,7 @@ def _solve_rolling_horizon_pool(
             original, route, prefix, orig_v_idx, anchor_indexes, orig_base_drive,
         )
         cont_meta[cont_vid] = (route, prefix, prefix_drive, orig_v_idx, saved_anchor, orig_base_drive)
-        reserved_drive = prefix_drive + sum(
-            fr.total_driving_sec for fr in driver_busy[phys_d]
-            if driver_weeks.get((phys_d, fr.start_time_sec // DAY)) == base_d.calendar_week_index
-        )
+        reserved_drive = prefix_drive + _driving_carried_to_slot(driver_busy[phys_d], anchor_day_idx * DAY)
         drivers.append(base_d.model_copy(update={
             'id': f'{phys_d}::cont:{day}',
             'source_driver_id': phys_d,
@@ -1963,10 +1973,7 @@ def _solve_rolling_horizon_pool(
             busy = driver_busy[phys_d]
             if any(fr.end_time_sec + gap > s0 and fr.start_time_sec - gap < (d.available_end_sec or s0 + 4 * DAY) for fr in busy):
                 continue
-            reserved_drive = sum(
-                fr.total_driving_sec for fr in busy
-                if driver_weeks.get((phys_d, fr.start_time_sec // DAY)) == d.calendar_week_index
-            )
+            reserved_drive = _driving_carried_to_slot(busy, s0)
             drivers.append(d.model_copy(update={'initial_weekly_driving_sec': d.initial_weekly_driving_sec + reserved_drive}))
     else:
         def available_end(available: int, busy: list[ReplayRoute], min_gap: int) -> int:
@@ -1994,10 +2001,7 @@ def _solve_rolling_horizon_pool(
             end = available_end(d.available_end_sec or end_of_shift, busy, gap)
             if end <= start_of_shift:
                 continue
-            reserved_drive = sum(
-                fr.total_driving_sec for fr in busy
-                if driver_weeks.get((phys_d, fr.start_time_sec // DAY)) == d.calendar_week_index
-            )
+            reserved_drive = _driving_carried_to_slot(busy, start_of_shift)
             drivers.append(d.model_copy(update={
                 'available_end_sec': end,
                 'allows_overnight': False,
@@ -2225,7 +2229,6 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
     original = replay.request
     starts, ends = replay.window(day)
     gap, weekly_limit = resolve_rest_policy_limits(original.policy.driving_rest_policy)
-    weeks = {(d.source_driver_id or d.id, d.service_day_index): d.calendar_week_index for d in original.drivers}
     vehicles = []
     vehicle_by_id = {vehicle.id: (index, vehicle) for index, vehicle in enumerate(original.vehicles)}
     orders_by_id = {order.id: order for order in catalog}
@@ -2270,10 +2273,7 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
         assigned = [route for route in fixed_routes if route.driver_id == physical]
         if any(route.service_day_index == day - 1 or route.end_time_sec + gap > starts for route in assigned):
             continue
-        used = driver.initial_weekly_driving_sec + sum(
-            route.total_driving_sec for route in assigned
-            if weeks.get((physical, route.service_day_index)) == driver.calendar_week_index
-        )
+        used = driver.initial_weekly_driving_sec + _driving_carried_to_slot(assigned, starts)
         if weekly_limit is None or used < weekly_limit:
             drivers.append(driver.model_copy(update={'initial_weekly_driving_sec': used}))
 
@@ -3085,6 +3085,8 @@ class DemoJobProgress(StrictContractModel):
     max_restarts: int = Field(default=0, ge=0)
     best_score: int | None = None
     best_operating_cost_vnd: int | None = None
+    initial_operating_cost_vnd: int | None = Field(default=None, ge=0)
+    lowest_operating_cost_vnd: int | None = Field(default=None, ge=0)
     served_count: int = Field(default=0, ge=0)
     last_improved_at: float | None = None
     last_improved_sec_ago: float | None = None
@@ -3183,6 +3185,8 @@ def _compute_live_progress(
         max_restarts=int(conv.get('max_restarts', 0) or 0),
         best_score=conv.get('best_score'),
         best_operating_cost_vnd=conv.get('best_operating_cost_vnd'),
+        initial_operating_cost_vnd=conv.get('initial_operating_cost_vnd'),
+        lowest_operating_cost_vnd=conv.get('lowest_operating_cost_vnd'),
         served_count=int(conv.get('served_count', 0) or 0),
         last_improved_at=last_imp,
         last_improved_sec_ago=sec_ago,

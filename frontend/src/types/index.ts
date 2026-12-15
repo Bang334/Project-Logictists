@@ -656,6 +656,8 @@ export interface OptimizationJobProgressUI {
     maxRestarts?: number;
     bestScore?: number | null;
     bestOperatingCostVnd?: number | null;
+    initialOperatingCostVnd?: number | null;
+    lowestOperatingCostVnd?: number | null;
     servedCount?: number;
     lastImprovedAt?: number | null;
     lastImprovedSecAgo?: number | null;
@@ -779,6 +781,7 @@ export interface ApplyOptimizationResponseUI {
   jobId: string;
   status: 'APPLIED';
   appliedAt: string;
+  publishedTripCount?: number;
   pendingActiveTripCount?: number;
   skippedActiveTripCount?: number;
   trips: Array<{
@@ -849,6 +852,8 @@ export interface DemoRunProgressUI {
   max_restarts?: number;
   best_score?: number | null;
   best_operating_cost_vnd?: number | null;
+  initial_operating_cost_vnd?: number | null;
+  lowest_operating_cost_vnd?: number | null;
   served_count?: number;
   last_improved_at?: number | null;
   last_improved_sec_ago?: number | null;

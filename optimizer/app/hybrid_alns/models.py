@@ -134,6 +134,7 @@ class DriverOption:
     home_province_code: Optional[str] = None
     strict_home_location: bool = False
     initial_weekly_driving_sec: int = 0
+    driving_history_intervals_sec: Optional[list[tuple[int, int]]] = None
     available_end_sec: Optional[int] = None
     allows_overnight: bool = False
     crew_branch_id: Optional[str] = None

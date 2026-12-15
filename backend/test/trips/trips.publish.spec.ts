@@ -1,8 +1,11 @@
 import { ConflictException } from '@nestjs/common';
 import { DriverStatus, Role, TripStatus, VehicleStatus } from '@prisma/client';
+import { AccessGrant, TRIP_SCHEDULE_PUBLISH } from '../../src/auth/access';
 import { TripsService } from '../../src/trips/trips.service';
 
 describe('TripsService.publish', () => {
+  const dispatcherGrant: AccessGrant = { role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.publish'] };
+  const adminGrant: AccessGrant = { role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.read', TRIP_SCHEDULE_PUBLISH] };
   const trip = {
     id: 'trip-1',
     tripNumber: 'TRIP-1',
@@ -104,16 +107,19 @@ describe('TripsService.publish', () => {
     tx.trip.findUnique.mockResolvedValue({ ...trip, approvedPlanVersion });
     await expect(service.publish('trip-1', { expectedVersion: 4 }, {
       id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session',
-      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.publish'] }],
+      grants: [adminGrant],
     })).rejects.toThrow(ConflictException);
     expect(tx.trip.updateMany).not.toHaveBeenCalled();
   });
 
-  it('publishes only the expected version with a complete valid load plan', async () => {
+  it.each([dispatcherGrant, adminGrant])('publishes the approved version with a valid load plan for $role', async grant => {
+    if (grant.scopeType === 'COMPANY') {
+      tx.trip.findUnique.mockResolvedValue({ ...trip, planningSnapshot: { ...trip.planningSnapshot, companyWide: true } });
+    }
     const result = await service.publish(
       'trip-1',
       { expectedVersion: 4 },
-      { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+      { id: 'user-1', username: 'publisher', fullName: 'Publisher', sessionId: 'session', grants: [grant] },
     );
 
     expect(tx.trip.updateMany).toHaveBeenCalledWith({

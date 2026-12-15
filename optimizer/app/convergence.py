@@ -17,6 +17,8 @@ StopReason = Literal[
     "ERROR",
 ]
 
+DEFAULT_CONVERGENCE_MIN_EXPLORE_SECONDS = 120.0
+DEFAULT_CONVERGENCE_PATIENCE_SECONDS = 80.0
 DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS = 3600
 DEFAULT_CONVERGENCE_MIN_CYCLES = 1
 DEFAULT_CONVERGENCE_PATIENCE = 3
@@ -30,7 +32,7 @@ class ConvergencePolicy:
     """Resolved convergence control parameters for single-pass early-stop optimization."""
 
     stop_mode: StopMode
-    safety_limit_seconds: float
+    safety_limit_seconds: Optional[float]
     min_cycles: int
     patience: int
     restart_patience: int
@@ -40,8 +42,8 @@ class ConvergencePolicy:
     cycle_budget_seconds: float
     cross_seed_budget_seconds: float
     polish_budget_seconds: float
-    min_explore_seconds: float = 120.0
-    patience_seconds: float = 80.0
+    min_explore_seconds: float = DEFAULT_CONVERGENCE_MIN_EXPLORE_SECONDS
+    patience_seconds: float = DEFAULT_CONVERGENCE_PATIENCE_SECONDS
     post_stop_refine_cap_seconds: float = 6.0
 
 
@@ -51,23 +53,40 @@ def resolve_convergence_policy(
     item_count: int,
     physical_vehicle_count: int,
     stop_mode: StopMode = "CONVERGENCE",
-    requested_max_time_seconds: int = 3600,
+    requested_max_time_seconds: Optional[int] = None,
     requested_safety_limit_seconds: Optional[int] = None,
     requested_min_cycles: Optional[int] = None,
     requested_patience: Optional[int] = None,
     requested_min_delta: Optional[float] = None,
     requested_max_restarts: Optional[int] = None,
+    requested_min_explore_seconds: Optional[float] = None,
+    requested_patience_seconds: Optional[float] = None,
 ) -> ConvergencePolicy:
-    """Compute single-pass minimum exploration, wall-clock stagnation patience, and safety limits."""
+    """Compute single-pass minimum exploration, 3D-verified stagnation patience, and optional explicit limits."""
     safe_orders = max(1, int(order_count))
     safe_items = max(1, int(item_count))
     safe_vehicles = max(1, int(physical_vehicle_count))
-    raw_safety = (
-        requested_safety_limit_seconds
-        if requested_safety_limit_seconds is not None
-        else requested_max_time_seconds
-    )
-    safety_limit = float(max(1, min(int(raw_safety), 86_400)))
+
+    safety_limit: Optional[float]
+    if stop_mode == "FIXED_CEILING":
+        raw_safety = (
+            requested_safety_limit_seconds
+            if requested_safety_limit_seconds is not None
+            else (
+                requested_max_time_seconds
+                if requested_max_time_seconds is not None
+                else DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS
+            )
+        )
+        safety_limit = float(max(1, int(raw_safety)))
+    elif requested_safety_limit_seconds is not None:
+        safety_limit = float(max(1, int(requested_safety_limit_seconds)))
+    elif requested_max_time_seconds is not None and int(requested_max_time_seconds) < DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS:
+        # Preserve short caller/unit-test ceilings below 3600s when passed via legacy max_time_seconds.
+        safety_limit = float(max(1, int(requested_max_time_seconds)))
+    else:
+        # Truly unbounded convergence: no ceiling at all.
+        safety_limit = None
 
     is_tiny = safe_orders <= 3 and safe_vehicles <= 2
     is_small = not is_tiny and safe_orders <= 8 and safe_items <= 40
@@ -108,20 +127,19 @@ def resolve_convergence_policy(
         default_patience = 3
         default_restarts = 0
         raw_min_explore = 45.0
-        raw_patience_base = 36.0
+        raw_patience_base = 45.0
         raw_bootstrap = 45.0
-        raw_cycle = 36.0
+        raw_cycle = 45.0
         raw_cross = 4.5
         raw_polish = 6.0
     else:
         default_min_cycles = DEFAULT_CONVERGENCE_MIN_CYCLES
         default_patience = DEFAULT_CONVERGENCE_PATIENCE
         default_restarts = DEFAULT_CONVERGENCE_MAX_RESTARTS
-        # Validated on rolling_500_orders_20_warehouses_30_crews Day 1 (165 orders): 120s/80s.
-        raw_min_explore = 120.0
-        raw_patience_base = 80.0
-        raw_bootstrap = 120.0
-        raw_cycle = 80.0
+        raw_min_explore = DEFAULT_CONVERGENCE_MIN_EXPLORE_SECONDS
+        raw_patience_base = DEFAULT_CONVERGENCE_PATIENCE_SECONDS
+        raw_bootstrap = DEFAULT_CONVERGENCE_MIN_EXPLORE_SECONDS
+        raw_cycle = DEFAULT_CONVERGENCE_PATIENCE_SECONDS
         raw_cross = 6.0
         raw_polish = 8.0
 
@@ -150,6 +168,15 @@ def resolve_convergence_policy(
         min_cycles = min(min_cycles, default_min_cycles)
         patience = min(patience, default_patience)
         max_restarts = min(max_restarts, 1)
+
+    if requested_min_explore_seconds is not None:
+        effective_raw_explore = max(0.5, float(requested_min_explore_seconds))
+    else:
+        effective_raw_explore = raw_min_explore
+
+    if requested_patience_seconds is not None:
+        raw_patience_seconds = max(0.5, float(requested_patience_seconds))
+    elif is_tiny or is_small:
         raw_patience_seconds = min(2.0, max(0.8, raw_patience_base * (patience / max(1, default_patience))))
     elif is_medium:
         min_cycles = min(min_cycles, 3)
@@ -160,14 +187,20 @@ def resolve_convergence_policy(
     else:
         raw_patience_seconds = max(20.0, raw_patience_base * (patience / 3.0))
 
-    min_explore_seconds = min(raw_min_explore, max(0.5, safety_limit * 0.55))
-    patience_seconds = min(raw_patience_seconds, max(0.5, safety_limit * 0.45))
-
-    # Cap auxiliary budgets when callers pass short safety limits (e.g., unit tests).
-    bootstrap_budget = min(raw_bootstrap, max(1.0, safety_limit * 0.65))
-    cycle_budget = min(raw_cycle, max(0.8, safety_limit * 0.35))
-    cross_budget = min(raw_cross, max(0.8, safety_limit * 0.20))
-    polish_budget = min(raw_polish, max(1.0, safety_limit * 0.25))
+    if safety_limit is not None:
+        min_explore_seconds = min(effective_raw_explore, max(0.5, safety_limit * 0.55))
+        patience_seconds = min(raw_patience_seconds, max(0.5, safety_limit * 0.45))
+        bootstrap_budget = min(raw_bootstrap, max(1.0, safety_limit * 0.65))
+        cycle_budget = min(raw_cycle, max(0.8, safety_limit * 0.35))
+        cross_budget = min(raw_cross, max(0.8, safety_limit * 0.20))
+        polish_budget = min(raw_polish, max(1.0, safety_limit * 0.25))
+    else:
+        min_explore_seconds = effective_raw_explore
+        patience_seconds = raw_patience_seconds
+        bootstrap_budget = max(raw_bootstrap, effective_raw_explore)
+        cycle_budget = max(raw_cycle, raw_patience_seconds)
+        cross_budget = raw_cross
+        polish_budget = raw_polish
 
     return ConvergencePolicy(
         stop_mode=stop_mode,
@@ -207,10 +240,13 @@ class ConvergenceProgressState:
     max_restarts: int = 0
     best_score: Optional[int] = None
     best_operating_cost_vnd: Optional[int] = None
+    initial_operating_cost_vnd: Optional[int] = None
+    lowest_operating_cost_vnd: Optional[int] = None
     served_count: int = 0
     candidate_count: int = 0
     last_improved_at: Optional[float] = None
     has_verified_solution: bool = False
+    last_reset_reason: Optional[str] = None
     stop_reason: Optional[StopReason] = None
     score_history: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -244,11 +280,14 @@ class ConvergenceProgressState:
             "max_restarts": self.max_restarts,
             "best_score": self.best_score,
             "best_operating_cost_vnd": self.best_operating_cost_vnd,
+            "initial_operating_cost_vnd": self.initial_operating_cost_vnd,
+            "lowest_operating_cost_vnd": self.lowest_operating_cost_vnd,
             "served_count": self.served_count,
             "candidate_count": self.candidate_count,
             "last_improved_at": last_imp_elapsed,
             "last_improved_sec_ago": sec_ago,
             "has_verified_solution": self.has_verified_solution,
+            "last_reset_reason": self.last_reset_reason,
             "stop_reason": self.stop_reason,
             "score_history": list(self.score_history),
         }
@@ -288,11 +327,15 @@ class ConvergenceMonitor:
         self.best_tier_key: Optional[Tuple[int, ...]] = None
         self.best_score: Optional[int] = None
         self.best_tiebreak: Optional[Tuple[int, ...]] = None
-        self.best_operating_cost_vnd: Optional[int] = None
+        # Keep per-coverage history independent of score resets and the bounded chart history.
+        self._costs_by_served: Dict[int, Tuple[int, int]] = {}
         self.milestone_tier_key: Optional[Tuple[int, ...]] = None
         self.milestone_score: Optional[int] = None
+        self.milestone_balance_peak_sec: Optional[int] = None
         self.first_complete_at: Optional[float] = None
         self.last_significant_at: float = self.started_at
+        self._stagnation_frozen_at: Optional[float] = None
+        self._frozen_tick_action: Optional[Literal["CONTINUE", "STOP_CONVERGED", "STOP_SAFETY_LIMIT"]] = None
         self._live_scale: Optional[Literal["CONSTRUCTION", "SOLVER"]] = None
         self.state = ConvergenceProgressState(
             phase="INITIALIZING",
@@ -315,12 +358,39 @@ class ConvergenceMonitor:
             else self.policy.restart_patience
         )
 
+    def freeze_stagnation(self, *, at: Optional[float] = None) -> None:
+        """Lock stagnant_sec once search stops (POLISHING_3D / COMPLETED) so UI stops counting."""
+        if self._stagnation_frozen_at is not None:
+            return
+        frozen_now = self._clock() if at is None else at
+        self._stagnation_frozen_at = frozen_now
+        if self.first_complete_at is not None:
+            self.state.stagnant_sec = round(max(0.0, frozen_now - self.last_significant_at), 2)
+        else:
+            self.state.stagnant_sec = 0.0
+
     def set_phase(self, phase: str) -> None:
         self.state.phase = phase
+        if phase == "POLISHING_3D":
+            self.freeze_stagnation()
 
     def mark_stop_reason(self, reason: StopReason) -> None:
         self.state.stop_reason = reason
+        self.freeze_stagnation()
         self.state.phase = "COMPLETED"
+
+    def record_operating_cost(self, served_count: int, cost: Optional[int], *, leader: bool) -> None:
+        """Track reported route costs separately from ranking scores and stopping milestones."""
+        if leader:
+            self.state.served_count = served_count
+            self.state.best_operating_cost_vnd = cost
+        if cost is not None and served_count > 0:
+            initial, lowest = self._costs_by_served.get(served_count, (cost, cost))
+            self._costs_by_served[served_count] = (initial, min(lowest, cost))
+        if served_count == self.state.served_count:
+            bounds = self._costs_by_served.get(served_count)
+            self.state.initial_operating_cost_vnd = bounds[0] if bounds else None
+            self.state.lowest_operating_cost_vnd = bounds[1] if bounds else None
 
     def _evaluate_improvement(
         self,
@@ -332,13 +402,17 @@ class ConvergenceMonitor:
         served_count: int,
         active_routes: int,
         now: float,
+        balance_peak_sec: Optional[int] = None,
+        phase: str = "ALNS",
     ) -> Tuple[bool, bool]:
-        """Compare candidate lexicographically against incumbent best and milestone."""
+        """Compare 3D-verified candidate lexicographically against incumbent best and milestone."""
         improved_best = False
         significant = False
+        reset_reason: Optional[str] = None
         if self.best_tier_key is None or self.best_score is None:
             improved_best = True
             significant = True
+            reset_reason = "FIRST_VERIFIED"
         else:
             cand_full = (tier_key, score, safe_tie)
             prev_full = (self.best_tier_key, self.best_score, self.best_tiebreak or ())
@@ -346,30 +420,52 @@ class ConvergenceMonitor:
                 improved_best = True
                 if tier_key < self.milestone_tier_key:  # type: ignore[operator]
                     significant = True
+                    reset_reason = "MORE_ORDERS"
                 elif tier_key == self.milestone_tier_key and self.milestone_score is not None:
                     denom = max(1, abs(int(self.milestone_score)))
                     rel_gain = (int(self.milestone_score) - int(score)) / denom
                     if rel_gain >= self.policy.min_delta:
                         significant = True
+                        reset_reason = "REPAIR_IMPROVED" if ("REPAIR" in phase or "POLISH" in phase) else "COST_IMPROVED"
+            if (
+                not significant
+                and self.milestone_tier_key is not None
+                and tier_key == self.milestone_tier_key
+                and self.milestone_score is not None
+                and balance_peak_sec is not None
+                and self.milestone_balance_peak_sec is not None
+                and balance_peak_sec < self.milestone_balance_peak_sec
+                and int(score) <= int(max(1, self.milestone_score) * 1.05)
+            ):
+                peak_drop = self.milestone_balance_peak_sec - int(balance_peak_sec)
+                min_peak_drop = max(60, int(self.milestone_balance_peak_sec * max(0.005, self.policy.min_delta * 5.0)))
+                if peak_drop >= min_peak_drop:
+                    significant = True
+                    reset_reason = "BALANCE_IMPROVED"
 
+        self.record_operating_cost(served_count, operating_cost_vnd, leader=improved_best)
         if improved_best:
             self.best_tier_key = tier_key
             self.best_score = int(score)
             self.best_tiebreak = safe_tie
-            self.best_operating_cost_vnd = (
-                int(operating_cost_vnd) if operating_cost_vnd is not None else int(score)
-            )
             self.state.best_score = self.best_score
-            self.state.best_operating_cost_vnd = self.best_operating_cost_vnd
-            self.state.served_count = int(served_count)
             self.state.active_routes = int(active_routes)
             self.state.last_improved_at = now
 
         if significant:
             self.milestone_tier_key = tier_key
             self.milestone_score = int(score)
+            if balance_peak_sec is not None:
+                self.milestone_balance_peak_sec = int(balance_peak_sec)
+            elif self.milestone_balance_peak_sec is None:
+                self.milestone_balance_peak_sec = None
             self.last_significant_at = now
-            self.state.stagnant_sec = 0.0
+            if reset_reason is not None:
+                self.state.last_reset_reason = reset_reason
+            if self._stagnation_frozen_at is None:
+                self.state.stagnant_sec = 0.0
+        elif self.milestone_balance_peak_sec is None and balance_peak_sec is not None and significant is False:
+            self.milestone_balance_peak_sec = int(balance_peak_sec)
 
         return improved_best, significant
 
@@ -383,10 +479,15 @@ class ConvergenceMonitor:
         served_count: int = 0,
         active_routes: int = 0,
         is_complete: bool = True,
+        verified: bool = True,
+        balance_peak_sec: Optional[int] = None,
         phase: str = "ALNS",
         record_history: bool = True,
     ) -> Tuple[bool, bool]:
-        """Record a live global candidate emission during continuous single-pass search."""
+        """Record a live global candidate emission; unverified estimates never drive convergence."""
+        if not verified:
+            return False, False
+
         now = self._clock()
         scale: Literal["CONSTRUCTION", "SOLVER"] = (
             "CONSTRUCTION" if phase == "P1_CONSTRUCT" else "SOLVER"
@@ -401,6 +502,7 @@ class ConvergenceMonitor:
             self.best_tiebreak = None
             self.milestone_tier_key = None
             self.milestone_score = None
+            self.milestone_balance_peak_sec = None
         if scale == "SOLVER" or self._live_scale is None:
             self._live_scale = scale
 
@@ -417,6 +519,8 @@ class ConvergenceMonitor:
             served_count=served_count,
             active_routes=active_routes,
             now=now,
+            balance_peak_sec=balance_peak_sec,
+            phase=phase,
         )
         if record_history and improved_best:
             point = {
@@ -433,6 +537,8 @@ class ConvergenceMonitor:
 
     def evaluate_single_pass_tick(self) -> Literal["CONTINUE", "STOP_CONVERGED", "STOP_SAFETY_LIMIT"]:
         """Update wall-clock stagnation timer and evaluate single-pass early-stop trigger."""
+        if self._stagnation_frozen_at is not None:
+            return self._frozen_tick_action or "CONTINUE"
         now = self._clock()
         elapsed = max(0.0, now - self.started_at)
         if self.first_complete_at is not None:
@@ -440,18 +546,24 @@ class ConvergenceMonitor:
         else:
             self.state.stagnant_sec = 0.0
 
-        safety_cutoff = max(
-            1.0,
-            self.policy.safety_limit_seconds - min(10.0, self.policy.safety_limit_seconds * 0.15),
-        )
-        if elapsed >= safety_cutoff:
-            return "STOP_SAFETY_LIMIT"
+        if self.policy.safety_limit_seconds is not None:
+            safety_cutoff = max(
+                1.0,
+                self.policy.safety_limit_seconds - min(10.0, self.policy.safety_limit_seconds * 0.15),
+            )
+            if elapsed >= safety_cutoff:
+                self._frozen_tick_action = "STOP_SAFETY_LIMIT"
+                self.freeze_stagnation(at=now)
+                return "STOP_SAFETY_LIMIT"
+
         if (
             self.policy.stop_mode == "CONVERGENCE"
             and self.first_complete_at is not None
             and elapsed >= self.policy.min_explore_seconds
             and (now - self.last_significant_at) >= self.policy.patience_seconds
         ):
+            self._frozen_tick_action = "STOP_CONVERGED"
+            self.freeze_stagnation(at=now)
             return "STOP_CONVERGED"
         return "CONTINUE"
 
@@ -547,6 +659,11 @@ def snapshot_progress_from_batch(
     stop_reason: StopReason,
 ) -> Dict[str, Any]:
     """Build final serialized ConvergenceProgress payload after candidate selection."""
+    if not candidates:
+        monitor.state.has_verified_solution = False
+        monitor.state.best_operating_cost_vnd = None
+        monitor.state.lowest_operating_cost_vnd = None
+        monitor.state.initial_operating_cost_vnd = None
     monitor.mark_stop_reason(stop_reason)
     payload = monitor.state.to_payload()
     payload["candidate_count"] = len(candidates)

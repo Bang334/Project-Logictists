@@ -22,7 +22,8 @@ const ACTIVE_STATUSES = new Set([
 const STEP_ITEMS = [
   { title: 'Dữ liệu' },
   { title: 'Ma trận đường' },
-  { title: 'Tìm phương án' },
+  { title: 'Nghiệm khởi đầu' },
+  { title: 'Tối ưu ALNS' },
   { title: 'Dựng lộ trình' },
   { title: 'Lưu kết quả' },
 ];
@@ -48,13 +49,7 @@ export function OptimizationJobProgressCard({
   useEffect(() => {
     if (!isActive) return undefined;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    const details = job.progress?.details;
-  const hasVerified = Boolean(details?.hasVerifiedSolution);
-  const stopPending = isStopping || job.status === 'STOP_REQUESTED' || Boolean(details?.stopRequested);
-  const cancelPending = isCanceling || job.status === 'CANCEL_REQUESTED';
-  const showConvergenceBox = Boolean(view.isConvergence && details);
-
-  return () => window.clearInterval(timer);
+    return () => window.clearInterval(timer);
   }, [isActive]);
 
   const elapsedSeconds = useMemo(() => {
@@ -88,9 +83,31 @@ export function OptimizationJobProgressCard({
     );
   }
 
+  const snapshot = job.progress?.details;
+  const snapshotTime = Date.parse(job.progress?.updatedAt ?? '');
+  const telemetrySeconds = job.status === 'RUNNING' &&
+    job.progress?.stage === 'SEARCHING_SOLUTIONS' &&
+    snapshot?.phase && snapshot.phase !== 'COMPLETED' && !snapshot.stopReason &&
+    Number.isFinite(snapshotTime)
+    ? Math.max(0, (now - snapshotTime) / 1000)
+    : 0;
+  const details = snapshot && {
+    ...snapshot,
+    elapsedSec: snapshot.elapsedSec == null ? undefined : snapshot.elapsedSec + telemetrySeconds,
+    lastImprovedSecAgo: snapshot.lastImprovedSecAgo == null
+      ? snapshot.lastImprovedSecAgo
+      : snapshot.lastImprovedSecAgo + telemetrySeconds,
+    // The optimizer freezes its convergence countdown during final 3D verification.
+    stagnantSec: telemetrySeconds > 0 && snapshot.phase !== 'POLISHING_3D' &&
+      (snapshot.hasVerifiedSolution || snapshot.phase === 'P1_CONSTRUCT' || snapshot.phase === 'ALNS') &&
+      snapshot.stagnantSec != null && snapshot.patienceSec
+      ? Math.max(snapshot.stagnantSec, Math.min(snapshot.patienceSec, snapshot.stagnantSec + telemetrySeconds))
+      : snapshot.stagnantSec,
+  };
+
   const view = buildOptimizationProgressView({
     status: job.status,
-    progress: job.progress,
+    progress: job.progress && { ...job.progress, details: details ?? job.progress.details },
     elapsedSeconds,
     stageElapsedSeconds,
     searchBudgetSeconds: job.searchBudgetSeconds,
@@ -99,7 +116,6 @@ export function OptimizationJobProgressCard({
     ? new Date(job.progress.updatedAt).toLocaleTimeString('vi-VN')
     : null;
 
-  const details = job.progress?.details;
   const hasVerified = Boolean(details?.hasVerifiedSolution);
   const stopPending = isStopping || job.status === 'STOP_REQUESTED' || Boolean(details?.stopRequested);
   const cancelPending = isCanceling || job.status === 'CANCEL_REQUESTED';
@@ -129,7 +145,7 @@ export function OptimizationJobProgressCard({
           {(view.isConvergence || view.maxSolverSeconds !== undefined || view.safetyLimitSeconds !== undefined) && (
             <Tag color="blue">
               {view.isConvergence
-                ? 'Hội tụ 1 lượt liên tục'
+                ? (details?.phase === 'P1_CONSTRUCT' || details?.phase === 'ALNS' ? 'Hội tụ 2 pha' : 'Tìm kiếm hội tụ')
                 : view.searchBudgetSeconds !== undefined
                   ? `Tìm kiếm ~${view.searchBudgetSeconds}s · Trần ${view.maxSolverSeconds}s`
                   : `Trần ${view.maxSolverSeconds}s`}
@@ -163,7 +179,7 @@ export function OptimizationJobProgressCard({
           restartCount={details.restartCount}
           maxRestarts={details.maxRestarts}
           bestOperatingCostVnd={details.bestOperatingCostVnd}
-          bestScore={details.bestScore}
+          lowestOperatingCostVnd={details.lowestOperatingCostVnd}
           servedCount={details.servedCount}
           lastImprovedSecAgo={details.lastImprovedSecAgo}
           hasVerifiedSolution={details.hasVerifiedSolution}
@@ -208,7 +224,7 @@ export function OptimizationJobProgressCard({
         </div>
       )}
 
-      <ol className="demo-live-steps demo-live-steps--5" aria-label="Các bước tiến trình tối ưu">
+      <ol className="demo-live-steps demo-live-steps--6" aria-label="Các bước tiến trình tối ưu">
         {STEP_ITEMS.map((step, idx) => {
           const stateClass =
             idx < view.currentStep
@@ -216,13 +232,7 @@ export function OptimizationJobProgressCard({
               : idx === view.currentStep
                 ? 'is-active'
                 : 'is-pending';
-          const details = job.progress?.details;
-  const hasVerified = Boolean(details?.hasVerifiedSolution);
-  const stopPending = isStopping || job.status === 'STOP_REQUESTED' || Boolean(details?.stopRequested);
-  const cancelPending = isCanceling || job.status === 'CANCEL_REQUESTED';
-  const showConvergenceBox = Boolean(view.isConvergence && details);
-
-  return (
+          return (
             <li
               key={step.title}
               className={`demo-live-steps__item ${stateClass}`}

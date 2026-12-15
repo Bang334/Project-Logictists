@@ -486,7 +486,10 @@ export function findMatchingWarehouseLocation<T extends LocationConstraintSource
   return null;
 }
 
-export function estimateAssignmentDrivingSeconds(
+export const rollingDrivingWindowMs = 7 * 86_400_000;
+export type DrivingInterval = { start: number; end: number };
+
+export function assignmentDrivingIntervals(
   assignment: {
     startTime: Date;
     endTime: Date;
@@ -494,10 +497,10 @@ export function estimateAssignmentDrivingSeconds(
   },
   fromMs: number,
   toMs: number,
-): number {
+): DrivingInterval[] {
   const start = Math.max(fromMs, assignment.startTime.getTime());
   const end = Math.min(toMs, assignment.endTime.getTime());
-  if (end <= start) return 0;
+  if (end <= start) return [];
 
   // Count unobserved time conservatively and remove only confirmed stop dwell.
   const dwell = (assignment.trip?.stops ?? []).flatMap(stop => {
@@ -506,13 +509,46 @@ export function estimateAssignmentDrivingSeconds(
     const departed = Math.min(end, stop.actualDepartureTime.getTime());
     return arrived < departed ? [{ arrived, departed }] : [];
   }).sort((a, b) => a.arrived - b.arrived);
-  let drivingMs = end - start;
+  const driving: DrivingInterval[] = [];
   let coveredUntil = start;
   for (const stop of dwell) {
-    drivingMs -= Math.max(0, stop.departed - Math.max(coveredUntil, stop.arrived));
+    if (stop.arrived > coveredUntil) driving.push({ start: coveredUntil, end: stop.arrived });
     coveredUntil = Math.max(coveredUntil, stop.departed);
   }
-  return Math.ceil(drivingMs / 1000);
+  if (coveredUntil < end) driving.push({ start: coveredUntil, end });
+  return driving;
+}
+
+export function estimateAssignmentDrivingSeconds(
+  assignment: Parameters<typeof assignmentDrivingIntervals>[0],
+  fromMs: number,
+  toMs: number,
+): number {
+  return Math.ceil(assignmentDrivingIntervals(assignment, fromMs, toMs)
+    .reduce((sum, interval) => sum + interval.end - interval.start, 0) / 1000);
+}
+
+export function maximumRollingDrivingSeconds(intervals: readonly DrivingInterval[]): number {
+  const changes = new Map<number, number>();
+  for (const { start, end } of intervals) {
+    if (end <= start) continue;
+    for (const [at, delta] of [
+      [start, 1], [end, -1], [start + rollingDrivingWindowMs, -1], [end + rollingDrivingWindowMs, 1],
+    ]) {
+      changes.set(at, (changes.get(at) ?? 0) + delta);
+    }
+  }
+  let previous = 0;
+  let slope = 0;
+  let current = 0;
+  let peak = 0;
+  for (const [at, delta] of [...changes].sort(([a], [b]) => a - b)) {
+    current += slope * (at - previous);
+    peak = Math.max(peak, current);
+    slope += delta;
+    previous = at;
+  }
+  return peak / 1000;
 }
 
 export function startOfWeekInTimeZone(epoch: Date, timeZone = 'Asia/Ho_Chi_Minh'): Date {

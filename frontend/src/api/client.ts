@@ -403,6 +403,7 @@ export const tripsApi = {
     apiClient.post<ApplyOptimizationResponseUI>(
       `/trip-costs/optimization-jobs/${jobId}/apply`,
       { candidateNumber, costSelectionReason },
+      { timeout: 75_000 },
     ),
   getDemoCases: () => apiClient.get<DemoCaseSummaryUI[]>('/trips/demo/cases'),
   getDemoCasePayload: (caseId: string) => apiClient.get<any>(`/trips/demo/cases/${caseId}`),

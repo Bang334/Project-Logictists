@@ -15,7 +15,7 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({
   branchId: 'branch-hcm',
-  can: (permission: string) => ['trips.read', 'trips.plan', 'trips.publish'].includes(permission),
+  can: (permission: string) => ['trips.read', 'trips.plan', 'trips.publishSchedule'].includes(permission),
 }) }));
 vi.mock('../api/client', () => ({
   apiErrorMessage: (error: unknown) => error instanceof Error ? error.message : 'Request failed',

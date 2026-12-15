@@ -2,7 +2,7 @@ import { BadRequestException, GatewayTimeoutException, Logger } from '@nestjs/co
 import { UnrecoverableError } from 'bullmq';
 import { Role } from '@prisma/client';
 import { OptimizationProcessor } from '../../src/trips/optimization.processor';
-import { OptimizerCompatibilityException } from '../../src/trips/optimization-job-control.service';
+import { InvalidOptimizerResultException, OptimizerCompatibilityException } from '../../src/trips/optimization-job-control.service';
 import { MapboxMatrixRateLimitException } from '../../src/mapbox/mapbox.service';
 
 function persistedJob(status = 'PENDING') {
@@ -66,6 +66,21 @@ describe('OptimizationProcessor', () => {
     expect(prisma.optimizationJob.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: 'FAILED', errorCode: 'HTTP_503' }),
     }));
+  });
+
+  it('does not run the entire optimizer again for missing unloading evidence', async () => {
+    prisma.optimizationJob.findUnique.mockResolvedValue(persistedJob());
+    prisma.optimizationJob.updateMany.mockResolvedValue({ count: 1 });
+    const reason = 'Chưa xác minh đủ đường dỡ tại bước 6';
+    trips.executeAutomaticOptimization.mockRejectedValue(new InvalidOptimizerResultException(reason));
+
+    await expect(processor.process(queueJob() as never)).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(prisma.optimizationJob.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        status: 'FAILED', errorCode: 'OPTIMIZER_INVALID_RESULT', errorMessage: reason,
+      }),
+    }));
+    expect(trips.executeAutomaticOptimization).toHaveBeenCalledTimes(1);
   });
 
   it('stops retries when the optimizer version is incompatible', async () => {

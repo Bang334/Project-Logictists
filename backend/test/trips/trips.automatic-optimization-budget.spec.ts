@@ -2,6 +2,7 @@ import { LocationType, OrderStatus, PackageStatus, Role, StopType } from '@prism
 import axios from 'axios';
 import { Principal } from '../../src/auth/access';
 import { TripsService } from '../../src/trips/trips.service';
+import { InvalidOptimizerResultException } from '../../src/trips/optimization-job-control.service';
 import * as calendar from '../../src/fleet/calendar-snapshot';
 import * as rollingSizing from '../../src/trips/rolling-dispatch';
 
@@ -260,7 +261,7 @@ describe('TripsService automatic optimization search budget', () => {
           service_day_index: 0, calendar_week_index: 0, initial_weekly_driving_sec: 5 * 3600,
         }),
         expect.objectContaining({
-          service_day_index: 1, calendar_week_index: 1, initial_weekly_driving_sec: 0,
+          service_day_index: 1, calendar_week_index: 1, initial_weekly_driving_sec: 5 * 3600,
         }),
       ]),
     });
@@ -1014,6 +1015,16 @@ describe('TripsService automatic optimization search budget', () => {
       const callsBefore = axiosPost.mock.calls.length;
       const singlePass = await rollingService.executeAutomaticOptimization(user, autoRolling);
       expect(axiosPost.mock.calls.length - callsBefore).toBe(1);
+      const rollingPayload = axiosPost.mock.calls[callsBefore][1];
+      expect(rollingPayload).toMatchObject({
+        stop_mode: 'CONVERGENCE',
+        construction_patience_seconds: 60,
+        convergence_patience_seconds: 80,
+      });
+      expect(rollingPayload).not.toHaveProperty('max_time_seconds');
+      expect(rollingPayload).not.toHaveProperty('safety_limit_seconds');
+      expect(rollingPayload).not.toHaveProperty('search_time_seconds');
+      expect(axiosPost.mock.calls[callsBefore][2]).toMatchObject({ timeout: 0 });
       expect(sizing).toHaveBeenCalledTimes(1);
       expect(sizing.mock.calls[0][4]).not.toHaveProperty('candidateMultiplier');
       expect(singlePass.best.proposal.result.rolling_dispatch).toMatchObject({
@@ -1934,7 +1945,7 @@ describe('TripsService automatic optimization search budget', () => {
     expect(large.canRetryOnRemainingBudget).toBe(true);
   });
 
-  it('polls async fleet job progress and forwards user stopRequested to Python optimizer', async () => {
+  function createAsyncFleetPollTestHarness(stopRequestedValues: boolean[] = [false]) {
     const branch = {
       id: branchId,
       active: true,
@@ -2113,18 +2124,17 @@ describe('TripsService automatic optimization search budget', () => {
         },
       }),
     };
+    const isStopRequested = jest.fn().mockReturnValue(stopRequestedValues[stopRequestedValues.length - 1] ?? false);
+    for (const val of stopRequestedValues) {
+      isStopRequested.mockReturnValueOnce(val);
+    }
     const jobControl = {
       getSignal: jest.fn().mockReturnValue(undefined),
-      isStopRequested: jest
-        .fn()
-        .mockReturnValueOnce(false)
-        .mockReturnValueOnce(false)
-        .mockReturnValueOnce(true),
+      isStopRequested,
       notifyPythonStop: jest.fn().mockResolvedValue(undefined),
       notifyPythonCancel: jest.fn().mockResolvedValue(undefined),
     };
     const reportProgress = jest.fn().mockResolvedValue(undefined);
-
     const routeResult = {
       package_contract_version: '1',
       job_id: 'fleet-job-1',
@@ -2202,6 +2212,38 @@ describe('TripsService automatic optimization search budget', () => {
 
     const axiosPost = axios.post as jest.MockedFunction<typeof axios.post>;
     const axiosGet = axios.get as jest.MockedFunction<typeof axios.get>;
+    axiosPost.mockReset();
+    axiosGet.mockReset();
+
+    const service = new TripsService(
+      prisma as never,
+      mapbox as never,
+      {} as never,
+      {} as never,
+      mockSettings as never,
+      jobControl as never,
+    );
+
+    return {
+      service,
+      axiosPost,
+      axiosGet,
+      jobControl,
+      reportProgress,
+      routeResult,
+    };
+  }
+
+  it('polls async fleet job progress and forwards user stopRequested to Python optimizer', async () => {
+    const {
+      service,
+      axiosPost,
+      axiosGet,
+      jobControl,
+      reportProgress,
+      routeResult,
+    } = createAsyncFleetPollTestHarness([false, false, true]);
+
     axiosPost.mockResolvedValueOnce({ data: { id: 'fleet-job-1', status: 'RUNNING' } });
     axiosGet
       .mockResolvedValueOnce({
@@ -2218,6 +2260,8 @@ describe('TripsService automatic optimization search budget', () => {
             max_restarts: 1,
             best_score: 260_000,
             best_operating_cost_vnd: 260_000,
+            initial_operating_cost_vnd: 312_000,
+            lowest_operating_cost_vnd: 250_000,
             served_count: 1,
             candidate_count: 1,
             has_verified_solution: true,
@@ -2264,15 +2308,6 @@ describe('TripsService automatic optimization search budget', () => {
         },
       });
 
-    const service = new TripsService(
-      prisma as never,
-      mapbox as never,
-      {} as never,
-      {} as never,
-      mockSettings as never,
-      jobControl as never,
-    );
-
     const outcome = await service.executeAutomaticOptimization(
       user,
       { idempotencyKey: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', branchId },
@@ -2281,7 +2316,7 @@ describe('TripsService automatic optimization search budget', () => {
     );
 
     expect(axiosPost).toHaveBeenCalledWith(
-      expect.stringContaining('/optimize-fleet/jobs?max_candidates=3'),
+      expect.stringContaining('/optimize-fleet/jobs?max_candidates=1'),
       expect.objectContaining({
         stop_mode: 'CONVERGENCE',
         convergence_patience: 3,
@@ -2298,9 +2333,111 @@ describe('TripsService automatic optimization search budget', () => {
           cycle: 2,
           patience: 3,
           bestScore: 260_000,
+          bestOperatingCostVnd: 260_000,
+          initialOperatingCostVnd: 312_000,
+          lowestOperatingCostVnd: 250_000,
         }),
       }),
     );
+    expect(outcome.best.proposal.result.total_cost_vnd).toBe(260_000);
+  });
+
+  it('rejects missing unload paths from a completed job as a terminal contract violation', async () => {
+    const { service, axiosPost, axiosGet, reportProgress, routeResult } = createAsyncFleetPollTestHarness();
+    const route = routeResult.routes[0];
+    const step = {
+      step_index: 6, stop_id: 'delivery', stop_type: 'DELIVERY', action_description: 'Dỡ kiện',
+      is_valid: true, placed_items: [], package_access_paths: [], unload_sequence: ['pkg-0'], unload_paths: [],
+    };
+    const invalid = {
+      ...routeResult,
+      routes: [{ ...route, spatial_validation: { ...route.spatial_validation, step_states: [step] } }],
+    };
+    axiosPost.mockResolvedValueOnce({ data: { id: 'fleet-job-1', status: 'RUNNING' } });
+    axiosGet.mockResolvedValueOnce({ data: {
+      id: 'fleet-job-1', status: 'SUCCEEDED',
+      result: {
+        job_id: 'fleet-job-1', solver_run_count: 1, fully_served_candidate_count: 1,
+        candidates: [{ rank: 1, search_strategy: 'Hybrid ALNS', solver_objective: 260_000,
+          is_best_found: true, result: invalid }],
+      },
+    } });
+    const outcome = service.executeAutomaticOptimization(
+      user, { idempotencyKey: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', branchId },
+      'job-missing-path', reportProgress,
+    );
+    await expect(outcome).rejects.toBeInstanceOf(InvalidOptimizerResultException);
+    await expect(outcome).rejects.toThrow('Chưa xác minh đủ đường dỡ tại bước 6');
+    expect(axiosPost).toHaveBeenCalledTimes(1);
+    expect(axiosGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries transient ECONNRESET and 503 poll errors with Connection close without failing optimization', async () => {
+    const {
+      service,
+      axiosPost,
+      axiosGet,
+      reportProgress,
+      routeResult,
+    } = createAsyncFleetPollTestHarness([false]);
+
+    axiosPost.mockResolvedValueOnce({ data: { id: 'fleet-job-1', status: 'RUNNING' } });
+    axiosGet
+      .mockRejectedValueOnce(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }))
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Service Unavailable'), { response: { status: 503 } }),
+      )
+      .mockResolvedValueOnce({
+        data: {
+          id: 'fleet-job-1',
+          status: 'SUCCEEDED',
+          progress: {
+            phase: 'COMPLETED',
+            stagnant_sec: 80,
+            patience_sec: 80,
+            best_score: 260_000,
+            best_operating_cost_vnd: 260_000,
+            served_count: 1,
+            candidate_count: 1,
+            has_verified_solution: true,
+            stop_reason: 'CONVERGENCE',
+            score_history: [],
+          },
+          result: {
+            job_id: 'fleet-job-1',
+            solver_run_count: 1,
+            fully_served_candidate_count: 1,
+            stop_mode: 'CONVERGENCE',
+            stop_reason: 'CONVERGENCE',
+            candidates: [
+              {
+                rank: 1,
+                search_strategy: 'Hybrid ALNS (seed 0)',
+                solver_objective: 260_000,
+                is_best_found: true,
+                result: routeResult,
+              },
+            ],
+          },
+        },
+      });
+
+    const outcome = await service.executeAutomaticOptimization(
+      user,
+      { idempotencyKey: 'ffffffff-ffff-4fff-8fff-ffffffffffff', branchId },
+      'job-async-retry-1',
+      reportProgress,
+    );
+
+    expect(axiosPost).toHaveBeenCalledTimes(1);
+    expect(axiosGet).toHaveBeenCalledTimes(3);
+    for (const call of axiosGet.mock.calls) {
+      expect(call[1]).toEqual(
+        expect.objectContaining({
+          headers: { Connection: 'close' },
+        }),
+      );
+    }
     expect(outcome.best.proposal.result.total_cost_vnd).toBe(260_000);
   });
 });

@@ -38,6 +38,13 @@ def test_rolling_dispatch_combines_a_later_order_without_requiring_every_candida
     assert batch.candidates, batch
     plan = batch.candidates[0].result
     assert plan.status == "PARTIAL"
+    assert plan.benchmarks is not None
+    direct = plan.benchmarks.direct_dedicated
+    if direct.is_feasible:
+        assert {stop.order_id for route in direct.routes for stop in route.stops
+                if stop.stop_type == "DELIVERY"} == {"old", "same-corridor"}
+    else:
+        assert direct.violations
     assert [row.order_id for row in plan.unassigned_orders] == ["long"]
     assert plan.deferred_late_penalty_estimate_vnd > 0
     route, = plan.routes

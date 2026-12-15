@@ -18,7 +18,7 @@ export interface ConvergenceTelemetryProps {
   restartCount?: number;
   maxRestarts?: number;
   bestOperatingCostVnd?: number | null;
-  bestScore?: number | null;
+  lowestOperatingCostVnd?: number | null;
   servedCount?: number;
   lastImprovedSecAgo?: number | null;
   hasVerifiedSolution?: boolean;
@@ -30,12 +30,20 @@ const PHASE_LABELS: Record<string, string> = {
   FINDING_FIRST_SOLUTION: 'Đang tìm phương án đủ đơn đầu tiên',
   EXPLORING: 'Đang khám phá 1 lượt liên tục',
   CONVERGING: 'Đang hội tụ & tối ưu chi phí',
+  P1_CONSTRUCT: 'Pha 1 · Khởi tạo nghiệm',
+  ALNS: 'Pha 2 · Tối ưu ALNS',
   DIVERSIFYING: 'Đang mở rộng tìm kiếm liên tục',
   CROSS_SEED_RECOMBINATION: 'Đang ghép chéo đa seed CP-SAT',
   POLISHING_3D: 'Đang tinh chỉnh & kiểm chứng 3D',
   DIVERSIFY_RESTART: 'Đang mở rộng tìm kiếm liên tục',
   COMPLETED: 'Đã hoàn tất hội tụ',
 };
+
+function formatCost(cost: number | null | undefined) {
+  return cost != null && Number.isSafeInteger(cost) && cost >= 0
+    ? `${cost.toLocaleString('vi-VN')} đ`
+    : '—';
+}
 
 export function ConvergenceTelemetryBox({
   phase,
@@ -52,20 +60,18 @@ export function ConvergenceTelemetryBox({
   restartCount = 0,
   maxRestarts = 0,
   bestOperatingCostVnd,
-  bestScore,
+  lowestOperatingCostVnd,
   servedCount = 0,
   lastImprovedSecAgo,
   hasVerifiedSolution = false,
   stopReason,
 }: ConvergenceTelemetryProps) {
-  const displayCost =
-    typeof bestOperatingCostVnd === 'number'
-      ? bestOperatingCostVnd
-      : typeof bestScore === 'number'
-        ? bestScore
-        : null;
   const singlePassMode = Boolean(isSinglePass || patienceSec > 0 || minExploreSec > 0);
-  const isFinalVerified = phase === 'COMPLETED' || Boolean(stopReason);
+  const finished = phase === 'COMPLETED' || Boolean(stopReason);
+  // A search estimate is not the final cost of the validated plan.
+  const cost = finished
+    ? (hasVerifiedSolution ? bestOperatingCostVnd : null)
+    : lowestOperatingCostVnd ?? bestOperatingCostVnd;
 
   return (
     <div
@@ -88,9 +94,10 @@ export function ConvergenceTelemetryBox({
         {phase && <Tag color="geekblue">{PHASE_LABELS[phase] ?? phase}</Tag>}
         {singlePassMode ? (
           <>
-            {minExploreSec > 0 && (
+            {(minExploreSec > 0 || elapsedSec > 0) && (
               <Tag>
-                Đã tìm {formatElapsedTime(elapsedSec)} (tối thiểu {formatElapsedTime(minExploreSec)})
+                Đã tìm {formatElapsedTime(elapsedSec)}
+                {minExploreSec > 0 && ` (tối thiểu ${formatElapsedTime(minExploreSec)})`}
               </Tag>
             )}
             {patienceSec > 0 && (
@@ -123,10 +130,8 @@ export function ConvergenceTelemetryBox({
           <Text strong>{servedCount > 0 ? `${servedCount} đơn` : '—'}</Text>
         </Text>
         <Text type="secondary">
-          {isFinalVerified ? 'Chi phí tốt nhất:' : 'Chi phí tốt nhất (ước tính):'}{' '}
-          <Text strong>
-            {displayCost != null ? `${Math.round(displayCost).toLocaleString('vi-VN')} đ` : '—'}
-          </Text>
+          {finished ? 'Chi phí phương án đã chọn' : 'Chi phí thấp nhất hiện tại (ước tính)'}{' '}
+          <Text strong>{formatCost(cost)}</Text>
         </Text>
         <Text type="secondary">
           Cải thiện gần nhất:{' '}

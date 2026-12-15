@@ -1,6 +1,18 @@
 # Kế hoạch chọn đơn chuyển hàng giữa các kho theo từng đợt
 
+### Quy tắc lịch tài xế đã chốt ngày 15/12/2026
+
+- Giữ nguyên cách tính lương tài xế vào Chủ nhật, hệ số ngày là 1,0.
+- Giới hạn tổng giờ lái của mỗi tài xế ở 48 giờ trong mọi cửa sổ 7 ngày liên tiếp. Khi lập lại lịch, tính cả giờ lái đã phát sinh còn nằm trong cửa sổ và giờ lái dự kiến. Qua nửa đêm hoặc sang Thứ hai vẫn giữ các giờ lái còn nằm trong cửa sổ.
+- Ca nghiệm thu gồm chuyến qua đêm Thứ bảy–Chủ nhật và Chủ nhật–Thứ hai, lịch kéo dài sang ngày thứ 8, và hai phương án tương đương về công việc với cùng chi phí lương dù một phương án chạy Chủ nhật.
+
+**Trạng thái:** Đã triển khai trên nhánh `test`. Bộ kiểm chứng tính giờ lái từ các đoạn di chuyển. Lịch cũ chỉ có tổng giờ lái được kiểm tra theo mức tối đa có thể rơi vào từng cửa sổ.
+
 ## Quy tắc điều phối cuốn chiếu đã chốt ngày 05/12/2026
+
+**Cập nhật 15/12/2026.** Điều phối tự động trả một phương án đã kiểm chứng theo mục tiêu chi phí. Với tối ưu theo đợt, ưu tiên phục vụ nhiều đơn nhất trước khi so chi phí. Cài đặt bỏ lựa chọn Tiết kiệm và Cân bằng giờ lái. Đối chuẩn chạy từng đơn tiếp tục dùng tập đơn đã xếp của phương án.
+
+**Cập nhật 15/12/2026.** Chế độ hội tụ của điều phối tự động chạy hai pha. Pha khởi tạo chuyển nghiệm tốt nhất đã kiểm chứng sang ALNS sau 60 giây không cải thiện. ALNS có đồng hồ riêng và dừng sau 80 giây không cải thiện. Yêu cầu có ngân sách cố định vẫn dùng trần đã đặt.
 
 Áp dụng làm yêu cầu nghiệp vụ cho demo lịch tài xế và luồng điều phối cuốn chiếu. Đối chiếu phần triển khai hiện tại ở mục 4.
 
@@ -56,7 +68,7 @@ Phạm vi hiện hỗ trợ cụm điểm giao ngay sau điểm khóa, tới tr�
 
 ### Demo lịch tài xế
 
-Sau khi **Tối ưu theo đợt** hoàn tất, nút **Tiếp tục tối ưu ngày 2** mở phiên mô phỏng từ phương án đang chọn ngay trong **Điều phối tự động**, đồng thời vẫn giữ nguyên bản đồ xe chạy và sơ đồ xếp dỡ 3D trên phương án hiện tại. Ngày 1 giữ các chuyến theo đúng kết quả của lượt đó. Ngày 2 xét lại tồn đơn và ca xe, tài xế đã được chụp khi chạy lượt gốc. Chọn một chuyến trong lịch để mở **Mô phỏng xe và 3D** khi có đủ dữ liệu xếp dỡ. Việc áp dụng ngày tiếp theo chỉ lưu phiên mô phỏng. Các kết quả đã áp dụng có thể mở lại từ cùng lượt và phương án. Lượt cũ chưa ghi snapshot tiếp nối hoặc phương án có thay đổi đoạn còn lại của chuyến đang chạy cần một lượt tối ưu mới đủ dữ liệu trước khi có thể mô phỏng.
+Khi có kết quả cuốn chiếu, nút **Tối ưu theo đợt** đổi thành **Demo tối ưu ngày 2**. Nút này mở màn demo với lịch ngày 1 lấy từ phương án đang xem. Bấm **Tối ưu ngày 2** trong demo mới chạy bộ giải cho tồn đơn và ca xe, tài xế đã được chụp khi chạy lượt gốc. Chọn một chuyến trong lịch để xem bản đồ và sơ đồ xếp dỡ 3D khi đủ dữ liệu. Áp dụng lịch ngày tiếp theo chỉ cập nhật phiên mô phỏng. Lượt cũ chưa ghi snapshot tiếp nối hoặc phương án có thay đổi đoạn còn lại của chuyến đang chạy cần một lượt tối ưu mới đủ dữ liệu trước khi có thể mô phỏng.
 
 Trong **Điều phối tự động**, khi chưa có phương án cuốn chiếu hợp lệ, nút **Xem demo lịch tài xế** cạnh **Tối ưu theo đợt** mở phiên demo dùng dữ liệu mẫu và lưu tiến độ mô phỏng riêng. Bấm **Quay lại điều phối** để trở về phạm vi và phương án đang xem. Chọn **Tối ưu ngày 1** để xếp đơn trong năng lực ca khởi hành đầu tiên. Bộ phát lại 267 đơn và 1.993 kiện dùng `deploy_267_orders.json`; tệp `schedule_demo_267_replay.json.gz` cung cấp ma trận Valhalla và cấu hình xe, tài xế, ca làm của bộ này. Demo ước lượng tập ứng viên từ giờ làm còn lại của các cặp xe–tài xế và thời gian di chuyển, xử lý hàng. Bộ giải trả tối đa ba phương án đã kiểm tra đủ kiện của từng đơn được phân và bố trí xếp dỡ.
 

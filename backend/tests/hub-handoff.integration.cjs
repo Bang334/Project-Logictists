@@ -13,7 +13,7 @@ const optimizerPort = Number(process.env.HUB_HANDOFF_OPTIMIZER_PORT ?? 58000);
 assert.ok(Number.isInteger(optimizerPort) && optimizerPort >= 1 && optimizerPort <= 65535);
 const optimizer = 'http://127.0.0.1:' + optimizerPort;
 const millimeters = centimeters => Math.round(centimeters * 10);
-const handoffCases = ['automatic-borrowed', 'automatic-shared', 'same-branch-end', 'foreign-branch-end', 'departure-shared', 'grouped-visit',
+const handoffCases = ['automatic-borrowed', 'automatic-shared', 'automatic-admin', 'same-branch-end', 'foreign-branch-end', 'departure-shared', 'grouped-visit',
   'spatial', 'routing', 'cancel-ready', 'cancel-assigned', 'cancel-loaded', 'cancel-shared', 'cancel-race', 'cancel-trip',
   'cancel-trip-race', 'cancel-trip-split', 'relay', 'recovery-rejection', 'recovery-breakdown', 'warehouse-admin', 'account-admin', 'account-employee-profile',
   'driver-replacement-fallback', 'driver-replacement'];
@@ -499,7 +499,10 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         const worker = app.get(OutboxWorkerService);
         const requests = [];
         const observer = axios.interceptors.request.use(config => {
-          if (config.url === optimizer + '/optimize-fleet/candidates') requests.push(config.data.calendar_work_minutes_by_day);
+          const path = config.url?.split('?')[0];
+          if (path === optimizer + '/optimize-fleet/candidates' || path === optimizer + '/optimize-fleet/jobs') {
+            requests.push(config.data.calendar_work_minutes_by_day);
+          }
           return config;
         });
         const driverList = '/drivers/available?transportMode=HUB_TO_HUB&branchId=' + source.managingBranchId +
@@ -528,6 +531,24 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           assert.deepEqual(new Set(result.result.routes[0].stops.map(stop => stop.order_id)), new Set([order.id, sharedOrder.id]));
           assert.equal(result.result.unassigned_orders.length, 0);
           const costSelectionReason = 'Đối chiếu tổng chi phí và hạn giao';
+          if (mode === 'automatic-admin') {
+            const driverUser = await db.user.findUniqueOrThrow({ where: { id: driver.userId } });
+            const driverToken = await login(driverUser.username);
+            const appPath = '/hub/driver/assignments';
+            const before = await call(appPath, driverToken, undefined, 200, undefined, 'GET');
+            assert.equal(before.items.length, 0);
+            const applied = await call('/trip-costs/optimization-jobs/' + job.id + '/apply', admin, { candidateNumber: 1, costSelectionReason }, 201);
+            assert.equal(applied.publishedTripCount, 1);
+            const after = await call(appPath, driverToken, undefined, 200, undefined, 'GET');
+            assert.equal(after.items.length, 1);
+            assert.equal(after.items[0].trip.id, applied.trips[0].id);
+            assert.equal(after.items[0].trip.status, 'DISPATCHED');
+            const offer = after.items[0].assignment;
+            const accepted = await call(`${appPath}/${applied.trips[0].id}/${offer.id}/response`, driverToken,
+              { decision: 'ACCEPT', expectedAssignmentVersion: offer.version, expectedTripVersion: after.items[0].trip.version }, 201, randomUUID());
+            assert.equal(accepted.assignment.status, 'ACCEPTED');
+            return;
+          }
           const { trips: [created] } = await call('/trip-costs/optimization-jobs/' + job.id + '/apply', dispatcher, { candidateNumber: 1, costSelectionReason }, 201);
           const trip = await db.trip.findUniqueOrThrow({ where: { id: created.id },
             include: { stops: { orderBy: { sequence: 'asc' }, include: { tasks: true } }, assignments: true } });

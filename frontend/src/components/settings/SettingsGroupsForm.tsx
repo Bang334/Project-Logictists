@@ -303,36 +303,10 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
           {(displayedOptimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE' ? (
             <Col xs={24} md={12}>
               <Text strong style={{ display: 'block', marginBottom: 6 }}>
-                Ngưỡng kiên nhẫn hội tụ
+                Dừng sớm theo từng pha
               </Text>
-              <InputNumber
-                aria-label="Ngưỡng kiên nhẫn hội tụ"
-                min={1}
-                max={50}
-                precision={0}
-                addonAfter="mức"
-                style={{ width: '100%' }}
-                value={
-                  displayedOptimization.earlyStopPatience && displayedOptimization.earlyStopPatience > 0
-                    ? displayedOptimization.earlyStopPatience
-                    : 3
-                }
-                disabled={!isOptimizationEditable}
-                onChange={(value) =>
-                  onChangeDraft((prev) => ({
-                    ...prev,
-                    optimization: {
-                      ...prev.optimization,
-                      stopMode: 'CONVERGENCE',
-                      earlyStopPatience: value ?? 3,
-                      maxTimeSeconds: 3600,
-                      defaultSearchBudgetSeconds: 0,
-                    },
-                  }))
-                }
-              />
-              <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-                Hệ thống chạy 1 lượt liên tục không ngắt chặng; dừng sớm khi không còn cải thiện ≥ 0,1% (mặc định mức 3 ≈ 80 giây đứng yên cho bài toán lớn).
+              <Text type="secondary">
+                Khởi tạo chuyển sang ALNS sau 60 giây không cải thiện. ALNS dừng sau 80 giây không cải thiện.
               </Text>
             </Col>
           ) : (
@@ -367,31 +341,6 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
               </Text>
             </Col>
           )}
-
-          <Col xs={24} md={8}>
-            <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              Chế độ tối ưu tuyến
-            </Text>
-            <Select<'ECONOMY' | 'BALANCED'>
-              aria-label="Chế độ tối ưu tuyến"
-              style={{ width: '100%' }}
-              value={displayedOptimization.planningMode ?? 'ECONOMY'}
-              disabled={!isOptimizationEditable}
-              options={[
-                { value: 'ECONOMY', label: 'Tiết kiệm chi phí' },
-                { value: 'BALANCED', label: 'Cân bằng giờ lái (+5% trần chi phí)' },
-              ]}
-              onChange={(planningMode) =>
-                onChangeDraft((prev) => ({
-                  ...prev,
-                  optimization: { ...prev.optimization, planningMode },
-                }))
-              }
-            />
-            <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-              Chọn Tiết kiệm để ưu tiên tổng chi phí thấp nhất, hoặc Cân bằng để san đều giờ lái trong trần +5% chi phí.
-            </Text>
-          </Col>
 
           <Col xs={24} md={8}>
             <Text strong style={{ display: 'block', marginBottom: 6 }}>

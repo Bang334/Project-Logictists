@@ -112,6 +112,7 @@ class DriverOption(StrictContractModel):
     strict_home_location: bool = False
     initial_weekly_driving_sec: int = Field(default=0, ge=0)
     calendar_week_index: Optional[int] = Field(default=None, ge=0)
+    driving_history_intervals_sec: Optional[list[tuple[int, int]]] = None
     available_end_sec: Optional[int] = Field(default=None, gt=0)
     allows_overnight: bool = False
 
@@ -543,12 +544,12 @@ class FleetOptimizationRequest(StrictContractModel):
         default_factory=default_stacking_policy
     )
     policy: CostPolicy
-    max_time_seconds: int = Field(
-        default=3600, ge=1, le=86400,
-        description="Legacy upper limit or safety ceiling (seconds) for the fleet solver.",
+    max_time_seconds: Optional[int] = Field(
+        default=None, ge=1,
+        description="Optional legacy ceiling (seconds) for FIXED_CEILING mode or bounded tests; None means no time ceiling.",
     )
     search_time_seconds: Optional[int] = Field(
-        default=None, ge=1, le=3600,
+        default=None, ge=1,
         description=(
             "Optional explicit search budget when stop_mode is FIXED_CEILING. "
             "Ignored as a stop cutoff in CONVERGENCE mode."
@@ -556,15 +557,20 @@ class FleetOptimizationRequest(StrictContractModel):
     )
     stop_mode: Literal["CONVERGENCE", "FIXED_CEILING"] = "CONVERGENCE"
     safety_limit_seconds: Optional[int] = Field(
-        default=None, ge=1, le=86400,
-        description="Safety wall-clock watchdog limit (seconds) to guard against hangs/deadlocks.",
+        default=None, ge=1,
+        description="Optional explicit wall-clock limit (seconds); None means completely uncapped once searching/converging.",
     )
+    convergence_min_explore_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
+    convergence_patience_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
+    construction_patience_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
     convergence_min_cycles: Optional[int] = Field(default=None, ge=1, le=100)
     convergence_patience: Optional[int] = Field(default=None, ge=1, le=500)
     convergence_min_delta: Optional[float] = Field(default=None, ge=0.0, le=0.5)
     convergence_max_restarts: Optional[int] = Field(default=None, ge=0, le=20)
     rolling_next_dispatch_sec: Optional[int] = Field(default=None, ge=1)
     rolling_required_order_ids: List[str] = Field(default_factory=list, max_length=10_000)
+    rolling_benchmark_vehicles: Optional[List[FleetVehicle]] = None
+    rolling_benchmark_drivers: Optional[List[DriverOption]] = None
     early_stop_patience: int = Field(default=0, ge=0, le=1000)
     hybrid_seed_count: int = Field(default=0, ge=0, le=20)
     planning_mode: Literal["ECONOMY", "BALANCED"] = "ECONOMY"
@@ -930,11 +936,14 @@ class ConvergenceProgress(StrictContractModel):
     max_restarts: int = 0
     best_score: Optional[int] = None
     best_operating_cost_vnd: Optional[int] = None
+    initial_operating_cost_vnd: Optional[int] = Field(default=None, ge=0)
+    lowest_operating_cost_vnd: Optional[int] = Field(default=None, ge=0)
     served_count: int = 0
     candidate_count: int = 0
     last_improved_at: Optional[float] = None
     last_improved_sec_ago: Optional[float] = None
     has_verified_solution: bool = False
+    last_reset_reason: Optional[str] = None
     stop_reason: Optional[StopReason] = None
     score_history: List[Dict[str, Any]] = Field(default_factory=list)
 

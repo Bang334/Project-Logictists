@@ -333,6 +333,7 @@ describe('OptimizationJobsService', () => {
       expect.anything(),
       'job-1',
       1,
+      undefined,
     );
     expect(prisma.optimizationJob.updateMany).not.toHaveBeenCalled();
   });
@@ -357,6 +358,7 @@ describe('OptimizationJobsService', () => {
       expect.anything(),
       'job-1',
       1,
+      undefined,
     );
     expect(prisma.optimizationJob.update).not.toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: 'APPLIED' }) }),
@@ -382,6 +384,7 @@ describe('OptimizationJobsService', () => {
       { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
       'job-1',
       3,
+      'Giữ khung giờ giao hàng',
     );
 
     expect(prisma.$queryRaw).toHaveBeenCalledWith(expect.any(Array), 3, 3, 'job-1');
@@ -393,6 +396,7 @@ describe('OptimizationJobsService', () => {
       expect.anything(),
       'job-1',
       3,
+      'Giữ khung giờ giao hàng',
     );
   });
 

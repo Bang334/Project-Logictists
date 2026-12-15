@@ -15,11 +15,18 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
+_POST_STOP_READY_GRACE_SEC = 20.0
+_POST_STOP_HARD_GRACE_SEC = 60.0
+
 from .convergence import (
     ConvergenceMonitor,
     StopReason,
     resolve_convergence_policy,
     snapshot_progress_from_batch,
+)
+from .plan_backup import (
+    cleanup_verified_plan_backups,
+    load_verified_plan_backups,
 )
 
 from .interprovincial import (
@@ -397,9 +404,11 @@ def _make_worker_queue_callback(
                     ),
                     "extra_trips": int(payload.get("extra_trips", 0)),
                     "est_sel_score": int(payload.get("est_sel_score", 0)),
-                    "est_cost_vnd": int(payload.get("est_cost_vnd", 0)),
+                    "est_cost_vnd": payload.get("est_cost_vnd"),
                     "active_routes": int(payload.get("active_routes", 0)),
+                    "balance_peak_sec": payload.get("balance_peak_sec"),
                     "phase": str(payload.get("phase") or "ALNS"),
+                    "verified": payload.get("verified") is True,
                 }
             )
         except Exception:
@@ -412,11 +421,12 @@ def _solve_hybrid_worker_bundle(
     request_dict: dict,
     objective_request_dict: dict,
     seed: int,
-    time_budget: float,
+    time_budget: Optional[float],
     warm_plan: Optional[dict] = None,
     parent_deadline_epoch: Optional[float] = None,
     stop_event_proxy: Optional[Any] = None,
     progress_queue: Optional[Any] = None,
+    construction_only: bool = False,
 ) -> Tuple[int, Optional[dict], Optional[dict], List[dict], Optional[str]]:
     """Run Hybrid ALNS worker and return winner plus distinct audited alternative routes."""
     try:
@@ -425,17 +435,22 @@ def _solve_hybrid_worker_bundle(
         live_cb = _make_worker_queue_callback(
             f"hybrid-seed-{seed}", len(request.orders), progress_queue
         )
-        worker_deadline = time.perf_counter() + max(0.5, float(time_budget))
+        worker_deadline: Optional[float] = (
+            time.perf_counter() + max(0.5, float(time_budget))
+            if time_budget is not None
+            else None
+        )
         if parent_deadline_epoch is not None:
             remaining_wall = max(0.25, float(parent_deadline_epoch) - time.time() - 0.45)
-            worker_deadline = min(worker_deadline, time.perf_counter() + remaining_wall)
+            cap_dl = time.perf_counter() + remaining_wall
+            worker_deadline = cap_dl if worker_deadline is None else min(worker_deadline, cap_dl)
         expected_items = {order.id: {item.id for item in order.items} for order in request.orders}
         initial_plan = FleetOptimizationResponse.model_validate(warm_plan) if warm_plan is not None else None
         distinct_days = sorted({v.service_day_index for v in request.vehicles})
         compare_horizons = len(distinct_days) > 1
         compact_days_hint = (
             _estimate_hybrid_lower_bound_days(request)
-            if seed == 0 and compare_horizons and 12 <= len(request.orders) < 80
+            if not construction_only and seed == 0 and compare_horizons and 12 <= len(request.orders) < 80
             else None
         )
 
@@ -449,7 +464,7 @@ def _solve_hybrid_worker_bundle(
             while probe_days < len(distinct_days):
                 if stop_event_proxy is not None and stop_event_proxy.is_set():
                     break
-                rem = worker_deadline - time.perf_counter()
+                rem = (worker_deadline - time.perf_counter()) if worker_deadline is not None else 15.0
                 if rem < 2.0:
                     break
                 allowed_day_set = set(distinct_days[:probe_days])
@@ -474,7 +489,11 @@ def _solve_hybrid_worker_bundle(
                     progress_callback=live_cb,
                 )
                 probe_plan = probe_hybrid.solve(
-                    hard_deadline=min(worker_deadline, time.perf_counter() + probe_budget)
+                    hard_deadline=(
+                        min(worker_deadline, time.perf_counter() + probe_budget)
+                        if worker_deadline is not None
+                        else (time.perf_counter() + probe_budget)
+                    )
                 )
                 req_rest_gap_probe, req_max_weekly_probe = resolve_rest_policy_limits(
                     getattr(request.policy, "driving_rest_policy", None)
@@ -536,7 +555,11 @@ def _solve_hybrid_worker_bundle(
                 if narrowed is not None:
                     solver_request = narrowed
 
-        rem_budget = max(0.5, worker_deadline - time.perf_counter())
+        rem_budget = (
+            max(0.5, worker_deadline - time.perf_counter())
+            if worker_deadline is not None
+            else 15.0
+        )
         # Diversify the daytime search only when every order can plausibly run in daytime shifts;
         # otherwise spread large multi-day searches across parallel-fleet & economic seeds.
         daytime_seed = (
@@ -558,13 +581,13 @@ def _solve_hybrid_worker_bundle(
             _extract_safe_ortools_seed_pool(
                 solver_request,
                 seed=seed,
-                available_budget=rem_budget,
+                available_budget=min(rem_budget, 12.0),
                 min_budget=5.0,
             )
             if initial_plan is None and len(solver_request.orders) >= 4 and not stopped_already
             else None
         )
-        if ortools_seed_pool is not None:
+        if ortools_seed_pool is not None and worker_deadline is not None:
             rem_budget = max(0.5, worker_deadline - time.perf_counter())
 
         initial_is_verified = False
@@ -591,7 +614,7 @@ def _solve_hybrid_worker_bundle(
 
         hybrid = PackingAwareHybridALNSOptimizer(
             solver_request,
-            time_budget_seconds=rem_budget,
+            time_budget_seconds=(rem_budget if worker_deadline is not None else None),
             random_seed=seed,
             initial_plan=initial_plan,
             initial_plan_is_verified=initial_is_verified,
@@ -601,24 +624,36 @@ def _solve_hybrid_worker_bundle(
             diversification_mode=diversification_mode,
             stop_event=stop_event_proxy,
             progress_callback=live_cb,
+            **({"construction_only": True} if construction_only else {}),
         )
-        safety_sec = float(effective_safety_limit_seconds(request))
-        headroom = max(0.0, safety_sec - float(time_budget))
-        max_ceiling = time.perf_counter() + max(0.5, safety_sec) - 1.0
-        if parent_deadline_epoch is not None:
-            max_ceiling = min(max_ceiling, worker_deadline)
-        audit_grace = (
-            min(10.0 if len(request.orders) >= 50 else 6.0, headroom * 0.5)
-            if warm_plan is None and not request.early_stop_patience and time_budget >= 40.0 and headroom >= 12.0
-            else 0.0
-        )
-        hybrid_hard_deadline = min(max_ceiling, worker_deadline + audit_grace)
-        if parent_deadline_epoch is not None:
-            hybrid_hard_deadline = min(hybrid_hard_deadline, worker_deadline)
+        explicit_safety = effective_safety_limit_seconds(request)
+        if explicit_safety is not None and worker_deadline is not None:
+            safety_sec = float(explicit_safety)
+            budget_num = float(time_budget) if time_budget is not None else safety_sec
+            headroom = max(0.0, safety_sec - budget_num)
+            max_ceiling = time.perf_counter() + max(0.5, safety_sec) - 1.0
+            if parent_deadline_epoch is not None:
+                max_ceiling = min(max_ceiling, worker_deadline)
+            audit_grace = (
+                min(10.0 if len(request.orders) >= 50 else 6.0, headroom * 0.5)
+                if warm_plan is None and not request.early_stop_patience and budget_num >= 40.0 and headroom >= 12.0
+                else 0.0
+            )
+            hybrid_hard_deadline: Optional[float] = min(max_ceiling, worker_deadline + audit_grace)
+            if parent_deadline_epoch is not None:
+                hybrid_hard_deadline = min(hybrid_hard_deadline, worker_deadline)
+                rem_for_worker = max(0.25, worker_deadline - time.perf_counter())
+                hybrid_limit = getattr(hybrid, "time_limit_sec", None)
+                if hybrid_limit is not None and hybrid_limit > rem_for_worker:
+                    hybrid.time_limit_sec = rem_for_worker
+        elif worker_deadline is not None:
+            hybrid_hard_deadline = worker_deadline
             rem_for_worker = max(0.25, worker_deadline - time.perf_counter())
             hybrid_limit = getattr(hybrid, "time_limit_sec", None)
             if hybrid_limit is not None and hybrid_limit > rem_for_worker:
                 hybrid.time_limit_sec = rem_for_worker
+        else:
+            hybrid_hard_deadline = None
         plan = hybrid.solve(hard_deadline=hybrid_hard_deadline)
         if not plan.routes and compact_fallback_plan is not None:
             plan = compact_fallback_plan
@@ -668,11 +703,12 @@ def _run_hybrid_pool_worker(
     request_dict: dict,
     objective_request_dict: dict,
     seed: int,
-    time_budget: float,
+    time_budget: Optional[float],
     warm_plan: Optional[dict] = None,
     parent_deadline_epoch: Optional[float] = None,
     stop_event_proxy: Optional[Any] = None,
     progress_queue: Optional[Any] = None,
+    construction_only: bool = False,
 ) -> Tuple[int, Optional[dict], Optional[dict], List[dict], Optional[str]]:
     """Pool worker wrapper carrying deduplicated audited alternative routes across IPC."""
     extra_kw: Dict[str, Any] = {}
@@ -680,6 +716,8 @@ def _run_hybrid_pool_worker(
         extra_kw["stop_event_proxy"] = stop_event_proxy
     if progress_queue is not None:
         extra_kw["progress_queue"] = progress_queue
+    if construction_only:
+        extra_kw["construction_only"] = True
     return _solve_hybrid_worker_bundle(
         request_dict,
         objective_request_dict,
@@ -698,7 +736,7 @@ def _solve_ils_worker_bundle(
     request_dict: dict,
     objective_request_dict: dict,
     seed: int,
-    time_budget: float,
+    time_budget: Optional[float],
     parent_deadline_epoch: Optional[float] = None,
     stop_event_proxy: Optional[Any] = None,
     progress_queue: Optional[Any] = None,
@@ -711,15 +749,18 @@ def _solve_ils_worker_bundle(
             live_cb = _make_worker_queue_callback(
                 f"ils-seed-{seed}", len(request.orders), progress_queue
             )
-            effective_budget = max(0.5, float(time_budget))
+            effective_budget: Optional[float] = max(0.5, float(time_budget)) if time_budget is not None else None
             if parent_deadline_epoch is not None:
-                effective_budget = min(
-                    effective_budget, max(0.25, float(parent_deadline_epoch) - time.time() - 0.45)
-                )
-            worker_deadline = time.perf_counter() + effective_budget
+                cap_bud = max(0.25, float(parent_deadline_epoch) - time.time() - 0.45)
+                effective_budget = cap_bud if effective_budget is None else min(effective_budget, cap_bud)
+            worker_deadline: Optional[float] = (
+                time.perf_counter() + effective_budget
+                if effective_budget is not None
+                else None
+            )
             optimizer = PackingAwareILSOptimizer(
                 request,
-                max_iterations=400,
+                max_iterations=2000 if effective_budget is None else 400,
                 time_budget_seconds=effective_budget,
                 random_seed=seed,
                 include_benchmarks=False,
@@ -1265,6 +1306,75 @@ class MultiStartFleetOptimizer:
             diagnostics=["Job tối ưu đã bị hủy."],
         )
 
+    def attach_rolling_benchmarks(
+        self, candidates: List[FleetOptimizationCandidate], deadline: float,
+    ) -> None:
+        if self.objective_request.rolling_next_dispatch_sec is None or not self._include_benchmarks or not candidates:
+            return
+        request = self.objective_request
+        def coordinate(point):
+            return round(point.latitude, 6), round(point.longitude, 6)
+
+        locations = [vehicle.depot for vehicle in request.vehicles]
+        locations.extend(point for order in request.orders for point in
+                         (order.pickup_location, order.delivery_location))
+        by_coordinate = {coordinate(point): i for i, point in enumerate(locations)}
+        for vehicle in request.vehicles:
+            end = vehicle.end_depot
+            if end is not None and coordinate(end) not in by_coordinate:
+                by_coordinate[coordinate(end)] = len(locations)
+                locations.append(end)
+        vehicles = [vehicle for vehicle in (request.rolling_benchmark_vehicles or request.vehicles)
+                    if coordinate(vehicle.depot) in by_coordinate and
+                    (vehicle.end_depot is None or coordinate(vehicle.end_depot) in by_coordinate)]
+        cache = {}
+        for candidate in candidates:
+            plan = candidate.result
+            served = {stop.order_id for route in plan.routes for stop in route.stops
+                      if stop.stop_type == "DELIVERY"}
+            order_indexes = [i for i, order in enumerate(request.orders)
+                             if (order.source_order_id or order.id) in served or order.id in served]
+            matched = {key for i in order_indexes
+                       for key in (request.orders[i].id, request.orders[i].source_order_id)}
+            if not order_indexes or not served.issubset(matched) or self._is_cancelled():
+                continue
+            key = tuple(order_indexes)
+            if key not in cache:
+                node_indexes = [by_coordinate[coordinate(vehicle.depot)] for vehicle in vehicles]
+                for i in order_indexes:
+                    pickup = len(request.vehicles) + 2 * i
+                    node_indexes.extend((pickup, pickup + 1))
+                selected_coordinates = {coordinate(locations[i]) for i in node_indexes}
+                for vehicle in vehicles:
+                    end = vehicle.end_depot
+                    if end is not None and coordinate(end) not in selected_coordinates:
+                        selected_coordinates.add(coordinate(end))
+                        node_indexes.append(by_coordinate[coordinate(end)])
+                try:
+                    subset = FleetOptimizationRequest.model_validate({
+                        **request.model_dump(exclude={"distance_matrix_meters", "duration_matrix_seconds",
+                                                      "toll_matrix_vnd", "matrix_node_indexes",
+                                                      "rolling_benchmark_vehicles", "rolling_benchmark_drivers"}),
+                        "vehicles": vehicles,
+                        "drivers": request.rolling_benchmark_drivers or request.drivers,
+                        "orders": [request.orders[i] for i in order_indexes],
+                        **request.matrix_payload_for_nodes(node_indexes),
+                    })
+                    calculator = BaselineCostCalculator(
+                        subset, FleetRoutingSolver(subset, should_split_orders=False).nodes,
+                        deadline=min(deadline, time.perf_counter() + 45),
+                        cancel_event=self.cancel_event,
+                    )
+                    cache[key] = calculator, calculator.compute_direct_dedicated()
+                except (ValueError, IndexError) as error:
+                    plan.diagnostics.append(f"Không dựng được dữ liệu đối chuẩn từng đơn: {error}")
+                    continue
+            calculator, direct = cache[key]
+            plan.benchmarks = calculator.build_comparison(
+                plan.routes, plan.total_cost_vnd, plan.total_distance_km,
+                plan.total_duration_minutes, direct_metric=direct,
+            )
+
     def _direct_benchmark(self, *, use_full_ceiling: bool = False) -> Tuple[BaselineCostCalculator, BenchmarkMetric]:
         full_ceiling = bool(use_full_ceiling or getattr(self, "_direct_use_full_ceiling", False))
         nodes = FleetRoutingSolver(self.objective_request, should_split_orders=False).nodes
@@ -1488,9 +1598,24 @@ class MultiStartFleetOptimizer:
             requested_patience=req_patience,
             requested_min_delta=self.request.convergence_min_delta,
             requested_max_restarts=self.request.convergence_max_restarts,
+            requested_min_explore_seconds=self.request.convergence_min_explore_seconds,
+            requested_patience_seconds=self.request.convergence_patience_seconds,
         )
         monitor = ConvergenceMonitor(conv_policy, started_at=job_started_at)
-        safety_deadline = job_started_at + conv_policy.safety_limit_seconds
+        construction_patience = self.request.construction_patience_seconds
+        staged_search = construction_patience is not None
+        constructing = staged_search
+        construction_stopping = False
+        phase_last_improved_at = time.perf_counter()
+        warm_plan: Optional[dict] = None
+        if construction_patience is not None:
+            monitor.state.patience_sec = construction_patience
+            monitor.state.min_explore_sec = 0.0
+        safety_deadline: Optional[float] = (
+            job_started_at + conv_policy.safety_limit_seconds
+            if conv_policy.safety_limit_seconds is not None
+            else None
+        )
         self._solve_ceiling_deadline = safety_deadline
         self._emit_progress(monitor.state.to_payload())
 
@@ -1584,19 +1709,20 @@ class MultiStartFleetOptimizer:
             hybrid_seeds = (0,)
 
         run_concurrent_ils = (
-            getattr(self, "_allow_process_pool", True)
+            not staged_search
+            and getattr(self, "_allow_process_pool", True)
             and _run_hybrid_seed_worker is _REAL_HYBRID_WORKER
             and PackingAwareILSOptimizer is _REAL_ILS_OPTIMIZER
             and not is_tiny_or_small_fast
             and len(self.request.orders) > 8
             and cpu_count >= 2
-            and conv_policy.safety_limit_seconds >= 8.0
+            and (conv_policy.safety_limit_seconds is None or conv_policy.safety_limit_seconds >= 8.0)
         )
         use_process_pool = (
             getattr(self, "_allow_process_pool", True)
             and not is_tiny_or_small_fast
             and (len(hybrid_seeds) > 1 or run_concurrent_ils)
-            and conv_policy.safety_limit_seconds >= 8.0
+            and (conv_policy.safety_limit_seconds is None or conv_policy.safety_limit_seconds >= 8.0)
         )
 
         worker_specs: List[Tuple[str, int]] = [("hybrid", s) for s in hybrid_seeds]
@@ -1609,10 +1735,17 @@ class MultiStartFleetOptimizer:
         )
         parallel_workers = min(len(worker_specs), worker_cap) if use_process_pool else 1
 
-        # Horizon inside single workers drives smooth SA cooling while global stop_event
-        # halts all workers on CONVERGED / USER_STOP / CANCELLED / SAFETY_LIMIT.
-        if is_tiny_or_small_fast:
-            worker_budget = min(conv_policy.safety_limit_seconds, 12.0)
+        # Horizon inside single workers stays unbounded unless explicit safety_limit_seconds was passed;
+        # global stop_event halts all workers cleanly on CONVERGED / USER_STOP / CANCELLED.
+        worker_budget: Optional[float]
+        if is_tiny_or_small_fast and self.request.convergence_min_explore_seconds is None:
+            worker_budget = (
+                min(conv_policy.safety_limit_seconds, 12.0)
+                if conv_policy.safety_limit_seconds is not None
+                else 12.0
+            )
+        elif conv_policy.safety_limit_seconds is None:
+            worker_budget = None
         else:
             sa_horizon = max(900.0, conv_policy.patience_seconds * 8.0)
             worker_budget = min(
@@ -1623,9 +1756,9 @@ class MultiStartFleetOptimizer:
         base_request_dict = {
             **self.request.model_dump(),
             "early_stop_patience": 0,
-            "search_time_seconds": int(max(4, min(3600, round(worker_budget)))),
-            "max_time_seconds": int(max(5, min(86_400, round(conv_policy.safety_limit_seconds)))),
-            "safety_limit_seconds": int(max(5, min(86_400, round(conv_policy.safety_limit_seconds)))),
+            "search_time_seconds": int(max(4, round(worker_budget))) if worker_budget is not None else None,
+            "max_time_seconds": int(max(5, round(conv_policy.safety_limit_seconds))) if conv_policy.safety_limit_seconds is not None else None,
+            "safety_limit_seconds": int(max(5, round(conv_policy.safety_limit_seconds))) if conv_policy.safety_limit_seconds is not None else None,
         }
         objective_request_dict = self.objective_request.model_dump()
         evaluated_runs: List[Tuple[SearchStrategy, FleetOptimizationResponse, int]] = []
@@ -1748,7 +1881,7 @@ class MultiStartFleetOptimizer:
                     extra_trips = 0
                 return (
                     True,
-                    (unassigned_cnt, extra_trips),
+                    (0, unassigned_cnt, extra_trips),
                     int(obj_plus_def),
                     (int(operating), int(routes_cnt), int(veh_cnt)),
                     int(best_plan.total_cost_vnd),
@@ -1788,7 +1921,7 @@ class MultiStartFleetOptimizer:
             nonlocal cross_seed_applied, last_cross_telemetry, last_balanced_economy_sig
             if len(self.request.orders) < 8 or self._is_cancelled():
                 return
-            rem_safety = safety_deadline - time.perf_counter()
+            rem_safety = (safety_deadline - time.perf_counter()) if safety_deadline is not None else 300.0
             if rem_safety < 2.2:
                 return
             if is_rolling:
@@ -1830,7 +1963,11 @@ class MultiStartFleetOptimizer:
             self._emit_progress(monitor.state.to_payload())
             cross_started = time.perf_counter()
             pass2a_cap = min(2.5, conv_policy.cross_seed_budget_seconds) if user_stopped else conv_policy.cross_seed_budget_seconds
-            pass2a_rem = min(pass2a_cap, max(0.5, safety_deadline - time.perf_counter() - 1.5))
+            pass2a_rem = (
+                min(pass2a_cap, max(0.5, safety_deadline - time.perf_counter() - 1.5))
+                if safety_deadline is not None
+                else pass2a_cap
+            )
             pass2a_res = (
                 solve_cross_seed_set_partitioning(
                     self.objective_request,
@@ -1844,7 +1981,11 @@ class MultiStartFleetOptimizer:
                 else None
             )
             pass2b_res = None
-            pass2b_rem = min(conv_policy.cross_seed_budget_seconds, max(0.0, safety_deadline - time.perf_counter() - 1.5))
+            pass2b_rem = (
+                min(conv_policy.cross_seed_budget_seconds, max(0.0, safety_deadline - time.perf_counter() - 1.5))
+                if safety_deadline is not None
+                else conv_policy.cross_seed_budget_seconds
+            )
             if not user_stopped and alns_stubs and pass2b_rem >= 1.2 and not self._is_cancelled():
                 from .alns_engine import ALNSFleetOptimizer
 
@@ -1955,10 +2096,15 @@ class MultiStartFleetOptimizer:
                     telemetry["winning_pass"] = winning_pass
 
                 # Run bounded 3D polish when beneficial and enough time remains.
-                rem_polish = min(conv_policy.polish_budget_seconds, max(0.0, safety_deadline - time.perf_counter() - 1.2))
+                rem_polish = (
+                    min(conv_policy.polish_budget_seconds, max(0.0, safety_deadline - time.perf_counter() - 1.2))
+                    if safety_deadline is not None
+                    else conv_policy.polish_budget_seconds
+                )
                 min_polish = 5.0 if len(self.objective_request.orders) >= 150 else 2.2
                 if (
                     not user_stopped
+                    and not staged_search
                     and len(self.objective_request.orders) >= 40
                     and rem_polish >= min_polish
                     and not self._is_cancelled()
@@ -1991,7 +2137,12 @@ class MultiStartFleetOptimizer:
                             should_split_orders=False,
                             diversification_mode="fleet_parallel",
                         )
-                        polish_raw = polish_opt.solve(hard_deadline=min(safety_deadline - 0.3, time.perf_counter() + rem_polish + 0.8))
+                        polish_hard = (
+                            min(safety_deadline - 0.3, time.perf_counter() + rem_polish + 0.8)
+                            if safety_deadline is not None
+                            else (time.perf_counter() + rem_polish + 0.8)
+                        )
+                        polish_raw = polish_opt.solve(hard_deadline=polish_hard)
                         if polish_raw.routes and not self._is_cancelled():
                             if is_rolling:
                                 valid_p = _rolling_plan(self.request, polish_raw)
@@ -2047,7 +2198,11 @@ class MultiStartFleetOptimizer:
                 )
                 econ_sig = _plan_signature(econ_ref)
                 if econ_sig != last_balanced_economy_sig:
-                    bal_dl = min(safety_deadline - 2.0, time.perf_counter() + 14.0)
+                    bal_dl = (
+                        min(safety_deadline - 2.0, time.perf_counter() + 14.0)
+                        if safety_deadline is not None
+                        else (time.perf_counter() + 14.0)
+                    )
                     if bal_dl - time.perf_counter() >= 2.0:
                         with scoped_spatial_cache():
                             bal_opt = PackingAwareHybridALNSOptimizer(
@@ -2065,6 +2220,41 @@ class MultiStartFleetOptimizer:
         stop_reason: StopReason = "CONVERGED"
         search_stopped_sec = 0.0
         termination_needed = False
+        had_worker_timeout = False
+        ingested_worker_keys: Set[Tuple[str, int]] = set()
+
+        def _ingest_worker_bundle(kind: str, eff_seed: int, bundle: Any) -> bool:
+            nonlocal had_worker_timeout
+            key = (kind, eff_seed)
+            if key in ingested_worker_keys:
+                return False
+            ingested_worker_keys.add(key)
+            label_prefix = (
+                f"Packing-aware Hybrid ALNS (seed {eff_seed})"
+                if kind == "hybrid"
+                else f"Packing-aware ILS (seed {eff_seed})"
+            )
+            key_prefix = (
+                f"packing-aware-hybrid-alns-seed-{eff_seed}"
+                if kind == "hybrid"
+                else f"packing-aware-ils-seed-{eff_seed}"
+            )
+            try:
+                _, plan_dict, obj_dict, alt_route_dicts, err = bundle
+                if err or plan_dict is None or obj_dict is None:
+                    raise RuntimeError(err or "Không có phương án đã kiểm chứng")
+                s_plan = FleetOptimizationResponse.model_validate(plan_dict)
+                p_obj = PlanningObjectiveBreakdown.model_validate(obj_dict)
+                _ingest_plan(key_prefix, label_prefix, s_plan, p_obj, alt_route_dicts)
+                return True
+            except Exception as exc:
+                err_msg = str(exc)
+                lowered = err_msg.lower()
+                if "timeout" in lowered or "hết thời gian" in lowered:
+                    had_worker_timeout = True
+                if kind == "hybrid":
+                    search_errors.append(f"{label_prefix}: {err_msg}")
+                return False
 
         def _drain_live_queue() -> bool:
             improved_any = False
@@ -2079,31 +2269,38 @@ class MultiStartFleetOptimizer:
                 un_cnt = int(ev.get("unassigned_count", 0))
                 extra_tr = int(ev.get("extra_trips", 0))
                 est_sel = int(ev.get("est_sel_score", 0))
-                est_op = int(ev.get("est_cost_vnd", est_sel))
+                est_op = ev.get("est_cost_vnd")
+                if type(est_op) is not int or est_op < 0:
+                    est_op = None
                 act_routes = int(ev.get("active_routes", 0))
                 tot_orders = int(ev.get("total_orders", len(self.request.orders)))
                 served_cnt = int(ev.get("served_count", max(0, tot_orders - un_cnt)))
                 phase_str = str(ev.get("phase") or "ALNS")
+                is_verified = ev.get("verified") is True
+                bal_peak = ev.get("balance_peak_sec")
                 is_complete = (
                     (missing_req == 0 and served_cnt > 0) if is_rolling else (un_cnt == 0)
                 )
                 tier_key = (missing_req, un_cnt, extra_tr) if is_rolling else (0, extra_tr)
+                previous_low = monitor.state.lowest_operating_cost_vnd
                 imp, _sig = monitor.observe_live_best(
                     tier_key=tier_key,
                     score=est_sel,
-                    tiebreak=(est_op, act_routes),
+                    tiebreak=(est_op if est_op is not None else est_sel, act_routes),
                     operating_cost_vnd=est_op,
                     served_count=served_cnt,
                     active_routes=act_routes,
                     is_complete=is_complete,
-                    phase=phase_str,
+                    verified=is_verified,
+                    balance_peak_sec=(int(bal_peak) if isinstance(bal_peak, (int, float)) else None),
+                    phase="P1_CONSTRUCT" if constructing else phase_str,
                 )
-                if imp:
+                if imp or previous_low != monitor.state.lowest_operating_cost_vnd:
                     improved_any = True
             return improved_any
 
         try:
-            monitor.set_phase("FINDING_FIRST_SOLUTION")
+            monitor.set_phase("P1_CONSTRUCT" if constructing else "FINDING_FIRST_SOLUTION")
             self._emit_progress(monitor.state.to_payload())
 
             if use_process_pool:
@@ -2123,11 +2320,12 @@ class MultiStartFleetOptimizer:
 
             worker_wall_deadline = (
                 time.time() + max(2.0, safety_deadline - time.perf_counter() - 2.0)
-                if use_process_pool
+                if use_process_pool and safety_deadline is not None
                 else None
             )
             futures: Dict[concurrent.futures.Future, Tuple[str, int]] = {}
-            for kind, eff_seed in worker_specs:
+
+            def submit_worker(kind: str, eff_seed: int) -> concurrent.futures.Future:
                 if kind == "hybrid":
                     fut = executor.submit(
                         _run_hybrid_pool_worker,
@@ -2135,10 +2333,11 @@ class MultiStartFleetOptimizer:
                         objective_request_dict,
                         eff_seed,
                         worker_budget,
-                        None,
+                        warm_plan,
                         worker_wall_deadline,
                         worker_stop_event,
                         telemetry_queue,
+                        **({"construction_only": True} if constructing else {}),
                     )
                 else:
                     fut = executor.submit(
@@ -2152,9 +2351,11 @@ class MultiStartFleetOptimizer:
                         telemetry_queue,
                     )
                 futures[fut] = (kind, eff_seed)
+                return fut
 
-            pending = set(futures)
-            finished_bundles: List[Tuple[str, int, Any]] = []
+            phase_last_improved_at = time.perf_counter()
+            pending = {submit_worker(kind, seed) for kind, seed in worker_specs}
+            next_seed = max(seed for _, seed in worker_specs) + 1
             last_progress_emit_at = time.perf_counter()
             stop_fired_at: Optional[float] = None
             stop_explicit = False
@@ -2165,6 +2366,7 @@ class MultiStartFleetOptimizer:
                     termination_needed = True
                     return self._cancelled_response(total_solver_runs, convergence_progress=monitor.state.to_payload())
 
+                previous_improvement = monitor.state.last_improved_at
                 improved_now = _drain_live_queue()
                 done_now, pending = concurrent.futures.wait(
                     pending,
@@ -2172,12 +2374,34 @@ class MultiStartFleetOptimizer:
                     return_when=concurrent.futures.FIRST_COMPLETED,
                 )
                 for fut in done_now:
-                    kind, eff_seed = futures[fut]
+                    kind, eff_seed = futures.pop(fut)
                     try:
-                        finished_bundles.append((kind, eff_seed, fut.result()))
+                        bundle = fut.result()
                     except Exception as exc:
+                        ingested_worker_keys.add((kind, eff_seed))
+                        err_msg = str(exc)
+                        lowered = err_msg.lower()
+                        if "timeout" in lowered or "hết thời gian" in lowered:
+                            had_worker_timeout = True
                         if kind == "hybrid":
-                            search_errors.append(f"Packing-aware Hybrid ALNS (seed {eff_seed}): {exc}")
+                            search_errors.append(f"Packing-aware Hybrid ALNS (seed {eff_seed}): {err_msg}")
+                    else:
+                        if _ingest_worker_bundle(kind, eff_seed, bundle):
+                            has_v_now, t_k, s_v, tie_now, op_now, srv_now, cand_now = _current_verified_summary()
+                            if has_v_now and t_k is not None and s_v is not None:
+                                bundle_imp, _ = monitor.observe_live_best(
+                                    tier_key=t_k,
+                                    score=s_v,
+                                    tiebreak=tie_now,
+                                    operating_cost_vnd=op_now,
+                                    served_count=srv_now,
+                                    active_routes=(tie_now[1] if tie_now and len(tie_now) >= 2 else monitor.state.active_routes),
+                                    is_complete=True,
+                                    phase="P1_CONSTRUCT" if constructing else "ALNS",
+                                    record_history=(not stop_explicit),
+                                )
+                                monitor.state.candidate_count = max(monitor.state.candidate_count, cand_now)
+                                improved_now = improved_now or bundle_imp
 
                 if self._is_cancelled():
                     worker_stop_event.set()
@@ -2187,21 +2411,72 @@ class MultiStartFleetOptimizer:
                 improved_now = _drain_live_queue() or improved_now
                 now_perf = time.perf_counter()
                 if not stop_explicit:
-                    if monitor.first_complete_at is None:
-                        monitor.set_phase("FINDING_FIRST_SOLUTION")
-                    elif (now_perf - monitor.started_at) < conv_policy.min_explore_seconds:
-                        monitor.set_phase("EXPLORING")
+                    if staged_search:
+                        if monitor.state.last_improved_at != previous_improvement and not construction_stopping:
+                            phase_last_improved_at = now_perf
+                        patience = construction_patience if constructing else conv_policy.patience_seconds
+                        idle = now_perf - phase_last_improved_at
+                        monitor.last_significant_at = phase_last_improved_at
+                        monitor.state.stagnant_sec = round(min(idle, patience), 2)
+                        monitor.set_phase("P1_CONSTRUCT" if constructing else "ALNS")
+                        safety_expired = safety_deadline is not None and now_perf >= safety_deadline
+                        tick_action = "STOP_SAFETY_LIMIT" if safety_expired else "CONTINUE"
+                        if constructing and idle >= patience and not safety_expired and not self._is_stop_requested():
+                            construction_stopping = True
+                            worker_stop_event.set()
+                            if not pending:
+                                if is_rolling and rolling_checked_by_sig:
+                                    candidates_for_seed = (plan for _, plan in rolling_checked_by_sig.values())
+                                    warm_plan = min(candidates_for_seed, key=_rolling_key).model_dump()
+                                elif evaluated_runs:
+                                    candidates_for_seed = (plan for _, plan, _ in evaluated_runs)
+                                    warm_plan = min(candidates_for_seed, key=plan_objective_first_key).model_dump()
+                                constructing = False
+                                construction_stopping = False
+                                worker_stop_event = manager.Event() if manager is not None else threading.Event()
+                                phase_last_improved_at = now_perf
+                                monitor.last_significant_at = now_perf
+                                monitor.state.patience_sec = conv_policy.patience_seconds
+                                monitor.state.stagnant_sec = 0.0
+                                monitor.set_phase("ALNS")
+                                pending = {submit_worker("hybrid", next_seed + i) for i in range(parallel_workers)}
+                                next_seed += parallel_workers
+                                improved_now = True
+                        elif not constructing and idle >= patience and not safety_expired:
+                            tick_action = "STOP_CONVERGED"
+                        elif (not pending and tick_action == "CONTINUE"
+                              and not self._is_stop_requested() and not construction_stopping):
+                            pending.add(submit_worker("hybrid", next_seed))
+                            next_seed += 1
                     else:
-                        monitor.set_phase("CONVERGING")
+                        if monitor.first_complete_at is None:
+                            monitor.set_phase("FINDING_FIRST_SOLUTION")
+                        elif (now_perf - monitor.started_at) < conv_policy.min_explore_seconds:
+                            monitor.set_phase("EXPLORING")
+                        else:
+                            monitor.set_phase("CONVERGING")
 
-                    tick_action = monitor.evaluate_single_pass_tick()
-                    if pending:
+                        tick_action = monitor.evaluate_single_pass_tick()
+                        if (
+                            not pending
+                            and is_rolling
+                            and safety_deadline is None
+                            and self.request.convergence_min_explore_seconds is not None
+                            and _current_verified_summary()[0]
+                            and not self._is_stop_requested()
+                            and tick_action == "CONTINUE"
+                        ):
+                            # A seed can exhaust its moves before the global idle window elapses.
+                            pending.add(submit_worker("hybrid", next_seed))
+                            next_seed += 1
+                    if pending or staged_search:
                         if self._is_stop_requested():
                             stop_reason = "USER_STOP"
                             stop_explicit = True
                             stop_fired_at = now_perf
                             search_stopped_sec = round(now_perf - job_started_at, 2)
                             worker_stop_event.set()
+                            monitor.freeze_stagnation(at=now_perf)
                             monitor.set_phase("POLISHING_3D")
                             improved_now = True
                         elif tick_action == "STOP_CONVERGED":
@@ -2210,6 +2485,7 @@ class MultiStartFleetOptimizer:
                             stop_fired_at = now_perf
                             search_stopped_sec = round(now_perf - job_started_at, 2)
                             worker_stop_event.set()
+                            monitor.freeze_stagnation(at=now_perf)
                             monitor.set_phase("POLISHING_3D")
                             improved_now = True
                         elif tick_action == "STOP_SAFETY_LIMIT":
@@ -2218,14 +2494,18 @@ class MultiStartFleetOptimizer:
                             stop_fired_at = now_perf
                             search_stopped_sec = round(now_perf - job_started_at, 2)
                             worker_stop_event.set()
+                            monitor.freeze_stagnation(at=now_perf)
                             monitor.set_phase("POLISHING_3D")
                             improved_now = True
                 else:
-                    # Keep elapsed / UI status fresh while workers finish post-stop 3D verification.
-                    monitor.evaluate_single_pass_tick()
-                    if stop_fired_at is not None and (now_perf - stop_fired_at) > 75.0 and now_perf > safety_deadline + 15.0:
-                        termination_needed = True
-                        break
+                    # Stagnation stays frozen once post-stop 3D verification begins;
+                    # enforce a finite grace cutoff instead of waiting for safety_deadline.
+                    if stop_fired_at is not None:
+                        post_stop_elapsed = now_perf - stop_fired_at
+                        has_ready_bundle = _current_verified_summary()[0]
+                        if (has_ready_bundle and post_stop_elapsed > _POST_STOP_READY_GRACE_SEC) or post_stop_elapsed > _POST_STOP_HARD_GRACE_SEC:
+                            termination_needed = True
+                            break
 
                 if improved_now or (now_perf - last_progress_emit_at) >= 1.5:
                     self._emit_progress(monitor.state.to_payload())
@@ -2239,36 +2519,17 @@ class MultiStartFleetOptimizer:
                 termination_needed = True
                 return self._cancelled_response(total_solver_runs, convergence_progress=monitor.state.to_payload())
 
-            # Ingest audited solutions from all completed workers.
-            for kind, eff_seed, bundle in sorted(
-                finished_bundles, key=lambda item: (0 if item[0] == "hybrid" else 1, item[1])
-            ):
-                label_prefix = (
-                    f"Packing-aware Hybrid ALNS (seed {eff_seed})"
-                    if kind == "hybrid"
-                    else f"Packing-aware ILS (seed {eff_seed})"
-                )
-                key_prefix = (
-                    f"packing-aware-hybrid-alns-seed-{eff_seed}"
-                    if kind == "hybrid"
-                    else f"packing-aware-ils-seed-{eff_seed}"
-                )
-                try:
-                    _, plan_dict, obj_dict, alt_route_dicts, err = bundle
-                    if err or plan_dict is None or obj_dict is None:
-                        raise RuntimeError(err or "Không có phương án đã kiểm chứng")
-                    s_plan = FleetOptimizationResponse.model_validate(plan_dict)
-                    p_obj = PlanningObjectiveBreakdown.model_validate(obj_dict)
-                    _ingest_plan(key_prefix, label_prefix, s_plan, p_obj, alt_route_dicts)
-                except Exception as exc:
-                    if kind == "hybrid":
-                        search_errors.append(f"{label_prefix}: {exc}")
-
             has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt = _current_verified_summary()
+
+            # A worker can checkpoint a better plan even when another worker returns a valid bundle.
+            if not self._is_cancelled():
+                for b_key, b_label, b_plan, b_obj in load_verified_plan_backups(self.request):
+                    _ingest_plan(b_key, f"{b_label} (khôi phục checkpoint)", b_plan, b_obj, ())
+                has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt = _current_verified_summary()
 
             # Direct feasible safety net rescue if workers produced no complete audited plan.
             if not has_ver and not is_rolling and not self._is_cancelled() and stop_reason != "USER_STOP":
-                rem_left = safety_deadline - time.perf_counter()
+                rem_left = (safety_deadline - time.perf_counter()) if safety_deadline is not None else 20.0
                 if rem_left >= 1.5:
                     self._direct_use_full_ceiling = True
                     try:
@@ -2276,10 +2537,15 @@ class MultiStartFleetOptimizer:
                     finally:
                         self._direct_use_full_ceiling = False
                     if last_direct_metric is not None and last_direct_metric.is_feasible and last_direct_metric.routes:
+                        direct_dl = (
+                            max(time.perf_counter() + 1.0, safety_deadline)
+                            if safety_deadline is not None
+                            else (time.perf_counter() + 15.0)
+                        )
                         direct_plan = self._materialize_direct_plan(
                             self.objective_request,
                             last_direct_metric,
-                            max(time.perf_counter() + 1.0, safety_deadline),
+                            direct_dl,
                             refine=(rem_left >= 6.0),
                         )
                         if direct_plan is not None and is_fully_served(
@@ -2303,23 +2569,48 @@ class MultiStartFleetOptimizer:
                 return self._cancelled_response(total_solver_runs, convergence_progress=monitor.state.to_payload())
 
             if not has_ver:
-                timed_out = stop_reason == "SAFETY_LIMIT" or time.perf_counter() >= safety_deadline - 1.5
-                final_reason: StopReason = (
-                    "USER_STOP" if stop_reason == "USER_STOP" else ("SAFETY_LIMIT" if timed_out else "INFEASIBLE")
+                had_live_verified = bool(monitor.state.has_verified_solution)
+                user_stopped = stop_reason == "USER_STOP"
+                timed_out = (
+                    stop_reason == "SAFETY_LIMIT"
+                    or (safety_deadline is not None and time.perf_counter() >= safety_deadline - 1.5)
+                    or termination_needed
+                    or had_worker_timeout
+                    or stop_explicit
+                    or had_live_verified
+                    or (staged_search and stop_reason == "CONVERGED")
                 )
+                if user_stopped:
+                    final_reason: StopReason = "USER_STOP"
+                    no_plan_status: str = "TIMEOUT"
+                elif timed_out:
+                    final_reason = "SAFETY_LIMIT"
+                    no_plan_status = "TIMEOUT"
+                elif len(search_errors) >= max(1, len(worker_specs)):
+                    final_reason = "ERROR"
+                    no_plan_status = "NO_COMPLETE_PLAN"
+                else:
+                    final_reason = "INFEASIBLE"
+                    no_plan_status = "NO_COMPLETE_PLAN"
                 conv_payload = snapshot_progress_from_batch(
                     monitor=monitor, candidates=(), stop_reason=final_reason,
                 )
                 self._emit_progress(conv_payload)
+                extra_diag = (
+                    ["Tìm kiếm đã ghi nhận ứng viên nhưng hết thời gian kiểm chứng 3D trước khi đóng gói phương án hoàn chỉnh."]
+                    if (had_live_verified and not user_stopped)
+                    else []
+                )
                 return FleetOptimizationBatchResponse(
                     job_id=self.request.job_id,
                     solver_run_count=max(1, total_solver_runs),
                     fully_served_candidate_count=0,
-                    no_plan_status="TIMEOUT" if timed_out else "NO_COMPLETE_PLAN",
+                    no_plan_status=no_plan_status,
                     stop_reason=final_reason,
                     convergence_progress=conv_payload,
                     candidates=[],
                     diagnostics=[
+                        *extra_diag,
                         *search_errors[:3],
                         *self._preprocessing_timeout_notes(),
                     ],
@@ -2362,13 +2653,20 @@ class MultiStartFleetOptimizer:
                     manager.shutdown()
                 except Exception:
                     pass
+            cleanup_verified_plan_backups(self.request)
 
         # Finalize top distinct verified candidates
         conv_note = (
-            f"Tìm kiếm 1 lượt liên tục ({stop_reason}): kết thúc khám phá ở {search_stopped_sec:.1f}s "
+            f"Tìm kiếm hội tụ ({stop_reason}): kết thúc khám phá ở {search_stopped_sec:.1f}s "
             f"(tối thiểu {conv_policy.min_explore_seconds:.0f}s, kiên nhẫn đứng yên {conv_policy.patience_seconds:.0f}s), "
             f"kiểm chứng 3D hoàn tất ở {time.perf_counter() - job_started_at:.1f}s."
         )
+        if staged_search:
+            conv_note = (
+                f"Khởi tạo dừng sau {construction_patience:g}s không cải thiện; "
+                f"ALNS dừng sau {conv_policy.patience_seconds:g}s không cải thiện "
+                f"({stop_reason}; kết thúc tìm kiếm ở {search_stopped_sec:.1f}s)."
+            )
         if is_rolling:
             entries = sorted(rolling_checked_by_sig.values(), key=lambda entry: _rolling_key(entry[1]))
             indexes = (
@@ -2392,8 +2690,10 @@ class MultiStartFleetOptimizer:
                 win_plan = candidates[0].result
                 win_obj = win_plan.planning_objective
                 monitor.state.best_score = int(win_obj.selection_score_vnd) if win_obj else int(win_plan.total_cost_vnd)
-                monitor.state.best_operating_cost_vnd = int(win_plan.total_cost_vnd)
-                monitor.state.served_count = len({st.order_id for r in win_plan.routes for st in r.stops if st.order_id})
+                monitor.record_operating_cost(
+                    len(self.request.orders) - len(win_plan.unassigned_orders),
+                    int(win_plan.total_cost_vnd), leader=True,
+                )
                 monitor.state.active_routes = len(win_plan.routes)
             conv_payload = snapshot_progress_from_batch(
                 monitor=monitor, candidates=candidates, stop_reason=stop_reason,
@@ -2434,7 +2734,7 @@ class MultiStartFleetOptimizer:
             getattr(self, "_include_benchmarks", True)
             and candidates
             and not self._is_stop_requested()
-            and (safety_deadline - time.perf_counter()) >= 1.5
+            and (safety_deadline is None or safety_deadline - time.perf_counter() >= 1.5)
         ):
             if last_direct_calculator is None:
                 last_direct_calculator, last_direct_metric = self._direct_benchmark()
@@ -2454,8 +2754,10 @@ class MultiStartFleetOptimizer:
             win_plan = candidates[0].result
             win_obj = win_plan.planning_objective
             monitor.state.best_score = int(win_obj.selection_score_vnd) if win_obj else int(win_plan.total_cost_vnd)
-            monitor.state.best_operating_cost_vnd = int(win_plan.total_cost_vnd)
-            monitor.state.served_count = len(all_order_ids) - len(win_plan.unassigned_orders)
+            monitor.record_operating_cost(
+                len(all_order_ids) - len(win_plan.unassigned_orders),
+                int(win_plan.total_cost_vnd), leader=True,
+            )
             monitor.state.active_routes = len(win_plan.routes)
         conv_payload = snapshot_progress_from_batch(
             monitor=monitor, candidates=candidates, stop_reason=stop_reason,
@@ -2519,9 +2821,15 @@ class MultiStartFleetOptimizer:
         job_started_at = getattr(self, "_created_at", time.perf_counter())
         search_budget_seconds = float(self.policy.time_budget_seconds)
         adaptive_search = self.request.early_stop_patience > 0
-        job_budget = effective_safety_limit_seconds(self.request) if adaptive_search else search_budget_seconds
+        explicit_safety_cap = effective_safety_limit_seconds(self.request)
+        fallback_ceiling = float(explicit_safety_cap or self.request.max_time_seconds or 3600)
+        job_budget = fallback_ceiling if adaptive_search else search_budget_seconds
         job_deadline = job_started_at + job_budget
-        self._solve_ceiling_deadline = job_started_at + float(effective_safety_limit_seconds(self.request))
+        self._solve_ceiling_deadline = (
+            job_started_at + float(explicit_safety_cap)
+            if explicit_safety_cap is not None
+            else None
+        )
         exhaustive_fallback_diagnostic: Optional[str] = None
         self_veh_map = {v.id: v for v in self.request.vehicles}
         self_drv_map = {d.id: d for d in self.request.drivers}
@@ -2628,11 +2936,11 @@ class MultiStartFleetOptimizer:
 
         compare_horizons = len({v.service_day_index for v in self.request.vehicles}) > 1
         timed_out_seed_plan: Optional[FleetOptimizationResponse] = None
-        budget_headroom = float(self.request.max_time_seconds) - search_budget_seconds
+        budget_headroom = fallback_ceiling - search_budget_seconds
         has_parallel_headroom = (
             budget_headroom >= 6.0
             or (
-                float(self.request.max_time_seconds) >= 28.0
+                fallback_ceiling >= 28.0
                 and (job_deadline - time.perf_counter()) >= 24.0
                 and (cpu_count >= 4 or len(hybrid_seeds) == 1)
             )
@@ -2648,7 +2956,7 @@ class MultiStartFleetOptimizer:
             and has_parallel_headroom
         )
         pool_mocked = getattr(concurrent.futures.ProcessPoolExecutor, "__name__", "") != "ProcessPoolExecutor"
-        max_ceiling_rem = max(0.0, job_started_at + float(self.request.max_time_seconds) - time.perf_counter())
+        max_ceiling_rem = max(0.0, job_started_at + fallback_ceiling - time.perf_counter())
         # Windows ProcessPoolExecutor spawn + OR-Tools import takes ~2.5-4s; stay in-process on tight short runs.
         allow_windows_spawn = os.name != "nt" or pool_mocked or max_ceiling_rem >= 10.5 or run_concurrent_ils
         use_process_pool = (
@@ -2666,7 +2974,14 @@ class MultiStartFleetOptimizer:
         if use_process_pool:
             objective_request_dict = self.objective_request.model_dump()
             remaining_parallel = max(1.0, job_deadline - time.perf_counter())
-            max_ceiling = job_started_at + float(self.request.max_time_seconds)
+            max_ceiling = (
+                self._solve_ceiling_deadline
+                or (
+                    job_started_at + float(self.request.max_time_seconds)
+                    if self.request.max_time_seconds is not None
+                    else job_deadline
+                )
+            )
             self._solve_ceiling_deadline = max_ceiling
             spawn_audit_grace = (
                 20.0 if len(self.request.orders) >= 150
@@ -2747,7 +3062,14 @@ class MultiStartFleetOptimizer:
                 20.0 if len(self.request.orders) >= 150
                 else (12.0 if len(self.request.orders) >= 50 else 8.0)
             )
-                max_ceiling = job_started_at + float(self.request.max_time_seconds)
+                max_ceiling = (
+                self._solve_ceiling_deadline
+                or (
+                    job_started_at + float(self.request.max_time_seconds)
+                    if self.request.max_time_seconds is not None
+                    else job_deadline
+                )
+            )
                 pool_deadline = max(job_deadline, min(max_ceiling, job_deadline + spawn_audit_grace))
             pool_wall_deadline = (
                 time.time() + max(0.5, pool_deadline - time.perf_counter() - 0.45)
@@ -2795,7 +3117,14 @@ class MultiStartFleetOptimizer:
                 20.0 if len(self.request.orders) >= 150
                 else (12.0 if len(self.request.orders) >= 50 else 8.0)
             )
-                    max_ceiling = job_started_at + float(self.request.max_time_seconds)
+                    max_ceiling = (
+                self._solve_ceiling_deadline
+                or (
+                    job_started_at + float(self.request.max_time_seconds)
+                    if self.request.max_time_seconds is not None
+                    else job_deadline
+                )
+            )
                     ils_budget = min(
                         max(2.0, max_ceiling - time.perf_counter() - 1.0),
                         max(1.0, planned_pool_remaining - pool_return_reserve)
@@ -2939,7 +3268,13 @@ class MultiStartFleetOptimizer:
         else:
             seq_safety_reserve = (
                 min(20.0, max(6.0, len(self.request.orders) * 0.08), max(0.0, (self._solve_ceiling_deadline - time.perf_counter()) * 0.20))
-                if not is_mocked and len(self.request.orders) >= 15 and float(self.request.max_time_seconds) >= 20.0
+                if (
+                    not is_mocked
+                    and self._solve_ceiling_deadline is not None
+                    and len(self.request.orders) >= 15
+                    and self.request.max_time_seconds is not None
+                    and fallback_ceiling >= 20.0
+                )
                 else 0.0
             )
             seq_deadline = max(time.perf_counter() + 1.0, job_deadline - seq_safety_reserve) if seq_safety_reserve > 0.0 else job_deadline
@@ -3095,7 +3430,10 @@ class MultiStartFleetOptimizer:
                         alns_pool_stubs.append(stub_route)
 
                 complete_plans = list(complete_by_sig.values())
-                ceiling_dl = self._solve_ceiling_deadline or (job_started_at + float(self.request.max_time_seconds))
+                ceiling_dl = (
+                    self._solve_ceiling_deadline
+                    or (job_started_at + float(self.request.max_time_seconds) if self.request.max_time_seconds is not None else job_deadline)
+                )
                 if complete_plans and (len(complete_plans) >= 2 or extra_routes or alns_pool_stubs) and (ceiling_dl - time.perf_counter()) >= 3.0:
                     pre_strategy, pre_plan = checked_plans[0]
                     pre_key = _rolling_key(pre_plan)
@@ -3269,7 +3607,10 @@ class MultiStartFleetOptimizer:
                         )
                     checked_plans.sort(key=lambda entry: _rolling_key(entry[1]))
             self.last_cross_seed_telemetry = cross_seed_telemetry
-            ceiling = self._solve_ceiling_deadline or (job_started_at + float(self.request.max_time_seconds))
+            ceiling = (
+                self._solve_ceiling_deadline
+                or (job_started_at + float(self.request.max_time_seconds) if self.request.max_time_seconds is not None else job_deadline)
+            )
             if checked_plans and self.preserve_demo_balance and not is_mocked and not self._is_cancelled():
                 deadline = min(ceiling - 8.0, time.perf_counter() + 25.0)
                 if deadline - time.perf_counter() >= 2.0:

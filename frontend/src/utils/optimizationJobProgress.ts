@@ -119,6 +119,10 @@ export const buildOptimizationProgressView = ({
     details.stopMode ?? (details.cycle !== undefined ? 'CONVERGENCE' : 'FIXED_CEILING');
   const isConvergence = stopMode === 'CONVERGENCE';
   const effectiveStageElapsed = stageElapsedSeconds ?? elapsedSeconds;
+  const isAlnsPhase = details.phase === 'ALNS' || details.phase === 'CONVERGING' ||
+    details.phase === 'CROSS_SEED_RECOMBINATION' || details.phase === 'POLISHING_3D' ||
+    details.phase === 'COMPLETED';
+  const searchStep = isAlnsPhase ? 3 : 2;
 
   if (status === 'PENDING') {
     return {
@@ -170,7 +174,8 @@ export const buildOptimizationProgressView = ({
   }
   if (status === 'STOP_REQUESTED' || details.stopRequested) {
     return {
-      currentStep: progress?.stage === 'BUILDING_ROUTE_GEOMETRY' ? 3 : 2,
+      currentStep: progress?.stage === 'SAVING_RESULTS' ? 5
+        : progress?.stage === 'BUILDING_ROUTE_GEOMETRY' ? 4 : searchStep,
       percent: 82,
       title: 'Đang dừng tìm kiếm và lấy phương án tốt nhất',
       message: 'Đang hoàn tất kiểm chứng & chốt phương án tốt nhất đang giữ.',
@@ -191,7 +196,7 @@ export const buildOptimizationProgressView = ({
         : 'dịch vụ tính đường';
   const budget = isConvergence
     ? details.isSinglePass || (details.patienceSec ?? 0) > 0
-      ? ` Chạy 1 lượt liên tục · Đứng yên ${Math.floor(details.stagnantSec ?? 0)}/${Math.round(details.patienceSec ?? 0)} giây.`
+      ? ` ${details.phase === 'P1_CONSTRUCT' ? 'Khởi tạo nghiệm' : details.phase === 'ALNS' ? 'Tối ưu ALNS' : 'Tìm kiếm hội tụ'} · Đứng yên ${Math.floor(details.stagnantSec ?? 0)}/${Math.round(details.patienceSec ?? 0)} giây.`
       : details.cycle
         ? ` Vòng ${details.cycle} · Trì trệ ${details.stagnantCycles ?? 0}/${details.patience ?? 3}.`
         : ' Hội tụ 1 lượt liên tục.'
@@ -226,9 +231,12 @@ export const buildOptimizationProgressView = ({
       };
     case 'SEARCHING_SOLUTIONS':
       return {
-        currentStep: 2,
-        percent,
-        title: 'Đang tìm và so sánh phương án',
+        currentStep: searchStep,
+        percent: details.phase === 'P1_CONSTRUCT' ? Math.min(46, percent)
+          : isAlnsPhase ? Math.max(48, percent) : percent,
+        title: isAlnsPhase ? 'Đang tối ưu ALNS'
+          : details.phase === 'P1_CONSTRUCT' ? 'Đang tạo nghiệm khởi đầu'
+          : 'Đang tìm và so sánh phương án',
         message: `${metrics || 'Snapshot đã được khóa'} · đang đánh giá cách chia ca, ghép chuyến và thứ tự lấy–giao.${budget}`,
         searchBudgetSeconds: resolvedSearchBudget,
         maxSolverSeconds: resolvedMaxSolver,
@@ -238,7 +246,7 @@ export const buildOptimizationProgressView = ({
       };
     case 'BUILDING_ROUTE_GEOMETRY':
       return {
-        currentStep: 3,
+        currentStep: 4,
         percent,
         title: 'Đang hoàn thiện lộ trình ứng viên',
         message: `${details.candidateCount ?? 0} phương án đã qua solver · đang dựng đường đi từ ${provider} cho từng tuyến.`,
@@ -247,7 +255,7 @@ export const buildOptimizationProgressView = ({
       };
     case 'SAVING_RESULTS':
       return {
-        currentStep: 4,
+        currentStep: 5,
         percent,
         title: 'Đang kiểm tra và lưu kết quả',
         message: 'Đang ghi các phương án đã xếp hạng để có thể tải lại và so sánh.',
@@ -256,7 +264,7 @@ export const buildOptimizationProgressView = ({
       };
     case 'COMPLETED':
       return {
-        currentStep: 4,
+        currentStep: 5,
         percent: 100,
         title: 'Đã hoàn tất tối ưu',
         message: 'Kết quả đã được lưu và sẵn sàng để kiểm tra.',
