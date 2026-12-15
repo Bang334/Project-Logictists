@@ -36,6 +36,7 @@ interface OrderDetailDrawerProps {
   onClose: () => void;
   onEdit?: (order: Order) => void;
   onCancelOrder?: (order: Order) => void;
+  notice?: React.ReactNode;
 }
 
 export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
@@ -44,6 +45,7 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
   onClose,
   onEdit,
   onCancelOrder,
+  notice,
 }) => {
   const pickupStop = order?.stops?.find(stop => stop.type === 'PICKUP');
   const deliveryStop = order?.stops?.find(stop => stop.type === 'DELIVERY');
@@ -180,6 +182,7 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
         </Button>,
       ]}
     >
+      {notice}
       {onCancelOrder && isEditable && <Button danger onClick={() => onCancelOrder(order)} style={{ marginBottom: 12 }}>Hủy đơn</Button>}
       {order.status === 'CANCELLED' && <Alert type="warning" showIcon message="Đơn đã hủy" description={order.cancellation ? <>
         <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>Lý do: {order.cancellation.reason ?? 'Chưa có thông tin'}</div>

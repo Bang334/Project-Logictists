@@ -389,8 +389,10 @@ export default function TripMonitoringPage() {
         </>}
       </div>
       <Table className="trip-monitor-table" rowKey="id" size="middle" tableLayout="fixed" dataSource={data?.items ?? []} columns={columns}
-        scroll={{ x: 965 }} loading={busy && !data} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={error ? 'Chưa tải được danh sách chuyến' : filtersActive ? 'Không tìm thấy chuyến phù hợp' : 'Chưa có chuyến trong phạm vi này'} /> }}
+        scroll={{ x: 965 }} loading={busy && !data} locale={{ emptyText: !data && (!error || busy)
+          ? <Typography.Text type="secondary" role="status">Đang tải danh sách chuyến…</Typography.Text>
+          : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={error ? 'Chưa tải được danh sách chuyến'
+            : filtersActive ? 'Không tìm thấy chuyến phù hợp' : 'Chưa có chuyến trong phạm vi này'} /> }}
         pagination={data && data.total > data.pageSize ? { current: data.page, pageSize: data.pageSize, total: data.total, showSizeChanger: false, onChange: page => navigate('page', String(page)) } : false} />
       {data && <footer className="trip-monitor-list-footer">
         <span>Thời gian theo giờ Việt Nam</span><span>Tải dữ liệu lúc {time(data.fetchedAt)}</span>

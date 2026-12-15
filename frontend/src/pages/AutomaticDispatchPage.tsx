@@ -9,6 +9,7 @@ import {
   Card,
   Col,
   Collapse,
+  Descriptions,
   Empty,
   Input,
   Modal,
@@ -198,6 +199,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const [selectedCandidateResult, setSelectedCandidateResult] = useState<FleetOptimizationResultUI | null>(null);
   const [loadedCandidateResults, setLoadedCandidateResults] = useState<Record<number, FleetOptimizationResultUI>>({});
   const [loadingCandidate, setLoadingCandidate] = useState(false);
+  const candidateRequest = useRef<symbol | null>(null);
+  const applyingRequest = useRef(false);
   const [exportingCandidates, setExportingCandidates] = useState(false);
   const [submittingOptimization, setSubmittingOptimization] = useState<'BATCH' | 'ALL' | null>(null);
   const [requestingStop, setRequestingStop] = useState(false);
@@ -496,6 +499,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   }, [loadCounts, selectedBranchId, restoreStateForBranch]);
 
   const activeOptimizationJobId = optimization?.id;
+  const appliedCandidateNumber = optimization?.appliedCandidateNumber ?? null;
   const activeOptimizationStatus = optimization?.status;
   const activeOptimizationBranchId = optimization?.branchId;
   const starting = submittingOptimization !== null || runningDemo || (
@@ -608,17 +612,20 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   }, [message, optimization, requestingCancellation, resetOptimizationView]);
 
   useEffect(() => {
-    setSelectedCandidateNumber(1);
-    setLastNonDirectCandidateNumber(1);
+    const initialCandidate = appliedCandidateNumber ?? 1;
+    setSelectedCandidateNumber(initialCandidate);
+    setLastNonDirectCandidateNumber(initialCandidate);
     setSelectedCandidateResult(null);
     setLoadedCandidateResults({});
+    candidateRequest.current = null;
+    setLoadingCandidate(false);
     const stored = activeOptimizationBranchId ? getAutoDispatchState(activeOptimizationBranchId) : null;
     setSelectedVehicleForMap(stored && stored.optimizationJobId === activeOptimizationJobId
       ? stored.selectedVehicleForMap ?? 'ALL'
       : 'ALL');
     setEnableSim(false);
     setActiveStepIndex(0);
-  }, [activeOptimizationBranchId, activeOptimizationJobId]);
+  }, [activeOptimizationBranchId, activeOptimizationJobId, appliedCandidateNumber]);
 
   useEffect(() => {
     if (!activeOptimizationJobId || !activeOptimizationStatus) return;
@@ -761,7 +768,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   };
 
   const applyOptimization = async (reason?: string) => {
-    if (!optimization || selectedCandidateNumber === DIRECT_COMPARISON) return;
+    if (!optimization || optimization.status !== 'SUCCEEDED' || selectedCandidateNumber === DIRECT_COMPARISON
+      || candidateRequest.current || applyingRequest.current || appliedTripCount !== null) return;
     if (optimization.branchId !== selectedBranchId) {
       message.error(
         'Phương án tối ưu không thuộc chi nhánh đang chọn! Vui lòng chọn lại hoặc chạy tối ưu mới.',
@@ -774,16 +782,25 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       setCostReasonPrompt({ jobId: optimization.id, candidateNumber: selectedCandidateNumber, amount: higherCostDelta });
       return;
     }
+    const job = optimization;
+    const candidateNumber = selectedCandidateNumber;
+    const candidateResult = selectedCandidateResult ?? job.result;
+    const requestId = restoreRequestIdRef.current;
     try {
+      applyingRequest.current = true;
       setApplying(true);
       const response = await tripsApi.applyAutomaticOptimization(
-        optimization.id,
-        selectedCandidateNumber,
+        job.id,
+        candidateNumber,
         reason,
       );
+      if (restoreRequestIdRef.current !== requestId) return;
       setCostReasonPrompt(null);
       const tripCount = response.data.trips.length;
       setAppliedTripCount(tripCount);
+      setOptimization(current => current?.id === job.id
+        ? { ...current, status: 'APPLIED', appliedCandidateNumber: candidateNumber, result: candidateResult }
+        : current);
 
       if (selectedBranchId) {
         saveAutoDispatchState({
@@ -816,6 +833,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         'Không thể áp dụng phương án; hãy chạy tối ưu lại',
       );
     } finally {
+      applyingRequest.current = false;
       setApplying(false);
     }
   };
@@ -1114,6 +1132,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const completeCandidates = optimization?.candidates.filter(candidate =>
     candidate.unassignedOrderCount === 0 && !candidate.deferredOrderCount && Number.isFinite(candidate.totalCostVnd)) ?? [];
   const comparableCandidate = completeCandidates.find(candidate => candidate.candidateNumber === selectedCandidateNumber);
+  const unassignedOrderIds = new Set(result?.unassigned_orders.map(order => order.order_id));
+  const plannedOrderIds = new Set(result?.routes.flatMap(route => route.stops.flatMap(stop =>
+    stop.stop_type === 'DELIVERY' && stop.order_id && !unassignedOrderIds.has(stop.order_id) ? [stop.order_id] : [])));
+  const candidateOrderCount = plannedOrderIds.size + unassignedOrderIds.size;
+  const candidateCoverage = candidateOrderCount ? `Dự kiến phục vụ ${plannedOrderIds.size}/${candidateOrderCount} đơn ứng viên` : 'Phạm vi đơn chưa được ghi trong kết quả này';
   const higherCostDelta = comparableCandidate
     ? comparableCandidate.totalCostVnd - Math.min(...completeCandidates.map(candidate => candidate.totalCostVnd))
     : 0;
@@ -1127,7 +1150,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       ...loadedCandidateResults,
     };
     if (optimization?.result) {
-      merged[1] = optimization.result;
+      merged[appliedCandidateNumber ?? 1] = optimization.result;
     }
     if (selectedCandidateResult && selectedCandidateNumber !== DIRECT_COMPARISON) {
       merged[selectedCandidateNumber] = selectedCandidateResult;
@@ -1136,6 +1159,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   }, [
     demoCandidatesMap,
     loadedCandidateResults,
+    appliedCandidateNumber,
     optimization?.result,
     selectedCandidateNumber,
     selectedCandidateResult,
@@ -1188,7 +1212,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   }, [result]);
 
   const selectCandidate = async (candidateNumber: number) => {
-    if (!optimization || loadingCandidate || candidateNumber === selectedCandidateNumber) return;
+    if (!optimization || candidateRequest.current || applyingRequest.current || candidateNumber === selectedCandidateNumber) return;
     if (candidateNumber === DIRECT_COMPARISON) {
       if (!directRoutes?.length) return;
       setSelectedCandidateNumber(DIRECT_COMPARISON);
@@ -1206,12 +1230,16 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       setEnableSim(false);
       return;
     }
+    const request = Symbol();
+    const restoreId = restoreRequestIdRef.current;
+    candidateRequest.current = request;
     try {
       setLoadingCandidate(true);
       const response = await tripsApi.getAutomaticOptimizationCandidate(
         optimization.id,
         candidateNumber,
       );
+      if (candidateRequest.current !== request || restoreRequestIdRef.current !== restoreId) return;
       setSelectedCandidateNumber(candidateNumber);
       setLastNonDirectCandidateNumber(candidateNumber);
       setSelectedCandidateResult(response.data.result);
@@ -1223,9 +1251,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       setActiveStepIndex(0);
       setEnableSim(false);
     } catch (error: any) {
-      message.error(error.response?.data?.message || 'Không tải được phương án đã chọn');
+      if (candidateRequest.current === request && restoreRequestIdRef.current === restoreId) {
+        message.error(error.response?.data?.message || 'Không tải được phương án đã chọn');
+      }
     } finally {
-      setLoadingCandidate(false);
+      if (candidateRequest.current === request) {
+        candidateRequest.current = null;
+        setLoadingCandidate(false);
+      }
     }
   };
 
@@ -3351,6 +3384,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   !result ||
                   (result.routes.length === 0 && !result.active_trip_suffixes?.plans.length) ||
                   optimization.status !== 'SUCCEEDED' ||
+                  loadingCandidate ||
                   isApplied ||
                   starting
                 }
@@ -3361,14 +3395,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   : isApplied
                     ? (result?.active_trip_suffixes?.plans.length && !result.routes.length
                       ? 'Đã duyệt phương án sau điểm hiện tại'
-                      : appliedTripCount !== null ? `Đã áp dụng ${appliedTripCount} chuyến` : 'Đã áp dụng phương án')
+                      : appliedCandidateNumber ? `Đã áp dụng phương án #${appliedCandidateNumber}` : 'Đã áp dụng lượt tối ưu')
                     : result?.remaining_replan
                       ? `Thay lịch chưa phát hành · #${selectedCandidateNumber}`
                       : `Áp dụng phương án #${selectedCandidateNumber}`}
               </Button>
               <Modal title="Lý do chọn phương án có chi phí cao hơn" open={!!costReasonPrompt}
                 okText="Áp dụng phương án" cancelText="Quay lại" confirmLoading={applying}
-                okButtonProps={{ disabled: !costReason.trim() || costReasonPrompt?.jobId !== optimization?.id ||
+                okButtonProps={{ disabled: loadingCandidate || !costReason.trim() || costReasonPrompt?.jobId !== optimization?.id ||
                   costReasonPrompt?.candidateNumber !== selectedCandidateNumber }}
                 onCancel={() => { if (!applying) setCostReasonPrompt(null); }}
                 onOk={() => void applyOptimization(costReason.trim())}>
@@ -3837,6 +3871,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         </Row>
       )}
 
+      {isApplied && optimization?.error?.code === 'OPTIMIZATION_RESULT_UNAVAILABLE' && (
+        <Alert type="error" showIcon message={optimization.error.message} />
+      )}
       {result && (result.routes.length > 0 || !result.active_trip_suffixes?.plans.length) ? (
         <>
           {!hasCandidateComparison && scheduleControls && (
@@ -3872,6 +3909,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               }
               className="dispatch-candidate-card"
             >
+              {isApplied && appliedCandidateNumber === null && (
+                <Alert type="info" showIcon style={{ marginBottom: 12 }}
+                  message="Lượt tối ưu cũ chưa lưu số phương án đã áp dụng." />
+              )}
               {result.remaining_replan && (
                 <Alert
                   type="info"
@@ -3886,7 +3927,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   type="info"
                   showIcon
                   style={{ marginBottom: 12 }}
-                  message={`Đã xếp ${result.rolling_dispatch.scheduledOrderCount}/${result.rolling_dispatch.candidateOrderCount} đơn ứng viên`}
+                  message={`Dự kiến xếp ${result.rolling_dispatch.scheduledOrderCount}/${result.rolling_dispatch.candidateOrderCount} đơn ứng viên`}
                   description={[
                     `${result.rolling_dispatch.deferredOrders.length} ứng viên chờ đợt sau`,
                     `${result.rolling_dispatch.outsideCandidateCount} đơn ngoài đợt xét`,
@@ -3896,20 +3937,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       : '',
                   ].filter(Boolean).join(' · ')}
                 />
-              ) : optimization.candidates.some((c) => c.unassignedOrderCount > 0) ? (
-                <Alert
-                  type="warning"
-                  showIcon
-                  message="Không có phương án nào giao đủ 100% đơn"
-                  description="Hiển thị phương án khả thi có tỷ lệ phục vụ cao nhất. Vui lòng kiểm tra tab Đơn chưa xếp hoặc bổ sung thêm xe/tài xế khả dụng."
-                  style={{ marginBottom: 12 }}
-                />
               ) : optimization.candidates.length > 0 && (
                 <Alert
-                  type="success"
+                  type={unassignedOrderIds.size ? 'warning' : 'info'}
                   showIcon
-                  message={`Đã ghi lại ${optimization.candidates.length} phương án tối ưu giao đủ 100% đơn`}
-                  description="Khi có lịch giao đủ với số ngày khác nhau, bảng giữ các lựa chọn để so sánh. Điểm xếp hạng gồm chi phí chạy chuyến, lương chờ lịch và điểm phạt vận hành do trễ."
+                  message={candidateCoverage}
+                  description={unassignedOrderIds.size
+                    ? 'Xem mục Đơn chưa xếp để kiểm tra nguyên nhân trước khi áp dụng.'
+                    : `${optimization.candidates.length} phương án để so sánh. Các số liệu là dự kiến theo kế hoạch.`}
                   style={{ marginBottom: 12 }}
                 />
               )}
@@ -3928,7 +3963,29 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 rowKey="candidateNumber"
                 loading={loadingCandidate}
                 pagination={false}
-                scroll={{ x: 'max-content' }}
+                scroll={{ x: 760 }}
+                expandable={{ fixed: 'left', expandedRowRender: candidate => {
+                  const best = optimization.candidates[0];
+                  const comparable = !candidate.unassignedOrderCount && !candidate.deferredOrderCount
+                    && candidate.candidateNumber !== DIRECT_COMPARISON;
+                  const usesHubTransfer = Boolean(candidate.searchStrategy?.toLowerCase().includes('trung chuyển'))
+                    || (candidate.costBreakdown?.transferFeeVnd ?? 0) > 0
+                    || (candidate.candidateNumber === selectedCandidateNumber && (result.transfer_handoffs?.length ?? 0) > 0);
+                  return <Descriptions size="small" column={{ xs: 1, md: 2 }} items={[
+                    { key: 'strategy', label: 'Chiến lược tìm kiếm', children: <Space wrap>
+                      {candidate.searchStrategy || `Lần #${candidate.improvementSequence}`}
+                      {usesHubTransfer && <Tag color="orange" icon={<SwapOutlined />}>Trung chuyển Hub</Tag>}
+                    </Space> },
+                    { key: 'distance', label: 'Lộ trình dự kiến', children: `${formatDecimal(candidate.totalDistanceKm)} km · ${formatDecimal(candidate.totalDurationMinutes)} phút` },
+                    { key: 'salary', label: 'Lương chờ lịch', children: currency.format(candidate.driverIdleSalaryAllocationVnd) },
+                    { key: 'penalty', label: 'Điểm phạt trễ vận hành', children: currency.format(candidate.operationalLatePenaltyVnd) },
+                    { key: 'direct', label: 'Chênh dự toán so với chạy từng đơn', children: comparable && directCandidate && !result.rolling_dispatch
+                      ? currency.format(candidate.totalCostVnd - directCandidate.totalCostVnd) : '—' },
+                    { key: 'rank', label: 'Chênh điểm chi phí với #1', children: !candidate.unassignedOrderCount && best && !best.unassignedOrderCount
+                      && (!result.rolling_dispatch || candidate.deferredOrderCount === best.deferredOrderCount)
+                      ? currency.format(candidate.solverObjective - best.solverObjective) : '—' },
+                  ]} />;
+                } }}
                 dataSource={directCandidate ? [...optimization.candidates, directCandidate] : optimization.candidates}
                 rowClassName={(candidate) =>
                   candidate.candidateNumber === selectedCandidateNumber
@@ -3943,32 +4000,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   {
                     title: 'Hạng',
                     dataIndex: 'candidateNumber',
+                    fixed: 'left',
                     width: 96,
                     render: (value: number) =>
                       value === DIRECT_COMPARISON ? <Tag color="blue">Đối chuẩn</Tag>
-                        : value === 1 ? <Tag color="green">#1 tốt nhất</Tag> : `#${value}`,
-                  },
-                  {
-                    title: 'Chiến lược tìm kiếm',
-                    render: (_, candidate) => {
-                      const usesHubTransfer =
-                        Boolean(candidate.searchStrategy?.toLowerCase().includes('trung chuyển')) ||
-                        (candidate.costBreakdown?.transferFeeVnd ?? 0) > 0 ||
-                        (candidate.candidateNumber === selectedCandidateNumber &&
-                          (result.transfer_handoffs?.length ?? 0) > 0);
-                      return (
-                        <Space size={4} wrap>
-                          <Text style={{ fontSize: 13 }}>
-                            {candidate.searchStrategy || `Lần #${candidate.improvementSequence}`}
-                          </Text>
-                          {usesHubTransfer && (
-                            <Tag color="orange" icon={<SwapOutlined />} style={{ margin: 0 }}>
-                              Trung chuyển Hub
-                            </Tag>
-                          )}
-                        </Space>
-                      );
-                    },
+                        : <Space size={2} wrap>
+                          {value === 1 ? <Tag color="green">#1 tốt nhất</Tag> : `#${value}`}
+                          {value === appliedCandidateNumber && <Tag color="blue">Đã áp dụng</Tag>}
+                        </Space>,
                   },
                   {
                     title: 'Chi phí chạy chuyến',
@@ -4000,39 +4039,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           </Text>
                         </Space>
                       </Tooltip>
-                    ),
-                  },
-                  {
-                    title: 'Chênh dự toán so với chạy từng đơn',
-                    render: (_, candidate) => {
-                      if (!directCandidate || result.rolling_dispatch || candidate.candidateNumber === DIRECT_COMPARISON ||
-                          candidate.unassignedOrderCount || candidate.deferredOrderCount) return '—';
-                      const difference = candidate.totalCostVnd - directCandidate.totalCostVnd;
-                      return <Tooltip title="So sánh tổng dự toán tuyến do optimizer trả về, trên cùng tập đơn giao đủ.">
-                        <span style={{ whiteSpace: 'nowrap' }}>{difference > 0 ? `+${currency.format(difference)}` : currency.format(difference)}</span>
-                      </Tooltip>;
-                    },
-                  },
-                  {
-                    title: 'Chênh với #1',
-                    render: (_, candidate) => {
-                      const bestCandidate = optimization.candidates[0];
-                      if (candidate.unassignedOrderCount > 0 || !bestCandidate || bestCandidate.unassignedOrderCount > 0 ||
-                          (result.rolling_dispatch && candidate.deferredOrderCount !== bestCandidate.deferredOrderCount)) {
-                        return <Text type="secondary">—</Text>;
-                      }
-                      const best = optimization.candidates[0]?.solverObjective ?? candidate.solverObjective;
-                      const diff = candidate.solverObjective - best;
-                      return <span style={{ whiteSpace: 'nowrap' }}>{diff > 0 ? `+${currency.format(diff)}` : currency.format(diff)}</span>;
-                    },
-                  },
-                  {
-                    title: 'Lộ trình',
-                    render: (_, candidate) => (
-                      <Space direction="vertical" size={0}>
-                        <Text style={{ whiteSpace: 'nowrap' }}>{formatDecimal(candidate.totalDistanceKm)} km</Text>
-                        <Text type="secondary" style={{ whiteSpace: 'nowrap' }}>{formatDecimal(candidate.totalDurationMinutes)} phút</Text>
-                      </Space>
                     ),
                   },
                   {

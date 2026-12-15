@@ -12,11 +12,12 @@ function parseReceivingStatus(value: unknown) {
   }
   return { full: value.full, updatedAt: value.updatedAt };
 }
-export interface HubOrderFilters { search?: string; status?: string; reviewStatus?: string; packageStatus?: string; sourceLocationId?: string; destinationLocationId?: string; customerId?: string; sourceBranchId?: string; createdFrom?: string; createdTo?: string }
+export interface HubOrderFilters { search?: string; status?: string; reviewStatus?: string; packageStatus?: string; sourceLocationId?: string; destinationLocationId?: string; customerId?: string; sourceBranchId?: string; createdFrom?: string; createdTo?: string; warehouseReceiving?: 'FULL' }
 export interface HubRouteFilters { status?: 'current' | 'all' | 'inactive' | 'scheduled' | 'expired'; sourceLocationId?: string; destinationLocationId?: string }
 export interface WarehouseProfile { name: string; address: string; latitude: number; longitude: number; workStartTime: string; workEndTime: string }
 export interface HubReviewFields {
   decision?: string; note?: string; sourceReplacementId?: string; destinationReplacementId?: string; estimatedAmountVnd?: number;
+  expectedAutomaticAmountVnd?: number;
 }
 const apiRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function parseWarehouseEnd(value: unknown) {
@@ -58,6 +59,14 @@ export const hubApi = {
     return { version: data.version, hasRequestedAddresses: data.hasRequestedAddresses,
       source: parseWarehouseEnd(data.source), destination: parseWarehouseEnd(data.destination) };
   },
+  warehouseQuote: async (id: string, body: { version: number; sourceReplacementId?: string; destinationReplacementId?: string }) => {
+    const { data } = await apiClient.post<unknown>(`/hub/orders/${id}/warehouse-quote`, body);
+    if (!apiRecord(data) || !(data.amountVnd === null ||
+      (typeof data.amountVnd === 'number' && Number.isSafeInteger(data.amountVnd) && data.amountVnd >= 0))) {
+      throw new Error('Cước dự kiến không hợp lệ.');
+    }
+    return { amountVnd: data.amountVnd };
+  },
   quoteIntake: async (id: string, body: { version: number; amountVnd: number }, key: string) => parseHubOrder((await apiClient.post<unknown>(`/hub/orders/${id}/intake/quote`, body, command(key))).data),
   warehouses: async (page = 1, pageSize = 25, search?: string) =>
     parseHubPage((await apiClient.get<unknown>('/warehouses', { params: { page, pageSize, search } })).data, parseWarehouse),
@@ -79,7 +88,12 @@ export const hubApi = {
   inventory: async (id: string, page = 1) => parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/packages`, warehousePageRequest(page))).data, parseWarehousePackage),
   returnIntakePackage: async (id: string, packageId: string, version: number, recipientName: string, key: string) =>
     apiClient.post<unknown>(`/warehouses/${id}/packages/${packageId}/intake-return`, { version, reason: recipientName }, command(key)),
-  inbound: async (id: string, page = 1) => parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/inbound-orders`, warehousePageRequest(page))).data, parseInbound),
+  inbound: async (id: string, page = 1, includePayment = false, orderNumber?: string) => {
+    const request = warehousePageRequest(page);
+    return parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/inbound-orders`, {
+      ...request, params: { ...request.params, view: includePayment ? 'handoff' : undefined, orderNumber },
+    })).data, parseInbound);
+  },
   intakeBills: async (id: string, page: number) =>
     parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/intake-bills`, warehousePageRequest(page))).data, parseIntakeBill),
   confirmIntakePayment: async (id: string, orderId: string, body: { version: number; amountVnd: number }, key: string) =>

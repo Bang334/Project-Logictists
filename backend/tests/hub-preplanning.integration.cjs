@@ -364,17 +364,30 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
         recipient: { address: 'QA destination', latitude: destination.latitude, longitude: destination.longitude } };
       const proposed = await submit(await create({ ...details, requestedAddresses }));
       const orderUrl = orderPath + '/' + proposed.id;
+      const fullListPath = orderPath + '?' + new URLSearchParams({ search: proposed.orderNumber, warehouseReceiving: 'FULL' });
+      const fullList = await request(fullListPath, dispatcher, 200);
+      const pickupId = proposed.stops.find(stop => stop.type === 'PICKUP').id;
+      assert.equal(fullList.total, 1);
+      assert.deepEqual(fullList.items[0].fullWarehouseStops, [pickupId]);
+      assert.equal((await request(fullListPath, otherDispatcher, 200)).total, 0);
+      assert.ok((await request(orderUrl, dispatcher, 200)).warehouseFullReportedAt[source.id]);
+      assert.equal((await request(orderUrl, actor, 200)).fullWarehouseStops, undefined);
       const excluded = await request(orderUrl + '/warehouse-options', dispatcher, 200);
       assert.equal(excluded.source.options.some(option => option.id === replacement.id), false);
+      const quote = { version: proposed.version, sourceReplacementId: replacement.id };
+      await request(orderUrl + '/warehouse-quote', dispatcher, 409, quote);
       routeDistance = 20000;
       const options = await request(orderUrl + '/warehouse-options', dispatcher, 200);
       assert.equal(options.source.full, true);
       assert.ok(options.source.options.some(option => option.id === replacement.id && option.distanceMeters === 20000));
+      assert.deepEqual(await request(orderUrl + '/warehouse-quote', dispatcher, 201, quote), { amountVnd: null });
+      assert.equal((await request(orderUrl, dispatcher, 200)).version, proposed.version);
       await request(orderUrl + '/review', dispatcher, 409, { version: proposed.version, decision: 'APPROVED', estimatedAmountVnd: 225000 });
       const approved = await request(orderUrl + '/review', dispatcher, 201, {
         version: proposed.version, decision: 'APPROVED', sourceReplacementId: replacement.id, estimatedAmountVnd: 225000,
       });
       assert.equal(approved.stops.find(stop => stop.type === 'PICKUP').locationId, replacement.id);
+      assert.equal((await request(fullListPath, dispatcher, 200)).total, 0);
       const consent = { ...confirmBody(approved), acceptedEstimatedAmountVnd: 225000 };
       await request(orderUrl + '/confirm-service', actor, 409, { ...consent, acceptedEstimatedAmountVnd: 225001 });
       await request(orderUrl + '/confirm-service', dispatcher, 409, consent);
@@ -391,11 +404,28 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const draft = await receipt([measure(received.id), { packageId: missing.id, result: 'MISSING', discrepancyReason: 'In transit to source' }]);
       await request(receiptPath + '/' + draft.id + '/confirm', warehouse, 201, { version: draft.version });
       const counted = await request(billedUrl, actor, 200);
-      const quote = await request(billedUrl + '/intake/quote', dispatcher, 201, { version: counted.version, amountVnd: 100000 });
+      const handoffPath = '/warehouses/' + source.id + '/inbound-orders?' +
+        new URLSearchParams({ view: 'handoff', orderNumber: billed.orderNumber.toLowerCase() });
+      const waitingForQuote = (await request(handoffPath, warehouse, 200)).items.find(item => item.id === billed.id);
+      assert.equal(waitingForQuote?.handoffStep, 'AWAITING_QUOTE');
+      assert.deepEqual(waitingForQuote?.packages, []);
+      assert.equal(waitingForQuote?.payment, undefined);
+      await request(handoffPath, outsideWarehouse, 404);
+      const intakeQuote = await request(billedUrl + '/intake/quote', dispatcher, 201, { version: counted.version, amountVnd: 100000 });
+      const waitingForCustomer = (await request(handoffPath, warehouse, 200)).items.find(item => item.id === billed.id);
+      assert.equal(waitingForCustomer?.handoffStep, 'AWAITING_CUSTOMER');
+      assert.deepEqual(waitingForCustomer?.packages, []);
+      assert.equal(waitingForCustomer?.payment, undefined);
       const accepted = await request(billedUrl + '/intake/decision', actor, 201, {
-        version: quote.version, decision: 'ACCEPT', acceptedAmountVnd: 100000,
+        version: intakeQuote.version, decision: 'ACCEPT', acceptedAmountVnd: 100000,
       });
       const paymentPath = '/warehouses/' + source.id + '/intake-bills';
+      const handoff = await request(handoffPath, warehouse, 200);
+      const payable = handoff.items.find(item => item.id === accepted.id);
+      assert.equal(payable?.handoffStep, 'PAY');
+      assert.deepEqual(payable?.payment, { version: accepted.version, amountVnd: 100000 });
+      assert.deepEqual(payable?.packages, []);
+      assert.equal(hasOrder((await inbound(warehouse)).items, accepted), false);
       const queue = await request(paymentPath, warehouse, 200);
       assert.equal(queue.items.find(item => item.id === accepted.id).amountVnd, 100000);
       assert.equal(hasOrder((await manualQueue(dispatcher)).items, accepted), false);
@@ -409,6 +439,7 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const key = randomUUID();
       const paid = await request(payUrl, warehouse, 201, payment, 'POST', key);
       assert.deepEqual(await request(payUrl, warehouse, 201, payment, 'POST', key), paid);
+      assert.equal(hasOrder((await request(handoffPath, warehouse, 200)).items, accepted), false);
       assert.equal(hasOrder((await manualQueue(dispatcher)).items, accepted), true);
       assert.ok((await request(billedUrl, actor, 200)).hubPaidAt);
     });
@@ -501,7 +532,12 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       assert.equal(configured.freightTariff.operatingCostVnd, 30000);
 
       const proposed = await submit(await create());
-      const approved = await review(proposed, 'APPROVED');
+      const proposedUrl = orderPath + '/' + proposed.id;
+      const quote = await request(proposedUrl + '/warehouse-quote', dispatcher, 201, { version: proposed.version });
+      assert.equal(quote.amountVnd, 9000);
+      const decision = { version: proposed.version, decision: 'APPROVED', expectedAutomaticAmountVnd: quote.amountVnd };
+      await request(proposedUrl + '/review', dispatcher, 409, { ...decision, expectedAutomaticAmountVnd: 8999 });
+      const approved = await request(proposedUrl + '/review', dispatcher, 201, decision);
       assert.equal(approved.hubEstimatedAmountVnd, 9000);
       assert.equal(approved.hubAutomaticFreight, true);
       assert.equal(approved.hubTariffSnapshot, undefined);

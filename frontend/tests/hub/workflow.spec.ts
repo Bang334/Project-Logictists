@@ -24,6 +24,16 @@ test('warehouse staff marks the assigned warehouse full and confirms a quoted bi
   await page.route(`**/warehouses/${sourceId}/intake-bills?**`, route =>
     route.fulfill({ json: { items: [{ id: orderId, orderNumber: 'HUB-PAY-QA', version: 7, amountVnd: 100000,
       paidAt, waitingForDiscrepancy: false }], total: 1, page: 1, pageSize: 25 } }));
+  await page.route(`**/warehouses/${sourceId}/inbound-orders?**`, route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get('view')).toBe('handoff');
+    const items = paidAt ? [] : [
+      { id: orderId, orderNumber: 'HUB-PAY-QA', customer, packages: [], handoffStep: 'PAY', payment: { version: 7, amountVnd: 100000 } },
+      { id: 'quote-wait', orderNumber: 'HUB-WAIT-QUOTE', customer, packages: [], handoffStep: 'AWAITING_QUOTE' },
+    ];
+    const results = items.filter(item => item.orderNumber.includes(query.get('orderNumber') || ''));
+    return route.fulfill({ json: { items: results, total: results.length, page: 1, pageSize: 25 } });
+  });
   await page.route(`**/warehouses/${sourceId}/intake-bills/${orderId}/confirm-payment`, route => {
     expect(route.request().postDataJSON()).toEqual({ version: 7, amountVnd: 100000 });
     paidAt = '2026-12-15T01:02:00Z';
@@ -33,9 +43,18 @@ test('warehouse staff marks the assigned warehouse full and confirms a quoted bi
   await page.getByRole('button', { name: 'Xác nhận kho đầy' }).click();
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Chuyển về bình thường' })).toBeVisible();
-  await page.getByRole('tab', { name: 'Thanh toán tại kho' }).click();
-  await page.getByRole('button', { name: 'Xác nhận thanh toán' }).click();
+  const waiting = page.getByRole('row').filter({ hasText: 'HUB-WAIT-QUOTE' });
+  await expect(waiting.getByText('Chờ điều phối báo cước')).toBeVisible();
+  await expect(waiting.getByRole('button', { name: 'Xác nhận thanh toán' })).toHaveCount(0);
+  await page.getByRole('searchbox', { name: 'Tìm mã đơn bàn giao' }).fill('HUB-PAY');
+  await page.getByRole('searchbox', { name: 'Tìm mã đơn bàn giao' }).press('Enter');
+  await expect(waiting).toHaveCount(0);
+  const handoff = page.getByRole('row').filter({ hasText: 'HUB-PAY-QA' });
+  await expect(handoff.getByText('Đã kiểm đếm')).toBeVisible();
+  await handoff.getByRole('button', { name: 'Xác nhận thanh toán' }).click();
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  await expect(handoff).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Thanh toán tại kho' }).click();
   await expect(page.getByText('Đã thanh toán', { exact: true })).toBeVisible();
   await page.reload();
   await page.getByRole('tab', { name: 'Thanh toán tại kho' }).click();
@@ -85,6 +104,82 @@ function makeOrder(input: HubOrderInput): HubOrder {
       packages: i.packages.map(p => ({ ...p, id: packageId, packageCode: 'PKG-TEST', orderId, orderItemId: 'line-' + index, status: 'DRAFT', version: 1, pickupStopId: 'stop-0', deliveryStopId: 'stop-1' })) })),
   };
 }
+test('dispatcher filters orders affected by full warehouses and previews the replacement quote', async ({ page }, testInfo) => {
+  await fixture(page, false);
+  const base = makeOrder({ customerId, sourceLocationId: sourceId, destinationLocationId: destId,
+    sender: { name: 'Người gửi mẫu', phone: '000' }, recipient: { name: 'Người nhận mẫu', phone: '000' },
+    pickupServiceDurationMinutes: 10, deliveryServiceDurationMinutes: 10,
+    items: [{ description: 'Hàng mẫu', packageType: 'CARTON', packages: [{ lengthMm: 100, widthMm: 100, heightMm: 100, weightG: '1000' }] }] });
+  const incoming = { ...base, orderNumber: 'HUB-DEMO-KHO-NGUON', reviewStatus: 'SUBMITTED' as const,
+    fullWarehouseStops: ['stop-0'], warehouseFullReportedAt: { [sourceId]: '2026-12-15T01:30:00Z' } };
+  const forOrder = (id: string) => ({ ...base, id, stops: base.stops.map(stop => ({ ...stop, orderId: id })),
+    items: base.items.map(item => ({ ...item, packages: item.packages.map(pkg => ({ ...pkg, orderId: id })) })) });
+  const moving = { ...forOrder(customerId), orderNumber: 'HUB-DEMO-KHO-DICH', status: 'IN_TRANSIT' as const,
+    reviewStatus: 'APPROVED' as const, fullWarehouseStops: ['stop-1'] };
+  const blocked = { ...forOrder(packageId), reviewStatus: 'SUBMITTED' as const, orderNumber: 'HUB-DEMO-CHO-KHO',
+    fullWarehouseStops: ['stop-1'] };
+  const normal = { ...forOrder(vehicleId), orderNumber: 'HUB-DEMO-BINH-THUONG' };
+  let sent = false;
+  await page.route('**/hub/orders?**', route => {
+    const filtered = new URL(route.request().url()).searchParams.get('warehouseReceiving') === 'FULL';
+    const items = filtered ? [incoming, moving, blocked] : [incoming, moving, blocked, normal];
+    return route.fulfill({ json: { items, total: items.length, page: 1, pageSize: 25 } });
+  });
+  await page.route(`**/hub/orders/${orderId}`, route => route.fulfill({ json: incoming }));
+  for (const id of [orderId, blocked.id]) {
+    await page.route(`**/hub/orders/${id}/warehouse-options`, route => route.fulfill({ json: {
+      version: 1, hasRequestedAddresses: true, source: { full: id === orderId, options: id === orderId
+        ? [{ id: vehicleId, code: 'WH-DEMO-02', name: 'Kho dự phòng mẫu', distanceMeters: 8700 }] : [] },
+      destination: { full: id === blocked.id, options: [] },
+    } }));
+  }
+  await page.route(`**/hub/orders/${orderId}/warehouse-quote`, route => {
+    expect(route.request().postDataJSON()).toEqual({ version: 1, sourceReplacementId: vehicleId });
+    return route.fulfill({ json: { amountVnd: 185000 } });
+  });
+  await page.route(`**/hub/orders/${orderId}/review`, route => {
+    expect(route.request().postDataJSON()).toMatchObject({ sourceReplacementId: vehicleId, expectedAutomaticAmountVnd: 185000 });
+    sent = true;
+    return route.fulfill({ json: { ...incoming, reviewStatus: 'APPROVED', hubEstimatedAmountVnd: 185000 } });
+  });
+
+  await page.goto('/hub-orders');
+  await expect(page.getByText(normal.orderNumber)).toBeVisible();
+  await page.getByRole('combobox', { name: 'Tiếp nhận kho' }).click();
+  await page.getByText('Có kho đầy', { exact: true }).click();
+  await page.getByRole('button', { name: 'Lọc đơn', exact: true }).click();
+  await expect(page.getByText(normal.orderNumber)).toHaveCount(0);
+  const incomingRow = page.getByRole('row').filter({ hasText: incoming.orderNumber });
+  const movingRow = page.getByRole('row').filter({ hasText: moving.orderNumber });
+  await expect(incomingRow.getByText(/Lấy:.*Kho đầy/)).toBeVisible();
+  await expect(movingRow.getByText(/Giao:.*Kho đầy/)).toBeVisible();
+  await expect(movingRow.getByRole('button', { name: 'Duyệt yêu cầu' })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('01-danh-sach-kho-day.png'), fullPage: true });
+
+  await incomingRow.getByRole('button', { name: 'Chi tiết' }).click();
+  await expect(page.getByText(/Báo đầy lúc.*08:30/)).toBeVisible();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Đóng', exact: true }).last().click();
+  await incomingRow.getByRole('button', { name: 'Duyệt yêu cầu' }).click();
+  await dialog.getByRole('combobox', { name: 'Quyết định' }).click();
+  await page.getByText('Thông tin đầy đủ — duyệt', { exact: true }).click();
+  await dialog.getByRole('combobox', { name: 'Kho nguồn thay thế' }).click();
+  await page.getByText(/WH-DEMO-02.*8.7 km/).click();
+  await dialog.getByText('Duyệt yêu cầu vận chuyển').click();
+  await expect(dialog.getByText('Cước dự kiến 185.000 ₫')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Gửi phương án cho khách' })).toBeEnabled();
+  await page.screenshot({ path: testInfo.outputPath('02-goi-y-kho-va-cuoc.png') });
+  await dialog.getByRole('button', { name: 'Gửi phương án cho khách' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(sent).toBe(true);
+
+  await page.getByRole('row').filter({ hasText: blocked.orderNumber }).getByRole('button', { name: 'Duyệt yêu cầu' }).click();
+  await dialog.getByRole('combobox', { name: 'Quyết định' }).click();
+  await page.getByText('Thông tin đầy đủ — duyệt', { exact: true }).click();
+  await expect(dialog.getByText(/Chưa có kho thay thế trong 20 km/)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Gửi phương án cho khách' })).toBeDisabled();
+  await page.screenshot({ path: testInfo.outputPath('03-chua-co-kho-thay-the.png') });
+});
 test('dispatcher sends a concrete warehouse intake quote using the current order version', async ({ page }) => {
   await fixture(page, false);
   const base = makeOrder({ customerId, sourceLocationId: sourceId, destinationLocationId: destId,
@@ -329,6 +424,27 @@ test('loads an old monitoring URL with its supported filters only', async ({ pag
   expect(queries.every(query => query.tab === undefined && query.status === 'PLANNED')).toBe(true);
 });
 
+test('monitoring distinguishes loading, empty and unavailable trip lists', async ({ page }) => {
+  await fixture(page, false);
+  let release = () => {};
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let unavailable = false;
+  await page.route(url => url.pathname === '/trip-monitoring', async route => {
+    await pending;
+    if (unavailable) return route.fulfill({ status: 503, json: { message: 'Tạm thời gián đoạn' } });
+    return route.fulfill({ json: { fetchedAt: '2026-12-01T00:00:00.000Z', items: [], total: 0, page: 1, pageSize: 20 } });
+  });
+  await page.goto('/trips');
+  await expect(page.getByText('Đang tải danh sách chuyến…')).toBeVisible();
+  await expect(page.getByText('Chưa có chuyến trong phạm vi này')).toHaveCount(0);
+  release();
+  await expect(page.getByText('Chưa có chuyến trong phạm vi này')).toBeVisible();
+  unavailable = true;
+  await page.getByRole('button', { name: 'Tải lại', exact: true }).click();
+  await expect(page.getByText('Chưa tải được danh sách chuyến')).toBeVisible();
+  await expect(page.getByText('Chưa có chuyến trong phạm vi này')).toHaveCount(0);
+});
+
 test('refreshes a concurrent receipt edit without discarding local input or overwriting untouched fields', async ({ page }) => {
   const state = await fixture(page, true);
   const original: Receipt = { id: 'receipt-test', receiptNumber: 'WRC-TEST', status: 'DRAFT', version: 1,
@@ -434,6 +550,27 @@ test('dispatcher plans trips without loading or displaying supplemental shift re
   await expect(page.getByText('Yêu cầu ca bổ sung đã gửi', { exact: true })).toHaveCount(0);
   await expect(page.getByLabel('Yêu cầu duyệt ca bổ sung')).toHaveCount(0);
   expect(shiftRequests).toBe(0);
+});
+
+test('branch lead opens and approves a supplemental shift from manual planning', async ({ page }) => {
+  await fixture(page, false, false, true);
+  let decision: { body: unknown; key: string | undefined } | undefined;
+  await page.route(url => url.pathname === '/drivers/manual-shift-requests', route => route.fulfill({
+    json: decision ? [] : [{ id: 'manual-shift', driver: { fullName: 'Tài xế bổ sung' }, warehouse: { name: 'Kho Sóng Thần' },
+      startsAt: '2026-12-15T09:00:00.000Z', endsAt: '2026-12-15T12:00:00.000Z', reason: 'Tăng ca giao hàng' }],
+  }));
+  await page.route(url => url.pathname === '/drivers/manual-shift-requests/manual-shift/decision', route => {
+    decision = { body: route.request().postDataJSON(), key: route.request().headers()['idempotency-key'] };
+    return route.fulfill({ status: 201, json: {} });
+  });
+  await page.goto('/dispatch-manual');
+  await page.getByText('Yêu cầu bổ sung ca', { exact: true }).click();
+  await expect(page.getByText('Tài xế bổ sung', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Duyệt ca', exact: true }).click();
+  await expect(page.getByText('Tài xế có thể nhận việc tại kho đúng giờ?')).toBeVisible();
+  await page.getByRole('tooltip').getByRole('button', { name: 'Duyệt ca', exact: true }).click();
+  await expect(page.getByText('Đã duyệt ca bổ sung')).toBeVisible();
+  expect(decision).toEqual({ body: { branchId, decision: 'APPROVED', readyAtWarehouse: true }, key: expect.any(String) });
 });
 
 test('branch lead approves one vehicle use from the confirmed warehouse', async ({ page }) => {

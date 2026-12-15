@@ -6,7 +6,7 @@ import { HubExecutionService } from './hub-execution.service';
 import { HubBreakdownReport, HubIncidentCommand, HubIncidentQuery, HubIncidentsService } from './hub-incidents.service';
 import { ConfirmHubServiceDto, ConfirmWarehouseReceiptDto, CreateHubOrderDto, CreateServiceRouteDto, CreateWarehouseDto,
   CreateWarehouseReceiptDto, HubCancelDto, HubOrderQueryDto, HubPageDto, HubRouteQueryDto, HubTimestampDto, HubVehicleDoorDto, HubVersionDto, LoadWarehouseStopDto, ReviewHubOrderDto, UpdateHubOrderDto, UpdateServiceRouteDto, UpdateWarehouseDto, UpdateWarehouseReceiptDto, VehicleCheckInDto, WarehouseVehicleLookupDto, WarehouseVehiclesQueryDto, WarehouseStopsQueryDto, WarehouseReceiptsQueryDto, WarehouseMilestoneDto } from './hub.dto';
-import { ConfirmWarehousePaymentDto, IntakeDecisionDto, IntakeQuoteDto, WarehouseFreightTariffDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
+import { ConfirmWarehousePaymentDto, HubWarehouseQuoteDto, IntakeDecisionDto, IntakeQuoteDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
 
 @Controller('hub/driver-incident-reports')
 export class HubDriverIncidentReportsController {
@@ -52,6 +52,10 @@ export class HubOrdersController {
   @Get(':id') @RequirePermission('authenticated') detail(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.get(req.user, id); }
   @Get(':id/warehouse-options') @RequirePermission('orders.write')
   warehouseOptions(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.warehouseOptions(req.user, id); }
+  @Post(':id/warehouse-quote') @RequirePermission('orders.write')
+  warehouseQuote(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: HubWarehouseQuoteDto) {
+    return this.service.warehouseQuote(req.user, id, dto);
+  }
   @Post(':id/cancel') @RequirePermission('authenticated') cancel(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: HubCancelDto, @Headers('idempotency-key') key?: string) { return this.service.cancel(req.user, id, dto, key); }
   @Get(':id/tracking') @Header('Cache-Control', 'private, no-store') @RequirePermission('authenticated') tracking(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) { return this.service.tracking(req.user, id); }
   @Patch(':id') @RequirePermission('authenticated') update(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateHubOrderDto, @Headers('idempotency-key') key?: string) { return this.service.update(req.user, id, dto, key); }
@@ -96,7 +100,7 @@ export class WarehousesController {
   returnIntakePackage(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('packageId', ParseUUIDPipe) packageId: string, @Body() dto: HubCancelDto, @Headers('idempotency-key') key?: string) {
     return this.service.returnIntakePackage(req.user, id, packageId, dto, key);
   }
-  @Get(':id/inbound-orders') @RequirePermission('warehouses.read') inbound(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) { return this.service.inbound(req.user, id, query); }
+  @Get(':id/inbound-orders') @RequirePermission('warehouses.read') inbound(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: WarehouseInboundQueryDto) { return this.service.inbound(req.user, id, query); }
   @Get(':id/intake-bills') @RequirePermission('warehouses.receive')
   intakeBills(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) {
     return this.service.intakeBills(req.user, id, query);

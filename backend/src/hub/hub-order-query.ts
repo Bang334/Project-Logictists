@@ -19,6 +19,10 @@ export function hubOrderQuery(query: HubOrderQueryDto, scope: 'OWN' | 'READY' = 
     ...(query.packageStatus ? { packages: { some: { status: query.packageStatus } } } : {}),
     ...((start || end) ? { createdAt: { gte: start, lt: end } } : {}),
     AND: [
+      ...(scope === 'OWN' && query.warehouseReceiving === 'FULL' ? [{
+        stops: { some: { type: { in: ['PICKUP' as const, 'DELIVERY' as const] },
+          location: { active: true, type: 'CENTRAL_WAREHOUSE' as const, receivingFull: true } } },
+      }] : []),
       ...(query.sourceLocationId ? [{ stops: { some: { type: 'PICKUP' as const, locationId: query.sourceLocationId } } }] : []),
       ...(query.destinationLocationId ? [{ stops: { some: { type: 'DELIVERY' as const, locationId: query.destinationLocationId } } }] : []),
       ...(orderNumber ? [scope === 'READY' ? orderNumber : {

@@ -7,12 +7,12 @@ import { customerAccountFilter } from '../auth/customer-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
 import { CreateOrderDto } from '../orders/dto/create-order.dto';
-import { newDispatchOrderWhere, orderInclude, serializeOrder, validateOrderInput } from '../orders/order-contract';
+import { newDispatchOrderWhere, orderInclude, OrderRecord, serializeOrder, validateOrderInput } from '../orders/order-contract';
 import { hubReadyOrderSelect, serializeHubReadyOrder } from '../orders/hub-ready-order';
 import { hubDemoCohort, withOperationalOrders } from '../orders/hub-demo-cohort';
 import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService, hubJson } from './hub-command.service';
-import { ConfirmHubServiceDto, CreateHubOrderDto, HubCancelDto, HubOrderQueryDto, ReviewHubOrderDto, UpdateHubOrderDto } from './hub.dto';
+import { ConfirmHubServiceDto, CreateHubOrderDto, HubCancelDto, HubOrderQueryDto, HubWarehouseQuoteDto, ReviewHubOrderDto, UpdateHubOrderDto } from './hub.dto';
 import { hubOrderQuery } from './hub-order-query';
 import { requireWarehouse } from './hub-access';
 import { requireRelayWarehouse } from './hub-relay';
@@ -37,16 +37,30 @@ export class HubOrdersService {
       : { branchId: branchFilter(user, permission) }) };
   }
   async list(user: Principal, query: HubOrderQueryDto) {
-    const [total, rows] = await this.prisma.$transaction(async tx => {
+    const [total, items] = await this.prisma.$transaction(async tx => {
       const cohort = user.role === 'CUSTOMER' ? undefined : await hubDemoCohort(tx);
       const where: Prisma.OrderWhereInput = { AND: [
         this.filter(user, 'orders.read'), hubOrderQuery(query), withOperationalOrders(cohort),
         ...(query.branchId ? [{ branchId: query.branchId }] : []),
       ] };
-      return Promise.all([tx.order.count({ where }), tx.order.findMany({ where, include: orderInclude,
+      const [total, rows] = await Promise.all([tx.order.count({ where }), tx.order.findMany({ where, include: orderInclude,
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (query.page - 1) * query.pageSize, take: query.pageSize })]);
+      if (user.role === 'CUSTOMER') return [total, rows.map(serializeOrder)] as const;
+      const full = await this.fullOrderWarehouses(tx, rows);
+      return [total, rows.map(row => ({ ...serializeOrder(row),
+        fullWarehouseStops: row.stops.filter(stop => stop.locationId && full.has(stop.locationId)).map(stop => stop.id),
+      }))] as const;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    return { total, page: query.page, pageSize: query.pageSize, items: rows.map(serializeOrder) };
+    return { total, page: query.page, pageSize: query.pageSize, items };
+  }
+  private async fullOrderWarehouses(tx: Prisma.TransactionClient, orders: OrderRecord[]) {
+    const ids = [...new Set(orders.flatMap(order => order.stops.flatMap(stop =>
+      stop.locationId && (stop.type === 'PICKUP' || stop.type === 'DELIVERY') ? [stop.locationId] : [])))];
+    if (!ids.length) return new Set<string>();
+    const warehouses = await tx.location.findMany({ where: {
+      id: { in: ids }, active: true, type: 'CENTRAL_WAREHOUSE', receivingFull: true,
+    }, select: { id: true } });
+    return new Set(warehouses.map(warehouse => warehouse.id));
   }
   async readyQueue(user: Principal, query: HubOrderQueryDto) {
     assertPermission(user, 'trips.plan', query.branchId);
@@ -66,7 +80,21 @@ export class HubOrdersService {
     if (!order) throw new NotFoundException({ code: 'HUB_ORDER_NOT_FOUND', message: 'Không tìm thấy yêu cầu liên kho trong phạm vi.' });
     return order;
   }
-  async get(user: Principal, id: string) { return serializeOrder(await this.detail(this.prisma, user, id)); }
+  async get(user: Principal, id: string) {
+    if (user.role === 'CUSTOMER') return serializeOrder(await this.detail(this.prisma, user, id));
+    return this.prisma.$transaction(async tx => {
+      const order = await this.detail(tx, user, id);
+      const full = await this.fullOrderWarehouses(tx, [order]);
+      const reports = full.size ? await tx.auditLog.groupBy({ by: ['entityId'], where: {
+        entityType: 'Location', entityId: { in: [...full] }, action: 'WAREHOUSE_UPDATED',
+        changeSummary: { path: ['receivingFull'], equals: true },
+      }, _max: { timestamp: true } }) : [];
+      const reportedAt = new Map(reports.map(report => [report.entityId, report._max.timestamp]));
+      return { ...serializeOrder(order), fullWarehouseStops: order.stops
+        .filter(stop => stop.locationId && full.has(stop.locationId)).map(stop => stop.id),
+      warehouseFullReportedAt: Object.fromEntries(reportedAt) };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
   private async canonical(tx: Prisma.TransactionClient, user: Principal, input: CreateHubOrderDto, relayId = input.relayLocationId): Promise<CreateOrderDto> {
     if (input.sourceLocationId === input.destinationLocationId) throw new BadRequestException('Kho nguồn và kho đích phải khác nhau.');
     const locationIds = [...new Set([input.sourceLocationId, input.destinationLocationId, ...(relayId ? [relayId] : [])])];
@@ -191,11 +219,44 @@ export class HubOrdersService {
       destination: { full: destination.receivingFull, options: destinationOptions } };
   }
 
+  private async quotedFreight(tx: Prisma.TransactionClient, order: OrderRecord, source: string, destination: string) {
+    if (source === destination) throw new ConflictException('Kho nguồn và kho đích phải khác nhau.');
+    const routes = await this.servicePath(tx, source, destination, order.hubRelayLocationId, order.branchId);
+    const tariffs = routes.flatMap(route => {
+      const tariff = readFreightTariff(route.freightTariff);
+      return tariff ? [tariff] : [];
+    });
+    if (!tariffs.length) return null;
+    if (tariffs.length !== routes.length) throw new ConflictException('Cần cấu hình biểu cước cho đủ các chặng.');
+    return { tariffs, amountVnd: calculateFreight(tariffs, order.items.flatMap(item => item.packages), Number(order.charges[0]?.amount ?? 0)) };
+  }
+
+  async warehouseQuote(user: Principal, id: string, input: HubWarehouseQuoteDto) {
+    const verified = await this.warehouseOptions(user, id);
+    const replacements = [input.sourceReplacementId, input.destinationReplacementId];
+    return this.prisma.$transaction(async tx => {
+      const order = await this.detail(tx, user, id, 'orders.write');
+      if (verified.version !== input.version || order.version !== input.version) {
+        throw new ConflictException('Yêu cầu đã thay đổi. Hãy tải lại trước khi xem cước.');
+      }
+      const stops = [order.stops.find(stop => stop.type === 'PICKUP'), order.stops.find(stop => stop.type === 'DELIVERY')];
+      const chosen = [verified.source, verified.destination].map((end, index) => {
+        const replacement = replacements[index];
+        const selected = end.full && replacement ? end.options.find(option => option.id === replacement)?.id
+          : !end.full && !replacement ? stops[index]?.locationId : null;
+        if (!selected) throw new ConflictException('Kho thay thế không hợp lệ. Hãy tải lại danh sách kho.');
+        return selected;
+      });
+      const quote = await this.quotedFreight(tx, order, chosen[0], chosen[1]);
+      return { amountVnd: quote?.amountVnd ?? null };
+    });
+  }
+
   async review(user: Principal, id: string, input: ReviewHubOrderDto, key?: string) {
     if (!['APPROVED', 'NEEDS_INFORMATION', 'REJECTED'].includes(input.decision)) throw new BadRequestException('Quyết định duyệt không hợp lệ.');
     if (input.decision !== 'APPROVED' && !input.note?.trim()) throw new BadRequestException('Cần nêu lý do hoặc thông tin cần bổ sung.');
     const replacementIds = [input.sourceReplacementId, input.destinationReplacementId];
-    if (input.decision !== 'APPROVED' && (replacementIds.some(Boolean) || input.estimatedAmountVnd !== undefined)) {
+    if (input.decision !== 'APPROVED' && (replacementIds.some(Boolean) || input.estimatedAmountVnd !== undefined || input.expectedAutomaticAmountVnd !== undefined)) {
       throw new BadRequestException('Chỉ gửi kho và cước đề xuất khi duyệt yêu cầu.');
     }
     let verified: Awaited<ReturnType<typeof this.warehouseOptions>> | undefined;
@@ -238,16 +299,13 @@ export class HubOrdersService {
           if (replacementId) await tx.orderStop.update({ where: { id: stop.id }, data: { locationId: selected.id,
             address: selected.address, latitude: selected.latitude, longitude: selected.longitude } });
         }
-        if (chosen[0] === chosen[1]) throw new ConflictException('Kho nguồn và kho đích phải khác nhau.');
-        const routes = await this.servicePath(tx, chosen[0], chosen[1], order.hubRelayLocationId, order.branchId);
-        const tariffs = routes.flatMap(route => {
-          const tariff = readFreightTariff(route.freightTariff);
-          return tariff ? [tariff] : [];
-        });
-        if (tariffs.length) {
-          if (tariffs.length !== routes.length) throw new ConflictException('Cần cấu hình biểu cước cho đủ các chặng.');
-          estimatedAmountVnd = calculateFreight(tariffs, order.items.flatMap(item => item.packages), Number(order.charges[0]?.amount ?? 0));
-          tariffSnapshot = hubJson(tariffs);
+        const quote = await this.quotedFreight(tx, order, chosen[0], chosen[1]);
+        if (input.expectedAutomaticAmountVnd !== undefined && quote?.amountVnd !== input.expectedAutomaticAmountVnd) {
+          throw new ConflictException('Cước dự kiến đã thay đổi. Hãy xem lại cước trước khi gửi khách.');
+        }
+        if (quote) {
+          estimatedAmountVnd = quote.amountVnd;
+          tariffSnapshot = hubJson(quote.tariffs);
         } else if ((order.hubRequestedAddresses || replacementIds.some(Boolean)) && estimatedAmountVnd == null) {
           throw new BadRequestException('Tuyến chưa có biểu cước. Cần nhập cước dự kiến hoặc cấu hình biểu cước tuyến.');
         }
