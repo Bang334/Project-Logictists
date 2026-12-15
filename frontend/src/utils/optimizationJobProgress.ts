@@ -18,6 +18,9 @@ export type OptimizationProgressView = {
   message: string;
   searchBudgetSeconds?: number;
   maxSolverSeconds?: number;
+  stopMode?: 'CONVERGENCE' | 'FIXED_CEILING';
+  safetyLimitSeconds?: number;
+  isConvergence?: boolean;
 };
 
 const metricSummary = (details: OptimizationJobProgressUI['details']) => {
@@ -47,12 +50,16 @@ const computeStagePercent = ({
   stageElapsedSeconds,
   searchBudgetSeconds,
   maxSolverSeconds,
+  stopMode,
+  hasVerifiedSolution,
 }: {
   stage: OptimizationJobProgressUI['stage'] | undefined;
   elapsedSeconds: number;
   stageElapsedSeconds: number;
   searchBudgetSeconds?: number;
   maxSolverSeconds?: number;
+  stopMode?: 'CONVERGENCE' | 'FIXED_CEILING';
+  hasVerifiedSolution?: boolean;
 }): number => {
   const safeElapsed = Math.max(0, elapsedSeconds);
   const safeStageElapsed = Math.max(0, stageElapsedSeconds);
@@ -61,6 +68,11 @@ const computeStagePercent = ({
     case 'BUILDING_MATRIX':
       return Math.min(24, 14 + Math.round(10 * Math.min(1, safeStageElapsed / 15)));
     case 'SEARCHING_SOLUTIONS': {
+      if (stopMode === 'CONVERGENCE') {
+        return hasVerifiedSolution
+          ? 64
+          : Math.min(42, 26 + Math.round(16 * Math.min(1, safeStageElapsed / 20)));
+      }
       const effectiveSearch = Math.max(
         5,
         searchBudgetSeconds ?? (maxSolverSeconds ? Math.round(maxSolverSeconds * 0.65) : 60),
@@ -102,6 +114,10 @@ export const buildOptimizationProgressView = ({
       ? jobSearchBudgetSeconds
       : undefined);
   const resolvedMaxSolver = details.maxSolverSeconds;
+  const resolvedSafetyLimit = details.safetyLimitSeconds ?? details.maxSolverSeconds;
+  const stopMode =
+    details.stopMode ?? (details.cycle !== undefined ? 'CONVERGENCE' : 'FIXED_CEILING');
+  const isConvergence = stopMode === 'CONVERGENCE';
   const effectiveStageElapsed = stageElapsedSeconds ?? elapsedSeconds;
 
   if (status === 'PENDING') {
@@ -112,6 +128,9 @@ export const buildOptimizationProgressView = ({
       message: 'Job đã được lưu bền vững và đang chờ đến lượt xử lý.',
       searchBudgetSeconds: resolvedSearchBudget,
       maxSolverSeconds: resolvedMaxSolver,
+      stopMode,
+      safetyLimitSeconds: resolvedSafetyLimit,
+      isConvergence,
     };
   }
   if (status === 'RETRYING') {
@@ -122,6 +141,9 @@ export const buildOptimizationProgressView = ({
       message: 'Lần chạy trước gặp lỗi tạm thời; hệ thống sẽ thử lại có giới hạn.',
       searchBudgetSeconds: resolvedSearchBudget,
       maxSolverSeconds: resolvedMaxSolver,
+      stopMode,
+      safetyLimitSeconds: resolvedSafetyLimit,
+      isConvergence,
     };
   }
   if (status === 'CANCEL_REQUESTED') {
@@ -131,6 +153,8 @@ export const buildOptimizationProgressView = ({
       stageElapsedSeconds: effectiveStageElapsed,
       searchBudgetSeconds: resolvedSearchBudget,
       maxSolverSeconds: resolvedMaxSolver,
+      stopMode,
+      hasVerifiedSolution: details.hasVerifiedSolution,
     });
     return {
       currentStep: 0,
@@ -139,6 +163,22 @@ export const buildOptimizationProgressView = ({
       message: 'Kết quả đến sau yêu cầu hủy sẽ không được ghi nhận.',
       searchBudgetSeconds: resolvedSearchBudget,
       maxSolverSeconds: resolvedMaxSolver,
+      stopMode,
+      safetyLimitSeconds: resolvedSafetyLimit,
+      isConvergence,
+    };
+  }
+  if (status === 'STOP_REQUESTED' || details.stopRequested) {
+    return {
+      currentStep: progress?.stage === 'BUILDING_ROUTE_GEOMETRY' ? 3 : 2,
+      percent: 82,
+      title: 'Đang dừng tìm kiếm và lấy phương án tốt nhất',
+      message: 'Đang hoàn tất kiểm chứng & chốt phương án tốt nhất đang giữ.',
+      searchBudgetSeconds: resolvedSearchBudget,
+      maxSolverSeconds: resolvedMaxSolver,
+      stopMode,
+      safetyLimitSeconds: resolvedSafetyLimit,
+      isConvergence,
     };
   }
 
@@ -149,8 +189,13 @@ export const buildOptimizationProgressView = ({
       : details.routingProvider === 'MAPBOX'
         ? 'Mapbox'
         : 'dịch vụ tính đường';
-  const budget =
-    details.maxSolverSeconds === undefined
+  const budget = isConvergence
+    ? details.isSinglePass || (details.patienceSec ?? 0) > 0
+      ? ` Chạy 1 lượt liên tục · Đứng yên ${Math.floor(details.stagnantSec ?? 0)}/${Math.round(details.patienceSec ?? 0)} giây.`
+      : details.cycle
+        ? ` Vòng ${details.cycle} · Trì trệ ${details.stagnantCycles ?? 0}/${details.patience ?? 3}.`
+        : ' Hội tụ 1 lượt liên tục.'
+    : details.maxSolverSeconds === undefined
       ? ''
       : details.searchBudgetSeconds === undefined
         ? ` Ngân sách tự động, trần ${details.maxSolverSeconds} giây.`
@@ -162,6 +207,8 @@ export const buildOptimizationProgressView = ({
     stageElapsedSeconds: effectiveStageElapsed,
     searchBudgetSeconds: resolvedSearchBudget,
     maxSolverSeconds: resolvedMaxSolver,
+    stopMode,
+    hasVerifiedSolution: details.hasVerifiedSolution,
   });
 
   switch (progress?.stage) {
@@ -173,6 +220,9 @@ export const buildOptimizationProgressView = ({
         message: `${metrics || 'Dữ liệu đầu vào đã sẵn sàng'} · đang lấy quãng đường và thời gian từ ${provider}.`,
         searchBudgetSeconds: resolvedSearchBudget,
         maxSolverSeconds: resolvedMaxSolver,
+        stopMode,
+        safetyLimitSeconds: resolvedSafetyLimit,
+        isConvergence,
       };
     case 'SEARCHING_SOLUTIONS':
       return {
@@ -182,6 +232,9 @@ export const buildOptimizationProgressView = ({
         message: `${metrics || 'Snapshot đã được khóa'} · đang đánh giá cách chia ca, ghép chuyến và thứ tự lấy–giao.${budget}`,
         searchBudgetSeconds: resolvedSearchBudget,
         maxSolverSeconds: resolvedMaxSolver,
+        stopMode,
+        safetyLimitSeconds: resolvedSafetyLimit,
+        isConvergence,
       };
     case 'BUILDING_ROUTE_GEOMETRY':
       return {

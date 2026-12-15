@@ -6,6 +6,7 @@ describe('PrismaService transient disconnect resilience', () => {
     expect(isTransientDbError({ code: 'P1001', message: "Can't reach database server" })).toBe(true);
     expect(isTransientDbError({ code: 'P2024', message: 'Timed out fetching a new connection from the connection pool.' })).toBe(false);
     expect(isTransientDbError(new Error('Server has closed the connection.'))).toBe(true);
+    expect(isTransientDbError({ code: 'P2024', message: 'Timed out fetching a new connection from the connection pool' })).toBe(false);
     expect(isTransientDbError({ code: 'P2002', message: 'Unique constraint failed' })).toBe(false);
     expect(isTransientDbError(new Error('Validation failed'))).toBe(false);
   });

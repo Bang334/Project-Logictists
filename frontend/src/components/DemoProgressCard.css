@@ -74,6 +74,8 @@
 .demo-live-progress__actions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .demo-live-steps {

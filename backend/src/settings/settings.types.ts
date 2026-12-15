@@ -11,8 +11,11 @@ export interface StackingSettings {
 }
 
 export type OptimizationPlanningMode = 'ECONOMY' | 'BALANCED';
+export type OptimizationStopMode = 'CONVERGENCE' | 'FIXED_CEILING';
 
 export interface OptimizationSettings {
+  stopMode: OptimizationStopMode;
+  earlyStopPatience: number;
   defaultSearchBudgetSeconds: number;
   maxTimeSeconds: number;
   hybridSeedCount: number;
@@ -90,6 +93,8 @@ export interface ResolvedStackingPolicy {
 }
 
 export const MAX_OPTIMIZATION_CEILING_SECONDS = 3600;
+export const DEFAULT_CONVERGENCE_PATIENCE = 3;
+export const DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS = MAX_OPTIMIZATION_CEILING_SECONDS;
 export const DERIVED_SEARCH_BUDGET_RATIO = 0.63;
 export const DEFAULT_UNASSIGNED_ORDER_PENALTY_VND = 1_000_000_000;
 export const DEFAULT_CARGO_DETOUR_FIXED_VND_PER_KM = 500;
@@ -123,8 +128,10 @@ export const COMPANY_SETTING_DEFAULTS: {
     maxTopLoadPercent: 30,
   },
   optimization: {
-    defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(600),
-    maxTimeSeconds: 600,
+    stopMode: 'CONVERGENCE',
+    earlyStopPatience: DEFAULT_CONVERGENCE_PATIENCE,
+    defaultSearchBudgetSeconds: 0,
+    maxTimeSeconds: DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS,
     hybridSeedCount: 0,
     planningMode: 'ECONOMY',
     dispatchPreparationMinutes: 20,

@@ -9,14 +9,15 @@ jest.mock('axios');
 describe('TripsService driver schedule demo settings', () => {
   afterEach(() => jest.clearAllMocks());
 
-  it.each([[0, 76], [180, 76]])('derives driver schedule demo search budget from company maxTimeSeconds ceiling (legacy stored budget %s)', async (budget, expectedDerivedSec) => {
+  it('forwards CONVERGENCE solver settings when earlyStopPatience is unset (legacy row migration)', async () => {
     const prisma = {
       systemSetting: {
         findFirst: jest.fn().mockResolvedValue({
           ...buildCompanySeedCreateData(),
-          defaultSearchBudgetSeconds: budget,
+          defaultSearchBudgetSeconds: 0,
           maxOptimizationTimeSeconds: 120,
           hybridSeedCount: 3,
+          earlyStopPatience: null,
         }),
       },
     };
@@ -27,12 +28,22 @@ describe('TripsService driver schedule demo settings', () => {
     );
     (axios.get as jest.Mock).mockResolvedValue({ data: { order_count: 267, search_budget_sec: 132 } });
     (axios.post as jest.Mock).mockResolvedValue({ data: {} });
-    const solverSettings = { search_time_seconds: null, max_time_seconds: 120, hybrid_seed_count: 3, early_stop_patience: 0 };
+    const solverSettings = {
+      stop_mode: 'CONVERGENCE',
+      search_time_seconds: null,
+      max_time_seconds: 3600,
+      safety_limit_seconds: 3600,
+      hybrid_seed_count: 3,
+      early_stop_patience: 3,
+      convergence_patience: 3,
+      planning_mode: 'ECONOMY',
+    };
 
     await expect(service.requestDriverScheduleDemo()).resolves.toEqual({
       order_count: 267,
-      search_budget_sec: expectedDerivedSec,
-      max_time_sec: 120,
+      stop_mode: 'CONVERGENCE',
+      search_budget_sec: 0,
+      max_time_sec: 3600,
     });
     await service.requestDriverScheduleDemo('/jobs', { owner_id: 'user' });
     expect(axios.post).toHaveBeenLastCalledWith(expect.stringContaining('/driver-schedule/jobs'),
@@ -44,6 +55,50 @@ describe('TripsService driver schedule demo settings', () => {
     }
     expect(resolveEffectiveSettings).toHaveBeenCalledTimes(6);
     expect(resolveEffectiveSettings.mock.calls.every(([branchId]) => branchId === null)).toBe(true);
+  });
+
+  it('derives driver schedule demo search budget from company maxTimeSeconds ceiling when FIXED_CEILING mode is active (earlyStopPatience=0)', async () => {
+    const prisma = {
+      systemSetting: {
+        findFirst: jest.fn().mockResolvedValue({
+          ...buildCompanySeedCreateData(),
+          defaultSearchBudgetSeconds: 76,
+          maxOptimizationTimeSeconds: 120,
+          hybridSeedCount: 3,
+          earlyStopPatience: 0,
+        }),
+      },
+    };
+    const settingsService = new SettingsService(prisma as never);
+    const service = new TripsService(
+      prisma as never, {} as never, {} as never, {} as never, settingsService,
+    );
+    (axios.get as jest.Mock).mockResolvedValue({ data: { order_count: 267, search_budget_sec: 132 } });
+    (axios.post as jest.Mock).mockResolvedValue({ data: {} });
+
+    await expect(service.requestDriverScheduleDemo()).resolves.toEqual({
+      order_count: 267,
+      stop_mode: 'FIXED_CEILING',
+      search_budget_sec: 76,
+      max_time_sec: 120,
+    });
+    await service.requestDriverScheduleDemo('/jobs', { owner_id: 'user' });
+    expect(axios.post).toHaveBeenLastCalledWith(
+      expect.stringContaining('/driver-schedule/jobs'),
+      {
+        owner_id: 'user',
+        solver_settings: {
+          stop_mode: 'FIXED_CEILING',
+          search_time_seconds: 76,
+          max_time_seconds: 120,
+          safety_limit_seconds: 120,
+          hybrid_seed_count: 3,
+          early_stop_patience: 0,
+          planning_mode: 'ECONOMY',
+        },
+      },
+      { timeout: 90_000 },
+    );
   });
 
   it('forwards dataset_id query parameter when requesting driver schedule demo metadata', async () => {
@@ -294,6 +349,8 @@ describe('TripsService.runDemoOptimization road geometry', () => {
           maxTopLoadPercent: 40,
         },
         optimization: {
+          stopMode: 'FIXED_CEILING',
+          earlyStopPatience: 0,
           defaultSearchBudgetSeconds: 60,
           maxTimeSeconds: 240,
           hybridSeedCount: 2,
@@ -347,5 +404,88 @@ describe('TripsService.runDemoOptimization road geometry', () => {
     });
     expect(sentPayload.policy_overrides.cargo_holding_cost_vnd_per_ton_hour).toBeUndefined();
     expect(response.searchBudgetSeconds).toBe(151);
+  });
+
+  it('forwards CONVERGENCE stop_mode without a fixed time_budget_seconds ceiling when using default CONVERGENCE settings', async () => {
+    (axios.post as jest.Mock).mockResolvedValue({
+      data: {
+        job_id: 'demo_3d_danang_complex',
+        solver_run_count: 1,
+        fully_served_candidate_count: 1,
+        stop_mode: 'CONVERGENCE',
+        stop_reason: 'CONVERGED',
+        candidates: [
+          {
+            rank: 1,
+            search_strategy: 'Hybrid',
+            solver_objective: 100,
+            is_best_found: true,
+            result: {
+              job_id: 'demo_3d_danang_complex',
+              package_contract_version: '1',
+              status: 'SUCCESS',
+              routes: [],
+              unassigned_orders: [],
+              total_distance_km: 120,
+              total_duration_minutes: 300,
+              total_cost_vnd: 2000000,
+              diagnostics: [],
+            },
+          },
+        ],
+      },
+    });
+
+    const mockSettingsService = {
+      resolveEffectiveSettings: jest.fn().mockResolvedValue({
+        stacking: {
+          enabled: true,
+          ownerMode: 'ANY_CUSTOMER',
+          maxTiers: 3,
+          liftClearanceCm: 5.0,
+          maxTopLoadPercent: 30,
+        },
+        optimization: {
+          stopMode: 'CONVERGENCE',
+          earlyStopPatience: 3,
+          defaultSearchBudgetSeconds: 0,
+          maxTimeSeconds: 3600,
+          hybridSeedCount: 0,
+          dispatchPreparationMinutes: 20,
+          planningMode: 'ECONOMY',
+        },
+        costPenalty: {
+          fuelPricePerLiter: 24_500,
+          monthlyWorkingMinutes: 10_560,
+          workStartTime: '08:00',
+          workEndTime: '17:00',
+          deliveryGraceDays: 3,
+          lateDeliveryPenaltyValue: 100_000,
+        },
+      }),
+    };
+
+    const tripsService = new TripsService(
+      {} as never,
+      { getRoute: jest.fn() } as never,
+      {} as never,
+      {} as never,
+      mockSettingsService as never,
+    );
+
+    const response = await tripsService.runDemoOptimization({
+      caseId: 'demo_3d_danang_complex',
+    });
+
+    const [, sentPayload] = (axios.post as jest.Mock).mock.calls[0];
+    expect(sentPayload).toMatchObject({
+      case_id: 'demo_3d_danang_complex',
+      stop_mode: 'CONVERGENCE',
+      convergence_patience: 3,
+      safety_limit_seconds: 3600,
+      max_time_seconds: 3600,
+    });
+    expect(sentPayload.time_budget_seconds).toBeUndefined();
+    expect(response.searchBudgetSeconds).toBeNull();
   });
 });

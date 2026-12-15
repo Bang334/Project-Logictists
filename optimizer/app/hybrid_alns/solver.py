@@ -13,7 +13,7 @@ import random
 import sys
 import time
 from dataclasses import dataclass
-from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if project_root not in sys.path:
@@ -81,6 +81,11 @@ class HybridALNSSolver:
         objective_first: Optional[bool] = None,
         tail_span_guidance_vnd_per_hour: int = 0,
         skip_consolidation: bool = False,
+        stop_event: Optional[Any] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        max_refine_after_stop_sec: float = 6.0,
+        is_rolling: bool = False,
+        required_source_ids: Optional[Sequence[str]] = None,
     ):
         if time_limit_sec <= 0:
             raise ValueError("time_limit_sec must be greater than zero")
@@ -109,6 +114,14 @@ class HybridALNSSolver:
         self.early_stop_patience = early_stop_patience
         self.has_verified_plan = has_verified_plan
         self.stopped_for_patience = False
+        self.stop_event = stop_event
+        self.progress_callback = progress_callback
+        self.max_refine_after_stop_sec = max(0.5, float(max_refine_after_stop_sec))
+        self.is_rolling = bool(is_rolling)
+        self._required_source_ids: Set[str] = set(required_source_ids or ())
+        self._in_post_stop_refine: bool = False
+        self._live_best_key: Optional[Tuple[int, int, int, int, int]] = None
+        self._last_live_emit_at: float = 0.0
         self.rng = random.Random(random_seed)
         self._route_cache: Dict[
             Tuple[Tuple[object, ...], Tuple[Tuple[str, str], ...]],
@@ -1929,14 +1942,86 @@ class HybridALNSSolver:
             + tail_guidance
         )
 
+    def _is_stopped(self) -> bool:
+        return self.stop_event is not None and bool(self.stop_event.is_set())
+
+    def _should_abort_search(self) -> bool:
+        return self._is_stopped() and not self._in_post_stop_refine
+
+    def _emit_live_candidate(
+        self,
+        routes: List[List[ScheduledStop]],
+        unassigned_set: Set[str],
+        extra_trips: int,
+        econ: int,
+        active_cnt: int,
+    ) -> None:
+        if self.progress_callback is None:
+            return
+        un_cnt = len(unassigned_set)
+        served_cnt = len(self.orders) - un_cnt
+        missing_req = 0
+        if self.is_rolling:
+            if served_cnt <= 0:
+                return
+            if self._required_source_ids and unassigned_set:
+                missing_req = sum(
+                    1
+                    for uid in unassigned_set
+                    if (
+                        (self.order_by_id[uid].source_order_id or uid)
+                        if uid in self.order_by_id
+                        else uid
+                    )
+                    in self._required_source_ids
+                )
+            if missing_req > 0:
+                return
+        elif un_cnt > 0:
+            return
+
+        key = (int(missing_req), int(un_cnt), int(extra_trips), int(econ), int(active_cnt))
+        prev = self._live_best_key
+        if prev is not None and key >= prev:
+            return
+        now_t = time.perf_counter()
+        if prev is not None and prev[:2] == key[:2] and (now_t - self._last_live_emit_at) < 0.25:
+            prev_score = max(1, abs(prev[3]))
+            if (prev[3] - key[3]) / prev_score < 0.0005:
+                return
+        self._live_best_key = key
+        self._last_live_emit_at = now_t
+        op_cost = sum(
+            self._route_cost(index, route)
+            for index, route in enumerate(routes)
+            if route
+        )
+        try:
+            self.progress_callback(
+                {
+                    "missing_required_count": int(missing_req),
+                    "unassigned_count": int(un_cnt),
+                    "served_count": int(served_cnt),
+                    "extra_trips": int(extra_trips),
+                    "est_sel_score": int(econ),
+                    "est_cost_vnd": int(op_cost),
+                    "active_routes": int(active_cnt),
+                    "phase": "ALNS",
+                }
+            )
+        except Exception:
+            pass
+
     def _candidate_key(
         self, routes: List[List[ScheduledStop]], unassigned: List[str],
     ) -> Tuple[int, int, int, int]:
         """Order an elite before audit without allowing costs to buy trips."""
-        un_cnt = len(set(unassigned))
+        unassigned_set = set(unassigned)
+        un_cnt = len(unassigned_set)
         extra_trips = self._extra_order_trips(routes)
         active_cnt = sum(bool(route) for route in routes)
         econ = self._economic_plan_cost(routes, unassigned)
+        self._emit_live_candidate(routes, unassigned_set, extra_trips, econ, active_cnt)
         if self._objective_first:
             return (un_cnt, extra_trips, econ, active_cnt)
         return (un_cnt, extra_trips, active_cnt, econ)
@@ -2446,7 +2531,7 @@ class HybridALNSSolver:
         else:
             self.rng.shuffle(assigned)
         for order_id in assigned[:min(sample_limit, len(assigned))]:
-            if time.perf_counter() >= deadline:
+            if time.perf_counter() >= deadline or self._should_abort_search():
                 break
             reduced = self._remove_orders(routes, {order_id})
             options = self._insertions_for_order(order_id, reduced, deadline, limit=4)
@@ -2609,7 +2694,7 @@ class HybridALNSSolver:
             second_orders = removed_orders_by_route[second_index]
             for first_order in first_orders:
                 for second_order in second_orders:
-                    if time.perf_counter() >= deadline or attempts >= attempt_limit:
+                    if time.perf_counter() >= deadline or attempts >= attempt_limit or self._should_abort_search():
                         return best_exchange
                     attempts += 1
                     reduced = self._remove_orders(routes, {first_order, second_order})
@@ -2850,7 +2935,7 @@ class HybridALNSSolver:
             src_phys = src_v.source_vehicle_id or src_v.id
             src_stops = routes[src_idx]
             for tgt_idx in empty_indices:
-                if time.perf_counter() >= deadline:
+                if time.perf_counter() >= deadline or self._should_abort_search():
                     return best_candidate
                 tgt_v = self.vehicles[tgt_idx]
                 tgt_phys = tgt_v.source_vehicle_id or tgt_v.id
@@ -4634,7 +4719,7 @@ class HybridALNSSolver:
         audited_signatures = set()
         auto_convergence = (
             None
-            if self.early_stop_patience
+            if (self.early_stop_patience or self.stop_event is not None)
             else resolve_auto_convergence_thresholds(
                 order_count=len(self.orders),
                 item_count=sum(len(order.items) for order in self.orders),
@@ -4729,7 +4814,7 @@ class HybridALNSSolver:
 
         observe_candidate(best_routes, best_unassigned)
 
-        while iteration < self.max_iterations and (
+        while not self._is_stopped() and iteration < self.max_iterations and (
             time.perf_counter() < alns_deadline
             or (
                 iteration == 0
@@ -4938,11 +5023,12 @@ class HybridALNSSolver:
 
             self._update_weight(self.destroy_weights, destroy_name, score)
             self._update_weight(self.repair_weights, repair_name, score)
-            if observe_candidate(candidate_routes, candidate_unassigned) or should_stop_on_convergence():
+            if self._is_stopped() or observe_candidate(candidate_routes, candidate_unassigned) or should_stop_on_convergence():
                 break
 
         if (
-            self._has_multi_day
+            not self._is_stopped()
+            and self._has_multi_day
             and len(self.orders) >= 40
             and not best_unassigned
             and time.perf_counter() + (0.9 if self.max_iterations == 0 else 1.8) < deadline
@@ -4959,6 +5045,8 @@ class HybridALNSSolver:
         # 1. CP-SAT Set Partitioning over Route Pool to recombine optimal routes
         if len(elite_candidates) >= 2:
             sp_time_limit = min(5.0 if self._has_multi_day else 4.0, max(0.05, self.time_limit_sec * 0.08))
+            if self._is_stopped():
+                sp_time_limit = min(sp_time_limit, 4.0)
             if self.post_audit_reserve_sec:
                 sp_time_limit = min(sp_time_limit, max(0.0, deadline - time.perf_counter()))
             sp_result = (self._solve_set_partitioning(elite_candidates, time_limit_sec=sp_time_limit)
@@ -4986,79 +5074,95 @@ class HybridALNSSolver:
                 time.perf_counter(),
                 min(hard_finish_deadline - audit_reserve_floor, deadline - audit_reserve_floor),
             )
-        while time.perf_counter() < refine_deadline:
-            improved_in_round = False
-            active_vehicles_now = [idx for idx, r in enumerate(best_routes) if r]
+        stop_refine_cutoff: Optional[float] = None
 
-            # 2.0 Reassign routes to cheaper/already-active physical vehicles first so later moves price on lean trucks.
-            if time.perf_counter() < refine_deadline:
-                veh_deadline = min(
-                    refine_deadline,
-                    time.perf_counter() + max(0.05, (refine_deadline - time.perf_counter()) * 0.20),
-                )
-                reassigned = self._best_vehicle_reassignment(best_routes, best_unassigned, veh_deadline)
-                if reassigned is not None and self._candidate_key(reassigned[1], reassigned[2]) < self._candidate_key(best_routes, best_unassigned):
-                    best_cost, best_routes, best_unassigned = reassigned
+        def _cap_refine_deadline(cur_deadline: float) -> float:
+            nonlocal stop_refine_cutoff
+            if self._is_stopped():
+                if stop_refine_cutoff is None:
+                    stop_refine_cutoff = time.perf_counter() + self.max_refine_after_stop_sec
+                return min(cur_deadline, stop_refine_cutoff)
+            return cur_deadline
+
+        refine_deadline = _cap_refine_deadline(refine_deadline)
+        self._in_post_stop_refine = True
+        try:
+            while time.perf_counter() < _cap_refine_deadline(refine_deadline):
+                refine_deadline = _cap_refine_deadline(refine_deadline)
+                improved_in_round = False
+                active_vehicles_now = [idx for idx, r in enumerate(best_routes) if r]
+
+                # 2.0 Reassign routes to cheaper/already-active physical vehicles first so later moves price on lean trucks.
+                if time.perf_counter() < refine_deadline:
+                    veh_deadline = _cap_refine_deadline(min(
+                        refine_deadline,
+                        time.perf_counter() + max(0.05, (refine_deadline - time.perf_counter()) * 0.20),
+                    ))
+                    reassigned = self._best_vehicle_reassignment(best_routes, best_unassigned, veh_deadline)
+                    if reassigned is not None and self._candidate_key(reassigned[1], reassigned[2]) < self._candidate_key(best_routes, best_unassigned):
+                        best_cost, best_routes, best_unassigned = reassigned
+                        elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
+                        improved_in_round = True
+                        active_vehicles_now = [idx for idx, r in enumerate(best_routes) if r]
+
+                # Give cheap stop moves a bounded share before pair reinsertion.
+                stop_deadline = _cap_refine_deadline(min(refine_deadline, time.perf_counter() + max(0.01, (refine_deadline - time.perf_counter()) * 0.28)))
+                while time.perf_counter() < _cap_refine_deadline(stop_deadline):
+                    moved = self._first_improving_stop_relocation(best_routes, best_unassigned, _cap_refine_deadline(stop_deadline))
+                    if moved is None:
+                        break
+                    best_cost, best_routes, best_unassigned = moved
                     elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
                     improved_in_round = True
-                    active_vehicles_now = [idx for idx, r in enumerate(best_routes) if r]
 
-            # Give cheap stop moves a bounded share before pair reinsertion.
-            stop_deadline = min(refine_deadline, time.perf_counter() + max(0.01, (refine_deadline - time.perf_counter()) * 0.28))
-            while time.perf_counter() < stop_deadline:
-                moved = self._first_improving_stop_relocation(best_routes, best_unassigned, stop_deadline)
-                if moved is None:
-                    break
-                best_cost, best_routes, best_unassigned = moved
-                elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
-                improved_in_round = True
+                # 2.1 Best order exchange (Corridor Cross-Exchange) + intra-route on changed pair
+                if len(active_vehicles_now) > 1 and time.perf_counter() < _cap_refine_deadline(refine_deadline):
+                    ex_deadline = _cap_refine_deadline(min(
+                        refine_deadline,
+                        time.perf_counter() + max(0.05, (refine_deadline - time.perf_counter()) * 0.35),
+                    ))
+                    exchanged = self._best_order_exchange(best_routes, best_unassigned, ex_deadline)
+                    if exchanged is not None:
+                        ex_cost, ex_routes, ex_unassigned, aff = exchanged
+                        ref = self._best_intra_route_relocation(ex_routes, ex_unassigned, aff, ex_deadline)
+                        if ref is not None and self._candidate_key(ref[1], ref[2]) < self._candidate_key(ex_routes, ex_unassigned):
+                            ex_cost, ex_routes, ex_unassigned = ref
+                        if self._candidate_key(ex_routes, ex_unassigned) < self._candidate_key(best_routes, best_unassigned):
+                            best_cost, best_routes, best_unassigned = ex_cost, ex_routes, ex_unassigned
+                            elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
+                            improved_in_round = True
 
-            # 2.1 Best order exchange (Corridor Cross-Exchange) + intra-route on changed pair
-            if len(active_vehicles_now) > 1 and time.perf_counter() < refine_deadline:
-                ex_deadline = min(
-                    refine_deadline,
-                    time.perf_counter() + max(0.05, (refine_deadline - time.perf_counter()) * 0.35),
-                )
-                exchanged = self._best_order_exchange(best_routes, best_unassigned, ex_deadline)
-                if exchanged is not None:
-                    ex_cost, ex_routes, ex_unassigned, aff = exchanged
-                    ref = self._best_intra_route_relocation(ex_routes, ex_unassigned, aff, ex_deadline)
-                    if ref is not None and self._candidate_key(ref[1], ref[2]) < self._candidate_key(ex_routes, ex_unassigned):
-                        ex_cost, ex_routes, ex_unassigned = ref
-                    if self._candidate_key(ex_routes, ex_unassigned) < self._candidate_key(best_routes, best_unassigned):
-                        best_cost, best_routes, best_unassigned = ex_cost, ex_routes, ex_unassigned
+                # 2.2 Intra-route relocation for active routes (includes Adjacent Stop Swap & Pair Reinsertion)
+                if active_vehicles_now and time.perf_counter() < _cap_refine_deadline(refine_deadline):
+                    intra_deadline = _cap_refine_deadline(min(
+                        refine_deadline,
+                        time.perf_counter() + max(0.05, (refine_deadline - time.perf_counter()) * 0.50),
+                    ))
+                    refined_intra = self._best_intra_route_relocation(
+                        best_routes, best_unassigned, active_vehicles_now, intra_deadline
+                    )
+                    if refined_intra is not None and self._candidate_key(refined_intra[1], refined_intra[2]) < self._candidate_key(best_routes, best_unassigned):
+                        best_cost, best_routes, best_unassigned = refined_intra
                         elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
                         improved_in_round = True
 
-            # 2.2 Intra-route relocation for active routes (includes Adjacent Stop Swap & Pair Reinsertion)
-            if active_vehicles_now and time.perf_counter() < refine_deadline:
-                intra_deadline = min(
-                    refine_deadline,
-                    time.perf_counter() + max(0.05, (refine_deadline - time.perf_counter()) * 0.50),
-                )
-                refined_intra = self._best_intra_route_relocation(
-                    best_routes, best_unassigned, active_vehicles_now, intra_deadline
-                )
-                if refined_intra is not None and self._candidate_key(refined_intra[1], refined_intra[2]) < self._candidate_key(best_routes, best_unassigned):
-                    best_cost, best_routes, best_unassigned = refined_intra
-                    elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
-                    improved_in_round = True
+                # 2.3 Best relocation
+                if time.perf_counter() < _cap_refine_deadline(refine_deadline):
+                    relocated = self._best_relocation(
+                        best_routes,
+                        best_unassigned,
+                        _cap_refine_deadline(refine_deadline),
+                        sample_limit=min(len(self.orders), max(20, int(len(self.orders) * 0.35))),
+                    )
+                    if relocated is not None and self._candidate_key(relocated[1], relocated[2]) < self._candidate_key(best_routes, best_unassigned):
+                        best_cost, best_routes, best_unassigned = relocated
+                        elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
+                        improved_in_round = True
 
-            # 2.3 Best relocation
-            if time.perf_counter() < refine_deadline:
-                relocated = self._best_relocation(
-                    best_routes,
-                    best_unassigned,
-                    refine_deadline,
-                    sample_limit=min(len(self.orders), max(20, int(len(self.orders) * 0.35))),
-                )
-                if relocated is not None and self._candidate_key(relocated[1], relocated[2]) < self._candidate_key(best_routes, best_unassigned):
-                    best_cost, best_routes, best_unassigned = relocated
-                    elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
-                    improved_in_round = True
-
-            if not improved_in_round:
-                break
+                if not improved_in_round:
+                    break
+        finally:
+            self._in_post_stop_refine = False
 
         # Bảo đảm nghiệm kinh tế tốt nhất ở từng mức số chuyến đều góp mặt trước khi lọc.
         for _econ_cost, rc_routes, rc_plan_cost in best_by_route_count.values():
@@ -5130,6 +5234,8 @@ class HybridALNSSolver:
             )
             if is_valid:
                 valid_elite_solutions.append(solution)
+                if self._is_stopped() and len(valid_elite_solutions) >= 2:
+                    break
 
         if valid_elite_solutions:
             best_valid_solution = min(
@@ -5317,6 +5423,11 @@ def solve_hybrid_alns(
     has_verified_plan: bool = False,
     tail_span_guidance_vnd_per_hour: int = 0,
     skip_consolidation: bool = False,
+    stop_event: Optional[Any] = None,
+    progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    max_refine_after_stop_sec: float = 6.0,
+    is_rolling: bool = False,
+    required_source_ids: Optional[Sequence[str]] = None,
 ) -> OptimizationSolution:
     if time_limit_sec <= 0:
         raise ValueError("time_limit_sec must be greater than zero")
@@ -5519,6 +5630,11 @@ def solve_hybrid_alns(
         objective_first=objective_first_flag,
         tail_span_guidance_vnd_per_hour=tail_span_guidance_vnd_per_hour,
         skip_consolidation=skip_consolidation,
+        stop_event=stop_event,
+        progress_callback=progress_callback,
+        max_refine_after_stop_sec=max_refine_after_stop_sec,
+        is_rolling=is_rolling,
+        required_source_ids=required_source_ids,
     )
     solution = alns_solver.solve()
     exported_pool = list(getattr(solution, "_alns_route_pool", []))

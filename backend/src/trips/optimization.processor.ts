@@ -141,6 +141,7 @@ export class OptimizationProcessor extends WorkerHost {
       latestProgressDetails = {
         ...latestProgressDetails,
         ...(update.details ?? {}),
+        ...(this.jobControl?.isStopRequested(optimizationJob.id) ? { stopRequested: true } : {}),
       };
       try {
         const changed = await this.prisma.optimizationJob.updateMany({
@@ -154,7 +155,11 @@ export class OptimizationProcessor extends WorkerHost {
           },
         });
         if (changed.count === 1) {
-          this.emitStatus(eventScope, optimizationJob.id, 'RUNNING');
+          this.emitStatus(
+            eventScope,
+            optimizationJob.id,
+            latestProgressDetails.stopRequested === true ? 'STOP_REQUESTED' : 'RUNNING',
+          );
         }
       } catch (error) {
         this.logger.warn(

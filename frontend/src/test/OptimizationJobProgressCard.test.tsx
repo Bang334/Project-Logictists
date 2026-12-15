@@ -1,5 +1,5 @@
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { OptimizationJobProgressCard } from '../components/OptimizationJobProgressCard';
 import type { AutomaticOptimizationResponseUI } from '../types';
 
@@ -91,5 +91,109 @@ describe('OptimizationJobProgressCard', () => {
     expect(items[2]).toHaveClass('is-done');
     expect(items[3]).toHaveClass('is-active');
     expect(items[4]).toHaveClass('is-pending');
+  });
+
+  it('bật nút Dừng & lấy phương án tốt nhất khi có phương án hợp lệ và đổi sang trạng thái chờ dừng', () => {
+    const onStopAndTakeBest = vi.fn();
+    const { rerender } = render(
+      <OptimizationJobProgressCard
+        onStopAndTakeBest={onStopAndTakeBest}
+        job={makeRunningJob({
+          progress: {
+            stage: 'SEARCHING_SOLUTIONS',
+            updatedAt: '2026-12-11T09:01:00.000Z',
+            details: {
+              stopMode: 'CONVERGENCE',
+              cycle: 1,
+              minCycles: 2,
+              stagnantCycles: 0,
+              patience: 3,
+              hasVerifiedSolution: false,
+            },
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: /Dừng & lấy phương án tốt nhất/ })).toBeDisabled();
+
+    rerender(
+      <OptimizationJobProgressCard
+        onStopAndTakeBest={onStopAndTakeBest}
+        job={makeRunningJob({
+          progress: {
+            stage: 'SEARCHING_SOLUTIONS',
+            updatedAt: '2026-12-11T09:01:30.000Z',
+            details: {
+              stopMode: 'CONVERGENCE',
+              cycle: 2,
+              minCycles: 2,
+              stagnantCycles: 1,
+              patience: 3,
+              bestScore: 1_500_000,
+              hasVerifiedSolution: true,
+            },
+          },
+        })}
+      />,
+    );
+
+    const activeStopBtn = screen.getByRole('button', { name: /Dừng & lấy phương án tốt nhất/ });
+    expect(activeStopBtn).toBeEnabled();
+    fireEvent.click(activeStopBtn);
+    expect(onStopAndTakeBest).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <OptimizationJobProgressCard
+        onStopAndTakeBest={onStopAndTakeBest}
+        job={makeRunningJob({
+          status: 'STOP_REQUESTED',
+          progress: {
+            stage: 'SEARCHING_SOLUTIONS',
+            updatedAt: '2026-12-11T09:01:35.000Z',
+            details: {
+              stopMode: 'CONVERGENCE',
+              cycle: 2,
+              hasVerifiedSolution: true,
+              stopRequested: true,
+            },
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: /Đang lấy phương án tốt nhất/ })).toBeDisabled();
+  });
+
+  it('hiển thị telemetry Single-Pass với chi phí ước tính, đồng hồ đứng yên và số chuyến', () => {
+    render(
+      <OptimizationJobProgressCard
+        onStopAndTakeBest={vi.fn()}
+        job={makeRunningJob({
+          progress: {
+            stage: 'SEARCHING_SOLUTIONS',
+            updatedAt: '2026-12-15T04:00:00.000Z',
+            details: {
+              stopMode: 'CONVERGENCE',
+              isSinglePass: true,
+              elapsedSec: 125,
+              minExploreSec: 120,
+              stagnantSec: 42,
+              patienceSec: 80,
+              activeRoutes: 16,
+              bestOperatingCostVnd: 240_862_213,
+              servedCount: 165,
+              lastImprovedSecAgo: 42,
+              hasVerifiedSolution: true,
+            },
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByText(/Đứng yên 42\/80s/)).toBeInTheDocument();
+    expect(screen.getByText(/16 chuyến/)).toBeInTheDocument();
+    expect(screen.getByText(/Chi phí tốt nhất \(ước tính\):/)).toBeInTheDocument();
+    expect(screen.getByText(/240\.862\.213 đ/)).toBeInTheDocument();
   });
 });

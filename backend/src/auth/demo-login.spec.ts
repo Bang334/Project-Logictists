@@ -63,4 +63,47 @@ describe('demo authentication', () => {
     Object.assign(dto, { role: '__proto__' });
     expect(await validate(dto)).not.toHaveLength(0);
   });
+
+  it('authenticates session and roleScopes in a single query without calling loadGrants again', async () => {
+    const findSession = jest.fn().mockResolvedValue({
+      id: 'sid-1',
+      userId: 'u-1',
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+      user: {
+        id: 'u-1',
+        username: 'admin',
+        fullName: 'Admin',
+        active: true,
+        role: 'ADMIN',
+        branchId: null,
+        locationId: null,
+        phone: null,
+        email: null,
+        driver: null,
+        roleScopes: [
+          {
+            scopeType: 'COMPANY',
+            branchId: null,
+            locationId: null,
+            role: { code: 'ADMIN', permissions: [{ permission: { code: 'trips.plan' } }] },
+            location: null,
+          },
+        ],
+      },
+    });
+    const singleQueryDb = {
+      authSession: { findUnique: findSession },
+      userRoleScope: { findMany: scopes },
+    };
+
+    const principal = await service.authenticatePayload(
+      { sub: 'u-1', sid: 'sid-1' },
+      singleQueryDb as never,
+    );
+
+    expect(findSession).toHaveBeenCalledTimes(1);
+    expect(scopes).not.toHaveBeenCalled();
+    expect(principal.grants[0]).toMatchObject({ role: 'ADMIN', permissions: ['trips.plan'] });
+  });
 });

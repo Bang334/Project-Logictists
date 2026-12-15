@@ -95,4 +95,50 @@ describe('optimization job progress view', () => {
     expect(geom.percent).toBeLessThan(saving.percent);
     expect(saving.percent).toBe(96);
   });
+
+  it('hiển thị telemetry hội tụ và trạng thái STOP_REQUESTED cho cơ chế không giới hạn trần', () => {
+    const searchingVerified = buildOptimizationProgressView({
+      status: 'RUNNING',
+      progress: {
+        stage: 'SEARCHING_SOLUTIONS',
+        updatedAt: null,
+        details: {
+          stopMode: 'CONVERGENCE',
+          safetyLimitSeconds: 3600,
+          cycle: 2,
+          minCycles: 2,
+          stagnantCycles: 1,
+          patience: 3,
+          restartCount: 0,
+          maxRestarts: 1,
+          hasVerifiedSolution: true,
+        },
+      },
+      stageElapsedSeconds: 95,
+    });
+    expect(searchingVerified.isConvergence).toBe(true);
+    expect(searchingVerified.stopMode).toBe('CONVERGENCE');
+    expect(searchingVerified.safetyLimitSeconds).toBe(3600);
+    expect(searchingVerified.percent).toBe(64);
+    expect(searchingVerified.message).toContain('Vòng 2 · Trì trệ 1/3');
+
+    const stopping = buildOptimizationProgressView({
+      status: 'STOP_REQUESTED',
+      progress: {
+        stage: 'SEARCHING_SOLUTIONS',
+        updatedAt: null,
+        details: {
+          stopMode: 'CONVERGENCE',
+          cycle: 2,
+          hasVerifiedSolution: true,
+          stopRequested: true,
+        },
+      },
+      stageElapsedSeconds: 96,
+    });
+    expect(stopping.currentStep).toBe(2);
+    expect(stopping.percent).toBe(82);
+    expect(stopping.title).toBe('Đang dừng tìm kiếm và lấy phương án tốt nhất');
+    expect(stopping.isConvergence).toBe(true);
+  });
 });

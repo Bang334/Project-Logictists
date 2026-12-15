@@ -3,15 +3,63 @@ import { LateDeliveryPenaltyMode, Prisma, ScopeType, StackingOwnerMode, SystemSe
 import {
   COMPANY_SETTING_DEFAULTS,
   CostPenaltySettings,
+  DEFAULT_CONVERGENCE_PATIENCE,
+  DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS,
   deriveSearchBudgetSeconds,
   EffectiveSettings,
   OptimizationSettings,
+  OptimizationStopMode,
   ResolvedStackingPolicy,
   resolveLatePenaltyModeFromVnd,
   ScopedSettingsResponse,
   SettingSource,
   StackingSettings,
 } from './settings.types';
+
+function resolveOptimizationSettingsFromRow(
+  row: SystemSetting | null,
+  fallback: OptimizationSettings,
+): OptimizationSettings {
+  const rawPatience = row?.earlyStopPatience;
+  const stopMode: OptimizationStopMode =
+    rawPatience === 0 ? 'FIXED_CEILING' : 'CONVERGENCE';
+  const maxTimeSeconds =
+    stopMode === 'FIXED_CEILING'
+      ? (row?.maxOptimizationTimeSeconds ?? fallback.maxTimeSeconds)
+      : DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS;
+  const earlyStopPatience =
+    stopMode === 'FIXED_CEILING'
+      ? 0
+      : rawPatience != null && rawPatience > 0
+        ? rawPatience
+        : fallback.earlyStopPatience || DEFAULT_CONVERGENCE_PATIENCE;
+  const defaultSearchBudgetSeconds =
+    stopMode === 'FIXED_CEILING' ? deriveSearchBudgetSeconds(maxTimeSeconds) : 0;
+  return {
+    stopMode,
+    earlyStopPatience,
+    defaultSearchBudgetSeconds,
+    maxTimeSeconds,
+    hybridSeedCount: row?.hybridSeedCount ?? fallback.hybridSeedCount,
+    planningMode:
+      row?.planningMode === 'BALANCED'
+        ? 'BALANCED'
+        : row?.planningMode === 'ECONOMY'
+          ? 'ECONOMY'
+          : fallback.planningMode,
+    dispatchPreparationMinutes:
+      row?.dispatchPreparationMinutes ?? fallback.dispatchPreparationMinutes,
+    enforceWeightBalance: row?.enforceWeightBalance ?? fallback.enforceWeightBalance,
+    maxLateralImbalancePercent:
+      row?.enforceWeightBalance == null
+        ? fallback.maxLateralImbalancePercent
+        : row.maxLateralImbalancePercent ?? null,
+    maxLongitudinalImbalancePercent:
+      row?.enforceWeightBalance == null
+        ? fallback.maxLongitudinalImbalancePercent
+        : row.maxLongitudinalImbalancePercent ?? null,
+  };
+}
 
 export function parseTimeToMinutes(hhmm: string): number {
   const [hoursStr, minutesStr] = hhmm.split(':');
@@ -56,9 +104,6 @@ export function extractCompanySettingValues(companyRow: SystemSetting | null): {
     };
   }
 
-  const companyMaxTimeSeconds =
-    companyRow.maxOptimizationTimeSeconds ?? defaults.optimization.maxTimeSeconds;
-
   return {
     version: companyRow.version,
     updatedAt: companyRow.updatedAt ? companyRow.updatedAt.toISOString() : null,
@@ -70,18 +115,7 @@ export function extractCompanySettingValues(companyRow: SystemSetting | null): {
       maxTopLoadPercent:
         companyRow.stackingMaxTopLoadPercent ?? defaults.stacking.maxTopLoadPercent,
     },
-    optimization: {
-      defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(companyMaxTimeSeconds),
-      maxTimeSeconds: companyMaxTimeSeconds,
-      hybridSeedCount: companyRow.hybridSeedCount ?? defaults.optimization.hybridSeedCount,
-      planningMode:
-        companyRow.planningMode === 'BALANCED' ? 'BALANCED' : defaults.optimization.planningMode,
-      dispatchPreparationMinutes:
-        companyRow.dispatchPreparationMinutes ?? defaults.optimization.dispatchPreparationMinutes,
-      enforceWeightBalance: companyRow.enforceWeightBalance ?? defaults.optimization.enforceWeightBalance,
-      maxLateralImbalancePercent: companyRow.maxLateralImbalancePercent ?? defaults.optimization.maxLateralImbalancePercent,
-      maxLongitudinalImbalancePercent: companyRow.maxLongitudinalImbalancePercent ?? defaults.optimization.maxLongitudinalImbalancePercent,
-    },
+    optimization: resolveOptimizationSettingsFromRow(companyRow, defaults.optimization),
     costPenalty: {
       fuelPricePerLiter: toFiniteNumber(companyRow.fuelPricePerLiter, defaults.costPenalty.fuelPricePerLiter),
       monthlyWorkingMinutes:
@@ -147,27 +181,8 @@ export function buildBranchScopedResponse(
       }
     : { ...company.stacking };
 
-  const branchMaxTimeSeconds =
-    branchRow?.maxOptimizationTimeSeconds ?? company.optimization.maxTimeSeconds;
   const effectiveOptimization: OptimizationSettings = overrideOptimization && branchRow
-    ? {
-        defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(branchMaxTimeSeconds),
-        maxTimeSeconds: branchMaxTimeSeconds,
-        hybridSeedCount: branchRow.hybridSeedCount ?? company.optimization.hybridSeedCount,
-        planningMode:
-          branchRow.planningMode === 'BALANCED'
-            ? 'BALANCED'
-            : branchRow.planningMode === 'ECONOMY'
-              ? 'ECONOMY'
-              : company.optimization.planningMode,
-        dispatchPreparationMinutes:
-          branchRow.dispatchPreparationMinutes ?? company.optimization.dispatchPreparationMinutes,
-        enforceWeightBalance: branchRow.enforceWeightBalance ?? company.optimization.enforceWeightBalance,
-        maxLateralImbalancePercent: branchRow.enforceWeightBalance == null
-          ? company.optimization.maxLateralImbalancePercent : branchRow.maxLateralImbalancePercent ?? null,
-        maxLongitudinalImbalancePercent: branchRow.enforceWeightBalance == null
-          ? company.optimization.maxLongitudinalImbalancePercent : branchRow.maxLongitudinalImbalancePercent ?? null,
-      }
+    ? resolveOptimizationSettingsFromRow(branchRow, company.optimization)
     : { ...company.optimization };
 
   const effectiveCostPenalty: CostPenaltySettings = overrideCostPenalty && branchRow
@@ -248,6 +263,42 @@ export function buildBranchScopedResponse(
   };
 }
 
+export function mergeOptimizationSettings(
+  before: OptimizationSettings,
+  incoming?: Partial<OptimizationSettings>,
+): OptimizationSettings {
+  const stopMode: OptimizationStopMode =
+    incoming?.stopMode ??
+    (incoming?.earlyStopPatience === 0
+      ? 'FIXED_CEILING'
+      : incoming?.earlyStopPatience != null && incoming.earlyStopPatience > 0
+        ? 'CONVERGENCE'
+        : before.stopMode);
+  const maxTimeSeconds =
+    stopMode === 'FIXED_CEILING'
+      ? (incoming?.maxTimeSeconds ??
+        (before.stopMode === 'FIXED_CEILING' ? before.maxTimeSeconds : 600))
+      : DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS;
+  const earlyStopPatience =
+    stopMode === 'FIXED_CEILING'
+      ? 0
+      : incoming?.earlyStopPatience !== undefined
+        ? incoming.earlyStopPatience
+        : before.earlyStopPatience > 0
+          ? before.earlyStopPatience
+          : DEFAULT_CONVERGENCE_PATIENCE;
+  const defaultSearchBudgetSeconds =
+    stopMode === 'FIXED_CEILING' ? deriveSearchBudgetSeconds(maxTimeSeconds) : 0;
+  return {
+    ...before,
+    ...(incoming ?? {}),
+    stopMode,
+    earlyStopPatience,
+    maxTimeSeconds,
+    defaultSearchBudgetSeconds,
+  };
+}
+
 export function assertSettingsInvariants(params: {
   optimization: OptimizationSettings;
   costPenalty: CostPenaltySettings;
@@ -265,6 +316,12 @@ export function assertSettingsInvariants(params: {
     throw new BadRequestException({
       code: 'INVALID_OPTIMIZATION_BUDGET',
       message: 'Thời gian tìm phương án mặc định không được vượt quá thời gian chạy tối đa',
+    });
+  }
+  if (optimization.stopMode === 'CONVERGENCE' && (optimization.earlyStopPatience < 1 || optimization.earlyStopPatience > 50)) {
+    throw new BadRequestException({
+      code: 'INVALID_EARLY_STOP_PATIENCE',
+      message: 'Ngưỡng kiên nhẫn hội tụ phải nằm trong khoảng 1 đến 50',
     });
   }
   if (parseTimeToMinutes(costPenalty.workStartTime) >= parseTimeToMinutes(costPenalty.workEndTime)) {
@@ -343,7 +400,7 @@ export function buildCompanySeedCreateData(
     maxOptimizationTimeSeconds: d.optimization.maxTimeSeconds,
     hybridSeedCount: d.optimization.hybridSeedCount,
     planningMode: d.optimization.planningMode,
-    earlyStopPatience: null,
+    earlyStopPatience: d.optimization.earlyStopPatience,
     dispatchPreparationMinutes: d.optimization.dispatchPreparationMinutes,
     unassignedOrderPenaltyVnd: null,
     maxRoutesPerDay: null,

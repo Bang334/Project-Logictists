@@ -80,7 +80,9 @@ class DemoRunRequest(BaseModel):
     )
     hybrid_seed_count: Optional[int] = Field(default=None, ge=0, le=20)
     early_stop_patience: Optional[int] = Field(default=None, ge=0, le=1000)
-    max_time_seconds: Optional[int] = Field(default=None, ge=1, le=3600)
+    max_time_seconds: Optional[int] = Field(default=None, ge=1, le=86400)
+    stop_mode: Optional[Literal["CONVERGENCE", "FIXED_CEILING"]] = None
+    safety_limit_seconds: Optional[int] = Field(default=None, ge=1, le=86400)
     demo_stacking_enabled: Optional[bool] = None
     demo_stacking_owner_mode: Optional[Literal["SAME_CUSTOMER", "ANY_CUSTOMER"]] = None
     demo_stacking_max_tiers: Optional[int] = Field(default=None, ge=2, le=20)
@@ -168,14 +170,14 @@ def get_demo_case_payload(case_id: str) -> dict:
 
 
 DemoRunJobStatus = Literal[
-    "RUNNING", "SUCCEEDED", "CANCEL_REQUESTED", "CANCELLED", "FAILED"
+    "RUNNING", "SUCCEEDED", "STOP_REQUESTED", "CANCEL_REQUESTED", "CANCELLED", "FAILED"
 ]
 
 
 class DemoRunProgress(BaseModel):
     elapsed_sec: int = Field(default=0, ge=0)
     search_budget_sec: int = Field(default=60, ge=1)
-    max_time_sec: int = Field(default=200, ge=1)
+    max_time_sec: int = Field(default=3600, ge=1)
     step_index: int = Field(default=0, ge=0, le=3)
     progress_percent: int = Field(default=0, ge=0, le=100)
     stage_title: str = "Bước 1/4 · Nạp kịch bản & cấu hình tối ưu"
@@ -184,6 +186,28 @@ class DemoRunProgress(BaseModel):
     vehicle_count: Optional[int] = None
     package_count: Optional[int] = None
     duration_sec: Optional[float] = None
+    stop_mode: Literal["CONVERGENCE", "FIXED_CEILING"] = "CONVERGENCE"
+    phase: Optional[str] = None
+    is_single_pass: bool = False
+    min_explore_sec: float = 0.0
+    stagnant_sec: float = 0.0
+    patience_sec: float = 0.0
+    safety_limit_sec: Optional[float] = None
+    active_routes: int = 0
+    cycle: int = 0
+    min_cycles: int = 1
+    stagnant_cycles: int = 0
+    patience: int = 3
+    restart_count: int = 0
+    max_restarts: int = 0
+    best_score: Optional[int] = None
+    best_operating_cost_vnd: Optional[int] = None
+    served_count: int = 0
+    last_improved_at: Optional[float] = None
+    last_improved_sec_ago: Optional[float] = None
+    has_verified_solution: bool = False
+    stop_reason: Optional[str] = None
+    score_history: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class DemoRunJobView(BaseModel):
@@ -197,17 +221,21 @@ class DemoRunJobView(BaseModel):
 @dataclass
 class _DemoRunJob:
     cancel: Event
+    stop: Event = field(default_factory=Event)
     status: DemoRunJobStatus = "RUNNING"
     started_at: float = field(default_factory=monotonic)
     finished_at: Optional[float] = None
     search_budget_sec: int = 60
-    max_time_sec: int = 200
+    max_time_sec: int = 3600
+    stop_mode: Literal["CONVERGENCE", "FIXED_CEILING"] = "CONVERGENCE"
     step_index: int = 0
     stage_title: str = "Bước 1/4 · Nạp kịch bản & cấu hình tối ưu"
     stage_detail: str = "Đang nạp dữ liệu kịch bản và áp dụng cấu hình xếp chồng 3D…"
     order_count: Optional[int] = None
     vehicle_count: Optional[int] = None
     package_count: Optional[int] = None
+    convergence: Optional[Dict[str, Any]] = None
+    stop_reason: Optional[str] = None
     result: Optional[DemoBatchResponse] = None
     error: Optional[str] = None
 
@@ -226,6 +254,7 @@ class _DemoRunJob:
         title = self.stage_title
         detail = self.stage_detail
         step = self.step_index
+        conv = self.convergence or {}
 
         if self.status == "SUCCEEDED":
             pct = 92
@@ -235,7 +264,9 @@ class _DemoRunJob:
         elif step == 0:
             pct = min(12, 4 + elapsed_sec * 3)
         elif step == 1:
-            if raw_elapsed <= safe_search:
+            if self.stop_mode == "CONVERGENCE":
+                pct = 62 if conv.get("has_verified_solution") else min(40, 14 + elapsed_sec * 2)
+            elif raw_elapsed <= safe_search:
                 pct = 14 + int(60 * min(1.0, raw_elapsed / safe_search))
             else:
                 tail_budget = max(1.0, safe_max - safe_search)
@@ -249,8 +280,19 @@ class _DemoRunJob:
             pct = 92
 
         if self.status == "CANCEL_REQUESTED":
-            title = "Đang dừng lượt tối ưu demo theo yêu cầu…"
+            title = "Đang hủy lượt tối ưu demo theo yêu cầu…"
             detail = "Đang thu hồi luồng giải trên máy chủ tối ưu."
+        elif self.status == "STOP_REQUESTED":
+            title = "Đang dừng tìm kiếm và lấy phương án tốt nhất…"
+            detail = "Đang hoàn tất kiểm chứng phương án tốt nhất đang giữ."
+
+        last_imp = conv.get("last_improved_at")
+        raw_sec_ago = conv.get("last_improved_sec_ago")
+        sec_ago = (
+            float(raw_sec_ago)
+            if raw_sec_ago is not None
+            else (round(max(0.0, raw_elapsed - float(last_imp)), 2) if last_imp is not None else None)
+        )
 
         return DemoRunProgress(
             elapsed_sec=elapsed_sec,
@@ -264,6 +306,30 @@ class _DemoRunJob:
             vehicle_count=self.vehicle_count,
             package_count=self.package_count,
             duration_sec=round(raw_elapsed, 1) if self.finished_at is not None else None,
+            stop_mode=self.stop_mode,
+            phase=conv.get("phase"),
+            is_single_pass=bool(conv.get("is_single_pass", False)),
+            min_explore_sec=float(conv.get("min_explore_sec", 0.0) or 0.0),
+            stagnant_sec=float(conv.get("stagnant_sec", 0.0) or 0.0),
+            patience_sec=float(conv.get("patience_sec", 0.0) or 0.0),
+            safety_limit_sec=(
+                float(conv["safety_limit_sec"]) if conv.get("safety_limit_sec") is not None else None
+            ),
+            active_routes=int(conv.get("active_routes", 0) or 0),
+            cycle=int(conv.get("cycle", 0) or 0),
+            min_cycles=int(conv.get("min_cycles", 1) or 1),
+            stagnant_cycles=int(conv.get("stagnant_cycles", 0) or 0),
+            patience=int(conv.get("patience", 3) or 3),
+            restart_count=int(conv.get("restart_count", 0) or 0),
+            max_restarts=int(conv.get("max_restarts", 0) or 0),
+            best_score=conv.get("best_score"),
+            best_operating_cost_vnd=conv.get("best_operating_cost_vnd"),
+            served_count=int(conv.get("served_count", 0) or 0),
+            last_improved_at=last_imp,
+            last_improved_sec_ago=sec_ago,
+            has_verified_solution=bool(conv.get("has_verified_solution", False)),
+            stop_reason=self.stop_reason or conv.get("stop_reason"),
+            score_history=list(conv.get("score_history", ())),
         )
 
     def view(self, job_id: UUID) -> DemoRunJobView:
@@ -323,7 +389,21 @@ def _prepare_demo_solver_request(
             status_code=400, detail="Vui lòng cung cấp case_id hoặc custom_request"
         )
 
-    if payload.max_time_seconds is not None:
+    resolved_stop_mode: Literal["CONVERGENCE", "FIXED_CEILING"] = (
+        payload.stop_mode
+        if payload.stop_mode is not None
+        else ("FIXED_CEILING" if (payload.time_budget_seconds is not None and payload.max_time_seconds is None) else "CONVERGENCE")
+    )
+    if resolved_stop_mode == "CONVERGENCE":
+        safety_sec = int(
+            payload.safety_limit_seconds
+            or payload.max_time_seconds
+            or getattr(request, "safety_limit_seconds", None)
+            or 3600
+        )
+        request.max_time_seconds = safety_sec
+        request.search_time_seconds = None
+    elif payload.max_time_seconds is not None:
         request.max_time_seconds = payload.max_time_seconds
         if payload.time_budget_seconds is not None:
             request.search_time_seconds = min(
@@ -373,10 +453,12 @@ def _prepare_demo_solver_request(
     solver_request = request.model_copy(update={
         "demo_stacking": stacking_policy,
         "policy": resolved_policy,
+        "stop_mode": resolved_stop_mode,
+        "safety_limit_seconds": payload.safety_limit_seconds or request.max_time_seconds,
         "hybrid_seed_count": request.hybrid_seed_count if payload.hybrid_seed_count is None else payload.hybrid_seed_count,
         "early_stop_patience": request.early_stop_patience if payload.early_stop_patience is None else payload.early_stop_patience,
     })
-    max_time_sec = max(1, int(solver_request.max_time_seconds))
+    max_time_sec = max(1, int(solver_request.safety_limit_seconds or solver_request.max_time_seconds))
     search_budget_sec = max(
         1,
         min(
@@ -397,7 +479,9 @@ def _execute_demo_solver(
     *,
     started: float,
     cancel_event: Optional[Event] = None,
+    stop_event: Optional[Event] = None,
     on_stage: Optional[Callable[[int, str, str], None]] = None,
+    on_convergence: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> DemoBatchResponse:
     order_count = len(solver_request.orders)
     package_count = sum(len(o.items) for o in solver_request.orders)
@@ -407,32 +491,39 @@ def _execute_demo_solver(
         on_stage(
             1,
             "Bước 2/4 · Tối ưu lộ trình Hybrid ALNS & xếp chồng 3D",
-            f"Đang giải {order_count} đơn ({package_count} kiện) trên {vehicle_count} xe với đa luồng seed & kiểm tra xếp dỡ 3D…",
+            f"Đang giải {order_count} đơn ({package_count} kiện) trên {vehicle_count} xe theo cơ chế dừng hội tụ (early stop)…",
         )
-    optimizer = MultiStartFleetOptimizer(solver_request, cancel_event=cancel_event)
+    optimizer = MultiStartFleetOptimizer(
+        solver_request,
+        cancel_event=cancel_event,
+        stop_event=stop_event,
+        progress_callback=on_convergence,
+    )
     batch = optimizer.solve(max_candidates=3)
 
     if cancel_event is not None and cancel_event.is_set():
         return DemoBatchResponse(**dict(batch), transfer_comparison=None)
 
-    if on_stage:
-        on_stage(
-            2,
-            "Bước 3/4 · Tối ưu trung chuyển kho Hub & đối chiếu phương án",
-            f"Đã thu được {len(batch.candidates)} phương án từ bộ giải; đang kiểm tra phương án trung chuyển kho Hub…",
-        )
-    if warehouse_profiles is None:
-        batch = refine_batch_candidates_with_transfers(
-            solver_request,
-            batch,
-            started_at=started,
-        )
+    if not (stop_event is not None and stop_event.is_set()):
+        if on_stage:
+            on_stage(
+                2,
+                "Bước 3/4 · Tối ưu trung chuyển kho Hub & đối chiếu phương án",
+                f"Đã thu được {len(batch.candidates)} phương án từ bộ giải; đang kiểm tra phương án trung chuyển kho Hub…",
+            )
+        if warehouse_profiles is None:
+            batch = refine_batch_candidates_with_transfers(
+                solver_request,
+                batch,
+                started_at=started,
+                cancel_event=cancel_event,
+            )
     comparison = None
-    if warehouse_profiles is not None and batch.candidates:
+    if warehouse_profiles is not None and batch.candidates and not (stop_event is not None and stop_event.is_set()):
         control = batch.candidates[0].result
         if control.status == "SUCCESS":
             warehouses = TypeAdapter(list[TrialWarehouse]).validate_python(warehouse_profiles)
-            deadline = min(started + solver_request.max_time_seconds, perf_counter() + 12)
+            deadline = min(started + (solver_request.safety_limit_seconds or solver_request.max_time_seconds), perf_counter() + 12)
             trial, _ = search_transfers(solver_request, control, warehouses, deadline, max_trials=64)
             comparison = DemoTransferComparison(
                 direct_cost_vnd=control.total_cost_vnd,
@@ -514,6 +605,12 @@ def _run_demo_job_worker(
             job.stage_title = title
             job.stage_detail = detail
 
+    def _on_convergence(conv_payload: Dict[str, Any]) -> None:
+        with _DEMO_RUN_JOB_LOCK:
+            job.convergence = conv_payload
+            if conv_payload.get("stop_reason"):
+                job.stop_reason = str(conv_payload["stop_reason"])
+
     try:
         batch = _execute_demo_solver(
             request,
@@ -521,17 +618,23 @@ def _run_demo_job_worker(
             warehouse_profiles,
             started=started,
             cancel_event=job.cancel,
+            stop_event=job.stop,
             on_stage=_on_stage,
+            on_convergence=_on_convergence,
         )
         with _DEMO_RUN_JOB_LOCK:
             job.finished_at = monotonic()
             if job.cancel.is_set():
                 job.status = "CANCELLED"
+                job.stop_reason = "CANCELLED"
                 job.stage_title = "Đã dừng lượt tối ưu demo"
                 job.stage_detail = "Lượt chạy đã được hủy theo yêu cầu."
             else:
                 job.status = "SUCCEEDED"
                 job.step_index = 3
+                job.stop_reason = batch.stop_reason or ("USER_STOP" if job.stop.is_set() else "CONVERGED")
+                if batch.convergence_progress is not None:
+                    job.convergence = batch.convergence_progress.model_dump()
                 job.stage_title = "Bước 4/4 · Đang dựng hình tuyến đường bộ & tổng hợp phương án"
                 job.stage_detail = f"Bộ giải đã tìm được {len(batch.candidates)} phương án; đang lấy hình tuyến bản đồ…"
                 job.result = batch
@@ -540,6 +643,7 @@ def _run_demo_job_worker(
         with _DEMO_RUN_JOB_LOCK:
             job.finished_at = monotonic()
             job.status = "CANCELLED" if job.cancel.is_set() else "FAILED"
+            job.stop_reason = "CANCELLED" if job.cancel.is_set() else "ERROR"
             job.error = str(exc) or "Không thể thực thi tối ưu demo"
 
 
@@ -558,6 +662,7 @@ def start_demo_case_job(payload: DemoRunRequest) -> DemoRunJobView:
         cancel=Event(),
         search_budget_sec=search_budget_sec,
         max_time_sec=max_time_sec,
+        stop_mode=solver_request.stop_mode,
         step_index=0,
         stage_title="Bước 1/4 · Nạp kịch bản & cấu hình tối ưu",
         stage_detail=f"Đã nạp {order_count} đơn ({package_count} kiện) · {vehicle_count} xe; đang khởi chạy bộ giải…",
@@ -591,6 +696,25 @@ def get_demo_case_job(job_id: UUID) -> DemoRunJobView:
         return job.view(job_id)
 
 
+@router.post("/run/jobs/{job_id}/stop", response_model=DemoRunJobView)
+def stop_demo_case_job_and_take_best(job_id: UUID) -> DemoRunJobView:
+    """Dừng tìm kiếm khi đã có nghiệm hợp lệ và trả về phương án tốt nhất."""
+    with _DEMO_RUN_JOB_LOCK:
+        job = _DEMO_RUN_JOBS.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy lượt tối ưu demo")
+        if job.status == "SUCCEEDED":
+            return job.view(job_id)
+        if job.status != "RUNNING":
+            raise HTTPException(status_code=409, detail=f"Không thể dừng lấy nghiệm ở trạng thái {job.status}")
+        has_verified = bool((job.convergence or {}).get("has_verified_solution"))
+        if not has_verified:
+            raise HTTPException(status_code=409, detail="Chưa có phương án hợp lệ đã kiểm định để dừng và lấy kết quả.")
+        job.stop.set()
+        job.status = "STOP_REQUESTED"
+        return job.view(job_id)
+
+
 @router.post("/run/jobs/{job_id}/cancel", response_model=DemoRunJobView)
 def cancel_demo_case_job(job_id: UUID) -> DemoRunJobView:
     """Yêu cầu dừng lượt tối ưu demo đang chạy."""
@@ -599,6 +723,6 @@ def cancel_demo_case_job(job_id: UUID) -> DemoRunJobView:
         if job is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy lượt tối ưu demo")
         job.cancel.set()
-        if job.status == "RUNNING":
+        if job.status in ("RUNNING", "STOP_REQUESTED"):
             job.status = "CANCEL_REQUESTED"
         return job.view(job_id)

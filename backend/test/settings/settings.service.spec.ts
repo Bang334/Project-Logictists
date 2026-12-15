@@ -658,7 +658,7 @@ describe('SettingsService & TMS DB Policy Integration', () => {
         owner_mode: 'ANY_CUSTOMER',
         max_top_load_percent: 30,
       });
-      expect(sentPayload.max_time_seconds).toBe(90);
+      expect(sentPayload.max_time_seconds).toBe(3600);
       expect(sentPayload.search_time_seconds).toBeUndefined();
       expect(sentPayload.policy).toMatchObject({
         cargo_detour_fixed_vnd_per_km: 500,
@@ -692,6 +692,7 @@ describe('SettingsService & TMS DB Policy Integration', () => {
     const dbCompany = makeCompanyRow({
       stackingEnabled: true,
       stackingOwnerMode: StackingOwnerMode.SAME_CUSTOMER,
+      earlyStopPatience: 0,
       defaultSearchBudgetSeconds: 12,
       maxOptimizationTimeSeconds: 45,
       lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.FIXED_PER_DAY,

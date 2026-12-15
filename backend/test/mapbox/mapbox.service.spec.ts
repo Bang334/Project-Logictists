@@ -315,4 +315,57 @@ describe('MapboxService road matrix contract', () => {
     expect(reverse).toBe('KCN Tiên Sơn, Bắc Ninh');
     expect(mockedAxios.get.mock.calls[1][0]).toBe('https://nominatim.openstreetmap.org/reverse');
   });
+
+  it('reuses cached Valhalla routes from local memory and Redis across instances', async () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, TMS_ROUTING_PROVIDER: 'VALHALLA', VALHALLA_URL: 'http://valhalla:8002' });
+    try {
+      const hashStore = new Map<string, Record<string, string>>();
+      const makePipeline = () => {
+        const ops: Array<() => [null, unknown]> = [];
+        return {
+          hmget: (key: string, ...fields: string[]) => {
+            ops.push(() => {
+              const bucket = hashStore.get(key) ?? {};
+              return [null, fields.map((f) => bucket[f] ?? null)];
+            });
+          },
+          hset: (key: string, values: Record<string, string>) => {
+            ops.push(() => {
+              const existing = hashStore.get(key) ?? {};
+              hashStore.set(key, { ...existing, ...values });
+              return [null, 'OK'];
+            });
+          },
+          expire: () => {
+            ops.push(() => [null, 1]);
+          },
+          exec: async () => ops.map((op) => op()),
+        };
+      };
+      const fakeQueue = { client: Promise.resolve({ pipeline: makePipeline }) };
+
+      mockedAxios.post.mockResolvedValue({
+        data: {
+          trip: {
+            summary: { length: 12.5, time: 900 },
+            legs: [{ shape: '_p~iF~ps|U_ulLnnqC_mqNvxq`@' }],
+          },
+        },
+      });
+
+      const writer = new MapboxService(fakeQueue as never);
+      const reader = new MapboxService(fakeQueue as never);
+      const coords: [number, number][] = [[105.8542, 21.0285], [106.6881, 20.8449]];
+
+      const first = await writer.getRoute(coords);
+      const fromLocal = await writer.getRoute(coords);
+      const fromRedis = await reader.getRoute(coords);
+
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      expect(fromLocal).toEqual(first);
+      expect(fromRedis).toEqual(first);
+    } finally {
+      env.restore();
+    }
+  });
 });

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mapboxApi } from '../api/client';
+import { fetchRealRoad } from '../utils/scheduleDemoMap';
 import ScheduleDemoSimulationPanel from '../components/ScheduleDemoSimulationPanel';
 import DriverScheduleCompareModal from '../components/DriverScheduleCompareModal';
 import type { ScheduleDemoResult } from '../types/scheduleDemo';
@@ -21,6 +22,7 @@ vi.mock('../components/MapboxMap', () => ({
   default: ({
     markers,
     routeGeometry,
+    loading,
     enableSimulation,
     completedStopSequence,
     onSimulationProgress,
@@ -28,6 +30,7 @@ vi.mock('../components/MapboxMap', () => ({
   }: {
     markers?: Array<{ id: string; type: string; routeIndex?: number; sequence?: number }>;
     routeGeometry?: { features?: unknown[] };
+    loading?: boolean;
     enableSimulation?: boolean;
     completedStopSequence?: number;
     onSimulationProgress?: (
@@ -43,6 +46,7 @@ vi.mock('../components/MapboxMap', () => ({
       data-testid="mock-mapbox"
       data-markers={markers?.length ?? 0}
       data-features={routeGeometry?.features?.length ?? 0}
+      data-loading={String(Boolean(loading))}
       data-simulating={String(Boolean(enableSimulation))}
       data-completed-step={completedStopSequence ?? 0}
     >
@@ -497,5 +501,108 @@ describe('ScheduleDemoSimulationPanel', () => {
     expect(screen.getByText('−4 qua xe khác')).toBeInTheDocument();
     expect(screen.getByText('+3 thêm vào')).toBeInTheDocument();
     expect(screen.getByText('Giữ 1 đơn · +3 đơn mới')).toBeInTheDocument();
+  });
+
+  it('keeps map in loading state with no crow-flies route until Valhalla road resolves', async () => {
+    let resolveRoad: (value: { coordinates: [number, number][]; distanceMeters: number; durationSeconds: number } | null) => void;
+    vi.mocked(mapboxApi.getDrivingRouteThrough).mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveRoad = resolve;
+        }),
+    );
+
+    const result = makeSpatialResult();
+    render(
+      <ScheduleDemoSimulationPanel
+        activeResult={result}
+        drivers={result.drivers}
+        orders={new Map(result.orders.map(o => [o.id, o]))}
+      />,
+    );
+
+    const mapBefore = screen.getByTestId('mock-mapbox');
+    expect(mapBefore).toHaveAttribute('data-loading', 'true');
+    expect(mapBefore).toHaveAttribute('data-features', '0');
+
+    resolveRoad!({
+      coordinates: [
+        [105.8542, 21.0285],
+        [105.89, 21.045],
+        [106.6881, 20.8449],
+      ],
+      distanceMeters: 120_000,
+      durationSeconds: 7200,
+    });
+
+    expect(await screen.findByText('Tuyến đường bộ Valhalla')).toBeInTheDocument();
+    const mapAfter = screen.getByTestId('mock-mapbox');
+    expect(mapAfter).toHaveAttribute('data-loading', 'false');
+    expect(mapAfter).toHaveAttribute('data-features', '1');
+  });
+
+  it('reuses cached road geometry when revisiting a shift and fetches >24 waypoints chunks in parallel', async () => {
+    vi.mocked(mapboxApi.getDrivingRouteThrough).mockResolvedValue({
+      coordinates: [
+        [105.8542, 21.0285],
+        [105.89, 21.045],
+        [106.6881, 20.8449],
+      ],
+      distanceMeters: 120_000,
+      durationSeconds: 7200,
+    });
+
+    const result = makeSpatialResult();
+    render(
+      <ScheduleDemoSimulationPanel
+        activeResult={result}
+        drivers={result.drivers}
+        orders={new Map(result.orders.map(o => [o.id, o]))}
+      />,
+    );
+
+    expect(await screen.findByText('Tuyến đường bộ Valhalla')).toBeInTheDocument();
+    expect(mapboxApi.getDrivingRouteThrough).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /Xem tất cả/i }));
+    fireEvent.click(screen.getByRole('button', { name: /51D-222\.22/ }));
+    expect(await screen.findByText('Tuyến đường bộ Valhalla')).toBeInTheDocument();
+    expect(mapboxApi.getDrivingRouteThrough).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('button', { name: /Xem tất cả/i }));
+    fireEvent.click(screen.getByRole('button', { name: /29H-111\.11/ }));
+    expect(await screen.findByText('Tuyến đường bộ Valhalla')).toBeInTheDocument();
+    expect(mapboxApi.getDrivingRouteThrough).toHaveBeenCalledTimes(2);
+
+    vi.mocked(mapboxApi.getDrivingRouteThrough).mockClear();
+    const resolvers: Array<(value: { coordinates: [number, number][]; distanceMeters: number; durationSeconds: number }) => void> = [];
+    vi.mocked(mapboxApi.getDrivingRouteThrough).mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    const manyWaypoints: Array<[number, number]> = Array.from({ length: 30 }, (_, idx) => [
+      105 + idx * 0.05,
+      21,
+    ]);
+    const pending = fetchRealRoad(manyWaypoints, new AbortController().signal);
+    expect(mapboxApi.getDrivingRouteThrough).toHaveBeenCalledTimes(2);
+
+    resolvers[0]({
+      coordinates: manyWaypoints.slice(0, 24),
+      distanceMeters: 1000,
+      durationSeconds: 60,
+    });
+    resolvers[1]({
+      coordinates: manyWaypoints.slice(23),
+      distanceMeters: 500,
+      durationSeconds: 30,
+    });
+    await expect(pending).resolves.toEqual({
+      coordinates: manyWaypoints,
+      distanceMeters: 1500,
+    });
   });
 });

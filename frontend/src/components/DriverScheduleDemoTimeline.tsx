@@ -35,7 +35,7 @@ import {
   stopActionLabel,
   stopToneClass,
 } from '../utils/scheduleDemoFormat';
-import { buildFallbackCoords } from '../utils/scheduleDemoMap';
+import { buildFallbackCoords, type ShiftRoadCache } from '../utils/scheduleDemoMap';
 import {
   collectInterTripRestIntervals,
   sliceIntervalByDay,
@@ -1125,6 +1125,7 @@ function DriverScheduleDemoTimeline({
   );
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const [roadCache] = useState<ShiftRoadCache>(() => new Map());
 
   const findPeerShift = (shift: ScheduleDemoShift, peers: ScheduleDemoShift[]): ScheduleDemoShift | undefined => {
     const exact = peers.find(candidate => candidate.id === shift.id);
@@ -1996,6 +1997,7 @@ function DriverScheduleDemoTimeline({
           beforePlan={compareMode ? primaryPlan : undefined}
           afterPlan={compareMode ? comparePlan : undefined}
           autoOpenPlayback={!compareMode}
+          roadCache={roadCache}
         />
       )}
     </div>

@@ -41,7 +41,7 @@ from .models import (
 from .planning_objective import apply_planning_objective
 from .demo_workload import keep_balanced_demo_plan
 from .rolling_candidate_selector import DEFAULT_HUB_RADIUS_SEC, group_locations_into_hubs
-from .search_policy import derive_search_seconds_from_ceiling
+from .search_policy import derive_search_seconds_from_ceiling, effective_safety_limit_seconds
 from .search_strategies import DEFAULT_SEARCH_STRATEGY, SearchStrategy
 
 TARGET_SHARD_ORDERS = 180
@@ -645,7 +645,8 @@ def solve_sharded_fleet(
 
     request: FleetOptimizationRequest = optimizer.request
     started_at = getattr(optimizer, "_created_at", time.perf_counter())
-    ceiling_deadline = started_at + float(request.max_time_seconds)
+    safety_limit_sec = float(effective_safety_limit_seconds(request))
+    ceiling_deadline = started_at + safety_limit_sec
     remaining_total = max(2.0, ceiling_deadline - time.perf_counter())
 
     spillover_reserve = min(24.0, max(5.0, remaining_total * 0.18)) if remaining_total >= 20.0 else 0.0
@@ -670,15 +671,29 @@ def solve_sharded_fleet(
     waves = math.ceil(est_shards / max(1, parallel_workers))
     spawn_reserve = 3.0 if (use_pool and os.name == "nt" and not pool_mocked) else 0.0
     per_shard_max_time = max(2, int((primary_wall_budget - spawn_reserve) / max(1, waves)))
+    explicit_ceiling_request = (
+        request.search_time_seconds is not None
+        and getattr(request, "convergence_patience", None) is None
+        and getattr(request, "convergence_min_cycles", None) is None
+        and not getattr(request, "early_stop_patience", 0)
+    )
+    is_convergence = (
+        getattr(request, "stop_mode", "CONVERGENCE") == "CONVERGENCE"
+        and not explicit_ceiling_request
+    )
     requested_search_ratio = (
         float(request.search_time_seconds) / max(1.0, float(request.max_time_seconds))
-        if request.search_time_seconds is not None
+        if (not is_convergence and request.search_time_seconds is not None)
         else None
     )
     per_shard_search_time = (
-        max(1, min(per_shard_max_time, round(per_shard_max_time * requested_search_ratio)))
-        if requested_search_ratio is not None
-        else derive_search_seconds_from_ceiling(per_shard_max_time)
+        None
+        if is_convergence
+        else (
+            max(1, min(per_shard_max_time, round(per_shard_max_time * requested_search_ratio)))
+            if requested_search_ratio is not None
+            else derive_search_seconds_from_ceiling(per_shard_max_time)
+        )
     )
 
     shards = partition_fleet_into_corridor_shards(
@@ -688,9 +703,23 @@ def solve_sharded_fleet(
     )
     if len(shards) < 2:
         return None
+    if is_convergence:
+        shards = [s.model_copy(update={"stop_mode": "CONVERGENCE", "safety_limit_seconds": per_shard_max_time}) for s in shards]
 
     shard_batches: List[Optional[FleetOptimizationBatchResponse]] = [None] * len(shards)
     shard_errors: List[str] = []
+    if hasattr(optimizer, "_emit_progress"):
+        optimizer._emit_progress({
+            "phase": "EXPLORING",
+            "elapsed_sec": round(max(0.0, time.perf_counter() - started_at), 2),
+            "cycle": 0,
+            "min_cycles": 1,
+            "stagnant_cycles": 0,
+            "patience": 1,
+            "restart_count": 0,
+            "max_restarts": 0,
+            "has_verified_solution": False,
+        })
 
     if use_pool:
         actual_workers = min(len(shards), max(1, min(8, cpu_count - 1)))
@@ -702,22 +731,43 @@ def solve_sharded_fleet(
             for future, idx in future_to_idx.items():
                 if optimizer._is_cancelled():
                     return optimizer._cancelled_response(len(shards))
-                timeout_rem = max(1.0, ceiling_deadline - time.perf_counter())
-                try:
-                    batch_dict, err = future.result(timeout=timeout_rem)
-                    if batch_dict is not None:
-                        shard_batches[idx] = FleetOptimizationBatchResponse.model_validate(batch_dict)
-                    elif err:
-                        shard_errors.append(err)
-                except Exception as exc:
-                    shard_errors.append(str(exc))
+                while not future.done():
+                    if optimizer._is_cancelled():
+                        return optimizer._cancelled_response(len(shards))
+                    rem_t = ceiling_deadline - time.perf_counter()
+                    if rem_t <= 0.0:
+                        break
+                    try:
+                        batch_dict, err = future.result(timeout=min(0.4, rem_t))
+                        if batch_dict is not None:
+                            shard_batches[idx] = FleetOptimizationBatchResponse.model_validate(batch_dict)
+                        elif err:
+                            shard_errors.append(err)
+                        break
+                    except concurrent.futures.TimeoutError:
+                        continue
+                    except Exception as exc:
+                        shard_errors.append(str(exc))
+                        break
+                else:
+                    try:
+                        batch_dict, err = future.result()
+                        if batch_dict is not None:
+                            shard_batches[idx] = FleetOptimizationBatchResponse.model_validate(batch_dict)
+                        elif err:
+                            shard_errors.append(err)
+                    except Exception as exc:
+                        shard_errors.append(str(exc))
     else:
         for idx, shard in enumerate(shards):
             if optimizer._is_cancelled():
                 return optimizer._cancelled_response(idx + 1)
+            if getattr(optimizer, "_is_stop_requested", lambda: False)():
+                break
             rem = int(max(1.0, ceiling_deadline - spillover_reserve - time.perf_counter()))
             capped_shard = shard.model_copy(update={
                 "max_time_seconds": min(shard.max_time_seconds, rem),
+                "safety_limit_seconds": min(shard.safety_limit_seconds or shard.max_time_seconds, rem),
                 "search_time_seconds": (
                     min(shard.search_time_seconds, rem)
                     if shard.search_time_seconds is not None
@@ -727,6 +777,7 @@ def solve_sharded_fleet(
             sub_opt = MultiStartFleetOptimizer(
                 capped_shard,
                 cancel_event=optimizer.cancel_event,
+                stop_event=getattr(optimizer, "stop_event", None),
                 _allow_sharding=False,
                 _allow_process_pool=False,
                 _skip_preprocessing=True,
@@ -763,7 +814,7 @@ def solve_sharded_fleet(
     # Bounded Spillover Consolidation Pass on unused physical vehicles/drivers & unserved orders
     spillover_added_orders = 0
     rem_spillover = ceiling_deadline - time.perf_counter() - 1.2
-    if merged_route_sets and rem_spillover >= 4.0 and not optimizer._is_cancelled():
+    if merged_route_sets and rem_spillover >= 4.0 and not optimizer._is_cancelled() and not getattr(optimizer, "_is_stop_requested", lambda: False)():
         primary_routes = merged_route_sets[0]
         served_ids = {
             stop.allocation_id or stop.order_id
@@ -894,10 +945,15 @@ def solve_sharded_fleet(
                 solver_objective=obj.selection_score_vnd,
                 result=plan,
             ))
+        shard_stop_reason = (
+            "USER_STOP" if getattr(optimizer, "_is_stop_requested", lambda: False)()
+            else ("SAFETY_LIMIT" if time.perf_counter() >= ceiling_deadline - 0.5 else "CONVERGED")
+        )
         return FleetOptimizationBatchResponse(
             job_id=request.job_id,
             solver_run_count=len(shards),
             fully_served_candidate_count=sum(p.status == "SUCCESS" for p in checked_plans),
+            stop_reason=shard_stop_reason,
             candidates=candidates,
             diagnostics=[shard_diag],
         )
@@ -945,12 +1001,17 @@ def solve_sharded_fleet(
                     direct_metric=direct_metric,
                 )
     timed_out = not candidates and time.perf_counter() >= ceiling_deadline - 0.5
+    shard_stop_reason = (
+        "USER_STOP" if getattr(optimizer, "_is_stop_requested", lambda: False)()
+        else ("SAFETY_LIMIT" if timed_out else ("CONVERGED" if candidates else "INFEASIBLE"))
+    )
     return FleetOptimizationBatchResponse(
         job_id=request.job_id,
         solver_run_count=len(shards),
         fully_served_candidate_count=fully_served_count,
         rank_by_objective_first=True,
         no_plan_status=None if candidates else ("TIMEOUT" if timed_out else "NO_COMPLETE_PLAN"),
+        stop_reason=shard_stop_reason,
         candidates=candidates,
         diagnostics=[shard_diag, *rank_diags, *shard_errors[:2]],
     )

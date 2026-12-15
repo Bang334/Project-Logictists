@@ -142,7 +142,7 @@ const getStopAction = (stop: OptimizedRouteUI['stops'][number]) => {
   return stop.stop_type === 'PICKUP' ? 'Nhận hàng' : 'Trả hàng';
 };
 const DIRECT_COMPARISON = 0;
-const ACTIVE_OPTIMIZATION_STATUSES = new Set(['PENDING', 'RUNNING', 'RETRYING', 'CANCEL_REQUESTED']);
+const ACTIVE_OPTIMIZATION_STATUSES = new Set(['PENDING', 'RUNNING', 'STOP_REQUESTED', 'RETRYING', 'CANCEL_REQUESTED']);
 const DEMO_CUSTOM_JSON_SCOPE = 'demo:custom-json';
 const DEMO_CASE_PREFIX = 'demo:case:';
 const DATABASE_DEMO_SCOPE = 'demo:database-500';
@@ -200,6 +200,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const [loadingCandidate, setLoadingCandidate] = useState(false);
   const [exportingCandidates, setExportingCandidates] = useState(false);
   const [submittingOptimization, setSubmittingOptimization] = useState<'BATCH' | 'ALL' | null>(null);
+  const [requestingStop, setRequestingStop] = useState(false);
   const [requestingCancellation, setRequestingCancellation] = useState(false);
   const [applying, setApplying] = useState(false);
   const [costReasonPrompt, setCostReasonPrompt] = useState<{ jobId: string; candidateNumber: number; amount: number } | null>(null);
@@ -245,6 +246,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const [runningDemo, setRunningDemo] = useState<boolean>(false);
   const [demoProgress, setDemoProgress] = useState<DemoRunProgressUI | null>(null);
   const [demoPollFailed, setDemoPollFailed] = useState<boolean>(false);
+  const [demoStopping, setDemoStopping] = useState<boolean>(false);
   const [demoCanceling, setDemoCanceling] = useState<boolean>(false);
   const demoRunAbortRef = useRef<AbortController | null>(null);
   const demoRunJobIdRef = useRef<string | null>(null);
@@ -818,6 +820,31 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     }
   };
 
+  const stopAutomaticOptimization = async () => {
+    if (!optimization || optimization.status !== 'RUNNING' || requestingStop) return;
+    setRequestingStop(true);
+    try {
+      const { data } = await tripsApi.stopAutomaticOptimization(optimization.id);
+      updateOptimizationSnapshot(data);
+      message.info('Đã gửi yêu cầu dừng tìm kiếm và giữ phương án tốt nhất.');
+    } catch (error: unknown) {
+      if (axios.isAxiosError(error) && error.response?.status === 409) {
+        try {
+          const { data: latest } = await tripsApi.getAutomaticOptimizationJob(optimization.id);
+          updateOptimizationSnapshot(latest);
+        } catch {
+          // ignore
+        }
+      }
+      message.warning(
+        (axios.isAxiosError(error) && error.response?.data?.message) ||
+          'Chưa có phương án hợp lệ để dừng và giữ kết quả.',
+      );
+    } finally {
+      setRequestingStop(false);
+    }
+  };
+
   const clearOptimization = async () => {
     if (requestingCancellation) return;
     if (optimization && ACTIVE_OPTIMIZATION_STATUSES.has(optimization.status)) {
@@ -865,6 +892,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     setRunningDemo(false);
     setDemoProgress(null);
     setDemoPollFailed(false);
+    setDemoStopping(false);
     setDemoCanceling(false);
     setSelectedCandidateNumber(1);
     setLastNonDirectCandidateNumber(1);
@@ -895,6 +923,25 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     setAvailableDrivers([]);
     setSelectedBranchId?.(nextScope === 'ALL' ? undefined : nextScope);
     saveLastSelectedBranch(nextScope);
+  };
+
+  const stopDemoOptimization = async () => {
+    const activeJobId = demoRunJobIdRef.current;
+    if (!runningDemo || !activeJobId || demoStopping || typeof tripsApi.stopDemoOptimizationJob !== 'function') return;
+    setDemoStopping(true);
+    try {
+      const res = await tripsApi.stopDemoOptimizationJob(activeJobId);
+      if (res.data?.progress) {
+        setDemoProgress(res.data.progress);
+      }
+      message.info('Đã gửi yêu cầu dừng và lấy phương án tốt nhất cho kịch bản Demo.');
+    } catch (error: unknown) {
+      setDemoStopping(false);
+      message.warning(
+        (axios.isAxiosError(error) && error.response?.data?.message) ||
+          'Chưa có phương án hợp lệ đã kiểm định để dừng và lấy kết quả.',
+      );
+    }
   };
 
   const cancelDemoOptimization = async () => {
@@ -933,6 +980,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       setRunningDemo(true);
       setDemoProgress(null);
       setDemoPollFailed(false);
+      setDemoStopping(false);
       setDemoCanceling(false);
       setOptimization(null);
       setDemoCandidatesMap(null);
@@ -1005,6 +1053,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     setRunningDemo(false);
     setDemoProgress(null);
     setDemoPollFailed(false);
+    setDemoStopping(false);
     setDemoCanceling(false);
     setSelectedCandidateNumber(1);
     setLastNonDirectCandidateNumber(1);
@@ -3128,23 +3177,23 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   }, [branchScopeOptions]);
 
   const scopeSelect = (
-    <div>
-            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
-              Phạm vi tối ưu
-            </Text>
-            <Select
-              aria-label="Chọn chi nhánh điều phối tự động"
-              value={selectedScopeValue}
-              loading={loadingBranches}
-              disabled={starting || applying}
-              placeholder="Chọn phạm vi tối ưu hoặc kịch bản Demo"
-              showSearch
-              optionFilterProp="label"
-              popupMatchSelectWidth={false}
-              style={{ minWidth: 340, maxWidth: '100%' }}
-              onChange={changeScopeSelection}
-              options={scopeSelectOptions}
-            />
+    <div className="dispatch-filter-field">
+      <Text type="secondary" className="dispatch-field-label">
+        Phạm vi tối ưu
+      </Text>
+      <Select
+        aria-label="Chọn chi nhánh điều phối tự động"
+        className="dispatch-scope-select"
+        value={selectedScopeValue}
+        loading={loadingBranches}
+        disabled={starting || applying}
+        placeholder="Chọn phạm vi tối ưu hoặc kịch bản Demo"
+        showSearch
+        optionFilterProp="label"
+        popupMatchSelectWidth={false}
+        onChange={changeScopeSelection}
+        options={scopeSelectOptions}
+      />
     </div>
   );
 
@@ -3200,69 +3249,62 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
 
   return (
     <main className="dispatch-page" aria-labelledby="automatic-dispatch-title">
-      <div className="dispatch-page-header">
-        <div className="dispatch-header-filters">
-          {scopeSelect}
-          {pageMode === 'BRANCH' && (
-            <div>
-              <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
-                Ngày, giờ khởi hành yêu cầu
-              </Text>
-              <DatePicker
-                aria-label="Ngày, giờ khởi hành yêu cầu"
-                showTime={{ format: 'HH:mm', minuteStep: 5 }}
-                format="DD/MM/YYYY HH:mm"
-                allowClear={false}
-                value={requestedStartTime}
-                presets={[
-                  { label: 'Bây giờ', value: () => planningClock(dayjs(), planningTimezone) },
-                  {
-                    label: '08:00 hôm nay',
-                    value: () => planningClock(dayjs(), planningTimezone).startOf('day').hour(8),
-                  },
-                  {
-                    label: '08:00 ngày mai',
-                    value: () => planningClock(dayjs(), planningTimezone).add(1, 'day').startOf('day').hour(8),
-                  },
-                ]}
-                onChange={(value) => {
-                  if (!value) return;
-                  editedStartTime.current = { branchId: selectedBranchId ?? null, value };
-                  setCustomStartTime(value);
-                }}
-                style={{ width: 195 }}
-                disabled={loadingBranches || starting || applying}
-              />
-              <div><Text type="secondary">Múi giờ lập kế hoạch · {planningTimezone}. Hệ thống sẽ đối chiếu với ca làm việc.</Text></div>
-              {optimization?.earliestDepartureAt && (
-                <div><Text strong>Mốc sớm nhất của phương án đang xem · {new Date(optimization.earliestDepartureAt).toLocaleString('vi-VN', {
-                  timeZone: planningTimezone, dateStyle: 'short', timeStyle: 'short',
-                })}</Text></div>
-              )}
-            </div>
-          )}
-        </div>
-        <div className="dispatch-header-actions">
+      <div className="dispatch-page-header dispatch-toolbar-card">
+        <div className="dispatch-toolbar-top">
+          <div className="dispatch-header-filters">
+            {scopeSelect}
+            {pageMode === 'BRANCH' && (
+              <div className="dispatch-filter-field">
+                <Text type="secondary" className="dispatch-field-label">
+                  Ngày, giờ khởi hành yêu cầu
+                </Text>
+                <DatePicker
+                  aria-label="Ngày, giờ khởi hành yêu cầu"
+                  className="dispatch-start-picker"
+                  showTime={{ format: 'HH:mm', minuteStep: 5 }}
+                  format="DD/MM/YYYY HH:mm"
+                  allowClear={false}
+                  value={requestedStartTime}
+                  presets={[
+                    { label: 'Bây giờ', value: () => planningClock(dayjs(), planningTimezone) },
+                    {
+                      label: '08:00 hôm nay',
+                      value: () => planningClock(dayjs(), planningTimezone).startOf('day').hour(8),
+                    },
+                    {
+                      label: '08:00 ngày mai',
+                      value: () => planningClock(dayjs(), planningTimezone).add(1, 'day').startOf('day').hour(8),
+                    },
+                  ]}
+                  onChange={(value) => {
+                    if (!value) return;
+                    editedStartTime.current = { branchId: selectedBranchId ?? null, value };
+                    setCustomStartTime(value);
+                  }}
+                  disabled={loadingBranches || starting || applying}
+                />
+              </div>
+            )}
+          </div>
+          <div className="dispatch-header-actions">
           {pageMode === 'DEMO' ? (
             <>
               {Boolean(result) && (
-                <Button size="large" danger icon={<DeleteOutlined />} onClick={clearDemoOptimization} disabled={runningDemo}>
+                <Button danger icon={<DeleteOutlined />} onClick={clearDemoOptimization} disabled={runningDemo}>
                   Xóa kết quả Demo
                 </Button>
               )}
               <Button
                 type="primary"
-                size="large"
-                icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 18, color: '#fbbf24' }} />}
+                icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 16, color: '#fbbf24' }} />}
                 loading={runningDemo}
                 onClick={() => void startDemoOptimization()}
                 style={{
                   background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
-                  boxShadow: '0 4px 14px rgba(109, 40, 217, 0.3)',
+                  boxShadow: '0 4px 14px rgba(109, 40, 217, 0.25)',
                   border: 'none',
                   fontWeight: 700,
-                  height: 40,
-                  padding: '0 24px',
+                  padding: '0 20px',
                   borderRadius: 8,
                 }}
               >
@@ -3272,7 +3314,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           ) : (
             <>
               <Button
-                size="large"
                 loading={submittingOptimization === 'BATCH'}
                 disabled={optimizationDisabled}
                 onClick={() => void startOptimization('BATCH')}
@@ -3281,25 +3322,26 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               </Button>
               <Button
                 type="primary"
-                size="large"
-                icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 18, color: '#fbbf24' }} />}
+                icon={<ThunderboltOutlined aria-hidden="true" style={{ fontSize: 16, color: '#fbbf24' }} />}
                 loading={submittingOptimization === 'ALL'}
                 disabled={optimizationDisabled}
                 onClick={() => void startOptimization('ALL')}
                 style={{
                   background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
-                  boxShadow: '0 4px 14px rgba(37, 99, 235, 0.35)',
+                  boxShadow: '0 4px 14px rgba(37, 99, 235, 0.28)',
                   border: 'none',
                   fontWeight: 600,
-                  height: 40,
-                  padding: '0 22px',
+                  padding: '0 18px',
                   borderRadius: 8,
                 }}
               >
-                {canceling ? 'Đang hủy lượt tối ưu…' : 'Tối ưu tất cả'}
+                {canceling
+                  ? 'Đang hủy lượt tối ưu…'
+                  : (optimization?.status === 'STOP_REQUESTED' || requestingStop)
+                    ? 'Đang lấy phương án tốt nhất…'
+                    : 'Tối ưu tất cả'}
               </Button>
               <Button
-                size="large"
                 icon={<CheckCircleOutlined />}
                 loading={applying}
                 disabled={
@@ -3340,7 +3382,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 <>
                   {Boolean(result?.routes.length) && <Button
                     type="primary"
-                    size="large"
                     icon={<ArrowRightOutlined />}
                     style={{ background: '#059669', borderColor: '#059669' }}
                     onClick={() => {
@@ -3351,7 +3392,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     Mở Bàn điều phối để Phát hành
                   </Button>}
                   <Button
-                    size="large"
                     icon={<ReloadOutlined />}
                     onClick={clearOptimization}
                     disabled={applying}
@@ -3368,7 +3408,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               {!isApplied && isOptimizationValid && optimization && (
                 ['FAILED', 'TIMEOUT', 'CANCELLED', 'INFEASIBLE'].includes(optimization.status) ? (
                   <Button
-                    size="large"
                     danger
                     icon={<DeleteOutlined />}
                     onClick={clearOptimization}
@@ -3386,7 +3425,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     disabled={applying || requestingCancellation}
                   >
                     <Button
-                      size="large"
                       danger
                       icon={<DeleteOutlined />}
                       disabled={applying || requestingCancellation}
@@ -3398,7 +3436,22 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               )}
             </>
           )}
+          </div>
         </div>
+        {pageMode === 'BRANCH' && (
+          <div className="dispatch-filter-meta">
+            <Text type="secondary" className="dispatch-meta-note">
+              Múi giờ lập kế hoạch · {planningTimezone}. Hệ thống sẽ đối chiếu với ca làm việc.
+            </Text>
+            {optimization?.earliestDepartureAt && (
+              <Text strong className="dispatch-meta-note">
+                Mốc sớm nhất của phương án đang xem · {new Date(optimization.earliestDepartureAt).toLocaleString('vi-VN', {
+                  timeZone: planningTimezone, dateStyle: 'short', timeStyle: 'short',
+                })}
+              </Text>
+            )}
+          </div>
+        )}
       </div>
 
       {pageMode === 'DEMO' && (
@@ -3430,22 +3483,32 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       {effectiveSettings && (
         <Card size="small" style={{ marginBottom: 16, background: '#f8fafc', borderRadius: 10 }}>
           <div className="dispatch-effective-policy-row">
-            <Space wrap size={[8, 6]} className="dispatch-effective-policy-tags">
+            <Space wrap size={[6, 6]} className="dispatch-effective-policy-tags">
               <Text strong style={{ fontSize: 13 }}>
                 Cấu hình hiệu lực:
               </Text>
-              <Tag color={effectiveSettings.stacking.enabled ? 'green' : 'default'}>
-                {effectiveSettings.stacking.enabled
-                  ? `Xếp chồng: Bật · ${STACKING_OWNER_MODE_LABELS[effectiveSettings.stacking.ownerMode]} · Tối đa ${effectiveSettings.stacking.maxTiers} tầng · Tải đè ≤ ${effectiveSettings.stacking.maxTopLoadPercent}%`
-                  : 'Xếp chồng: Tắt (chỉ xếp 1 lớp)'}
-              </Tag>
+              <Tooltip
+                title={
+                  effectiveSettings.stacking.enabled
+                    ? `Xếp chồng: Bật · ${STACKING_OWNER_MODE_LABELS[effectiveSettings.stacking.ownerMode]} · Tối đa ${effectiveSettings.stacking.maxTiers} tầng · Tải đè ≤ ${effectiveSettings.stacking.maxTopLoadPercent}%`
+                    : 'Xếp chồng: Tắt (chỉ xếp 1 lớp)'
+                }
+              >
+                <Tag color={effectiveSettings.stacking.enabled ? 'green' : 'default'}>
+                  {effectiveSettings.stacking.enabled
+                    ? `Xếp chồng: ${effectiveSettings.stacking.ownerMode === 'ANY_CUSTOMER' ? 'Khác khách' : 'Cùng khách'} · ≤${effectiveSettings.stacking.maxTiers}T · Đè ≤${effectiveSettings.stacking.maxTopLoadPercent}%`
+                    : 'Xếp chồng: Tắt (1 lớp)'}
+                </Tag>
+              </Tooltip>
               <Tag color="blue">
-                Trần tối ưu: {effectiveSettings.optimization.maxTimeSeconds}s (tìm kiếm ≤{' '}
-                {deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)
+                {(effectiveSettings.optimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE' &&
+                effectiveSettings.optimization.defaultSearchBudgetSeconds === 0
+                  ? `Hội tụ 1 lượt liên tục (kiên nhẫn mức ${effectiveSettings.optimization.earlyStopPatience ?? 3})`
+                  : `Trần: ${effectiveSettings.optimization.maxTimeSeconds}s (tìm ≤ ${deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)`}
               </Tag>
-              <Tag>Số seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
+              <Tag>Seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
               <Tag color={effectiveSettings.optimization.planningMode === 'BALANCED' ? 'purple' : 'default'}>
-                Chế độ: {effectiveSettings.optimization.planningMode === 'BALANCED' ? 'Cân bằng giờ lái' : 'Tiết kiệm'}
+                {effectiveSettings.optimization.planningMode === 'BALANCED' ? 'Cân bằng giờ lái' : 'Tiết kiệm'}
               </Tag>
             </Space>
             {onNavigate && canOpenTab(user, 'settings', can, branchId) && (
@@ -3480,11 +3543,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               : (demoCases.find((c) => c.id === selectedDemoCaseId)?.name || selectedDemoCaseId)
           }
           progress={demoProgress}
-          fallbackMaxTimeSec={effectiveSettings?.optimization.maxTimeSeconds ?? 200}
+          status={demoCanceling ? 'CANCEL_REQUESTED' : demoStopping ? 'STOP_REQUESTED' : 'RUNNING'}
+          fallbackStopMode={effectiveSettings?.optimization.stopMode ?? 'CONVERGENCE'}
+          fallbackMaxTimeSec={effectiveSettings?.optimization.maxTimeSeconds ?? 3600}
           fallbackSearchBudgetSec={
-            effectiveSettings
+            effectiveSettings?.optimization.stopMode === 'FIXED_CEILING'
               ? deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)
-              : 126
+              : 0
           }
           ordersCount={
             isCustomDemoUpload
@@ -3496,14 +3561,22 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               ? (Array.isArray(customDemoJson?.vehicles) ? customDemoJson.vehicles.length : undefined)
               : demoCases.find((c) => c.id === selectedDemoCaseId)?.vehicles_count
           }
+          isStopping={demoStopping}
           isCanceling={demoCanceling}
           pollFailed={demoPollFailed}
+          onStopAndTakeBest={() => void stopDemoOptimization()}
           onCancel={() => void cancelDemoOptimization()}
         />
       )}
 
       {isOptimizationValid && optimization && !result && (
-        <OptimizationJobProgressCard job={optimization} />
+        <OptimizationJobProgressCard
+          job={optimization}
+          onStopAndTakeBest={() => void stopAutomaticOptimization()}
+          isStopping={requestingStop}
+          onCancel={clearOptimization}
+          isCanceling={canceling}
+        />
       )}
 
       {isOptimizationValid && result?.active_trip_suffixes && (
@@ -4238,6 +4311,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 <MapboxMap
                   markers={mapMarkers}
                   routeGeometry={routeGeometry}
+                  loading={loadingDirectRoad}
+                  loadingMessage="Đang tải bản đồ và tuyến đường bộ thực tế…"
                   height={mapLayoutMode === 'FULL' ? 620 : 480}
                   enableSimulation={showSimulation}
                   autoPlaySimulation={isSimulating}

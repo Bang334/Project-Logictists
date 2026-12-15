@@ -1,11 +1,12 @@
-import { CheckOutlined, ClockCircleOutlined, SyncOutlined } from '@ant-design/icons';
-import { Alert, Progress, Tag, Typography } from 'antd';
+import { CheckOutlined, ClockCircleOutlined, PauseCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons';
+import { Alert, Button, Progress, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import { AutomaticOptimizationResponseUI } from '../types';
 import {
   buildOptimizationProgressView,
   formatElapsedTime,
 } from '../utils/optimizationJobProgress';
+import { ConvergenceTelemetryBox } from './ConvergenceTelemetryBox';
 import './DemoProgressCard.css';
 
 const { Text } = Typography;
@@ -13,6 +14,7 @@ const { Text } = Typography;
 const ACTIVE_STATUSES = new Set([
   'PENDING',
   'RUNNING',
+  'STOP_REQUESTED',
   'RETRYING',
   'CANCEL_REQUESTED',
 ]);
@@ -27,16 +29,32 @@ const STEP_ITEMS = [
 
 type Props = {
   job: AutomaticOptimizationResponseUI;
+  onStopAndTakeBest?: () => void;
+  isStopping?: boolean;
+  onCancel?: () => void;
+  isCanceling?: boolean;
 };
 
-export function OptimizationJobProgressCard({ job }: Props) {
+export function OptimizationJobProgressCard({
+  job,
+  onStopAndTakeBest,
+  isStopping = false,
+  onCancel,
+  isCanceling = false,
+}: Props) {
   const [now, setNow] = useState(() => Date.now());
   const isActive = ACTIVE_STATUSES.has(job.status);
 
   useEffect(() => {
     if (!isActive) return undefined;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    const details = job.progress?.details;
+  const hasVerified = Boolean(details?.hasVerifiedSolution);
+  const stopPending = isStopping || job.status === 'STOP_REQUESTED' || Boolean(details?.stopRequested);
+  const cancelPending = isCanceling || job.status === 'CANCEL_REQUESTED';
+  const showConvergenceBox = Boolean(view.isConvergence && details);
+
+  return () => window.clearInterval(timer);
   }, [isActive]);
 
   const elapsedSeconds = useMemo(() => {
@@ -81,6 +99,12 @@ export function OptimizationJobProgressCard({ job }: Props) {
     ? new Date(job.progress.updatedAt).toLocaleTimeString('vi-VN')
     : null;
 
+  const details = job.progress?.details;
+  const hasVerified = Boolean(details?.hasVerifiedSolution);
+  const stopPending = isStopping || job.status === 'STOP_REQUESTED' || Boolean(details?.stopRequested);
+  const cancelPending = isCanceling || job.status === 'CANCEL_REQUESTED';
+  const showConvergenceBox = Boolean(view.isConvergence && details);
+
   return (
     <div
       className="demo-live-progress"
@@ -102,11 +126,13 @@ export function OptimizationJobProgressCard({ job }: Props) {
           <Tag icon={<ClockCircleOutlined />} color="processing">
             Đã chạy {formatElapsedTime(elapsedSeconds)}
           </Tag>
-          {view.maxSolverSeconds !== undefined && (
+          {(view.isConvergence || view.maxSolverSeconds !== undefined || view.safetyLimitSeconds !== undefined) && (
             <Tag color="blue">
-              {view.searchBudgetSeconds !== undefined
-                ? `Tìm kiếm ~${view.searchBudgetSeconds}s · Trần ${view.maxSolverSeconds}s`
-                : `Trần ${view.maxSolverSeconds}s`}
+              {view.isConvergence
+                ? 'Hội tụ 1 lượt liên tục'
+                : view.searchBudgetSeconds !== undefined
+                  ? `Tìm kiếm ~${view.searchBudgetSeconds}s · Trần ${view.maxSolverSeconds}s`
+                  : `Trần ${view.maxSolverSeconds}s`}
             </Tag>
           )}
           <Tag>Job #{job.id.slice(0, 8)}</Tag>
@@ -121,6 +147,67 @@ export function OptimizationJobProgressCard({ job }: Props) {
         size={['100%', 10]}
       />
 
+      {showConvergenceBox && details && (
+        <ConvergenceTelemetryBox
+          phase={details.phase}
+          elapsedSec={details.elapsedSec}
+          isSinglePass={details.isSinglePass}
+          minExploreSec={details.minExploreSec}
+          stagnantSec={details.stagnantSec}
+          patienceSec={details.patienceSec}
+          activeRoutes={details.activeRoutes}
+          cycle={details.cycle}
+          minCycles={details.minCycles}
+          stagnantCycles={details.stagnantCycles}
+          patience={details.patience}
+          restartCount={details.restartCount}
+          maxRestarts={details.maxRestarts}
+          bestOperatingCostVnd={details.bestOperatingCostVnd}
+          bestScore={details.bestScore}
+          servedCount={details.servedCount}
+          lastImprovedSecAgo={details.lastImprovedSecAgo}
+          hasVerifiedSolution={details.hasVerifiedSolution}
+          stopReason={details.stopReason}
+        />
+      )}
+
+      {(onStopAndTakeBest || onCancel) && (
+        <div className="demo-live-progress__actions">
+          {onStopAndTakeBest && (
+            <Tooltip
+              title={
+                hasVerified
+                  ? 'Ngắt tìm kiếm ngay và lưu phương án tốt nhất đang giữ'
+                  : 'Chờ tìm được ít nhất 1 phương án hợp lệ đầu tiên'
+              }
+            >
+              <Button
+                size="small"
+                type="primary"
+                icon={<PauseCircleOutlined />}
+                loading={stopPending}
+                disabled={!hasVerified || stopPending || cancelPending || job.status !== 'RUNNING'}
+                onClick={onStopAndTakeBest}
+              >
+                {stopPending ? 'Đang lấy phương án tốt nhất…' : 'Dừng & lấy phương án tốt nhất'}
+              </Button>
+            </Tooltip>
+          )}
+          {onCancel && (
+            <Button
+              size="small"
+              danger
+              icon={<StopOutlined />}
+              loading={cancelPending}
+              disabled={cancelPending}
+              onClick={onCancel}
+            >
+              Hủy tối ưu
+            </Button>
+          )}
+        </div>
+      )}
+
       <ol className="demo-live-steps demo-live-steps--5" aria-label="Các bước tiến trình tối ưu">
         {STEP_ITEMS.map((step, idx) => {
           const stateClass =
@@ -129,7 +216,13 @@ export function OptimizationJobProgressCard({ job }: Props) {
               : idx === view.currentStep
                 ? 'is-active'
                 : 'is-pending';
-          return (
+          const details = job.progress?.details;
+  const hasVerified = Boolean(details?.hasVerifiedSolution);
+  const stopPending = isStopping || job.status === 'STOP_REQUESTED' || Boolean(details?.stopRequested);
+  const cancelPending = isCanceling || job.status === 'CANCEL_REQUESTED';
+  const showConvergenceBox = Boolean(view.isConvergence && details);
+
+  return (
             <li
               key={step.title}
               className={`demo-live-steps__item ${stateClass}`}

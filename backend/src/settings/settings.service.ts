@@ -28,6 +28,7 @@ import {
   extractCompanySettingValues,
   extractFixedLatePenaltyVnd,
   isPrismaUniqueViolation,
+  mergeOptimizationSettings,
   toResolvedStackingPolicy,
 } from './settings.helpers';
 import {
@@ -174,14 +175,10 @@ export class SettingsService {
           ...before.stacking,
           ...(dto.stacking ?? {}),
         };
-        const mergedMaxTimeSeconds =
-          dto.optimization?.maxTimeSeconds ?? before.optimization.maxTimeSeconds;
-        const nextOptimization: OptimizationSettings = {
-          ...before.optimization,
-          ...(dto.optimization ?? {}),
-          maxTimeSeconds: mergedMaxTimeSeconds,
-          defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(mergedMaxTimeSeconds),
-        };
+        const nextOptimization = mergeOptimizationSettings(
+          before.optimization,
+          dto.optimization,
+        );
         const nextCostPenalty: CostPenaltySettings = {
           ...before.costPenalty,
           ...(dto.costPenalty ?? {}),
@@ -205,7 +202,8 @@ export class SettingsService {
             maxOptimizationTimeSeconds: nextOptimization.maxTimeSeconds,
             hybridSeedCount: nextOptimization.hybridSeedCount,
             planningMode: nextOptimization.planningMode,
-            earlyStopPatience: null,
+            earlyStopPatience:
+              nextOptimization.stopMode === 'FIXED_CEILING' ? 0 : nextOptimization.earlyStopPatience,
             dispatchPreparationMinutes: nextOptimization.dispatchPreparationMinutes,
             unassignedOrderPenaltyVnd: null,
             maxRoutesPerDay: null,
@@ -330,14 +328,10 @@ export class SettingsService {
           ...beforeEff.stacking,
           ...(dto.stacking ?? {}),
         };
-        const mergedBranchMaxTimeSeconds =
-          dto.optimization?.maxTimeSeconds ?? beforeEff.optimization.maxTimeSeconds;
-        const nextOptimization: OptimizationSettings = {
-          ...beforeEff.optimization,
-          ...(dto.optimization ?? {}),
-          maxTimeSeconds: mergedBranchMaxTimeSeconds,
-          defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(mergedBranchMaxTimeSeconds),
-        };
+        const nextOptimization = mergeOptimizationSettings(
+          beforeEff.optimization,
+          dto.optimization,
+        );
         const nextCostPenalty: CostPenaltySettings = {
           ...beforeEff.costPenalty,
           ...(dto.costPenalty ?? {}),
@@ -372,7 +366,11 @@ export class SettingsService {
           maxLongitudinalImbalancePercent: nextOverrideOptimization ? nextOptimization.maxLongitudinalImbalancePercent : null,
           hybridSeedCount: nextOverrideOptimization ? nextOptimization.hybridSeedCount : null,
           planningMode: nextOverrideOptimization ? nextOptimization.planningMode : null,
-          earlyStopPatience: null,
+          earlyStopPatience: nextOverrideOptimization
+            ? nextOptimization.stopMode === 'FIXED_CEILING'
+              ? 0
+              : nextOptimization.earlyStopPatience
+            : null,
           dispatchPreparationMinutes: nextOverrideOptimization
             ? nextOptimization.dispatchPreparationMinutes
             : null,

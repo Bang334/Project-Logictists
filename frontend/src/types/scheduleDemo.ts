@@ -155,7 +155,16 @@ export interface ScheduleDemoInput {
   package_count: number;
   search_budget_sec: number;
   max_time_sec?: number;
+  stop_mode?: 'CONVERGENCE' | 'FIXED_CEILING';
   available_datasets?: ScheduleDemoDatasetOption[];
+}
+
+export interface ScheduleDemoConvergencePoint {
+  cycle: number;
+  elapsed_sec: number;
+  best_score?: number | null;
+  operating_cost_vnd?: number | null;
+  served_count?: number;
 }
 
 export interface ScheduleDemoProgress {
@@ -168,9 +177,31 @@ export interface ScheduleDemoProgress {
   stage_detail: string;
   pool_order_count?: number;
   duration_sec?: number;
+  stop_mode?: 'CONVERGENCE' | 'FIXED_CEILING';
+  phase?: string | null;
+  is_single_pass?: boolean;
+  min_explore_sec?: number;
+  stagnant_sec?: number;
+  patience_sec?: number;
+  safety_limit_sec?: number | null;
+  active_routes?: number;
+  cycle?: number;
+  min_cycles?: number;
+  stagnant_cycles?: number;
+  patience?: number;
+  restart_count?: number;
+  max_restarts?: number;
+  best_score?: number | null;
+  best_operating_cost_vnd?: number | null;
+  served_count?: number;
+  last_improved_at?: number | null;
+  last_improved_sec_ago?: number | null;
+  has_verified_solution?: boolean;
+  stop_reason?: string | null;
+  score_history?: ScheduleDemoConvergencePoint[];
 }
 
-const JOB_STATUSES = ['RUNNING', 'SUCCEEDED', 'CANCEL_REQUESTED', 'CANCELLED', 'TIMEOUT', 'NO_COMPLETE_PLAN', 'FAILED'] as const;
+const JOB_STATUSES = ['RUNNING', 'SUCCEEDED', 'STOP_REQUESTED', 'CANCEL_REQUESTED', 'CANCELLED', 'TIMEOUT', 'NO_COMPLETE_PLAN', 'FAILED'] as const;
 
 export const demoCostLabels = {
   base_fuel_cost_vnd: 'Nhiên liệu cơ bản',
@@ -252,18 +283,55 @@ export function parseScheduleDemoProgress(value: unknown): ScheduleDemoProgress 
       typeof value.duration_sec === 'number' && Number.isFinite(value.duration_sec) && value.duration_sec >= 0
         ? value.duration_sec
         : undefined,
+    stop_mode:
+      value.stop_mode === 'CONVERGENCE' || value.stop_mode === 'FIXED_CEILING'
+        ? value.stop_mode
+        : undefined,
+    phase: typeof value.phase === 'string' ? value.phase : undefined,
+    is_single_pass: typeof value.is_single_pass === 'boolean' ? value.is_single_pass : undefined,
+    min_explore_sec: typeof value.min_explore_sec === 'number' && Number.isFinite(value.min_explore_sec) ? value.min_explore_sec : undefined,
+    stagnant_sec: typeof value.stagnant_sec === 'number' && Number.isFinite(value.stagnant_sec) ? value.stagnant_sec : undefined,
+    patience_sec: typeof value.patience_sec === 'number' && Number.isFinite(value.patience_sec) ? value.patience_sec : undefined,
+    safety_limit_sec: typeof value.safety_limit_sec === 'number' && Number.isFinite(value.safety_limit_sec) ? value.safety_limit_sec : null,
+    active_routes: typeof value.active_routes === 'number' && Number.isFinite(value.active_routes) ? value.active_routes : undefined,
+    cycle: typeof value.cycle === 'number' && Number.isFinite(value.cycle) ? value.cycle : undefined,
+    min_cycles: typeof value.min_cycles === 'number' && Number.isFinite(value.min_cycles) ? value.min_cycles : undefined,
+    stagnant_cycles: typeof value.stagnant_cycles === 'number' && Number.isFinite(value.stagnant_cycles) ? value.stagnant_cycles : undefined,
+    patience: typeof value.patience === 'number' && Number.isFinite(value.patience) ? value.patience : undefined,
+    restart_count: typeof value.restart_count === 'number' && Number.isFinite(value.restart_count) ? value.restart_count : undefined,
+    max_restarts: typeof value.max_restarts === 'number' && Number.isFinite(value.max_restarts) ? value.max_restarts : undefined,
+    best_score: typeof value.best_score === 'number' && Number.isFinite(value.best_score) ? value.best_score : null,
+    best_operating_cost_vnd:
+      typeof value.best_operating_cost_vnd === 'number' && Number.isFinite(value.best_operating_cost_vnd)
+        ? value.best_operating_cost_vnd
+        : null,
+    served_count: typeof value.served_count === 'number' && Number.isFinite(value.served_count) ? value.served_count : undefined,
+    last_improved_at:
+      typeof value.last_improved_at === 'number' && Number.isFinite(value.last_improved_at)
+        ? value.last_improved_at
+        : null,
+    last_improved_sec_ago:
+      typeof value.last_improved_sec_ago === 'number' && Number.isFinite(value.last_improved_sec_ago)
+        ? value.last_improved_sec_ago
+        : null,
+    has_verified_solution: typeof value.has_verified_solution === 'boolean' ? value.has_verified_solution : undefined,
+    stop_reason: typeof value.stop_reason === 'string' ? value.stop_reason : null,
+    score_history: Array.isArray(value.score_history)
+      ? (value.score_history as unknown[])
+          .filter((item): item is ScheduleDemoConvergencePoint => isRecord(item) && typeof item.cycle === 'number' && typeof item.elapsed_sec === 'number')
+      : undefined,
   };
 }
 
 export type ScheduleDemoReplanJob = { id: string; progress?: ScheduleDemoProgress } & (
-  | { status: 'RUNNING' | 'CANCEL_REQUESTED' | 'CANCELLED' }
+  | { status: 'RUNNING' | 'STOP_REQUESTED' | 'CANCEL_REQUESTED' | 'CANCELLED' }
   | { status: 'SUCCEEDED'; result: ScheduleDemoResult }
 );
 
 export function parseScheduleDemoReplanJob(value: unknown): ScheduleDemoReplanJob {
   if (!isRecord(value) || !nonempty(value.id)) throw new Error('Lượt tối ưu lại không hợp lệ.');
   const progress = parseScheduleDemoProgress(value.progress);
-  if (value.status === 'RUNNING' || value.status === 'CANCEL_REQUESTED' || value.status === 'CANCELLED') {
+  if (value.status === 'RUNNING' || value.status === 'STOP_REQUESTED' || value.status === 'CANCEL_REQUESTED' || value.status === 'CANCELLED') {
     return { id: value.id, status: value.status, progress };
   }
   if (value.status === 'SUCCEEDED') return { id: value.id, status: 'SUCCEEDED', result: parseScheduleDemo(value.result), progress };
@@ -297,6 +365,7 @@ export function parseScheduleDemoInput(value: unknown): ScheduleDemoInput {
     package_count: value.package_count,
     search_budget_sec: value.search_budget_sec,
     max_time_sec: seconds(value.max_time_sec) && value.max_time_sec > 0 ? value.max_time_sec : undefined,
+    ...(value.stop_mode === 'CONVERGENCE' || value.stop_mode === 'FIXED_CEILING' ? { stop_mode: value.stop_mode } : {}),
     ...(availableDatasets && availableDatasets.length > 0 ? { available_datasets: availableDatasets } : {}),
   };
 }

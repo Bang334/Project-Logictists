@@ -596,6 +596,7 @@ export interface OptimizationProposalUI {
 export type OptimizationJobStatusUI =
   | 'PENDING'
   | 'RUNNING'
+  | 'STOP_REQUESTED'
   | 'RETRYING'
   | 'CANCEL_REQUESTED'
   | 'CANCELLED'
@@ -616,6 +617,14 @@ export type OptimizationProgressStageUI =
   | 'SAVING_RESULTS'
   | 'COMPLETED';
 
+export interface ConvergenceScorePointUI {
+  cycle: number;
+  elapsed_sec: number;
+  best_score?: number | null;
+  operating_cost_vnd?: number | null;
+  served_count?: number;
+}
+
 export interface OptimizationJobProgressUI {
   stage: OptimizationProgressStageUI;
   updatedAt: string | null;
@@ -629,6 +638,31 @@ export interface OptimizationJobProgressUI {
     routingProvider?: 'VALHALLA' | 'MAPBOX';
     searchBudgetSeconds?: number;
     maxSolverSeconds?: number;
+    stopMode?: 'CONVERGENCE' | 'FIXED_CEILING';
+    safetyLimitSeconds?: number;
+    phase?: string;
+    elapsedSec?: number;
+    isSinglePass?: boolean;
+    minExploreSec?: number;
+    stagnantSec?: number;
+    patienceSec?: number;
+    safetyLimitSec?: number;
+    activeRoutes?: number;
+    cycle?: number;
+    minCycles?: number;
+    stagnantCycles?: number;
+    patience?: number;
+    restartCount?: number;
+    maxRestarts?: number;
+    bestScore?: number | null;
+    bestOperatingCostVnd?: number | null;
+    servedCount?: number;
+    lastImprovedAt?: number | null;
+    lastImprovedSecAgo?: number | null;
+    hasVerifiedSolution?: boolean;
+    stopReason?: string | null;
+    stopRequested?: boolean;
+    scoreHistory?: ConvergenceScorePointUI[];
   };
 }
 
@@ -798,11 +832,34 @@ export interface DemoRunProgressUI {
   vehicle_count?: number | null;
   package_count?: number | null;
   duration_sec?: number | null;
+  stop_mode?: 'CONVERGENCE' | 'FIXED_CEILING';
+  phase?: string | null;
+  is_single_pass?: boolean;
+  min_explore_sec?: number;
+  stagnant_sec?: number;
+  patience_sec?: number;
+  safety_limit_sec?: number | null;
+  active_routes?: number;
+  cycle?: number;
+  min_cycles?: number;
+  stagnant_cycles?: number;
+  patience?: number;
+  restart_count?: number;
+  max_restarts?: number;
+  best_score?: number | null;
+  best_operating_cost_vnd?: number | null;
+  served_count?: number;
+  last_improved_at?: number | null;
+  last_improved_sec_ago?: number | null;
+  has_verified_solution?: boolean;
+  stop_reason?: string | null;
+  score_history?: ConvergenceScorePointUI[];
 }
 
 export type DemoRunJobStatusUI =
   | 'RUNNING'
   | 'SUCCEEDED'
+  | 'STOP_REQUESTED'
   | 'CANCEL_REQUESTED'
   | 'CANCELLED'
   | 'FAILED';

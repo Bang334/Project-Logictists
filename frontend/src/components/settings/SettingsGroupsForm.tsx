@@ -257,36 +257,116 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
         }
       >
         <Row gutter={[16, 16]}>
-          <Col xs={24} md={8}>
+          <Col xs={24} md={(displayedOptimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE' ? 12 : 8}>
             <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              Trần thời gian tối ưu tối đa
+              Cơ chế dừng tối ưu
             </Text>
-            <InputNumber
-              aria-label="Trần thời gian tối ưu tối đa"
-              min={5}
-              max={3600}
-              precision={0}
-              addonAfter="giây"
+            <Select<'CONVERGENCE' | 'FIXED_CEILING'>
+              aria-label="Cơ chế dừng tối ưu"
               style={{ width: '100%' }}
-              value={displayedOptimization.maxTimeSeconds}
+              value={displayedOptimization.stopMode ?? 'CONVERGENCE'}
               disabled={!isOptimizationEditable}
-              onChange={(value) => {
-                const nextMax = value ?? 600;
-                onChangeDraft((prev) => ({
-                  ...prev,
-                  optimization: {
-                    ...prev.optimization,
-                    maxTimeSeconds: nextMax,
-                    defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(nextMax),
-                  },
-                }));
-              }}
+              options={[
+                { value: 'CONVERGENCE', label: 'Hội tụ tự động (Không giới hạn trần)' },
+                { value: 'FIXED_CEILING', label: 'Giới hạn trần cố định (Legacy)' },
+              ]}
+              onChange={(stopMode) =>
+                onChangeDraft((prev) => {
+                  const legacyMaxSec =
+                    prev.optimization.maxTimeSeconds > 0 && prev.optimization.maxTimeSeconds < 3600
+                      ? prev.optimization.maxTimeSeconds
+                      : 600;
+                  return {
+                    ...prev,
+                    optimization: {
+                      ...prev.optimization,
+                      stopMode,
+                      maxTimeSeconds: stopMode === 'FIXED_CEILING' ? legacyMaxSec : 3600,
+                      earlyStopPatience:
+                        stopMode === 'FIXED_CEILING'
+                          ? 0
+                          : prev.optimization.earlyStopPatience && prev.optimization.earlyStopPatience > 0
+                            ? prev.optimization.earlyStopPatience
+                            : 3,
+                      defaultSearchBudgetSeconds:
+                        stopMode === 'FIXED_CEILING' ? deriveSearchBudgetSeconds(legacyMaxSec) : 0,
+                    },
+                  };
+                })
+              }
             />
             <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-              Tự động phân bổ tối đa {deriveSearchBudgetSeconds(displayedOptimization.maxTimeSeconds)} giây (~63%) cho tìm kiếm ban đầu và{' '}
-              {Math.max(0, displayedOptimization.maxTimeSeconds - deriveSearchBudgetSeconds(displayedOptimization.maxTimeSeconds))} giây còn lại cho ghép chéo CP-SAT, đánh bóng 3D &amp; kiểm chứng; đợt ít đơn tự dừng nhanh hơn.
+              Hội tụ tự động dừng sớm khi không còn cải thiện đáng kể; người dùng có thể chủ động dừng &amp; lấy phương án tốt nhất bất kỳ lúc nào sau khi có nghiệm hợp lệ.
             </Text>
           </Col>
+
+          {(displayedOptimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE' ? (
+            <Col xs={24} md={12}>
+              <Text strong style={{ display: 'block', marginBottom: 6 }}>
+                Ngưỡng kiên nhẫn hội tụ
+              </Text>
+              <InputNumber
+                aria-label="Ngưỡng kiên nhẫn hội tụ"
+                min={1}
+                max={50}
+                precision={0}
+                addonAfter="mức"
+                style={{ width: '100%' }}
+                value={
+                  displayedOptimization.earlyStopPatience && displayedOptimization.earlyStopPatience > 0
+                    ? displayedOptimization.earlyStopPatience
+                    : 3
+                }
+                disabled={!isOptimizationEditable}
+                onChange={(value) =>
+                  onChangeDraft((prev) => ({
+                    ...prev,
+                    optimization: {
+                      ...prev.optimization,
+                      stopMode: 'CONVERGENCE',
+                      earlyStopPatience: value ?? 3,
+                      maxTimeSeconds: 3600,
+                      defaultSearchBudgetSeconds: 0,
+                    },
+                  }))
+                }
+              />
+              <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
+                Hệ thống chạy 1 lượt liên tục không ngắt chặng; dừng sớm khi không còn cải thiện ≥ 0,1% (mặc định mức 3 ≈ 80 giây đứng yên cho bài toán lớn).
+              </Text>
+            </Col>
+          ) : (
+            <Col xs={24} md={8}>
+              <Text strong style={{ display: 'block', marginBottom: 6 }}>
+                Trần thời gian tối ưu tối đa
+              </Text>
+              <InputNumber
+                aria-label="Trần thời gian tối ưu tối đa"
+                min={5}
+                max={3600}
+                precision={0}
+                addonAfter="giây"
+                style={{ width: '100%' }}
+                value={displayedOptimization.maxTimeSeconds}
+                disabled={!isOptimizationEditable}
+                onChange={(value) => {
+                  const nextMax = value ?? 600;
+                  onChangeDraft((prev) => ({
+                    ...prev,
+                    optimization: {
+                      ...prev.optimization,
+                      maxTimeSeconds: nextMax,
+                      defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(nextMax),
+                    },
+                  }));
+                }}
+              />
+              <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
+                Tự động phân bổ tối đa {deriveSearchBudgetSeconds(displayedOptimization.maxTimeSeconds)} giây (~63%) cho tìm kiếm ban đầu và{' '}
+                {Math.max(0, displayedOptimization.maxTimeSeconds - deriveSearchBudgetSeconds(displayedOptimization.maxTimeSeconds))} giây còn lại cho ghép chéo CP-SAT, đánh bóng 3D &amp; kiểm chứng; đợt ít đơn tự dừng nhanh hơn.
+              </Text>
+            </Col>
+          )}
 
           <Col xs={24} md={8}>
             <Text strong style={{ display: 'block', marginBottom: 6 }}>

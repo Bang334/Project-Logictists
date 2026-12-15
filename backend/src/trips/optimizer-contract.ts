@@ -320,6 +320,38 @@ export type FleetOptimizationBatchResult = {
   diagnostics?: string[];
   rank_by_objective_first?: boolean;
   no_plan_status?: "TIMEOUT" | "NO_COMPLETE_PLAN" | null;
+  stop_reason?: string | null;
+  convergence_progress?: {
+    phase?: string;
+    elapsed_sec?: number;
+    is_single_pass?: boolean;
+    min_explore_sec?: number;
+    stagnant_sec?: number;
+    patience_sec?: number;
+    safety_limit_sec?: number | null;
+    active_routes?: number;
+    cycle?: number;
+    min_cycles?: number;
+    stagnant_cycles?: number;
+    patience?: number;
+    restart_count?: number;
+    max_restarts?: number;
+    best_score?: number | null;
+    best_operating_cost_vnd?: number | null;
+    served_count?: number;
+    candidate_count?: number;
+    last_improved_at?: number | null;
+    last_improved_sec_ago?: number | null;
+    has_verified_solution?: boolean;
+    stop_reason?: string | null;
+    score_history?: Array<{
+      cycle: number;
+      elapsed_sec: number;
+      best_score?: number | null;
+      operating_cost_vnd?: number | null;
+      served_count?: number;
+    }>;
+  } | null;
   transfer_comparison?: {
     direct_cost_vnd: number;
     selected_cost_vnd: number;

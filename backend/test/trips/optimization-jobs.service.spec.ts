@@ -656,4 +656,159 @@ describe('OptimizationJobsService', () => {
     });
     expect(loaded.candidates[2].costBreakdown).toBeUndefined();
   });
+
+  it('caches completed public jobs in compressed Redis form, deduplicates cold reads, and enforces authorization first', async () => {
+    const store = new Map<string, string>();
+    const redisClient = {
+      get: jest.fn(async (key: string) => store.get(key) ?? null),
+      set: jest.fn(async (key: string, val: string) => {
+        store.set(key, val);
+        return 'OK';
+      }),
+    };
+    const redisQueue = {
+      add: jest.fn(),
+      getJob: jest.fn(),
+      client: Promise.resolve(redisClient),
+    };
+    const cachedService = new OptimizationJobsService(
+      prisma as never,
+      redisQueue as never,
+      trips as never,
+      outbox as never,
+    );
+    const metaRow = job({
+      id: 'job-cached',
+      status: 'SUCCEEDED',
+      requestSnapshot: { transportMode: 'HUB_TO_HUB' },
+    });
+    const fullRow = job({
+      id: 'job-cached',
+      status: 'SUCCEEDED',
+      requestSnapshot: { transportMode: 'HUB_TO_HUB' },
+      result: { proposal: { result: { status: 'SUCCESS', unassigned_orders: [], total_cost_vnd: 999 } } },
+      summaries: [
+        { candidateNumber: 1, feasibilityStatus: 'FEASIBLE', objectiveBreakdown: { totalCostVnd: 999, unassignedOrderCount: 0 } },
+      ],
+    });
+    prisma.$queryRaw
+      .mockResolvedValueOnce([metaRow])
+      .mockResolvedValueOnce([metaRow])
+      .mockResolvedValueOnce([fullRow]);
+
+    const user = {
+      id: 'user-1',
+      username: 'dispatcher',
+      fullName: 'Dispatcher',
+      sessionId: 'session',
+      branchId: 'branch-1',
+      role: Role.DISPATCHER,
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.plan'] }],
+    };
+
+    // Two concurrent cold requests: metadata queries run, full heavy query runs ONCE.
+    const [first, second] = await Promise.all([
+      cachedService.get(user, 'job-cached'),
+      cachedService.get(user, 'job-cached'),
+    ]);
+    expect(first.result).toEqual({ status: 'SUCCESS', unassigned_orders: [], total_cost_vnd: 999 });
+    expect(second.result).toEqual(first.result);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(3);
+    expect(redisClient.set).toHaveBeenCalledTimes(1);
+
+    // Fresh service instance with empty memory cache must read from Redis without fetching full j.result row.
+    const peerService = new OptimizationJobsService(
+      prisma as never,
+      redisQueue as never,
+      trips as never,
+      outbox as never,
+    );
+    prisma.$queryRaw.mockClear();
+    prisma.$queryRaw.mockResolvedValueOnce([metaRow]);
+    const fromRedis = await peerService.get(user, 'job-cached');
+    expect(fromRedis.result).toEqual({ status: 'SUCCESS', unassigned_orders: [], total_cost_vnd: 999 });
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+
+    // Unauthorized branch cannot access cached payload.
+    prisma.$queryRaw.mockResolvedValueOnce([metaRow]);
+    await expect(
+      peerService.get({ ...user, grants: [] }, 'job-cached'),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('rejects stopAndTakeBest before a verified solution exists and triggers STOP_REQUESTED idempotently once verified', async () => {
+    const jobControl = {
+      abort: jest.fn(),
+      notifyPythonCancel: jest.fn().mockResolvedValue(undefined),
+      requestStop: jest.fn(),
+      notifyPythonStop: jest.fn().mockResolvedValue(undefined),
+    };
+    const events = { emitOptimizationJobUpdate: jest.fn() };
+    const svc = new OptimizationJobsService(
+      prisma as never,
+      queue as never,
+      trips as never,
+      outbox as never,
+      undefined,
+      jobControl as never,
+      events as never,
+    );
+    const user = {
+      id: 'user-1',
+      username: 'dispatcher',
+      fullName: 'Dispatcher',
+      sessionId: 'session',
+      branchId: 'branch-1',
+      role: Role.DISPATCHER,
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.read', 'trips.plan'] }],
+    };
+
+    prisma.optimizationJob.findUnique.mockResolvedValueOnce(
+      job({
+        id: 'job-early',
+        status: 'RUNNING',
+        parameters: {
+          branchId: 'branch-1',
+          progress: { stage: 'SOLVING', details: { hasVerifiedSolution: false } },
+        },
+      }),
+    );
+    await expect(svc.stopAndTakeBest(user, 'job-early')).rejects.toBeInstanceOf(ConflictException);
+    expect(jobControl.requestStop).not.toHaveBeenCalled();
+
+    const verifiedRow = job({
+      id: 'job-verified',
+      status: 'RUNNING',
+      parameters: {
+        branchId: 'branch-1',
+        progress: { stage: 'SOLVING', details: { hasVerifiedSolution: true, cycle: 2 } },
+      },
+    });
+    const stoppedRow = job({
+      id: 'job-verified',
+      status: 'RUNNING',
+      parameters: {
+        branchId: 'branch-1',
+        progress: { stage: 'SOLVING', details: { hasVerifiedSolution: true, cycle: 2, stopRequested: true } },
+      },
+    });
+    prisma.optimizationJob.findUnique
+      .mockResolvedValueOnce(verifiedRow)
+      .mockResolvedValueOnce(stoppedRow)
+      .mockResolvedValueOnce(stoppedRow);
+    prisma.optimizationJob.updateMany.mockResolvedValue({ count: 1 });
+
+    const first = await svc.stopAndTakeBest(user, 'job-verified');
+    expect(jobControl.requestStop).toHaveBeenCalledWith('job-verified');
+    expect(jobControl.notifyPythonStop).toHaveBeenCalledWith('job-verified');
+    expect(events.emitOptimizationJobUpdate).toHaveBeenCalledWith('branch-1', {
+      jobId: 'job-verified',
+      status: 'STOP_REQUESTED',
+    });
+    expect(first).toMatchObject({ id: 'job-verified', status: 'STOP_REQUESTED' });
+
+    const repeated = await svc.stopAndTakeBest(user, 'job-verified');
+    expect(repeated).toMatchObject({ id: 'job-verified', status: 'STOP_REQUESTED' });
+    expect(jobControl.notifyPythonStop).toHaveBeenCalledTimes(1);
+  });
 });

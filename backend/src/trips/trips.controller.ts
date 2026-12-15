@@ -106,6 +106,16 @@ export class TripsController {
     return this.tripsService.getDemoOptimizationJob(id, req.user);
   }
 
+  @Post('demo/run/jobs/:id/stop')
+  @HttpCode(200)
+  @RequirePermission('trips.plan')
+  stopDemoOptimizationJob(
+    @Req() req: AuthRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.tripsService.stopDemoOptimizationJob(id, req.user);
+  }
+
   @Post('demo/run/jobs/:id/cancel')
   @HttpCode(200)
   @RequirePermission('trips.plan')
@@ -160,6 +170,13 @@ export class TripsController {
   @RequirePermission('trips.plan')
   getDriverScheduleDemoJob(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.tripsService.requestDriverScheduleDemo(`/jobs/${id}`, undefined, { owner_id: req.user.id });
+  }
+
+  @Post('demo/driver-schedule/jobs/:id/stop')
+  @HttpCode(200)
+  @RequirePermission('trips.plan')
+  stopDriverScheduleDemoJob(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.tripsService.requestDriverScheduleDemo(`/jobs/${id}/stop`, { owner_id: req.user.id });
   }
 
   @Post('demo/driver-schedule/jobs/:id/cancel')
@@ -241,6 +258,21 @@ export class TripsController {
     });
   }
 
+  @Post('demo/driver-schedule/replan/jobs/:id/stop')
+  @HttpCode(200)
+  @RequirePermission('trips.plan')
+  async stopDriverScheduleReplan(
+    @Req() req: AuthRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body?: CancelDriverScheduleReplanDto,
+  ) {
+    if (body?.sourceJobId) await this.optimizationJobs.authorizeRollingScheduleDemo(req.user, body.sourceJobId);
+    return this.tripsService.requestDriverScheduleDemo(`/replan/jobs/${id}/stop`, {
+      owner_id: req.user.id,
+      ...(body?.sourceJobId ? { source_job_id: body.sourceJobId } : {}),
+    });
+  }
+
   @Post('demo/driver-schedule/replan/jobs/:id/cancel')
   @HttpCode(200)
   @RequirePermission('trips.plan')
@@ -297,6 +329,16 @@ export class TripsController {
     @Param('jobId') jobId: string,
   ) {
     return this.optimizationJobs.get(req.user, jobId);
+  }
+
+  @Post('automatic-optimization/jobs/:jobId/stop')
+  @HttpCode(200)
+  @RequirePermission('trips.plan')
+  stopAutomaticOptimizationJob(
+    @Req() req: AuthRequest,
+    @Param('jobId') jobId: string,
+  ) {
+    return this.optimizationJobs.stopAndTakeBest(req.user, jobId);
   }
 
   @Post('automatic-optimization/jobs/:jobId/cancel')

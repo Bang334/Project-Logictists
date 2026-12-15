@@ -8,6 +8,7 @@ vi.mock('../api/client', () => ({
   tripsApi: {
     getDriverScheduleDemo: vi.fn(), startDriverScheduleDemo: vi.fn(), getDriverScheduleDemoJob: vi.fn(),
     applyDriverScheduleDemo: vi.fn(), replanDriverScheduleDemo: vi.fn(), resumeDriverScheduleDemoReplan: vi.fn(),
+    stopDriverScheduleDemo: vi.fn(), stopDriverScheduleDemoReplan: vi.fn(),
     cancelDriverScheduleDemoReplan: vi.fn(), applyDriverScheduleDemoDay: vi.fn(),
   },
   mapboxApi: {
@@ -740,4 +741,79 @@ it('opens directly on rolling_500_20_30 when initialDatasetId is provided and re
   fireEvent.click((await screen.findByText(/Chốt kết quả ngày 1/)).closest('button')!);
   expect(screen.getByText('Đơn chờ ngày 2')).toBeInTheDocument();
   expect(screen.getByText('1 đơn đang chờ phân cho đợt ngày 2.')).toBeInTheDocument();
+});
+
+it('hiển thị chế độ Hội tụ tự động và cho phép bấm Dừng & lấy phương án tốt nhất khi đã có phương án hợp lệ', async () => {
+  vi.mocked(tripsApi.getDriverScheduleDemo).mockResolvedValueOnce({
+    dataset_id: '500',
+    dataset_name: 'deploy_500_orders.json',
+    order_count: 500,
+    package_count: 2542,
+    stop_mode: 'CONVERGENCE',
+    search_budget_sec: 0,
+    max_time_sec: 3600,
+  });
+
+  const jobId = 'conv-demo-stop-1';
+  const unverifiedJob: ScheduleDemoJob = {
+    id: jobId,
+    status: 'RUNNING',
+    candidates: [],
+    progress: {
+      stop_mode: 'CONVERGENCE',
+      elapsed_sec: 12,
+      search_budget_sec: 0,
+      max_time_sec: 3600,
+      step_index: 1,
+      progress_percent: 32,
+      stage_title: 'Bước 2/4 · Tối ưu lộ trình Hybrid ALNS & xếp chồng 3D',
+      stage_detail: 'Đang giải…',
+      cycle: 1,
+      min_cycles: 2,
+      stagnant_cycles: 0,
+      patience: 3,
+      restart_count: 0,
+      max_restarts: 1,
+      has_verified_solution: false,
+    },
+  };
+  const verifiedJob: ScheduleDemoJob = {
+    ...unverifiedJob,
+    progress: {
+      ...unverifiedJob.progress!,
+      elapsed_sec: 48,
+      cycle: 2,
+      stagnant_cycles: 1,
+      best_score: 1_250_000,
+      best_operating_cost_vnd: 1_200_000,
+      served_count: 165,
+      has_verified_solution: true,
+    },
+  };
+  const stoppingJob: ScheduleDemoJob = {
+    ...verifiedJob,
+    status: 'STOP_REQUESTED',
+  };
+
+  vi.mocked(tripsApi.startDriverScheduleDemo).mockResolvedValueOnce(unverifiedJob);
+  vi.mocked(tripsApi.getDriverScheduleDemoJob)
+    .mockResolvedValueOnce(unverifiedJob)
+    .mockResolvedValue(verifiedJob);
+  vi.mocked(tripsApi.stopDriverScheduleDemo).mockResolvedValueOnce(stoppingJob);
+
+  render(<DriverScheduleDemoPage userId="dispatcher" />);
+  expect(await screen.findByText(/Hội tụ tự động/)).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
+  const stopBtnBefore = await screen.findByRole('button', { name: /Dừng & lấy phương án tốt nhất/ });
+  expect(stopBtnBefore).toBeDisabled();
+
+  const stopBtnReady = await screen.findByRole('button', { name: /Dừng & lấy phương án tốt nhất/ }, { timeout: 5000 });
+  // Wait for verified poll tick enabling the button
+  await vi.waitFor(() => expect(stopBtnReady).toBeEnabled(), { timeout: 5000 });
+  fireEvent.click(stopBtnReady);
+
+  await vi.waitFor(() => {
+    expect(tripsApi.stopDriverScheduleDemo).toHaveBeenCalledWith(jobId);
+  });
 });

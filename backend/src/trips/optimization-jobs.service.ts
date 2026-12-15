@@ -27,15 +27,29 @@ import {
   FleetOptimizationResult,
   parseCandidateCostBreakdown,
 } from './optimizer-contract';
-import { readCandidateSnapshot } from './optimization-result-store';
+import {
+  decodeCompressedJson,
+  encodeCompressedJson,
+  getQueueRedisClient,
+  readCandidateSnapshot,
+} from './optimization-result-store';
 
 export const OPTIMIZATION_QUEUE = 'optimization';
 export const OPTIMIZATION_JOB_NAME = 'run-automatic-optimization';
+const PUBLIC_JOB_CACHE_PREFIX = 'optim:public-job:v1:';
+const PUBLIC_JOB_CACHE_TTL_SECONDS = 86_400;
+const MAX_MEMORY_PUBLIC_JOB_CACHE = 2;
+const TERMINAL_CACHED_JOB_STATUSES = new Set(['SUCCEEDED', 'APPLIED', 'FAILED', 'CANCELLED']);
 
 type JobUser = Principal;
 type StoredJobResult = {
   proposal: Record<string, unknown>;
   signature: string;
+};
+type CachedPublicJobPayload = {
+  result: unknown;
+  candidates: CandidateSummary[];
+  error: { code: string; message: string | null } | null;
 };
 
 function isCompleteStoredResult(result: unknown): boolean {
@@ -92,6 +106,12 @@ type ExportRoute = {
 
 @Injectable()
 export class OptimizationJobsService {
+  private readonly memoryJobCache = new Map<string, CachedPublicJobPayload>();
+  private readonly inFlightPublicJobLoads = new Map<
+    string,
+    Promise<ReturnType<OptimizationJobsService['toPublicJob']>>
+  >();
+
   constructor(
     private readonly prisma: PrismaService,
     @InjectQueue(OPTIMIZATION_QUEUE) private readonly queue: Queue,
@@ -339,12 +359,73 @@ export class OptimizationJobsService {
     `);
   }
 
-  private async readPublicJob(user: JobUser, filter: Prisma.Sql) {
+  private setMemoryCachedPublicJob(cacheKey: string, payload: CachedPublicJobPayload) {
+    if (this.memoryJobCache.has(cacheKey)) {
+      this.memoryJobCache.delete(cacheKey);
+    } else if (this.memoryJobCache.size >= MAX_MEMORY_PUBLIC_JOB_CACHE) {
+      const oldestKey = this.memoryJobCache.keys().next().value;
+      if (oldestKey !== undefined) this.memoryJobCache.delete(oldestKey);
+    }
+    this.memoryJobCache.set(cacheKey, payload);
+  }
+
+  private getMemoryCachedPublicJob(cacheKey: string): CachedPublicJobPayload | undefined {
+    const cached = this.memoryJobCache.get(cacheKey);
+    if (!cached) return undefined;
+    this.memoryJobCache.delete(cacheKey);
+    this.memoryJobCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  private authorizePublicJob(
+    user: JobUser,
+    job: { branchId: string; parameters: Prisma.JsonValue | null },
+  ) {
+    if (this.isCompanyJob(job.parameters)) assertCompanyPermission(user, 'trips.plan');
+    if (!hasPermission(user, 'trips.plan', job.branchId)) {
+      throw new ForbiddenException('Không có quyền truy cập job ngoài chi nhánh');
+    }
+  }
+
+  private mergeCachedPublicJob(
+    meta: Omit<Parameters<OptimizationJobsService['toPublicJob']>[0], 'result'>,
+    cached: CachedPublicJobPayload,
+  ) {
+    return {
+      ...this.toPublicJob({ ...meta, result: null }, cached.candidates),
+      result: cached.result,
+      ...(cached.error ? { error: cached.error } : {}),
+    };
+  }
+
+  private async hydrateFullPublicJob(
+    job: Parameters<OptimizationJobsService['toPublicJob']>[0] & {
+      summaries: Parameters<OptimizationJobsService['toCandidateSummary']>[0][];
+    },
+  ) {
+    job.result = await readCandidateSnapshot<Prisma.JsonValue>(this.queue, job.result);
+    const snapshot = this.toPublicJob(
+      job,
+      job.summaries.map((result) => this.toCandidateSummary(result)),
+    );
+    if (snapshot.status === 'SUCCEEDED' && !snapshot.result) {
+      return {
+        ...snapshot,
+        error: {
+          code: 'OPTIMIZATION_RESULT_UNAVAILABLE',
+          message:
+            'Không đọc được chi tiết phương án đã lưu của lượt này. Hãy tải lại trang hoặc chạy tối ưu mới.',
+        },
+      };
+    }
+    return snapshot;
+  }
+
+  private async queryFullPublicJobRows(filter: Prisma.Sql) {
     type Row = Parameters<OptimizationJobsService['toPublicJob']>[0] & {
       summaries: Parameters<OptimizationJobsService['toCandidateSummary']>[0][];
     };
-    // Status polling needs three snapshot fields, even for multi-megabyte requests.
-    const [job] = await this.prisma.$queryRaw<Row[]>`
+    return this.prisma.$queryRaw<Row[]>`
       SELECT j.id, j."branchId", j.status, j."schemaVersion", j.parameters, j.result,
         j."errorCode", j."errorMessage", j."attemptCount", j."startedAt", j."completedAt",
         j."createdAt", j."updatedAt",
@@ -365,51 +446,124 @@ export class OptimizationJobsService {
             'cargoHoldingCostVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'cargo_holding_cost_vnd',
             'lateDeliveryPenaltyVnd', r."resultSnapshot"->'proposal'->'result'->'benchmarks'->'or_tools'->'late_delivery_penalty_vnd',
             'tollCostVnd', CASE
-              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN (
-                SELECT COALESCE(SUM(COALESCE((rt->'cost'->>'toll_cost_vnd')::bigint, 0)), 0)
-                FROM jsonb_array_elements(r."resultSnapshot"->'proposal'->'result'->'routes') rt
-              )
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."tollCostVnd"
               ELSE NULL
             END,
             'overnightAllowanceVnd', CASE
-              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN (
-                SELECT COALESCE(SUM(COALESCE((rt->'cost'->>'overnight_allowance_vnd')::bigint, 0)), 0)
-                FROM jsonb_array_elements(r."resultSnapshot"->'proposal'->'result'->'routes') rt
-              )
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."overnightAllowanceVnd"
               ELSE NULL
             END,
             'weightBalancePenaltyVnd', CASE
-              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN (
-                SELECT COALESCE(SUM(COALESCE((rt->'cost'->>'weight_balance_penalty_vnd')::bigint, 0)), 0)
-                FROM jsonb_array_elements(r."resultSnapshot"->'proposal'->'result'->'routes') rt
-              )
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."weightBalancePenaltyVnd"
               ELSE NULL
             END,
             'transferFeeVnd', CASE
-              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN (
-                SELECT COALESCE(SUM(COALESCE((rt->'cost'->>'transfer_fee_vnd')::bigint, 0)), 0)
-                FROM jsonb_array_elements(r."resultSnapshot"->'proposal'->'result'->'routes') rt
-              )
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."transferFeeVnd"
               ELSE NULL
             END
           )) ORDER BY r."candidateNumber")
-          FROM optimization_results r WHERE r."optimizationJobId" = j.id), '[]'::jsonb) AS summaries
+          FROM optimization_results r
+          LEFT JOIN LATERAL (
+            SELECT
+              COALESCE(SUM(COALESCE((rt->'cost'->>'toll_cost_vnd')::bigint, 0)), 0) AS "tollCostVnd",
+              COALESCE(SUM(COALESCE((rt->'cost'->>'overnight_allowance_vnd')::bigint, 0)), 0) AS "overnightAllowanceVnd",
+              COALESCE(SUM(COALESCE((rt->'cost'->>'weight_balance_penalty_vnd')::bigint, 0)), 0) AS "weightBalancePenaltyVnd",
+              COALESCE(SUM(COALESCE((rt->'cost'->>'transfer_fee_vnd')::bigint, 0)), 0) AS "transferFeeVnd"
+            FROM jsonb_array_elements(
+              CASE
+                WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array'
+                  THEN r."resultSnapshot"->'proposal'->'result'->'routes'
+                ELSE '[]'::jsonb
+              END
+            ) rt
+          ) rt_agg ON TRUE
+          WHERE r."optimizationJobId" = j.id), '[]'::jsonb) AS summaries
       FROM optimization_jobs j ${filter}`;
-    if (!job) return null;
-    if (this.isCompanyJob(job.parameters)) assertCompanyPermission(user, 'trips.plan');
-    if (!hasPermission(user, 'trips.plan', job.branchId)) throw new ForbiddenException('Không có quyền truy cập job ngoài chi nhánh');
-    job.result = await readCandidateSnapshot<Prisma.JsonValue>(this.queue, job.result);
-    const snapshot = this.toPublicJob(job, job.summaries.map(result => this.toCandidateSummary(result)));
-    if (snapshot.status === 'SUCCEEDED' && !snapshot.result) {
-      return {
-        ...snapshot,
-        error: {
-          code: 'OPTIMIZATION_RESULT_UNAVAILABLE',
-          message: 'Không đọc được chi tiết phương án đã lưu của lượt này. Hãy tải lại trang hoặc chạy tối ưu mới.',
-        },
-      };
+  }
+
+  private async readPublicJob(user: JobUser, filter: Prisma.Sql) {
+    type MetaRow = Omit<Parameters<OptimizationJobsService['toPublicJob']>[0], 'result'>;
+    const redis = await getQueueRedisClient(this.queue);
+    if (!redis) {
+      const [job] = await this.queryFullPublicJobRows(filter);
+      if (!job) return null;
+      this.authorizePublicJob(user, job);
+      return this.hydrateFullPublicJob(job);
     }
-    return snapshot;
+
+    // Metadata-only lookup avoids pulling multi-megabyte JSONB over WAN/pooler when cached in Redis.
+    const [meta] = await this.prisma.$queryRaw<MetaRow[]>`
+      SELECT j.id, j."branchId", j.status, j."schemaVersion", j.parameters,
+        j."errorCode", j."errorMessage", j."attemptCount", j."startedAt", j."completedAt",
+        j."createdAt", j."updatedAt",
+        jsonb_build_object(
+          'transportMode', j."requestSnapshot"->'transportMode',
+          'planningEpochIso', j."requestSnapshot"->'planningEpochIso',
+          'earliestDepartureAt', j."requestSnapshot"->'earliestDepartureAt',
+          'scheduleMode', j."requestSnapshot"->'scheduleMode',
+          'searchBudgetSeconds', j."requestSnapshot"->'searchBudgetSeconds'
+        ) AS "requestSnapshot"
+      FROM optimization_jobs j ${filter}`;
+    if (!meta) return null;
+    this.authorizePublicJob(user, meta);
+
+    const updatedAtIso = meta.updatedAt instanceof Date
+      ? meta.updatedAt.toISOString()
+      : new Date(meta.updatedAt).toISOString();
+    const isCacheableStatus = TERMINAL_CACHED_JOB_STATUSES.has(meta.status);
+    const cacheKey = `${PUBLIC_JOB_CACHE_PREFIX}${meta.id}:${updatedAtIso}`;
+
+    if (isCacheableStatus) {
+      const memCached = this.getMemoryCachedPublicJob(cacheKey);
+      if (memCached) return this.mergeCachedPublicJob(meta, memCached);
+      try {
+        const raw = await redis.get(cacheKey);
+        if (raw) {
+          const decoded = await decodeCompressedJson<CachedPublicJobPayload>(raw);
+          if (decoded && Array.isArray(decoded.candidates)) {
+            this.setMemoryCachedPublicJob(cacheKey, decoded);
+            return this.mergeCachedPublicJob(meta, decoded);
+          }
+        }
+      } catch {
+        // Fall through to DB query if Redis cache read/decode fails.
+      }
+    }
+
+    const flightKey = `${cacheKey}:${meta.status}`;
+    let inFlight = this.inFlightPublicJobLoads.get(flightKey);
+    if (!inFlight) {
+      inFlight = (async () => {
+        const [fullRow] = await this.queryFullPublicJobRows(Prisma.sql`WHERE j.id = ${meta.id}`);
+        if (!fullRow) {
+          return this.toPublicJob({ ...meta, result: null });
+        }
+        const snapshot = await this.hydrateFullPublicJob(fullRow);
+        if (TERMINAL_CACHED_JOB_STATUSES.has(snapshot.status) && snapshot.error?.code !== 'OPTIMIZATION_RESULT_UNAVAILABLE') {
+          const payload: CachedPublicJobPayload = {
+            result: snapshot.result,
+            candidates: snapshot.candidates,
+            error: snapshot.error,
+          };
+          this.setMemoryCachedPublicJob(cacheKey, payload);
+          if (typeof redis.set === 'function') {
+            try {
+              const encoded = await encodeCompressedJson(payload);
+              await redis.set(cacheKey, encoded, 'EX', PUBLIC_JOB_CACHE_TTL_SECONDS);
+            } catch {
+              // Ignore Redis cache write error so API response still succeeds.
+            }
+          }
+        }
+        return snapshot;
+      })().finally(() => {
+        if (this.inFlightPublicJobLoads.get(flightKey) === inFlight) {
+          this.inFlightPublicJobLoads.delete(flightKey);
+        }
+      });
+      this.inFlightPublicJobLoads.set(flightKey, inFlight);
+    }
+    return inFlight;
   }
 
   async getCandidate(user: JobUser, id: string, candidateNumber: number) {
@@ -467,6 +621,59 @@ export class OptimizationJobsService {
       throw new ConflictException('Phương án này không có lịch cuốn chiếu đầy đủ để tiếp tục mô phỏng.');
     }
     return this.tripsService.openRollingScheduleDemo(user.id, id, candidateNumber, seed, result);
+  }
+
+  async stopAndTakeBest(user: JobUser, id: string) {
+    const job = await this.getAuthorizedJob(user, id);
+    if (['SUCCEEDED', 'PARTIAL'].includes(job.status)) {
+      return this.get(user, id);
+    }
+    if (job.status !== 'RUNNING') {
+      throw new ConflictException(`Không thể dừng lấy phương án ở trạng thái ${job.status}`);
+    }
+    const params =
+      job.parameters && typeof job.parameters === 'object' && !Array.isArray(job.parameters)
+        ? (job.parameters as Record<string, unknown>)
+        : {};
+    const storedProgress =
+      params.progress && typeof params.progress === 'object' && !Array.isArray(params.progress)
+        ? (params.progress as Record<string, unknown>)
+        : {};
+    const storedDetails =
+      storedProgress.details && typeof storedProgress.details === 'object' && !Array.isArray(storedProgress.details)
+        ? (storedProgress.details as Record<string, unknown>)
+        : {};
+    if (storedDetails.stopRequested === true) {
+      return this.toPublicJob(job);
+    }
+    if (storedDetails.hasVerifiedSolution !== true) {
+      throw new ConflictException('Chưa có phương án hợp lệ đã kiểm định để dừng và lấy kết quả.');
+    }
+
+    this.jobControl?.requestStop(id);
+    await this.jobControl?.notifyPythonStop(id);
+
+    const nextParams: Prisma.InputJsonValue = {
+      ...params,
+      progress: {
+        ...storedProgress,
+        details: {
+          ...storedDetails,
+          stopRequested: true,
+        },
+        updatedAt: new Date().toISOString(),
+      },
+    };
+    await this.prisma.optimizationJob.updateMany({
+      where: { id, status: 'RUNNING' },
+      data: { parameters: nextParams },
+    });
+    const updated = await this.getAuthorizedJob(user, id);
+    this.events?.emitOptimizationJobUpdate(this.isCompanyJob(job.parameters) ? 'ALL' : job.branchId, {
+      jobId: id,
+      status: updated.status === 'RUNNING' ? 'STOP_REQUESTED' : updated.status,
+    });
+    return this.toPublicJob(updated);
   }
 
   async cancel(user: JobUser, id: string) {
@@ -761,12 +968,17 @@ export class OptimizationJobsService {
       !Array.isArray(parameters.progress)
         ? parameters.progress as Record<string, unknown>
         : {};
-    const progressDetails =
+    const progressDetailsRecord =
       storedProgress.details &&
       typeof storedProgress.details === 'object' &&
       !Array.isArray(storedProgress.details)
-        ? storedProgress.details
+        ? (storedProgress.details as Record<string, unknown>)
         : {};
+    const progressDetails = progressDetailsRecord;
+    const effectiveStatus =
+      job.status === 'RUNNING' && progressDetailsRecord.stopRequested === true
+        ? 'STOP_REQUESTED'
+        : job.status;
     const progressStage = OPTIMIZATION_PROGRESS_STAGES.includes(
       storedProgress.stage as (typeof OPTIMIZATION_PROGRESS_STAGES)[number],
     )
@@ -776,7 +988,7 @@ export class OptimizationJobsService {
       id: job.id,
       transportMode: snapshot.transportMode === 'HUB_TO_HUB' || parameters.transportMode === 'HUB_TO_HUB' ? 'HUB_TO_HUB' : null,
       branchId: this.isCompanyJob(job.parameters) ? 'ALL' : job.branchId,
-      status: job.status,
+      status: effectiveStatus,
       schemaVersion: job.schemaVersion,
       planningEpochIso:
         typeof snapshot.planningEpochIso === 'string'

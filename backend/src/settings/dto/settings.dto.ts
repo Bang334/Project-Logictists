@@ -48,6 +48,16 @@ export class StackingSettingsInputDto {
 
 export class OptimizationSettingsInputDto {
   @IsOptional()
+  @IsIn(['CONVERGENCE', 'FIXED_CEILING'])
+  stopMode?: 'CONVERGENCE' | 'FIXED_CEILING';
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(50)
+  earlyStopPatience?: number;
+
+  @IsOptional()
   @IsInt()
   @Min(0)
   @Max(3600)
