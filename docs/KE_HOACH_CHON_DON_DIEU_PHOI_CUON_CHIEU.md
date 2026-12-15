@@ -40,7 +40,7 @@ Trong luồng **Điều phối tự động** thông thường, backend đọc �
 
 Trong **Điều phối tự động**, chọn phạm vi và ngày giờ bắt đầu, rồi bấm **Tối ưu theo đợt** để chạy cuốn chiếu chuyển kho. Hai đầu đơn phải khớp kho trung tâm đang hoạt động. Chuyến lấy hàng trong ca đầu tiên và có thể kéo sang ngày sau khi ca lái và lịch xe cho phép. Nút **Tối ưu tất cả** xét toàn bộ đơn đủ điều kiện trong phạm vi đã chọn.
 
-Bảng so sánh trả tối đa ba phương án có tuyến khác nhau và đã qua kiểm tra. Mỗi phương án có danh sách đơn đã xếp và đơn chờ riêng. Khi áp dụng một phương án, hệ thống chỉ phân công các đơn đã xếp đủ kiện của phương án đó.
+Bảng so sánh trả tối đa ba phương án có tuyến khác nhau và đã qua kiểm tra. Mỗi phương án có danh sách đơn đã xếp và đơn chờ riêng. Nút áp dụng bị khóa trong lúc tải chi tiết phương án mới. Khi áp dụng, hệ thống chỉ phân công các đơn đã xếp đủ kiện, đồng thời lưu số phương án đã áp dụng trong cùng giao dịch. Khi mở lại lượt tối ưu, Web hiển thị đúng phương án đã lưu.
 
 ### Tái tối ưu phần lịch chưa phát hành
 

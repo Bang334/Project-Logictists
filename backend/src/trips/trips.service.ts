@@ -4333,6 +4333,13 @@ export class TripsService {
           );
         }
         if (sourceJobId) {
+          const { parameters } = await tx.optimizationJob.findUniqueOrThrow({
+            where: { id: sourceJobId },
+            select: { parameters: true },
+          });
+          const existingParameters = parameters && typeof parameters === 'object' && !Array.isArray(parameters)
+            ? parameters
+            : {};
           const finalizedJob = await tx.optimizationJob.updateMany({
             where: {
               id: sourceJobId,
@@ -4342,6 +4349,7 @@ export class TripsService {
             data: {
               status: 'APPLIED',
               completedAt: new Date(),
+              parameters: { ...existingParameters, appliedCandidateNumber: sourceCandidateNumber ?? 1 },
             },
           });
           if (finalizedJob.count !== 1) {

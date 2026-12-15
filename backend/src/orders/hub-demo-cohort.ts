@@ -3,7 +3,11 @@ import { hubDispatchRouteFilters } from '../hub/hub-service-routes';
 
 export function configuredAutomaticDemoOrders(): Prisma.OrderWhereInput | undefined {
   const ids = process.env.TMS_HUB_AUTO_DEMO_ORDER_IDS?.split(',').map(id => id.trim()).filter(Boolean);
-  return ids?.length ? { id: { in: ids } } : undefined;
+  const customerIds = process.env.TMS_HUB_AUTO_DEMO_CUSTOMER_IDS?.split(',').map(id => id.trim()).filter(Boolean);
+  const cohort: Prisma.OrderWhereInput[] = [];
+  if (ids?.length) cohort.push({ id: { in: ids } });
+  if (customerIds?.length) cohort.push({ customerId: { in: customerIds } });
+  return cohort.length > 1 ? { OR: cohort } : cohort[0];
 }
 
 export async function hubDemoCohort(

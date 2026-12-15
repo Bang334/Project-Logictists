@@ -408,7 +408,7 @@ export class OptimizationJobsService {
       job,
       job.summaries.map((result) => this.toCandidateSummary(result)),
     );
-    if (snapshot.status === 'SUCCEEDED' && !snapshot.result) {
+    if ((snapshot.status === 'SUCCEEDED' || snapshot.status === 'APPLIED') && !snapshot.result) {
       return {
         ...snapshot,
         error: {
@@ -426,7 +426,13 @@ export class OptimizationJobsService {
       summaries: Parameters<OptimizationJobsService['toCandidateSummary']>[0][];
     };
     return this.prisma.$queryRaw<Row[]>`
-      SELECT j.id, j."branchId", j.status, j."schemaVersion", j.parameters, j.result,
+      SELECT j.id, j."branchId", j.status, j."schemaVersion", j.parameters,
+        CASE WHEN j.status = 'APPLIED' AND jsonb_typeof(j.parameters->'appliedCandidateNumber') = 'number'
+          THEN (SELECT r."resultSnapshot" FROM optimization_results r
+            WHERE r."optimizationJobId" = j.id
+              AND r."candidateNumber" = (j.parameters->>'appliedCandidateNumber')::numeric)
+          ELSE j.result
+        END AS result,
         j."errorCode", j."errorMessage", j."attemptCount", j."startedAt", j."completedAt",
         j."createdAt", j."updatedAt",
         jsonb_build_object(
@@ -719,21 +725,18 @@ export class OptimizationJobsService {
     if (job.status !== 'SUCCEEDED') {
       throw new ConflictException(`Job ${id} chưa sẵn sàng để áp dụng`);
     }
-    const selected = await this.prisma.optimizationResult.findUnique({
-      where: {
-        optimizationJobId_candidateNumber: {
-          optimizationJobId: id,
-          candidateNumber,
-        },
-      },
-      select: { resultSnapshot: true },
-    });
-    if (!selected && candidateNumber !== 1) {
+    // Parse PostgreSQL JSON text directly so Prisma cannot round signed decimal values.
+    const [row] = await this.prisma.$queryRaw<Array<{ snapshot: string | null }>>`
+      SELECT COALESCE(r."resultSnapshot", CASE WHEN ${candidateNumber} = 1 THEN j.result END)::text AS snapshot
+      FROM optimization_jobs j
+      LEFT JOIN optimization_results r ON r."optimizationJobId" = j.id AND r."candidateNumber" = ${candidateNumber}
+      WHERE j.id = ${id}`;
+    if (!row?.snapshot && candidateNumber !== 1) {
       throw new NotFoundException(`Không tìm thấy phương án ${candidateNumber} của job ${id}`);
     }
     const stored = await readCandidateSnapshot<StoredJobResult>(
       this.queue,
-      selected?.resultSnapshot ?? job.result,
+      row?.snapshot ? JSON.parse(row.snapshot) : null,
     );
     if (!stored?.proposal || !stored.signature) {
       throw new ConflictException(`Job ${id} thiếu kết quả đã lưu`);
@@ -989,6 +992,9 @@ export class OptimizationJobsService {
       transportMode: snapshot.transportMode === 'HUB_TO_HUB' || parameters.transportMode === 'HUB_TO_HUB' ? 'HUB_TO_HUB' : null,
       branchId: this.isCompanyJob(job.parameters) ? 'ALL' : job.branchId,
       status: effectiveStatus,
+      appliedCandidateNumber: job.status === 'APPLIED' && typeof parameters.appliedCandidateNumber === 'number'
+        && Number.isInteger(parameters.appliedCandidateNumber) && parameters.appliedCandidateNumber > 0
+        ? parameters.appliedCandidateNumber : null,
       schemaVersion: job.schemaVersion,
       planningEpochIso:
         typeof snapshot.planningEpochIso === 'string'

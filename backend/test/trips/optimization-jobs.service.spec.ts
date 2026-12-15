@@ -317,6 +317,7 @@ describe('OptimizationJobsService', () => {
         result: { proposal: { result: {} }, signature: 'x'.repeat(32) },
       }),
     );
+    prisma.$queryRaw.mockResolvedValueOnce([{ snapshot: JSON.stringify({ proposal: { result: {} }, signature: 'x'.repeat(32) }) }]);
     trips.applyAutomaticOptimization.mockRejectedValue(
       new ConflictException('Optimization job đang được áp dụng'),
     );
@@ -343,6 +344,7 @@ describe('OptimizationJobsService', () => {
         result: { proposal: { result: {} }, signature: 'x'.repeat(32) },
       }),
     );
+    prisma.$queryRaw.mockResolvedValueOnce([{ snapshot: JSON.stringify({ proposal: { result: {} }, signature: 'x'.repeat(32) }) }]);
     trips.applyAutomaticOptimization.mockResolvedValue({ trips: [{ id: 'trip-1' }] });
 
     const result = await service.apply(
@@ -369,12 +371,11 @@ describe('OptimizationJobsService', () => {
         result: { proposal: { result: { marker: 'rank-1' } }, signature: 'rank-1' },
       }),
     );
-    prisma.optimizationResult.findUnique.mockResolvedValue({
-      resultSnapshot: {
-        proposal: { result: { marker: 'rank-3' } },
-        signature: 'rank-3',
-      },
-    });
+    const preciseDuration = 36.666666666666664;
+    prisma.$queryRaw.mockResolvedValueOnce([{ snapshot: JSON.stringify({
+      proposal: { result: { marker: 'rank-3', total_duration_minutes: preciseDuration } },
+      signature: 'rank-3',
+    }) }]);
     trips.applyAutomaticOptimization.mockResolvedValue({ trips: [{ id: 'trip-3' }] });
 
     await service.apply(
@@ -383,19 +384,10 @@ describe('OptimizationJobsService', () => {
       3,
     );
 
-    expect(prisma.optimizationResult.findUnique).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          optimizationJobId_candidateNumber: {
-            optimizationJobId: 'job-1',
-            candidateNumber: 3,
-          },
-        },
-      }),
-    );
+    expect(prisma.$queryRaw).toHaveBeenCalledWith(expect.any(Array), 3, 3, 'job-1');
     expect(trips.applyAutomaticOptimization).toHaveBeenCalledWith(
       expect.objectContaining({
-        proposal: expect.objectContaining({ result: { marker: 'rank-3' } }),
+        proposal: expect.objectContaining({ result: { marker: 'rank-3', total_duration_minutes: preciseDuration } }),
         signature: 'rank-3',
       }),
       expect.anything(),

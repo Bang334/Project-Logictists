@@ -205,6 +205,16 @@ def test_fleet_job_stop_vs_cancel_endpoints(monkeypatch):
         if polled["status"] == "SUCCEEDED":
             assert polled["result"]["stop_reason"] == "USER_STOP"
             assert len(polled["result"]["candidates"]) == 1
+            unload_steps = [
+                step
+                for route in polled["result"]["candidates"][0]["result"]["routes"]
+                for step in route["spatial_validation"]["step_states"]
+                if step["unload_sequence"]
+            ]
+            assert unload_steps
+            for step in unload_steps:
+                assert [path["item_id"] for path in step["unload_paths"]] == step["unload_sequence"]
+                assert all(path["is_clear"] and path["points"] for path in step["unload_paths"])
             break
         assert monotonic() < deadline + 3.0
         sleep(0.02)

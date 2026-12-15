@@ -10,7 +10,7 @@ import { HubCommandService, hubJson } from './hub-command.service';
 import { hubExecutionTripFilter, requireWarehouse, warehouseFilter } from './hub-access';
 import { CreateServiceRouteDto, CreateWarehouseDto, CreateWarehouseReceiptDto, HubCancelDto, HubPageDto, HubRouteQueryDto, HubTimestampDto, HubVehicleDoorDto, IntakeExtraDto, ReceiptPackageDto, UpdateServiceRouteDto, UpdateWarehouseDto, UpdateWarehouseReceiptDto, VehicleCheckInDto, WarehouseVehiclesQueryDto, WarehouseStopsQueryDto, WarehouseReceiptsQueryDto } from './hub.dto';
 import { intakeHold, intakeJson, readIntake, registerExtras, updateIntakeAfterReceipt } from './source-intake';
-import { ConfirmWarehousePaymentDto, WarehouseFreightTariffDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
+import { ConfirmWarehousePaymentDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
 import { calculateFreight, readFreightSnapshot, referencedOperatingCost } from './freight-tariff';
 import { hasOptionalTopLoadProtection, TOP_LOAD_PROTECTION_CHARGE } from '../orders/top-load-protection';
 import { plainToInstance } from 'class-transformer';
@@ -284,33 +284,76 @@ export class WarehousesService {
         return { id: packageId, version: dto.version + 1 };
       });
   }
-  async inbound(user: Principal, locationId: string, page: HubPageDto) {
-    await requireWarehouse(this.prisma, user, locationId, 'warehouses.read');
+  async inbound(user: Principal, locationId: string, page: WarehouseInboundQueryDto) {
+    const canConfirmPayment = page.view === 'handoff' && user.grants.some(grant =>
+      isWarehouseGrant(grant) && grant.locationId === locationId && grantAllows(grant, 'warehouses.receive'));
+    await requireWarehouse(this.prisma, user, locationId, canConfirmPayment ? 'warehouses.receive' : 'warehouses.read');
     const uncountedPackages: Prisma.PackageWhereInput = {
       status: 'DRAFT', currentTripId: null, currentLocationId: null,
       warehouseReceiptItems: { none: { receipt: { locationId, receiptType: 'FROM_SHIPPER', status: 'DRAFT' } } },
     };
-    const where: Prisma.OrderWhereInput = { status: 'CONFIRMED', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
+    const awaitingCount: Prisma.OrderWhereInput = {
       OR: [{ hubIntakeReview: { equals: Prisma.DbNull } }, { hubIntakeReview: { path: ['state'], equals: 'AWAITING_SUPPLEMENT' } }],
-      stops: { some: { type: 'PICKUP', locationId } }, packages: { some: uncountedPackages } };
+      packages: { some: uncountedPackages },
+    };
+    const invalidCargo: Prisma.PackageWhereInput = {
+      NOT: { status: 'CANCELLED', orderItemId: null },
+      OR: [{ status: { not: 'READY' } }, { currentLocationId: null }, { currentLocationId: { not: locationId } },
+        { currentTripId: { not: null } }, { cargoKind: 'FROZEN' }],
+    };
+    const awaitingFollowUp: Prisma.OrderWhereInput = {
+      ...hubOrderWhere, hubPaidAt: null, hubCancelReason: null,
+      AND: [
+        { OR: [{ hubEstimatedAmountVnd: { not: null } },
+          { AND: [{ NOT: { hubIntakeReview: { equals: Prisma.DbNull } } }, { NOT: { hubIntakeReview: { path: ['state'], equals: 'ACCEPTED' } } }] }] },
+        { packages: { some: { warehouseReceiptItems: { some: {
+          receipt: { locationId, receiptType: 'FROM_SHIPPER', status: 'CONFIRMED' },
+        } } } } },
+      ],
+    };
+    const orderNumber = page.orderNumber?.trim().replace(/[\\%_]/g, '\\$&');
+    const where: Prisma.OrderWhereInput = { status: 'CONFIRMED', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
+      ...(orderNumber ? { orderNumber: { contains: orderNumber, mode: 'insensitive' } } : {}),
+      stops: { some: { type: 'PICKUP', locationId } }, OR: canConfirmPayment ? [awaitingCount, awaitingFollowUp] : [awaitingCount] };
     const [total, items] = await this.prisma.$transaction([this.prisma.order.count({ where }), this.prisma.order.findMany({ where,
       orderBy: [{ orderedAt: 'asc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize,
       select: { id: true, orderNumber: true, version: true, hubIntakeReview: true, customer: { select: { name: true } },
+        hubFinalAmountVnd: canConfirmPayment, totalAmount: canConfirmPayment, hubEstimatedAmountVnd: canConfirmPayment,
+        packageDataStatus: canConfirmPayment, _count: canConfirmPayment ? {
+          select: { packages: { where: invalidCargo } },
+        } : false,
         stops: { where: { OR: [{ type: 'PICKUP', locationId }, { type: 'DELIVERY' }] }, orderBy: { sequence: 'asc' },
           select: { type: true, contactName: true, location: { select: { name: true } } } },
         packages: { where: uncountedPackages, orderBy: { packageCode: 'asc' },
           select: { id: true, packageCode: true, declaredLengthMm: true, declaredWidthMm: true, declaredHeightMm: true, declaredWeightG: true } } } })]);
     return {
       total,
-      items: hubJson(items.map(({ stops, hubIntakeReview, ...order }) => ({
-        ...order,
-        intakeSupplement: readIntake(hubIntakeReview)?.state === 'AWAITING_SUPPLEMENT',
-        declaredSenderName: stops.find(stop => stop.type === 'PICKUP')?.contactName ?? null,
-        destinationWarehouseName: stops.find(stop => stop.type === 'DELIVERY')?.location?.name ?? null,
-      }))),
+      items: hubJson(items.map(({ stops, hubIntakeReview, hubFinalAmountVnd, totalAmount, hubEstimatedAmountVnd, packageDataStatus, _count, ...order }) => {
+        const state = readIntake(hubIntakeReview)?.state;
+        const amountVnd = canConfirmPayment && hubEstimatedAmountVnd != null && packageDataStatus === 'COMPLETE'
+          && _count?.packages === 0 && (!state || state === 'ACCEPTED') && !order.packages.length
+          ? this.finalIntakeAmount(hubFinalAmountVnd, hubIntakeReview, totalAmount) : null;
+        const step = state && state !== 'ACCEPTED' && state !== 'CANCELLED' ? state
+          : !state && order.packages.length ? 'COUNT'
+          : amountVnd !== null ? 'PAY' : 'WAIT_FINAL';
+        return {
+          ...order,
+          packages: step === 'COUNT' || step === 'AWAITING_SUPPLEMENT' ? order.packages : [],
+          ...(canConfirmPayment ? { handoffStep: step } : {}),
+          ...(amountVnd !== null ? { payment: { version: order.version, amountVnd } } : {}),
+          intakeSupplement: state === 'AWAITING_SUPPLEMENT',
+          declaredSenderName: stops.find(stop => stop.type === 'PICKUP')?.contactName ?? null,
+          destinationWarehouseName: stops.find(stop => stop.type === 'DELIVERY')?.location?.name ?? null,
+        };
+      })),
       page: page.page,
       pageSize: page.pageSize,
     };
+  }
+  private finalIntakeAmount(amount: number | null, intake: Prisma.JsonValue, total: Prisma.Decimal) {
+    const review = readIntake(intake);
+    const finalAmount = amount ?? (review?.state === 'ACCEPTED' ? review.amountVnd : null);
+    return finalAmount != null && total.equals(finalAmount) ? finalAmount : null;
   }
   private async requireIntakeOperator(tx: Prisma.TransactionClient, user: Principal, locationId: string) {
     if (!user.grants.some(grant => isWarehouseGrant(grant) && grant.locationId === locationId && grantAllows(grant, 'warehouses.receive'))) {
@@ -352,8 +395,8 @@ export class WarehousesService {
           throw new ConflictException('Đơn đã thay đổi hoặc chưa đủ điều kiện thu tiền.');
         }
         const review = readIntake(order.hubIntakeReview);
-        const finalAmount = order.hubFinalAmountVnd ?? (review?.state === 'ACCEPTED' ? review.amountVnd : null);
-        if ((review && review.state !== 'ACCEPTED') || finalAmount !== dto.amountVnd || !order.totalAmount.equals(dto.amountVnd)) {
+        const finalAmount = this.finalIntakeAmount(order.hubFinalAmountVnd, order.hubIntakeReview, order.totalAmount);
+        if ((review && review.state !== 'ACCEPTED') || finalAmount !== dto.amountVnd) {
           throw new ConflictException('Đơn chưa có bill cuối đã chốt hoặc số tiền đã thay đổi.');
         }
         const packages = await tx.package.findMany({ where: { orderId, NOT: { status: 'CANCELLED', orderItemId: null } },
@@ -506,7 +549,7 @@ export class WarehousesService {
     };
     const pagination = { skip: (page.page - 1) * page.pageSize, take: page.pageSize };
     const include = { trip: { select: { id: true, tripNumber: true, status: true, version: true, approvedPlanVersion: true, hubRelayLeg: true,
-        plannedStartTime: today, plannedEndTime: today, vehicle: { select: { plateNumber: true, status: today } },
+        plannedStartTime: true, actualStartTime: true, plannedEndTime: today, vehicle: { select: { plateNumber: true, status: today } },
         assignments: { where: { role: 'PRIMARY', actualEndTime: null, status: { in: ['ASSIGNED', 'ACCEPTED', 'REJECTED'] } },
           orderBy: [{ offeredAt: 'desc' }, { id: 'desc' }], take: 1, select: { status: true } } } },
         hubIncidents: { where: { returnApprovedPlanVersion: { not: null } }, select: { packageId: true, returnApprovedPlanVersion: true } },
@@ -551,7 +594,7 @@ export class WarehousesService {
       : await this.prisma.$transaction([this.prisma.tripStop.count({ where }), this.prisma.tripStop.findMany({ where,
         orderBy: [{ plannedArrivalTime: 'asc' }, { id: 'asc' }], ...pagination, include })]);
     return { total, items: hubJson(items.map(({ tasks, hubIncidents, ...stop }) => {
-      const { plannedStartTime, plannedEndTime, assignments, ...trip } = stop.trip;
+      const { plannedStartTime, actualStartTime, plannedEndTime, assignments, ...trip } = stop.trip;
       const plannedArrivalTime = stop.plannedArrivalTime ?? (stop.stopType === 'DEPOT_START' ? plannedStartTime : stop.stopType === 'DEPOT_END' ? plannedEndTime : null);
       const cancellations = new Map(tasks.flatMap(task => {
         const order = task.order;
@@ -566,6 +609,7 @@ export class WarehousesService {
         (payload && typeof payload === 'object' && !Array.isArray(payload) && payload.version === trip.version))
         ? readiness.occurredAt : null;
       return { ...publicStop, ...visitIds?.get(stop.id),
+        ...(page.pageBy === 'trip' ? { earliestDepartureAt: actualStartTime ? null : plannedStartTime } : {}),
         ...(gpsWarehouseDepartureEnabled() ? { gpsDeparture: true, departureReadyAt: readyAt } : {}),
         trip: { ...trip, departureDriverStatus: assignments[0]?.status ?? null },
         plannedArrivalTime: plannedArrivalTime ?? null, tasks: tasks.map(({ order: _order, allocation, ...task }) => ({

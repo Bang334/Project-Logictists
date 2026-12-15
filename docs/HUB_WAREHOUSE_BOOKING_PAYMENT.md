@@ -2,10 +2,13 @@
 
 ## Web và API
 
+- Danh sách **Yêu cầu vận chuyển liên kho** gắn nhãn **Kho đầy** ở từng đầu và hỗ trợ lọc qua `GET /hub/orders?warehouseReceiving=FULL` trong phạm vi đơn hiện tại. Chi tiết đơn hiển thị thời điểm báo đầy khi có nhật ký. Đơn đã chốt hoặc đang chạy chỉ có cảnh báo.
+- Khi chọn kho thay thế, Web xem cước qua `POST /hub/orders/:id/warehouse-quote` với phiên bản đơn và mã kho thay thế. API chỉ tính dự kiến. Tại bước gửi khách, backend tính lại và kiểm tra `expectedAutomaticAmountVnd` mà Web đã hiển thị. Tuyến chưa có biểu cước vẫn cho nhập tay. Nếu chưa có kho phù hợp, yêu cầu vẫn chờ xử lý.
 - Nhân viên kho cập nhật tình trạng tại kho được cấp. Đọc `GET /warehouses/:id/receiving-status`. Ghi `PATCH /warehouses/:id/receiving-status` với `full`, `expectedUpdatedAt` và `Idempotency-Key`.
 - Điều phối viên mở **Duyệt yêu cầu** để đọc `GET /hub/orders/:id/warehouse-options`. API dùng quãng đường xe chạy, từ địa chỉ gửi đến kho nguồn hoặc từ kho đích đến địa chỉ nhận. Kho nguồn thay thế thuộc chi nhánh đang chủ trì đơn. Khi gửi đề xuất, backend kiểm tra lại kho, phiên bản, khoảng cách và tuyến đang phục vụ.
 - `POST /hub/orders/:id/review` với `decision: "APPROVED"` nhận thêm `sourceReplacementId`, `destinationReplacementId` nếu đầu tương ứng đầy, và `estimatedAmountVnd` là tổng cước dự kiến điều phối viên gửi khách. Đơn có đề xuất cước chờ khách xác nhận trên app.
 - Tab **Thanh toán tại kho** đọc `GET /warehouses/:id/intake-bills`. Khi đã thu được tiền, gửi `POST /warehouses/:id/intake-bills/:orderId/confirm-payment` với `version`, `amountVnd` và `Idempotency-Key`. Kho nguồn là bên ghi nhận. Đơn theo luồng có cước dự kiến bị giữ ngoài hàng chờ lập chuyến đến khi đủ kiện hợp lệ và có khoản thu.
+- **Người gửi bàn giao** dùng `GET /warehouses/:id/inbound-orders?view=handoff` để xem đơn chờ kiểm đếm, đối soát hoặc thu tiền tại kho nguồn. Có thể lọc theo mã đơn bằng `orderNumber`. Cột **Bước tiếp theo** cho biết đang chờ kho, điều phối hay khách hàng. Khi đơn đủ điều kiện thu, nhân viên xác nhận qua cùng API thanh toán. Đơn đã thu rời danh sách chờ và có thể tra lại ở tab **Thanh toán tại kho**.
 
 ## Hợp đồng Shop Live
 

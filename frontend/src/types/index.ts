@@ -710,6 +710,7 @@ export interface AutomaticOptimizationResponseUI {
   id: string;
   branchId: string;
   status: OptimizationJobStatusUI;
+  appliedCandidateNumber?: number | null;
   schemaVersion: string;
   planningEpochIso: string | null;
   scheduleMode: AutomaticDispatchScheduleModeUI | null;

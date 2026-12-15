@@ -63,12 +63,15 @@ export class HubWarehouseProvinceDto extends VehicleCheckInDto {
   @IsString() @Matches(/\S/) @MaxLength(20) provinceCode!: string;
 }
 export class UpdateHubOrderDto extends CreateHubOrderDto { @IsInt() @Min(1) version!: number; }
-export class ReviewHubOrderDto extends HubVersionDto {
-  @IsEnum(TransportReviewStatus) decision!: TransportReviewStatus;
-  @IsOptional() @IsString() @MaxLength(2000) note?: string;
+export class HubWarehouseQuoteDto extends HubVersionDto {
   @IsOptional() @IsUUID() sourceReplacementId?: string;
   @IsOptional() @IsUUID() destinationReplacementId?: string;
+}
+export class ReviewHubOrderDto extends HubWarehouseQuoteDto {
+  @IsEnum(TransportReviewStatus) decision!: TransportReviewStatus;
+  @IsOptional() @IsString() @MaxLength(2000) note?: string;
   @IsOptional() @IsInt() @Min(0) @Max(999999999) estimatedAmountVnd?: number;
+  @IsOptional() @IsInt() @Min(0) @Max(999999999) expectedAutomaticAmountVnd?: number;
 }
 export class ConfirmHubServiceDto extends HubVersionDto {
   @IsInt() @Min(0) @Max(999999999) acceptedProtectionFeeVnd!: number;
@@ -81,6 +84,10 @@ export class HubPageDto {
 }
 export class WarehouseQueryDto extends HubPageDto {
   @IsOptional() @IsString() @MaxLength(150) search?: string;
+}
+export class WarehouseInboundQueryDto extends HubPageDto {
+  @IsOptional() @IsIn(['handoff']) view?: 'handoff';
+  @IsOptional() @IsString() @MaxLength(100) orderNumber?: string;
 }
 export class WarehouseVehiclesQueryDto extends HubPageDto {
   @IsOptional() @IsIn(['roster', 'parked', 'parking-overview']) view?: 'roster' | 'parked' | 'parking-overview';
@@ -96,6 +103,7 @@ export class WarehouseReceiptsQueryDto extends HubPageDto {
   @IsOptional() @IsString() @MaxLength(80) receiptNumber?: string;
 }
 export class HubOrderQueryDto extends HubPageDto {
+  @IsOptional() @IsIn(['FULL']) warehouseReceiving?: 'FULL';
   @IsOptional() @IsString() @MaxLength(150) search?: string;
   @IsOptional() @IsEnum(OrderStatus) status?: OrderStatus;
   @IsOptional() @IsEnum(TransportReviewStatus) reviewStatus?: TransportReviewStatus;
