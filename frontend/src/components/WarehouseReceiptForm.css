@@ -56,6 +56,10 @@
   margin-bottom: 12px;
 }
 
+.warehouse-receipt-package-collapsed .ant-card-body {
+  display: none;
+}
+
 .warehouse-receipt-package .ant-card-head-title {
   white-space: normal;
 }

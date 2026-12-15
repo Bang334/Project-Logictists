@@ -157,6 +157,29 @@ function WarehouseMilestoneActions({ stops, saving, onConfirm, formatStopTime }:
 }
 
 const pendingWarehouseLoads = (stop: WarehouseStop) => stop.tasks.filter(task => task.action === 'LOAD' && task.actualQuantity === null);
+const pendingWarehouseReceipts = (stop: WarehouseStop) => stop.tasks.filter(task =>
+  task.action === 'UNLOAD' && task.actualQuantity !== (task.plannedQuantity ?? 1));
+const needsManualReceipt = (stop: WarehouseStop, task: WarehouseStop['tasks'][number]) =>
+  !task.package || task.actualQuantity === 0 || stop.recoveryPackageIds?.includes(task.package.id);
+const canReviewWarehouseVisit = (stops: WarehouseStop[]) => !!stops.length && !stops[0].blockedByPreviousVisit &&
+  (!stops[0].visitSize || stops[0].visitSize === stops.length) &&
+  stops.every(stop => stop.actualArrivalTime && !stop.actualDepartureTime && stop.trip.status === 'IN_PROGRESS');
+
+function receivingPoints(stops: WarehouseStop[]) {
+  const points: WarehouseStop[] = [];
+  for (const stop of stops) {
+    if (stop.status === 'COMPLETED') continue;
+    if (stop.cancellations?.length) break;
+    const unloads = pendingWarehouseReceipts(stop);
+    if (!unloads.length) {
+      if (stop.stopType === 'PICKUP' || stop.stopType === 'DELIVERY' || pendingWarehouseLoads(stop).length) break;
+      continue;
+    }
+    points.push(stop);
+    if (stop.tasks.some(task => task.action === 'LOAD' && task.actualQuantity !== (task.plannedQuantity ?? 1))) break;
+  }
+  return points;
+}
 
 function WarehouseVisitTable({ stops, loadsByStop, disabled, columns, onConfirm }: {
   stops: WarehouseStop[];
@@ -192,6 +215,7 @@ function WarehouseVisitTable({ stops, loadsByStop, disabled, columns, onConfirm 
 
 export function WarehouseStops({ warehouse, revision, canReceive, canRelease, canConfirmMilestones, onReceipt }: WarehouseResource & { canReceive: boolean; canRelease: boolean; canConfirmMilestones: boolean; onReceipt: (context: ReceiptContext) => void }) {
   const { message } = App.useApp();
+  const { user } = useAuth();
   const [page, setPage] = useState(1);
   const load = useCallback(() => hubApi.stops(warehouse.id, page), [warehouse.id, page]);
   const r = useHubResource(load, revision, 15_000), mutation = useHubMutation();
@@ -211,13 +235,57 @@ export function WarehouseStops({ warehouse, revision, canReceive, canRelease, ca
       key => hubApi.confirmCancellationUnload(warehouse.id, stop.id, orderId, version, key));
     if (result.ok) { r.reload(); void message.success('Đã xác nhận kho nhận lại kiện'); }
   };
+  const editReceipt = async (stop: WarehouseStop, draft: NonNullable<WarehouseStop['receiptDraft']>) => {
+    const result = await mutation.run('read-trip-receipt', { id: draft.id }, () => hubApi.receipt(warehouse.id, draft.id));
+    if (!result.ok) return;
+    if (result.value.status !== 'DRAFT') { r.reload(); return; }
+    onReceipt({ stop, editVisit: true, draft: result.value, packages: result.value.items.map(item =>
+      item.package ?? { id: item.packageId, packageCode: item.packageId }) });
+  };
+  const confirmVisitReceipts = async (tripId: string, visitId: string, shown: WarehouseStop[]) => {
+    const result = await mutation.run('confirm-warehouse-visit-receipts', { warehouseId: warehouse.id, tripId, visitId }, async key => {
+      const current = (await load()).items.filter(stop => stop.trip.id === tripId && (stop.visitId ?? stop.id) === visitId);
+      if (!canReviewWarehouseVisit(current) || current.length !== shown.length || current.some((stop, index) =>
+        stop.id !== shown[index].id || stop.trip.version !== shown[index].trip.version ||
+        stop.receiptDraft?.id !== shown[index].receiptDraft?.id || stop.receiptDraft?.version !== shown[index].receiptDraft?.version)) {
+        return { count: 0, waiting: undefined, changed: true };
+      }
+      let count = 0;
+      for (const stop of receivingPoints(current)) {
+        const pending = pendingWarehouseReceipts(stop);
+        const draft = stop.receiptDraft;
+        if (draft?.hasPendingItems || (!draft && pending.some(task => needsManualReceipt(stop, task)))) {
+          return { count, waiting: stop.sequence ?? 'tại kho' };
+        }
+        const receipt = draft ?? await hubApi.createReceipt(warehouse.id, {
+          receiptType: 'FROM_TRIP', visitDraft: true, tripStopId: stop.id, handedOverByName: stop.trip.primaryDriverName?.trim() || undefined,
+          items: pending.flatMap(task => task.package ? [{ packageId: task.package.id, result: 'RECEIVED' as const, condition: 'GOOD' as const }] : [])
+            .sort((a, b) => a.packageId.localeCompare(b.packageId)),
+        }, `${key}-d-${stop.id}`);
+        const confirmed = await hubApi.confirmReceipt(warehouse.id, receipt.id, receipt.version, `${key}-c-${receipt.id}-${receipt.version}`);
+        count++;
+        if (confirmed.items.some(item => item.result === 'MISSING' || item.result === 'REJECTED')) {
+          return { count, waiting: stop.sequence ?? 'tại kho' };
+        }
+      }
+      return { count, waiting: undefined };
+    }, user?.id);
+    r.reload();
+    if (result.ok && result.value.changed) {
+      void message.warning('Lượt ghé đã thay đổi. Kiểm tra lại danh sách trước khi xác nhận.');
+    } else if (result.ok && result.value.waiting !== undefined) {
+      void message.warning(`Đã xác nhận ${result.value.count} phiếu. Cần xử lý Điểm ${result.value.waiting} trước khi tiếp tục.`);
+    } else if (result.ok && result.value.count) {
+      void message.success(`Đã xác nhận ${result.value.count} phiếu nhận của lượt ghé.`);
+    }
+  };
   const trips = new Map<string, { trip: WarehouseStop['trip']; stops: WarehouseStop[] }>();
   for (const stop of r.data?.items ?? []) {
     const row = trips.get(stop.trip.id);
     if (row) row.stops.push(stop);
     else trips.set(stop.trip.id, { trip: stop.trip, stops: [stop] });
   }
-  const stopColumns = (visitAvailable: boolean, nextStopId: string | undefined, renderLoadChecks: (stop: WarehouseStop) => ReactNode): TableColumnsType<WarehouseStop> => [
+  const stopColumns = (canReviewVisit: boolean, renderLoadChecks: (stop: WarehouseStop) => ReactNode): TableColumnsType<WarehouseStop> => [
       { title: 'Điểm kho', render: (_, s) => <>{stopLabels[s.stopType] ?? s.stopType}
         {s.sequence !== undefined && <> · Điểm {s.sequence}</>}<br /><Tag>{stopStatusLabels[s.status] ?? s.status}</Tag></> },
       { title: 'Đến và rời kho (giờ địa phương)', render: (_, s) => <>
@@ -226,7 +294,19 @@ export function WarehouseStops({ warehouse, revision, canReceive, canRelease, ca
         {s.departureReadyAt && <div>Được phép rời {formatStopTime(s.departureReadyAt)}</div>}
         {s.actualDepartureTime && <div>Thực rời {formatStopTime(s.actualDepartureTime)}</div>}
       </> },
-      { title: 'Nhiệm vụ', render: (_, s) => <>{s.tasks.filter(t => t.action === 'LOAD').length} kiện lấy / {s.tasks.filter(t => t.action === 'UNLOAD').length} kiện giao</> },
+      { title: 'Nhiệm vụ', render: (_, s) => {
+        const loadCount = s.tasks.filter(t => t.action === 'LOAD').length;
+        const unloads = s.tasks.filter(t => t.action === 'UNLOAD');
+        const received = unloads.filter(t => t.actualQuantity === (t.plannedQuantity ?? 1)).length;
+        if (!loadCount && !unloads.length) return '—';
+        return <>
+          {loadCount > 0 && <div>{loadCount} kiện lấy</div>}
+          {!!unloads.length && <div>Đã nhận {received}/{unloads.length} kiện</div>}
+          {pendingWarehouseReceipts(s).map(task => <div key={task.id} style={{ overflowWrap: 'anywhere' }}>
+            {task.package?.packageCode ?? 'Thiếu mã kiện'}
+          </div>)}
+        </>;
+      } },
       ...(canReceive || canRelease ? [{ title: 'Thao tác kho', render: (_: unknown, s: WarehouseStop) => <Space wrap>
         {renderLoadChecks(s)}
         {canConfirmMilestones && canReceive && s.cancellations?.map(c => <Popconfirm key={c.orderId} title={`Đã dỡ và nhận lại đủ kiện của đơn ${c.orderNumber}?`}
@@ -234,7 +314,25 @@ export function WarehouseStops({ warehouse, revision, canReceive, canRelease, ca
           okText="Xác nhận nhận lại" disabled={mutation.saving} onConfirm={() => receiveCancelled(s, c.orderId)}>
           <Button disabled={mutation.saving}>Nhận lại kiện · {c.orderNumber}</Button>
         </Popconfirm>)}
-        {canReceive && s.tasks.some(t => t.action === 'UNLOAD' && t.actualQuantity !== 1) && <Button disabled={!visitAvailable || s.id !== nextStopId || !s.actualArrivalTime || !!s.actualDepartureTime || s.trip.status !== 'IN_PROGRESS'} onClick={() => onReceipt({ stop: s, packages: s.tasks.filter(t => t.action === 'UNLOAD' && t.actualQuantity !== 1).flatMap(t => t.package ? [t.package] : []) })}>Lập phiếu nhận từ chuyến</Button>}
+        {canReceive && (() => {
+          const draft = s.receiptDraft;
+          const unloads = pendingWarehouseReceipts(s);
+          const disabled = mutation.saving || !canReviewVisit || s.status !== 'ARRIVED' || !!s.cancellations?.length;
+          if (draft) return <Space direction="vertical" size={4}>
+            <Tag color="gold">{draft.hasPendingItems ? 'Phiếu nháp · Còn kiện chưa kiểm đếm' : 'Đã lập phiếu · Chờ xác nhận'}</Tag>
+            <Typography.Text copyable>{draft.receiptNumber}</Typography.Text>
+            <Button disabled={disabled} onClick={() => void editReceipt(s, draft)}>Sửa kiểm đếm</Button>
+          </Space>;
+          return unloads.length > 0 && <Space direction="vertical" size={4}>
+            <Tag color={unloads.some(task => needsManualReceipt(s, task)) ? 'gold' : undefined}>
+              {unloads.some(task => needsManualReceipt(s, task)) ? 'Cần kiểm đếm lại hoặc nhận giữ' : 'Mặc định thực nhận · Nguyên vẹn'}
+            </Tag>
+            <Button disabled={disabled || unloads.some(task => !task.package)}
+              onClick={() => onReceipt({ stop: s, editVisit: true, packages: unloads.flatMap(task => task.package ? [task.package] : []) })}>
+              Sửa kiểm đếm
+            </Button>
+          </Space>;
+        })()}
       </Space> }] : []),
   ];
   return <><ResourceError error={r.error || mutation.error} reload={r.reload} /><Alert type="info" message="Xác nhận xe đến trước khi giao nhận. Hoàn tất bàn giao trước khi xe rời kho." /><Button onClick={r.reload}>Tải lại chuyến tại kho</Button>
@@ -275,6 +373,10 @@ export function WarehouseStops({ warehouse, revision, canReceive, canRelease, ca
                 if (tasks.length) loadsByStop.set(stop.id, tasks);
               }
               const loads = [...loadsByStop.values()].flat();
+              const canReview = canReviewWarehouseVisit(stops);
+              const receipts = receivingPoints(stops);
+              const remaining = stops.some(stop => pendingWarehouseReceipts(stop).length > 0);
+              const canConfirm = canReview && receipts.length > 0 && !mutation.saving;
               return <Card key={id} size="small" style={{ marginBottom: 8 }}
                 title={`Lượt ghé · Điểm ${stops[0].sequence ?? 'tại kho'}${stops.length > 1 ? `–${stops[stops.length - 1].sequence ?? ''}` : ''}`}>
                 {canConfirmMilestones && <Space wrap style={{ marginBottom: 8 }}>
@@ -282,8 +384,14 @@ export function WarehouseStops({ warehouse, revision, canReceive, canRelease, ca
                 </Space>}
                 <WarehouseVisitTable key={JSON.stringify([row.trip.version, loads.map(task => task.id)])}
                   stops={stops} loadsByStop={loadsByStop} disabled={!canLoadNow || mutation.saving || loads.some(task => !task.package)}
-                  columns={renderLoadChecks => stopColumns(visitAvailable, pending[0]?.id, renderLoadChecks)}
+                  columns={renderLoadChecks => stopColumns(canReview, renderLoadChecks)}
                   onConfirm={async ids => { if (next) await loadPackages(next, stops.length > 1, ids); }} />
+                {canReceive && remaining && <Space wrap style={{ marginTop: 12 }}>
+                  <Typography.Text type="secondary">Kiểm tra thực tế và sửa các kiện có sai lệch trước khi xác nhận.</Typography.Text>
+                  <Button type="primary" disabled={!canConfirm} onClick={() => void confirmVisitReceipts(row.trip.id, id, stops)}>
+                    Xác nhận kiểm đếm lượt ghé
+                  </Button>
+                </Space>}
               </Card>;
             })}
           </div>;
@@ -320,7 +428,7 @@ function WarehouseReceipts({ warehouse, revision, canReceive, onReceipt }: Wareh
     <Table<Receipt>
     rowKey="id" loading={r.loading} locale={{ emptyText: r.loading || r.error ? null : receiptNumber ? 'Không tìm thấy phiếu khớp số đã nhập' : 'Chưa có phiếu kiểm đếm' }}
     dataSource={r.data?.items ?? []} pagination={paging(page, r.data, setPage)} scroll={{ x: 900 }} expandable={{ expandedRowRender: receipt => <Table<Receipt['items'][number]> rowKey="packageId" size="small" pagination={false} dataSource={receipt.items} scroll={{ x: 700 }} columns={[
-    { title: 'Mã kiện', render: (_, i) => i.package?.packageCode ?? i.packageId }, { title: 'Kiểm đếm', dataIndex: 'result', render: value => value === 'RETURNED_TO_WAREHOUSE' ? 'Kho nhận giữ' : value }, { title: 'Tình trạng', dataIndex: 'condition' }, { title: 'Số đo thực tế (mm / g)', render: (_, i) => i.measuredLengthMm ? `${i.measuredLengthMm} × ${i.measuredWidthMm} × ${i.measuredHeightMm} / ${i.measuredWeightG}` : '—' }, { title: 'Lý do', dataIndex: 'discrepancyReason' },
+    { title: 'Mã kiện', render: (_, i) => i.package?.packageCode ?? i.packageId }, { title: 'Mã đơn', render: (_, i) => i.package?.order?.orderNumber ?? '—' }, { title: 'Kiểm đếm', dataIndex: 'result', render: value => value === 'RETURNED_TO_WAREHOUSE' ? 'Kho nhận giữ' : value }, { title: 'Tình trạng', dataIndex: 'condition' }, { title: 'Số đo thực tế (mm / g)', render: (_, i) => i.measuredLengthMm ? `${i.measuredLengthMm} × ${i.measuredWidthMm} × ${i.measuredHeightMm} / ${i.measuredWeightG}` : '—' }, { title: 'Lý do', dataIndex: 'discrepancyReason' },
   ]} /> }} columns={[
     { title: 'Số phiếu', dataIndex: 'receiptNumber' }, { title: 'Nguồn nhận', render: (_, r) => r.receiptType === 'FROM_SHIPPER' ? 'Người gửi bàn giao' : 'Chuyến liên kho' }, { title: 'Trạng thái', render: (_, r) => <Tag color={r.status === 'CONFIRMED' ? 'green' : 'default'}>{receiptStatusLabels[r.status]}</Tag> }, { title: 'Kiện', render: (_, r) => r.items.length },
     ...(canReceive ? [{ title: 'Thao tác', render: (_: unknown, receipt: Receipt) => receipt.status === 'DRAFT' && <Space wrap>

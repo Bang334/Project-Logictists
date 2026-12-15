@@ -28,7 +28,7 @@ import { lockResourceProfile, nextProfileTimestamp } from '../vehicles/resource-
 const receiptInclude = {
   items: { orderBy: { id: 'asc' }, include: { package: { select: {
     id: true, orderId: true, packageCode: true, declaredLengthMm: true, declaredWidthMm: true,
-    declaredHeightMm: true, declaredWeightG: true,
+    declaredHeightMm: true, declaredWeightG: true, order: { select: { orderNumber: true } },
   } } } },
   location: { select: { id: true, name: true } },
 } satisfies Prisma.WarehouseReceiptInclude;
@@ -551,10 +551,14 @@ export class WarehousesService {
     const include = { trip: { select: { id: true, tripNumber: true, status: true, version: true, approvedPlanVersion: true, hubRelayLeg: true,
         plannedStartTime: true, actualStartTime: true, plannedEndTime: today, vehicle: { select: { plateNumber: true, status: today } },
         assignments: { where: { role: 'PRIMARY', actualEndTime: null, status: { in: ['ASSIGNED', 'ACCEPTED', 'REJECTED'] } },
-          orderBy: [{ offeredAt: 'desc' }, { id: 'desc' }], take: 1, select: { status: true } } } },
+          orderBy: [{ offeredAt: 'desc' }, { id: 'desc' }], take: 1, select: { status: true, driver: { select: { fullName: true } } } } } },
         hubIncidents: { where: { returnApprovedPlanVersion: { not: null } }, select: { packageId: true, returnApprovedPlanVersion: true } },
         executionEvents: { where: { eventType: warehouseDepartureReadyEvent }, orderBy: { occurredAt: 'desc' }, take: 1,
           select: { occurredAt: true, payload: true } },
+        warehouseReceipts: { where: { locationId, receiptType: 'FROM_TRIP', status: { in: ['DRAFT', 'CONFIRMED'] } },
+          select: { id: true, receiptNumber: true, version: true, status: true,
+            items: { where: { result: 'PENDING' }, take: 1, select: { id: true } } },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] },
         tasks: { where: activeHubTask, include: { package: true, allocation: { select: { tripId: true, package: true } },
           order: { select: { id: true, orderNumber: true, hubCancelUnload: true } } } } } satisfies Prisma.TripStopInclude;
     const [total, items, visitIds] = page.pageBy === 'trip'
@@ -602,7 +606,12 @@ export class WarehousesService {
         return order && row ? [[order.id, { orderId: order.id, orderNumber: order.orderNumber, packageCodes: row.packageIds.map(id =>
           tasks.find(t => t.packageId === id || t.package?.id === id)?.package?.packageCode ?? id) }] as const] : [];
       }));
-      const { executionEvents, ...publicStop } = stop;
+      const { executionEvents, warehouseReceipts, ...publicStop } = stop;
+      const latestReceipt = warehouseReceipts[0];
+      const receiptDraft = stop.status !== 'COMPLETED' && latestReceipt?.status === 'DRAFT' ? {
+        id: latestReceipt.id, receiptNumber: latestReceipt.receiptNumber, version: latestReceipt.version,
+        hasPendingItems: latestReceipt.items.length > 0,
+      } : null;
       const readiness = executionEvents[0];
       const payload = readiness?.payload;
       const readyAt = readiness && (stop.actualDepartureTime ||
@@ -611,10 +620,14 @@ export class WarehousesService {
       return { ...publicStop, ...visitIds?.get(stop.id),
         ...(page.pageBy === 'trip' ? { earliestDepartureAt: actualStartTime ? null : plannedStartTime } : {}),
         ...(gpsWarehouseDepartureEnabled() ? { gpsDeparture: true, departureReadyAt: readyAt } : {}),
-        trip: { ...trip, departureDriverStatus: assignments[0]?.status ?? null },
-        plannedArrivalTime: plannedArrivalTime ?? null, tasks: tasks.map(({ order: _order, allocation, ...task }) => ({
-          ...task, package: task.package ?? (allocation?.tripId === stop.tripId ? allocation.package : null),
-        })), cancellations: [...cancellations.values()],
+        trip: { ...trip, departureDriverStatus: assignments[0]?.status ?? null,
+          ...(assignments[0]?.status !== 'REJECTED' && assignments[0]?.driver.fullName
+            ? { primaryDriverName: assignments[0].driver.fullName } : {}) },
+        plannedArrivalTime: plannedArrivalTime ?? null, tasks: tasks.map(({ order, allocation, ...task }) => {
+          const pkg = task.package ?? (allocation?.tripId === stop.tripId ? allocation.package : null);
+          return { ...task, package: pkg && { ...pkg, order: order && { orderNumber: order.orderNumber } } };
+        }), cancellations: [...cancellations.values()],
+        receiptDraft,
         recoveryPackageIds: hubIncidents.filter(i => i.returnApprovedPlanVersion === stop.trip.approvedPlanVersion).map(i => i.packageId) };
     })), page: page.page, pageSize: page.pageSize };
   }
@@ -627,9 +640,11 @@ export class WarehousesService {
   async createReceipt(user: Principal, locationId: string, dto: CreateWarehouseReceiptDto, key?: string) {
     if ((dto.receiptType === 'FROM_TRIP') !== !!dto.tripStopId) throw new BadRequestException('Phiếu nhận từ chuyến phải có điểm dừng; phiếu từ người gửi không gắn chuyến.');
     if (dto.receiptType !== 'FROM_SHIPPER' && dto.intakeExtras?.length) throw new BadRequestException('Kiện ngoài bản khai chỉ áp dụng tại kho nguồn.');
+    if (dto.visitDraft && dto.receiptType !== 'FROM_TRIP') throw new BadRequestException('Phiếu theo lượt ghé chỉ áp dụng khi nhận từ chuyến.');
     dto.items.forEach(item => validateReceiptItem(item, dto.receiptType === 'FROM_SHIPPER'));
     return this.commands.run(user, 'WAREHOUSE_RECEIPT_CREATE', key, { locationId, ...dto }, async (tx, current) => { await requireWarehouse(tx, current, locationId, 'warehouses.receive'); }, async tx => {
       if (dto.receiptType === 'FROM_SHIPPER') await this.checkSourceDraftPackages(tx, locationId, dto.items);
+      if (dto.visitDraft && dto.tripStopId) await this.checkVisitDraft(tx, locationId, dto.tripStopId);
       // Database receipt guards check each package's source or UNLOAD task too.
       const receipt = await tx.warehouseReceipt.create({ data: { receiptNumber: 'WRC-' + randomUUID().toUpperCase(), locationId,
         receiptType: dto.receiptType, tripStopId: dto.tripStopId, handedOverByName: dto.handedOverByName, notes: dto.notes,
@@ -638,6 +653,20 @@ export class WarehousesService {
       await this.emit(tx, receipt.id, locationId, receipt.version);
       return hubJson(receipt);
     });
+  }
+  private async checkVisitDraft(tx: Prisma.TransactionClient, locationId: string, stopId: string) {
+    const stop = await tx.tripStop.findFirst({ where: { ...executableHubStop, id: stopId, locationId }, select: { tripId: true } });
+    if (!stop) throw new NotFoundException('Không tìm thấy điểm giao tại kho.');
+    // Serialize new drafts against other visit drafts and confirmations on the same trip.
+    await tx.$queryRaw`SELECT id FROM trips WHERE id=${stop.tripId} FOR UPDATE`;
+    const current = await tx.tripStop.findFirst({ where: { ...executableHubStop, id: stopId, locationId, tripId: stop.tripId,
+      trip: { ...hubExecutionTripFilter, status: 'IN_PROGRESS' }, actualArrivalTime: { not: null },
+      actualDepartureTime: null, status: 'ARRIVED',
+    }, select: { warehouseReceipts: { where: { locationId, receiptType: 'FROM_TRIP', status: { in: ['DRAFT', 'CONFIRMED'] } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1, select: { status: true } } } });
+    if (!current || current.warehouseReceipts[0]?.status === 'DRAFT') {
+      throw new ConflictException('Điểm giao đã thay đổi hoặc đã có phiếu nháp. Tải lại chuyến để đối chiếu.');
+    }
   }
   private async checkSourceDraftPackages(tx: Prisma.TransactionClient, locationId: string, items: ReceiptPackageDto[], draftId?: string) {
     const packageIds = [...new Set(items.map(item => item.packageId))];

@@ -4,6 +4,7 @@ import { AuthRequest, RequirePermission } from '../auth/access';
 import { AssignmentResponseDto, ConfirmDriverPresenceDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPageDto, DriverPresenceQueryDto, DriverRestDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
 import { HubDriverService } from './driver.service';
 import { GpsBatchDto } from './gps.boundary';
+import { HubVersionDto } from '../hub/hub.dto';
 
 @Controller('hub/driver')
 @RequirePermission('authenticated')
@@ -25,9 +26,23 @@ export class HubDriverController {
     return this.driver.list(req.user, query);
   }
 
-  @Get('assignments/:tripId')
+  @Get('assignments/:tripId') @Header('Cache-Control', 'private, no-store')
   detail(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string) {
     return this.driver.detail(req.user, tripId);
+  }
+
+  @Post('assignments/:tripId/visits/:stopId/arrive')
+  arrive(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('stopId', ParseUUIDPipe) stopId: string, @Body() body: HubVersionDto,
+    @Headers('idempotency-key') key?: string) {
+    return this.driver.visitMilestone(req.user, tripId, stopId, 'arrive', body.version, key);
+  }
+
+  @Post('assignments/:tripId/visits/:stopId/depart')
+  depart(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('stopId', ParseUUIDPipe) stopId: string, @Body() body: HubVersionDto,
+    @Headers('idempotency-key') key?: string) {
+    return this.driver.visitMilestone(req.user, tripId, stopId, 'depart', body.version, key);
   }
 
   @Get('assignments/:tripId/published-plan')

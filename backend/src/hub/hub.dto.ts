@@ -177,6 +177,7 @@ export class IntakeDecisionDto extends HubVersionDto {
 }
 export class CreateWarehouseReceiptDto {
   @IsEnum(WarehouseReceiptType) receiptType!: WarehouseReceiptType;
+  @IsOptional() @IsBoolean() visitDraft?: boolean;
   @IsOptional() @IsUUID() tripStopId?: string;
   @IsOptional() @IsString() @MaxLength(150) handedOverByName?: string;
   @IsOptional() @IsString() @MaxLength(2000) notes?: string;

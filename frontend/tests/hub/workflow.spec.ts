@@ -957,30 +957,152 @@ test('hub trip monitoring displays warehouse discrepancy and package history ins
   expect(incidentWrites).toHaveLength(3);
 });
 
+for (const missing of [false, true]) test(`warehouse edits exceptions and confirms only the current trip visit (${missing ? 'missing' : 'damaged'})`, async ({ page }) => {
+  await fixture(page, true);
+  const stop = { id: 'delivery-13', stopType: 'DELIVERY', status: 'ARRIVED', sequence: 13, visitId: 'delivery-13', visitSize: 2,
+    actualArrivalTime: '2026-12-16T01:00:00Z', actualDepartureTime: null, plannedArrivalTime: '2026-12-16T01:00:00Z',
+    trip: { id: 'receiving-trip', tripNumber: 'HUB-RECEIVING', version: 7, status: 'IN_PROGRESS', primaryDriverName: 'Nguyễn Văn Tài' },
+    tasks: [packageId, vehicleId].map(id => ({ id: 'unload-' + id, action: 'UNLOAD', actualQuantity: null,
+      package: { id, packageCode: 'PKG-' + id, order: { orderNumber: 'HUB-DELIVERY' } } })),
+  };
+  const next = { ...stop, id: 'delivery-14', sequence: 14 };
+  const other = { ...stop, id: 'other-stop', visitId: 'other-stop', visitSize: 1, trip: { ...stop.trip, id: 'other-trip', tripNumber: 'HUB-OTHER' } };
+  const receipts = new Map<string, Receipt>();
+  const receivedStops = new Set<string>();
+  const confirmationKeys: string[] = [];
+  await page.route(`https://hub-api.test/warehouses/${sourceId}/stops?*`, route => {
+    const items = [stop, next, other].map(point => {
+      const draft = receipts.get(point.id);
+      const confirmed = receivedStops.has(point.id);
+      const hasMissing = confirmed && missing && point.id === stop.id;
+      return { ...point, status: confirmed && !hasMissing ? 'COMPLETED' : 'ARRIVED',
+        tasks: point.tasks.map((task, index) => ({ ...task, actualQuantity: confirmed ? (hasMissing && index === 0 ? 0 : 1) : null })),
+        receiptDraft: draft && !confirmed ? { id: draft.id, version: draft.version, receiptNumber: draft.receiptNumber, hasPendingItems: false } : null };
+    });
+    return route.fulfill({ json: { items, total: 2, page: 1, pageSize: 25 } });
+  });
+  await page.route(`https://hub-api.test/warehouses/${sourceId}/receipts`, route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const input = route.request().postDataJSON() as ReceiptInput;
+    const id = input.tripStopId!;
+    expect(receipts.has(id)).toBe(false);
+    expect(input).toMatchObject({ visitDraft: true, handedOverByName: 'Nguyễn Văn Tài' });
+    const saved: Receipt = { ...input, id: 'receipt-' + id, receiptNumber: 'WRC-' + id, version: 1, status: 'DRAFT' };
+    receipts.set(id, saved);
+    return route.fulfill({ status: 201, json: saved });
+  });
+  await page.route(`https://hub-api.test/warehouses/${sourceId}/receipts/*/confirm`, route => {
+    expect(route.request().postDataJSON()).toEqual({ version: 1 });
+    const key = route.request().headers()['idempotency-key'];
+    expect(key).toBeTruthy();
+    confirmationKeys.push(key);
+    const draft = [...receipts.values()].find(receipt => route.request().url().endsWith('/' + receipt.id + '/confirm'))!;
+    if (confirmationKeys.length === 1) return route.fulfill({ status: 503, json: { message: 'Kiểm thử: hãy thử xác nhận lại' } });
+    receivedStops.add(draft.tripStopId!);
+    return route.fulfill({ status: 201, json: { ...draft, status: 'CONFIRMED', version: 2 } });
+  });
+  const openStops = async () => {
+    await page.getByRole('tab', { name: 'Chuyến tại kho', exact: true }).click();
+    await page.getByRole('button', { name: 'Điểm dừng chuyến HUB-RECEIVING', exact: true }).click();
+  };
+  await page.goto('/warehouses');
+  await openStops();
+  const stops = page.getByRole('region', { name: 'Điểm dừng tại kho của HUB-RECEIVING' });
+  const first = stops.getByRole('row').filter({ hasText: 'Giao hàng · Điểm 13' });
+  const second = stops.getByRole('row').filter({ hasText: 'Giao hàng · Điểm 14' });
+  await expect(first.getByText('HUB-DELIVERY')).toHaveCount(0);
+  await expect(second.getByRole('button', { name: 'Sửa kiểm đếm' })).toBeEnabled();
+  await first.getByRole('button', { name: 'Sửa kiểm đếm' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('Người bàn giao', { exact: true })).toHaveValue('Nguyễn Văn Tài');
+  await expect(dialog.getByText('Mã đơn hàng', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('HUB-DELIVERY', { exact: true })).toHaveCount(1);
+  await expect(dialog.getByText('Thực nhận · Nguyên vẹn', { exact: true })).toHaveCount(2);
+  await expect(dialog.getByRole('combobox', { name: 'Kết quả kiện 1', exact: true })).toBeHidden();
+  await dialog.getByRole('button', { name: 'Chi tiết kiện 1', exact: true }).click();
+  const field = page.getByRole('combobox', { name: missing ? 'Kết quả kiện 1' : 'Tình trạng kiện 1', exact: true });
+  const label = missing ? 'Thiếu / chưa tìm thấy' : 'Hư hỏng';
+  await page.locator('.ant-select').filter({ has: field }).locator('.ant-select-selector').click();
+  await page.locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).click();
+  await expect(dialog.getByText(missing ? label : 'Thực nhận · Hư hỏng', { exact: true }).first()).toBeVisible();
+  await dialog.getByRole('button', { name: 'Thu gọn kiện 1', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Lưu kiểm đếm' }).click();
+  await expect(dialog.getByText('Cần ghi rõ lý do', { exact: true })).toBeVisible();
+  expect(receipts.size).toBe(0);
+  const reason = missing ? 'Chưa tìm thấy kiện' : 'Bao bì bị rách';
+  await dialog.getByRole('textbox', { name: /Lý do chênh lệch/ }).fill(reason);
+  await dialog.getByRole('button', { name: 'Lưu kiểm đếm' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(confirmationKeys).toHaveLength(0);
+  expect(receipts.get(stop.id)?.items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ packageId, result: missing ? 'MISSING' : 'RECEIVED', discrepancyReason: reason }),
+    expect.objectContaining({ packageId: vehicleId, condition: 'GOOD' }),
+  ]));
+  await expect(first.getByText('Đã lập phiếu · Chờ xác nhận')).toBeVisible();
+  const confirm = stops.getByRole('button', { name: 'Xác nhận kiểm đếm lượt ghé' });
+  await confirm.click();
+  await expect(page.getByText('Kiểm thử: hãy thử xác nhận lại')).toBeVisible();
+  await confirm.click();
+  if (missing) {
+    await expect(page.getByText(/Cần xử lý Điểm 13 trước khi tiếp tục/)).toBeVisible();
+    await expect(first.getByText('Đã nhận 1/2 kiện')).toBeVisible();
+    await confirm.click();
+    await expect(page.getByText(/Đã xác nhận 0 phiếu/)).toBeVisible();
+    expect(confirmationKeys).toHaveLength(2);
+    expect([...receivedStops]).toEqual([stop.id]);
+    expect(receipts.has(next.id) || receipts.has(other.id)).toBe(false);
+    return;
+  }
+  await expect(second.getByText('Hoàn tất tại điểm')).toBeVisible();
+  expect(confirmationKeys[1]).toBe(confirmationKeys[0]);
+  expect([...receivedStops]).toEqual([stop.id, next.id]);
+  expect(receipts.has(other.id)).toBe(false);
+  await page.reload();
+  await openStops();
+  await expect(first.getByText('Đã nhận 2/2 kiện')).toBeVisible();
+  await expect(first.getByText(/kiện lấy|kiện giao/)).toHaveCount(0);
+  await expect(first.getByText('Hoàn tất tại điểm')).toBeVisible();
+  await expect(stops.getByRole('button', { name: 'Xác nhận kiểm đếm lượt ghé' })).toHaveCount(0);
+});
+
 test('warehouse records an approved recovery and requires the handover name', async ({ page }) => {
   const state = await fixture(page, true);
   const stop = { id: 'recovery-stop', stopType: 'DELIVERY', status: 'ARRIVED', actualArrivalTime: '2026-12-06T08:00:00Z',
     actualDepartureTime: null, plannedArrivalTime: '2026-12-06T08:00:00Z', trip: { id: 'recovery-trip', tripNumber: 'HUB-RETURN', version: 7, status: 'IN_PROGRESS' },
-    recoveryPackageIds: [packageId], tasks: [{ id: 'recovery-task', action: 'UNLOAD', actualQuantity: 0, package: { id: packageId, packageCode: 'PKG-RETURN' } }],
+    recoveryPackageIds: [packageId], tasks: [
+      { id: 'recovery-task', action: 'UNLOAD', actualQuantity: 0, package: { id: packageId, packageCode: 'PKG-RETURN', order: { orderNumber: 'HUB-RETURN-ORDER' } } },
+      { id: 'normal-task', action: 'UNLOAD', actualQuantity: null, package: { id: vehicleId, packageCode: 'PKG-REGULAR', order: { orderNumber: 'HUB-REGULAR-ORDER' } } },
+    ],
   };
   await page.route(`https://hub-api.test/warehouses/${sourceId}/stops?*`, route => route.fulfill({ json: { items: [stop], total: 1, page: 1, pageSize: 25 } }));
+  await page.route(`https://hub-api.test/warehouses/${sourceId}/receipts/receipt-test/confirm`, route =>
+    route.fulfill({ status: 201, json: { ...state.getReceipt(), status: 'CONFIRMED', version: 2 } }));
   await page.goto('/warehouses');
   await page.getByRole('tab', { name: 'Chuyến tại kho', exact: true }).click();
   await page.getByRole('button', { name: 'Điểm dừng chuyến HUB-RETURN', exact: true }).click();
-  await page.getByRole('button', { name: 'Lập phiếu nhận từ chuyến', exact: true }).click();
+  await page.getByRole('button', { name: 'Sửa kiểm đếm', exact: true }).click();
+  for (const number of ['HUB-RETURN-ORDER', 'HUB-REGULAR-ORDER']) {
+    await expect(page.getByRole('dialog').getByText(number, { exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog').getByText(`Đơn ${number}`, { exact: true })).toBeVisible();
+  }
+  await expect(page.getByText('Chờ kiểm đếm · Kiện cần nhận giữ', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Chi tiết kiện 1', exact: true }).click();
   for (const [name, option] of [['Kết quả kiện 1', 'Nhận giữ theo phương án đã duyệt'], ['Tình trạng kiện 1', 'Nguyên vẹn']]) {
     const select = page.getByRole('combobox', { name, exact: true });
     await page.locator('.ant-select').filter({ has: select }).locator('.ant-select-selector').click();
     await page.locator('.ant-select-dropdown:visible').getByText(option, { exact: true }).click();
   }
-  await page.getByRole('button', { name: 'Lưu phiếu kiểm đếm', exact: true }).click();
+  await page.getByRole('button', { name: 'Lưu kiểm đếm', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   expect(state.writes).toHaveLength(0);
   await page.getByLabel('Người bàn giao', { exact: true }).fill('Tài xế bàn giao');
-  await page.getByRole('button', { name: 'Lưu phiếu kiểm đếm', exact: true }).click();
+  await page.getByRole('button', { name: 'Lưu kiểm đếm', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(state.writes.find(write => write.path.endsWith('/receipts'))?.body).toMatchObject({
-    tripStopId: stop.id, handedOverByName: 'Tài xế bàn giao', items: [{ packageId, result: 'RETURNED_TO_WAREHOUSE', condition: 'GOOD' }],
+    tripStopId: stop.id, handedOverByName: 'Tài xế bàn giao', items: expect.arrayContaining([
+      expect.objectContaining({ packageId, result: 'RETURNED_TO_WAREHOUSE', condition: 'GOOD' }),
+      expect.objectContaining({ packageId: vehicleId, result: 'RECEIVED', condition: 'GOOD' }),
+    ]),
   });
   await page.getByRole('tab', { name: 'Phiếu kiểm đếm', exact: true }).click();
   await expect(page.getByText('WRC-TEST', { exact: true })).toBeVisible();

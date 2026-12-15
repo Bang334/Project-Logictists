@@ -39,7 +39,7 @@ Bản QA tái lập dùng `tms_qa_table_owner` cho restore, seed và NestJS/Pris
 
 | Phần | Hành vi |
 | --- | --- |
-| Driver Auth | Tài khoản hoạt động, có hồ sơ Driver liên kết và grant Driver hợp lệ theo chi nhánh hồ sơ được đăng nhập khi chưa có phân công. Danh sách chuyến rỗng nếu chưa có chuyến trong phạm vi. Quyền đọc chi tiết hoặc thao tác kiểm `PRIMARY` của chính Driver và trạng thái chuyến ở từng API. Driver Arrive/Depart cũ đã được gỡ khỏi controller và các thao tác mốc kho yêu cầu quyền kho. |
+| Driver Auth | Tài khoản hoạt động, có hồ sơ Driver liên kết và grant Driver hợp lệ theo chi nhánh hồ sơ được đăng nhập khi chưa có phân công. Danh sách chuyến rỗng nếu chưa có chuyến trong phạm vi. Quyền đọc chi tiết hoặc thao tác kiểm `PRIMARY` của chính Driver và trạng thái chuyến ở từng API. Driver dùng endpoint lượt ghé để xác nhận Arrive/Depart. Endpoint kho tiếp tục yêu cầu quyền kho. |
 | Explicit Start | Ghi `DriverExecutionSession` với `tripVersion` tại lúc mở, dưới khóa Trip. Chỉ mở cho assignment `PRIMARY` đã Accept. Thu hồi hàng hết hạn hoặc mất quyền trước khi mở lại. Một chuyến có tối đa một phiên chưa thu hồi. Các chuyến đang chạy cần Explicit Start hợp lệ để bắt đầu ghi nhận GPS. |
 | GPS | TTL 300 giây, gia hạn mỗi 60 giây khi còn quyền. Mục tiêu lấy mẫu 5–10 giây khi xe chạy. Batch tối đa 20 mẫu, stale sau 120 giây tính từ `measuredAt` mới nhất, cửa sổ mẫu muộn 24 giờ, lưu mặc định 30 ngày có cấu hình. Bind `GpsEvent.executionSessionId` và khử trùng theo `(executionSessionId, sequence)`. Writer kiểm cùng payload để replay, trả conflict nếu khác, giữ `receivedAt` của server và chỉ dùng mẫu mới hơn khi cập nhật vị trí hiện tại. Trip lock đi trước lease lock. Chặn phiên cũ sau revoke hoặc Complete. |
 | Ảnh trước bàn giao | Một ảnh verified đang hiệu lực cho mỗi bộ `(stopTaskId, packageId, allocationId)` trong luồng e-POD. Execution session xác định quyền và nguồn gốc ảnh. Xác minh bytes, MIME, kích thước và SHA-256 trên storage riêng tư trước khi finalize. Trong giao dịch finalize, khóa StopTask, kiểm lại phiên và phạm vi, rồi ghi `UPLOADED`, biên nhận và `supersedesId`. Ảnh cũ vẫn có hiệu lực cho tới khi ảnh thay thế commit và được giữ trong lịch sử. Constraint hiện tại kiểm ảnh thay thế cùng bộ khóa và ngăn hai bản thay thế trực tiếp của một ảnh. Writer vẫn phải chặn hai ảnh đầu tiên cùng hiệu lực. Kho xác nhận bàn giao độc lập trên phiếu kho. |
@@ -48,6 +48,74 @@ Bản QA tái lập dùng `tms_qa_table_owner` cho restore, seed và NestJS/Pris
 | Finish | Driver Finish và Dispatcher Complete tạo đúng một `TRIP_COMPLETED` theo actor thực tế. Ghi cùng thời điểm cho Trip, sự kiện và assignment, thu hồi phiên, giải phóng tài nguyên và ghi outbox trong cùng giao dịch. Chỉ trả kết quả sau commit. |
 
 Backend dùng chung cung cấp ràng buộc lưu trữ, quyền và completion. Các writer Explicit Start, GPS, ảnh và báo sự cố, tác vụ retention và adapter Mobile thuộc nhánh TV3.
+
+### Bật nút Hoàn thành chuyến trên Driver Live
+
+`GET /hub/driver/assignments/:tripId` trả thêm `finishReadiness` cùng snapshot có `trip.version`.
+
+```json
+{
+  "finishReadiness": {
+    "canFinish": true,
+    "reasonCode": null,
+    "message": null
+  }
+}
+```
+
+Khi `canFinish` là `false`, `message` là lý do hiển thị cho tài xế. Các mã hiện có gồm `TRIP_ALREADY_COMPLETED`, `TRIP_NOT_STARTED`, `FINISH_PERMISSION_REQUIRED`, `PRIMARY_DRIVER_NOT_ACCEPTED`, `CARGO_REMAINING`, `STOPS_PENDING` và `FINAL_STOP_NOT_CONFIRMED`.
+
+1. Trong `mobile/src/features/hub-live/driver-adapter.ts`, đọc `finishReadiness` từ API chi tiết phân công hiện có. Trong `live-driver.tsx`, chỉ bật **Hoàn thành chuyến** khi `canFinish === true`, chuyến đang chạy, phân công đã nhận và app không có thao tác đang gửi. Dùng `message` để hiện lý do chờ. Nếu API cũ thiếu trường hoặc vừa mất quyền truy cập, giữ nút tắt.
+2. Tải lại chi tiết khi mở màn, quay lại từ nền hoặc có kết nối trở lại. Có thể làm mới mỗi 10–15 giây khi màn chuyến đang hiển thị và chuyến đang chạy, dừng khi rời màn hoặc hoàn tất. Kênh `trip:updated` hiện phân phối theo quyền chi nhánh cho Web. App dùng API chi tiết có quyền tài xế làm nguồn trạng thái.
+3. Khi bấm nút, gọi `POST /hub/trips/:id/finish` với `version` của snapshot vừa hiển thị và `Idempotency-Key`. Khi nhận HTTP 409 thì tải lại trạng thái trước khi cho thao tác tiếp. Khi thành công, tải lại chi tiết để hiển thị **Đã hoàn thành**. Backend kiểm tra lại dưới khóa chuyến ngay trước khi ghi.
+
+Nghiệm thu cùng Web kho với một chuyến có điểm kết thúc rõ ràng. Trước khi xác nhận phiếu nhận, app hiện lý do chờ. Lưu phiếu nháp vẫn chờ. Sau khi kho hoàn tất bàn giao và xác nhận đến điểm cuối, app tải lại và bật nút. Nếu còn kiện trên xe hoặc một điểm dừng chưa hoàn tất, nút vẫn tắt. Thử phiên bản chuyến cũ trả 409 và đăng nhập bằng tài xế khác để kiểm tra phạm vi.
+
+### Driver xác nhận đến và rời kho
+
+`GET /hub/driver/assignments/:tripId` trả `arrivalReadiness` và
+`departureReadiness` cùng `trip.version`.
+
+```json
+{
+  "arrivalReadiness": {
+    "visit": { "stopId": "<uuid>", "locationId": "<uuid>", "stopIds": ["<uuid>"], "isFinal": false },
+    "canArrive": false,
+    "reasonCode": "HUB_VISIT_ALREADY_ARRIVED",
+    "message": "Xe đã được xác nhận đến lượt ghé này."
+  },
+  "departureReadiness": {
+    "visit": { "stopId": "<uuid>", "locationId": "<uuid>", "stopIds": ["<uuid>"], "isFinal": false },
+    "canDepart": false,
+    "reasonCode": "HUB_HANDOFF_PENDING",
+    "message": "Còn kiện chưa được kho xác nhận bàn giao tại lượt ghé."
+  }
+}
+```
+
+`visit.stopId` là điểm đầu đại diện cả lượt ghé. `visit` là `null` khi hết lượt.
+Khi nút khả dụng, cờ tương ứng là `true`, `reasonCode` và `message` là `null`.
+
+| Lệnh | Endpoint |
+|---|---|
+| Đến kho | `POST /hub/driver/assignments/:tripId/visits/:stopId/arrive` |
+| Rời kho | `POST /hub/driver/assignments/:tripId/visits/:stopId/depart` |
+
+Hai lệnh dùng Bearer token, `Idempotency-Key` dài 16–100 ký tự và body
+`{ "version": 12 }` với phiên bản chuyến hiện tại. HTTP 201 trả
+`{ "id": "<tripId>", "version": 13, "status": "DISPATCHED" }` hoặc
+`IN_PROGRESS` theo trạng thái thực. Sau mỗi lệnh, tải lại chi tiết. Nếu mất
+response, gửi lại nguyên body với cùng khóa. HTTP 409 kèm `code` và `message`.
+Khi nhận `HUB_TRIP_VERSION_CONFLICT`, tải snapshot mới trước khi thao tác tiếp.
+
+Backend kiểm lại quyền, tài xế PRIMARY đã nhận chuyến, thứ tự lượt ghé và điều
+kiện bàn giao dưới khóa chuyến. Kho xác nhận LOAD và UNLOAD. Depart đầu tiên
+ghi `actualStartTime`. Khi bật `TMS_HUB_GPS_DEPARTURE=true`, nút rời thủ công
+nhận `HUB_GPS_DEPARTURE_REQUIRED` và mốc rời được ghi từ GPS.
+
+Lượt chứa `DEPOT_END` trả `HUB_FINAL_VISIT_USE_FINISH` cho Depart. App dùng
+`finishReadiness` để bật **Hoàn thành chuyến**. Nếu điểm đỗ kết thúc thuộc lượt
+ghé khác kho giao cuối, tài xế vẫn cần rời kho giao và xác nhận đến điểm đỗ.
 
 ## Auth Shop
 

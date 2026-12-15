@@ -172,7 +172,8 @@ describe('warehouse operational reads (repository mocks)', () => {
       const { tx, service } = reads();
       const end = new Date('2026-12-08T02:00:00Z');
       tx.tripStop.findMany.mockResolvedValue([{ id: 'stop', stopType: 'DEPOT_END', plannedArrivalTime: null,
-        tasks: [], hubIncidents: [], trip: { plannedEndTime: end, assignments: [], vehicle: { plateNumber: '51C-12345', status: 'ON_TRIP' } } }]);
+        tasks: [], hubIncidents: [], executionEvents: [], warehouseReceipts: [],
+        trip: { plannedEndTime: end, assignments: [], vehicle: { plateNumber: '51C-12345', status: 'ON_TRIP' } } }]);
       const visits = await service.stops(reader, 'warehouse', { page: 1, pageSize: 25, view: 'today' });
       const day = { gte: new Date('2026-12-07T17:00:00Z'), lt: new Date('2026-12-08T17:00:00Z') };
       expect(tx.tripStop.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({

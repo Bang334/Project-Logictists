@@ -117,7 +117,7 @@ export const hubApi = {
     })).data, parseReceipt);
   },
   receipt: async (locationId: string, id: string) => parseReceipt((await apiClient.get<unknown>(`/warehouses/${locationId}/receipts/${id}`)).data),
-  createReceipt: async (id: string, body: ReceiptInput, key: string) => parseReceipt((await apiClient.post<unknown>(`/warehouses/${id}/receipts`, body, command(key))).data),
+  createReceipt: async (id: string, body: ReceiptInput & { visitDraft?: boolean }, key: string) => parseReceipt((await apiClient.post<unknown>(`/warehouses/${id}/receipts`, body, command(key))).data),
   updateReceipt: async (locationId: string, id: string, body: ReceiptInput & { version: number }, key: string) => parseReceipt((await apiClient.patch<unknown>(`/warehouses/${locationId}/receipts/${id}`, body, command(key))).data),
   confirmReceipt: async (locationId: string, id: string, version: number, key: string) => parseReceipt((await apiClient.post<unknown>(`/warehouses/${locationId}/receipts/${id}/confirm`, { version }, command(key))).data),
   cancelReceipt: async (locationId: string, id: string, version: number, reason: string, key: string) => parseReceipt((await apiClient.post<unknown>(`/warehouses/${locationId}/receipts/${id}/cancel`, { version, reason }, command(key))).data),
