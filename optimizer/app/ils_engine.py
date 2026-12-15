@@ -59,6 +59,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         self,
         key: Tuple[int, int, int, int],
         *,
+        operating_cost_vnd: Optional[int],
         unassigned_ids: Optional[Sequence[str]] = None,
         phase: str = "ILS",
     ) -> None:
@@ -111,9 +112,72 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     "served_count": int(served_cnt),
                     "extra_trips": int(key[1]),
                     "est_sel_score": int(key[2]),
-                    "est_cost_vnd": int(key[2]),
+                    "est_cost_vnd": operating_cost_vnd,
                     "active_routes": int(key[3]),
                     "phase": phase,
+                    "verified": False,
+                }
+            )
+        except Exception:
+            pass
+
+    def _is_rolling_plan_viable(self, resp: FleetOptimizationResponse) -> bool:
+        if not getattr(resp, "routes", None):
+            return False
+        unassigned = list(getattr(resp, "unassigned_orders", ()) or ())
+        if not self._is_rolling:
+            return getattr(resp, "status", None) == "SUCCESS" and not unassigned
+        if getattr(resp, "status", None) not in ("SUCCESS", "PARTIAL"):
+            return False
+        if not self._required_source_ids:
+            return True
+        return not any(
+            (
+                (
+                    self.order_by_id[getattr(uo, "order_id", "")].source_order_id
+                    or getattr(uo, "order_id", "")
+                )
+                if getattr(uo, "order_id", "") in self.order_by_id
+                else getattr(uo, "order_id", "")
+            )
+            in self._required_source_ids
+            for uo in unassigned
+        )
+
+    def _emit_verified_response(
+        self,
+        resp: FleetOptimizationResponse,
+        *,
+        phase: str,
+    ) -> None:
+        cb = getattr(self, "progress_callback", None)
+        if cb is None or not self._is_rolling_plan_viable(resp):
+            return
+        unassigned = list(getattr(resp, "unassigned_orders", ()) or ())
+        apply_planning_objective(self.objective_request, resp)
+        obj = getattr(resp, "planning_objective", None)
+        sel_score = int(obj.selection_score_vnd) if obj is not None else int(getattr(resp, "total_cost_vnd", 0))
+        extra_trips = int(obj.extra_order_trips) if obj is not None else 0
+        balance_peak_sec: Optional[int] = None
+        if getattr(self.objective_request, "planning_mode", "ECONOMY") == "BALANCED":
+            from .demo_workload import measure_demo_workload
+
+            wl = measure_demo_workload(self.objective_request, resp)
+            if wl is not None:
+                balance_peak_sec = int(wl.peak_driving_sec)
+        try:
+            cb(
+                {
+                    "missing_required_count": 0,
+                    "unassigned_count": len(unassigned),
+                    "served_count": max(0, len(self.orders) - len(unassigned)),
+                    "extra_trips": extra_trips,
+                    "est_sel_score": sel_score,
+                    "est_cost_vnd": int(getattr(resp, "total_cost_vnd", 0)),
+                    "active_routes": len(resp.routes),
+                    "balance_peak_sec": balance_peak_sec,
+                    "phase": phase,
+                    "verified": True,
                 }
             )
         except Exception:
@@ -158,12 +222,14 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                         order_routes.setdefault(parent_id, set()).add(v_idx)
         extra_trips = sum(max(0, len(v_set) - 1) for v_set in order_routes.values())
         active_routes = sum(bool(r) for r in routes)
+        if type(self) is PackingAwareILSOptimizer and getattr(self, "progress_callback", None) is not None:
+            _, economic, _, operating = self._plan_cost_components(routes, unassigned)
+            key = (len(unassigned), extra_trips, economic, active_routes)
+            self._emit_live_candidate(key, operating_cost_vnd=operating, unassigned_ids=unassigned, phase="ILS")
+            return key
         eval_res = self._evaluate_plan_cost(routes, unassigned)
         total_economic = eval_res[1] if len(eval_res) > 1 else eval_res[0]
-        key = (len(unassigned), extra_trips, total_economic, active_routes)
-        if type(self) is PackingAwareILSOptimizer:
-            self._emit_live_candidate(key, unassigned_ids=unassigned, phase="ILS")
-        return key
+        return (len(unassigned), extra_trips, total_economic, active_routes)
 
     def _best_relocation(
         self,
@@ -367,25 +433,32 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         self, hard_deadline: Optional[float] = None
     ) -> FleetOptimizationResponse:
         started_at = time.perf_counter()
-        deadline = started_at + self.time_limit_sec
+        deadline: Optional[float] = (
+            started_at + float(self.time_limit_sec)
+            if self.time_limit_sec is not None
+            else None
+        )
+        fixed_rolling = self._is_rolling and self.request.stop_mode == "FIXED_CEILING"
         if hard_deadline is not None:
             remaining_total = max(0.5, hard_deadline - started_at)
             audit_reserve = (
-                min(5.0, max(1.0, remaining_total * 0.20))
+                min(30.0 if fixed_rolling else 5.0, max(1.0, remaining_total * 0.20))
                 if remaining_total >= 4.0
                 else remaining_total * 0.15
             )
-            deadline = min(deadline, max(started_at + 0.25, hard_deadline - audit_reserve))
+            capped_deadline = max(started_at + 0.25, hard_deadline - audit_reserve)
+            deadline = capped_deadline if deadline is None else min(deadline, capped_deadline)
         current_routes: List[List[ScheduledStop]] = [
             [] for _ in self.vehicles
         ]
         self._allow_layout_search = False
+        greedy_deadline = deadline if deadline is not None else (started_at + 12.0)
         current_routes, current_unassigned = self._repair_greedy_insert(
             current_routes,
             [order.id for order in self.orders],
             start_time=started_at,
             randomize=False,
-            deadline=deadline,
+            deadline=greedy_deadline,
         )
         current_cost, _, _ = self._evaluate_plan_cost(
             current_routes, current_unassigned
@@ -401,26 +474,71 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         perturbation = 0
         auto_convergence = (
             None
-            if getattr(self, "stop_event", None) is not None
+            if fixed_rolling or getattr(self, "stop_event", None) is not None or self.time_limit_sec is None
             else resolve_auto_convergence_thresholds(
                 order_count=len(self.orders),
                 item_count=sum(len(getattr(order, "items", ()) or ()) for order in self.orders),
-                time_limit_seconds=self.time_limit_sec,
+                time_limit_seconds=float(self.time_limit_sec),
             )
         )
         last_improved_at = started_at
+        last_live_audit_at = 0.0
+        live_audited_once = False
+        unbounded_infeasible_cycles = 0
+
+        def _maybe_audit_and_backup_live(force: bool = False) -> None:
+            nonlocal last_live_audit_at, live_audited_once
+            if getattr(self, "stop_event", None) is None or self._is_stopped():
+                return
+            if not self._is_rolling and best_unassigned:
+                return
+            now_t = time.perf_counter()
+            if not force and live_audited_once and (now_t - last_live_audit_at) < 5.0:
+                return
+            if deadline is not None and (deadline - now_t) <= 0.5:
+                return
+            if deadline is not None:
+                live_budget = min(4.0, max(1.0, (deadline - now_t) * 0.35))
+            elif self._is_rolling:
+                live_budget = min(24.0, max(4.0, sum(bool(route) for route in best_routes) * 0.8))
+            else:
+                live_budget = 4.0
+            try:
+                live_resp = self._build_final_response(
+                    best_routes,
+                    best_unassigned,
+                    include_benchmarks=False,
+                    spatial_time_budget_seconds=live_budget,
+                )
+            except Exception:
+                return
+            last_live_audit_at = time.perf_counter()
+            if self._is_rolling_plan_viable(live_resp):
+                live_audited_once = True
+                from .plan_backup import save_verified_plan_backup
+
+                save_verified_plan_backup(
+                    self.request,
+                    strategy_key=f"ils-seed-{self.random_seed}-live",
+                    strategy_label=f"Packing-aware ILS (seed {self.random_seed})",
+                    plan=live_resp,
+                )
+                self._emit_verified_response(live_resp, phase="ILS")
+
+        _maybe_audit_and_backup_live(force=True)
 
         elite_candidates = [
             (best_key, copy.deepcopy(best_routes), list(best_unassigned))
         ]
 
-        while iteration < self.max_iterations and time.perf_counter() < deadline and not self._is_stopped():
+        while iteration < self.max_iterations and (deadline is None or time.perf_counter() < deadline) and not self._is_stopped():
             iteration += 1
+            step_deadline = deadline if deadline is not None else (time.perf_counter() + 8.0)
             neighbor = self._best_relocation(
                 current_routes,
                 current_unassigned,
                 started_at,
-                deadline,
+                step_deadline,
             )
             if self._is_stopped():
                 if neighbor is not None:
@@ -442,10 +560,11 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     elite_candidates.append(
                         (best_key, copy.deepcopy(best_routes), list(best_unassigned))
                     )
+                    _maybe_audit_and_backup_live()
                 continue
 
             elim = None if self._is_stopped() else self._try_route_elimination(
-                current_routes, current_unassigned, started_at, deadline
+                current_routes, current_unassigned, started_at, step_deadline
             )
             if elim is not None:
                 current_cost, current_routes, current_unassigned = elim
@@ -460,12 +579,13 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     elite_candidates.append(
                         (best_key, copy.deepcopy(best_routes), list(best_unassigned))
                     )
+                    _maybe_audit_and_backup_live()
                 if self._is_stopped():
                     break
                 continue
 
             swapped = None if self._is_stopped() else self._try_order_swap_1_1(
-                current_routes, current_unassigned, started_at, deadline
+                current_routes, current_unassigned, started_at, step_deadline
             )
             if swapped is not None:
                 current_cost, current_routes, current_unassigned = swapped
@@ -480,12 +600,13 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     elite_candidates.append(
                         (best_key, copy.deepcopy(best_routes), list(best_unassigned))
                     )
+                    _maybe_audit_and_backup_live()
                 if self._is_stopped():
                     break
                 continue
 
             reassigned = None if self._is_stopped() else self._try_vehicle_reassignment(
-                current_routes, current_unassigned, deadline=deadline
+                current_routes, current_unassigned, deadline=step_deadline
             )
             if reassigned is not None:
                 current_cost, current_routes, current_unassigned = reassigned
@@ -500,15 +621,22 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     elite_candidates.append(
                         (best_key, copy.deepcopy(best_routes), list(best_unassigned))
                     )
+                    _maybe_audit_and_backup_live()
                 if self._is_stopped():
                     break
                 continue
 
             assigned_count = len(self._assigned_order_ids(best_routes))
-            if assigned_count == 0 or time.perf_counter() >= deadline or self._is_stopped():
+            if assigned_count == 0 or (deadline is not None and time.perf_counter() >= deadline) or self._is_stopped():
                 break
 
             perturbation += 1
+            if deadline is None and best_unassigned and not self._is_rolling:
+                unbounded_infeasible_cycles += 1
+                if unbounded_infeasible_cycles >= 12:
+                    break
+            else:
+                unbounded_infeasible_cycles = 0
             if (
                 self._is_stopped()
                 or should_stop_perturbation_loop(
@@ -534,7 +662,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                 perturbed,
                 list(dict.fromkeys(best_unassigned + removed)),
                 start_time=started_at,
-                deadline=deadline,
+                deadline=step_deadline,
             )
             current_unassigned = failed
             current_cost, _, _ = self._evaluate_plan_cost(
@@ -547,15 +675,21 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                 best_routes = copy.deepcopy(current_routes)
                 best_unassigned = list(current_unassigned)
                 perturbation = 0
+                unbounded_infeasible_cycles = 0
                 last_improved_at = time.perf_counter()
                 elite_candidates.append(
                     (best_key, copy.deepcopy(best_routes), list(best_unassigned))
                 )
+                _maybe_audit_and_backup_live()
 
         reassigned = (
             None
             if self._is_stopped()
-            else self._try_vehicle_reassignment(best_routes, best_unassigned, deadline=deadline)
+            else self._try_vehicle_reassignment(
+                best_routes,
+                best_unassigned,
+                deadline=(deadline if deadline is not None else time.perf_counter() + 4.0),
+            )
         )
         if reassigned is not None:
             best_cost, best_routes, best_unassigned = reassigned
@@ -588,26 +722,48 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
             except TypeError:
                 return self._build_final_response(c_routes, c_unassigned)
 
+        base_spatial_ref = float(self.time_limit_sec) if self.time_limit_sec is not None else 20.0
         remaining_spatial = (
             max(0.5, hard_deadline - time.perf_counter())
             if hard_deadline is not None
-            else self.time_limit_sec * 0.35
+            else base_spatial_ref * 0.35
         )
-        spatial_budget = min(3.0, max(0.5, min(max(self.time_limit_sec * 0.35, 1.5), remaining_spatial)))
+        if self._is_stopped():
+            remaining_spatial = min(remaining_spatial, 8.0)
+        stop_audit_deadline = time.perf_counter() + 8.0 if self._is_stopped() else None
+        # A plan shares this budget across all vehicles. Keep the absolute
+        # deadline and the short manual-stop path intact.
+        audit_cap = 30.0 if fixed_rolling and stop_audit_deadline is None and hard_deadline is not None else 3.0
+        spatial_budget = min(audit_cap, max(0.5, min(max(base_spatial_ref * 0.35, 1.5), remaining_spatial)))
         valid_responses: List[FleetOptimizationResponse] = []
-        for _key, cand_routes, cand_unassigned in unique_elites:
+        for idx, (_key, cand_routes, cand_unassigned) in enumerate(unique_elites):
+            if self._is_stopped() and stop_audit_deadline is not None:
+                if valid_responses and (idx > 0 and time.perf_counter() >= stop_audit_deadline):
+                    break
+                spatial_budget = min(spatial_budget, max(0.5, stop_audit_deadline - time.perf_counter()))
             resp = _safe_build(
                 cand_routes,
                 cand_unassigned,
                 include_benchmarks=False,
                 spatial_budget=spatial_budget,
             )
-            if getattr(resp, "unassigned_orders", None) == []:
+            if self._is_rolling_plan_viable(resp):
                 valid_responses.append(resp)
+                from .plan_backup import save_verified_plan_backup
+
+                save_verified_plan_backup(
+                    self.request,
+                    strategy_key=f"ils-seed-{self.random_seed}-audited",
+                    strategy_label=f"Packing-aware ILS (seed {self.random_seed})",
+                    plan=resp,
+                )
+                self._emit_verified_response(resp, phase="POLISHING_3D")
                 if self._is_stopped():
                     break
             elif not valid_responses:
                 valid_responses.append(resp)
+            if self._is_stopped() and stop_audit_deadline is not None and time.perf_counter() >= stop_audit_deadline and valid_responses:
+                break
 
         if not valid_responses:
             response = _safe_build(best_routes, best_unassigned)

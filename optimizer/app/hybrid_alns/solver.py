@@ -68,7 +68,7 @@ class HybridALNSSolver:
         duration_matrix: List[List[float]],
         node_id_to_index: Dict[str, int],
         *,
-        time_limit_sec: float = 3.0,
+        time_limit_sec: Optional[float] = 3.0,
         max_iterations: int = 500,
         random_seed: int = 0,
         final_spatial_time_limit_sec: float = 2.0,
@@ -86,10 +86,12 @@ class HybridALNSSolver:
         max_refine_after_stop_sec: float = 6.0,
         is_rolling: bool = False,
         required_source_ids: Optional[Sequence[str]] = None,
+        audit_on_improvement: bool = False,
+        verified_solution_callback: Optional[Callable[[OptimizationSolution], None]] = None,
     ):
-        if time_limit_sec <= 0:
+        if time_limit_sec is not None and time_limit_sec <= 0:
             raise ValueError("time_limit_sec must be greater than zero")
-        if post_audit_reserve_sec < 0 or post_audit_reserve_sec >= time_limit_sec:
+        if post_audit_reserve_sec < 0 or (time_limit_sec is not None and post_audit_reserve_sec >= time_limit_sec):
             raise ValueError("post_audit_reserve_sec must be nonnegative and smaller than time_limit_sec")
         if final_spatial_time_limit_sec <= 0:
             raise ValueError("final_spatial_time_limit_sec must be greater than zero")
@@ -104,7 +106,9 @@ class HybridALNSSolver:
         self.distance_matrix = materialize_road_matrix(distance_matrix)
         self.duration_matrix = materialize_road_matrix(duration_matrix)
         self.node_id_to_index = node_id_to_index
-        self.time_limit_sec = time_limit_sec
+        self.time_limit_sec: Optional[float] = float(time_limit_sec) if time_limit_sec is not None else None
+        self._unbounded: bool = self.time_limit_sec is None
+        self._budget_ref: float = float(self.time_limit_sec) if self.time_limit_sec is not None else 120.0
         self.post_audit_reserve_sec = post_audit_reserve_sec
         self.max_iterations = max_iterations
         self.random_seed = random_seed
@@ -116,6 +120,8 @@ class HybridALNSSolver:
         self.stopped_for_patience = False
         self.stop_event = stop_event
         self.progress_callback = progress_callback
+        self.audit_on_improvement = bool(audit_on_improvement)
+        self.verified_solution_callback = verified_solution_callback
         self.max_refine_after_stop_sec = max(0.5, float(max_refine_after_stop_sec))
         self.is_rolling = bool(is_rolling)
         self._required_source_ids: Set[str] = set(required_source_ids or ())
@@ -1141,7 +1147,7 @@ class HybridALNSSolver:
         quick_candidates: List[Tuple[int, float, int, List[ScheduledStop]]] = []
         base_metrics_by_v: Dict[int, Tuple[int, int, int, bool]] = {}
         for vehicle_index in vehicle_indices:
-            if time.perf_counter() >= deadline:
+            if time.perf_counter() >= deadline or self._should_abort_search():
                 break
             vehicle = self.vehicles[vehicle_index]
             if order.total_weight_kg > vehicle.payload_limit_kg + 0.01:
@@ -1174,7 +1180,7 @@ class HybridALNSSolver:
             )
             empty_open_guidance = self._vehicle_guidance_vnd if not current else 0
             for pickup_pos, delivery_pos in self._candidate_positions(len(current)):
-                if time.perf_counter() >= deadline:
+                if time.perf_counter() >= deadline or self._should_abort_search():
                     break
                 if (
                     prescreen_ctx is not None
@@ -1240,7 +1246,7 @@ class HybridALNSSolver:
 
         # Tier 1: Fast packing filter with allow_layout_search=False
         for _delta, _distance, vehicle_index, candidate in quick_candidates:
-            if time.perf_counter() >= deadline:
+            if time.perf_counter() >= deadline or self._should_abort_search():
                 break
             if distinct_vehicles and vehicle_index in seen_tier1_vehicles:
                 continue
@@ -1361,7 +1367,7 @@ class HybridALNSSolver:
         last_span: Optional[int] = None
         cached_empty_set: Optional[Set[int]] = None
 
-        while pending and time.perf_counter() < deadline:
+        while pending and time.perf_counter() < deadline and not self._should_abort_search():
             cur_span = max(
                 (self._route_span_day(idx, r) for idx, r in enumerate(routes) if r),
                 default=0,
@@ -1384,6 +1390,8 @@ class HybridALNSSolver:
             )
             delta_vehicle_set = set(delta_vehicles)
             for order_id in pending:
+                if time.perf_counter() >= deadline or self._should_abort_search():
+                    break
                 options: Optional[List[_Insertion]] = None
                 if (
                     self.enable_repair_option_cache
@@ -1991,11 +1999,15 @@ class HybridALNSSolver:
                 return
         self._live_best_key = key
         self._last_live_emit_at = now_t
-        op_cost = sum(
-            self._route_cost(index, route)
-            for index, route in enumerate(routes)
-            if route
-        )
+        # _route_cost includes a sentinel penalty for infeasible routes. Never show it as VND.
+        op_cost: Optional[int] = 0
+        for index, route in enumerate(routes):
+            if route:
+                evaluation = self._evaluate_route(index, route)
+                if not evaluation.feasible or evaluation.cost is None:
+                    op_cost = None
+                    break
+                op_cost += evaluation.cost.total_cost_vnd
         try:
             self.progress_callback(
                 {
@@ -2004,9 +2016,10 @@ class HybridALNSSolver:
                     "served_count": int(served_cnt),
                     "extra_trips": int(extra_trips),
                     "est_sel_score": int(econ),
-                    "est_cost_vnd": int(op_cost),
+                    "est_cost_vnd": op_cost,
                     "active_routes": int(active_cnt),
                     "phase": "ALNS",
+                    "verified": False,
                 }
             )
         except Exception:
@@ -2422,7 +2435,7 @@ class HybridALNSSolver:
         improved = True
         current_routes = [copy.deepcopy(r) for r in routes]
         self._last_elimination_path = [copy.deepcopy(current_routes)]
-        while improved and time.perf_counter() < deadline:
+        while improved and time.perf_counter() < deadline and not self._should_abort_search():
             improved = False
             active_vehicles = [
                 (idx, len({s.order_id for s in current_routes[idx] if s.order_id}))
@@ -2431,7 +2444,9 @@ class HybridALNSSolver:
             ]
             active_vehicles.sort(key=lambda x: x[1])
             for victim_idx, count in active_vehicles:
-                if (count > max(12, len(self.orders) // 2)) or time.perf_counter() >= deadline:
+                if self._should_abort_search() or time.perf_counter() >= deadline:
+                    break
+                if count > max(12, len(self.orders) // 2):
                     continue
                 merged = self._try_eliminate_route(
                     current_routes, victim_idx, deadline, use_regret=False
@@ -2467,7 +2482,7 @@ class HybridALNSSolver:
         candidate_routes[victim_idx] = []
         pending = victim_orders
 
-        while pending and time.perf_counter() < deadline:
+        while pending and time.perf_counter() < deadline and not self._should_abort_search():
             target_indices = [
                 index
                 for index, route in enumerate(candidate_routes)
@@ -2476,6 +2491,8 @@ class HybridALNSSolver:
             choices: List[Tuple[int, int, str, _Insertion]] = []
             order_ids = pending if use_regret else pending[:1]
             for order_id in order_ids:
+                if time.perf_counter() >= deadline or self._should_abort_search():
+                    return None
                 options = self._insertions_on_vehicles(
                     order_id,
                     candidate_routes,
@@ -2564,7 +2581,7 @@ class HybridALNSSolver:
             Tuple[int, List[List[ScheduledStop]], List[str]]
         ] = []
         for source_index, source_route in enumerate(routes):
-            if time.perf_counter() >= deadline:
+            if time.perf_counter() >= deadline or self._should_abort_search():
                 break
             order_ids = list(
                 dict.fromkeys(
@@ -2576,7 +2593,7 @@ class HybridALNSSolver:
             if len(order_ids) < 2:
                 continue
             for order_id in order_ids:
-                if time.perf_counter() >= deadline:
+                if time.perf_counter() >= deadline or self._should_abort_search():
                     break
                 reduced = self._remove_orders(routes, {order_id})
                 empty_indices = self._representative_empty_vehicle_indices(reduced)
@@ -2807,7 +2824,7 @@ class HybridALNSSolver:
             self.distance_matrix, deadline,
         )
         for _, vehicle_index, source, target in moves:
-            if time.perf_counter() >= deadline:
+            if time.perf_counter() >= deadline or self._should_abort_search():
                 return None
             route = routes[vehicle_index]
             reduced = route[:source] + route[source + 1:]
@@ -2846,7 +2863,7 @@ class HybridALNSSolver:
 
             # 1. Fast Adjacent Stop Swap (2-opt stop order)
             for i in range(len(current_route) - 1):
-                if time.perf_counter() >= deadline:
+                if time.perf_counter() >= deadline or self._should_abort_search():
                     return best_candidate
                 s1 = current_route[i]
                 s2 = current_route[i + 1]
@@ -2867,7 +2884,7 @@ class HybridALNSSolver:
             # 2. Single Order Removal and Optimal Reinsertion
             order_ids = self._orders_by_removal_saving(vehicle_index, current_route)
             for order_id in order_ids:
-                if time.perf_counter() >= deadline:
+                if time.perf_counter() >= deadline or self._should_abort_search():
                     return best_candidate
                 reduced = self._remove_orders(routes, {order_id})
                 options = self._insertions_on_vehicles(
@@ -2886,11 +2903,11 @@ class HybridALNSSolver:
                             best_candidate = (candidate_cost, candidate_routes, list(unassigned))
 
             # 3. Intra-route Pair Reinsertion for tightly constrained routes
-            if len(order_ids) >= 2 and time.perf_counter() < deadline:
+            if len(order_ids) >= 2 and time.perf_counter() < deadline and not self._should_abort_search():
                 for i_pos in range(min(3, len(order_ids))):
                     o1 = order_ids[i_pos]
                     for j_pos in range(i_pos + 1, min(4, len(order_ids))):
-                        if time.perf_counter() >= deadline:
+                        if time.perf_counter() >= deadline or self._should_abort_search():
                             return best_candidate
                         o2 = order_ids[j_pos]
                         reduced_2 = self._remove_orders(routes, {o1, o2})
@@ -4047,10 +4064,19 @@ class HybridALNSSolver:
 
     def solve(self) -> OptimizationSolution:
         started_at = time.perf_counter()
-        hard_finish_deadline = started_at + self.time_limit_sec
-        deadline = hard_finish_deadline - self.post_audit_reserve_sec
+        budget_ref = self._budget_ref
+        hard_finish_deadline: Optional[float] = (
+            started_at + float(self.time_limit_sec)
+            if self.time_limit_sec is not None
+            else None
+        )
+        deadline: Optional[float] = (
+            hard_finish_deadline - self.post_audit_reserve_sec
+            if hard_finish_deadline is not None
+            else None
+        )
         has_complete_warm_start = self.initial_solution is not None and not self.initial_solution.unassigned_orders
-        refine_warm_start = has_complete_warm_start and self.early_stop_patience > 0
+        refine_warm_start = has_complete_warm_start and (self.early_stop_patience > 0 or self.audit_on_improvement)
         # Khởi tạo nghiệm xuất phát bằng Greedy Insertion nhanh cho lô < 50 đơn.
         # Khi đã có initial_solution đủ/gần đủ đơn ở lô >= 50 đơn (từ Savings) hoặc
         # budget ngắn, dùng trực tiếp để tránh mất ngân sách chạy lại solve_greedy.
@@ -4059,7 +4085,7 @@ class HybridALNSSolver:
             and (
                 (
                     not self.initial_solution.unassigned_orders
-                    and (self.time_limit_sec < 8.0 or refine_warm_start or self.max_iterations == 0)
+                    and ((self.time_limit_sec is not None and self.time_limit_sec < 8.0) or refine_warm_start or self.max_iterations == 0)
                 )
                 or (
                     len(self.orders) >= 50
@@ -4122,10 +4148,8 @@ class HybridALNSSolver:
         if use_initial_directly:
             sol_pure_greedy = self.initial_solution
         else:
-            greedy_seed_deadline = min(
-                deadline,
-                started_at + max(0.25, self.time_limit_sec * 0.30),
-            )
+            greedy_cap = started_at + max(0.25, budget_ref * 0.30)
+            greedy_seed_deadline = min(deadline, greedy_cap) if deadline is not None else greedy_cap
             sol_pure_greedy = solve_greedy(
                 self.vehicles,
                 self.drivers,
@@ -4191,28 +4215,26 @@ class HybridALNSSolver:
         }
         has_multi_depot = len(depot_profiles) > 1
         init_budget_pct = 0.32 if has_multi_depot else 0.25
-        init_deadline = min(deadline, started_at + min(self.time_limit_sec * init_budget_pct, max(0.05, self.time_limit_sec - 0.2)))
+        init_slice = started_at + min(budget_ref * init_budget_pct, max(0.05, budget_ref - 0.2))
+        init_deadline = min(deadline, init_slice) if deadline is not None else init_slice
         refine_reserve_sec = (
-            min(max(0.8, self.time_limit_sec * 0.16), 20.0)
-            if self.time_limit_sec >= 5.0
-            else self.time_limit_sec * 0.16
+            min(max(0.8, budget_ref * 0.16), 20.0)
+            if budget_ref >= 5.0
+            else budget_ref * 0.16
         )
         alns_floor_reserve = (
-            max(refine_reserve_sec + 0.6, self.time_limit_sec * 0.42)
-            if self.time_limit_sec >= 2.0
-            else min(self.time_limit_sec * 0.55, refine_reserve_sec + self.time_limit_sec * 0.30)
+            max(refine_reserve_sec + 0.6, budget_ref * 0.42)
+            if budget_ref >= 2.0
+            else min(budget_ref * 0.55, refine_reserve_sec + budget_ref * 0.30)
         )
+        elim_cap = started_at + budget_ref * 0.45
         elim_deadline = max(
             started_at,
-            min(
-                # Consolidation must leave enough budget for main ALNS iterations and post-refine.
-                deadline - alns_floor_reserve,
-                started_at + self.time_limit_sec * 0.45,
-            ),
+            min(deadline - alns_floor_reserve, elim_cap) if deadline is not None else elim_cap,
         )
         current_routes = self._polish_seed(
             current_routes, current_unassigned,
-            min(init_deadline, time.perf_counter() + min(0.3, self.time_limit_sec * 0.08)),
+            min(init_deadline, time.perf_counter() + min(0.3, budget_ref * 0.08)),
         )
         current_cost = self._plan_cost(current_routes, current_unassigned)
         initial_active_route_count = sum(bool(route) for route in current_routes)
@@ -4222,9 +4244,14 @@ class HybridALNSSolver:
         if not greedy_unassigned and greedy_routes != current_routes:
             greedy_cost = self._plan_cost(greedy_routes, greedy_unassigned)
             elite_candidates.append((greedy_cost, copy.deepcopy(greedy_routes), list(greedy_unassigned)))
+        phase_deadline: float = (
+            deadline
+            if deadline is not None
+            else (started_at + budget_ref)
+        )
         if self.has_verified_plan and not current_unassigned and len(self.orders) >= 20 and self.max_iterations > 0:
             now = time.perf_counter()
-            retry_budget = min(2.5, (deadline - now) * 0.25)
+            retry_budget = min(2.5, max(0.0, (phase_deadline - now) * 0.25))
             if retry_budget >= 0.25:
                 # Try once before consolidation can consume the ALNS share.
                 # The caller keeps an independently verified plan during this search.
@@ -4232,9 +4259,9 @@ class HybridALNSSolver:
                 destroy = self.rng.choice(["cluster", "string", "worst"])
                 trial_routes, removed = self.destroy_operators[destroy](current_routes, count)
                 trial_routes, trial_missing = self._repair(
-                    trial_routes, removed, "regret2", min(deadline, now + retry_budget),
+                    trial_routes, removed, "regret2", min(phase_deadline, now + retry_budget),
                 )
-                if not trial_missing and time.perf_counter() < deadline:
+                if not trial_missing and time.perf_counter() < phase_deadline:
                     trial_cost = self._plan_cost(trial_routes, trial_missing)
                     elite_candidates.append((trial_cost, copy.deepcopy(trial_routes), []))
                     if self._candidate_key(trial_routes, []) < self._candidate_key(current_routes, []):
@@ -4242,7 +4269,7 @@ class HybridALNSSolver:
         used_diversified_start = False
         should_skip_heavy_starts = bool(
             self.initial_solution is not None
-            and (self.time_limit_sec <= 4.0 or refine_warm_start or self.max_iterations == 0)
+            and (budget_ref <= 4.0 or refine_warm_start or self.max_iterations == 0)
             and not current_unassigned
         )
         if (
@@ -4251,7 +4278,7 @@ class HybridALNSSolver:
             and len(depot_profiles) == 1
             and len(vehicle_profiles) == 1
             and initial_active_route_count >= 2
-            and self.time_limit_sec >= 2.0
+            and budget_ref >= 2.0
             and time.perf_counter() < init_deadline
         ):
             wave_cap = 3.0 if len(self.orders) >= 14 else 1.5
@@ -4293,7 +4320,7 @@ class HybridALNSSolver:
                 initial_active_route_count < 8
                 or (len(self.vehicles) <= 16 and len(vehicle_profiles) <= 3)
             )
-            and self.time_limit_sec >= 2.0
+            and budget_ref >= 2.0
             and time.perf_counter() < init_deadline
         ):
             warm_deadline = min(
@@ -4332,9 +4359,9 @@ class HybridALNSSolver:
                         self._eliminate_routes(
                             routes,
                             min(
-                                deadline,
+                                phase_deadline,
                                 time.perf_counter()
-                                + min(1.8, self.time_limit_sec * 0.30),
+                                + min(1.8, budget_ref * 0.30),
                             ),
                         )
                         for path_routes in self._last_elimination_path[1:]:
@@ -4354,7 +4381,7 @@ class HybridALNSSolver:
             and len(self.orders) >= 10
             and len(depot_profiles) > 1
             and active_route_count >= 2
-            and self.time_limit_sec >= 2.0
+            and budget_ref >= 2.0
             and time.perf_counter() < init_deadline
         ):
             md_cap = 4.5 if has_multi_day else 3.5
@@ -4408,13 +4435,13 @@ class HybridALNSSolver:
             and len(self.orders) >= 10
             and len(depot_profiles) == 1
             and active_route_count >= 2
-            and self.time_limit_sec >= 2.0
+            and budget_ref >= 2.0
             and time.perf_counter() < init_deadline
         ):
             if (
                 len(depot_profiles) == 1
                 and len(vehicle_profiles) == 1
-                and self.time_limit_sec >= 20.0
+                and budget_ref >= 20.0
             ):
                 diversified_cap = 8.0
                 diversified_frac = 0.60
@@ -4464,8 +4491,8 @@ class HybridALNSSolver:
         # nhưng còn nhiều tuyến, dành một phần budget cho gom tuyến có định hướng.
         if current_unassigned:
             struct_deadline = min(
-                deadline,
-                started_at + min(max(0.6, self.time_limit_sec * 0.10), self.time_limit_sec * 0.18),
+                phase_deadline,
+                started_at + min(max(0.6, budget_ref * 0.10), budget_ref * 0.18),
             )
             struct_candidates = self._construct_structured_solutions(struct_deadline)
             if struct_candidates:
@@ -4479,8 +4506,8 @@ class HybridALNSSolver:
                     )
 
             elim_deadline = min(
-                deadline,
-                started_at + min(max(1.2, self.time_limit_sec * 0.25), 24.0),
+                phase_deadline,
+                started_at + min(max(1.2, budget_ref * 0.25), 24.0),
             )
             elim_routes = self._eliminate_routes(current_routes, elim_deadline)
             elim_cost = self._plan_cost(elim_routes, current_unassigned)
@@ -4499,27 +4526,27 @@ class HybridALNSSolver:
         if not current_unassigned and elif_cond:
             consolidation_remaining = max(
                 0.0,
-                deadline - time.perf_counter(),
+                phase_deadline - time.perf_counter(),
             )
             if (
                 len(depot_profiles) == 1
                 and len(vehicle_profiles) > 1
-                and self.time_limit_sec >= 20.0
+                and budget_ref >= 20.0
             ):
-                consolidation_cap = min(22.0, max(8.0, self.time_limit_sec * 0.25))
+                consolidation_cap = min(22.0, max(8.0, budget_ref * 0.25))
                 consolidation_fraction = 0.45
             elif (
                 len(depot_profiles) == 1
                 and len(vehicle_profiles) == 1
                 and (
                     sum(bool(route) for route in current_routes) >= 5
-                    or (initial_active_route_count >= 8 and self.time_limit_sec >= 10.0)
+                    or (initial_active_route_count >= 8 and budget_ref >= 10.0)
                 )
             ):
-                consolidation_cap = min(18.0, max(6.0, self.time_limit_sec * 0.25))
+                consolidation_cap = min(18.0, max(6.0, budget_ref * 0.25))
                 consolidation_fraction = 0.85
-            elif (len(depot_profiles) > 1 or len(self.orders) >= 25) and self.time_limit_sec >= 2.0:
-                consolidation_cap = min(16.0, max(5.0, self.time_limit_sec * 0.25))
+            elif (len(depot_profiles) > 1 or len(self.orders) >= 25) and budget_ref >= 2.0:
+                consolidation_cap = min(16.0, max(5.0, budget_ref * 0.25))
                 consolidation_fraction = 0.85
             else:
                 consolidation_cap = 4.0
@@ -4534,7 +4561,7 @@ class HybridALNSSolver:
             )
             # Gom tuyến cho các ứng viên Đa kho nếu có (đặc biệt hiệu quả cho hub-spoke)
             last_md = getattr(self, "_last_multi_depot_candidates", [])
-            if last_md and time.perf_counter() < consolidation_deadline:
+            if last_md and time.perf_counter() < consolidation_deadline and not self._should_abort_search():
                 best_md_cand = min(
                     [c for c in last_md if not c[2] and sum(bool(r) for r in c[1]) >= 3],
                     key=lambda c: self._candidate_key(c[1], c[2]),
@@ -4558,6 +4585,7 @@ class HybridALNSSolver:
             if (
                 not greedy_unassigned
                 and greedy_routes != current_routes
+                and not self._should_abort_search()
                 and (
                     (len(depot_profiles) > 1 and not has_multi_day)
                     or len(self.orders) >= 25
@@ -4584,41 +4612,43 @@ class HybridALNSSolver:
                     elite_candidates.append(
                         (current_cost, copy.deepcopy(current_routes), [])
                     )
-            consolidated_routes = self._eliminate_routes(
-                current_routes,
-                consolidation_deadline,
-            )
-            for path_routes in self._last_elimination_path[1:]:
-                path_cost = self._plan_cost(path_routes, current_unassigned)
-                elite_candidates.append(
-                    (
-                        path_cost,
-                        copy.deepcopy(path_routes),
-                        list(current_unassigned),
+            if not self._should_abort_search():
+                consolidated_routes = self._eliminate_routes(
+                    current_routes,
+                    consolidation_deadline,
+                )
+                for path_routes in self._last_elimination_path[1:]:
+                    path_cost = self._plan_cost(path_routes, current_unassigned)
+                    elite_candidates.append(
+                        (
+                            path_cost,
+                            copy.deepcopy(path_routes),
+                            list(current_unassigned),
+                        )
                     )
+                consolidated_cost = self._plan_cost(
+                    consolidated_routes,
+                    current_unassigned,
                 )
-            consolidated_cost = self._plan_cost(
-                consolidated_routes,
-                current_unassigned,
-            )
-            if self._candidate_key(consolidated_routes, current_unassigned) < self._candidate_key(current_routes, current_unassigned):
-                current_routes = copy.deepcopy(consolidated_routes)
-                current_cost = consolidated_cost
-                elite_candidates.append(
-                    (current_cost, copy.deepcopy(current_routes), list(current_unassigned))
-                )
+                if self._candidate_key(consolidated_routes, current_unassigned) < self._candidate_key(current_routes, current_unassigned):
+                    current_routes = copy.deepcopy(consolidated_routes)
+                    current_cost = consolidated_cost
+                    elite_candidates.append(
+                        (current_cost, copy.deepcopy(current_routes), list(current_unassigned))
+                    )
 
         # Intensification sớm: relocation có chi phí thấp hơn ruin/recreate đầy đủ
         # và đặc biệt hiệu quả với các case nhỏ hoặc đang dùng thừa xe. Giới hạn
         # phần ngân sách này để vòng ALNS chính vẫn luôn có thời gian chạy.
         intensify_fraction = 0.20 if len(self.orders) <= 8 else 0.0
         intensify_deadline = min(
-            deadline,
-            started_at + min(4.0, self.time_limit_sec * intensify_fraction),
+            phase_deadline,
+            started_at + min(4.0, budget_ref * intensify_fraction),
         )
         while (
             not current_unassigned
             and time.perf_counter() < intensify_deadline
+            and not self._should_abort_search()
         ):
             relocated = self._best_relocation(
                 current_routes,
@@ -4636,12 +4666,12 @@ class HybridALNSSolver:
         # Preserve route-count preference in global ALNS while still generating
         # spatially safer +1 route split alternatives into elite_candidates.
         if sum(bool(route) for route in current_routes) <= 3:
-            remaining_search_time = max(0.0, deadline - time.perf_counter())
+            remaining_search_time = max(0.0, phase_deadline - time.perf_counter())
             economic_deadline = min(
-                deadline,
+                phase_deadline,
                 time.perf_counter() + min(2.0, remaining_search_time * 0.35),
             )
-            while not current_unassigned and time.perf_counter() < economic_deadline:
+            while not current_unassigned and time.perf_counter() < economic_deadline and not self._should_abort_search():
                 relocated = self._best_relocation(
                     current_routes,
                     current_unassigned,
@@ -4657,10 +4687,10 @@ class HybridALNSSolver:
                     (current_cost, copy.deepcopy(current_routes), list(current_unassigned))
                 )
 
-            if self.time_limit_sec >= 8.0 or len(depot_profiles) > 1:
-                split_remaining = max(0.0, deadline - time.perf_counter())
+            if budget_ref >= 8.0 or len(depot_profiles) > 1:
+                split_remaining = max(0.0, phase_deadline - time.perf_counter())
                 split_deadline = min(
-                    deadline,
+                    phase_deadline,
                     time.perf_counter() + min(1.5, split_remaining * 0.30),
                 )
                 split_candidate = self._best_route_split(
@@ -4709,25 +4739,42 @@ class HybridALNSSolver:
         stagnant_iters = 0
         attempted_reloc_sigs: Set[Tuple] = set()
         attempted_elim_sigs: Set[Tuple] = set()
-        alns_deadline = max(time.perf_counter(), deadline - refine_reserve_sec)
+        alns_deadline: Optional[float] = (
+            max(time.perf_counter(), deadline - refine_reserve_sec)
+            if deadline is not None
+            else None
+        )
         alns_started_at = time.perf_counter()
-        alns_duration = max(0.05, alns_deadline - alns_started_at)
+        alns_duration: Optional[float] = (
+            max(0.05, alns_deadline - alns_started_at)
+            if alns_deadline is not None
+            else None
+        )
+
+        def _op_deadline(horizon_sec: float = 8.0) -> float:
+            now_t = time.perf_counter()
+            if alns_deadline is not None:
+                return alns_deadline
+            return now_t + horizon_sec
 
         audited_incumbent = None
         audited_key = None
         unchanged = 0
         audited_signatures = set()
+        last_live_audit_at = 0.0
+        live_audit_interval_sec = 2.5 if len(self.orders) >= 40 else 0.8
         auto_convergence = (
             None
-            if (self.early_stop_patience or self.stop_event is not None)
+            if (self.is_rolling or self.early_stop_patience or self.stop_event is not None or self.time_limit_sec is None)
             else resolve_auto_convergence_thresholds(
                 order_count=len(self.orders),
                 item_count=sum(len(order.items) for order in self.orders),
-                time_limit_seconds=self.time_limit_sec,
+                time_limit_seconds=float(self.time_limit_sec),
             )
         )
         last_best_improved_at = alns_started_at
         reheat_cycles_without_improvement = 0
+        unbounded_infeasible_cycles = 0
         valid_auto_sigs: Set[Tuple] = set()
         invalid_auto_sigs: Set[Tuple] = set()
 
@@ -4755,7 +4802,7 @@ class HybridALNSSolver:
                 return True
             if signature in invalid_auto_sigs:
                 return False
-            remaining = alns_deadline - now
+            remaining = (alns_deadline - now) if alns_deadline is not None else 4.0
             if remaining <= 0.15:
                 return False
             solution = self._build_solution(
@@ -4784,22 +4831,70 @@ class HybridALNSSolver:
         def observe_candidate(
             candidate_routes: List[List[ScheduledStop]],
             candidate_unassigned: List[str],
+            *,
+            force_live_audit: bool = False,
         ) -> bool:
-            nonlocal audited_incumbent, audited_key, unchanged
-            if not self.early_stop_patience or candidate_unassigned or time.perf_counter() >= alns_deadline:
+            nonlocal audited_incumbent, audited_key, unchanged, last_live_audit_at
+            run_patience = bool(self.early_stop_patience)
+            run_live = bool(self.audit_on_improvement and not run_patience)
+            if not run_patience and not run_live:
                 return False
-            signature = tuple(self._route_key(route) for route in candidate_routes)
-            if signature not in audited_signatures:
-                solution = self._build_solution(candidate_routes, [], "Hybrid ALNS (audit trong lúc tìm kiếm)")
-                remaining = alns_deadline - time.perf_counter()
-                if solution.unassigned_orders or remaining <= 0:
+            now_obs = time.perf_counter()
+            if alns_deadline is not None and now_obs >= alns_deadline:
+                return False
+            if self._is_stopped():
+                return False
+            if candidate_unassigned:
+                if not (run_live and self.is_rolling):
                     return False
-                audit = audit_solution(
-                    solution, self.vehicles, self.drivers, self.orders, self.policy,
-                    self.distance_matrix, self.duration_matrix, self.node_id_to_index,
-                    spatial_time_limit_sec=min(self.final_spatial_time_limit_sec, remaining),
-                )
-                if not audit.is_valid or audit.served_order_count != len(self.orders):
+                cand_un_set = set(candidate_unassigned)
+                if len(cand_un_set) >= len(self.orders):
+                    return False
+                if self._required_source_ids and any(
+                    (
+                        (self.order_by_id[uid].source_order_id or uid)
+                        if uid in self.order_by_id
+                        else uid
+                    )
+                    in self._required_source_ids
+                    for uid in cand_un_set
+                ):
+                    return False
+            signature = tuple(self._route_key(route) for route in candidate_routes)
+            if run_live and signature in audited_signatures:
+                return False
+            if run_live and audited_incumbent is not None and not force_live_audit and (now_obs - last_live_audit_at) < live_audit_interval_sec:
+                return False
+            if signature not in audited_signatures:
+                solution = self._build_solution(candidate_routes, candidate_unassigned, "Hybrid ALNS (audit trong lúc tìm kiếm)")
+                remaining = (alns_deadline - time.perf_counter()) if alns_deadline is not None else 4.0
+                if (not self.is_rolling and solution.unassigned_orders) or remaining <= 0:
+                    return False
+                spatial_cap_obs = min(self.final_spatial_time_limit_sec, 4.0 if run_live else remaining, remaining)
+                repair_cap_obs = min(self.final_repair_time_limit_sec, 4.0 if run_live else remaining, remaining)
+                if run_live:
+                    repair_and_audit_solution(
+                        solution, self.vehicles, self.drivers, self.orders, self.policy,
+                        self.distance_matrix, self.duration_matrix, self.node_id_to_index,
+                        spatial_time_limit_sec=spatial_cap_obs,
+                        repair_time_limit_sec=repair_cap_obs,
+                    )
+                    audit_ok = bool(
+                        solution.solution_audited
+                        and solution.is_contract_valid
+                        and solution.is_temporally_valid
+                        and solution.is_spatial_valid
+                        and (solution.fulfillment_rate >= 99.9 or (self.is_rolling and solution.routes))
+                    )
+                else:
+                    audit = audit_solution(
+                        solution, self.vehicles, self.drivers, self.orders, self.policy,
+                        self.distance_matrix, self.duration_matrix, self.node_id_to_index,
+                        spatial_time_limit_sec=spatial_cap_obs,
+                    )
+                    audit_ok = bool(audit.is_valid and audit.served_order_count == len(self.orders))
+                last_live_audit_at = time.perf_counter()
+                if not audit_ok:
                     return False
                 audited_signatures.add(signature)
                 key = solution_key(solution, self.orders, objective_first=self._objective_first)
@@ -4807,17 +4902,31 @@ class HybridALNSSolver:
                     audited_incumbent = solution
                     audited_key = key
                     unchanged = 0
+                    if self.verified_solution_callback is not None:
+                        try:
+                            self.verified_solution_callback(solution)
+                        except Exception:
+                            pass
                     return False
+                if run_live and self.verified_solution_callback is not None:
+                    try:
+                        self.verified_solution_callback(solution)
+                    except Exception:
+                        pass
+            if not run_patience:
+                return False
             unchanged += 1
             self.stopped_for_patience = unchanged >= self.early_stop_patience
             return self.stopped_for_patience
 
-        observe_candidate(best_routes, best_unassigned)
+        observe_candidate(best_routes, best_unassigned, force_live_audit=True)
 
         while not self._is_stopped() and iteration < self.max_iterations and (
-            time.perf_counter() < alns_deadline
+            alns_deadline is None
+            or time.perf_counter() < alns_deadline
             or (
                 iteration == 0
+                and hard_finish_deadline is not None
                 and time.perf_counter() < hard_finish_deadline - max(0.05, self.post_audit_reserve_sec)
             )
         ):
@@ -4826,10 +4935,13 @@ class HybridALNSSolver:
             if assigned_count == 0:
                 break
 
-            progress = min(
-                1.0,
-                max(0.0, (time.perf_counter() - alns_started_at) / alns_duration),
-            )
+            elapsed_alns = max(0.0, time.perf_counter() - alns_started_at)
+            if alns_duration is not None and alns_duration <= 180.0:
+                progress = min(1.0, elapsed_alns / alns_duration)
+            else:
+                # Cyclic cooling period keeps SA adaptive during unbounded or long runs.
+                cool_period = 90.0
+                progress = (elapsed_alns % cool_period) / cool_period
             if len(positive_deltas) >= 6:
                 sorted_deltas = sorted(positive_deltas)
                 median_delta = sorted_deltas[len(sorted_deltas) // 2]
@@ -4850,6 +4962,8 @@ class HybridALNSSolver:
             if stagnant_iters >= deep_stagnant_limit:
                 stagnant_iters = 0
                 reheat_cycles_without_improvement += 1
+                if self._unbounded and best_unassigned and not self.is_rolling and reheat_cycles_without_improvement >= 5:
+                    break
                 if should_stop_on_convergence():
                     break
                 reheat_temp = max(reheat_temp, initial_temp * 0.45)
@@ -4875,7 +4989,7 @@ class HybridALNSSolver:
                 if best_sig not in attempted_reloc_sigs:
                     attempted_reloc_sigs.add(best_sig)
                     relocated = self._best_relocation(
-                        best_routes, best_unassigned, alns_deadline, sample_limit=6
+                        best_routes, best_unassigned, _op_deadline(6.0), sample_limit=6
                     )
                     if relocated is not None and self._candidate_key(relocated[1], relocated[2]) < self._candidate_key(best_routes, best_unassigned):
                         best_cost, best_routes, best_unassigned = relocated
@@ -4895,15 +5009,17 @@ class HybridALNSSolver:
                         stagnant_iters = 0
                         last_best_improved_at = time.perf_counter()
                         reheat_cycles_without_improvement = 0
-                        if observe_candidate(best_routes, best_unassigned):
+                        unbounded_infeasible_cycles = 0
+                        if observe_candidate(best_routes, best_unassigned, force_live_audit=True):
                             break
                         continue
 
                 if best_nonempty >= 2 and best_sig not in attempted_elim_sigs:
                     attempted_elim_sigs.add(best_sig)
+                    step_dl = _op_deadline(12.0)
                     elim_cap = min(
-                        alns_deadline,
-                        time.perf_counter() + max(0.08, (alns_deadline - time.perf_counter()) * 0.25),
+                        step_dl,
+                        time.perf_counter() + min(12.0, max(0.08, (step_dl - time.perf_counter()) * 0.25)),
                     )
                     elim_routes = self._eliminate_routes(best_routes, elim_cap)
                     cand_cost = self._plan_cost(elim_routes, best_unassigned)
@@ -4923,7 +5039,8 @@ class HybridALNSSolver:
                         stagnant_iters = 0
                         last_best_improved_at = time.perf_counter()
                         reheat_cycles_without_improvement = 0
-                        if observe_candidate(best_routes, best_unassigned):
+                        unbounded_infeasible_cycles = 0
+                        if observe_candidate(best_routes, best_unassigned, force_live_audit=True):
                             break
                         continue
 
@@ -4939,11 +5056,11 @@ class HybridALNSSolver:
             if best_nonempty <= 1:
                 max_rem = min(max(3, assigned_count // 3), max(1, int(assigned_count * 0.25)))
             elif stagnant_iters >= 12:
-                raw_upper = max(10, int(assigned_count * 0.22)) if self.time_limit_sec >= 20.0 else 10
+                raw_upper = max(10, int(assigned_count * 0.22)) if budget_ref >= 20.0 else 10
                 upper_rem = min(36, raw_upper) if len(self.orders) >= 120 else raw_upper
                 max_rem = min(upper_rem, max(3, int(assigned_count * 0.45)))
             else:
-                raw_base = max(6, int(assigned_count * 0.12)) if self.time_limit_sec >= 20.0 else 6
+                raw_base = max(6, int(assigned_count * 0.12)) if budget_ref >= 20.0 else 6
                 base_upper = min(24, raw_base) if len(self.orders) >= 120 else raw_base
                 max_rem = min(base_upper, max(2, int(assigned_count * 0.35)))
             remove_count = self.rng.randint(1, max(1, max_rem))
@@ -4953,7 +5070,7 @@ class HybridALNSSolver:
                 and assigned_count >= 20
                 and stagnant_iters >= 6
                 and iteration % 4 == 0
-                and alns_deadline - time.perf_counter() >= 0.25
+                and (alns_deadline is None or alns_deadline - time.perf_counter() >= 0.25)
             ):
                 destroy_name = self.rng.choice(["cluster", "string", "worst"])
                 remove_count = min(18, round(assigned_count * 0.30))
@@ -4966,7 +5083,7 @@ class HybridALNSSolver:
                 destroyed,
                 pool,
                 repair_name,
-                alns_deadline,
+                _op_deadline(8.0),
             )
             candidate_cost = self._plan_cost(candidate_routes, candidate_unassigned)
             cand_nonempty = sum(1 for r in candidate_routes if r)
@@ -5014,6 +5131,7 @@ class HybridALNSSolver:
                     stagnant_iters = 0
                     last_best_improved_at = time.perf_counter()
                     reheat_cycles_without_improvement = 0
+                    unbounded_infeasible_cycles = 0
                     improved_best = True
                     if len(best_unassigned) == 0:
                         elite_candidates.append((best_cost, self._clone_routes(best_routes), list(best_unassigned)))
@@ -5023,7 +5141,12 @@ class HybridALNSSolver:
 
             self._update_weight(self.destroy_weights, destroy_name, score)
             self._update_weight(self.repair_weights, repair_name, score)
-            if self._is_stopped() or observe_candidate(candidate_routes, candidate_unassigned) or should_stop_on_convergence():
+            if (
+                self._is_stopped()
+                or (improved_best and observe_candidate(best_routes, best_unassigned, force_live_audit=True))
+                or (not improved_best and observe_candidate(candidate_routes, candidate_unassigned))
+                or should_stop_on_convergence()
+            ):
                 break
 
         if (
@@ -5031,10 +5154,10 @@ class HybridALNSSolver:
             and self._has_multi_day
             and len(self.orders) >= 40
             and not best_unassigned
-            and time.perf_counter() + (0.9 if self.max_iterations == 0 else 1.8) < deadline
+            and (deadline is None or time.perf_counter() + (0.9 if self.max_iterations == 0 else 1.8) < deadline)
         ):
             tail_improved = self._populate_parallel_tail_pool(
-                best_routes, elite_candidates, best_by_route_count, deadline
+                best_routes, elite_candidates, best_by_route_count, deadline if deadline is not None else (time.perf_counter() + 4.0)
             )
             if tail_improved is not None:
                 ti_cost, ti_routes = tail_improved
@@ -5044,10 +5167,10 @@ class HybridALNSSolver:
 
         # 1. CP-SAT Set Partitioning over Route Pool to recombine optimal routes
         if len(elite_candidates) >= 2:
-            sp_time_limit = min(5.0 if self._has_multi_day else 4.0, max(0.05, self.time_limit_sec * 0.08))
+            sp_time_limit = min(5.0 if self._has_multi_day else 4.0, max(0.05, budget_ref * 0.08))
             if self._is_stopped():
-                sp_time_limit = min(sp_time_limit, 4.0)
-            if self.post_audit_reserve_sec:
+                sp_time_limit = min(sp_time_limit, 2.0)
+            if self.post_audit_reserve_sec and deadline is not None:
                 sp_time_limit = min(sp_time_limit, max(0.0, deadline - time.perf_counter()))
             sp_result = (self._solve_set_partitioning(elite_candidates, time_limit_sec=sp_time_limit)
                 if sp_time_limit > 0 else None)
@@ -5059,17 +5182,20 @@ class HybridALNSSolver:
                         best_cost = sp_cost
                         best_routes = copy.deepcopy(sp_routes)
                         best_unassigned = list(sp_unassigned)
+                        observe_candidate(best_routes, best_unassigned, force_live_audit=True)
 
         # 2. Pha tinh chỉnh kinh tế bảo toàn số chuyến và chất lượng gom đơn
-        if self.post_audit_reserve_sec:
+        if deadline is None or hard_finish_deadline is None:
+            refine_deadline = time.perf_counter() + min(6.0, self.max_refine_after_stop_sec if self._is_stopped() else 6.0)
+        elif self.post_audit_reserve_sec:
             refine_cap = (
-                started_at + self.time_limit_sec * 0.50
-                if self.time_limit_sec < 2.0
+                started_at + budget_ref * 0.50
+                if budget_ref < 2.0
                 else deadline
             )
             refine_deadline = min(deadline, refine_cap)
         else:
-            audit_reserve_floor = min(0.22, max(0.06, self.time_limit_sec * 0.50))
+            audit_reserve_floor = min(0.22, max(0.06, budget_ref * 0.50))
             refine_deadline = max(
                 time.perf_counter(),
                 min(hard_finish_deadline - audit_reserve_floor, deadline - audit_reserve_floor),
@@ -5199,8 +5325,20 @@ class HybridALNSSolver:
         valid_elite_solutions: List[OptimizationSolution] = []
         if audited_incumbent is not None:
             valid_elite_solutions.append(audited_incumbent)
+        stop_audit_deadline: Optional[float] = (
+            time.perf_counter() + 8.0 if self._is_stopped() else None
+        )
         for rank, (_, cand_routes, cand_unassigned) in enumerate(audit_candidates, start=1):
-            rem_audit = hard_finish_deadline - time.perf_counter()
+            stopped_now = self._is_stopped()
+            if stopped_now and stop_audit_deadline is None:
+                stop_audit_deadline = time.perf_counter() + 8.0
+            if stopped_now and valid_elite_solutions and (
+                rank > 1 or time.perf_counter() >= stop_audit_deadline  # type: ignore[operator]
+            ):
+                break
+            rem_audit = (hard_finish_deadline - time.perf_counter()) if hard_finish_deadline is not None else 12.0
+            if stopped_now and stop_audit_deadline is not None:
+                rem_audit = min(rem_audit, max(0.25 if not valid_elite_solutions else 0.0, stop_audit_deadline - time.perf_counter()))
             if rem_audit <= 0.05 and (valid_elite_solutions or rank > 1):
                 break
             spatial_cap = min(self.final_spatial_time_limit_sec, max(0.05, rem_audit * 0.45))
@@ -5234,7 +5372,7 @@ class HybridALNSSolver:
             )
             if is_valid:
                 valid_elite_solutions.append(solution)
-                if self._is_stopped() and len(valid_elite_solutions) >= 2:
+                if self._is_stopped():
                     break
 
         if valid_elite_solutions:
@@ -5245,7 +5383,8 @@ class HybridALNSSolver:
                 ),
             )
             should_refine_pairwise = bool(
-                self.time_limit_sec >= 20.0
+                not self._is_stopped()
+                and budget_ref >= 20.0
                 and len(depot_profiles) == 1
                 and len(vehicle_profiles) > 1
                 and len(self.orders) <= 20
@@ -5321,7 +5460,7 @@ class HybridALNSSolver:
             fallback_compact_unassigned,
             f"Hybrid ALNS (compact fallback, {iteration} iters)",
         )
-        rem_fb = hard_finish_deadline - time.perf_counter()
+        rem_fb = (hard_finish_deadline - time.perf_counter()) if hard_finish_deadline is not None else 8.0
         if rem_fb > 0.10:
             repair_and_audit_solution(
                 fallback_sol,
@@ -5349,7 +5488,7 @@ class HybridALNSSolver:
         # Fallback an toàn cuối cùng về nghiệm Greedy
         if sol_gr is not None:
             fallback = copy.deepcopy(sol_gr)
-            rem_gr = hard_finish_deadline - time.perf_counter()
+            rem_gr = (hard_finish_deadline - time.perf_counter()) if hard_finish_deadline is not None else 8.0
             if not fallback.solution_audited and rem_gr > 0.10:
                 repair_and_audit_solution(
                     fallback,
@@ -5382,7 +5521,7 @@ class HybridALNSSolver:
             best_unassigned,
             f"Hybrid ALNS (adaptive, {iteration} iters)",
         )
-        rem_def = hard_finish_deadline - time.perf_counter()
+        rem_def = (hard_finish_deadline - time.perf_counter()) if hard_finish_deadline is not None else 8.0
         if rem_def > 0.10:
             repair_and_audit_solution(
                 default_sol,
@@ -5410,7 +5549,7 @@ def solve_hybrid_alns(
     duration_matrix: List[List[float]],
     node_id_to_index: Dict[str, int],
     *,
-    time_limit_sec: float = 3.0,
+    time_limit_sec: Optional[float] = 3.0,
     max_iterations: int = 500,
     random_seed: int = 0,
     final_spatial_time_limit_sec: float = 2.0,
@@ -5428,10 +5567,12 @@ def solve_hybrid_alns(
     max_refine_after_stop_sec: float = 6.0,
     is_rolling: bool = False,
     required_source_ids: Optional[Sequence[str]] = None,
+    audit_on_improvement: bool = False,
+    verified_solution_callback: Optional[Callable[[OptimizationSolution], None]] = None,
 ) -> OptimizationSolution:
-    if time_limit_sec <= 0:
+    if time_limit_sec is not None and time_limit_sec <= 0:
         raise ValueError("time_limit_sec must be greater than zero")
-    if post_audit_reserve_sec < 0 or post_audit_reserve_sec >= time_limit_sec:
+    if post_audit_reserve_sec < 0 or (time_limit_sec is not None and post_audit_reserve_sec >= time_limit_sec):
         raise ValueError("post_audit_reserve_sec must be nonnegative and smaller than time_limit_sec")
     if search_profile == "algo_lab_legacy_v1" and post_audit_reserve_sec:
         raise ValueError("The legacy profile does not support a post-audit search reserve")
@@ -5446,8 +5587,9 @@ def solve_hybrid_alns(
         )
 
     started_at = time.perf_counter()
-    overall_deadline = started_at + time_limit_sec
-    greedy_deadline = min(overall_deadline, started_at + max(0.25, time_limit_sec * 0.35))
+    overall_deadline: Optional[float] = (started_at + float(time_limit_sec)) if time_limit_sec is not None else None
+    greedy_cap = started_at + (max(0.25, float(time_limit_sec) * 0.35) if time_limit_sec is not None else 12.0)
+    greedy_deadline = min(overall_deadline, greedy_cap) if overall_deadline is not None else greedy_cap
     hybrid_initial = initial_solution
     if search_profile in {"historical_portfolio", "algo_lab_legacy_v1"}:
         # The lab benchmark built this shared seed before timing each search.
@@ -5477,7 +5619,7 @@ def solve_hybrid_alns(
             distance_matrix,
             duration_matrix,
             node_id_to_index,
-            time_limit_sec=time_limit_sec,
+            time_limit_sec=(float(time_limit_sec) if time_limit_sec is not None else 120.0),
             max_iterations=max_iterations,
             random_seed=random_seed,
             final_spatial_time_limit_sec=final_spatial_time_limit_sec,
@@ -5500,7 +5642,7 @@ def solve_hybrid_alns(
         node_id_to_index,
         deadline=greedy_deadline,
     )
-    nominal_alns_budget = time_limit_sec
+    nominal_alns_budget: Optional[float] = float(time_limit_sec) if time_limit_sec is not None else None
     best_seed_solution: Optional[OptimizationSolution] = None
 
     depot_profiles = {
@@ -5529,19 +5671,21 @@ def solve_hybrid_alns(
     }
     cargo_item_count = sum(len(order.items) for order in orders)
     dense_cargo_seed = bool(
-        time_limit_sec >= 30.0
+        time_limit_sec is not None
+        and time_limit_sec >= 30.0
         and orders
         and cargo_item_count >= len(orders) * 10
         and len(vehicle_profiles) == 1
     )
     compact_trap_seed = bool(
-        time_limit_sec >= 20.0
+        time_limit_sec is not None
+        and time_limit_sec >= 20.0
         and len(depot_profiles) == 1
         and len(vehicle_profiles) == 1
         and 4 <= len(hybrid_initial.routes) <= 6
     )
-    use_sa_seed = dense_cargo_seed or compact_trap_seed
-    if use_sa_seed:
+    use_sa_seed = (dense_cargo_seed or compact_trap_seed) and time_limit_sec is not None
+    if use_sa_seed and overall_deadline is not None and time_limit_sec is not None:
         from .advanced_metaheuristics import (
             solve_simulated_annealing,
         )
@@ -5601,14 +5745,15 @@ def solve_hybrid_alns(
             budget for _seed, budget in seed_runs
         )
 
-    alns_budget = max(
-        0.05,
-        min(nominal_alns_budget, overall_deadline - time.perf_counter()),
+    alns_budget: Optional[float] = (
+        max(0.05, min(nominal_alns_budget, overall_deadline - time.perf_counter()))
+        if nominal_alns_budget is not None and overall_deadline is not None
+        else None
     )
     effective_post_audit_reserve = (
-        min(post_audit_reserve_sec, max(0.0, alns_budget * 0.45))
-        if alns_budget > 0.05
-        else 0.0
+        0.0
+        if alns_budget is None
+        else (min(post_audit_reserve_sec, max(0.0, alns_budget * 0.45)) if alns_budget > 0.05 else 0.0)
     )
     alns_solver = HybridALNSSolver(
         vehicles,
@@ -5635,6 +5780,8 @@ def solve_hybrid_alns(
         max_refine_after_stop_sec=max_refine_after_stop_sec,
         is_rolling=is_rolling,
         required_source_ids=required_source_ids,
+        audit_on_improvement=audit_on_improvement,
+        verified_solution_callback=verified_solution_callback,
     )
     solution = alns_solver.solve()
     exported_pool = list(getattr(solution, "_alns_route_pool", []))

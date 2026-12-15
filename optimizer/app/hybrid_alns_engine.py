@@ -130,7 +130,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         self._seed_search_deadline: Optional[float] = None
         self._construction_audit_fallback: Optional[Tuple[List[List[ScheduledStop]], List[str]]] = None
         self._verified_construction_plan: Optional[FleetOptimizationResponse] = None
-        self._post_audit_budget_sec = min(0.28, max(0.15, self.time_limit_sec * 0.14))
+        budget_ref = float(self.time_limit_sec) if self.time_limit_sec is not None else 60.0
+        self._post_audit_budget_sec = min(0.28, max(0.15, budget_ref * 0.14))
         self.destroy_weights: Dict[str, float] = {
             "route": 2.0,
             "small": 2.0,
@@ -482,13 +483,15 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         routes_stops: List[List[ScheduledStop]],
         unassigned_ids: List[str],
     ) -> Tuple[int, int, float]:
-        penalized, economic, distance = super()._evaluate_plan_cost(
+        penalized, economic, distance, operating = self._plan_cost_components(
             routes_stops, unassigned_ids
         )
         if not self._in_native_alns and self.progress_callback is not None:
             active_cnt = sum(bool(route) for route in routes_stops)
             key = (len(unassigned_ids), 0, int(economic), active_cnt)
-            self._emit_live_candidate(key, unassigned_ids=unassigned_ids, phase="P1_CONSTRUCT")
+            self._emit_live_candidate(
+                key, operating_cost_vnd=operating, unassigned_ids=unassigned_ids, phase="P1_CONSTRUCT"
+            )
         return penalized, economic, distance
 
     def _candidate_insertions(
@@ -660,7 +663,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             )
         started = time.perf_counter() if start_time is None else start_time
         if deadline is None:
-            deadline = started + self.time_limit_sec
+            deadline = started + (float(self.time_limit_sec) if self.time_limit_sec is not None else 15.0)
         pending = [self.order_by_id[order_id] for order_id in unassigned_ids]
         if randomize:
             self.rng.shuffle(pending)
@@ -672,7 +675,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 order.delivery_window_end_sec - order.pickup_window_start_sec,
             ))
         missing: List[str] = []
-        for order in pending:
+        for idx, order in enumerate(pending):
+            if self._is_stopped():
+                missing.extend(o.id for o in pending[idx:])
+                break
             if time.perf_counter() >= deadline:
                 missing.append(order.id)
                 continue
@@ -696,10 +702,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         failed_without_option: Set[str] = set()
         regret_k = 1 if operator == "greedy" else (2 if operator == "regret2" else 3)
 
-        while pending and time.perf_counter() < deadline:
+        while pending and time.perf_counter() < deadline and not self._is_stopped():
             choices: List[Tuple[float, float, str, Insertion]] = []
             for order_id in pending:
-                if time.perf_counter() >= deadline:
+                if time.perf_counter() >= deadline or self._is_stopped():
                     break
                 options = self._candidate_insertions(
                     routes,
@@ -1213,7 +1219,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         assigned = self._assigned_order_ids(routes)
         self.rng.shuffle(assigned)
         for order_id in assigned[: min(sample_limit, len(assigned))]:
-            if time.perf_counter() >= deadline:
+            if time.perf_counter() >= deadline or self._is_stopped():
                 break
             reduced = self._remove_orders(routes, {order_id})
             options = self._candidate_insertions(
@@ -1272,7 +1278,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 )[:4]
                 for first_order in first_orders:
                     for second_order in second_orders:
-                        if time.perf_counter() >= deadline or attempts >= 16:
+                        if time.perf_counter() >= deadline or attempts >= 16 or self._is_stopped():
                             return best
                         attempts += 1
                         reduced = self._remove_orders(
@@ -2089,7 +2095,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             return self._best_audited_response([best, audited])
 
         try_short_sequences = True
-        while time.perf_counter() < deadline:
+        while time.perf_counter() < deadline and not self._is_stopped():
             routes = self._routes_from_audited_response(best)
             if routes is None:
                 return best
@@ -2179,7 +2185,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             incumbent_key = (0, *plan_objective_first_key(best))
             improved = False
             for _, _, _, kind, positions in moves:
-                if time.perf_counter() >= deadline:
+                if time.perf_counter() >= deadline or self._is_stopped():
                     return best
                 candidate = list(routes)
                 if kind == 3:
@@ -4462,7 +4468,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             hard_search_deadline = (
                 search_deadline
                 if search_deadline is not None
-                else t_start + max(1.0, self.time_limit_sec)
+                else t_start + max(1.0, float(self.time_limit_sec) if self.time_limit_sec is not None else 22.0)
             )
             old_layout_search = getattr(self, "_allow_layout_search", False)
             old_ranked_repair = self._use_ranked_repair
@@ -4654,6 +4660,15 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     )
                     if verified.status == "SUCCESS" and verified.routes and not verified.unassigned_orders:
                         self._verified_construction_plan = verified
+                        from .plan_backup import save_verified_plan_backup
+
+                        save_verified_plan_backup(
+                            self.request,
+                            strategy_key=f"hybrid-seed-{self.random_seed}-p1",
+                            strategy_label=f"Packing-aware Hybrid ALNS (seed {self.random_seed})",
+                            plan=verified,
+                        )
+                        self._emit_verified_response(verified, phase="P1_CONSTRUCT")
             else:
                 self._use_ranked_repair = (
                     self.request.demo_stacking is not None
@@ -4675,13 +4690,14 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             self._construction_audit_fallback = (copy.deepcopy(best_routes), list(best_unassigned))
 
             # Phân bổ ngân sách tìm kiếm thực sự sau khi greedy hoàn thành
+            p1_ref_sec = float(self.time_limit_sec) if self.time_limit_sec is not None else 22.0
             if search_deadline is None:
-                budget_p1 = max(1.5, (self.time_limit_sec or 2.0) * 0.65)
+                budget_p1 = max(1.5, p1_ref_sec * 0.65)
                 if cur_unassigned:
                     # Construction-limited instances spend the native allocation
                     # on completing/rebuilding the seed instead. Keep the same
                     # combined search budget and the post-audit reserve.
-                    budget_p1 += self.time_limit_sec - self._post_audit_budget_sec
+                    budget_p1 += p1_ref_sec - self._post_audit_budget_sec
                     self._native_search_budget_available = False
                 search_started_at = time.perf_counter()
                 deadline_p1 = search_started_at + budget_p1
@@ -4690,12 +4706,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 remaining_search = max(0.0, hard_search_deadline - search_started_at)
                 ils_share = (
                     0.28
-                    if not cur_unassigned and (self._ortools_seed_pool or (self.time_limit_sec or 0.0) >= 10.0)
+                    if not cur_unassigned and (self._ortools_seed_pool or p1_ref_sec >= 10.0)
                     else 0.45
                 )
                 budget_p1 = min(
                     remaining_search * ils_share,
-                    max(0.05, (self.time_limit_sec or 2.0) * ils_share),
+                    max(0.05, p1_ref_sec * ils_share),
                 )
                 if not cur_unassigned:
                     is_small_fast_batch = (
@@ -4708,6 +4724,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     # repair missing orders incrementally first before burning budget on empty rebuilds.
                     if len(self.orders) >= LARGE_SEED_ORDER_COUNT:
                         budget_p1 = min(remaining_search * 0.45, max(2.0, remaining_search - 2.0))
+                        if self.stop_event is not None:
+                            budget_p1 = min(budget_p1, 35.0)
                         self._native_search_budget_available = (
                             hard_search_deadline - time.perf_counter() - budget_p1 >= 1.5
                         )
@@ -4747,7 +4765,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     rebuilt_routes, rebuilt_unassigned = self._repair_greedy_insert(
                         [[] for _ in self.vehicles], [order.id for order in self.orders],
                         start_time=search_started_at,
-                        deadline=min(deadline_p1, search_started_at + self.time_limit_sec), randomize=False,
+                        deadline=min(deadline_p1, search_started_at + p1_ref_sec), randomize=False,
                     )
                     if rebuilt_unassigned and time.perf_counter() < deadline_p1:
                         rebuilt_routes, rebuilt_unassigned = self._repair_greedy_insert(
@@ -4773,7 +4791,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             iteration = 0
             p1_convergence = (
                 None
-                if (self.request.early_stop_patience or self.stop_event is not None)
+                if (self.request.rolling_next_dispatch_sec is not None or self.request.early_stop_patience or self.stop_event is not None)
                 else resolve_auto_convergence_thresholds(
                     order_count=len(self.orders),
                     item_count=sum(len(order.items) for order in self.orders),
@@ -4880,20 +4898,20 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     p1_last_improved_at = time.perf_counter()
 
             reassigned = None
-            if search_deadline is None or time.perf_counter() < search_deadline:
+            if (search_deadline is None or time.perf_counter() < search_deadline) and not self._is_stopped():
                 reassigned = self._production_vehicle_reassignment(best_routes, best_unassigned, search_deadline)
             if reassigned is not None:
                 best_cost, best_routes, best_unassigned = reassigned
                 best_key = self._candidate_key(best_routes, best_unassigned)
                 self._ils_elite_routes_pool.append((best_key, copy.deepcopy(best_routes), list(best_unassigned)))
 
-            if self._ortools_seed_pool:
+            if self._ortools_seed_pool and not self._is_stopped():
                 seed_deadline = min(
                     hard_search_deadline,
-                    time.perf_counter() + min(0.95, max(0.25, (self.time_limit_sec or 2.0) * 0.22)),
+                    time.perf_counter() + min(0.95, max(0.25, p1_ref_sec * 0.22)),
                 )
                 for raw_routes in self._ortools_seed_pool:
-                    if time.perf_counter() >= seed_deadline:
+                    if time.perf_counter() >= seed_deadline or self._is_stopped():
                         break
                     cand_key, cand_routes, cand_unassigned = self._repair_raw_ortools_seed(
                         raw_routes,
@@ -4917,6 +4935,32 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             self._allow_layout_search = old_layout_search
             self._use_ranked_repair = old_ranked_repair
             self._seed_search_deadline = old_seed_deadline
+            if (
+                self._verified_construction_plan is None
+                and not best_unassigned
+                and any(best_routes)
+                and not self._is_stopped()
+                and time.perf_counter() + 2.5 < hard_search_deadline
+            ):
+                p1_audit_budget = min(5.0, max(1.0, (hard_search_deadline - time.perf_counter()) * 0.25))
+                verified_p1 = self._build_final_response(
+                    best_routes,
+                    [],
+                    include_benchmarks=False,
+                    spatial_time_budget_seconds=p1_audit_budget,
+                    absolute_spatial_deadline=time.perf_counter() + p1_audit_budget,
+                )
+                if verified_p1.status == "SUCCESS" and verified_p1.routes and not verified_p1.unassigned_orders:
+                    self._verified_construction_plan = verified_p1
+                    from .plan_backup import save_verified_plan_backup
+
+                    save_verified_plan_backup(
+                        self.request,
+                        strategy_key=f"hybrid-seed-{self.random_seed}-p1",
+                        strategy_label=f"Packing-aware Hybrid ALNS (seed {self.random_seed})",
+                        plan=verified_p1,
+                    )
+                    self._emit_verified_response(verified_p1, phase="P1_CONSTRUCT")
             production_routes = best_routes
         rebuilt_for_initial = self._align_hybrid_pairs_with_production_routes(
             production_routes, vehicles, drivers, original_vehicle_indices
@@ -5115,23 +5159,34 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         self._verified_construction_plan = None
         self._in_native_alns = False
         solve_started_at = time.perf_counter()
-        solve_deadline = solve_started_at + max(0.5, float(self.time_limit_sec or 2.0))
-        if hard_deadline is not None:
-            solve_deadline = min(solve_deadline, hard_deadline)
-        total_budget = max(0.5, solve_deadline - solve_started_at)
-        audit_reserve_sec = (
-            min(4.0, max(1.0, total_budget * 0.28))
-            if total_budget >= 2.0
-            else total_budget * 0.25
-        )
-        if len(self.orders) >= LARGE_SEED_ORDER_COUNT:
-            max_audit_reserve = min(30.0, max(12.0, len(self.orders) * 0.10))
-            audit_reserve_sec = min(max_audit_reserve, max(3.0, total_budget * 0.25))
-            pipeline_deadline = solve_started_at + self.request.max_time_seconds
+        unbounded_convergence = (self.time_limit_sec is None and hard_deadline is None)
+        solve_deadline: Optional[float]
+        search_deadline: Optional[float]
+        if unbounded_convergence:
+            solve_deadline = None
+            total_budget = 60.0
+            audit_reserve_sec = min(20.0, max(6.0, len(self.orders) * 0.08))
+            search_deadline = None
+        else:
+            raw_limit = float(self.time_limit_sec) if self.time_limit_sec is not None else 60.0
+            solve_deadline = solve_started_at + max(0.5, raw_limit)
             if hard_deadline is not None:
-                pipeline_deadline = min(pipeline_deadline, hard_deadline)
-            solve_deadline = min(pipeline_deadline, solve_deadline + audit_reserve_sec)
-        search_deadline = max(solve_started_at + 0.25, solve_deadline - audit_reserve_sec)
+                solve_deadline = min(solve_deadline, hard_deadline)
+            total_budget = max(0.5, solve_deadline - solve_started_at)
+            audit_reserve_sec = (
+                min(4.0, max(1.0, total_budget * 0.28))
+                if total_budget >= 2.0
+                else total_budget * 0.25
+            )
+            if len(self.orders) >= LARGE_SEED_ORDER_COUNT:
+                max_audit_reserve = min(30.0, max(12.0, len(self.orders) * 0.10))
+                audit_reserve_sec = min(max_audit_reserve, max(3.0, total_budget * 0.25))
+                if self.request.max_time_seconds is not None:
+                    pipeline_deadline = solve_started_at + float(self.request.max_time_seconds)
+                    if hard_deadline is not None:
+                        pipeline_deadline = min(pipeline_deadline, hard_deadline)
+                    solve_deadline = min(pipeline_deadline, solve_deadline + audit_reserve_sec)
+            search_deadline = max(solve_started_at + 0.25, solve_deadline - audit_reserve_sec)
 
         resource_pairs = self._matched_vehicle_driver_indices()
         self._matched_driver_index_by_vehicle: Dict[int, int] = dict(resource_pairs)
@@ -5333,25 +5388,32 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             ),
         )
         self._hybrid_model_context = (orders, policy, node_id_to_index)
-        construction_deadline = search_deadline
-        available_search = max(0.0, search_deadline - time.perf_counter())
-        if len(self.orders) >= LARGE_SEED_ORDER_COUNT and available_search >= 20.0:
-            construction_share = 0.65
-        elif is_dense_cargo:
-            construction_share = 0.50 if available_search >= 45.0 else 0.55
+        if unbounded_convergence:
+            construction_budget = 22.0 if len(self.orders) >= 40 else (10.0 if len(self.orders) >= 12 else 4.0)
+            construction_deadline = time.perf_counter() + construction_budget
         else:
-            construction_share = 0.48 if available_search >= 45.0 else 0.40
-        if self.request.early_stop_patience and self.request.search_time_seconds:
-            capped_adaptive = min(search_deadline, solve_started_at + self.request.search_time_seconds)
-            if len(self.orders) >= 12 and available_search >= 8.0:
-                capped_adaptive = min(capped_adaptive, time.perf_counter() + available_search * construction_share)
-            construction_deadline = capped_adaptive
-        elif len(self.orders) >= 12 and available_search >= 8.0:
-            # Reserve sufficient budget for main ALNS iterations & cross-exchange on large continuous runs.
-            if len(self.orders) >= 40 and available_search >= 45.0:
-                construction_deadline = time.perf_counter() + min(available_search * 0.44, 65.0)
+            assert search_deadline is not None
+            construction_deadline = search_deadline
+            available_search = max(0.0, search_deadline - time.perf_counter())
+            if len(self.orders) >= LARGE_SEED_ORDER_COUNT and available_search >= 20.0:
+                construction_share = 0.65
+            elif is_dense_cargo:
+                construction_share = 0.50 if available_search >= 45.0 else 0.55
             else:
-                construction_deadline = time.perf_counter() + min(available_search * construction_share, 35.0 if available_search >= 60.0 else available_search)
+                construction_share = 0.48 if available_search >= 45.0 else 0.40
+            if self.stop_event is not None and available_search > 60.0 and len(self.orders) >= 40:
+                construction_deadline = time.perf_counter() + min(available_search * 0.25, 22.0)
+            elif self.request.early_stop_patience and self.request.search_time_seconds:
+                capped_adaptive = min(search_deadline, solve_started_at + self.request.search_time_seconds)
+                if len(self.orders) >= 12 and available_search >= 8.0:
+                    capped_adaptive = min(capped_adaptive, time.perf_counter() + available_search * construction_share)
+                construction_deadline = capped_adaptive
+            elif len(self.orders) >= 12 and available_search >= 8.0:
+                # Reserve sufficient budget for main ALNS iterations & cross-exchange on large continuous runs.
+                if len(self.orders) >= 40 and available_search >= 45.0:
+                    construction_deadline = time.perf_counter() + min(available_search * 0.44, 65.0)
+                else:
+                    construction_deadline = time.perf_counter() + min(available_search * construction_share, 35.0 if available_search >= 60.0 else available_search)
         initial_solution = self._build_hybrid_initial_solution(
             vehicles,
             drivers,
@@ -5370,71 +5432,130 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         ]
         checkpoint = self._best_audited_response(checkpoints) if checkpoints else None
 
-        operator_weights: Dict[str, Dict[str, float]] = {}
-        solution = initial_solution
-        native_budget = max(0.0, search_deadline - time.perf_counter())
-        if (
-            initial_solution is None
-            and checkpoint is None
-            and (solve_deadline - solve_started_at) >= 1.5
-        ):
-            ceiling_deadline = (
-                min(solve_deadline, hard_deadline)
-                if hard_deadline is not None
-                else solve_deadline
+        original_index_by_vehicle_id = {
+            self.vehicles[index].id: index
+            for index in original_vehicle_indices
+        }
+        order_id_by_number = {
+            order.order_number: order.id for order in self.orders
+        }
+
+        def _on_hybrid_verified_solution(verified_hybrid_sol) -> None:
+            if self._is_stopped():
+                return
+            v_routes_stops: List[List[ScheduledStop]] = [[] for _ in self.vehicles]
+            for route in verified_hybrid_sol.routes:
+                vehicle_index = original_index_by_vehicle_id.get(route.vehicle.id)
+                if vehicle_index is None:
+                    continue
+                v_routes_stops[vehicle_index] = self._convert_hybrid_stops_to_prod(route.stops)
+            v_unassigned_ids = [
+                order_id_by_number.get(value, value)
+                for value in verified_hybrid_sol.unassigned_orders
+            ]
+            live_spatial_budget = (
+                min(24.0, max(4.0, len(verified_hybrid_sol.routes) * 0.8))
+                if unbounded_convergence and self._is_rolling
+                else min(6.0, max(1.5, len(verified_hybrid_sol.routes) * 0.4))
             )
-            audit_floor_sec = 0.35
-            available_for_native = max(
-                0.0, ceiling_deadline - time.perf_counter() - audit_floor_sec
-            )
-            if available_for_native >= 0.15:
-                self._native_search_budget_available = True
-                native_budget = max(
-                    native_budget,
-                    min(2.5, (solve_deadline - solve_started_at) * 0.5, available_for_native),
+            try:
+                live_resp = self._build_final_response(
+                    v_routes_stops,
+                    v_unassigned_ids,
+                    include_benchmarks=False,
+                    spatial_time_budget_seconds=live_spatial_budget,
                 )
-        skip_native_for_cycle_checkpoint = (
-            checkpoint is not None
-            and (search_deadline - time.perf_counter()) < 0.25
-        )
-        skip_native_for_large_complete_seed = (
-            initial_solution is not None
-            and not initial_solution.unassigned_orders
-            and len(self.orders) >= LARGE_SEED_ORDER_COUNT
-            and native_budget < 1.5
-            and not self.request.early_stop_patience
-        )
-        if (
-            (self._native_search_budget_available or self.request.early_stop_patience)
-            and native_budget >= 0.05
-            and not skip_native_for_cycle_checkpoint
-            and not skip_native_for_large_complete_seed
-        ):
+            except Exception:
+                return
+            if self._is_rolling_plan_viable(live_resp):
+                from .plan_backup import save_verified_plan_backup
+
+                save_verified_plan_backup(
+                    self.request,
+                    strategy_key=f"hybrid-seed-{self.random_seed}-live",
+                    strategy_label=f"Packing-aware Hybrid ALNS (seed {self.random_seed})",
+                    plan=live_resp,
+                )
+                self._emit_verified_response(live_resp, phase="ALNS")
+
+        native_budget: Optional[float]
+        if unbounded_convergence:
+            native_budget = None
+            native_ref = 120.0
+            run_native = not self._is_stopped()
+        else:
+            assert solve_deadline is not None and search_deadline is not None
+            native_budget = max(0.0, search_deadline - time.perf_counter())
+            if (
+                initial_solution is None
+                and checkpoint is None
+                and (solve_deadline - solve_started_at) >= 1.5
+            ):
+                ceiling_deadline = (
+                    min(solve_deadline, hard_deadline)
+                    if hard_deadline is not None
+                    else solve_deadline
+                )
+                audit_floor_sec = 0.35
+                available_for_native = max(
+                    0.0, ceiling_deadline - time.perf_counter() - audit_floor_sec
+                )
+                if available_for_native >= 0.15:
+                    self._native_search_budget_available = True
+                    native_budget = max(
+                        native_budget,
+                        min(2.5, (solve_deadline - solve_started_at) * 0.5, available_for_native),
+                    )
+            skip_native_for_cycle_checkpoint = (
+                checkpoint is not None
+                and (search_deadline - time.perf_counter()) < 0.25
+            )
+            skip_native_for_large_complete_seed = (
+                initial_solution is not None
+                and not initial_solution.unassigned_orders
+                and len(self.orders) >= LARGE_SEED_ORDER_COUNT
+                and native_budget < 1.5
+                and not self.request.early_stop_patience
+            )
+            native_ref = native_budget
+            run_native = bool(
+                (self._native_search_budget_available or self.request.early_stop_patience or self.stop_event is not None)
+                and native_budget >= 0.05
+                and not skip_native_for_cycle_checkpoint
+                and not skip_native_for_large_complete_seed
+            )
+        operator_weights: Dict[str, Dict[str, float]] = {}
+        solution: Optional[HybridOptimizationSolution] = None
+        if run_native:
             effective_max_iterations = (
                 self.max_iterations
                 if self.max_iterations < 800
-                else max(800, int(native_budget * 600))
+                else (max(10_000, self.max_iterations) if native_budget is None else max(800, int(native_ref * 600)))
             )
             is_post_merge_polish = self.max_iterations == 0 and len(self.orders) >= 40
             post_audit_reserve = (
-                min(3.2, max(1.8, native_budget * 0.28))
-                if is_post_merge_polish
-                else min(self._post_audit_budget_sec, max(0.02, native_budget * 0.14))
+                0.0
+                if native_budget is None
+                else (
+                    min(3.2, max(1.8, native_ref * 0.28))
+                    if is_post_merge_polish
+                    else min(self._post_audit_budget_sec, max(0.02, native_ref * 0.14))
+                )
             )
             final_spatial_limit = (
-                max(2.2, min(3.5, native_budget * 0.25))
+                max(2.2, min(3.5, native_ref * 0.25))
                 if is_post_merge_polish
                 else min(
-                    1.5 if (len(self.orders) >= LARGE_SEED_ORDER_COUNT and native_budget < 12.0) else 3.0,
-                    max(0.05, native_budget * 0.22),
+                    1.5 if (len(self.orders) >= LARGE_SEED_ORDER_COUNT and native_ref < 12.0) else 3.0,
+                    max(0.05, native_ref * 0.22),
                 )
             )
             final_repair_limit = (
-                max(1.5, min(2.5, native_budget * 0.20))
+                max(1.5, min(2.5, native_ref * 0.20))
                 if is_post_merge_polish
                 else min(
-                    1.5 if (len(self.orders) >= LARGE_SEED_ORDER_COUNT and native_budget < 12.0) else 3.0,
-                    max(0.05, native_budget * 0.22),
+                    1.5 if (len(self.orders) >= LARGE_SEED_ORDER_COUNT and native_ref < 12.0) else 3.0,
+                    max(0.05, native_ref * 0.22),
                 )
             )
             self._in_native_alns = True
@@ -5464,19 +5585,13 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 progress_callback=self.progress_callback,
                 is_rolling=bool(getattr(self.request, "rolling_next_dispatch_sec", None) is not None),
                 required_source_ids=getattr(self.request, "rolling_required_order_ids", ()),
+                audit_on_improvement=bool(self.stop_event is not None),
+                verified_solution_callback=_on_hybrid_verified_solution,
             )
         if "destroy" in operator_weights:
             self.destroy_weights = operator_weights["destroy"]
         if "repair" in operator_weights:
             self.repair_weights = operator_weights["repair"]
-
-        original_index_by_vehicle_id = {
-            self.vehicles[index].id: index
-            for index in original_vehicle_indices
-        }
-        order_id_by_number = {
-            order.order_number: order.id for order in self.orders
-        }
 
         candidate_sols = [solution] if solution is not None else []
         if initial_solution is not None:
@@ -5517,17 +5632,26 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         construction_fallback = None
         max_items_per_order = max((len(order.items) for order in self.orders), default=0)
         reassign_now = time.perf_counter()
-        reassign_deadline = reassign_now + min(
-            2.4,
-            max(0.3, (solve_deadline - reassign_now) * 0.22),
-        )
+        if solve_deadline is None:
+            solve_deadline = reassign_now + (15.0 if self._is_stopped() else 25.0)
+            if hard_deadline is not None:
+                solve_deadline = min(solve_deadline, hard_deadline)
+        if self._is_stopped():
+            reassign_deadline = reassign_now if checkpoint is not None else min(
+                solve_deadline, reassign_now + 0.6
+            )
+        else:
+            reassign_deadline = reassign_now + min(
+                2.4,
+                max(0.3, (solve_deadline - reassign_now) * 0.22),
+            )
         for c_routes, c_unassigned in all_candidate_plans:
             route_signature = self._state_signature(c_routes)
             sig = (route_signature, tuple(sorted(c_unassigned)))
             if sig not in seen_signatures:
                 seen_signatures.add(sig)
                 now = time.perf_counter()
-                if now < reassign_deadline and (
+                if not self._is_stopped() and now < reassign_deadline and (
                     (not unique_plans and now < solve_deadline - 0.15)
                     or now < solve_deadline - 0.5
                 ):
@@ -5564,10 +5688,27 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         valid_responses = [checkpoint] if checkpoint is not None else []
         incumbent = checkpoint
         failed_route_signatures: Set[Tuple[Any, ...]] = set()
+        stop_audit_deadline: Optional[float] = (
+            time.perf_counter() + 15.0 if self._is_stopped() else None
+        )
+        audited_after_stop_usable = False
+        is_rolling_req = self.request.rolling_next_dispatch_sec is not None
         for idx, (_, c_routes_stops, unassigned_ids) in enumerate(audit_candidates):
+            stopped_now = self._is_stopped()
+            if stopped_now and stop_audit_deadline is None:
+                stop_audit_deadline = time.perf_counter() + 15.0
             remaining = solve_deadline - time.perf_counter()
+            if stopped_now and stop_audit_deadline is not None:
+                remaining = min(remaining, max(0.0, stop_audit_deadline - time.perf_counter()))
             has_full_served = any(not r.unassigned_orders for r in valid_responses)
             has_routed_response = any(r.routes for r in valid_responses)
+            if stopped_now:
+                if audited_after_stop_usable:
+                    break
+                if has_full_served and remaining <= 0.35:
+                    break
+                if idx > 0 and has_routed_response and remaining <= 0.25:
+                    break
             if has_full_served and remaining <= 0.35:
                 break
             if has_routed_response and remaining <= 0.15:
@@ -5626,6 +5767,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 if hard_rem <= 0.05:
                     break
                 per_candidate_cap = min(per_candidate_cap, max(0.15, hard_rem - 0.05))
+            if stopped_now and stop_audit_deadline is not None:
+                stop_rem = stop_audit_deadline - time.perf_counter()
+                if stop_rem <= 0.10 and (has_routed_response or idx > 0):
+                    break
+                per_candidate_cap = min(per_candidate_cap, max(0.5, stop_rem))
             audit_budget = min(desired_spatial_budget, per_candidate_cap)
             guarded_incumbent = incumbent if len(self.orders) >= LARGE_SEED_ORDER_COUNT else None
             # Small-snapshot cycle checkpoints can still use salvage to merge
@@ -5649,6 +5795,28 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 continue
             if cand_resp.status == "SUCCESS" and cand_resp.routes and not cand_resp.unassigned_orders:
                 incumbent = self._best_audited_response([incumbent, cand_resp]) if incumbent else cand_resp
+                audited_after_stop_usable = True
+                from .plan_backup import save_verified_plan_backup
+
+                save_verified_plan_backup(
+                    self.request,
+                    strategy_key=f"hybrid-seed-{self.random_seed}-audited",
+                    strategy_label=f"Packing-aware Hybrid ALNS (seed {self.random_seed})",
+                    plan=incumbent,
+                )
+                self._emit_verified_response(incumbent, phase="POLISHING_3D")
+            elif is_rolling_req and cand_resp.routes and cand_resp.status in ("SUCCESS", "PARTIAL"):
+                if self._is_rolling_plan_viable(cand_resp):
+                    audited_after_stop_usable = True
+                    from .plan_backup import save_verified_plan_backup
+
+                    save_verified_plan_backup(
+                        self.request,
+                        strategy_key=f"hybrid-seed-{self.random_seed}-audited",
+                        strategy_label=f"Packing-aware Hybrid ALNS (seed {self.random_seed})",
+                        plan=cand_resp,
+                    )
+                    self._emit_verified_response(cand_resp, phase="POLISHING_3D")
             if not cand_resp.unassigned_orders or cand_resp.routes:
                 # Never let an earlier 0-route TIMEOUT response mask a valid routed plan.
                 valid_responses = [r for r in valid_responses if r.routes]
@@ -5691,9 +5859,13 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 ],
             )
 
-        polish_deadline = min(
-            max(time.perf_counter(), solve_deadline - 0.05),
-            time.perf_counter() + self._post_audit_budget_sec,
+        polish_deadline = (
+            time.perf_counter()
+            if self._is_stopped()
+            else min(
+                max(time.perf_counter(), solve_deadline - 0.05),
+                time.perf_counter() + self._post_audit_budget_sec,
+            )
         )
         full_valid = [r for r in valid_responses if not r.unassigned_orders]
         if full_valid:
@@ -5764,7 +5936,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 for o in getattr(self, "orders", []):
                     nodes.append({"id": o.pickup_location.id, "latitude": o.pickup_location.latitude, "longitude": o.pickup_location.longitude, "order": o})
                     nodes.append({"id": o.delivery_location.id, "latitude": o.delivery_location.latitude, "longitude": o.delivery_location.longitude, "order": o})
-                calc = BaselineCostCalculator(self.request, nodes, deadline=solve_deadline)
+                bench_deadline = (
+                    min(solve_deadline, time.perf_counter() + 1.5)
+                    if self._is_stopped()
+                    else solve_deadline
+                )
+                calc = BaselineCostCalculator(self.request, nodes, deadline=bench_deadline)
                 result.benchmarks = calc.build_comparison(
                     getattr(result, "routes", []),
                     getattr(result, "total_cost_vnd", 0),

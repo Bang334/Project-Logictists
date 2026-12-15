@@ -26,7 +26,7 @@ from .interprovincial import (
     vehicle_allows_hazmat,
 )
 
-from .convergence import StopReason
+from .convergence import StopReason, resolve_convergence_policy
 from .models import (
     ConvergenceProgress,
     DemoStackingPolicy,
@@ -245,6 +245,31 @@ def _prune_fleet_jobs_locked(now: float) -> None:
         _FLEET_JOBS.pop(jid, None)
 
 
+def _published_fleet_batch(
+    request: FleetOptimizationRequest, batch: FleetOptimizationBatchResponse,
+) -> FleetOptimizationBatchResponse:
+    """Reflect transfer refinement and final ranking in the displayed route cost."""
+    candidates = annotate_batch_candidates(request, batch.candidates)
+    progress = batch.convergence_progress
+    if candidates and progress is not None:
+        selected = candidates[0]
+        plan = selected.result
+        served = len(request.orders) - len(plan.unassigned_orders)
+        cost = plan.total_cost_vnd
+        same_count = served == progress.served_count
+        previous = progress.lowest_operating_cost_vnd if same_count else None
+        initial = progress.initial_operating_cost_vnd if same_count else None
+        progress = progress.model_copy(update={
+            "best_score": selected.solver_objective,
+            "best_operating_cost_vnd": cost,
+            "lowest_operating_cost_vnd": min(cost, previous) if previous is not None else cost,
+            "initial_operating_cost_vnd": initial if initial is not None else cost,
+            "served_count": served,
+            "active_routes": len(plan.routes),
+        })
+    return batch.model_copy(update={"candidates": candidates, "convergence_progress": progress})
+
+
 def _fleet_job_worker(job_id: str, request: FleetOptimizationRequest, max_candidates: int) -> None:
     with _ACTIVE_JOB_LOCK:
         entry = _FLEET_JOBS.get(job_id)
@@ -254,6 +279,9 @@ def _fleet_job_worker(job_id: str, request: FleetOptimizationRequest, max_candid
         stop_event: threading.Event = entry["stop"]  # type: ignore[assignment]
 
     def _on_progress(progress_payload: dict) -> None:
+        # A final transfer pass may still change the selected plan and its cost.
+        if progress_payload.get("phase") == "COMPLETED":
+            return
         with _ACTIVE_JOB_LOCK:
             cur = _FLEET_JOBS.get(job_id)
             if cur is not None:
@@ -274,9 +302,10 @@ def _fleet_job_worker(job_id: str, request: FleetOptimizationRequest, max_candid
                 started_at=started_at,
                 cancel_event=cancel_event,
             )
-        batch = batch.model_copy(update={
-            "candidates": annotate_batch_candidates(request, batch.candidates),
-        })
+        batch = _published_fleet_batch(request, batch)
+        # OptimizedRoute builds the timeline and unload paths only in JSON mode.
+        # Keep this work outside the registry lock so polling and cancellation stay responsive.
+        published = None if cancel_event.is_set() else batch.model_dump(mode="json")
         with _ACTIVE_JOB_LOCK:
             cur = _FLEET_JOBS.get(job_id)
             if cur is not None:
@@ -285,7 +314,7 @@ def _fleet_job_worker(job_id: str, request: FleetOptimizationRequest, max_candid
                     cur["status"] = "CANCELLED"
                 else:
                     cur["status"] = "SUCCEEDED"
-                    cur["result"] = batch.model_dump()
+                    cur["result"] = published
                     if batch.convergence_progress is not None:
                         cur["progress"] = batch.convergence_progress.model_dump()
     except Exception as exc:
@@ -329,11 +358,34 @@ def start_fleet_job(request: FleetOptimizationRequest, max_candidates: int = 3):
         raise HTTPException(400, "job_id là bắt buộc")
     cancel_event = threading.Event()
     stop_event = threading.Event()
+    physical_vehicle_ids = {v.source_vehicle_id or v.id for v in request.vehicles}
+    init_policy = resolve_convergence_policy(
+        order_count=len(request.orders),
+        item_count=sum(len(o.items) for o in request.orders),
+        physical_vehicle_count=max(1, len(physical_vehicle_ids)),
+        stop_mode=getattr(request, "stop_mode", "CONVERGENCE"),
+        requested_max_time_seconds=request.max_time_seconds,
+        requested_safety_limit_seconds=request.safety_limit_seconds,
+        requested_min_cycles=request.convergence_min_cycles,
+        requested_patience=(
+            request.convergence_patience
+            if request.convergence_patience is not None
+            else (request.early_stop_patience if request.early_stop_patience > 0 else None)
+        ),
+        requested_min_delta=request.convergence_min_delta,
+        requested_max_restarts=request.convergence_max_restarts,
+        requested_min_explore_seconds=getattr(request, "convergence_min_explore_seconds", None),
+        requested_patience_seconds=getattr(request, "convergence_patience_seconds", None),
+    )
     initial_progress = ConvergenceProgress(
         phase="INITIALIZING",
-        min_cycles=request.convergence_min_cycles or 2,
-        patience=request.convergence_patience or 3,
-        max_restarts=request.convergence_max_restarts if request.convergence_max_restarts is not None else 1,
+        is_single_pass=(init_policy.stop_mode == "CONVERGENCE"),
+        min_explore_sec=init_policy.min_explore_seconds,
+        patience_sec=init_policy.patience_seconds,
+        safety_limit_sec=init_policy.safety_limit_seconds,
+        min_cycles=init_policy.min_cycles,
+        patience=init_policy.patience,
+        max_restarts=init_policy.max_restarts,
     ).model_dump()
     with _ACTIVE_JOB_LOCK:
         _prune_fleet_jobs_locked(time.monotonic())
@@ -431,9 +483,7 @@ async def _run_cancellable_fleet_solve(
                 started_at=started_at,
                 cancel_event=cancel_event,
             )
-        return batch.model_copy(update={
-            "candidates": annotate_batch_candidates(request, batch.candidates),
-        })
+        return _published_fleet_batch(request, batch)
 
     solve_task = asyncio.create_task(anyio.to_thread.run_sync(_run_sync))
     try:

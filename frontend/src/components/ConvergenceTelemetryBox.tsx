@@ -18,7 +18,7 @@ export interface ConvergenceTelemetryProps {
   restartCount?: number;
   maxRestarts?: number;
   bestOperatingCostVnd?: number | null;
-  bestScore?: number | null;
+  lowestOperatingCostVnd?: number | null;
   servedCount?: number;
   lastImprovedSecAgo?: number | null;
   hasVerifiedSolution?: boolean;
@@ -37,6 +37,12 @@ const PHASE_LABELS: Record<string, string> = {
   COMPLETED: 'Đã hoàn tất hội tụ',
 };
 
+function formatCost(cost: number | null | undefined) {
+  return cost != null && Number.isSafeInteger(cost) && cost >= 0
+    ? `${cost.toLocaleString('vi-VN')} đ`
+    : '—';
+}
+
 export function ConvergenceTelemetryBox({
   phase,
   elapsedSec = 0,
@@ -52,20 +58,18 @@ export function ConvergenceTelemetryBox({
   restartCount = 0,
   maxRestarts = 0,
   bestOperatingCostVnd,
-  bestScore,
+  lowestOperatingCostVnd,
   servedCount = 0,
   lastImprovedSecAgo,
   hasVerifiedSolution = false,
   stopReason,
 }: ConvergenceTelemetryProps) {
-  const displayCost =
-    typeof bestOperatingCostVnd === 'number'
-      ? bestOperatingCostVnd
-      : typeof bestScore === 'number'
-        ? bestScore
-        : null;
   const singlePassMode = Boolean(isSinglePass || patienceSec > 0 || minExploreSec > 0);
-  const isFinalVerified = phase === 'COMPLETED' || Boolean(stopReason);
+  const finished = phase === 'COMPLETED' || Boolean(stopReason);
+  // A search estimate is not the final cost of the validated plan.
+  const cost = finished
+    ? (hasVerifiedSolution ? bestOperatingCostVnd : null)
+    : lowestOperatingCostVnd ?? bestOperatingCostVnd;
 
   return (
     <div
@@ -123,10 +127,8 @@ export function ConvergenceTelemetryBox({
           <Text strong>{servedCount > 0 ? `${servedCount} đơn` : '—'}</Text>
         </Text>
         <Text type="secondary">
-          {isFinalVerified ? 'Chi phí tốt nhất:' : 'Chi phí tốt nhất (ước tính):'}{' '}
-          <Text strong>
-            {displayCost != null ? `${Math.round(displayCost).toLocaleString('vi-VN')} đ` : '—'}
-          </Text>
+          {finished ? 'Chi phí phương án đã chọn' : 'Chi phí thấp nhất hiện tại (ước tính)'}{' '}
+          <Text strong>{formatCost(cost)}</Text>
         </Text>
         <Text type="secondary">
           Cải thiện gần nhất:{' '}

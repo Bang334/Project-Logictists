@@ -1770,6 +1770,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     const routeKey = getRouteKey(route);
     const isThisRouteActive = currentActiveRoute ? getRouteKey(currentActiveRoute) === routeKey : false;
     const schedule = buildDriverSchedule(route);
+    const restMinutes = Number(formatDecimal(schedule.restDurationMinutes));
+    const restHours = Math.floor(restMinutes / 60);
+    const remainingRestMinutes = Number(formatDecimal(restMinutes % 60));
     const currentViewMode = routeViewMode[routeKey] || 'TIMELINE';
     const baseEpoch = optimization?.planningEpochIso ? dayjs(optimization.planningEpochIso) : dayjs();
     const epochDayStart = baseEpoch.startOf('day');
@@ -2233,9 +2236,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   <span style={{ color: '#64748b' }}>Nghỉ bắt buộc:</span>
                   <div>
                     <b>
-                      {schedule.restDurationMinutes >= 60
-                        ? `${Math.floor(schedule.restDurationMinutes / 60)}g${schedule.restDurationMinutes % 60 > 0 ? ` ${schedule.restDurationMinutes % 60}p` : ''}`
-                        : `${schedule.restDurationMinutes} phút`}
+                      {restHours > 0
+                        ? `${restHours}g${remainingRestMinutes > 0 ? ` ${remainingRestMinutes}p` : ''}`
+                        : `${restMinutes} phút`}
                     </b>
                   </div>
                 </Col>
@@ -3501,10 +3504,13 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 </Tag>
               </Tooltip>
               <Tag color="blue">
+                Theo đợt: tối thiểu 60s · dừng sau 60s không cải thiện
+              </Tag>
+              <Tag color="blue">
                 {(effectiveSettings.optimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE' &&
                 effectiveSettings.optimization.defaultSearchBudgetSeconds === 0
-                  ? `Hội tụ 1 lượt liên tục (kiên nhẫn mức ${effectiveSettings.optimization.earlyStopPatience ?? 3})`
-                  : `Trần: ${effectiveSettings.optimization.maxTimeSeconds}s (tìm ≤ ${deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)`}
+                  ? `Tất cả: hội tụ mức ${effectiveSettings.optimization.earlyStopPatience ?? 3}`
+                  : `Tất cả: trần ${effectiveSettings.optimization.maxTimeSeconds}s (tìm ≤ ${deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)`}
               </Tag>
               <Tag>Seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
               <Tag color={effectiveSettings.optimization.planningMode === 'BALANCED' ? 'purple' : 'default'}>

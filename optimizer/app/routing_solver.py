@@ -66,7 +66,7 @@ from .planning_objective import (
 )
 from .request_preprocessor import split_infeasible_orders_across_fleet
 from .route_draft import RouteDraft
-from .search_policy import SearchProgressTracker
+from .search_policy import SearchProgressTracker, derive_search_policy
 from .search_strategies import DEFAULT_SEARCH_STRATEGY, SearchStrategy
 
 
@@ -118,7 +118,7 @@ class FleetRoutingSolver:
         self.time_budget_seconds = float(
             time_budget_seconds
             if time_budget_seconds is not None
-            else request.max_time_seconds
+            else (request.max_time_seconds or derive_search_policy(request).time_budget_seconds)
         )
         if self.time_budget_seconds <= 0:
             raise ValueError("time_budget_seconds must be greater than zero")
@@ -2734,7 +2734,7 @@ class OrToolsRoutingSolver:
         )
         fleet_result = FleetRoutingSolver(
             fleet_request,
-            stagnation_seconds=max(1.5, min(8.0, float(self.request.max_time_seconds) * 0.25)),
+            stagnation_seconds=max(1.5, min(8.0, self.time_budget_seconds * 0.25)),
         ).solve()
         if fleet_result.routes:
             route = fleet_result.routes[0]

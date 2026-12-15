@@ -80,9 +80,11 @@ class DemoRunRequest(BaseModel):
     )
     hybrid_seed_count: Optional[int] = Field(default=None, ge=0, le=20)
     early_stop_patience: Optional[int] = Field(default=None, ge=0, le=1000)
-    max_time_seconds: Optional[int] = Field(default=None, ge=1, le=86400)
+    max_time_seconds: Optional[int] = Field(default=None, ge=1)
     stop_mode: Optional[Literal["CONVERGENCE", "FIXED_CEILING"]] = None
-    safety_limit_seconds: Optional[int] = Field(default=None, ge=1, le=86400)
+    safety_limit_seconds: Optional[int] = Field(default=None, ge=1)
+    convergence_min_explore_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
+    convergence_patience_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
     demo_stacking_enabled: Optional[bool] = None
     demo_stacking_owner_mode: Optional[Literal["SAME_CUSTOMER", "ANY_CUSTOMER"]] = None
     demo_stacking_max_tiers: Optional[int] = Field(default=None, ge=2, le=20)
@@ -177,7 +179,7 @@ DemoRunJobStatus = Literal[
 class DemoRunProgress(BaseModel):
     elapsed_sec: int = Field(default=0, ge=0)
     search_budget_sec: int = Field(default=60, ge=1)
-    max_time_sec: int = Field(default=3600, ge=1)
+    max_time_sec: Optional[int] = Field(default=None, ge=1)
     step_index: int = Field(default=0, ge=0, le=3)
     progress_percent: int = Field(default=0, ge=0, le=100)
     stage_title: str = "Bước 1/4 · Nạp kịch bản & cấu hình tối ưu"
@@ -202,6 +204,8 @@ class DemoRunProgress(BaseModel):
     max_restarts: int = 0
     best_score: Optional[int] = None
     best_operating_cost_vnd: Optional[int] = None
+    initial_operating_cost_vnd: Optional[int] = Field(default=None, ge=0)
+    lowest_operating_cost_vnd: Optional[int] = Field(default=None, ge=0)
     served_count: int = 0
     last_improved_at: Optional[float] = None
     last_improved_sec_ago: Optional[float] = None
@@ -226,7 +230,7 @@ class _DemoRunJob:
     started_at: float = field(default_factory=monotonic)
     finished_at: Optional[float] = None
     search_budget_sec: int = 60
-    max_time_sec: int = 3600
+    max_time_sec: Optional[int] = None
     stop_mode: Literal["CONVERGENCE", "FIXED_CEILING"] = "CONVERGENCE"
     step_index: int = 0
     stage_title: str = "Bước 1/4 · Nạp kịch bản & cấu hình tối ưu"
@@ -243,7 +247,7 @@ class _DemoRunJob:
         now = self.finished_at if self.finished_at is not None else monotonic()
         raw_elapsed = max(0.0, now - self.started_at)
         elapsed_sec = int(raw_elapsed)
-        safe_max = max(1, int(self.max_time_sec))
+        safe_max = max(1, int(self.max_time_sec or 3600))
         safe_search = max(
             1,
             min(
@@ -297,7 +301,7 @@ class _DemoRunJob:
         return DemoRunProgress(
             elapsed_sec=elapsed_sec,
             search_budget_sec=safe_search,
-            max_time_sec=safe_max,
+            max_time_sec=self.max_time_sec,
             step_index=step,
             progress_percent=max(0, min(100, pct)),
             stage_title=title,
@@ -324,6 +328,8 @@ class _DemoRunJob:
             max_restarts=int(conv.get("max_restarts", 0) or 0),
             best_score=conv.get("best_score"),
             best_operating_cost_vnd=conv.get("best_operating_cost_vnd"),
+        initial_operating_cost_vnd=conv.get("initial_operating_cost_vnd"),
+        lowest_operating_cost_vnd=conv.get("lowest_operating_cost_vnd"),
             served_count=int(conv.get("served_count", 0) or 0),
             last_improved_at=last_imp,
             last_improved_sec_ago=sec_ago,
@@ -395,13 +401,8 @@ def _prepare_demo_solver_request(
         else ("FIXED_CEILING" if (payload.time_budget_seconds is not None and payload.max_time_seconds is None) else "CONVERGENCE")
     )
     if resolved_stop_mode == "CONVERGENCE":
-        safety_sec = int(
-            payload.safety_limit_seconds
-            or payload.max_time_seconds
-            or getattr(request, "safety_limit_seconds", None)
-            or 3600
-        )
-        request.max_time_seconds = safety_sec
+        explicit_safety = payload.safety_limit_seconds or payload.max_time_seconds or getattr(request, "safety_limit_seconds", None)
+        request.max_time_seconds = int(explicit_safety) if explicit_safety is not None else None
         request.search_time_seconds = None
     elif payload.max_time_seconds is not None:
         request.max_time_seconds = payload.max_time_seconds
@@ -454,20 +455,29 @@ def _prepare_demo_solver_request(
         "demo_stacking": stacking_policy,
         "policy": resolved_policy,
         "stop_mode": resolved_stop_mode,
-        "safety_limit_seconds": payload.safety_limit_seconds or request.max_time_seconds,
+        "safety_limit_seconds": payload.safety_limit_seconds,
+        "convergence_min_explore_seconds": payload.convergence_min_explore_seconds,
+        "convergence_patience_seconds": payload.convergence_patience_seconds,
         "hybrid_seed_count": request.hybrid_seed_count if payload.hybrid_seed_count is None else payload.hybrid_seed_count,
         "early_stop_patience": request.early_stop_patience if payload.early_stop_patience is None else payload.early_stop_patience,
     })
-    max_time_sec = max(1, int(solver_request.safety_limit_seconds or solver_request.max_time_seconds))
-    search_budget_sec = max(
-        1,
-        min(
-            max_time_sec,
-            int(
-                solver_request.search_time_seconds
-                or derive_search_seconds_from_ceiling(max_time_sec)
-            ),
-        ),
+    max_time_sec: Optional[int] = (
+        int(solver_request.safety_limit_seconds)
+        if solver_request.safety_limit_seconds is not None
+        else (
+            int(solver_request.max_time_seconds)
+            if resolved_stop_mode == "FIXED_CEILING" and solver_request.max_time_seconds is not None
+            else None
+        )
+    )
+    search_budget_sec = (
+        max(1, int(solver_request.search_time_seconds))
+        if solver_request.search_time_seconds is not None
+        else (
+            derive_search_seconds_from_ceiling(max_time_sec)
+            if max_time_sec is not None
+            else 60
+        )
     )
     return request, solver_request, warehouse_profiles, search_budget_sec, max_time_sec
 
@@ -523,7 +533,14 @@ def _execute_demo_solver(
         control = batch.candidates[0].result
         if control.status == "SUCCESS":
             warehouses = TypeAdapter(list[TrialWarehouse]).validate_python(warehouse_profiles)
-            deadline = min(started + (solver_request.safety_limit_seconds or solver_request.max_time_seconds), perf_counter() + 12)
+            cap_sec = solver_request.safety_limit_seconds or (
+                solver_request.max_time_seconds if solver_request.stop_mode == "FIXED_CEILING" else None
+            )
+            deadline = (
+                min(started + cap_sec, perf_counter() + 12)
+                if cap_sec is not None
+                else (perf_counter() + 12)
+            )
             trial, _ = search_transfers(solver_request, control, warehouses, deadline, max_trials=64)
             comparison = DemoTransferComparison(
                 direct_cost_vnd=control.total_cost_vnd,

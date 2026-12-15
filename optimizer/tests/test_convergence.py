@@ -286,6 +286,28 @@ def test_demo_run_job_stop_requires_verified_solution(monkeypatch):
             demo_module._DEMO_RUN_JOBS.pop(job_id, None)
 
 
+def test_uncapped_rolling_policy_only_stops_after_verified_stagnation():
+    policy = resolve_convergence_policy(
+        order_count=183,
+        item_count=984,
+        physical_vehicle_count=30,
+        stop_mode="CONVERGENCE",
+        requested_min_explore_seconds=60,
+        requested_patience_seconds=60,
+    )
+    assert policy.safety_limit_seconds is None
+    assert (policy.min_explore_seconds, policy.patience_seconds) == (60, 60)
+    now = 3610.0
+    monitor = ConvergenceMonitor(policy, clock=lambda: now, started_at=0.0)
+    assert monitor.evaluate_single_pass_tick() == "CONTINUE"
+    monitor.observe_live_best(tier_key=(0, 4), score=1000, verified=True)
+    now = 3669.0
+    monitor.observe_live_best(tier_key=(0, 0), score=100, verified=False)
+    assert monitor.evaluate_single_pass_tick() == "CONTINUE"
+    now = 3670.0
+    assert monitor.evaluate_single_pass_tick() == "STOP_CONVERGED"
+
+
 def test_single_pass_policy_and_live_early_stop_tick():
     policy = resolve_convergence_policy(
         order_count=165,
@@ -339,3 +361,349 @@ def test_single_pass_policy_and_live_early_stop_tick():
     # After min_explore (120s) and patience_seconds (80s since milestone at 25s -> 105s+), stop fires.
     now = 121.0
     assert monitor.evaluate_single_pass_tick() == "STOP_CONVERGED"
+
+
+def test_convergence_monitor_freezes_stagnant_sec_during_polishing_3d():
+    now = 0.0
+    policy = resolve_convergence_policy(
+        order_count=165,
+        item_count=850,
+        physical_vehicle_count=30,
+        stop_mode="CONVERGENCE",
+        requested_max_time_seconds=3600,
+    )
+    monitor = ConvergenceMonitor(policy, clock=lambda: now, started_at=0.0)
+
+    now = 25.0
+    monitor.observe_live_best(
+        tier_key=(0, 0),
+        score=260_000_000,
+        tiebreak=(255_000_000, 18),
+        operating_cost_vnd=255_000_000,
+        served_count=165,
+        active_routes=18,
+        is_complete=True,
+    )
+    now = 121.0
+    assert monitor.evaluate_single_pass_tick() == "STOP_CONVERGED"
+    monitor.freeze_stagnation(at=now)
+    monitor.set_phase("POLISHING_3D")
+    assert monitor.state.stagnant_sec == 96.0
+
+    # Advancing wall clock + calling evaluate_single_pass_tick() during POLISHING_3D must NOT unfreeze stagnant_sec.
+    now = 250.0
+    assert monitor.evaluate_single_pass_tick() == "STOP_CONVERGED"
+    assert monitor.state.stagnant_sec == 96.0
+    monitor.mark_stop_reason("CONVERGED")
+    payload = monitor.state.to_payload(now=now)
+    assert payload["stagnant_sec"] == 96.0
+    assert payload["elapsed_sec"] == 250.0
+    assert payload["phase"] == "COMPLETED"
+    assert payload["stop_reason"] == "CONVERGED"
+
+
+def test_hybrid_engine_exits_promptly_when_stop_event_set_on_large_horizon():
+    from threading import Timer
+    from app.hybrid_alns_engine import PackingAwareHybridALNSOptimizer
+
+    req = comparison_request().model_copy(
+        update={"search_time_seconds": 600, "max_time_seconds": 600}
+    )
+    stop_event = Event()
+    timer = Timer(0.6, stop_event.set)
+    timer.start()
+    t0 = monotonic()
+    try:
+        opt = PackingAwareHybridALNSOptimizer(
+            req,
+            time_budget_seconds=600.0,
+            random_seed=42,
+            stop_event=stop_event,
+        )
+        res = opt.solve()
+    finally:
+        timer.cancel()
+    elapsed = monotonic() - t0
+    assert stop_event.is_set()
+    assert elapsed < 12.0, f"Expected prompt exit after stop_event, took {elapsed:.2f}s"
+    assert res.status == "SUCCESS"
+    assert len(res.unassigned_orders) == 0
+
+
+def _large_convergence_test_request(*, job_id: str):
+    base = comparison_request()
+    order_tpl = base.orders[0]
+    large_orders = [
+        order_tpl.model_copy(
+            update={
+                "id": f"ord-c-{idx}",
+                "order_number": f"ORD-C-{idx}",
+                "source_order_id": f"ord-c-{idx}",
+                "split_group_id": None,
+                "items": [
+                    item.model_copy(update={"id": f"item-c-{idx}"})
+                    for item in order_tpl.items
+                ],
+            }
+        )
+        for idx in range(60)
+    ]
+    n_nodes = 1 + len(large_orders) * 2
+    request = base.model_copy(
+        update={
+            "job_id": job_id,
+            "orders": large_orders,
+            "hybrid_seed_count": 2,
+            "early_stop_patience": 0,
+            "stop_mode": "CONVERGENCE",
+            "max_time_seconds": 3600,
+            "safety_limit_seconds": 3600,
+            "distance_matrix_meters": [[0 if i == j else 1_000 for j in range(n_nodes)] for i in range(n_nodes)],
+            "duration_matrix_seconds": [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)],
+        }
+    )
+    return request, large_orders
+
+
+def test_single_pass_coordinator_breaks_straggler_with_ready_grace_via_public_solve(monkeypatch):
+    from threading import Timer
+    from app import multi_start as ms_module
+    from app.multi_start import MultiStartFleetOptimizer
+    from test_multi_start import _mock_plan
+
+    request, large_orders = _large_convergence_test_request(job_id=f"sp-ready-{uuid4().hex[:8]}")
+    plan = _mock_plan(
+        "single-pass-break",
+        "SUCCESS",
+        100_000,
+        [item.id for order in large_orders for item in order.items],
+    )
+    release_straggler = Event()
+    observed_phases = []
+
+    def seed_aware_hybrid(_req, _obj, seed, _budget, *args, **kwargs):
+        if seed == 0:
+            sleep(0.05)
+            return seed, plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None
+        release_straggler.wait(timeout=10.0)
+        return seed, None, None, [], "hung"
+
+    # Ready grace (0.25s) is intentionally much shorter than hard grace (2.0s) so
+    # finishing in < 1.3s proves immediate ingestion triggered the ready-bundle cutoff.
+    monkeypatch.setattr(ms_module, "_POST_STOP_READY_GRACE_SEC", 0.25)
+    monkeypatch.setattr(ms_module, "_POST_STOP_HARD_GRACE_SEC", 2.0)
+    monkeypatch.setattr(ms_module.os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(ms_module, "_solve_hybrid_worker_bundle", seed_aware_hybrid)
+    monkeypatch.setattr(ms_module, "_solve_ils_worker_bundle", seed_aware_hybrid)
+    monkeypatch.setattr(MultiStartFleetOptimizer, "_search_direct_span", lambda *args: None)
+    monkeypatch.setattr(ms_module, "is_fully_served", lambda p, *_a, **_k: p.status == "SUCCESS")
+    monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms_module.BaselineCostCalculator, "compute_direct_dedicated", lambda self: None)
+
+    stop_event = Event()
+    timer = Timer(0.20, stop_event.set)
+    timer.start()
+    t0 = monotonic()
+    try:
+        opt = MultiStartFleetOptimizer(
+            request,
+            stop_event=stop_event,
+            progress_callback=lambda p: observed_phases.append(p.get("phase")),
+        )
+        opt._allow_process_pool = False
+        batch = opt.solve(max_candidates=2)
+    finally:
+        timer.cancel()
+        release_straggler.set()
+    elapsed = monotonic() - t0
+
+    assert elapsed < 1.3, f"Expected ready grace (~0.25s), not hard grace (2.0s) or safety wait: {elapsed:.2f}s"
+    assert batch.stop_reason == "USER_STOP"
+    assert batch.candidates
+    assert "POLISHING_3D" in observed_phases
+
+
+def test_single_pass_timeout_without_bundle_never_reports_infeasible(monkeypatch):
+    from app import multi_start as ms_module
+    from app.convergence import ConvergencePolicy
+    from app.multi_start import MultiStartFleetOptimizer
+
+    request, large_orders = _large_convergence_test_request(job_id=f"sp-timeout-{uuid4().hex[:8]}")
+    release_workers = Event()
+
+    def live_then_hung(_req, _obj, seed, _budget, *args, **kwargs):
+        q = next((a for a in (*args, *kwargs.values()) if hasattr(a, "put")), None)
+        if q is not None:
+            q.put({
+                "kind": "BEST",
+                "phase": "ALNS",
+                "unassigned_count": 0,
+                "extra_trips": 0,
+                "est_sel_score": 120_000,
+                "est_cost_vnd": 120_000,
+                "active_routes": 1,
+                "total_orders": len(large_orders),
+                "served_count": len(large_orders),
+                "verified": True,
+            })
+        release_workers.wait(timeout=10.0)
+        return seed, None, None, [], "timeout"
+
+    monkeypatch.setattr(ms_module, "_POST_STOP_READY_GRACE_SEC", 0.15)
+    monkeypatch.setattr(ms_module, "_POST_STOP_HARD_GRACE_SEC", 0.35)
+    monkeypatch.setattr(ms_module.os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(
+        ms_module,
+        "resolve_convergence_policy",
+        lambda **_kw: ConvergencePolicy(
+            stop_mode="CONVERGENCE",
+            safety_limit_seconds=3600.0,
+            min_cycles=1,
+            patience=1,
+            restart_patience=1,
+            min_delta=0.001,
+            max_restarts=0,
+            bootstrap_budget_seconds=1.0,
+            cycle_budget_seconds=1.0,
+            cross_seed_budget_seconds=0.5,
+            polish_budget_seconds=0.5,
+            min_explore_seconds=0.15,
+            patience_seconds=0.15,
+            post_stop_refine_cap_seconds=0.5,
+        ),
+    )
+    monkeypatch.setattr(ms_module, "_solve_hybrid_worker_bundle", live_then_hung)
+    monkeypatch.setattr(ms_module, "_solve_ils_worker_bundle", live_then_hung)
+    monkeypatch.setattr(MultiStartFleetOptimizer, "_search_direct_span", lambda *args: None)
+    monkeypatch.setattr(ms_module.BaselineCostCalculator, "compute_direct_dedicated", lambda self: None)
+
+    t0 = monotonic()
+    try:
+        opt = MultiStartFleetOptimizer(request)
+        opt._allow_process_pool = False
+        batch = opt.solve(max_candidates=2)
+    finally:
+        release_workers.set()
+    elapsed = monotonic() - t0
+
+    assert elapsed < 2.5
+    assert batch.candidates == []
+    assert batch.stop_reason == "SAFETY_LIMIT"
+    assert batch.no_plan_status == "TIMEOUT"
+    assert batch.convergence_progress.has_verified_solution is False
+
+
+def test_single_pass_recovers_verified_backup_checkpoint_when_workers_lost(monkeypatch):
+    from threading import Timer
+    from app import multi_start as ms_module
+    from app.multi_start import MultiStartFleetOptimizer
+    from app.plan_backup import load_verified_plan_backups, save_verified_plan_backup
+    from test_multi_start import _mock_plan
+
+    request, large_orders = _large_convergence_test_request(job_id=f"sp-backup-{uuid4().hex[:8]}")
+    plan = _mock_plan(
+        "backup-plan",
+        "SUCCESS",
+        95_000,
+        [item.id for order in large_orders for item in order.items],
+    )
+    release_workers = Event()
+
+    def backup_then_hang(req_dict, _obj, seed, _budget, *args, **kwargs):
+        from app.models import FleetOptimizationRequest
+        worker_req = FleetOptimizationRequest.model_validate(req_dict)
+        save_verified_plan_backup(
+            worker_req,
+            strategy_key=f"hybrid-seed-{seed}-p1",
+            strategy_label=f"Packing-aware Hybrid ALNS (seed {seed})",
+            plan=plan,
+        )
+        release_workers.wait(timeout=10.0)
+        return seed, None, None, [], "lost"
+
+    monkeypatch.setattr(ms_module, "_POST_STOP_READY_GRACE_SEC", 0.15)
+    monkeypatch.setattr(ms_module, "_POST_STOP_HARD_GRACE_SEC", 0.30)
+    monkeypatch.setattr(ms_module.os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(ms_module, "_solve_hybrid_worker_bundle", backup_then_hang)
+    monkeypatch.setattr(ms_module, "_solve_ils_worker_bundle", lambda *a, **kw: (release_workers.wait(10.0) and None) or (0, None, None, [], "lost"))
+    monkeypatch.setattr(MultiStartFleetOptimizer, "_search_direct_span", lambda *args: None)
+    monkeypatch.setattr(ms_module, "is_fully_served", lambda p, *_a, **_k: p.status == "SUCCESS")
+    monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms_module.BaselineCostCalculator, "compute_direct_dedicated", lambda self: None)
+
+    stop_event = Event()
+    timer = Timer(0.20, stop_event.set)
+    timer.start()
+    try:
+        opt = MultiStartFleetOptimizer(request, stop_event=stop_event)
+        opt._allow_process_pool = False
+        batch = opt.solve(max_candidates=2)
+    finally:
+        timer.cancel()
+        release_workers.set()
+
+    assert batch.fully_served_candidate_count >= 1
+    assert len(batch.candidates) >= 1
+    assert batch.candidates[0].result.total_cost_vnd == 95_000
+    assert load_verified_plan_backups(request) == []
+
+
+def test_single_pass_rolling_immediate_ingestion_hits_ready_grace(monkeypatch):
+    from threading import Timer
+    from app import multi_start as ms_module
+    from app.multi_start import MultiStartFleetOptimizer
+    from test_multi_start import _mock_plan
+
+    request, large_orders = _large_convergence_test_request(job_id=f"sp-roll-{uuid4().hex[:8]}")
+    request = request.model_copy(
+        update={
+            "rolling_next_dispatch_sec": 3600,
+            "rolling_required_order_ids": [large_orders[0].id],
+        }
+    )
+    plan = _mock_plan(
+        "rolling-ready-break",
+        "SUCCESS",
+        88_000,
+        [item.id for order in large_orders for item in order.items],
+    )
+    release_straggler = Event()
+
+    def seed_aware_rolling(_req, _obj, seed, _budget, *args, **kwargs):
+        if seed == 0:
+            sleep(0.05)
+            return seed, plan.model_dump(), {"selection_score_vnd": 88_000, "active_route_count": 1}, [], None
+        release_straggler.wait(timeout=10.0)
+        return seed, None, None, [], "hung"
+
+    monkeypatch.setattr(ms_module, "_POST_STOP_READY_GRACE_SEC", 0.25)
+    monkeypatch.setattr(ms_module, "_POST_STOP_HARD_GRACE_SEC", 2.0)
+    monkeypatch.setattr(ms_module.os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(ms_module, "_solve_hybrid_worker_bundle", seed_aware_rolling)
+    monkeypatch.setattr(ms_module, "_solve_ils_worker_bundle", seed_aware_rolling)
+    monkeypatch.setattr(MultiStartFleetOptimizer, "_search_direct_span", lambda *args: None)
+    monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms_module.BaselineCostCalculator, "compute_direct_dedicated", lambda self: None)
+    monkeypatch.setattr(
+        ms_module,
+        "_rolling_plan",
+        lambda _req, cand: cand if cand.routes else None,
+    )
+
+    stop_event = Event()
+    timer = Timer(0.20, stop_event.set)
+    timer.start()
+    t0 = monotonic()
+    try:
+        opt = MultiStartFleetOptimizer(request, stop_event=stop_event)
+        opt._allow_process_pool = False
+        batch = opt.solve(max_candidates=2)
+    finally:
+        timer.cancel()
+        release_straggler.set()
+    elapsed = monotonic() - t0
+
+    assert elapsed < 1.3, f"Rolling ready-bundle grace failed, waited: {elapsed:.2f}s"
+    assert batch.stop_reason == "USER_STOP"
+    assert batch.candidates
+    assert batch.candidates[0].result.total_cost_vnd == 88_000

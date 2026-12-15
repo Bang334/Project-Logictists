@@ -338,6 +338,8 @@ export type FleetOptimizationBatchResult = {
     max_restarts?: number;
     best_score?: number | null;
     best_operating_cost_vnd?: number | null;
+    initial_operating_cost_vnd?: number | null;
+    lowest_operating_cost_vnd?: number | null;
     served_count?: number;
     candidate_count?: number;
     last_improved_at?: number | null;
