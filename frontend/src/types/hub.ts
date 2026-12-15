@@ -11,7 +11,7 @@ export interface HubIntakeReview {
   declaredCount: number; receivedCount: number; damagedCount: number; priorAmountVnd: string;
   amountVnd: number | null; missingPackageIds: string[]; extraPackageIds: string[];
 }
-export interface HubOrder extends Order { transportMode: 'HUB_TO_HUB'; reviewStatus: 'SUBMITTED' | 'NEEDS_INFORMATION' | 'APPROVED' | 'REJECTED' | null; hubCancellationPending?: boolean; hubRelayLocationId?: string; hubIntakeReview?: HubIntakeReview | null }
+export interface HubOrder extends Order { transportMode: 'HUB_TO_HUB'; reviewStatus: 'SUBMITTED' | 'NEEDS_INFORMATION' | 'APPROVED' | 'REJECTED' | null; hubCancellationPending?: boolean; hubRelayLocationId?: string; hubIntakeReview?: HubIntakeReview | null; hubEstimatedAmountVnd?: number | null; hubFinalAmountVnd?: number | null; hubAutomaticFreight?: boolean; hubPaidAt?: string | null; hubPaidAmountVnd?: number | null }
 export interface HubReadyStop {
   id: string; type: 'PICKUP' | 'DELIVERY'; sequence: number; locationId: string;
   warehouseCode: string; warehouseName: string; address: string; latitude: number; longitude: number;
@@ -59,7 +59,8 @@ export interface InboundOrder {
   packages: WarehousePackage[];
 }
 export interface WarehouseStop { id: string; sequence?: number; visitId?: string; blockedByPreviousVisit?: boolean; visitSize?: number; gpsDeparture?: boolean; departureReadyAt?: string | null; stopType: string; status: string; actualArrivalTime: string | null; actualDepartureTime: string | null; plannedArrivalTime: string | null; trip: { id: string; tripNumber: string; version: number; status: string; departureDriverStatus?: 'ASSIGNED' | 'ACCEPTED' | 'REJECTED' | null; hubRelayLeg?: 'INBOUND' | 'OUTBOUND' | null; vehicle?: { plateNumber: string; status?: string } }; tasks: Array<{ id: string; action: 'LOAD' | 'UNLOAD'; plannedQuantity?: number; actualQuantity: number | null; package: WarehousePackage | null }>; cancellations?: Array<{ orderId: string; orderNumber: string; packageCodes: string[] }>; recoveryPackageIds?: string[] }
-export interface ServiceRoute { id: string; sourceLocationId: string; destinationLocationId: string; effectiveFrom: string; effectiveTo: string | null; active: boolean; updatedAt?: string }
+export interface FreightTariffInput { referenceTripNumber: string; referenceLoadKg: number; minimumVnd: number; volumetricKgPerM3: number }
+export interface ServiceRoute { id: string; sourceLocationId: string; destinationLocationId: string; effectiveFrom: string; effectiveTo: string | null; active: boolean; updatedAt?: string; freightTariff?: (FreightTariffInput & { operatingCostVnd: number }) | null }
 export interface WarehouseVehicleIdentity { id: string; plateNumber: string; updatedAt: string }
 export type ParkedWarehouseVehicle = WarehouseVehicleIdentity & { status: string } & (
   | { warehousePresentSince: string; source: 'TRIP' | 'WAREHOUSE' }
@@ -123,6 +124,11 @@ export function parseHubOrder(v: unknown): HubOrder {
   if (order.transportMode !== 'HUB_TO_HUB' || ![null, 'SUBMITTED', 'NEEDS_INFORMATION', 'APPROVED', 'REJECTED'].includes(order.reviewStatus ?? null)) throw new Error('Yêu cầu không thuộc luồng liên kho');
   const intake = hubRecord(v) ? v.hubIntakeReview : undefined;
   return { ...order, transportMode: 'HUB_TO_HUB', reviewStatus: order.reviewStatus ?? null,
+    ...(hubRecord(v) && number(v.hubEstimatedAmountVnd) ? { hubEstimatedAmountVnd: v.hubEstimatedAmountVnd } : {}),
+    ...(hubRecord(v) && number(v.hubFinalAmountVnd) ? { hubFinalAmountVnd: v.hubFinalAmountVnd } : {}),
+    ...(hubRecord(v) && typeof v.hubAutomaticFreight === 'boolean' ? { hubAutomaticFreight: v.hubAutomaticFreight } : {}),
+    ...(hubRecord(v) && number(v.hubPaidAmountVnd) ? { hubPaidAmountVnd: v.hubPaidAmountVnd } : {}),
+    ...(hubRecord(v) && nullableTimestamp(v.hubPaidAt) ? { hubPaidAt: v.hubPaidAt } : {}),
     ...(intake != null ? { hubIntakeReview: parseHubIntake(intake) } : {}),
     hubCancellationPending: hubRecord(v) && v.hubCancellationPending === true,
     ...(hubRecord(v) && typeof v.hubRelayLocationId === 'string' ? { hubRelayLocationId: v.hubRelayLocationId } : {}) };
@@ -252,7 +258,18 @@ function assertServiceRoute(v: unknown): asserts v is ServiceRoute {
   if (hubRecord(v) && v.updatedAt !== undefined && (!text(v.updatedAt) || !Number.isFinite(Date.parse(v.updatedAt)))) throw new Error('Phiên bản tuyến không hợp lệ');
   if (!hubRecord(v) || !text(v.id) || !text(v.sourceLocationId) || !text(v.destinationLocationId) || !text(v.effectiveFrom) || !Number.isFinite(Date.parse(v.effectiveFrom)) || (v.effectiveTo !== null && (!text(v.effectiveTo) || !Number.isFinite(Date.parse(v.effectiveTo)))) || typeof v.active !== 'boolean') throw new Error('Tuyến phục vụ không hợp lệ');
 }
-export function parseServiceRoute(v: unknown): ServiceRoute { assertServiceRoute(v); return v; }
+export function parseServiceRoute(v: unknown): ServiceRoute {
+  assertServiceRoute(v);
+  if (v.freightTariff != null) {
+    const tariff = v.freightTariff;
+    if (!hubRecord(tariff) || !text(tariff.referenceTripNumber) || !positiveInteger(tariff.referenceLoadKg) ||
+      !positiveInteger(tariff.operatingCostVnd) || !positiveInteger(tariff.volumetricKgPerM3) ||
+      !number(tariff.minimumVnd) || !Number.isSafeInteger(tariff.minimumVnd) || tariff.minimumVnd < 0) {
+      throw new Error('Biểu cước tuyến không hợp lệ');
+    }
+  }
+  return v;
+}
 function vehicleIdentity(v: Record<string, unknown>): WarehouseVehicleIdentity {
   if (!text(v.id) || !text(v.plateNumber) || !text(v.updatedAt) || !Number.isFinite(Date.parse(v.updatedAt))) {
     throw new Error('Thông tin xe không hợp lệ');

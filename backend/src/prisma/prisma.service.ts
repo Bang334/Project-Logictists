@@ -11,7 +11,8 @@ const RETRYABLE_READ_ACTIONS = new Set<Prisma.PrismaAction>([
   'aggregate',
   'groupBy',
 ]);
-const TRANSIENT_DB_CODES = new Set(['P1001', 'P1002', 'P1008', 'P1017', 'P2024']);
+// P2024 already waited for a pool slot. Rejoining the same queue increases contention.
+const TRANSIENT_DB_CODES = new Set(['P1001', 'P1002', 'P1008', 'P1017']);
 const TRANSIENT_DB_PATTERN =
   /Server has closed the connection|ConnectionReset|ECONNRESET|ETIMEDOUT|Can't reach database server/i;
 const RETRY_DELAYS_MS = [200, 500];

@@ -130,7 +130,7 @@ export const monitoringApi = {
   },
   packageEvents: async (id: string, pageNumber: number) => packageEvents((await apiClient.get<unknown>(`/trip-monitoring/${encodeURIComponent(id)}/package-events`, { params: { page: pageNumber, pageSize: 20 }, timeout: 12000 })).data),
   resources: async (search = '') => object({ vehicles: array(object({ id: str, plateNumber: str })), drivers: array(object({ id: str, fullName: str })) })((await apiClient.get<unknown>('/trip-monitoring/resources', { params: { search }, timeout: 12000 })).data),
-  list: async (params: Record<string, string | number | undefined>) => page((await apiClient.get<unknown>('/trip-monitoring', { params, timeout: 12000 })).data),
+  list: async (params: Record<string, string | number | undefined>, signal?: AbortSignal) => page((await apiClient.get<unknown>('/trip-monitoring', { params, signal, timeout: 12000 })).data),
   detail: async (id: string) => detail((await apiClient.get<unknown>(`/trip-monitoring/${encodeURIComponent(id)}`, { timeout: 12000 })).data),
   events: async (id: string, pageNumber: number) => events((await apiClient.get<unknown>(`/trip-monitoring/${encodeURIComponent(id)}/events`, { params: { page: pageNumber, pageSize: 20 }, timeout: 12000 })).data),
   pod: async (tripId: string, id: string): Promise<Blob> => {

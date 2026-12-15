@@ -1,0 +1,24 @@
+# Đề xuất kho và xác nhận thanh toán tại kho
+
+## Web và API
+
+- Nhân viên kho cập nhật tình trạng tại kho được cấp. Đọc `GET /warehouses/:id/receiving-status`. Ghi `PATCH /warehouses/:id/receiving-status` với `full`, `expectedUpdatedAt` và `Idempotency-Key`.
+- Điều phối viên mở **Duyệt yêu cầu** để đọc `GET /hub/orders/:id/warehouse-options`. API dùng quãng đường xe chạy, từ địa chỉ gửi đến kho nguồn hoặc từ kho đích đến địa chỉ nhận. Kho nguồn thay thế thuộc chi nhánh đang chủ trì đơn. Khi gửi đề xuất, backend kiểm tra lại kho, phiên bản, khoảng cách và tuyến đang phục vụ.
+- `POST /hub/orders/:id/review` với `decision: "APPROVED"` nhận thêm `sourceReplacementId`, `destinationReplacementId` nếu đầu tương ứng đầy, và `estimatedAmountVnd` là tổng cước dự kiến điều phối viên gửi khách. Đơn có đề xuất cước chờ khách xác nhận trên app.
+- Tab **Thanh toán tại kho** đọc `GET /warehouses/:id/intake-bills`. Khi đã thu được tiền, gửi `POST /warehouses/:id/intake-bills/:orderId/confirm-payment` với `version`, `amountVnd` và `Idempotency-Key`. Kho nguồn là bên ghi nhận. Đơn theo luồng có cước dự kiến bị giữ ngoài hàng chờ lập chuyến đến khi đủ kiện hợp lệ và có khoản thu.
+
+## Hợp đồng Shop Live
+
+1. Khi tạo hoặc sửa bản khai, gửi `requestedAddresses` gồm `sender` và `recipient`. Mỗi đầu gồm `address`, `latitude`, `longitude` do khách chọn và xác nhận. Hệ thống lưu địa chỉ này riêng với địa chỉ kho trên `stops`.
+2. Sau khi đơn được duyệt, tải lại `GET /hub/orders/:id`. Nếu `hubEstimatedAmountVnd` có giá trị, hiển thị cặp kho hiện tại trên `stops` và tổng cước này. Cùng với `version` và `acceptedProtectionFeeVnd` đang dùng, gửi `acceptedEstimatedAmountVnd` trong `POST /hub/orders/:id/confirm-service`. Nếu trả 409, tải lại thông tin trước khi xác nhận. Nếu nhận `HUB_WAREHOUSE_RECEIVING_CHANGED`, hiển thị chờ điều phối viên gửi lại phương án.
+3. Sau khi kho ghi nhận, đọc `hubPaidAt` và `hubPaidAmountVnd` từ chi tiết đơn. Hiển thị bill đã thu tiền với mã đơn, số tiền VND và thời điểm. Có thể làm mới khi nhận `hub:order-updated` hoặc mở lại màn.
+
+Đơn cũ tiếp tục dùng hợp đồng cũ khi thiếu địa chỉ gửi nhận và cước dự kiến mới. Nối app và nghiệm thu trên QA trước khi bật luồng cho khách.
+
+## Cước theo dự toán tuyến
+
+Admin mở **Kho và tuyến phục vụ → Tuyến phục vụ toàn mạng → Biểu cước**. Nhập mã chuyến tham chiếu do bộ tối ưu lập và đã duyệt, khối lượng tính cước tham chiếu, cước tối thiểu và hệ số quy đổi. Chuyến mẫu phải có toàn bộ điểm lấy và giao đúng cặp kho có hướng. Backend lấy nhiên liệu, chi phí xe, tài xế, phí đường và phụ cấp qua đêm từ dự toán đã duyệt. Các khoản chấm điểm trong solver được loại khỏi đơn giá. Số tham chiếu và phiên bản dự toán được ghi khi lưu.
+
+Đơn giá mỗi kg là tổng chi phí vận hành mẫu chia cho khối lượng tham chiếu, làm tròn lên VND. Khối lượng tính cước từng kiện là số lớn hơn giữa khối lượng cân và thể tích nhân hệ số. Cộng khối lượng các kiện rồi làm tròn lên kg. Cộng cước theo khối lượng của các chặng rồi so với tổng mức tối thiểu của tuyến để áp sàn một lần cho đơn. Cộng phụ phí bảo vệ đã xác nhận nếu có kiện còn dùng dịch vụ đó. Đơn trung chuyển cần có biểu cước cho từng chặng.
+
+Khi điều phối viên gửi phương án, backend chọn biểu cước theo tuyến đã chốt và lưu bản chụp. Cước dự kiến dùng số đo khai báo. Bill cuối dùng phiếu thực nhận và cùng biểu cước. Đơn thiếu hoặc dư kiện nhận cước đối soát tính tự động nếu có hàng hợp lệ, rồi chờ lựa chọn của khách. Shop Live có thể đọc `hubFinalAmountVnd` để hiện bill cuối trước khi thu tiền. Tuyến chưa cấu hình vẫn dùng quy trình báo cước nhập tay đã có.

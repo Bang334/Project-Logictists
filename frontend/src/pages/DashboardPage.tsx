@@ -26,19 +26,19 @@ const message = (e: unknown) => e instanceof Error && e.message.startsWith('Cont
 
 // Each section fails independently. Keep only same-query data on a transient
 // error; discard previous data on scope/query changes and authorization errors.
-function useSnapshot<T>(key: string, refresh: number, load: () => Promise<T>, enabled = true) {
+function useSnapshot<T>(key: string, refresh: number, load: (signal: AbortSignal) => Promise<T>, enabled = true) {
   const [state, setState] = useState<{ key: string; data?: T; error?: string; busy: boolean }>({ key, busy: enabled });
   const loader = useRef(load); loader.current = load;
   useEffect(() => {
-    let disposed = false;
     if (!enabled) { setState({ key, busy: false }); return; }
+    const controller = new AbortController();
     setState(old => ({ key, data: old.key === key ? old.data : undefined, error: old.key === key ? old.error : undefined, busy: true }));
-    void loader.current().then(data => { if (!disposed) setState({ key, data, busy: false }); }).catch(e => {
-      if (!disposed) setState(old => ({ key, data: axios.isAxiosError(e) && [401, 403].includes(e.response?.status || 0) ? undefined : old.key === key ? old.data : undefined, error: message(e), busy: false }));
+    void loader.current(controller.signal).then(data => { if (!controller.signal.aborted) setState({ key, data, busy: false }); }).catch(e => {
+      if (!controller.signal.aborted) setState(old => ({ key, data: axios.isAxiosError(e) && [401, 403].includes(e.response?.status || 0) ? undefined : old.key === key ? old.data : undefined, error: message(e), busy: false }));
     });
-    return () => { disposed = true; };
+    return () => controller.abort();
   }, [key, refresh, enabled]);
-  return state.key === key ? state : { key, busy: enabled };
+  return enabled && state.key === key ? state : { key, busy: enabled };
 }
 
 function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => void }) {
@@ -66,14 +66,8 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
     status: tripMode === 'completed' ? 'COMPLETED' : tripStatus,
     ...(tripMode === 'current' ? {} : { from, to, timeBasis: tripMode === 'departed' ? 'actualStartTime' : tripMode === 'completed' ? 'actualEndTime' : 'plannedStartTime' }),
   };
-  const summary = useSnapshot(`${scope}:${from}:${to}`, refresh, () => dashboardApi.summary({ from, to, branchId }), !blocked && validRange);
-  const details = useSnapshot(`${scope}:${itemMetric}:${page('itemPage')}`, refresh, () => dashboardApi.items({ metric: itemMetric, page: page('itemPage'), branchId }), !blocked && can(permission(itemMetric)));
-  const issues = useSnapshot(`${scope}:${issue}:${page('issuePage')}`, refresh, () => dashboardApi.items({ metric: issue, page: page('issuePage'), branchId }), !blocked && can(permission(issue)));
-  const trips = useSnapshot(`${scope}:${JSON.stringify(tripParams)}`, refresh, () => monitoringApi.list(tripParams), !blocked && can('trips.read') && (tripMode === 'current' || validRange));
   const incidentFilter = query.get('incidentFilter') === 'overdue' ? 'overdue' : 'open';
   const incidentPage = page('incidentPage');
-  const operations = useSnapshot(`${scope}:${from}:${to}:${incidentFilter}:${incidentPage}`, refresh,
-    () => dashboardApi.operations({ from, to, branchId, incidents: incidentFilter, page: incidentPage }), !blocked && validRange && can('trips.read'));
   const admin = isCompanyAdmin(user);
   const canMonitorTrips = canOpenTab(user, 'trips', can, branchId);
   const companyReport = admin && can('orders.read') && can('trips.read');
@@ -81,9 +75,21 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
     user?.grants.some(grant => grant.role === 'BRANCH_DISPATCH_LEAD' && grant.scopeType === 'BRANCH' &&
       (!branchId || branchId === grant.branchId)));
   const reportView = companyReport || leadReport;
+  const showSection = (section: string) => !blocked && (!reportView || openSections.includes(section));
+  const summary = useSnapshot(`${scope}:${from}:${to}`, refresh,
+    signal => dashboardApi.summary({ from, to, branchId }, signal), validRange && (showSection('summary') || showSection('issues')));
+  const details = useSnapshot(`${scope}:${itemMetric}:${page('itemPage')}`, refresh,
+    signal => dashboardApi.items({ metric: itemMetric, page: page('itemPage'), branchId }, signal), showSection('resources') && can(permission(itemMetric)));
+  const issues = useSnapshot(`${scope}:${issue}:${page('issuePage')}`, refresh,
+    signal => dashboardApi.items({ metric: issue, page: page('issuePage'), branchId }, signal), showSection('issues') && can(permission(issue)));
+  const trips = useSnapshot(`${scope}:${JSON.stringify(tripParams)}`, refresh,
+    signal => monitoringApi.list(tripParams, signal), showSection('trips') && can('trips.read') && (tripMode === 'current' || validRange));
+  const operations = useSnapshot(`${scope}:${from}:${to}:${incidentFilter}:${incidentPage}`, refresh,
+    signal => dashboardApi.operations({ from, to, branchId, incidents: incidentFilter, page: incidentPage }, signal),
+    showSection('incidents') && validRange && can('trips.read'));
   const showBranchReport = reportView && !blocked && validRange;
   const branchPerformance = useSnapshot(`${scope}:${from}:${to}`, refresh,
-    () => dashboardApi.branchPerformance({ from, to, branchId }), showBranchReport);
+    signal => dashboardApi.branchPerformance({ from, to, branchId }, signal), showBranchReport);
   const navigate = (changes: Record<string, string | undefined>) => {
     const next = new URLSearchParams(query);
     for (const [key, value] of Object.entries(changes)) { if (value) next.set(key, value); else next.delete(key); }
@@ -96,17 +102,19 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
     window.addEventListener('popstate', back);
     return () => window.removeEventListener('popstate', back);
   }, [queryKey]);
+  const refreshing = summary.busy || trips.busy || details.busy || issues.busy || operations.busy || branchPerformance.busy;
+  const refreshError = summary.error || trips.error || details.error || issues.error || operations.error || branchPerformance.error;
   useEffect(() => {
     if (blocked) return;
-    if (summary.busy || trips.busy || details.busy || issues.busy) return;
-    if (summary.error || trips.error || details.error || issues.error) failures.current++;
+    if (refreshing) return;
+    if (refreshError) failures.current++;
     else { failures.current = 0; setPaused(false); }
     if (failures.current >= 3) { setPaused(true); return; }
     const timer = setTimeout(() => { if (!document.hidden) setRefresh(n => n + 1); }, Math.min(60000, 30000 * 2 ** failures.current));
     const visible = () => { if (!document.hidden) setRefresh(n => n + 1); };
     document.addEventListener('visibilitychange', visible);
     return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
-  }, [summary.busy, trips.busy, details.busy, issues.busy, summary.error, trips.error, details.error, issues.error, refresh, blocked]);
+  }, [refreshing, refreshError, refresh, blocked]);
   const canReadTrips = can('trips.read');
   useEffect(() => {
     const socket = getRealtimeSocket(); if (!socket) return;
@@ -235,7 +243,7 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
         {!admin && (user?.companyScope || (user?.branches.length ?? 0) > 1) && <Select aria-label="Chi nhánh Dashboard" value={branchId || 'ALL'} style={{ width: 250, maxWidth: '100%' }} onChange={v => setBranchId(v === 'ALL' ? undefined : v)} options={[{ value: 'ALL', label: 'Tất cả chi nhánh được cấp' }, ...(user?.branches || []).map(b => ({ value: b.id, label: b.name }))]} />}
         <label>Từ ngày giờ<Input aria-label="Từ ngày giờ" type="datetime-local" value={localTime(from)} onChange={e => { if (e.target.value) navigate({ from: new Date(e.target.value + '+07:00').toISOString(), tripPage: undefined }); }} /></label>
         <label>Đến trước<Input aria-label="Đến ngày giờ" type="datetime-local" value={localTime(to)} onChange={e => { if (e.target.value) navigate({ to: new Date(e.target.value + '+07:00').toISOString(), tripPage: undefined }); }} /></label>
-        <Button icon={<ReloadOutlined />} onClick={reload} loading={summary.busy || trips.busy || branchPerformance.busy}>Làm mới</Button>
+        <Button icon={<ReloadOutlined />} onClick={reload} loading={refreshing}>Làm mới</Button>
       </div>
     </header>
     {!validRange && <Alert type="error" message="Khoảng ngày giờ không hợp lệ: cần từ < đến, tối đa 366 ngày." />}

@@ -8,7 +8,17 @@ export class HubContactDto {
   @IsString() @IsNotEmpty() @MaxLength(50) phone!: string;
   @IsOptional() @IsEmail() @MaxLength(254) email?: string;
 }
+export class HubRequestedPointDto {
+  @IsString() @Matches(/\S/) @MaxLength(500) address!: string;
+  @IsNumber() @Min(-90) @Max(90) latitude!: number;
+  @IsNumber() @Min(-180) @Max(180) longitude!: number;
+}
+export class HubRequestedAddressesDto {
+  @IsDefined() @ValidateNested() @Type(() => HubRequestedPointDto) sender!: HubRequestedPointDto;
+  @IsDefined() @ValidateNested() @Type(() => HubRequestedPointDto) recipient!: HubRequestedPointDto;
+}
 export class CreateHubOrderDto {
+  @IsOptional() @ValidateNested() @Type(() => HubRequestedAddressesDto) requestedAddresses?: HubRequestedAddressesDto;
   @IsOptional() @IsUUID() relayLocationId?: string | null;
   @IsUUID() customerId!: string;
   @IsUUID() sourceLocationId!: string;
@@ -22,6 +32,9 @@ export class CreateHubOrderDto {
 }
 export class HubVersionDto { @IsInt() @Min(1) version!: number; }
 export class WarehouseMilestoneDto extends HubVersionDto { @IsOptional() @IsBoolean() visit?: boolean; }
+export class ConfirmWarehousePaymentDto extends HubVersionDto {
+  @IsInt() @Min(0) @Max(999999999) amountVnd!: number;
+}
 export class HubCancelDto extends HubVersionDto {
   @IsString() @Matches(/\S/) @MaxLength(2000) reason!: string;
 }
@@ -29,6 +42,15 @@ export class HubTimestampDto {
   @IsISO8601({ strict: true }) @Matches(/(Z|[+-]\d{2}:\d{2})$/) expectedUpdatedAt!: string;
 }
 export class VehicleCheckInDto extends HubTimestampDto {}
+export class WarehouseReceivingDto extends HubTimestampDto {
+  @IsBoolean() full!: boolean;
+}
+export class WarehouseFreightTariffDto extends HubTimestampDto {
+  @IsString() @Matches(/\S/) @MaxLength(100) referenceTripNumber!: string;
+  @IsInt() @Min(1) @Max(100000) referenceLoadKg!: number;
+  @IsInt() @Min(0) @Max(999999999) minimumVnd!: number;
+  @IsInt() @Min(1) @Max(5000) volumetricKgPerM3!: number;
+}
 export class HubVehicleDoorDto extends VehicleCheckInDto {
   @IsInt() @Min(1) @Max(2147483647) rearDoorWidthMm!: number;
   @IsInt() @Min(1) @Max(2147483647) rearDoorHeightMm!: number;
@@ -44,14 +66,21 @@ export class UpdateHubOrderDto extends CreateHubOrderDto { @IsInt() @Min(1) vers
 export class ReviewHubOrderDto extends HubVersionDto {
   @IsEnum(TransportReviewStatus) decision!: TransportReviewStatus;
   @IsOptional() @IsString() @MaxLength(2000) note?: string;
+  @IsOptional() @IsUUID() sourceReplacementId?: string;
+  @IsOptional() @IsUUID() destinationReplacementId?: string;
+  @IsOptional() @IsInt() @Min(0) @Max(999999999) estimatedAmountVnd?: number;
 }
 export class ConfirmHubServiceDto extends HubVersionDto {
   @IsInt() @Min(0) @Max(999999999) acceptedProtectionFeeVnd!: number;
+  @IsOptional() @IsInt() @Min(0) @Max(999999999) acceptedEstimatedAmountVnd?: number;
 }
 export class HubPageDto {
   @IsOptional() @IsUUID() branchId?: string;
   @Type(() => Number) @IsInt() @Min(1) @Max(100000) page = 1;
   @Type(() => Number) @IsInt() @Min(1) @Max(100) pageSize = 25;
+}
+export class WarehouseQueryDto extends HubPageDto {
+  @IsOptional() @IsString() @MaxLength(150) search?: string;
 }
 export class WarehouseVehiclesQueryDto extends HubPageDto {
   @IsOptional() @IsIn(['roster', 'parked', 'parking-overview']) view?: 'roster' | 'parked' | 'parking-overview';

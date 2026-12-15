@@ -6,6 +6,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import LoginPage from './pages/LoginPage';
 import Navbar from './components/Navbar';
 import Sidebar from './components/Sidebar';
+import PageErrorBoundary from './components/PageErrorBoundary';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage'));
@@ -96,7 +97,9 @@ const MainLayout: React.FC = () => {
           mobileOpen={mobileMenuOpen} onCloseMenu={() => setMobileMenuOpen(false)} />
         <Content key={`${user.id}:${scopeVersion}`} className="tms-content" style={{ background: '#f8fafc' }}>
           {error && <Alert type="warning" showIcon message={error} />}
-          <Suspense fallback={<Spin />}>{renderContent()}</Suspense>
+          <PageErrorBoundary key={currentTab}>
+            <Suspense fallback={<Spin aria-label="Đang tải trang" />}>{renderContent()}</Suspense>
+          </PageErrorBoundary>
         </Content>
       </Layout>
     </Layout>

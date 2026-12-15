@@ -20,23 +20,34 @@ export function assertHubPackingState(placements: Placement[], cargo: Cargo[], v
   }
 }
 
-export async function hubStopPlan(tx: Prisma.TransactionClient, trip: { id: string; approvedPlanVersion: number | null }, stopId: string) {
+export async function approvedHubPackingSteps(tx: Prisma.TransactionClient, trip: { id: string; approvedPlanVersion: number | null }) {
   const plan = await tx.loadPlan.findFirst({ where: { tripId: trip.id }, orderBy: { revision: 'desc' }, include: {
     steps: { orderBy: { stepNumber: 'asc' }, include: { tasks: { select: { id: true } }, placements: true } },
   } });
   if (!plan || plan.validationStatus !== 'VALID' || plan.sourceTripVersion == null || plan.sourceTripVersion !== trip.approvedPlanVersion) throw new ConflictException({ code: 'HUB_VALIDATED_PLAN_REQUIRED', message: 'Cần phương án bố trí hợp lệ gắn với phiên bản đã duyệt.' });
-  const tasks = await tx.stopTask.findMany({ where: { tripStopId: stopId, cancelledAt: null }, include: { allocation: true } });
+  return plan.steps;
+}
+
+export function hubPackingAtStop(steps: Awaited<ReturnType<typeof approvedHubPackingSteps>>,
+  tasks: { id: string; action: string; actualQuantity: number | null; packageId: string | null; allocation: { packageId: string | null } | null }[],
+  cargo: Cargo[]) {
   const ids = new Set(tasks.map(t => t.id));
-  const matching = plan.steps.filter(s => s.tasks.some(t => ids.has(t.id)));
+  const matching = steps.filter(s => s.tasks.some(t => ids.has(t.id)));
   if (matching.length !== 1 || matching[0].tasks.length !== tasks.length || matching[0].tasks.some(t => !ids.has(t.id))) throw new ConflictException('Bố trí chưa gắn đầy đủ nhiệm vụ của điểm dừng.');
   const step = matching[0];
-  const before = plan.steps[plan.steps.indexOf(step) - 1];
-  const cargo = await tx.package.findMany({ where: { currentTripId: trip.id } });
+  const before = steps[steps.indexOf(step) - 1];
   const unloaded = new Set(tasks.filter(t => t.action === 'UNLOAD' && t.actualQuantity === 1).map(t => t.packageId ?? t.allocation?.packageId));
   const loaded = new Set(tasks.filter(t => t.action === 'LOAD' && t.actualQuantity === 1).map(t => t.packageId ?? t.allocation?.packageId));
   const remaining = (before?.placements ?? []).filter(p => !unloaded.has(p.packageId));
   const added = step.placements.filter(p => loaded.has(p.packageId));
   assertHubPackingState(remaining, cargo.filter(p => !loaded.has(p.id)), before?.validationResult);
   assertHubPackingState(added, cargo.filter(p => loaded.has(p.id)), step.validationResult);
-  return { step, tasks, cargo };
+  return step;
+}
+
+export async function hubStopPlan(tx: Prisma.TransactionClient, trip: { id: string; approvedPlanVersion: number | null }, stopId: string) {
+  const steps = await approvedHubPackingSteps(tx, trip);
+  const tasks = await tx.stopTask.findMany({ where: { tripStopId: stopId, cancelledAt: null }, include: { allocation: true } });
+  const cargo = await tx.package.findMany({ where: { currentTripId: trip.id } });
+  return { step: hubPackingAtStop(steps, tasks, cargo), tasks, cargo };
 }

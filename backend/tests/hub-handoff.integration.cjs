@@ -263,6 +263,18 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           longitude: source.longitude, workStartTime: '07:00', workEndTime: '17:00' };
         const warehouse = await call('/warehouses', admin, { ...profile, branchId: source.managingBranchId,
           provinceCode: source.provinceCode, code: 'QA-' + randomUUID().toUpperCase().slice(0, 12) }, 201);
+        const searchWarehouses = (token, search, page = 1) => call(
+          '/warehouses?' + new URLSearchParams({ search, page: String(page), pageSize: '1' }),
+          token, undefined, 200, undefined, 'GET',
+        );
+        for (const term of ['qa WAREHOUSE', ' INITIAL ADDRESS ']) {
+          const found = await searchWarehouses(admin, term);
+          assert.equal(found.total, 1);
+          assert.deepEqual(found.items.map(item => item.id), [warehouse.id]);
+          assert.deepEqual((await searchWarehouses(admin, term, 2)).items, []);
+        }
+        assert.equal((await searchWarehouses(sourceToken, profile.name)).total, 0);
+        assert.equal((await searchWarehouses(admin, '%')).total, 0);
         const path = '/warehouses/' + warehouse.id;
         const change = { ...profile, address: 'QA new address', workEndTime: '18:00', expectedUpdatedAt: warehouse.updatedAt };
         await call(path, lead, change, 403, undefined, 'PATCH');
@@ -1014,6 +1026,14 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         const [loaded, duplicate] = await Promise.all([call(load, sourceToken, loadBody, 201, loadCommand), call(load, sourceToken, loadBody, 201, loadCommand)]);
         assert.deepEqual(duplicate, loaded);
         assert.equal(await db.package.count({ where: { id: { in: packages.map(pkg => pkg.id) }, status: 'LOADED', currentTripId: trip.id } }), packages.length);
+        const handovers = await db.packageEvent.findMany({ where: { tripId: trip.id, eventType: 'HANDED_OVER' } });
+        assert.equal(handovers.length, packages.length);
+        for (const stop of trip.stops.filter(stop => visitStops.includes(stop.id))) {
+          const expectedPackages = stop.tasks.filter(task => task.action === 'LOAD').map(task => task.packageId);
+          assert.deepEqual(handovers.filter(event => event.metadata.stopId === stop.id).map(event => event.packageId).sort(), expectedPackages.sort());
+        }
+        assert.equal(await db.stopTask.count({ where: { id: { in: checkedTaskIds }, actualQuantity: 1 } }), checkedTaskIds.length);
+        assert.equal(await db.executionEvent.count({ where: { tripId: trip.id, eventType: 'warehouse.packages.loaded' } }), 1);
         const blocked = await call(departure, sourceToken, { version: loaded.version, visit: true }, 409);
         assert.equal(blocked.code, 'HUB_PRIMARY_DRIVER_NOT_ACCEPTED');
         const accepted = await call(tripPath + '/accept', driverToken, { version: loaded.version }, 201);
@@ -1278,8 +1298,19 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.deepEqual(new Set(events.map(event => event.orderId)), new Set([order.id, sharedOrder.id]));
         assert.equal(events.length, 2);
         assert.ok(events.every(event => event.eventType === 'HUB_DEPARTED' && event.actorUserId === accounts[0].id && event.payload.stopId === pickup.id));
-        assert.equal(await db.packageEvent.count({ where: { tripId: trip.id, eventType: 'DEPARTED' } }), 3);
-        assert.equal(await db.order.count({ where: { id: { in: [order.id, sharedOrder.id] }, status: 'IN_TRANSIT' } }), 2);
+        const departureEvents = await db.packageEvent.findMany({ where: { tripId: trip.id, eventType: 'DEPARTED' } });
+        assert.equal(departureEvents.length, 3);
+        assert.deepEqual(new Set(departureEvents.map(event => event.packageId)), new Set(packages.map(pkg => pkg.id)));
+        assert.ok(departureEvents.every(event => event.actorUserId === accounts[0].id && event.metadata.commandId === command.id));
+        const departedOrders = await db.order.findMany({ where: { id: { in: [order.id, sharedOrder.id] }, status: 'IN_TRANSIT' } });
+        assert.equal(departedOrders.length, 2);
+        for (const departedOrder of departedOrders) {
+          const updates = await db.outboxEvent.findMany({ where: { aggregateType: 'Order', aggregateId: departedOrder.id,
+            aggregateVersion: departedOrder.version, eventType: 'HUB_ORDER_UPDATED' } });
+          assert.equal(updates.length, 1);
+          assert.equal(updates[0].payload.customerId, departedOrder.customerId);
+          assert.deepEqual(updates[0].payload.locationIds, [source.id]);
+        }
         await assert.rejects(db.orderEvent.create({ data: {
           orderId: order.id, commandId: command.id, eventType: 'HUB_DEPARTED',
         } }), { code: 'P2002' });

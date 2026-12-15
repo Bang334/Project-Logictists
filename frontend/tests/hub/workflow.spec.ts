@@ -9,6 +9,71 @@ const vehicleId = '00000000-0000-4000-8000-000000000008';
 const warehouses = [{ id: sourceId, code: 'HCM', name: 'Kho HCM', address: 'Kho nguồn HCM', managingBranchId: branchId, latitude: 10.8, longitude: 106.6, active: true },
   { id: destId, code: 'DL', name: 'Kho Đà Lạt', address: 'Kho đích Đà Lạt', managingBranchId: '00000000-0000-4000-8000-000000000007', latitude: 11.9, longitude: 108.4, active: true }];
 const customer = { id: customerId, code: 'SHOP-1', name: 'Shop thử nghiệm', phone: '0000000000', email: null, address: null, contactPerson: null, taxCode: null, version: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', branches: [{ id: branchId, code: 'HCM', name: 'Chi nhánh HCM', active: true }], canEdit: true, canManageScope: false };
+
+test('warehouse staff marks the assigned warehouse full and confirms a quoted bill', async ({ page }) => {
+  await fixture(page, true);
+  let status = { full: false, updatedAt: '2026-12-15T01:00:00Z' };
+  let paidAt: string | null = null;
+  await page.route(`**/warehouses/${sourceId}/receiving-status`, route => {
+    if (route.request().method() === 'PATCH') {
+      expect(route.request().postDataJSON()).toEqual({ full: true, expectedUpdatedAt: status.updatedAt });
+      status = { full: true, updatedAt: '2026-12-15T01:01:00Z' };
+    }
+    return route.fulfill({ json: status });
+  });
+  await page.route(`**/warehouses/${sourceId}/intake-bills?**`, route =>
+    route.fulfill({ json: { items: [{ id: orderId, orderNumber: 'HUB-PAY-QA', version: 7, amountVnd: 100000,
+      paidAt, waitingForDiscrepancy: false }], total: 1, page: 1, pageSize: 25 } }));
+  await page.route(`**/warehouses/${sourceId}/intake-bills/${orderId}/confirm-payment`, route => {
+    expect(route.request().postDataJSON()).toEqual({ version: 7, amountVnd: 100000 });
+    paidAt = '2026-12-15T01:02:00Z';
+    return route.fulfill({ status: 201, json: { paidAt } });
+  });
+  await page.goto('/warehouses');
+  await page.getByRole('button', { name: 'Xác nhận kho đầy' }).click();
+  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Chuyển về bình thường' })).toBeVisible();
+  await page.getByRole('tab', { name: 'Thanh toán tại kho' }).click();
+  await page.getByRole('button', { name: 'Xác nhận thanh toán' }).click();
+  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  await expect(page.getByText('Đã thanh toán', { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole('tab', { name: 'Thanh toán tại kho' }).click();
+  await expect(page.getByText('Đã thanh toán', { exact: true })).toBeVisible();
+});
+
+test('admin creates a branch using the location selected on the map', async ({ page }) => {
+  await fixture(page, false, true);
+  const location = { address: 'Kho thử nghiệm, Dĩ An', latitude: 10.8924, longitude: 106.7582 };
+  await page.route('https://tiles.openfreemap.org/styles/liberty', route => route.fulfill({
+    json: { version: 8, sources: {}, layers: [] }, headers: { 'access-control-allow-origin': '*' },
+  }));
+  await page.route(url => url.pathname === '/routing/geocode', route => route.fulfill({ json: [location] }));
+  await page.route(url => url.pathname === '/branches/admin-list', route => route.fulfill({ json: { items: [], total: 0 } }));
+  await page.route('https://hub-api.test/branches', route => route.fulfill({
+    json: { ...location, id: branchId, code: 'MAP-BRANCH', name: 'Chi nhánh thử', active: true, timezone: 'Asia/Ho_Chi_Minh', updatedAt: '2026-12-15T01:00:00Z' },
+  }));
+  await page.goto('/branches');
+  await page.getByRole('button', { name: 'Tạo chi nhánh', exact: true }).click();
+  const form = page.getByRole('dialog', { name: 'Tạo chi nhánh quản lý' });
+  await form.getByLabel('Mã chi nhánh').fill('MAP-BRANCH');
+  await form.getByLabel('Tên chi nhánh').fill('Chi nhánh thử');
+  await form.getByRole('button', { name: 'Chọn trên bản đồ' }).click();
+  const picker = page.getByRole('dialog', { name: 'Chọn vị trí chi nhánh' });
+  const confirm = picker.getByRole('button', { name: 'Xác nhận vị trí này' });
+  await expect(confirm).toBeDisabled();
+  await picker.getByLabel('Địa chỉ tìm kiếm').fill('Kho thử nghiệm');
+  await picker.getByRole('button', { name: 'Tìm địa chỉ' }).click();
+  await picker.getByRole('button', { name: location.address }).click();
+  await confirm.click();
+  await expect(form.getByLabel('Địa chỉ quản lý')).toHaveValue(location.address);
+  await expect(form.getByLabel('Vĩ độ thực tế')).toHaveValue(String(location.latitude));
+  await expect(form.getByLabel('Kinh độ thực tế')).toHaveValue(String(location.longitude));
+  const created = page.waitForRequest(request => new URL(request.url()).pathname === '/branches' && request.method() === 'POST');
+  await form.getByRole('button', { name: 'Lưu chi nhánh' }).click();
+  expect((await created).postDataJSON()).toMatchObject(location);
+  await expect(form).toBeHidden();
+});
 function makeOrder(input: HubOrderInput): HubOrder {
   const packages = input.items.flatMap(i => i.packages);
   return { ...input, id: orderId, orderNumber: 'HUB-TEST', transportMode: 'HUB_TO_HUB', reviewStatus: null, status: 'DRAFT', version: 1, branchId, customer,
@@ -111,6 +176,8 @@ async function fixture(page: Page, warehouseRole: boolean, admin = false, lead =
         id: 'new-vehicle', plateNumber: '51C-200.02', updatedAt: '2026-12-07T00:00:00.000Z',
       } } : { state: 'NOT_FOUND' });
     }
+    if (path.endsWith('/receiving-status')) return response({ full: false, updatedAt: '2026-12-15T01:00:00Z' });
+    if (path.endsWith('/intake-bills')) return response(paged([]));
     if (path.endsWith('/inbound-orders')) {
       const packages = [
         { id: packageId, packageCode: 'PKG-TEST', declaredLengthMm: 300, declaredWidthMm: 200, declaredHeightMm: 100, declaredWeightG: '1000' },
@@ -356,9 +423,28 @@ test('dispatcher rechecks a lost publication response with the same command key'
   expect(requests).toEqual([{ key: expect.stringMatching(/^[a-f0-9-]{36}$/), version: 2 }, requests[0]]);
 });
 
+test('dispatcher plans trips without loading or displaying supplemental shift requests', async ({ page }) => {
+  await fixture(page, false);
+  let shiftRequests = 0;
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/drivers/manual-shift-requests') shiftRequests++;
+  });
+  await page.goto('/dispatch-manual');
+  await expect(page.getByText('Chuyến đi đang quản lý', { exact: true })).toBeVisible();
+  await expect(page.getByText('Yêu cầu ca bổ sung đã gửi', { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('Yêu cầu duyệt ca bổ sung')).toHaveCount(0);
+  expect(shiftRequests).toBe(0);
+});
+
 test('branch lead approves one vehicle use from the confirmed warehouse', async ({ page }) => {
   const { writes } = await fixture(page, false, false, true);
+  let shiftRequests = 0;
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/drivers/manual-shift-requests') shiftRequests++;
+  });
   await page.goto('/dispatch-manual');
+  await expect(page.getByText('Kế hoạch chờ duyệt', { exact: true })).toBeVisible();
+  await expect(page.getByText('Ca bổ sung chờ duyệt', { exact: true })).toHaveCount(0);
   const table = page.getByRole('table').filter({ hasText: '51C-123.45' });
   await expect(table.getByText('Kho Đà Lạt')).toBeVisible();
   await table.getByRole('button', { name: 'Duyệt một chuyến' }).click();
@@ -370,6 +456,7 @@ test('branch lead approves one vehicle use from the confirmed warehouse', async 
   }]);
   await page.reload();
   await expect(table.getByText('Đã duyệt một chuyến')).toBeVisible();
+  expect(shiftRequests).toBe(0);
 });
 
 test('order filters send warehouse/status/date criteria and reset paging with mock API', async ({ page }) => {
@@ -430,6 +517,32 @@ test('READY from another branch shows only its planning summary and opens it wit
   expect(originalRequests).toEqual([]);
 });
 
+test('admin configures a route tariff from an approved trip estimate', async ({ page }) => {
+  await fixture(page, false, true);
+  const updatedAt = '2026-12-15T01:00:00.000Z';
+  const routeData = { id: 'route-fixture', sourceLocationId: sourceId, destinationLocationId: destId,
+    effectiveFrom: '2026-01-01T00:00:00Z', effectiveTo: null, active: true, updatedAt };
+  await page.route('https://hub-api.test/warehouses/service-routes**', route => {
+    if (route.request().method() === 'PATCH') {
+      const body = route.request().postDataJSON();
+      expect(body).toEqual({ referenceTripNumber: 'TRIP-QA', referenceLoadKg: 1000, minimumVnd: 90000,
+        volumetricKgPerM3: 250, expectedUpdatedAt: updatedAt });
+      expect(route.request().headers()['idempotency-key']).toBeTruthy();
+      return route.fulfill({ json: { ...routeData, freightTariff: { ...body, operatingCostVnd: 3000000 } } });
+    }
+    return route.fulfill({ json: { items: [routeData], total: 1, page: 1, pageSize: 25 } });
+  });
+  await page.goto('/warehouses');
+  await page.getByRole('tab', { name: 'Tuyến phục vụ toàn mạng' }).click();
+  await page.getByRole('button', { name: 'Biểu cước', exact: true }).click();
+  await page.getByLabel('Mã chuyến tham chiếu').fill('TRIP-QA');
+  await page.getByLabel('Khối lượng tính cước tham chiếu (kg)').fill('1000');
+  await page.getByLabel('Cước tối thiểu mỗi đơn (VND)').fill('90000');
+  await page.getByLabel('Hệ số quy đổi (kg/m³)').fill('250');
+  await page.getByRole('button', { name: 'Lưu biểu cước' }).click();
+  await expect(page.getByText(/Đơn giá 3\.000 ₫\/kg/)).toBeVisible();
+});
+
 test('route effectivity saves with version, preserves retry key after conflict and survives reload with mock API', async ({ page }) => {
   await fixture(page, false, true);
   const routeData = { id: 'route-fixture', sourceLocationId: sourceId, destinationLocationId: destId, effectiveFrom: '2026-01-01T00:00:00Z', effectiveTo: null, active: true, updatedAt: '2026-12-01T00:00:00.000Z' };
@@ -462,6 +575,33 @@ test('route effectivity saves with version, preserves retry key after conflict a
   await page.getByRole('combobox', { name: 'Lọc hiệu lực tuyến', exact: true }).press('ArrowDown');
   await page.getByText('Tất cả tuyến', { exact: true }).last().click();
   await expect(page.getByRole('cell', { name: 'Đã ngừng', exact: true })).toBeVisible();
+});
+
+test('warehouse search uses the API, resets pagination and clears the filter', async ({ page }) => {
+  await fixture(page, false, true);
+  const requests: Array<{ search: string | null; page: string | null }> = [];
+  await page.route('https://hub-api.test/warehouses?*', route => {
+    const query = new URL(route.request().url()).searchParams;
+    const current = query.get('page');
+    const search = query.get('search');
+    requests.push({ search, page: current });
+    const items = search ? warehouses.filter(w => [w.name, w.address].some(s => s.includes(search))) : [warehouses[current === '2' ? 1 : 0]];
+    return route.fulfill({ json: { items, total: search ? items.length : 26, page: Number(current), pageSize: 25 } });
+  });
+  await page.goto('/warehouses');
+  await page.getByTitle('2', { exact: true }).click();
+  await expect(page.getByRole('cell', { name: 'Kho Đà Lạt', exact: true })).toBeVisible();
+  const search = page.getByRole('searchbox', { name: 'Tìm theo tên kho hoặc địa chỉ' });
+  await search.fill('  nguồn HCM  ');
+  await search.press('Enter');
+  await expect(page.getByRole('cell', { name: 'Kho HCM', exact: true })).toBeVisible();
+  expect(requests.at(-1)).toEqual({ search: 'nguồn HCM', page: '1' });
+  await search.fill('Kho không có');
+  await page.getByRole('button', { name: 'Tìm kiếm', exact: true }).click();
+  await expect(page.getByText('Không tìm thấy kho phù hợp')).toBeVisible();
+  await page.getByRole('button', { name: 'close-circle' }).click();
+  await expect(page.getByRole('cell', { name: 'Kho HCM', exact: true })).toBeVisible();
+  expect(requests.at(-1)).toEqual({ search: null, page: '1' });
 });
 
 test('admin opens the selected warehouse configuration over the list and can switch warehouses', async ({ page }) => {

@@ -2,7 +2,7 @@ import { hubOrderWhere, isHubOrder } from '../orders/hub-order-mode';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { Principal, assertCompanyPermission, assertPermission, grantAllows, isWarehouseGrant } from '../auth/access';
+import { Principal, assertCompanyPermission, assertPermission, grantAllows, hasCompanyPermission, isWarehouseGrant } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { OutboxService } from '../common/services/outbox.service';
 import { packageTotals } from '../orders/package-measurements';
@@ -10,6 +10,9 @@ import { HubCommandService, hubJson } from './hub-command.service';
 import { hubExecutionTripFilter, requireWarehouse, warehouseFilter } from './hub-access';
 import { CreateServiceRouteDto, CreateWarehouseDto, CreateWarehouseReceiptDto, HubCancelDto, HubPageDto, HubRouteQueryDto, HubTimestampDto, HubVehicleDoorDto, IntakeExtraDto, ReceiptPackageDto, UpdateServiceRouteDto, UpdateWarehouseDto, UpdateWarehouseReceiptDto, VehicleCheckInDto, WarehouseVehiclesQueryDto, WarehouseStopsQueryDto, WarehouseReceiptsQueryDto } from './hub.dto';
 import { intakeHold, intakeJson, readIntake, registerExtras, updateIntakeAfterReceipt } from './source-intake';
+import { ConfirmWarehousePaymentDto, WarehouseFreightTariffDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
+import { calculateFreight, readFreightSnapshot, referencedOperatingCost } from './freight-tariff';
+import { hasOptionalTopLoadProtection, TOP_LOAD_PROTECTION_CHARGE } from '../orders/top-load-protection';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { assertHubPackingState, hubStopPlan } from './hub-packing';
@@ -59,9 +62,17 @@ export function validateReceiptItem(item: ReceiptPackageDto, source: boolean) {
 export class WarehousesService {
   constructor(private readonly prisma: PrismaService, private readonly commands: HubCommandService, private readonly outbox: OutboxService) {}
 
-  async list(user: Principal, page: HubPageDto) {
-    const where: Prisma.LocationWhereInput = { type: 'CENTRAL_WAREHOUSE', ...warehouseFilter(user, 'warehouses.read'),
-      ...(page.branchId ? { AND: [{ managingBranchId: page.branchId }] } : {}) };
+  async list(user: Principal, page: WarehouseQueryDto) {
+    const search = page.search?.trim().replace(/[\\%_]/g, '\\$&');
+    const match = { contains: search, mode: 'insensitive' } as const;
+    const where: Prisma.LocationWhereInput = {
+      type: 'CENTRAL_WAREHOUSE',
+      AND: [
+        warehouseFilter(user, 'warehouses.read'),
+        ...(page.branchId ? [{ managingBranchId: page.branchId }] : []),
+        ...(search ? [{ OR: [{ name: match }, { address: match }] }] : []),
+      ],
+    };
     const [total, items] = await this.prisma.$transaction([this.prisma.location.count({ where }),
       this.prisma.location.findMany({ where, orderBy: [{ code: 'asc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize })]);
     return { total, page: page.page, pageSize: page.pageSize, items };
@@ -71,7 +82,7 @@ export class WarehousesService {
     const where: Prisma.LocationWhereInput = { type: 'CENTRAL_WAREHOUSE', active: true, managingBranch: { active: true } };
     const [total, items] = await this.prisma.$transaction([this.prisma.location.count({ where }), this.prisma.location.findMany({ where,
       select: { id: true, code: true, name: true, address: true, provinceCode: true, latitude: true, longitude: true,
-        managingBranchId: true, timezone: true, workStartTime: true, workEndTime: true }, orderBy: { code: 'asc' },
+        managingBranchId: true, timezone: true, workStartTime: true, workEndTime: true, receivingFull: true }, orderBy: { code: 'asc' },
       skip: (page.page - 1) * page.pageSize, take: page.pageSize })]);
     return { total, items, page: page.page, pageSize: page.pageSize };
   }
@@ -83,6 +94,32 @@ export class WarehousesService {
       const location = await tx.location.create({ data: { ...fields, provinceCode, managingBranchId: branchId, type: 'CENTRAL_WAREHOUSE', timezone: branch.timezone } });
       await tx.auditLog.create({ data: { entityType: 'Location', entityId: location.id, action: 'WAREHOUSE_CREATED', actorUserId: current.id, performedBy: current.id, changeSummary: { commandId, branchId } } });
       return hubJson(location);
+    });
+  }
+  async receivingStatus(user: Principal, id: string) {
+    const warehouse = await requireWarehouse(this.prisma, user, id, 'warehouses.read');
+    return { full: warehouse.receivingFull, updatedAt: warehouse.updatedAt };
+  }
+
+  async setReceivingStatus(user: Principal, id: string, dto: WarehouseReceivingDto, key?: string) {
+    return this.commands.run(user, 'WAREHOUSE_RECEIVING_STATUS', key, { id, ...dto }, async (_tx, current) => {
+      if (!current.grants.some(grant => isWarehouseGrant(grant) && grant.locationId === id && grantAllows(grant, 'warehouses.receive'))) {
+        throw new ForbiddenException('Chỉ nhân viên được cấp kho mới có quyền cập nhật tình trạng tiếp nhận.');
+      }
+    }, async (tx, commandId, current) => {
+      await tx.$queryRaw`SELECT id FROM locations WHERE id=${id} FOR UPDATE`;
+      const warehouse = await requireWarehouse(tx, current, id, 'warehouses.receive');
+      if (warehouse.updatedAt.getTime() !== Date.parse(dto.expectedUpdatedAt)) {
+        throw new ConflictException('Tình trạng hoặc cấu hình kho đã thay đổi. Hãy tải lại trước khi xác nhận.');
+      }
+      if (warehouse.receivingFull === dto.full) return hubJson({ full: dto.full, updatedAt: warehouse.updatedAt });
+      const updated = await tx.location.update({ where: { id }, data: { receivingFull: dto.full,
+        updatedAt: new Date(Math.max(Date.now(), warehouse.updatedAt.getTime() + 1)) }, select: { updatedAt: true } });
+      await tx.auditLog.create({ data: { entityType: 'Location', entityId: id, action: 'WAREHOUSE_UPDATED',
+        actorUserId: current.id, performedBy: current.id, changeSummary: { commandId, receivingFull: dto.full, previousReceivingFull: warehouse.receivingFull } } });
+      await this.outbox.enqueue({ aggregateType: 'Location', aggregateId: id, eventType: 'WAREHOUSE_UPDATED',
+        payload: { locationIds: [id] } }, tx);
+      return hubJson({ full: dto.full, updatedAt: updated.updatedAt });
     });
   }
   private async lockWarehouseForEdit(tx: Prisma.TransactionClient, current: Principal, id: string, version: string) {
@@ -182,6 +219,36 @@ export class WarehousesService {
       return hubJson(updated);
     });
   }
+  async setFreightTariff(user: Principal, id: string, dto: WarehouseFreightTariffDto, key?: string) {
+    return this.commands.run(user, 'HUB_FREIGHT_TARIFF_SET', key, { id, ...dto }, async (_tx, current) => {
+      assertCompanyPermission(current, 'warehouses.manage');
+    }, async (tx, commandId, current) => {
+      await tx.$queryRaw`SELECT id FROM warehouse_service_routes WHERE id=${id} FOR UPDATE`;
+      const route = await tx.warehouseServiceRoute.findUnique({ where: { id } });
+      if (!route) throw new NotFoundException('Không tìm thấy tuyến phục vụ.');
+      if (route.updatedAt.getTime() !== Date.parse(dto.expectedUpdatedAt)) throw new ConflictException('Tuyến đã thay đổi. Hãy tải lại.');
+      const trip = await tx.trip.findUnique({ where: { tripNumber: dto.referenceTripNumber.trim().toUpperCase() },
+        select: { id: true, status: true, tripNumber: true, approvedPlanVersion: true,
+          stops: { where: { ...executableHubStop, stopType: { in: ['PICKUP', 'DELIVERY'] } }, select: { stopType: true, locationId: true } } } });
+      if (!trip?.approvedPlanVersion || trip.status === 'CANCELLED' ||
+          !trip.stops.some(stop => stop.stopType === 'PICKUP') || !trip.stops.some(stop => stop.stopType === 'DELIVERY') ||
+          trip.stops.some(stop => stop.locationId !== (stop.stopType === 'PICKUP' ? route.sourceLocationId : route.destinationLocationId))) {
+        throw new ConflictException('Chọn chuyến đã duyệt có toàn bộ điểm lấy và giao đúng cặp kho của tuyến.');
+      }
+      const estimate = await tx.tripCostEstimate.findUnique({ where: { tripId_planVersion: { tripId: trip.id, planVersion: trip.approvedPlanVersion } } });
+      if (estimate?.source !== 'OPTIMIZER' || !estimate.approvedAt) throw new ConflictException('Chuyến mẫu chưa có dự toán từ bộ tối ưu đã duyệt.');
+      const freightTariff = {
+        routeId: id, referenceTripNumber: trip.tripNumber, referenceRevision: estimate.revision,
+        operatingCostVnd: referencedOperatingCost(estimate.breakdown), referenceLoadKg: dto.referenceLoadKg,
+        minimumVnd: dto.minimumVnd, volumetricKgPerM3: dto.volumetricKgPerM3,
+      };
+      const updated = await tx.warehouseServiceRoute.update({ where: { id },
+        data: { freightTariff, updatedAt: nextProfileTimestamp(route.updatedAt) } });
+      await tx.auditLog.create({ data: { entityType: 'WarehouseServiceRoute', entityId: id, action: 'HUB_FREIGHT_TARIFF_SET',
+        actorUserId: current.id, performedBy: current.id, changeSummary: hubJson({ commandId, before: route.freightTariff, after: freightTariff }) } });
+      return hubJson(updated);
+    });
+  }
   async inventory(user: Principal, id: string, page: HubPageDto) {
     await requireWarehouse(this.prisma, user, id, 'warehouses.read');
     const where: Prisma.PackageWhereInput = { currentLocationId: id };
@@ -244,6 +311,65 @@ export class WarehousesService {
       page: page.page,
       pageSize: page.pageSize,
     };
+  }
+  private async requireIntakeOperator(tx: Prisma.TransactionClient, user: Principal, locationId: string) {
+    if (!user.grants.some(grant => isWarehouseGrant(grant) && grant.locationId === locationId && grantAllows(grant, 'warehouses.receive'))) {
+      throw new ForbiddenException('Chỉ nhân viên được cấp kho mới có quyền xác nhận khoản thu.');
+    }
+    await requireWarehouse(tx, user, locationId, 'warehouses.receive');
+  }
+
+  async intakeBills(user: Principal, locationId: string, page: HubPageDto) {
+    await this.requireIntakeOperator(this.prisma, user, locationId);
+    const where: Prisma.OrderWhereInput = { ...hubOrderWhere, hubEstimatedAmountVnd: { not: null },
+      stops: { some: { type: 'PICKUP', locationId } },
+      OR: [{ hubPaidAt: { not: null } }, { status: 'CONFIRMED', packages: { some: {
+        warehouseReceiptItems: { some: { receipt: { locationId, receiptType: 'FROM_SHIPPER', status: 'CONFIRMED' } } },
+      } } }] };
+    const [total, orders] = await this.prisma.$transaction([this.prisma.order.count({ where }),
+      this.prisma.order.findMany({ where, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize,
+        select: { id: true, orderNumber: true, version: true, hubPaidAt: true, hubPaidAmountVnd: true, hubIntakeReview: true, hubFinalAmountVnd: true } })]);
+    return { total, page: page.page, pageSize: page.pageSize, items: orders.map(order => {
+      const review = readIntake(order.hubIntakeReview);
+      const amountVnd = order.hubPaidAmountVnd ?? order.hubFinalAmountVnd ?? (review?.state === 'ACCEPTED' ? review.amountVnd : null);
+      return { id: order.id, orderNumber: order.orderNumber, version: order.version, amountVnd,
+        paidAt: order.hubPaidAt, waitingForDiscrepancy: review != null && review.state !== 'ACCEPTED' };
+    }) };
+  }
+
+  async confirmPayment(user: Principal, locationId: string, orderId: string, dto: ConfirmWarehousePaymentDto, key?: string) {
+    return this.commands.run(user, 'HUB_WAREHOUSE_PAYMENT', key, { locationId, orderId, ...dto },
+      (tx, current) => this.requireIntakeOperator(tx, current, locationId), async (tx, commandId, current) => {
+        await tx.$queryRaw`SELECT id FROM orders WHERE id=${orderId} FOR UPDATE`;
+        const order = await tx.order.findFirst({ where: { ...hubOrderWhere, id: orderId, hubEstimatedAmountVnd: { not: null },
+          stops: { some: { type: 'PICKUP', locationId } } } });
+        if (!order) throw new NotFoundException('Đơn không thuộc kho nguồn hoặc không có yêu cầu thanh toán tại kho.');
+        if (order.hubPaidAt) {
+          if (order.hubPaidAmountVnd !== dto.amountVnd) throw new ConflictException('Đơn đã có khoản thu với số tiền khác.');
+          return hubJson({ id: order.id, version: order.version, amountVnd: order.hubPaidAmountVnd, paidAt: order.hubPaidAt });
+        }
+        if (order.version !== dto.version || order.status !== 'CONFIRMED' || order.packageDataStatus !== 'COMPLETE' || order.hubCancelReason) {
+          throw new ConflictException('Đơn đã thay đổi hoặc chưa đủ điều kiện thu tiền.');
+        }
+        const review = readIntake(order.hubIntakeReview);
+        const finalAmount = order.hubFinalAmountVnd ?? (review?.state === 'ACCEPTED' ? review.amountVnd : null);
+        if ((review && review.state !== 'ACCEPTED') || finalAmount !== dto.amountVnd || !order.totalAmount.equals(dto.amountVnd)) {
+          throw new ConflictException('Đơn chưa có bill cuối đã chốt hoặc số tiền đã thay đổi.');
+        }
+        const packages = await tx.package.findMany({ where: { orderId, NOT: { status: 'CANCELLED', orderItemId: null } },
+          select: { status: true, currentLocationId: true, currentTripId: true, cargoKind: true } });
+        if (!packages.length || packages.some(pkg => pkg.status !== 'READY' || pkg.currentLocationId !== locationId || pkg.currentTripId || pkg.cargoKind === 'FROZEN')) {
+          throw new ConflictException('Chưa đủ kiện hợp lệ đã thực nhận tại kho nguồn.');
+        }
+        const paidAt = new Date();
+        const updated = await tx.order.update({ where: { id: orderId }, data: { hubPaidAt: paidAt, hubPaidByUserId: current.id,
+          hubPaidAmountVnd: dto.amountVnd, version: { increment: 1 } } });
+        await tx.orderEvent.create({ data: { orderId, commandId, actorUserId: current.id, eventType: 'HUB_WAREHOUSE_PAYMENT_CONFIRMED',
+          toStatus: order.status, payload: { amountVnd: dto.amountVnd, locationId, auditBranchIds: [order.branchId] } } });
+        await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: orderId, aggregateVersion: updated.version,
+          eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: order.customerId, locationIds: [locationId] } }, tx);
+        return hubJson({ id: orderId, version: updated.version, amountVnd: dto.amountVnd, paidAt });
+      });
   }
   async vehicles(user: Principal, locationId: string, page: WarehouseVehiclesQueryDto) {
     const overview = page.view === 'parking-overview';
@@ -624,17 +750,38 @@ export class WarehousesService {
         const totals = packageTotals(all);
         const completed = all.length > 0 && all.every(p => p.status === 'DELIVERED');
         const before = source ? beforeIntake.get(orderId) : null;
-        const review = before ? updateIntakeAfterReceipt(readIntake(before.hubIntakeReview), {
-          declaredCount: before.totalPackages, priorAmountVnd: before.totalAmount.toFixed(0), receiptId: id,
+        let review = before ? updateIntakeAfterReceipt(readIntake(before.hubIntakeReview), {
+          declaredCount: before.totalPackages, priorAmountVnd: String(before.hubEstimatedAmountVnd ?? before.totalAmount.toFixed(0)), receiptId: id,
           hasDiscrepancy: extraIds.length > 0 || receipt.items.some(item => ['MISSING', 'REJECTED'].includes(item.result) &&
             packages.some(pkg => pkg.id === item.packageId && pkg.orderId === orderId)),
           extraIds, packages: all,
         }) : null;
+        const tariffs = before ? readFreightSnapshot(before.hubTariffSnapshot) : null;
+        let finalAmount: number | undefined;
+        if (tariffs) {
+          const received = all.filter(pkg => pkg.currentLocationId === locationId && !pkg.currentTripId);
+          const valid = received.length > 0 && received.every(pkg =>
+            pkg.status === 'READY' && pkg.measurementSource === 'WAREHOUSE_MEASURED' && pkg.cargoKind !== 'FROZEN');
+          const awaitingQuote = review?.state === 'AWAITING_QUOTE' || review?.state === 'AWAITING_FINAL_QUOTE';
+          if (valid && (awaitingQuote || (!review && received.length === all.length))) {
+            const charge = hasOptionalTopLoadProtection([{ packages: received }]) ? await tx.orderCharge.findFirst({
+              where: { orderId, status: 'CONFIRMED', chargeType: TOP_LOAD_PROTECTION_CHARGE }, select: { amount: true },
+            }) : null;
+            const amountVnd = calculateFreight(tariffs, received, Number(charge?.amount ?? 0));
+            if (review) review = { ...review, amountVnd, state: review.state === 'AWAITING_FINAL_QUOTE' ? 'AWAITING_FINAL_CUSTOMER' : 'AWAITING_CUSTOMER' };
+            else finalAmount = amountVnd;
+          } else if (awaitingQuote && review) {
+            // Still let the customer request supplementation or cancel when nothing can be billed.
+            review = { ...review, state: review.state === 'AWAITING_FINAL_QUOTE' ? 'AWAITING_FINAL_CUSTOMER' : 'AWAITING_CUSTOMER' };
+          }
+        }
         const order = await tx.order.update({ where: { id: orderId }, data: { totalWeightKg: Number(totals.weightG) / 1000,
           totalVolumeM3: Number(totals.volumeMm3) / 1e9, ...(completed ? { status: 'COMPLETED' } : {}),
+          ...(finalAmount === undefined ? {} : { hubFinalAmountVnd: finalAmount, totalAmount: finalAmount }),
           ...(review ? { hubIntakeReview: intakeJson(review), packageDataStatus: intakeHold } : {}), version: { increment: 1 } } });
         await tx.orderEvent.create({ data: { orderId, actorUserId: current.id, eventType: completed ? 'HUB_COMPLETED' : relayIntake ? 'HUB_RELAY_RECEIPT' : 'HUB_WAREHOUSE_UPDATED',
-          toStatus: order.status, payload: { receiptId: id, locationId, auditBranchIds: [order.branchId] } } });
+          toStatus: order.status, payload: { receiptId: id, locationId, auditBranchIds: [order.branchId],
+            ...(finalAmount === undefined ? {} : { finalAmountVnd: finalAmount }) } } });
         await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: orderId, aggregateVersion: order.version, eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: order.customerId, locationIds: [locationId] } }, tx);
       }
       if (stop) {
@@ -733,7 +880,8 @@ export class WarehousesService {
       ...(status === 'expired' ? { effectiveTo: { lte: now } } : {}),
     };
     const [total, items] = await this.prisma.$transaction([this.prisma.warehouseServiceRoute.count({ where }), this.prisma.warehouseServiceRoute.findMany({ where, orderBy: { id: 'asc' }, skip: (page.page - 1) * page.pageSize, take: page.pageSize })]);
-    return { total, items, page: page.page, pageSize: page.pageSize };
+    return { total, items: items.map(({ freightTariff, ...route }) =>
+      hasCompanyPermission(user, 'warehouses.manage') ? { ...route, freightTariff } : route), page: page.page, pageSize: page.pageSize };
   }
   async setVehicleDoor(user: Principal, id: string, dto: HubVehicleDoorDto, key?: string) {
     return this.commands.run(user, 'HUB_VEHICLE_DOOR_UPDATE', key, { id, ...dto }, async (_tx, current) => { assertPermission(current, 'warehouses.manage'); }, async (tx, commandId, current) => {

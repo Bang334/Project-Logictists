@@ -129,6 +129,9 @@ export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids:
   const locationIds = [...new Set(hubs.flatMap(o => o.stops.flatMap(s => s.locationId ? [s.locationId] : [])))].sort();
   if (locationIds.length) await tx.$queryRaw(Prisma.sql`SELECT id FROM locations WHERE id IN (${Prisma.join(locationIds)}) ORDER BY id FOR SHARE`);
   for (const order of hubs) {
+    if (order.hubEstimatedAmountVnd != null && !order.hubPaidAt) {
+      throw new ConflictException({ code: 'HUB_WAREHOUSE_PAYMENT_REQUIRED', message: 'Kho chưa xác nhận thanh toán cho đơn liên kho.' });
+    }
     const origin = order.stops.find(s => s.type === 'PICKUP')?.locationId;
     const final = order.stops.find(s => s.type === 'DELIVERY')?.locationId;
     if (!!order.hubRelayLocationId !== !!relayLeg || (relayLeg && orders.length !== 1)) {

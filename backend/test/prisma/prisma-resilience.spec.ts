@@ -4,6 +4,7 @@ describe('PrismaService transient disconnect resilience', () => {
   it('recognizes transient Prisma connection errors and ignores domain errors', () => {
     expect(isTransientDbError({ code: 'P1017', message: 'Server has closed the connection.' })).toBe(true);
     expect(isTransientDbError({ code: 'P1001', message: "Can't reach database server" })).toBe(true);
+    expect(isTransientDbError({ code: 'P2024', message: 'Timed out fetching a new connection from the connection pool.' })).toBe(false);
     expect(isTransientDbError(new Error('Server has closed the connection.'))).toBe(true);
     expect(isTransientDbError({ code: 'P2002', message: 'Unique constraint failed' })).toBe(false);
     expect(isTransientDbError(new Error('Validation failed'))).toBe(false);
@@ -44,6 +45,12 @@ describe('PrismaService transient disconnect resilience', () => {
     );
     expect(ok).toEqual(['ok']);
     expect(readAttempts).toBe(3);
+
+    const poolTimeout = Object.assign(new Error('Timed out fetching a new connection from the connection pool.'), { code: 'P2024' });
+    const saturatedRead = jest.fn().mockRejectedValue(poolTimeout);
+    await expect(middleware({ model: 'Order', action: 'findMany', runInTransaction: false }, saturatedRead))
+      .rejects.toBe(poolTimeout);
+    expect(saturatedRead).toHaveBeenCalledTimes(1);
 
     let writeAttempts = 0;
     await expect(

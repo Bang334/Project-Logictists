@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tag } from 'antd';
+import { CompassOutlined } from '@ant-design/icons';
 import axios from 'axios';
 import { apiErrorMessage, branchesApi } from '../api/client';
 import { BranchInput, ManagedBranch } from '../types/branches';
 import { EditBranchModal } from './EditBranchModal';
+import { MapLocationPickerModal } from './MapLocationPickerModal';
 
 export default function BranchAdminPanel() {
   const [query, setQuery] = useState<{ page: number; search?: string; status?: string }>({ page: 1 });
@@ -11,7 +13,11 @@ export default function BranchAdminPanel() {
   const [revision, setRevision] = useState(0), [loading, setLoading] = useState(false), [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>(), [formError, setFormError] = useState<string>();
   const [open, setOpen] = useState(false), [edit, setEdit] = useState<ManagedBranch | null>(null);
+  const [mapOpen, setMapOpen] = useState(false);
   const [form] = Form.useForm<BranchInput>();
+  const address = Form.useWatch('address', form);
+  const latitude = Form.useWatch('latitude', form);
+  const longitude = Form.useWatch('longitude', form);
   const busy = useRef(false), createKey = useRef(crypto.randomUUID());
   const statusKeys = useRef(new Map<string, string>());
   useEffect(() => {
@@ -54,17 +60,41 @@ export default function BranchAdminPanel() {
       { title: 'Thao tác', render: (_, b) => <Space><Button onClick={() => setEdit(b)}>Chi tiết / sửa</Button><Popconfirm title={b.active ? 'Ngừng hoạt động chi nhánh?' : 'Kích hoạt lại chi nhánh?'} description="Không chuyển dữ liệu hoặc tự cấp lại quyền. Chi nhánh còn liên kết hoạt động sẽ bị chặn." onConfirm={() => status(b)} okText="Xác nhận" cancelText="Hủy"><Button disabled={saving} danger={b.active}>{b.active ? 'Ngừng' : 'Kích hoạt lại'}</Button></Popconfirm></Space> },
     ]} />
     <EditBranchModal open={!!edit} branch={edit} onCancel={() => setEdit(null)} onSuccess={() => setRevision(v => v + 1)} />
-    <Modal title="Tạo chi nhánh quản lý" open={open} footer={null} closable={!saving} maskClosable={!saving} onCancel={() => { if (!busy.current) { setOpen(false); form.resetFields(); } }}>
+    <Modal title="Tạo chi nhánh quản lý" open={open} width={680} footer={null} closable={!saving} maskClosable={!saving} onCancel={() => { if (!busy.current) { setOpen(false); form.resetFields(); } }}>
       {formError && <Alert type="error" message={formError} />}
-      <Form form={form} layout="vertical" disabled={saving} onFinish={create} onValuesChange={() => { createKey.current = crypto.randomUUID(); }}>
+      <Form form={form} layout="vertical" disabled={saving} onFinish={create} onValuesChange={changed => {
+        createKey.current = crypto.randomUUID();
+        if ('address' in changed) form.resetFields(['latitude', 'longitude']);
+      }}>
         <Form.Item name="code" label="Mã chi nhánh" rules={[{ required: true }, { pattern: /^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$/, message: '2–40 ký tự chữ, số, gạch ngang hoặc gạch dưới' }]}><Input /></Form.Item>
         <Form.Item name="name" label="Tên chi nhánh" rules={[{ required: true, whitespace: true }, { max: 200 }]}><Input /></Form.Item>
-        <Form.Item name="address" label="Địa chỉ quản lý" rules={[{ required: true, whitespace: true }, { max: 500 }]}><Input /></Form.Item>
-        <Form.Item name="latitude" label="Vĩ độ thực tế" rules={[{ required: true }]}><InputNumber min={-90} max={90} /></Form.Item>
-        <Form.Item name="longitude" label="Kinh độ thực tế" rules={[{ required: true }]}><InputNumber min={-180} max={180} /></Form.Item>
+        <Form.Item label="Địa chỉ quản lý" required>
+          <Space.Compact style={{ width: '100%' }}>
+            <Form.Item name="address" noStyle rules={[{ required: true, whitespace: true }, { max: 500 }]}>
+              <Input aria-label="Địa chỉ quản lý" />
+            </Form.Item>
+            <Button type="primary" ghost icon={<CompassOutlined />} onClick={() => setMapOpen(true)}>Chọn trên bản đồ</Button>
+          </Space.Compact>
+        </Form.Item>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <Form.Item name="latitude" label="Vĩ độ thực tế" rules={[{ required: true, type: 'number', min: -90, max: 90 }]}>
+            <InputNumber min={-90} max={90} step={0.0001} style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="longitude" label="Kinh độ thực tế" rules={[{ required: true, type: 'number', min: -180, max: 180 }]}>
+            <InputNumber min={-180} max={180} step={0.0001} style={{ width: '100%' }} />
+          </Form.Item>
+        </div>
         <Form.Item name="phone" label="Điện thoại" rules={[{ max: 40 }]}><Input /></Form.Item>
         <Button type="primary" htmlType="submit" loading={saving}>Lưu chi nhánh</Button>
       </Form>
     </Modal>
+    <MapLocationPickerModal open={open && mapOpen} title="Chọn vị trí chi nhánh"
+      initialLocation={{ address, latitude: latitude ?? undefined, longitude: longitude ?? undefined }}
+      onCancel={() => setMapOpen(false)}
+      onSelectLocation={location => {
+        createKey.current = crypto.randomUUID();
+        form.setFieldsValue(location);
+        setMapOpen(false);
+      }} />
   </>;
 }

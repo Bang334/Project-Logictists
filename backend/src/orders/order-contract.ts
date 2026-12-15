@@ -33,6 +33,7 @@ export const newDispatchOrderWhere: Prisma.OrderWhereInput = {
     { NOT: hubOrderWhere, StopTask: { none: {} }, stops: { none: { tasks: { some: {} } } },
       items: { none: { OR: [{ allocations: { some: {} } }, { packages: { some: packageHistory } }] } } },
     { reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
+      OR: [{ hubEstimatedAmountVnd: null }, { hubPaidAt: { not: null } }],
       StopTask: { none: { OR: [{ cancelledAt: null }, { tripStop: { trip: { status: { not: 'CANCELLED' } } } }] } },
       stops: { none: { tasks: { some: { cancelledAt: null } } } },
       items: { none: { OR: [{ allocations: { some: { OR: [{ releasedAt: null }, { trip: { status: { not: 'CANCELLED' } } }] } } }, { packages: { some: { OR: [
@@ -159,13 +160,13 @@ export function serializeOrder(order: OrderRecord) {
   if (complete) assertPackageManifest(order);
   const pickup = order.stops.find(s => s.type === StopType.PICKUP);
   const delivery = order.stops.find(s => s.type === StopType.DELIVERY);
-  const { events, charges, hubCancelReason, hubCancelUnload: _unload, ...record } = order;
+  const { events, charges, hubCancelReason, hubCancelUnload: _unload, hubPaidByUserId: _paidBy, hubTariffSnapshot, ...record } = order;
   const cancellation = Array.isArray(events) ? events[0] : undefined;
   const payload = cancellation?.payload;
   return {
     ...record,
     transportMode: hubOrder ? TransportMode.HUB_TO_HUB : null,
-    ...(hubOrder ? { hubCancellationPending: !!hubCancelReason } : {}),
+    ...(hubOrder ? { hubCancellationPending: !!hubCancelReason, hubAutomaticFreight: !!hubTariffSnapshot } : {}),
     protectionFeeVnd: Number(charges?.[0]?.amount ?? 0),
     cancellation: cancellation ? {
       occurredAt: cancellation.occurredAt,

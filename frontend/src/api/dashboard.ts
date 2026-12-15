@@ -112,10 +112,12 @@ export function parseBranchPerformance(value: unknown) {
 export type BranchPerformance = ReturnType<typeof parseBranchPerformance>;
 
 export const dashboardApi = {
-  branchPerformance: async (params: { from: string; to: string; branchId?: string }) =>
-    parseBranchPerformance((await apiClient.get<unknown>('/dashboard/branch-performance', { params, timeout: 12000 })).data),
-  operations: async (params: { from: string; to: string; branchId?: string; incidents: 'open' | 'overdue'; page: number }) =>
-    parseOperations((await apiClient.get<unknown>('/dashboard/operations', { params, timeout: 12000 })).data),
-  summary: async (params: { from: string; to: string; branchId?: string }) => parseSummary((await apiClient.get<unknown>('/dashboard/summary', { params, timeout: 12000 })).data),
-  items: async (params: { metric: ItemMetric; page: number; branchId?: string }) => parseItems((await apiClient.get<unknown>('/dashboard/items', { params, timeout: 12000 })).data),
+  branchPerformance: async (params: { from: string; to: string; branchId?: string }, signal?: AbortSignal) =>
+    parseBranchPerformance((await apiClient.get<unknown>('/dashboard/branch-performance', { params, signal, timeout: 12000 })).data),
+  operations: async (params: { from: string; to: string; branchId?: string; incidents: 'open' | 'overdue'; page: number }, signal?: AbortSignal) =>
+    parseOperations((await apiClient.get<unknown>('/dashboard/operations', { params, signal, timeout: 12000 })).data),
+  summary: async (params: { from: string; to: string; branchId?: string }, signal?: AbortSignal) =>
+    parseSummary((await apiClient.get<unknown>('/dashboard/summary', { params, signal, timeout: 12000 })).data),
+  items: async (params: { metric: ItemMetric; page: number; branchId?: string }, signal?: AbortSignal) =>
+    parseItems((await apiClient.get<unknown>('/dashboard/items', { params, signal, timeout: 12000 })).data),
 };

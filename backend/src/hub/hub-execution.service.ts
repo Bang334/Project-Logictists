@@ -8,7 +8,7 @@ import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService, hubJson } from './hub-command.service';
 import { publishHubTripUpdate } from './hub-trip-updates';
 import { hubExecutionTripFilter, requireWarehouse } from './hub-access';
-import { assertHubPackingState, hubStopPlan } from './hub-packing';
+import { approvedHubPackingSteps, assertHubPackingState, hubPackingAtStop } from './hub-packing';
 import { HubCancelDto, HubPageDto } from './hub.dto';
 import { activeHubTask, executableHubStop } from './hub-order-cancellation';
 import { confirmedVehiclePresence, warehouseArrivalData } from './hub-planning';
@@ -132,41 +132,65 @@ export class HubExecutionService {
           throw new ConflictException({ code: 'WAREHOUSE_LOAD_SELECTION_MISMATCH', message: 'Danh sách đã tích chưa khớp các kiện cần xuất. Hãy tải lại và đối chiếu đủ kiện.' });
         }
       }
-      for (const id of loadIds) await this.loadAtStop(tx, trip, id, locationId, commandId, current);
+      await this.loadAtStops(tx, trip, stop.sequence, loadIds, locationId, commandId, current);
       const updated = await this.event(tx, commandId, current, trip.id, loadIds[0], 'warehouse.packages.loaded', visit ? loadIds : undefined);
       await recordWarehouseDepartureReady(tx, trip.id, commandId, current.id, new Date());
       return hubJson(updated);
     });
   }
 
-  private async loadAtStop(tx: Prisma.TransactionClient, trip: { id: string; approvedPlanVersion: number | null },
-    stopId: string, locationId: string, commandId: string, current: Principal) {
-    const stop = await tx.tripStop.findUniqueOrThrow({ where: { id: stopId } });
-    if (await tx.tripStop.findFirst({ where: { ...executableHubStop, tripId: trip.id, sequence: { lt: stop.sequence }, stopType: { in: ['PICKUP', 'DELIVERY'] }, status: { not: 'COMPLETED' } }, select: { id: true } })) throw new ConflictException('Phải hoàn tất điểm dừng trước.');
-    const { step, tasks, cargo } = await hubStopPlan(tx, trip, stopId);
-    const loads = tasks.filter(t => t.action === 'LOAD');
-    if (!loads.length || loads.some(t => t.actualQuantity !== null) || tasks.some(t => t.action === 'UNLOAD' && t.actualQuantity !== 1)) throw new ConflictException('Nhiệm vụ lấy hàng đã xử lý hoặc chưa dỡ xong hàng cần giao.');
-    const packageIds = loads.map(t => t.packageId ?? t.allocation?.packageId);
-    if (packageIds.some(id => !id)) throw new ConflictException('Nhiệm vụ thiếu kiện vật lý.');
-    const ids = packageIds.filter((id): id is string => !!id).sort();
+  private async loadAtStops(tx: Prisma.TransactionClient, trip: { id: string; approvedPlanVersion: number | null },
+    firstSequence: number, stopIds: string[], locationId: string, commandId: string, current: Principal) {
+    const priorStop = await tx.tripStop.findFirst({ where: { ...executableHubStop, tripId: trip.id,
+      sequence: { lt: firstSequence }, stopType: { in: ['PICKUP', 'DELIVERY'] }, status: { not: 'COMPLETED' } }, select: { id: true } });
+    if (priorStop) throw new ConflictException('Phải hoàn tất điểm dừng trước.');
+
+    const steps = await approvedHubPackingSteps(tx, trip);
+    const tasks = await tx.stopTask.findMany({ where: { ...activeHubTask, tripStopId: { in: stopIds } }, include: { allocation: true } });
+    const loads = tasks.filter(task => task.action === 'LOAD');
+    const pkgId = (task: typeof tasks[number]) => task.packageId ?? task.allocation?.packageId;
+    const ids = loads.map(pkgId).filter((id): id is string => !!id).sort();
+    if (!ids.length || ids.length !== loads.length || new Set(ids).size !== ids.length) throw new ConflictException('Nhiệm vụ thiếu hoặc trùng kiện vật lý.');
+
+    // Lock every affected order before locking packages, as in single-stop loading.
     const packageRows = await tx.package.findMany({ where: { id: { in: ids } }, select: { orderId: true } });
     const orderIds = [...new Set(packageRows.flatMap(p => p.orderId ? [p.orderId] : []))].sort();
     if (orderIds.length) await tx.$queryRaw(Prisma.sql`SELECT id FROM orders WHERE id IN (${Prisma.join(orderIds)}) ORDER BY id FOR UPDATE`);
     await tx.$queryRaw(Prisma.sql`SELECT id FROM packages WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`);
     const packages = await tx.package.findMany({ where: { id: { in: ids } }, include: { order: true } });
     if (packages.length !== ids.length || packages.some(p => !isHubOrder(p.order) || p.status !== 'ALLOCATED' || p.currentLocationId !== locationId || p.currentTripId)) throw new ConflictException('Kiện thực tế không sẵn sàng ở kho này.');
-    assertHubPackingState(step.placements, [...cargo, ...packages], step.validationResult);
+    const cargo = await tx.package.findMany({ where: { currentTripId: trip.id } });
     const now = new Date();
+    const packageEvents: Prisma.PackageEventCreateManyInput[] = [];
+    const orderUpdates: string[] = [];
+    // Validate the actual cargo against each approved step in visit order before writing any loads.
+    for (const stopId of stopIds) {
+      const stopTasks = tasks.filter(task => task.tripStopId === stopId);
+      const stopLoads = stopTasks.filter(task => task.action === 'LOAD');
+      if (!stopLoads.length || stopLoads.some(task => task.actualQuantity !== null) ||
+          stopTasks.some(task => task.action === 'UNLOAD' && task.actualQuantity !== 1)) {
+        throw new ConflictException('Nhiệm vụ lấy hàng đã xử lý hoặc chưa dỡ xong hàng cần giao.');
+      }
+      const step = hubPackingAtStop(steps, stopTasks, cargo);
+      const stopPackageIds = new Set(stopLoads.map(pkgId));
+      const loaded = packages.filter(pkg => stopPackageIds.has(pkg.id));
+      cargo.push(...loaded);
+      assertHubPackingState(step.placements, cargo, step.validationResult);
+      for (const pkg of loaded) {
+        packageEvents.push({ packageId: pkg.id, eventType: 'HANDED_OVER', locationId, tripId: trip.id,
+          actorUserId: current.id, occurredAt: now, metadata: { commandId, stopId } });
+      }
+      orderUpdates.push(...new Set(loaded.flatMap(pkg => pkg.orderId ? [pkg.orderId] : [])));
+    }
     await tx.package.updateMany({ where: { id: { in: ids } }, data: { status: 'LOADED', currentLocationId: null,
       currentTripId: trip.id, positionObservedAt: now, version: { increment: 1 } } });
-    await tx.packageEvent.createMany({ data: packages.map(pkg => ({ packageId: pkg.id, eventType: 'HANDED_OVER',
-      locationId, tripId: trip.id, actorUserId: current.id, occurredAt: now, metadata: { commandId, stopId } })) });
-    for (const orderId of orderIds) {
-      const order = await tx.order.update({ where: { id: orderId }, data: { version: { increment: 1 } } });
-      await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: orderId, aggregateVersion: order.version, eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: order.customerId, locationIds: [locationId] } }, tx);
+    await tx.packageEvent.createMany({ data: packageEvents });
+    for (const orderId of orderUpdates) {
+      const order = await tx.order.update({ where: { id: orderId }, data: { version: { increment: 1 } }, select: { id: true, version: true, customerId: true } });
+      await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: order.id, aggregateVersion: order.version, eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: order.customerId, locationIds: [locationId] } }, tx);
     }
-    await tx.stopTask.updateMany({ where: { id: { in: loads.map(t => t.id) } }, data: { actualQuantity: 1 } });
-    await tx.tripStop.update({ where: { id: stopId }, data: { status: 'COMPLETED', actualArrivalTime: stop.actualArrivalTime ?? now } });
+    await tx.stopTask.updateMany({ where: { id: { in: loads.map(task => task.id) } }, data: { actualQuantity: 1 } });
+    await tx.tripStop.updateMany({ where: { id: { in: stopIds } }, data: { status: 'COMPLETED' } });
   }
   private async warehouseVisit(tx: Prisma.TransactionClient, tripId: string, stopId: string, locationId: string) {
     const visit = groupWarehouseVisits(await visitRoute(tx, tripId)).find(group => group.some(stop => stop.id === stopId));
@@ -293,14 +317,28 @@ export class HubExecutionService {
       status: 'ON_TRIP', warehousePresenceLocationId: null, warehousePresentSince: null,
     } });
     await tx.driver.update({ where: { id: driverId }, data: { status: 'ON_DUTY' } });
-    const cargo = await tx.package.findMany({ where: { currentTripId: tripId } });
-    const orderIds = [...new Set(cargo.flatMap(p => p.orderId ? [p.orderId] : []))].sort();
-    for (const orderId of orderIds) {
-      const order = await tx.order.update({ where: { id: orderId }, data: { status: 'IN_TRANSIT', version: { increment: 1 } } });
-      await tx.orderEvent.create({ data: { orderId, commandId, actorUserId: actor.id, eventType: 'HUB_DEPARTED', toStatus: order.status, payload: { tripId, stopId: boundary.id, auditBranchIds: [order.branchId] } } });
-      await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: orderId, aggregateVersion: order.version, eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: order.customerId, locationIds: [stops[0].locationId] } }, tx);
+    const locationId = stops[0].locationId;
+    const cargo = await tx.package.findMany({ where: { currentTripId: tripId }, select: { id: true, orderId: true } });
+    const orderIds = [...new Set(cargo.flatMap(p => p.orderId ? [p.orderId] : []))];
+    if (orderIds.length) {
+      // Acquire order locks in the same order as loading and receipt confirmation.
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM orders WHERE id IN (${Prisma.join(orderIds)}) ORDER BY id FOR UPDATE`);
+      const where = { id: { in: orderIds } };
+      const updatedOrders = await tx.order.updateMany({ where, data: { status: 'IN_TRANSIT', version: { increment: 1 } } });
+      if (updatedOrders.count !== orderIds.length) throw new ConflictException('Danh sách đơn trên xe đã thay đổi.');
+      const orders = await tx.order.findMany({ where, select: { id: true, status: true, version: true, branchId: true, customerId: true } });
+      await tx.orderEvent.createMany({ data: orders.map(order => ({
+        orderId: order.id, commandId, actorUserId: actor.id, eventType: 'HUB_DEPARTED', toStatus: order.status,
+        payload: { tripId, stopId: boundary.id, auditBranchIds: [order.branchId] },
+      })) });
+      await this.outbox.enqueueMany(orders.map(order => ({
+        aggregateType: 'Order', aggregateId: order.id, aggregateVersion: order.version, eventType: 'HUB_ORDER_UPDATED',
+        payload: { orderId: order.id, customerId: order.customerId, locationIds: [locationId] },
+      })), tx);
     }
-    for (const pkg of cargo) await tx.packageEvent.create({ data: { packageId: pkg.id, eventType: 'DEPARTED', tripId, locationId: stops[0].locationId, actorUserId: actor.id, occurredAt: now, metadata: { commandId } } });
+    if (cargo.length) await tx.packageEvent.createMany({ data: cargo.map(pkg => ({
+      packageId: pkg.id, eventType: 'DEPARTED', tripId, locationId, actorUserId: actor.id, occurredAt: now, metadata: { commandId },
+    })) });
     const updated = await this.event(tx, commandId, actor, tripId, boundary.id, evidence ? 'warehouse.hub.departed_gps' : 'warehouse.hub.departed', visit ? stops.map(row => row.id) : undefined, now, evidence);
     await activateApprovedTripSuffix(tx, tripId, boundary.id, updated.version, now, actor.id);
     return hubJson({ id: updated.id, version: updated.version, status: updated.status });

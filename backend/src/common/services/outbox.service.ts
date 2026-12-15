@@ -26,20 +26,9 @@ export class OutboxService {
     options?: { publishedAt?: Date; createdAt?: Date },
   ): Promise<void> {
     const client = tx || this.prisma;
-    const eventId = randomUUID();
-    const instanceId = process.env.TMS_OUTBOX_INSTANCE_ID?.trim();
-    const payload = instanceId
-      ? { ...params.payload, originInstanceId: instanceId }
-      : params.payload;
-
     await client.outboxEvent.create({
       data: {
-        eventId,
-        aggregateType: params.aggregateType,
-        aggregateId: params.aggregateId,
-        aggregateVersion: params.aggregateVersion || 1,
-        eventType: params.eventType,
-        payload,
+        ...this.eventData(params),
         ...(options?.createdAt ? { createdAt: options.createdAt } : {}),
         ...(options?.publishedAt ? { publishedAt: options.publishedAt } : {}),
       },
@@ -48,6 +37,22 @@ export class OutboxService {
     this.logger.debug(
       `Đã xếp hàng outbox event ${params.eventType} cho ${params.aggregateType}:${params.aggregateId}`,
     );
+  }
+
+  async enqueueMany(events: EnqueueOutboxEventParams[], tx: Prisma.TransactionClient): Promise<void> {
+    if (events.length) await tx.outboxEvent.createMany({ data: events.map(event => this.eventData(event)) });
+  }
+
+  private eventData(event: EnqueueOutboxEventParams): Prisma.OutboxEventCreateManyInput {
+    const instanceId = process.env.TMS_OUTBOX_INSTANCE_ID?.trim();
+    return {
+      eventId: randomUUID(),
+      aggregateType: event.aggregateType,
+      aggregateId: event.aggregateId,
+      aggregateVersion: event.aggregateVersion || 1,
+      eventType: event.eventType,
+      payload: instanceId ? { ...event.payload, originInstanceId: instanceId } : event.payload,
+    };
   }
 
   async listFailures(page: number, limit: number) {

@@ -1,12 +1,43 @@
 import { apiClient } from './client';
 import { HubOrderInput, ReceiptInput, parseDoorType, parseHubOrder, parseHubPage, parseHubReadyOrder, parseInbound, parseReceipt, parseServiceRoute, parseWarehouse, parseWarehousePackage, parseWarehouseStop, parseHubRegion, parseHubNetworkBranch } from '../types/hub';
 import { parseDriverIncidentReport, parseHubRelayTracking, parseParkedWarehouseVehicle, parseWarehouseVehicleLookup } from '../types/hub';
+import type { FreightTariffInput } from '../types/hub';
 
 const command = (key: string) => ({ headers: { 'Idempotency-Key': key }, timeout: 25000 });
 const warehousePageRequest = (page: number) => ({ params: { page, pageSize: 25 }, timeout: 15000 });
+function parseReceivingStatus(value: unknown) {
+  if (!value || typeof value !== 'object' || !('full' in value) || typeof value.full !== 'boolean' ||
+      !('updatedAt' in value) || typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))) {
+    throw new Error('Tình trạng tiếp nhận kho không hợp lệ.');
+  }
+  return { full: value.full, updatedAt: value.updatedAt };
+}
 export interface HubOrderFilters { search?: string; status?: string; reviewStatus?: string; packageStatus?: string; sourceLocationId?: string; destinationLocationId?: string; customerId?: string; sourceBranchId?: string; createdFrom?: string; createdTo?: string }
 export interface HubRouteFilters { status?: 'current' | 'all' | 'inactive' | 'scheduled' | 'expired'; sourceLocationId?: string; destinationLocationId?: string }
 export interface WarehouseProfile { name: string; address: string; latitude: number; longitude: number; workStartTime: string; workEndTime: string }
+export interface HubReviewFields {
+  decision?: string; note?: string; sourceReplacementId?: string; destinationReplacementId?: string; estimatedAmountVnd?: number;
+}
+const apiRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+function parseWarehouseEnd(value: unknown) {
+  if (!apiRecord(value) || typeof value.full !== 'boolean' || !Array.isArray(value.options)) throw new Error('Danh sách kho thay thế không hợp lệ.');
+  const options = value.options.map((option: unknown) => {
+    if (!apiRecord(option) || typeof option.id !== 'string' || typeof option.code !== 'string' ||
+      typeof option.name !== 'string' || typeof option.distanceMeters !== 'number' || !Number.isFinite(option.distanceMeters)) {
+      throw new Error('Gợi ý kho thay thế không hợp lệ.');
+    }
+    return { id: option.id, code: option.code, name: option.name, distanceMeters: option.distanceMeters };
+  });
+  return { full: value.full, options };
+}
+function parseIntakeBill(value: unknown) {
+  if (!apiRecord(value) || typeof value.id !== 'string' || typeof value.orderNumber !== 'string' ||
+    typeof value.version !== 'number' || !(value.amountVnd === null || (typeof value.amountVnd === 'number' && Number.isSafeInteger(value.amountVnd))) ||
+    !(value.paidAt === null || (typeof value.paidAt === 'string' && Number.isFinite(Date.parse(value.paidAt)))) ||
+    typeof value.waitingForDiscrepancy !== 'boolean') throw new Error('Thông tin khoản thu không hợp lệ.');
+  return { id: value.id, orderNumber: value.orderNumber, version: value.version, amountVnd: value.amountVnd,
+    paidAt: value.paidAt, waitingForDiscrepancy: value.waitingForDiscrepancy };
+}
 export const hubApi = {
   driverIncidentReports: async (page: number, pageSize: number) =>
     parseHubPage((await apiClient.get<unknown>('/hub/driver-incident-reports', { params: { page, pageSize }, timeout: 15000 })).data, parseDriverIncidentReport),
@@ -20,10 +51,21 @@ export const hubApi = {
   relayTracking: async (id: string) => parseHubRelayTracking((await apiClient.get<unknown>(`/hub/orders/${id}/tracking`)).data),
   createOrder: async (body: HubOrderInput, key: string) => parseHubOrder((await apiClient.post<unknown>('/hub/orders', body, command(key))).data),
   updateOrder: async (id: string, body: HubOrderInput & { version: number }, key: string) => parseHubOrder((await apiClient.patch<unknown>(`/hub/orders/${id}`, body, command(key))).data),
-  orderAction: async (id: string, action: 'submit' | 'review' | 'confirm-service' | 'cancel', body: { version: number; decision?: string; note?: string; acceptedProtectionFeeVnd?: number; reason?: string }, key: string) => parseHubOrder((await apiClient.post<unknown>(`/hub/orders/${id}/${action}`, body, command(key))).data),
+  orderAction: async (id: string, action: 'submit' | 'review' | 'confirm-service' | 'cancel', body: HubReviewFields & { version: number; acceptedProtectionFeeVnd?: number; reason?: string }, key: string) => parseHubOrder((await apiClient.post<unknown>(`/hub/orders/${id}/${action}`, body, command(key))).data),
+  warehouseOptions: async (id: string) => {
+    const { data } = await apiClient.get<unknown>(`/hub/orders/${id}/warehouse-options`);
+    if (!apiRecord(data) || typeof data.version !== 'number' || typeof data.hasRequestedAddresses !== 'boolean') throw new Error('Phương án kho không hợp lệ.');
+    return { version: data.version, hasRequestedAddresses: data.hasRequestedAddresses,
+      source: parseWarehouseEnd(data.source), destination: parseWarehouseEnd(data.destination) };
+  },
   quoteIntake: async (id: string, body: { version: number; amountVnd: number }, key: string) => parseHubOrder((await apiClient.post<unknown>(`/hub/orders/${id}/intake/quote`, body, command(key))).data),
-  warehouses: async (page = 1, pageSize = 25) => parseHubPage((await apiClient.get<unknown>('/warehouses', { params: { page, pageSize } })).data, parseWarehouse),
+  warehouses: async (page = 1, pageSize = 25, search?: string) =>
+    parseHubPage((await apiClient.get<unknown>('/warehouses', { params: { page, pageSize, search } })).data, parseWarehouse),
   network: async (page = 1, pageSize = 25) => parseHubPage((await apiClient.get<unknown>('/warehouses/network', { params: { page, pageSize } })).data, parseWarehouse),
+  receivingStatus: async (id: string) =>
+    parseReceivingStatus((await apiClient.get<unknown>(`/warehouses/${id}/receiving-status`)).data),
+  setReceivingStatus: async (id: string, body: { full: boolean; expectedUpdatedAt: string }, key: string) =>
+    parseReceivingStatus((await apiClient.patch<unknown>(`/warehouses/${id}/receiving-status`, body, command(key))).data),
   createWarehouse: async (body: WarehouseProfile & { branchId: string; code: string; provinceCode: string }, key: string) => parseWarehouse((await apiClient.post<unknown>('/warehouses', body, command(key))).data),
   updateWarehouse: async (id: string, body: WarehouseProfile & { expectedUpdatedAt: string }, key: string) =>
     parseWarehouse((await apiClient.patch<unknown>(`/warehouses/${id}`, body, command(key))).data),
@@ -31,11 +73,17 @@ export const hubApi = {
     parseWarehouse((await apiClient.patch<unknown>(`/warehouses/${id}/deactivate`, { expectedUpdatedAt }, command(key))).data),
   routes: async (page = 1, filters: HubRouteFilters = {}) => parseHubPage((await apiClient.get<unknown>('/warehouses/service-routes', { params: { ...filters, page, pageSize: 25 } })).data, parseServiceRoute),
   updateRoute: async (id: string, body: { expectedUpdatedAt: string; active?: boolean; effectiveFrom?: string; effectiveTo?: string | null; reason: string }, key: string) => parseServiceRoute((await apiClient.patch<unknown>(`/warehouses/service-routes/${id}`, body, command(key))).data),
+  setFreightTariff: async (id: string, body: FreightTariffInput & { expectedUpdatedAt: string }, key: string) =>
+    parseServiceRoute((await apiClient.patch<unknown>(`/warehouses/service-routes/${id}/freight-tariff`, body, command(key))).data),
   createRoute: async (body: { sourceLocationId: string; destinationLocationId: string; effectiveFrom: string; effectiveTo?: string }, key: string) => parseServiceRoute((await apiClient.post<unknown>('/warehouses/service-routes', body, command(key))).data),
   inventory: async (id: string, page = 1) => parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/packages`, warehousePageRequest(page))).data, parseWarehousePackage),
   returnIntakePackage: async (id: string, packageId: string, version: number, recipientName: string, key: string) =>
     apiClient.post<unknown>(`/warehouses/${id}/packages/${packageId}/intake-return`, { version, reason: recipientName }, command(key)),
   inbound: async (id: string, page = 1) => parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/inbound-orders`, warehousePageRequest(page))).data, parseInbound),
+  intakeBills: async (id: string, page: number) =>
+    parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/intake-bills`, warehousePageRequest(page))).data, parseIntakeBill),
+  confirmIntakePayment: async (id: string, orderId: string, body: { version: number; amountVnd: number }, key: string) =>
+    apiClient.post<unknown>(`/warehouses/${id}/intake-bills/${orderId}/confirm-payment`, body, command(key)),
   doorTypes: async () => { const v: unknown = (await apiClient.get<unknown>('/vehicles/types')).data; if (!Array.isArray(v)) throw new Error('Danh sách loại xe không hợp lệ'); return v.map(parseDoorType); },
   stops: async (id: string, page = 1) => {
     const request = warehousePageRequest(page);

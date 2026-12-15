@@ -8,8 +8,9 @@ import { HubNetworkService } from './hub-network.service';
 import { HubNetworkController } from './hub-network.controller';
 import { HubDriverIncidentReportsController, HubExecutionController, HubIncidentsController, HubOrdersController, HubVehicleTypesController, WarehousesController } from './hub.controller';
 import { HubIncidentsService } from './hub-incidents.service';
+import { MapboxModule } from '../mapbox/mapbox.module';
 
-@Module({ imports: [OrdersModule], controllers: [HubOrdersController, WarehousesController, HubExecutionController, HubVehicleTypesController, HubNetworkController, HubIncidentsController, HubDriverIncidentReportsController],
+@Module({ imports: [OrdersModule, MapboxModule], controllers: [HubOrdersController, WarehousesController, HubExecutionController, HubVehicleTypesController, HubNetworkController, HubIncidentsController, HubDriverIncidentReportsController],
   providers: [HubCommandService, HubOrdersService, WarehousesService, HubExecutionService, HubNetworkService, HubIncidentsService],
   exports: [HubExecutionService] })
 export class HubModule {}

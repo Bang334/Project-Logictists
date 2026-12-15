@@ -18,8 +18,6 @@ import {
   Table,
   Spin,
   Alert,
-  Input,
-  Modal,
   DatePicker,
   App as AntdApp,
 } from 'antd';
@@ -35,7 +33,7 @@ import {
   PlayCircleOutlined,
   PauseCircleOutlined,
 } from '@ant-design/icons';
-import type { ManualPlanningDriver, ManualShiftRequest } from '../api/client';
+import type { ManualPlanningDriver } from '../api/client';
 import { suggestManualStops } from '../utils/manualDispatchRoute';
 import { apiErrorMessage, branchesApi, vehiclesApi, driversApi, ordersApi, tripsApi, mapboxApi } from '../api/client';
 import {
@@ -71,7 +69,7 @@ function formatLoadPercent(percent: number) {
 
 const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false }) => {
   const createCommandRef = useRef<{ payloadHash: string; key: string } | null>(null);
-  const { message, modal } = AntdApp.useApp();
+  const { message } = AntdApp.useApp();
   const { can, branchId, user } = useAuth();
   const publishMutation = useHubMutation();
   const [pendingPublish, setPendingPublish] = useState<{ id: string; version: number; tripNumber: string }>();
@@ -82,16 +80,6 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
   const [windowVehicles, setWindowVehicles] = useState<Vehicle[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [manualDrivers, setManualDrivers] = useState<ManualPlanningDriver[]>([]);
-  const [shiftDriver, setShiftDriver] = useState('');
-  const [shiftReason, setShiftReason] = useState('');
-  const [shiftRequests, setShiftRequests] = useState<ManualShiftRequest[]>([]);
-  const [shiftRequestsError, setShiftRequestsError] = useState('');
-  const [shiftRequestsLoading, setShiftRequestsLoading] = useState(false);
-  const [shiftRefresh, setShiftRefresh] = useState(0);
-  const decisionKeys = useRef(new Map<string, string>());
-  const [savingShift, setSavingShift] = useState(false);
-  const [shiftError, setShiftError] = useState('');
-  const shiftCommand = useRef<{ payload: string; key: string } | undefined>(undefined);
   const [driversLoading, setDriversLoading] = useState(false);
   const [driverRefresh, setDriverRefresh] = useState(0);
   const [driverLoadError, setDriverLoadError] = useState('');
@@ -194,76 +182,6 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     void loadDrivers();
     return () => { current = false; };
   }, [branchId, canLoadPlanningInputs, departureId, driverRefresh, editingTripId, planningStartAt, planningEndAt]);
-
-  const canApproveShift = Boolean(branchId && !publishView && can('trips.approve', { branchId }));
-  const canSeeShiftRequests = canLoadPlanningInputs || canApproveShift;
-  useEffect(() => {
-    if (!branchId || !canSeeShiftRequests) return;
-    let current = true;
-    setShiftRequestsLoading(true);
-    setShiftRequestsError('');
-    void driversApi.manualShiftRequests(branchId).then(({ data }) => {
-      if (current) setShiftRequests(data);
-    }).catch(error => {
-      if (current) {
-        setShiftRequests([]);
-        setShiftRequestsError(apiErrorMessage(error));
-      }
-    }).finally(() => { if (current) setShiftRequestsLoading(false); });
-    return () => { current = false; };
-  }, [branchId, canSeeShiftRequests, shiftRefresh]);
-
-  const saveAdditionalShift = async () => {
-    if (!shiftDriver || !shiftReason.trim() || !branchId || !departureId || savingShift) return;
-    const payload = {
-      branchId, warehouseId: departureId, driverId: shiftDriver,
-      startsAt: planningStartAt, endsAt: planningEndAt, reason: shiftReason.trim(),
-    };
-    const fingerprint = JSON.stringify(payload);
-    if (shiftCommand.current?.payload !== fingerprint) {
-      shiftCommand.current = { payload: fingerprint, key: crypto.randomUUID() };
-    }
-    setSavingShift(true);
-    setShiftError('');
-    try {
-      await driversApi.requestManualShift(payload, shiftCommand.current.key);
-      setShiftDriver('');
-      setShiftRefresh(value => value + 1);
-      message.success('Đã gửi yêu cầu duyệt ca bổ sung cho trưởng điều phối.');
-    } catch (error) {
-      setShiftError(apiErrorMessage(error));
-    } finally {
-      setSavingShift(false);
-    }
-  };
-
-  const decideShift = (request: ManualShiftRequest, decision: 'APPROVED' | 'REJECTED') => {
-    if (!branchId || !canApproveShift) return;
-    const approve = decision === 'APPROVED';
-    modal.confirm({
-      title: approve ? 'Duyệt ca bổ sung' : 'Từ chối ca bổ sung',
-      content: approve
-        ? `Xác nhận ${request.driver.fullName} có thể nhận việc đúng giờ tại ${request.warehouse.name} và làm việc trong khung giờ đã yêu cầu.`
-        : `Từ chối yêu cầu ca của ${request.driver.fullName}?`,
-      okText: approve ? 'Xác nhận duyệt' : 'Từ chối',
-      cancelText: 'Quay lại',
-      onOk: async () => {
-        const action = `${request.id}:${decision}`;
-        const key = decisionKeys.current.get(action) ?? crypto.randomUUID();
-        decisionKeys.current.set(action, key);
-        try {
-          await driversApi.decideManualShift(request.id, branchId, decision, key);
-          decisionKeys.current.delete(action);
-          setShiftRefresh(value => value + 1);
-          setDriverRefresh(value => value + 1);
-          message.success(approve ? 'Đã duyệt ca bổ sung.' : 'Đã từ chối yêu cầu.');
-        } catch (error) {
-          message.error(apiErrorMessage(error));
-          throw error;
-        }
-      },
-    });
-  };
 
   const fetchData = async () => {
     const request = ++dataRequest.current;
@@ -689,11 +607,6 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     return distanceKm <= 50 ? [{ vehicle, distanceKm }] : [];
   }).sort((a, b) => a.distanceKm - b.distanceKm) : [];
   const coveredDrivers = manualDrivers.filter(driver => driver.eligibility === 'COVERED');
-  const supplementalDrivers = manualDrivers.filter(driver => driver.eligibility === 'NEEDS_SHIFT'
-    && !shiftRequests.some(request => request.driverId === driver.id && request.warehouseId === departureId
-      && request.status === 'PENDING' && new Date(request.startsAt).toISOString() === planningStartAt
-      && new Date(request.endsAt).toISOString() === planningEndAt));
-
 
   // Tự động kết nối tuyến đường qua dịch vụ routing ngay khi người dùng chọn đơn / đổi thứ tự điểm dừng
   useEffect(() => {
@@ -1126,24 +1039,6 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                   </Select.Option>
                 ))}
               </Select>
-              {!editingTripId && !driversLoading && !shiftRequestsLoading && !shiftRequestsError && departureId && supplementalDrivers.length > 0 && (
-                <div style={{ marginTop: 8 }}>
-                  <Select
-                    aria-label="Yêu cầu duyệt ca bổ sung"
-                    placeholder="Yêu cầu duyệt ca bổ sung"
-                    style={{ width: '100%' }}
-                    options={supplementalDrivers.map(driver => ({
-                      value: driver.id,
-                      label: `${driver.fullName} · Cách kho ${formatDecimal(driver.distanceKm)} km`,
-                    }))}
-                    onChange={id => {
-                      setShiftDriver(id);
-                      setShiftReason('');
-                      setShiftError('');
-                    }}
-                  />
-                </div>
-              )}
               {driverLoadError && <Alert type="error" showIcon message={driverLoadError}
                 action={<Button onClick={() => setDriverRefresh(value => value + 1)}>Tải lại tài nguyên</Button>} />}
             </div>
@@ -1250,54 +1145,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                 </Button>
               )}
             </Space>
-            <Modal
-              title="Yêu cầu ca bổ sung"
-              open={Boolean(shiftDriver)}
-              confirmLoading={savingShift}
-              onCancel={() => { if (!savingShift) setShiftDriver(''); }}
-              onOk={saveAdditionalShift}
-              okText="Gửi duyệt"
-              cancelText="Quay lại"
-              okButtonProps={{ disabled: !shiftReason.trim() }}
-            >
-              <Space direction="vertical" style={{ width: '100%' }}>
-                <Text strong>{supplementalDrivers.find(driver => driver.id === shiftDriver)?.fullName}</Text>
-                <Text>{plannedTimes[0].format('DD/MM/YYYY HH:mm')} → {plannedTimes[1].format('DD/MM/YYYY HH:mm')}</Text>
-                <Text>Điểm nhận việc: {startLocation?.address}</Text>
-                <Input.TextArea aria-label="Lý do bổ sung ca" placeholder="Lý do bổ sung ca" maxLength={1000}
-                  value={shiftReason} onChange={event => setShiftReason(event.target.value)} />
-                {shiftError && <Alert type="error" showIcon message={shiftError} />}
-              </Space>
-            </Modal>
           </Card>}
-
-          {canSeeShiftRequests && (
-            <Card title={canApproveShift ? 'Ca bổ sung chờ duyệt' : 'Yêu cầu ca bổ sung đã gửi'}
-              style={{ marginBottom: 20 }}
-              extra={<Button loading={shiftRequestsLoading} onClick={() => {
-                setShiftRefresh(value => value + 1);
-                setDriverRefresh(value => value + 1);
-              }}>Tải lại</Button>}>
-              {shiftRequestsError ? <Alert type="error" showIcon message={shiftRequestsError} />
-                : shiftRequestsLoading ? <Spin />
-                  : !shiftRequests.length ? <Text type="secondary">Chưa có yêu cầu.</Text>
-                    : <Space direction="vertical" style={{ width: '100%' }}>
-                      {shiftRequests.map(request => (
-                        <div key={request.id}>
-                          <Text strong>{request.driver.fullName} · {request.warehouse.name}</Text>
-                          <div>{dayjs(request.startsAt).format('DD/MM HH:mm')} → {dayjs(request.endsAt).format('DD/MM HH:mm')}</div>
-                          <div>{request.reason}</div>
-                          {canApproveShift ? <Space wrap>
-                            <Button onClick={() => decideShift(request, 'APPROVED')}>Duyệt ca</Button>
-                            <Button danger onClick={() => decideShift(request, 'REJECTED')}>Từ chối</Button>
-                          </Space> : <Tag color={request.status === 'APPROVED' ? 'green' : request.status === 'REJECTED' ? 'red' : 'gold'}>
-                            {{ PENDING: 'Chờ duyệt', APPROVED: 'Đã duyệt', REJECTED: 'Đã từ chối' }[request.status]}
-                          </Tag>}
-                        </div>
-                      ))}
-                    </Space>}
-            </Card>
-          )}
 
           {/* DANH SÁCH CÁC CHUYẾN ĐI ĐÃ TẠO */}
           <Card title={publishView ? 'Kế hoạch chờ phát hành' : approvalOnly ? 'Kế hoạch chờ duyệt' : 'Chuyến đi đang quản lý'}

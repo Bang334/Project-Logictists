@@ -6,6 +6,7 @@ import { OrdersService } from '../orders/orders.service';
 import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService } from './hub-command.service';
 import { HubOrdersService } from './hub-orders.service';
+import { MapboxService } from '../mapbox/mapbox.service';
 
 const user: Principal = { id: 'u', username: 'u', fullName: 'U', sessionId: 's', role: 'DISPATCHER', grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch', permissions: ['orders.read', 'orders.write'] }] };
 function setup() {
@@ -16,7 +17,7 @@ function setup() {
     warehouseServiceRoute: { findFirst: jest.fn().mockResolvedValue({ id: 'route' }) }, orderCharge: { update: jest.fn() }, orderEvent: { create: jest.fn() }, package: { updateMany: jest.fn() } };
   const commands = { run: async (...args: Parameters<HubCommandService['run']>) => { await args[4](tx as unknown as Prisma.TransactionClient, args[0]); return args[5](tx as unknown as Prisma.TransactionClient, 'cmd', args[0]); } };
   const outbox = { enqueue: jest.fn() };
-  const service = new HubOrdersService(tx as unknown as PrismaService, commands as HubCommandService, {} as OrdersService, outbox as unknown as OutboxService);
+  const service = new HubOrdersService(tx as unknown as PrismaService, commands as HubCommandService, {} as OrdersService, outbox as unknown as OutboxService, {} as MapboxService);
   return { service, tx, order, outbox };
 }
 describe('hub approval and physical readiness are separate', () => {

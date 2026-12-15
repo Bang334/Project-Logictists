@@ -336,6 +336,83 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       assert.ok((await shortlist(dispatcher)).every(row => row.id !== driver.id));
       assert.ok((await atTime(leave.endsAt.toISOString())).some(row => row.id === driver.id));
     });
+    await t.test('warehouse capacity, rerouting and confirmed payment gate the new order flow', async () => {
+      const path = '/warehouses/' + source.id + '/receiving-status';
+      const original = await request(path, warehouse, 200);
+      assert.equal(original.full, false);
+      await request(path, dispatcher, 403, { full: true, expectedUpdatedAt: original.updatedAt }, 'PATCH');
+      const full = await request(path, warehouse, 200, { full: true, expectedUpdatedAt: original.updatedAt }, 'PATCH');
+      assert.equal(full.full, true);
+      await request(path, warehouse, 409, { full: false, expectedUpdatedAt: original.updatedAt }, 'PATCH');
+
+      const replacement = await db.location.create({ data: {
+        code: 'REPLACEMENT-' + tenant, name: 'Replacement warehouse', type: 'CENTRAL_WAREHOUSE',
+        managingBranchId: branchId, provinceCode: source.provinceCode,
+        address: 'Alternative depot', latitude: source.latitude + 0.02, longitude: source.longitude,
+      } });
+      await request('/warehouses/service-routes', admin, 201, {
+        sourceLocationId: replacement.id, destinationLocationId: destination.id, effectiveFrom: new Date(Date.now() - 60000).toISOString(),
+      });
+      const { MapboxService } = require('../dist/src/mapbox/mapbox.service');
+      const maps = app.get(MapboxService);
+      let routeDistance = 20001;
+      maps.getRoadMatrix = async coordinates => ({
+        distancesMeters: coordinates.map((_, row) => coordinates.map((_, col) => row === col ? 0 : routeDistance)),
+        durationsSeconds: coordinates.map((_, row) => coordinates.map((_, col) => row === col ? 0 : 500)),
+      });
+      const requestedAddresses = { sender: { address: 'QA origin', latitude: source.latitude, longitude: source.longitude },
+        recipient: { address: 'QA destination', latitude: destination.latitude, longitude: destination.longitude } };
+      const proposed = await submit(await create({ ...details, requestedAddresses }));
+      const orderUrl = orderPath + '/' + proposed.id;
+      const excluded = await request(orderUrl + '/warehouse-options', dispatcher, 200);
+      assert.equal(excluded.source.options.some(option => option.id === replacement.id), false);
+      routeDistance = 20000;
+      const options = await request(orderUrl + '/warehouse-options', dispatcher, 200);
+      assert.equal(options.source.full, true);
+      assert.ok(options.source.options.some(option => option.id === replacement.id && option.distanceMeters === 20000));
+      await request(orderUrl + '/review', dispatcher, 409, { version: proposed.version, decision: 'APPROVED', estimatedAmountVnd: 225000 });
+      const approved = await request(orderUrl + '/review', dispatcher, 201, {
+        version: proposed.version, decision: 'APPROVED', sourceReplacementId: replacement.id, estimatedAmountVnd: 225000,
+      });
+      assert.equal(approved.stops.find(stop => stop.type === 'PICKUP').locationId, replacement.id);
+      const consent = { ...confirmBody(approved), acceptedEstimatedAmountVnd: 225000 };
+      await request(orderUrl + '/confirm-service', actor, 409, { ...consent, acceptedEstimatedAmountVnd: 225001 });
+      await request(orderUrl + '/confirm-service', dispatcher, 409, consent);
+      await request(orderUrl + '/confirm-service', actor, 201, consent);
+      await request(path, warehouse, 200, { full: false, expectedUpdatedAt: full.updatedAt }, 'PATCH');
+
+      const second = await submit(await create());
+      const billed = await request(orderPath + '/' + second.id + '/review', dispatcher, 201, {
+        version: second.version, decision: 'APPROVED', estimatedAmountVnd: 220000,
+      });
+      const billedUrl = orderPath + '/' + billed.id;
+      const confirmed = await request(billedUrl + '/confirm-service', actor, 201, { ...confirmBody(billed), acceptedEstimatedAmountVnd: 220000 });
+      const [received, missing] = await currentPackages(confirmed);
+      const draft = await receipt([measure(received.id), { packageId: missing.id, result: 'MISSING', discrepancyReason: 'In transit to source' }]);
+      await request(receiptPath + '/' + draft.id + '/confirm', warehouse, 201, { version: draft.version });
+      const counted = await request(billedUrl, actor, 200);
+      const quote = await request(billedUrl + '/intake/quote', dispatcher, 201, { version: counted.version, amountVnd: 100000 });
+      const accepted = await request(billedUrl + '/intake/decision', actor, 201, {
+        version: quote.version, decision: 'ACCEPT', acceptedAmountVnd: 100000,
+      });
+      const paymentPath = '/warehouses/' + source.id + '/intake-bills';
+      const queue = await request(paymentPath, warehouse, 200);
+      assert.equal(queue.items.find(item => item.id === accepted.id).amountVnd, 100000);
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, accepted), false);
+      const { assertHubPlanningOrders } = require('../dist/src/hub/hub-planning');
+      await assert.rejects(db.$transaction(tx => assertHubPlanningOrders(tx, [accepted.id], 'READY')),
+        error => error.getResponse().code === 'HUB_WAREHOUSE_PAYMENT_REQUIRED');
+      const payUrl = paymentPath + '/' + accepted.id + '/confirm-payment';
+      const payment = { version: accepted.version, amountVnd: 100000 };
+      await request(payUrl, dispatcher, 403, payment);
+      await request(payUrl, warehouse, 409, { ...payment, amountVnd: 100001 });
+      const key = randomUUID();
+      const paid = await request(payUrl, warehouse, 201, payment, 'POST', key);
+      assert.deepEqual(await request(payUrl, warehouse, 201, payment, 'POST', key), paid);
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, accepted), true);
+      assert.ok((await request(billedUrl, actor, 200)).hubPaidAt);
+    });
+
     await t.test('source discrepancies require an agreed price, capture supplements and preserve returns', async () => {
       const open = async () => confirm(await review(await submit(await create()), 'APPROVED'));
       const read = row => request(orderPath + '/' + row.id, actor, 200);
@@ -402,6 +479,45 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const excessAccepted = await decide(await quote(await createExcess(), 320000), 'ACCEPT', 320000);
       assert.equal(excessAccepted.totalPackages, 3);
       assert.equal(hasOrder((await manualQueue(dispatcher)).items, excessAccepted), true);
+    });
+    await t.test('approved optimizer reference prices the order, keeps the rate and bills measured cargo', async () => {
+      const sample = await db.trip.create({ data: {
+        tripNumber: 'PRICE-QA-' + tenant.toUpperCase(), vehicleId: f.vehicles[0].id, managingBranchId: branchId,
+        status: 'COMPLETED', version: 2, approvedPlanVersion: 1, plannedStartTime: new Date('2026-12-10T01:00:00Z'),
+        plannedEndTime: new Date('2026-12-10T02:00:00Z'),
+        stops: { create: [source, destination].map((point, index) => ({
+          sequence: index + 1, stopType: index === 0 ? 'PICKUP' : 'DELIVERY', locationId: point.id,
+          address: point.address, latitude: point.latitude, longitude: point.longitude, status: 'COMPLETED',
+        })) },
+      } });
+      await db.tripCostEstimate.create({ data: { tripId: sample.id, planVersion: 1, source: 'OPTIMIZER', amountVnd: 30000, approvedAt: new Date(),
+        breakdown: { operating: { FUEL: 10000, VEHICLE: 10000, DRIVER: 8000, TOLL: 2000, OVERNIGHT: 0 }, modelAdjustments: { LATE_DELIVERY: 100000 } } } });
+      const route = await db.warehouseServiceRoute.findUniqueOrThrow({ where: { id: activeRoute.id } });
+      const tariffUrl = '/warehouses/service-routes/' + route.id + '/freight-tariff';
+      const definition = { referenceTripNumber: sample.tripNumber, referenceLoadKg: 10, minimumVnd: 100,
+        volumetricKgPerM3: 250, expectedUpdatedAt: route.updatedAt.toISOString() };
+      await request(tariffUrl, dispatcher, 403, definition, 'PATCH');
+      const configured = await request(tariffUrl, admin, 200, definition, 'PATCH');
+      assert.equal(configured.freightTariff.operatingCostVnd, 30000);
+
+      const proposed = await submit(await create());
+      const approved = await review(proposed, 'APPROVED');
+      assert.equal(approved.hubEstimatedAmountVnd, 9000);
+      assert.equal(approved.hubAutomaticFreight, true);
+      assert.equal(approved.hubTariffSnapshot, undefined);
+      const url = orderPath + '/' + approved.id;
+      const confirmed = await request(url + '/confirm-service', actor, 201, { ...confirmBody(approved), acceptedEstimatedAmountVnd: 9000 });
+      await request(tariffUrl, admin, 200, { ...definition, expectedUpdatedAt: configured.updatedAt, minimumVnd: 60000 }, 'PATCH');
+      const [first, second] = await currentPackages(confirmed);
+      const draft = await receipt([measure(first.id), measure(second.id, { measuredWeightG: '3000', discrepancyReason: 'Reweighed at warehouse' })]);
+      await request(receiptPath + '/' + draft.id + '/confirm', warehouse, 201, { version: draft.version });
+      const billed = await request(url, actor, 200);
+      assert.equal(billed.hubFinalAmountVnd, 15000);
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, billed), false);
+      const payUrl = '/warehouses/' + source.id + '/intake-bills/' + billed.id + '/confirm-payment';
+      const paid = await request(payUrl, warehouse, 201, { version: billed.version, amountVnd: 15000 });
+      assert.equal(paid.amountVnd, 15000);
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, billed), true);
     });
   } finally { await app.close(); }
 });

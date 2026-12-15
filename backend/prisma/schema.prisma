@@ -115,6 +115,7 @@ enum PaymentStatus {
 }
 
 model User {
+  hubPaymentsConfirmed Order[] @relation("HubPaymentConfirmer")
   requestedManualShifts ManualDriverShiftRequest[] @relation("RequestedManualShifts")
   decidedManualShifts ManualDriverShiftRequest[] @relation("DecidedManualShifts")
   approvedHubVehicleUses HubVehicleUseApproval[]
@@ -364,6 +365,14 @@ model Order {
   hubCancelReason String?
   hubCancelUnload Json?
   hubIntakeReview Json?
+  hubRequestedAddresses Json?
+  hubEstimatedAmountVnd Int?
+  hubTariffSnapshot Json?
+  hubFinalAmountVnd Int?
+  hubPaidAt DateTime? @db.Timestamptz(3)
+  hubPaidByUserId String?
+  hubPaidByUser User? @relation("HubPaymentConfirmer", fields: [hubPaidByUserId], references: [id], onDelete: Restrict)
+  hubPaidAmountVnd Int?
   // Null identifies legacy orders; never infer hub endpoints from free-text addresses.
   reviewStatus TransportReviewStatus?
   submittedAt DateTime? @db.Timestamptz(3)
@@ -1497,6 +1506,7 @@ model Location {
   capabilities            Json?
   totalHoldingSlots       Int                    @default(0)
   availableHoldingSlots   Int                    @default(0)
+  receivingFull           Boolean                @default(false)
   active                  Boolean                @default(true)
   userScopes              UserRoleScope[]
   users                   User[]
@@ -2199,6 +2209,7 @@ model Region {
 
 model WarehouseServiceRoute {
   id String @id @default(uuid())
+  freightTariff Json?
   sourceLocationId String
   sourceLocation Location @relation("ServiceRouteSource", fields: [sourceLocationId], references: [id], onDelete: Restrict)
   destinationLocationId String
