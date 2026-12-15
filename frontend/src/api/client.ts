@@ -110,7 +110,7 @@ async function followDemoReplan(
   let job = initial;
   if (job) onJob?.(job);
   let consecutiveFailures = 0;
-  while (!job || job.status === 'RUNNING' || job.status === 'CANCEL_REQUESTED') {
+  while (!job || job.status === 'RUNNING' || job.status === 'STOP_REQUESTED' || job.status === 'CANCEL_REQUESTED') {
     if (job || consecutiveFailures) await waitForReplanPoll(1500 * 2 ** consecutiveFailures, pollingSignal);
     if (pollingSignal.aborted) throw new CanceledError();
     try {
@@ -382,6 +382,10 @@ export const tripsApi = {
       '/trips/automatic-optimization/jobs',
       { params: { branchId } },
     ),
+  stopAutomaticOptimization: (jobId: string) =>
+    apiClient.post<AutomaticOptimizationResponseUI>(
+      `/trips/automatic-optimization/jobs/${jobId}/stop`,
+    ),
   cancelAutomaticOptimization: (jobId: string) =>
     apiClient.post<AutomaticOptimizationResponseUI>(
       `/trips/automatic-optimization/jobs/${jobId}/cancel`,
@@ -402,6 +406,8 @@ export const tripsApi = {
     ),
   getDemoCases: () => apiClient.get<DemoCaseSummaryUI[]>('/trips/demo/cases'),
   getDemoCasePayload: (caseId: string) => apiClient.get<any>(`/trips/demo/cases/${caseId}`),
+  stopDemoOptimizationJob: (jobId: string) =>
+    apiClient.post<DemoRunJobResponseUI>(`/trips/demo/run/jobs/${encodeURIComponent(jobId)}/stop`),
   cancelDemoOptimizationJob: (jobId: string) =>
     apiClient.post<DemoRunJobResponseUI>(`/trips/demo/run/jobs/${encodeURIComponent(jobId)}/cancel`),
   runDemoOptimization: async (
@@ -427,7 +433,7 @@ export const tripsApi = {
     }
 
     let consecutivePollErrors = 0;
-    while (job.status === 'RUNNING' || job.status === 'CANCEL_REQUESTED') {
+    while (job.status === 'RUNNING' || job.status === 'STOP_REQUESTED' || job.status === 'CANCEL_REQUESTED') {
       await new Promise<void>((resolve) => {
         const timer = window.setTimeout(resolve, 1200);
         signal?.addEventListener(
@@ -504,12 +510,18 @@ export const tripsApi = {
     )).data),
   getDriverScheduleDemoJob: async (jobId: string, signal?: AbortSignal) =>
     parseScheduleDemoJob((await apiClient.get<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}`, { signal })).data),
+  stopDriverScheduleDemo: async (jobId: string) =>
+    parseScheduleDemoJob((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/stop`)).data),
   cancelDriverScheduleDemo: async (jobId: string) =>
     parseScheduleDemoJob((await apiClient.post<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}/cancel`)).data),
   applyDriverScheduleDemo: async (jobId: string, candidateNumber: number, datasetId?: string) =>
     parseScheduleDemo((await apiClient.post<unknown>(
       `/trips/demo/driver-schedule/jobs/${jobId}/apply`,
       datasetId && datasetId !== '500' ? { candidateNumber, datasetId } : { candidateNumber },
+    )).data),
+  stopDriverScheduleDemoReplan: async (jobId: string, signal?: AbortSignal, sourceJobId?: string) =>
+    parseScheduleDemoReplanJob((await apiClient.post<unknown>(
+      `${demoReplanPath}/${encodeURIComponent(jobId)}/stop`, sourceJobId ? { sourceJobId } : {}, { timeout: 30_000, signal },
     )).data),
   cancelDriverScheduleDemoReplan: async (jobId: string, signal?: AbortSignal, sourceJobId?: string) =>
     parseScheduleDemoReplanJob((await apiClient.post<unknown>(

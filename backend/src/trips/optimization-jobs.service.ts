@@ -623,6 +623,59 @@ export class OptimizationJobsService {
     return this.tripsService.openRollingScheduleDemo(user.id, id, candidateNumber, seed, result);
   }
 
+  async stopAndTakeBest(user: JobUser, id: string) {
+    const job = await this.getAuthorizedJob(user, id);
+    if (['SUCCEEDED', 'PARTIAL'].includes(job.status)) {
+      return this.get(user, id);
+    }
+    if (job.status !== 'RUNNING') {
+      throw new ConflictException(`Không thể dừng lấy phương án ở trạng thái ${job.status}`);
+    }
+    const params =
+      job.parameters && typeof job.parameters === 'object' && !Array.isArray(job.parameters)
+        ? (job.parameters as Record<string, unknown>)
+        : {};
+    const storedProgress =
+      params.progress && typeof params.progress === 'object' && !Array.isArray(params.progress)
+        ? (params.progress as Record<string, unknown>)
+        : {};
+    const storedDetails =
+      storedProgress.details && typeof storedProgress.details === 'object' && !Array.isArray(storedProgress.details)
+        ? (storedProgress.details as Record<string, unknown>)
+        : {};
+    if (storedDetails.stopRequested === true) {
+      return this.toPublicJob(job);
+    }
+    if (storedDetails.hasVerifiedSolution !== true) {
+      throw new ConflictException('Chưa có phương án hợp lệ đã kiểm định để dừng và lấy kết quả.');
+    }
+
+    this.jobControl?.requestStop(id);
+    await this.jobControl?.notifyPythonStop(id);
+
+    const nextParams: Prisma.InputJsonValue = {
+      ...params,
+      progress: {
+        ...storedProgress,
+        details: {
+          ...storedDetails,
+          stopRequested: true,
+        },
+        updatedAt: new Date().toISOString(),
+      },
+    };
+    await this.prisma.optimizationJob.updateMany({
+      where: { id, status: 'RUNNING' },
+      data: { parameters: nextParams },
+    });
+    const updated = await this.getAuthorizedJob(user, id);
+    this.events?.emitOptimizationJobUpdate(this.isCompanyJob(job.parameters) ? 'ALL' : job.branchId, {
+      jobId: id,
+      status: updated.status === 'RUNNING' ? 'STOP_REQUESTED' : updated.status,
+    });
+    return this.toPublicJob(updated);
+  }
+
   async cancel(user: JobUser, id: string) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const job = await this.getAuthorizedJob(user, id);
@@ -915,12 +968,17 @@ export class OptimizationJobsService {
       !Array.isArray(parameters.progress)
         ? parameters.progress as Record<string, unknown>
         : {};
-    const progressDetails =
+    const progressDetailsRecord =
       storedProgress.details &&
       typeof storedProgress.details === 'object' &&
       !Array.isArray(storedProgress.details)
-        ? storedProgress.details
+        ? (storedProgress.details as Record<string, unknown>)
         : {};
+    const progressDetails = progressDetailsRecord;
+    const effectiveStatus =
+      job.status === 'RUNNING' && progressDetailsRecord.stopRequested === true
+        ? 'STOP_REQUESTED'
+        : job.status;
     const progressStage = OPTIMIZATION_PROGRESS_STAGES.includes(
       storedProgress.stage as (typeof OPTIMIZATION_PROGRESS_STAGES)[number],
     )
@@ -930,7 +988,7 @@ export class OptimizationJobsService {
       id: job.id,
       transportMode: snapshot.transportMode === 'HUB_TO_HUB' || parameters.transportMode === 'HUB_TO_HUB' ? 'HUB_TO_HUB' : null,
       branchId: this.isCompanyJob(job.parameters) ? 'ALL' : job.branchId,
-      status: job.status,
+      status: effectiveStatus,
       schemaVersion: job.schemaVersion,
       planningEpochIso:
         typeof snapshot.planningEpochIso === 'string'

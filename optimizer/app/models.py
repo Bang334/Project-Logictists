@@ -1,5 +1,5 @@
 from math import isfinite
-from typing import Annotated, Dict, List, Literal, Optional, Sequence
+from typing import Annotated, Any, Dict, List, Literal, Optional, Sequence
 
 from pydantic import (
     BaseModel, ConfigDict, Field, InstanceOf, PrivateAttr, field_serializer,
@@ -544,16 +544,25 @@ class FleetOptimizationRequest(StrictContractModel):
     )
     policy: CostPolicy
     max_time_seconds: int = Field(
-        default=15, ge=1, le=3600,
-        description="Upper limit for the fleet solver budget used by search policy.",
+        default=3600, ge=1, le=86400,
+        description="Legacy upper limit or safety ceiling (seconds) for the fleet solver.",
     )
     search_time_seconds: Optional[int] = Field(
         default=None, ge=1, le=3600,
         description=(
-            "Requested search budget. Time spent preparing input, computing a direct "
-            "delivery baseline, and checking candidates can affect total response time."
+            "Optional explicit search budget when stop_mode is FIXED_CEILING. "
+            "Ignored as a stop cutoff in CONVERGENCE mode."
         ),
     )
+    stop_mode: Literal["CONVERGENCE", "FIXED_CEILING"] = "CONVERGENCE"
+    safety_limit_seconds: Optional[int] = Field(
+        default=None, ge=1, le=86400,
+        description="Safety wall-clock watchdog limit (seconds) to guard against hangs/deadlocks.",
+    )
+    convergence_min_cycles: Optional[int] = Field(default=None, ge=1, le=100)
+    convergence_patience: Optional[int] = Field(default=None, ge=1, le=500)
+    convergence_min_delta: Optional[float] = Field(default=None, ge=0.0, le=0.5)
+    convergence_max_restarts: Optional[int] = Field(default=None, ge=0, le=20)
     rolling_next_dispatch_sec: Optional[int] = Field(default=None, ge=1)
     rolling_required_order_ids: List[str] = Field(default_factory=list, max_length=10_000)
     early_stop_patience: int = Field(default=0, ge=0, le=1000)
@@ -893,12 +902,51 @@ class FleetOptimizationCandidate(StrictContractModel):
     result: FleetOptimizationResponse
 
 
+StopReason = Literal[
+    "CONVERGED",
+    "USER_STOP",
+    "CANCELLED",
+    "SAFETY_LIMIT",
+    "PROVEN_OPTIMAL",
+    "INFEASIBLE",
+    "ERROR",
+]
+
+
+class ConvergenceProgress(StrictContractModel):
+    phase: str = "INITIALIZING"
+    elapsed_sec: float = 0.0
+    is_single_pass: bool = False
+    min_explore_sec: float = 0.0
+    stagnant_sec: float = 0.0
+    patience_sec: float = 0.0
+    safety_limit_sec: Optional[float] = None
+    active_routes: int = 0
+    cycle: int = 0
+    min_cycles: int = 2
+    stagnant_cycles: int = 0
+    patience: int = 3
+    restart_count: int = 0
+    max_restarts: int = 0
+    best_score: Optional[int] = None
+    best_operating_cost_vnd: Optional[int] = None
+    served_count: int = 0
+    candidate_count: int = 0
+    last_improved_at: Optional[float] = None
+    last_improved_sec_ago: Optional[float] = None
+    has_verified_solution: bool = False
+    stop_reason: Optional[StopReason] = None
+    score_history: List[Dict[str, Any]] = Field(default_factory=list)
+
+
 class FleetOptimizationBatchResponse(StrictContractModel):
     job_id: str
     solver_run_count: int = Field(ge=1)
     fully_served_candidate_count: int = Field(ge=0, default=0)
     rank_by_objective_first: bool = True
     no_plan_status: Optional[Literal["TIMEOUT", "NO_COMPLETE_PLAN"]] = None
+    stop_reason: Optional[StopReason] = None
+    convergence_progress: Optional[ConvergenceProgress] = None
     candidates: List[FleetOptimizationCandidate]
     diagnostics: List[str] = Field(default_factory=list)
 

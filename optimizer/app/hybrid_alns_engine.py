@@ -14,7 +14,7 @@ import math
 import time
 from collections import Counter
 from itertools import permutations
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from .alns_engine import ALNSFleetOptimizer
 from .driver_matcher import DriverMatcher
@@ -107,6 +107,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         should_split_orders: bool = True,
         initial_plan_is_verified: bool = False,
         diversification_mode: str = "standard",
+        stop_event: Optional[Any] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         super().__init__(
             request,
@@ -115,7 +117,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             random_seed=random_seed,
             include_benchmarks=include_benchmarks,
             should_split_orders=should_split_orders,
+            stop_event=stop_event,
+            progress_callback=progress_callback,
         )
+        self._in_native_alns = False
         self.initial_plan = initial_plan
         self._initial_plan_is_verified = initial_plan_is_verified
         self.diversification_mode = str(diversification_mode or "standard")
@@ -480,6 +485,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         penalized, economic, distance = super()._evaluate_plan_cost(
             routes_stops, unassigned_ids
         )
+        if not self._in_native_alns and self.progress_callback is not None:
+            active_cnt = sum(bool(route) for route in routes_stops)
+            key = (len(unassigned_ids), 0, int(economic), active_cnt)
+            self._emit_live_candidate(key, unassigned_ids=unassigned_ids, phase="P1_CONSTRUCT")
         return penalized, economic, distance
 
     def _candidate_insertions(
@@ -4764,7 +4773,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             iteration = 0
             p1_convergence = (
                 None
-                if self.request.early_stop_patience
+                if (self.request.early_stop_patience or self.stop_event is not None)
                 else resolve_auto_convergence_thresholds(
                     order_count=len(self.orders),
                     item_count=sum(len(order.items) for order in self.orders),
@@ -4772,7 +4781,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 )
             )
             p1_last_improved_at = search_started_at
-            while iteration < 200 and time.perf_counter() < deadline_p1:
+            while iteration < 200 and time.perf_counter() < deadline_p1 and not self._is_stopped():
                 iteration += 1
                 reloc = super()._best_relocation(cur_routes, cur_unassigned, search_started_at, deadline_p1)
                 if reloc is not None:
@@ -4785,9 +4794,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         self._ils_elite_routes_pool.append((best_key, copy.deepcopy(best_routes), list(best_unassigned)))
                         perturbation = 0
                         p1_last_improved_at = time.perf_counter()
+                    if self._is_stopped():
+                        break
                     continue
 
-                elim = self._try_route_elimination(cur_routes, cur_unassigned, search_started_at, deadline_p1)
+                elim = None if self._is_stopped() else self._try_route_elimination(cur_routes, cur_unassigned, search_started_at, deadline_p1)
                 if elim is not None:
                     cur_cost, cur_routes, cur_unassigned = elim
                     cur_key = self._candidate_key(cur_routes, cur_unassigned)
@@ -4798,9 +4809,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         self._ils_elite_routes_pool.append((best_key, copy.deepcopy(best_routes), list(best_unassigned)))
                         perturbation = 0
                         p1_last_improved_at = time.perf_counter()
+                    if self._is_stopped():
+                        break
                     continue
 
-                swapped = self._try_order_swap_1_1(cur_routes, cur_unassigned, search_started_at, deadline_p1)
+                swapped = None if self._is_stopped() else self._try_order_swap_1_1(cur_routes, cur_unassigned, search_started_at, deadline_p1)
                 if swapped is not None:
                     cur_cost, cur_routes, cur_unassigned = swapped
                     cur_key = self._candidate_key(cur_routes, cur_unassigned)
@@ -4811,9 +4824,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         self._ils_elite_routes_pool.append((best_key, copy.deepcopy(best_routes), list(best_unassigned)))
                         perturbation = 0
                         p1_last_improved_at = time.perf_counter()
+                    if self._is_stopped():
+                        break
                     continue
 
-                reassigned = self._try_vehicle_reassignment(cur_routes, cur_unassigned, deadline_p1)
+                reassigned = None if self._is_stopped() else self._try_vehicle_reassignment(cur_routes, cur_unassigned, deadline_p1)
                 if reassigned is not None:
                     cur_cost, cur_routes, cur_unassigned = reassigned
                     cur_key = self._candidate_key(cur_routes, cur_unassigned)
@@ -4824,13 +4839,15 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         self._ils_elite_routes_pool.append((best_key, copy.deepcopy(best_routes), list(best_unassigned)))
                         perturbation = 0
                         p1_last_improved_at = time.perf_counter()
+                    if self._is_stopped():
+                        break
                     continue
 
                 assigned_count = len(self._assigned_order_ids(best_routes))
-                if assigned_count == 0 or time.perf_counter() >= deadline_p1:
+                if assigned_count == 0 or time.perf_counter() >= deadline_p1 or self._is_stopped():
                     break
                 perturbation += 1
-                if should_stop_perturbation_loop(
+                if self._is_stopped() or should_stop_perturbation_loop(
                     p1_convergence,
                     has_unassigned=bool(best_unassigned),
                     perturbation=perturbation,
@@ -5096,6 +5113,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         self, hard_deadline: Optional[float] = None
     ) -> FleetOptimizationResponse:
         self._verified_construction_plan = None
+        self._in_native_alns = False
         solve_started_at = time.perf_counter()
         solve_deadline = solve_started_at + max(0.5, float(self.time_limit_sec or 2.0))
         if hard_deadline is not None:
@@ -5329,11 +5347,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 capped_adaptive = min(capped_adaptive, time.perf_counter() + available_search * construction_share)
             construction_deadline = capped_adaptive
         elif len(self.orders) >= 12 and available_search >= 8.0:
-            # Reserve sufficient budget for main ALNS iterations & cross-exchange, capping construction on 120+ batches.
-            if len(self.orders) >= 120 and available_search >= 45.0:
+            # Reserve sufficient budget for main ALNS iterations & cross-exchange on large continuous runs.
+            if len(self.orders) >= 40 and available_search >= 45.0:
                 construction_deadline = time.perf_counter() + min(available_search * 0.44, 65.0)
             else:
-                construction_deadline = time.perf_counter() + available_search * construction_share
+                construction_deadline = time.perf_counter() + min(available_search * construction_share, 35.0 if available_search >= 60.0 else available_search)
         initial_solution = self._build_hybrid_initial_solution(
             vehicles,
             drivers,
@@ -5419,13 +5437,15 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     max(0.05, native_budget * 0.22),
                 )
             )
+            self._in_native_alns = True
             solution = solve_hybrid_alns(
                 vehicles, drivers, orders, policy,
                 materialize_road_matrix(self.request.distance_matrix_meters),
                 materialize_road_matrix(self.request.duration_matrix_seconds), node_id_to_index,
                 time_limit_sec=native_budget,
                 post_audit_reserve_sec=post_audit_reserve,
-                max_iterations=effective_max_iterations, random_seed=self.random_seed,
+                max_iterations=(0 if self._is_stopped() else effective_max_iterations),
+                random_seed=self.random_seed,
                 initial_solution=initial_solution, operator_weights_out=operator_weights,
                 search_profile="historical_portfolio",
                 final_spatial_time_limit_sec=final_spatial_limit,
@@ -5440,6 +5460,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 skip_consolidation=(
                     self.max_iterations == 0 and self._initial_plan_is_verified
                 ),
+                stop_event=self.stop_event,
+                progress_callback=self.progress_callback,
+                is_rolling=bool(getattr(self.request, "rolling_next_dispatch_sec", None) is not None),
+                required_source_ids=getattr(self.request, "rolling_required_order_ids", ()),
             )
         if "destroy" in operator_weights:
             self.destroy_weights = operator_weights["destroy"]

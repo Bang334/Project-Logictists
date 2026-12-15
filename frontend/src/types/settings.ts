@@ -18,8 +18,11 @@ export interface StackingSettings {
 }
 
 export type OptimizationPlanningMode = 'ECONOMY' | 'BALANCED';
+export type OptimizationStopMode = 'CONVERGENCE' | 'FIXED_CEILING';
 
 export interface OptimizationSettings {
+  stopMode?: OptimizationStopMode;
+  earlyStopPatience?: number;
   defaultSearchBudgetSeconds: number;
   maxTimeSeconds: number;
   hybridSeedCount: number;

@@ -24,6 +24,7 @@ import { apiErrorMessage, settingsApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import {
   deriveSearchBudgetSeconds,
+  MAX_OPTIMIZATION_CEILING_SECONDS,
   ScopedSettingsResponse,
   SettingAuditLogItem,
   SettingsGroupKey,
@@ -42,7 +43,11 @@ const TIME_HH_MM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function buildDraftFromResponse(data: ScopedSettingsResponse): SettingsDraftState {
   const isBranch = Boolean(data.branch);
-  const maxTimeSeconds = data.effective.optimization.maxTimeSeconds;
+  const stopMode = data.effective.optimization.stopMode ?? 'CONVERGENCE';
+  const maxTimeSeconds =
+    stopMode === 'FIXED_CEILING'
+      ? data.effective.optimization.maxTimeSeconds
+      : MAX_OPTIMIZATION_CEILING_SECONDS;
   return {
     overrides: isBranch
       ? { ...data.effective.overrides }
@@ -50,7 +55,12 @@ function buildDraftFromResponse(data: ScopedSettingsResponse): SettingsDraftStat
     stacking: { ...data.effective.stacking },
     optimization: {
       ...data.effective.optimization,
-      defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(maxTimeSeconds),
+      maxTimeSeconds,
+      stopMode,
+      earlyStopPatience:
+        stopMode === 'FIXED_CEILING' ? 0 : (data.effective.optimization.earlyStopPatience || 3),
+      defaultSearchBudgetSeconds:
+        stopMode === 'FIXED_CEILING' ? deriveSearchBudgetSeconds(maxTimeSeconds) : 0,
     },
     costPenalty: { ...data.effective.costPenalty },
   };
@@ -68,9 +78,17 @@ function validateDraft(
   }
   if (
     checkOptimization &&
+    draft.optimization.stopMode === 'FIXED_CEILING' &&
     draft.optimization.defaultSearchBudgetSeconds > draft.optimization.maxTimeSeconds
   ) {
     return 'Ngân sách tìm kiếm mặc định không được lớn hơn trần thời gian tối ưu tối đa.';
+  }
+  if (
+    checkOptimization &&
+    (draft.optimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE' &&
+    ((draft.optimization.earlyStopPatience ?? 3) < 1 || (draft.optimization.earlyStopPatience ?? 3) > 50)
+  ) {
+    return 'Ngưỡng kiên nhẫn hội tụ phải nằm trong khoảng 1 đến 50 mức.';
   }
 
   const checkCost = scopeType === 'COMPANY' || draft.overrides.costPenalty;
@@ -195,11 +213,21 @@ const SettingsPage: React.FC = () => {
   const handleToggleOverride = (group: SettingsGroupKey, checked: boolean) => {
     if (!scopedData) return;
     setValidationError(null);
+    const companyOpt = scopedData.company.optimization;
+    const companyStopMode = companyOpt.stopMode ?? 'CONVERGENCE';
+    const companyMaxTimeSeconds =
+      companyStopMode === 'FIXED_CEILING'
+        ? companyOpt.maxTimeSeconds
+        : MAX_OPTIMIZATION_CEILING_SECONDS;
     const normalizedCompanyOptimization = {
-      ...scopedData.company.optimization,
-      defaultSearchBudgetSeconds: deriveSearchBudgetSeconds(
-        scopedData.company.optimization.maxTimeSeconds,
-      ),
+      ...companyOpt,
+      maxTimeSeconds: companyMaxTimeSeconds,
+      stopMode: companyStopMode,
+      earlyStopPatience: companyStopMode === 'FIXED_CEILING' ? 0 : (companyOpt.earlyStopPatience || 3),
+      defaultSearchBudgetSeconds:
+        companyStopMode === 'FIXED_CEILING'
+          ? deriveSearchBudgetSeconds(companyMaxTimeSeconds)
+          : 0,
     };
     setDraft((prev) => {
       if (!prev) return prev;
@@ -259,12 +287,21 @@ const SettingsPage: React.FC = () => {
     setSaving(true);
     setConflictError(null);
     setValidationError(null);
+    const optimizationPayload =
+      (draft.optimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE'
+        ? {
+            ...draft.optimization,
+            stopMode: 'CONVERGENCE' as const,
+            defaultSearchBudgetSeconds: 0,
+            maxTimeSeconds: MAX_OPTIMIZATION_CEILING_SECONDS,
+          }
+        : draft.optimization;
     try {
       if (scopeType === 'COMPANY') {
         const res = await settingsApi.updateCompany({
           expectedVersion: scopedData.company.version,
           stacking: draft.stacking,
-          optimization: draft.optimization,
+          optimization: optimizationPayload,
           costPenalty: draft.costPenalty,
         });
         applySavedResponse(res.data, 'Đã lưu cấu hình mặc định toàn công ty.');
@@ -274,7 +311,7 @@ const SettingsPage: React.FC = () => {
           overrideStacking: draft.overrides.stacking,
           ...(draft.overrides.stacking ? { stacking: draft.stacking } : {}),
           overrideOptimization: draft.overrides.optimization,
-          ...(draft.overrides.optimization ? { optimization: draft.optimization } : {}),
+          ...(draft.overrides.optimization ? { optimization: optimizationPayload } : {}),
           overrideCostPenalty: draft.overrides.costPenalty,
           ...(draft.overrides.costPenalty ? { costPenalty: draft.costPenalty } : {}),
         });

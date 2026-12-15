@@ -1,8 +1,9 @@
-import { CheckOutlined, ClockCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons';
-import { Button, Progress, Tag } from 'antd';
+import { CheckOutlined, ClockCircleOutlined, PauseCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons';
+import { Button, Progress, Tag, Tooltip } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import type { ScheduleDemoProgress } from '../types/scheduleDemo';
 import { formatElapsedTime } from '../utils/optimizationJobProgress';
+import { ConvergenceTelemetryBox } from './ConvergenceTelemetryBox';
 import './DemoProgressCard.css';
 
 const INITIAL_STEPS = [
@@ -23,11 +24,15 @@ export interface ScheduleDemoProgressCardProps {
   mode: 'initial' | 'replan';
   day: number;
   progress?: ScheduleDemoProgress;
+  status?: 'RUNNING' | 'STOP_REQUESTED' | 'CANCEL_REQUESTED' | 'CANCELLED' | 'SUCCEEDED' | string;
+  fallbackStopMode?: 'CONVERGENCE' | 'FIXED_CEILING';
   fallbackSearchBudgetSec?: number;
   fallbackMaxTimeSec?: number;
   totalOrderCount?: number;
+  isStopping?: boolean;
   isCanceling?: boolean;
   pollFailed?: boolean;
+  onStopAndTakeBest?: () => void;
   onCancel?: () => void;
 }
 
@@ -35,11 +40,15 @@ export default function ScheduleDemoProgressCard({
   mode,
   day,
   progress,
-  fallbackSearchBudgetSec = 126,
-  fallbackMaxTimeSec = 200,
+  status = 'RUNNING',
+  fallbackStopMode,
+  fallbackSearchBudgetSec = 0,
+  fallbackMaxTimeSec = 3600,
   totalOrderCount,
+  isStopping = false,
   isCanceling = false,
   pollFailed = false,
+  onStopAndTakeBest,
   onCancel,
 }: ScheduleDemoProgressCardProps) {
   const [startedAtMs] = useState(() => Date.now());
@@ -53,15 +62,32 @@ export default function ScheduleDemoProgressCard({
   const localElapsedSec = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
   const elapsedSec = Math.max(localElapsedSec, progress?.elapsed_sec ?? 0);
   const searchBudgetSec = progress?.search_budget_sec ?? fallbackSearchBudgetSec;
-  const maxTimeSec = Math.max(searchBudgetSec, progress?.max_time_sec ?? fallbackMaxTimeSec);
+  const maxTimeSec = Math.max(1, progress?.max_time_sec ?? fallbackMaxTimeSec);
+  const stopMode =
+    progress?.stop_mode ??
+    fallbackStopMode ??
+    (progress?.search_budget_sec && progress.search_budget_sec > 0
+      ? 'FIXED_CEILING'
+      : 'CONVERGENCE');
+  const isConvergence = stopMode === 'CONVERGENCE';
+  const hasVerified = Boolean(progress?.has_verified_solution);
+  const stopPending = isStopping || status === 'STOP_REQUESTED';
 
   const computed = useMemo(() => {
-    if (isCanceling) {
+    if (isCanceling || status === 'CANCEL_REQUESTED') {
       return {
         stepIndex: progress?.step_index ?? 1,
         percent: progress?.progress_percent ?? 50,
-        title: 'Đang dừng lượt tối ưu theo yêu cầu…',
+        title: 'Đang hủy lượt tối ưu theo yêu cầu…',
         detail: 'Đang thu hồi luồng giải trên máy chủ tối ưu.',
+      };
+    }
+    if (stopPending) {
+      return {
+        stepIndex: progress?.step_index ?? 1,
+        percent: Math.max(70, progress?.progress_percent ?? 70),
+        title: 'Đang dừng tìm kiếm và lấy phương án tốt nhất…',
+        detail: 'Đang hoàn tất kiểm chứng & lưu phương án tốt nhất đang giữ.',
       };
     }
     if (pollFailed) {
@@ -73,6 +99,14 @@ export default function ScheduleDemoProgressCard({
       };
     }
     if (progress) {
+      if (isConvergence && progress.step_index === 1) {
+        return {
+          stepIndex: 1,
+          percent: hasVerified ? 62 : Math.min(40, 14 + elapsedSec * 2),
+          title: progress.stage_title,
+          detail: progress.stage_detail,
+        };
+      }
       const ratio = Math.min(1, elapsedSec / Math.max(1, searchBudgetSec));
       const localFloor =
         progress.step_index === 1
@@ -102,29 +136,36 @@ export default function ScheduleDemoProgressCard({
     }
 
     const searchRatio = Math.min(1, elapsedSec / Math.max(1, searchBudgetSec));
-    const percent =
-      elapsedSec <= searchBudgetSec
+    const percent = isConvergence
+      ? Math.min(40, 14 + elapsedSec * 2)
+      : elapsedSec <= searchBudgetSec
         ? 14 + Math.round(62 * searchRatio)
         : 76 + Math.round(14 * Math.min(1, (elapsedSec - searchBudgetSec) / Math.max(1, maxTimeSec - searchBudgetSec)));
 
     return {
-      stepIndex: elapsedSec <= searchBudgetSec ? 1 : 2,
+      stepIndex: isConvergence ? 1 : elapsedSec <= searchBudgetSec ? 1 : 2,
       percent: Math.min(95, percent),
       title:
         mode === 'initial'
           ? `Bước 2/4 · Đang tối ưu ${totalOrderCount ? `${totalOrderCount} đơn` : 'các đơn'} và kiểm tra xếp dỡ 3D`
           : `Bước 2/4 · Đang chuẩn bị lịch điều phối cuốn chiếu Ngày ${day}`,
-      detail: `Đang chạy Hybrid ALNS đa luồng seed & kiểm tra hình học 3D (ngân sách tìm kiếm ~${searchBudgetSec}s / trần ${maxTimeSec}s)…`,
+      detail: isConvergence
+        ? 'Đang chạy hội tụ 1 lượt liên tục trên đa luồng seed & kiểm tra hình học 3D…'
+        : `Đang chạy Hybrid ALNS đa luồng seed & kiểm tra hình học 3D (ngân sách tìm kiếm ~${searchBudgetSec}s / trần ${maxTimeSec}s)…`,
     };
   }, [
     day,
     elapsedSec,
+    hasVerified,
     isCanceling,
+    isConvergence,
     maxTimeSec,
     mode,
     pollFailed,
     progress,
     searchBudgetSec,
+    status,
+    stopPending,
     totalOrderCount,
   ]);
 
@@ -143,7 +184,9 @@ export default function ScheduleDemoProgressCard({
             Đã chạy {formatElapsedTime(elapsedSec)}
           </Tag>
           <Tag color="blue">
-            Tìm kiếm ~{searchBudgetSec}s · Trần {maxTimeSec}s
+            {isConvergence
+              ? 'Hội tụ 1 lượt liên tục'
+              : `Tìm kiếm ~${searchBudgetSec}s · Trần ${maxTimeSec}s`}
           </Tag>
           {progress?.pool_order_count !== undefined && (
             <Tag color="geekblue">Ứng viên ca {day}: {progress.pool_order_count} đơn</Tag>
@@ -181,11 +224,57 @@ export default function ScheduleDemoProgressCard({
         })}
       </ol>
 
-      {onCancel && (
+      {isConvergence && progress && (
+        <ConvergenceTelemetryBox
+          phase={progress.phase}
+          elapsedSec={progress.elapsed_sec}
+          isSinglePass={progress.is_single_pass}
+          minExploreSec={progress.min_explore_sec}
+          stagnantSec={progress.stagnant_sec}
+          patienceSec={progress.patience_sec}
+          activeRoutes={progress.active_routes}
+          cycle={progress.cycle}
+          minCycles={progress.min_cycles}
+          stagnantCycles={progress.stagnant_cycles}
+          patience={progress.patience}
+          restartCount={progress.restart_count}
+          maxRestarts={progress.max_restarts}
+          bestOperatingCostVnd={progress.best_operating_cost_vnd}
+          bestScore={progress.best_score}
+          servedCount={progress.served_count}
+          lastImprovedSecAgo={progress.last_improved_sec_ago}
+          hasVerifiedSolution={progress.has_verified_solution}
+          stopReason={progress.stop_reason}
+        />
+      )}
+
+      {(onStopAndTakeBest || onCancel) && (
         <div className="demo-live-progress__actions">
-          <Button size="small" danger icon={<StopOutlined />} onClick={onCancel} disabled={isCanceling}>
-            Dừng tính lịch ngày {day}
-          </Button>
+          {onStopAndTakeBest && (
+            <Tooltip
+              title={
+                hasVerified
+                  ? 'Ngắt tìm kiếm ngay và giữ phương án tốt nhất đã kiểm định'
+                  : 'Đang tìm nghiệm hợp lệ đầu tiên…'
+              }
+            >
+              <Button
+                size="small"
+                type="primary"
+                icon={<PauseCircleOutlined />}
+                loading={stopPending}
+                disabled={!hasVerified || stopPending || isCanceling}
+                onClick={onStopAndTakeBest}
+              >
+                {stopPending ? 'Đang lấy phương án tốt nhất…' : 'Dừng & lấy phương án tốt nhất'}
+              </Button>
+            </Tooltip>
+          )}
+          {onCancel && (
+            <Button size="small" danger icon={<StopOutlined />} onClick={onCancel} disabled={isCanceling}>
+              {mode === 'initial' ? 'Hủy tối ưu' : `Dừng tính lịch ngày ${day}`}
+            </Button>
+          )}
         </div>
       )}
     </div>

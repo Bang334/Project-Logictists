@@ -144,6 +144,14 @@ def calculate_search_policy(
     )
 
 
+def effective_safety_limit_seconds(request: FleetOptimizationRequest) -> int:
+    """Resolve the wall-clock safety limit without forcing fixed-ceiling cutoffs."""
+    raw = getattr(request, "safety_limit_seconds", None)
+    if raw is None:
+        raw = request.max_time_seconds
+    return max(1, min(int(raw), 86_400))
+
+
 def derive_search_policy(request: FleetOptimizationRequest) -> AdaptiveSearchPolicy:
     physical_vehicle_ids = {
         vehicle.source_vehicle_id or vehicle.id for vehicle in request.vehicles
@@ -160,7 +168,7 @@ def derive_search_policy(request: FleetOptimizationRequest) -> AdaptiveSearchPol
         item_count=sum(len(order.items) for order in request.orders),
         physical_vehicle_count=usable_physical_resources,
         virtual_vehicle_count=len(request.vehicles),
-        requested_max_time_seconds=request.max_time_seconds,
+        requested_max_time_seconds=effective_safety_limit_seconds(request),
         requested_search_time_seconds=request.search_time_seconds,
     )
 

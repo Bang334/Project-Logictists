@@ -1,6 +1,7 @@
 """Plan the isolated 500-order demo and keep daily versions in JSON files."""
 
 import gzip
+import inspect
 import json
 import logging
 import math
@@ -15,7 +16,7 @@ from pathlib import Path
 from threading import BoundedSemaphore, Event, Lock, local
 from time import monotonic
 from types import SimpleNamespace
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import APIRouter, HTTPException
@@ -74,6 +75,7 @@ from .rolling_candidate_selector import (
 )
 from .route_costing import bind_request_grace_context, build_route_cost_breakdown
 from .route_timeline import build_route_timeline
+from .convergence import DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS, StopMode, StopReason
 from .search_policy import derive_search_seconds_from_ceiling
 from .schedule_demo_transfers import (
     DemoTransferHandoff,
@@ -321,19 +323,35 @@ class DemoScheduleResult(StrictContractModel):
 
 
 class DemoSolverSettings(StrictContractModel):
-    max_time_seconds: int = Field(ge=5, le=3600, strict=True)
+    stop_mode: StopMode = 'CONVERGENCE'
+    max_time_seconds: int = Field(default=DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS, ge=5, le=86400, strict=True)
     search_time_seconds: int | None = Field(default=None, ge=1, le=3600, strict=True)
+    safety_limit_seconds: int | None = Field(default=None, ge=5, le=86400, strict=True)
     hybrid_seed_count: int = Field(default=0, ge=0, le=20, strict=True)
     early_stop_patience: int = Field(default=0, ge=0, le=1000, strict=True)
+    convergence_min_cycles: int | None = Field(default=None, ge=1, le=100, strict=True)
+    convergence_patience: int | None = Field(default=None, ge=1, le=100, strict=True)
+    convergence_min_delta: float | None = Field(default=None, ge=0.0, le=0.5)
+    convergence_max_restarts: int | None = Field(default=None, ge=0, le=20, strict=True)
     planning_mode: Literal['ECONOMY', 'BALANCED'] = 'ECONOMY'
 
-    def request_fields(self, max_time_seconds: int) -> dict[str, int | str | None]:
+    def effective_safety_limit_seconds(self) -> int:
+        return int(self.safety_limit_seconds if self.safety_limit_seconds is not None else self.max_time_seconds)
+
+    def request_fields(self, max_time_seconds: int) -> dict[str, int | float | str | None]:
+        bounded_safety = min(self.effective_safety_limit_seconds(), max_time_seconds)
         return {
+            'stop_mode': self.stop_mode,
             'max_time_seconds': max_time_seconds,
             'search_time_seconds': (min(self.search_time_seconds, max_time_seconds)
                                     if self.search_time_seconds is not None else None),
+            'safety_limit_seconds': bounded_safety,
             'hybrid_seed_count': self.hybrid_seed_count,
             'early_stop_patience': self.early_stop_patience,
+            'convergence_min_cycles': self.convergence_min_cycles,
+            'convergence_patience': self.convergence_patience,
+            'convergence_min_delta': self.convergence_min_delta,
+            'convergence_max_restarts': self.convergence_max_restarts,
             'planning_mode': self.planning_mode,
         }
 
@@ -1773,6 +1791,8 @@ def _solve_rolling_horizon_pool(
     deadline: float,
     broad_multi_day: bool,
     cancel_event: Event | None = None,
+    stop_event: Event | None = None,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[tuple[ReplayRoute, ...], int] | None:
     """Run MultiStartFleetOptimizer over released post-A1 suffixes + future routes + remaining new orders."""
     original = replay.request
@@ -2036,7 +2056,12 @@ def _solve_rolling_horizon_pool(
     if not _SOLVER_SLOTS.acquire(blocking=False):
         raise HTTPException(429, 'Demo đang bận chạy tối ưu. Vui lòng thử lại.')
     try:
-        batch = MultiStartFleetOptimizer(request, cancel_event=cancel_event).solve(max_candidates=1)
+        batch = _create_multi_start_optimizer(
+            request,
+            cancel_event=cancel_event,
+            stop_event=stop_event,
+            progress_callback=progress_callback,
+        ).solve(max_candidates=1)
     finally:
         _SOLVER_SLOTS.release()
 
@@ -2314,11 +2339,12 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
     # Allow alternatives for combining loads while scaling the candidate pool with available
     # crew count and the per-shard 3D-audit package budget.
     estimated = max(1, int(crew_seconds * len(workloads) / sum(workloads)))
-    effective_search_sec = (
-        settings.search_time_seconds
-        if settings.search_time_seconds is not None
-        else derive_search_seconds_from_ceiling(settings.max_time_seconds)
-    )
+    if settings.search_time_seconds is not None:
+        effective_search_sec = settings.search_time_seconds
+    elif settings.stop_mode == 'FIXED_CEILING':
+        effective_search_sec = derive_search_seconds_from_ceiling(settings.max_time_seconds)
+    else:
+        effective_search_sec = None
     cap, package_cap = compute_fleet_scaled_rolling_caps(
         matched_crew_count=len(matched_vehicles),
         estimated_order_count=estimated,
@@ -2372,9 +2398,12 @@ def _replan_daily(
     settings: DemoSolverSettings,
     progress_hook: DemoProgressHook | None = None,
     cancel_event: Event | None = None,
+    stop_event: Event | None = None,
+    convergence_hook: Callable[[dict[str, Any]], None] | None = None,
 ) -> DemoSnapshot:
     check_replan_cancelled(cancel_event)
-    deadline = monotonic() + settings.max_time_seconds
+    effective_safety = settings.effective_safety_limit_seconds()
+    deadline = monotonic() + effective_safety
     all_additions = previous.additions + additions
     base = replay.request
     catalog = base.orders + added_orders(replay, all_additions)
@@ -2412,7 +2441,7 @@ def _replan_daily(
     active = tuple(r for r in fixed if r.start_time_sec < checkpoint < r.end_time_sec and not _has_transfer_stop(r))
     if not waiting_ids and not required and not active:
         return previous.model_copy(update={**updates, 'replan_candidate_count': 0})
-    insertion_budget = min(18, settings.max_time_seconds * 0.09) if active else 0
+    insertion_budget = min(18, effective_safety * 0.09) if active else 0
     solve_deadline = deadline - insertion_budget
     # When all waiting orders are already scheduled and no draft departures remain,
     # skip full fleet re-solving and only evaluate cost-saving transfers between active trips.
@@ -2452,17 +2481,34 @@ def _replan_daily(
         if not run_dual_reallocation and released:
             joint_fixed, released = fixed, set()
         if run_dual_reallocation:
-            # Compare the two reallocations within the day's shared ceiling. Moving old work
+            # Compare the two reallocations within the day's shared safety budget. Moving old work
             # out of the continuing crew can consume capacity needed for the waiting orders.
             baseline_request_orig = request
             midpoint = monotonic() + max(0, (solve_deadline - monotonic()) * 0.53)
             baseline_request = _daily_request(replay, day, fixed, catalog, indexes, required, settings, midpoint)
             if baseline_request is not None:
-                batch = MultiStartFleetOptimizer(baseline_request, cancel_event=cancel_event).solve(max_candidates=1)
+                batch = _create_multi_start_optimizer(
+                    baseline_request,
+                    cancel_event=cancel_event,
+                    stop_event=stop_event,
+                    progress_callback=convergence_hook,
+                ).solve(max_candidates=1)
             check_replan_cancelled(cancel_event)
-            joint_request = _daily_request(replay, day, joint_fixed, catalog, indexes, required | released,
-                                           settings, solve_deadline)
-            joint_batch = MultiStartFleetOptimizer(joint_request, cancel_event=cancel_event).solve(max_candidates=1) if joint_request else None
+            if stop_event is not None and stop_event.is_set() and batch and batch.candidates:
+                joint_batch = None
+                joint_request = None
+            else:
+                joint_request = _daily_request(replay, day, joint_fixed, catalog, indexes, required | released,
+                                               settings, solve_deadline)
+                joint_batch = (
+                    _create_multi_start_optimizer(
+                        joint_request,
+                        cancel_event=cancel_event,
+                        stop_event=stop_event,
+                        progress_callback=convergence_hook,
+                    ).solve(max_candidates=1)
+                    if joint_request else None
+                )
             check_replan_cancelled(cancel_event)
             if joint_batch and joint_batch.candidates:
                 joint_routes = tuple(project_route(route) for route in joint_batch.candidates[0].result.routes)
@@ -2485,13 +2531,19 @@ def _replan_daily(
                 request = baseline_request or baseline_request_orig
                 joint_fixed, released = fixed, set()
         elif request is not None:
-            batch = MultiStartFleetOptimizer(request, cancel_event=cancel_event).solve(max_candidates=1)
+            batch = _create_multi_start_optimizer(
+                request,
+                cancel_event=cancel_event,
+                stop_event=stop_event,
+                progress_callback=convergence_hook,
+            ).solve(max_candidates=1)
         check_replan_cancelled(cancel_event)
         candidates = request.orders if request is not None else []
+        user_stopped = stop_event is not None and stop_event.is_set()
         if request is not None:
             if batch is not None and batch.candidates:
                 day_plan = batch.candidates[0].result
-                transfer_budget = min(5.0, max(0.0, solve_deadline - monotonic()))
+                transfer_budget = 0.0 if user_stopped else min(5.0, max(0.0, solve_deadline - monotonic()))
                 if transfer_budget >= 0.5:
                     if progress_hook is not None:
                         progress_hook(
@@ -2532,7 +2584,7 @@ def _replan_daily(
                     candidates = insertion_pool.orders
 
         check_replan_cancelled(cancel_event)
-        if insertion_budget:
+        if insertion_budget and not user_stopped:
             if progress_hook is not None:
                 progress_hook(
                     2,
@@ -2622,6 +2674,27 @@ def _replan_daily(
     })
 
 
+def _create_multi_start_optimizer(
+    request: FleetOptimizationRequest,
+    *,
+    cancel_event: Event | None = None,
+    stop_event: Event | None = None,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    preserve_demo_balance: bool = False,
+):
+    """Instantiate MultiStartFleetOptimizer while staying compatible with minimal test doubles."""
+    params = inspect.signature(MultiStartFleetOptimizer.__init__).parameters
+    accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    kwargs: dict[str, Any] = {'cancel_event': cancel_event}
+    if stop_event is not None and (accepts_kwargs or 'stop_event' in params):
+        kwargs['stop_event'] = stop_event
+    if progress_callback is not None and (accepts_kwargs or 'progress_callback' in params):
+        kwargs['progress_callback'] = progress_callback
+    if preserve_demo_balance and (accepts_kwargs or 'preserve_demo_balance' in params):
+        kwargs['preserve_demo_balance'] = True
+    return MultiStartFleetOptimizer(request, **kwargs)
+
+
 def replan(
     replay: Replay,
     previous: DemoSnapshot,
@@ -2630,16 +2703,22 @@ def replan(
     solver_settings: DemoSolverSettings,
     progress_hook: DemoProgressHook | None = None,
     cancel_event: Event | None = None,
+    stop_event: Event | None = None,
+    convergence_hook: Callable[[dict[str, Any]], None] | None = None,
 ) -> DemoSnapshot:
     check_replan_cancelled(cancel_event)
     if previous.daily_dispatch:
-        return _replan_daily(replay, previous, day, additions, solver_settings, progress_hook=progress_hook, cancel_event=cancel_event)
+        return _replan_daily(
+            replay, previous, day, additions, solver_settings,
+            progress_hook=progress_hook, cancel_event=cancel_event,
+            stop_event=stop_event, convergence_hook=convergence_hook,
+        )
     original = replay.request
     all_additions = previous.additions + additions
     updated_snapshot = {'day': day, 'additions': all_additions, 'replan_candidate_count': 0}
     if not additions:
         return previous.model_copy(update=updated_snapshot)
-    deadline = monotonic() + solver_settings.max_time_seconds
+    deadline = monotonic() + solver_settings.effective_safety_limit_seconds()
 
     order_catalog = original.orders + added_orders(replay, all_additions)
     order_indexes = list(range(len(original.orders))) + [replay.template_indexes[item.code] for item in all_additions]
@@ -2672,14 +2751,14 @@ def replan(
         )
     solved = _solve_rolling_horizon_pool(
         replay, stage1_routes, day, order_catalog, order_indexes, remaining_new_ids, solver_settings, deadline,
-        broad_multi_day=True, cancel_event=cancel_event,
+        broad_multi_day=True, cancel_event=cancel_event, stop_event=stop_event, progress_callback=convergence_hook,
     )
     check_replan_cancelled(cancel_event)
-    if solved is None:
-        # Both searches share the configured ceiling for this replan.
+    if solved is None and not (stop_event is not None and stop_event.is_set()):
+        # Both searches share the configured limit for this replan.
         solved = _solve_rolling_horizon_pool(
             replay, stage1_routes, day, order_catalog, order_indexes, remaining_new_ids, solver_settings, deadline,
-            broad_multi_day=False, cancel_event=cancel_event,
+            broad_multi_day=False, cancel_event=cancel_event, stop_event=stop_event, progress_callback=convergence_hook,
         )
     check_replan_cancelled(cancel_event)
     if solved is None:
@@ -2965,9 +3044,15 @@ def build_demo(replay: Replay, snapshot: DemoSnapshot, snapshot_id: UUID | None 
 
 
 def replan_snapshot_key(request: DemoReplanRequest, replay: Replay) -> tuple[UUID, DemoSolverSettings]:
-    settings = request.solver_settings or DemoSolverSettings.model_validate(replay.request.model_dump(include={
-        'max_time_seconds', 'search_time_seconds', 'hybrid_seed_count', 'early_stop_patience', 'planning_mode',
-    }))
+    settings = request.solver_settings or DemoSolverSettings(
+        stop_mode='CONVERGENCE',
+        max_time_seconds=DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS,
+        safety_limit_seconds=DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS,
+        search_time_seconds=None,
+        hybrid_seed_count=replay.request.hybrid_seed_count,
+        early_stop_patience=replay.request.early_stop_patience,
+        planning_mode=replay.request.planning_mode,
+    )
     codes = sorted(request.added_order_ids)
     snapshot_key: list[object] = [replay.version, request.owner_id, request.day, str(request.previous_snapshot_id), codes]
     snapshot_key.append(settings.model_dump())
@@ -2977,13 +3062,35 @@ def replan_snapshot_key(request: DemoReplanRequest, replay: Replay) -> tuple[UUI
 class DemoJobProgress(StrictContractModel):
     elapsed_sec: int = Field(default=0, ge=0)
     search_budget_sec: int = Field(default=120, ge=1)
-    max_time_sec: int = Field(default=200, ge=1)
+    max_time_sec: int = Field(default=DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS, ge=1)
     step_index: int = Field(default=0, ge=0, le=3)
     progress_percent: int = Field(default=0, ge=0, le=100)
     stage_title: str = 'Đang khởi tạo lượt tối ưu'
     stage_detail: str = ''
     pool_order_count: int | None = None
     duration_sec: float | None = None
+    stop_mode: StopMode = 'CONVERGENCE'
+    phase: str | None = None
+    is_single_pass: bool = False
+    min_explore_sec: float = Field(default=0.0, ge=0.0)
+    stagnant_sec: float = Field(default=0.0, ge=0.0)
+    patience_sec: float = Field(default=0.0, ge=0.0)
+    safety_limit_sec: float | None = None
+    active_routes: int = Field(default=0, ge=0)
+    cycle: int = Field(default=0, ge=0)
+    min_cycles: int = Field(default=1, ge=1)
+    stagnant_cycles: int = Field(default=0, ge=0)
+    patience: int = Field(default=3, ge=1)
+    restart_count: int = Field(default=0, ge=0)
+    max_restarts: int = Field(default=0, ge=0)
+    best_score: int | None = None
+    best_operating_cost_vnd: int | None = None
+    served_count: int = Field(default=0, ge=0)
+    last_improved_at: float | None = None
+    last_improved_sec_ago: float | None = None
+    has_verified_solution: bool = False
+    stop_reason: StopReason | None = None
+    score_history: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def _compute_live_progress(
@@ -2999,13 +3106,18 @@ def _compute_live_progress(
     is_succeeded: bool,
     is_running: bool,
     refined_ratio: float = 0.0,
+    stop_mode: StopMode = 'CONVERGENCE',
+    convergence: dict[str, Any] | None = None,
+    stop_reason: StopReason | None = None,
+    is_stop_requested: bool = False,
 ) -> DemoJobProgress:
     raw_elapsed = max(0.0, (finished_at or monotonic()) - started_at)
     elapsed_sec = int(raw_elapsed)
-    safe_max = max(5, int(max_time_sec or 200))
+    safe_max = max(5, int(max_time_sec or DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS))
     safe_search = max(3, min(safe_max, int(search_budget_sec or derive_search_seconds_from_ceiling(safe_max))))
     resolved_title = stage_title
     resolved_detail = stage_detail
+    conv = convergence or {}
     if is_succeeded:
         pct = 100
         step = 3
@@ -3018,7 +3130,9 @@ def _compute_live_progress(
         step = 0
     elif step_index == 1:
         step = 1
-        if raw_elapsed <= safe_search:
+        if stop_mode == 'CONVERGENCE':
+            pct = 62 if conv.get('has_verified_solution') else min(40, 14 + elapsed_sec * 2)
+        elif raw_elapsed <= safe_search:
             pct = 14 + int(62 * min(1.0, raw_elapsed / safe_search))
         else:
             extra_span = max(1.0, float(safe_max - safe_search))
@@ -3031,6 +3145,16 @@ def _compute_live_progress(
     else:
         step = 3
         pct = 98
+    if is_stop_requested and is_running and not is_succeeded:
+        resolved_title = 'Đang dừng tìm kiếm và lấy phương án tốt nhất…'
+        resolved_detail = 'Đang hoàn tất kiểm chứng & lưu phương án tốt nhất đang giữ.'
+    last_imp = conv.get('last_improved_at')
+    raw_sec_ago = conv.get('last_improved_sec_ago')
+    sec_ago = (
+        float(raw_sec_ago)
+        if raw_sec_ago is not None
+        else (round(max(0.0, raw_elapsed - float(last_imp)), 2) if last_imp is not None else None)
+    )
     return DemoJobProgress(
         elapsed_sec=elapsed_sec,
         search_budget_sec=safe_search,
@@ -3041,6 +3165,30 @@ def _compute_live_progress(
         stage_detail=resolved_detail,
         pool_order_count=pool_order_count,
         duration_sec=round(raw_elapsed, 1) if finished_at is not None else None,
+        stop_mode=stop_mode,
+        phase=conv.get('phase'),
+        is_single_pass=bool(conv.get('is_single_pass', False)),
+        min_explore_sec=float(conv.get('min_explore_sec', 0.0) or 0.0),
+        stagnant_sec=float(conv.get('stagnant_sec', 0.0) or 0.0),
+        patience_sec=float(conv.get('patience_sec', 0.0) or 0.0),
+        safety_limit_sec=(
+            float(conv['safety_limit_sec']) if conv.get('safety_limit_sec') is not None else None
+        ),
+        active_routes=int(conv.get('active_routes', 0) or 0),
+        cycle=int(conv.get('cycle', 0) or 0),
+        min_cycles=int(conv.get('min_cycles', 1) or 1),
+        stagnant_cycles=int(conv.get('stagnant_cycles', 0) or 0),
+        patience=int(conv.get('patience', 3) or 3),
+        restart_count=int(conv.get('restart_count', 0) or 0),
+        max_restarts=int(conv.get('max_restarts', 0) or 0),
+        best_score=conv.get('best_score'),
+        best_operating_cost_vnd=conv.get('best_operating_cost_vnd'),
+        served_count=int(conv.get('served_count', 0) or 0),
+        last_improved_at=last_imp,
+        last_improved_sec_ago=sec_ago,
+        has_verified_solution=bool(conv.get('has_verified_solution', False)) or step >= 2,
+        stop_reason=stop_reason or conv.get('stop_reason'),
+        score_history=list(conv.get('score_history', ())),
     )
 
 
@@ -3048,6 +3196,8 @@ def _execute_replan_core(
     request: DemoReplanRequest,
     progress_hook: DemoProgressHook | None = None,
     cancel_event: Event | None = None,
+    stop_event: Event | None = None,
+    convergence_hook: Callable[[dict[str, Any]], None] | None = None,
     begin_commit: Callable[[], None] | None = None,
 ) -> DemoScheduleResult:
     check_replan_cancelled(cancel_event)
@@ -3073,6 +3223,8 @@ def _execute_replan_core(
             settings,
             progress_hook=progress_hook,
             cancel_event=cancel_event,
+            stop_event=stop_event,
+            convergence_hook=convergence_hook,
         )
         if begin_commit is not None:
             begin_commit()
@@ -3089,14 +3241,19 @@ _REPLAN_THREAD_CONTEXT = local()
 @router.post('/replan', response_model=DemoScheduleResult)
 def replan_driver_schedule_demo(request: DemoReplanRequest) -> DemoScheduleResult:
     hook: DemoProgressHook | None = getattr(_REPLAN_THREAD_CONTEXT, 'progress_hook', None)
-    return _execute_replan_core(request, progress_hook=hook,
+    return _execute_replan_core(
+        request,
+        progress_hook=hook,
         cancel_event=getattr(_REPLAN_THREAD_CONTEXT, 'cancel_event', None),
-        begin_commit=getattr(_REPLAN_THREAD_CONTEXT, 'begin_commit', None))
+        stop_event=getattr(_REPLAN_THREAD_CONTEXT, 'stop_event', None),
+        convergence_hook=getattr(_REPLAN_THREAD_CONTEXT, 'convergence_hook', None),
+        begin_commit=getattr(_REPLAN_THREAD_CONTEXT, 'begin_commit', None),
+    )
 
 
 class DemoReplanJobView(StrictContractModel):
     id: UUID
-    status: Literal['RUNNING', 'SUCCEEDED', 'CANCEL_REQUESTED', 'CANCELLED']
+    status: Literal['RUNNING', 'SUCCEEDED', 'STOP_REQUESTED', 'CANCEL_REQUESTED', 'CANCELLED']
     result: DemoScheduleResult | None = None
     progress: DemoJobProgress | None = None
 
@@ -3108,16 +3265,20 @@ class DemoReplanJob:
     source_job_id: UUID | None = None
     day: int = 2
     search_budget_sec: int = 120
-    max_time_sec: int = 200
+    max_time_sec: int = DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS
+    stop_mode: StopMode = 'CONVERGENCE'
     started_at: float = field(default_factory=monotonic)
     finished_at: float | None = None
     step_index: int = 0
     stage_title: str = 'Bước 1/4 · Chuẩn bị dữ liệu điều phối cuốn chiếu'
     stage_detail: str = 'Đang nạp trạng thái lịch ngày trước và các đơn chờ phân…'
     pool_order_count: int | None = None
+    convergence: dict[str, Any] | None = None
+    stop_reason: StopReason | None = None
     result: DemoScheduleResult | None = None
     error: HTTPException | None = None
     cancel: Event = field(default_factory=Event)
+    stop: Event = field(default_factory=Event)
     committing: bool = False
 
     def running(self) -> bool:
@@ -3137,8 +3298,17 @@ class DemoReplanJob:
             is_succeeded=self.result is not None,
             is_running=is_running,
             refined_ratio=0.5 if self.step_index == 2 else 0.0,
+            stop_mode=self.stop_mode,
+            convergence=self.convergence,
+            stop_reason=self.stop_reason,
+            is_stop_requested=self.stop.is_set() and not self.cancel.is_set(),
         )
-        status = ('CANCEL_REQUESTED' if is_running else 'CANCELLED') if self.cancel.is_set() else ('RUNNING' if is_running else 'SUCCEEDED')
+        if self.cancel.is_set():
+            status = 'CANCEL_REQUESTED' if is_running else 'CANCELLED'
+        elif self.stop.is_set() and is_running:
+            status = 'STOP_REQUESTED'
+        else:
+            status = 'RUNNING' if is_running else 'SUCCEEDED'
         return DemoReplanJobView(
             id=job_id,
             status=status,
@@ -3159,6 +3329,12 @@ def _run_replan_job(request: DemoReplanRequest, job: DemoReplanJob) -> None:
             if pool_count is not None:
                 job.pool_order_count = pool_count
 
+    def update_convergence(payload: dict[str, Any]) -> None:
+        with _JOB_LOCK:
+            job.convergence = dict(payload)
+            if payload.get('stop_reason'):
+                job.stop_reason = payload['stop_reason']
+
     def begin_commit() -> None:
         with _JOB_LOCK:
             check_replan_cancelled(job.cancel)
@@ -3166,12 +3342,15 @@ def _run_replan_job(request: DemoReplanRequest, job: DemoReplanJob) -> None:
 
     _REPLAN_THREAD_CONTEXT.progress_hook = update_stage
     _REPLAN_THREAD_CONTEXT.cancel_event = job.cancel
+    _REPLAN_THREAD_CONTEXT.stop_event = job.stop
+    _REPLAN_THREAD_CONTEXT.convergence_hook = update_convergence
     _REPLAN_THREAD_CONTEXT.begin_commit = begin_commit
     try:
         result = replan_driver_schedule_demo(request)
     except ReplanCancelled:
         with _JOB_LOCK:
             job.finished_at = monotonic()
+            job.stop_reason = 'CANCELLED'
     except HTTPException as error:
         with _JOB_LOCK:
             job.finished_at = monotonic()
@@ -3189,9 +3368,15 @@ def _run_replan_job(request: DemoReplanRequest, job: DemoReplanJob) -> None:
             if not job.cancel.is_set():
                 job.step_index = 3
                 job.result = result
+                if job.stop.is_set():
+                    job.stop_reason = 'USER_STOP'
+                elif job.stop_reason is None:
+                    job.stop_reason = 'CONVERGED'
     finally:
         _REPLAN_THREAD_CONTEXT.progress_hook = None
         _REPLAN_THREAD_CONTEXT.cancel_event = None
+        _REPLAN_THREAD_CONTEXT.stop_event = None
+        _REPLAN_THREAD_CONTEXT.convergence_hook = None
         _REPLAN_THREAD_CONTEXT.begin_commit = None
 
 
@@ -3204,7 +3389,8 @@ def start_driver_schedule_replan(request: DemoReplanRequest) -> DemoReplanJobVie
         request.source_job_id,
     )
     snapshot_key, settings = replan_snapshot_key(request, replay)
-    search_sec = settings.search_time_seconds or derive_search_seconds_from_ceiling(settings.max_time_seconds)
+    safety_sec = settings.effective_safety_limit_seconds()
+    search_sec = settings.search_time_seconds or derive_search_seconds_from_ceiling(safety_sec)
     with _JOB_LOCK:
         for existing_id, previous in reversed(_REPLAN_JOBS.items()):
             if (
@@ -3226,7 +3412,8 @@ def start_driver_schedule_replan(request: DemoReplanRequest) -> DemoReplanJobVie
             source_job_id=request.source_job_id,
             day=request.day,
             search_budget_sec=search_sec,
-            max_time_sec=settings.max_time_seconds,
+            max_time_sec=safety_sec,
+            stop_mode=settings.stop_mode,
             stage_title=f'Bước 1/4 · Khóa các chuyến đang chạy đầu Ngày {request.day}',
         )
         _REPLAN_JOBS[job_id] = job
@@ -3260,6 +3447,7 @@ class DemoInput(StrictContractModel):
     package_count: int
     search_budget_sec: int
     max_time_sec: int | None = None
+    stop_mode: StopMode = 'CONVERGENCE'
     available_datasets: list[DemoDatasetOption] = Field(default_factory=list)
 
 
@@ -3343,6 +3531,25 @@ def get_rolling_snapshot(snapshot_id: UUID, owner_id: str, source_job_id: UUID) 
     return build_demo(replay, snapshot, snapshot_id)
 
 
+@router.post('/replan/jobs/{job_id}/stop', response_model=DemoReplanJobView)
+def stop_driver_schedule_replan(job_id: UUID, request: DemoJobCommand) -> DemoReplanJobView:
+    with _JOB_LOCK:
+        job = _REPLAN_JOBS.get(job_id)
+        if job is None or job.owner_id != request.owner_id or job.source_job_id != request.source_job_id:
+            raise HTTPException(404, 'Lượt tối ưu lịch demo không còn. Bạn có thể thử lại.')
+        if job.error is not None:
+            raise HTTPException(job.error.status_code, job.error.detail)
+        if job.result is not None:
+            return job.view(job_id)
+        if job.cancel.is_set() or not job.running():
+            raise HTTPException(409, 'Lượt tối ưu đã kết thúc hoặc đang hủy.')
+        has_verified = bool((job.convergence or {}).get('has_verified_solution')) or job.step_index >= 2 or job.committing
+        if not has_verified:
+            raise HTTPException(409, 'Chưa có phương án hợp lệ đã kiểm định để dừng và lấy kết quả.')
+        job.stop.set()
+        return job.view(job_id)
+
+
 @router.post('/replan/jobs/{job_id}/cancel', response_model=DemoReplanJobView)
 def cancel_driver_schedule_replan(job_id: UUID, request: DemoJobCommand) -> DemoReplanJobView:
     with _JOB_LOCK:
@@ -3392,7 +3599,9 @@ class DemoCandidate(StrictContractModel):
     delivered_p90_sec: int | None = None
 
 
-DemoJobStatus = Literal['RUNNING', 'SUCCEEDED', 'CANCEL_REQUESTED', 'CANCELLED', 'TIMEOUT', 'NO_COMPLETE_PLAN', 'FAILED']
+DemoJobStatus = Literal[
+    'RUNNING', 'SUCCEEDED', 'STOP_REQUESTED', 'CANCEL_REQUESTED', 'CANCELLED', 'TIMEOUT', 'NO_COMPLETE_PLAN', 'FAILED'
+]
 
 
 class DemoJobView(StrictContractModel):
@@ -3406,6 +3615,7 @@ class DemoJobView(StrictContractModel):
 class DemoJob:
     owner_id: str
     cancel: Event
+    stop: Event = field(default_factory=Event)
     dataset_id: str = DEFAULT_DATASET_ID
     solver_settings: DemoSolverSettings | None = None
     status: DemoJobStatus = 'RUNNING'
@@ -3413,13 +3623,16 @@ class DemoJob:
     started_at: float = field(default_factory=monotonic)
     finished_at: float | None = None
     search_budget_sec: int = 126
-    max_time_sec: int = 200
+    max_time_sec: int = DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS
+    stop_mode: StopMode = 'CONVERGENCE'
     step_index: int = 0
     stage_title: str = 'Bước 1/4 · Chọn tập đơn cuốn chiếu ca Ngày 1'
     stage_detail: str = 'Đang sàng lọc đơn đủ điều kiện xuất phát và gom kiện theo năng lực đội xe…'
     pool_order_count: int | None = None
     refined_count: int = 0
     raw_candidate_count: int = 1
+    convergence: dict[str, Any] | None = None
+    stop_reason: StopReason | None = None
 
     def view(self, job_id: UUID) -> DemoJobView:
         progress = _compute_live_progress(
@@ -3432,11 +3645,15 @@ class DemoJob:
             stage_detail=self.stage_detail,
             pool_order_count=self.pool_order_count,
             is_succeeded=self.status == 'SUCCEEDED',
-            is_running=self.status in ('RUNNING', 'CANCEL_REQUESTED'),
+            is_running=self.status in ('RUNNING', 'STOP_REQUESTED', 'CANCEL_REQUESTED'),
             refined_ratio=self.refined_count / max(1, self.raw_candidate_count),
+            stop_mode=self.stop_mode,
+            convergence=self.convergence,
+            stop_reason=self.stop_reason,
+            is_stop_requested=self.status == 'STOP_REQUESTED',
         )
         if self.status == 'CANCEL_REQUESTED':
-            progress = progress.model_copy(update={'stage_title': 'Đang dừng lượt tối ưu theo yêu cầu…'})
+            progress = progress.model_copy(update={'stage_title': 'Đang hủy lượt tối ưu theo yêu cầu…'})
         return DemoJobView(
             id=job_id,
             status=self.status,
@@ -3451,44 +3668,73 @@ _JOBS: dict[UUID, DemoJob] = {}
 def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
     status: DemoJobStatus = 'FAILED'
     candidates: list[tuple[DemoCandidate, DemoSnapshot]] = []
+    final_stop_reason: StopReason | None = None
     try:
         base = replay.request
-        settings = job.solver_settings or DemoSolverSettings(max_time_seconds=base.max_time_seconds,
-                    search_time_seconds=base.search_time_seconds, hybrid_seed_count=base.hybrid_seed_count,
-                    early_stop_patience=base.early_stop_patience)
+        settings = job.solver_settings or DemoSolverSettings(
+            stop_mode='CONVERGENCE',
+            max_time_seconds=DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS,
+            safety_limit_seconds=DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS,
+            search_time_seconds=None,
+            hybrid_seed_count=base.hybrid_seed_count,
+            early_stop_patience=base.early_stop_patience,
+            planning_mode=base.planning_mode,
+        )
+        effective_safety = settings.effective_safety_limit_seconds()
         with _JOB_LOCK:
-            job.max_time_sec = settings.max_time_seconds
-            job.search_budget_sec = settings.search_time_seconds or derive_search_seconds_from_ceiling(settings.max_time_seconds)
+            job.stop_mode = settings.stop_mode
+            job.max_time_sec = effective_safety
+            job.search_budget_sec = settings.search_time_seconds or derive_search_seconds_from_ceiling(effective_safety)
             job.step_index = 0
             job.stage_title = 'Bước 1/4 · Chọn tập đơn cuốn chiếu ca Ngày 1'
             job.stage_detail = f'Đang sàng lọc ứng viên ca 1 từ {len(base.orders)} đơn ({sum(len(o.items) for o in base.orders):,} kiện)…'
         indexes = {o.id: len(base.vehicles) + 2 * i for i, o in enumerate(base.orders)}
-        solve_deadline = monotonic() + settings.max_time_seconds
+        solve_deadline = monotonic() + effective_safety
         # Start the solver's first-day budget after preparing the local candidate pool.
         request = _daily_request(replay, 1, (), base.orders, indexes, set(), settings, solve_deadline)
         if request is None:
             status = 'NO_COMPLETE_PLAN'
             return
-        request = request.model_copy(update={'job_id': f'demo-{job_id}', **settings.request_fields(settings.max_time_seconds)})
+        request = request.model_copy(update={'job_id': f'demo-{job_id}', **settings.request_fields(effective_safety)})
         with _JOB_LOCK:
             job.pool_order_count = len(request.orders)
             job.step_index = 1
             job.stage_title = 'Bước 2/4 · Tối ưu lộ trình Hybrid ALNS & xếp chồng 3D'
-            job.stage_detail = f'Đang giải {len(request.orders)}/{len(base.orders)} đơn ứng viên ca 1 trên đa luồng seed & kiểm tra xếp dỡ 3D…'
+            job.stage_detail = f'Đang giải {len(request.orders)}/{len(base.orders)} đơn ứng viên ca 1 trên đa luồng seed & hội tụ tự động…'
         slot_wait = min(5.0, max(0.2, solve_deadline - monotonic()))
         if not _SOLVER_SLOTS.acquire(timeout=slot_wait):
             status = 'FAILED'
             return
-        try:
-            batch = MultiStartFleetOptimizer(
-                request, cancel_event=job.cancel, preserve_demo_balance=True,
-            ).solve(max_candidates=3)
+
+        def on_convergence(conv_payload: dict[str, Any]) -> None:
             with _JOB_LOCK:
+                job.convergence = dict(conv_payload)
+                if conv_payload.get('stop_reason'):
+                    job.stop_reason = conv_payload['stop_reason']
+
+        try:
+            batch = _create_multi_start_optimizer(
+                request,
+                cancel_event=job.cancel,
+                stop_event=job.stop,
+                progress_callback=on_convergence,
+                preserve_demo_balance=True,
+            ).solve(max_candidates=3)
+            final_stop_reason = batch.stop_reason
+            with _JOB_LOCK:
+                if batch.convergence_progress is not None:
+                    job.convergence = batch.convergence_progress.model_dump()
+                if final_stop_reason is not None:
+                    job.stop_reason = final_stop_reason
                 job.step_index = 2
                 job.raw_candidate_count = max(1, len(batch.candidates))
                 job.refined_count = 0
                 job.stage_title = 'Bước 3/4 · Ghép chéo trung chuyển kho Hub & kiểm chứng manifest'
-                job.stage_detail = f'Đã thu được {len(batch.candidates)} phương án thô; đang tối ưu trung chuyển kho Hub…'
+                job.stage_detail = (
+                    f'Đã dừng tìm kiếm và giữ {len(batch.candidates)} phương án tốt nhất; đang kiểm chứng manifest…'
+                    if job.stop.is_set()
+                    else f'Đã thu được {len(batch.candidates)} phương án thô; đang tối ưu trung chuyển kho Hub…'
+                )
             ranked_entries: list[tuple[
                 tuple[int, int, int, int, int], tuple, DemoCandidate, DemoSnapshot,
                 FleetOptimizationResponse, DemoWorkload | None,
@@ -3496,17 +3742,21 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
             for cand_idx, candidate in enumerate(batch.candidates):
                 with _JOB_LOCK:
                     job.refined_count = cand_idx
-                    job.stage_detail = f'Đang thử nghiệm bàn giao trung chuyển kho & tính chi phí phương án #{cand_idx + 1}/{len(batch.candidates)}…'
+                    job.stage_detail = (
+                        f'Đang chốt manifest phương án #{cand_idx + 1}/{len(batch.candidates)}…'
+                        if job.stop.is_set()
+                        else f'Đang thử nghiệm bàn giao trung chuyển kho & tính chi phí phương án #{cand_idx + 1}/{len(batch.candidates)}…'
+                    )
                 raw_plan = candidate.result
                 if raw_plan.status not in ('SUCCESS', 'PARTIAL') or not raw_plan.routes or any(not route.spatial_validation.is_valid for route in raw_plan.routes):
                     continue
                 remaining_sec = max(0.0, solve_deadline - monotonic())
-                transfer_budget = min(8.0 if not ranked_entries else 3.0, remaining_sec)
+                transfer_budget = 0.0 if job.stop.is_set() else min(8.0 if not ranked_entries else 3.0, remaining_sec)
                 plan, handoffs = (
                     refine_plan_with_transfers(
                         request, raw_plan, budget_seconds=transfer_budget, cancel_event=job.cancel,
                     )
-                    if transfer_budget >= 0.5 and not job.cancel.is_set()
+                    if transfer_budget >= 0.5 and not job.cancel.is_set() and not job.stop.is_set()
                     else (raw_plan, ())
                 )
                 routes = tuple(project_route(route) for route in plan.routes)
@@ -3622,8 +3872,15 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
         with _JOB_LOCK:
             job.finished_at = monotonic()
             job.status = 'CANCELLED' if job.cancel.is_set() else status
-            if job.status == 'SUCCEEDED':
+            if job.status == 'CANCELLED':
+                job.stop_reason = 'CANCELLED'
+            elif job.status == 'SUCCEEDED':
                 job.step_index = 3
+                job.stop_reason = final_stop_reason or ('USER_STOP' if job.stop.is_set() else 'CONVERGED')
+            elif final_stop_reason is not None:
+                job.stop_reason = final_stop_reason
+            if job.convergence is not None and job.stop_reason is not None:
+                job.convergence = {**job.convergence, 'stop_reason': job.stop_reason, 'phase': 'COMPLETED'}
             job.candidates = tuple(candidates) if job.status == 'SUCCEEDED' else ()
 
 
@@ -3636,8 +3893,9 @@ def get_driver_schedule_demo(dataset_id: str = DEFAULT_DATASET_ID):
         dataset_name=replay.dataset_name,
         order_count=len(request.orders),
         package_count=sum(len(order.items) for order in request.orders),
-        search_budget_sec=request.search_time_seconds or derive_search_seconds_from_ceiling(request.max_time_seconds),
-        max_time_sec=request.max_time_seconds,
+        search_budget_sec=request.search_time_seconds or derive_search_seconds_from_ceiling(DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS),
+        max_time_sec=DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS,
+        stop_mode='CONVERGENCE',
         available_datasets=[
             DemoDatasetOption(
                 id=spec.dataset_id,
@@ -3666,9 +3924,14 @@ def start_driver_schedule_demo(request: StartDemoJob):
             replay.template_indexes, replay.branch, replay.version,
             dataset_id=replay.dataset_id, dataset_name=replay.dataset_name,
         )
-    base_max = request.solver_settings.max_time_seconds if request.solver_settings else replay.request.max_time_seconds
+    base_mode: StopMode = request.solver_settings.stop_mode if request.solver_settings else 'CONVERGENCE'
+    base_max = (
+        request.solver_settings.effective_safety_limit_seconds()
+        if request.solver_settings
+        else DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS
+    )
     base_search = (
-        (request.solver_settings.search_time_seconds if request.solver_settings else replay.request.search_time_seconds)
+        (request.solver_settings.search_time_seconds if request.solver_settings else None)
         or derive_search_seconds_from_ceiling(base_max)
     )
     job_key = (
@@ -3683,7 +3946,7 @@ def start_driver_schedule_demo(request: StartDemoJob):
             if previous.solver_settings != request.solver_settings or previous.dataset_id != replay.dataset_id:
                 raise HTTPException(409, 'request_id đã được sử dụng với cấu hình solver khác.')
             return previous.view(job_id)
-        if any(job.status in ('RUNNING', 'CANCEL_REQUESTED') for job in _JOBS.values()):
+        if any(job.status in ('RUNNING', 'STOP_REQUESTED', 'CANCEL_REQUESTED') for job in _JOBS.values()):
             raise HTTPException(429, f'Đang có lượt tối ưu {len(replay.request.orders)} đơn. Hãy đợi lượt đó kết thúc.')
         while len(_JOBS) >= 12:
             del _JOBS[next(iter(_JOBS))]
@@ -3694,6 +3957,7 @@ def start_driver_schedule_demo(request: StartDemoJob):
             solver_settings=request.solver_settings,
             search_budget_sec=base_search,
             max_time_sec=base_max,
+            stop_mode=base_mode,
         )
         _JOBS[job_id] = job
         _INITIAL_EXECUTOR.submit(_solve_initial_demo, replay, job_id, job)
@@ -3713,11 +3977,27 @@ def get_driver_schedule_demo_job(job_id: UUID, owner_id: str):
         return find_demo_job(job_id, owner_id).view(job_id)
 
 
+@router.post('/jobs/{job_id}/stop', response_model=DemoJobView)
+def stop_driver_schedule_demo_job(job_id: UUID, request: DemoJobCommand):
+    with _JOB_LOCK:
+        job = find_demo_job(job_id, request.owner_id)
+        if job.status == 'SUCCEEDED':
+            return job.view(job_id)
+        if job.status != 'RUNNING':
+            raise HTTPException(409, f'Không thể dừng lấy nghiệm ở trạng thái {job.status}.')
+        has_verified = bool((job.convergence or {}).get('has_verified_solution')) or job.step_index >= 2
+        if not has_verified:
+            raise HTTPException(409, 'Chưa có phương án hợp lệ đã kiểm định để dừng và lấy kết quả.')
+        job.stop.set()
+        job.status = 'STOP_REQUESTED'
+        return job.view(job_id)
+
+
 @router.post('/jobs/{job_id}/cancel', response_model=DemoJobView)
 def cancel_driver_schedule_demo_job(job_id: UUID, request: DemoJobCommand):
     with _JOB_LOCK:
         job = find_demo_job(job_id, request.owner_id)
-        if job.status == 'RUNNING':
+        if job.status in ('RUNNING', 'STOP_REQUESTED'):
             job.cancel.set()
             job.status = 'CANCEL_REQUESTED'
         return job.view(job_id)

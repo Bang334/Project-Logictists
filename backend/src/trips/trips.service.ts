@@ -78,6 +78,8 @@ import {
   COMPANY_SETTING_DEFAULTS,
   DEFAULT_CARGO_DETOUR_FIXED_VND_PER_KM,
   DEFAULT_CARGO_DETOUR_VALUE_RATE_PER_KM,
+  DEFAULT_CONVERGENCE_PATIENCE,
+  DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS,
   DEFAULT_UNASSIGNED_ORDER_PENALTY_VND,
   deriveSearchBudgetSeconds,
   resolveLatePenaltyModeFromVnd,
@@ -141,7 +143,7 @@ import {
   rollingCoordinateKey,
   sizeRollingDispatch,
 } from './rolling-dispatch';
-import { OptimizationProgressReporter } from './optimization-progress';
+import { OptimizationProgressDetails, OptimizationProgressReporter } from './optimization-progress';
 import {
   flattenVehicleType,
   vehicleCapabilities,
@@ -2393,13 +2395,13 @@ export class TripsService {
       } } : {}),
       ...(drivingRestPolicy ? { driving_rest_policy: drivingRestPolicy } : {}),
       demo_stacking: await this.resolveManualStackingPolicy(branchId),
-      max_time_seconds: 5,
+      max_time_seconds: 15,
       distance_matrix_meters: matrix.distancesMeters,
       duration_matrix_seconds: matrix.durationsSeconds,
     };
 
     try {
-      const res = await axios.post(`${this.optimizerUrl}/optimize`, payload, { timeout: 10000 });
+      const res = await axios.post(`${this.optimizerUrl}/optimize`, payload, { timeout: 25000 });
       if (res.data?.package_contract_version !== '1') throw new Error('Optimizer chưa hỗ trợ hợp đồng Package v1');
       if (!res.data || typeof res.data.job_id !== 'string' || !Array.isArray(res.data.stops)) {
         throw new Error('Optimization Engine trả response sai contract');
@@ -2707,8 +2709,18 @@ export class TripsService {
     if (unavailableAtDeparture) vehicleDiagnostics.push(`Đã loại ${unavailableAtDeparture} xe thiếu xác nhận có mặt hoặc phê duyệt sử dụng hợp lệ tại kho xuất phát.`);
     if (invalidDoorCount) vehicleDiagnostics.push(`Đã loại ${invalidDoorCount} xe thiếu kích thước cửa sau hợp lệ.`);
 
+    const optimizationSettings = effectiveSettings?.optimization ?? COMPANY_SETTING_DEFAULTS.optimization;
     const resolvedSearchBudget = searchBudgetSeconds;
-    const effectiveMaxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 120;
+    const explicitSearchBudget =
+      typeof resolvedSearchBudget === 'number' && resolvedSearchBudget > 0;
+    const stopMode: 'CONVERGENCE' | 'FIXED_CEILING' =
+      explicitSearchBudget || optimizationSettings.stopMode === 'FIXED_CEILING'
+        ? 'FIXED_CEILING'
+        : 'CONVERGENCE';
+    const effectiveMaxTimeSeconds =
+      stopMode === 'FIXED_CEILING'
+        ? (effectiveSettings?.optimization.maxTimeSeconds ?? 120)
+        : DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS;
     const usableCrewEstimate = Math.max(1, Math.min(eligibleVehicles.length, drivers.length));
     const initialRollingCeiling = estimateMaxRollingCandidateCeiling(
       usableCrewEstimate,
@@ -3150,16 +3162,28 @@ export class TripsService {
           ...(drivingRestPolicy ? { driving_rest_policy: drivingRestPolicy } : {}),
         },
         planning_epoch_iso: planningEpoch.toISOString(),
+        stop_mode: stopMode,
         max_time_seconds: remainingSeconds,
+        safety_limit_seconds: remainingSeconds,
+        ...(stopMode === 'CONVERGENCE'
+          ? {
+              convergence_patience:
+                optimizationSettings.earlyStopPatience > 0
+                  ? optimizationSettings.earlyStopPatience
+                  : DEFAULT_CONVERGENCE_PATIENCE,
+            }
+          : {}),
         ...(effectiveSettings?.optimization.hybridSeedCount
           ? { hybrid_seed_count: effectiveSettings.optimization.hybridSeedCount }
           : {}),
         planning_mode: effectiveSettings?.optimization.planningMode ?? 'ECONOMY',
-        ...(useRemainingBudget
-          ? { search_time_seconds: remainingSeconds }
-          : boundedSearchBudgetSeconds !== undefined
-            ? { search_time_seconds: Math.min(remainingSeconds, boundedSearchBudgetSeconds) }
-            : {}),
+        ...(stopMode === 'FIXED_CEILING'
+          ? useRemainingBudget
+            ? { search_time_seconds: remainingSeconds }
+            : boundedSearchBudgetSeconds !== undefined
+              ? { search_time_seconds: Math.min(remainingSeconds, boundedSearchBudgetSeconds) }
+              : {}
+          : {}),
       };
       if (!snapshot.vehicles.length || !snapshot.drivers.length) return null;
       let preFetchedRollingMatrix:
@@ -3199,7 +3223,9 @@ export class TripsService {
             }
           }
           const effectiveRollingSearchSec =
-            boundedSearchBudgetSeconds ?? deriveSearchBudgetSeconds(effectiveMaxTimeSeconds);
+            stopMode === 'CONVERGENCE'
+              ? undefined
+              : boundedSearchBudgetSeconds ?? deriveSearchBudgetSeconds(effectiveMaxTimeSeconds);
           const sizing = sizeRollingDispatch(
             optimizerOrders,
             snapshot.vehicles,
@@ -3260,7 +3286,7 @@ export class TripsService {
         snapshot.orders = snapshot.orders.filter(order => selection.has(order.source_order_id ?? order.id));
       }
       if (!demoStacking) snapshot.orders = splitOversizedOrdersAcrossFleet(snapshot.orders, baseVehicles);
-      if (rollingDispatch && !useRemainingBudget) {
+      if (rollingDispatch && stopMode === 'FIXED_CEILING' && !useRemainingBudget) {
         snapshot.search_time_seconds = resolveAutomaticOptimizationBudget({
           orderCount: orders.length,
           itemCount: snapshot.orders.reduce((sum, order) => sum + order.items.length, 0),
@@ -3282,6 +3308,8 @@ export class TripsService {
         physicalVehicleCount: candidateVehicles.length,
         driverCount: drivers.length,
         serviceSlotCount: vehicleCount,
+        stopMode,
+        safetyLimitSeconds: snapshot.max_time_seconds,
         ...(routingProvider ? { routingProvider } : {}),
         ...(snapshot.search_time_seconds !== undefined ? { searchBudgetSeconds: snapshot.search_time_seconds } : {}),
         maxSolverSeconds: snapshot.max_time_seconds,
@@ -3382,7 +3410,12 @@ export class TripsService {
         ...(rollingDispatch && requiredForAttempt.size
           ? { rolling_required_order_ids: [...requiredForAttempt] }
           : {}),
+        stop_mode: snapshot.stop_mode,
         max_time_seconds: snapshot.max_time_seconds,
+        safety_limit_seconds: snapshot.safety_limit_seconds,
+        ...(snapshot.convergence_patience !== undefined
+          ? { convergence_patience: snapshot.convergence_patience }
+          : {}),
         ...(snapshot.hybrid_seed_count !== undefined ? { hybrid_seed_count: snapshot.hybrid_seed_count } : {}),
         ...(snapshot.planning_mode ? { planning_mode: snapshot.planning_mode } : {}),
         ...(snapshot.search_time_seconds !== undefined
@@ -3482,9 +3515,12 @@ export class TripsService {
                 calendar_work_minutes_by_day: snapshot.calendar_work_minutes_by_day,
                 policy: payload.policy,
                 demo_stacking: payload.demo_stacking,
+                stop_mode: payload.stop_mode,
                 max_time_seconds: payload.max_time_seconds,
+                safety_limit_seconds: payload.safety_limit_seconds,
                 ...(payload.planning_mode ? { planning_mode: payload.planning_mode } : {}),
                 ...(payload.search_time_seconds !== undefined ? { search_time_seconds: payload.search_time_seconds } : {}),
+                ...(payload.convergence_patience !== undefined ? { convergence_patience: payload.convergence_patience } : {}),
                 ...(payload.hybrid_seed_count !== undefined ? { hybrid_seed_count: payload.hybrid_seed_count } : {}),
               },
             },
@@ -3508,30 +3544,82 @@ export class TripsService {
       throwIfOptimizationAborted(attemptSignal);
       let rankedResults: FleetOptimizationCandidateResult[];
       searchDeadline ??= Date.now() + effectiveMaxTimeSeconds * 1000;
+      const solveTimeoutMs = Math.max(
+        120000,
+        (Math.max(
+          snapshot.max_time_seconds,
+          snapshot.search_time_seconds ?? budgetPlan.estimatedSolverSeconds,
+        ) +
+          (orders.length >= 50 ? 240 : 120)) *
+          1000,
+      );
+      const useAsyncFleetJob = Boolean(persistedJobId) && typeof axios.get === 'function';
+      let responseData: any;
       try {
-        const response = await axios.post(
-          `${this.optimizerUrl}/optimize-fleet/candidates`,
-          payload,
-          {
-            timeout: Math.max(
-              120000,
-              (Math.max(
-                snapshot.max_time_seconds,
-                snapshot.search_time_seconds ?? budgetPlan.estimatedSolverSeconds,
-              ) +
-                (orders.length >= 50 ? 240 : 120)) *
-                1000,
-            ),
-            ...(attemptSignal ? { signal: attemptSignal } : {}),
-          },
-        );
-        assertFleetOptimizationBatchResult(response.data, rollingDispatch);
-        if (!response.data.candidates.length) {
-          return { timedOut: response.data.no_plan_status === 'TIMEOUT' } as const;
+        if (useAsyncFleetJob && persistedJobId) {
+          responseData = await this.solveFleetJobAsync(payload, {
+            persistedJobId,
+            attemptSignal,
+            reportProgress,
+            baseProgressDetails: progressDetails,
+            timeoutMs: solveTimeoutMs,
+          });
+        } else {
+          const response = await axios.post(
+            `${this.optimizerUrl}/optimize-fleet/candidates`,
+            payload,
+            {
+              timeout: solveTimeoutMs,
+              ...(attemptSignal ? { signal: attemptSignal } : {}),
+            },
+          );
+          responseData = response.data;
         }
-        rankedResults = response.data.candidates;
+        assertFleetOptimizationBatchResult(responseData, rollingDispatch);
+        if (!responseData.candidates.length) {
+          return { timedOut: responseData.no_plan_status === 'TIMEOUT' } as const;
+        }
+        rankedResults = responseData.candidates;
         if (rankedResults.some(candidate => candidate.result.package_contract_version !== '1')) {
           throw new OptimizerCompatibilityException();
+        }
+        const finalConv = responseData.convergence_progress;
+        if (reportProgress && (finalConv || responseData.stop_reason)) {
+          await reportProgress({
+            stage: 'SEARCHING_SOLUTIONS',
+            details: {
+              ...progressDetails,
+              candidateCount: rankedResults.length,
+              ...(finalConv
+                ? {
+                    phase: finalConv.phase,
+                    elapsedSec: finalConv.elapsed_sec,
+                    isSinglePass: Boolean(finalConv.is_single_pass),
+                    minExploreSec: finalConv.min_explore_sec,
+                    stagnantSec: finalConv.stagnant_sec,
+                    patienceSec: finalConv.patience_sec,
+                    ...(typeof finalConv.safety_limit_sec === 'number'
+                      ? { safetyLimitSec: finalConv.safety_limit_sec }
+                      : {}),
+                    activeRoutes: finalConv.active_routes,
+                    cycle: finalConv.cycle,
+                    minCycles: finalConv.min_cycles,
+                    stagnantCycles: finalConv.stagnant_cycles,
+                    patience: finalConv.patience,
+                    restartCount: finalConv.restart_count,
+                    maxRestarts: finalConv.max_restarts,
+                    bestScore: finalConv.best_score ?? null,
+                    bestOperatingCostVnd: finalConv.best_operating_cost_vnd ?? null,
+                    servedCount: finalConv.served_count,
+                    lastImprovedAt: finalConv.last_improved_at ?? null,
+                    lastImprovedSecAgo: finalConv.last_improved_sec_ago ?? null,
+                    hasVerifiedSolution: Boolean(finalConv.has_verified_solution ?? true),
+                    scoreHistory: Array.isArray(finalConv.score_history) ? finalConv.score_history : undefined,
+                  }
+                : {}),
+              ...(responseData.stop_reason ? { stopReason: responseData.stop_reason } : {}),
+            },
+          });
         }
       } catch (error: any) {
         if (isOptimizationAbortError(error, attemptSignal)) {
@@ -6254,8 +6342,15 @@ export class TripsService {
       dataset_name: 'Bộ 500 đơn trên Supabase',
       order_count: orders.length,
       package_count: packageCount,
-      search_budget_sec: deriveSearchBudgetSeconds(optimization.maxTimeSeconds),
-      max_time_sec: optimization.maxTimeSeconds,
+      stop_mode: optimization.stopMode,
+      search_budget_sec:
+        optimization.stopMode === 'FIXED_CEILING'
+          ? deriveSearchBudgetSeconds(optimization.maxTimeSeconds)
+          : 0,
+      max_time_sec:
+        optimization.stopMode === 'FIXED_CEILING'
+          ? optimization.maxTimeSeconds
+          : DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS,
     };
   }
 
@@ -6320,15 +6415,35 @@ export class TripsService {
     const optimization = path === '' || path === '/jobs' || path === '/replan' || path === '/replan/jobs'
       ? (await this.settingsService?.resolveEffectiveSettings(null))?.optimization ?? COMPANY_SETTING_DEFAULTS.optimization
       : undefined;
+    const demoStopMode = optimization ? (optimization.stopMode ?? 'CONVERGENCE') : undefined;
+    const demoPatience =
+      optimization && demoStopMode === 'CONVERGENCE'
+        ? optimization.earlyStopPatience > 0
+          ? optimization.earlyStopPatience
+          : DEFAULT_CONVERGENCE_PATIENCE
+        : 0;
+    const demoSafetyLimit =
+      demoStopMode === 'FIXED_CEILING'
+        ? (optimization?.maxTimeSeconds ?? COMPANY_SETTING_DEFAULTS.optimization.maxTimeSeconds)
+        : DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS;
     const solverSettings = optimization && {
-      search_time_seconds: null,
-      max_time_seconds: optimization.maxTimeSeconds,
+      stop_mode: demoStopMode,
+      search_time_seconds: demoStopMode === 'FIXED_CEILING' ? deriveSearchBudgetSeconds(optimization.maxTimeSeconds) : null,
+      max_time_seconds: demoSafetyLimit,
+      safety_limit_seconds: demoSafetyLimit,
       hybrid_seed_count: optimization.hybridSeedCount,
-      early_stop_patience: 0,
+      early_stop_patience: demoPatience,
+      ...(demoStopMode === 'CONVERGENCE' ? { convergence_patience: demoPatience } : {}),
       planning_mode: optimization.planningMode,
     };
     let timeout = 90_000;
-    if (path === '/replan/jobs' || path.startsWith('/replan/jobs/') && path.endsWith('/cancel')) timeout = 25_000;
+    if (
+      path === '/replan/jobs' ||
+      ((path.startsWith('/replan/jobs/') || path.startsWith('/jobs/')) &&
+        (path.endsWith('/cancel') || path.endsWith('/stop')))
+    ) {
+      timeout = 25_000;
+    }
     if (path === '/replan' && solverSettings) timeout = (solverSettings.max_time_seconds + 90) * 1000;
     try {
       if (body) {
@@ -6339,8 +6454,9 @@ export class TripsService {
       return optimization
         ? {
             ...data,
-            search_budget_sec: deriveSearchBudgetSeconds(optimization.maxTimeSeconds),
-            max_time_sec: optimization.maxTimeSeconds,
+            stop_mode: demoStopMode,
+            search_budget_sec: demoStopMode === 'FIXED_CEILING' ? deriveSearchBudgetSeconds(optimization.maxTimeSeconds) : 0,
+            max_time_sec: demoSafetyLimit,
           }
         : data;
     } catch (error) {
@@ -6430,15 +6546,31 @@ export class TripsService {
       dto.demoStackingEnabled ?? effectiveSettings?.stacking.enabled;
     const demoStackingOwnerMode =
       dto.demoStackingOwnerMode ?? effectiveSettings?.stacking.ownerMode;
-    const maxTimeSeconds = effectiveSettings?.optimization.maxTimeSeconds ?? 600;
+    const settingsMaxTime = effectiveSettings?.optimization.maxTimeSeconds ?? COMPANY_SETTING_DEFAULTS.optimization.maxTimeSeconds;
+    const settingsStopMode = effectiveSettings?.optimization.stopMode ?? 'CONVERGENCE';
+    const settingsPatience =
+      effectiveSettings?.optimization.earlyStopPatience && effectiveSettings.optimization.earlyStopPatience > 0
+        ? effectiveSettings.optimization.earlyStopPatience
+        : DEFAULT_CONVERGENCE_PATIENCE;
+    const hasExplicitCallerBudget = dto.timeBudgetSeconds !== undefined && dto.timeBudgetSeconds > 0;
+    const resolvedDemoStopMode: 'CONVERGENCE' | 'FIXED_CEILING' =
+      hasExplicitCallerBudget || settingsStopMode === 'FIXED_CEILING'
+        ? 'FIXED_CEILING'
+        : 'CONVERGENCE';
+    const maxTimeSeconds =
+      resolvedDemoStopMode === 'FIXED_CEILING'
+        ? settingsMaxTime
+        : DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS;
     const derivedBudget = effectiveSettings
       ? deriveSearchBudgetSeconds(maxTimeSeconds)
       : 60;
     const resolvedBudget =
       dto.timeBudgetSeconds !== undefined
         ? dto.timeBudgetSeconds
-        : derivedBudget;
-    const hasExplicitDemoBudget = resolvedBudget > 0;
+        : resolvedDemoStopMode === 'FIXED_CEILING'
+          ? derivedBudget
+          : 0;
+    const hasExplicitDemoBudget = resolvedDemoStopMode === 'FIXED_CEILING' && resolvedBudget > 0;
     const timeBudgetSeconds = hasExplicitDemoBudget
       ? (dto.timeBudgetSeconds !== undefined
           ? resolvedBudget
@@ -6475,8 +6607,17 @@ export class TripsService {
       ...(effectiveSettings?.stacking.maxTopLoadPercent != null
         ? { demo_stacking_max_top_load_percent: effectiveSettings.stacking.maxTopLoadPercent }
         : {}),
+      stop_mode: resolvedDemoStopMode,
       ...(hasExplicitDemoBudget ? { time_budget_seconds: timeBudgetSeconds } : {}),
-      ...(effectiveSettings ? { max_time_seconds: maxTimeSeconds } : {}),
+      ...(effectiveSettings || resolvedDemoStopMode === 'CONVERGENCE'
+        ? {
+            max_time_seconds: maxTimeSeconds,
+            safety_limit_seconds: maxTimeSeconds,
+          }
+        : {}),
+      ...(resolvedDemoStopMode === 'CONVERGENCE'
+        ? { convergence_patience: settingsPatience }
+        : {}),
       hybrid_seed_count: effectiveSettings?.optimization.hybridSeedCount ?? 0,
       ...(policyOverrides ? { policy_overrides: policyOverrides } : {}),
       custom_request: dto.customRequest,
@@ -6746,7 +6887,7 @@ export class TripsService {
       const data = res.data;
       entry.lastProgress = data.progress ?? entry.lastProgress;
 
-      if (data.status === 'RUNNING' || data.status === 'CANCEL_REQUESTED') {
+      if (data.status === 'RUNNING' || data.status === 'STOP_REQUESTED' || data.status === 'CANCEL_REQUESTED') {
         return {
           id: jobId,
           status: data.status,
@@ -6841,6 +6982,167 @@ export class TripsService {
       }
       throw new ServiceUnavailableException(
         `Không thể đọc trạng thái tối ưu demo: ${err.response?.data?.detail || err.message}`,
+      );
+    }
+  }
+
+  private async solveFleetJobAsync(
+    payload: Record<string, unknown>,
+    options: {
+      persistedJobId: string;
+      attemptSignal?: AbortSignal;
+      reportProgress?: OptimizationProgressReporter;
+      baseProgressDetails: OptimizationProgressDetails;
+      timeoutMs: number;
+    },
+  ): Promise<any> {
+    const startRes = await axios.post(
+      `${this.optimizerUrl}/optimize-fleet/jobs?max_candidates=3`,
+      payload,
+      {
+        timeout: 30_000,
+        ...(options.attemptSignal ? { signal: options.attemptSignal } : {}),
+      },
+    );
+    const jobKey = String(startRes.data?.id ?? payload.job_id);
+    const deadlineMs = Date.now() + Math.max(120_000, options.timeoutMs);
+    let stopForwarded = false;
+    let lastFingerprint = '';
+    let lastReportAt = 0;
+
+    try {
+      while (true) {
+        throwIfOptimizationAborted(options.attemptSignal);
+        if (Date.now() > deadlineMs) {
+          void this.jobControl?.notifyPythonCancel(jobKey);
+          throw new GatewayTimeoutException('Hết thời gian an toàn khi chờ bộ tối ưu hội tụ.');
+        }
+
+        if (!stopForwarded && this.jobControl?.isStopRequested(options.persistedJobId)) {
+          stopForwarded = true;
+          await this.jobControl.notifyPythonStop(jobKey).catch(() => undefined);
+        }
+
+        const pollRes = await axios.get(
+          `${this.optimizerUrl}/optimize-fleet/jobs/${encodeURIComponent(jobKey)}`,
+          {
+            timeout: 15_000,
+            ...(options.attemptSignal ? { signal: options.attemptSignal } : {}),
+          },
+        );
+        const data = pollRes.data ?? {};
+        const conv = data.progress && typeof data.progress === 'object' ? data.progress : undefined;
+        if (options.reportProgress && conv) {
+          const mappedDetails: OptimizationProgressDetails = {
+            ...options.baseProgressDetails,
+            phase: typeof conv.phase === 'string' ? conv.phase : undefined,
+            elapsedSec: typeof conv.elapsed_sec === 'number' ? conv.elapsed_sec : undefined,
+            isSinglePass: Boolean(conv.is_single_pass),
+            minExploreSec: typeof conv.min_explore_sec === 'number' ? conv.min_explore_sec : undefined,
+            stagnantSec: typeof conv.stagnant_sec === 'number' ? conv.stagnant_sec : undefined,
+            patienceSec: typeof conv.patience_sec === 'number' ? conv.patience_sec : undefined,
+            safetyLimitSec:
+              typeof conv.safety_limit_sec === 'number' ? conv.safety_limit_sec : undefined,
+            activeRoutes: typeof conv.active_routes === 'number' ? conv.active_routes : undefined,
+            cycle: typeof conv.cycle === 'number' ? conv.cycle : undefined,
+            minCycles: typeof conv.min_cycles === 'number' ? conv.min_cycles : undefined,
+            stagnantCycles: typeof conv.stagnant_cycles === 'number' ? conv.stagnant_cycles : undefined,
+            patience: typeof conv.patience === 'number' ? conv.patience : undefined,
+            restartCount: typeof conv.restart_count === 'number' ? conv.restart_count : undefined,
+            maxRestarts: typeof conv.max_restarts === 'number' ? conv.max_restarts : undefined,
+            bestScore: typeof conv.best_score === 'number' ? conv.best_score : null,
+            bestOperatingCostVnd:
+              typeof conv.best_operating_cost_vnd === 'number' ? conv.best_operating_cost_vnd : null,
+            servedCount: typeof conv.served_count === 'number' ? conv.served_count : undefined,
+            candidateCount: typeof conv.candidate_count === 'number' ? conv.candidate_count : undefined,
+            lastImprovedAt: typeof conv.last_improved_at === 'number' ? conv.last_improved_at : null,
+            lastImprovedSecAgo:
+              typeof conv.last_improved_sec_ago === 'number' ? conv.last_improved_sec_ago : null,
+            hasVerifiedSolution: Boolean(conv.has_verified_solution),
+            stopReason: typeof conv.stop_reason === 'string' ? conv.stop_reason : null,
+            stopRequested:
+              stopForwarded ||
+              data.status === 'STOP_REQUESTED' ||
+              Boolean(this.jobControl?.isStopRequested(options.persistedJobId)),
+            scoreHistory: Array.isArray(conv.score_history) ? conv.score_history : undefined,
+          };
+          const fingerprint = `${data.status}|${mappedDetails.phase ?? ''}|${mappedDetails.cycle ?? 0}|${mappedDetails.bestScore ?? ''}|${Math.floor(mappedDetails.stagnantSec ?? 0)}|${mappedDetails.activeRoutes ?? 0}|${mappedDetails.stopRequested ? 1 : 0}`;
+          const nowMs = Date.now();
+          if (fingerprint !== lastFingerprint || nowMs - lastReportAt >= 1500) {
+            lastFingerprint = fingerprint;
+            lastReportAt = nowMs;
+            await options.reportProgress({
+              stage: 'SEARCHING_SOLUTIONS',
+              details: mappedDetails,
+            });
+          }
+        }
+
+        if (data.status === 'SUCCEEDED' && data.result) {
+          return data.result;
+        }
+        if (data.status === 'CANCELLED') {
+          throw new OptimizationCancelledError();
+        }
+        if (data.status === 'FAILED') {
+          throw new ServiceUnavailableException(
+            typeof data.error === 'string' && data.error ? data.error : 'Bộ tối ưu dừng với lỗi.',
+          );
+        }
+
+        await new Promise<void>((resolve, reject) => {
+          if (options.attemptSignal?.aborted) {
+            reject(new OptimizationCancelledError());
+            return;
+          }
+          const onAbort = () => {
+            clearTimeout(timer);
+            options.attemptSignal?.removeEventListener('abort', onAbort);
+            reject(new OptimizationCancelledError());
+          };
+          const timer = setTimeout(() => {
+            options.attemptSignal?.removeEventListener('abort', onAbort);
+            resolve();
+          }, 700);
+          options.attemptSignal?.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+    } finally {
+      if (options.attemptSignal?.aborted) {
+        void this.jobControl?.notifyPythonCancel(jobKey);
+      }
+    }
+  }
+
+  async stopDemoOptimizationJob(jobId: string, actor: Principal) {
+    const entry = this.demoRunJobs.get(jobId);
+    if (!entry || entry.ownerId !== actor.id) {
+      throw new NotFoundException('Không tìm thấy lượt tối ưu demo');
+    }
+    try {
+      const res = await axios.post(
+        `${this.optimizerUrl}/demo/run/jobs/${jobId}/stop`,
+        undefined,
+        { timeout: 10000 },
+      );
+      entry.lastProgress = res.data?.progress ?? entry.lastProgress;
+      return {
+        id: jobId,
+        status: res.data?.status ?? 'STOP_REQUESTED',
+        progress: res.data?.progress ?? entry.lastProgress,
+      };
+    } catch (err: any) {
+      if (err instanceof HttpException) throw err;
+      if (err?.response?.status === 409) {
+        const detail = err.response?.data?.detail;
+        throw new ConflictException(
+          typeof detail === 'string'
+            ? detail
+            : 'Chưa có phương án hợp lệ đã kiểm định để dừng và lấy kết quả.',
+        );
+      }
+      throw new ServiceUnavailableException(
+        `Không thể dừng lấy nghiệm cho lượt tối ưu demo: ${err.response?.data?.detail || err.message}`,
       );
     }
   }

@@ -7,7 +7,7 @@ import * as rollingSizing from '../../src/trips/rolling-dispatch';
 
 jest.mock('axios', () => ({
   __esModule: true,
-  default: { post: jest.fn() },
+  default: { post: jest.fn(), get: jest.fn() },
 }));
 
 describe('TripsService automatic optimization search budget', () => {
@@ -35,6 +35,7 @@ describe('TripsService automatic optimization search budget', () => {
     jest.spyOn(calendar, 'calendarSnapshot').mockResolvedValue({ contractVersion: 'fleet.calendar.v1', startsAt: now, endsAt: now,
       interval: '[)', timezone: 'Asia/Ho_Chi_Minh', drivers: [], vehicles: [], shifts: [], leave: [], vehicleBlocks: [], reservations: [], unchecked: [] });
     jest.mocked(axios.post).mockReset();
+    jest.mocked(axios.get).mockReset();
   });
   afterEach(() => jest.restoreAllMocks());
 
@@ -603,7 +604,7 @@ describe('TripsService automatic optimization search budget', () => {
       vehicles: Array<{ service_day_index: number }>;
       orders: Array<{ id: string; delivery_window_end_sec: number }>;
     };
-    expect(extendedPayload.max_time_seconds).toBe(100);
+    expect(extendedPayload.max_time_seconds).toBe(3580);
     expect(Math.max(...extendedPayload.vehicles.map(vehicle => vehicle.service_day_index))).toBe(13);
     expect(extendedPayload.orders.find(order => order.id === 'order-other')?.delivery_window_end_sec).toBe(14 * 86400);
     expect(mapbox.getRoadMatrix).toHaveBeenCalledTimes(1);
@@ -1481,6 +1482,7 @@ describe('TripsService automatic optimization search budget', () => {
           maxTopLoadPercent: 30,
         },
         optimization: {
+          stopMode: 'FIXED_CEILING',
           defaultSearchBudgetSeconds: 30,
           maxTimeSeconds: 240,
           hybridSeedCount: 0,
@@ -1681,6 +1683,7 @@ describe('TripsService automatic optimization search budget', () => {
           maxTopLoadPercent: 30,
         },
         optimization: {
+          stopMode: 'FIXED_CEILING',
           defaultSearchBudgetSeconds: 0,
           maxTimeSeconds: 240,
           hybridSeedCount: 0,
@@ -1895,14 +1898,16 @@ describe('TripsService automatic optimization search budget', () => {
     expect(day0Veh.available_end_sec).toBe((6 * 24 + 17) * 3600);
   });
 
-  it('supports 600s default cap, 3600s max ceiling, and fast <=7s budget for <=8 moderate-item orders', () => {
+  it('supports 3600s default safety limit, CONVERGENCE mode by default, and fast <=7s budget for <=8 moderate-item orders', () => {
     const {
       MAX_SEARCH_BUDGET_SECONDS,
       resolveAutomaticOptimizationBudget,
     } = require('../../src/trips/optimization-budget') as typeof import('../../src/trips/optimization-budget');
     const { COMPANY_SETTING_DEFAULTS } = require('../../src/settings/settings.types') as typeof import('../../src/settings/settings.types');
 
-    expect(COMPANY_SETTING_DEFAULTS.optimization.maxTimeSeconds).toBe(600);
+    expect(COMPANY_SETTING_DEFAULTS.optimization.stopMode).toBe('CONVERGENCE');
+    expect(COMPANY_SETTING_DEFAULTS.optimization.earlyStopPatience).toBe(3);
+    expect(COMPANY_SETTING_DEFAULTS.optimization.maxTimeSeconds).toBe(3600);
     expect(MAX_SEARCH_BUDGET_SECONDS).toBe(3600);
 
     const small = resolveAutomaticOptimizationBudget({
@@ -1927,5 +1932,375 @@ describe('TripsService automatic optimization search budget', () => {
     });
     expect(large.adaptiveBudgetSeconds).toBe(866);
     expect(large.canRetryOnRemainingBudget).toBe(true);
+  });
+
+  it('polls async fleet job progress and forwards user stopRequested to Python optimizer', async () => {
+    const branch = {
+      id: branchId,
+      active: true,
+      timezone: 'Asia/Ho_Chi_Minh',
+      workStartTime: '08:00',
+      workEndTime: '17:00',
+      fuelPricePerLiter: 25_000,
+      monthlyWorkingMinutes: 10_560,
+      cargoHoldingCostVndPerTonHour: 0,
+      deliveryGraceDays: 0,
+      lateDeliveryPenaltyMode: 'NONE',
+      lateDeliveryPenaltyValue: 0,
+    };
+    const depot = {
+      id: 'depot-async',
+      code: 'DEPOT-ASYNC',
+      name: 'Kho async',
+      type: LocationType.CENTRAL_WAREHOUSE,
+      managingBranchId: branchId,
+      latitude: 10.75,
+      longitude: 106.67,
+      active: true,
+    };
+    const vehicle = {
+      id: 'vehicle-1',
+      plateNumber: '51A-00001',
+      model: 'Truck',
+      homeBranchId: branchId,
+      homeDepotLocationId: depot.id,
+      homeDepotLocation: depot,
+      homeBranch: branch,
+      updatedAt: now,
+      lastLocationAt: null,
+      vehicleTypeRecord: {
+        name: 'Xe tải',
+        lengthCm: 600,
+        widthCm: 240,
+        heightCm: 240,
+        payloadCapacityKg: 5_000,
+        fuelConsumptionLitersPer100Km: 12,
+        loadFuelSurchargePercentAtFullPayload: 0,
+        fixedOperatingCostPerTrip: 100_000,
+        updatedAt: now,
+      },
+    };
+    const driver = {
+      id: 'driver-1',
+      homeBranchId: branchId,
+      fullName: 'Tài xế',
+      licenseClass: 'C',
+      allowsOvernight: false,
+      fixedSalaryMonthly: 10_000_000,
+      tripBasePay: 100_000,
+      perKmPay: 2_000,
+      updatedAt: now,
+    };
+    const order = {
+      id: 'order-1',
+      orderNumber: 'ORD-1',
+      orderType: 'B2B_TRANSPORT',
+      status: OrderStatus.CONFIRMED,
+      packageDataStatus: 'COMPLETE',
+      orderedAt: now,
+      totalAmount: 1_000_000,
+      version: 1,
+      stops: [
+        {
+          id: 'pickup-1',
+          type: StopType.PICKUP,
+          sequence: 1,
+          address: 'Kho',
+          latitude: 10.75,
+          longitude: 106.67,
+          windowBasis: 'SERVICE_START',
+          windowStart: new Date('2026-10-11T01:00:00.000Z'),
+          windowEnd: new Date('2026-10-11T03:00:00.000Z'),
+          serviceDurationMinutes: 15,
+        },
+        {
+          id: 'delivery-1',
+          type: StopType.DELIVERY,
+          sequence: 2,
+          address: 'Khách hàng',
+          latitude: 10.8,
+          longitude: 106.7,
+          windowBasis: 'SERVICE_START',
+          windowStart: new Date('2026-10-11T02:00:00.000Z'),
+          windowEnd: new Date('2026-10-11T06:00:00.000Z'),
+          serviceDurationMinutes: 15,
+        },
+      ],
+      items: [
+        {
+          id: 'item-1',
+          orderId: 'order-1',
+          description: 'Hàng async',
+          quantity: 1,
+          packages: [
+            {
+              id: 'package-1',
+              orderItemId: 'item-1',
+              status: PackageStatus.READY,
+              lengthMm: 1_000,
+              widthMm: 800,
+              heightMm: 800,
+              weightG: 100_000n,
+            },
+          ],
+        },
+      ],
+    };
+    const prisma = {
+      resourceReservation: { findMany: jest.fn().mockResolvedValue([]) },
+      driverAssignment: { findMany: jest.fn().mockResolvedValue([]) },
+      tollCorridor: { findMany: jest.fn().mockResolvedValue([]) },
+      branch: { findFirst: jest.fn().mockResolvedValue(branch), findMany: jest.fn().mockResolvedValue([branch]) },
+      vehicle: { findMany: jest.fn().mockResolvedValue([vehicle]) },
+      driver: { findMany: jest.fn().mockResolvedValue([driver]) },
+      order: { findMany: jest.fn().mockResolvedValue([order]) },
+      optimizationJob: { update: jest.fn().mockResolvedValue({}) },
+    };
+    const mapbox = {
+      getRoadMatrix: jest.fn().mockResolvedValue({
+        distancesMeters: [
+          [0, 1_000, 2_000],
+          [1_000, 0, 1_000],
+          [2_000, 1_000, 0],
+        ],
+        durationsSeconds: [
+          [0, 60, 120],
+          [60, 0, 60],
+          [120, 60, 0],
+        ],
+      }),
+      getRoute: jest.fn().mockResolvedValue({
+        distanceKm: 2,
+        durationMinutes: 5,
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [106.67, 10.75],
+            [106.7, 10.8],
+            [106.67, 10.75],
+          ],
+          waypoint_indices: [0, 1, 2],
+        },
+        waypoints: [],
+      }),
+    };
+    const mockSettings = {
+      resolveEffectiveSettings: jest.fn().mockResolvedValue({
+        policyVersion: 'company:v11',
+        stacking: {
+          enabled: true,
+          ownerMode: 'ANY_CUSTOMER',
+          maxTiers: 3,
+          liftClearanceMm: 50,
+          maxTopLoadPercent: 30,
+        },
+        optimization: {
+          stopMode: 'CONVERGENCE',
+          earlyStopPatience: 3,
+          defaultSearchBudgetSeconds: 0,
+          maxTimeSeconds: 3600,
+          hybridSeedCount: 0,
+          dispatchPreparationMinutes: 20,
+          planningMode: 'ECONOMY',
+        },
+        costPenalty: {
+          fuelPricePerLiter: 23_500,
+          monthlyWorkingMinutes: 10_560,
+          workStartTime: '08:00',
+          workEndTime: '17:00',
+          deliveryGraceDays: 3,
+          lateDeliveryPenaltyValue: 0,
+        },
+      }),
+    };
+    const jobControl = {
+      getSignal: jest.fn().mockReturnValue(undefined),
+      isStopRequested: jest
+        .fn()
+        .mockReturnValueOnce(false)
+        .mockReturnValueOnce(false)
+        .mockReturnValueOnce(true),
+      notifyPythonStop: jest.fn().mockResolvedValue(undefined),
+      notifyPythonCancel: jest.fn().mockResolvedValue(undefined),
+    };
+    const reportProgress = jest.fn().mockResolvedValue(undefined);
+
+    const routeResult = {
+      package_contract_version: '1',
+      job_id: 'fleet-job-1',
+      status: 'SUCCESS',
+      routes: [
+        {
+          route_id: 'vehicle-1::day:0',
+          vehicle_id: 'vehicle-1',
+          service_day_index: 0,
+          start_time_sec: 0,
+          end_time_sec: 300,
+          plate_number: '51A-00001',
+          vehicle_length_cm: 600,
+          vehicle_width_cm: 240,
+          driver_id: 'driver-1',
+          driver_name: 'Tài xế',
+          total_distance_km: 2,
+          total_duration_minutes: 5,
+          stops: [
+            {
+              sequence: 1,
+              location_id: 'pickup-1',
+              location_name: 'Kho',
+              stop_type: 'PICKUP',
+              order_id: 'order-1',
+              allocation_id: 'order-1',
+              order_stop_id: 'pickup-1',
+              latitude: 10.75,
+              longitude: 106.67,
+              arrival_time_sec: 60,
+              departure_time_sec: 120,
+              items_loaded: ['package-1'],
+              items_unloaded: [],
+              current_weight_kg: 100,
+            },
+            {
+              sequence: 2,
+              location_id: 'delivery-1',
+              location_name: 'Khách hàng',
+              stop_type: 'DELIVERY',
+              order_id: 'order-1',
+              allocation_id: 'order-1',
+              order_stop_id: 'delivery-1',
+              latitude: 10.8,
+              longitude: 106.7,
+              arrival_time_sec: 180,
+              departure_time_sec: 240,
+              items_loaded: [],
+              items_unloaded: ['package-1'],
+              current_weight_kg: 0,
+            },
+          ],
+          spatial_validation: { is_valid: true, max_weight_kg: 100, max_area_cm2: 8_000, step_states: [] },
+          cost: {
+            base_fuel_cost_vnd: 6_000,
+            load_fuel_surcharge_vnd: 0,
+            fuel_cost_vnd: 6_000,
+            cargo_holding_cost_vnd: 0,
+            late_delivery_penalty_vnd: 0,
+            cargo_distance_ton_km: 0.2,
+            cargo_time_ton_hours: 0.01,
+            vehicle_fixed_cost_vnd: 100_000,
+            driver_fixed_salary_allocation_vnd: 50_000,
+            driver_trip_pay_vnd: 104_000,
+            total_cost_vnd: 260_000,
+          },
+        },
+      ],
+      unassigned_orders: [],
+      total_distance_km: 2,
+      total_duration_minutes: 5,
+      total_cost_vnd: 260_000,
+      diagnostics: ['ok'],
+    };
+
+    const axiosPost = axios.post as jest.MockedFunction<typeof axios.post>;
+    const axiosGet = axios.get as jest.MockedFunction<typeof axios.get>;
+    axiosPost.mockResolvedValueOnce({ data: { id: 'fleet-job-1', status: 'RUNNING' } });
+    axiosGet
+      .mockResolvedValueOnce({
+        data: {
+          id: 'fleet-job-1',
+          status: 'RUNNING',
+          progress: {
+            phase: 'CONVERGENCE_CYCLE',
+            cycle: 2,
+            min_cycles: 2,
+            stagnant_cycles: 1,
+            patience: 3,
+            restart_count: 0,
+            max_restarts: 1,
+            best_score: 260_000,
+            best_operating_cost_vnd: 260_000,
+            served_count: 1,
+            candidate_count: 1,
+            has_verified_solution: true,
+            score_history: [],
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          id: 'fleet-job-1',
+          status: 'SUCCEEDED',
+          progress: {
+            phase: 'COMPLETED',
+            cycle: 2,
+            min_cycles: 2,
+            stagnant_cycles: 1,
+            patience: 3,
+            restart_count: 0,
+            max_restarts: 1,
+            best_score: 260_000,
+            best_operating_cost_vnd: 260_000,
+            served_count: 1,
+            candidate_count: 1,
+            has_verified_solution: true,
+            stop_reason: 'USER_STOP',
+            score_history: [],
+          },
+          result: {
+            job_id: 'fleet-job-1',
+            solver_run_count: 1,
+            fully_served_candidate_count: 1,
+            stop_mode: 'CONVERGENCE',
+            stop_reason: 'USER_STOP',
+            candidates: [
+              {
+                rank: 1,
+                search_strategy: 'Hybrid ALNS (seed 0)',
+                solver_objective: 260_000,
+                is_best_found: true,
+                result: routeResult,
+              },
+            ],
+          },
+        },
+      });
+
+    const service = new TripsService(
+      prisma as never,
+      mapbox as never,
+      {} as never,
+      {} as never,
+      mockSettings as never,
+      jobControl as never,
+    );
+
+    const outcome = await service.executeAutomaticOptimization(
+      user,
+      { idempotencyKey: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', branchId },
+      'job-async-1',
+      reportProgress,
+    );
+
+    expect(axiosPost).toHaveBeenCalledWith(
+      expect.stringContaining('/optimize-fleet/jobs?max_candidates=3'),
+      expect.objectContaining({
+        stop_mode: 'CONVERGENCE',
+        convergence_patience: 3,
+        safety_limit_seconds: 3600,
+      }),
+      expect.any(Object),
+    );
+    expect(jobControl.notifyPythonStop).toHaveBeenCalledWith('fleet-job-1');
+    expect(reportProgress).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stage: 'SEARCHING_SOLUTIONS',
+        details: expect.objectContaining({
+          hasVerifiedSolution: true,
+          cycle: 2,
+          patience: 3,
+          bestScore: 260_000,
+        }),
+      }),
+    );
+    expect(outcome.best.proposal.result.total_cost_vnd).toBe(260_000);
   });
 });

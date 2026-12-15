@@ -213,7 +213,7 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
     optimization: {
       ...makeCompanyResponse().company.optimization,
       hybridSeedCount: 3,
-      maxTimeSeconds: 1000,
+      maxTimeSeconds: 3600,
       dispatchPreparationMinutes: 30,
     },
   });
@@ -239,9 +239,7 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
   expect(screen.queryByLabelText('Hình thức phạt giao trễ')).not.toBeInTheDocument();
   fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Số seed Hybrid ALNS' }));
   fireEvent.click(await screen.findByText('3 seed', { exact: true }));
-  fireEvent.change(screen.getByLabelText('Trần thời gian tối ưu tối đa'), {
-    target: { value: '1000' },
-  });
+  expect(screen.queryByLabelText('Giới hạn an toàn tối đa')).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Thời gian chuẩn bị trước khi xuất phát'), {
     target: { value: '30' },
   });
@@ -255,8 +253,11 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
         expectedVersion: 1,
         stacking: expect.objectContaining({ enabled: true, maxTopLoadPercent: 45 }),
         optimization: expect.objectContaining({
+          stopMode: 'CONVERGENCE',
+          earlyStopPatience: 3,
+          defaultSearchBudgetSeconds: 0,
           hybridSeedCount: 3,
-          maxTimeSeconds: 1000,
+          maxTimeSeconds: 3600,
           dispatchPreparationMinutes: 30,
         }),
       }),
@@ -360,11 +361,13 @@ it('kiểm tra quyền điều hướng tab settings cho tài khoản có settin
   expect(canOpenTab(mockUser, 'settings', () => false)).toBe(false);
 });
 
-it('ẩn ô ngân sách khởi đầu thủ công và tự suy diễn ~63% theo trần thời gian tối đa', async () => {
+it('ẩn ô ngân sách khởi đầu thủ công và tự suy diễn ~63% theo trần thời gian tối đa khi chọn Giới hạn trần cố định', async () => {
   const saved = makeCompanyResponse({
     version: 2,
     optimization: {
       ...makeCompanyResponse().company.optimization,
+      stopMode: 'FIXED_CEILING',
+      earlyStopPatience: 0,
       defaultSearchBudgetSeconds: 113,
       maxTimeSeconds: 180,
     },
@@ -372,6 +375,9 @@ it('ẩn ô ngân sách khởi đầu thủ công và tự suy diễn ~63% theo 
   vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
 
   render(<App><SettingsPage /></App>);
+  fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Cơ chế dừng tối ưu' }));
+  fireEvent.click(await screen.findByText('Giới hạn trần cố định (Legacy)', { exact: true }));
+
   await waitFor(() => expect(screen.getByLabelText('Trần thời gian tối ưu tối đa')).toBeInTheDocument());
   expect(screen.queryByLabelText('Ngân sách tìm kiếm mặc định')).not.toBeInTheDocument();
 
@@ -388,6 +394,8 @@ it('ẩn ô ngân sách khởi đầu thủ công và tự suy diễn ~63% theo 
       expect.objectContaining({
         expectedVersion: 1,
         optimization: expect.objectContaining({
+          stopMode: 'FIXED_CEILING',
+          earlyStopPatience: 0,
           defaultSearchBudgetSeconds: 113,
           maxTimeSeconds: 180,
         }),
@@ -396,11 +404,13 @@ it('ẩn ô ngân sách khởi đầu thủ công và tự suy diễn ~63% theo 
   );
 }, 15_000);
 
-it('cho phép Admin lưu trần thời gian tối đa lên tới 3600 giây với ngân sách tìm kiếm suy diễn 2268 giây', async () => {
+it('cho phép Admin lưu trần thời gian tối đa lên tới 3600 giây ở chế độ Giới hạn trần cố định với ngân sách suy diễn 2268 giây', async () => {
   const saved = makeCompanyResponse({
     version: 2,
     optimization: {
       ...makeCompanyResponse().company.optimization,
+      stopMode: 'FIXED_CEILING',
+      earlyStopPatience: 0,
       defaultSearchBudgetSeconds: 2268,
       maxTimeSeconds: 3600,
     },
@@ -408,6 +418,8 @@ it('cho phép Admin lưu trần thời gian tối đa lên tới 3600 giây vớ
   vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
 
   render(<App><SettingsPage /></App>);
+  fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Cơ chế dừng tối ưu' }));
+  fireEvent.click(await screen.findByText('Giới hạn trần cố định (Legacy)', { exact: true }));
   await waitFor(() => expect(screen.getByLabelText('Trần thời gian tối ưu tối đa')).toBeInTheDocument());
 
   fireEvent.change(screen.getByLabelText('Trần thời gian tối ưu tối đa'), {
@@ -421,7 +433,47 @@ it('cho phép Admin lưu trần thời gian tối đa lên tới 3600 giây vớ
       expect.objectContaining({
         expectedVersion: 1,
         optimization: expect.objectContaining({
+          stopMode: 'FIXED_CEILING',
+          earlyStopPatience: 0,
           defaultSearchBudgetSeconds: 2268,
+          maxTimeSeconds: 3600,
+        }),
+      }),
+    ),
+  );
+}, 15_000);
+
+it('mặc định dùng chế độ Hội tụ tự động, ẩn giới hạn an toàn và chỉ cho lưu ngưỡng kiên nhẫn', async () => {
+  const saved = makeCompanyResponse({
+    version: 2,
+    optimization: {
+      ...makeCompanyResponse().company.optimization,
+      stopMode: 'CONVERGENCE',
+      earlyStopPatience: 5,
+      defaultSearchBudgetSeconds: 0,
+      maxTimeSeconds: 3600,
+    },
+  });
+  vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved });
+
+  render(<App><SettingsPage /></App>);
+  const patienceInput = await screen.findByLabelText('Ngưỡng kiên nhẫn hội tụ');
+  expect(screen.queryByLabelText('Giới hạn an toàn tối đa')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Trần thời gian tối ưu tối đa')).not.toBeInTheDocument();
+
+  fireEvent.change(patienceInput, { target: { value: '5' } });
+
+  await waitFor(() => expect(screen.getByText('Lưu thay đổi').closest('button')).not.toBeDisabled());
+  fireEvent.click(screen.getByText('Lưu thay đổi'));
+
+  await waitFor(() =>
+    expect(settingsApi.updateCompany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedVersion: 1,
+        optimization: expect.objectContaining({
+          stopMode: 'CONVERGENCE',
+          earlyStopPatience: 5,
+          defaultSearchBudgetSeconds: 0,
           maxTimeSeconds: 3600,
         }),
       }),

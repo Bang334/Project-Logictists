@@ -159,11 +159,13 @@ export default function DriverScheduleDemoPage({
   const [proposal, setProposal] = useState<ScheduleDemoResult | null>(null);
   const [replanJob, setReplanJob] = useState<ScheduleDemoReplanJob>();
   const [replanNotice, setReplanNotice] = useState<string | null>(null);
+  const [sendingReplanStop, setSendingReplanStop] = useState(false);
+  const stoppingReplan = useRef(false);
   const [sendingReplanCancel, setSendingReplanCancel] = useState(false);
   const cancelingReplan = useRef(false);
   const requestId = useRef<string | null>(null);
   const replanRequest = useRef<AbortController | null>(null);
-  const [busy, setBusy] = useState<'start' | 'cancel' | 'apply' | 'advance' | 'apply-day' | null>(null);
+  const [busy, setBusy] = useState<'start' | 'stop' | 'cancel' | 'apply' | 'advance' | 'apply-day' | null>(null);
   const [applyingCandidate, setApplyingCandidate] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [viewDay, setViewDay] = useState<number | null>(null);
@@ -196,7 +198,7 @@ export default function DriverScheduleDemoPage({
   const afterResult = isProposalCompare ? proposal : (older && newer ? newer : null);
   const compare = Boolean(beforeResult && afterResult);
   const completed = Boolean(viewed && viewed.day <= closedThrough);
-  const jobRunning = Boolean(jobId && (!job || job.status === 'RUNNING' || job.status === 'CANCEL_REQUESTED'));
+  const jobRunning = Boolean(jobId && (!job || job.status === 'RUNNING' || job.status === 'STOP_REQUESTED' || job.status === 'CANCEL_REQUESTED'));
 
   useEffect(() => () => replanRequest.current?.abort(), []);
 
@@ -227,7 +229,7 @@ export default function DriverScheduleDemoPage({
         if (controller.signal.aborted) return;
         setJob(result);
         setPollFailed(false);
-        if (result.status === 'RUNNING' || result.status === 'CANCEL_REQUESTED') {
+        if (result.status === 'RUNNING' || result.status === 'STOP_REQUESTED' || result.status === 'CANCEL_REQUESTED') {
           timer = window.setTimeout(() => { void poll(id); }, 1800);
         }
       } catch (cause) {
@@ -368,6 +370,32 @@ export default function DriverScheduleDemoPage({
     setResume(saved && saved.days.length > 0 ? saved : null);
   }
 
+  async function stopReplan() {
+    const controller = replanRequest.current;
+    if (!controller || replanJob?.status !== 'RUNNING' || stoppingReplan.current) return;
+    stoppingReplan.current = true;
+    setSendingReplanStop(true);
+    setError(null);
+    try {
+      const updated = await tripsApi.stopDriverScheduleDemoReplan(
+        replanJob.id, controller.signal, ...(continuationJobId ? [continuationJobId] as const : []),
+      );
+      if (replanRequest.current === controller) setReplanJob(updated);
+    } catch (cause) {
+      if (!isCancel(cause) && replanRequest.current === controller) {
+        const msg = isAxiosError<{ message?: unknown; detail?: unknown }>(cause)
+          ? (cause.response?.data?.message ?? cause.response?.data?.detail)
+          : undefined;
+        setError(typeof msg === 'string' ? msg : 'Chưa có phương án hợp lệ để dừng sớm. Bộ giải đang tiếp tục chạy.');
+      }
+    } finally {
+      if (replanRequest.current === controller) {
+        stoppingReplan.current = false;
+        setSendingReplanStop(false);
+      }
+    }
+  }
+
   async function cancelReplan() {
     const controller = replanRequest.current;
     if (!controller || replanJob?.status !== 'RUNNING' || cancelingReplan.current) return;
@@ -391,7 +419,7 @@ export default function DriverScheduleDemoPage({
     }
   }
 
-  async function run(action: 'start' | 'cancel' | 'apply' | 'advance' | 'apply-day', candidateNumber?: number, progress = state) {
+  async function run(action: 'start' | 'stop' | 'cancel' | 'apply' | 'advance' | 'apply-day', candidateNumber?: number, progress = state) {
     if (busy || (action === 'advance' && replanRequest.current)) return;
     setBusy(action);
     if (action === 'apply' && candidateNumber !== undefined) {
@@ -411,6 +439,8 @@ export default function DriverScheduleDemoPage({
         setJob(started);
         setPollFailed(false);
         setState({ ...EMPTY_STATE, jobId: started.id });
+      } else if (action === 'stop' && jobId) {
+        setJob(await tripsApi.stopDriverScheduleDemo(jobId));
       } else if (action === 'cancel' && jobId) {
         setJob(await tripsApi.cancelDriverScheduleDemo(jobId));
       } else if (action === 'apply' && job && candidateNumber !== undefined) {
@@ -429,7 +459,8 @@ export default function DriverScheduleDemoPage({
           if (controller.signal.aborted) return;
           setState(saved => saved.replanJobId === update.id ? saved : { ...saved, replanJobId: update.id });
           setReplanJob(shown => shown?.id === update.id &&
-            shown.status === 'CANCEL_REQUESTED' && update.status === 'RUNNING' ? shown : update);
+            ((shown.status === 'CANCEL_REQUESTED' && update.status === 'RUNNING') ||
+             (shown.status === 'STOP_REQUESTED' && update.status === 'RUNNING')) ? shown : update);
         };
         const result = progress.replanJobId
           ? await tripsApi.resumeDriverScheduleDemoReplan(
@@ -472,6 +503,8 @@ export default function DriverScheduleDemoPage({
       if (action === 'advance') {
         replanRequest.current = null;
         setReplanJob(undefined);
+        stoppingReplan.current = false;
+        setSendingReplanStop(false);
         cancelingReplan.current = false;
         setSendingReplanCancel(false);
       }
@@ -565,7 +598,9 @@ export default function DriverScheduleDemoPage({
               <p>{input.order_count} đơn · {input.package_count.toLocaleString('vi-VN')} kiện · {input.dataset_name}</p>
               <div className="driver-demo__meta-tags">
                 <Tag icon={<ClockCircleOutlined />} color="blue">
-                  Ngân sách tìm kiếm ~{input.search_budget_sec}s{input.max_time_sec ? ` · Trần tối đa ${input.max_time_sec}s` : ''}
+                  {input.stop_mode === 'CONVERGENCE'
+                    ? 'Hội tụ 1 lượt liên tục'
+                    : `Ngân sách tìm kiếm ~${input.search_budget_sec}s${input.max_time_sec ? ` · Trần tối đa ${input.max_time_sec}s` : ''}`}
                 </Tag>
                 {job?.status === 'SUCCEEDED' && job.progress?.duration_sec !== undefined && (
                   <Tag color="success">
@@ -581,10 +616,19 @@ export default function DriverScheduleDemoPage({
               <ScheduleDemoProgressCard
                 mode="initial"
                 day={1}
+                status={job?.status}
                 progress={job?.progress}
+                fallbackStopMode={
+                  input?.stop_mode ??
+                  (input?.search_budget_sec && input.search_budget_sec > 0
+                    ? 'FIXED_CEILING'
+                    : 'CONVERGENCE')
+                }
                 fallbackSearchBudgetSec={input?.search_budget_sec}
                 fallbackMaxTimeSec={input?.max_time_sec}
                 totalOrderCount={input?.order_count}
+                onStopAndTakeBest={jobRunning ? () => void run('stop') : undefined}
+                isStopping={busy === 'stop' || job?.status === 'STOP_REQUESTED'}
                 isCanceling={job?.status === 'CANCEL_REQUESTED'}
                 pollFailed={pollFailed}
               />
@@ -825,9 +869,18 @@ export default function DriverScheduleDemoPage({
                 <ScheduleDemoProgressCard
                   mode="replan"
                   day={nextDay}
+                  status={replanJob?.status}
                   progress={replanJob?.progress}
+                  fallbackStopMode={
+                    input?.stop_mode ??
+                    (input?.search_budget_sec && input.search_budget_sec > 0
+                      ? 'FIXED_CEILING'
+                      : 'CONVERGENCE')
+                  }
                   fallbackSearchBudgetSec={input?.search_budget_sec}
                   fallbackMaxTimeSec={input?.max_time_sec}
+                  onStopAndTakeBest={replanJob ? () => void stopReplan() : undefined}
+                  isStopping={sendingReplanStop || replanJob?.status === 'STOP_REQUESTED'}
                   onCancel={replanJob ? () => void cancelReplan() : undefined}
                   isCanceling={sendingReplanCancel || replanJob?.status === 'CANCEL_REQUESTED' || replanJob?.status === 'CANCELLED'}
                 />

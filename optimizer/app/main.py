@@ -26,7 +26,9 @@ from .interprovincial import (
     vehicle_allows_hazmat,
 )
 
+from .convergence import StopReason
 from .models import (
+    ConvergenceProgress,
     DemoStackingPolicy,
     DrivingRestPolicy,
     FleetOptimizationRequest,
@@ -219,7 +221,184 @@ def optimize(request: OptimizationRequest):
 
 
 _ACTIVE_JOB_EVENTS: Dict[str, threading.Event] = {}
+_ACTIVE_JOB_STOP_EVENTS: Dict[str, threading.Event] = {}
 _ACTIVE_JOB_LOCK = threading.Lock()
+_FLEET_JOBS: Dict[str, Dict[str, object]] = {}
+_FLEET_JOB_TTL_SEC = 1800.0
+_FLEET_JOB_MAX_STORED = 32
+
+
+def _prune_fleet_jobs_locked(now: float) -> None:
+    expired = [
+        jid for jid, entry in _FLEET_JOBS.items()
+        if entry.get("finished_at") is not None and (now - float(entry["finished_at"])) > _FLEET_JOB_TTL_SEC
+    ]
+    for jid in expired:
+        _FLEET_JOBS.pop(jid, None)
+    if len(_FLEET_JOBS) <= _FLEET_JOB_MAX_STORED:
+        return
+    finished = sorted(
+        ((float(entry["finished_at"]), jid) for jid, entry in _FLEET_JOBS.items() if entry.get("finished_at") is not None),
+        key=lambda item: item[0],
+    )
+    for _, jid in finished[: max(0, len(_FLEET_JOBS) - _FLEET_JOB_MAX_STORED)]:
+        _FLEET_JOBS.pop(jid, None)
+
+
+def _fleet_job_worker(job_id: str, request: FleetOptimizationRequest, max_candidates: int) -> None:
+    with _ACTIVE_JOB_LOCK:
+        entry = _FLEET_JOBS.get(job_id)
+        if entry is None:
+            return
+        cancel_event: threading.Event = entry["cancel"]  # type: ignore[assignment]
+        stop_event: threading.Event = entry["stop"]  # type: ignore[assignment]
+
+    def _on_progress(progress_payload: dict) -> None:
+        with _ACTIVE_JOB_LOCK:
+            cur = _FLEET_JOBS.get(job_id)
+            if cur is not None:
+                cur["progress"] = progress_payload
+
+    try:
+        started_at = time.perf_counter()
+        batch = MultiStartFleetOptimizer(
+            request,
+            cancel_event=cancel_event,
+            stop_event=stop_event,
+            progress_callback=_on_progress,
+        ).solve(max_candidates=max_candidates)
+        if not cancel_event.is_set() and not stop_event.is_set():
+            batch = refine_batch_candidates_with_transfers(
+                request,
+                batch,
+                started_at=started_at,
+                cancel_event=cancel_event,
+            )
+        batch = batch.model_copy(update={
+            "candidates": annotate_batch_candidates(request, batch.candidates),
+        })
+        with _ACTIVE_JOB_LOCK:
+            cur = _FLEET_JOBS.get(job_id)
+            if cur is not None:
+                cur["finished_at"] = time.monotonic()
+                if cancel_event.is_set():
+                    cur["status"] = "CANCELLED"
+                else:
+                    cur["status"] = "SUCCEEDED"
+                    cur["result"] = batch.model_dump()
+                    if batch.convergence_progress is not None:
+                        cur["progress"] = batch.convergence_progress.model_dump()
+    except Exception as exc:
+        with _ACTIVE_JOB_LOCK:
+            cur = _FLEET_JOBS.get(job_id)
+            if cur is not None:
+                cur["finished_at"] = time.monotonic()
+                cur["status"] = "CANCELLED" if cancel_event.is_set() else "FAILED"
+                cur["error"] = str(exc) or "Không thể thực thi tối ưu đội xe"
+    finally:
+        with _ACTIVE_JOB_LOCK:
+            _ACTIVE_JOB_EVENTS.pop(job_id, None)
+            _ACTIVE_JOB_STOP_EVENTS.pop(job_id, None)
+
+
+def _fleet_job_view(job_id: str, entry: Dict[str, object]) -> Dict[str, object]:
+    progress = entry.get("progress")
+    if isinstance(progress, dict):
+        started_perf = float(entry.get("started_perf", time.perf_counter()))
+        finished_at = entry.get("finished_at")
+        if finished_at is None:
+            now = time.perf_counter()
+            progress = {
+                **progress,
+                "elapsed_sec": round(max(0.0, now - started_perf), 2),
+            }
+    return {
+        "id": job_id,
+        "status": entry["status"],
+        "progress": progress,
+        "result": entry.get("result"),
+        "error": entry.get("error"),
+    }
+
+
+@app.post("/optimize-fleet/jobs", status_code=202)
+def start_fleet_job(request: FleetOptimizationRequest, max_candidates: int = 3):
+    """Khởi tạo job tối ưu đội xe bất đồng bộ hỗ trợ hội tụ không trần và dừng chủ động."""
+    job_key = (request.job_id or "").strip()
+    if not job_key:
+        raise HTTPException(400, "job_id là bắt buộc")
+    cancel_event = threading.Event()
+    stop_event = threading.Event()
+    initial_progress = ConvergenceProgress(
+        phase="INITIALIZING",
+        min_cycles=request.convergence_min_cycles or 2,
+        patience=request.convergence_patience or 3,
+        max_restarts=request.convergence_max_restarts if request.convergence_max_restarts is not None else 1,
+    ).model_dump()
+    with _ACTIVE_JOB_LOCK:
+        _prune_fleet_jobs_locked(time.monotonic())
+        prev_cancel = _ACTIVE_JOB_EVENTS.get(job_key)
+        if prev_cancel is not None:
+            prev_cancel.set()
+        _ACTIVE_JOB_EVENTS[job_key] = cancel_event
+        _ACTIVE_JOB_STOP_EVENTS[job_key] = stop_event
+        entry: Dict[str, object] = {
+            "status": "RUNNING",
+            "cancel": cancel_event,
+            "stop": stop_event,
+            "started_perf": time.perf_counter(),
+            "finished_at": None,
+            "progress": initial_progress,
+            "result": None,
+            "error": None,
+        }
+        _FLEET_JOBS[job_key] = entry
+        view = _fleet_job_view(job_key, entry)
+
+    worker = threading.Thread(
+        target=_fleet_job_worker,
+        args=(job_key, request, max(1, min(10, int(max_candidates)))),
+        daemon=True,
+        name=f"fleet-job-{job_key[:8]}",
+    )
+    worker.start()
+    return view
+
+
+@app.get("/optimize-fleet/jobs/{job_id}")
+def get_fleet_job(job_id: str):
+    """Đọc trạng thái, tiến độ hội tụ và kết quả của job tối ưu đội xe."""
+    with _ACTIVE_JOB_LOCK:
+        _prune_fleet_jobs_locked(time.monotonic())
+        entry = _FLEET_JOBS.get(job_id)
+        if entry is None:
+            raise HTTPException(404, "Không tìm thấy job tối ưu đội xe")
+        return _fleet_job_view(job_key := job_id, entry)
+
+
+@app.post("/optimize-fleet/jobs/{job_id}/stop")
+def stop_fleet_job_and_take_best(job_id: str):
+    """Dừng tìm kiếm khi đã có nghiệm hợp lệ và trả về phương án tốt nhất đang giữ."""
+    with _ACTIVE_JOB_LOCK:
+        entry = _FLEET_JOBS.get(job_id)
+        stop_event = _ACTIVE_JOB_STOP_EVENTS.get(job_id)
+        if entry is None:
+            if stop_event is not None:
+                stop_event.set()
+                return {"job_id": job_id, "stop_requested": True}
+            raise HTTPException(404, "Không tìm thấy job tối ưu đội xe")
+        progress = entry.get("progress")
+        has_verified = bool(isinstance(progress, dict) and progress.get("has_verified_solution"))
+        if entry["status"] == "SUCCEEDED":
+            return _fleet_job_view(job_id, entry)
+        if entry["status"] != "RUNNING":
+            raise HTTPException(409, f"Không thể dừng lấy nghiệm ở trạng thái {entry['status']}")
+        if not has_verified:
+            raise HTTPException(409, "Chưa có phương án hợp lệ đã kiểm định để dừng và lấy kết quả.")
+        if stop_event is not None:
+            stop_event.set()
+        entry["status"] = "STOP_REQUESTED"
+        return _fleet_job_view(job_id, entry)
 
 
 async def _run_cancellable_fleet_solve(
@@ -228,6 +407,7 @@ async def _run_cancellable_fleet_solve(
     max_candidates: int,
 ) -> FleetOptimizationBatchResponse:
     cancel_event = threading.Event()
+    stop_event = threading.Event()
     job_key = request.job_id.strip() if request.job_id else ""
     if job_key:
         with _ACTIVE_JOB_LOCK:
@@ -235,21 +415,24 @@ async def _run_cancellable_fleet_solve(
             if previous is not None:
                 previous.set()
             _ACTIVE_JOB_EVENTS[job_key] = cancel_event
+            _ACTIVE_JOB_STOP_EVENTS[job_key] = stop_event
 
     def _run_sync() -> FleetOptimizationBatchResponse:
         started_at = time.perf_counter()
         batch = MultiStartFleetOptimizer(
             request,
             cancel_event=cancel_event,
+            stop_event=stop_event,
         ).solve(max_candidates=max_candidates)
-        refined = refine_batch_candidates_with_transfers(
-            request,
-            batch,
-            started_at=started_at,
-            cancel_event=cancel_event,
-        )
-        return refined.model_copy(update={
-            "candidates": annotate_batch_candidates(request, refined.candidates),
+        if not cancel_event.is_set() and not stop_event.is_set():
+            batch = refine_batch_candidates_with_transfers(
+                request,
+                batch,
+                started_at=started_at,
+                cancel_event=cancel_event,
+            )
+        return batch.model_copy(update={
+            "candidates": annotate_batch_candidates(request, batch.candidates),
         })
 
     solve_task = asyncio.create_task(anyio.to_thread.run_sync(_run_sync))
@@ -270,6 +453,8 @@ async def _run_cancellable_fleet_solve(
             with _ACTIVE_JOB_LOCK:
                 if _ACTIVE_JOB_EVENTS.get(job_key) is cancel_event:
                     _ACTIVE_JOB_EVENTS.pop(job_key, None)
+                if _ACTIVE_JOB_STOP_EVENTS.get(job_key) is stop_event:
+                    _ACTIVE_JOB_STOP_EVENTS.pop(job_key, None)
 
 
 @app.post("/optimize-fleet/jobs/{job_id}/cancel")
@@ -279,6 +464,9 @@ def cancel_fleet_job(job_id: str):
         event = _ACTIVE_JOB_EVENTS.get(job_id)
         if event is not None:
             event.set()
+        entry = _FLEET_JOBS.get(job_id)
+        if entry is not None and entry["status"] in ("RUNNING", "STOP_REQUESTED"):
+            entry["status"] = "CANCEL_REQUESTED"
     return {"job_id": job_id, "cancelled": event is not None}
 
 

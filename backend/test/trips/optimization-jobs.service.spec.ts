@@ -735,4 +735,80 @@ describe('OptimizationJobsService', () => {
       peerService.get({ ...user, grants: [] }, 'job-cached'),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
+
+  it('rejects stopAndTakeBest before a verified solution exists and triggers STOP_REQUESTED idempotently once verified', async () => {
+    const jobControl = {
+      abort: jest.fn(),
+      notifyPythonCancel: jest.fn().mockResolvedValue(undefined),
+      requestStop: jest.fn(),
+      notifyPythonStop: jest.fn().mockResolvedValue(undefined),
+    };
+    const events = { emitOptimizationJobUpdate: jest.fn() };
+    const svc = new OptimizationJobsService(
+      prisma as never,
+      queue as never,
+      trips as never,
+      outbox as never,
+      undefined,
+      jobControl as never,
+      events as never,
+    );
+    const user = {
+      id: 'user-1',
+      username: 'dispatcher',
+      fullName: 'Dispatcher',
+      sessionId: 'session',
+      branchId: 'branch-1',
+      role: Role.DISPATCHER,
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.read', 'trips.plan'] }],
+    };
+
+    prisma.optimizationJob.findUnique.mockResolvedValueOnce(
+      job({
+        id: 'job-early',
+        status: 'RUNNING',
+        parameters: {
+          branchId: 'branch-1',
+          progress: { stage: 'SOLVING', details: { hasVerifiedSolution: false } },
+        },
+      }),
+    );
+    await expect(svc.stopAndTakeBest(user, 'job-early')).rejects.toBeInstanceOf(ConflictException);
+    expect(jobControl.requestStop).not.toHaveBeenCalled();
+
+    const verifiedRow = job({
+      id: 'job-verified',
+      status: 'RUNNING',
+      parameters: {
+        branchId: 'branch-1',
+        progress: { stage: 'SOLVING', details: { hasVerifiedSolution: true, cycle: 2 } },
+      },
+    });
+    const stoppedRow = job({
+      id: 'job-verified',
+      status: 'RUNNING',
+      parameters: {
+        branchId: 'branch-1',
+        progress: { stage: 'SOLVING', details: { hasVerifiedSolution: true, cycle: 2, stopRequested: true } },
+      },
+    });
+    prisma.optimizationJob.findUnique
+      .mockResolvedValueOnce(verifiedRow)
+      .mockResolvedValueOnce(stoppedRow)
+      .mockResolvedValueOnce(stoppedRow);
+    prisma.optimizationJob.updateMany.mockResolvedValue({ count: 1 });
+
+    const first = await svc.stopAndTakeBest(user, 'job-verified');
+    expect(jobControl.requestStop).toHaveBeenCalledWith('job-verified');
+    expect(jobControl.notifyPythonStop).toHaveBeenCalledWith('job-verified');
+    expect(events.emitOptimizationJobUpdate).toHaveBeenCalledWith('branch-1', {
+      jobId: 'job-verified',
+      status: 'STOP_REQUESTED',
+    });
+    expect(first).toMatchObject({ id: 'job-verified', status: 'STOP_REQUESTED' });
+
+    const repeated = await svc.stopAndTakeBest(user, 'job-verified');
+    expect(repeated).toMatchObject({ id: 'job-verified', status: 'STOP_REQUESTED' });
+    expect(jobControl.notifyPythonStop).toHaveBeenCalledTimes(1);
+  });
 });

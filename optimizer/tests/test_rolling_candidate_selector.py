@@ -149,12 +149,12 @@ def test_demo_day1_opens_full_320_when_budget_allows_and_bundles_hubs_at_1750_ca
     )
     auto_180 = schedule_demo._daily_request(
         replay, 1, (), base.orders, indexes, set(),
-        schedule_demo.DemoSolverSettings(max_time_seconds=180, search_time_seconds=None),
+        schedule_demo.DemoSolverSettings(stop_mode='FIXED_CEILING', max_time_seconds=180, search_time_seconds=None),
         monotonic() + 180,
     )
     auto_600 = schedule_demo._daily_request(
         replay, 1, (), base.orders, indexes, set(),
-        schedule_demo.DemoSolverSettings(max_time_seconds=600, search_time_seconds=None),
+        schedule_demo.DemoSolverSettings(stop_mode='FIXED_CEILING', max_time_seconds=600, search_time_seconds=None),
         monotonic() + 600,
     )
 

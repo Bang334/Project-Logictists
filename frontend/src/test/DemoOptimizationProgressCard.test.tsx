@@ -57,11 +57,11 @@ describe('DemoOptimizationProgressCard', () => {
     expect(items[2].className).toContain('is-pending');
     expect(items[3].className).toContain('is-pending');
 
-    fireEvent.click(screen.getByRole('button', { name: /Dừng tối ưu Demo/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Hủy tối ưu Demo/i }));
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
-  it('hiển thị trạng thái đang dừng và khóa nút khi isCanceling=true', () => {
+  it('hiển thị trạng thái đang hủy và khóa nút khi isCanceling=true', () => {
     render(
       <DemoOptimizationProgressCard
         caseName="Đà Nẵng 3D tải cao"
@@ -70,8 +70,8 @@ describe('DemoOptimizationProgressCard', () => {
       />,
     );
 
-    expect(screen.getByText('Đang dừng lượt tối ưu demo theo yêu cầu…')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Dừng tối ưu Demo/i })).toBeDisabled();
+    expect(screen.getByText('Đang hủy lượt tối ưu demo theo yêu cầu…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Hủy tối ưu Demo/i })).toBeDisabled();
   });
 
   it('hiển thị cảnh báo khi mất kết nối poll tạm thời', () => {
