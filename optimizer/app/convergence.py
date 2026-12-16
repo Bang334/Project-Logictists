@@ -409,7 +409,7 @@ class ConvergenceMonitor:
     ) -> Tuple[bool, bool]:
         """Compare 3D-verified candidate lexicographically against incumbent best and milestone."""
         if self.rolling_cost_only:
-            # For equal coverage only a cheaper verified plan can move the clock.
+            # Rank by the penalized score and include late penalty in estimated cost.
             tier_key = (-served_count,)
             safe_tie = ()
             balance_peak_sec = None

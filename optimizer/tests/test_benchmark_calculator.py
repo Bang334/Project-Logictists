@@ -587,6 +587,12 @@ def test_direct_dedicated_includes_operational_late_penalty_when_fee_mode_is_non
         + metric.driver_idle_salary_allocation_vnd
         + metric.operational_late_penalty_vnd
     )
+    comparison = BaselineCostCalculator(request, FleetRoutingSolver(request).nodes).build_comparison(
+        metric.routes, metric.total_cost_vnd, metric.total_distance_km, metric.total_duration_minutes,
+        direct_metric=metric,
+    )
+    assert comparison.or_tools.operational_late_penalty_vnd == metric.operational_late_penalty_vnd
+    assert comparison.or_tools.selection_score_vnd == metric.selection_score_vnd
 
 
 def test_direct_schedule_prefers_earlier_day_over_cheaper_later_day_truck():

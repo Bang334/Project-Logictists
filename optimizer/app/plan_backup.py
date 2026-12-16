@@ -159,6 +159,8 @@ def save_verified_plan_backup(
 
 def load_verified_plan_backups(
     request: FleetOptimizationRequest,
+    *,
+    worker: Optional[str] = None,
 ) -> List[Tuple[str, str, FleetOptimizationResponse, Optional[PlanningObjectiveBreakdown]]]:
     """Load all backup plans whose job_id and input_digest match ``request``."""
     backup_dir = _backup_dir(request)
@@ -168,6 +170,9 @@ def load_verified_plan_backups(
     expected_digest = compute_request_backup_digest(request)
     loaded: List[Tuple[str, str, FleetOptimizationResponse, Optional[PlanningObjectiveBreakdown]]] = []
     for entry in sorted(backup_dir.glob("*.json")):
+        # Include all checkpoint types of this seed, never e.g. seed 10 for seed 1.
+        if worker is not None and not entry.stem.startswith(worker + "-"):
+            continue
         try:
             raw = json.loads(entry.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):

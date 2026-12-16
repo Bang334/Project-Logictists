@@ -30,6 +30,7 @@ from ..interprovincial import (
     resolve_rest_policy_limits,
 )
 from ..route_costing import resolve_order_grace_end_sec
+from ..planning_objective import resolve_operational_late_daily_weight_vnd
 from ..packing_rules import resolve_weight_balance_thresholds
 from ..models import (
     advance_past_curfews,
@@ -167,10 +168,9 @@ class HybridALNSSolver:
         self._calendar_salary_cache: Dict[int, int] = {}
         self._allow_empty_insertion_competition = False
         self._compete_with_empty_vehicles = self._objective_first
-        self._op_late_daily_weight_vnd = (
-            max(1, int(self.policy.unassigned_order_penalty_vnd) // 1000)
-            if not self.is_rolling and self.policy.late_delivery_penalty_mode == "NONE"
-            else 0
+        self._op_late_daily_weight_vnd = resolve_operational_late_daily_weight_vnd(
+            self.policy.unassigned_order_penalty_vnd,
+            self.policy.late_delivery_penalty_mode,
         )
         self._grace_end_by_order_id: Dict[str, int] = (
             {order.id: resolve_order_grace_end_sec(order, self.policy) for order in orders}
@@ -577,8 +577,8 @@ class HybridALNSSolver:
             order = self.order_by_id.get(stop.order_id)
             source_id = (order.source_order_id or order.id) if order is not None else stop.order_id
             grace_by_source.setdefault(source_id, grace_end)
-            prev = latest_by_source.get(source_id, 0)
-            if stop.arrival_time_sec > prev:
+            prev = latest_by_source.get(source_id)
+            if prev is None or stop.arrival_time_sec > prev:
                 latest_by_source[source_id] = stop.arrival_time_sec
         total = 0
         for source_id, arr_sec in latest_by_source.items():
@@ -2066,6 +2066,9 @@ class HybridALNSSolver:
                     op_cost = None
                     break
                 op_cost += evaluation.cost.total_cost_vnd
+        if op_cost is not None:
+            # Include calendar extension and operational late penalty without unassigned sentinels.
+            op_cost = max(0, int(econ) - un_cnt * int(self.policy.unassigned_order_penalty_vnd))
         try:
             self.progress_callback(
                 {
@@ -3585,9 +3588,10 @@ class HybridALNSSolver:
                     if win_src is None:
                         continue
                     new_src_late = self._route_operational_late_vnd(ev_src.stops)
+                    late_peel_step = max(20_000, self._op_late_daily_weight_vnd // 5)
                     if not (
                         (src_end > goal_end and win_src[1] < src_end - 600)
-                        or (src_late > 0 and new_src_late < src_late - 200_000)
+                        or (src_late > 0 and new_src_late < src_late - late_peel_step)
                     ):
                         continue
 

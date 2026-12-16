@@ -16,7 +16,7 @@ def make_monitor():
 
 def test_final_cost_follows_refined_winner_and_resets_for_different_coverage():
     from app.main import _published_fleet_batch
-    from app.models import FleetOptimizationBatchResponse, FleetOptimizationCandidate
+    from app.models import FleetOptimizationBatchResponse, FleetOptimizationCandidate, PlanningObjectiveBreakdown
     from test_multi_start import _mock_plan
 
     request = comparison_request()
@@ -40,6 +40,32 @@ def test_final_cost_follows_refined_winner_and_resets_for_different_coverage():
     final = _published_fleet_batch(request, batch).convergence_progress
     assert final.served_count == 2
     assert final.initial_operating_cost_vnd == final.lowest_operating_cost_vnd == 125_160_992
+
+    plan_with_late = plan.model_copy(
+        update={
+            "planning_objective": PlanningObjectiveBreakdown(
+                planning_span_days=2,
+                operating_cost_vnd=125_160_992,
+                driver_calendar_salary_vnd=0,
+                driver_idle_salary_allocation_vnd=0,
+                operational_late_penalty_vnd=400_000,
+                selection_score_vnd=125_560_992,
+            ),
+        },
+    )
+    late_batch = FleetOptimizationBatchResponse(
+        job_id=request.job_id, solver_run_count=1,
+        candidates=[FleetOptimizationCandidate(
+            rank=1, search_strategy="refined", solver_objective=125_560_992,
+            is_best_found=True, result=plan_with_late,
+        )],
+        convergence_progress=ConvergenceProgress(
+            served_count=2, best_operating_cost_vnd=127_411_279,
+            initial_operating_cost_vnd=127_411_279, lowest_operating_cost_vnd=127_411_279,
+        ),
+    )
+    final_with_late = _published_fleet_batch(request, late_batch).convergence_progress
+    assert final_with_late.best_operating_cost_vnd == final_with_late.lowest_operating_cost_vnd == 125_560_992
 
 
 def test_score_improvement_can_raise_leader_cost_without_losing_previous_low():
@@ -91,7 +117,7 @@ def test_missing_operating_cost_does_not_default_to_score_or_zero():
     assert monitor.state.lowest_operating_cost_vnd == 0
 
 
-def test_construction_and_ils_exclude_search_penalties_from_display(monkeypatch):
+def test_construction_and_ils_include_late_penalties_in_display(monkeypatch):
     from app import alns_engine
 
     req = comparison_request()
@@ -110,7 +136,73 @@ def test_construction_and_ils_exclude_search_penalties_from_display(monkeypatch)
         opt = engine(req, should_split_orders=False, progress_callback=events.append)
         key = opt._candidate_key(routes, [])
         assert events[-1]["est_sel_score"] == key[2]
-        assert key[2] - events[-1]["est_cost_vnd"] == 630_000_000
+        assert events[-1]["est_cost_vnd"] == key[2]
+        assert events[-1]["est_cost_vnd"] > 630_000_000
         assert key == engine(req, should_split_orders=False)._candidate_key(routes, [])
     assert [ev["phase"] for ev in events] == ["P1_CONSTRUCT", "ILS"]
     assert events[0]["est_cost_vnd"] == events[1]["est_cost_vnd"] > 0
+
+
+def test_hybrid_solver_live_candidate_includes_200k_late_penalty():
+    from app.hybrid_alns.models import (
+        CargoItem as HybridCargo,
+        CostPolicy as HybridPolicy,
+        DriverOption as HybridDriver,
+        FleetVehicle as HybridVehicle,
+        LocationPoint as HybridPoint,
+        OrderPair as HybridOrder,
+    )
+    from app.hybrid_alns.solver import HybridALNSSolver
+
+    depot = HybridPoint(id="depot", name="Kho", latitude=10.0, longitude=106.0)
+    p1 = HybridPoint(id="p1", name="P1", latitude=10.05, longitude=106.05)
+    d1 = HybridPoint(id="d1", name="D1", latitude=10.10, longitude=106.10)
+    vehicle = HybridVehicle(
+        id="v1", plate_number="51C-001", length_cm=400, width_cm=200, height_cm=200,
+        payload_limit_kg=2000, depot=depot, available_start_sec=0, available_end_sec=10 * 86_400,
+        fuel_consumption_liters_per_100_km=10.0, fixed_operating_cost_vnd=100_000,
+    )
+    driver = HybridDriver(
+        id="drv1", full_name="Tai xe 1", fixed_salary_monthly_vnd=0,
+        trip_base_pay_vnd=50_000, per_km_pay_vnd=1_000,
+    )
+    order = HybridOrder(
+        id="ord1", order_number="ORD-1", pickup_location=p1, delivery_location=d1,
+        items=[HybridCargo(id="i1", order_id="ord1", length_cm=50, width_cm=50, height_cm=50, weight_kg=50)],
+        service_time_sec=0, ordered_at_sec=-4 * 86_400, direct_distance_km=0.0,
+        pickup_window_start_sec=0, pickup_window_end_sec=10 * 86_400,
+        delivery_window_start_sec=0, delivery_window_end_sec=10 * 86_400,
+    )
+    order2 = HybridOrder(
+        id="other-unassigned", order_number="ORD-2", pickup_location=p1, delivery_location=d1,
+        items=[HybridCargo(id="i2", order_id="other-unassigned", length_cm=50, width_cm=50, height_cm=50, weight_kg=50)],
+        service_time_sec=0, ordered_at_sec=0, direct_distance_km=0.0,
+        pickup_window_start_sec=0, pickup_window_end_sec=10 * 86_400,
+        delivery_window_start_sec=0, delivery_window_end_sec=10 * 86_400,
+    )
+    policy = HybridPolicy(
+        delivery_grace_days=2, average_daily_distance_km=500.0,
+        fuel_price_per_liter_vnd=20_000, monthly_working_minutes=10_560,
+        unassigned_order_penalty_vnd=1_000_000_000,
+        late_delivery_penalty_mode="NONE", late_delivery_penalty_value=0.0,
+    )
+    events = []
+    solver = HybridALNSSolver(
+        vehicles=[vehicle], drivers=[driver], orders=[order, order2], policy=policy,
+        distance_matrix=[[0.0] * 5 for _ in range(5)],
+        duration_matrix=[[0.0] * 5 for _ in range(5)],
+        node_id_to_index={"depot": 0, "p1": 1, "d1": 2},
+        time_limit_sec=2.0, is_rolling=True, progress_callback=events.append,
+    )
+    assert solver._op_late_daily_weight_vnd == 200_000
+    p_stop, d_stop = solver._make_stops(order)
+    ev_route = solver._evaluate_route(0, [p_stop, d_stop])
+    assert ev_route.feasible and ev_route.cost is not None
+    solver._candidate_key([ev_route.stops], [order2.id])
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["est_cost_vnd"] is not None
+    # Ordered 4 days ago, grace 2 days -> 2 days late at arrival_time_sec=0 => 400_000 VND late penalty,
+    # plus 150_000 base route cost (100_000 fixed + 50_000 trip), without unassigned sentinel.
+    assert ev["est_cost_vnd"] == 550_000
+    assert ev["est_sel_score"] - ev["est_cost_vnd"] == policy.unassigned_order_penalty_vnd

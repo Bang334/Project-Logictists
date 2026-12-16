@@ -14,7 +14,6 @@ from collections import defaultdict
 from typing import Dict, Mapping, Optional, Sequence, Set, Tuple
 from .route_costing import (
     allocate_order_late_penalties,
-    bind_request_grace_context,
     resolve_order_grace_end_sec,
 )
 
@@ -29,17 +28,35 @@ from .models import (
 
 
 SECONDS_PER_DAY = 86_400
+DEFAULT_OPERATIONAL_LATE_DAILY_WEIGHT_VND = 200_000
+
+
+def resolve_operational_late_daily_weight_vnd(
+    unassigned_order_penalty_vnd: int,
+    late_delivery_penalty_mode: str,
+) -> int:
+    """Return the default daily lateness fee (200k VND/day) when no explicit fee is set."""
+    if late_delivery_penalty_mode != "NONE":
+        return 0
+    return min(
+        DEFAULT_OPERATIONAL_LATE_DAILY_WEIGHT_VND,
+        max(1, int(unassigned_order_penalty_vnd) // 1000),
+    )
 
 
 def _reference_late_weight(request: FleetOptimizationRequest) -> int:
-    return max(1, request.policy.unassigned_order_penalty_vnd // 1000)
+    return resolve_operational_late_daily_weight_vnd(
+        request.policy.unassigned_order_penalty_vnd,
+        "NONE",
+    )
 
 
 def operational_late_daily_weight_vnd(request: FleetOptimizationRequest) -> int:
     """Return the non-financial daily weight used only when no fee is configured."""
-    if request.rolling_next_dispatch_sec is not None or request.policy.late_delivery_penalty_mode != "NONE":
-        return 0
-    return _reference_late_weight(request)
+    return resolve_operational_late_daily_weight_vnd(
+        request.policy.unassigned_order_penalty_vnd,
+        request.policy.late_delivery_penalty_mode,
+    )
 
 
 def _calendar_salary_vnd(
@@ -152,7 +169,6 @@ def _late_statistics(
                 stop.arrival_time_sec,
             )
 
-    bind_request_grace_context(request)
     total = late_count = 0
     for source_order_id, delivered_at_sec in latest_delivery_by_source_order.items():
         order = orders_map[optimizer_order_by_source[source_order_id]]
@@ -366,7 +382,6 @@ def apply_planning_objective(
     )
     effective_active_salary_vnd = min(active_salary_vnd, calendar_salary_vnd)
     idle_salary_vnd = max(0, calendar_salary_vnd - effective_active_salary_vnd)
-    operational_late_penalty_vnd = _operational_late_penalty_vnd(request, plan)
     late_count = late_estimate = None
     departure_deliveries = 0
     if request.rolling_next_dispatch_sec is not None:
@@ -374,6 +389,9 @@ def apply_planning_objective(
             request, [r.stops for r in plan.routes],
             _reference_late_weight(request),
         )
+        operational_late_penalty_vnd = late_estimate if operational_late_daily_weight_vnd(request) else 0
+    else:
+        operational_late_penalty_vnd = _operational_late_penalty_vnd(request, plan)
     selection_score_vnd = (
         plan.total_cost_vnd
         - effective_active_salary_vnd

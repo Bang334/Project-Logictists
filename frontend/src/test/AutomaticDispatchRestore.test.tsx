@@ -464,6 +464,25 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(screen.getByLabelText('Bước xếp dỡ')).toHaveTextContent('5');
   }, 30_000);
 
+  it('shows the included penalty once and keeps the pre-penalty cost separate', async () => {
+    const job = makeJob();
+    if (!job.result) throw new Error('Missing fixture');
+    job.result.planning_objective = {
+      planning_span_days: 6, driver_calendar_salary_vnd: 100000000,
+      driver_idle_salary_allocation_vnd: 26883253, operational_late_penalty_vnd: 247340949,
+      selection_score_vnd: 564751259, estimated_late_order_count: 164,
+      estimated_late_penalty_vnd: 247340949,
+    };
+    job.result.total_cost_vnd = 290527057;
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    render(<App><AutomaticDispatchPage /></App>);
+    expect(await screen.findByText(/164 đơn dự kiến trễ.*đã tính vào điểm xếp hạng/)).toBeInTheDocument();
+    expect(screen.queryByText(/không cộng vào tổng/)).not.toBeInTheDocument();
+    expect(screen.getByText(/247\.340\.949/)).toBeInTheDocument();
+    expect(screen.getAllByText(/317\.410\.310/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/564\.751\.259/).length).toBeGreaterThan(0);
+  });
+
   it('shows forecast lateness separately after restoring a rolling job', async () => {
     const job = makeJob();
     if (!job.result) throw new Error('Missing fixture');

@@ -173,7 +173,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     "served_count": max(0, len(self.orders) - len(unassigned)),
                     "extra_trips": extra_trips,
                     "est_sel_score": sel_score,
-                    "est_cost_vnd": int(getattr(resp, "total_cost_vnd", 0)),
+                    "est_cost_vnd": sel_score,
                     "active_routes": len(resp.routes),
                     "balance_peak_sec": balance_peak_sec,
                     "phase": phase,

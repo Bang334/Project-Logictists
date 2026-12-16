@@ -1706,7 +1706,10 @@ class BaselineCostCalculator:
         ortools_idle_salary = max(
             0, ortools_calendar_salary - ortools_active_driver_salary
         )
-        ortools_selection_score = ortools_total_cost_vnd + ortools_idle_salary
+        ortools_operational_late = operational_late_penalty_for_stops(
+            self.request, [route.stops for route in ortools_routes], order_by_id=self.order_by_id,
+        )
+        ortools_selection_score = ortools_total_cost_vnd + ortools_idle_salary + ortools_operational_late
 
         ortools_metric = BenchmarkMetric(
             method_name="Google OR-Tools Metaheuristic",
@@ -1724,6 +1727,7 @@ class BaselineCostCalculator:
             physical_vehicle_count=ortools_phys_vehicles,
             driver_calendar_salary_vnd=ortools_calendar_salary,
             driver_idle_salary_allocation_vnd=ortools_idle_salary,
+            operational_late_penalty_vnd=ortools_operational_late,
             selection_score_vnd=ortools_selection_score,
             is_feasible=ortools_is_feasible,
             violations=ortools_violations or [],

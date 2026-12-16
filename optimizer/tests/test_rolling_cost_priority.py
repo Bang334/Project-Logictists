@@ -30,6 +30,19 @@ def test_rolling_clock_only_restarts_for_more_orders_or_lower_money():
     assert monitor.state.lowest_operating_cost_vnd == 240131041
 
 
+def test_rolling_improvement_can_reduce_lateness_even_when_fleet_cost_increases():
+    policy = resolve_convergence_policy(order_count=240, item_count=1283, physical_vehicle_count=30)
+    monitor = ConvergenceMonitor(policy, rolling_cost_only=True)
+    for cost, penalty in [(300_000, 200_000), (350_000, 50_000)]:
+        assert monitor.observe_live_best(
+            tier_key=(0, 0), score=cost + penalty, tiebreak=(), served_count=240,
+            active_routes=20, operating_cost_vnd=cost, verified=True,
+        ) == (True, True)
+    assert monitor.state.best_score == 400_000
+    assert monitor.state.best_operating_cost_vnd == 400_000
+    assert monitor.state.lowest_operating_cost_vnd == 400_000
+
+
 def test_rolling_rank_keeps_more_trips_when_calendar_inclusive_cost_is_lower():
     def plan(cost, idle, routes):
         return FleetOptimizationResponse(

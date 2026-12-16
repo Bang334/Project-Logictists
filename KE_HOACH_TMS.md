@@ -79,7 +79,7 @@ Theo yêu cầu người dùng, dừng phạm vi bán lẻ gồm danh mục, t�
 ## Cập nhật chính sách thời gian giao ngày 02/11/2026
 
 - **Đã chốt theo yêu cầu người dùng:** khách đặt hàng không chọn hạn hoặc cửa sổ giao cứng. Bộ tối ưu được phép lập lịch giao muộn, cân đối chi phí vận chuyển với penalty trễ.
-- Khoảng miễn phạt tính từ `orderedAt` gốc, dùng `deliveryGraceDays` của chi nhánh (người dùng nêu 2–3 ngày làm ví dụ; không tự thay cấu hình hiện có). Sau đó phạt tăng theo thời gian trễ và cách tính/mức phạt đã cấu hình. Không biến mốc miễn phạt thành hạn cấm giao.
+- Mốc miễn phạt bằng `orderedAt` gốc cộng số ngày đi đường (km trực tiếp lấy–giao chia cho km trung bình mỗi ngày) và `deliveryGraceDays` của chi nhánh. Phạt tăng theo phần ngày trễ ở lần giao cuối của đơn gốc. Mốc này là hạn mềm. Điều phối cuốn chiếu cũng tính phạt vào điểm chọn nghiệm và không cộng trùng với khoản phạt tài chính đã tính trong chuyến.
 - Ca xe/tài xế, pickup trước delivery, tải và bố trí/xếp dỡ vẫn là ràng buộc bắt buộc. Phạm vi lập kế hoạch hiện tại là 7 ngày, không phải hạn giao của đơn.
 - Khi đổi ngày lập kế hoạch, tuổi đơn vẫn tính từ `orderedAt` gốc. Từ 08/11/2026, khởi động dev tự reset lịch cho đơn seed demo quá hạn, chưa phân công và chưa có lịch hẹn giao. PostgreSQL từ xa cần cấp quyền reset trong cấu hình. Đây là thao tác dành cho dữ liệu thử nghiệm.
 - Quyết định này thay thế các mô tả cửa sổ giao bắt buộc/khách chọn hạn giao trong luồng đơn hàng bên dưới. Không suy ra việc thay đổi ca làm việc hoặc cấu hình phạt tài chính chưa được người dùng chốt.

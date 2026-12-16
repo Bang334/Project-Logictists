@@ -279,7 +279,11 @@ def _published_fleet_batch(
         selected = candidates[0]
         plan = selected.result
         served = len(request.orders) - len(plan.unassigned_orders)
-        cost = selected.solver_objective if request.rolling_next_dispatch_sec is not None else plan.total_cost_vnd
+        cost = (
+            plan.planning_objective.selection_score_vnd
+            if plan.planning_objective is not None
+            else plan.total_cost_vnd
+        )
         same_count = served == progress.served_count
         previous = progress.lowest_operating_cost_vnd if same_count else None
         initial = progress.initial_operating_cost_vnd if same_count else None
@@ -327,7 +331,7 @@ def _fleet_job_worker(job_id: str, request: FleetOptimizationRequest, max_candid
                 started_at=started_at,
                 cancel_event=cancel_event,
             )
-        if request.rolling_next_dispatch_sec is not None and not cancel_event.is_set():
+        if request.rolling_next_dispatch_sec is not None and not cancel_event.is_set() and not stop_event.is_set():
             benchmark_deadline = time.perf_counter() + 60
             if request.stop_mode == "FIXED_CEILING" and request.max_time_seconds is not None:
                 benchmark_deadline = min(benchmark_deadline, started_at + request.max_time_seconds)

@@ -12,6 +12,7 @@ from ..interprovincial import (
     location_identity,
 )
 from ..models import OrderPair, ScheduledStop, materialize_road_matrix
+from ..planning_objective import operational_late_daily_weight_vnd, route_operational_late_penalty
 from ..route_costing import resolve_order_grace_end_sec
 from ..stacking import effective_floor_capacity_cm2
 
@@ -515,6 +516,7 @@ def build_savings_routes(
         return None
 
     ovl_checks = 0
+    price_lateness = operational_late_daily_weight_vnd(engine.request) > 0
     max_ovl_checks = max(180, len(engine.orders) * 2)
 
     for _, kind, oid_a, oid_b in edges:
@@ -603,20 +605,32 @@ def build_savings_routes(
                 max_d = len(cur_stops) + 1
                 best_step: Optional[Tuple[float, int, List[ScheduledStop]]] = None
                 p_candidates = sorted({pos for pos in (anchor_p, anchor_p + 1) if 0 <= pos <= len(cur_stops)})
-                # Distance is independent of scheduling. Check the shortest insertion
-                # first, preserving the old pickup/delivery tie order.
+                # Fuel is a lower bound on fuel plus nonnegative lateness.
+                fuel_per_km = engine.vehicles[common_v].fuel_consumption_liters_per_100_km * engine.policy.fuel_price_per_liter_vnd / 100
                 positions = sorted(
                     (engine._estimate_insertion_delta_km(common_v, cur_stops, ord_abs, p, d), p, d)
                     for p in p_candidates
                     for d in {p + 1, min(max_d, p + 2), max_d}
                 )
                 for delta, p_pos, d_pos in positions:
+                    fuel_delta = delta * fuel_per_km
+                    if best_step is not None and (fuel_delta >= best_step[0] or time.perf_counter() >= merge_deadline):
+                        break
                     ok, cand_stops = engine._can_insert_order(
                         common_v, cur_stops, ord_abs, p_pos, d_pos, check_packing=False
                     )
-                    if ok:
+                    if not ok:
+                        continue
+                    if not price_lateness:
                         best_step = (delta, p_pos, cand_stops)
                         break
+                    # Insertion returns stop templates, which can still have zero arrival times.
+                    timed = engine._schedule_stops(common_v, cand_stops)
+                    if timed is None:
+                        continue
+                    score = fuel_delta + route_operational_late_penalty(engine.request, timed[0], engine.order_by_id)
+                    if best_step is None or score < best_step[0]:
+                        best_step = (score, p_pos, timed[0])
                 if best_step is None:
                     merged_ok = False
                     break

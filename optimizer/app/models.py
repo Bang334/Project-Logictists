@@ -858,6 +858,11 @@ class BenchmarkComparisonResponse(StrictContractModel):
 
 
 class PlanningObjectiveBreakdown(StrictContractModel):
+    @property
+    def fleet_cost_vnd(self) -> int:
+        """Calendar-adjusted cost before the non-financial lateness weight."""
+        return self.selection_score_vnd - self.operational_late_penalty_vnd
+
     departure_day_work_sec: Optional[int] = Field(default=None, ge=0)
     departure_day_driver_count: Optional[int] = Field(default=None, ge=0)
     departure_day_deliveries: int = Field(default=0, ge=0)

@@ -182,3 +182,81 @@ def test_distance_based_grace_adds_travel_days_without_mutating_model_dump():
     )
     obj = apply_planning_objective(req, plan)
     assert obj.operational_late_penalty_vnd == 0
+
+    # One day already elapsed before dispatch. The road allowance is 450/450 days.
+    req.orders[1].ordered_at_sec = -86_400
+    req.rolling_next_dispatch_sec = 86_400
+    assert resolve_order_grace_end_sec(req.orders[1], req.policy) == 3 * 86_400
+    req.policy.late_delivery_penalty_mode = "FIXED_PER_DAY"
+    req.policy.late_delivery_penalty_value = 100_000
+    financial = apply_planning_objective(req, plan)
+    assert financial.estimated_late_order_count == 1
+    assert financial.operational_late_penalty_vnd == 0
+    assert plan.total_cost_vnd == 100_000
+    assert financial.selection_score_vnd == 100_000 + financial.driver_idle_salary_allocation_vnd
+
+
+def test_default_operational_late_penalty_is_200k_per_day_and_grows_with_lateness():
+    from app.planning_objective import operational_late_daily_weight_vnd
+
+    depot = LocationPoint(id="depot", name="Kho", latitude=16.0, longitude=108.0)
+    vehicle = FleetVehicle(
+        id="veh-1", plate_number="43C-001", length_cm=500, width_cm=200, height_cm=200,
+        payload_limit_kg=5000, depot=depot, available_start_sec=0, available_end_sec=9 * 3600,
+        fuel_consumption_liters_per_100_km=12.0, fixed_operating_cost_vnd=100_000,
+    )
+    driver = DriverOption(
+        id="drv-1", full_name="Tai xe 1",
+        fixed_salary_monthly_vnd=0, trip_base_pay_vnd=0, per_km_pay_vnd=0,
+    )
+    order = OrderPair(
+        id="ord-1", order_number="ORD-1",
+        pickup_location=depot.model_copy(update={"id": "p1"}),
+        delivery_location=depot.model_copy(update={"id": "d1"}),
+        items=[CargoItem(id="i1", order_id="ord-1", length_cm=50, width_cm=50, height_cm=50, weight_kg=50)],
+        service_time_sec=0, ordered_at_sec=0,
+        pickup_window_end_sec=10 * 86_400, delivery_window_end_sec=10 * 86_400,
+    )
+    req = FleetOptimizationRequest(
+        job_id="op-200k-test", vehicles=[vehicle], drivers=[driver], orders=[order],
+        policy=CostPolicy(
+            fuel_price_per_liter_vnd=23_500, monthly_working_minutes=10_560,
+            delivery_grace_days=2, average_daily_distance_km=500.0,
+            late_delivery_penalty_mode="NONE", unassigned_order_penalty_vnd=1_000_000_000,
+        ),
+        distance_matrix_meters=[[0.0] * 3 for _ in range(3)],
+        duration_matrix_seconds=[[0.0] * 3 for _ in range(3)],
+    )
+    assert operational_late_daily_weight_vnd(req) == 200_000
+
+    def eval_at(delivery_sec: int):
+        stop = ScheduledStop(
+            sequence=1, location_id="d1", location_name="D1", stop_type="DELIVERY",
+            order_id="ord-1", allocation_id="ord-1", latitude=16.0, longitude=108.0,
+            arrival_time_sec=delivery_sec, departure_time_sec=delivery_sec,
+        )
+        route = OptimizedRoute(
+            route_id="r1", vehicle_id="veh-1", plate_number="43C-001",
+            vehicle_length_cm=500, vehicle_width_cm=200, driver_id="drv-1",
+            total_distance_km=0.0, total_duration_minutes=0.0, stops=[stop],
+            spatial_validation=SpatialValidationResult(is_valid=True),
+            cost=RouteCostBreakdown(
+                base_fuel_cost_vnd=0, load_fuel_surcharge_vnd=0, fuel_cost_vnd=0,
+                cargo_holding_cost_vnd=0, late_delivery_penalty_vnd=0,
+                cargo_distance_ton_km=0, cargo_time_ton_hours=0,
+                vehicle_fixed_cost_vnd=0, driver_fixed_salary_allocation_vnd=0,
+                driver_trip_pay_vnd=0, total_cost_vnd=50_000,
+            ),
+        )
+        plan = FleetOptimizationResponse(
+            job_id=req.job_id, status="SUCCESS", routes=[route], total_cost_vnd=50_000,
+        )
+        return apply_planning_objective(req, plan)
+
+    day1_late = eval_at(3 * 86_400)
+    day2_late = eval_at(4 * 86_400)
+    assert day1_late.operational_late_penalty_vnd == 200_000
+    assert day1_late.selection_score_vnd == 250_000
+    assert day2_late.operational_late_penalty_vnd == 400_000
+    assert day2_late.selection_score_vnd == 450_000
+    assert day2_late.operational_late_penalty_vnd > day1_late.operational_late_penalty_vnd
