@@ -43,6 +43,25 @@ Với job ngoài ngưỡng rất nhỏ và chưa đặt ngân sách tìm kiếm,
 
 Ngân sách trên vẫn dành phần riêng cho validator hình học và gom tuyến. Nhánh vét cạn chỉ tuyên bố tối ưu trong không gian đã mô hình hóa khi routing, ghép xe và validator đều duyệt xong; nếu chạm giới hạn thì diagnostics ghi rõ đây chỉ là nghiệm tốt nhất đã tìm thấy. Mọi kết quả trả về vẫn phải vượt validator.
 
+## Khởi tạo trong chế độ hội tụ hai pha
+
+Khi đặt `construction_patience_seconds`, đồng hồ đo thời gian từ lần cải thiện đáng kể gần nhất. Đợt worker đầu chạy độc lập. Từ 50 đơn trở lên, sau khi có nghiệm đã kiểm định, bộ điều phối chia các lượt bổ sung thành nhóm năm lượt. Với bài toán cuốn chiếu, nghiệm có thể phục vụ một phần nếu thỏa các đơn bắt buộc. Với bài toán thông thường, cần nghiệm đủ đơn.
+
+- Trước khi có nghiệm đã kiểm định, với ít nhất 50 đơn, từ 4 worker song song và ngân sách mỗi lượt trên 8 giây, các seed có số dư 0 hoặc 1 khi chia cho 4 được phép chạy tối đa gấp đôi ngân sách dựng, trong giới hạn thời gian kiên nhẫn của pha và ngân sách worker. Ví dụ với 8 worker, ngưỡng 60 giây và giới hạn tổng 100 giây, 4 worker có tối đa 32 giây và 4 worker có tối đa 60 giây. Mọi worker vẫn chịu giới hạn chung.
+- Sau khi có nghiệm đủ điều kiện, bốn lượt đầu mỗi nhóm sửa nghiệm tốt nhất và lượt thứ năm dựng độc lập.
+
+Với ít nhất 50 đơn và ngân sách Savings từ 8 giây, các seed chẵn của pha dựng ưu tiên ghép những đơn có điểm lấy gần nhau và điểm giao gần nhau theo ma trận đường bộ. Seed lẻ vẫn dùng điểm Savings thông thường. Khi ghép, bộ giải thử các vị trí theo quãng đường tăng thêm, tính cả điểm kết thúc thực của xe nếu có. Với ít nhất 50 đơn, lượt sửa ngắn từ nghiệm đã kiểm định xét tối đa sáu cặp vị trí lấy và giao có quãng đường tăng thêm thấp nhất trên mỗi xe. Kiểm tra lịch và xếp dỡ vẫn bắt buộc trước khi nhận phương án.
+
+Với ít nhất 50 đơn, nhiều tiến trình và giới hạn tổng hữu hạn, từ 60% ngân sách tìm kiếm trở đi, nếu đã có phương án đủ điều kiện thì các worker rảnh chuyển sang ALNS. Worker đang dựng tiếp tục đến khi trả kết quả hoặc gặp giới hạn chung. Ví dụ với giới hạn 100 giây, cải thiện ở giây 45 không làm ALNS phải đợi đến giây 105. Khi không đặt giới hạn tổng, quy tắc chờ theo lần cải thiện gần nhất vẫn áp dụng. Thời gian hoàn tất kiểm định và trả kết quả có thể vượt giới hạn tìm kiếm.
+
+Mỗi lượt dùng lại nghiệm có ngân sách tối đa 8 giây cho worker, chưa tính chi phí liên lạc và hoàn tất kiểm định. Worker thử tối đa ba cách gỡ và chèn lại, chọn tối đa 2–4 đơn tùy seed và thử thêm một đơn chưa xếp nếu có. Chỉ các tuyến giữ nguyên mới dùng lại chứng nhận 3D từ nghiệm đầu vào. Các biến thể được đưa qua bước xếp hạng và kiểm định chung, giữ nghiệm ban đầu dự phòng. Worker độc lập vẫn có thể chạy thêm hai biến thể Savings dùng chung kết quả kiểm tra đơn với xe nếu đã xếp đủ đơn và còn thời gian. Pha ALNS nhận nghiệm tốt nhất theo quy tắc chuyển pha hiện có.
+
+Khi thử chèn vào tuyến đang có hàng, solver dùng lại lịch đến trước điểm thay đổi đầu tiên trong cùng lượt xét trên cùng xe. Sau khi chọn vị trí chèn, solver bỏ cache tạm này. Kiểm tra tải, xếp dỡ và kiểm định nghiệm cuối vẫn thực hiện riêng.
+
+### Lượt ALNS song song
+
+Với chế độ hai pha chạy nhiều tiến trình từ 50 đơn, khi đã có nghiệm đủ đơn, một worker tiếp tục tìm kiếm sâu. Các worker còn lại lấy nghiệm đã kiểm định tốt nhất mỗi khi rảnh và chạy tối đa 32 giây mỗi lượt tìm kiếm, chưa tính thời gian hoàn tất kiểm định. Mỗi bước ngắn gỡ 1–3 đơn theo chuỗi, độ liên quan hoặc ngẫu nhiên. Lượt ngắn bỏ bước thử gỡ 18 đơn lúc bắt đầu. Nếu chưa xếp đủ đơn, các worker vẫn được tìm kiếm sâu. Đồng hồ hội tụ và giới hạn chung vẫn áp dụng.
+
 ## Chạy
 
 ```powershell

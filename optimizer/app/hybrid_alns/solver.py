@@ -93,6 +93,7 @@ class HybridALNSSolver:
         required_source_ids: Optional[Sequence[str]] = None,
         audit_on_improvement: bool = False,
         verified_solution_callback: Optional[Callable[[OptimizationSolution], None]] = None,
+        small_neighborhood: bool = False,
     ):
         if time_limit_sec is not None and time_limit_sec <= 0:
             raise ValueError("time_limit_sec must be greater than zero")
@@ -119,6 +120,7 @@ class HybridALNSSolver:
         self.post_audit_reserve_sec = post_audit_reserve_sec
         self.max_iterations = max_iterations
         self.random_seed = random_seed
+        self.small_neighborhood = small_neighborhood
         self.final_spatial_time_limit_sec = final_spatial_time_limit_sec
         self.final_repair_time_limit_sec = final_repair_time_limit_sec
         self.initial_solution = initial_solution
@@ -4308,7 +4310,7 @@ class HybridALNSSolver:
             if deadline is not None
             else (started_at + budget_ref)
         )
-        if self.has_verified_plan and not current_unassigned and len(self.orders) >= 20 and self.max_iterations > 0:
+        if not self.small_neighborhood and self.has_verified_plan and not current_unassigned and len(self.orders) >= 20 and self.max_iterations > 0:
             now = time.perf_counter()
             retry_budget = min(2.5, max(0.0, (phase_deadline - now) * 0.25))
             if retry_budget >= 0.25:
@@ -5133,6 +5135,9 @@ class HybridALNSSolver:
             ):
                 destroy_name = self.rng.choice(["cluster", "string", "worst"])
                 remove_count = min(18, round(assigned_count * 0.30))
+            if self.small_neighborhood:
+                destroy_name = ("string", "related", "random")[(self.random_seed + iteration) % 3]
+                remove_count = min(assigned_count, 1 + (self.random_seed + iteration // 3) % 3)
             repair_name = self._weighted_choice(self.repair_weights)
             destroyed, removed = self.destroy_operators[destroy_name](
                 self._clone_routes(current_routes), remove_count
@@ -5628,6 +5633,7 @@ def solve_hybrid_alns(
     required_source_ids: Optional[Sequence[str]] = None,
     audit_on_improvement: bool = False,
     verified_solution_callback: Optional[Callable[[OptimizationSolution], None]] = None,
+    small_neighborhood: bool = False,
 ) -> OptimizationSolution:
     if time_limit_sec is not None and time_limit_sec <= 0:
         raise ValueError("time_limit_sec must be greater than zero")
@@ -5841,6 +5847,7 @@ def solve_hybrid_alns(
         required_source_ids=required_source_ids,
         audit_on_improvement=audit_on_improvement,
         verified_solution_callback=verified_solution_callback,
+        small_neighborhood=small_neighborhood,
     )
     solution = alns_solver.solve()
     exported_pool = list(getattr(solution, "_alns_route_pool", []))
