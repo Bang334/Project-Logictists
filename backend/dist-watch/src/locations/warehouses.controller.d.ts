@@ -1,0 +1,136 @@
+import { AuthRequest } from '../auth/access';
+import { CreateWarehouseDto, UpdateWarehouseDto } from './dto/warehouse.dto';
+import { WarehousesService } from './warehouses.service';
+export declare class WarehousesController {
+    private readonly warehousesService;
+    constructor(warehousesService: WarehousesService);
+    list(req: AuthRequest, branchId?: string): Promise<{
+        id: string;
+        code: string;
+        name: string;
+        address: string;
+        latitude: number;
+        longitude: number;
+        active: boolean;
+        type: import(".prisma/client").$Enums.LocationType;
+        transferReceivingProfile: import("@prisma/client/runtime/library").JsonValue;
+        managingBranchId: string | null;
+        managingBranch: {
+            id: string;
+            name: string;
+            code: string;
+        } | null;
+        custodyPackageCount: number;
+        custodyTotalWeightKg: number;
+        custodyPackages: {
+            id: string;
+            packageCode: string;
+            weightKg: number;
+            lengthMm: number;
+            widthMm: number;
+            heightMm: number;
+            cargoKind: import(".prisma/client").$Enums.CargoKind;
+            returnedToHubAt: Date | null;
+            deliveryAttemptCount: number;
+            description: string;
+            orderId: string;
+            orderNumber: string;
+            orderStatus: import(".prisma/client").$Enums.OrderStatus;
+            customer: {
+                id: string;
+                phone: string;
+                name: string;
+            };
+            deliveryStop: {
+                id: string;
+                address: string;
+                latitude: number;
+                longitude: number;
+                windowStart: Date | null;
+                windowEnd: Date | null;
+            };
+        }[];
+    }[]>;
+    create(req: AuthRequest, dto: CreateWarehouseDto): Promise<{
+        custodyPackageCount: number;
+        custodyTotalWeightKg: number;
+        custodyPackages: never[];
+        managingBranch: {
+            id: string;
+            name: string;
+            code: string;
+        } | null;
+        id: string;
+        createdAt: Date;
+        updatedAt: Date;
+        workStartTime: string;
+        workEndTime: string;
+        name: string;
+        code: string;
+        address: string;
+        latitude: number;
+        longitude: number;
+        timezone: string;
+        active: boolean;
+        provinceCode: string | null;
+        provinceName: string | null;
+        warehouseRole: import(".prisma/client").$Enums.WarehouseRole | null;
+        dockingTimeSec: number;
+        maxVehiclePayloadKg: number | null;
+        maxVehicleLengthCm: number | null;
+        hasForklift: boolean | null;
+        capabilities: import("@prisma/client/runtime/library").JsonValue | null;
+        transferReceivingProfile: import("@prisma/client/runtime/library").JsonValue | null;
+        handlingSecPerTon: number;
+        handlingSecPerPackage: number;
+        type: import(".prisma/client").$Enums.LocationType;
+        managingBranchId: string | null;
+        ward: string | null;
+        district: string | null;
+        city: string | null;
+        operatingWindows: import("@prisma/client/runtime/library").JsonValue | null;
+        totalHoldingSlots: number;
+        availableHoldingSlots: number;
+        maxDeliveryDistanceKm: number | null;
+    }>;
+    update(req: AuthRequest, id: string, dto: UpdateWarehouseDto): Promise<{
+        managingBranch: {
+            id: string;
+            name: string;
+            code: string;
+        } | null;
+    } & {
+        id: string;
+        createdAt: Date;
+        updatedAt: Date;
+        workStartTime: string;
+        workEndTime: string;
+        name: string;
+        code: string;
+        address: string;
+        latitude: number;
+        longitude: number;
+        timezone: string;
+        active: boolean;
+        provinceCode: string | null;
+        provinceName: string | null;
+        warehouseRole: import(".prisma/client").$Enums.WarehouseRole | null;
+        dockingTimeSec: number;
+        maxVehiclePayloadKg: number | null;
+        maxVehicleLengthCm: number | null;
+        hasForklift: boolean | null;
+        capabilities: import("@prisma/client/runtime/library").JsonValue | null;
+        transferReceivingProfile: import("@prisma/client/runtime/library").JsonValue | null;
+        handlingSecPerTon: number;
+        handlingSecPerPackage: number;
+        type: import(".prisma/client").$Enums.LocationType;
+        managingBranchId: string | null;
+        ward: string | null;
+        district: string | null;
+        city: string | null;
+        operatingWindows: import("@prisma/client/runtime/library").JsonValue | null;
+        totalHoldingSlots: number;
+        availableHoldingSlots: number;
+        maxDeliveryDistanceKm: number | null;
+    }>;
+}

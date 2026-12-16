@@ -1,0 +1,220 @@
+import { Principal } from '../auth/access';
+import { PrismaService } from '../prisma/prisma.service';
+import { DriverStatus } from '@prisma/client';
+import { UpdateDriverDto } from './dto/update-driver.dto';
+export declare class DriversService {
+    private prisma;
+    constructor(prisma: PrismaService);
+    findAll(user: Principal, branchId?: string, status?: DriverStatus): Promise<({
+        homeBranch: {
+            id: string;
+            name: string;
+            code: string;
+        };
+        homeLocation: {
+            id: string;
+            name: string;
+            code: string;
+            provinceCode: string | null;
+            provinceName: string | null;
+            warehouseRole: import(".prisma/client").$Enums.WarehouseRole | null;
+        } | null;
+    } & {
+        id: string;
+        homeBranchId: string;
+        status: import(".prisma/client").$Enums.DriverStatus;
+        createdAt: Date;
+        updatedAt: Date;
+        userId: string | null;
+        fullName: string;
+        citizenId: string;
+        phone: string;
+        licenseNumber: string;
+        licenseClass: string;
+        licenseExpiry: Date;
+        homeLocationId: string | null;
+        homeProvinceCode: string | null;
+        strictHomeLocation: boolean;
+        allowsOvernight: boolean;
+        fixedSalaryMonthly: import("@prisma/client/runtime/library").Decimal;
+        tripBasePay: import("@prisma/client/runtime/library").Decimal;
+        perKmPay: import("@prisma/client/runtime/library").Decimal;
+        employeeId: string | null;
+    })[]>;
+    findOne(id: string, user: Principal): Promise<{
+        homeBranch: {
+            id: string;
+            createdAt: Date;
+            updatedAt: Date;
+            phone: string | null;
+            fuelPricePerLiter: import("@prisma/client/runtime/library").Decimal;
+            monthlyWorkingMinutes: number;
+            workStartTime: string;
+            workEndTime: string;
+            deliveryGraceDays: number;
+            lateDeliveryPenaltyValue: import("@prisma/client/runtime/library").Decimal;
+            name: string;
+            cargoHoldingCostVndPerTonHour: import("@prisma/client/runtime/library").Decimal;
+            lateDeliveryPenaltyMode: import(".prisma/client").$Enums.LateDeliveryPenaltyMode;
+            code: string;
+            address: string;
+            latitude: number;
+            longitude: number;
+            timezone: string;
+            active: boolean;
+        };
+        homeLocation: {
+            id: string;
+            name: string;
+            code: string;
+            provinceCode: string | null;
+            provinceName: string | null;
+            warehouseRole: import(".prisma/client").$Enums.WarehouseRole | null;
+        } | null;
+        assignments: ({
+            trip: {
+                id: string;
+                status: import(".prisma/client").$Enums.TripStatus;
+                createdAt: Date;
+                updatedAt: Date;
+                version: number;
+                notes: string | null;
+                managingBranchId: string | null;
+                tripNumber: string;
+                vehicleId: string;
+                plannedStartTime: Date;
+                plannedEndTime: Date;
+                actualStartTime: Date | null;
+                actualEndTime: Date | null;
+                totalDistanceKm: number;
+                totalDurationMinutes: number;
+                routeGeometry: string | null;
+                planningSnapshot: import("@prisma/client/runtime/library").JsonValue | null;
+            };
+        } & {
+            id: string;
+            status: string;
+            createdAt: Date;
+            version: number;
+            tripId: string;
+            role: string;
+            startTime: Date;
+            endTime: Date;
+            driverId: string;
+            startStopId: string | null;
+            endStopId: string | null;
+            offeredAt: Date;
+            respondedAt: Date | null;
+            rejectionReason: string | null;
+        })[];
+    } & {
+        id: string;
+        homeBranchId: string;
+        status: import(".prisma/client").$Enums.DriverStatus;
+        createdAt: Date;
+        updatedAt: Date;
+        userId: string | null;
+        fullName: string;
+        citizenId: string;
+        phone: string;
+        licenseNumber: string;
+        licenseClass: string;
+        licenseExpiry: Date;
+        homeLocationId: string | null;
+        homeProvinceCode: string | null;
+        strictHomeLocation: boolean;
+        allowsOvernight: boolean;
+        fixedSalaryMonthly: import("@prisma/client/runtime/library").Decimal;
+        tripBasePay: import("@prisma/client/runtime/library").Decimal;
+        perKmPay: import("@prisma/client/runtime/library").Decimal;
+        employeeId: string | null;
+    }>;
+    getAvailable(user: Principal, branchId?: string): Promise<({
+        homeBranch: {
+            id: string;
+            createdAt: Date;
+            updatedAt: Date;
+            phone: string | null;
+            fuelPricePerLiter: import("@prisma/client/runtime/library").Decimal;
+            monthlyWorkingMinutes: number;
+            workStartTime: string;
+            workEndTime: string;
+            deliveryGraceDays: number;
+            lateDeliveryPenaltyValue: import("@prisma/client/runtime/library").Decimal;
+            name: string;
+            cargoHoldingCostVndPerTonHour: import("@prisma/client/runtime/library").Decimal;
+            lateDeliveryPenaltyMode: import(".prisma/client").$Enums.LateDeliveryPenaltyMode;
+            code: string;
+            address: string;
+            latitude: number;
+            longitude: number;
+            timezone: string;
+            active: boolean;
+        };
+        homeLocation: {
+            id: string;
+            name: string;
+            code: string;
+            provinceCode: string | null;
+            provinceName: string | null;
+            warehouseRole: import(".prisma/client").$Enums.WarehouseRole | null;
+        } | null;
+    } & {
+        id: string;
+        homeBranchId: string;
+        status: import(".prisma/client").$Enums.DriverStatus;
+        createdAt: Date;
+        updatedAt: Date;
+        userId: string | null;
+        fullName: string;
+        citizenId: string;
+        phone: string;
+        licenseNumber: string;
+        licenseClass: string;
+        licenseExpiry: Date;
+        homeLocationId: string | null;
+        homeProvinceCode: string | null;
+        strictHomeLocation: boolean;
+        allowsOvernight: boolean;
+        fixedSalaryMonthly: import("@prisma/client/runtime/library").Decimal;
+        tripBasePay: import("@prisma/client/runtime/library").Decimal;
+        perKmPay: import("@prisma/client/runtime/library").Decimal;
+        employeeId: string | null;
+    })[]>;
+    update(id: string, dto: UpdateDriverDto, user: Principal): Promise<{
+        homeBranch: {
+            id: string;
+            name: string;
+            code: string;
+        };
+        homeLocation: {
+            id: string;
+            name: string;
+            code: string;
+            provinceCode: string | null;
+            provinceName: string | null;
+            warehouseRole: import(".prisma/client").$Enums.WarehouseRole | null;
+        } | null;
+    } & {
+        id: string;
+        homeBranchId: string;
+        status: import(".prisma/client").$Enums.DriverStatus;
+        createdAt: Date;
+        updatedAt: Date;
+        userId: string | null;
+        fullName: string;
+        citizenId: string;
+        phone: string;
+        licenseNumber: string;
+        licenseClass: string;
+        licenseExpiry: Date;
+        homeLocationId: string | null;
+        homeProvinceCode: string | null;
+        strictHomeLocation: boolean;
+        allowsOvernight: boolean;
+        fixedSalaryMonthly: import("@prisma/client/runtime/library").Decimal;
+        tripBasePay: import("@prisma/client/runtime/library").Decimal;
+        perKmPay: import("@prisma/client/runtime/library").Decimal;
+        employeeId: string | null;
+    }>;
+}
