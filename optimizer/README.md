@@ -43,6 +43,14 @@ Với job ngoài ngưỡng rất nhỏ và chưa đặt ngân sách tìm kiếm,
 
 Ngân sách trên vẫn dành phần riêng cho validator hình học và gom tuyến. Nhánh vét cạn chỉ tuyên bố tối ưu trong không gian đã mô hình hóa khi routing, ghép xe và validator đều duyệt xong; nếu chạm giới hạn thì diagnostics ghi rõ đây chỉ là nghiệm tốt nhất đã tìm thấy. Mọi kết quả trả về vẫn phải vượt validator.
 
+## Khởi tạo trong chế độ hội tụ hai pha
+
+Khi đặt `construction_patience_seconds`, đồng hồ đo thời gian từ lần cải thiện đáng kể gần nhất. Đợt worker đầu chạy độc lập. Từ 50 đơn trở lên, sau khi có nghiệm đã kiểm định, bộ điều phối dùng nghiệm tốt nhất hiện có cho bốn lượt tiếp theo rồi dành lượt thứ năm để dựng độc lập. Chu kỳ này lặp đến khi chuyển pha. Với bài toán cuốn chiếu, nghiệm có thể phục vụ một phần nếu thỏa các đơn bắt buộc. Với bài toán thông thường, cần nghiệm đủ đơn.
+
+Mỗi lượt dùng lại nghiệm có ngân sách tối đa 8 giây cho worker, chưa tính chi phí liên lạc và hoàn tất kiểm định. Worker thử tối đa ba cách gỡ và chèn lại, chọn tối đa 2–4 đơn tùy seed và thử thêm một đơn chưa xếp nếu có. Chỉ các tuyến giữ nguyên mới dùng lại chứng nhận 3D từ nghiệm đầu vào. Các biến thể được đưa qua bước xếp hạng và kiểm định chung, giữ nghiệm ban đầu dự phòng. Worker độc lập vẫn có thể chạy thêm hai biến thể Savings dùng chung kết quả kiểm tra đơn với xe nếu đã xếp đủ đơn và còn thời gian. Pha ALNS nhận nghiệm tốt nhất theo quy tắc chuyển pha hiện có.
+
+Khi thử chèn vào tuyến đang có hàng, solver dùng lại lịch đến trước điểm thay đổi đầu tiên trong cùng lượt xét trên cùng xe. Sau khi chọn vị trí chèn, solver bỏ cache tạm này. Kiểm tra tải, xếp dỡ và kiểm định nghiệm cuối vẫn thực hiện riêng.
+
 ## Chạy
 
 ```powershell

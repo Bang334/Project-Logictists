@@ -66,7 +66,7 @@ from .search_strategies import (
     SEARCH_STRATEGIES,
     SearchStrategy,
 )
-from .hybrid_alns_engine import PackingAwareHybridALNSOptimizer
+from .hybrid_alns_engine import LARGE_SEED_ORDER_COUNT, PackingAwareHybridALNSOptimizer
 from .ils_engine import PackingAwareILSOptimizer
 from .cross_seed_partitioning import (
     route_pool_signature,
@@ -536,6 +536,7 @@ def _solve_hybrid_worker_bundle(
         if (
             initial_plan is not None
             and initial_plan.routes
+            and not construction_only
             and len(distinct_days) > 1
             and is_fully_served(
                 initial_plan,
@@ -1907,7 +1908,10 @@ class MultiStartFleetOptimizer:
                         extra_obj = apply_planning_objective(self.objective_request, extra_plan)
                         evaluated_runs.append((strategy, extra_plan, extra_obj.selection_score_vnd))
 
+        best_complete: Optional[FleetOptimizationResponse] = None
+
         def _current_verified_summary() -> Tuple[bool, Optional[Tuple[int, ...]], Optional[int], Optional[Tuple[int, ...]], Optional[int], int, int]:
+            nonlocal best_complete
             if is_rolling:
                 if not rolling_checked_by_sig:
                     return False, None, None, None, None, 0, 0
@@ -1942,6 +1946,7 @@ class MultiStartFleetOptimizer:
                 return False, None, None, None, None, 0, 0
             best_run = min(complete_runs, key=lambda item: _candidate_selection_key(item, compare_horizons))
             _, best_plan, best_obj = best_run
+            best_complete = best_plan
             grouping, obj_score, operating, routes_cnt, veh_cnt = _candidate_selection_key(best_run, compare_horizons)
             distinct_sigs = {_plan_signature(r[1]) for r in complete_runs}
             return (
@@ -2378,15 +2383,38 @@ class MultiStartFleetOptimizer:
                     rem_safety = max(1.5, safety_deadline - time.perf_counter() - 2.0)
                     construction_worker_budget = min(construction_worker_budget, rem_safety)
 
+            def verified_start(*, for_alns: bool = False) -> Optional[dict]:
+                if is_rolling and rolling_checked_by_sig:
+                    return min((p for _, p in rolling_checked_by_sig.values()), key=_rolling_key).model_dump()
+                if not for_alns and not is_rolling:
+                    return best_complete.model_dump() if best_complete is not None else None
+                if not is_rolling and evaluated_runs:
+                    return min((p for _, p, _ in evaluated_runs), key=plan_objective_first_key).model_dump()
+                return None
+
+            repair_wave = 0
+
             def submit_worker(kind: str, eff_seed: int) -> concurrent.futures.Future:
+                nonlocal repair_wave
                 if kind == "hybrid":
+                    start_plan = warm_plan
+                    budget = construction_worker_budget if constructing else worker_budget
+                    if constructing and len(self.request.orders) >= LARGE_SEED_ORDER_COUNT:
+                        start_plan = verified_start()
+                        if start_plan is not None:
+                            repair_wave += 1
+                            # Keep exploring independent route structures alongside local repairs.
+                            if repair_wave % 5 == 0:
+                                start_plan = None
+                            elif budget is not None:
+                                budget = min(budget, 8.0)
                     fut = executor.submit(
                         _run_hybrid_pool_worker,
                         base_request_dict,
                         objective_request_dict,
                         eff_seed,
-                        (construction_worker_budget if constructing else worker_budget),
-                        warm_plan,
+                        budget,
+                        start_plan,
                         worker_wall_deadline,
                         worker_stop_event,
                         telemetry_queue,
@@ -2483,12 +2511,7 @@ class MultiStartFleetOptimizer:
                             construction_stopping = True
                             worker_stop_event.set()
                             if not pending:
-                                if is_rolling and rolling_checked_by_sig:
-                                    candidates_for_seed = (plan for _, plan in rolling_checked_by_sig.values())
-                                    warm_plan = min(candidates_for_seed, key=_rolling_key).model_dump()
-                                elif evaluated_runs:
-                                    candidates_for_seed = (plan for _, plan, _ in evaluated_runs)
-                                    warm_plan = min(candidates_for_seed, key=plan_objective_first_key).model_dump()
+                                warm_plan = verified_start(for_alns=True)
                                 constructing = False
                                 construction_stopping = False
                                 worker_stop_event = manager.Event() if manager is not None else threading.Event()

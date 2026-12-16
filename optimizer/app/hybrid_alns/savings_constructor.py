@@ -349,14 +349,12 @@ def build_savings_routes(
                     continue
                 if w_o > v.payload_limit_kg + 0.01:
                     continue
-                if not engine._can_schedule_stops(v_idx, base_stops):
+                sched = engine._schedule_stops(v_idx, base_stops)
+                if sched is None:
                     continue
                 if not engine._single_order_fits_vehicle_floor(
                     v_idx, order.id, base_stops, fit_deadline, spatially_checked, fit_cache=fit_cache
                 ):
-                    continue
-                sched = engine._schedule_stops(v_idx, base_stops)
-                if sched is None:
                     continue
                 cid = len(chains)
                 chains[cid] = _Chain(

@@ -21,6 +21,7 @@ from .driver_matcher import DriverMatcher
 from .ils_engine import PackingAwareILSOptimizer
 from .search_policy import resolve_auto_convergence_thresholds, should_stop_perturbation_loop
 from .interprovincial import (
+    InsertionTimeline,
     calculate_route_overnight_allowance_vnd,
     calculate_route_toll_vnd,
     is_driver_compatible_with_vehicle,
@@ -28,7 +29,6 @@ from .interprovincial import (
     is_order_compatible_with_vehicle_and_warehouses,
     resolve_vehicle_end_location,
     resolve_vehicle_end_node_index,
-    route_stops_have_cargo_conflict,
     schedule_route_timeline,
 )
 from .hybrid_alns.models import (
@@ -234,6 +234,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         p_pos: int,
         d_pos: int,
         check_packing: bool = True,
+        *,
+        insertion_timeline: Optional[InsertionTimeline] = None,
     ) -> Tuple[bool, List[ScheduledStop]]:
         v = self.vehicles[v_idx]
         if not self._order_allows_vehicle(order, v):
@@ -262,16 +264,17 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             elif st.stop_type == "DELIVERY":
                 w -= weights.get(oid, 0.0)
 
-        if route_stops_have_cargo_conflict(probe_stops, self.order_by_id):
-            return False, []
-
-        if not self._can_schedule_stops(v_idx, probe_stops):
+        # The timeline already checks cargo conflicts before scheduling.
+        scheduled = self._schedule_stops_detailed(v_idx, probe_stops, insertion_timeline=insertion_timeline)
+        if scheduled is None:
             return False, []
 
         if check_packing and not self._validate_stops_cached(v_idx, probe_stops):
             return False, []
 
-        cand_stops = [st.model_copy() for st in probe_stops]
+        # Keep the shared prefix immutable when recomputing onboard weights.
+        source = scheduled.scheduled_stops if insertion_timeline is not None else probe_stops
+        cand_stops = [st.model_copy() for st in source]
         w = 0.0
         for st in cand_stops:
             oid = st.order_id or st.allocation_id or ""
@@ -3167,27 +3170,28 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 spatial_checks = 0
                 max_spatial_checks = 2 if len(self.orders) >= 150 else 4
                 cand_slice = 10 if len(self.orders) >= 150 else 16
+                # Only share prefixes within this scan, before a route is committed.
+                timelines: Dict[int, InsertionTimeline] = {}
                 for _, _, _, idx, p_pos, d_pos in active_candidates[:cand_slice]:
                     if time.perf_counter() >= deadline or spatial_checks >= max_spatial_checks:
                         break
-                    ok, stops = self._can_insert_order(idx, routes[idx], order, p_pos, d_pos, check_packing=False)
+                    ok, stops = self._can_insert_order(
+                        idx, routes[idx], order, p_pos, d_pos, check_packing=False,
+                        insertion_timeline=timelines.setdefault(idx, InsertionTimeline()),
+                    )
                     if not ok:
                         continue
                     segment = self._extract_active_cycle(stops, p_pos)
                     if not self._segment_fits_floor_bound(idx, segment):
                         continue
-                    scheduled = self._schedule_stops(idx, stops)
-                    if scheduled is None:
-                        continue
-                    sched_stops = scheduled[0]
                     spatial_checks += 1
                     if len(segment) <= 2:
                         if self._single_order_fits_vehicle_floor(
                             idx, order.id, segment, deadline, set(), fit_cache=single_order_fit_cache,
-                        ) and _commit_if_valid(idx, sched_stops):
+                        ) and _commit_if_valid(idx, stops):
                             assigned = True
                             break
-                    elif self._validate_stops_cached(idx, segment) and _commit_if_valid(idx, sched_stops):
+                    elif self._validate_stops_cached(idx, segment) and _commit_if_valid(idx, stops):
                         assigned = True
                         break
 
@@ -4698,6 +4702,42 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 cur_routes, missing = reassigned_init[1], reassigned_init[2]
         return cur_routes, missing
 
+    def _repair_construction_seed(
+        self, routes: List[List[ScheduledStop]], missing: List[str], deadline: float,
+    ) -> None:
+        """Offer local variants to the usual final audit, preserving the verified fallback."""
+        assigned = self._assigned_order_ids(routes)
+        if not assigned:
+            return
+        seen = {self._state_signature(routes)}
+        operators = ("string", "related", "random")
+        for attempt in range(len(operators)):
+            if self._is_stopped() or time.perf_counter() >= deadline:
+                break
+            operator = operators[(self.random_seed + attempt) % len(operators)]
+            count = min(len(assigned), 2 + (self.random_seed + attempt) % 3)
+            trial, removed = self._destroy(operator, [list(r) for r in routes], count)
+            pending = sorted(removed)
+            self.rng.shuffle(pending)
+            if missing:
+                pending.insert(0, self.rng.choice(missing))
+            for order_id in pending:
+                if self._is_stopped() or time.perf_counter() >= deadline:
+                    break
+                options = self._candidate_insertions(trial, self.order_by_id[order_id], deadline, limit=1)
+                if options:
+                    _, index, stops = options[0]
+                    trial[index] = stops
+            restored = set(self._assigned_order_ids(trial))
+            if len(restored) < len(assigned) or self._is_stopped():
+                continue
+            signature = self._state_signature(trial)
+            if signature in seen:
+                continue
+            seen.add(signature)
+            remaining = [o.id for o in self.orders if o.id not in restored]
+            self._ils_elite_routes_pool.append((self._candidate_key(trial, remaining), trial, remaining))
+
     def _build_hybrid_initial_solution(
         self,
         vehicles: Sequence[HybridVehicle],
@@ -4718,6 +4758,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 (self._candidate_key(production_routes, warm_unassigned),
                     copy.deepcopy(production_routes), list(warm_unassigned))
             )
+            if self._construction_only and self._initial_plan_is_verified and search_deadline is not None:
+                self._repair_construction_seed(production_routes, warm_unassigned, search_deadline)
         else:
             solver_name = "Fleet ALNS initial solution"
             t_start = time.perf_counter()
