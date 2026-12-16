@@ -19,7 +19,7 @@ import { assertHubPackingState, hubStopPlan } from './hub-packing';
 import { recordHubIncidentEvidence } from './hub-incidents.service';
 import { confirmedVehiclePresence, hubVehicleGeometry, vehicleWithoutReleasedHubTrip, warehouseArrivalData } from './hub-planning';
 import { assertProvinceBranch } from './hub-geography';
-import { activeHubTask, cancellationInstructions, executableHubStop } from './hub-order-cancellation';
+import { activeHubTask, cancellationInstructions, executableHubStop, lockHubCancellation } from './hub-order-cancellation';
 import { groupWarehouseVisits } from './warehouse-visits';
 import { gpsWarehouseDepartureEnabled, recordWarehouseDepartureReady, warehouseDepartureReadyEvent } from './warehouse-departure';
 import { getNextDayPlanningEpoch, getPlanningEpoch } from '../trips/service-day';
@@ -34,6 +34,9 @@ const receiptInclude = {
 } satisfies Prisma.WarehouseReceiptInclude;
 const parkingDispatchGrants = (user: Principal) =>
   user.grants.filter(grant => grant.role === 'TRANSPORT_DISPATCHER' && grantAllows(grant, 'trips.plan'));
+const sourceReturnAt = (locationId: string): Prisma.OrderEventWhereInput => ({
+  eventType: 'CANCELLED', payload: { path: ['sourceReturnLocationId'], equals: locationId },
+});
 const receiptWithRecoveryInclude = { ...receiptInclude, tripStop: { select: {
   trip: { select: { approvedPlanVersion: true } },
   hubIncidents: { where: { returnApprovedPlanVersion: { not: null } }, select: { packageId: true, returnApprovedPlanVersion: true } },
@@ -255,10 +258,52 @@ export class WarehousesService {
     const [total, items] = await this.prisma.$transaction([this.prisma.package.count({ where }), this.prisma.package.findMany({ where,
       select: { id: true, packageCode: true, orderId: true, status: true, version: true, lengthMm: true, widthMm: true, heightMm: true,
         weightG: true, currentLocationId: true, positionObservedAt: true,
-        order: { select: { status: true, hubIntakeReview: true } } }, orderBy: { id: 'asc' }, skip: (page.page - 1) * page.pageSize, take: page.pageSize })]);
+        order: { select: { status: true, hubIntakeReview: true,
+          events: { where: sourceReturnAt(id), take: 1, select: { id: true } } } } }, orderBy: { id: 'asc' }, skip: (page.page - 1) * page.pageSize, take: page.pageSize })]);
     return { total, items: hubJson(items.map(({ order, ...pkg }) => ({ ...pkg,
-      intakeReturnPending: pkg.status === 'RETURN_HELD' && order?.status === 'CANCELLED' && readIntake(order.hubIntakeReview)?.state === 'CANCELLED',
+      intakeReturnPending: pkg.status === 'RETURN_HELD' && order?.status === 'CANCELLED'
+        && (order.events.length > 0 || readIntake(order.hubIntakeReview)?.state === 'CANCELLED'),
     }))), page: page.page, pageSize: page.pageSize };
+  }
+  async cancelSourceIntake(user: Principal, locationId: string, orderId: string, dto: HubCancelDto, key?: string) {
+    return this.commands.run(user, 'HUB_WAREHOUSE_INTAKE_CANCEL', key, { locationId, orderId, ...dto },
+      (tx, current) => this.requireIntakeOperator(tx, current, locationId), async (tx, commandId, current) => {
+        const where = { ...hubOrderWhere, id: orderId, stops: { some: { type: 'PICKUP', locationId } } } satisfies Prisma.OrderWhereInput;
+        if (!await tx.order.findFirst({ where, select: { id: true } })) {
+          throw new NotFoundException({ code: 'HUB_ORDER_NOT_FOUND', message: 'Đơn không thuộc kho nguồn này.' });
+        }
+        const tripIds = await lockHubCancellation(tx, orderId);
+        const order = await tx.order.findFirst({ where });
+        if (!order) throw new NotFoundException({ code: 'HUB_ORDER_NOT_FOUND', message: 'Đơn không còn thuộc kho nguồn này.' });
+        if (order.version !== dto.version) {
+          throw new ConflictException({ code: 'ORDER_VERSION_CONFLICT', message: 'Đơn đã thay đổi. Hãy tải lại.' });
+        }
+        if (tripIds.length || order.hubPaidAt || order.hubCancelReason || order.hubIntakeReview !== null ||
+          order.status !== 'CONFIRMED' || order.reviewStatus !== 'APPROVED' || !order.serviceConfirmedAt ||
+          order.hubEstimatedAmountVnd === null || order.packageDataStatus !== 'COMPLETE' ||
+          this.finalIntakeAmount(order.hubFinalAmountVnd, order.hubIntakeReview, order.totalAmount) === null) {
+          throw new ConflictException({ code: 'HUB_INTAKE_CANCEL_UNAVAILABLE', message: 'Đơn chưa có cước cuối hợp lệ hoặc đã được xử lý.' });
+        }
+        const packages = await tx.package.findMany({ where: { orderId }, select: { id: true, currentLocationId: true, currentTripId: true,
+          status: true, orderItemId: true, cargoKind: true,
+          warehouseReceiptItems: { where: { result: 'RECEIVED', condition: 'GOOD',
+            receipt: { locationId, receiptType: 'FROM_SHIPPER', status: 'CONFIRMED' } }, take: 1, select: { id: true } },
+        } });
+        if (!packages.length || packages.some(pkg => pkg.status !== 'READY' || pkg.currentLocationId !== locationId || pkg.currentTripId ||
+          !pkg.orderItemId || pkg.cargoKind === 'FROZEN' || !pkg.warehouseReceiptItems.length)) {
+          throw new ConflictException({ code: 'HUB_INTAKE_CANCEL_UNAVAILABLE', message: 'Cần đối soát kiện thực nhận tại kho trước khi hủy.' });
+        }
+        await tx.package.updateMany({ where: { orderId }, data: { status: 'RETURN_HELD', version: { increment: 1 } } });
+        const updated = await tx.order.update({ where: { id: orderId }, data: { status: 'CANCELLED', version: { increment: 1 } } });
+        await tx.orderEvent.create({ data: { orderId, commandId, actorUserId: current.id, eventType: 'CANCELLED',
+          fromStatus: order.status, toStatus: updated.status, payload: { reason: dto.reason.trim(), sourceReturnLocationId: locationId,
+            auditBranchIds: [order.branchId] } } });
+        await tx.auditLog.create({ data: { entityType: 'Order', entityId: orderId, action: 'HUB_ORDER_CANCELLED', actorUserId: current.id,
+          performedBy: current.id, changeSummary: { commandId, reason: dto.reason.trim(), branchId: order.branchId, locationId } } });
+        await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: orderId, aggregateVersion: updated.version,
+          eventType: 'HUB_ORDER_UPDATED', payload: { orderId, customerId: order.customerId, locationIds: [locationId] } }, tx);
+        return { id: orderId, version: updated.version, status: updated.status, pendingPackageCount: packages.length };
+      });
   }
   async returnIntakePackage(user: Principal, locationId: string, packageId: string, dto: HubCancelDto, key?: string) {
     return this.commands.run(user, 'WAREHOUSE_INTAKE_RETURN', key, { locationId, packageId, ...dto },
@@ -268,9 +313,11 @@ export class WarehousesService {
         if (!ref?.orderId) throw new NotFoundException('Không tìm thấy kiện tại kho.');
         await tx.$queryRaw`SELECT id FROM orders WHERE id=${ref.orderId} FOR UPDATE`;
         await tx.$queryRaw`SELECT id FROM packages WHERE id=${packageId} FOR UPDATE`;
-        const pkg = await tx.package.findUniqueOrThrow({ where: { id: packageId }, include: { order: true } });
+        const pkg = await tx.package.findUniqueOrThrow({ where: { id: packageId }, include: { order: { include: {
+          events: { where: sourceReturnAt(locationId), take: 1, select: { id: true } },
+        } } } });
         if (pkg.currentLocationId !== locationId || pkg.currentTripId || pkg.version !== dto.version || pkg.status !== 'RETURN_HELD' ||
-            !pkg.order || pkg.order.status !== 'CANCELLED' || readIntake(pkg.order.hubIntakeReview)?.state !== 'CANCELLED') {
+            !pkg.order || pkg.order.status !== 'CANCELLED' || (!pkg.order.events.length && readIntake(pkg.order.hubIntakeReview)?.state !== 'CANCELLED')) {
           throw new ConflictException('Kiện không còn chờ trả hoặc dữ liệu đã thay đổi.');
         }
         const now = new Date();
@@ -341,6 +388,7 @@ export class WarehousesService {
           packages: step === 'COUNT' || step === 'AWAITING_SUPPLEMENT' ? order.packages : [],
           ...(canConfirmPayment ? { handoffStep: step } : {}),
           ...(amountVnd !== null ? { payment: { version: order.version, amountVnd } } : {}),
+          ...(amountVnd !== null && !state ? { canCancelAtWarehouse: true } : {}),
           intakeSupplement: state === 'AWAITING_SUPPLEMENT',
           declaredSenderName: stops.find(stop => stop.type === 'PICKUP')?.contactName ?? null,
           destinationWarehouseName: stops.find(stop => stop.type === 'DELIVERY')?.location?.name ?? null,
@@ -357,7 +405,7 @@ export class WarehousesService {
   }
   private async requireIntakeOperator(tx: Prisma.TransactionClient, user: Principal, locationId: string) {
     if (!user.grants.some(grant => isWarehouseGrant(grant) && grant.locationId === locationId && grantAllows(grant, 'warehouses.receive'))) {
-      throw new ForbiddenException('Chỉ nhân viên được cấp kho mới có quyền xác nhận khoản thu.');
+      throw new ForbiddenException('Chỉ nhân viên được cấp quyền tại kho mới được xử lý bàn giao và thanh toán.');
     }
     await requireWarehouse(tx, user, locationId, 'warehouses.receive');
   }

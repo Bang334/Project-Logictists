@@ -63,6 +63,17 @@ function WarehouseInbound({ warehouse, revision, canReceive, canConfirmPayment, 
   const r = useHubResource(load, revision);
   const { message } = App.useApp();
   const mutation = useHubMutation();
+  const refreshAfterAction = (ok: boolean) => {
+    if (ok && page > 1 && r.data?.items.length === 1) setPage(page - 1);
+    else r.reload();
+  };
+  const cancelAtWarehouse = async (orderId: string, version: number) => {
+    const body = { version, reason: 'Khách không đồng ý cước chính thức tại kho' };
+    const result = await mutation.run('cancel-source-intake', { warehouseId: warehouse.id, orderId, ...body },
+      key => hubApi.cancelSourceIntake(warehouse.id, orderId, body, key));
+    if (result.ok) void message.success('Đã hủy đơn. Vào Kiện tại kho để xác nhận bàn giao trả khách.');
+    if (result.ok || result.status === 409) refreshAfterAction(result.ok);
+  };
   return <><ResourceError error={r.error || mutation.error} reload={r.reload} />
     <Space wrap style={{ marginBottom: 12 }}>
       <Input.Search aria-label="Tìm mã đơn bàn giao" placeholder="Nhập mã đơn" enterButton="Tìm" allowClear maxLength={100}
@@ -87,9 +98,13 @@ function WarehouseInbound({ warehouse, revision, canReceive, canConfirmPayment, 
         <ConfirmIntakePayment warehouseId={warehouse.id} orderId={order.id} version={version} amountVnd={amountVnd}
           mutation={mutation} onResult={(ok) => {
             if (ok) void message.success('Đã xác nhận thanh toán');
-            if (r.data?.items.length === 1 && page > 1 && ok) setPage(page - 1);
-            else r.reload();
+            refreshAfterAction(ok);
           }} />
+        {order.canCancelAtWarehouse && <Popconfirm title="Khách từ chối cước chính thức?"
+          description="Kiện đã nhận sẽ chờ bàn giao lại cho khách tại kho."
+          okText="Hủy đơn" cancelText="Quay lại" onConfirm={() => cancelAtWarehouse(order.id, version)}>
+          <Button danger disabled={mutation.saving}>Hủy do khách từ chối cước</Button>
+        </Popconfirm>}
       </Space>;
     } }] : []),
   ]} />

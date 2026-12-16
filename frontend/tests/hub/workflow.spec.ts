@@ -61,6 +61,64 @@ test('warehouse staff marks the assigned warehouse full and confirms a quoted bi
   await expect(page.getByText('Đã thanh toán', { exact: true })).toBeVisible();
 });
 
+test('warehouse cancels declined freight and records the physical return', async ({ page }) => {
+  await fixture(page, true);
+  let version = 7;
+  let cancelled = false;
+  let returned = false;
+  await page.route(`**/warehouses/${sourceId}/inbound-orders?**`, route => {
+    const items = cancelled ? [] : [
+      { id: orderId, orderNumber: 'HUB-DECLINED', customer, packages: [], handoffStep: 'PAY',
+        payment: { version, amountVnd: 100000 }, canCancelAtWarehouse: true },
+      { id: 'with-discrepancy', orderNumber: 'HUB-ACCEPTED-INTAKE', customer, packages: [], handoffStep: 'PAY',
+        payment: { version: 5, amountVnd: 50000 } },
+    ];
+    return route.fulfill({ json: { items, total: items.length, page: 1, pageSize: 25 } });
+  });
+  await page.route(`**/warehouses/${sourceId}/inbound-orders/${orderId}/cancel`, route => {
+    expect(route.request().headers()['idempotency-key']).toBeTruthy();
+    expect(route.request().postDataJSON()).toEqual({ version, reason: 'Khách không đồng ý cước chính thức tại kho' });
+    if (version === 7) {
+      version = 8;
+      return route.fulfill({ status: 409, json: { message: 'Đơn đã thay đổi. Hãy tải lại.' } });
+    }
+    cancelled = true;
+    return route.fulfill({ status: 201, json: { id: orderId, version: 9, status: 'CANCELLED', pendingPackageCount: 1 } });
+  });
+  await page.route(`**/warehouses/${sourceId}/packages?**`, route => {
+    const items = cancelled && !returned ? [{ id: packageId, packageCode: 'PKG-DECLINED', orderId,
+      status: 'RETURN_HELD', version: 3, intakeReturnPending: true }] : [];
+    return route.fulfill({ json: { items, total: items.length, page: 1, pageSize: 25 } });
+  });
+  await page.route(`**/warehouses/${sourceId}/packages/${packageId}/intake-return`, route => {
+    expect(route.request().postDataJSON()).toEqual({ version: 3, reason: 'Người gửi QA' });
+    returned = true;
+    return route.fulfill({ status: 201, json: { id: packageId, version: 4 } });
+  });
+  await page.goto('/warehouses');
+  const declined = page.getByRole('row').filter({ hasText: 'HUB-DECLINED' });
+  const discrepancy = page.getByRole('row').filter({ hasText: 'HUB-ACCEPTED-INTAKE' });
+  const cancelAction = 'Hủy do khách từ chối cước';
+  await expect(discrepancy).toBeVisible();
+  await expect(discrepancy.getByRole('button', { name: cancelAction })).toHaveCount(0);
+  await declined.getByRole('button', { name: cancelAction }).click();
+  await page.getByRole('button', { name: 'Hủy đơn', exact: true }).click();
+  await expect(page.getByText('Đơn đã thay đổi. Hãy tải lại.', { exact: true })).toBeVisible();
+  await declined.getByRole('button', { name: cancelAction }).click();
+  await page.getByRole('button', { name: 'Hủy đơn', exact: true }).click();
+  await expect(declined).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Kiện tại kho' }).click();
+  const held = page.getByRole('row').filter({ hasText: 'PKG-DECLINED' });
+  await expect(held.getByText('Chờ trả khách')).toBeVisible();
+  await held.getByRole('button', { name: 'Trả kiện cho khách' }).click();
+  await page.getByLabel('Người nhận lại kiện').fill('Người gửi QA');
+  await page.getByRole('button', { name: 'Xác nhận đã trả kiện' }).click();
+  await expect(held).toHaveCount(0);
+  await page.reload();
+  await page.getByRole('tab', { name: 'Kiện tại kho' }).click();
+  await expect(held).toHaveCount(0);
+});
+
 test('admin creates a branch using the location selected on the map', async ({ page }) => {
   await fixture(page, false, true);
   const location = { address: 'Kho thử nghiệm, Dĩ An', latitude: 10.8924, longitude: 106.7582 };

@@ -26,6 +26,41 @@ import { MapboxService } from '../mapbox/mapbox.service';
 import { nearbyWarehouseOptions, optionSelection, receivingWarehouse, requestedPoint } from './warehouse-options';
 import { calculateFreight, readFreightTariff } from './freight-tariff';
 
+const hubOrderInclude = {
+  ...orderInclude,
+  _count: { select: { packages: { where: { OR: [
+    { currentLocationId: { not: null } },
+    { currentTripId: { not: null } },
+    { events: { some: { eventType: 'HANDED_OVER' } } },
+    { warehouseReceiptItems: { some: { receipt: { receiptType: 'FROM_SHIPPER', status: { in: ['DRAFT', 'CONFIRMED'] } } } } },
+  ] } } } },
+} satisfies Prisma.OrderInclude;
+type HubOrderRecord = Prisma.OrderGetPayload<{ include: typeof hubOrderInclude }>;
+
+function customerCanCancel(order: HubOrderRecord) {
+  return ['DRAFT', 'CONFIRMED'].includes(order.status) && !order.hubPaidAt && !order.hubCancelReason
+    && order._count.packages === 0 && Date.now() - order.orderedAt.getTime() <= 24 * 60 * 60 * 1000;
+}
+
+function hubIntakeState(order: HubOrderRecord) {
+  const payload = order.events[0]?.payload;
+  const warehouseId = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload.sourceReturnLocationId : null;
+  const packages = typeof warehouseId === 'string' ? order.items.flatMap(item => item.packages) : [];
+  const pendingPackageCount = packages.filter(pkg => pkg.status === 'RETURN_HELD').length;
+  return {
+    hubCustomerCanCancel: customerCanCancel(order),
+    hubWarehouseReturn: typeof warehouseId === 'string' ? {
+      warehouseId, status: pendingPackageCount ? 'PENDING' : 'RETURNED', pendingPackageCount,
+      returnedPackageCount: packages.filter(pkg => pkg.status === 'CANCELLED').length,
+    } : null,
+  };
+}
+
+function serializeHubOrder(order: HubOrderRecord) {
+  const { _count, ...record } = order;
+  return { ...serializeOrder(record), ...hubIntakeState(order) };
+}
+
 @Injectable()
 export class HubOrdersService {
   constructor(private readonly prisma: PrismaService, private readonly commands: HubCommandService,
@@ -43,11 +78,11 @@ export class HubOrdersService {
         this.filter(user, 'orders.read'), hubOrderQuery(query), withOperationalOrders(cohort),
         ...(query.branchId ? [{ branchId: query.branchId }] : []),
       ] };
-      const [total, rows] = await Promise.all([tx.order.count({ where }), tx.order.findMany({ where, include: orderInclude,
+      const [total, rows] = await Promise.all([tx.order.count({ where }), tx.order.findMany({ where, include: hubOrderInclude,
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (query.page - 1) * query.pageSize, take: query.pageSize })]);
-      if (user.role === 'CUSTOMER') return [total, rows.map(serializeOrder)] as const;
+      if (user.role === 'CUSTOMER') return [total, rows.map(serializeHubOrder)] as const;
       const full = await this.fullOrderWarehouses(tx, rows);
-      return [total, rows.map(row => ({ ...serializeOrder(row),
+      return [total, rows.map(row => ({ ...serializeHubOrder(row),
         fullWarehouseStops: row.stops.filter(stop => stop.locationId && full.has(stop.locationId)).map(stop => stop.id),
       }))] as const;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
@@ -76,12 +111,13 @@ export class HubOrdersService {
     return { total, items: rows.map(row => serializeHubReadyOrder(row)), page: query.page, pageSize: query.pageSize };
   }
   async detail(tx: Prisma.TransactionClient, user: Principal, id: string, permission: 'orders.read' | 'orders.write' = 'orders.read') {
-    const order = await tx.order.findFirst({ where: { id, ...this.filter(user, permission) }, include: orderInclude });
+    const order = await tx.order.findFirst({ where: { id, ...this.filter(user, permission) }, include: hubOrderInclude });
     if (!order) throw new NotFoundException({ code: 'HUB_ORDER_NOT_FOUND', message: 'Không tìm thấy yêu cầu liên kho trong phạm vi.' });
     return order;
   }
   async get(user: Principal, id: string) {
-    if (user.role === 'CUSTOMER') return serializeOrder(await this.detail(this.prisma, user, id));
+    if (user.role === 'CUSTOMER') return this.prisma.$transaction(async tx => serializeHubOrder(await this.detail(tx, user, id)),
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     return this.prisma.$transaction(async tx => {
       const order = await this.detail(tx, user, id);
       const full = await this.fullOrderWarehouses(tx, [order]);
@@ -90,7 +126,7 @@ export class HubOrdersService {
         changeSummary: { path: ['receivingFull'], equals: true },
       }, _max: { timestamp: true } }) : [];
       const reportedAt = new Map(reports.map(report => [report.entityId, report._max.timestamp]));
-      return { ...serializeOrder(order), fullWarehouseStops: order.stops
+      return { ...serializeHubOrder(order), fullWarehouseStops: order.stops
         .filter(stop => stop.locationId && full.has(stop.locationId)).map(stop => stop.id),
       warehouseFullReportedAt: Object.fromEntries(reportedAt) };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
@@ -141,7 +177,7 @@ export class HubOrdersService {
     await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: id, aggregateVersion: order.version,
       eventType: 'HUB_ORDER_UPDATED', payload: { orderId: id, customerId: order.customerId,
         locationIds: order.stops.flatMap(s => s.locationId ? [s.locationId] : []) } }, tx);
-    return hubJson(serializeOrder(order));
+    return hubJson(serializeHubOrder(eventType === 'CANCELLED' ? await this.detail(tx, user, id, 'orders.write') : order));
   }
   async create(user: Principal, input: CreateHubOrderDto, key?: string) {
     return this.commands.run(user, 'HUB_ORDER_CREATE', key, input, async (tx, current) => { await this.canonical(tx, current, input); }, async (tx, commandId, current) => {
@@ -348,7 +384,7 @@ export class HubOrdersService {
         id: user.sessionId, userId: user.id, revokedAt: null, expiresAt: { gt: asOf },
         user: { active: true, role: 'CUSTOMER' },
       }, select: { id: true } })) throw new UnauthorizedException();
-      await this.detail(tx, user, id);
+      const current = await this.detail(tx, user, id);
       const order = await tx.order.findUniqueOrThrow({ where: { id }, select: { id: true, status: true, reviewStatus: true,
         packages: { select: { id: true, packageCode: true, status: true, currentLocation: { select: { id: true, name: true } },
           currentTrip: { select: { id: true, tripNumber: true } },
@@ -372,7 +408,9 @@ export class HubOrdersService {
         tripIds.add(link.tripId);
         tripsByPackage.set(link.packageId, tripIds);
       }
-      const detail = { ...order, itinerary, itineraryLimit: 100, eventLimitPerStream: 100, events: order.events.reverse(),
+      const detail = { ...order, ...hubIntakeState(current),
+        hubFinalAmountVnd: current.hubFinalAmountVnd, hubPaidAt: current.hubPaidAt, hubPaidAmountVnd: current.hubPaidAmountVnd,
+        itinerary, itineraryLimit: 100, eventLimitPerStream: 100, events: order.events.reverse(),
         packages: order.packages.map(pkg => ({ ...pkg, tripIds: [...(tripsByPackage.get(pkg.id) ?? [])], events: pkg.events.reverse() })) };
       const trips = user.role === 'CUSTOMER' ? await readShopLiveTrips(tx, id, asOf) : [];
       return { detail, trips, asOf };
@@ -402,10 +440,13 @@ export class HubOrdersService {
         throw new ConflictException('Đơn đã được xử lý hủy hoặc chưa ở trạng thái cho phép hủy.');
       }
       const packages = order.items.flatMap(item => item.packages);
-      if (current.role === 'CUSTOMER' && (!['DRAFT', 'CONFIRMED'].includes(order.status) || packages.some(p => p.currentTripId)
-        || await tx.packageEvent.count({ where: { package: { orderId: id }, eventType: 'HANDED_OVER' } })
-        || Date.now() - order.orderedAt.getTime() > 24 * 60 * 60 * 1000)) {
-        throw new ForbiddenException('Chỉ tự hủy trong 24 giờ trước khi lấy hàng. Vui lòng liên hệ tổng đài.');
+      if (current.role === 'CUSTOMER' && !customerCanCancel(order)) {
+        throw new ForbiddenException({ code: 'HUB_CUSTOMER_CANCEL_UNAVAILABLE',
+          message: 'Khách chỉ có thể tự hủy trong 24 giờ trước khi giao kho. Vui lòng liên hệ kho hoặc tổng đài.' });
+      }
+      if (!tripIds.length && !intake && order.hubEstimatedAmountVnd != null && !order.hubPaidAt && packages.some(p => p.currentLocationId)) {
+        throw new ConflictException({ code: 'HUB_WAREHOUSE_CANCELLATION_REQUIRED',
+          message: 'Hàng đã được tiếp nhận. Nhân viên kho cần hủy đơn và ghi nhận bàn giao trả kiện.' });
       }
       if (packages.some(p => !['DRAFT', 'READY', 'ALLOCATED', 'LOADED'].includes(p.status) || (p.status === 'LOADED') !== !!p.currentTripId)) {
         throw new ConflictException('Vị trí hoặc trạng thái kiện cần được đối soát trước khi hủy.');

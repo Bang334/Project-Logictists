@@ -96,6 +96,8 @@ export const hubApi = {
   },
   intakeBills: async (id: string, page: number) =>
     parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/intake-bills`, warehousePageRequest(page))).data, parseIntakeBill),
+  cancelSourceIntake: (id: string, orderId: string, body: { version: number; reason: string }, key: string) =>
+    apiClient.post<unknown>(`/warehouses/${id}/inbound-orders/${orderId}/cancel`, body, command(key)),
   confirmIntakePayment: async (id: string, orderId: string, body: { version: number; amountVnd: number }, key: string) =>
     apiClient.post<unknown>(`/warehouses/${id}/intake-bills/${orderId}/confirm-payment`, body, command(key)),
   doorTypes: async () => { const v: unknown = (await apiClient.get<unknown>('/vehicles/types')).data; if (!Array.isArray(v)) throw new Error('Danh sách loại xe không hợp lệ'); return v.map(parseDoorType); },

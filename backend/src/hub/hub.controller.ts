@@ -101,6 +101,11 @@ export class WarehousesController {
     return this.service.returnIntakePackage(req.user, id, packageId, dto, key);
   }
   @Get(':id/inbound-orders') @RequirePermission('warehouses.read') inbound(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: WarehouseInboundQueryDto) { return this.service.inbound(req.user, id, query); }
+  @Post(':id/inbound-orders/:orderId/cancel') @RequirePermission('warehouses.receive')
+  cancelSourceIntake(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Body() dto: HubCancelDto, @Headers('idempotency-key') key?: string) {
+    return this.service.cancelSourceIntake(req.user, id, orderId, dto, key);
+  }
   @Get(':id/intake-bills') @RequirePermission('warehouses.receive')
   intakeBills(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) {
     return this.service.intakeBills(req.user, id, query);
