@@ -1244,7 +1244,6 @@ class MultiStartFleetOptimizer:
         _allow_process_pool: bool = True,
         _skip_preprocessing: bool = False,
         _include_benchmarks: bool = True,
-        _parallel_savings: bool = False,
         preserve_demo_balance: bool = False,
     ):
         self._created_at = time.perf_counter()
@@ -1254,7 +1253,6 @@ class MultiStartFleetOptimizer:
         self._allow_sharding = _allow_sharding
         self._allow_process_pool = _allow_process_pool
         self._include_benchmarks = _include_benchmarks
-        self._parallel_savings = _parallel_savings
         self.preserve_demo_balance = (
             preserve_demo_balance or getattr(request, "planning_mode", "ECONOMY") == "BALANCED"
         )
@@ -2411,34 +2409,23 @@ class MultiStartFleetOptimizer:
             repair_wave = 0
             parallel_alns = staged_search and use_process_pool and len(self.request.orders) >= LARGE_SEED_ORDER_COUNT
             deep_workers: set[concurrent.futures.Future] = set()
-            builders: set[concurrent.futures.Future] = set()
-            fresh_builders: set[concurrent.futures.Future] = set()
-            mixed_trial = self._parallel_savings and parallel_alns and parallel_workers == 4
-            savings_slots = 0
 
             def submit_worker(kind: str, eff_seed: int) -> concurrent.futures.Future:
                 nonlocal repair_wave
                 if kind == "hybrid":
                     start_plan = warm_plan
-                    build = constructing or len(builders) < savings_slots
-                    budget = construction_worker_budget if build else worker_budget
+                    budget = construction_worker_budget if constructing else worker_budget
                     small_neighborhood = False
-                    if parallel_alns and not build:
+                    if parallel_alns and not constructing:
                         # Keep one long search alive while other workers refresh
                         # from the latest audited plan after each short search.
                         start_plan = verified_start(for_alns=True) or warm_plan
                         if deep_workers and start_plan and not start_plan.get("unassigned_orders"):
                             small_neighborhood = True
                             budget = min(budget, 32.0) if budget is not None else 32.0
-                    if build and len(self.request.orders) >= LARGE_SEED_ORDER_COUNT:
+                    if constructing and len(self.request.orders) >= LARGE_SEED_ORDER_COUNT:
                         has_verified = bool(rolling_checked_by_sig) if is_rolling else best_complete is not None
-                        if savings_slots:
-                            # A warm construction repairs the plan and skips Savings.
-                            # Keep one cold builder and one short repair in flight.
-                            start_plan = verified_start() if fresh_builders else None
-                            if start_plan is not None and budget is not None:
-                                budget = min(budget, 8.0)
-                        elif has_verified:
+                        if has_verified:
                             repair_wave += 1
                             if repair_wave % 5:
                                 start_plan = verified_start()
@@ -2458,14 +2445,10 @@ class MultiStartFleetOptimizer:
                         worker_wall_deadline,
                         worker_stop_event,
                         telemetry_queue,
-                        **({"construction_only": True} if build else {}),
+                        **({"construction_only": True} if constructing else {}),
                         **({"small_neighborhood": True} if small_neighborhood else {}),
                     )
-                    if build and mixed_trial:
-                        builders.add(fut)
-                        if start_plan is None:
-                            fresh_builders.add(fut)
-                    elif parallel_alns and not build and not small_neighborhood:
+                    if parallel_alns and not constructing and not small_neighborhood:
                         deep_workers.add(fut)
                 else:
                     fut = executor.submit(
@@ -2508,8 +2491,6 @@ class MultiStartFleetOptimizer:
                 )
                 for fut in done_now:
                     deep_workers.discard(fut)
-                    builders.discard(fut)
-                    fresh_builders.discard(fut)
                     kind, eff_seed = futures.pop(fut)
                     try:
                         bundle = fut.result()
@@ -2566,12 +2547,6 @@ class MultiStartFleetOptimizer:
                             and now_perf >= job_started_at + (safety_deadline - job_started_at) * 0.60
                             and (bool(rolling_checked_by_sig) if is_rolling else best_complete is not None)
                         )
-                        # Start sharing slots only once an audited full seed exists.
-                        if mixed_trial and constructing and not construction_stopping and done_now:
-                            seed_plan = verified_start()
-                            if seed_plan and not seed_plan.get("unassigned_orders"):
-                                savings_slots = 2
-                                handoff_due = True
                         if (
                             constructing and (handoff_due or idle >= patience)
                             and not safety_expired and not self._is_stop_requested()
