@@ -112,6 +112,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         stop_event: Optional[Any] = None,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         construction_only: bool = False,
+        small_neighborhood: bool = False,
     ) -> None:
         super().__init__(
             request,
@@ -125,6 +126,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         )
         self._in_native_alns = False
         self._construction_only = construction_only
+        self._small_neighborhood = small_neighborhood
         self.initial_plan = initial_plan
         self._initial_plan_is_verified = initial_plan_is_verified
         self.diversification_mode = str(diversification_mode or "standard")
@@ -581,9 +583,21 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 for stop in current_stops
                 if (stop.allocation_id or stop.order_id) in self.order_by_id
             )
-            for pickup_position, delivery_position in self._insertion_positions(
-                len(current_stops)
+            positions = self._insertion_positions(len(current_stops))
+            if (
+                self._construction_only and self._initial_plan_is_verified
+                and len(self.orders) >= LARGE_SEED_ORDER_COUNT and len(positions) > 6
             ):
+                # Short repair workers have a verified fallback. Spend their time
+                # scheduling promising detours across vehicles instead of scanning
+                # every position of the first few routes.
+                positions = sorted(
+                    positions,
+                    key=lambda pair: self._estimate_insertion_delta_km(
+                        vehicle_index, current_stops, order, *pair
+                    ),
+                )[:6]
+            for pickup_position, delivery_position in positions:
                 if time.perf_counter() >= deadline:
                     break
                 feasible, candidate_stops = self._can_insert_order(
@@ -3286,25 +3300,26 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             return pn if stop.stop_type == "PICKUP" else dn
 
         prev_p = depot_node if p_pos == 0 else _node(route[p_pos - 1])
-        next_p = depot_node if p_pos >= len(route) else _node(route[p_pos])
+        end_node = self._end_node_index_by_vehicle[vehicle_index]
+        next_p = end_node if p_pos >= len(route) else _node(route[p_pos])
         if d_pos == p_pos + 1:
             delta_m = (
                 dist_m[prev_p][p_node]
                 + dist_m[p_node][d_node]
-                + dist_m[d_node][next_p]
-                - dist_m[prev_p][next_p]
+                + (dist_m[d_node][next_p] if next_p is not None else 0)
+                - (dist_m[prev_p][next_p] if route and next_p is not None else 0)
             )
         else:
             d_orig_idx = d_pos - 1
             prev_d = _node(route[d_orig_idx - 1])
-            next_d = depot_node if d_orig_idx >= len(route) else _node(route[d_orig_idx])
+            next_d = end_node if d_orig_idx >= len(route) else _node(route[d_orig_idx])
+            assert next_p is not None  # Non-adjacent delivery implies pickup before an existing stop.
             delta_m = (
                 dist_m[prev_p][p_node]
                 + dist_m[p_node][next_p]
                 - dist_m[prev_p][next_p]
                 + dist_m[prev_d][d_node]
-                + dist_m[d_node][next_d]
-                - dist_m[prev_d][next_d]
+                + (dist_m[d_node][next_d] - dist_m[prev_d][next_d] if next_d is not None else 0)
             )
         return delta_m / 1000.0
 
@@ -5909,6 +5924,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 required_source_ids=getattr(self.request, "rolling_required_order_ids", ()),
                 audit_on_improvement=bool(self.stop_event is not None),
                 verified_solution_callback=_on_hybrid_verified_solution,
+                small_neighborhood=self._small_neighborhood,
             )
         if "destroy" in operator_weights:
             self.destroy_weights = operator_weights["destroy"]

@@ -16,6 +16,24 @@ from app.models import ScheduledStop
 from test_benchmark_contract import comparison_request
 
 
+def test_insertion_distance_matches_full_route_for_open_and_fixed_ends():
+    engine = PackingAwareHybridALNSOptimizer(comparison_request(), time_budget_seconds=5)
+    ok, base = engine._can_insert_order(0, [], engine.orders[0], 0, 1)
+    assert ok
+    order = engine.orders[1]
+    for end in (None, 0, engine.order_node_indices[engine.orders[0].id][1]):
+        engine._end_node_index_by_vehicle[0] = end
+        for stops in ([], base):
+            for p in range(len(stops) + 1):
+                for d in range(p + 1, len(stops) + 2):
+                    delta = engine._estimate_insertion_delta_km(0, stops, order, p, d)
+                    trial = list(stops)
+                    trial.insert(p, base[0].model_copy(update={"order_id": order.id, "allocation_id": order.id}))
+                    trial.insert(d, base[1].model_copy(update={"order_id": order.id, "allocation_id": order.id}))
+                    actual = engine._calc_route_distance_km(0, trial) - engine._calc_route_distance_km(0, stops)
+                    assert abs(delta - actual) < 1e-8
+
+
 def test_insertion_scan_matches_full_schedule_after_changing_positions():
     engine = PackingAwareHybridALNSOptimizer(comparison_request(), time_budget_seconds=5)
     ok, base = engine._can_insert_order(0, [], engine.orders[0], 0, 1)
