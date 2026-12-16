@@ -1225,6 +1225,26 @@ def calculate_route_overnight_allowance_vnd(
     return daily_breaks * per_night
 
 
+@dataclass(slots=True)
+class _ScheduledLeg:
+    source: Any
+    scheduled: Any
+    location_key: str
+    state: DriverRestState
+    breaks: List[RestBreakRecord]
+    rest_sec: int
+
+
+@dataclass
+class InsertionTimeline:
+    """Scratch space for one scan of insertion positions on one fixed vehicle.
+
+    The scan reuses immutable stop objects. Separate the base and just-in-time
+    passes by departure time, and discard the suffix at the first changed stop.
+    """
+    by_start: Dict[float, List[_ScheduledLeg]] = field(default_factory=dict)
+
+
 def schedule_route_timeline(
     *,
     vehicle: Any,
@@ -1241,6 +1261,7 @@ def schedule_route_timeline(
     initial_rest_state: Optional[DriverRestState] = None,
     initial_location_key: Optional[str] = None,
     initial_delivered_split_groups: Sequence[str] = (),
+    insertion_timeline: Optional[InsertionTimeline] = None,
 ) -> ScheduledTimelineResult:
     """Schedule a stop sequence enforcing time windows, curfews, warehouse hours,
     dynamic handling + docking coalescing, open/custom end-depots, and driving rest breaks.
@@ -1261,6 +1282,7 @@ def schedule_route_timeline(
         all_breaks: List[RestBreakRecord] = []
         total_mandatory_rest = 0
         total_distance = 0.0
+        prefix = insertion_timeline.by_start.setdefault(start_sec, []) if insertion_timeline is not None else None
 
         for sequence, stop in enumerate(stops, start=1):
             allocation_id = getattr(stop, "allocation_id", None) or getattr(stop, "order_id", "") or ""
@@ -1281,6 +1303,19 @@ def schedule_route_timeline(
             if travel_time < 0 or leg_dist < 0:
                 return ScheduledTimelineResult(False, "Ma trận đường đi chứa giá trị âm")
             total_distance += leg_dist
+
+            if prefix is not None and sequence <= len(prefix):
+                saved = prefix[sequence - 1]
+                if saved.source is stop:
+                    scheduled.append(saved.scheduled)
+                    current_time = float(saved.scheduled.departure_time_sec)
+                    previous_index = node_index
+                    previous_loc_key = saved.location_key
+                    state = saved.state
+                    total_mandatory_rest += saved.rest_sec
+                    all_breaks.extend(saved.breaks)
+                    continue
+                del prefix[sequence - 1:]
 
             leg_start = current_time
             arr_after_drive, enroute_rest_sec, leg_breaks, state, fail_msg = simulate_driving_leg(
@@ -1375,6 +1410,11 @@ def schedule_route_timeline(
             )
             current_time = float(departure)
             previous_index = node_index
+            if prefix is not None:
+                # simulate_driving_leg creates a new state for the next leg.
+                prefix.append(_ScheduledLeg(
+                    stop, scheduled[-1], previous_loc_key, state, leg_breaks, enroute_rest_sec,
+                ))
 
         last_stop_rest_state = state
         if end_node_index is None:

@@ -20,6 +20,7 @@ if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
 from ..interprovincial import (
+    InsertionTimeline,
     driver_week_index,
     driver_driving_history,
     max_rolling_driving_seconds,
@@ -144,6 +145,7 @@ class HybridALNSSolver:
         self.enable_repair_option_cache = enable_repair_option_cache
         self._packing_cache: Dict[Tuple[object, ...], Tuple[bool, str]] = {}
         self._resource_profile_cache: Dict[int, Tuple[object, ...]] = {}
+        self._order_vehicle_compatibility: Dict[Tuple[str, str], bool] = {}
         self._last_elimination_path: List[List[List[ScheduledStop]]] = []
         self._last_split_candidates: List[
             Tuple[int, List[List[ScheduledStop]], List[str]]
@@ -287,6 +289,14 @@ class HybridALNSSolver:
         self._resource_profile_cache[vehicle_index] = profile
         return profile
 
+    def _order_vehicle_compatible(self, order: OrderPair, vehicle: FleetVehicle) -> bool:
+        key = (order.id, vehicle.id)
+        compatible = self._order_vehicle_compatibility.get(key)
+        if compatible is None:
+            compatible = is_order_compatible_with_vehicle_and_warehouses(order, vehicle)
+            self._order_vehicle_compatibility[key] = compatible
+        return compatible
+
     def _evaluate_route(
         self,
         vehicle_index: int,
@@ -314,17 +324,23 @@ class HybridALNSSolver:
             self.node_id_to_index,
             allow_layout_search=allow_layout_search,
             packing_cache=self._packing_cache,
+            order_vehicle_compatible=self._order_vehicle_compatible,
         )
         self._route_cache[key] = clone_route_evaluation(evaluation)
         return evaluation
 
     def _evaluate_route_without_packing(
-        self, vehicle_index: int, stops: List[ScheduledStop]
+        self, vehicle_index: int, stops: List[ScheduledStop],
+        *, insertion_timeline: Optional[InsertionTimeline] = None,
     ) -> RouteEvaluation:
         """Reject temporal/load-invalid sequences before geometric packing."""
         key = (self._resource_profile(vehicle_index), self._route_key(stops))
         cached = self._quick_route_cache.get(key)
         if cached is not None:
+            # Insertion ranking only reads the timeline. The packing pass
+            # below evaluates a private copy before returning an option.
+            if insertion_timeline is not None:
+                return cached
             return clone_route_evaluation(cached)
         evaluation = schedule_and_evaluate_route(
             self.vehicles[vehicle_index],
@@ -337,6 +353,8 @@ class HybridALNSSolver:
             self.duration_matrix,
             self.node_id_to_index,
             use_fast_packing=False,
+            order_vehicle_compatible=self._order_vehicle_compatible,
+            insertion_timeline=insertion_timeline,
         )
         self._quick_route_cache[key] = clone_route_evaluation(evaluation)
         return evaluation
@@ -854,6 +872,11 @@ class HybridALNSSolver:
                 empty_indices,
                 deadline,
                 empty_limit,
+                max_delta=(
+                    options[limit - 1].delta_cost
+                    if limit > 0 and len(options) >= limit and not self._allow_empty_insertion_competition
+                    else None
+                ),
                 distinct_vehicles=distinct_vehicles,
             )
             options.extend(empty_options)
@@ -1116,6 +1139,7 @@ class HybridALNSSolver:
         limit: int,
         *,
         min_full_best_delta: Optional[int] = None,
+        max_delta: Optional[int] = None,
         distinct_vehicles: bool = False,
     ) -> List[_Insertion]:
         """Return cheapest packing-feasible insertions on explicit vehicles.
@@ -1151,7 +1175,7 @@ class HybridALNSSolver:
             vehicle = self.vehicles[vehicle_index]
             if order.total_weight_kg > vehicle.payload_limit_kg + 0.01:
                 continue
-            if not is_order_compatible_with_vehicle_and_warehouses(order, vehicle):
+            if not self._order_vehicle_compatible(order, vehicle):
                 continue
             if (
                 order.pickup_window_end_sec < vehicle.available_start_sec
@@ -1178,9 +1202,18 @@ class HybridALNSSolver:
                 shares_source_order,
             )
             empty_open_guidance = self._vehicle_guidance_vnd if not current else 0
+            next_stop_check = 0.0
+            timeline = InsertionTimeline()
             for pickup_pos, delivery_pos in self._candidate_positions(len(current)):
-                if time.perf_counter() >= deadline or self._should_abort_search():
+                now = time.perf_counter()
+                if now >= deadline:
                     break
+                # A worker's stop event can require IPC. Keep the wall-clock
+                # deadline per position and poll the event at short intervals.
+                if now >= next_stop_check:
+                    if self._should_abort_search():
+                        break
+                    next_stop_check = now + 0.01
                 if (
                     prescreen_ctx is not None
                     and not self._passes_insertion_prescreen(
@@ -1204,13 +1237,10 @@ class HybridALNSSolver:
                     + [delivery]
                     + current[delivery_pos - 1 :]
                 )
-                quick = self._evaluate_route_without_packing(vehicle_index, candidate)
+                quick = self._evaluate_route_without_packing(
+                    vehicle_index, candidate, insertion_timeline=timeline,
+                )
                 if not quick.feasible or quick.cost is None:
-                    continue
-                cand_win = self._route_window_and_driving(vehicle_index, quick.stops, quick)
-                if cand_win is not None and self._has_cross_day_resource_conflict(
-                    routes, vehicle_index, cand_win[0], cand_win[1], quick.driving_intervals
-                ):
                     continue
                 span = max(existing_span, self._route_span_day(vehicle_index, quick.stops, quick))
                 calendar_extension = self._calendar_salary_for_span(span) - base_span_salary
@@ -1228,6 +1258,15 @@ class HybridALNSSolver:
                     delta_val += self.vehicles[vehicle_index].service_day_index * self._day_guidance_vnd
                 elif shares_source_order:
                     delta_val -= self._same_order_guidance_vnd
+                # The full pass can only add a nonnegative balance penalty
+                # or remove the split-order discount. Preserve ties for distance.
+                if max_delta is not None and delta_val > max_delta:
+                    continue
+                cand_win = self._route_window_and_driving(vehicle_index, quick.stops, quick)
+                if cand_win is not None and self._has_cross_day_resource_conflict(
+                    routes, vehicle_index, cand_win[0], cand_win[1], quick.driving_intervals
+                ):
+                    continue
                 quick_candidates.append(
                     (
                         delta_val,
@@ -1415,6 +1454,7 @@ class HybridALNSSolver:
                             deadline,
                             len(delta_vehicles) if use_distinct else regret_k,
                             min_full_best_delta=prev_opts[0].delta_cost,
+                            max_delta=prev_opts[regret_k - 1].delta_cost,
                             distinct_vehicles=use_distinct,
                         )
                         if not new_opts:
@@ -3549,7 +3589,7 @@ class HybridALNSSolver:
                         tv = self.vehicles[tgt_idx]
                         if any(
                             self.order_by_id[oid].total_weight_kg > tv.payload_limit_kg + 0.01
-                            or not is_order_compatible_with_vehicle_and_warehouses(self.order_by_id[oid], tv)
+                            or not self._order_vehicle_compatible(self.order_by_id[oid], tv)
                             for oid in moved_oids
                         ):
                             continue
@@ -3787,7 +3827,7 @@ class HybridALNSSolver:
                     tv = self.vehicles[tgt_idx]
                     if any(
                         self.order_by_id[oid].total_weight_kg > tv.payload_limit_kg + 0.01
-                        or not is_order_compatible_with_vehicle_and_warehouses(
+                        or not self._order_vehicle_compatible(
                             self.order_by_id[oid], tv
                         )
                         for oid in src_oids
@@ -5087,7 +5127,7 @@ class HybridALNSSolver:
                 destroyed,
                 pool,
                 repair_name,
-                _op_deadline(8.0),
+                alns_deadline if alns_deadline is not None else math.inf,
             )
             candidate_cost = self._plan_cost(candidate_routes, candidate_unassigned)
             cand_nonempty = sum(1 for r in candidate_routes if r)
