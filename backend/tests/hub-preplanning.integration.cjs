@@ -94,6 +94,8 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       await request(orderPath, actor, 400, { ...details, items: [] });
       const key = randomUUID();
       order = await request(orderPath, actor, 201, details, 'POST', key);
+      assert.equal(order.hubEstimatedAmountVnd, null);
+      assert.equal(order.hubFinalAmountVnd, null);
       const replay = await request(orderPath, actor, 201, details, 'POST', key);
       assert.equal(replay.id, order.id);
       assert.equal(order.status, 'DRAFT');
@@ -552,7 +554,19 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const configured = await request(tariffUrl, admin, 200, definition, 'PATCH');
       assert.equal(configured.freightTariff.operatingCostVnd, 30000);
 
-      const proposed = await submit(await create());
+      const preview = await create();
+      assert.equal(preview.hubEstimatedAmountVnd, 9000);
+      assert.equal(preview.hubFinalAmountVnd, null);
+      assert.equal(preview.hubAutomaticFreight, false);
+      assert.equal((await request(`${orderPath}/${preview.id}`, actor, 200)).hubEstimatedAmountVnd, 9000);
+      const heavier = { ...details, items: [{ ...details.items[0], packages: [
+        { ...details.items[0].packages[0], weightG: '3000' }, details.items[0].packages[1],
+      ] }] };
+      const revised = await request(`${orderPath}/${preview.id}`, actor, 200, { ...heavier, version: preview.version }, 'PATCH');
+      assert.equal(revised.hubEstimatedAmountVnd, 15000);
+      const restored = await request(`${orderPath}/${preview.id}`, actor, 200, { ...details, version: revised.version }, 'PATCH');
+      const proposed = await submit(restored);
+      assert.equal(proposed.hubEstimatedAmountVnd, 9000);
       const proposedUrl = orderPath + '/' + proposed.id;
       const quote = await request(proposedUrl + '/warehouse-quote', dispatcher, 201, { version: proposed.version });
       assert.equal(quote.amountVnd, 9000);
@@ -570,6 +584,11 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       await request(receiptPath + '/' + draft.id + '/confirm', warehouse, 201, { version: draft.version });
       const billed = await request(url, actor, 200);
       assert.equal(billed.hubFinalAmountVnd, 15000);
+      assert.equal(billed.hubEstimatedAmountVnd, 9000);
+      const billedTracking = await track(billed);
+      assert.equal(billedTracking.hubEstimatedAmountVnd, 9000);
+      assert.equal(billedTracking.hubFinalAmountVnd, 15000);
+      assert.equal(billedTracking.hubPaidAmountVnd, null);
       assert.equal(hasOrder((await manualQueue(dispatcher)).items, billed), false);
       const payUrl = '/warehouses/' + source.id + '/intake-bills/' + billed.id + '/confirm-payment';
       const paid = await request(payUrl, warehouse, 201, { version: billed.version, amountVnd: 15000 });

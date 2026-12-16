@@ -244,7 +244,7 @@ Phân công hiện hành có mobile khách hàng do Người 2 phụ trách; thi
 
 | Bước | Hành động và điều kiện chuyển bước |
 |---|---|
-| 1. Tạo đơn | Khách khai thông tin vận chuyển và kiện hàng, rồi gửi yêu cầu. |
+| 1. Tạo đơn | Khách khai thông tin vận chuyển và kiện hàng, rồi gửi yêu cầu. Backend trả cước dự kiến từ số khai báo ngay khi có đủ biểu cước cho tuyến. Shop hiển thị đang chờ báo cước nếu tuyến chưa đủ biểu cước. |
 | 2. Gửi phương án | Điều phối viên kiểm tra đơn, đề xuất phương án thay thế nếu cần và gửi lại khách thông tin kho gửi, kho nhận và cước dự kiến. |
 | 3. Khách quyết định phương án | Khách đồng ý thì đem hàng đến kho nguồn ghi trên phương án đã chốt. Khách từ chối thì có thể tự hủy đơn trên Shop Live trước khi giao kho. |
 | 4. Tiếp nhận và đo đạc | Nhân viên kho nguồn kiểm đếm, cân và đo kích thước thực tế từng kiện, rồi xác nhận phiếu nhận. Số khai báo và số đo thực tế được lưu riêng. |
@@ -252,9 +252,13 @@ Phân công hiện hành có mobile khách hàng do Người 2 phụ trách; thi
 | 6. Khách quyết định tại kho | Khách đồng ý cước và thanh toán đủ thì nhân viên kho xác nhận đã thực thu. Khách từ chối cước thì nhân viên kho hủy đơn giúp khách và xác nhận bàn giao lại từng kiện kho đã nhận khi thực tế trả hàng. |
 | 7. Đủ điều kiện lập chuyến | Sau khi kho xác nhận đã thu đủ, hệ thống tự động đưa đơn có đủ kiện hợp lệ vào hàng chờ lập chuyến. |
 
+**Công thức cước đã chốt.** Từng kiện lấy số lớn hơn giữa khối lượng cân và thể tích nhân hệ số quy đổi của chặng. Cộng khối lượng quy đổi rồi làm tròn lên kg một lần mỗi chặng. Đơn giá mỗi kg bằng chi phí vận hành của chuyến tham chiếu đã duyệt chia cho khối lượng tính cước tham chiếu, làm tròn lên đồng. Quãng đường đường bộ của chuyến tham chiếu đi vào dự toán qua chi phí nhiên liệu và tiền công theo km. Cộng cước các chặng, áp sàn theo tổng cước tối thiểu và cộng phụ phí đã xác nhận. Cước dự kiến dùng số khai báo, cước chính thức dùng số đo tại kho và cùng phiên bản biểu cước. [Cách cấu hình biểu cước](docs/HUB_WAREHOUSE_BOOKING_PAYMENT.md#cước-theo-dự-toán-tuyến).
+
+**Chốt 16/12/2026 — biên lợi nhuận và VAT.** Biên lợi nhuận mục tiêu là **10% trên doanh thu chưa VAT**. Giá bán trước VAT bằng giá vốn chia `0,90`. Giá vốn gồm chi phí vận chuyển được phân bổ và chi phí bốc dỡ công ty chịu còn thiếu trong dự toán vận hành. VAT bằng giá bán trước thuế nhân thuế suất áp dụng. Hiển thị giá trước thuế, tiền VAT và tổng tiền khách phải trả. Mức **8%** áp dụng cho dịch vụ đủ điều kiện theo chính sách giảm thuế có hiệu lực đến hết **31/12/2026**. [Nghị quyết 204/2025/QH15](https://congbao.chinhphu.vn/van-ban/nghi-quyet-so-204-2025-qh15-45219.htm) · [Nghị định 174/2025/NĐ-CP](https://chinhphu.vn/?docid=214310&pageid=27160).
+
 **Phạm vi Backend/Web.** Hỗ trợ khách tự hủy khi từ chối phương án trước giao kho. Web kho hiển thị cước chính thức để nhân viên báo khách và thực hiện thao tác xác nhận thu tiền hoặc hủy đơn giúp khách. Khi bàn giao trả kiện, lưu kho, kiện, người nhận và thời điểm bàn giao thực tế. Với đơn đã thu và có khoản hoàn, lưu thông tin hoàn tiền riêng để khách tra cứu trên Shop Live, đồng thời giữ lịch sử khoản thu. Quy tắc hủy và xử lý hàng đã lên xe áp dụng theo BR14/T09. Giữ quy trình đối soát thiếu/dư kiện, điều kiện thanh toán và điều kiện đưa đơn vào hàng chờ lập chuyến hiện hành.
 
-**Bàn giao cho Mobile.** Trong luồng tiếp nhận thông thường, Shop cho khách xác nhận phương án hoặc tự hủy trước khi giao kho. Sau khi kho nhận hàng, Shop đọc trạng thái đơn, khoản thu và tiến độ trả hàng từ Backend. [Hợp đồng API và các trường Shop dùng để hiển thị](docs/HUB_WAREHOUSE_INTAKE_CANCELLATION_API.md).
+**Bàn giao cho Mobile.** Trong luồng tiếp nhận thông thường, Shop hiển thị riêng cước dự kiến và cước chính thức từ Backend. Cước chính thức có sau khi kho xác nhận số cân đo của kiện đủ điều kiện hoặc theo mốc chốt cước trong luồng đối soát. Shop cho khách xác nhận phương án hoặc tự hủy trước khi giao kho. Sau khi kho nhận hàng, Shop đọc trạng thái đơn, khoản thu và tiến độ trả hàng từ Backend. [Hợp đồng API và các trường Shop dùng để hiển thị](docs/HUB_WAREHOUSE_INTAKE_CANCELLATION_API.md).
 
 **Cần chốt.** Cách xử lý khi tuyến thiếu biểu cước để tính cước chính thức. Với đơn đã thu tiền, cần xác nhận trường hợp được hoàn, người có quyền xác nhận, số tiền hoặc phí khấu trừ và thông tin hoàn tiền hiển thị cho khách.
 

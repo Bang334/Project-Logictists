@@ -153,15 +153,20 @@ export class HubOrdersService {
     validateOrderInput(dto, false);
     return dto;
   }
-  private async serviceRoute(tx: Prisma.TransactionClient, source: string | null, destination: string | null) {
+  private async activeServiceRoute(tx: Prisma.TransactionClient, source: string | null, destination: string | null) {
     const now = new Date();
     const route = source && destination && await tx.warehouseServiceRoute.findFirst({ where: { sourceLocationId: source,
       destinationLocationId: destination, active: true, effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }] } });
-    if (!route) throw new ConflictException({ code: 'HUB_ROUTE_UNAVAILABLE', message: 'Cặp kho chưa có tuyến phục vụ còn hiệu lực.' });
+    if (!route) return null;
     await tx.$queryRaw`SELECT id FROM warehouse_service_routes WHERE id=${route.id} FOR SHARE`;
     const current = await tx.warehouseServiceRoute.findFirst({ where: { id: route.id, active: true, effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }] } });
     if (!current) throw new ConflictException('Tuyến phục vụ vừa thay đổi.');
     return current;
+  }
+  private async serviceRoute(tx: Prisma.TransactionClient, source: string | null, destination: string | null) {
+    const route = await this.activeServiceRoute(tx, source, destination);
+    if (!route) throw new ConflictException({ code: 'HUB_ROUTE_UNAVAILABLE', message: 'Cặp kho chưa có tuyến phục vụ còn hiệu lực.' });
+    return route;
   }
   private async servicePath(tx: Prisma.TransactionClient, source: string | null, destination: string | null, relayId: string | null | undefined, branchId: string) {
     if (!relayId) return [await this.serviceRoute(tx, source, destination)];
@@ -183,13 +188,16 @@ export class HubOrdersService {
     return this.commands.run(user, 'HUB_ORDER_CREATE', key, input, async (tx, current) => { await this.canonical(tx, current, input); }, async (tx, commandId, current) => {
       if (input.items.some(i => i.id || i.packages.some(p => p.id))) throw new BadRequestException('Yêu cầu mới không nhận ID kiện/dòng có sẵn.');
       const dto = await this.canonical(tx, current, input);
-      await this.servicePath(tx, dto.stops[0].locationId ?? null, dto.stops[1].locationId ?? null, input.relayLocationId, dto.branchId);
+      const routes = await this.servicePath(tx, dto.stops[0].locationId ?? null, dto.stops[1].locationId ?? null, input.relayLocationId, dto.branchId);
       const id = randomUUID();
       await tx.order.create({ data: { id, orderNumber: HUB_ORDER_NUMBER_PREFIX + randomUUID().toUpperCase(),
         customerId: dto.customerId, branchId: dto.branchId, hubRelayLocationId: input.relayLocationId, status: 'DRAFT', packageDataStatus: 'COMPLETE', notes: dto.notes,
         ...(input.requestedAddresses ? { hubRequestedAddresses: hubJson(input.requestedAddresses) } : {}) } });
       await this.orders.writeContents(tx, id, dto, 'DRAFT', undefined, true);
       await this.orders.saveDraftProtectionFee(tx, id, dto);
+      const draft = await this.detail(tx, current, id, 'orders.write');
+      const estimate = this.freightQuote(draft, routes, true);
+      if (estimate) await tx.order.update({ where: { id }, data: { hubEstimatedAmountVnd: estimate.amountVnd } });
       return this.emit(tx, id, current, commandId, 'CREATED');
     });
   }
@@ -201,14 +209,19 @@ export class HubOrdersService {
       const relayId = input.relayLocationId === undefined ? old.hubRelayLocationId : input.relayLocationId;
       const dto = await this.canonical(tx, current, input, relayId);
       if (dto.branchId !== old.branchId || dto.customerId !== old.customerId) throw new BadRequestException('Không đổi khách hàng hoặc chi nhánh chủ trì của yêu cầu.');
-      if (relayId) await this.servicePath(tx, dto.stops[0].locationId ?? null, dto.stops[1].locationId ?? null, relayId, dto.branchId);
+      const source = dto.stops[0].locationId ?? null;
+      const destination = dto.stops[1].locationId ?? null;
+      const directRoute = relayId ? null : await this.activeServiceRoute(tx, source, destination);
+      const routes = relayId ? await this.servicePath(tx, source, destination, relayId, dto.branchId) : directRoute ? [directRoute] : [];
       dto.stops = dto.stops.map(s => ({ ...s, id: old.stops.find(o => o.type === s.type)?.id }));
       this.orders.validateOwnedIds(old, dto);
       await this.orders.writeContents(tx, id, dto, 'DRAFT', old, true);
       await this.orders.saveDraftProtectionFee(tx, id, dto, old.charges[0]?.id);
+      const draft = await this.detail(tx, current, id, 'orders.write');
+      const estimate = this.freightQuote(draft, routes, true);
       await tx.order.update({ where: { id }, data: { notes: input.notes ?? null, hubRelayLocationId: relayId, reviewStatus: null, submittedAt: null,
         ...(input.requestedAddresses ? { hubRequestedAddresses: hubJson(input.requestedAddresses) } : {}),
-        reviewedAt: null, reviewedByUserId: null, reviewNote: null, version: { increment: 1 } } });
+        hubEstimatedAmountVnd: estimate?.amountVnd ?? null, reviewedAt: null, reviewedByUserId: null, reviewNote: null, version: { increment: 1 } } });
       return this.emit(tx, id, current, commandId, 'UPDATED');
     });
   }
@@ -222,8 +235,11 @@ export class HubOrdersService {
     return this.commands.run(user, 'HUB_ORDER_SUBMIT', key, { id, version }, async (tx, current) => { await this.detail(tx, current, id, 'orders.write'); }, async (tx, commandId, current) => {
       const order = await this.lock(tx, current, id, version);
       if (order.status !== 'DRAFT' || ![null, 'NEEDS_INFORMATION'].includes(order.reviewStatus)) throw new ConflictException('Yêu cầu không ở trạng thái có thể gửi duyệt.');
-      await this.servicePath(tx, order.stops.find(s => s.type === 'PICKUP')?.locationId ?? null, order.stops.find(s => s.type === 'DELIVERY')?.locationId ?? null, order.hubRelayLocationId, order.branchId);
-      await tx.order.update({ where: { id }, data: { reviewStatus: 'SUBMITTED', submittedAt: new Date(), version: { increment: 1 } } });
+      const routes = await this.servicePath(tx, order.stops.find(s => s.type === 'PICKUP')?.locationId ?? null,
+        order.stops.find(s => s.type === 'DELIVERY')?.locationId ?? null, order.hubRelayLocationId, order.branchId);
+      const estimate = this.freightQuote(order, routes, true);
+      await tx.order.update({ where: { id }, data: { reviewStatus: 'SUBMITTED', submittedAt: new Date(),
+        hubEstimatedAmountVnd: estimate?.amountVnd ?? null, version: { increment: 1 } } });
       return this.emit(tx, id, current, commandId, 'HUB_SUBMITTED');
     });
   }
@@ -255,16 +271,22 @@ export class HubOrdersService {
       destination: { full: destination.receivingFull, options: destinationOptions } };
   }
 
-  private async quotedFreight(tx: Prisma.TransactionClient, order: OrderRecord, source: string, destination: string) {
-    if (source === destination) throw new ConflictException('Kho nguồn và kho đích phải khác nhau.');
-    const routes = await this.servicePath(tx, source, destination, order.hubRelayLocationId, order.branchId);
+  private freightQuote(order: OrderRecord, routes: readonly { freightTariff: Prisma.JsonValue }[], allowIncomplete = false) {
     const tariffs = routes.flatMap(route => {
       const tariff = readFreightTariff(route.freightTariff);
       return tariff ? [tariff] : [];
     });
     if (!tariffs.length) return null;
-    if (tariffs.length !== routes.length) throw new ConflictException('Cần cấu hình biểu cước cho đủ các chặng.');
+    if (tariffs.length !== routes.length) {
+      if (allowIncomplete) return null;
+      throw new ConflictException('Cần cấu hình biểu cước cho đủ các chặng.');
+    }
     return { tariffs, amountVnd: calculateFreight(tariffs, order.items.flatMap(item => item.packages), Number(order.charges[0]?.amount ?? 0)) };
+  }
+
+  private async quotedFreight(tx: Prisma.TransactionClient, order: OrderRecord, source: string, destination: string) {
+    if (source === destination) throw new ConflictException('Kho nguồn và kho đích phải khác nhau.');
+    return this.freightQuote(order, await this.servicePath(tx, source, destination, order.hubRelayLocationId, order.branchId));
   }
 
   async warehouseQuote(user: Principal, id: string, input: HubWarehouseQuoteDto) {
@@ -310,7 +332,7 @@ export class HubOrdersService {
           (order.reviewStatus === 'APPROVED' && order.hubEstimatedAmountVnd != null && input.decision === 'APPROVED'))) {
         throw new ConflictException('Chỉ duyệt yêu cầu đã gửi hoặc cập nhật đề xuất đang chờ khách.');
       }
-      let estimatedAmountVnd = input.estimatedAmountVnd ?? null;
+      let estimatedAmountVnd = input.estimatedAmountVnd ?? (input.decision === 'NEEDS_INFORMATION' ? order.hubEstimatedAmountVnd : null);
       let tariffSnapshot: Prisma.InputJsonValue | typeof Prisma.DbNull = Prisma.DbNull;
       if (input.decision === 'APPROVED') {
         const stops = [order.stops.find(stop => stop.type === 'PICKUP'), order.stops.find(stop => stop.type === 'DELIVERY')];
@@ -408,7 +430,7 @@ export class HubOrdersService {
         tripIds.add(link.tripId);
         tripsByPackage.set(link.packageId, tripIds);
       }
-      const detail = { ...order, ...hubIntakeState(current),
+      const detail = { ...order, ...hubIntakeState(current), hubEstimatedAmountVnd: current.hubEstimatedAmountVnd,
         hubFinalAmountVnd: current.hubFinalAmountVnd, hubPaidAt: current.hubPaidAt, hubPaidAmountVnd: current.hubPaidAmountVnd,
         itinerary, itineraryLimit: 100, eventLimitPerStream: 100, events: order.events.reverse(),
         packages: order.packages.map(pkg => ({ ...pkg, tripIds: [...(tripsByPackage.get(pkg.id) ?? [])], events: pkg.events.reverse() })) };

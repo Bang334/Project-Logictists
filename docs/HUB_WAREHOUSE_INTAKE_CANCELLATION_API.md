@@ -6,10 +6,23 @@
 
 | API | Hợp đồng |
 |---|---|
+| `POST /hub/orders`, `PATCH /hub/orders/:id`, `POST /hub/orders/:id/submit` | Trả `hubEstimatedAmountVnd` tính từ thông tin khai báo và biểu cước đang có hiệu lực khi đủ biểu cước cho tất cả chặng. `null` nghĩa là đang chờ báo cước. Điều phối viên vẫn gửi phương án cho khách và lưu biểu cước áp dụng tại bước duyệt. |
 | `POST /hub/orders/:id/confirm-service` | Gửi `version`, `acceptedProtectionFeeVnd` và `acceptedEstimatedAmountVnd` nếu đơn có cước dự kiến. HTTP 201 trả chi tiết đơn. |
 | `POST /hub/orders/:id/cancel` | Gửi `{ "version": 7, "reason": "Khách từ chối phương án" }`. HTTP 201 trả chi tiết đơn, `status: "CANCELLED"`, `hubCustomerCanCancel: false` và `hubWarehouseReturn: null` đối với hủy trước khi giao kho. |
 | `GET /hub/orders`, `GET /hub/orders/:id` | Đọc `version`, `status`, `hubCustomerCanCancel`, `hubWarehouseReturn`, `hubEstimatedAmountVnd`, `hubFinalAmountVnd`, `hubPaidAt`, `hubPaidAmountVnd`. Chi tiết đơn có `cancellation` chứa lý do và thời điểm hủy. |
-| `GET /hub/orders/:id/tracking` | Có `hubCustomerCanCancel`, `hubWarehouseReturn`, `hubFinalAmountVnd`, `hubPaidAt`, `hubPaidAmountVnd` và lịch sử từng kiện. Dùng chi tiết đơn để lấy `version` mới trước khi ghi. |
+| `GET /hub/orders/:id/tracking` | Có `hubCustomerCanCancel`, `hubWarehouseReturn`, `hubEstimatedAmountVnd`, `hubFinalAmountVnd`, `hubPaidAt`, `hubPaidAmountVnd` và lịch sử từng kiện. Dùng chi tiết đơn để lấy `version` mới trước khi ghi. |
+
+Các khoản cước trả bằng số nguyên VND. Hiển thị `hubEstimatedAmountVnd` là **Cước dự kiến**. Sau khi kho xác nhận phiếu nhận hợp lệ, tải lại đơn hoặc tracking khi nhận `hub:order-updated` và hiển thị `hubFinalAmountVnd` là **Cước chính thức**. Hiển thị **Chờ báo cước** khi giá dự kiến là `null`, và chờ kho cập nhật khi giá chính thức là `null`. Cước dự kiến trước duyệt là giá tham khảo. Khi điều phối viên gửi phương án, App lấy số mới từ chi tiết đơn để gửi `acceptedEstimatedAmountVnd`.
+
+Ví dụ một đơn theo biểu cước trong bộ kiểm thử. App hiển thị kết quả do Backend trả ở từng mốc.
+
+| Mốc | `hubEstimatedAmountVnd` | `hubFinalAmountVnd` | `hubPaidAmountVnd` |
+|---|---:|---:|---:|
+| Tạo đơn | 9000 | `null` | `null` |
+| Kho xác nhận phiếu cân đo | 9000 | 15000 | `null` |
+| Kho ghi nhận đã thu | 9000 | 15000 | 15000 |
+
+Phiên bản API này dùng công thức đang vận hành của biểu cước. Công thức biên lợi nhuận, VAT và bốc dỡ bổ sung đang được ghi nhận ở mức nghiệp vụ trong [kế hoạch TMS](../KE_HOACH_TMS.md#luong-xac-nhan-va-thanh-toan-don-lien-kho).
 
 `hubCustomerCanCancel` cho phép tự hủy đơn của khách đang `DRAFT` hoặc `CONFIRMED`, trong 24 giờ kể từ lúc đặt và trước khi kho ghi nhận phiếu nguồn đang hoạt động hoặc đã xác nhận, hàng đã có vị trí thực tế, lên xe hoặc được bàn giao. Backend kiểm tra lại điều kiện trong lệnh hủy. Sau bàn giao, Shop tải lại trạng thái từ Backend. Luồng quyết định riêng cho đối soát thiếu/dư tiếp tục dùng `hubIntakeReview` và lệnh hiện có.
 

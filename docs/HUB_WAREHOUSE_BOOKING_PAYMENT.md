@@ -13,8 +13,8 @@
 ## Hợp đồng Shop Live
 
 1. Khi tạo hoặc sửa bản khai, gửi `requestedAddresses` gồm `sender` và `recipient`. Mỗi đầu gồm `address`, `latitude`, `longitude` do khách chọn và xác nhận. Hệ thống lưu địa chỉ này riêng với địa chỉ kho trên `stops`.
-2. Sau khi đơn được duyệt, tải lại `GET /hub/orders/:id`. Nếu `hubEstimatedAmountVnd` có giá trị, hiển thị cặp kho hiện tại trên `stops` và tổng cước này. Cùng với `version` và `acceptedProtectionFeeVnd` đang dùng, gửi `acceptedEstimatedAmountVnd` trong `POST /hub/orders/:id/confirm-service`. Nếu trả 409, tải lại thông tin trước khi xác nhận. Nếu nhận `HUB_WAREHOUSE_RECEIVING_CHANGED`, hiển thị chờ điều phối viên gửi lại phương án.
-3. Sau khi kho ghi nhận, đọc `hubPaidAt` và `hubPaidAmountVnd` từ chi tiết đơn. Hiển thị bill đã thu tiền với mã đơn, số tiền VND và thời điểm. Có thể làm mới khi nhận `hub:order-updated` hoặc mở lại màn.
+2. Sau khi tạo, sửa hoặc gửi yêu cầu, hiển thị `hubEstimatedAmountVnd` từ phản hồi. Giá trị `null` nghĩa là đang chờ báo cước. Khi đơn được duyệt, tải lại `GET /hub/orders/:id`, hiển thị kho trên phương án hiện hành và dùng tổng cước mới nhất làm `acceptedEstimatedAmountVnd` trong `POST /hub/orders/:id/confirm-service`, cùng với `version` và `acceptedProtectionFeeVnd`. Nếu trả 409, tải lại thông tin trước khi xác nhận. Nếu nhận `HUB_WAREHOUSE_RECEIVING_CHANGED`, hiển thị chờ điều phối viên gửi lại phương án.
+3. Sau khi kho xác nhận phiếu kiểm đếm đủ điều kiện, tải lại đơn và hiển thị `hubFinalAmountVnd` là cước chính thức, cạnh cước dự kiến. Dùng `hubPaidAt` và `hubPaidAmountVnd` để hiển thị khoản đã thu và thời điểm ghi nhận. Có thể làm mới khi nhận `hub:order-updated` hoặc mở lại màn.
 
 Đơn cũ tiếp tục dùng hợp đồng cũ khi thiếu địa chỉ gửi nhận và cước dự kiến mới. Nối app và nghiệm thu trên QA trước khi bật luồng cho khách.
 
