@@ -381,8 +381,6 @@ async function fixture(page: Page, warehouseRole: boolean, admin = false, lead =
       homeArrival = '2026-12-07T01:45:00.000Z';
       return response({}, 201);
     }
-    if (path === `/warehouses/${sourceId}/trips/trip-visiting/stops/stop-visiting/arrive`) { visitingArrived = true; return response({}, 201); }
-    if (path === `/warehouses/${sourceId}/trips/trip-visiting/stops/stop-visiting/depart`) { visitingDeparted = true; return response({}, 201); }
     if (path === `/vehicles/${vehicleId}/hub-use-approval` && request.method() === 'POST') {
       if (!lead) return response({ message: 'Không có quyền duyệt' }, 403);
       approvedAt = '2026-12-07T02:00:00.000Z';
@@ -412,7 +410,8 @@ async function fixture(page: Page, warehouseRole: boolean, admin = false, lead =
     }
     return response({ message: `Endpoint fixture chưa khai báo: ${path}` }, 404);
   });
-  return { confirmations, writes, getOrder: () => order, getReceipt: () => receipt, setReceipt: (value: Receipt) => { receipt = value; } };
+  return { confirmations, writes, getOrder: () => order, getReceipt: () => receipt, setReceipt: (value: Receipt) => { receipt = value; },
+    setVisitProgress: (stage: 'arrived' | 'departed') => { visitingArrived = true; visitingDeparted = stage === 'departed'; } };
 }
 
 test('reuses the save command after a lost response and hides the saved package after reload', async ({ page }) => {
@@ -535,18 +534,18 @@ test.describe('warehouse time with a UTC browser', () => {
   test.use({ timezoneId: 'UTC' });
 
   test('shows planned arrival, actual arrival and departure in the warehouse timezone', async ({ page }) => {
-    await fixture(page, true);
+    const { setVisitProgress } = await fixture(page, true);
     await page.goto('/warehouses');
     await page.getByRole('tab', { name: 'Chuyến tại kho' }).click();
     await page.getByRole('button', { name: 'Điểm dừng chuyến TRIP-GHE-KHO', exact: true }).click();
     const stop = page.getByRole('region', { name: 'Điểm dừng tại kho của TRIP-GHE-KHO', exact: true });
     await expect(stop.getByText('Kế hoạch đến 09:00:00 7/12/2026')).toBeVisible();
     await expect(stop.getByText('Thực đến chưa xác nhận')).toBeVisible();
-    await stop.getByRole('button', { name: 'Xác nhận xe đến' }).click();
-    await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+    setVisitProgress('arrived');
+    await page.getByRole('button', { name: 'Tải lại chuyến tại kho' }).click();
     await expect(stop.getByText('Thực đến 09:00:00 7/12/2026')).toBeVisible();
-    await stop.getByRole('button', { name: 'Xác nhận xe rời' }).click();
-    await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+    setVisitProgress('departed');
+    await page.getByRole('button', { name: 'Tải lại chuyến tại kho' }).click();
     await expect(stop.getByText('Thực rời 09:15:00 7/12/2026')).toBeVisible();
   });
 });
@@ -1189,7 +1188,7 @@ test('dashboard filters network incidents and opens the selected trip', async ({
   await expect(page).toHaveURL(/\/trips\?trip=/);
 });
 
-test('warehouse confirms arrival and departure at a depot with the displayed version', async ({ page }) => {
+test('warehouse displays driver arrival and departure without submitting milestones', async ({ page }) => {
   await fixture(page, true);
   const tripId = 'trip-milestone', stopId = 'start-depot', stamp = '2026-12-05T02:00:00Z';
   let version = 2;
@@ -1203,21 +1202,20 @@ test('warehouse confirms arrival and departure at a depot with the displayed ver
   } }));
   await page.route(`https://hub-api.test/warehouses/${sourceId}/trips/${tripId}/stops/${stopId}/*`, route => {
     const name = new URL(route.request().url()).pathname.split('/').pop()!;
-    expect(route.request().postDataJSON()).toEqual({ version });
-    expect(route.request().headers()['idempotency-key']).toMatch(/^[a-f0-9-]{36}$/);
     writes.push(name);
-    if (name === 'arrive') { stop.actualArrivalTime = stamp; stop.status = 'COMPLETED'; }
-    else stop.actualDepartureTime = stamp;
-    version++;
-    return route.fulfill({ status: 201, json: { id: tripId, version } });
+    return route.fulfill({ status: 404, json: {} });
   });
   await page.goto('/warehouses');
   await page.getByRole('tab', { name: 'Chuyến tại kho' }).click();
   await page.getByRole('button', { name: /^Điểm dừng chuyến / }).click();
   await expect(page.getByRole('cell', { name: /^Kho xuất phát/ })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Xác nhận xe đến' }).click();
-  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  await expect(page.getByText('Chờ tài xế xác nhận đến kho trên ứng dụng.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Xác nhận xe đến' })).toHaveCount(0);
+  stop.actualArrivalTime = stamp;
+  stop.status = 'COMPLETED';
+  version++;
+  await page.getByRole('button', { name: 'Tải lại chuyến tại kho' }).click();
   await expect(page.getByText('Chờ tài xế nhận chuyến trên ứng dụng.', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
   departureDriverStatus = 'REJECTED';
@@ -1226,10 +1224,12 @@ test('warehouse confirms arrival and departure at a depot with the displayed ver
   await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
   departureDriverStatus = 'ACCEPTED';
   await page.getByRole('button', { name: 'Tải lại chuyến tại kho' }).click();
-  await page.getByRole('button', { name: 'Xác nhận xe rời' }).click();
-  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  await expect(page.getByText('Đã bàn giao · Chờ tài xế xác nhận rời kho trên ứng dụng.')).toBeVisible();
+  stop.actualDepartureTime = stamp;
+  version++;
+  await page.getByRole('button', { name: 'Tải lại chuyến tại kho' }).click();
   await expect(page.getByText(/Thực rời/)).toBeVisible();
-  expect(writes).toEqual(['arrive', 'depart']);
+  expect(writes).toEqual([]);
 });
 
 test('account table keeps long names legible and lock accessible on narrow screens', async ({ page }) => {
@@ -1319,15 +1319,14 @@ for (const gpsDeparture of [false, true]) test(`warehouse groups a depot and pic
     action++;
     await route.fulfill({ status: 201, json: { id: tripId, version: action + 1 } });
   };
-  await page.route(`${warehousePath}/trips/${tripId}/stops/depot/*`, record);
   await page.route(`${warehousePath}/stops/pickup/load`, record);
   await page.goto('/warehouses');
   await page.getByRole('tab', { name: 'Chuyến tại kho', exact: true }).click();
   await page.getByRole('button', { name: 'Điểm dừng chuyến HUB-VISIT' }).click();
-  await expect(page.getByRole('button', { name: 'Xác nhận xe đến' })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Xác nhận xe đến' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Xác nhận xuất kiện' })).toBeDisabled();
-  await page.getByRole('button', { name: 'Xác nhận xe đến' }).click();
-  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  action = 1;
+  await page.getByRole('button', { name: 'Tải lại chuyến tại kho' }).click();
   await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
   const firstPickup = page.getByRole('row').filter({ has: page.getByRole('cell', { name: /Lấy hàng · Điểm 1/ }) }).last();
   const secondPickup = page.getByRole('row').filter({ has: page.getByRole('cell', { name: /Lấy hàng · Điểm 2/ }) }).last();
@@ -1347,16 +1346,14 @@ for (const gpsDeparture of [false, true]) test(`warehouse groups a depot and pic
   if (gpsDeparture) {
     await expect(page.getByText('Được phép rời kho · Chờ GPS xác nhận xe đã rời', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
-    expect(commands).toEqual([['arrive', { version: 1, visit: true }], ['load', { expectedTripVersion: 2, visit: true, checkedTaskIds: ['one', 'two'] }]]);
+    expect(commands).toEqual([['load', { expectedTripVersion: 2, visit: true, checkedTaskIds: ['one', 'two'] }]]);
     return;
   }
-  await page.getByRole('button', { name: 'Xác nhận xe rời' }).click();
-  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
-  await expect.poll(() => commands).toEqual([
-    ['arrive', { version: 1, visit: true }],
-    ['load', { expectedTripVersion: 2, visit: true, checkedTaskIds: ['one', 'two'] }],
-    ['depart', { version: 3, visit: true }],
-  ]);
+  await expect(page.getByText('Đã bàn giao · Chờ tài xế xác nhận rời kho trên ứng dụng.')).toBeVisible();
+  action = 3;
+  await page.getByRole('button', { name: 'Tải lại chuyến tại kho' }).click();
+  await expect(page.getByText(/^Thực rời/).first()).toBeVisible();
+  expect(commands).toEqual([['load', { expectedTripVersion: 2, visit: true, checkedTaskIds: ['one', 'two'] }]]);
 });
 
 test('dispatcher closes an eligible trip after reviewing the recorded depot arrival', async ({ page }) => {
@@ -1402,8 +1399,8 @@ test('dispatcher closes an eligible trip after reviewing the recorded depot arri
   await expect(page.getByRole('button', { name: 'Kết thúc chuyến', exact: true })).toHaveCount(0);
 });
 
-test('warehouse records arrival and departure from the trip tab', async ({ page }) => {
-  const { writes } = await fixture(page, true);
+test('warehouse monitors driver milestones from the trip tab', async ({ page }) => {
+  const { writes, setVisitProgress } = await fixture(page, true);
   const vehicleRosterRequests: string[] = [];
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
@@ -1429,16 +1426,13 @@ test('warehouse records arrival and departure from the trip tab', async ({ page 
   await expect(visiting.getByText('Đang thực hiện chuyến')).toBeVisible();
   await visiting.getByRole('button', { name: 'Điểm dừng chuyến TRIP-GHE-KHO', exact: true }).click();
   const visitingDetails = page.getByRole('region', { name: 'Điểm dừng tại kho của TRIP-GHE-KHO', exact: true });
-  await visitingDetails.getByRole('button', { name: 'Xác nhận xe đến' }).click();
-  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
-  await visitingDetails.getByRole('button', { name: 'Xác nhận xe rời' }).click();
-  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  await expect(visitingDetails.getByRole('button', { name: 'Xác nhận xe đến' })).toHaveCount(0);
+  setVisitProgress('departed');
+  await page.getByRole('button', { name: 'Tải lại chuyến tại kho' }).click();
   await expect(visitingDetails.getByText(/^Thực rời/)).toBeVisible();
   await expect(visitingDetails.getByRole('button', { name: 'Xác nhận xe rời' })).toHaveCount(0);
   expect(vehicleRosterRequests).toEqual([]);
-  expect(writes.map(({ path, body, key }) => [path.split('/').at(-1), body, !!key])).toEqual([
-    ['arrive', { version: 2 }, true], ['depart', { version: 3 }, true],
-  ]);
+  expect(writes).toEqual([]);
 });
 
 test('dispatcher with an additional warehouse lookup grant reconciles vehicle locations by plate', async ({ page }) => {
@@ -1517,11 +1511,9 @@ test('warehouse web workflow with mock API: measurements, failed confirmation/re
   await expect(conditionSelect).toBeEnabled();
   await page.locator('.ant-select').filter({ has: conditionSelect }).locator('.ant-select-selector').click();
   await page.locator('.ant-select-dropdown:visible').getByText('Nguyên vẹn', { exact: true }).click();
-  for (const [label, value] of [['Dài thực tế (mm)', '300'], ['Rộng thực tế (mm)', '200'], ['Cao thực tế (mm)', '100']]) {
+  for (const label of ['Dài thực tế (mm)', 'Rộng thực tế (mm)', 'Cao thực tế (mm)', 'Khối lượng thực tế (g)']) {
     await expect(page.getByLabel(label, { exact: true })).toHaveValue('');
-    await page.getByLabel(label, { exact: true }).fill(value);
   }
-  await page.getByLabel('Khối lượng thực tế (g)', { exact: true }).fill('1000');
   await page.getByRole('button', { name: 'Lưu phiếu kiểm đếm', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('tab', { name: 'Phiếu kiểm đếm' })).toHaveAttribute('aria-selected', 'true');
@@ -1545,13 +1537,14 @@ test('warehouse web workflow with mock API: measurements, failed confirmation/re
   const confirm = async () => { await page.getByRole('button', { name: 'Xác nhận phiếu', exact: true }).click(); await page.getByRole('button', { name: 'Xác nhận thực nhận', exact: true }).click(); };
   await confirm();
   await expect(page.getByText('Kiểm thử: chưa xác nhận, hãy thử lại', { exact: true })).toBeVisible();
-  await expect(page.getByText('DRAFT', { exact: true })).toBeVisible();
+  await expect(page.getByText('Phiếu nháp', { exact: true })).toBeVisible();
   await confirm();
-  await expect(page.getByText('CONFIRMED', { exact: true })).toBeVisible();
+  await expect(page.getByText('Đã xác nhận thực nhận', { exact: true })).toBeVisible();
   expect(state.confirmations).toHaveLength(2);
   expect(state.confirmations[0].key).toBe(state.confirmations[1].key);
   expect(state.confirmations[0].key).toMatch(/^[0-9a-f-]{36}$/);
-  expect(state.writes.find(w => w.path.endsWith('/receipts'))?.body).toMatchObject({ receiptType: 'FROM_SHIPPER', handedOverByName: 'Người giao thực tế', items: [{ packageId, result: 'RECEIVED', condition: 'GOOD', measuredWeightG: '1000' }] });
+  expect(state.writes.find(w => w.path.endsWith('/receipts'))?.body).toMatchObject({ receiptType: 'FROM_SHIPPER', handedOverByName: 'Người giao thực tế' });
+  expect(state.writes.find(w => w.path.endsWith('/receipts'))?.body.items).toEqual([{ packageId, result: 'RECEIVED', condition: 'GOOD' }]);
   await page.reload(); await page.getByRole('tab', { name: 'Kiện tại kho' }).click();
   await expect(page.getByText('PKG-TEST', { exact: true })).toBeVisible(); await expect(page.getByText('READY', { exact: true })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1698,7 +1691,7 @@ test('warehouse confirms the checked unload sequence before departure', async ({
   await page.getByRole('button', { name: 'Nhận lại kiện · DON-HUY' }).click();
   await expect(page.locator('ol li')).toHaveText(['PKG-TOP', 'PKG-BOTTOM']);
   await page.getByRole('button', { name: 'Xác nhận nhận lại', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Xác nhận xe rời' })).toBeVisible();
+  await expect(page.getByText('Đã bàn giao · Chờ tài xế xác nhận rời kho trên ứng dụng.')).toBeVisible();
 });
 
 test('dispatcher workspace lists new driver reports and removes six legacy entries', async ({ page }) => {

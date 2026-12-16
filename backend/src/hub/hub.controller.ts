@@ -5,7 +5,7 @@ import { WarehousesService } from './warehouses.service';
 import { HubExecutionService } from './hub-execution.service';
 import { HubBreakdownReport, HubIncidentCommand, HubIncidentQuery, HubIncidentsService } from './hub-incidents.service';
 import { ConfirmHubServiceDto, ConfirmWarehouseReceiptDto, CreateHubOrderDto, CreateServiceRouteDto, CreateWarehouseDto,
-  CreateWarehouseReceiptDto, HubCancelDto, HubOrderQueryDto, HubPageDto, HubRouteQueryDto, HubTimestampDto, HubVehicleDoorDto, HubVersionDto, LoadWarehouseStopDto, ReviewHubOrderDto, UpdateHubOrderDto, UpdateServiceRouteDto, UpdateWarehouseDto, UpdateWarehouseReceiptDto, VehicleCheckInDto, WarehouseVehicleLookupDto, WarehouseVehiclesQueryDto, WarehouseStopsQueryDto, WarehouseReceiptsQueryDto, WarehouseMilestoneDto } from './hub.dto';
+  CreateWarehouseReceiptDto, HubCancelDto, HubOrderQueryDto, HubPageDto, HubRouteQueryDto, HubTimestampDto, HubVehicleDoorDto, HubVersionDto, LoadWarehouseStopDto, ReviewHubOrderDto, UpdateHubOrderDto, UpdateServiceRouteDto, UpdateWarehouseDto, UpdateWarehouseReceiptDto, VehicleCheckInDto, WarehouseVehicleLookupDto, WarehouseVehiclesQueryDto, WarehouseStopsQueryDto, WarehouseReceiptsQueryDto } from './hub.dto';
 import { ConfirmWarehousePaymentDto, HubWarehouseQuoteDto, IntakeDecisionDto, IntakeQuoteDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
 
 @Controller('hub/driver-incident-reports')
@@ -130,16 +130,6 @@ export class WarehousesController {
   @Post(':id/stops/:stopId/orders/:orderId/cancellation-unload') @RequirePermission('warehouses.receive')
   confirmCancellationUnload(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('stopId', ParseUUIDPipe) stopId: string, @Param('orderId', ParseUUIDPipe) orderId: string, @Body() dto: HubVersionDto, @Headers('idempotency-key') key?: string) {
     return this.orders.confirmCancellationUnload(req.user, id, stopId, orderId, dto.version, key);
-  }
-  @Post(':id/trips/:tripId/stops/:stopId/arrive')
-  @RequirePermission('warehouses.release')
-  arrive(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Param('stopId', ParseUUIDPipe) stopId: string, @Body() dto: WarehouseMilestoneDto, @Headers('idempotency-key') key?: string) {
-    return this.execution.arrive(req.user, tripId, stopId, dto.version, key, id, dto.visit);
-  }
-  @Post(':id/trips/:tripId/stops/:stopId/depart')
-  @RequirePermission('warehouses.release')
-  depart(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Param('stopId', ParseUUIDPipe) stopId: string, @Body() dto: WarehouseMilestoneDto, @Headers('idempotency-key') key?: string) {
-    return this.execution.depart(req.user, tripId, stopId, dto.version, key, id, dto.visit);
   }
 }
 

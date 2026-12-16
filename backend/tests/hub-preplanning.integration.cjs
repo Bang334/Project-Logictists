@@ -37,6 +37,7 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
     packageId: id, result: 'RECEIVED', condition: 'GOOD', measuredLengthMm: 100,
     measuredWidthMm: 200, measuredHeightMm: 300, measuredWeightG: '1000', ...fields,
   });
+  const received = packageId => ({ packageId, result: 'RECEIVED', condition: 'GOOD' });
 
   try {
     const customer = await db.user.create({ data: { username: 'preplan-customer-' + tenant,
@@ -138,11 +139,19 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const pending = { receiptType: 'FROM_SHIPPER', items: [{ packageId: a.id, result: 'PENDING' }] };
       await request(receiptPath, outsideWarehouse, 404, pending);
       await request(receiptPath, dispatcher, 403, pending);
-      await request(receiptPath, warehouse, 400, { receiptType: 'FROM_SHIPPER',
-        items: [{ packageId: a.id, result: 'RECEIVED', condition: 'GOOD' }] });
+      await db.package.update({ where: { id: b.id }, data: { declaredLengthMm: null, declaredWidthMm: null, declaredHeightMm: null } });
+      await request(receiptPath, warehouse, 400, { receiptType: 'FROM_SHIPPER', items: [received(b.id)] });
+      await db.package.update({ where: { id: b.id }, data: {
+        declaredLengthMm: b.declaredLengthMm, declaredWidthMm: b.declaredWidthMm, declaredHeightMm: b.declaredHeightMm,
+      } });
+      const defaults = await receipt([received(b.id)]);
+      assert.deepEqual(defaults.items.map(({ measuredLengthMm, measuredWidthMm, measuredHeightMm, measuredWeightG }) =>
+        [measuredLengthMm, measuredWidthMm, measuredHeightMm, measuredWeightG]), [[100, 200, 300, '1000']]);
+      await request(receiptPath + '/' + defaults.id + '/cancel', warehouse, 201,
+        { version: defaults.version, reason: 'Reopen as part of the complete handoff' });
       const draft = await request(receiptPath, warehouse, 201, pending);
       await request(receiptPath + '/' + draft.id + '/confirm', warehouse, 409, { version: draft.version });
-      const measuredItems = [measure(a.id, { measuredLengthMm: 105 }), measure(b.id)];
+      const measuredItems = [{ ...received(a.id), measuredLengthMm: 105 }, received(b.id)];
       await request(receiptPath, warehouse, 409, { receiptType: 'FROM_SHIPPER', items: measuredItems });
       const changed = await request(receiptPath + '/' + draft.id, warehouse, 200, {
         receiptType: 'FROM_SHIPPER', version: draft.version, items: measuredItems,
@@ -150,7 +159,7 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       await request(receiptPath + '/' + changed.id + '/confirm', warehouse, 400, { version: changed.version });
       const fixed = await request(receiptPath + '/' + changed.id, warehouse, 200, {
         receiptType: 'FROM_SHIPPER', version: changed.version,
-        items: [measure(a.id, { measuredLengthMm: 105, discrepancyReason: 'Repacked in a larger carton' }), measure(b.id)],
+        items: [{ ...measuredItems[0], discrepancyReason: 'Repacked in a larger carton' }, received(b.id)],
       }, 'PATCH');
       const path = receiptPath + '/' + fixed.id + '/confirm';
       const key = randomUUID();
@@ -161,6 +170,9 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const measured = await db.package.findUniqueOrThrow({ where: { id: a.id } });
       assert.equal(measured.declaredLengthMm, 100);
       assert.equal(measured.lengthMm, 105);
+      assert.equal(measured.widthMm, 200);
+      assert.equal(measured.heightMm, 300);
+      assert.equal(measured.weightG, 1000n);
       assert.equal(measured.currentLocationId, source.id);
       assert.equal(measured.measuredByUserId, staff.id);
       assert.ok(measured.measuredAt);

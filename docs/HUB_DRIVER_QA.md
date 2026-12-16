@@ -109,7 +109,9 @@ response, gửi lại nguyên body với cùng khóa. HTTP 409 kèm `code` và `
 Khi nhận `HUB_TRIP_VERSION_CONFLICT`, tải snapshot mới trước khi thao tác tiếp.
 
 Backend kiểm lại quyền, tài xế PRIMARY đã nhận chuyến, thứ tự lượt ghé và điều
-kiện bàn giao dưới khóa chuyến. Kho xác nhận LOAD và UNLOAD. Depart đầu tiên
+kiện bàn giao dưới khóa chuyến. Web kho nhận `warehouse:updated` và tải lại
+lượt ghé để hiển thị mốc thực tế, sau đó xác nhận LOAD và UNLOAD. Hai API ghi
+mốc đến/rời của kho đã bỏ. Depart đầu tiên
 ghi `actualStartTime`. Khi bật `TMS_HUB_GPS_DEPARTURE=true`, nút rời thủ công
 nhận `HUB_GPS_DEPARTURE_REQUIRED` và mốc rời được ghi từ GPS.
 

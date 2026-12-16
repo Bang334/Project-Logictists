@@ -23,6 +23,17 @@ function declaredMeasurement(value: number | string | null | undefined, unit: 'm
   return <span className="warehouse-receipt-declared">{value == null ? 'Bản khai chưa có số đo' : <>Bản khai: <strong>{value} {unit}</strong></>}</span>;
 }
 
+function editableReceiptItem(item: Receipt['items'][number], source: boolean): Receipt['items'][number] {
+  if (!source || item.result !== 'RECEIVED' || !item.package) return item;
+  const declared = item.package;
+  const editable = { ...item };
+  for (const field of dimensionFields) {
+    if (item[field.measured] === declared[field.declared]) editable[field.measured] = undefined;
+  }
+  if (String(item.measuredWeightG) === String(declared.declaredWeightG)) editable.measuredWeightG = undefined;
+  return editable;
+}
+
 function itemChanged(first: ReceiptItem, second: ReceiptItem) {
   return itemFields.some(field => (first[field] ?? '') !== (second[field] ?? ''));
 }
@@ -67,13 +78,13 @@ function ReceiptRow({ index, source, info, recovery, expanded, showOrderNumber, 
     {source && <Row gutter={12}>
       {dimensionFields.map(({ measured, declared, label }) => <Col xs={12} md={6} key={measured}>
         <Form.Item name={[index, measured]} label={label} extra={declaredMeasurement(info[declared], 'mm')}
-          rules={[{ required: received, message: 'Cần số đo thực tế' }]}>
+          rules={[{ required: received && info[declared] == null, message: 'Bản khai thiếu số đo này. Nhập số đo thực tế.' }]}>
           <InputNumber disabled={!received} min={1} max={2147483647} precision={0} style={{ width: '100%' }} />
         </Form.Item>
       </Col>)}
       <Col xs={12} md={6}>
         <Form.Item name={[index, 'measuredWeightG']} label="Khối lượng thực tế (g)" extra={declaredMeasurement(info.declaredWeightG, 'g')}
-          rules={[{ required: received, message: 'Cần khối lượng thực tế' }, { pattern: /^[1-9][0-9]*$/, message: 'Nhập số gram nguyên dương' }]}>
+          rules={[{ required: received && info.declaredWeightG == null, message: 'Bản khai thiếu khối lượng. Nhập khối lượng thực tế.' }, { pattern: /^[1-9][0-9]*$/, message: 'Nhập số gram nguyên dương' }]}>
           <InputNumber<string> stringMode disabled={!received} min="1" max="9223372036854775807" precision={0} style={{ width: '100%' }} />
         </Form.Item>
       </Col>
@@ -113,7 +124,9 @@ export default function WarehouseReceiptForm({ locationId, warehouseName, operat
   useEffect(() => {
     if (!context) return;
     form.resetFields();
-    form.setFieldsValue(context.draft ? { ...context.draft, handedOverByName: context.draft.handedOverByName?.trim() || driverName,
+    form.setFieldsValue(context.draft ? { ...context.draft,
+      items: context.draft.items.map(item => editableReceiptItem(item, context.draft?.receiptType === 'FROM_SHIPPER')),
+      handedOverByName: context.draft.handedOverByName?.trim() || driverName,
       intakeExtras: context.draft.intakeExtras ?? [] } : { receiptType: context.stop ? 'FROM_TRIP' : 'FROM_SHIPPER', tripStopId: context.stop?.id,
       handedOverByName: driverName || context.order?.declaredSenderName?.trim() || undefined,
       items: context.packages.map(p => context.stop && !context.stop.recoveryPackageIds?.includes(p.id) &&
@@ -138,7 +151,7 @@ export default function WarehouseReceiptForm({ locationId, warehouseName, operat
       }
 
       const local: ReceiptInput = form.getFieldsValue(true);
-      const originalItems = new Map(draft.items.map(item => [item.packageId, item]));
+      const originalItems = new Map(draft.items.map(item => [item.packageId, editableReceiptItem(item, source)]));
       const currentItems = new Map(local.items.map(item => [item.packageId, item]));
       const latestIds = new Set(latest.items.map(item => item.packageId));
       if (local.items.some(item => {
@@ -157,12 +170,13 @@ export default function WarehouseReceiptForm({ locationId, warehouseName, operat
         if (saved !== original && saved !== mine) conflicts.push(`${textLabels[field]} · Bản đã lưu: ${saved || '(trống)'}`);
         return mine;
       };
-      const mergedItems = latest.items.map(saved => {
+      const mergedItems = latest.items.map(raw => {
+        const saved = editableReceiptItem(raw, source);
         const original = originalItems.get(saved.packageId), mine = currentItems.get(saved.packageId);
         if (!original || !mine || !itemChanged(original, mine)) return saved;
         // Keep a package's condition, measurements and discrepancy reason together.
         if (itemChanged(original, saved) && itemChanged(saved, mine)) {
-          conflicts.push(`Kiện ${saved.package?.packageCode ?? saved.packageId} · Bản đã lưu: ${savedItemSummary(saved)}`);
+          conflicts.push(`Kiện ${saved.package?.packageCode ?? saved.packageId} · Bản đã lưu: ${savedItemSummary(raw)}`);
         }
         return mine;
       });
@@ -278,7 +292,7 @@ export default function WarehouseReceiptForm({ locationId, warehouseName, operat
       </Form.Item>
       <Typography.Title level={5} className="warehouse-receipt-items-heading">Kiểm đếm từng kiện</Typography.Title>
       <Typography.Paragraph type="secondary">{source
-        ? 'Ghi kết quả thực tế cho từng kiện rồi lưu nháp. Xác nhận phiếu đã kiểm đếm ở tab Phiếu kiểm đếm.'
+        ? 'Chọn kết quả và tình trạng từng kiện. Để trống ô số đo khớp với bản khai của khách. Chỉ nhập ô có sai lệch hoặc chưa có số khai. Sau khi lưu, xác nhận ở tab Phiếu kiểm đếm.'
         : context?.editVisit ? 'Lưu kết quả kiểm đếm rồi xác nhận một lần ở cuối lượt ghé.'
           : 'Đối chiếu thực tế trước khi xác nhận. Kiện thường trên phiếu mới mặc định đã thực nhận và nguyên vẹn. Mở Chi tiết nếu có sai lệch.'}</Typography.Paragraph>
       {!source && unchecked > 0 && <Space wrap style={{ marginBottom: 12 }}>

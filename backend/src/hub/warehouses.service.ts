@@ -689,15 +689,16 @@ export class WarehousesService {
     if ((dto.receiptType === 'FROM_TRIP') !== !!dto.tripStopId) throw new BadRequestException('Phiếu nhận từ chuyến phải có điểm dừng; phiếu từ người gửi không gắn chuyến.');
     if (dto.receiptType !== 'FROM_SHIPPER' && dto.intakeExtras?.length) throw new BadRequestException('Kiện ngoài bản khai chỉ áp dụng tại kho nguồn.');
     if (dto.visitDraft && dto.receiptType !== 'FROM_TRIP') throw new BadRequestException('Phiếu theo lượt ghé chỉ áp dụng khi nhận từ chuyến.');
-    dto.items.forEach(item => validateReceiptItem(item, dto.receiptType === 'FROM_SHIPPER'));
+    const source = dto.receiptType === 'FROM_SHIPPER';
+    if (!source) dto.items.forEach(item => validateReceiptItem(item, false));
     return this.commands.run(user, 'WAREHOUSE_RECEIPT_CREATE', key, { locationId, ...dto }, async (tx, current) => { await requireWarehouse(tx, current, locationId, 'warehouses.receive'); }, async tx => {
-      if (dto.receiptType === 'FROM_SHIPPER') await this.checkSourceDraftPackages(tx, locationId, dto.items);
+      const items = source ? await this.prepareSourceDraftItems(tx, locationId, dto.items) : dto.items;
       if (dto.visitDraft && dto.tripStopId) await this.checkVisitDraft(tx, locationId, dto.tripStopId);
       // Database receipt guards check each package's source or UNLOAD task too.
       const receipt = await tx.warehouseReceipt.create({ data: { receiptNumber: 'WRC-' + randomUUID().toUpperCase(), locationId,
         receiptType: dto.receiptType, tripStopId: dto.tripStopId, handedOverByName: dto.handedOverByName, notes: dto.notes,
         intakeExtras: dto.intakeExtras?.length ? hubJson(dto.intakeExtras) : Prisma.DbNull,
-        items: { create: dto.items.map(item => ({ ...item, measuredWeightG: item.measuredWeightG ? BigInt(item.measuredWeightG) : undefined })) } }, include: receiptInclude });
+        items: { create: items.map(item => ({ ...item, measuredWeightG: item.measuredWeightG ? BigInt(item.measuredWeightG) : undefined })) } }, include: receiptInclude });
       await this.emit(tx, receipt.id, locationId, receipt.version);
       return hubJson(receipt);
     });
@@ -716,7 +717,7 @@ export class WarehousesService {
       throw new ConflictException('Điểm giao đã thay đổi hoặc đã có phiếu nháp. Tải lại chuyến để đối chiếu.');
     }
   }
-  private async checkSourceDraftPackages(tx: Prisma.TransactionClient, locationId: string, items: ReceiptPackageDto[], draftId?: string) {
+  private async prepareSourceDraftItems(tx: Prisma.TransactionClient, locationId: string, items: ReceiptPackageDto[], draftId?: string) {
     const packageIds = [...new Set(items.map(item => item.packageId))];
     // Keep the order-before-package lock order shared with confirmation and the receipt-item trigger.
     await tx.$queryRaw(Prisma.sql`
@@ -732,10 +733,24 @@ export class WarehousesService {
       packageId: { in: packageIds }, receipt: { id: draftId ? { not: draftId } : undefined, locationId, receiptType: 'FROM_SHIPPER', status: 'DRAFT' },
     }, select: { id: true } });
     if (duplicate) throw new ConflictException('Kiện đã có phiếu nháp. Vào Phiếu kiểm đếm để tiếp tục.');
-    const eligible = await tx.package.count({ where: {
-      id: { in: packageIds }, status: 'DRAFT', currentTripId: null, currentLocationId: null,
-    } });
-    if (eligible !== packageIds.length) throw new ConflictException('Kiện không còn chờ tiếp nhận. Hãy tải lại danh sách.');
+    const eligible = await tx.package.findMany({
+      where: { id: { in: packageIds }, status: 'DRAFT', currentTripId: null, currentLocationId: null },
+      select: { id: true, declaredLengthMm: true, declaredWidthMm: true, declaredHeightMm: true, declaredWeightG: true },
+    });
+    if (eligible.length !== packageIds.length) throw new ConflictException('Kiện không còn chờ tiếp nhận. Hãy tải lại danh sách.');
+    const packages = new Map(eligible.map(pkg => [pkg.id, pkg]));
+    return items.map(item => {
+      const pkg = packages.get(item.packageId);
+      const resolved = item.result === 'RECEIVED' && pkg ? {
+        ...item,
+        measuredLengthMm: item.measuredLengthMm ?? pkg.declaredLengthMm ?? undefined,
+        measuredWidthMm: item.measuredWidthMm ?? pkg.declaredWidthMm ?? undefined,
+        measuredHeightMm: item.measuredHeightMm ?? pkg.declaredHeightMm ?? undefined,
+        measuredWeightG: item.measuredWeightG ?? pkg.declaredWeightG?.toString(),
+      } : item;
+      validateReceiptItem(resolved, true);
+      return resolved;
+    });
   }
   private async emit(tx: Prisma.TransactionClient, id: string, locationId: string, version: number) {
     await this.outbox.enqueue({ aggregateType: 'WarehouseReceipt', aggregateId: id, aggregateVersion: version,
@@ -920,17 +935,18 @@ export class WarehousesService {
   }
   async updateReceipt(user: Principal, locationId: string, id: string, dto: UpdateWarehouseReceiptDto, key?: string) {
     if (dto.receiptType !== 'FROM_SHIPPER' && dto.intakeExtras?.length) throw new BadRequestException('Kiện ngoài bản khai chỉ áp dụng tại kho nguồn.');
-    dto.items.forEach(item => validateReceiptItem(item, dto.receiptType === 'FROM_SHIPPER'));
+    const source = dto.receiptType === 'FROM_SHIPPER';
+    if (!source) dto.items.forEach(item => validateReceiptItem(item, false));
     return this.commands.run(user, 'WAREHOUSE_RECEIPT_UPDATE', key, { id, locationId, ...dto }, async (tx, current) => { await requireWarehouse(tx, current, locationId, 'warehouses.receive'); }, async tx => {
       await tx.$queryRaw`SELECT id FROM warehouse_receipts WHERE id=${id} FOR UPDATE`;
       const old = await tx.warehouseReceipt.findFirst({ where: { id, locationId } });
       if (!old) throw new NotFoundException('Không tìm thấy phiếu.');
       if (old.status !== 'DRAFT' || old.version !== dto.version || old.receiptType !== dto.receiptType || old.tripStopId !== (dto.tripStopId ?? null)) throw new ConflictException('Chỉ sửa phiếu nháp đúng phiên bản và ngữ cảnh bàn giao.');
-      if (dto.receiptType === 'FROM_SHIPPER') await this.checkSourceDraftPackages(tx, locationId, dto.items, id);
+      const items = source ? await this.prepareSourceDraftItems(tx, locationId, dto.items, id) : dto.items;
       await tx.warehouseReceiptItem.deleteMany({ where: { receiptId: id } });
       const receipt = await tx.warehouseReceipt.update({ where: { id }, data: { version: { increment: 1 }, notes: dto.notes ?? null, handedOverByName: dto.handedOverByName ?? null,
         intakeExtras: dto.intakeExtras?.length ? hubJson(dto.intakeExtras) : Prisma.DbNull,
-        items: { create: dto.items.map(item => ({ ...item, measuredWeightG: item.measuredWeightG ? BigInt(item.measuredWeightG) : undefined })) } }, include: receiptInclude });
+        items: { create: items.map(item => ({ ...item, measuredWeightG: item.measuredWeightG ? BigInt(item.measuredWeightG) : undefined })) } }, include: receiptInclude });
       await this.emit(tx, receipt.id, locationId, receipt.version);
       return hubJson(receipt);
     });

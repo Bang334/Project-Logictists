@@ -129,9 +129,6 @@ export const hubApi = {
   load: async (locationId: string, stopId: string, expectedTripVersion: number, key: string, visit: boolean, checkedTaskIds: string[]) => {
     await apiClient.post<unknown>(`/warehouses/${locationId}/stops/${stopId}/load`, { expectedTripVersion, ...(visit ? { visit } : {}), checkedTaskIds }, command(key));
   },
-  milestone: async (locationId: string, tripId: string, stopId: string, action: 'arrive' | 'depart', version: number, key: string, visit?: boolean) => {
-    await apiClient.post<unknown>(`/warehouses/${locationId}/trips/${tripId}/stops/${stopId}/${action}`, { version, ...(visit ? { visit } : {}) }, command(key));
-  },
   completeTrip: async (tripId: string, version: number, key: string) => {
     await apiClient.post<unknown>(`/hub/trips/${tripId}/complete`, { version }, command(key));
   },

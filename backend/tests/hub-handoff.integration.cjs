@@ -414,6 +414,13 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       }
       const automatic = mode.startsWith('automatic-');
       const borrowed = mode === 'automatic-borrowed';
+      const separateStart = !automatic && !mode.startsWith('driver-replacement') &&
+        !['grouped-visit', 'relay', 'cancel-ready', 'cancel-assigned', 'cancel-trip', 'cancel-trip-race', 'cancel-trip-split'].includes(mode);
+      const startDepot = separateStart ? await db.location.create({ data: {
+        code: 'handoff-start-' + randomUUID(), name: 'Handoff starting depot', type: 'CENTRAL_WAREHOUSE',
+        managingBranchId: source.managingBranchId, provinceCode: source.provinceCode, address: source.address,
+        latitude: source.latitude, longitude: source.longitude,
+      } }) : source;
       const employee = await db.employee.create({ data: {
         employeeCode: randomUUID(), branchId: source.managingBranchId, fullName: 'Driver fixture', citizenId: randomUUID(), phone: '000', joinedOn: new Date(),
       } });
@@ -437,7 +444,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       let vehicle = await db.vehicle.create({ data: {
         plateNumber: 'handoff-' + randomUUID(), model: 'Handoff test', vehicleTypeId: vehicleType.id,
         homeBranchId: borrowed ? destination.managingBranchId : source.managingBranchId,
-        homeDepotLocationId: borrowed ? destination.id : source.id,
+        homeDepotLocationId: borrowed ? destination.id : startDepot.id,
         ...(borrowed ? { warehousePresenceLocationId: source.id, warehousePresentSince: new Date(),
           currentLatitude: source.latitude, currentLongitude: source.longitude } : {}),
       } });
@@ -457,7 +464,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.ok(eligible.some(row => row.id === vehicle.id));
         assert.ok(eligible.every(row => row.id !== unchecked.id));
       } else if (!borrowed) {
-        await checkIn(source, vehicle, dispatcher);
+        await checkIn(startDepot, vehicle, dispatcher);
       }
       vehicle = await readVehicle(vehicle.id);
       const makeOrder = () => db.order.create({ data: {
@@ -729,15 +736,13 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           assert.deepEqual(command.result, published);
           await acceptFixtureAssignment(trip.id);
           const [start, pickup, delivery] = ['DEPOT_START', 'PICKUP', 'DELIVERY'].map(type => trip.stops.find(s => s.stopType === type));
-          const milestone = (loc, token, stop, action, version) => call('/warehouses/' + loc.id + '/trips/' + trip.id + '/stops/' + stop.id + '/' + action, token, { version }, 201);
-          const arrived = await milestone(intake, intakeToken, start, 'arrive', published.version);
+          const milestone = (stop, action, version) => call('/hub/driver/assignments/' + trip.id + '/visits/' + stop.id + '/' + action, driverToken, { version }, 201);
+          const arrived = await milestone(start, 'arrive', published.version);
           assert.deepEqual(await call(publishPath, dispatcher, publishBody, 200, publishKey, 'PATCH'), published);
           await reachScheduledStart(trip.id);
-          const departed = await milestone(intake, intakeToken, start, 'depart', arrived.version);
-          const atPickup = await milestone(intake, intakeToken, pickup, 'arrive', departed.version);
-          const loaded = await call('/warehouses/' + intake.id + '/stops/' + pickup.id + '/load', intakeToken, { expectedTripVersion: atPickup.version }, 201);
-          const left = await milestone(intake, intakeToken, pickup, 'depart', loaded.version);
-          await milestone(deliveryLoc, deliveryToken, delivery, 'arrive', left.version);
+          const loaded = await call('/warehouses/' + intake.id + '/stops/' + pickup.id + '/load', intakeToken, { expectedTripVersion: arrived.version }, 201);
+          const left = await milestone(start, 'depart', loaded.version);
+          await milestone(delivery, 'arrive', left.version);
           const path = '/warehouses/' + deliveryLoc.id + '/receipts';
           const receipt = await call(path, deliveryToken, { receiptType: 'FROM_TRIP', tripStopId: delivery.id, items }, 201);
           await call(path + '/' + receipt.id + '/confirm', deliveryToken, { version: 1 }, 201);
@@ -821,11 +826,10 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       }, include: { stops: { orderBy: { sequence: 'asc' }, include: { tasks: true } } } });
       const [pickup] = trip.stops;
       const delivery = trip.stops.at(-1);
-      const finalDepot = ['foreign-branch-end', 'grouped-visit'].includes(mode) ? destination : mode === 'same-branch-end' ? relayFinal : source;
-      const finalDepotToken = mode === 'foreign-branch-end' ? destToken : mode === 'same-branch-end' ? finalToken : sourceToken;
+      const finalDepot = ['foreign-branch-end', 'grouped-visit'].includes(mode) ? destination :
+        mode === 'same-branch-end' ? relayFinal : mode === 'cancel-loaded' ? startDepot : source;
       const [startStop, endStop] = await db.$transaction(async tx => {
-        const start = await tx.tripStop.create({ data: { tripId: trip.id, sequence: 0, stopType: 'DEPOT_START', locationId: source.id, address: source.address,
-          latitude: source.latitude, longitude: source.longitude } });
+        const start = await tx.tripStop.create({ data: { tripId: trip.id, sequence: 0, stopType: 'DEPOT_START', ...locate(startDepot) } });
         const endDepot = await tx.tripStop.create({ data: { tripId: trip.id, sequence: trip.stops.length + 1, stopType: 'DEPOT_END', ...locate(finalDepot) } });
         for (const pkg of tripPackages) {
           const allocation = await tx.allocation.create({ data: {
@@ -1041,14 +1045,20 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         await call(driverMilestone(startStop, 'arrive'), sourceToken, { version: published.version }, 403);
         assert.equal((await call(driverMilestone(startStop, 'arrive'), driverToken, { version: published.version }, 409)).code,
           'HUB_PRIMARY_DRIVER_NOT_ACCEPTED');
-        await call(arrival, driverToken, { version: published.version, visit: true }, 403);
-        await call(arrival, destToken, { version: published.version, visit: true }, 404);
-        const atSource = await call(arrival, sourceToken, { version: published.version, visit: true }, 201);
+        await call(arrival, sourceToken, { version: published.version, visit: true }, 404);
+        await call(departure, sourceToken, { version: published.version, visit: true }, 404);
+        const accepted = await call(tripPath + '/accept', driverToken, { version: published.version }, 201);
+        const atSource = await call(driverMilestone(startStop, 'arrive'), driverToken, { version: accepted.version }, 201);
+        const warehouseUpdate = version => db.outboxEvent.findFirstOrThrow({ where: {
+          aggregateType: 'Trip', aggregateId: trip.id, aggregateVersion: version, eventType: 'WAREHOUSE_UPDATED',
+        } });
+        assert.ok((await warehouseUpdate(atSource.version)).payload.locationIds.includes(source.id));
         const arrived = await db.tripStop.findMany({ where: { id: { in: visitStops } }, orderBy: { sequence: 'asc' } });
         assert.deepEqual(arrived.map(stop => stop.status), ['COMPLETED', 'ARRIVED', 'ARRIVED']);
         assert.ok(arrived[0].actualArrivalTime);
         assert.ok(arrived.every(stop => stop.actualArrivalTime?.getTime() === arrived[0].actualArrivalTime.getTime()));
-        await call(departure, sourceToken, { version: atSource.version, visit: true }, 409);
+        assert.equal((await call(driverMilestone(startStop, 'depart'), driverToken, { version: atSource.version }, 409)).code,
+          'HUB_HANDOFF_PENDING');
         await call(load, driverToken, { expectedTripVersion: atSource.version, visit: true }, 403);
         const checkedTaskIds = trip.stops.filter(stop => visitStops.includes(stop.id))
           .flatMap(stop => stop.tasks.filter(task => task.action === 'LOAD').map(task => task.id));
@@ -1075,16 +1085,13 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         }
         assert.equal(await db.stopTask.count({ where: { id: { in: checkedTaskIds }, actualQuantity: 1 } }), checkedTaskIds.length);
         assert.equal(await db.executionEvent.count({ where: { tripId: trip.id, eventType: 'warehouse.packages.loaded' } }), 1);
-        const blocked = await call(departure, sourceToken, { version: loaded.version, visit: true }, 409);
-        assert.equal(blocked.code, 'HUB_PRIMARY_DRIVER_NOT_ACCEPTED');
-        const accepted = await call(tripPath + '/accept', driverToken, { version: loaded.version }, 201);
         const next = await readFinish();
         assert.equal(next.arrivalReadiness.reasonCode, 'HUB_VISIT_ALREADY_ARRIVED');
         assert.equal(next.departureReadiness.visit.stopId, startStop.id);
         assert.deepEqual(next.departureReadiness.visit.stopIds, visitStops);
-        assert.equal((await call(driverMilestone(delivery, 'arrive'), driverToken, { version: accepted.version }, 409)).code,
+        assert.equal((await call(driverMilestone(delivery, 'arrive'), driverToken, { version: loaded.version }, 409)).code,
           'HUB_PREVIOUS_VISIT_PENDING');
-        assert.equal((await call(driverMilestone(startStop, 'depart'), driverToken, { version: loaded.version }, 409)).code,
+        assert.equal((await call(driverMilestone(startStop, 'depart'), driverToken, { version: atSource.version }, 409)).code,
           'HUB_TRIP_VERSION_CONFLICT');
         const beforeDeparture = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
         assert.equal(beforeDeparture.status, 'DISPATCHED');
@@ -1092,16 +1099,14 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         let departed;
         if (process.env.TMS_HUB_GPS_DEPARTURE === 'true') {
           assert.equal(next.departureReadiness.reasonCode, 'HUB_GPS_DEPARTURE_REQUIRED');
-          assert.equal((await call(driverMilestone(startStop, 'depart'), driverToken, { version: accepted.version }, 409)).code,
+          assert.equal((await call(driverMilestone(startStop, 'depart'), driverToken, { version: loaded.version }, 409)).code,
             'HUB_GPS_DEPARTURE_REQUIRED');
-          const forbidden = await call(departure, sourceToken, { version: accepted.version, visit: true }, 409);
-          assert.equal(forbidden.code, 'HUB_GPS_DEPARTURE_REQUIRED');
           const ready = await db.executionEvent.findFirstOrThrow({ where: { tripId: trip.id, eventType: 'warehouse.hub.departure_ready' } });
           assert.equal(ready.tripStopId, startStop.id);
           const assignment = await db.driverAssignment.findUniqueOrThrow({ where: { id: accepted.assignmentId } });
           const driverPath = '/hub/driver/assignments/' + trip.id;
           const { execution } = await call(driverPath + '/' + assignment.id + '/explicit-start', driverToken,
-            { expectedTripVersion: accepted.version, expectedAssignmentVersion: assignment.version }, 201);
+            { expectedTripVersion: loaded.version, expectedAssignmentVersion: assignment.version }, 201);
           const gps = driverPath + '/executions/' + execution.id + '/gps';
           const sample = (sequence, offset) => ({
             sequence: String(sequence), measuredAt: new Date().toISOString(),
@@ -1121,7 +1126,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         } else {
           assert.equal(next.departureReadiness.canDepart, true);
           const departKey = randomUUID();
-          const input = { version: accepted.version };
+          const input = { version: loaded.version };
           const [result, replay] = await Promise.all([
             call(driverMilestone(startStop, 'depart'), driverToken, input, 201, departKey),
             call(driverMilestone(startStop, 'depart'), driverToken, input, 201, departKey),
@@ -1132,6 +1137,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         }
         const departedStops = await db.tripStop.findMany({ where: { id: { in: visitStops } } });
         assert.equal(departed.status, 'IN_PROGRESS');
+        assert.ok((await warehouseUpdate(departed.version)).payload.locationIds.includes(source.id));
         assert.ok(departedStops[0].actualDepartureTime);
         assert.ok(departedStops.every(stop => stop.actualDepartureTime?.getTime() === departedStops[0].actualDepartureTime.getTime()));
         const nextArrival = (await readFinish()).arrivalReadiness;
@@ -1169,7 +1175,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.equal((await call(assignmentPath + '/visits/' + ready.departureReadiness.visit.stopId + '/depart', driverToken,
           { version: received.version }, 409)).code, 'HUB_FINAL_VISIT_USE_FINISH');
         await call(tripPath + '/finish', driverToken, { version: atDestination.version }, 409);
-        await call(milestone(destination, delivery, 'depart'), destToken, { version: received.version, visit: true }, 409);
+        await call(milestone(destination, delivery, 'depart'), destToken, { version: received.version, visit: true }, 404);
         const finished = await call(tripPath + '/finish', driverToken, { version: received.version }, 201);
         assert.equal(finished.status, 'COMPLETED');
         const completed = await readFinish();
@@ -1183,24 +1189,25 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       await acceptFixtureAssignment(trip.id);
       assert.equal(published.status, 'DISPATCHED');
       const load = '/warehouses/' + source.id + '/stops/' + pickup.id + '/load';
-      const visit = (location, stop, action, token, version, expected = 201, key) => call(
-        '/warehouses/' + location.id + '/trips/' + trip.id + '/stops/' + stop.id + '/' + action, token, { version }, expected, key);
+      const driverAccount = await db.user.findUniqueOrThrow({ where: { id: driver.userId } });
+      const executionToken = await login(driverAccount.username);
+      const visitPath = (stop, action) => '/hub/driver/assignments/' + trip.id + '/visits/' + stop.id + '/' + action;
+      const visit = (stop, action, version, expected = 201, key) => call(visitPath(stop, action), executionToken, { version }, expected, key);
       const complete = (token, version, expected = 201, key) => call('/hub/trips/' + trip.id + '/complete', token, { version }, expected, key);
       await call(load, dispatcher, { expectedTripVersion: published.version }, 403);
       await call(load, destToken, { expectedTripVersion: published.version }, 404);
       await call(load, sourceToken, { expectedTripVersion: published.version }, 409);
-      await visit(source, startStop, 'arrive', admin, published.version, 403);
-      await visit(source, startStop, 'arrive', destToken, published.version, 404);
-      await visit(destination, startStop, 'arrive', destToken, published.version, 404);
-      await visit(destination, delivery, 'arrive', destToken, published.version, 409);
-      await visit(source, startStop, 'arrive', sourceToken, 1, 409);
+      await call(visitPath(startStop, 'arrive'), admin, { version: published.version }, 403);
+      await call(visitPath(startStop, 'arrive'), destToken, { version: published.version }, 403);
+      await visit(delivery, 'arrive', published.version, 409);
+      await visit(startStop, 'arrive', 1, 409);
       const firstArrivalKey = randomUUID();
-      const arrivals = await Promise.all([0, 1].map(() => visit(source, startStop, 'arrive', sourceToken, published.version, 201, firstArrivalKey)));
+      const arrivals = await Promise.all([0, 1].map(() => visit(startStop, 'arrive', published.version, 201, firstArrivalKey)));
       assert.deepEqual(arrivals[0], arrivals[1]);
-      assert.equal(await db.executionEvent.count({ where: { tripStopId: startStop.id, eventType: 'warehouse.hub.arrived', actorUserId: accounts[0].id } }), 1);
+      assert.equal(await db.executionEvent.count({ where: { tripStopId: startStop.id, eventType: 'warehouse.hub.arrived', actorUserId: driverAccount.id } }), 1);
       const firstDepartureKey = randomUUID();
       if (mode === 'departure-shared') {
-        const early = await visit(source, startStop, 'depart', sourceToken, arrivals[0].version, 409, firstDepartureKey);
+        const early = await visit(startStop, 'depart', arrivals[0].version, 409, firstDepartureKey);
         assert.equal(early.code, 'HUB_TRIP_DEPARTURE_TOO_EARLY');
         const waiting = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
         assert.equal(waiting.status, 'DISPATCHED');
@@ -1209,10 +1216,9 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.equal((await db.tripStop.findUniqueOrThrow({ where: { id: startStop.id } })).actualDepartureTime, null);
       }
       await reachScheduledStart(trip.id);
-      const started = await visit(source, startStop, 'depart', sourceToken, arrivals[0].version, 201, firstDepartureKey);
+      const started = await visit(startStop, 'depart', arrivals[0].version, 201, firstDepartureKey);
       if (mode === 'departure-shared') {
-        const blockedCancel = await call(cancelPath, dispatcher, await cancelBody(), 409);
-        assert.equal(blockedCancel.code, 'HUB_ORDER_ALREADY_DEPARTED');
+        assert.equal(started.status, 'IN_PROGRESS');
         assert.equal((await db.order.findUniqueOrThrow({ where: { id: cancelOrder.id } })).status, 'ASSIGNED');
         assert.equal((await db.trip.findUniqueOrThrow({ where: { id: trip.id } })).version, started.version);
         assert.equal(await db.allocation.count({ where: { tripId: trip.id, orderItem: { orderId: cancelOrder.id }, releasedAt: null } }), 1);
@@ -1242,12 +1248,8 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.equal(ledger.differenceVnd, '14999.8750');
         assert.equal(await db.auditLog.count({ where: { entityId: trip.id, action: 'TRIP_ACTUAL_COST_REVIEWED' } }), 2);
       }
-      const atPickup = await visit(source, pickup, 'arrive', sourceToken, started.version);
-      if (mode === 'departure-shared') {
-        const blockedCancel = await call(cancelPath, dispatcher, await cancelBody(), 409);
-        assert.equal(blockedCancel.code, 'HUB_ORDER_ALREADY_DEPARTED');
-      }
-      await visit(source, pickup, 'depart', sourceToken, atPickup.version, 409);
+      const atPickup = await visit(pickup, 'arrive', started.version);
+      await visit(pickup, 'depart', atPickup.version, 409);
       if (mode === 'cancel-trip' || mode === 'cancel-trip-race' || split) {
         const path = '/hub/trips/' + trip.id + '/cancel';
         const body = { version: atPickup.version, reason: 'Test cancellation before loading' };
@@ -1316,7 +1318,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       if (mode === 'cancel-loaded' || mode === 'cancel-race' || mode === 'cancel-shared') {
         const body = await cancelBody();
         const withdraw = '/warehouses/' + source.id + '/stops/' + pickup.id + '/orders/' + cancelOrder.id + '/cancellation-unload';
-        const departPath = '/warehouses/' + source.id + '/trips/' + trip.id + '/stops/' + pickup.id + '/depart';
+        const departPath = visitPath(pickup, 'depart');
         if (sharedOrder) {
           const unsafe = await call('/hub/orders/' + order.id + '/cancel', dispatcher, await cancelBody(order.id), 409);
           assert.equal(unsafe.code, 'HUB_CANCEL_REPLAN_REQUIRED');
@@ -1327,7 +1329,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
             method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
             body: JSON.stringify(data),
           });
-          const [cancel, depart] = await Promise.all([request(cancelPath, dispatcher, body), request(departPath, sourceToken, { version: results[0].version })]);
+          const [cancel, depart] = await Promise.all([request(cancelPath, dispatcher, body), request(departPath, executionToken, { version: results[0].version })]);
           assert.deepEqual([cancel.status, depart.status].sort(), [201, 409], await cancel.text() + ' / ' + await depart.text());
           return;
         }
@@ -1341,7 +1343,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         const jobs = queue.items.find(stop => stop.id === pickup.id).cancellations;
         assert.equal(jobs[0].orderId, cancelOrder.id);
         assert.equal(jobs[0].packageCodes.length, sharedOrder ? 1 : 3);
-        const blocked = await visit(source, pickup, 'depart', sourceToken, pendingTrip.version, 409);
+        const blocked = await visit(pickup, 'depart', pendingTrip.version, 409);
         assert.equal(blocked.code, 'HUB_CANCEL_UNLOAD_PENDING');
         await call(withdraw, dispatcher, { version: pendingTrip.version }, 403);
         await call(withdraw, destToken, { version: pendingTrip.version }, 404);
@@ -1355,10 +1357,10 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         const closedOrder = await db.order.findUniqueOrThrow({ where: { id: cancelOrder.id } });
         assert.equal(closedOrder.hubCancelReason, null);
         const afterUnload = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
-        const afterDepart = await visit(source, pickup, 'depart', sourceToken, afterUnload.version);
+        const afterDepart = await visit(pickup, 'depart', afterUnload.version);
         assert.equal(await db.packageEvent.count({ where: { tripId: trip.id, eventType: 'DEPARTED' } }), sharedOrder ? 2 : 0);
         if (sharedOrder) {
-          await visit(destination, delivery, 'arrive', destToken, afterDepart.version);
+          await visit(delivery, 'arrive', afterDepart.version);
           const path = '/warehouses/' + destination.id + '/receipts';
           const receipt = await call(path, destToken, { receiptType: 'FROM_TRIP', tripStopId: delivery.id,
             items: packages.slice(0, 2).map(pkg => ({ packageId: pkg.id, result: 'RECEIVED', condition: 'GOOD' })) }, 201);
@@ -1368,29 +1370,29 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           const skipped = await db.tripStop.findUniqueOrThrow({ where: { id: delivery.id } });
           assert.equal(skipped.status, 'SKIPPED');
           assert.equal(skipped.actualArrivalTime, null);
-          const ended = await visit(source, endStop, 'arrive', sourceToken, afterDepart.version);
+          const ended = await visit(endStop, 'arrive', afterDepart.version);
           assert.equal((await complete(dispatcher, ended.version)).status, 'COMPLETED');
         }
         return;
       }
       const departureKey = randomUUID();
-      const depart = () => visit(source, pickup, 'depart', sourceToken, results[0].version, 201, departureKey);
+      const depart = () => visit(pickup, 'depart', results[0].version, 201, departureKey);
       const [departed, repeatedDeparture] = mode === 'departure-shared'
         ? await Promise.all([depart(), depart()]) : [await depart()];
       if (mode === 'departure-shared' && sharedOrder) {
         assert.deepEqual(repeatedDeparture, departed);
-        await visit(source, pickup, 'depart', sourceToken, results[0].version, 409);
+        await visit(pickup, 'depart', results[0].version, 409);
         const command = await db.processedCommand.findUniqueOrThrow({ where: { actorUserId_commandType_idempotencyKey: {
-          actorUserId: accounts[0].id, commandType: 'HUB_WAREHOUSE_DEPART', idempotencyKey: departureKey,
+          actorUserId: driverAccount.id, commandType: 'HUB_DRIVER_VISIT_DEPART', idempotencyKey: departureKey,
         } } });
         const events = await db.orderEvent.findMany({ where: { commandId: command.id } });
         assert.deepEqual(new Set(events.map(event => event.orderId)), new Set([order.id, sharedOrder.id]));
         assert.equal(events.length, 2);
-        assert.ok(events.every(event => event.eventType === 'HUB_DEPARTED' && event.actorUserId === accounts[0].id && event.payload.stopId === pickup.id));
+        assert.ok(events.every(event => event.eventType === 'HUB_DEPARTED' && event.actorUserId === driverAccount.id && event.payload.stopId === pickup.id));
         const departureEvents = await db.packageEvent.findMany({ where: { tripId: trip.id, eventType: 'DEPARTED' } });
         assert.equal(departureEvents.length, 3);
         assert.deepEqual(new Set(departureEvents.map(event => event.packageId)), new Set(packages.map(pkg => pkg.id)));
-        assert.ok(departureEvents.every(event => event.actorUserId === accounts[0].id && event.metadata.commandId === command.id));
+        assert.ok(departureEvents.every(event => event.actorUserId === driverAccount.id && event.metadata.commandId === command.id));
         const departedOrders = await db.order.findMany({ where: { id: { in: [order.id, sharedOrder.id] }, status: 'IN_TRANSIT' } });
         assert.equal(departedOrders.length, 2);
         for (const departedOrder of departedOrders) {
@@ -1424,7 +1426,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           await call(incidentsPath + '/breakdown', outsideDispatcher, { taskId: task.id, note: 'Fixture breakdown' }, 404);
           await call(incidentsPath + '/breakdown', dispatcher, { taskId: task.id, note: 'Fixture breakdown' }, 201);
         } else {
-          await visit(destination, delivery, 'arrive', destToken, departed.version);
+          await visit(delivery, 'arrive', departed.version);
           await confirm(destToken, 409);
           const refused = await create([{ packageId: pkg.id, result: 'REJECTED', discrepancyReason: 'Fixture rejection' },
             ...packages.slice(1).map(p => ({ packageId: p.id, result: 'MISSING', discrepancyReason: 'Await recount' }))]);
@@ -1450,7 +1452,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.equal((await get(operationsUrl, outsideDispatcher)).incidents.some(row => row.id === incident.id), false);
         if (breakdown) {
           await confirm(destToken, 409);
-          await visit(destination, delivery, 'arrive', destToken, departed.version);
+          await visit(delivery, 'arrive', departed.version);
           await db.costEntry.create({ data: { tripId: trip.id, currency: 'VND', category: 'Fixture', basis: 'ACTUAL',
             amount: '12500.2500', approvalStatus: 'APPROVED', occurredAt: new Date() } });
           await db.costEntry.create({ data: { tripId: trip.id, currency: 'VND', category: 'Fixture', basis: 'PLANNED',
@@ -1487,19 +1489,20 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         const monitoring = await get('/trip-monitoring/' + trip.id, dispatcher);
         assert.ok(['ON_TIME', 'LATE'].includes(monitoring.stops.find(stop => stop.id === delivery.id).timing.status));
         const loadedTrip = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
-        const afterDelivery = await visit(destination, delivery, 'depart', destToken, loadedTrip.version);
-        const atEnd = await visit(source, endStop, 'arrive', sourceToken, afterDelivery.version);
+        const afterDelivery = await visit(delivery, 'depart', loadedTrip.version);
+        const atEnd = await visit(endStop, 'arrive', afterDelivery.version);
         await complete(dispatcher, atEnd.version, 201);
         assert.equal((await db.order.findUniqueOrThrow({ where: { id: order.id } })).status, 'IN_TRANSIT');
         return;
       }
-      await visit(destination, delivery, 'arrive', destToken, departed.version);
+      const atDelivery = await visit(delivery, 'arrive', departed.version);
+      await complete(dispatcher, atDelivery.version, 409);
       if (mode === 'spatial') {
         const visiting = await readVehicle(vehicle.id);
         assert.equal(visiting.status, 'ON_TRIP');
         assert.equal(visiting.warehousePresenceLocationId, destination.id);
         assert.ok((await hubVehicles(source.managingBranchId, dispatcher)).every(row => row.id !== vehicle.id));
-        await checkIn(source, visiting, dispatcher, 409);
+        await checkIn(startDepot, visiting, dispatcher, 409);
       }
       const items = packages.map(good);
       if (mode === 'spatial') {
@@ -1534,10 +1537,10 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       await complete(outsideDispatcher, current.version, 404);
       await complete(lead, current.version, 403);
       await complete(destToken, current.version, 403);
-      await complete(dispatcher, current.version, 409);
+      if (mode !== 'foreign-branch-end') await complete(dispatcher, current.version, 409);
       if (mode === 'spatial') {
-        await visit(destination, delivery, 'depart', destToken, current.version, 409);
-        await visit(source, endStop, 'arrive', sourceToken, current.version, 409);
+        await visit(delivery, 'depart', current.version, 409);
+        await visit(endStop, 'arrive', current.version, 409);
         assert.equal(await db.resourceReservation.count({ where: { tripId: trip.id, status: 'ACTIVE' } }), 2);
         const missing = cases.items.find(item => item.kind === 'MISSING');
         const damaged = cases.items.find(item => item.kind === 'DAMAGED');
@@ -1599,10 +1602,13 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.equal((await db.order.findUniqueOrThrow({ where: { id: order.id } })).status, 'IN_TRANSIT');
         return;
       }
-      const afterDelivery = await visit(destination, delivery, 'depart', destToken, current.version);
-      assert.equal((await readVehicle(vehicle.id)).warehousePresentSince, null);
-      await complete(dispatcher, afterDelivery.version, 409);
-      const atEnd = await visit(finalDepot, endStop, 'arrive', finalDepotToken, afterDelivery.version);
+      let atEnd = current;
+      if (mode !== 'foreign-branch-end') {
+        const afterDelivery = await visit(delivery, 'depart', current.version);
+        assert.equal((await readVehicle(vehicle.id)).warehousePresentSince, null);
+        await complete(dispatcher, afterDelivery.version, 409);
+        atEnd = await visit(endStop, 'arrive', afterDelivery.version);
+      }
       const arrivedVehicle = await readVehicle(vehicle.id);
       assert.equal(arrivedVehicle.warehousePresenceLocationId, finalDepot.id);
       assert.equal(arrivedVehicle.status, 'ON_TRIP');
@@ -1613,7 +1619,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.equal(visitRow.trip.vehicle.status, 'ON_TRIP');
         assert.ok(visitRow.actualArrivalTime);
         await get(`/warehouses/${destination.id}/stops?view=today`, sourceToken, 404);
-        const homeRoster = await get(`/warehouses/${source.id}/vehicles?view=roster`, dispatcher);
+        const homeRoster = await get(`/warehouses/${startDepot.id}/vehicles?view=roster`, dispatcher);
         assert.equal(homeRoster.items.find(row => row.id === vehicle.id)?.canCheckIn, false);
         const parkedVehicles = await get(`/warehouses/${destination.id}/vehicles?view=parked`, destToken);
         assert.ok(parkedVehicles.items.every(row => row.id !== vehicle.id));
@@ -1622,7 +1628,8 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       }
       assert.ok((await hubVehicles(source.managingBranchId, dispatcher)).every(row => row.id !== vehicle.id));
       assert.ok((await hubVehicles(destination.managingBranchId, outsideDispatcher)).every(row => row.id !== vehicle.id));
-      await visit(finalDepot, endStop, 'depart', finalDepotToken, atEnd.version, 409);
+      const finalVisit = mode === 'foreign-branch-end' ? delivery : endStop;
+      assert.equal((await visit(finalVisit, 'depart', atEnd.version, 409)).code, 'HUB_FINAL_VISIT_USE_FINISH');
       if (mode === 'same-branch-end') {
         // Simulate an older trip having arrival evidence but missing the vehicle's cached parking location.
         await db.vehicle.update({ where: { id: vehicle.id }, data: { warehousePresenceLocationId: null, warehousePresentSince: null } });
@@ -1655,7 +1662,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       assert.equal(tripParked.warehousePresentSince, arrivedVehicle.warehousePresentSince.toISOString());
       const foreignOverview = (await get(`/warehouses/${destination.id}/vehicles?view=parking-overview`, outsideDispatcher)).items;
       assert.equal(foreignOverview.find(row => row.id === vehicle.id)?.source, 'TRIP');
-      const formerDepotOverview = (await get(`/warehouses/${source.id}/vehicles?view=parking-overview`, dispatcher)).items;
+      const formerDepotOverview = (await get(`/warehouses/${startDepot.id}/vehicles?view=parking-overview`, dispatcher)).items;
       assert.ok(formerDepotOverview.every(row => row.id !== vehicle.id));
       assert.ok((await hubVehicles(destination.managingBranchId, outsideDispatcher)).every(row => row.id !== vehicle.id));
       const approvalList = '/vehicles/hub-use-approvals?branchId=' + source.managingBranchId;
@@ -1672,7 +1679,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       await call(permissionPath, lead, { ...presence, locationId: source.id }, 409, approvalKey);
       const offered = (await hubVehicles(destination.managingBranchId, outsideDispatcher)).find(row => row.id === vehicle.id);
       assert.equal(offered.planningDepotLocation.id, destination.id);
-      assert.equal(offered.homeDepotLocation.id, source.id);
+      assert.equal(offered.homeDepotLocation.id, startDepot.id);
 
       const receivingFixture = f.drivers[1];
       const receivingDriver = receivingFixture.userId ? receivingFixture : await db.driver.update({
