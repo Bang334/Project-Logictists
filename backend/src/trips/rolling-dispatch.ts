@@ -60,6 +60,7 @@ export type RollingRoadMatrix = {
 };
 
 export type RollingDispatchSizingOptions = {
+  stopMode?: 'FIXED_CEILING' | 'CONVERGENCE';
   candidateMultiplier?: number;
   maxPackages?: number;
   effectiveSearchSeconds?: number;
@@ -77,8 +78,19 @@ export type RollingDispatchSizingOptions = {
   urgentOrderIds?: ReadonlySet<string>;
 };
 
-// Mirrors optimizer/app/rolling_candidate_selector.py (`candidate_multiplier=3.0`): one 3x pass
-// replaced the former 2x -> 3x expansion, which rarely had budget left to run.
+// A convergence run can keep improving a wider pool. Fixed budgets retain
+// the smaller pool to leave time for the spatial audit.
+const CONVERGENCE_CANDIDATE_MULTIPLIER = 4;
+export type RollingSearchProfile = 'SMALL_THREE' | 'SMALL_FOUR';
+
+export function rollingPatience(profile?: RollingSearchProfile) {
+  switch (profile) {
+    case 'SMALL_THREE': return { construction_patience_seconds: 30, convergence_patience_seconds: 40 };
+    case 'SMALL_FOUR': return { construction_patience_seconds: 15, convergence_patience_seconds: 20 };
+    default: return { construction_patience_seconds: 60, convergence_patience_seconds: 80 };
+  }
+}
+
 export const ROLLING_CANDIDATE_MULTIPLIER = 3;
 export const BASE_SHARD_CREW_COUNT = 50;
 export const MAX_ROLLING_CANDIDATES = 500;
@@ -361,7 +373,7 @@ export function sizeRollingDispatch(
   drivers: readonly Driver[],
   requiredOrderIds: ReadonlySet<string> = new Set(),
   options: RollingDispatchSizingOptions = {},
-) {
+): { estimatedOrderCount: number; orderIds: string[]; searchProfile?: RollingSearchProfile } {
   const vehiclesByCompatibility = vehicles.map(vehicle => ({
     vehicle,
     matches: drivers.filter(driver => isDriverCompatibleWithVehicleSlot({ driver, vehicle })),
@@ -526,10 +538,18 @@ export function sizeRollingDispatch(
   const estimatedOrderCount = workloadGroupCount > 0 && estimatedSeconds > 0
     ? Math.max(1, Math.floor(crewSeconds * workloadGroupCount / estimatedSeconds))
     : 0;
+  const totalEntryPackages = entries.reduce((sum, entry) => sum + entry.packages, 0);
+  const automatic = options.stopMode === 'CONVERGENCE' && options.effectiveSearchSeconds === undefined;
+  // Measure the full backlog before selection so a small cap cannot trigger the small-fleet policy.
+  const small = automatic && entries.length <= 30 && totalEntryPackages <= 151;
+  const searchProfile: RollingSearchProfile | undefined = small && matchedVehicles.length === 3
+    ? 'SMALL_THREE' : small && matchedVehicles.length === 4 ? 'SMALL_FOUR' : undefined;
   const { orderCap, packageCap, matrixPointCap } = computeFleetScaledRollingCaps({
     matchedCrewCount: matchedVehicles.length,
     estimatedOrderCount,
-    candidateMultiplier: options.candidateMultiplier,
+    candidateMultiplier: options.candidateMultiplier ??
+      (automatic && searchProfile !== 'SMALL_THREE'
+        ? CONVERGENCE_CANDIDATE_MULTIPLIER : ROLLING_CANDIDATE_MULTIPLIER),
     requiredOrderCount: requiredOrderIds.size,
     effectiveSearchSeconds: options.effectiveSearchSeconds,
     explicitMaxPackages: options.maxPackages,
@@ -552,7 +572,6 @@ export function sizeRollingDispatch(
   const distinctPickupHubs = new Set(entries.map(entry => hubOf.get(entry.pickupKey)!));
 
   // Single-hub or full-fit fast path: preserve age sequence (after required & urgent orders)
-  const totalEntryPackages = entries.reduce((sum, entry) => sum + entry.packages, 0);
   if (distinctPickupHubs.size <= 1 || (entries.length <= orderCap && totalEntryPackages <= packageCap)) {
     const prioritizedEntries = entries.some(entry => entry.isUrgent && !entry.isRequired)
       ? [
@@ -578,7 +597,7 @@ export function sizeRollingDispatch(
     const orderIds = prioritizedEntries === entries
       ? entries.filter(entry => admitted.has(entry.id)).map(entry => entry.id)
       : prioritizedEntries.filter(entry => admitted.has(entry.id)).map(entry => entry.id);
-    return { estimatedOrderCount, orderIds };
+    return { estimatedOrderCount, orderIds, ...(searchProfile ? { searchProfile } : {}) };
   }
 
   // Multi-hub corridor bundling + closed-loop backhaul selection
@@ -905,5 +924,5 @@ export function sizeRollingDispatch(
   }
 
   const orderIds = entries.filter(entry => selectedIds.has(entry.id)).map(entry => entry.id);
-  return { estimatedOrderCount, orderIds };
+  return { estimatedOrderCount, orderIds, ...(searchProfile ? { searchProfile } : {}) };
 }

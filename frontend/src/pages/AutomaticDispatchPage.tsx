@@ -1109,6 +1109,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         driver_calendar_salary_vnd: matchedCandidate.driverCalendarSalaryVnd,
         driver_idle_salary_allocation_vnd: matchedCandidate.driverIdleSalaryAllocationVnd,
         operational_late_penalty_vnd: matchedCandidate.operationalLatePenaltyVnd,
+        departure_day_work_sec: matchedCandidate.departureDayWorkSec,
+        departure_day_driver_count: matchedCandidate.departureDayDriverCount,
+        departure_day_deliveries: matchedCandidate.departureDayDeliveries,
+        estimated_late_order_count: matchedCandidate.estimatedLateOrderCount,
+        estimated_late_penalty_vnd: matchedCandidate.estimatedLatePenaltyVnd,
         selection_score_vnd: matchedCandidate.solverObjective,
         physical_vehicle_count: matchedCandidate.physicalVehicleCount,
         active_route_count: matchedCandidate.activeRouteCount,
@@ -3382,7 +3387,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 </Tag>
               </Tooltip>
               <Tag color="blue">
-                Theo đợt: khởi tạo 60s · ALNS 80s không cải thiện
+                Theo đợt · Tự chọn thời gian chờ theo số đơn, kiện và cặp xe–tài xế
               </Tag>
               <Tag color="blue">
                 {(effectiveSettings.optimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE' &&

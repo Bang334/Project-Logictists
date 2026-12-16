@@ -307,6 +307,8 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
               </Text>
               <Text type="secondary">
                 Khởi tạo chuyển sang ALNS sau 60 giây không cải thiện. ALNS dừng sau 80 giây không cải thiện.
+                {' '}Với đợt cuốn chiếu tối đa 30 đơn và 151 kiện, thời gian chờ khởi tạo và ALNS
+                lần lượt là 30 và 40 giây khi ghép được 3 cặp xe–tài xế, 15 và 20 giây khi ghép được 4 cặp.
               </Text>
             </Col>
           ) : (
@@ -358,7 +360,10 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
                 { value: 1, label: '1 seed' },
                 { value: 2, label: '2 seed' },
                 { value: 3, label: '3 seed' },
-                ...((displayedOptimization.hybridSeedCount ?? 0) > 3
+                { value: 5, label: '5 seed' },
+                { value: 8, label: '8 seed' },
+                ...((displayedOptimization.hybridSeedCount ?? 0) > 0 &&
+                ![1, 2, 3, 5, 8].includes(displayedOptimization.hybridSeedCount ?? 0)
                   ? [
                       {
                         value: displayedOptimization.hybridSeedCount,
@@ -375,7 +380,7 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
               }
             />
             <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-              Tối đa 3 seed chạy cùng lúc trong ngân sách tìm kiếm. Kết quả giữ tối đa 3 phương án khác nhau.
+              Tự động dùng hết số luồng CPU khả dụng (tối đa 5–8 seed song song) và nạp bù liên tục trong Pha 1. Kết quả giữ tối đa 3 phương án khác nhau.
             </Text>
           </Col>
 

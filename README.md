@@ -62,18 +62,18 @@ database trong `.env`. Đổi cờ thành `false` rồi chạy lại Docker đ�
 một chạm; form tài khoản/mật khẩu vẫn dùng được. Không còn mở trang riêng tại 5182;
 script `backend/tests/start-web-role-demo.cjs` chuyển sang launcher Docker chính.
 
-**Chỉ dùng `compose.yaml` tại thư mục gốc.** `start_tms.bat` là nút chạy nhanh của cùng file này; `start_tms.ps1` là script nó gọi, không phải một bộ Docker khác.
+**Trên Windows dùng `start_tms.bat`.** Launcher dùng `compose.yaml` cùng `compose.windows.yaml` và chạy optimizer từ `optimizer\.venv\Scripts\python.exe` trên Windows. Cần cài các gói trong `optimizer/requirements.txt` vào môi trường này trước lần đầu chạy.
 
 1. Mở Docker Desktop và chờ Engine sẵn sàng.
 2. Cấu hình PostgreSQL qua `DATABASE_URL` và `DIRECT_URL`, JWT và CORS trong **`backend/.env`**. Frontend dùng hai biến public `VITE_API_URL` và `VITE_SOCKET_URL`. Docker chạy sẵn Valhalla cho tuyến đường, còn bản đồ Web Admin dùng MapLibre với nền OpenFreeMap từ dữ liệu OpenStreetMap.
 3. Nhấp đúp **`start_tms.bat`**. Lần đầu cần tải image/dependency và build; các lần sau tái sử dụng cache. Script đợi healthcheck rồi mở **http://localhost:5173**.
-4. Trong Docker Desktop, nhóm **`project-logictists`** chứa web, backend, optimizer, Redis và Valhalla. Có thể Start/Stop các container trong nhóm từ Docker Desktop.
+4. Nhóm **`project-logictists`** chạy web, backend, Redis và Valhalla. Backend gọi `host.docker.internal:18000`. Optimizer chỉ lắng nghe trên loopback Windows. Xem log tại `logs/optimizer-windows.log`. Đợi các job kết thúc trước khi dùng `-Stop`, `-Build` hoặc chuyển chế độ vì các thao tác này có thể dừng tiến trình đang tính.
 
 | Dịch vụ chính | Địa chỉ |
 |---|---|
 | Web | http://localhost:5173 |
 | Backend | http://localhost:4000 |
-| Optimizer | http://localhost:8000/health |
+| Optimizer Windows | http://127.0.0.1:18000/health |
 | Redis | localhost:6379; chỉ dùng cho ứng dụng |
 
 Khi chạy Backend trên máy Windows với `VALHALLA_URL=http://127.0.0.1:8002`, có thể khởi động riêng Valhalla bằng `docker compose up -d valhalla`. Lần đầu Valhalla tải và dựng dữ liệu đường bộ Việt Nam. Các lần sau dùng lại dữ liệu trong volume `thesis_demo_valhalla`.
@@ -90,7 +90,7 @@ Chạy từ PowerShell tại thư mục gốc:
 .\start_tms.ps1 -Stop
 ```
 
-Các lệnh Docker tương ứng đều dùng cùng cấu hình:
+Để quay lại chế độ toàn Docker, dừng launcher bằng `start_tms.bat -Stop` rồi dùng các lệnh dưới đây. Optimizer Docker dùng cổng 8000.
 
 ```powershell
 docker compose --env-file backend/.env up -d --build --wait

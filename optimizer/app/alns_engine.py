@@ -22,7 +22,11 @@ from .interprovincial import (
     calculate_route_overnight_allowance_vnd,
     calculate_route_toll_vnd,
     check_cross_day_resource_conflicts,
-    driver_week_index,
+    WEEK_SEC,
+    calendar_week_origin,
+    calendar_week_totals,
+    driver_week_totals,
+    route_week_totals,
     is_driver_compatible_with_vehicle,
     is_driver_eligible_for_route_end,
     is_order_compatible_with_vehicle_and_warehouses,
@@ -833,10 +837,6 @@ class ALNSFleetOptimizer:
             day: tuple(str(getattr(d, "source_driver_id", None) or d.id) for d in ds)
             for day, ds in drivers_by_day.items()
         }
-        self._day_driver_week_map = {
-            day: tuple(driver_week_index(d, day) for d in ds)
-            for day, ds in drivers_by_day.items()
-        }
         self._compat_day_driver_pos_by_v_idx = [
             tuple(
                 d_idx
@@ -1021,6 +1021,7 @@ class ALNSFleetOptimizer:
         active_by_day: Dict[int, List[Tuple[int, int, int, int, float]]],
         rest_gap: int,
         max_weekly_driving: Optional[int],
+        split_driving: Optional[Dict[int, Dict[int, int]]] = None,
     ) -> bool:
         """Verify day-by-day bipartite driver matching matching DriverMatcher constraints."""
         if not self.drivers:
@@ -1035,14 +1036,9 @@ class ALNSFleetOptimizer:
         monthly_mins = max(1, int(getattr(self.policy, "monthly_working_minutes", 10560) or 10560))
 
         driver_intervals: Dict[str, List[Tuple[int, int]]] = {}
-        driver_weekly_driving: Dict[Tuple[str, int], int] = {}
-        if max_weekly_driving is not None:
-            for drv in self.drivers:
-                phys_d = str(getattr(drv, "source_driver_id", None) or drv.id)
-                init_sec = int(getattr(drv, "initial_weekly_driving_sec", 0) or 0)
-                w_key = (phys_d, getattr(drv, "calendar_week_index", None) or 0)
-                if init_sec > driver_weekly_driving.get(w_key, 0):
-                    driver_weekly_driving[w_key] = init_sec
+        origin = calendar_week_origin(self.drivers)
+        driver_weekly_driving = driver_week_totals(self.drivers, origin) if max_weekly_driving is not None else {}
+        by_vehicle = dict(split_driving or {})
 
         for day in sorted(active_by_day):
             day_entries = active_by_day[day]
@@ -1055,12 +1051,13 @@ class ALNSFleetOptimizer:
                 return False
             day_ends = self._day_driver_ends_map[day]
             day_phys = self._day_driver_phys_map[day]
-            day_weeks = self._day_driver_week_map[day]
 
             cost_matrix = np.full((n_r, n_d), INF_PENALTY, dtype=np.int64)
             for r_pos, (v_idx, r_start, r_end, r_drive, dist_km) in enumerate(day_entries):
                 dur_min = round((r_end - r_start) / 60.0, 1)
                 v_compat = compat_sets[v_idx]
+                if max_weekly_driving is not None and v_idx not in by_vehicle:
+                    by_vehicle[v_idx] = calendar_week_totals([], origin, [(r_start, r_end, r_drive)])
                 for d_pos in v_compat:
                     d_end = day_ends[d_pos]
                     if d_end is not None and r_end > d_end:
@@ -1070,8 +1067,8 @@ class ALNSFleetOptimizer:
                     if ivs and any(r_start < p_e + rest_gap and p_s < r_end + rest_gap for p_s, p_e in ivs):
                         continue
                     if max_weekly_driving is not None:
-                        w_key = (phys_drv, day_weeks[d_pos])
-                        if driver_weekly_driving.get(w_key, 0) + r_drive > max_weekly_driving:
+                        if any(driver_weekly_driving.get((phys_drv, week), 0) + seconds > max_weekly_driving
+                               for week, seconds in by_vehicle[v_idx].items()):
                             continue
                     drv = day_drivers[d_pos]
                     fixed_alloc = round(drv.fixed_salary_monthly_vnd * dur_min / monthly_mins)
@@ -1090,8 +1087,9 @@ class ALNSFleetOptimizer:
                     phys_drv = day_phys[c_j]
                     driver_intervals.setdefault(phys_drv, []).append((r_start, r_end))
                     if max_weekly_driving is not None:
-                        w_key = (phys_drv, day_weeks[c_j])
-                        driver_weekly_driving[w_key] = driver_weekly_driving.get(w_key, 0) + r_drive
+                        for week, seconds in by_vehicle[_v].items():
+                            w_key = (phys_drv, week)
+                            driver_weekly_driving[w_key] = driver_weekly_driving.get(w_key, 0) + seconds
 
         return True
 
@@ -1211,7 +1209,11 @@ class ALNSFleetOptimizer:
             return True
 
         # Recompute exact distances only when cross-day linear_sum_assignment needs exact tie-breaking.
+        from types import SimpleNamespace
+
         exact_by_day: Dict[int, List[Tuple[int, int, int, int, float]]] = {}
+        split_driving: Dict[int, Dict[int, int]] = {}
+        origin = calendar_week_origin(self.drivers)
         for v_day, v_idx, s_sec, e_sec, d_sec, _ in active_spans:
             stops = (
                 cand_stops
@@ -1219,9 +1221,18 @@ class ALNSFleetOptimizer:
                 else (additional_updates[v_idx] if additional_updates and v_idx in additional_updates else routes_stops[v_idx])
             )
             dist_km = round(self._calc_route_distance_km(v_idx, list(stops)), 2)
+            if max_weekly_driving is not None and (s_sec - origin) // WEEK_SEC != (e_sec - 1 - origin) // WEEK_SEC:
+                timeline = self._schedule_stops_detailed(v_idx, list(stops), apply_jit_start=True)
+                if timeline is None:
+                    return False
+                split_driving[v_idx] = route_week_totals(SimpleNamespace(
+                    start_time_sec=timeline.route_start_sec, end_time_sec=timeline.route_end_sec,
+                    stops=timeline.scheduled_stops, return_travel_time_sec=timeline.return_travel_time_sec,
+                    rest_breaks=timeline.rest_breaks, total_driving_sec=timeline.total_driving_sec,
+                ), origin)
             exact_by_day.setdefault(v_day, []).append((v_idx, s_sec, e_sec, d_sec, dist_km))
         return self._check_multi_day_driver_matching(
-            exact_by_day, rest_gap, max_weekly_driving
+            exact_by_day, rest_gap, max_weekly_driving, split_driving
         )
 
     def _can_insert_order(

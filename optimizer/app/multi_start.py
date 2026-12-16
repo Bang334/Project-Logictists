@@ -36,6 +36,7 @@ from .interprovincial import (
     resolve_rest_policy_limits,
     stop_effective_service_seconds,
 )
+from .rolling_capacity import departure_work, preferred_index
 from .demo_workload import annotate_batch_candidates, keep_balanced_demo_plan
 from .models import (
     BenchmarkMetric,
@@ -563,7 +564,7 @@ def _solve_hybrid_worker_bundle(
         # Diversify the daytime search only when every order can plausibly run in daytime shifts;
         # otherwise spread large multi-day searches across parallel-fleet & economic seeds.
         daytime_seed = (
-            seed in (1, 2)
+            (seed % 6 == 1 if construction_only else seed in (1, 2))
             and initial_plan is None
             and len(request.orders) >= 80
             and _can_seed_run_daytime_only(solver_request)
@@ -572,10 +573,17 @@ def _solve_hybrid_worker_bundle(
             solver_request = _daytime_seed_request(solver_request)
         diversification_mode = "standard"
         if not daytime_seed and compare_horizons and len(request.orders) >= 80:
-            if seed % 3 == 1:
-                diversification_mode = "fleet_parallel"
-            elif seed % 3 == 2:
-                diversification_mode = "economic_diverse"
+            if seed < 3:
+                if seed == 1:
+                    diversification_mode = "fleet_parallel"
+                elif seed == 2:
+                    diversification_mode = "economic_diverse"
+            else:
+                mode_slot = (seed - 3) % 4
+                if mode_slot == 2:
+                    diversification_mode = "economic_diverse"
+                elif mode_slot == 3:
+                    diversification_mode = "fleet_parallel"
         stopped_already = stop_event_proxy is not None and stop_event_proxy.is_set()
         ortools_seed_pool = (
             _extract_safe_ortools_seed_pool(
@@ -1110,9 +1118,11 @@ def _rolling_plan(
 
 
 def _rolling_key(plan: FleetOptimizationResponse) -> Tuple[int, ...]:
-    _, objective, operating, routes, vehicles = plan_objective_first_key(plan)
-    return (len(plan.unassigned_orders), objective + (plan.deferred_late_penalty_estimate_vnd or 0),
-            operating, routes, vehicles)
+    # Calendar salary is already included. Deferred costs are estimates only.
+    obj = plan.planning_objective
+    seconds, drivers = departure_work(plan) or (0, 0)
+    return (len(plan.unassigned_orders), obj.selection_score_vnd if obj else plan.total_cost_vnd,
+            -seconds, -drivers)
 
 
 def _plan_days(plan: FleetOptimizationResponse) -> int:
@@ -1273,6 +1283,29 @@ class MultiStartFleetOptimizer:
             if strategies is not None
             else list(SEARCH_STRATEGIES[: self.policy.strategy_count])
         )
+
+    def _prioritize_today(
+        self, entries: List[Tuple[SearchStrategy, FleetOptimizationResponse]], ceiling: Optional[float],
+    ) -> None:
+        if self._should_halt_workers():
+            return
+        now = time.perf_counter()
+        deadline = min(now + 14.0, ceiling - 2.0) if ceiling is not None else now + 14.0
+        strategy, reference = entries[0]
+        if (deadline - now >= 2 and not reference.unassigned_orders
+                and len(reference.routes) < len(self.request.vehicles)
+                and any(rt.end_time_sec > (rt.service_day_index + 1) * 86400 for rt in reference.routes)):
+            with scoped_spatial_cache():
+                engine = PackingAwareHybridALNSOptimizer(
+                    self.request, max_iterations=0, include_benchmarks=False, should_split_orders=False,
+                )
+                for trial in engine.departure_day_alternatives(reference, deadline):
+                    checked = _rolling_plan(self.request, trial)
+                    if checked is not None and not checked.unassigned_orders:
+                        entries.append((strategy, checked))
+            entries.sort(key=lambda entry: _rolling_key(entry[1]))
+        chosen = preferred_index(self.request, [plan for _, plan in entries])
+        entries.insert(0, entries.pop(chosen))
 
     def _is_cancelled(self) -> bool:
         return bool(self.cancel_event is not None and self.cancel_event.is_set())
@@ -1601,7 +1634,7 @@ class MultiStartFleetOptimizer:
             requested_min_explore_seconds=self.request.convergence_min_explore_seconds,
             requested_patience_seconds=self.request.convergence_patience_seconds,
         )
-        monitor = ConvergenceMonitor(conv_policy, started_at=job_started_at)
+        monitor = ConvergenceMonitor(conv_policy, started_at=job_started_at, rolling_cost_only=is_rolling)
         construction_patience = self.request.construction_patience_seconds
         staged_search = construction_patience is not None
         constructing = staged_search
@@ -1697,17 +1730,6 @@ class MultiStartFleetOptimizer:
             len(self.request.orders) <= 8
             and sum(len(o.items) for o in self.request.orders) <= 40
         )
-        if self.request.hybrid_seed_count:
-            hybrid_seeds = tuple(range(self.request.hybrid_seed_count))
-        elif is_tiny_or_small_fast:
-            hybrid_seeds = (0,)
-        elif cpu_count >= 4 and len(self.request.orders) > 8:
-            hybrid_seeds = (0, 1, 2)
-        elif cpu_count > 2 and len(self.request.orders) > 8:
-            hybrid_seeds = (0, 1)
-        else:
-            hybrid_seeds = (0,)
-
         run_concurrent_ils = (
             not staged_search
             and getattr(self, "_allow_process_pool", True)
@@ -1718,6 +1740,24 @@ class MultiStartFleetOptimizer:
             and cpu_count >= 2
             and (conv_policy.safety_limit_seconds is None or conv_policy.safety_limit_seconds >= 8.0)
         )
+        worker_cap = (
+            max(MAX_PARALLEL_HYBRID_SEEDS, min(8, max(4, cpu_count - 1)))
+            if cpu_count >= 5
+            else (max(MAX_PARALLEL_HYBRID_SEEDS, min(4, cpu_count)) if run_concurrent_ils else MAX_PARALLEL_HYBRID_SEEDS)
+        )
+        if self.request.hybrid_seed_count:
+            hybrid_seeds = tuple(range(self.request.hybrid_seed_count))
+        elif is_tiny_or_small_fast:
+            hybrid_seeds = (0,)
+        elif staged_search and cpu_count >= 5 and len(self.request.orders) > 8:
+            hybrid_seeds = tuple(range(worker_cap))
+        elif cpu_count >= 4 and len(self.request.orders) > 8:
+            hybrid_seeds = (0, 1, 2)
+        elif cpu_count > 2 and len(self.request.orders) > 8:
+            hybrid_seeds = (0, 1)
+        else:
+            hybrid_seeds = (0,)
+
         use_process_pool = (
             getattr(self, "_allow_process_pool", True)
             and not is_tiny_or_small_fast
@@ -1728,11 +1768,6 @@ class MultiStartFleetOptimizer:
         worker_specs: List[Tuple[str, int]] = [("hybrid", s) for s in hybrid_seeds]
         if run_concurrent_ils:
             worker_specs.append(("ils", 3))
-        worker_cap = (
-            max(MAX_PARALLEL_HYBRID_SEEDS, min(8, max(4, cpu_count - 1)))
-            if cpu_count >= 5
-            else (max(MAX_PARALLEL_HYBRID_SEEDS, min(4, cpu_count)) if run_concurrent_ils else MAX_PARALLEL_HYBRID_SEEDS)
-        )
         parallel_workers = min(len(worker_specs), worker_cap) if use_process_pool else 1
 
         # Horizon inside single workers stays unbounded unless explicit safety_limit_seconds was passed;
@@ -1763,6 +1798,14 @@ class MultiStartFleetOptimizer:
         objective_request_dict = self.objective_request.model_dump()
         evaluated_runs: List[Tuple[SearchStrategy, FleetOptimizationResponse, int]] = []
         rolling_checked_by_sig: Dict[Tuple, Tuple[SearchStrategy, FleetOptimizationResponse]] = {}
+
+        def remember_rolling_plan(strategy: SearchStrategy, plan: FleetOptimizationResponse) -> None:
+            # Equal stop sequences can still have different drivers, timetables and costs.
+            signature = _plan_signature(plan)
+            previous = rolling_checked_by_sig.get(signature)
+            if previous is None or _rolling_key(plan) < _rolling_key(previous[1]):
+                rolling_checked_by_sig[signature] = (strategy, plan)
+
         extra_routes_by_key: Dict[Tuple, OptimizedRoute] = {}
         alns_stubs_by_key: Dict[Tuple, OptimizedRoute] = {}
         search_errors: List[str] = []
@@ -1845,7 +1888,7 @@ class MultiStartFleetOptimizer:
                 for cand_plan in (plan, *getattr(plan, "_audited_alternatives", ()), *rolling_alts):
                     valid = _rolling_plan(self.request, cand_plan)
                     if valid is not None:
-                        rolling_checked_by_sig.setdefault(_plan_signature(valid), (strategy, valid))
+                        remember_rolling_plan(strategy, valid)
                         for r in valid.routes:
                             extra_routes_by_key.setdefault(_alt_route_dedup_key(r), r)
             else:
@@ -1872,20 +1915,14 @@ class MultiStartFleetOptimizer:
                     rolling_checked_by_sig.values(),
                     key=lambda item: _rolling_key(item[1]),
                 )
-                r_key = _rolling_key(best_plan)
-                unassigned_cnt, obj_plus_def, operating, routes_cnt, veh_cnt = r_key
-                served_cnt = len(self.request.orders) - unassigned_cnt
-                if best_plan.planning_objective is not None:
-                    extra_trips = best_plan.planning_objective.extra_order_trips
-                else:
-                    extra_trips = 0
+                unassigned_cnt, cost, *_ = _rolling_key(best_plan)
                 return (
                     True,
-                    (0, unassigned_cnt, extra_trips),
-                    int(obj_plus_def),
-                    (int(operating), int(routes_cnt), int(veh_cnt)),
-                    int(best_plan.total_cost_vnd),
-                    served_cnt,
+                    (0, unassigned_cnt),
+                    cost,
+                    (cost, len(best_plan.routes)),
+                    cost,
+                    len(self.request.orders) - unassigned_cnt,
                     len(rolling_checked_by_sig),
                 )
             complete_runs = [
@@ -2052,7 +2089,7 @@ class MultiStartFleetOptimizer:
                     c_score = int(valid_merge.planning_objective.selection_score_vnd) if valid_merge.planning_objective else int(valid_merge.total_cost_vnd)
                     telemetry["pass2a_score" if pass_name == "pass2a_audited" else "pass2b_score"] = c_score
                     m_strat = SearchStrategy(strat_key, strat_label, DEFAULT_SEARCH_STRATEGY.first_solution_strategy, DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic)
-                    rolling_checked_by_sig.setdefault(_plan_signature(valid_merge), (m_strat, valid_merge))
+                    remember_rolling_plan(m_strat, valid_merge)
                     m_key = _rolling_key(valid_merge)
                     if best_merge_key is None or m_key < best_merge_key:
                         best_merge_key = m_key
@@ -2148,7 +2185,7 @@ class MultiStartFleetOptimizer:
                                 valid_p = _rolling_plan(self.request, polish_raw)
                                 if valid_p is not None:
                                     p_strat = SearchStrategy("packing-aware-cross-seed-cpsat-polish", "Packing-aware Cross-Seed CP-SAT + Polish", DEFAULT_SEARCH_STRATEGY.first_solution_strategy, DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic)
-                                    rolling_checked_by_sig.setdefault(_plan_signature(valid_p), (p_strat, valid_p))
+                                    remember_rolling_plan(p_strat, valid_p)
                                     if _rolling_key(valid_p) < min(pre_key, best_merge_key):
                                         cross_seed_applied = True
                                         telemetry["accepted"] = True
@@ -2210,7 +2247,7 @@ class MultiStartFleetOptimizer:
                             )
                             balanced = bal_opt.try_rebalance_verified_plan(econ_ref, bal_dl)
                         if balanced is not None and (checked_bal := _rolling_plan(self.request, balanced)) is not None:
-                            rolling_checked_by_sig.setdefault(_plan_signature(checked_bal), (econ_strat, checked_bal))
+                            remember_rolling_plan(econ_strat, checked_bal)
                             last_balanced_economy_sig = econ_sig
 
         executor: Optional[concurrent.futures.Executor] = None
@@ -2281,7 +2318,9 @@ class MultiStartFleetOptimizer:
                 is_complete = (
                     (missing_req == 0 and served_cnt > 0) if is_rolling else (un_cnt == 0)
                 )
-                tier_key = (missing_req, un_cnt, extra_tr) if is_rolling else (0, extra_tr)
+                if is_rolling and (not is_complete or type(ev.get("est_sel_score")) is not int or est_sel < 0):
+                    continue
+                tier_key = (missing_req, un_cnt) if is_rolling else (0, extra_tr)
                 previous_low = monitor.state.lowest_operating_cost_vnd
                 imp, _sig = monitor.observe_live_best(
                     tier_key=tier_key,
@@ -2325,6 +2364,20 @@ class MultiStartFleetOptimizer:
             )
             futures: Dict[concurrent.futures.Future, Tuple[str, int]] = {}
 
+            construction_worker_budget: Optional[float] = worker_budget
+            if staged_search and construction_patience is not None:
+                # Keep Phase-1 workers bounded (~32s on large fleets) so 5 CPU slots cycle >=2 full waves in 60s.
+                per_wave_cap = 32.0 if len(self.request.orders) >= 50 else 15.0
+                bounded_phase1 = min(per_wave_cap, max(2.0, float(construction_patience) * 0.54))
+                construction_worker_budget = (
+                    min(worker_budget, bounded_phase1)
+                    if worker_budget is not None
+                    else bounded_phase1
+                )
+                if safety_deadline is not None:
+                    rem_safety = max(1.5, safety_deadline - time.perf_counter() - 2.0)
+                    construction_worker_budget = min(construction_worker_budget, rem_safety)
+
             def submit_worker(kind: str, eff_seed: int) -> concurrent.futures.Future:
                 if kind == "hybrid":
                     fut = executor.submit(
@@ -2332,7 +2385,7 @@ class MultiStartFleetOptimizer:
                         base_request_dict,
                         objective_request_dict,
                         eff_seed,
-                        worker_budget,
+                        (construction_worker_budget if constructing else worker_budget),
                         warm_plan,
                         worker_wall_deadline,
                         worker_stop_event,
@@ -2354,8 +2407,13 @@ class MultiStartFleetOptimizer:
                 return fut
 
             phase_last_improved_at = time.perf_counter()
-            pending = {submit_worker(kind, seed) for kind, seed in worker_specs}
-            next_seed = max(seed for _, seed in worker_specs) + 1
+            initial_specs = (
+                worker_specs[:parallel_workers]
+                if (staged_search and use_process_pool and len(worker_specs) > parallel_workers)
+                else worker_specs
+            )
+            pending = {submit_worker(kind, seed) for kind, seed in initial_specs}
+            next_seed = max(seed for _, seed in initial_specs) + 1
             last_progress_emit_at = time.perf_counter()
             stop_fired_at: Optional[float] = None
             stop_explicit = False
@@ -2366,7 +2424,7 @@ class MultiStartFleetOptimizer:
                     termination_needed = True
                     return self._cancelled_response(total_solver_runs, convergence_progress=monitor.state.to_payload())
 
-                previous_improvement = monitor.state.last_improved_at
+                previous_significant = monitor.last_significant_at
                 improved_now = _drain_live_queue()
                 done_now, pending = concurrent.futures.wait(
                     pending,
@@ -2412,7 +2470,7 @@ class MultiStartFleetOptimizer:
                 now_perf = time.perf_counter()
                 if not stop_explicit:
                     if staged_search:
-                        if monitor.state.last_improved_at != previous_improvement and not construction_stopping:
+                        if monitor.last_significant_at != previous_significant and not construction_stopping:
                             phase_last_improved_at = now_perf
                         patience = construction_patience if constructing else conv_policy.patience_seconds
                         idle = now_perf - phase_last_improved_at
@@ -2444,10 +2502,18 @@ class MultiStartFleetOptimizer:
                                 improved_now = True
                         elif not constructing and idle >= patience and not safety_expired:
                             tick_action = "STOP_CONVERGED"
-                        elif (not pending and tick_action == "CONTINUE"
-                              and not self._is_stop_requested() and not construction_stopping):
-                            pending.add(submit_worker("hybrid", next_seed))
-                            next_seed += 1
+                        elif (
+                            tick_action == "CONTINUE"
+                            and not self._is_stop_requested()
+                            and not construction_stopping
+                        ):
+                            if constructing and use_process_pool:
+                                while len(pending) < parallel_workers:
+                                    pending.add(submit_worker("hybrid", next_seed))
+                                    next_seed += 1
+                            elif not pending:
+                                pending.add(submit_worker("hybrid", next_seed))
+                                next_seed += 1
                     else:
                         if monitor.first_complete_at is None:
                             monitor.set_phase("FINDING_FIRST_SOLUTION")
@@ -2669,6 +2735,8 @@ class MultiStartFleetOptimizer:
             )
         if is_rolling:
             entries = sorted(rolling_checked_by_sig.values(), key=lambda entry: _rolling_key(entry[1]))
+            if max_candidates == 1 and entries and not self.preserve_demo_balance:
+                self._prioritize_today(entries, safety_deadline)
             indexes = (
                 keep_balanced_demo_plan(self.objective_request, [plan for _, plan in entries], max_candidates)
                 if self.preserve_demo_balance
@@ -2692,7 +2760,7 @@ class MultiStartFleetOptimizer:
                 monitor.state.best_score = int(win_obj.selection_score_vnd) if win_obj else int(win_plan.total_cost_vnd)
                 monitor.record_operating_cost(
                     len(self.request.orders) - len(win_plan.unassigned_orders),
-                    int(win_plan.total_cost_vnd), leader=True,
+                    monitor.state.best_score, leader=True,
                 )
                 monitor.state.active_routes = len(win_plan.routes)
             conv_payload = snapshot_progress_from_batch(
@@ -3633,6 +3701,8 @@ class MultiStartFleetOptimizer:
             for strategy, plan in checked_plans:
                 distinct.setdefault(_plan_signature(plan), (strategy, plan))
             entries = list(distinct.values())
+            if max_candidates == 1 and entries and not self.preserve_demo_balance:
+                self._prioritize_today(entries, ceiling)
             indexes = (
                 keep_balanced_demo_plan(self.objective_request, [plan for _, plan in entries], max_candidates)
                 if self.preserve_demo_balance else range(min(len(entries), max_candidates))

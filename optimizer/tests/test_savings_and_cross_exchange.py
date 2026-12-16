@@ -283,3 +283,31 @@ def test_hybrid_cross_exchange_finds_swap_across_many_active_routes():
     exchanged = solver._best_order_exchange(routes, [], time.perf_counter() + 2.0)
     assert exchanged is not None
     assert exchanged[0] < old_cost
+
+
+def test_savings_seed_lambdas_diversify_overlap_and_share_fit_cache():
+    from app.hybrid_alns.savings_constructor import _seed_lambdas
+
+    req = comparison_request().model_copy(update={"demo_stacking": None})
+    prefer_flags = set()
+    params = set()
+    for seed in range(10):
+        eng = PackingAwareHybridALNSOptimizer(
+            req, time_budget_seconds=5.0, random_seed=seed, should_split_orders=False,
+        )
+        lam_seq, lam_ovl, pref_ovl = _seed_lambdas(eng)
+        prefer_flags.add(pref_ovl)
+        params.add((round(lam_seq, 3), round(lam_ovl, 3), pref_ovl))
+    assert prefer_flags == {True, False}
+    assert len(params) >= 8
+
+    eng = PackingAwareHybridALNSOptimizer(req, time_budget_seconds=5.0, random_seed=0, should_split_orders=False)
+    shared_fit_cache = {}
+    rts1, miss1 = build_savings_routes(
+        eng, [0], time.perf_counter() + 3.0, fit_cache=shared_fit_cache, prefer_overlap_override=False, order_sort_variant=2,
+    )
+    rts2, miss2 = build_savings_routes(
+        eng, [0], time.perf_counter() + 3.0, fit_cache=shared_fit_cache, lambda_seq_override=0.82, lambda_ovl_override=0.94,
+    )
+    assert miss1 == [] and any(rts1)
+    assert miss2 == [] and any(rts2)

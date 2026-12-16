@@ -1,14 +1,44 @@
 # Kế hoạch chọn đơn chuyển hàng giữa các kho theo từng đợt
 
-### Quy tắc lịch tài xế đã chốt ngày 15/12/2026
+### Điều chỉnh theo quy mô ngày 16/12/2026
+
+Áp dụng cho đợt cuốn chiếu tự hội tụ khi không đặt ngân sách tìm kiếm cố định. Bảng này cập nhật các mốc chung ở những mục bên dưới. Đếm đơn gốc và kiện của tập chờ trước khi cắt ứng viên, dùng số cặp xe–tài xế tương thích ghép được trong ca.
+
+| Tập chờ | Cặp ghép được | Hệ số ứng viên | Chờ khởi tạo | Chờ ALNS |
+|---|---:|---:|---:|---:|
+| Tối đa 30 đơn và 151 kiện | 3 | 3× | 30 giây | 40 giây |
+| Tối đa 30 đơn và 151 kiện | 4 | 4× | 15 giây | 20 giây |
+| Các trường hợp còn lại | Bất kỳ | 4× | 60 giây | 80 giây |
+
+Chọn một lần cho từng đợt. Khi khôi phục job dùng cấu hình đã lưu cùng danh sách ứng viên. Snapshot cũ thiếu cấu hình dùng mốc 60/80. Thời gian chờ tính từ cải thiện có ý nghĩa gần nhất trong từng pha. Giảm số chuyến riêng lẻ không đặt lại đồng hồ. Bước ghép và kiểm chứng có thể tiếp tục sau khi hết thời gian chờ. Chế độ ngân sách cố định giữ 3× và trần do người dùng đặt.
+
+Giới hạn 151 kiện lấy theo mẫu lớn hơn trong [đối chiếu 30 đơn](DOI_CHIEU_NGUONG_CUON_CHIEU_30.md). Việc áp dụng cho các tập nhỏ hơn là ngoại suy. [Đối chiếu 504 đơn](DOI_CHIEU_NGUONG_CUON_CHIEU_504.md) dùng mức chung.
+
+### Mở rộng tập ứng viên cuốn chiếu ngày 16/12/2026
+
+- Với chế độ hội tụ không đặt ngân sách tìm kiếm cố định, dùng một lần chọn với hệ số 4 lần năng lực ước tính thay cho 3 lần. Áp dụng ở điều phối tự động và lượt mô phỏng cuốn chiếu. Mức ước tính 62 đơn cho phép xét 248 đơn thay vì 186 trước khi áp dụng các giới hạn khác.
+- Khi đặt thời gian cố định vẫn dùng hệ số 3. Đơn bắt buộc vẫn được ưu tiên. Giữ giới hạn số đơn, số kiện, số điểm ma trận, lịch xe và kiểm tra xếp dỡ. Chọn lại theo cụm kho có thể đổi thành phần tập ứng viên. Lượt đã lưu giữ nguyên dữ liệu.
+- Giữ ngưỡng chờ cải thiện theo cấu hình. Thời gian chờ khởi tạo và ALNS của lượt kiểm tra lần lượt là 60 và 80 giây.
+
+### Ưu tiên giao ngày đầu và chi phí cuốn chiếu ngày 16/12/2026
+
+- Mục tiêu ngày đầu là tổng thời gian làm việc của cả đội trong ngày khởi hành theo giờ địa phương. Cộng thời gian lái và bốc dỡ nằm trong ngày, cắt tại 00 giờ kể cả chuyến qua đêm. Không cộng chờ kho hoặc thời gian nghỉ. Khi bằng giờ, ưu tiên nhiều tài xế có làm việc hơn, sau đó ưu tiên chi phí thấp hơn. Số đơn giao xong chỉ để theo dõi. Tính một lần theo đơn gốc khi giao xong phần hàng cuối cho khách, bỏ qua dỡ trung chuyển.
+- Ở chế độ kinh tế trả một phương án, lấy phương án hợp lệ có ít đơn chưa xếp nhất, rồi rẻ nhất làm mốc. Bộ giải thử tách việc sang xe rảnh cả khi tìm kiếm và sau khi ghép tuyến. Chuyến được phép giao vào ngày sau. Khi chi thêm, phải giữ cùng tập đơn, tăng giờ làm ngày đầu hoặc giữ nguyên giờ với nhiều tài xế hơn, không kéo dài kỳ và giải phóng thêm thời gian xe–tài xế tính ròng trong các ngày tương lai chung của hai lịch. Số cặp rảnh đầu ngày 2 có thể giữ nguyên. Thiếu lịch chi tiết thì không xét chi thêm.
+- Tính lại số cặp ghép được khi xe về hoặc tài xế nghỉ đủ. Trần chi thêm bằng tiền lương theo phần ca rảnh tăng ròng, trừ thời gian bị chiếm thêm và loại ngày đã tiết kiệm lương khi rút ngắn kỳ. Ví dụ ca 8 giờ giá 480.000 đồng, nếu xe và tài xế cùng sẵn sàng từ 11 giờ thay vì 15 giờ thì 4 giờ tăng thêm cho phép chi tối đa 240.000 đồng khi các thời điểm khác không đổi. Chỉ tính phần trong ca. Ghép theo lịch, bằng lái, phạm vi đội, thời gian nghỉ và giờ lái tuần. Thiếu dữ liệu ca thì không chi thêm. Đây là ước tính năng lực, đơn mới vẫn phải kiểm tra đường đi, lịch và xếp dỡ.
+- Lương cứng dùng lịch toàn đội từng ngày của kỳ, kể cả tài xế không được phân chuyến. Lương đã phân bổ trong chuyến được đối trừ để tránh cộng hai lần. Giá trị ca rảnh chỉ giới hạn chi thêm, không trừ vào tổng tiền. Hiển thị riêng số đơn dự kiến trễ và mức quy đổi tham khảo. Khoản phạt tài chính theo cấu hình vẫn tính trong chi phí tuyến.
+- Mốc chờ cải thiện không đặt lại chỉ vì thay đổi số chuyến, số ca rảnh hoặc điểm trễ quy đổi. Lượt cũ giữ nguyên dữ liệu đã lưu.
+
+### Quy tắc lịch tài xế cập nhật ngày 16/12/2026
 
 - Giữ nguyên cách tính lương tài xế vào Chủ nhật, hệ số ngày là 1,0.
-- Giới hạn tổng giờ lái của mỗi tài xế ở 48 giờ trong mọi cửa sổ 7 ngày liên tiếp. Khi lập lại lịch, tính cả giờ lái đã phát sinh còn nằm trong cửa sổ và giờ lái dự kiến. Qua nửa đêm hoặc sang Thứ hai vẫn giữ các giờ lái còn nằm trong cửa sổ.
-- Ca nghiệm thu gồm chuyến qua đêm Thứ bảy–Chủ nhật và Chủ nhật–Thứ hai, lịch kéo dài sang ngày thứ 8, và hai phương án tương đương về công việc với cùng chi phí lương dù một phương án chạy Chủ nhật.
-
-**Trạng thái:** Đã triển khai trên nhánh `test`. Bộ kiểm chứng tính giờ lái từ các đoạn di chuyển. Lịch cũ chỉ có tổng giờ lái được kiểm tra theo mức tối đa có thể rơi vào từng cửa sổ.
+- Tối đa 48 giờ lái mỗi tuần từ 00:00 thứ Hai đến trước 00:00 thứ Hai kế tiếp theo giờ địa phương. Mốc này thay quy tắc 7 ngày trượt ngày 15/12. Giữ nguyên giới hạn lái liên tục, lái trong ngày và các yêu cầu nghỉ.
+- Cộng theo tài xế thực trên mọi chuyến. Khi lái xuyên mốc thứ Hai, tách thời gian lái ở đúng mốc. Ví dụ lái từ 23:00 Chủ nhật đến 02:00 thứ Hai tính 1 giờ vào tuần cũ và 2 giờ vào tuần mới. Chỉ các đoạn lái mới tính vào tổng này khi lịch có đủ chi tiết.
+- Hai tuần trọn vẹn có tối đa 96 giờ lái. Không dùng giờ dư tuần này để vượt 48 giờ tuần sau. Khi lập kế hoạch giữa tuần phải tính cả lịch đã có từ thứ Hai.
+- Backend truyền `week_start_sec` là số giây từ gốc thời gian kế hoạch tới 00:00 thứ Hai đầu tuần chứa gốc. Nếu gốc nằm giữa tuần thì giá trị âm. Bộ giải có thể suy ra mốc từ các ca liên tiếp có `calendar_week_index` đổi tuần trong dữ liệu cũ. Nếu dữ liệu cũ thiếu cả hai thông tin thì ngày 0 được coi là thứ Hai.
 
 ## Quy tắc điều phối cuốn chiếu đã chốt ngày 05/12/2026
+
+**Cập nhật 16/12/2026 — điều phối cuốn chiếu.** Ưu tiên số đơn được phục vụ. Khi số đơn bằng nhau, chọn tổng tiền thấp nhất gồm chi phí trực tiếp và lương cứng theo lịch, tránh cộng lại phần lương đã phân bổ. Không cộng trọng số trễ vận hành quy đổi hoặc ước tính trễ của đơn chờ vào điểm chọn nghiệm. Giữ các phí tài chính theo hợp đồng và các ràng buộc bắt buộc. Đồng hồ hội tụ chỉ đặt lại khi nghiệm đã kiểm chứng phục vụ thêm đơn hoặc giảm tiền đủ ngưỡng cải thiện. Giảm số chuyến riêng lẻ không đặt lại đồng hồ. Quy tắc này thay phần so điểm trễ trong các mục cũ bên dưới.
 
 **Cập nhật 15/12/2026.** Điều phối tự động trả một phương án đã kiểm chứng theo mục tiêu chi phí. Với tối ưu theo đợt, ưu tiên phục vụ nhiều đơn nhất trước khi so chi phí. Cài đặt bỏ lựa chọn Tiết kiệm và Cân bằng giờ lái. Đối chuẩn chạy từng đơn tiếp tục dùng tập đơn đã xếp của phương án.
 

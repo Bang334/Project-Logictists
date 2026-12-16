@@ -199,6 +199,7 @@ export interface ScheduleDemoProgress {
   last_improved_at?: number | null;
   last_improved_sec_ago?: number | null;
   has_verified_solution?: boolean;
+  last_reset_reason?: string | null;
   stop_reason?: string | null;
   score_history?: ScheduleDemoConvergencePoint[];
 }
@@ -320,6 +321,7 @@ export function parseScheduleDemoProgress(value: unknown): ScheduleDemoProgress 
         ? value.last_improved_sec_ago
         : null,
     has_verified_solution: typeof value.has_verified_solution === 'boolean' ? value.has_verified_solution : undefined,
+    last_reset_reason: typeof value.last_reset_reason === 'string' ? value.last_reset_reason : null,
     stop_reason: typeof value.stop_reason === 'string' ? value.stop_reason : null,
     score_history: Array.isArray(value.score_history)
       ? (value.score_history as unknown[])

@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { Prisma, TripStatus } from '@prisma/client';
-import { maximumRollingDrivingSeconds, resolveVietnamDrivingRestPolicy, rollingDrivingWindowMs, startOfWeekInTimeZone } from './interprovincial-policy';
+import { maximumCalendarDrivingSeconds, resolveVietnamDrivingRestPolicy, calendarWeekMs, startOfWeekInTimeZone } from './interprovincial-policy';
 import { readPublishedSchedule } from './trip-timeline';
 
 export const formerPrimaryRole = 'FORMER_PRIMARY';
@@ -42,8 +42,9 @@ export async function assertReplacementDriverSchedule(
   const policy = resolveVietnamDrivingRestPolicy(policies, trip.plannedStartTime);
   const restMs = policy?.enabled ? policy.min_inter_trip_rest_sec * 1000 : 0;
   const weekStart = startOfWeekInTimeZone(trip.plannedStartTime, timezone).getTime();
-  const drivingHistoryStart = policy?.enabled ? start - rollingDrivingWindowMs : start;
-  const drivingHistoryEnd = policy?.enabled ? end + rollingDrivingWindowMs : end;
+  const drivingHistoryStart = policy?.enabled ? weekStart : start;
+  const drivingHistoryEnd = policy?.enabled
+    ? startOfWeekInTimeZone(new Date(end - 1), timezone).getTime() + calendarWeekMs : end;
   const rows = await db.driverAssignment.findMany({
     where: {
       driverId, tripId: { not: trip.id }, ...occupyingAssignment,
@@ -94,5 +95,5 @@ export async function assertReplacementDriverSchedule(
     if (sum(day, day + dayMs) > policy.max_daily_driving_sec) throw invalid();
   }
   if (policy.max_weekly_driving_sec !== undefined &&
-      maximumRollingDrivingSeconds(allDrive) > policy.max_weekly_driving_sec) throw invalid();
+      maximumCalendarDrivingSeconds(allDrive, weekStart) > policy.max_weekly_driving_sec) throw invalid();
 }

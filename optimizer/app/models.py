@@ -111,6 +111,7 @@ class DriverOption(StrictContractModel):
     home_province_code: Optional[str] = None
     strict_home_location: bool = False
     initial_weekly_driving_sec: int = Field(default=0, ge=0)
+    week_start_sec: Optional[int] = Field(default=None, gt=-604800, le=0)
     calendar_week_index: Optional[int] = Field(default=None, ge=0)
     driving_history_intervals_sec: Optional[list[tuple[int, int]]] = None
     available_end_sec: Optional[int] = Field(default=None, gt=0)
@@ -165,6 +166,8 @@ class DrivingRestPolicy(StrictContractModel):
     short_rest_duration_sec: int = Field(default=15 * 60, ge=0)
     max_daily_driving_sec: int = Field(default=10 * 3600, gt=0)
     daily_rest_duration_sec: int = Field(default=8 * 3600, ge=0)
+    # Local Monday 00:00 relative to the planning epoch, including midweek starts.
+    week_start_sec: Optional[int] = Field(default=None, gt=-604800, le=0)
     max_weekly_driving_sec: Optional[int] = Field(default=48 * 3600, gt=0)
     min_inter_trip_rest_sec: int = Field(default=0, ge=0)
     overnight_allowance_vnd: int = Field(default=0, ge=0)
@@ -610,6 +613,20 @@ class FleetOptimizationRequest(StrictContractModel):
 
     @model_validator(mode="after")
     def validate_matrix_shape(self):
+        from .interprovincial import calendar_week_origin
+
+        rest = self.policy.driving_rest_policy
+        if rest is not None and rest.enabled:
+            origin = rest.week_start_sec
+            if origin is None:
+                origin = calendar_week_origin(self.drivers)
+                self.policy = self.policy.model_copy(update={
+                    "driving_rest_policy": rest.model_copy(update={"week_start_sec": origin})
+                })
+            if any(d.week_start_sec not in (None, origin) for d in self.drivers):
+                raise ValueError("inconsistent driver and policy calendar weeks")
+            self.drivers = [d.model_copy(update={"week_start_sec": origin}) if d.week_start_sec is None else d
+                            for d in self.drivers]
         expected = len(self.vehicles) + 2 * len(self.orders)
         known_location_keys = set()
         known_coords = set()
@@ -841,6 +858,11 @@ class BenchmarkComparisonResponse(StrictContractModel):
 
 
 class PlanningObjectiveBreakdown(StrictContractModel):
+    departure_day_work_sec: Optional[int] = Field(default=None, ge=0)
+    departure_day_driver_count: Optional[int] = Field(default=None, ge=0)
+    departure_day_deliveries: int = Field(default=0, ge=0)
+    estimated_late_order_count: Optional[int] = Field(default=None, ge=0)
+    estimated_late_penalty_vnd: Optional[int] = Field(default=None, ge=0)
     planning_span_days: int = Field(default=0, ge=0)
     operating_cost_vnd: int = Field(default=0, ge=0)
     driver_active_salary_allocation_vnd: int = Field(default=0, ge=0)
@@ -881,6 +903,8 @@ class TransferHandoffRecord(StrictContractModel):
 
 
 class FleetOptimizationResponse(StrictContractModel):
+    # Keep the comparison local to the final transfer pass, never in snapshots.
+    _capacity_reference: Optional["FleetOptimizationResponse"] = PrivateAttr(default=None)
     package_contract_version: Literal["1"] = "1"
     job_id: str
     status: Literal["SUCCESS", "PARTIAL", "INFEASIBLE", "TIMEOUT", "ERROR"]

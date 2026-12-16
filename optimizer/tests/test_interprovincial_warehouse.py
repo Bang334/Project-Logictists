@@ -1307,18 +1307,17 @@ def test_cross_day_vehicle_and_driver_overlap_and_min_inter_trip_rest() -> None:
     assert len(assigned) == 2
     assert check_cross_day_resource_conflicts(assigned, veh_map, min_inter_trip_rest_sec=28_800) is False
 
-    # Sunday driving remains in Monday's rolling window.
+    # Monday has its own allowance, but a Sunday departure must still fit Sunday.
     sunday = d_day0.model_copy(update={"calendar_week_index": 0, "initial_weekly_driving_sec": 47 * 3600})
     monday = d_day1.model_copy(update={"calendar_week_index": 1})
     weekly_request = req.model_copy(update={"drivers": [sunday, monday]})
     monday_route = r1_rested.model_copy(update={"total_driving_sec": 2 * 3600})
     sunday_route = r0.model_copy(update={"total_driving_sec": 2 * 3600})
-    with pytest.raises(ValueError):
-        DriverMatcher(weekly_request).assign_drivers_to_routes([monday_route])
+    assert len(DriverMatcher(weekly_request).assign_drivers_to_routes([monday_route])) == 1
     with pytest.raises(ValueError):
         DriverMatcher(weekly_request).assign_drivers_to_routes([sunday_route])
     driver_slots = {driver.id: driver for driver in weekly_request.drivers}
-    assert check_cross_day_resource_conflicts(
+    assert not check_cross_day_resource_conflicts(
         [monday_route.model_copy(update={"driver_id": "D-PHYS"})], veh_map, max_weekly_driving_sec=48 * 3600, driver_by_id=driver_slots,
     )
     assert check_cross_day_resource_conflicts(
@@ -1332,18 +1331,59 @@ def test_cross_day_vehicle_and_driver_overlap_and_min_inter_trip_rest() -> None:
     assert check_cross_day_resource_conflicts([r0_d, r1_d], veh_map, min_inter_trip_rest_sec=28_800) is True
 
 
-def test_rolling_driving_limit_expires_at_the_seven_day_boundary():
-    from app.interprovincial import max_rolling_driving_seconds
+def test_calendar_driving_limit_splits_at_monday_midnight():
+    from app.interprovincial import calendar_week_totals, max_calendar_driving_seconds
 
     hour = 3600
     day = 24 * hour
-    # 8 h/day from Tuesday through Sunday, with two Sunday hours after midnight.
+    # A Tuesday start puts the next Monday at the beginning of day index 6.
     drives = [(d * day + 8 * hour, d * day + 16 * hour) for d in range(5)]
     drives.append((5 * day + 18 * hour, 6 * day + 2 * hour))
-    assert max_rolling_driving_seconds(drives) == 48 * hour
-    assert max_rolling_driving_seconds(drives + [(6 * day + 8 * hour, 6 * day + 9 * hour)]) == 49 * hour
-    # On day 8 the same hours leave the window as the new drive enters it.
-    assert max_rolling_driving_seconds(drives + [(7 * day + 8 * hour, 7 * day + 16 * hour)]) == 48 * hour
+    assert calendar_week_totals(drives, -day) == {0: 46 * hour, 1: 2 * hour}
+    assert max_calendar_driving_seconds(drives + [(6 * day + 8 * hour, 6 * day + 9 * hour)], -day) == 46 * hour
+    assert max_calendar_driving_seconds(drives + [(5 * day, 5 * day + 2 * hour)], -day) == 48 * hour
+    assert max_calendar_driving_seconds(drives + [(5 * day, 5 * day + 2 * hour + 1)], -day) == 48 * hour + 1
+    assert max_calendar_driving_seconds([(0, 48 * hour), (7 * day, 7 * day + 48 * hour)], 0) == 48 * hour
+
+
+def test_replan_carries_only_driving_since_monday_including_prior_trip_suffix():
+    from types import SimpleNamespace
+    from app.schedule_demo import _driving_carried_to_slot
+
+    h = 3600
+    drive = SimpleNamespace(type="DRIVE", start_time_sec=23*h, end_time_sec=26*h)
+    route = SimpleNamespace(timeline=[drive], total_driving_sec=3*h)
+    assert _driving_carried_to_slot([route], 24*h, -6*86400) == 0
+    assert _driving_carried_to_slot([route], 32*h, -6*86400) == 2*h
+
+
+def test_manual_week_boundary_splits_history_from_the_new_trip():
+    from fastapi import HTTPException
+    from app.main import ManualScheduleRequest, ManualScheduleStop, schedule_manual
+
+    h = 3600
+    policy = DrivingRestPolicy(week_start_sec=-6*86400-23*h)
+    request = ManualScheduleRequest(
+        travel_sec=[2*h, 0, 0], stops=[ManualScheduleStop(earliest_sec=0, service_sec=0)],
+        latest_end_sec=4*h, start_time_of_day_sec=23*h, driving_rest_policy=policy,
+        driving_history_intervals_sec=[(-100*h, -53*h)],
+    )
+    assert schedule_manual(request)["stops"][0]["arrival_sec"] == 2*h
+    with pytest.raises(HTTPException, match="thứ Hai"):
+        schedule_manual(request.model_copy(update={"driving_history_intervals_sec": [(-100*h, -53*h+1)]}))
+
+
+def test_week_boundary_does_not_reset_continuous_or_daily_driving():
+    from app.interprovincial import DriverRestState, simulate_driving_leg
+
+    h = 3600
+    policy = DrivingRestPolicy(week_start_sec=-6 * 86400)
+    state = DriverRestState(continuous_driving_sec=h, daily_driving_sec=6*h, total_driving_sec=47*h)
+    _, _, _, after, error = simulate_driving_leg(23*h, 2*h, state, policy, 0)
+    assert not error
+    assert after.week_driving_sec == h and after.total_driving_sec == 49*h
+    assert after.daily_driving_sec == 8*h and after.continuous_driving_sec == 3*h
+    assert simulate_driving_leg(23*h-1, 2*h, state, policy, 0)[-1]
 
 
 def test_order_splitting_preserves_warehouse_metadata_and_toll_matrix() -> None:

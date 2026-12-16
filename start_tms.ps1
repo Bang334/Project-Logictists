@@ -8,8 +8,10 @@ $ErrorActionPreference = 'Stop'
 $taskRoot = $PSScriptRoot
 $taskEnv = Join-Path $taskRoot 'backend/.env'
 $taskCompose = Join-Path $taskRoot 'compose.yaml'
-$taskComposeArgs = @('compose', '--env-file', $taskEnv, '-f', $taskCompose)
-$taskLocalImages = @('tms-backend:local', 'tms-frontend:local', 'tms-optimizer:local')
+$baseArgs = @('compose', '--env-file', $taskEnv, '-f', $taskCompose)
+$taskComposeArgs = $baseArgs + @('-f', (Join-Path $taskRoot 'compose.windows.yaml'))
+$taskLocalImages = @('tms-backend:local', 'tms-frontend:local')
+$nativeOptimizer = Join-Path $taskRoot 'windows_optimizer.ps1'
 
 try {
     if (-not (Test-Path -LiteralPath $taskEnv)) { throw 'Missing backend/.env: this is the main configuration file.' }
@@ -18,8 +20,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Docker Engine is not ready. Open Docker Desktop and try again.' }
 
     if ($Stop) {
-        & docker @taskComposeArgs stop
+        & docker @baseArgs stop
         if ($LASTEXITCODE -ne 0) { throw 'Could not stop all services.' }
+        & $nativeOptimizer -Stop
         Write-Host 'Main services stopped. Containers and data are preserved.' -ForegroundColor Green
         exit 0
     }
@@ -36,7 +39,7 @@ try {
     }
     $shouldBuild = $Build.IsPresent -or ($missingImages.Count -gt 0)
 
-    Write-Host 'Starting main application: project-logictists in Docker Desktop.' -ForegroundColor Cyan
+    Write-Host 'Starting Windows optimizer and project-logictists in Docker Desktop.' -ForegroundColor Cyan
     if ($shouldBuild) {
         if ($Build) {
             Write-Host 'Building Docker images (-Build requested)...' -ForegroundColor Yellow
@@ -51,12 +54,17 @@ try {
         } finally {
             $env:COMPOSE_PARALLEL_LIMIT = $taskPreviousParallel
         }
-        & docker @taskComposeArgs up -d --wait --wait-timeout 180
     } else {
         Write-Host 'Reusing existing Docker images (pass -Build to rebuild after code changes).' -ForegroundColor Green
-        & docker @taskComposeArgs up -d --no-build --wait --wait-timeout 180
     }
+    if ($Build) { & $nativeOptimizer -Stop }
+    & $nativeOptimizer
+    & docker @taskComposeArgs up -d --no-build --wait --wait-timeout 180
     if ($LASTEXITCODE -ne 0) { throw 'A service is not ready. Check docker compose logs as described in README.' }
+    & docker @taskComposeArgs exec -T backend node -e "fetch(process.env.OPTIMIZER_URL+'/health',{signal:AbortSignal.timeout(5000)}).then(async r=>{if(!r.ok||(await r.json()).service!='optimizer')process.exit(1)}).catch(()=>process.exit(1))"
+    if ($LASTEXITCODE -ne 0) { throw 'Backend cannot reach Windows optimizer.' }
+    & docker @baseArgs stop optimizer
+    if ($LASTEXITCODE -ne 0) { throw 'Could not stop the old Docker optimizer.' }
     & docker @taskComposeArgs ps
     Write-Host 'Main web: http://localhost:5173' -ForegroundColor Green
     Write-Host 'Configuration: backend/.env. No automatic migration or test-account seed.'

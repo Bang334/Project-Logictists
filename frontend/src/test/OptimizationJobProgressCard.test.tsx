@@ -240,6 +240,13 @@ describe('OptimizationJobProgressCard', () => {
       act(() => vi.advanceTimersByTime(2000));
       expect(screen.getByText(/Đã tìm 36 giây/)).toBeInTheDocument();
       expect(screen.getByText(/Đứng yên 10\/60s/)).toBeInTheDocument();
+      for (const phase of ['POLISHING_3D', 'CROSS_SEED_RECOMBINATION']) {
+        rerender(<OptimizationJobProgressCard job={makeRunningJob({
+          progress: { ...progress, details: { ...progress.details, phase, stagnantSec: 80.04, patienceSec: 80 } },
+        })} />);
+        expect(screen.queryByText(/Đứng yên 80\/80/)).not.toBeInTheDocument();
+        expect(screen.getByText(/Đã dừng đồng hồ hội tụ/)).toBeInTheDocument();
+      }
     } finally {
       vi.useRealTimers();
     }
@@ -282,5 +289,31 @@ describe('OptimizationJobProgressCard', () => {
     })} />);
     expect(screen.getByText(/Chi phí phương án đã chọn/)).toHaveTextContent('272.300.599 đ');
     expect(screen.queryByText(/257\.400\.418/)).not.toBeInTheDocument();
+  });
+
+  it('giải thích rõ lý do cập nhật khi điểm lịch hoặc phạt trễ cải thiện nhưng chi phí thấp nhất giữ nguyên', () => {
+    render(<OptimizationJobProgressCard job={makeRunningJob({
+      progress: {
+        stage: 'SEARCHING_SOLUTIONS',
+        updatedAt: '2026-12-15T04:00:00.000Z',
+        details: {
+          stopMode: 'CONVERGENCE',
+          phase: 'ALNS',
+          isSinglePass: true,
+          elapsedSec: 160,
+          stagnantSec: 5,
+          patienceSec: 80,
+          activeRoutes: 14,
+          bestOperatingCostVnd: 221_000_000,
+          lowestOperatingCostVnd: 218_332_279,
+          servedCount: 186,
+          lastImprovedSecAgo: 5,
+          lastResetReason: 'SCHEDULE_PENALTY_IMPROVED',
+          hasVerifiedSolution: true,
+        },
+      },
+    })} />);
+    expect(screen.getByText(/Chi phí thấp nhất hiện tại \(ước tính\)/)).toHaveTextContent('218.332.279 đ');
+    expect(screen.getByText(/giảm phạt trễ \/ lương ngày/)).toBeInTheDocument();
   });
 });

@@ -16,7 +16,7 @@ from pydantic import Field
 from typing import Dict, List, Optional
 
 from .interprovincial import (
-    max_rolling_driving_seconds,
+    max_calendar_driving_seconds,
     DriverRestState,
     apply_driver_rest_credit,
     is_item_hazmat,
@@ -115,7 +115,7 @@ def schedule_manual(request: ManualScheduleRequest):
     departure = offset
     stops = []
     policy = request.driving_rest_policy
-    rolling_limit = policy.max_weekly_driving_sec
+    weekly_limit = policy.max_weekly_driving_sec
     drives = list(request.driving_history_intervals_sec or ())
     if request.driving_history_intervals_sec is not None:
         policy = policy.model_copy(update={"max_weekly_driving_sec": None})
@@ -146,8 +146,8 @@ def schedule_manual(request: ManualScheduleRequest):
     if departure > offset + request.latest_end_sec:
         raise HTTPException(422, "Khung giờ chuyến không đủ sau khi tính thời gian nghỉ bắt buộc")
     if (request.driving_history_intervals_sec is not None and request.driving_rest_policy.enabled
-            and rolling_limit is not None and max_rolling_driving_seconds(drives) > rolling_limit):
-        raise HTTPException(422, "Lịch chuyến vượt giới hạn giờ lái trong 7 ngày liên tiếp")
+            and weekly_limit is not None and max_calendar_driving_seconds(drives, policy.week_start_sec or 0) > weekly_limit):
+        raise HTTPException(422, "Lịch chuyến vượt giới hạn giờ lái trong tuần từ thứ Hai đến hết Chủ nhật")
     return {"stops": stops}
 
 
@@ -266,12 +266,20 @@ def _published_fleet_batch(
 ) -> FleetOptimizationBatchResponse:
     """Reflect transfer refinement and final ranking in the displayed route cost."""
     candidates = annotate_batch_candidates(request, batch.candidates)
+    if request.rolling_next_dispatch_sec is not None:
+        from .rolling_capacity import departure_work
+
+        for candidate in candidates:
+            objective = candidate.result.planning_objective
+            work = departure_work(candidate.result)
+            if objective is not None and work is not None:
+                objective.departure_day_work_sec, objective.departure_day_driver_count = work
     progress = batch.convergence_progress
     if candidates and progress is not None:
         selected = candidates[0]
         plan = selected.result
         served = len(request.orders) - len(plan.unassigned_orders)
-        cost = plan.total_cost_vnd
+        cost = selected.solver_objective if request.rolling_next_dispatch_sec is not None else plan.total_cost_vnd
         same_count = served == progress.served_count
         previous = progress.lowest_operating_cost_vnd if same_count else None
         initial = progress.initial_operating_cost_vnd if same_count else None
@@ -403,7 +411,8 @@ def start_fleet_job(request: FleetOptimizationRequest, max_candidates: int = 3):
         phase="INITIALIZING",
         is_single_pass=(init_policy.stop_mode == "CONVERGENCE"),
         min_explore_sec=init_policy.min_explore_seconds,
-        patience_sec=init_policy.patience_seconds,
+        patience_sec=(request.construction_patience_seconds or init_policy.patience_seconds
+                      if init_policy.stop_mode == "CONVERGENCE" else init_policy.patience_seconds),
         safety_limit_sec=init_policy.safety_limit_seconds,
         min_cycles=init_policy.min_cycles,
         patience=init_policy.patience,

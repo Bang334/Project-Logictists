@@ -1,24 +1,32 @@
 from collections import defaultdict
-from typing import Optional
+from typing import Optional, Sequence
 
 from .models import (
     MovementPoint, OptimizedRoute, PackageAccessPath, RestBreakRecord,
-    RouteTimelineSegment, SpatialValidationResult, VehicleFloor, PlacedItem,
+    RouteTimelineSegment, ScheduledStop, SpatialValidationResult, VehicleFloor, PlacedItem,
 )
 from .spatial_validator import SpatialValidator
 
 
 def build_route_timeline(route: OptimizedRoute) -> Optional[list[RouteTimelineSegment]]:
     """Project the final schedule, whose legacy waiting totals include en-route rest."""
+    return schedule_segments(route.start_time_sec, route.end_time_sec, route.stops,
+                             route.return_travel_time_sec, route.rest_breaks)
+
+
+def schedule_segments(
+    start_sec: int, end_sec: int, stops: Sequence[ScheduledStop],
+    return_drive: int, breaks: Sequence[RestBreakRecord],
+) -> Optional[list[RouteTimelineSegment]]:
     breaks_by_leg: dict[int, list[RestBreakRecord]] = defaultdict(list)
-    for rest in route.rest_breaks:
+    for rest in breaks:
         breaks_by_leg[rest.leg_after_sequence].append(rest)
     timeline: list[RouteTimelineSegment] = []
-    departure = route.start_time_sec
+    departure = start_sec
     previous_sequence = 0
-    for stop in [*route.stops, None]:
-        arrival = stop.arrival_time_sec if stop else route.end_time_sec
-        drive = stop.travel_time_sec if stop else route.return_travel_time_sec
+    for stop in [*stops, None]:
+        arrival = stop.arrival_time_sec if stop else end_sec
+        drive = stop.travel_time_sec if stop else return_drive
         rests = sorted(breaks_by_leg.pop(previous_sequence, []), key=lambda rest: rest.start_time_sec)
         movement_end = departure + drive + sum(rest.duration_sec for rest in rests)
         cursor = departure

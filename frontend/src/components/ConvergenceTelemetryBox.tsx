@@ -1,5 +1,5 @@
 import { Tag, Typography } from 'antd';
-import { formatElapsedTime } from '../utils/optimizationJobProgress';
+import { formatElapsedTime, isFinalizingSearch } from '../utils/optimizationJobProgress';
 
 const { Text } = Typography;
 
@@ -17,6 +17,7 @@ export interface ConvergenceTelemetryProps {
   lowestOperatingCostVnd?: number | null;
   servedCount?: number;
   lastImprovedSecAgo?: number | null;
+  lastResetReason?: string | null;
   hasVerifiedSolution?: boolean;
   stopReason?: string | null;
 }
@@ -55,6 +56,7 @@ export function ConvergenceTelemetryBox({
   lowestOperatingCostVnd,
   servedCount = 0,
   lastImprovedSecAgo,
+  lastResetReason,
   hasVerifiedSolution = false,
   stopReason,
 }: ConvergenceTelemetryProps) {
@@ -64,6 +66,29 @@ export function ConvergenceTelemetryBox({
   const cost = finished
     ? (hasVerifiedSolution ? bestOperatingCostVnd : null)
     : lowestOperatingCostVnd ?? bestOperatingCostVnd;
+
+  const isScheduleOrPenaltyGain =
+    !finished &&
+    (lastResetReason === 'SCHEDULE_PENALTY_IMPROVED' ||
+      ((lastResetReason === 'COST_IMPROVED' || lastResetReason === 'REPAIR_IMPROVED') &&
+        bestOperatingCostVnd != null &&
+        lowestOperatingCostVnd != null &&
+        bestOperatingCostVnd > lowestOperatingCostVnd));
+
+  const improvementReasonLabel =
+    lastImprovedSecAgo == null || !lastResetReason
+      ? null
+      : isScheduleOrPenaltyGain
+        ? 'giảm phạt trễ / lương ngày'
+        : lastResetReason === 'FEWER_ROUTES'
+          ? 'giảm số chuyến'
+          : lastResetReason === 'MORE_ORDERS'
+            ? 'tăng đơn phục vụ'
+            : lastResetReason === 'FEWER_TRIPS'
+              ? 'giảm tách chuyến'
+              : lastResetReason === 'BALANCE_IMPROVED'
+                ? 'cân bằng giờ lái'
+                : null;
 
   return (
     <div
@@ -90,8 +115,11 @@ export function ConvergenceTelemetryBox({
                 {minExploreSec > 0 && ` (tối thiểu ${formatElapsedTime(minExploreSec)})`}
               </Tag>
             )}
-            {patienceSec > 0 && (
+            {patienceSec > 0 && !finished && isFinalizingSearch(phase) && stagnantSec >= patienceSec ? (
+              <Tag color="blue">Đã dừng đồng hồ hội tụ · Chi phí vẫn có thể giảm</Tag>
+            ) : patienceSec > 0 && !finished && (
               <Tag color={stagnantSec >= Math.max(1, patienceSec * 0.75) ? 'orange' : 'blue'}>
+                {isFinalizingSearch(phase) && 'Khi dừng tìm kiếm · '}
                 Đứng yên {Math.floor(stagnantSec)}/{Math.round(patienceSec)}s
               </Tag>
             )}
@@ -116,6 +144,11 @@ export function ConvergenceTelemetryBox({
           <Text strong>
             {lastImprovedSecAgo != null ? `${formatElapsedTime(lastImprovedSecAgo)} trước` : '—'}
           </Text>
+          {improvementReasonLabel && (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {' '}({improvementReasonLabel})
+            </Text>
+          )}
         </Text>
       </div>
     </div>

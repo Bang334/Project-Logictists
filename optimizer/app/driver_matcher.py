@@ -14,7 +14,8 @@ from scipy.optimize import linear_sum_assignment
 
 from .interprovincial import (
     driver_driving_history,
-    max_rolling_driving_seconds,
+    calendar_week_origin,
+    max_calendar_driving_seconds,
     is_driver_compatible_with_vehicle,
     is_driver_eligible_for_route_end,
     is_rest_policy_enabled,
@@ -57,6 +58,7 @@ class DriverMatcher:
         )
         driver_intervals_by_phys: Dict[str, List[Tuple[int, int]]] = {}
         reservations_by_driver: dict[str, list[tuple[int, int, int]]] = {}
+        origin = calendar_week_origin(self.request.drivers)
         driving_by_driver = driver_driving_history(self.request.drivers) if max_weekly_driving is not None else {}
 
         # Group routes and drivers by service_day_index
@@ -106,8 +108,8 @@ class DriverMatcher:
                     if has_cross_day_conflict:
                         continue
                     if max_weekly_driving is not None and (
-                        max_rolling_driving_seconds(
-                            driving_by_driver.get(phys_drv, []) + r_drive,
+                        max_calendar_driving_seconds(
+                            driving_by_driver.get(phys_drv, []) + r_drive, origin,
                             reservations_by_driver.get(phys_drv, []) + ([reservation] if reservation else []),
                         )
                         > max_weekly_driving

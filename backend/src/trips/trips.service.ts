@@ -137,8 +137,8 @@ import {
   startOfWeekInTimeZone,
   estimateAssignmentDrivingSeconds,
   assignmentDrivingIntervals,
-  maximumRollingDrivingSeconds,
-  rollingDrivingWindowMs,
+  maximumCalendarDrivingSeconds,
+  calendarWeekMs,
   type DrivingInterval,
   WorkPolicyRow,
 } from './interprovincial-policy';
@@ -146,6 +146,8 @@ import {
   estimateMaxRollingCandidateCeiling,
   MAX_VALHALLA_ROLLING_MATRIX_POINTS,
   rollingCoordinateKey,
+  rollingPatience,
+  type RollingSearchProfile,
   sizeRollingDispatch,
 } from './rolling-dispatch';
 import { operatingCostProgress, OptimizationProgressDetails, OptimizationProgressReporter } from './optimization-progress';
@@ -2408,7 +2410,11 @@ export class TripsService {
         longitude: endDepot.longitude,
         ...extractLocationConstraintFields(endDepot),
       } } : {}),
-      ...(drivingRestPolicy ? { driving_rest_policy: drivingRestPolicy } : {}),
+      ...(drivingRestPolicy ? { driving_rest_policy: {
+        ...drivingRestPolicy,
+        week_start_sec: Math.ceil((startOfWeekInTimeZone(planningEpoch, planningTimezone).getTime() -
+          planningEpoch.getTime()) / 1000),
+      } } : {}),
       demo_stacking: await this.resolveManualStackingPolicy(branchId),
       max_time_seconds: 15,
       distance_matrix_meters: matrix.distancesMeters,
@@ -2653,7 +2659,7 @@ export class TripsService {
       throw new ConflictException('Đơn của chuyến cần tái tối ưu đã thay đổi. Hãy chạy lại.');
     }
     let orders = readyOrders;
-    type RollingPool = { readyOrderCount: number; estimatedOrderCount: number; candidates: Array<{ id: string; version: number }> };
+    type RollingPool = { readyOrderCount: number; estimatedOrderCount: number; searchProfile?: RollingSearchProfile; candidates: Array<{ id: string; version: number }> };
     const savedRollingJob = rollingDispatch && persistedJobId
       ? await this.prisma.optimizationJob.findUnique({ where: { id: persistedJobId }, select: { requestSnapshot: true } })
       : null;
@@ -2662,12 +2668,14 @@ export class TripsService {
     let savedRollingCandidates: unknown[] | undefined;
     if (savedSnapshot && typeof savedSnapshot === 'object' && !Array.isArray(savedSnapshot) &&
         savedSnapshot.rollingPool && typeof savedSnapshot.rollingPool === 'object' && !Array.isArray(savedSnapshot.rollingPool)) {
-      const { readyOrderCount, estimatedOrderCount, candidates } = savedSnapshot.rollingPool;
-      if (typeof readyOrderCount !== 'number' || typeof estimatedOrderCount !== 'number' || !Array.isArray(candidates)) {
+      const { readyOrderCount, estimatedOrderCount, candidates, searchProfile } = savedSnapshot.rollingPool;
+      if (typeof readyOrderCount !== 'number' || typeof estimatedOrderCount !== 'number' || !Array.isArray(candidates) ||
+          (searchProfile !== undefined && searchProfile !== 'SMALL_THREE' && searchProfile !== 'SMALL_FOUR')) {
         throw new ConflictException('Snapshot ứng viên cuốn chiếu không hợp lệ.');
       }
       savedRollingCandidates = candidates;
-      rollingPool = { readyOrderCount, estimatedOrderCount, candidates: [] };
+      rollingPool = { readyOrderCount, estimatedOrderCount, candidates: [],
+        ...(searchProfile ? { searchProfile } : {}) };
     }
 
     if (!branch)
@@ -2880,7 +2888,7 @@ export class TripsService {
 
     const weekStart = startOfWeekInTimeZone(planningEpoch, branch.timezone);
     const historyCutoff = effectiveStartTime ?? planningEpoch;
-    const historyStart = historyCutoff.getTime() - rollingDrivingWindowMs;
+    const historyStart = startOfWeekInTimeZone(historyCutoff, branch.timezone).getTime();
     const drivingRestPolicy = resolveVietnamDrivingRestPolicy(workPolicies, planningEpoch);
     const restMs = drivingRestPolicy?.enabled
       ? drivingRestPolicy.min_inter_trip_rest_sec * 1000
@@ -3085,7 +3093,7 @@ export class TripsService {
           const availableEndSec = shift ? Math.min(freeEndSec, Math.floor((+shift.endsAt - +planningEpoch) / 1000)) : freeEndSec;
           if (availableEndSec <= day.startSec) return [];
           const drivingHistory = drivingHistoryByDriver.get(driver.source_driver_id) ?? [];
-          const slotHistoryStart = day.startsAt.getTime() - rollingDrivingWindowMs;
+          const slotHistoryStart = slotWeek.getTime();
           const slotHistoryMs = drivingHistory.reduce((sum, interval) =>
             sum + Math.max(0, interval.end - Math.max(interval.start, slotHistoryStart)), 0);
           return [{
@@ -3176,7 +3184,9 @@ export class TripsService {
           weight_balance_penalty_vnd_per_percent: 0,
           max_lateral_imbalance_percent: effectiveSettings?.optimization.maxLateralImbalancePercent ?? null,
           max_longitudinal_imbalance_percent: effectiveSettings?.optimization.maxLongitudinalImbalancePercent ?? null,
-          ...(drivingRestPolicy ? { driving_rest_policy: drivingRestPolicy } : {}),
+          ...(drivingRestPolicy ? { driving_rest_policy: {
+            ...drivingRestPolicy, week_start_sec: Math.ceil((weekStart.getTime() - planningEpoch.getTime()) / 1000),
+          } } : {}),
         },
         planning_epoch_iso: planningEpoch.toISOString(),
         stop_mode: stopMode,
@@ -3249,6 +3259,7 @@ export class TripsService {
             snapshot.drivers,
             replacementOrderIds,
             {
+              stopMode,
               effectiveSearchSeconds: effectiveRollingSearchSec,
               routingProvider: this.mapboxService.routingSource?.provider,
               ...(preFetchedRollingMatrix
@@ -3285,6 +3296,7 @@ export class TripsService {
           rollingPool = {
             readyOrderCount: readyOrders.length,
             estimatedOrderCount: sizing.estimatedOrderCount,
+            ...(sizing.searchProfile ? { searchProfile: sizing.searchProfile } : {}),
             candidates: orders.map(({ id, version }) => ({ id, version })),
           };
           if (persistedJobId) {
@@ -3436,10 +3448,7 @@ export class TripsService {
           max_time_seconds: snapshot.max_time_seconds,
           safety_limit_seconds: snapshot.safety_limit_seconds,
         } : {}),
-        ...(stopMode === 'CONVERGENCE' ? {
-          construction_patience_seconds: 60,
-          convergence_patience_seconds: 80,
-        } : {}),
+        ...(stopMode === 'CONVERGENCE' ? rollingPatience(rollingPool?.searchProfile) : {}),
         ...(snapshot.convergence_patience !== undefined
           ? { convergence_patience: snapshot.convergence_patience }
           : {}),
@@ -3647,6 +3656,7 @@ export class TripsService {
                     lastImprovedAt: finalConv.last_improved_at ?? null,
                     lastImprovedSecAgo: finalConv.last_improved_sec_ago ?? null,
                     hasVerifiedSolution: Boolean(finalConv.has_verified_solution ?? true),
+                    lastResetReason: finalConv.last_reset_reason ?? null,
                     scoreHistory: Array.isArray(finalConv.score_history) ? finalConv.score_history : undefined,
                   }
                 : {}),
@@ -4583,7 +4593,8 @@ export class TripsService {
     const policy = await this.manualDrivingRestPolicy(start);
     if (!policy?.enabled) return schedule;
     const startMs = start.getTime();
-    const rollingStartMs = startMs - rollingDrivingWindowMs;
+    const weekStartMs = startOfWeekInTimeZone(start, timezone).getTime();
+    const weekEndMs = startOfWeekInTimeZone(new Date(end.getTime() - 1), timezone).getTime() + calendarWeekMs;
     const dayParts = new Intl.DateTimeFormat('en-CA', {
       timeZone: timezone,
       year: 'numeric',
@@ -4601,8 +4612,8 @@ export class TripsService {
       where: {
         driverId,
         ...occupyingAssignment,
-        startTime: { lt: new Date(end.getTime() + rollingDrivingWindowMs) },
-        endTime: { gt: new Date(Math.min(rollingStartMs, dayStartMs, startMs - restMs)) },
+        startTime: { lt: new Date(Math.max(weekEndMs, end.getTime() + restMs)) },
+        endTime: { gt: new Date(Math.min(weekStartMs, dayStartMs, startMs - restMs)) },
         ...(excludeTripId ? { tripId: { not: excludeTripId } } : {}),
         trip: { status: { in: [...ACTIVE_TRIP_STATUSES, TripStatus.COMPLETED] } },
       },
@@ -4621,7 +4632,7 @@ export class TripsService {
     const dailySeconds = assignments.reduce((seconds, assignment) =>
       seconds + estimateAssignmentDrivingSeconds(assignment, dayStartMs, startMs), 0);
     const drivingHistory = assignments.flatMap(assignment =>
-      assignmentDrivingIntervals(assignment, rollingStartMs, end.getTime() + rollingDrivingWindowMs));
+      assignmentDrivingIntervals(assignment, weekStartMs, weekEndMs));
     const travel = Array.from({ length: stops.length + 2 }, (_, index) => matrix[index][index + 1]);
     const totalDriving = travel.reduce((sum, seconds) => sum + Math.round(seconds), 0);
     if (
@@ -4634,8 +4645,8 @@ export class TripsService {
         return { start: departure, end: departure + seconds * 1000 };
       });
       if (policy.max_weekly_driving_sec != null &&
-          maximumRollingDrivingSeconds([...drivingHistory, ...driving]) > policy.max_weekly_driving_sec) {
-        throw new BadRequestException('Lịch chuyến vượt giới hạn giờ lái trong 7 ngày liên tiếp');
+          maximumCalendarDrivingSeconds([...drivingHistory, ...driving], weekStartMs) > policy.max_weekly_driving_sec) {
+        throw new BadRequestException('Lịch chuyến vượt giới hạn giờ lái trong tuần từ thứ Hai đến hết Chủ nhật');
       }
       return schedule;
     }
@@ -4658,7 +4669,7 @@ export class TripsService {
           driving_history_intervals_sec: drivingHistory.map(interval => [
             Math.floor((interval.start - startMs) / 1000), Math.ceil((interval.end - startMs) / 1000),
           ]),
-          driving_rest_policy: policy,
+          driving_rest_policy: { ...policy, week_start_sec: Math.ceil((weekStartMs - startMs) / 1000) },
         },
         { timeout: 10_000 },
       );
@@ -6796,6 +6807,11 @@ export class TripsService {
           c.result?.planning_objective?.driver_idle_salary_allocation_vnd ?? 0,
         operationalLatePenaltyVnd:
           c.result?.planning_objective?.operational_late_penalty_vnd ?? 0,
+        departureDayWorkSec: c.result?.planning_objective?.departure_day_work_sec,
+        departureDayDriverCount: c.result?.planning_objective?.departure_day_driver_count,
+        departureDayDeliveries: c.result?.planning_objective?.departure_day_deliveries,
+        estimatedLateOrderCount: c.result?.planning_objective?.estimated_late_order_count ?? undefined,
+        estimatedLatePenaltyVnd: c.result?.planning_objective?.estimated_late_penalty_vnd ?? undefined,
         physicalVehicleCount:
           c.result?.planning_objective?.physical_vehicle_count ??
           c.result?.routes?.length ??
@@ -7185,6 +7201,8 @@ export class TripsService {
             lastImprovedSecAgo:
               typeof conv.last_improved_sec_ago === 'number' ? conv.last_improved_sec_ago : null,
             hasVerifiedSolution: Boolean(conv.has_verified_solution),
+            lastResetReason:
+              typeof conv.last_reset_reason === 'string' ? conv.last_reset_reason : null,
             stopReason: typeof conv.stop_reason === 'string' ? conv.stop_reason : null,
             stopRequested:
               stopForwarded ||
@@ -7196,6 +7214,7 @@ export class TripsService {
             data.status, mappedDetails.phase, mappedDetails.cycle, mappedDetails.bestScore,
             mappedDetails.servedCount, mappedDetails.bestOperatingCostVnd,
             mappedDetails.initialOperatingCostVnd, mappedDetails.lowestOperatingCostVnd,
+            mappedDetails.lastResetReason,
             Math.floor(mappedDetails.stagnantSec ?? 0), mappedDetails.activeRoutes, mappedDetails.stopRequested,
           ].join('|');
           const nowMs = Date.now();

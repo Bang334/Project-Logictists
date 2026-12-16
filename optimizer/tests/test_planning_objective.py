@@ -181,6 +181,25 @@ def test_planning_objective_counts_idle_salary_and_operational_lateness():
     )
     assert plan.planning_objective == objective
 
+    rolling = request.model_copy(update={"rolling_next_dispatch_sec": 86400})
+    money = apply_planning_objective(rolling, plan.model_copy(deep=True))
+    assert money.operational_late_penalty_vnd == 0
+    assert money.selection_score_vnd == 450_000 - 200_000 + expected_daily_salary * 3
+    assert money.estimated_late_order_count == 1
+    assert money.estimated_late_penalty_vnd == expected_late_penalty
+
+    departure_only = rolling.model_copy(update={
+        "vehicles": vehicles[:1], "drivers": drivers[:2],
+        "rolling_benchmark_drivers": [*drivers, drivers[0]],
+        "rolling_benchmark_vehicles": vehicles,
+    })
+    cost = apply_planning_objective(departure_only, plan.model_copy(deep=True))
+    assert cost.driver_calendar_salary_vnd == expected_daily_salary * 3
+    assert cost.selection_score_vnd == money.selection_score_vnd
+    assert len(departure_only.drivers) == 2
+    departure_only.calendar_work_minutes_by_day = {0: 540, 1: 0, 2: 540}
+    assert apply_planning_objective(departure_only, plan.model_copy(deep=True)).driver_calendar_salary_vnd == 2 * expected_daily_salary
+
 
 def test_plan_ranking_prefers_lower_cost_before_fewer_routes_even_on_single_day():
     def _plan(score: int, cost: int, routes: int, extra_trips: int = 0) -> FleetOptimizationResponse:

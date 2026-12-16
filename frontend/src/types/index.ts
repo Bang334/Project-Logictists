@@ -513,6 +513,11 @@ export interface BenchmarkComparisonUI {
 }
 
 export interface PlanningObjectiveBreakdownUI {
+  departure_day_work_sec?: number | null;
+  departure_day_driver_count?: number | null;
+  departure_day_deliveries?: number;
+  estimated_late_order_count?: number | null;
+  estimated_late_penalty_vnd?: number | null;
   planning_span_days: number;
   driver_calendar_salary_vnd: number;
   driver_idle_salary_allocation_vnd: number;
@@ -662,6 +667,7 @@ export interface OptimizationJobProgressUI {
     lastImprovedAt?: number | null;
     lastImprovedSecAgo?: number | null;
     hasVerifiedSolution?: boolean;
+    lastResetReason?: string | null;
     stopReason?: string | null;
     stopRequested?: boolean;
     scoreHistory?: ConvergenceScorePointUI[];
@@ -749,6 +755,11 @@ export interface OptimizationCandidateSummaryUI {
   driverCalendarSalaryVnd: number;
   driverIdleSalaryAllocationVnd: number;
   operationalLatePenaltyVnd: number;
+  departureDayWorkSec?: number;
+  departureDayDriverCount?: number;
+  departureDayDeliveries?: number;
+  estimatedLateOrderCount?: number;
+  estimatedLatePenaltyVnd?: number;
   isBestFound: boolean;
   comparisonRole?: 'ECONOMY' | 'BALANCED' | null;
   peakDrivingSec?: number | null;
@@ -858,6 +869,7 @@ export interface DemoRunProgressUI {
   last_improved_at?: number | null;
   last_improved_sec_ago?: number | null;
   has_verified_solution?: boolean;
+  last_reset_reason?: string | null;
   stop_reason?: string | null;
   score_history?: ConvergenceScorePointUI[];
 }

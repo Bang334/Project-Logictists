@@ -53,6 +53,7 @@ export type OptimizationProgressDetails = {
   lastImprovedAt?: number | null;
   lastImprovedSecAgo?: number | null;
   hasVerifiedSolution?: boolean;
+  lastResetReason?: string | null;
   stopReason?: string | null;
   stopRequested?: boolean;
   scoreHistory?: OptimizationConvergencePoint[];

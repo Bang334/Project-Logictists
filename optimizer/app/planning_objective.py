@@ -1,7 +1,8 @@
 """Shared candidate-ranking objective for every fleet search engine.
 
 The reported route cost remains an operating-cost estimate. Candidate ranking
-follows the confirmed lexicographic hierarchy across all planning horizons:
+for rolling dispatch compares coverage then cost including calendar salary.
+Other modes use the following hierarchy:
 1. Serve all required orders/packages under hard constraints.
 2. Minimize extra order trips: sum(max(0, distinct_trip_count(order) - 1)).
 3. Minimize selection_score_vnd (operating cost + idle calendar salary + late penalty),
@@ -30,11 +31,15 @@ from .models import (
 SECONDS_PER_DAY = 86_400
 
 
+def _reference_late_weight(request: FleetOptimizationRequest) -> int:
+    return max(1, request.policy.unassigned_order_penalty_vnd // 1000)
+
+
 def operational_late_daily_weight_vnd(request: FleetOptimizationRequest) -> int:
     """Return the non-financial daily weight used only when no fee is configured."""
-    if request.policy.late_delivery_penalty_mode != "NONE":
+    if request.rolling_next_dispatch_sec is not None or request.policy.late_delivery_penalty_mode != "NONE":
         return 0
-    return max(1, request.policy.unassigned_order_penalty_vnd // 1000)
+    return _reference_late_weight(request)
 
 
 def _calendar_salary_vnd(
@@ -48,14 +53,19 @@ def _calendar_salary_vnd(
     # Production fleet planning expands every physical resource into one slot
     # per service day. Legacy/single-vehicle requests do not, so retain their
     # existing active-time allocation instead of inventing a workday length.
+    # Dispatch exposes only departure slots to routing. Payroll needs the full
+    # roster, including drivers not assigned to a route on the departure date.
+    rolling = request.rolling_next_dispatch_sec is not None
+    drivers = (request.rolling_benchmark_drivers or request.drivers) if rolling else request.drivers
+    vehicles = (request.rolling_benchmark_vehicles or request.vehicles) if rolling else request.vehicles
     has_daily_resource_slots = any(
-        vehicle.source_vehicle_id is not None for vehicle in request.vehicles
-    ) and any(driver.source_driver_id is not None for driver in request.drivers)
+        vehicle.source_vehicle_id is not None for vehicle in vehicles
+    ) and any(driver.source_driver_id is not None for driver in drivers)
     if not has_daily_resource_slots:
         return active_salary_vnd
 
     service_minutes_by_day: Dict[int, float] = defaultdict(float)
-    for vehicle in request.vehicles:
+    for vehicle in vehicles:
         if vehicle.service_day_index >= planning_span_days:
             continue
         available_minutes = max(
@@ -70,7 +80,7 @@ def _calendar_salary_vnd(
     service_minutes_by_day.update(request.calendar_work_minutes_by_day)
     salary_vnd = 0
     seen_driver_days = set()
-    for driver in request.drivers:
+    for driver in drivers:
         day_index = driver.service_day_index
         if day_index >= planning_span_days:
             continue
@@ -107,11 +117,24 @@ def operational_late_penalty_for_stops(
     order_by_id: Optional[Mapping[str, OrderPair]] = None,
 ) -> int:
     """Compute operational grace-day lateness weight across route stop sequences."""
-    if request.policy.late_delivery_penalty_mode != "NONE":
+    daily_weight_vnd = operational_late_daily_weight_vnd(request)
+    if not daily_weight_vnd:
         return 0
 
+    return _late_statistics(request, route_stops, daily_weight_vnd, order_by_id)[1]
+
+
+def _late_statistics(
+    request: FleetOptimizationRequest,
+    route_stops: Sequence[Sequence[ScheduledStop]],
+    daily_weight_vnd: int,
+    order_by_id: Optional[Mapping[str, OrderPair]] = None,
+) -> tuple[int, int, int]:
+    """Count each source order once at its last customer delivery."""
     orders_map = order_by_id if order_by_id is not None else {o.id: o for o in request.orders}
     latest_delivery_by_source_order: Dict[str, int] = {}
+    completed: Dict[str, int] = {}
+    departure_day = min((v.service_day_index for v in request.vehicles), default=0)
     optimizer_order_by_source: Dict[str, str] = {}
     for stops in route_stops:
         for stop in stops:
@@ -123,20 +146,22 @@ def operational_late_penalty_for_stops(
                 continue
             source_order_id = order.source_order_id or order.id
             optimizer_order_by_source.setdefault(source_order_id, order.id)
+            completed[source_order_id] = max(completed.get(source_order_id, 0), stop.departure_time_sec)
             latest_delivery_by_source_order[source_order_id] = max(
                 latest_delivery_by_source_order.get(source_order_id, 0),
                 stop.arrival_time_sec,
             )
 
     bind_request_grace_context(request)
-    daily_weight_vnd = operational_late_daily_weight_vnd(request)
-    total = 0
+    total = late_count = 0
     for source_order_id, delivered_at_sec in latest_delivery_by_source_order.items():
         order = orders_map[optimizer_order_by_source[source_order_id]]
         grace_end_sec = resolve_order_grace_end_sec(order, request.policy)
         late_seconds = max(0, delivered_at_sec - grace_end_sec)
+        if late_seconds:
+            late_count += 1
         total += round(daily_weight_vnd * late_seconds / SECONDS_PER_DAY)
-    return total
+    return late_count, total, sum(t // SECONDS_PER_DAY == departure_day for t in completed.values())
 
 
 def route_operational_late_penalty(
@@ -342,6 +367,13 @@ def apply_planning_objective(
     effective_active_salary_vnd = min(active_salary_vnd, calendar_salary_vnd)
     idle_salary_vnd = max(0, calendar_salary_vnd - effective_active_salary_vnd)
     operational_late_penalty_vnd = _operational_late_penalty_vnd(request, plan)
+    late_count = late_estimate = None
+    departure_deliveries = 0
+    if request.rolling_next_dispatch_sec is not None:
+        late_count, late_estimate, departure_deliveries = _late_statistics(
+            request, [r.stops for r in plan.routes],
+            _reference_late_weight(request),
+        )
     selection_score_vnd = (
         plan.total_cost_vnd
         - effective_active_salary_vnd
@@ -356,6 +388,9 @@ def apply_planning_objective(
         driver_calendar_salary_vnd=calendar_salary_vnd,
         driver_idle_salary_allocation_vnd=idle_salary_vnd,
         operational_late_penalty_vnd=operational_late_penalty_vnd,
+        estimated_late_order_count=late_count,
+        departure_day_deliveries=departure_deliveries,
+        estimated_late_penalty_vnd=late_estimate,
         selection_score_vnd=max(0, selection_score_vnd),
         **grouping,
     )

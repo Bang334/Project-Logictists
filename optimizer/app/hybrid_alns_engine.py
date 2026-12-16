@@ -69,6 +69,8 @@ from .models import (
     can_driver_drive_vehicle,
     materialize_road_matrix,
 )
+from .route_timeline import schedule_segments
+from .rolling_capacity import preferred_index, work_seconds
 from .planning_objective import (
     apply_planning_objective,
     calendar_salary_for_span,
@@ -1999,6 +2001,76 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             }) for stop in route.stops]
         return routes
 
+    def departure_day_alternatives(
+        self, plan: FleetOptimizationResponse, deadline: float,
+    ) -> List[FleetOptimizationResponse]:
+        """Audit successive splits of a complete plan before the final cost comparison."""
+        routes = self._routes_from_audited_response(plan)
+        if routes is None or plan.unassigned_orders or plan.transfer_handoffs:
+            return []
+        self._matched_driver_index_by_vehicle = dict(self._matched_vehicle_driver_indices())
+        now = time.perf_counter()
+        _, _, splits = self._rebalance_fleet_span(
+            routes, now + (deadline - now) * 0.45, departure_day_only=True,
+            capture_prefixes=True,
+        )
+        # The reference has already passed the production validator in this
+        # solve. Retain its exact layouts so an unchanged heavy route cannot
+        # consume every split's audit budget on a second placement search.
+        by_slot = {route.route_id or route.vehicle_id: route for route in plan.routes}
+        for index, stops in enumerate(routes):
+            if not stops or not splits or time.perf_counter() >= deadline:
+                continue
+            route = by_slot[self.vehicles[index].id]
+            audit = route.spatial_validation
+            if not audit.is_valid or len(audit.step_states) != len(stops):
+                continue
+            wrapped, _, _ = self._prepare_scheduled_route_with_timeline(index, stops)
+            if wrapped is None:
+                continue
+            actions = wrapped[0][2]
+            if len(actions) == len(stops) and all(
+                step.is_valid and step.stop_id == action.stop_id == stop.location_id
+                and action.stop_type == stop.stop_type
+                and [item.id for item in action.items_to_load] == stop.items_loaded
+                and action.items_to_unload == stop.items_unloaded
+                for step, action, stop in zip(audit.step_states, actions, route.stops)
+            ):
+                self._exact_spatial_cache[self._exact_spatial_cache_key(index, actions)] = audit
+        alternatives = []
+        accepted = previous = routes
+        targets: Dict[int, List[int]] = {}
+        for snapshot in splits:
+            # One failed split must not prevent trying an unrelated truck.
+            changed = [i for i, stops in enumerate(snapshot) if stops != previous[i]]
+            previous = snapshot
+            sources = [i for i in changed if routes[i]]
+            idle = [i for i in changed if not routes[i]]
+            if len(sources) != 1 or len(idle) != 1:
+                continue
+            source = sources[0]
+            targets.setdefault(source, []).extend(idle)
+            trial = list(accepted)
+            for index in [source, *targets[source]]:
+                trial[index] = snapshot[index]
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                break
+            audited = self._build_final_response(
+                trial, [], include_benchmarks=False, spatial_time_budget_seconds=remaining,
+                polish_checkpoint=(deadline, plan),
+            )
+            if audited is not plan and audited.status == "SUCCESS":
+                alternatives.append(audited)
+                # Do not force later independent moves to carry a premium
+                # that already exceeds the value of recovered driver hours.
+                if plan.planning_objective is not None:
+                    objective = apply_planning_objective(self.request, audited)
+                    if (objective.selection_score_vnd <= plan.planning_objective.selection_score_vnd
+                            or preferred_index(self.request, [plan, audited.model_copy(update={"diagnostics": []})])):
+                        accepted = trial
+        return alternatives
+
     def try_rebalance_verified_plan(
         self, plan: FleetOptimizationResponse, deadline: float,
     ) -> Optional[FleetOptimizationResponse]:
@@ -2718,8 +2790,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
 
     def _ordered_seed_orders(self) -> List[OrderPair]:
         """Diversify initial construction order per seed while keeping operational urgency intact."""
-        variant = abs(int(getattr(self, "random_seed", 0))) % 5
+        raw_seed = abs(int(getattr(self, "random_seed", 0)))
         bind_request_grace_context(self.request)
+        if raw_seed < 5:
+            variant = raw_seed
+        else:
+            variant = 5 + (raw_seed - 5) % 4
         if variant == 0:
             return sorted(
                 self.orders,
@@ -2802,6 +2878,46 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     *_urgency_bucket(o),
                     o.delivery_window_end_sec // 3600,
                     self.rng.random(),
+                    o.id,
+                ),
+            )
+        if variant == 5:
+            # Bulky / heavy cargo first within urgency bucket so 3D base tiers fill cleanly.
+            return sorted(
+                self.orders,
+                key=lambda o: (
+                    *_urgency_bucket(o),
+                    -round(sum(it.length_cm * it.width_cm for it in o.items), 1),
+                    -round(o.total_weight_kg, 2),
+                    o.delivery_window_end_sec,
+                    o.id,
+                ),
+            )
+        if variant == 6:
+            # Directional polar sweep angle around depot inside each urgency bucket.
+            return sorted(
+                self.orders,
+                key=lambda o: (
+                    *_urgency_bucket(o),
+                    round(math.atan2(o.delivery_location.latitude - ref_lat, o.delivery_location.longitude - ref_lng), 2),
+                    o.delivery_window_end_sec,
+                    o.id,
+                ),
+            )
+        if variant == 7:
+            # Closest pickups first so compact intra-city hubs group cleanly before outer legs.
+            return sorted(
+                self.orders,
+                key=lambda o: (
+                    *_urgency_bucket(o),
+                    round(
+                        math.hypot(
+                            o.pickup_location.latitude - ref_lat,
+                            o.pickup_location.longitude - ref_lng,
+                        ),
+                        2,
+                    ),
+                    o.delivery_window_end_sec,
                     o.id,
                 ),
             )
@@ -3499,6 +3615,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         *,
         balance_driving: bool = False,
         max_added_cost_vnd: Optional[int] = None,
+        departure_day_only: bool = False,
+        capture_prefixes: bool = False,
     ) -> Tuple[List[List[ScheduledStop]], bool, List[List[List[ScheduledStop]]]]:
         """Tách đơn hoặc cụm chuyến khép kín khỏi tuyến kéo dài sang xe/tài xế rảnh hoặc xong sớm."""
         routes = [list(rt) for rt in routes_stops]
@@ -3529,7 +3647,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             (1 + (max(0, end - 1) // 86_400) for end in span_ends.values()),
             default=1,
         )
-        if cur_span <= 2 and not balance_driving:
+        departure_span = 1 + min(v.service_day_index for v in self.vehicles)
+        if cur_span <= 2 and not balance_driving and not departure_day_only:
             return routes, False, []
 
         def _split_closed_cycles(stops: Sequence[ScheduledStop]) -> List[List[ScheduledStop]]:
@@ -3605,6 +3724,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             ]
             if balance_driving:
                 target_spans = [cur_span]
+            elif departure_day_only:
+                target_spans = [departure_span]
             for goal_span in target_spans:
                 if time.perf_counter() >= deadline:
                     break
@@ -3649,7 +3770,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                 drv_idle = 0 if p_did not in used_phys_drv else 1
                                 is_non_ov = not bool(getattr(drv, "allows_overnight", False))
                             target_slots.append((drv_idle, 0 if is_non_ov else 1, v.service_day_index, v_idx))
-                        elif balance_driving or span_ends.get(v_idx, 0) <= goal_end - 21_600:
+                        elif not departure_day_only and (balance_driving or span_ends.get(v_idx, 0) <= goal_end - 21_600):
                             target_slots.append((1, 2, v.service_day_index, v_idx))
                     if not target_slots:
                         break
@@ -3696,6 +3817,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             moved = [src_rt[j] for j in idxs]
                             red = [st for st in src_rt if (st.allocation_id or st.order_id) != oid]
                             removals.append((-detour_sec, 1, "order", moved, red))
+                        if departure_day_only:
+                            # A long haul can start useful work today even when
+                            # its first customer delivery is tomorrow.
+                            removals = [row for row in removals if row[4]]
                         removals.sort(key=lambda row: (row[1], row[0]))
 
                         best_choice = None
@@ -3804,6 +3929,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                     if sched_tgt is None:
                                         continue
                                     new_tgt_end = int(sched_tgt[1])
+                                    if departure_day_only and (
+                                        sched_tgt[0][0].arrival_time_sec >= goal_end
+                                        or new_tgt_end > cur_span * 86400
+                                    ):
+                                        continue
                                     if not balance_driving and new_tgt_end > goal_end and new_tgt_end >= src_end - 1800:
                                         continue
                                     if balance_driving:
@@ -3861,6 +3991,36 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                                     move_score = move_added_cost + delta_late - benefit_hours * (
                                         2_000_000.0 if balance_driving else 1_200_000.0
                                     )
+                                    if departure_day_only:
+                                        new_end = max(new_src_end, new_tgt_end, max(
+                                            (end for i, end in span_ends.items() if i != src_idx), default=0,
+                                        ))
+                                        saved = calendar_salary_for_span(self.objective_request, 1 + (max(span_ends.values()) - 1) // 86400) - calendar_salary_for_span(
+                                            self.objective_request, 1 + (new_end - 1) // 86400,
+                                        )
+                                        # Estimate work pulled into today for ordering moves only.
+                                        # The audited timeline and net future capacity determine
+                                        # whether the final selection can actually pay the premium.
+                                        timeline = self._schedule_stops_detailed(
+                                            tgt_idx, sched_tgt[0], apply_jit_start=True,
+                                        )
+                                        if timeline is None:
+                                            continue
+                                        segments = schedule_segments(
+                                            timeline.route_start_sec, timeline.route_end_sec,
+                                            timeline.scheduled_stops, timeline.return_travel_time_sec,
+                                            timeline.rest_breaks,
+                                        )
+                                        active_sec = work_seconds(segments or [], goal_end - 86400)
+                                        shifted_sec = min(max(0, active_sec), src_end - new_src_end)
+                                        if shifted_sec <= 0:
+                                            continue
+                                        driver_index = matched_drv_map.get(tgt_idx, tgt_idx)
+                                        wage = (self.drivers[driver_index].fixed_salary_monthly_vnd
+                                                if 0 <= driver_index < len(self.drivers) else 0)
+                                        move_score = move_added_cost - saved - round(
+                                            wage * shifted_sec / (self.policy.monthly_working_minutes * 60)
+                                        )
                                     if best_choice is None or move_score < best_choice[0]:
                                         best_choice = (
                                             move_score,
@@ -3895,10 +4055,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             round_moved = True
                             changed_any = True
                             goal_changed = True
+                            if capture_prefixes:
+                                snapshots.append([list(rt) for rt in routes])
                             break
                     if not round_moved:
                         break
-                if goal_changed:
+                if goal_changed and not capture_prefixes:
                     snapshots.append(copy.deepcopy(routes))
         finally:
             self._allow_layout_search = prev_layout_search
@@ -4337,6 +4499,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         getattr(driver, "initial_weekly_driving_sec", 0) or 0
                     ),
                     driving_history_intervals_sec=driver.driving_history_intervals_sec,
+                    week_start_sec=driver.week_start_sec,
+                    calendar_week_index=driver.calendar_week_index,
                 )
             )
             original_vehicle_indices.append(original_vehicle_index)
@@ -4445,6 +4609,95 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         pinned_pairs.sort(key=lambda pair: pair[0])
         return self._build_hybrid_vehicle_driver_models(pinned_pairs)
 
+    def _polish_construction_routes(
+        self,
+        routes: List[List[ScheduledStop]],
+        missing: List[str],
+        deadline: float,
+        *,
+        allow_rebalance: bool = True,
+    ) -> Tuple[List[List[ScheduledStop]], List[str]]:
+        """Consolidate cycles, merge across corridors, compress service days, and rebalance vehicles."""
+        cur_routes = routes
+        remaining = max(0.0, deadline - time.perf_counter())
+        if remaining <= 0.15 or not any(cur_routes):
+            return cur_routes, missing
+        consolidate_deadline = min(
+            deadline,
+            time.perf_counter() + min(5.5, max(0.45, remaining * 0.30)),
+        )
+        cur_routes = self._consolidate_delivery_cycles(cur_routes, missing, consolidate_deadline)
+        rem_after_cyc = max(0.0, deadline - time.perf_counter())
+        if rem_after_cyc > 0.2:
+            across_deadline = min(
+                deadline,
+                time.perf_counter() + min(5.5, max(0.45, rem_after_cyc * 0.38)),
+            )
+            cur_routes = self._consolidate_across_routes(cur_routes, missing, across_deadline)
+        if self.diversification_mode != "fleet_parallel" and time.perf_counter() + 0.25 < deadline:
+            rem_c = deadline - time.perf_counter()
+            compress_deadline = min(
+                deadline,
+                time.perf_counter() + min(5.5, max(0.45, rem_c * 0.42)),
+            )
+            before_days = len({self.vehicles[i].service_day_index for i, r in enumerate(cur_routes) if r})
+            cur_routes = self._compress_service_days(cur_routes, missing, compress_deadline)
+            after_days = len({self.vehicles[i].service_day_index for i, r in enumerate(cur_routes) if r})
+            if after_days < before_days and time.perf_counter() + 0.3 < deadline:
+                polish_across_deadline = min(
+                    deadline,
+                    time.perf_counter() + min(3.5, max(0.3, (deadline - time.perf_counter()) * 0.38)),
+                )
+                cur_routes = self._consolidate_across_routes(cur_routes, missing, polish_across_deadline)
+        try_today = self._is_rolling and self.random_seed % 3 == 1
+        if (
+            allow_rebalance
+            and (try_today or self.diversification_mode in ("fleet_parallel", "economic_diverse"))
+            and not missing
+            and time.perf_counter() + 0.5 < deadline
+        ):
+            reb_budget = min(
+                10.0 if self.diversification_mode == "fleet_parallel" else 4.0,
+                max(0.5, (deadline - time.perf_counter()) * 0.45),
+            )
+            rebalanced_routes, reb_changed, reb_snapshots = self._rebalance_fleet_span(
+                cur_routes, time.perf_counter() + reb_budget, departure_day_only=try_today,
+            )
+            if reb_changed:
+                for snap_routes in reb_snapshots:
+                    snap_key = self._candidate_key(snap_routes, missing)
+                    self._ils_elite_routes_pool.append(
+                        (snap_key, copy.deepcopy(snap_routes), list(missing))
+                    )
+                if try_today:
+                    # Price the entire roster and both routes before accepting a move.
+                    before = self._rank_candidate_for_audit(cur_routes, missing)
+                    after = self._rank_candidate_for_audit(rebalanced_routes, missing)
+                    if after[0] == before[0] == 0:
+                        self._ils_elite_routes_pool.append(
+                            (self._candidate_key(cur_routes, missing), copy.deepcopy(cur_routes), list(missing))
+                        )
+                        cur_routes = rebalanced_routes
+                elif self.diversification_mode == "fleet_parallel":
+                    cur_routes = rebalanced_routes
+                else:
+                    reb_key = self._candidate_key(rebalanced_routes, missing)
+                    cur_key_now = self._candidate_key(cur_routes, missing)
+                    if reb_key < cur_key_now:
+                        self._ils_elite_routes_pool.append(
+                            (cur_key_now, copy.deepcopy(cur_routes), list(missing))
+                        )
+                        cur_routes = rebalanced_routes
+        if time.perf_counter() + 0.25 < deadline:
+            phys_deadline = min(
+                deadline,
+                time.perf_counter() + min(1.5, max(0.25, (deadline - time.perf_counter()) * 0.30)),
+            )
+            reassigned_init = self._optimize_production_vehicles(cur_routes, missing, phys_deadline)
+            if reassigned_init is not None:
+                cur_routes, missing = reassigned_init[1], reassigned_init[2]
+        return cur_routes, missing
+
     def _build_hybrid_initial_solution(
         self,
         vehicles: Sequence[HybridVehicle],
@@ -4490,24 +4743,30 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 )
                 effective_build_deadline = max(t_start + 0.2, hard_search_deadline - ortools_reserve)
                 build_total = max(0.2, effective_build_deadline - t_start)
-                if build_total >= 10.0:
+                shared_fit_cache: Dict[Tuple[str, Tuple[Any, ...]], bool] = {}
+                if self._construction_only:
+                    # Give Pass-1 savings enough headroom to finish 100% orders (~9-11s actual);
+                    # leftover time then runs a fast warm-cache second portfolio trial.
+                    savings_budget = min(20.0, build_total * 0.80) if build_total >= 12.0 else min(12.0, build_total * 0.72)
+                elif build_total >= 10.0:
                     savings_cap = 28.0 if len(self.orders) >= 200 and build_total >= 34.0 else 22.0
                     savings_budget = min(savings_cap, build_total * 0.75)
                 else:
                     savings_budget = min(12.0, build_total * 0.42) if build_total >= 4.0 else 0.0
                 savings_routes = None
                 savings_missing: List[str] = []
+                use_nonov_savings = self.diversification_mode in (
+                    "fleet_parallel",
+                    "economic_diverse",
+                )
                 if savings_budget >= 1.0:
-                    use_nonov_savings = self.diversification_mode in (
-                        "fleet_parallel",
-                        "economic_diverse",
-                    )
                     savings_routes, savings_missing = build_savings_routes(
                         self,
                         original_vehicle_indices,
                         min(effective_build_deadline, t_start + savings_budget),
                         preserve_day_chains=False,
                         prioritize_non_overnight_day_assign=use_nonov_savings,
+                        fit_cache=shared_fit_cache,
                     )
                     if (
                         savings_routes is not None
@@ -4523,7 +4782,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     savings_routes is None
                     or not any(savings_routes)
                     or bool(savings_missing)
-                    or self.diversification_mode == "economic_diverse"
+                    or (self.diversification_mode == "economic_diverse" and not self._construction_only)
                 )
                 if need_append_baseline:
                     append_now = time.perf_counter()
@@ -4585,72 +4844,79 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             self._ils_elite_routes_pool.append(
                                 (savings_key, copy.deepcopy(savings_routes), list(savings_missing))
                             )
-                consolidate_deadline = min(
-                    effective_build_deadline,
-                    time.perf_counter() + min(5.5, max(0.6, (effective_build_deadline - time.perf_counter()) * 0.30)),
+                primary_polish_dl = (
+                    min(effective_build_deadline, time.perf_counter() + min(3.5, max(1.0, (effective_build_deadline - time.perf_counter()) * 0.35)))
+                    if (self._construction_only and effective_build_deadline - time.perf_counter() >= 7.0)
+                    else effective_build_deadline
                 )
-                routes_a = self._consolidate_delivery_cycles(routes_a, unassigned_a, consolidate_deadline)
-                across_deadline = min(
-                    effective_build_deadline,
-                    time.perf_counter() + min(5.5, max(0.5, (effective_build_deadline - time.perf_counter()) * 0.35)),
+                routes_a, unassigned_a = self._polish_construction_routes(
+                    routes_a, unassigned_a, primary_polish_dl, allow_rebalance=True,
                 )
-                routes_a = self._consolidate_across_routes(routes_a, unassigned_a, across_deadline)
-                if self.diversification_mode != "fleet_parallel":
-                    compress_deadline = min(
-                        effective_build_deadline,
-                        time.perf_counter() + min(5.5, max(0.5, (effective_build_deadline - time.perf_counter()) * 0.40)),
+                pending = unassigned_a
+                if self._construction_only and not unassigned_a and any(routes_a) and not self._is_stopped():
+                    best_portfolio_key = self._candidate_key(routes_a, unassigned_a)
+                    best_portfolio_rank = self._audit_compare_key(self._rank_candidate_for_audit(routes_a, unassigned_a))
+                    self._ils_elite_routes_pool.append(
+                        (best_portfolio_key, copy.deepcopy(routes_a), list(unassigned_a))
                     )
-                    before_days = len({self.vehicles[i].service_day_index for i, r in enumerate(routes_a) if r})
-                    routes_a = self._compress_service_days(routes_a, unassigned_a, compress_deadline)
-                    after_days = len({self.vehicles[i].service_day_index for i, r in enumerate(routes_a) if r})
-                    if after_days < before_days and time.perf_counter() + 0.3 < effective_build_deadline:
-                        polish_across_deadline = min(
-                            effective_build_deadline,
-                            time.perf_counter() + min(3.5, max(0.3, (effective_build_deadline - time.perf_counter()) * 0.35)),
+                    portfolio_specs = (
+                        (0.84, 0.94, bool(self.random_seed % 2 == 1), (self.random_seed + 1) % 4, 16, not use_nonov_savings),
+                        (0.78, 0.90, bool(self.random_seed % 2 == 0), (self.random_seed + 2) % 4, 18, False),
+                    )
+                    for l_seq, l_ovl, p_ovl, o_var, chain_cap, nonov_flag in portfolio_specs:
+                        if self._is_stopped():
+                            break
+                        rem_p = effective_build_deadline - time.perf_counter()
+                        if rem_p < 6.0:
+                            break
+                        trial_budget = min(11.5, rem_p - 0.8)
+                        trial_routes, trial_missing = build_savings_routes(
+                            self,
+                            original_vehicle_indices,
+                            min(effective_build_deadline, time.perf_counter() + trial_budget),
+                            preserve_day_chains=False,
+                            prioritize_non_overnight_day_assign=nonov_flag,
+                            fit_cache=shared_fit_cache,
+                            lambda_seq_override=l_seq,
+                            lambda_ovl_override=l_ovl,
+                            prefer_overlap_override=p_ovl,
+                            order_sort_variant=o_var,
+                            max_orders_per_chain=chain_cap,
                         )
-                        routes_a = self._consolidate_across_routes(routes_a, unassigned_a, polish_across_deadline)
-                if (
-                    self.diversification_mode in ("fleet_parallel", "economic_diverse")
-                    and not unassigned_a
-                    and time.perf_counter() + 0.5 < effective_build_deadline
-                ):
-                    reb_budget = min(
-                        10.0 if self.diversification_mode == "fleet_parallel" else 4.0,
-                        max(0.5, (effective_build_deadline - time.perf_counter()) * 0.45),
-                    )
-                    rebalanced_routes, reb_changed, reb_snapshots = self._rebalance_fleet_span(
-                        routes_a, time.perf_counter() + reb_budget
-                    )
-                    if reb_changed:
-                        for snap_routes in reb_snapshots:
-                            snap_key = self._candidate_key(snap_routes, unassigned_a)
-                            self._ils_elite_routes_pool.append(
-                                (snap_key, copy.deepcopy(snap_routes), list(unassigned_a))
+                        if not any(trial_routes):
+                            continue
+                        if not trial_missing and time.perf_counter() + 0.6 < effective_build_deadline:
+                            trial_polish_dl = min(
+                                effective_build_deadline,
+                                time.perf_counter() + min(2.2, max(0.5, (effective_build_deadline - time.perf_counter()) * 0.45)),
                             )
-                        if self.diversification_mode == "fleet_parallel":
-                            routes_a = rebalanced_routes
-                        else:
-                            reb_key = self._candidate_key(rebalanced_routes, unassigned_a)
-                            cur_a_key = self._candidate_key(routes_a, unassigned_a)
-                            if reb_key < cur_a_key:
-                                self._ils_elite_routes_pool.append(
-                                    (cur_a_key, copy.deepcopy(routes_a), list(unassigned_a))
-                                )
-                                routes_a = rebalanced_routes
-                if time.perf_counter() + 0.25 < effective_build_deadline:
-                    phys_deadline = min(
-                        effective_build_deadline,
-                        time.perf_counter() + min(1.5, max(0.25, (effective_build_deadline - time.perf_counter()) * 0.30)),
-                    )
-                    reassigned_init = self._optimize_production_vehicles(routes_a, unassigned_a, phys_deadline)
-                    if reassigned_init is not None:
-                        routes_a, unassigned_a = reassigned_init[1], reassigned_init[2]
-                        pending = unassigned_a
+                            trial_routes, trial_missing = self._polish_construction_routes(
+                                trial_routes, trial_missing, trial_polish_dl, allow_rebalance=False,
+                            )
+                        trial_key = self._candidate_key(trial_routes, trial_missing)
+                        self._ils_elite_routes_pool.append(
+                            (trial_key, copy.deepcopy(trial_routes), list(trial_missing))
+                        )
+                        if trial_missing:
+                            continue
+                        trial_rank = self._audit_compare_key(
+                            self._rank_candidate_for_audit(trial_routes, trial_missing)
+                        )
+                        if trial_rank < best_portfolio_rank:
+                            best_portfolio_rank = trial_rank
+                            routes_a = trial_routes
+                            unassigned_a = trial_missing
+                            pending = trial_missing
                 now = time.perf_counter()
                 remaining = effective_build_deadline - now
                 is_dense_cargo_init = sum(len(o.items) for o in self.orders) >= 10 * len(self.orders)
                 min_preaudit_rem = 1.5 if is_dense_cargo_init else 2.2
-                if self.request.demo_stacking is not None and not pending and remaining >= min_preaudit_rem:
+                if (
+                    not self._construction_only
+                    and self.request.demo_stacking is not None
+                    and not pending
+                    and remaining >= min_preaudit_rem
+                ):
                     audit_budget = (
                         min(max(4.0, len(self.orders) * 0.05), max(2.0, remaining * 0.35))
                         if is_dense_cargo_init
@@ -4802,7 +5068,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 )
             )
             p1_last_improved_at = search_started_at
-            while iteration < 200 and time.perf_counter() < deadline_p1 and not self._is_stopped():
+            while not self._construction_only and iteration < 200 and time.perf_counter() < deadline_p1 and not self._is_stopped():
                 iteration += 1
                 reloc = super()._best_relocation(cur_routes, cur_unassigned, search_started_at, deadline_p1)
                 if reloc is not None:
@@ -4939,7 +5205,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             self._use_ranked_repair = old_ranked_repair
             self._seed_search_deadline = old_seed_deadline
             if (
-                self._verified_construction_plan is None
+                not self._construction_only
+                and self._verified_construction_plan is None
                 and not best_unassigned
                 and any(best_routes)
                 and not self._is_stopped()
@@ -5182,13 +5449,16 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 else total_budget * 0.25
             )
             if len(self.orders) >= LARGE_SEED_ORDER_COUNT:
-                max_audit_reserve = min(30.0, max(12.0, len(self.orders) * 0.10))
-                audit_reserve_sec = min(max_audit_reserve, max(3.0, total_budget * 0.25))
-                if self.request.max_time_seconds is not None:
-                    pipeline_deadline = solve_started_at + float(self.request.max_time_seconds)
-                    if hard_deadline is not None:
-                        pipeline_deadline = min(pipeline_deadline, hard_deadline)
-                    solve_deadline = min(pipeline_deadline, solve_deadline + audit_reserve_sec)
+                if self._construction_only:
+                    audit_reserve_sec = min(10.0, max(2.5, total_budget * 0.25))
+                else:
+                    max_audit_reserve = min(30.0, max(12.0, len(self.orders) * 0.10))
+                    audit_reserve_sec = min(max_audit_reserve, max(3.0, total_budget * 0.25))
+                    if self.request.max_time_seconds is not None:
+                        pipeline_deadline = solve_started_at + float(self.request.max_time_seconds)
+                        if hard_deadline is not None:
+                            pipeline_deadline = min(pipeline_deadline, hard_deadline)
+                        solve_deadline = min(pipeline_deadline, solve_deadline + audit_reserve_sec)
             search_deadline = max(solve_started_at + 0.25, solve_deadline - audit_reserve_sec)
 
         resource_pairs = self._matched_vehicle_driver_indices()
@@ -5389,6 +5659,13 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             calendar_work_minutes_by_day=dict(
                 getattr(self.request, "calendar_work_minutes_by_day", {}) or {}
             ),
+            calendar_payroll_by_span={
+                span: calendar_salary_for_span(self.objective_request, span)
+                for span in range(1, 2 + max(
+                    (d.service_day_index for d in self.objective_request.rolling_benchmark_drivers or ()),
+                    default=-1,
+                ))
+            } if self._is_rolling else {},
         )
         self._hybrid_model_context = (orders, policy, node_id_to_index)
         if unbounded_convergence:
@@ -5680,7 +5957,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
 
         unique_plans.sort(key=lambda x: x[0])
 
-        audit_limit = 3 if max_items_per_order >= 40 else 6
+        if self._construction_only:
+            audit_limit = 2 if max_items_per_order >= 40 else 3
+        else:
+            audit_limit = 3 if max_items_per_order >= 40 else 6
         audit_candidates = self._select_audit_candidates(unique_plans, limit=audit_limit, fallback=construction_fallback)
         audit_candidates = self._inject_objective_audit_candidate(
             audit_candidates,

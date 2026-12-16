@@ -261,7 +261,7 @@ describe('TripsService automatic optimization search budget', () => {
           service_day_index: 0, calendar_week_index: 0, initial_weekly_driving_sec: 5 * 3600,
         }),
         expect.objectContaining({
-          service_day_index: 1, calendar_week_index: 1, initial_weekly_driving_sec: 5 * 3600,
+          service_day_index: 1, calendar_week_index: 1, initial_weekly_driving_sec: 0,
         }),
       ]),
     });
@@ -1009,7 +1009,7 @@ describe('TripsService automatic optimization search budget', () => {
     const sizing = jest.spyOn(rollingSizing, 'sizeRollingDispatch');
     const autoRolling = { idempotencyKey: 'rolling-auto', branchId, rollingDispatch: true };
     try {
-      // One 3x selection pass like the demo selector: no second, wider solve is attempted.
+      // One convergence selection pass like the demo selector: no second, wider solve is attempted.
       sizing.mockReturnValueOnce({ estimatedOrderCount: 1, orderIds: [order.id] });
       axiosPost.mockResolvedValueOnce({ data: firstOnly });
       const callsBefore = axiosPost.mock.calls.length;
@@ -1027,6 +1027,7 @@ describe('TripsService automatic optimization search budget', () => {
       expect(axiosPost.mock.calls[callsBefore][2]).toMatchObject({ timeout: 0 });
       expect(sizing).toHaveBeenCalledTimes(1);
       expect(sizing.mock.calls[0][4]).not.toHaveProperty('candidateMultiplier');
+      expect(sizing.mock.calls[0][4]?.stopMode).toBe('CONVERGENCE');
       expect(singlePass.best.proposal.result.rolling_dispatch).toMatchObject({
         candidateOrderCount: 1, scheduledOrderCount: 1, outsideCandidateCount: 1,
       });
@@ -1042,10 +1043,13 @@ describe('TripsService automatic optimization search budget', () => {
         })),
       };
       const valhallaService = new TripsService(rollingPrisma as never, valhallaMapbox as never, {} as never, {} as never);
-      sizing.mockReturnValueOnce({ estimatedOrderCount: 1, orderIds: [order.id] });
+      sizing.mockReturnValueOnce({ estimatedOrderCount: 1, orderIds: [order.id], searchProfile: 'SMALL_FOUR' });
       axiosPost.mockResolvedValueOnce({ data: firstOnly });
       await valhallaService.executeAutomaticOptimization(user, { idempotencyKey: 'rolling-valhalla', branchId, rollingDispatch: true });
       expect(valhallaMapbox.getRoadMatrix).toHaveBeenCalledTimes(1);
+      expect(axiosPost.mock.calls.at(-1)?.[1]).toMatchObject({
+        construction_patience_seconds: 15, convergence_patience_seconds: 20,
+      });
       expect(sizing.mock.calls.at(-1)?.[4]).toMatchObject({
         routingProvider: 'VALHALLA',
         roadMatrix: expect.objectContaining({ durationsSeconds: expect.any(Array) }),

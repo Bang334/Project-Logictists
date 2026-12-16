@@ -320,7 +320,9 @@ class ConvergenceMonitor:
         *,
         clock: Callable[[], float] = time.perf_counter,
         started_at: Optional[float] = None,
+        rolling_cost_only: bool = False,
     ):
+        self.rolling_cost_only = rolling_cost_only
         self.policy = policy
         self._clock = clock
         self.started_at = clock() if started_at is None else started_at
@@ -406,9 +408,35 @@ class ConvergenceMonitor:
         phase: str = "ALNS",
     ) -> Tuple[bool, bool]:
         """Compare 3D-verified candidate lexicographically against incumbent best and milestone."""
+        if self.rolling_cost_only:
+            # For equal coverage only a cheaper verified plan can move the clock.
+            tier_key = (-served_count,)
+            safe_tie = ()
+            balance_peak_sec = None
+            operating_cost_vnd = score
+        previous_served = self.state.served_count
+        previous_routes = self.state.active_routes
+        previous_lowest_cost = self.state.lowest_operating_cost_vnd
         improved_best = False
         significant = False
         reset_reason: Optional[str] = None
+        lowest_cost_dropped = (
+            operating_cost_vnd is not None
+            and served_count == previous_served
+            and (previous_lowest_cost is None or operating_cost_vnd < previous_lowest_cost)
+        )
+        routes_reduced = (
+            previous_routes > 0
+            and active_routes > 0
+            and active_routes < previous_routes
+            and served_count >= previous_served
+        )
+        visible_metric_improved = (
+            previous_served == 0
+            or served_count > previous_served
+            or routes_reduced
+            or lowest_cost_dropped
+        )
         if self.best_tier_key is None or self.best_score is None:
             improved_best = True
             significant = True
@@ -420,13 +448,24 @@ class ConvergenceMonitor:
                 improved_best = True
                 if tier_key < self.milestone_tier_key:  # type: ignore[operator]
                     significant = True
-                    reset_reason = "MORE_ORDERS"
+                    reset_reason = "MORE_ORDERS" if served_count > previous_served else "FEWER_TRIPS"
                 elif tier_key == self.milestone_tier_key and self.milestone_score is not None:
                     denom = max(1, abs(int(self.milestone_score)))
                     rel_gain = (int(self.milestone_score) - int(score)) / denom
                     if rel_gain >= self.policy.min_delta:
                         significant = True
-                        reset_reason = "REPAIR_IMPROVED" if ("REPAIR" in phase or "POLISH" in phase) else "COST_IMPROVED"
+                        if "REPAIR" in phase or "POLISH" in phase:
+                            reset_reason = "REPAIR_IMPROVED"
+                        elif routes_reduced and not lowest_cost_dropped:
+                            reset_reason = "FEWER_ROUTES"
+                        elif (
+                            not lowest_cost_dropped
+                            and previous_lowest_cost is not None
+                            and operating_cost_vnd is not None
+                        ):
+                            reset_reason = "SCHEDULE_PENALTY_IMPROVED"
+                        else:
+                            reset_reason = "COST_IMPROVED"
             if (
                 not significant
                 and self.milestone_tier_key is not None
@@ -450,7 +489,8 @@ class ConvergenceMonitor:
             self.best_tiebreak = safe_tie
             self.state.best_score = self.best_score
             self.state.active_routes = int(active_routes)
-            self.state.last_improved_at = now
+            if significant or visible_metric_improved:
+                self.state.last_improved_at = now
 
         if significant:
             self.milestone_tier_key = tier_key
@@ -495,14 +535,6 @@ class ConvergenceMonitor:
         if scale == "CONSTRUCTION" and self._live_scale == "SOLVER":
             # Never let slower Phase-1 construction evaluations poison main ALNS/ILS milestones.
             return False, False
-        if scale == "SOLVER" and self._live_scale == "CONSTRUCTION":
-            # Re-anchor to the authoritative ALNS/ILS objective scale once any solver worker enters search.
-            self.best_tier_key = None
-            self.best_score = None
-            self.best_tiebreak = None
-            self.milestone_tier_key = None
-            self.milestone_score = None
-            self.milestone_balance_peak_sec = None
         if scale == "SOLVER" or self._live_scale is None:
             self._live_scale = scale
 

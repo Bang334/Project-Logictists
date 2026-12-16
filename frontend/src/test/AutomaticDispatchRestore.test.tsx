@@ -464,6 +464,26 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(screen.getByLabelText('Bước xếp dỡ')).toHaveTextContent('5');
   }, 30_000);
 
+  it('shows forecast lateness separately after restoring a rolling job', async () => {
+    const job = makeJob();
+    if (!job.result) throw new Error('Missing fixture');
+    job.result.planning_objective = {
+      planning_span_days: 7, driver_calendar_salary_vnd: 126984417,
+      driver_idle_salary_allocation_vnd: 61286103, operational_late_penalty_vnd: 0,
+      departure_day_work_sec: 610205, departure_day_driver_count: 15,
+      selection_score_vnd: 287131640, estimated_late_order_count: 119, departure_day_deliveries: 25,
+      estimated_late_penalty_vnd: 248617914,
+    };
+    job.result.total_cost_vnd = 225845537;
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    render(<App><AutomaticDispatchPage /></App>);
+    expect(await screen.findByText(/Ngày đầu · 15 tài xế · 169 giờ 30 phút/)).toBeInTheDocument();
+    expect(await screen.findByText(/Giao xong ngày đầu dự kiến 25 đơn/)).toBeInTheDocument();
+    expect(await screen.findByText(/119 đơn dự kiến trễ.*không cộng vào tổng/)).toBeInTheDocument();
+    expect(screen.getByText(/248\.617\.914/)).toBeInTheDocument();
+    expect(screen.getAllByText(/287\.131\.640/).length).toBeGreaterThan(0);
+  });
+
   it('restores the latest branch job from the server when localStorage is empty', async () => {
     const job = makeJob();
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
