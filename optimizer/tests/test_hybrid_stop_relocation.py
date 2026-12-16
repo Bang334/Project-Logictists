@@ -37,6 +37,131 @@ def test_post_audit_reservation_cannot_exceed_the_solver_budget(reserve):
         make_solver(post_audit_reserve_sec=reserve)
 
 
+def test_alns_repair_can_use_the_remaining_search_budget(monkeypatch):
+    solver, _ = make_solver()
+    solver.time_limit_sec = 60.0
+    solver.max_iterations = 1
+    original_repair = solver._repair
+    repair_budgets = []
+
+    def record_repair(routes, pool, operator, deadline):
+        repair_budgets.append(deadline - time.perf_counter())
+        return original_repair(routes, pool, operator, deadline)
+
+    monkeypatch.setattr(solver, "_repair", record_repair)
+    result = solver.solve()
+
+    assert repair_budgets
+    assert all(0 < budget <= 60.0 for budget in repair_budgets)
+    assert any(budget > 8.0 for budget in repair_budgets)
+    assert result.solution_audited
+    assert not result.unassigned_orders
+
+
+def test_order_compatibility_cache_respects_vehicle_allowlist(monkeypatch):
+    from app.hybrid_alns import solver as solver_module
+
+    solver, _ = make_solver()
+    order = solver.orders[0]
+    allowed_vehicle = solver.vehicles[0]
+    other_vehicle = replace(allowed_vehicle, id="other-vehicle")
+    order.allowed_source_vehicle_ids = [allowed_vehicle.id]
+    original = solver_module.is_order_compatible_with_vehicle_and_warehouses
+    checks = []
+
+    def track_compatibility(order, vehicle):
+        checks.append(vehicle.id)
+        return original(order, vehicle)
+
+    monkeypatch.setattr(
+        solver_module, "is_order_compatible_with_vehicle_and_warehouses", track_compatibility
+    )
+    for _ in range(2):
+        assert solver._order_vehicle_compatible(order, allowed_vehicle)
+        assert not solver._order_vehicle_compatible(order, other_vehicle)
+    assert checks == [allowed_vehicle.id, other_vehicle.id]
+
+
+@pytest.mark.parametrize("return_to_depot", [False, True])
+def test_insertion_prefix_matches_full_schedule_with_jit_and_breaks(monkeypatch, return_to_depot):
+    from app import interprovincial
+    from app.hybrid_alns.route_evaluator import schedule_and_evaluate_route
+    from app.models import DrivingRestPolicy
+
+    solver, stops = make_solver()
+    solver.vehicles[0].return_to_depot = return_to_depot
+    solver.orders[0].pickup_window_start_sec = 500
+    solver.orders[1].service_time_sec = 45
+    solver.policy.driving_rest_policy = DrivingRestPolicy(
+        max_continuous_driving_sec=300, short_rest_duration_sec=60,
+        max_daily_driving_sec=900, daily_rest_duration_sec=350,
+        overnight_allowance_vnd=100000,
+    )
+    original_leg = interprovincial.simulate_driving_leg
+    calls = []
+
+    def count_leg(*args):
+        calls.append(args[-1])
+        return original_leg(*args)
+
+    monkeypatch.setattr(interprovincial, "simulate_driving_leg", count_leg)
+    timeline = interprovincial.InsertionTimeline()
+    base = stops[:-2]
+    pickup, delivery = stops[-2:]
+    full_calls = incremental_calls = 0
+    for p, d in solver._candidate_positions(len(base)):
+        candidate = base[:p] + [pickup] + base[p:d-1] + [delivery] + base[d-1:]
+        calls.clear()
+        full = schedule_and_evaluate_route(
+            solver.vehicles[0], solver.drivers[0], candidate, solver.order_by_id,
+            solver.cargo_by_id, solver.policy, solver.distance_matrix, solver.duration_matrix,
+            solver.node_id_to_index, use_fast_packing=False,
+        )
+        full_calls += len(calls)
+        calls.clear()
+        quick = solver._evaluate_route_without_packing(0, candidate, insertion_timeline=timeline)
+        incremental_calls += len(calls)
+        assert full.feasible and full.driving_intervals
+        assert quick == full
+        assert solver._evaluate_route_without_packing(0, candidate) == full
+    assert 0 < incremental_calls < full_calls
+    assert all(stop.arrival_time_sec == 0 for stop in stops)
+
+
+def test_failed_suffix_does_not_change_the_next_insertion():
+    from app.interprovincial import InsertionTimeline
+
+    solver, stops = make_solver()
+    solver.orders[2].delivery_window_end_sec = 500
+    timeline = InsertionTimeline()
+    common = [stops[0], stops[1], stops[4]]
+    late = common + [stops[2], stops[3], stops[5]]
+    on_time = common + [stops[5], stops[2], stops[3]]
+    assert not solver._evaluate_route_without_packing(0, late, insertion_timeline=timeline).feasible
+    quick = solver._evaluate_route_without_packing(0, on_time, insertion_timeline=timeline)
+    assert quick.feasible
+    assert quick == solver._evaluate_route(0, on_time)
+
+
+def test_insertion_cost_bound_skips_packing_and_preserves_ties(monkeypatch):
+    solver, _ = make_solver()
+    probes = []
+    evaluate = solver._evaluate_route
+
+    def record(*args, **kwargs):
+        probes.append(args[0])
+        return evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(solver, "_evaluate_route", record)
+    args = ("o0", [[]], [0], time.perf_counter() + 3, 1)
+    best, = solver._insertions_on_vehicles(*args)
+    probes.clear()
+    assert solver._insertions_on_vehicles(*args, max_delta=best.delta_cost - 1) == []
+    assert not probes
+    assert solver._insertions_on_vehicles(*args, max_delta=best.delta_cost) == [best]
+    assert probes == [0]
+
+
 def test_stop_relocation_improves_real_cost_and_keeps_every_package():
     solver, stops = make_solver()
     original = solver._route_key(stops)

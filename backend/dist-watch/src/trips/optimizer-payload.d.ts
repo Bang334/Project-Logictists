@@ -1,0 +1,87 @@
+import type { CargoKind, CargoTemperature, TemperatureMode } from '@prisma/client';
+import { PackageMeasurements } from '../orders/package-measurements';
+import { FloorOrientation } from '../orders/package-orientations';
+import type { InterprovincialLocationPayload } from './interprovincial-policy';
+export type OptimizerCargoTemperature = CargoTemperature | 'HAZMAT';
+export type OptimizerTemperatureMode = TemperatureMode | 'HAZMAT';
+export type PhysicalPackageLine = {
+    id: string;
+    orderId: string;
+    description: string;
+    quantity: number;
+    packages: Array<PackageMeasurements & {
+        id: string;
+        orderItemId: string | null;
+        status?: string;
+        cargoKind?: CargoKind;
+        allowUpperTier?: boolean;
+        noTopLoadRequested?: boolean;
+        maxTopLoadG?: number | null;
+        allowedOrientations?: unknown;
+        requiredTemperature?: OptimizerCargoTemperature | null;
+        cargoGroup?: string | null;
+        incompatibleCargoGroups?: string[] | null;
+        isHazmat?: boolean;
+        requiresLiftEquipment?: boolean;
+    }>;
+};
+export type OptimizerCargoUnit = {
+    id: string;
+    order_id: string;
+    customer_id?: string;
+    order_item_id: string;
+    description: string;
+    length_cm: number;
+    width_cm: number;
+    height_cm: number;
+    weight_kg: number;
+    can_rotate: boolean;
+    allowed_orientations?: FloorOrientation[] | null;
+    cargo_kind?: CargoKind;
+    allow_upper_tier?: boolean;
+    no_top_load_requested?: boolean;
+    max_top_load_g?: number | null;
+    required_temperature?: OptimizerCargoTemperature | null;
+    cargo_group?: string | null;
+    incompatible_cargo_groups?: string[];
+    is_hazmat?: boolean;
+    requires_lift_equipment?: boolean;
+};
+export declare function packagesToCargoUnits(items: PhysicalPackageLine[], customerId?: string, options?: {
+    readyOnly?: boolean;
+}): OptimizerCargoUnit[];
+export type OptimizerFleetVehicle = {
+    id: string;
+    source_vehicle_id?: string;
+    length_cm: number;
+    width_cm: number;
+    height_cm: number;
+    payload_limit_kg: number;
+    temperature_mode?: OptimizerTemperatureMode;
+    allows_hazmat?: boolean;
+    has_tail_lift?: boolean;
+};
+export type OptimizerLocation = InterprovincialLocationPayload & {
+    id: string;
+    source_location_id?: string;
+    name: string;
+    latitude: number;
+    longitude: number;
+};
+export type OptimizerOrder = {
+    id: string;
+    source_order_id?: string;
+    source_order_number?: string;
+    split_group_id?: string;
+    allowed_source_vehicle_ids?: string[];
+    order_number: string;
+    pickup_location: OptimizerLocation;
+    delivery_location: OptimizerLocation;
+    items: OptimizerCargoUnit[];
+    ordered_at_sec: number;
+    order_value_vnd: number;
+    service_time_sec: number;
+};
+export declare function canPackCargoOnVehicleFloor(cargo: OptimizerCargoUnit[], vehicle: OptimizerFleetVehicle): boolean;
+export declare function cargoSetFitsVehicle(cargo: OptimizerCargoUnit[], vehicle: OptimizerFleetVehicle): boolean;
+export declare function splitOversizedOrdersAcrossFleet<T extends OptimizerOrder>(orders: T[], vehicles: OptimizerFleetVehicle[]): T[];

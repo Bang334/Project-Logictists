@@ -2,9 +2,10 @@
 
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..interprovincial import (
+    InsertionTimeline,
     _item_has_compat_rule,
     is_driver_compatible_with_vehicle,
     is_driver_eligible_for_route_end,
@@ -56,6 +57,9 @@ def clone_stops(stops: Sequence[ScheduledStop]) -> List[ScheduledStop]:
             order_number=s.order_number,
             arrival_time_sec=s.arrival_time_sec,
             departure_time_sec=s.departure_time_sec,
+            travel_time_sec=s.travel_time_sec,
+            waiting_time_sec=s.waiting_time_sec,
+            service_time_sec=s.service_time_sec,
             current_weight_kg=s.current_weight_kg,
             items_loaded=list(s.items_loaded),
             items_unloaded=list(s.items_unloaded),
@@ -186,6 +190,8 @@ def schedule_and_evaluate_route(
     use_fast_packing: bool = True,
     allow_layout_search: bool = True,
     packing_cache: Optional[Dict[Tuple[object, ...], Tuple[bool, str]]] = None,
+    order_vehicle_compatible: Callable[[OrderPair, FleetVehicle], bool] = is_order_compatible_with_vehicle_and_warehouses,
+    insertion_timeline: Optional[InsertionTimeline] = None,
 ) -> RouteEvaluation:
     """Schedule a fixed stop sequence with waiting and enforce hard constraints."""
     if not stops:
@@ -197,7 +203,9 @@ def schedule_and_evaluate_route(
             "Tài xế không tương thích với xe, ngày phục vụ hoặc kho/tỉnh xuất phát",
         )
 
-    scheduled = clone_stops(stops)
+    # The insertion scan needs stable identities for the shared prefix.
+    # The scheduler writes times and loads on its own stop objects.
+    scheduled = stops if insertion_timeline is not None else clone_stops(stops)
     depot_idx = _matrix_index(node_id_to_index, vehicle.depot.id)
 
     onboard_weight = 0.0
@@ -215,7 +223,7 @@ def schedule_and_evaluate_route(
         if stop.stop_type not in {"PICKUP", "DELIVERY"}:
             return RouteEvaluation(False, scheduled, f"Loại stop {stop.stop_type} không hợp lệ")
 
-        if not is_order_compatible_with_vehicle_and_warehouses(order, vehicle):
+        if not order_vehicle_compatible(order, vehicle):
             return RouteEvaluation(
                 False,
                 scheduled,
@@ -307,6 +315,7 @@ def schedule_and_evaluate_route(
         end_node_index=end_depot_idx,
         rest_policy=getattr(policy, "driving_rest_policy", None),
         apply_jit_start=True,
+        insertion_timeline=insertion_timeline,
     )
     if not timeline.feasible:
         return RouteEvaluation(False, scheduled, timeline.reason)

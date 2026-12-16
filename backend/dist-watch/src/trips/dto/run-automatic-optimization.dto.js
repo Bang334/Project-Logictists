@@ -1,0 +1,63 @@
+"use strict";
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+var __metadata = (this && this.__metadata) || function (k, v) {
+    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.RunAutomaticOptimizationDto = exports.AutomaticDispatchScheduleMode = void 0;
+const class_validator_1 = require("class-validator");
+var AutomaticDispatchScheduleMode;
+(function (AutomaticDispatchScheduleMode) {
+    AutomaticDispatchScheduleMode["CURRENT_TIME"] = "CURRENT_TIME";
+    AutomaticDispatchScheduleMode["NEXT_DAY"] = "NEXT_DAY";
+})(AutomaticDispatchScheduleMode || (exports.AutomaticDispatchScheduleMode = AutomaticDispatchScheduleMode = {}));
+class RunAutomaticOptimizationDto {
+}
+exports.RunAutomaticOptimizationDto = RunAutomaticOptimizationDto;
+__decorate([
+    (0, class_validator_1.IsUUID)(),
+    __metadata("design:type", String)
+], RunAutomaticOptimizationDto.prototype, "idempotencyKey", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsUUID)(),
+    __metadata("design:type", String)
+], RunAutomaticOptimizationDto.prototype, "branchId", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RunAutomaticOptimizationDto.prototype, "companyWide", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RunAutomaticOptimizationDto.prototype, "rollingDispatch", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RunAutomaticOptimizationDto.prototype, "reoptimizeRemaining", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsEnum)(AutomaticDispatchScheduleMode),
+    __metadata("design:type", String)
+], RunAutomaticOptimizationDto.prototype, "scheduleMode", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsISO8601)(),
+    __metadata("design:type", String)
+], RunAutomaticOptimizationDto.prototype, "customStartTime", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsInt)(),
+    (0, class_validator_1.Min)(1),
+    (0, class_validator_1.Max)(3600),
+    __metadata("design:type", Number)
+], RunAutomaticOptimizationDto.prototype, "searchBudgetSeconds", void 0);
+//# sourceMappingURL=run-automatic-optimization.dto.js.map
