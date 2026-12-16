@@ -448,6 +448,9 @@ it('hiển thị hai mốc dừng sớm của chế độ hội tụ và ẩn tr
   expect(await screen.findByText(/Khởi tạo chuyển sang ALNS sau 60 giây/)).toHaveTextContent(
     'ALNS dừng sau 80 giây không cải thiện.',
   );
+  expect(screen.getByText(/tối đa 30 đơn và 151 kiện/)).toHaveTextContent(
+    '30 và 40 giây khi ghép được 3 cặp xe–tài xế, 15 và 20 giây khi ghép được 4 cặp',
+  );
   expect(screen.queryByLabelText('Ngưỡng kiên nhẫn hội tụ')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Giới hạn an toàn tối đa')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Trần thời gian tối ưu tối đa')).not.toBeInTheDocument();

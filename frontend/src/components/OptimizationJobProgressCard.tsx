@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AutomaticOptimizationResponseUI } from '../types';
 import {
   buildOptimizationProgressView,
+  isFinalizingSearch,
   formatElapsedTime,
 } from '../utils/optimizationJobProgress';
 import { ConvergenceTelemetryBox } from './ConvergenceTelemetryBox';
@@ -98,7 +99,7 @@ export function OptimizationJobProgressCard({
       ? snapshot.lastImprovedSecAgo
       : snapshot.lastImprovedSecAgo + telemetrySeconds,
     // The optimizer freezes its convergence countdown during final 3D verification.
-    stagnantSec: telemetrySeconds > 0 && snapshot.phase !== 'POLISHING_3D' &&
+    stagnantSec: telemetrySeconds > 0 && !isFinalizingSearch(snapshot.phase) &&
       (snapshot.hasVerifiedSolution || snapshot.phase === 'P1_CONSTRUCT' || snapshot.phase === 'ALNS') &&
       snapshot.stagnantSec != null && snapshot.patienceSec
       ? Math.max(snapshot.stagnantSec, Math.min(snapshot.patienceSec, snapshot.stagnantSec + telemetrySeconds))
@@ -178,6 +179,7 @@ export function OptimizationJobProgressCard({
           lowestOperatingCostVnd={details.lowestOperatingCostVnd}
           servedCount={details.servedCount}
           lastImprovedSecAgo={details.lastImprovedSecAgo}
+          lastResetReason={details.lastResetReason}
           hasVerifiedSolution={details.hasVerifiedSolution}
           stopReason={details.stopReason}
         />

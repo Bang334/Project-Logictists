@@ -23,8 +23,9 @@ from ..interprovincial import (
     InsertionTimeline,
     driver_week_index,
     driver_driving_history,
-    max_rolling_driving_seconds,
-    ROLLING_DRIVING_WINDOW_SEC,
+    max_calendar_driving_seconds,
+    calendar_week_origin,
+    calendar_week_totals,
     is_order_compatible_with_vehicle_and_warehouses,
     resolve_rest_policy_limits,
 )
@@ -103,6 +104,7 @@ class HybridALNSSolver:
             raise ValueError("Mỗi xe ứng viên phải có một tài xế trong benchmark")
         self.vehicles = vehicles
         self.drivers = drivers
+        self._week_origin = calendar_week_origin(drivers)
         self._driver_driving_history = driver_driving_history(drivers)
         self.orders = orders
         self.order_by_id = {order.id: order for order in orders}
@@ -165,7 +167,7 @@ class HybridALNSSolver:
         self._compete_with_empty_vehicles = self._objective_first
         self._op_late_daily_weight_vnd = (
             max(1, int(self.policy.unassigned_order_penalty_vnd) // 1000)
-            if self.policy.late_delivery_penalty_mode == "NONE"
+            if not self.is_rolling and self.policy.late_delivery_penalty_mode == "NONE"
             else 0
         )
         self._grace_end_by_order_id: Dict[str, int] = (
@@ -642,7 +644,7 @@ class HybridALNSSolver:
                 if cand_start < o_end + rest_gap and o_start < cand_end + rest_gap:
                     return True
                 drives.extend(other_eval.driving_intervals)
-        return max_weekly is not None and max_rolling_driving_seconds(drives) > max_weekly
+        return max_weekly is not None and max_calendar_driving_seconds(drives, self._week_origin) > max_weekly
 
     def _representative_empty_vehicle_indices(
         self, routes: Sequence[Sequence[ScheduledStop]]
@@ -674,8 +676,10 @@ class HybridALNSSolver:
                 if win is not None:
                     busy_veh_max_end[phys_v] = max(busy_veh_max_end.get(phys_v, -1), win[1])
                     busy_drv_max_end[phys_d] = max(busy_drv_max_end.get(phys_d, -1), win[1])
-                    w_key = (phys_d, driver_week_index(d, v.service_day_index))
-                    busy_drv_weekly_sec[w_key] = busy_drv_weekly_sec.get(w_key, 0) + win[2]
+                    evaluation = self._evaluate_route_without_packing(idx, list(route))
+                    for week, seconds in calendar_week_totals(evaluation.driving_intervals, self._week_origin).items():
+                        w_key = (phys_d, week)
+                        busy_drv_weekly_sec[w_key] = busy_drv_weekly_sec.get(w_key, 0) + seconds
             elif win is not None:
                 busy_veh_max_end[phys_v] = max(busy_veh_max_end.get(phys_v, -1), win[1])
 
@@ -1873,6 +1877,9 @@ class HybridALNSSolver:
     def _calendar_salary_for_span(self, span: int) -> int:
         if span <= 0:
             return 0
+        payroll = self.policy.calendar_payroll_by_span
+        if payroll:
+            return payroll[min(span, len(payroll))]
         cached = self._calendar_salary_cache.get(span)
         if cached is not None:
             return cached
@@ -1917,11 +1924,19 @@ class HybridALNSSolver:
     def _economic_plan_cost(
         self, routes: List[List[ScheduledStop]], unassigned: List[str]
     ) -> int:
-        routing_cost = sum(
-            self._route_cost(index, route)
-            for index, route in enumerate(routes)
-            if route
-        )
+        routing_cost = active_salary = 0
+        for index, route in enumerate(routes):
+            if not route:
+                continue
+            if not self.policy.calendar_payroll_by_span:
+                routing_cost += self._route_cost(index, route)
+                continue
+            evaluation = self._evaluate_route(index, route)
+            if not evaluation.feasible or evaluation.cost is None:
+                routing_cost += self.policy.unassigned_order_penalty_vnd * len(self.orders)
+                continue
+            routing_cost += evaluation.cost.total_cost_vnd
+            active_salary += evaluation.cost.driver_salary_allocation_vnd
         span = max(
             (
                 self._route_span_day(index, route)
@@ -1935,6 +1950,8 @@ class HybridALNSSolver:
             if span > 1
             else 0
         )
+        if self.policy.calendar_payroll_by_span:
+            calendar_extra = max(0, self._calendar_salary_for_span(span) - active_salary)
         op_late = sum(
             self._route_operational_late_vnd(route)
             for route in routes
@@ -3469,8 +3486,9 @@ class HybridALNSSolver:
                 busy_phys_drv.add(pd)
                 w = win_by_idx[idx]
                 busy_drv_end[pd] = max(busy_drv_end.get(pd, -1), w[1])
-                wk = (pd, driver_week_index(d, v.service_day_index))
-                busy_drv_weekly[wk] = busy_drv_weekly.get(wk, 0) + w[2]
+                for week, seconds in calendar_week_totals(eval_by_idx[idx].driving_intervals, self._week_origin).items():
+                    wk = (pd, week)
+                    busy_drv_weekly[wk] = busy_drv_weekly.get(wk, 0) + seconds
 
             over_span_count = sum(
                 1 for idx in eval_by_idx if routes[idx] and win_by_idx[idx][1] > goal_end
@@ -4051,16 +4069,13 @@ class HybridALNSSolver:
         if max_weekly is not None:
             for driver_id, entries in drives_by_driver.items():
                 history = self._driver_driving_history.get(driver_id, [])
-                endpoints = {at for start, end in history + [interval for _, drives in entries for interval in drives]
-                             for at in (start, end, start + ROLLING_DRIVING_WINDOW_SEC,
-                                        end + ROLLING_DRIVING_WINDOW_SEC)}
-                for end in endpoints:
-                    start = end - ROLLING_DRIVING_WINDOW_SEC
-                    overlap = lambda intervals: sum(
-                        max(0, min(end, right) - max(start, left)) for left, right in intervals
-                    )
-                    coefficients = [(idx, overlap(drives)) for idx, drives in entries]
-                    remaining = max(0, max_weekly - overlap(history))
+                prior = calendar_week_totals(history, self._week_origin)
+                by_week: Dict[int, List[Tuple[int, int]]] = {}
+                for idx, drives in entries:
+                    for week, seconds in calendar_week_totals(drives, self._week_origin).items():
+                        by_week.setdefault(week, []).append((idx, seconds))
+                for week, coefficients in by_week.items():
+                    remaining = max(0, max_weekly - prior.get(week, 0))
                     if sum(seconds for _, seconds in coefficients) > remaining:
                         model.Add(sum(seconds * route_vars[idx] for idx, seconds in coefficients if seconds) <= remaining)
 

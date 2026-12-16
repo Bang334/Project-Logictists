@@ -225,6 +225,7 @@ export default function DemoOptimizationProgressCard({
           lowestOperatingCostVnd={progress.lowest_operating_cost_vnd}
           servedCount={progress.served_count}
           lastImprovedSecAgo={progress.last_improved_sec_ago}
+          lastResetReason={progress.last_reset_reason}
           hasVerifiedSolution={progress.has_verified_solution}
           stopReason={progress.stop_reason}
         />

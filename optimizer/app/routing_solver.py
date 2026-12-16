@@ -9,7 +9,8 @@ from .interprovincial import (
     ScheduledTimelineResult,
     estimate_driving_rest_lower_bound_sec,
     extract_province_hops,
-    driver_week_index,
+    calendar_week_origin,
+    driver_week_totals,
     is_driver_compatible_with_vehicle,
     is_driver_eligible_for_route_end,
     is_order_compatible_with_vehicle_and_warehouses,
@@ -19,7 +20,7 @@ from .interprovincial import (
     resolve_rest_policy_limits,
     resolve_vehicle_end_location,
     resolve_vehicle_end_node_index,
-    route_driving_seconds,
+    route_week_totals,
     route_stops_have_cargo_conflict,
     schedule_route_timeline,
     stop_effective_service_seconds,
@@ -2266,13 +2267,8 @@ class FleetRoutingSolver:
         rest_policy = getattr(self.request.policy, "driving_rest_policy", None)
         rest_gap, max_weekly_driving = resolve_rest_policy_limits(rest_policy)
         used_intervals_by_phys_driver: Dict[str, List[Tuple[int, int]]] = {}
-        weekly_driving_by_key: Dict[Tuple[str, int], int] = {}
-        if max_weekly_driving is not None:
-            for drv in drivers:
-                phys_d = drv.source_driver_id or drv.id
-                init_sec = int(getattr(drv, "initial_weekly_driving_sec", 0) or 0)
-                key = (phys_d, drv.calendar_week_index or 0)
-                weekly_driving_by_key[key] = max(init_sec, weekly_driving_by_key.get(key, 0))
+        origin = calendar_week_origin(drivers)
+        weekly_driving_by_key = driver_week_totals(drivers, origin) if max_weekly_driving is not None else {}
 
         def driver_cost(route: OptimizedRoute, driver: DriverOption) -> Tuple[int, int, int]:
             return calculate_driver_cost(
@@ -2308,7 +2304,7 @@ class FleetRoutingSolver:
                 vehicle = vehicle_by_id[route.route_id or route.vehicle_id]
                 r_start = int(route.start_time_sec)
                 r_end = int(route.end_time_sec)
-                r_drive = route_driving_seconds(route)
+                drive_by_week = route_week_totals(route, origin) if max_weekly_driving is not None else {}
 
                 for d_idx, driver in enumerate(day_drivers):
                     if not is_driver_compatible_with_vehicle(driver, vehicle):
@@ -2321,9 +2317,9 @@ class FleetRoutingSolver:
                         for prev_start, prev_end in used_intervals_by_phys_driver.get(phys_driver, ())
                     ):
                         continue
-                    if max_weekly_driving is not None and (
-                        weekly_driving_by_key.get((phys_driver, driver_week_index(driver, service_day_index)), 0) + r_drive
-                        > max_weekly_driving
+                    if max_weekly_driving is not None and any(
+                        weekly_driving_by_key.get((phys_driver, week), 0) + seconds > max_weekly_driving
+                        for week, seconds in drive_by_week.items()
                     ):
                         continue
                     wage_cost = driver_cost(route, driver)[0]
@@ -2345,10 +2341,9 @@ class FleetRoutingSolver:
                     (int(route.start_time_sec), int(route.end_time_sec))
                 )
                 if max_weekly_driving is not None:
-                    w_key = (phys_driver, driver_week_index(driver, service_day_index))
-                    weekly_driving_by_key[w_key] = (
-                        weekly_driving_by_key.get(w_key, 0) + route_driving_seconds(route)
-                    )
+                    for week, seconds in route_week_totals(route, origin).items():
+                        w_key = (phys_driver, week)
+                        weekly_driving_by_key[w_key] = weekly_driving_by_key.get(w_key, 0) + seconds
                 vehicle = vehicle_by_id[route.route_id or route.vehicle_id]
                 route.driver_id = phys_driver
                 route.driver_name = driver.full_name

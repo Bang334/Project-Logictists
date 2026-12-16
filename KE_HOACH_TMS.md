@@ -1,3 +1,5 @@
+> **Chốt 16/12/2026 — lịch lái theo tuần.** Mỗi tài xế có tối đa 48 giờ lái từ 00:00 thứ Hai đến trước 00:00 thứ Hai kế tiếp theo giờ địa phương. Chia đoạn lái qua mốc này cho hai tuần. Vẫn giữ giới hạn ngày, lái liên tục và nghỉ bắt buộc. Xem [quy tắc điều phối](docs/KE_HOACH_CHON_DON_DIEU_PHOI_CUON_CHIEU.md).
+
 > **Cập nhật 14/12/2026 — liên kết hồ sơ khi tạo tài khoản web.** Quản trị viên có thể chọn hồ sơ nhân viên đang làm việc ở chi nhánh được cấp, chưa có tài khoản và chưa gắn hồ sơ tài xế. Ô hồ sơ không bắt buộc. Việc tạo tài khoản và liên kết hồ sơ diễn ra trong cùng giao dịch, được ghi vào nhật ký quản trị và có thể tra cứu trong chi tiết tài khoản. Phạm vi kho của Nhân viên kho vẫn được chọn riêng.
 
 > **Chốt 12/12/2026 — phạm vi điều phối tự động liên kho:** Khi chọn một chi nhánh, danh sách xem trước và hai chế độ tối ưu lấy đơn theo chi nhánh quản lý kho xuất phát. Kho đích có thể thuộc chi nhánh khác. Quản trị viên có quyền tối ưu toàn công ty có thể chọn tất cả chi nhánh đang hoạt động. Điều phối thủ công dùng hàng đợi READY toàn mạng để ghép hàng theo quy tắc hiện hành.

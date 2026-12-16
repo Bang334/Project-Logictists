@@ -1,4 +1,4 @@
-import { computeFleetScaledRollingCaps, rollingCoordinateKey, sizeRollingDispatch } from '../../src/trips/rolling-dispatch';
+import { computeFleetScaledRollingCaps, rollingCoordinateKey, rollingPatience, sizeRollingDispatch } from '../../src/trips/rolling-dispatch';
 import { OrdersService } from '../../src/orders/orders.service';
 import { retainCompleteTripReplacements } from '../../src/trips/remaining-trip-plans';
 
@@ -39,6 +39,36 @@ describe('rolling dispatch search pool', () => {
     });
     expect(res.estimatedOrderCount).toBe(5);
     expect(res.orderIds).toEqual(['ab-1', 'b-1']);
+  });
+
+  it('uses the waiting workload and compatible pairs before applying the rolling cap', () => {
+    const size = (crew: number, count: number, packages: number, fixed = false) => {
+      const pool = orders.slice(0, count).map((o, i) => ({
+        ...o, items: Array.from({ length: i ? 1 : packages - count + 1 }, () => ({ weight_kg: 1 })),
+      }));
+      const result = sizeRollingDispatch(pool, vehicles.slice(0, 6), drivers.slice(0, crew), new Set(), {
+        stopMode: fixed ? 'FIXED_CEILING' : 'CONVERGENCE',
+      });
+      return [result.orderIds.length, result.searchProfile, ...Object.values(rollingPatience(result.searchProfile))];
+    };
+    expect(size(3, 30, 151)).toEqual([9, 'SMALL_THREE', 30, 40]);
+    expect(size(4, 30, 123)).toEqual([16, 'SMALL_FOUR', 15, 20]);
+    expect(size(3, 31, 151)).toEqual([12, undefined, 60, 80]);
+    expect(size(4, 30, 152)).toEqual([16, undefined, 60, 80]);
+    expect(size(5, 30, 151)).toEqual([20, undefined, 60, 80]);
+    expect(size(4, 30, 151, true).slice(0, 2)).toEqual([12, undefined]);
+  });
+
+  it('widens convergence from 186 to 248 and preserves the fixed-budget and package limits', () => {
+    const pool = orders.slice(0, 504).map(order => ({ ...order, items: [{ weight_kg: 10 }] }));
+    const size = (options: Parameters<typeof sizeRollingDispatch>[4]) =>
+      sizeRollingDispatch(pool, vehicles.slice(0, 62), drivers.slice(0, 62), new Set(), options);
+    const wide = size({ stopMode: 'CONVERGENCE' });
+    expect(wide.estimatedOrderCount).toBe(62);
+    expect(wide.orderIds).toEqual(pool.slice(0, 248).map(order => order.id));
+    expect(size({ stopMode: 'FIXED_CEILING' }).orderIds).toHaveLength(186);
+    expect(size({ stopMode: 'CONVERGENCE', maxPackages: 201 }).orderIds).toHaveLength(201);
+    expect(size({ stopMode: 'CONVERGENCE', candidateMultiplier: 2 }).orderIds).toHaveLength(124);
   });
 
   it('opens the oldest 300 orders (3x, like the demo selector) when the matched crew would serve about 100', () => {

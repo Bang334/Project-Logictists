@@ -486,7 +486,7 @@ export function findMatchingWarehouseLocation<T extends LocationConstraintSource
   return null;
 }
 
-export const rollingDrivingWindowMs = 7 * 86_400_000;
+export const calendarWeekMs = 7 * 86_400_000;
 export type DrivingInterval = { start: number; end: number };
 
 export function assignmentDrivingIntervals(
@@ -528,27 +528,21 @@ export function estimateAssignmentDrivingSeconds(
     .reduce((sum, interval) => sum + interval.end - interval.start, 0) / 1000);
 }
 
-export function maximumRollingDrivingSeconds(intervals: readonly DrivingInterval[]): number {
-  const changes = new Map<number, number>();
+// The Vietnam operating calendar has no daylight-saving transitions.
+export function maximumCalendarDrivingSeconds(
+  intervals: readonly DrivingInterval[], mondayMs: number,
+): number {
+  const totals = new Map<number, number>();
   for (const { start, end } of intervals) {
-    if (end <= start) continue;
-    for (const [at, delta] of [
-      [start, 1], [end, -1], [start + rollingDrivingWindowMs, -1], [end + rollingDrivingWindowMs, 1],
-    ]) {
-      changes.set(at, (changes.get(at) ?? 0) + delta);
+    let cursor = start;
+    while (cursor < end) {
+      const week = Math.floor((cursor - mondayMs) / calendarWeekMs);
+      const until = Math.min(end, mondayMs + (week + 1) * calendarWeekMs);
+      totals.set(week, (totals.get(week) ?? 0) + until - cursor);
+      cursor = until;
     }
   }
-  let previous = 0;
-  let slope = 0;
-  let current = 0;
-  let peak = 0;
-  for (const [at, delta] of [...changes].sort(([a], [b]) => a - b)) {
-    current += slope * (at - previous);
-    peak = Math.max(peak, current);
-    slope += delta;
-    previous = at;
-  }
-  return peak / 1000;
+  return Math.max(0, ...totals.values()) / 1000;
 }
 
 export function startOfWeekInTimeZone(epoch: Date, timeZone = 'Asia/Ho_Chi_Minh'): Date {
@@ -573,7 +567,7 @@ export function startOfWeekInTimeZone(epoch: Date, timeZone = 'Asia/Ho_Chi_Minh'
       get('minute'),
       get('second'),
     );
-    const tzOffsetMs = localUtcMs - epoch.getTime();
+    const tzOffsetMs = localUtcMs - (epoch.getTime() - epoch.getUTCMilliseconds());
     const localDate = new Date(localUtcMs);
     const mondayDeltaDays = (localDate.getUTCDay() + 6) % 7;
     const localMondayMidnightMs = Date.UTC(

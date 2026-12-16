@@ -61,9 +61,19 @@ export function DispatchPlanCostTable({ result, objective }: Props) {
   if (objective) {
     rows.push(
       { label: `Lương cứng (${objective.planning_span_days} ngày)`, amount: objective.driver_calendar_salary_vnd, icon: BankOutlined, tone: 'violet' },
-      { label: 'Phạt trễ vận hành quy đổi', amount: objective.operational_late_penalty_vnd, icon: FieldTimeOutlined, tone: 'amber' },
+      ...(objective.estimated_late_order_count == null && (!result.rolling_dispatch || objective.operational_late_penalty_vnd > 0)
+        ? [{ label: 'Phạt trễ vận hành quy đổi', amount: objective.operational_late_penalty_vnd, icon: FieldTimeOutlined, tone: 'amber' }]
+        : []),
       { label: 'Tổng chi phí toàn đội (Điểm xếp hạng)', amount: objective.selection_score_vnd, icon: DollarOutlined, tone: 'teal', summary: 'total' },
     );
+    if (objective.estimated_late_order_count != null && objective.estimated_late_penalty_vnd != null) {
+      rows.push({
+        label: `${objective.estimated_late_order_count} đơn dự kiến trễ · Phạt quy đổi (không cộng vào tổng)`,
+        amount: objective.estimated_late_penalty_vnd, icon: FieldTimeOutlined, tone: 'amber',
+      });
+    } else if (result.rolling_dispatch && !objective.operational_late_penalty_vnd) {
+      rows.push({ label: 'Kết quả cũ chưa lưu thống kê trễ', amount: undefined, icon: FieldTimeOutlined, tone: 'amber' });
+    }
   }
 
   return (
@@ -74,6 +84,18 @@ export function DispatchPlanCostTable({ result, objective }: Props) {
         Chi tiết chi phí phương án tốt nhất
       </span>}
     >
+      {objective?.departure_day_work_sec != null && objective.departure_day_driver_count != null && (
+        <Typography.Paragraph>
+          <Typography.Text strong>
+            Ngày đầu · {objective.departure_day_driver_count} tài xế · {Math.floor(objective.departure_day_work_sec / 3600)} giờ {Math.floor(objective.departure_day_work_sec % 3600 / 60)} phút
+          </Typography.Text>
+          <br />
+          <Typography.Text type="secondary">Tổng thời gian lái và bốc dỡ của cả đội, đã loại giờ chờ và nghỉ.</Typography.Text>
+        </Typography.Paragraph>
+      )}
+      {objective?.estimated_late_order_count != null && objective.departure_day_deliveries != null && (
+        <Typography.Paragraph>Giao xong ngày đầu dự kiến {objective.departure_day_deliveries} đơn</Typography.Paragraph>
+      )}
       <Table
         size="small"
         pagination={false}

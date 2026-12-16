@@ -210,6 +210,7 @@ class DemoRunProgress(BaseModel):
     last_improved_at: Optional[float] = None
     last_improved_sec_ago: Optional[float] = None
     has_verified_solution: bool = False
+    last_reset_reason: Optional[str] = None
     stop_reason: Optional[str] = None
     score_history: List[Dict[str, Any]] = Field(default_factory=list)
 
@@ -334,6 +335,7 @@ class _DemoRunJob:
             last_improved_at=last_imp,
             last_improved_sec_ago=sec_ago,
             has_verified_solution=bool(conv.get("has_verified_solution", False)),
+            last_reset_reason=conv.get("last_reset_reason"),
             stop_reason=self.stop_reason or conv.get("stop_reason"),
             score_history=list(conv.get("score_history", ())),
         )

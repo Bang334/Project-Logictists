@@ -220,6 +220,14 @@ def test_fleet_job_stop_vs_cancel_endpoints(monkeypatch):
         sleep(0.02)
 
 
+def test_small_rolling_limits_use_matched_crews_and_full_backlog():
+    limits = schedule_demo._rolling_search_limits
+    assert limits(30, 151, 3) == (3, 30, 40)
+    assert limits(30, 123, 4) == (4, 15, 20)
+    for case in [(31, 151, 3), (30, 152, 4), (30, 151, 5), (30, 123, 2)]:
+        assert limits(*case) == (4, 60, 80)
+
+
 def test_schedule_demo_jobs_and_replan_stop_endpoints(tmp_path, monkeypatch):
     monkeypatch.setenv("TMS_SCHEDULE_DEMO_SESSION_DIR", str(tmp_path))
     client = TestClient(main_module.app)
@@ -228,18 +236,31 @@ def test_schedule_demo_jobs_and_replan_stop_endpoints(tmp_path, monkeypatch):
     replay = schedule_demo.load_replay("200")
     indexes = {o.id: len(replay.request.vehicles) + 2 * i for i, o in enumerate(replay.request.orders)}
     seen_calls = []
+    multipliers = []
 
     def spy_caps(**kwargs):
+        multipliers.append(kwargs["candidate_multiplier"])
         seen_calls.append(kwargs.get("effective_search_seconds"))
         return 100, 1000
 
     monkeypatch.setattr(schedule_demo, "compute_fleet_scaled_rolling_caps", spy_caps)
-    schedule_demo._daily_request(
+    automatic = schedule_demo._daily_request(
         replay, 1, (), replay.request.orders, indexes, set(),
         schedule_demo.DemoSolverSettings(stop_mode="CONVERGENCE", max_time_seconds=3600, search_time_seconds=None),
         monotonic() + 3600,
     )
     assert seen_calls == [None]
+    assert multipliers == [4.0]
+    assert automatic is not None
+    assert (automatic.construction_patience_seconds, automatic.convergence_patience_seconds) == (60, 80)
+    bounded = schedule_demo._daily_request(
+        replay, 1, (), replay.request.orders, indexes, set(),
+        schedule_demo.DemoSolverSettings(stop_mode="FIXED_CEILING", max_time_seconds=60),
+        monotonic() + 60,
+    )
+    assert multipliers == [4.0, 3.0]
+    assert bounded is not None
+    assert bounded.construction_patience_seconds is None and bounded.convergence_patience_seconds is None
 
     # Exercise /jobs/{job_id}/stop: 409 before verified, 200 after has_verified_solution=True.
     job_id = uuid4()
@@ -751,3 +772,162 @@ def test_staged_convergence_passes_constructed_plan_to_alns(monkeypatch):
     assert construction["patience_sec"] == 0.6
     assert alns["patience_sec"] == 1.1
     assert alns["stagnant_sec"] == 0
+
+
+def test_convergence_monitor_preserves_last_improved_on_micro_drop_and_phase_handoff():
+    now = 10.0
+    policy = resolve_convergence_policy(
+        order_count=165,
+        item_count=850,
+        physical_vehicle_count=30,
+        stop_mode="CONVERGENCE",
+        requested_max_time_seconds=3600,
+    )
+    monitor = ConvergenceMonitor(policy, clock=lambda: now, started_at=0.0)
+
+    # First verified solution in Phase 1 sets last_improved_at = 10.0.
+    imp1, sig1 = monitor.observe_live_best(
+        tier_key=(0, 0),
+        score=300_000_000,
+        tiebreak=(250_000_000, 16),
+        operating_cost_vnd=250_000_000,
+        served_count=165,
+        active_routes=16,
+        phase="P1_CONSTRUCT",
+    )
+    assert imp1 and sig1
+    assert monitor.state.last_improved_at == 10.0
+
+    # Micro (<0.1%) drop with no fewer routes and no lower operating cost must NOT falsely reset last_improved_at.
+    now = 35.0
+    imp2, sig2 = monitor.observe_live_best(
+        tier_key=(0, 0),
+        score=299_900_000,
+        tiebreak=(250_000_000, 16),
+        operating_cost_vnd=250_000_000,
+        served_count=165,
+        active_routes=16,
+        phase="P1_CONSTRUCT",
+    )
+    assert imp2 and not sig2
+    assert monitor.state.last_improved_at == 10.0
+
+    # Transitioning to ALNS with a worse candidate must NOT overwrite incumbent or reset last_improved_at.
+    now = 42.0
+    imp_worse, sig_worse = monitor.observe_live_best(
+        tier_key=(0, 0),
+        score=305_000_000,
+        tiebreak=(252_000_000, 17),
+        operating_cost_vnd=252_000_000,
+        served_count=165,
+        active_routes=17,
+        phase="ALNS",
+    )
+    assert not imp_worse and not sig_worse
+    assert monitor.state.last_improved_at == 10.0
+
+    # Real >=0.1% score gain driven by lower calendar/late penalty without lower direct cost sets SCHEDULE_PENALTY_IMPROVED.
+    now = 55.0
+    imp3, sig3 = monitor.observe_live_best(
+        tier_key=(0, 0),
+        score=285_000_000,
+        tiebreak=(252_000_000, 16),
+        operating_cost_vnd=252_000_000,
+        served_count=165,
+        active_routes=16,
+        phase="ALNS",
+    )
+    assert imp3 and sig3
+    assert monitor.state.last_improved_at == 55.0
+    assert monitor.state.last_reset_reason == "SCHEDULE_PENALTY_IMPROVED"
+    assert monitor.state.lowest_operating_cost_vnd == 250_000_000
+
+
+def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_stragglers(monkeypatch):
+    import queue as queue_mod
+    from concurrent.futures import Future
+    from threading import Event as ThreadEvent, Lock
+    import app.multi_start as ms_module
+    from test_multi_start import _mock_plan
+
+    base = comparison_request()
+    template = base.orders[0]
+    orders = [
+        template.model_copy(update={
+            "id": f"ord-{i}",
+            "order_number": f"ORD-{i}",
+            "source_order_id": f"ord-{i}",
+            "split_group_id": None,
+            "pickup_location": template.pickup_location.model_copy(update={"id": f"p-{i}"}),
+            "delivery_location": template.delivery_location.model_copy(update={"id": f"d-{i}"}),
+            "items": [template.items[0].model_copy(update={"id": f"pkg-{i}", "order_id": f"ord-{i}"})],
+        })
+        for i in range(12)
+    ]
+    n_nodes = len(base.vehicles) + 2 * len(orders)
+    request = base.model_copy(update={
+        "orders": orders,
+        "distance_matrix_meters": [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)],
+        "duration_matrix_seconds": [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)],
+        "construction_patience_seconds": 0.45,
+        "convergence_patience_seconds": 0.35,
+        "safety_limit_seconds": 15,
+        "hybrid_seed_count": 0,
+    })
+
+    plan = _mock_plan("staged-slots", "SUCCESS", 100_000, [o.id for o in orders])
+    submitted = []
+    lock = Lock()
+
+    class _FakeManager:
+        def Queue(self):
+            return queue_mod.Queue()
+
+        def Event(self):
+            return ThreadEvent()
+
+        def shutdown(self):
+            pass
+
+    class _FakeCtx:
+        def Manager(self):
+            return _FakeManager()
+
+    class ProcessPoolExecutor:
+        def __init__(self, max_workers, **_kwargs):
+            self.max_workers = max_workers
+
+        def submit(self, fn, *args, **kwargs):
+            fut = Future()
+            seed = args[2]
+            constructing = bool(kwargs.get("construction_only", False))
+            with lock:
+                submitted.append((constructing, seed))
+            # During Phase 1, keep seed 1 blocked as a straggler while seeds 0,2,3,4 finish immediately;
+            # verify slot refill submits seed 5 while seed 1 is still pending.
+            if constructing and seed == 1:
+                self._straggler = (fut, seed)
+                return fut
+            if constructing and seed >= 5 and hasattr(self, "_straggler"):
+                strag_fut, strag_seed = self._straggler
+                del self._straggler
+                strag_fut.set_result((strag_seed, plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None))
+            fut.set_result((seed, plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None))
+            return fut
+
+        def shutdown(self, **_kwargs):
+            pass
+
+    monkeypatch.setattr(ms_module.os, "cpu_count", lambda: 6)
+    monkeypatch.setattr(ms_module.multiprocessing, "get_context", lambda *_a, **_k: _FakeCtx())
+    monkeypatch.setattr(ms_module.concurrent.futures, "ProcessPoolExecutor", ProcessPoolExecutor)
+    monkeypatch.setattr(ms_module.MultiStartFleetOptimizer, "_direct_benchmark", lambda self: (None, None))
+    monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms_module, "is_fully_served", lambda p, *_a, **_k: p.status == "SUCCESS")
+
+    batch = ms_module.MultiStartFleetOptimizer(request).solve(max_candidates=1)
+    assert batch.candidates
+    phase1_seeds = [seed for constructing, seed in submitted if constructing]
+    # 6 CPUs -> worker_cap = 5; initial batch submits 0..4 and slot-by-slot refill launches >= 5 even before straggler finishes.
+    assert set(phase1_seeds[:5]) == {0, 1, 2, 3, 4}
+    assert any(seed >= 5 for seed in phase1_seeds)

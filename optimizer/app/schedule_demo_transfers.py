@@ -204,6 +204,9 @@ def _build_served_subproblem(
         drivers=request.drivers,
         orders=served_orders,
         policy=_copy_policy_with_resolved_grace(request),
+        rolling_next_dispatch_sec=request.rolling_next_dispatch_sec,
+        rolling_benchmark_drivers=request.rolling_benchmark_drivers,
+        rolling_benchmark_vehicles=request.rolling_benchmark_vehicles,
         demo_stacking=request.demo_stacking,
         calendar_work_minutes_by_day=request.calendar_work_minutes_by_day,
         **request.matrix_payload_for_nodes(matrix_nodes),
@@ -757,6 +760,21 @@ def refine_batch_candidates_with_transfers(
             handoffs,
             warehouses_by_id,
         )
+        reference = cand.result._capacity_reference
+        if reference is not None:
+            from .rolling_capacity import preferred_index
+
+            normalized_plan.diagnostics = [
+                msg for msg in normalized_plan.diagnostics if not msg.startswith("Ưu tiên ngày đầu:")
+            ]
+            normalized_plan._capacity_reference = None
+            original = reference.planning_objective
+            updated = normalized_plan.planning_objective
+            if not original or not updated:
+                continue
+            if (updated.selection_score_vnd > original.selection_score_vnd
+                    and not preferred_index(request, [reference, normalized_plan])):
+                continue
         new_score = (
             int(normalized_plan.planning_objective.selection_score_vnd)
             if normalized_plan.planning_objective is not None

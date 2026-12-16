@@ -71,6 +71,11 @@ type CandidateSummary = {
   driverCalendarSalaryVnd: number;
   driverIdleSalaryAllocationVnd: number;
   operationalLatePenaltyVnd: number;
+  departureDayWorkSec?: number;
+  departureDayDriverCount?: number;
+  departureDayDeliveries?: number;
+  estimatedLateOrderCount?: number;
+  estimatedLatePenaltyVnd?: number;
   isBestFound: boolean;
   feasibilityStatus: string;
   totalCostVnd: number;
@@ -1219,6 +1224,14 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
       operationalLatePenaltyVnd: Number(
         objective.operationalLatePenaltyVnd ?? 0,
       ),
+      ...(typeof objective.departureDayWorkSec === 'number' ? { departureDayWorkSec: objective.departureDayWorkSec } : {}),
+      ...(typeof objective.departureDayDriverCount === 'number' ? { departureDayDriverCount: objective.departureDayDriverCount } : {}),
+      ...(typeof objective.departureDayDeliveries === 'number' ? { departureDayDeliveries: objective.departureDayDeliveries } : {}),
+      ...(typeof objective.estimatedLateOrderCount === 'number' &&
+          typeof objective.estimatedLatePenaltyVnd === 'number' ? {
+        estimatedLateOrderCount: objective.estimatedLateOrderCount,
+        estimatedLatePenaltyVnd: objective.estimatedLatePenaltyVnd,
+      } : {}),
       isBestFound: objective.isBestFound === true,
       feasibilityStatus: result.feasibilityStatus,
       totalCostVnd: Number(objective.totalCostVnd ?? 0),

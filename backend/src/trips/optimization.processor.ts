@@ -238,6 +238,11 @@ export class OptimizationProcessor extends WorkerHost {
                 planningObjective?.driver_idle_salary_allocation_vnd ?? 0,
               operationalLatePenaltyVnd:
                 planningObjective?.operational_late_penalty_vnd ?? 0,
+              departureDayWorkSec: planningObjective?.departure_day_work_sec ?? null,
+              departureDayDriverCount: planningObjective?.departure_day_driver_count ?? null,
+              departureDayDeliveries: planningObjective?.departure_day_deliveries ?? null,
+              estimatedLateOrderCount: planningObjective?.estimated_late_order_count ?? null,
+              estimatedLatePenaltyVnd: planningObjective?.estimated_late_penalty_vnd ?? null,
               isBestFound: candidate.isBestFound,
               totalCostVnd: result.total_cost_vnd,
               totalDistanceKm: result.total_distance_km,

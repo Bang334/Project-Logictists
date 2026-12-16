@@ -657,6 +657,9 @@ class DriverRestState:
     continuous_driving_sec: int = 0
     daily_driving_sec: int = 0
     total_driving_sec: int = 0
+    # Counters for continuous/daily rest are independent of the calendar week.
+    week_index: Optional[int] = None
+    week_driving_sec: int = 0
 
 
 def is_rest_policy_enabled(rest_policy: Any) -> bool:
@@ -749,20 +752,12 @@ def simulate_driving_leg(
         )
 
     drive_sec = max(0, round(transit_sec))
-    new_state = DriverRestState(
-        continuous_driving_sec=state.continuous_driving_sec,
-        daily_driving_sec=state.daily_driving_sec,
-        total_driving_sec=state.total_driving_sec,
-    )
+    new_state = replace(state)
     max_weekly = getattr(rest_policy, "max_weekly_driving_sec", None)
-    if max_weekly is not None and new_state.total_driving_sec + drive_sec > int(max_weekly):
-        return (
-            depart_sec,
-            0,
-            [],
-            new_state,
-            "Vượt giới hạn tổng thời gian lái trong kỳ theo chính sách nghỉ lái.",
-        )
+    origin = getattr(rest_policy, "week_start_sec", None) or 0
+    if new_state.week_index is None:
+        new_state.week_index = (round(depart_sec) - origin) // WEEK_SEC
+        new_state.week_driving_sec = state.total_driving_sec
 
     max_cont = int(rest_policy.max_continuous_driving_sec)
     short_rest = int(rest_policy.short_rest_duration_sec)
@@ -843,6 +838,14 @@ def simulate_driving_leg(
         step = min(remaining, avail_cont, avail_daily, until_night)
         if step <= 0:
             break
+        if max_weekly is not None:
+            for week, seconds in calendar_week_parts(current_t, current_t + step, origin):
+                if new_state.week_index != week:
+                    new_state.week_index = week
+                    new_state.week_driving_sec = 0
+                new_state.week_driving_sec += seconds
+                if new_state.week_driving_sec > max_weekly:
+                    return depart_sec, 0, [], replace(state), "Vượt giới hạn tổng thời gian lái trong tuần theo chính sách nghỉ lái."
         current_t += step
         remaining -= step
         new_state.continuous_driving_sec += step
@@ -1010,7 +1013,46 @@ def route_driving_seconds(route: Any) -> int:
     return max(0, stop_drive + ret_drive)
 
 
-ROLLING_DRIVING_WINDOW_SEC = 7 * 86_400
+WEEK_SEC = 7 * 86_400
+
+
+def calendar_week_origin(drivers: Iterable[Any]) -> int:
+    """Local Monday for day zero. Recover it from adjacent slots in legacy snapshots."""
+    slots: dict[int, int] = {}
+    for driver in drivers:
+        origin = getattr(driver, "week_start_sec", None)
+        if origin is not None:
+            return int(origin)
+        week = getattr(driver, "calendar_week_index", None)
+        if week is not None:
+            slots[int(driver.service_day_index)] = int(week)
+    for day, week in slots.items():
+        if slots.get(day - 1) == week - 1:
+            return (day * 86400) % WEEK_SEC - WEEK_SEC if day % 7 else 0
+    return 0
+
+
+def calendar_week_parts(start: int, end: int, origin: int) -> Iterable[tuple[int, int]]:
+    """Split a half-open DRIVE interval at each local Monday midnight."""
+    while start < end:
+        week = (start - origin) // WEEK_SEC
+        until = min(end, origin + (week + 1) * WEEK_SEC)
+        yield week, until - start
+        start = until
+
+
+def calendar_week_totals(
+    intervals: Iterable[tuple[int, int]], origin: int,
+    reservations: Sequence[tuple[int, int, int]] = (),
+) -> dict[int, int]:
+    totals: dict[int, int] = {}
+    for start, end in intervals:
+        for week, seconds in calendar_week_parts(start, end, origin):
+            totals[week] = totals.get(week, 0) + seconds
+    for start, end, known in reservations:
+        for week, seconds in calendar_week_parts(start, end, origin):
+            totals[week] = totals.get(week, 0) + min(seconds, known)
+    return totals
 
 
 def published_driving_intervals(route: Any) -> list[tuple[int, int]] | None:
@@ -1039,49 +1081,54 @@ def route_driving_reservation(route: Any) -> tuple[list[tuple[int, int]], tuple[
     return [], (start, max(end, start + known), known) if known else None
 
 
+def route_week_totals(route: Any, origin: int) -> dict[int, int]:
+    drives, reservation = route_driving_reservation(route)
+    return calendar_week_totals(drives, origin, [reservation] if reservation is not None else [])
+
+
 def driver_driving_history(drivers: Iterable[Any]) -> dict[str, list[tuple[int, int]]]:
+    slots = list(drivers)
+    origin = calendar_week_origin(slots)
     history: dict[str, list[tuple[int, int]]] = {}
-    legacy: dict[str, tuple[int, int]] = {}
-    for driver in drivers:
+    initial: dict[tuple[str, int], int] = {}
+    for driver in slots:
         physical = str(getattr(driver, "source_driver_id", None) or driver.id)
         intervals = getattr(driver, "driving_history_intervals_sec", None)
-        if intervals is not None:
-            history[physical] = list(intervals)
-            continue
-        seconds = int(getattr(driver, "initial_weekly_driving_sec", 0) or 0)
-        if seconds > legacy.get(physical, (0, 0))[0]:
-            legacy[physical] = (seconds, int(getattr(driver, "service_day_index", 0) or 0) * 86_400)
-    for physical, (seconds, cutoff) in legacy.items():
-        history.setdefault(physical, [(cutoff - seconds, cutoff)])
+        if intervals:
+            history.setdefault(physical, []).extend(intervals)
+        day = int(getattr(driver, "service_day_index", 0) or 0)
+        week = (day * 86400 - origin) // WEEK_SEC
+        key = (physical, week)
+        initial[key] = max(initial.get(key, 0), int(getattr(driver, "initial_weekly_driving_sec", 0) or 0))
+    # Slots repeat the same history. Reserve only the additional aggregate carried by a replan.
+    totals = {}
+    for physical, drives in history.items():
+        history[physical] = sorted(set(drives))
+        totals[physical] = calendar_week_totals(history[physical], origin)
+    for (physical, week), seconds in initial.items():
+        extra = seconds - totals.get(physical, {}).get(week, 0)
+        if extra > 0:
+            monday = origin + week * WEEK_SEC
+            history.setdefault(physical, []).append((monday, monday + extra))
     return history
 
 
-def max_rolling_driving_seconds(
-    intervals: list[tuple[int, int]], reservations: Sequence[tuple[int, int, int]] = (),
+def driver_week_totals(drivers: Iterable[Any], origin: int) -> dict[tuple[str, int], int]:
+    return {(physical, week): seconds for physical, intervals in driver_driving_history(drivers).items()
+            for week, seconds in calendar_week_totals(intervals, origin).items()}
+
+
+def max_calendar_driving_seconds(
+    intervals: Iterable[tuple[int, int]], origin: int,
+    reservations: Sequence[tuple[int, int, int]] = (),
 ) -> int:
-    changes: dict[int, int] = {}
-    for start, end in intervals:
-        if end <= start:
-            continue
-        for at, delta in ((start, 1), (end, -1), (start + ROLLING_DRIVING_WINDOW_SEC, -1),
-                          (end + ROLLING_DRIVING_WINDOW_SEC, 1)):
-            changes[at] = changes.get(at, 0) + delta
-    for start, end, seconds in reservations:
-        capped = min(seconds, end - start, ROLLING_DRIVING_WINDOW_SEC)
-        for at, delta in ((start, 1), (start + capped, -1),
-                          (end + ROLLING_DRIVING_WINDOW_SEC - capped, -1),
-                          (end + ROLLING_DRIVING_WINDOW_SEC, 1)):
-            changes[at] = changes.get(at, 0) + delta
-    current = peak = slope = previous = 0
-    for at, delta in sorted(changes.items()):
-        current += slope * (at - previous)
-        peak = max(peak, current)
-        slope += delta
-        previous = at
-    return peak
+    return max(calendar_week_totals(intervals, origin, reservations).values(), default=0)
 
 
 def driver_week_index(driver: Any, service_day_index: int) -> int:
+    origin = getattr(driver, "week_start_sec", None)
+    if origin is not None:
+        return (service_day_index * 86400 - origin) // WEEK_SEC
     week_index = getattr(driver, "calendar_week_index", None)
     return service_day_index // 7 if week_index is None else week_index
 
@@ -1100,6 +1147,7 @@ def check_cross_day_resource_conflicts(
     driver_intervals: Dict[str, List[Tuple[int, int, int]]] = {}
     driving_reservations: dict[str, list[tuple[int, int, int]]] = {}
     driving_intervals = driver_driving_history((driver_by_id or {}).values()) if max_weekly_driving_sec else {}
+    origin = calendar_week_origin((driver_by_id or {}).values())
     drivers_by_slot = {
         (str(getattr(driver, "source_driver_id", None) or driver.id),
          getattr(driver, "service_day_index", 0)): driver
@@ -1157,7 +1205,7 @@ def check_cross_day_resource_conflicts(
                     driving_reservations.setdefault(phys_driver, []).append(reservation)
 
     if max_weekly_driving_sec is not None and any(
-        max_rolling_driving_seconds(drives, driving_reservations.get(driver_id, ())) > max_weekly_driving_sec
+        max_calendar_driving_seconds(drives, origin, driving_reservations.get(driver_id, ())) > max_weekly_driving_sec
         for driver_id, drives in driving_intervals.items() if driver_id in driver_intervals
     ):
         return True

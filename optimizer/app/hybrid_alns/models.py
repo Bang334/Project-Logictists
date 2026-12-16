@@ -134,6 +134,8 @@ class DriverOption:
     home_province_code: Optional[str] = None
     strict_home_location: bool = False
     initial_weekly_driving_sec: int = 0
+    week_start_sec: Optional[int] = None
+    calendar_week_index: Optional[int] = None
     driving_history_intervals_sec: Optional[list[tuple[int, int]]] = None
     available_end_sec: Optional[int] = None
     allows_overnight: bool = False
@@ -159,6 +161,7 @@ class CostPolicy:
     max_lateral_imbalance_percent: Optional[float] = None
     max_longitudinal_imbalance_percent: Optional[float] = None
     calendar_work_minutes_by_day: Dict[int, float] = field(default_factory=dict)
+    calendar_payroll_by_span: Dict[int, int] = field(default_factory=dict)
 
 
 @dataclass

@@ -268,6 +268,11 @@ export type FleetOptimizationResult = {
     planning_span_days: number;
     operating_cost_vnd: number;
     driver_active_salary_allocation_vnd: number;
+    departure_day_work_sec?: number | null;
+    departure_day_driver_count?: number | null;
+    departure_day_deliveries?: number;
+    estimated_late_order_count?: number | null;
+    estimated_late_penalty_vnd?: number | null;
     driver_calendar_salary_vnd: number;
     driver_idle_salary_allocation_vnd: number;
     operational_late_penalty_vnd: number;
@@ -345,6 +350,7 @@ export type FleetOptimizationBatchResult = {
     last_improved_at?: number | null;
     last_improved_sec_ago?: number | null;
     has_verified_solution?: boolean;
+    last_reset_reason?: string | null;
     stop_reason?: string | null;
     score_history?: Array<{
       cycle: number;
@@ -601,6 +607,27 @@ export function assertFleetOptimizationResult(
       idleSalary !== calendarSalary - activeSalary
     ) {
       throw new Error('Optimizer planning_objective có breakdown lương tài xế không khớp');
+    }
+    const workSec = value.planning_objective.departure_day_work_sec;
+    const workingDrivers = value.planning_objective.departure_day_driver_count;
+    if ((workSec != null || workingDrivers != null) &&
+        (!Number.isSafeInteger(workSec) || Number(workSec) < 0 ||
+         !Number.isSafeInteger(workingDrivers) || Number(workingDrivers) < 0 ||
+         Number(workSec) > Number(workingDrivers) * 86400 ||
+         Number(workSec) < Number(workingDrivers))) {
+      throw new Error('Optimizer trả giờ làm ngày đầu không hợp lệ');
+    }
+    const deliveredToday = value.planning_objective.departure_day_deliveries;
+    if (deliveredToday !== undefined && (!Number.isSafeInteger(deliveredToday) || Number(deliveredToday) < 0)) {
+      throw new Error('Optimizer trả số đơn giao ngày đầu không hợp lệ');
+    }
+    const lateCount = value.planning_objective.estimated_late_order_count;
+    const lateEstimate = value.planning_objective.estimated_late_penalty_vnd;
+    if ((lateCount != null || lateEstimate != null) &&
+        (!Number.isSafeInteger(lateCount) || Number(lateCount) < 0 ||
+         !Number.isSafeInteger(lateEstimate) || Number(lateEstimate) < 0 ||
+         (lateCount === 0 && lateEstimate !== 0))) {
+      throw new Error('Optimizer trả thống kê trễ dự kiến không hợp lệ');
     }
     const expectedSelectionScore =
       Number(value.total_cost_vnd) -

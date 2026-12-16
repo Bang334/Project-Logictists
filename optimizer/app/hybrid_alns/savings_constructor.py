@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -64,21 +65,30 @@ def _overlap_distance_m(
     )
 
 
+_SAVINGS_LAMBDA_PROFILES: Tuple[Tuple[float, float, bool], ...] = (
+    (1.00, 1.05, True),    # 0: balanced sequential + overlap
+    (0.88, 1.02, False),   # 1: sequential-priority compact chains
+    (0.94, 1.12, True),    # 2: corridor overlap focus
+    (0.82, 0.94, True),    # 3: aggressive merging to cut route count
+    (1.10, 0.96, False),   # 4: overlap-first low detour
+    (0.76, 0.88, False),   # 5: deep sequential chain consolidation
+    (1.04, 0.92, True),    # 6: overlap-favored tight corridors
+    (0.90, 0.86, True),    # 7: aggressive overlap
+)
+
+
 def _seed_lambdas(engine: Any) -> Tuple[float, float, bool]:
-    variant = abs(int(getattr(engine, "random_seed", 0))) % 5
-    if variant == 1:
-        return 1.28, 1.15, True
-    if variant == 2:
-        return 0.94, 1.32, True
-    if variant == 3:
-        return 1.15, 1.05, True
-    if variant == 4:
+    seed = abs(int(getattr(engine, "random_seed", 0)))
+    if seed < len(_SAVINGS_LAMBDA_PROFILES):
+        return _SAVINGS_LAMBDA_PROFILES[seed]
+    rng = getattr(engine, "rng", None)
+    if rng is not None:
         return (
-            engine.rng.uniform(0.92, 1.25),
-            engine.rng.uniform(0.95, 1.30),
-            variant % 2 == 0,
+            rng.uniform(0.76, 1.16),
+            rng.uniform(0.84, 1.18),
+            bool(seed % 2 == 0),
         )
-    return 1.00, 1.05, True
+    return _SAVINGS_LAMBDA_PROFILES[seed % len(_SAVINGS_LAMBDA_PROFILES)]
 
 
 def _chain_peak_weight_kg(engine: Any, stops: Sequence[ScheduledStop]) -> float:
@@ -108,6 +118,12 @@ def build_savings_routes(
     *,
     preserve_day_chains: bool = False,
     prioritize_non_overnight_day_assign: bool = False,
+    fit_cache: Optional[Dict[Tuple[str, Tuple[Any, ...]], bool]] = None,
+    lambda_seq_override: Optional[float] = None,
+    lambda_ovl_override: Optional[float] = None,
+    prefer_overlap_override: Optional[bool] = None,
+    order_sort_variant: Optional[int] = None,
+    max_orders_per_chain: int = 14,
 ) -> Tuple[List[List[ScheduledStop]], List[str]]:
     """Construct routes via parallel Clarke-Wright savings with physical-fleet reuse.
 
@@ -202,7 +218,8 @@ def build_savings_routes(
             day_shift_cutoff_by_day[d] = max(day_tight_ends)
     has_mixed_overnight = bool(day_shift_cutoff_by_day)
 
-    fit_cache: Dict[Tuple[str, Tuple[Any, ...]], bool] = {}
+    if fit_cache is None:
+        fit_cache = {}
     dist_m = materialize_road_matrix(engine.request.distance_matrix_meters)
     dur_s = materialize_road_matrix(engine.request.duration_matrix_seconds)
     order_areas = {
@@ -212,19 +229,19 @@ def build_savings_routes(
 
     total_budget = max(0.2, deadline - now)
     is_large_batch = len(engine.orders) >= 50 and total_budget >= 8.0
-    is_very_large_batch = len(engine.orders) >= 200 and total_budget >= 18.0
+    is_very_large_batch = len(engine.orders) >= 200 and total_budget >= 15.0
     if is_very_large_batch:
-        fit_ratio, fit_cap, fit_min = (0.14, 3.5, 0.5)
-        merge_ratio, merge_cap, merge_min = (0.34, 8.0, 1.0)
-        assign_ratio, assign_cap, assign_min = (0.52, 12.0, 1.5)
+        fit_ratio, fit_cap, fit_min = (0.22, 5.5, 0.5)
+        merge_ratio, merge_cap, merge_min = (0.34, 7.5, 1.0)
+        assign_ratio, assign_cap, assign_min = (0.62, 13.5, 1.5)
     elif is_large_batch:
-        fit_ratio, fit_cap, fit_min = (0.18, 4.0, 0.35)
+        fit_ratio, fit_cap, fit_min = (0.24, 5.5, 0.35)
         merge_ratio, merge_cap, merge_min = (0.34, 6.5, 0.55)
-        assign_ratio, assign_cap, assign_min = (0.55, 10.0, 0.75)
+        assign_ratio, assign_cap, assign_min = (0.64, 12.0, 0.75)
     else:
         fit_ratio, fit_cap, fit_min = (0.14, 2.0, 0.35)
         merge_ratio, merge_cap, merge_min = (0.24, 2.4, 0.55)
-        assign_ratio, assign_cap, assign_min = (0.34, 3.4, 0.75)
+        assign_ratio, assign_cap, assign_min = (0.38, 3.8, 0.75)
     fit_deadline = min(deadline, now + min(fit_cap, max(fit_min, total_budget * fit_ratio)))
     merge_deadline = min(deadline, now + min(merge_cap, max(merge_min, total_budget * merge_ratio)))
     assign_deadline = min(deadline, now + min(assign_cap, max(assign_min, total_budget * assign_ratio)))
@@ -240,15 +257,58 @@ def build_savings_routes(
     chains: Dict[int, _Chain] = {}
     order_to_chain: Dict[str, int] = {}
     unassignable: List[str] = []
-    ordered_input = sorted(
-        engine.orders,
-        key=lambda o: (
-            o.pickup_window_end_sec // 86_400,
-            min(o.delivery_window_end_sec, resolve_order_grace_end_sec(o, engine.policy)),
-            o.pickup_window_end_sec,
-            o.id,
-        ),
+    sort_mode = (
+        abs(int(order_sort_variant)) % 4
+        if order_sort_variant is not None
+        else (0 if abs(int(getattr(engine, "random_seed", 0))) < 5 else abs(int(getattr(engine, "random_seed", 0))) % 4)
     )
+    ref_v0 = engine.vehicles[vehicle_indices[0]]
+    ref_lat = ref_v0.depot.latitude
+    ref_lng = ref_v0.depot.longitude
+    if sort_mode == 1:
+        # Bulky / heavy orders first within the same urgency bucket so floor layout packs cleanly.
+        ordered_input = sorted(
+            engine.orders,
+            key=lambda o: (
+                o.pickup_window_end_sec // 86_400,
+                min(o.delivery_window_end_sec, resolve_order_grace_end_sec(o, engine.policy)) // 86_400,
+                -order_areas[o.id],
+                -engine._order_weight_by_id[o.id],
+                o.id,
+            ),
+        )
+    elif sort_mode == 2:
+        # Corridor sweep angle around depot inside each day bucket.
+        ordered_input = sorted(
+            engine.orders,
+            key=lambda o: (
+                o.pickup_window_end_sec // 86_400,
+                min(o.delivery_window_end_sec, resolve_order_grace_end_sec(o, engine.policy)) // 86_400,
+                round(math.atan2(o.delivery_location.latitude - ref_lat, o.delivery_location.longitude - ref_lng), 2),
+                o.delivery_window_end_sec,
+                o.id,
+            ),
+        )
+    elif sort_mode == 3 and getattr(engine, "rng", None) is not None:
+        ordered_input = sorted(
+            engine.orders,
+            key=lambda o: (
+                o.pickup_window_end_sec // 86_400,
+                min(o.delivery_window_end_sec, resolve_order_grace_end_sec(o, engine.policy)) // 86_400,
+                engine.rng.random(),
+                o.id,
+            ),
+        )
+    else:
+        ordered_input = sorted(
+            engine.orders,
+            key=lambda o: (
+                o.pickup_window_end_sec // 86_400,
+                min(o.delivery_window_end_sec, resolve_order_grace_end_sec(o, engine.policy)),
+                o.pickup_window_end_sec,
+                o.id,
+            ),
+        )
     for order in ordered_input:
         if time.perf_counter() >= fit_deadline:
             unassignable.append(order.id)
@@ -329,7 +389,14 @@ def build_savings_routes(
     }
 
     # 2. Compute Clarke-Wright sequential and corridor-overlap edges per order separately.
-    lambda_seq, lambda_ovl, prefer_overlap = _seed_lambdas(engine)
+    default_lambda_seq, default_lambda_ovl, default_prefer_overlap = _seed_lambdas(engine)
+    lambda_seq = float(lambda_seq_override) if lambda_seq_override is not None else default_lambda_seq
+    lambda_ovl = float(lambda_ovl_override) if lambda_ovl_override is not None else default_lambda_ovl
+    prefer_overlap = (
+        bool(prefer_overlap_override)
+        if prefer_overlap_override is not None
+        else default_prefer_overlap
+    )
     edges: List[Tuple[float, str, str, str]] = []
     chains_by_day: Dict[int, List[_Chain]] = {}
     for ch in chains.values():
@@ -403,7 +470,7 @@ def build_savings_routes(
             edges.extend(local_ovl[:ovl_k])
 
     edges.sort(key=lambda e: e[0], reverse=True)
-    max_orders_per_chain = 14
+    chain_order_cap = max(4, int(max_orders_per_chain))
 
     def _find_common_proto(
         day_idx: int,
@@ -453,7 +520,7 @@ def build_savings_routes(
         ch_b = chains.get(cid_b)
         if ch_a is None or ch_b is None:
             continue
-        if len(ch_a.order_ids) + len(ch_b.order_ids) > max_orders_per_chain:
+        if len(ch_a.order_ids) + len(ch_b.order_ids) > chain_order_cap:
             continue
 
         if kind == "seq":

@@ -133,6 +133,32 @@ describe('assertFleetOptimizationResult', () => {
     expect(() => assertFleetOptimizationResult(result)).not.toThrow();
   });
 
+  it('keeps forecast lateness separate from the price including idle payroll', () => {
+    const result = {
+      ...validResult(),
+      planning_objective: {
+        planning_span_days: 7, operating_cost_vnd: 300,
+        driver_active_salary_allocation_vnd: 40, driver_calendar_salary_vnd: 100,
+        driver_idle_salary_allocation_vnd: 60, operational_late_penalty_vnd: 0,
+        departure_day_work_sec: 3600, departure_day_driver_count: 1,
+        departure_day_deliveries: 1, estimated_late_order_count: 1, estimated_late_penalty_vnd: 25,
+        selection_score_vnd: 360,
+      },
+    };
+    expect(() => assertFleetOptimizationResult(result)).not.toThrow();
+    result.planning_objective.selection_score_vnd = 385;
+    expect(() => assertFleetOptimizationResult(result)).toThrow('điểm xếp hạng');
+    result.planning_objective.selection_score_vnd = 360;
+    result.planning_objective.departure_day_driver_count = 0;
+    expect(() => assertFleetOptimizationResult(result)).toThrow('giờ làm ngày đầu');
+    result.planning_objective.departure_day_driver_count = 1;
+    result.planning_objective.departure_day_deliveries = -1;
+    expect(() => assertFleetOptimizationResult(result)).toThrow('số đơn giao ngày đầu');
+    result.planning_objective.departure_day_deliveries = 1;
+    result.planning_objective.estimated_late_order_count = -1;
+    expect(() => assertFleetOptimizationResult(result)).toThrow('thống kê trễ');
+  });
+
   it('rejects an internally inconsistent planning objective breakdown', () => {
     const result = {
       ...validResult(),

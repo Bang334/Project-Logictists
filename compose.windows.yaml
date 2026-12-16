@@ -1,0 +1,11 @@
+services:
+  backend:
+    environment:
+      OPTIMIZER_URL: http://host.docker.internal:18000
+    depends_on: !override
+      redis:
+        condition: service_healthy
+      valhalla:
+        condition: service_healthy
+  optimizer:
+    profiles: [docker-optimizer]

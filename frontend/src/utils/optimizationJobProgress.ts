@@ -194,7 +194,9 @@ export const buildOptimizationProgressView = ({
       : details.routingProvider === 'MAPBOX'
         ? 'Mapbox'
         : 'dịch vụ tính đường';
-  const budget = isConvergence
+  const budget = isConvergence && isFinalizingSearch(details.phase)
+    ? ' Đồng hồ hội tụ đã dừng. Chi phí vẫn có thể giảm khi hoàn thiện phương án.'
+    : isConvergence
     ? details.isSinglePass || (details.patienceSec ?? 0) > 0
       ? ` ${details.phase === 'P1_CONSTRUCT' ? 'Khởi tạo nghiệm' : details.phase === 'ALNS' ? 'Tối ưu ALNS' : 'Tìm kiếm hội tụ'} · Đứng yên ${Math.floor(details.stagnantSec ?? 0)}/${Math.round(details.patienceSec ?? 0)} giây.`
       : details.cycle
@@ -284,3 +286,6 @@ export const buildOptimizationProgressView = ({
       };
   }
 };
+export function isFinalizingSearch(phase?: string | null) {
+  return phase === 'POLISHING_3D' || phase === 'CROSS_SEED_RECOMBINATION';
+}
