@@ -854,9 +854,11 @@ def test_construction_keeps_fast_seeds_and_bounds_longer_builds():
     assert _initial_construction_budget(0, 8, 60, None) == 8
 
 
-@pytest.mark.parametrize("order_count,deadline_handoff", [(12, False), (50, False), (50, True)])
+@pytest.mark.parametrize("order_count,deadline_handoff,mixed", [
+    (12, False, False), (50, False, False), (50, True, False), (50, True, True),
+])
 def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_stragglers(
-    monkeypatch, order_count, deadline_handoff,
+    monkeypatch, order_count, deadline_handoff, mixed,
 ):
     import queue as queue_mod
     from concurrent.futures import Future
@@ -889,6 +891,8 @@ def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_strag
         "hybrid_seed_count": 0,
     })
 
+    if mixed:
+        request = request.model_copy(update={"hybrid_seed_count": 4})
     if deadline_handoff:
         request = request.model_copy(update={"construction_patience_seconds": 60, "safety_limit_seconds": 100})
         clock = ms_module.time.perf_counter
@@ -927,11 +931,12 @@ def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_strag
             if not constructing:
                 alns_starts.append((kwargs.get("small_neighborhood", False), args[3], args[4]))
             if deadline_handoff:
-                if constructing and seed == 5:
+                if constructing and seed == 5 and not mixed:
                     offset = 61
                 if not constructing:
                     handoffs.append((offset, args[4], args[6].is_set(), hasattr(self, "_straggler")))
-                    offset = 101
+                    if not mixed or seed >= 7:
+                        offset = 101
             with lock:
                 submitted.append((constructing, seed))
                 if constructing:
@@ -958,9 +963,21 @@ def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_strag
     monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning", lambda *_a, **_k: None)
     monkeypatch.setattr(ms_module, "is_fully_served", lambda p, *_a, **_k: p.status == "SUCCESS")
 
-    batch = ms_module.MultiStartFleetOptimizer(request).solve(max_candidates=1)
+    batch = ms_module.MultiStartFleetOptimizer(request, _parallel_savings=mixed).solve(max_candidates=1)
     assert batch.candidates
     phase1_seeds = [seed for constructing, seed in submitted if constructing]
+    if mixed:
+        # One builder is still busy. Refill the other three slots without waiting
+        # for the usual 60% deadline, using the complete plan from this run.
+        assert submitted[:4] == [(True, seed) for seed in range(4)]
+        assert submitted[4:7] == [(True, 4), (False, 5), (False, 6)]
+        assert handoffs[0][0] == 0 and handoffs[0][3]
+        assert starts[4][0]["routes"]
+        assert starts[5][0] is None and starts[5][1] > 8
+        assert starts[6][0]["routes"] and starts[6][1] <= 8
+        assert [small for small, _, _ in alns_starts[:2]] == [False, True]
+        assert all(warm and warm["routes"] for _, _, warm in alns_starts)
+        return
     # 6 CPUs -> worker_cap = 5; initial batch submits 0..4 and slot-by-slot refill launches >= 5 even before straggler finishes.
     assert set(phase1_seeds[:5]) == {0, 1, 2, 3, 4}
     assert any(seed >= 5 for seed in phase1_seeds)
