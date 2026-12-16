@@ -161,7 +161,6 @@ function updateSharedStopPin(pin: HTMLElement, visits: MapMarker[], completed: n
   pin.dataset.complete = String(!next);
 }
 const STOP_FOCUS_ZOOM = 13;
-const VEHICLE_FOLLOW_ZOOM = 12;
 const SIMULATION_BASE_ZOOM = 14;
 
 const MapboxMap: React.FC<MapboxMapProps> = ({
@@ -225,6 +224,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   const animationFrameRef = useRef<number | null>(null);
   const lastTimestampRef = useRef<number | null>(null);
   const lastProgressUpdateRef = useRef<number>(0);
+  const hasFramedRouteRef = useRef(false);
   const hasManualZoomRef = useRef(false);
   const simulationIdentity = `${vehiclePlate}:${driverName}`;
   const previousSimulationIdentityRef = useRef(simulationIdentity);
@@ -325,6 +325,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     }
 
     mapRef.current = map;
+    hasFramedRouteRef.current = false;
     hasManualZoomRef.current = false;
     const rememberManualZoom = (event: maplibregl.MapEventType['zoomstart']) => {
       if ('originalEvent' in event && event.originalEvent) hasManualZoomRef.current = true;
@@ -819,7 +820,8 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 
       allRouteCoordinates.forEach((coordinate) => bounds.extend(coordinate));
 
-      if (!simulationFocusRef.current && !bounds.isEmpty()) {
+      if (!simulationFocusRef.current && (!enableSimulation || !hasFramedRouteRef.current) && !bounds.isEmpty()) {
+        hasFramedRouteRef.current = true;
         map.fitBounds(bounds, { padding: 50, maxZoom: 14.5, duration: 1000 });
       }
       setIsMapReady(true);
@@ -1041,16 +1043,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         const center = updateTruckPosition(nextProgress, refreshTrail, 'animation');
         // jumpTo would interrupt MapLibre's zoom animation, including the +/− controls.
         if (isFollowingVehicle && center && map && !map.isZooming()) {
-          if (hasManualZoomRef.current) {
-            map.jumpTo({ center });
-          } else {
-            const currentZoom = map.getZoom();
-            const zoomDelta = VEHICLE_FOLLOW_ZOOM - currentZoom;
-            const zoom = prefersReducedMotion || Math.abs(zoomDelta) < 0.005
-              ? VEHICLE_FOLLOW_ZOOM
-              : currentZoom + zoomDelta * (1 - Math.exp(-9 * deltaSeconds));
-            map.jumpTo({ center, zoom });
-          }
+          map.jumpTo({ center });
         }
       }
 
@@ -1064,7 +1057,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [enableSimulation, isFollowingVehicle, prefersReducedMotion, routeProfile, updateTruckPosition]);
+  }, [enableSimulation, isFollowingVehicle, routeProfile, updateTruckPosition]);
 
   // Handlers
   const handleSeek = (val: number) => {
