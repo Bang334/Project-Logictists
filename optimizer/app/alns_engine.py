@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from .baseline_calculator import BaselineCostCalculator
 from .driver_matcher import DriverMatcher
 from .interprovincial import (
+    InsertionTimeline,
     ScheduledTimelineResult,
     build_vehicle_end_node_indices,
     calculate_route_overnight_allowance_vnd,
@@ -324,6 +325,7 @@ class ALNSFleetOptimizer:
         stops: List[ScheduledStop],
         *,
         apply_jit_start: bool = False,
+        insertion_timeline: Optional[InsertionTimeline] = None,
     ) -> Optional[ScheduledTimelineResult]:
         if route_stops_have_cargo_conflict(stops, self.order_by_id):
             return None
@@ -339,6 +341,7 @@ class ALNSFleetOptimizer:
             end_node_index=self._end_node_index_by_vehicle[v_idx],
             rest_policy=getattr(self.policy, "driving_rest_policy", None),
             apply_jit_start=apply_jit_start,
+            insertion_timeline=insertion_timeline,
         )
         if not timeline.feasible:
             return None

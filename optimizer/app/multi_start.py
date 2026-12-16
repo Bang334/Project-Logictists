@@ -66,7 +66,7 @@ from .search_strategies import (
     SEARCH_STRATEGIES,
     SearchStrategy,
 )
-from .hybrid_alns_engine import PackingAwareHybridALNSOptimizer
+from .hybrid_alns_engine import LARGE_SEED_ORDER_COUNT, PackingAwareHybridALNSOptimizer
 from .ils_engine import PackingAwareILSOptimizer
 from .cross_seed_partitioning import (
     route_pool_signature,
@@ -428,6 +428,7 @@ def _solve_hybrid_worker_bundle(
     stop_event_proxy: Optional[Any] = None,
     progress_queue: Optional[Any] = None,
     construction_only: bool = False,
+    small_neighborhood: bool = False,
 ) -> Tuple[int, Optional[dict], Optional[dict], List[dict], Optional[str]]:
     """Run Hybrid ALNS worker and return winner plus distinct audited alternative routes."""
     try:
@@ -536,6 +537,7 @@ def _solve_hybrid_worker_bundle(
         if (
             initial_plan is not None
             and initial_plan.routes
+            and not construction_only
             and len(distinct_days) > 1
             and is_fully_served(
                 initial_plan,
@@ -633,6 +635,7 @@ def _solve_hybrid_worker_bundle(
             stop_event=stop_event_proxy,
             progress_callback=live_cb,
             **({"construction_only": True} if construction_only else {}),
+            **({"small_neighborhood": True} if small_neighborhood and initial_is_verified else {}),
         )
         explicit_safety = effective_safety_limit_seconds(request)
         if explicit_safety is not None and worker_deadline is not None:
@@ -717,6 +720,7 @@ def _run_hybrid_pool_worker(
     stop_event_proxy: Optional[Any] = None,
     progress_queue: Optional[Any] = None,
     construction_only: bool = False,
+    small_neighborhood: bool = False,
 ) -> Tuple[int, Optional[dict], Optional[dict], List[dict], Optional[str]]:
     """Pool worker wrapper carrying deduplicated audited alternative routes across IPC."""
     extra_kw: Dict[str, Any] = {}
@@ -726,6 +730,8 @@ def _run_hybrid_pool_worker(
         extra_kw["progress_queue"] = progress_queue
     if construction_only:
         extra_kw["construction_only"] = True
+    if small_neighborhood:
+        extra_kw["small_neighborhood"] = True
     return _solve_hybrid_worker_bundle(
         request_dict,
         objective_request_dict,
@@ -1215,6 +1221,14 @@ def select_ranked_candidates(
     return [], 0, ["Chưa tìm được lịch giao đủ toàn bộ đơn và kiện trong ngân sách tìm kiếm."]
 
 
+def _initial_construction_budget(seed: int, budget: float, patience: float, limit: Optional[float]) -> float:
+    """Give half of the initial seeds time to finish consolidation under CPU contention."""
+    if seed % 4 >= 2 or budget <= 8.0:
+        return budget
+    extended = min(2 * budget, patience)
+    return max(budget, min(extended, limit) if limit is not None else extended)
+
+
 class MultiStartFleetOptimizer:
     """Manages Hybrid seed runs, ILS, CP-SAT recombination, validation, ranking, and Direct safety net."""
 
@@ -1639,6 +1653,7 @@ class MultiStartFleetOptimizer:
         staged_search = construction_patience is not None
         constructing = staged_search
         construction_stopping = False
+        early_handoff_at: Optional[float] = None
         phase_last_improved_at = time.perf_counter()
         warm_plan: Optional[dict] = None
         if construction_patience is not None:
@@ -1907,7 +1922,10 @@ class MultiStartFleetOptimizer:
                         extra_obj = apply_planning_objective(self.objective_request, extra_plan)
                         evaluated_runs.append((strategy, extra_plan, extra_obj.selection_score_vnd))
 
+        best_complete: Optional[FleetOptimizationResponse] = None
+
         def _current_verified_summary() -> Tuple[bool, Optional[Tuple[int, ...]], Optional[int], Optional[Tuple[int, ...]], Optional[int], int, int]:
+            nonlocal best_complete
             if is_rolling:
                 if not rolling_checked_by_sig:
                     return False, None, None, None, None, 0, 0
@@ -1942,6 +1960,7 @@ class MultiStartFleetOptimizer:
                 return False, None, None, None, None, 0, 0
             best_run = min(complete_runs, key=lambda item: _candidate_selection_key(item, compare_horizons))
             _, best_plan, best_obj = best_run
+            best_complete = best_plan
             grouping, obj_score, operating, routes_cnt, veh_cnt = _candidate_selection_key(best_run, compare_horizons)
             distinct_sigs = {_plan_signature(r[1]) for r in complete_runs}
             return (
@@ -2366,7 +2385,7 @@ class MultiStartFleetOptimizer:
 
             construction_worker_budget: Optional[float] = worker_budget
             if staged_search and construction_patience is not None:
-                # Keep Phase-1 workers bounded (~32s on large fleets) so 5 CPU slots cycle >=2 full waves in 60s.
+                # Fast builds can return early while other seeds continue consolidating.
                 per_wave_cap = 32.0 if len(self.request.orders) >= 50 else 15.0
                 bounded_phase1 = min(per_wave_cap, max(2.0, float(construction_patience) * 0.54))
                 construction_worker_budget = (
@@ -2378,20 +2397,59 @@ class MultiStartFleetOptimizer:
                     rem_safety = max(1.5, safety_deadline - time.perf_counter() - 2.0)
                     construction_worker_budget = min(construction_worker_budget, rem_safety)
 
+            def verified_start(*, for_alns: bool = False) -> Optional[dict]:
+                if is_rolling and rolling_checked_by_sig:
+                    return min((p for _, p in rolling_checked_by_sig.values()), key=_rolling_key).model_dump()
+                if not for_alns and not is_rolling:
+                    return best_complete.model_dump() if best_complete is not None else None
+                if not is_rolling and evaluated_runs:
+                    return min((p for _, p, _ in evaluated_runs), key=plan_objective_first_key).model_dump()
+                return None
+
+            repair_wave = 0
+            parallel_alns = staged_search and use_process_pool and len(self.request.orders) >= LARGE_SEED_ORDER_COUNT
+            deep_workers: set[concurrent.futures.Future] = set()
+
             def submit_worker(kind: str, eff_seed: int) -> concurrent.futures.Future:
+                nonlocal repair_wave
                 if kind == "hybrid":
+                    start_plan = warm_plan
+                    budget = construction_worker_budget if constructing else worker_budget
+                    small_neighborhood = False
+                    if parallel_alns and not constructing:
+                        # Keep one long search alive while other workers refresh
+                        # from the latest audited plan after each short search.
+                        start_plan = verified_start(for_alns=True) or warm_plan
+                        if deep_workers and start_plan and not start_plan.get("unassigned_orders"):
+                            small_neighborhood = True
+                            budget = min(budget, 32.0) if budget is not None else 32.0
+                    if constructing and len(self.request.orders) >= LARGE_SEED_ORDER_COUNT:
+                        has_verified = bool(rolling_checked_by_sig) if is_rolling else best_complete is not None
+                        if has_verified:
+                            repair_wave += 1
+                            if repair_wave % 5:
+                                start_plan = verified_start()
+                                if budget is not None:
+                                    budget = min(budget, 8.0)
+                        elif budget is not None and construction_patience is not None and parallel_workers >= 4:
+                            budget = _initial_construction_budget(
+                                eff_seed, budget, construction_patience, worker_budget,
+                            )
                     fut = executor.submit(
                         _run_hybrid_pool_worker,
                         base_request_dict,
                         objective_request_dict,
                         eff_seed,
-                        (construction_worker_budget if constructing else worker_budget),
-                        warm_plan,
+                        budget,
+                        start_plan,
                         worker_wall_deadline,
                         worker_stop_event,
                         telemetry_queue,
                         **({"construction_only": True} if constructing else {}),
+                        **({"small_neighborhood": True} if small_neighborhood else {}),
                     )
+                    if parallel_alns and not constructing and not small_neighborhood:
+                        deep_workers.add(fut)
                 else:
                     fut = executor.submit(
                         _run_ils_pool_worker,
@@ -2432,6 +2490,7 @@ class MultiStartFleetOptimizer:
                     return_when=concurrent.futures.FIRST_COMPLETED,
                 )
                 for fut in done_now:
+                    deep_workers.discard(fut)
                     kind, eff_seed = futures.pop(fut)
                     try:
                         bundle = fut.result()
@@ -2479,26 +2538,38 @@ class MultiStartFleetOptimizer:
                         monitor.set_phase("P1_CONSTRUCT" if constructing else "ALNS")
                         safety_expired = safety_deadline is not None and now_perf >= safety_deadline
                         tick_action = "STOP_SAFETY_LIMIT" if safety_expired else "CONTINUE"
-                        if constructing and idle >= patience and not safety_expired and not self._is_stop_requested():
-                            construction_stopping = True
-                            worker_stop_event.set()
-                            if not pending:
-                                if is_rolling and rolling_checked_by_sig:
-                                    candidates_for_seed = (plan for _, plan in rolling_checked_by_sig.values())
-                                    warm_plan = min(candidates_for_seed, key=_rolling_key).model_dump()
-                                elif evaluated_runs:
-                                    candidates_for_seed = (plan for _, plan, _ in evaluated_runs)
-                                    warm_plan = min(candidates_for_seed, key=plan_objective_first_key).model_dump()
+                        # A full idle window may exceed the remaining wall time. Reserve
+                        # the last 40% for ALNS without cancelling unfinished builds.
+                        handoff_due = (
+                            constructing and not construction_stopping and use_process_pool
+                            and safety_deadline is not None
+                            and len(self.request.orders) >= LARGE_SEED_ORDER_COUNT
+                            and now_perf >= job_started_at + (safety_deadline - job_started_at) * 0.60
+                            and (bool(rolling_checked_by_sig) if is_rolling else best_complete is not None)
+                        )
+                        if (
+                            constructing and (handoff_due or idle >= patience)
+                            and not safety_expired and not self._is_stop_requested()
+                        ):
+                            if not handoff_due:
+                                construction_stopping = True
+                                worker_stop_event.set()
+                            if handoff_due or not pending:
+                                if handoff_due:
+                                    early_handoff_at = now_perf - job_started_at
+                                else:
+                                    worker_stop_event = manager.Event() if manager is not None else threading.Event()
+                                warm_plan = verified_start() if handoff_due else verified_start(for_alns=True)
                                 constructing = False
                                 construction_stopping = False
-                                worker_stop_event = manager.Event() if manager is not None else threading.Event()
                                 phase_last_improved_at = now_perf
                                 monitor.last_significant_at = now_perf
                                 monitor.state.patience_sec = conv_policy.patience_seconds
                                 monitor.state.stagnant_sec = 0.0
                                 monitor.set_phase("ALNS")
-                                pending = {submit_worker("hybrid", next_seed + i) for i in range(parallel_workers)}
-                                next_seed += parallel_workers
+                                while len(pending) < parallel_workers:
+                                    pending.add(submit_worker("hybrid", next_seed))
+                                    next_seed += 1
                                 improved_now = True
                         elif not constructing and idle >= patience and not safety_expired:
                             tick_action = "STOP_CONVERGED"
@@ -2507,7 +2578,7 @@ class MultiStartFleetOptimizer:
                             and not self._is_stop_requested()
                             and not construction_stopping
                         ):
-                            if constructing and use_process_pool:
+                            if (constructing and use_process_pool) or parallel_alns:
                                 while len(pending) < parallel_workers:
                                     pending.add(submit_worker("hybrid", next_seed))
                                     next_seed += 1
@@ -2732,6 +2803,11 @@ class MultiStartFleetOptimizer:
                 f"Khởi tạo dừng sau {construction_patience:g}s không cải thiện; "
                 f"ALNS dừng sau {conv_policy.patience_seconds:g}s không cải thiện "
                 f"({stop_reason}; kết thúc tìm kiếm ở {search_stopped_sec:.1f}s)."
+            )
+        if early_handoff_at is not None:
+            conv_note = (
+                f"Chuyển các worker rảnh sang ALNS ở giây {early_handoff_at:.1f} để dành thời gian tối ưu "
+                f"trước giới hạn chung ({stop_reason}, kết thúc tìm kiếm ở giây {search_stopped_sec:.1f})."
             )
         if is_rolling:
             entries = sorted(rolling_checked_by_sig.values(), key=lambda entry: _rolling_key(entry[1]))

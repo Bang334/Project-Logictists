@@ -3,6 +3,7 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import demo as demo_module
@@ -843,7 +844,20 @@ def test_convergence_monitor_preserves_last_improved_on_micro_drop_and_phase_han
     assert monitor.state.lowest_operating_cost_vnd == 250_000_000
 
 
-def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_stragglers(monkeypatch):
+def test_construction_keeps_fast_seeds_and_bounds_longer_builds():
+    from app.multi_start import _initial_construction_budget
+
+    budgets = [_initial_construction_budget(i, 32.0, 60.0, 92.0) for i in range(8)]
+    assert budgets == [60, 60, 32, 32, 60, 60, 32, 32]
+    assert _initial_construction_budget(0, 32, 60, 40) == 40
+    assert _initial_construction_budget(0, 32, 180, None) == 64
+    assert _initial_construction_budget(0, 8, 60, None) == 8
+
+
+@pytest.mark.parametrize("order_count,deadline_handoff", [(12, False), (50, False), (50, True)])
+def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_stragglers(
+    monkeypatch, order_count, deadline_handoff,
+):
     import queue as queue_mod
     from concurrent.futures import Future
     from threading import Event as ThreadEvent, Lock
@@ -862,7 +876,7 @@ def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_strag
             "delivery_location": template.delivery_location.model_copy(update={"id": f"d-{i}"}),
             "items": [template.items[0].model_copy(update={"id": f"pkg-{i}", "order_id": f"ord-{i}"})],
         })
-        for i in range(12)
+        for i in range(order_count)
     ]
     n_nodes = len(base.vehicles) + 2 * len(orders)
     request = base.model_copy(update={
@@ -875,8 +889,16 @@ def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_strag
         "hybrid_seed_count": 0,
     })
 
+    if deadline_handoff:
+        request = request.model_copy(update={"construction_patience_seconds": 60, "safety_limit_seconds": 100})
+        clock = ms_module.time.perf_counter
+        offset = 0
+        monkeypatch.setattr(ms_module.time, "perf_counter", lambda: clock() + offset)
     plan = _mock_plan("staged-slots", "SUCCESS", 100_000, [o.id for o in orders])
+    handoffs = []
+    alns_starts = []
     submitted = []
+    starts = []
     lock = Lock()
 
     class _FakeManager:
@@ -898,17 +920,28 @@ def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_strag
             self.max_workers = max_workers
 
         def submit(self, fn, *args, **kwargs):
+            nonlocal offset
             fut = Future()
             seed = args[2]
             constructing = bool(kwargs.get("construction_only", False))
+            if not constructing:
+                alns_starts.append((kwargs.get("small_neighborhood", False), args[3], args[4]))
+            if deadline_handoff:
+                if constructing and seed == 5:
+                    offset = 61
+                if not constructing:
+                    handoffs.append((offset, args[4], args[6].is_set(), hasattr(self, "_straggler")))
+                    offset = 101
             with lock:
                 submitted.append((constructing, seed))
+                if constructing:
+                    starts.append((args[4], args[3]))
             # During Phase 1, keep seed 1 blocked as a straggler while seeds 0,2,3,4 finish immediately;
             # verify slot refill submits seed 5 while seed 1 is still pending.
             if constructing and seed == 1:
                 self._straggler = (fut, seed)
                 return fut
-            if constructing and seed >= 5 and hasattr(self, "_straggler"):
+            if seed >= 5 and (not deadline_handoff or not constructing) and hasattr(self, "_straggler"):
                 strag_fut, strag_seed = self._straggler
                 del self._straggler
                 strag_fut.set_result((strag_seed, plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None))
@@ -931,3 +964,21 @@ def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_strag
     # 6 CPUs -> worker_cap = 5; initial batch submits 0..4 and slot-by-slot refill launches >= 5 even before straggler finishes.
     assert set(phase1_seeds[:5]) == {0, 1, 2, 3, 4}
     assert any(seed >= 5 for seed in phase1_seeds)
+    assert all(start is None for start, _ in starts[:5])
+    if order_count >= 50:
+        assert not alns_starts[0][0]
+        assert any(small for small, _, _ in alns_starts)
+        assert all(warm and warm["routes"] and budget <= 32 for small, budget, warm in alns_starts if small)
+    else:
+        assert not any(small for small, _, _ in alns_starts)
+    if deadline_handoff:
+        elapsed, warm, stopped, pending_build = handoffs[0]
+        assert elapsed == 61 and warm["routes"] and not stopped and pending_build
+    if order_count >= 50:
+        for refill, (start, budget) in enumerate(starts[5:], 1):
+            if refill % 5 == 0:
+                assert start is None
+            else:
+                assert start and start["routes"] and budget <= 8
+    else:
+        assert all(start is None for start, _ in starts[5:])

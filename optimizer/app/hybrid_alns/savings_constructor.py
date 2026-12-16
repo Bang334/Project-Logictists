@@ -349,14 +349,12 @@ def build_savings_routes(
                     continue
                 if w_o > v.payload_limit_kg + 0.01:
                     continue
-                if not engine._can_schedule_stops(v_idx, base_stops):
+                sched = engine._schedule_stops(v_idx, base_stops)
+                if sched is None:
                     continue
                 if not engine._single_order_fits_vehicle_floor(
                     v_idx, order.id, base_stops, fit_deadline, spatially_checked, fit_cache=fit_cache
                 ):
-                    continue
-                sched = engine._schedule_stops(v_idx, base_stops)
-                if sched is None:
                     continue
                 cid = len(chains)
                 chains[cid] = _Chain(
@@ -398,6 +396,9 @@ def build_savings_routes(
         else default_prefer_overlap
     )
     edges: List[Tuple[float, str, str, str]] = []
+    # Some seeds group parallel hauls before chaining deliveries to new pickups.
+    # Use road distances so distant depots do not dominate the overlap ranking.
+    corridor_first = engine._construction_only and engine.random_seed % 2 == 0 and is_large_batch
     chains_by_day: Dict[int, List[_Chain]] = {}
     for ch in chains.values():
         chains_by_day.setdefault(ch.day_index, []).append(ch)
@@ -462,6 +463,13 @@ def build_savings_routes(
                         sep_dist = dep_to_pa + pa_to_da + da_to_dep + dep_to_pb + pb_to_db + db_to_dep
                         ovl_dist = _overlap_distance_m(dist_m, dep_a, p_a, d_a, p_b, d_b, end_idx=end_a)
                         s_ovl = sep_dist - lambda_ovl * ovl_dist
+                        if corridor_first:
+                            shared = min(pa_to_da, pb_to_db)
+                            detour = min(dist_m[p_a][p_b], dist_m[p_b][p_a]) + min(
+                                dist_m[d_a][d_b], dist_m[d_b][d_a]
+                            )
+                            if shared > detour and ovl_dist < sep_dist:
+                                s_ovl = max(s_ovl, shared - detour) * (2.0 - detour / shared)
                         if s_ovl > 0:
                             local_ovl.append((s_ovl * (1.18 if prefer_overlap else 0.92), "ovl", oid_a, oid_b))
             local_seq.sort(key=lambda e: e[0], reverse=True)
@@ -595,18 +603,20 @@ def build_savings_routes(
                 max_d = len(cur_stops) + 1
                 best_step: Optional[Tuple[float, int, List[ScheduledStop]]] = None
                 p_candidates = sorted({pos for pos in (anchor_p, anchor_p + 1) if 0 <= pos <= len(cur_stops)})
-                for p_pos in p_candidates:
-                    for d_pos in sorted({p_pos + 1, min(max_d, p_pos + 2), max_d}):
-                        if not (p_pos + 1 <= d_pos <= max_d):
-                            continue
-                        ok, cand_stops = engine._can_insert_order(
-                            common_v, cur_stops, ord_abs, p_pos, d_pos, check_packing=False
-                        )
-                        if not ok:
-                            continue
-                        cand_dist = engine._calc_route_distance_km(common_v, cand_stops)
-                        if best_step is None or cand_dist < best_step[0]:
-                            best_step = (cand_dist, p_pos, cand_stops)
+                # Distance is independent of scheduling. Check the shortest insertion
+                # first, preserving the old pickup/delivery tie order.
+                positions = sorted(
+                    (engine._estimate_insertion_delta_km(common_v, cur_stops, ord_abs, p, d), p, d)
+                    for p in p_candidates
+                    for d in {p + 1, min(max_d, p + 2), max_d}
+                )
+                for delta, p_pos, d_pos in positions:
+                    ok, cand_stops = engine._can_insert_order(
+                        common_v, cur_stops, ord_abs, p_pos, d_pos, check_packing=False
+                    )
+                    if ok:
+                        best_step = (delta, p_pos, cand_stops)
+                        break
                 if best_step is None:
                     merged_ok = False
                     break
