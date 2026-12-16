@@ -11,10 +11,6 @@ export interface ConvergenceTelemetryProps {
   stagnantSec?: number;
   patienceSec?: number;
   activeRoutes?: number;
-  cycle?: number;
-  minCycles?: number;
-  stagnantCycles?: number;
-  patience?: number;
   restartCount?: number;
   maxRestarts?: number;
   bestOperatingCostVnd?: number | null;
@@ -53,10 +49,6 @@ export function ConvergenceTelemetryBox({
   stagnantSec = 0,
   patienceSec = 0,
   activeRoutes = 0,
-  cycle = 0,
-  minCycles = 1,
-  stagnantCycles = 0,
-  patience = 3,
   restartCount = 0,
   maxRestarts = 0,
   bestOperatingCostVnd,
@@ -88,9 +80,7 @@ export function ConvergenceTelemetryBox({
       }}
     >
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-        <Tag color={hasVerifiedSolution ? 'green' : 'gold'}>
-          {hasVerifiedSolution ? 'Đã có nghiệm hợp lệ để dừng' : 'Chưa có nghiệm hợp lệ'}
-        </Tag>
+        {hasVerifiedSolution && <Tag color="green">Đã có nghiệm hợp lệ để dừng</Tag>}
         {phase && <Tag color="geekblue">{PHASE_LABELS[phase] ?? phase}</Tag>}
         {singlePassMode ? (
           <>
@@ -108,19 +98,7 @@ export function ConvergenceTelemetryBox({
             {activeRoutes > 0 && <Tag>{activeRoutes} chuyến</Tag>}
           </>
         ) : (
-          <>
-            <Tag>
-              Vòng {cycle} (tối thiểu {minCycles})
-            </Tag>
-            <Tag color={stagnantCycles >= Math.max(1, patience - 1) ? 'orange' : 'blue'}>
-              Trì trệ {stagnantCycles}/{patience}
-            </Tag>
-            {maxRestarts > 0 && (
-              <Tag>
-                Khởi động lại {restartCount}/{maxRestarts}
-              </Tag>
-            )}
-          </>
+          maxRestarts > 0 && <Tag>Khởi động lại {restartCount}/{maxRestarts}</Tag>
         )}
         {stopReason && <Tag color="purple">Lý do dừng: {stopReason}</Tag>}
       </div>

@@ -172,10 +172,6 @@ export function OptimizationJobProgressCard({
           stagnantSec={details.stagnantSec}
           patienceSec={details.patienceSec}
           activeRoutes={details.activeRoutes}
-          cycle={details.cycle}
-          minCycles={details.minCycles}
-          stagnantCycles={details.stagnantCycles}
-          patience={details.patience}
           restartCount={details.restartCount}
           maxRestarts={details.maxRestarts}
           bestOperatingCostVnd={details.bestOperatingCostVnd}

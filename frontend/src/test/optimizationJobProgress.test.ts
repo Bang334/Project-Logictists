@@ -120,7 +120,7 @@ describe('optimization job progress view', () => {
     expect(searchingVerified.stopMode).toBe('CONVERGENCE');
     expect(searchingVerified.safetyLimitSeconds).toBe(3600);
     expect(searchingVerified.percent).toBe(64);
-    expect(searchingVerified.message).toContain('Vòng 2 · Trì trệ 1/3');
+    expect(searchingVerified.message).not.toMatch(/Vòng|Trì trệ/);
 
     const stopping = buildOptimizationProgressView({
       status: 'STOP_REQUESTED',

@@ -73,7 +73,7 @@ const mapboxMocks = vi.hoisted(() => {
     getLayer(id: string) { return this.layers.has(id) ? { id } : undefined; }
     getZoom() { return this.zoom; }
     setPaintProperty() {}
-    fitBounds() {}
+    fitBounds = vi.fn();
   }
 
   const popupInstances: MockPopup[] = [];
@@ -292,6 +292,16 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     expect(mapboxMocks.markerInstances).toHaveLength(0);
   });
 
+  it('preserves the current viewport scale when starting vehicle simulation', () => {
+    const routeGeometry = { type: 'LineString', coordinates: [[105, 21], [106, 21]] };
+    const { rerender } = render(<MapboxMap routeGeometry={routeGeometry} />);
+    const map = mapboxMocks.mapInstances[0] as InstanceType<typeof mapboxMocks.MockMap>;
+    expect(map.fitBounds).toHaveBeenCalledTimes(1);
+    rerender(<MapboxMap routeGeometry={routeGeometry} enableSimulation followSimulationVehicle autoPlaySimulation />);
+    expect(map.fitBounds).toHaveBeenCalledTimes(1);
+    expect(map.easeTo).not.toHaveBeenCalled();
+  });
+
   it('pauses at the selected stop, zooms to the truck and highlights the next leg', () => {
     let nextFrame: FrameRequestCallback | undefined;
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
@@ -335,7 +345,8 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
       for (let timestamp = 1000; timestamp <= 1800; timestamp += 20) nextFrame?.(timestamp);
     });
     expect(truck).not.toMatchObject({ coordinate: coordinates[1] });
-    expect(map.jumpTo).toHaveBeenLastCalledWith({ center: (truck as InstanceType<typeof mapboxMocks.MockMarker>).coordinate, zoom: 12 });
+    expect(map.jumpTo).toHaveBeenLastCalledWith({ center: (truck as InstanceType<typeof mapboxMocks.MockMarker>).coordinate });
+    expect(map.getZoom()).toBe(13);
 
     const updatesBeforeZoom = map.jumpTo.mock.calls.length;
     map.zooming = true;

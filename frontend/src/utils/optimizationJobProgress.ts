@@ -198,7 +198,7 @@ export const buildOptimizationProgressView = ({
     ? details.isSinglePass || (details.patienceSec ?? 0) > 0
       ? ` ${details.phase === 'P1_CONSTRUCT' ? 'Khởi tạo nghiệm' : details.phase === 'ALNS' ? 'Tối ưu ALNS' : 'Tìm kiếm hội tụ'} · Đứng yên ${Math.floor(details.stagnantSec ?? 0)}/${Math.round(details.patienceSec ?? 0)} giây.`
       : details.cycle
-        ? ` Vòng ${details.cycle} · Trì trệ ${details.stagnantCycles ?? 0}/${details.patience ?? 3}.`
+        ? ''
         : ' Hội tụ 1 lượt liên tục.'
     : details.maxSolverSeconds === undefined
       ? ''

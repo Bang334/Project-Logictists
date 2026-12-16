@@ -219,10 +219,6 @@ export default function DemoOptimizationProgressCard({
           stagnantSec={progress.stagnant_sec}
           patienceSec={progress.patience_sec}
           activeRoutes={progress.active_routes}
-          cycle={progress.cycle}
-          minCycles={progress.min_cycles}
-          stagnantCycles={progress.stagnant_cycles}
-          patience={progress.patience}
           restartCount={progress.restart_count}
           maxRestarts={progress.max_restarts}
           bestOperatingCostVnd={progress.best_operating_cost_vnd}
