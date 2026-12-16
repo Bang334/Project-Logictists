@@ -11,6 +11,7 @@ import { MapboxService } from '../mapbox/mapbox.service';
 const user: Principal = { id: 'u', username: 'u', fullName: 'U', sessionId: 's', role: 'DISPATCHER', grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch', permissions: ['orders.read', 'orders.write'] }] };
 function setup() {
   const order = { id: 'o', branchId: 'branch', customerId: 'customer', status: 'DRAFT', version: 1, reviewStatus: 'APPROVED', packageDataStatus: 'COMPLETE', charges: [], events: [],
+    orderedAt: new Date(), _count: { packages: 0 },
     stops: [{ id: 'pickup', type: 'PICKUP', locationId: 'source' }, { id: 'delivery', type: 'DELIVERY', locationId: 'dest' }],
     items: [{ quantity: 1, packages: [{ id: 'p', status: 'DRAFT', currentLocationId: null, currentTripId: null, lengthMm: 100, widthMm: 100, heightMm: 100, weightG: 1000n }] }] };
   const tx = { $queryRaw: jest.fn(), order: { findFirst: jest.fn().mockImplementation(async () => order), update: jest.fn().mockImplementation(async ({ data }) => { Object.assign(order, data, { version: order.version + 1 }); return order; }) },
@@ -23,7 +24,8 @@ function setup() {
 describe('hub approval and physical readiness are separate', () => {
   it('confirms the service without declaring the physical packages READY', async () => {
     const { service, tx, order, outbox } = setup();
-    await service.confirm(user, 'o', { version: 1, acceptedProtectionFeeVnd: 0 }, 'abcdefghijklmnop');
+    const confirmed = await service.confirm(user, 'o', { version: 1, acceptedProtectionFeeVnd: 0 }, 'abcdefghijklmnop');
+    expect(confirmed).toMatchObject({ hubCustomerCanCancel: true, hubWarehouseReturn: null });
     expect(order.status).toBe('CONFIRMED');
     expect(tx.order.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ serviceConfirmedAt: expect.any(Date) }) }));
     expect(tx.package.updateMany).not.toHaveBeenCalled();

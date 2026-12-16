@@ -63,6 +63,7 @@ export interface InboundOrder {
   handoffStep?: keyof typeof handoffStepLabels;
   intakeSupplement?: boolean;
   payment?: { version: number; amountVnd: number | null };
+  canCancelAtWarehouse?: boolean;
   id: string;
   orderNumber: string;
   customer: { name: string };
@@ -237,6 +238,8 @@ export function parseInbound(v: unknown): InboundOrder {
   const { declaredSenderName, destinationWarehouseName } = v;
   const payment = v.payment;
   const handoffStep = v.handoffStep;
+  const canCancelAtWarehouse = v.canCancelAtWarehouse;
+  if (canCancelAtWarehouse !== undefined && typeof canCancelAtWarehouse !== 'boolean') throw new Error('Thông tin hủy tại kho không hợp lệ');
   if (handoffStep !== undefined && (typeof handoffStep !== 'string' || !Object.prototype.hasOwnProperty.call(handoffStepLabels, handoffStep))) {
     throw new Error('Trạng thái bàn giao không hợp lệ');
   }
@@ -256,6 +259,7 @@ export function parseInbound(v: unknown): InboundOrder {
     destinationWarehouseName,
     handoffStep: handoffStep as InboundOrder['handoffStep'],
     ...(payment === undefined ? {} : { payment: payment as NonNullable<InboundOrder['payment']> }),
+    canCancelAtWarehouse,
     packages: v.packages.map(parseWarehousePackage),
   };
 }

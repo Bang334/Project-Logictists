@@ -31,7 +31,6 @@ export class CreateHubOrderDto {
   @IsOptional() @IsString() @MaxLength(5000) notes?: string;
 }
 export class HubVersionDto { @IsInt() @Min(1) version!: number; }
-export class WarehouseMilestoneDto extends HubVersionDto { @IsOptional() @IsBoolean() visit?: boolean; }
 export class ConfirmWarehousePaymentDto extends HubVersionDto {
   @IsInt() @Min(0) @Max(999999999) amountVnd!: number;
 }

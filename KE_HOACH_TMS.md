@@ -42,6 +42,8 @@
 
 > **Chốt 15/12/2026 — tiếp nhận và thanh toán tại kho.** Nhân viên kho cập nhật trạng thái đầy hoặc tiếp nhận bình thường. Điều phối viên xem tình trạng hai kho và đề xuất kho thay thế trong phạm vi 20 km đường bộ từ địa chỉ gửi hoặc nhận. Khách xác nhận kho và cước dự kiến trên app. Sau kiểm đếm, bill dùng cước cuối từ hàng thực nhận. Kho nguồn xác nhận đã thu đủ để đơn đủ điều kiện vào hàng chờ lập chuyến. Admin cấu hình biểu cước từ dự toán vận hành đã duyệt của chuyến tham chiếu. Đơn lưu biểu cước khi gửi đề xuất và dùng lại biểu cước đó để tính bill cuối. [Hợp đồng triển khai và nghiệm thu](docs/HUB_WAREHOUSE_BOOKING_PAYMENT.md).
 
+> **Chốt 16/12/2026 — xác nhận phương án và thanh toán đơn liên kho.** Khách đồng ý phương án để đem hàng tới kho đã chốt hoặc tự hủy nếu từ chối. Hệ thống tính cước theo số đo thực tế và trả kết quả cho nhân viên kho báo khách. Nếu khách đồng ý và đã trả đủ, kho xác nhận thanh toán để đơn tự động đủ điều kiện lập chuyến. Nếu khách từ chối cước, kho hủy đơn giúp khách và bàn giao lại các kiện đã nhận. [Luồng cập nhật và tiêu chí nghiệm thu](#luong-xac-nhan-va-thanh-toan-don-lien-kho).
+
 # KẾ HOẠCH XÂY DỰNG LOGISTICS / TRANSPORTATION MANAGEMENT SYSTEM
 
 > **Chốt 22/11/2026 — phân quyền:** web quản lý dùng ba vai trò chi nhánh: Trưởng chi nhánh, Quản lý tài nguyên, Điều phối viên vận tải. Điều phối viên tiếp nhận nghiệp vụ Xử lý đơn; quyền duyệt vẫn thuộc Trưởng chi nhánh và phát hành thuộc Điều phối viên. Nhóm lập kế hoạch, điều phối thủ công/tự động và tối ưu do Người 1 xây dựng trên web admin thuộc chức năng của Trưởng chi nhánh; người phát triển không phải vai trò sử dụng. [Phạm vi và giới hạn triển khai](docs/PHAN_QUYEN_BA_VAI_TRO.md).
@@ -236,6 +238,33 @@ Phân công hiện hành có mobile khách hàng do Người 2 phụ trách; thi
 - Sửa đơn đã phân công tạo phiên bản mới; nếu ảnh hưởng tải, điểm dừng hoặc thời gian thì cần cập nhật kế hoạch liên quan.
 
 **Cần chốt:** nhiều điểm lấy/giao; ai xác nhận dữ liệu; ưu tiên; đơn vị đo; COD có nằm trong scope không; quyền hủy và phí hủy.
+
+<a id="luong-xac-nhan-va-thanh-toan-don-lien-kho"></a>
+#### 6.1.1. Xác nhận và thanh toán đơn liên kho tại kho nguồn
+
+| Bước | Hành động và điều kiện chuyển bước |
+|---|---|
+| 1. Tạo đơn | Khách khai thông tin vận chuyển và kiện hàng, rồi gửi yêu cầu. |
+| 2. Gửi phương án | Điều phối viên kiểm tra đơn, đề xuất phương án thay thế nếu cần và gửi lại khách thông tin kho gửi, kho nhận và cước dự kiến. |
+| 3. Khách quyết định phương án | Khách đồng ý thì đem hàng đến kho nguồn ghi trên phương án đã chốt. Khách từ chối thì có thể tự hủy đơn trên Shop Live trước khi giao kho. |
+| 4. Tiếp nhận và đo đạc | Nhân viên kho nguồn kiểm đếm, cân và đo kích thước thực tế từng kiện, rồi xác nhận phiếu nhận. Số khai báo và số đo thực tế được lưu riêng. |
+| 5. Báo cước tại kho | Hệ thống dùng số đo trên phiếu đã xác nhận và biểu cước áp dụng của đơn để tính cước chính thức, rồi trả kết quả để nhân viên kho báo và xác nhận trực tiếp với khách. Nếu có sai lệch số kiện hoặc tình trạng kiện cần đối soát, áp dụng luồng đối soát kho nguồn trước khi cho thu tiền. |
+| 6. Khách quyết định tại kho | Khách đồng ý cước và thanh toán đủ thì nhân viên kho xác nhận đã thực thu. Khách từ chối cước thì nhân viên kho hủy đơn giúp khách và xác nhận bàn giao lại từng kiện kho đã nhận khi thực tế trả hàng. |
+| 7. Đủ điều kiện lập chuyến | Sau khi kho xác nhận đã thu đủ, hệ thống tự động đưa đơn có đủ kiện hợp lệ vào hàng chờ lập chuyến. |
+
+**Phạm vi Backend/Web.** Hỗ trợ khách tự hủy khi từ chối phương án trước giao kho. Web kho hiển thị cước chính thức để nhân viên báo khách và thực hiện thao tác xác nhận thu tiền hoặc hủy đơn giúp khách. Khi bàn giao trả kiện, lưu kho, kiện, người nhận và thời điểm bàn giao thực tế. Với đơn đã thu và có khoản hoàn, lưu thông tin hoàn tiền riêng để khách tra cứu trên Shop Live, đồng thời giữ lịch sử khoản thu. Quy tắc hủy và xử lý hàng đã lên xe áp dụng theo BR14/T09. Giữ quy trình đối soát thiếu/dư kiện, điều kiện thanh toán và điều kiện đưa đơn vào hàng chờ lập chuyến hiện hành.
+
+**Bàn giao cho Mobile.** Trong luồng tiếp nhận thông thường, Shop cho khách xác nhận phương án hoặc tự hủy trước khi giao kho. Sau khi kho nhận hàng, Shop đọc trạng thái đơn, khoản thu và tiến độ trả hàng từ Backend. [Hợp đồng API và các trường Shop dùng để hiển thị](docs/HUB_WAREHOUSE_INTAKE_CANCELLATION_API.md).
+
+**Cần chốt.** Cách xử lý khi tuyến thiếu biểu cước để tính cước chính thức. Với đơn đã thu tiền, cần xác nhận trường hợp được hoàn, người có quyền xác nhận, số tiền hoặc phí khấu trừ và thông tin hoàn tiền hiển thị cho khách.
+
+**Tiêu chí nghiệm thu**
+
+- Khách chấp nhận phương án và giao đúng kho nguồn, hoặc tự hủy trước khi giao kho nếu từ chối. Đơn đã hủy nằm ngoài luồng tiếp nhận và lập chuyến.
+- Cước hiển thị cho nhân viên kho phản ánh số cân đo thực tế trên phiếu kho. Khách phản hồi trực tiếp với nhân viên tại kho.
+- Khách từ chối cước tại kho thì nhân viên hủy đơn. Kiện đã tiếp nhận được theo dõi tại kho đến khi xác nhận bàn giao lại. Đơn đã hủy bị chặn thu tiền và lập chuyến.
+- Kho chỉ xác nhận sau khi thực thu đủ theo cước chính thức hiện hành. API chặn thu sai số tiền, thao tác từ kho khác và lệnh dùng cước cũ. Gửi lại cùng lệnh hợp lệ chỉ ghi nhận một khoản thu.
+- Khi xác nhận thu tiền thành công, đơn có đủ kiện hợp lệ tự động vào hàng chờ lập chuyến thủ công và tối ưu.
 
 ### 6.2. Shipment, gom đơn và phần hàng
 

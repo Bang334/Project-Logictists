@@ -1,8 +1,8 @@
 import { isHubOrder } from '../orders/hub-order-mode';
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { Principal, assertPermission, grantAllows, isWarehouseGrant, tripFilter } from '../auth/access';
+import { Principal, assertPermission, tripFilter } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService, hubJson } from './hub-command.service';
@@ -20,7 +20,7 @@ import { driverIdentity, hubTripWhere } from '../hub-driver/driver.scope';
 
 import { findWarehouseDepartureReady, gpsWarehouseDepartureEnabled, readyWarehouseVisit, recordWarehouseDepartureReady, warehouseDepartureEvidence } from './warehouse-departure';
 
-type ExecutionScope = 'driver' | 'dispatcher' | { locationId: string; stopId: string };
+type ExecutionScope = 'driver' | 'dispatcher';
 const currentPrimaryAssignment = { role: 'PRIMARY', status: { in: ['ASSIGNED', 'ACCEPTED'] }, actualEndTime: null } satisfies Prisma.DriverAssignmentWhereInput;
 type VisitStop = Awaited<ReturnType<typeof visitRoute>>[number];
 type MilestoneTrip = { id: string; vehicleId: string; status: string; version: number; actualStartTime: Date | null; plannedStartTime: Date };
@@ -223,15 +223,8 @@ export class HubExecutionService {
     if (scope === 'driver') {
       assertPermission(user, 'driver.trips.execute');
       access = driverTripScope(user.id);
-    } else if (scope === 'dispatcher') {
-      access = tripFilter(user, 'trips.publish');
     } else {
-      const warehouse = await requireWarehouse(tx, user, scope.locationId, 'warehouses.release');
-      if (!user.grants.some(g => isWarehouseGrant(g) && g.locationId === warehouse.id &&
-        g.branchId === warehouse.managingBranchId && grantAllows(g, 'warehouses.release'))) {
-        throw new ForbiddenException('Chỉ nhân viên được cấp kho mới có quyền xác nhận xe đến hoặc rời.');
-      }
-      access = { stops: { some: { id: scope.stopId, locationId: scope.locationId } } };
+      access = tripFilter(user, 'trips.publish');
     }
     const trip = await tx.trip.findFirst({ where: { id, AND: [access, hubExecutionTripFilter] } });
     if (!trip) throw new NotFoundException('Không tìm thấy chuyến liên kho tại điểm dừng hoặc trong phạm vi được cấp.');
@@ -302,28 +295,23 @@ export class HubExecutionService {
     return trip;
   }
 
-  async arrive(user: Principal, tripId: string, stopId: string, version: number, key: string | undefined, locationId?: string, visit?: boolean) {
-    const scope = locationId ? { locationId, stopId } : 'driver';
-    const byDriver = scope === 'driver';
-    const authorize = (tx: Prisma.TransactionClient, current: Principal) => byDriver
-      ? this.driverVisitTrip(tx, current, tripId) : this.executionTrip(tx, current, tripId, scope);
-    return this.commands.run(user, byDriver ? 'HUB_DRIVER_VISIT_ARRIVE' : 'HUB_WAREHOUSE_ARRIVE', key, { tripId, stopId, version, locationId, ...(visit ? { visit } : {}) }, async (tx, current) => { await authorize(tx, current); }, async (tx, commandId, current) => {
+  async arrive(user: Principal, tripId: string, stopId: string, version: number, key?: string) {
+    const authorize = (tx: Prisma.TransactionClient, current: Principal) => this.driverVisitTrip(tx, current, tripId);
+    return this.commands.run(user, 'HUB_DRIVER_VISIT_ARRIVE', key, { tripId, stopId, version }, async (tx, current) => { await authorize(tx, current); }, async (tx, commandId, current) => {
       await tx.$queryRaw`SELECT id FROM trips WHERE id=${tripId} FOR UPDATE`;
       const trip = await authorize(tx, current);
       const stop = await tx.tripStop.findFirst({ where: { id: stopId, tripId }, include: { tasks: { where: activeHubTask } } });
       if (trip.version !== version) throw new VisitBlocked('HUB_TRIP_VERSION_CONFLICT', 'Chuyến đã thay đổi. Hãy tải lại.');
       if (!stop?.locationId || stop.status === 'SKIPPED' || !['DISPATCHED', 'IN_PROGRESS'].includes(trip.status)) throw new VisitBlocked('HUB_VISIT_UNAVAILABLE', 'Điểm dừng không thể xác nhận đến.');
-      const stops = visit || byDriver ? await this.warehouseVisit(tx, tripId, stopId, stop.locationId) : [stop];
-      if (byDriver && stops[0].id !== stopId) throw new VisitBlocked('HUB_VISIT_TARGET_CHANGED', 'Hãy dùng điểm đầu của lượt ghé trong dữ liệu mới nhất.');
+      const stops = await this.warehouseVisit(tx, tripId, stopId, stop.locationId);
+      if (stops[0].id !== stopId) throw new VisitBlocked('HUB_VISIT_TARGET_CHANGED', 'Hãy dùng điểm đầu của lượt ghé trong dữ liệu mới nhất.');
       await this.checkPriorStops(tx, tripId, stops[0]);
       const { pending, recorded } = checkArrival(stops);
       await this.checkStandaloneEndArrival(tx, tripId, stops);
-      if (byDriver) {
-        const assignment = await this.acceptedDriver(tx, tripId, current.id);
-        await lockResourceProfile(tx, 'vehicle', trip.vehicleId);
-        await lockResourceProfile(tx, 'driver', assignment.driverId);
-        await this.checkPriorResourceTrip(tx, trip, assignment.driverId);
-      }
+      const assignment = await this.acceptedDriver(tx, tripId, current.id);
+      await lockResourceProfile(tx, 'vehicle', trip.vehicleId);
+      await lockResourceProfile(tx, 'driver', assignment.driverId);
+      await this.checkPriorResourceTrip(tx, trip, assignment.driverId);
       // A legacy arrival can cover just the first stop of this physical visit.
       // Extend its timestamp without registering another vehicle arrival.
       const now = recorded ?? new Date();
@@ -340,35 +328,27 @@ export class HubExecutionService {
       if (!confirmedVehiclePresence(vehicle, position)) {
         await tx.vehicle.update({ where: { id: vehicle.id }, data: warehouseArrivalData(position, now) });
       }
-      const updated = await this.event(tx, commandId, current, tripId, stopId, 'warehouse.hub.arrived', visit || byDriver ? pending.map(row => row.id) : undefined);
+      const updated = await this.event(tx, commandId, current, tripId, stopId, 'warehouse.hub.arrived', pending.map(row => row.id));
       await recordWarehouseDepartureReady(tx, tripId, commandId, current.id, now);
       return hubJson({ id: updated.id, version: updated.version, status: updated.status });
     });
   }
-  async depart(user: Principal, tripId: string, stopId: string, version: number, key: string | undefined, locationId?: string, visit?: boolean) {
-    const scope = locationId ? { locationId, stopId } : 'driver';
-    const byDriver = scope === 'driver';
-    const authorize = (tx: Prisma.TransactionClient, current: Principal) => byDriver
-      ? this.driverVisitTrip(tx, current, tripId) : this.executionTrip(tx, current, tripId, scope);
-    return this.commands.run(user, byDriver ? 'HUB_DRIVER_VISIT_DEPART' : 'HUB_WAREHOUSE_DEPART', key, { tripId, stopId, version, locationId, ...(visit ? { visit } : {}) }, async (tx, current) => { await authorize(tx, current); }, async (tx, commandId, current) => {
+  async depart(user: Principal, tripId: string, stopId: string, version: number, key?: string) {
+    const authorize = (tx: Prisma.TransactionClient, current: Principal) => this.driverVisitTrip(tx, current, tripId);
+    return this.commands.run(user, 'HUB_DRIVER_VISIT_DEPART', key, { tripId, stopId, version }, async (tx, current) => { await authorize(tx, current); }, async (tx, commandId, current) => {
       await tx.$queryRaw`SELECT id FROM trips WHERE id=${tripId} FOR UPDATE`;
       const trip = await authorize(tx, current);
       const stop = await tx.tripStop.findFirst({ where: { id: stopId, tripId, locationId: { not: null } }, include: { tasks: { where: activeHubTask } } });
       if (trip.version !== version) throw new VisitBlocked('HUB_TRIP_VERSION_CONFLICT', 'Chuyến đã thay đổi. Hãy tải lại.');
       if (!stop?.locationId || stop.status === 'SKIPPED' || !['DISPATCHED', 'IN_PROGRESS'].includes(trip.status)) throw new VisitBlocked('HUB_VISIT_UNAVAILABLE', 'Điểm dừng không thể xác nhận rời.');
-      const stops = visit || byDriver ? await this.warehouseVisit(tx, tripId, stopId, stop.locationId) : [stop];
-      if (byDriver && stops[0].id !== stopId) throw new VisitBlocked('HUB_VISIT_TARGET_CHANGED', 'Hãy dùng điểm đầu của lượt ghé trong dữ liệu mới nhất.');
-      const assignment = byDriver ? await this.acceptedDriver(tx, tripId, current.id)
-        : await tx.driverAssignment.findFirst({ where: { tripId, ...currentPrimaryAssignment } });
-      if (!assignment) throw new ConflictException({ code: 'HUB_PRIMARY_DRIVER_REQUIRED', message: 'Cần có tài xế chính hợp lệ trước khi xe rời kho.' });
-      if (!trip.actualStartTime && assignment.status !== 'ACCEPTED') {
-        throw new ConflictException({ code: 'HUB_PRIMARY_DRIVER_NOT_ACCEPTED', message: 'Chờ tài xế chính nhận chuyến trên ứng dụng trước khi xác nhận xe rời kho.' });
-      }
+      const stops = await this.warehouseVisit(tx, tripId, stopId, stop.locationId);
+      if (stops[0].id !== stopId) throw new VisitBlocked('HUB_VISIT_TARGET_CHANGED', 'Hãy dùng điểm đầu của lượt ghé trong dữ liệu mới nhất.');
+      const assignment = await this.acceptedDriver(tx, tripId, current.id);
       await lockResourceProfile(tx, 'vehicle', trip.vehicleId);
       await lockResourceProfile(tx, 'driver', assignment.driverId);
       const now = new Date();
       await this.checkDeparture(tx, trip, stops, assignment.driverId, now);
-      return this.applyDeparture(tx, trip, stops, assignment.driverId, commandId, current, now, visit || byDriver);
+      return this.applyDeparture(tx, trip, stops, assignment.driverId, commandId, current, now, true);
     });
   }
 

@@ -37,6 +37,7 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
     packageId: id, result: 'RECEIVED', condition: 'GOOD', measuredLengthMm: 100,
     measuredWidthMm: 200, measuredHeightMm: 300, measuredWeightG: '1000', ...fields,
   });
+  const received = packageId => ({ packageId, result: 'RECEIVED', condition: 'GOOD' });
 
   try {
     const customer = await db.user.create({ data: { username: 'preplan-customer-' + tenant,
@@ -138,11 +139,19 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const pending = { receiptType: 'FROM_SHIPPER', items: [{ packageId: a.id, result: 'PENDING' }] };
       await request(receiptPath, outsideWarehouse, 404, pending);
       await request(receiptPath, dispatcher, 403, pending);
-      await request(receiptPath, warehouse, 400, { receiptType: 'FROM_SHIPPER',
-        items: [{ packageId: a.id, result: 'RECEIVED', condition: 'GOOD' }] });
+      await db.package.update({ where: { id: b.id }, data: { declaredLengthMm: null, declaredWidthMm: null, declaredHeightMm: null } });
+      await request(receiptPath, warehouse, 400, { receiptType: 'FROM_SHIPPER', items: [received(b.id)] });
+      await db.package.update({ where: { id: b.id }, data: {
+        declaredLengthMm: b.declaredLengthMm, declaredWidthMm: b.declaredWidthMm, declaredHeightMm: b.declaredHeightMm,
+      } });
+      const defaults = await receipt([received(b.id)]);
+      assert.deepEqual(defaults.items.map(({ measuredLengthMm, measuredWidthMm, measuredHeightMm, measuredWeightG }) =>
+        [measuredLengthMm, measuredWidthMm, measuredHeightMm, measuredWeightG]), [[100, 200, 300, '1000']]);
+      await request(receiptPath + '/' + defaults.id + '/cancel', warehouse, 201,
+        { version: defaults.version, reason: 'Reopen as part of the complete handoff' });
       const draft = await request(receiptPath, warehouse, 201, pending);
       await request(receiptPath + '/' + draft.id + '/confirm', warehouse, 409, { version: draft.version });
-      const measuredItems = [measure(a.id, { measuredLengthMm: 105 }), measure(b.id)];
+      const measuredItems = [{ ...received(a.id), measuredLengthMm: 105 }, received(b.id)];
       await request(receiptPath, warehouse, 409, { receiptType: 'FROM_SHIPPER', items: measuredItems });
       const changed = await request(receiptPath + '/' + draft.id, warehouse, 200, {
         receiptType: 'FROM_SHIPPER', version: draft.version, items: measuredItems,
@@ -150,7 +159,7 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       await request(receiptPath + '/' + changed.id + '/confirm', warehouse, 400, { version: changed.version });
       const fixed = await request(receiptPath + '/' + changed.id, warehouse, 200, {
         receiptType: 'FROM_SHIPPER', version: changed.version,
-        items: [measure(a.id, { measuredLengthMm: 105, discrepancyReason: 'Repacked in a larger carton' }), measure(b.id)],
+        items: [{ ...measuredItems[0], discrepancyReason: 'Repacked in a larger carton' }, received(b.id)],
       }, 'PATCH');
       const path = receiptPath + '/' + fixed.id + '/confirm';
       const key = randomUUID();
@@ -161,6 +170,9 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const measured = await db.package.findUniqueOrThrow({ where: { id: a.id } });
       assert.equal(measured.declaredLengthMm, 100);
       assert.equal(measured.lengthMm, 105);
+      assert.equal(measured.widthMm, 200);
+      assert.equal(measured.heightMm, 300);
+      assert.equal(measured.weightG, 1000n);
       assert.equal(measured.currentLocationId, source.id);
       assert.equal(measured.measuredByUserId, staff.id);
       assert.ok(measured.measuredAt);
@@ -213,6 +225,13 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
         { version: waiting.version, reason: 'Customer cancelled before warehouse receipt' });
       assert.equal(cancelled.status, 'CANCELLED');
       assert.equal(hasOrder((await inbound(warehouse)).items, waiting), false);
+      const offered = await review(await submit(await create()), 'APPROVED');
+      const offeredPath = orderPath + '/' + offered.id;
+      assert.equal((await request(offeredPath, actor, 200)).hubCustomerCanCancel, true);
+      const declined = await request(offeredPath + '/cancel', actor, 201, { version: offered.version, reason: 'Customer declined the proposal' });
+      assert.equal(declined.status, 'CANCELLED');
+      assert.equal(declined.hubCustomerCanCancel, false);
+      assert.equal(declined.hubWarehouseReturn, null);
       const available = (await manualQueue(dispatcher)).items;
       assert.equal(hasOrder(available, rejected) || hasOrder(available, cancelled), false);
     });
@@ -419,6 +438,8 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const accepted = await request(billedUrl + '/intake/decision', actor, 201, {
         version: intakeQuote.version, decision: 'ACCEPT', acceptedAmountVnd: 100000,
       });
+      await request(`/warehouses/${source.id}/inbound-orders/${accepted.id}/cancel`, warehouse, 409,
+        { version: accepted.version, reason: 'Ordinary cancellation cannot replace intake reconciliation' });
       const paymentPath = '/warehouses/' + source.id + '/intake-bills';
       const handoff = await request(handoffPath, warehouse, 200);
       const payable = handoff.items.find(item => item.id === accepted.id);
@@ -554,6 +575,76 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const paid = await request(payUrl, warehouse, 201, { version: billed.version, amountVnd: 15000 });
       assert.equal(paid.amountVnd, 15000);
       assert.equal(hasOrder((await manualQueue(dispatcher)).items, billed), true);
+      await request(`/warehouses/${source.id}/inbound-orders/${billed.id}/cancel`, warehouse, 409,
+        { version: paid.version, reason: 'Paid order must be handled separately' });
+
+      const makeReceivedOrder = async () => {
+        const waiting = await review(await submit(await create()), 'APPROVED');
+        const url = orderPath + '/' + waiting.id;
+        const confirmed = await request(url + '/confirm-service', actor, 201,
+          { ...confirmBody(waiting), acceptedEstimatedAmountVnd: waiting.hubEstimatedAmountVnd });
+        const packages = await currentPackages(confirmed);
+        const draft = await receipt(packages.map(pkg => measure(pkg.id)));
+        assert.equal((await request(url, actor, 200)).hubCustomerCanCancel, false);
+        assert.equal((await request(url + '/cancel', actor, 403,
+          { version: confirmed.version, reason: 'Warehouse already has a draft receipt' })).code, 'HUB_CUSTOMER_CANCEL_UNAVAILABLE');
+        await request(receiptPath + '/' + draft.id + '/confirm', warehouse, 201, { version: draft.version });
+        return request(url, actor, 200);
+      };
+
+      const receivedOrder = await makeReceivedOrder();
+      const receivedUrl = `${orderPath}/${receivedOrder.id}`;
+      const warehousePath = '/warehouses/' + source.id;
+      const cancelPath = `${warehousePath}/inbound-orders/${receivedOrder.id}/cancel`;
+      const cancelBody = { version: receivedOrder.version, reason: 'Customer declined final freight' };
+      const paymentPath = `${warehousePath}/intake-bills/${receivedOrder.id}/confirm-payment`;
+      const handoffUrl = `${warehousePath}/inbound-orders?view=handoff&orderNumber=${receivedOrder.orderNumber}`;
+      const payable = (await request(handoffUrl, warehouse, 200)).items[0];
+      assert.equal(payable.canCancelAtWarehouse, true);
+      assert.equal(payable.payment.amountVnd, receivedOrder.hubFinalAmountVnd);
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, receivedOrder), false);
+      await request(receivedUrl + '/cancel', actor, 403, cancelBody);
+      await request(cancelPath, dispatcher, 403, cancelBody);
+      await request(`/warehouses/${destination.id}/inbound-orders/${receivedOrder.id}/cancel`, outsideWarehouse, 404, cancelBody);
+      assert.equal((await request(cancelPath, warehouse, 409, { ...cancelBody, version: cancelBody.version - 1 })).code, 'ORDER_VERSION_CONFLICT');
+      const cancelKey = randomUUID();
+      const cancelled = await request(cancelPath, warehouse, 201, cancelBody, 'POST', cancelKey);
+      assert.deepEqual(await request(cancelPath, warehouse, 201, cancelBody, 'POST', cancelKey), cancelled);
+      assert.equal(cancelled.status, 'CANCELLED');
+      assert.equal(cancelled.pendingPackageCount, 2);
+      assert.equal(await db.orderEvent.count({ where: { orderId: receivedOrder.id, eventType: 'CANCELLED' } }), 1);
+      await request(paymentPath, warehouse, 409, { version: cancelled.version, amountVnd: receivedOrder.hubFinalAmountVnd });
+      assert.equal((await request(handoffUrl, warehouse, 200)).total, 0);
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, receivedOrder), false);
+      const shown = await request(receivedUrl, actor, 200);
+      assert.equal(shown.hubPaidAt, null);
+      assert.deepEqual(shown.hubWarehouseReturn, { warehouseId: source.id, status: 'PENDING', pendingPackageCount: 2, returnedPackageCount: 0 });
+      const held = await currentPackages(receivedOrder);
+      assert.ok(held.every(pkg => pkg.status === 'RETURN_HELD' && pkg.currentLocationId === source.id));
+      const inventory = await request(`${warehousePath}/packages?pageSize=100`, warehouse, 200);
+      assert.equal(inventory.items.filter(pkg => pkg.orderId === receivedOrder.id && pkg.intakeReturnPending).length, 2);
+      for (const [index, pkg] of held.entries()) {
+        await request(`${warehousePath}/packages/${pkg.id}/intake-return`, warehouse, 201, { version: pkg.version, reason: 'QA sender' });
+        const latest = await track(receivedOrder);
+        assert.deepEqual(latest.hubWarehouseReturn, { warehouseId: source.id,
+          status: index === 0 ? 'PENDING' : 'RETURNED', pendingPackageCount: 1 - index, returnedPackageCount: index + 1 });
+        assert.ok(latest.packages.find(item => item.id === pkg.id).events.some(event => event.eventType === 'RETURNED'));
+      }
+      assert.ok((await currentPackages(receivedOrder)).every(pkg => pkg.status === 'CANCELLED' && pkg.currentLocationId === null));
+
+      const race = await makeReceivedOrder();
+      const write = (path, body) => fetch(base + path, {
+        method: 'POST', headers: { Authorization: 'Bearer ' + warehouse, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+        body: JSON.stringify({ version: race.version, ...body }), signal: AbortSignal.timeout(12000),
+      });
+      const [payResult, cancelResult] = await Promise.all([
+        write(`${warehousePath}/intake-bills/${race.id}/confirm-payment`, { amountVnd: race.hubFinalAmountVnd }),
+        write(`${warehousePath}/inbound-orders/${race.id}/cancel`, { reason: 'Customer declined final freight' }),
+      ]);
+      assert.deepEqual([payResult.status, cancelResult.status].sort(), [201, 409]);
+      const raceOrder = await request(`${orderPath}/${race.id}`, actor, 200);
+      assert.equal(!!raceOrder.hubPaidAt, payResult.status === 201);
+      assert.equal(raceOrder.status === 'CANCELLED', cancelResult.status === 201);
     });
   } finally { await app.close(); }
 });
