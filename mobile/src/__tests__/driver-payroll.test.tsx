@@ -17,13 +17,15 @@ it("drops a late response after switching month and does not label final amounts
     .mockResolvedValueOnce(null).mockResolvedValueOnce({ estimate:false, total:"0 ₫", lines:[] });
   render(<PayrollCard read={read} />);
   fireEvent.press(screen.getByText("Thu nhập của tôi"));
-  fireEvent.press(screen.getByText("Tháng trước"));
+  fireEvent.press(screen.getByLabelText("Tháng trước"));
   expect(await screen.findByText("Chưa có bảng lương tháng này")).toBeTruthy();
   expect(read.mock.calls[0][1].aborted).toBe(true);
   await act(async () => finish({ estimate:true, total:"1 ₫", lines:[] }));
   expect(screen.queryByText("1 ₫")).toBeNull();
+  fireEvent.press(screen.getByText(/Tháng .*▾/));
   fireEvent.press(screen.getByText("Năm sau"));
-  expect(await screen.findByText("0 ₫")).toBeTruthy();
+  fireEvent.press(screen.getByText("Tháng 1"));
+  expect(await screen.findAllByText("0 ₫")).toHaveLength(2);
   expect(screen.queryByText(/đã thanh toán/i)).toBeNull();
 });
 it("retries and clears financial data on owner remount", async () => {
@@ -54,4 +56,12 @@ it("renders the supplied net without deriving it from other components", () => {
   expect(result?.total).toBe("9.007.199.254.740.993 ₫");
   expect(result?.lines.map(l=>l.value)).toEqual(["Chưa có số liệu","0 ₫","50.000 ₫","120,01 ₫","200 ₫","-5 ₫","2"]);
   expect(() => incomeView({month:"2026-11",payroll},"2026-12")).toThrow();
+});
+
+it("shows verified payment status and a review count without inventing a reason", async () => {
+  render(<PayrollCard read={async () => ({status:"PAID", estimate:false, total:"5 ₫",lines:[{label:"Cần đối soát",value:"2"}]})} />);
+  fireEvent.press(screen.getByText("Thu nhập của tôi"));
+  expect(await screen.findByText("Đã thanh toán")).toBeTruthy();
+  expect(screen.getByText("Có 2 mục cần đối soát.")).toBeTruthy();
+  expect(screen.queryByText("Tạm tính")).toBeNull();
 });

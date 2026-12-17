@@ -138,4 +138,26 @@ describe('DemoOptimizationProgressCard', () => {
       vi.useRealTimers();
     }
   });
+
+  it('đếm đồng bộ Cải thiện gần nhất và giải thích khi giảm nhỏ dưới 0,1% chưa reset mốc 80s', () => {
+    vi.useFakeTimers();
+    try {
+      const progress = {
+        elapsed_sec: 471, search_budget_sec: 0, max_time_sec: 3600, step_index: 1,
+        progress_percent: 62, stage_title: 'ALNS · Cải thiện phương án', stage_detail: '',
+        phase: 'ALNS', has_verified_solution: true,
+        stagnant_sec: 51, patience_sec: 80,
+        last_improved_sec_ago: 12, last_reset_reason: 'COST_IMPROVED',
+      };
+      render(<DemoOptimizationProgressCard caseName="Ngày 2" progress={progress} />);
+      expect(screen.getByText('Đứng yên 51/80s')).toBeInTheDocument();
+      expect(screen.getByText('12 giây trước')).toBeInTheDocument();
+      expect(screen.getByText(/giảm < 0,1% · chưa đặt lại mốc 80s/)).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(2000));
+      expect(screen.getByText('Đứng yên 53/80s')).toBeInTheDocument();
+      expect(screen.getByText('14 giây trước')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

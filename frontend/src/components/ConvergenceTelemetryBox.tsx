@@ -73,8 +73,26 @@ export function ConvergenceTelemetryBox({
     showsEarlyStop && Number.isFinite(stagnantSec) ? stagnantSec : undefined,
     nowMs,
     showsEarlyStop && searchRunning && !finalizing && (phase === 'ALNS' || hasVerifiedSolution),
+    elapsedSec,
   );
   const displayedStagnantSec = Math.min(Math.floor(counter.elapsedSec), Math.round(patienceSec));
+  const improvedRunning =
+    lastImprovedSecAgo != null
+    && Number.isFinite(lastImprovedSecAgo)
+    && searchRunning
+    && !finalizing
+    && !finished
+    && (phase === 'ALNS' || hasVerifiedSolution);
+  const improvedCounter = useEarlyStopClock(
+    lastImprovedSecAgo != null && Number.isFinite(lastImprovedSecAgo) ? lastImprovedSecAgo : undefined,
+    nowMs,
+    improvedRunning,
+    elapsedSec,
+  );
+  const displayedLastImprovedSecAgo =
+    lastImprovedSecAgo != null && Number.isFinite(lastImprovedSecAgo)
+      ? Math.max(0, Math.floor(improvedCounter.elapsedSec))
+      : null;
   const phaseLabel = phase && !getOptimizationSearchPhase(phase) ? PHASE_LABELS[phase] ?? phase : null;
   // A search estimate is not the final cost of the validated plan.
   const cost = finished
@@ -89,8 +107,15 @@ export function ConvergenceTelemetryBox({
         lowestOperatingCostVnd != null &&
         bestOperatingCostVnd > lowestOperatingCostVnd));
 
-  const improvementReasonLabel =
-    lastImprovedSecAgo == null || !lastResetReason
+  const hasMicroImprovement =
+    !finished
+    && showsEarlyStop
+    && !finalizing
+    && displayedLastImprovedSecAgo != null
+    && displayedStagnantSec > displayedLastImprovedSecAgo + 2;
+
+  const baseImprovementReasonLabel =
+    displayedLastImprovedSecAgo == null || !lastResetReason
       ? null
       : isScheduleOrPenaltyGain
         ? 'giảm phạt trễ / lương ngày'
@@ -103,6 +128,13 @@ export function ConvergenceTelemetryBox({
               : lastResetReason === 'BALANCE_IMPROVED'
                 ? 'cân bằng giờ lái'
                 : null;
+  const microImprovementLabel = hasMicroImprovement
+    ? `giảm < 0,1% · chưa đặt lại mốc ${Math.round(patienceSec)}s`
+    : null;
+  const improvementReasonLabel =
+    baseImprovementReasonLabel && microImprovementLabel
+      ? `${baseImprovementReasonLabel} · ${microImprovementLabel}`
+      : (baseImprovementReasonLabel ?? microImprovementLabel);
 
   return (
     <div
@@ -132,7 +164,14 @@ export function ConvergenceTelemetryBox({
             {showsEarlyStop && finalizing && stagnantSec >= patienceSec ? (
               <Tag color="blue">Đã dừng đồng hồ hội tụ · Chi phí vẫn có thể giảm</Tag>
             ) : showsEarlyStop && (
-              <Tag color={displayedStagnantSec >= Math.max(1, patienceSec * 0.75) ? 'orange' : 'blue'}>
+              <Tag
+                color={displayedStagnantSec >= Math.max(1, patienceSec * 0.75) ? 'orange' : 'blue'}
+                title={
+                  hasMicroImprovement
+                    ? `Đồng hồ dừng sớm ${Math.round(patienceSec)}s chỉ đặt lại khi tổng điểm giảm từ 0,1% trở lên`
+                    : undefined
+                }
+              >
                 {finalizing && 'Khi dừng tìm kiếm · '}
                 Đứng yên {displayedStagnantSec}/{Math.round(patienceSec)}s
               </Tag>
@@ -156,7 +195,7 @@ export function ConvergenceTelemetryBox({
         <Text type="secondary">
           Cải thiện gần nhất:{' '}
           <Text strong>
-            {lastImprovedSecAgo != null ? `${formatElapsedTime(lastImprovedSecAgo)} trước` : '—'}
+            {displayedLastImprovedSecAgo != null ? `${formatElapsedTime(displayedLastImprovedSecAgo)} trước` : '—'}
           </Text>
           {improvementReasonLabel && (
             <Text type="secondary" style={{ fontSize: 12 }}>

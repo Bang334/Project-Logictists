@@ -752,3 +752,77 @@ def test_salvage_prefers_local_region_empty_vehicle_over_larger_remote_vehicle()
     assert res.routes[0].vehicle_id == "phys-hcm"
     assert res.routes[0].route_id == "veh-hcm-small"
 
+
+def test_large_batch_savings_construction_skips_bad_sorts_and_truncated_variants(monkeypatch):
+    import app.hybrid_alns_engine as eng_mod
+
+    base = comparison_request().model_copy(update={"demo_stacking": None})
+    template = base.orders[0]
+    orders = [
+        template.model_copy(update={
+            "id": f"ord-lg-{i}",
+            "order_number": f"OLG-{i}",
+            "source_order_id": f"ord-lg-{i}",
+            "split_group_id": None,
+            "pickup_location": template.pickup_location.model_copy(update={"id": f"plg-{i}"}),
+            "delivery_location": template.delivery_location.model_copy(update={"id": f"dlg-{i}"}),
+            "items": [template.items[0].model_copy(update={"id": f"klg-{i}", "order_id": f"ord-lg-{i}"})],
+        })
+        for i in range(120)
+    ]
+    n_nodes = len(base.vehicles) + 2 * len(orders)
+    req = base.model_copy(update={
+        "orders": orders,
+        "distance_matrix_meters": [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)],
+        "duration_matrix_seconds": [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)],
+    })
+
+    seen_sorts: list[int | None] = []
+    seen_fleet_parallel_pref: list[bool | None] = []
+    call_count = 0
+    fake_clock = [100.0]
+
+    def fake_build_savings(engine, vehicle_indices, deadline, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        seen_sorts.append(kwargs.get("order_sort_variant"))
+        if getattr(engine, "diversification_mode", None) == "fleet_parallel" and call_count == 1:
+            seen_fleet_parallel_pref.append(kwargs.get("prefer_overlap_override"))
+        if fake_clock[0] < 101.0:
+            # First pass ends leaving only 8.5s (< 10.5s guard for >=120 orders).
+            fake_clock[0] = 111.5
+        return ([[] for _ in engine.vehicles], [o.id for o in engine.orders])
+
+    monkeypatch.setattr(eng_mod, "build_savings_routes", fake_build_savings)
+    monkeypatch.setattr(eng_mod.time, "perf_counter", lambda: fake_clock[0])
+    monkeypatch.setattr(PackingAwareHybridALNSOptimizer, "_rank_candidate_for_audit", lambda self, _r, un: (len(un), 0, 0, 0, 0, 0))
+    monkeypatch.setattr(PackingAwareHybridALNSOptimizer, "_rebalance_fleet_span", lambda self, rts, _dl, **_kw: (rts, False, []))
+
+    for seed in range(6):
+        call_count = 0
+        fake_clock[0] = 100.0
+        eng = PackingAwareHybridALNSOptimizer(
+            req, time_budget_seconds=20.0, random_seed=seed, should_split_orders=False, construction_only=True,
+        )
+        eng._ils_elite_routes_pool = []
+        eng._build_savings_construction([0], deadline=120.0)
+        assert call_count == 1
+
+    # Also verify no seed >= 0 invokes sort_mode 1 or 2 even with ample budget,
+    # and fleet_parallel keeps overlap-enabled savings on large rolling batches.
+    seen_sorts.clear()
+    for seed in range(6):
+        call_count = 0
+        fake_clock[0] = 100.0
+        mode = "fleet_parallel" if seed == 1 else "standard"
+        eng = PackingAwareHybridALNSOptimizer(
+            req, time_budget_seconds=50.0, random_seed=seed, should_split_orders=False, construction_only=True,
+            diversification_mode=mode,
+        )
+        eng._ils_elite_routes_pool = []
+        eng._build_savings_construction([0], deadline=150.0)
+
+    assert all(s not in (1, 2) for s in seen_sorts), f"Unexpected slow/corridor sort modes: {seen_sorts}"
+    assert seen_fleet_parallel_pref == [True]
+
+

@@ -412,3 +412,71 @@ def test_best_region_cluster_relocation_moves_cluster_onto_local_idle_vehicle():
     assert dn_orders == {"ord-c"}
     assert hn_orders == {"ord-n1", "ord-n2"}
 
+
+def test_rolling_continuous_window_enables_multi_day_and_tail_peeling():
+    """Single day-index fleet with multi-day window & payroll enables multi-day search and tail-peel."""
+    v0 = FleetVehicle(
+        id="v-0", plate_number="HP-01", length_cm=600.0, width_cm=220.0, height_cm=220.0,
+        payload_limit_kg=5000.0, depot=LocationPoint(id="dep", name="Depot", latitude=20.8, longitude=106.7),
+        door_position="BACK", fuel_consumption_liters_per_100_km=18.0,
+        load_fuel_surcharge_percent_at_full_payload=0.0, fixed_operating_cost_vnd=150_000,
+        service_day_index=0, available_start_sec=28_800, available_end_sec=579_600,
+    )
+    d0 = DriverOption(
+        id="d-0", full_name="D0", license_class="C",
+        fixed_salary_monthly_vnd=12_000_000, trip_base_pay_vnd=100_000, per_km_pay_vnd=1_000,
+    )
+    orders = [
+        OrderPair(
+            id=f"ord-{k}", order_number=f"O{k}",
+            pickup_location=LocationPoint(id=f"p-{k}", name=f"P{k}", latitude=20.8 + k * 0.05, longitude=106.7),
+            delivery_location=LocationPoint(id=f"d-{k}", name=f"D{k}", latitude=20.82 + k * 0.05, longitude=106.72),
+            pickup_window_start_sec=0, pickup_window_end_sec=570_000,
+            delivery_window_start_sec=0, delivery_window_end_sec=570_000,
+            items=[CargoItem(id=f"item-{k}", order_id=f"ord-{k}", length_cm=80.0, width_cm=80.0, height_cm=80.0, weight_kg=200.0)],
+        )
+        for k in range(4)
+    ]
+    n_nodes = 1 + 2 * len(orders)
+    dist = [[0 if i == j else 30_000 for j in range(n_nodes)] for i in range(n_nodes)]
+    dur = [[0 if i == j else 60_000 for j in range(n_nodes)] for i in range(n_nodes)]
+    node_map = {"dep": 0}
+    for k in range(len(orders)):
+        node_map[f"p-{k}"] = 1 + 2 * k
+        node_map[f"d-{k}"] = 2 + 2 * k
+
+    policy_rolling = CostPolicy(
+        fuel_price_per_liter_vnd=23_500, monthly_working_minutes=10_560,
+        unassigned_order_penalty_vnd=5_000_000, late_delivery_penalty_mode="NONE", late_delivery_penalty_value=0,
+        calendar_payroll_by_span={1: 1_000_000, 2: 2_000_000, 3: 3_000_000, 4: 4_000_000},
+    )
+    solver = HybridALNSSolver(
+        vehicles=[v0], drivers=[d0], orders=orders, policy=policy_rolling,
+        distance_matrix=dist, duration_matrix=dur, node_id_to_index=node_map,
+        is_rolling=True, time_limit_sec=2.0,
+    )
+    assert solver._has_multi_day is True
+    assert solver.destroy_weights["late_day"] == 2.4
+
+    # Single-day shift must still keep _has_multi_day False.
+    v_single = replace(v0, available_end_sec=79_200)
+    solver_single = HybridALNSSolver(
+        vehicles=[v_single], drivers=[d0], orders=orders[:1], policy=policy_rolling,
+        distance_matrix=dist[:3], duration_matrix=dur[:3],
+        node_id_to_index={"dep": 0, "p-0": 1, "d-0": 2},
+        is_rolling=True, time_limit_sec=1.0,
+    )
+    assert solver_single._has_multi_day is False
+
+    # _destroy_late_days peels only tail orders up to remove_count while preserving the early trunk.
+    long_route = [
+        stop
+        for o in orders
+        for stop in solver._make_stops(o)
+    ]
+    peeled_routes, removed_ids = solver._destroy_late_days([long_route], remove_count=2)
+    assert removed_ids == ["ord-3", "ord-2"]
+    remaining_ids = {st.order_id for st in peeled_routes[0] if st.order_id}
+    assert remaining_ids == {"ord-0", "ord-1"}
+
+

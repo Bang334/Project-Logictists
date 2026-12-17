@@ -234,9 +234,9 @@ def build_savings_routes(
     is_large_batch = len(engine.orders) >= 50 and total_budget >= 8.0
     is_very_large_batch = len(engine.orders) >= 200 and total_budget >= 15.0
     if is_very_large_batch:
-        fit_ratio, fit_cap, fit_min = (0.22, 5.5, 0.5)
-        merge_ratio, merge_cap, merge_min = (0.34, 7.5, 1.0)
-        assign_ratio, assign_cap, assign_min = (0.62, 13.5, 1.5)
+        fit_ratio, fit_cap, fit_min = (0.28, 7.5, 0.5)
+        merge_ratio, merge_cap, merge_min = (0.44, 10.5, 1.0)
+        assign_ratio, assign_cap, assign_min = (0.68, 15.5, 1.5)
     elif is_large_batch:
         fit_ratio, fit_cap, fit_min = (0.24, 5.5, 0.35)
         merge_ratio, merge_cap, merge_min = (0.34, 6.5, 0.55)
@@ -411,7 +411,7 @@ def build_savings_routes(
     edges: List[Tuple[float, str, str, str]] = []
     # Some seeds group parallel hauls before chaining deliveries to new pickups.
     # Use road distances so distant depots do not dominate the overlap ranking.
-    corridor_first = engine._construction_only and engine.random_seed % 2 == 0 and is_large_batch
+    corridor_first = engine._construction_only and is_large_batch
     chains_by_day: Dict[int, List[_Chain]] = {}
     for ch in chains.values():
         chains_by_day.setdefault(ch.day_index, []).append(ch)

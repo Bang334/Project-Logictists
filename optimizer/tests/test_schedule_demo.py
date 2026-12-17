@@ -1295,6 +1295,8 @@ def test_replan_two_pass_keeps_baseline_telemetry_and_clears_intermediate_conver
     assert view.progress.served_count == 40
     assert view.progress.best_operating_cost_vnd == 48_000_000
     assert view.progress.elapsed_sec >= 0
+    assert view.progress.last_improved_at == 115.0
+    assert view.progress.last_improved_sec_ago == 84.0
 
     # Pass 2 finds a strictly better verified plan -> telemetry switches to Pass 2 values cleanly
     pass2_cb({
@@ -1306,19 +1308,24 @@ def test_replan_two_pass_keeps_baseline_telemetry_and_clears_intermediate_conver
         'best_score': 49_000_000,
         'best_operating_cost_vnd': 47_000_000,
         'lowest_operating_cost_vnd': 46_800_000,
+        'last_improved_at': 42.0,
+        'last_improved_sec_ago': 3.0,
     })
     view2 = job.view(job_id)
     assert view2.progress is not None
     assert view2.progress.phase == 'ALNS'
     assert view2.progress.served_count == 42
     assert view2.progress.best_operating_cost_vnd == 47_000_000
+    assert view2.progress.last_improved_at == 237.0
+    assert view2.progress.last_improved_sec_ago == 3.0
     assert view2.progress.stop_reason is None
 
     # With a different frozen prefix, the smaller subproblem's cost is not a full-plan saving.
     fallback = relay.callback(is_followup=True, retained_count=20)
     assert fallback is not None
-    fallback({'phase': 'ALNS', 'has_verified_solution': True, 'served_count': 20, 'best_score': 100})
+    fallback({'phase': 'ALNS', 'elapsed_sec': 51.0, 'has_verified_solution': True, 'served_count': 20, 'best_score': 100})
     assert emitted[-1]['best_score'] == 50_000_000
+    assert emitted[-1]['last_improved_sec_ago'] == 131.0
     fallback({'phase': 'ALNS', 'has_verified_solution': True, 'served_count': 23, 'best_score': 100})
     assert emitted[-1]['served_count'] == 43
 

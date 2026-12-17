@@ -1,6 +1,8 @@
-import { ensure, object } from "../hub-live/checks";
+import { Row, ux } from "./compact";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { ensure, object, choices, time } from "../hub-live/checks";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Action, Card, styles } from "../../driver-readonly/ui";
 
 export function formatVnd(value: string | null) {
@@ -22,6 +24,8 @@ function adjacent(month: string, step: number) {
 
 export type IncomeView = null | {
   estimate: boolean;
+  status?: string;
+  calculatedAt?: string;
   total?: string;
   lines: { label: string; value: string }[];
 };
@@ -44,7 +48,9 @@ export function incomeView(raw: unknown, month: string): IncomeView {
   ].map(([name,label]) => ({ label, value: money(name) }));
   if (typeof payroll.reviewIssueCount === "number" && payroll.reviewIssueCount > 0)
     lines.push({ label: "Cần đối soát", value: String(payroll.reviewIssueCount) });
-  return { estimate: payroll.isEstimate, total: money("net"), lines };
+  return { estimate: payroll.isEstimate,
+    status: payroll.status == null ? undefined : choices(payroll.status, ["DRAFT","CALCULATED","APPROVED","PAID"]),
+    calculatedAt: payroll.calculatedAt == null ? undefined : time(payroll.calculatedAt), total: money("net"), lines };
 }
 
 type Reader = (month: string, signal: AbortSignal) => Promise<IncomeView>;
@@ -65,36 +71,71 @@ function Query({ month, read }: { month: string; read: Reader }) {
     <Action label="Thử lại" onPress={() => { set("loading"); retry(n => n+1); }} />
   </>;
   if (result === null) return <Text style={styles.body}>Chưa có bảng lương tháng này</Text>;
+  const state = result.status === "CALCULATED" ? "Đã tính" : result.status === "APPROVED" ? "Đã duyệt" :
+    result.status === "PAID" ? "Đã thanh toán" : "";
+  const badge = [state, result.estimate ? "Tạm tính" : ""].filter(Boolean).join(" · ");
+  const review = result.lines.find(row => row.label === "Cần đối soát");
   return <>
-    {result.estimate && <Text style={local.badge}>Tạm tính</Text>}
-    {result.total !== undefined && <View>
-      <Text style={styles.meta}>Tổng thu nhập sau khấu trừ</Text>
-      <Text style={styles.title}>{result.total}</Text>
-    </View>}
-    {result.lines.map(row => <View key={row.label} style={local.row}>
-      <Text style={styles.body}>{row.label}</Text><Text style={styles.heading}>{row.value}</Text>
-    </View>)}
+    <View style={local.hero}>
+      {!!badge && <Text style={ux.flag}>{badge}</Text>}
+      <Text style={local.white}>Thu nhập sau khấu trừ</Text>
+      <Text style={[local.white, local.amount]}>{result.total}</Text>
+      {result.calculatedAt && <Text style={local.white}>Tính lúc {new Date(result.calculatedAt).toLocaleString("vi-VN",
+        { timeZone:"Asia/Ho_Chi_Minh", hour:"2-digit", minute:"2-digit", day:"2-digit", month:"2-digit", year:"numeric" })}</Text>}
+    </View>
+    {review && <Text style={local.warning}>Có {review.value} mục cần đối soát.{result.estimate ? " Số tiền có thể thay đổi." : ""}</Text>}
+    <Card>
+      <Text style={styles.heading}>Chi tiết thu nhập</Text>
+      {result.lines.filter(row => row !== review).concat([{ label:"Sau khấu trừ", value:result.total ?? "Chưa có số liệu" }]).map(row =>
+        <View key={row.label} style={local.row}>
+          <Text style={ux.body}>{row.label}</Text><Text style={[ux.bold,local.value]}>{row.value}</Text>
+        </View>)}
+    </Card>
   </>;
 }
 
 export function PayrollCard({ read }: { read: Reader }) {
   const [open, toggle] = useState(false);
   const [month, select] = useState(() => payrollMonth(new Date()));
+  const [year, pick] = useState<number>();
+  function close() { if (year) pick(undefined); else toggle(false); }
+  const period = "Tháng " + month.slice(5) + "/" + month.slice(0,4);
   return <Card>
-    <Action label="Thu nhập của tôi" selected={open} onPress={() => toggle(!open)} />
-    {open && <>
-      <Text accessibilityRole="header" style={styles.heading}>Tháng {month.slice(5)}/{month.slice(0,4)}</Text>
-      <View style={local.row}>
-        <Action label="Tháng trước" disabled={month === "2000-01"} onPress={() => select(m => adjacent(m,-1))} />
-        <Action label="Tháng sau" disabled={month === "2099-12"} onPress={() => select(m => adjacent(m,1))} />
-        <Action label="Năm trước" disabled={month.startsWith("2000")} onPress={() => select(m => adjacent(m,-12))} />
-        <Action label="Năm sau" disabled={month.startsWith("2099")} onPress={() => select(m => adjacent(m,12))} />
-      </View>
-      <Query key={month} month={month} read={read} />
-    </>}
+    <Row title="Thu nhập của tôi" press={() => toggle(true)} />
+    {open && <Modal onRequestClose={close} animationType="slide">
+      <SafeAreaView style={styles.screen}>
+        <Row title="‹   Thu nhập của tôi" label="Quay lại" press={close} end={<View/>}/>
+        <ScrollView contentContainerStyle={styles.content}>
+          <View style={local.nav}>
+            <Pressable style={local.arrow} accessibilityLabel="Tháng trước" accessibilityRole="button" disabled={month === "2000-01"} onPress={() => select(m => adjacent(m,-1))}><Text style={local.big}>‹</Text></Pressable>
+            <Pressable style={[local.arrow,{flex:1}]} accessibilityRole="button" onPress={() => pick(year ? undefined : Number(month.slice(0,4)))}><Text style={ux.bold}>{period}  ▾</Text></Pressable>
+            <Pressable style={local.arrow} accessibilityLabel="Tháng sau" accessibilityRole="button" disabled={month === "2099-12"} onPress={() => select(m => adjacent(m,1))}><Text style={local.big}>›</Text></Pressable>
+          </View>
+          {year && <Card>
+            <View style={local.row}>
+              <Action label="Năm trước" disabled={year === 2000} onPress={() => pick(year-1)} />
+              <Text style={ux.bold}>{year}</Text>
+              <Action label="Năm sau" disabled={year === 2099} onPress={() => pick(year+1)} />
+            </View>
+            <View style={ux.row}>{Array.from({length:12}, (_,i) => {
+              const key = year + "-" + String(i+1).padStart(2,"0");
+              return <Action key={key} label={"Tháng "+(i+1)} selected={month === key} onPress={() => { select(key); pick(undefined); }} />;
+            })}</View>
+          </Card>}
+          {!year && <Query key={month} month={month} read={read} />}
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>}
   </Card>;
 }
 const local = StyleSheet.create({
-  row: { flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap", gap: 8, alignItems: "center" },
-  badge: { ...styles.meta, alignSelf: "flex-start", padding: 8, backgroundColor: "#E0F2FE", color: "#1E3A8A", borderRadius: 8 },
+  nav:{flexDirection:"row",backgroundColor:"#fff",borderRadius:16},
+  arrow:{minWidth:48,minHeight:48,alignItems:"center",justifyContent:"center"},
+  big:{fontSize:26,color:"#1E3A8A"},
+  hero:{backgroundColor:"#1E3A8A",padding:20,borderRadius:20,gap:8},
+  white:{color:"white",fontSize:14},
+  amount:{fontSize:28,fontWeight:"800",fontVariant:["tabular-nums"]},
+  warning:{color:"#854D0E",backgroundColor:"#FEF3C7",padding:12,borderRadius:12},
+  value:{marginLeft:"auto",fontVariant:["tabular-nums"],textAlign:"right"},
+  row:{flexDirection:"row",justifyContent:"space-between",flexWrap:"wrap",gap:8,alignItems:"center",paddingVertical:8},
 });

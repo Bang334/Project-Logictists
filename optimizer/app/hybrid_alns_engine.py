@@ -4699,7 +4699,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         )
         cur_routes = self._consolidate_delivery_cycles(cur_routes, missing, consolidate_deadline)
         rem_after_cyc = max(0.0, deadline - time.perf_counter())
-        if rem_after_cyc > 0.2:
+        if (
+            self.diversification_mode != "fleet_parallel"
+            and rem_after_cyc > 0.2
+            and not (self._is_rolling and len(self.orders) >= 80 and sum(bool(r) for r in cur_routes) >= 20)
+        ):
             across_deadline = min(
                 deadline,
                 time.perf_counter() + min(5.5, max(0.45, rem_after_cyc * 0.38)),
@@ -4720,7 +4724,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     time.perf_counter() + min(3.5, max(0.3, (deadline - time.perf_counter()) * 0.38)),
                 )
                 cur_routes = self._consolidate_across_routes(cur_routes, missing, polish_across_deadline)
-        try_today = self._is_rolling and self.random_seed % 3 == 1
+        try_today = (
+            self._is_rolling
+            and self.diversification_mode == "standard"
+            and self.random_seed % 3 == 1
+        )
         if (
             (try_today or self.diversification_mode in ("fleet_parallel", "economic_diverse"))
             and not missing
@@ -4783,12 +4791,18 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         prioritize_day_drivers = self.diversification_mode in ("fleet_parallel", "economic_diverse")
         primary_order_variant: Optional[int] = None
         primary_chain_cap = 14
+        primary_lam_seq: Optional[float] = None
+        primary_lam_ovl: Optional[float] = None
+        primary_pref_ovl: Optional[bool] = None
         if self.random_seed > 0:
             if len(self.orders) >= 60:
-                diverse_specs = ((2, 12), (0, 12), (3, 14), (1, 10), (2, 14), (0, 14), (3, 10))
+                diverse_specs = ((0, 12), (0, 14), (0, 10), (3, 12), (0, 16), (3, 14), (0, 12))
                 primary_order_variant, primary_chain_cap = diverse_specs[
                     (self.random_seed - 1) % len(diverse_specs)
                 ]
+                if self.diversification_mode == "fleet_parallel":
+                    # Sequential-only overlap (prefer_overlap=False) inflates dense rolling km by ~20,000 km.
+                    primary_lam_seq, primary_lam_ovl, primary_pref_ovl = (0.96, 1.08, True)
             else:
                 primary_order_variant = self.random_seed % 4
                 primary_chain_cap = (14, 16, 18, 20)[self.random_seed % 4]
@@ -4798,19 +4812,30 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             min(deadline, started + primary_budget),
             prioritize_non_overnight_day_assign=prioritize_day_drivers,
             fit_cache=fit_cache,
+            lambda_seq_override=primary_lam_seq,
+            lambda_ovl_override=primary_lam_ovl,
+            prefer_overlap_override=primary_pref_ovl,
             order_sort_variant=primary_order_variant,
             max_orders_per_chain=primary_chain_cap,
         )
         self._ils_elite_routes_pool.append((self._candidate_key(routes, missing), routes, missing))
 
-        var_cap_a, var_cap_b = (12, 14) if len(self.orders) >= 60 else (16, 18)
+        if len(self.orders) >= 60:
+            var_cap_a, var_cap_b = (12, 14)
+            var_sort_a = 3 if primary_order_variant in (None, 0) else 0
+            var_sort_b = 0
+        else:
+            var_cap_a, var_cap_b = (16, 18)
+            var_sort_a = (self.random_seed + 1) % 4
+            var_sort_b = (self.random_seed + 2) % 4
         variants = (
-            (0.84, 0.94, bool(self.random_seed % 2 == 1), (self.random_seed + 1) % 4, var_cap_a, not prioritize_day_drivers),
-            (0.78, 0.90, bool(self.random_seed % 2 == 0), (self.random_seed + 2) % 4, var_cap_b, False),
+            (0.84, 0.94, bool(self.random_seed % 2 == 1), var_sort_a, var_cap_a, not prioritize_day_drivers),
+            (0.78, 0.90, bool(self.random_seed % 2 == 0), var_sort_b, var_cap_b, False),
         )
+        min_variant_rem = 10.5 if len(self.orders) >= 120 else 6.0
         for sequence, overlap, prefer_overlap, order_variant, chain_cap, day_drivers in variants:
             now = time.perf_counter()
-            if replan or self._is_stopped() or deadline - now < 6.0:
+            if replan or self._is_stopped() or deadline - now < min_variant_rem:
                 break
             candidate, pending = build_savings_routes(
                 self,
@@ -4831,6 +4856,24 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             self._ils_elite_routes_pool,
             key=lambda entry: self._audit_compare_key(self._rank_candidate_for_audit(entry[1], entry[2])),
         )
+        if (
+            not missing
+            and len(self.orders) >= 60
+            and (self._is_rolling or self.diversification_mode in ("fleet_parallel", "economic_diverse"))
+            and (deadline - time.perf_counter()) >= 3.0
+        ):
+            reb_dl = min(deadline - 0.5, time.perf_counter() + min(4.0, (deadline - time.perf_counter()) * 0.45))
+            if reb_dl - time.perf_counter() >= 1.2:
+                reb_routes, reb_changed, reb_snaps = self._rebalance_fleet_span(
+                    routes, reb_dl, departure_day_only=False
+                )
+                if reb_changed:
+                    for snap in reb_snaps:
+                        self._ils_elite_routes_pool.append((self._candidate_key(snap, missing), snap, missing))
+                    base_rank = self._audit_compare_key(self._rank_candidate_for_audit(routes, missing))
+                    reb_rank = self._audit_compare_key(self._rank_candidate_for_audit(reb_routes, missing))
+                    if reb_rank < base_rank or self.diversification_mode == "fleet_parallel":
+                        routes = reb_routes
         self._construction_audit_fallback = (copy.deepcopy(routes), list(missing))
         return routes
 
