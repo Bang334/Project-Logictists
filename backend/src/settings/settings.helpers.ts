@@ -332,6 +332,12 @@ export function assertSettingsInvariants(params: {
   }
 }
 
+export function toPersistedSearchBudgetSeconds(optimization: OptimizationSettings): number | null {
+  return optimization.stopMode === 'FIXED_CEILING' && optimization.defaultSearchBudgetSeconds > 0
+    ? optimization.defaultSearchBudgetSeconds
+    : null;
+}
+
 export function toResolvedStackingPolicy(stacking: StackingSettings): ResolvedStackingPolicy | undefined {
   if (!stacking.enabled) return undefined;
   return {
@@ -396,7 +402,7 @@ export function buildCompanySeedCreateData(
     stackingLiftClearanceMm: d.stacking.liftClearanceMm,
     stackingMaxTopLoadPercent: d.stacking.maxTopLoadPercent,
     overrideOptimization: false,
-    defaultSearchBudgetSeconds: d.optimization.defaultSearchBudgetSeconds,
+    defaultSearchBudgetSeconds: toPersistedSearchBudgetSeconds(d.optimization),
     maxOptimizationTimeSeconds: d.optimization.maxTimeSeconds,
     hybridSeedCount: d.optimization.hybridSeedCount,
     planningMode: d.optimization.planningMode,

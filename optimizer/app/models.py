@@ -566,6 +566,7 @@ class FleetOptimizationRequest(StrictContractModel):
     )
     convergence_min_explore_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
     convergence_patience_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
+    first_verified_timeout_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
     use_savings_initialization: bool = False
     # Older snapshots use the presence of this field to enable the two-phase solver.
     construction_patience_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)

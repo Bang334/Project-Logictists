@@ -919,6 +919,9 @@ def test_staged_convergence_starts_alns_without_restarting_savings(
     submitted = []
     starts = []
     lock = Lock()
+    cold_alns = []
+    elapsed_without_plan = False
+    real_wait = ms_module.concurrent.futures.wait
 
     class _FakeManager:
         def Queue(self):
@@ -960,15 +963,31 @@ def test_staged_convergence_starts_alns_without_restarting_savings(
                 strag_fut, strag_seed = self._straggler
                 del self._straggler
                 strag_fut.set_result((strag_seed, plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None))
+            if not constructing and not has_savings_plan and not elapsed_without_plan:
+                cold_alns.append((fut, seed, args[6]))
+                return fut
             fut.set_result((seed, plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None))
             return fut
 
         def shutdown(self, **_kwargs):
             pass
 
+    def wait_for_workers(fs, timeout=None, return_when=None):
+        nonlocal elapsed_without_plan
+        if cold_alns and not elapsed_without_plan:
+            sleep(0.5)  # Exceed the 0.35s patience before any ALNS worker has a plan.
+            elapsed_without_plan = True
+            return set(), set(fs)
+        for fut, seed, stop in cold_alns:
+            if not fut.done():
+                assert not stop.is_set(), "ALNS stopped before finding its first verified plan"
+                fut.set_result((seed, plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None))
+        return real_wait(fs, timeout=timeout, return_when=return_when)
+
     monkeypatch.setattr(ms_module.os, "cpu_count", lambda: 6)
     monkeypatch.setattr(ms_module.multiprocessing, "get_context", lambda *_a, **_k: _FakeCtx())
     monkeypatch.setattr(ms_module.concurrent.futures, "ProcessPoolExecutor", ProcessPoolExecutor)
+    monkeypatch.setattr(ms_module.concurrent.futures, "wait", wait_for_workers)
     monkeypatch.setattr(ms_module.MultiStartFleetOptimizer, "_direct_benchmark", lambda self: (None, None))
     monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning", lambda *_a, **_k: None)
     monkeypatch.setattr(ms_module, "is_fully_served", lambda p, *_a, **_k: p.status == "SUCCESS")
@@ -1126,3 +1145,205 @@ def test_convergence_monitor_freeze_preserves_last_improved_and_history():
     assert monitor.state.last_improved_at == 73.12
     assert len(monitor.state.score_history) == 1
     assert monitor.state.best_score == 503_639_882
+
+
+def test_staged_convergence_keeps_finding_phase_until_first_verified_then_activates_alns_patience(monkeypatch):
+    import queue as queue_mod
+    from concurrent.futures import Future
+    from threading import Event as ThreadEvent
+    import app.multi_start as ms_module
+    from test_multi_start import _mock_plan
+
+    base = comparison_request()
+    template = base.orders[0]
+    orders = [
+        template.model_copy(update={
+            "id": f"ord-{i}",
+            "order_number": f"ORD-{i}",
+            "source_order_id": f"ord-{i}",
+            "split_group_id": None,
+            "pickup_location": template.pickup_location.model_copy(update={"id": f"p-{i}"}),
+            "delivery_location": template.delivery_location.model_copy(update={"id": f"d-{i}"}),
+            "items": [template.items[0].model_copy(update={"id": f"pkg-{i}", "order_id": f"ord-{i}"})],
+        })
+        for i in range(10)
+    ]
+    n_nodes = len(base.vehicles) + 2 * len(orders)
+    request = base.model_copy(update={
+        "orders": orders,
+        "distance_matrix_meters": [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)],
+        "duration_matrix_seconds": [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)],
+        "rolling_next_dispatch_sec": 86400,
+        "use_savings_initialization": True,
+        "convergence_patience_seconds": 1.5,
+        "safety_limit_seconds": 30,
+        "hybrid_seed_count": 2,
+    })
+    full_plan = _mock_plan("full", "SUCCESS", 100_000, [o.id for o in orders])
+    emitted: list[dict] = []
+    live_queue = queue_mod.Queue()
+    alns_futs: list[tuple[Future, int]] = []
+    checked_cold = False
+    real_wait = ms_module.concurrent.futures.wait
+
+    class _FakeManager:
+        def Queue(self):
+            return live_queue
+
+        def Event(self):
+            return ThreadEvent()
+
+        def shutdown(self):
+            pass
+
+    class _FakeCtx:
+        def Manager(self):
+            return _FakeManager()
+
+    class ProcessPoolExecutor:
+        def __init__(self, max_workers, **_kwargs):
+            self.max_workers = max_workers
+
+        def submit(self, fn, *args, **kwargs):
+            fut = Future()
+            seed = args[2]
+            constructing = bool(kwargs.get("construction_only", False))
+            if constructing:
+                fut.set_result((seed, None, None, [], "No Savings plan"))
+            else:
+                alns_futs.append((fut, seed))
+            return fut
+
+        def shutdown(self, **_kwargs):
+            pass
+
+    step = 0
+
+    def fake_wait(fs, timeout=None, return_when=None):
+        nonlocal step, checked_cold
+        step += 1
+        if alns_futs and step == 2:
+            # Cold ALNS running with no verified plan yet -> keep running so periodic telemetry emits too.
+            sleep(1.6)
+            return set(), set(fs)
+        if alns_futs and step >= 3:
+            if not checked_cold:
+                # Verify cold telemetry never activates stagnation or ALNS phase before first verified plan.
+                cold_events = [p for p in emitted if p.get("phase") not in ("INITIALIZING", "P1_CONSTRUCT")]
+                assert len(cold_events) >= 2
+                assert all(p.get("phase") == "FINDING_FIRST_SOLUTION" for p in cold_events)
+                assert all(float(p.get("patience_sec") or 0.0) == 0.0 for p in cold_events)
+                assert all(not p.get("has_verified_solution") for p in cold_events)
+                checked_cold = True
+            for fut, s in alns_futs:
+                if not fut.done():
+                    fut.set_result((s, full_plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None))
+            sleep(0.25)
+        return real_wait(fs, timeout=timeout, return_when=return_when)
+
+    monkeypatch.setattr(ms_module.os, "cpu_count", lambda: 2)
+    monkeypatch.setattr(ms_module.multiprocessing, "get_context", lambda *_a, **_k: _FakeCtx())
+    monkeypatch.setattr(ms_module.concurrent.futures, "ProcessPoolExecutor", ProcessPoolExecutor)
+    monkeypatch.setattr(ms_module.concurrent.futures, "wait", fake_wait)
+    monkeypatch.setattr(ms_module.MultiStartFleetOptimizer, "_direct_benchmark", lambda self: (None, None))
+    monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms_module, "_rolling_plan", lambda _req, plan: plan)
+
+    batch = ms_module.MultiStartFleetOptimizer(
+        request, progress_callback=lambda p: emitted.append(dict(p)),
+    ).solve(max_candidates=1)
+    assert batch.candidates
+    assert batch.stop_reason == "CONVERGED"
+    alns_events = [p for p in emitted if p.get("has_verified_solution") and p.get("phase") == "ALNS"]
+    assert alns_events
+    assert alns_events[-1]["patience_sec"] == 1.5
+
+
+def test_staged_convergence_stops_at_first_verified_timeout(monkeypatch):
+    import queue as queue_mod
+    from concurrent.futures import Future
+    from threading import Event as ThreadEvent
+    import app.multi_start as ms_module
+
+    base = comparison_request()
+    template = base.orders[0]
+    orders = [
+        template.model_copy(update={
+            "id": f"ord-{i}",
+            "order_number": f"ORD-{i}",
+            "source_order_id": f"ord-{i}",
+            "split_group_id": None,
+            "pickup_location": template.pickup_location.model_copy(update={"id": f"p-{i}"}),
+            "delivery_location": template.delivery_location.model_copy(update={"id": f"d-{i}"}),
+            "items": [template.items[0].model_copy(update={"id": f"pkg-{i}", "order_id": f"ord-{i}"})],
+        })
+        for i in range(10)
+    ]
+    n_nodes = len(base.vehicles) + 2 * len(orders)
+    request = base.model_copy(update={
+        "orders": orders,
+        "distance_matrix_meters": [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)],
+        "duration_matrix_seconds": [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)],
+        "rolling_next_dispatch_sec": 86400,
+        "use_savings_initialization": True,
+        "convergence_patience_seconds": 80.0,
+        "safety_limit_seconds": 60,
+        "first_verified_timeout_seconds": 0.55,
+        "hybrid_seed_count": 2,
+    })
+    emitted: list[dict] = []
+    alns_futs: list[tuple[Future, int, ThreadEvent]] = []
+    real_wait = ms_module.concurrent.futures.wait
+
+    class _FakeManager:
+        def Queue(self):
+            return queue_mod.Queue()
+
+        def Event(self):
+            return ThreadEvent()
+
+        def shutdown(self):
+            pass
+
+    class _FakeCtx:
+        def Manager(self):
+            return _FakeManager()
+
+    class ProcessPoolExecutor:
+        def __init__(self, max_workers, **_kwargs):
+            self.max_workers = max_workers
+
+        def submit(self, fn, *args, **kwargs):
+            fut = Future()
+            seed = args[2]
+            constructing = bool(kwargs.get("construction_only", False))
+            if constructing:
+                fut.set_result((seed, None, None, [], "No Savings plan"))
+            else:
+                alns_futs.append((fut, seed, args[6]))
+            return fut
+
+        def shutdown(self, **_kwargs):
+            pass
+
+    def fake_wait(fs, timeout=None, return_when=None):
+        sleep(0.15)
+        for fut, s, ev in alns_futs:
+            if not fut.done() and ev.is_set():
+                fut.set_result((s, None, None, [], "Stopped cleanly"))
+        return real_wait(fs, timeout=min(timeout or 0.1, 0.1), return_when=return_when)
+
+    monkeypatch.setattr(ms_module.os, "cpu_count", lambda: 2)
+    monkeypatch.setattr(ms_module.multiprocessing, "get_context", lambda *_a, **_k: _FakeCtx())
+    monkeypatch.setattr(ms_module.concurrent.futures, "ProcessPoolExecutor", ProcessPoolExecutor)
+    monkeypatch.setattr(ms_module.concurrent.futures, "wait", fake_wait)
+    monkeypatch.setattr(ms_module.MultiStartFleetOptimizer, "_direct_benchmark", lambda self: (None, None))
+
+    batch = ms_module.MultiStartFleetOptimizer(
+        request, progress_callback=lambda p: emitted.append(dict(p)),
+    ).solve(max_candidates=1)
+    assert not batch.candidates
+    assert batch.stop_reason == "SAFETY_LIMIT"
+    assert batch.no_plan_status == "TIMEOUT"
+    assert all(p.get("phase") != "POLISHING_3D" for p in emitted)
+    assert any(p.get("phase") == "FINALIZING" for p in emitted)

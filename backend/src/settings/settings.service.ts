@@ -29,6 +29,7 @@ import {
   extractFixedLatePenaltyVnd,
   isPrismaUniqueViolation,
   mergeOptimizationSettings,
+  toPersistedSearchBudgetSeconds,
   toResolvedStackingPolicy,
 } from './settings.helpers';
 import {
@@ -198,7 +199,7 @@ export class SettingsService {
             stackingMaxTiers: nextStacking.maxTiers,
             stackingLiftClearanceMm: nextStacking.liftClearanceMm,
             stackingMaxTopLoadPercent: nextStacking.maxTopLoadPercent,
-            defaultSearchBudgetSeconds: nextOptimization.defaultSearchBudgetSeconds,
+            defaultSearchBudgetSeconds: toPersistedSearchBudgetSeconds(nextOptimization),
             maxOptimizationTimeSeconds: nextOptimization.maxTimeSeconds,
             hybridSeedCount: nextOptimization.hybridSeedCount,
             planningMode: nextOptimization.planningMode,
@@ -353,7 +354,7 @@ export class SettingsService {
 
           overrideOptimization: nextOverrideOptimization,
           defaultSearchBudgetSeconds: nextOverrideOptimization
-            ? nextOptimization.defaultSearchBudgetSeconds
+            ? toPersistedSearchBudgetSeconds(nextOptimization)
             : null,
           maxOptimizationTimeSeconds: nextOverrideOptimization
             ? nextOptimization.maxTimeSeconds

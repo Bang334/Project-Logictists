@@ -51,7 +51,7 @@ Mỗi worker dựng tối đa 15 giây cho bài dưới 50 đơn hoặc 32 giây
 
 Với ít nhất 50 đơn và ngân sách Savings từ 8 giây, các seed chẵn của pha dựng ưu tiên ghép những đơn có điểm lấy gần nhau và điểm giao gần nhau theo ma trận đường bộ. Seed lẻ vẫn dùng điểm Savings thông thường. Khi ghép, bộ giải thử các vị trí theo quãng đường tăng thêm, tính cả điểm kết thúc thực của xe nếu có. Kiểm tra lịch và xếp dỡ vẫn bắt buộc trước khi chuyển phương án sang ALNS. Với bài toán cuốn chiếu, nghiệm có thể phục vụ một phần nếu thỏa các đơn bắt buộc.
 
-Khi có phương án đã kiểm chứng và có worker rảnh, ALNS nhận phương án tốt nhất đang có. Các worker Savings đang chạy có thể hoàn thành lượt đã nhận. Khi cả đợt dựng kết thúc mà chưa có phương án đủ điều kiện, ALNS tự tìm phương án khả thi. Đồng hồ chờ cải thiện bắt đầu ở pha ALNS. Thời gian kiểm định và trả kết quả có thể kéo dài sau khi ngừng tìm kiếm.
+Khi có phương án đã kiểm chứng và có worker rảnh, ALNS nhận phương án tốt nhất đang có. Các worker Savings đang chạy có thể hoàn thành lượt đã nhận. Khi cả đợt dựng kết thúc mà chưa có phương án đủ điều kiện, ALNS tự tìm phương án khả thi trong giới hạn an toàn của lượt giải. Đồng hồ chờ cải thiện bắt đầu khi ALNS đã khởi chạy và có phương án đã kiểm chứng đáp ứng phạm vi của lượt giải. Thời gian kiểm định và trả kết quả có thể kéo dài sau khi ngừng tìm kiếm.
 
 Khi thử chèn vào tuyến đang có hàng, solver dùng lại lịch đến trước điểm thay đổi đầu tiên trong cùng lượt xét trên cùng xe. ALNS dành một phần nhỏ ngân sách chèn để kiểm tra xếp dỡ các vị trí đã qua kiểm tra lịch và tải. Bước kiểm tra xếp dỡ dùng lại lịch đã tính, kể cả khi cần thử lại với tìm kiếm bố trí sâu hơn. Nghiệm cuối vẫn qua kiểm định riêng.
 

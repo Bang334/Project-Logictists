@@ -1,3 +1,4 @@
+import { loadCamera, loadPhotoStore } from "./photo-modules";
 import { Camera, CameraView } from "expo-camera";
 import { randomUUID } from "expo-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -32,6 +33,7 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string>();
   const [note, setNote] = useState("");
+  const [attachment, setAttachment] = useState<string | null>();
   const scope = useMemo(() => ({ authority, ownerId: session.user.id, execution,
     target: { stopId: target.stopId, taskId: target.taskId, packageId: target.packageId, allocationId: target.allocationId },
   }), [authority, session.user.id, execution, target]);
@@ -39,9 +41,8 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
     execution.id, target.stopId, target.taskId, target.packageId, target.allocationId]);
   const [fallback, setFallback] = useState(false);
   useEffect(() => {
-    if (section === "INCIDENT") return;
     let live = true;
-    void import("./system-photo").then(async camera => {
+    void loadCamera().then(async camera => {
       const restored = await camera.restorePreview(cameraScope);
       if (restored && live && isCurrent(session) && !currentDraft.current) {
         currentDraft.current = restored;
@@ -50,23 +51,32 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
     }).catch(() => { if (live) setFallback(true); });
     return () => {live = false;};
   }, [cameraScope, isCurrent, section, session]);
-  const guard = () => mounted.current && isCurrent(session) && AppState.currentState === "active" && Date.parse(execution.expiresAt) > Date.now();
+  const guard = useCallback(() => mounted.current && isCurrent(session) &&
+    AppState.currentState === "active" && Date.parse(execution.expiresAt) > Date.now(),
+  [execution.expiresAt, isCurrent, session]);
   const photos = useLiveQuery(useCallback(() => api.proofs(session, execution), [api, session, execution]), onError);
   const pending = useLiveQuery(useCallback(async () => {
-    const { livePhotoStore } = await import("./native-live-photo");
+    const { livePhotoStore } = await loadPhotoStore();
     const store = await livePhotoStore();
     return { review:await store.review(scope), row: await store.pending(scope), prior: await store.hasPendingFromPriorExecution(scope) };
   }, [scope]), onError);
   const activeProof = photos.data?.find(proof => proof.taskId === target.taskId && proof.packageId === target.packageId && proof.allocationId === target.allocationId);
+  const reporting = section === "INCIDENT";
+  const attached = !reporting || attachment === activeProof?.id ? activeProof : undefined;
+  const unfinished = !!(draft || pending.data?.row || pending.data?.review || pending.data?.prior);
+  const needsDecision = reporting && attachment !== null &&
+    (photos.loading || !!photos.error || pending.loading || !!pending.error ||
+     (attachment ? !attached : !!activeProof || unfinished));
   const incident = useOnlineCommand(onError, conflict => {
     setNote("");
+    setAttachment(undefined);
     if (conflict?.code === "VERSION_CONFLICT" && onIncidentVersionConflict) onIncidentVersionConflict();
     else onIncident();
   });
 
   const discardDraft = useCallback(() => {
     const prior = currentDraft.current;
-    if (prior?.fingerprint) void import("./system-photo").then(camera => camera.forgetPreview(cameraScope,prior.uri))
+    if (prior?.fingerprint) void loadCamera().then(camera => camera.forgetPreview(cameraScope,prior.uri))
       .catch(() => setMessage("Cần kiểm tra ảnh nháp trên thiết bị."));
     else if (prior) deleteCameraDraft(prior.uri);
     currentDraft.current = undefined;
@@ -110,7 +120,7 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
       if (!permission.granted) return setMessage("Cần cấp quyền máy ảnh để chụp kiện hàng.");
       if (fallback) {openCamera(true);return;}
       try {
-        const photo = await (await import("./system-photo")).launchSystem(cameraScope,guard);
+        const photo = await (await loadCamera()).launchSystem(cameraScope,guard);
         if (photo && mounted.current && isCurrent(session)) {
           currentDraft.current = photo;
           setDraft(photo);
@@ -137,11 +147,11 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
 
   function send() {
     return withPhotoTask(async () => {
-      const { livePhotoStore } = await import("./native-live-photo");
+      const { livePhotoStore } = await loadPhotoStore();
       const store = await livePhotoStore();
       if (!pending.data || pending.data.prior) return;
       if (draft?.fingerprint && !pending.data.row) {
-        const restored = await (await import("./system-photo")).restorePreview(cameraScope);
+        const restored = await (await loadCamera()).restorePreview(cameraScope);
         if (restored?.fingerprint !== draft.fingerprint || !guard()) throw new Error("DRAFT_CHANGED");
       }
       const row = await photoWireForSend({ pending: pending.data.row, draft, execution, target: scope.target,
@@ -156,6 +166,7 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
         const receipt = await api.photo(session, execution, scope.target, row, form, row.key);
         if (!mounted.current || !isCurrent(session)) return;
         await store.settle(scope, row.key, JSON.stringify(receipt));
+        if (reporting) setAttachment(receipt.id);
         photos.refresh();
       } catch (error) {
         if (error instanceof HubHttpError && [400, 409, 413, 415].includes(error.status)) {
@@ -182,7 +193,10 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
     <QueryState query={photos}>{() => <Text style={[visual.proof, activeProof && visual.verified]}>
       {activeProof ? "Ảnh đã được máy chủ xác minh" : "Chưa có ảnh đã xác minh"}
     </Text>}</QueryState>
-    {section !== "INCIDENT" && <>
+    {(!reporting || !incident.locked) && <>
+    {reporting && activeProof && <Text style={styles.meta}>
+      Ảnh tác vụ này đã xác minh lúc {new Date(activeProof.verifiedAt).toLocaleString("vi-VN")}. Chụp ảnh mới sẽ thay ảnh hiện hành khi bạn xác nhận tải lên.
+    </Text>}
     {pending.data?.review && <Text style={styles.body}>Cần kiểm tra · Ảnh được giữ để đối soát.</Text>}
     {pending.data?.row && <Text style={styles.body}>Chờ gửi · Ảnh đã lưu trên máy, chưa có xác nhận. Không cần chụp lại.</Text>}
     {message && <Text accessibilityRole="alert">{message}</Text>}
@@ -202,7 +216,7 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
     {draft && <Action label="Chụp lại" disabled={busy} onPress={() => {
       const prior = currentDraft.current;
       void (async () => {
-        if (prior?.fingerprint) await (await import("./system-photo")).forgetPreview(cameraScope,prior.uri);
+        if (prior?.fingerprint) await (await loadCamera()).forgetPreview(cameraScope,prior.uri);
         discardDraft();
         await prepare();
       })().catch(() => setMessage("Chưa thể thay ảnh nháp."));
@@ -212,18 +226,27 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
       ? <Text accessibilityRole="alert">Còn ảnh chờ gửi của phiên thực hiện trước. Ảnh vẫn được giữ trên thiết bị; liên hệ điều phối để đối soát.</Text>
       : row ? <Action label="Gửi lại ảnh đã lưu" primary disabled={busy} onPress={() => void send()} />
         : !photos.loading && !photos.error && !previewCamera && (draft
-        ? <Action label="Sử dụng ảnh này" primary disabled={busy} onPress={() => void send()} />
-        : <Action label={fallback ? "Dùng máy ảnh trong ứng dụng" : activeProof ? "Chụp ảnh thay thế" : "Mở máy ảnh"} primary disabled={busy} onPress={() => void prepare()} />)
+        ? <Action label={reporting ? activeProof ? "Tải ảnh thay thế và đính kèm" : "Tải ảnh và đính kèm" : "Sử dụng ảnh này"} primary disabled={busy} onPress={() => void send()} />
+        : <Action label={fallback ? "Dùng máy ảnh trong ứng dụng" : activeProof ? "Chụp ảnh thay thế" : reporting ? "Chụp ảnh hiện trạng" : "Mở máy ảnh"} primary={!reporting} disabled={busy} onPress={() => void prepare()} />)
     }</QueryState>
     </>}
     {section !== "PHOTO" && <>
-    <Text style={styles.meta}>Sự cố kiện hàng · Gửi trực tuyến. Ảnh không thay thế bàn giao kho.</Text>
+    {reporting && !incident.locked && !previewCamera && !draft && <>
+      {activeProof && !attached && <Action label="Đính kèm ảnh đã xác minh" disabled={busy}
+        onPress={() => setAttachment(activeProof.id)} />}
+      {(needsDecision || attached) && <Action label="Báo không kèm ảnh" disabled={busy}
+        onPress={() => setAttachment(null)} />}
+      <Text style={styles.meta} accessibilityLiveRegion="polite">{attached ? "Sẽ gửi kèm ảnh đã xác minh của tác vụ này."
+        : needsDecision ? "Chọn ảnh đã xác minh hoặc báo không kèm ảnh."
+        : "Báo cáo sẽ gửi không kèm ảnh."}</Text>
+    </>}
+    <Text style={styles.meta}>Gửi trực tuyến. Ảnh không thay thế bàn giao kho.</Text>
     <LiveField label="Mô tả kiện hư hỏng" value={note} onChange={setNote} />
-    <Action label="Báo kiện hư hỏng" danger disabled={!note.trim() || note.length > 2000 || incident.locked} onPress={() => {
-      if (!guard()) return;
+    <Action label="Báo kiện hư hỏng" danger disabled={!note.trim() || note.length > 2000 || incident.locked || busy || needsDecision || !!draft || previewCamera} onPress={() => {
+      if (!guard() || running.current || needsDecision || draft || previewCamera) return;
       const key = randomUUID();
       const body = { ...versions, observedAt: new Date().toISOString(), note: note.trim(), expectedIncidentVersion: incidentVersion,
-        ...(activeProof ? { proofId: activeProof.id } : {}) };
+        ...(attached ? { proofId: attached.id } : {}) };
       incident.start({ key, send: () => api.reportIncident(session, execution, scope.target, body, key) });
     }} />
     {incident.state.message && <Text accessibilityRole="alert">{incident.state.message}</Text>}

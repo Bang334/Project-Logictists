@@ -65,7 +65,7 @@ afterEach(cleanup);
 
 it('requests all orders separately from rolling day one', async () => {
   render(<DriverScheduleDemoPage userId="dispatcher" />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Tối ưu tất cả' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Tối ưu tất cả$/ }));
   expect(tripsApi.startDriverScheduleDemo).toHaveBeenCalledWith(expect.any(String), 'file', '500', true);
   expect(await screen.findByText('Áp dụng #1')).toBeInTheDocument();
 });
