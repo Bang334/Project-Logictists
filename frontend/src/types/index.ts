@@ -231,7 +231,7 @@ export interface Order {
   totalVolumeM3: number;
   totalPackages: number;
   version: number;
-  packageDataStatus: "COMPLETE" | "LEGACY_REVIEW";
+  packageDataStatus: "COMPLETE" | "LEGACY_REVIEW" | "INTAKE_REVIEW";
   totalWeightG: string | null;
   totalVolumeMm3: string | null;
   operationalTimezone: string;

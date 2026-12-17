@@ -10,7 +10,8 @@ jest.mock('./hub-packing', () => ({ ...jest.requireActual('./hub-packing'), hubS
 const actor: Principal = { id: 'operator', username: 'operator', fullName: 'Operator', sessionId: 's', grants: [{ role: 'WAREHOUSE_OPERATOR', scopeType: 'LOCATION', branchId: 'branch', locationId: 'warehouse', permissions: ['warehouses.receive'] }] };
 
 function setup(source: boolean, outcome: 'GOOD' | 'DAMAGED' | 'MISSING' = 'GOOD') {
-  const order = { id: 'order', branchId: 'branch', customerId: 'customer', version: 1, status: source ? 'CONFIRMED' : 'IN_TRANSIT', reviewStatus: 'APPROVED', serviceConfirmedAt: new Date(), stops: [] };
+  const order = { id: 'order', hubIntakeReview: null, hubEstimatedAmountVnd: null, totalAmount: new Prisma.Decimal(100000), totalPackages: 1, hubTariffSnapshot: null,
+    branchId: 'branch', customerId: 'customer', version: 1, status: source ? 'CONFIRMED' : 'IN_TRANSIT', reviewStatus: 'APPROVED', serviceConfirmedAt: new Date(), stops: [] };
   const pkg = { id: 'p', orderId: 'order', order, lengthMm: 100, widthMm: 100, heightMm: 100, weightG: 1000n,
     declaredLengthMm: 100, declaredWidthMm: 100, declaredHeightMm: 100, declaredWeightG: 1000n,
     status: source ? 'DRAFT' : 'LOADED', currentLocationId: null, currentTripId: source ? null : 'trip' };
@@ -99,10 +100,29 @@ describe('warehouse operational reads (repository mocks)', () => {
     });
     expect(tx.warehouseReceipt.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'receipt', locationId: 'warehouse' } }));
   });
+  it('matches draft confirmations to handoff rows and flags pending or shared receipts', async () => {
+    const { tx, service } = reads();
+    tx.order.findMany.mockResolvedValue([{ id: 'order', hubIntakeReview: null, packages: [], stops: [] }]);
+    const line = { package: { orderId: 'order' }, result: 'RECEIVED' };
+    const draft = { id: 'r', receiptNumber: 'WRC-1', version: 2 };
+    tx.warehouseReceipt.findMany.mockResolvedValue([
+      { ...draft, items: [line, line, line] },
+      { ...draft, id: 'r2', items: [{ ...line, result: 'PENDING' }] },
+      { ...draft, id: 'r3', items: [line, { ...line, package: { orderId: 'other' } }] },
+    ]);
+    const result = await service.inbound(actor, 'warehouse', { page: 1, pageSize: 25, view: 'handoff' });
+    expect(tx.warehouseReceipt.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ locationId: 'warehouse', status: 'DRAFT', receiptType: 'FROM_SHIPPER' }),
+    }));
+    expect(result.items).toMatchObject([{ draftReceipts: [
+      { ...draft, count: 3, pending: false, shared: false },
+      { id: 'r2', pending: true }, { id: 'r3', shared: true },
+    ] }]);
+  });
   it('lists only confirmed source orders with uncounted packages and serializes declared weights', async () => {
     const { tx, service } = reads();
     tx.order.findMany.mockResolvedValue([{
-      id: 'order',
+      id: 'order', hubIntakeReview: null,
       packages: [{ declaredWeightG: 1000n }],
       stops: [
         { type: 'PICKUP', contactName: 'Người gửi mẫu', location: { name: 'Kho nguồn' } },
@@ -114,13 +134,16 @@ describe('warehouse operational reads (repository mocks)', () => {
       status: 'DRAFT', currentTripId: null, currentLocationId: null,
       warehouseReceiptItems: { none: { receipt: { locationId: 'warehouse', receiptType: 'FROM_SHIPPER', status: 'DRAFT' } } },
     };
+    const awaiting = { OR: [{ hubIntakeReview: { equals: Prisma.DbNull } }, { hubIntakeReview: { path: ['state'], equals: 'AWAITING_SUPPLEMENT' } }],
+      packages: { some: uncountedPackages } };
     expect(tx.order.findMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 25, take: 25,
       where: expect.objectContaining({ status: 'CONFIRMED', reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
-        stops: { some: { type: 'PICKUP', locationId: 'warehouse' } }, packages: { some: uncountedPackages } }),
+        stops: { some: { type: 'PICKUP', locationId: 'warehouse' } }, OR: [awaiting] }),
       select: expect.objectContaining({ packages: expect.objectContaining({ where: uncountedPackages }) }) }));
-    expect(tx.order.count).toHaveBeenCalledWith({ where: expect.objectContaining({ packages: { some: uncountedPackages } }) });
+    expect(tx.order.count).toHaveBeenCalledWith({ where: expect.objectContaining({ OR: [awaiting] }) });
+    expect(tx.warehouseReceipt.findMany).not.toHaveBeenCalled();
     expect(result.items).toEqual([{
-      id: 'order', declaredSenderName: 'Người gửi mẫu', destinationWarehouseName: 'Kho đích',
+      id: 'order', declaredSenderName: 'Người gửi mẫu', destinationWarehouseName: 'Kho đích', intakeSupplement: false,
       packages: [{ declaredWeightG: '1000' }],
     }]);
     expect(tx.location.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ OR: [{ id: 'warehouse', managingBranchId: 'branch' }] }) }));

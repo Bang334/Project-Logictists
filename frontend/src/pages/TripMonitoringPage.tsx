@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Collapse, Descriptions, Empty, Input, Modal, Pagination, Popconfirm, Select, Space, Spin, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Collapse, Empty, Input, Modal, Pagination, Popconfirm, Select, Space, Spin, Table, Tag, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
-import { ArrowLeftOutlined, FilterOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, CarOutlined, ClockCircleOutlined, FilterOutlined, ReloadOutlined, RightOutlined, UserOutlined } from '@ant-design/icons';
 import { useAuth } from '../context/AuthContext';
 import { canOpenTab, isCompanyAdmin } from '../utils/navigationAccess';
 import { apiErrorMessage } from '../api/client';
@@ -43,6 +43,16 @@ const listDate = new Intl.DateTimeFormat('vi-VN', { timeZone, day: '2-digit', mo
 const listTime = new Intl.DateTimeFormat('vi-VN', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const tripStatuses = ['DRAFT', 'PLANNED', 'DISPATCHED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'];
 const tripStatusColors: Record<string, string> = { PLANNED: 'geekblue', DISPATCHED: 'purple', IN_PROGRESS: 'blue', COMPLETED: 'green', CANCELLED: 'default' };
+
+const driverRoles: Record<string, string> = { PRIMARY: 'Tài xế chính', SECONDARY: 'Tài xế phụ', FORMER_PRIMARY: 'Tài xế chính trước đó' };
+
+function TripStamp({ value }: { value: string | null }) {
+  if (!value || !Number.isFinite(Date.parse(value))) return <span className="trip-monitor-secondary">Chưa ghi nhận</span>;
+  const date = new Date(value);
+  return <time dateTime={value} title={time(value)} className="trip-monitor-cell trip-monitor-time">
+    <strong>{listTime.format(date)}</strong><span className="trip-monitor-secondary">{listDate.format(date)}</span>
+  </time>;
+}
 
 function TripStatus({ value }: { value: string }) {
   return <Tag color={tripStatusColors[value]} className="trip-monitor-status">{status(value)}</Tag>;
@@ -410,18 +420,45 @@ export default function TripMonitoringPage() {
         <span role="status" className={`trip-monitor-connection${connected ? ' is-connected' : ''}`}>{connected ? 'Đã kết nối cập nhật' : 'Tự tải định kỳ'}</span>
       </nav>
       <Card className="trip-monitor-detail" title={<span>{detail.tripNumber}</span>} extra={<TripStatus value={detail.status} />}>
-        <Descriptions column={{ xs: 1, md: 2 }} items={[
-          { key: 'branch', label: 'Chi nhánh', children: detail.managingBranch?.name || 'Chưa có' },
-          { key: 'vehicle', label: 'Xe', children: <Button type="link" onClick={() => { navigate('vehicleId', detail.vehicle.id); }}>{detail.vehicle.plateNumber}</Button> },
-          { key: 'version', label: 'Version hiện tại / nguồn thực thi', children: `${detail.version} / ${detail.executionSource === 'HUB_WAREHOUSE' ? 'Giao nhận tại kho' : detail.snapshot?.sourceTripVersion ?? 'Chưa có snapshot'}` },
-          { key: 'planned', label: 'Kế hoạch', children: `${time(detail.plannedStartTime)} → ${time(detail.plannedEndTime)}` },
-          { key: 'actual', label: 'Thực tế', children: `${time(detail.actualStartTime)} → ${time(detail.actualEndTime)}` },
-          { key: 'updated', label: 'Cập nhật / tải dữ liệu', children: `${time(detail.updatedAt)} / ${time(detail.fetchedAt)}` },
-        ]} />
-        {detail.assignments.map(a => <Card size="small" key={a.id} title={`${a.driver.fullName} · ${status(a.status)} · ${a.role === 'FORMER_PRIMARY' ? 'Tài xế chính trước đó' : a.role}`}>
-          Kế hoạch: {time(a.startTime)} → {time(a.endTime)}. Phản hồi: {time(a.respondedAt)}. Kết thúc thực tế: {time(a.actualEndTime)}. {a.rejectionReason}
-          <Button onClick={() => navigate('driverId', a.driver.id)}>Lọc theo tài xế này</Button>
-        </Card>)}
+        <dl className="trip-facts">
+          <div><dt>Chi nhánh quản lý</dt><dd>{detail.managingBranch?.name || 'Chưa có'}</dd></div>
+          <div><dt>Biển số xe</dt><dd><button className="trip-plate" onClick={() => navigate('vehicleId', detail.vehicle.id)}>
+            <CarOutlined /> {detail.vehicle.plateNumber}</button></dd></div>
+          <div><dt>Nguồn thực thi</dt><dd>{detail.executionSource === 'HUB_WAREHOUSE' ? 'Giao nhận tại kho' :
+            detail.snapshot ? `Kế hoạch phiên bản ${detail.snapshot.sourceTripVersion}` : 'Chưa có bản ghi kế hoạch'}</dd></div>
+        </dl>
+        <div className="trip-overview">
+          <section className="trip-panel">
+            <h4><ClockCircleOutlined /> Thời gian chuyến</h4>
+            <table aria-label="Thời gian chuyến">
+              <thead><tr><th scope="col">Mốc</th><th scope="col">Kế hoạch</th><th scope="col">Thực tế</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Khởi hành</th><td><TripStamp value={detail.plannedStartTime} /></td><td><TripStamp value={detail.actualStartTime} /></td></tr>
+                <tr><th scope="row">Kết thúc</th><td><TripStamp value={detail.plannedEndTime} /></td><td><TripStamp value={detail.actualEndTime} /></td></tr>
+              </tbody>
+            </table>
+          </section>
+          <div className="trip-crew">
+            {!detail.assignments.length && <div className="trip-panel"><h4><UserOutlined /> Chưa phân công tài xế</h4></div>}
+            {detail.assignments.map(a => <section className="trip-panel" key={a.id}>
+              <div className="trip-crew-heading">
+                <h4><UserOutlined /> {a.driver.fullName}</h4>
+                <Tag color={a.status === 'ACCEPTED' ? 'green' : a.status === 'REJECTED' ? 'red' : 'blue'}>{status(a.status)}</Tag>
+              </div>
+              <span className="trip-monitor-secondary">{driverRoles[a.role] ?? a.role}</span>
+              <dl className="trip-driver-times">
+                <div><dt>Kế hoạch</dt><dd><TimeCell start={a.startTime} end={a.endTime} /></dd></div>
+                <div><dt>Phản hồi</dt><dd><TripStamp value={a.respondedAt} /></dd></div>
+                <div><dt>Kết thúc thực tế</dt><dd><TripStamp value={a.actualEndTime} /></dd></div>
+              </dl>
+              {a.rejectionReason && <p>Lý do từ chối: {a.rejectionReason}</p>}
+              <Button size="small" icon={<FilterOutlined />} onClick={() => navigate('driverId', a.driver.id)}>Lọc theo tài xế này</Button>
+            </section>)}
+          </div>
+        </div>
+        <div className="trip-metadata trip-monitor-secondary">
+          <span>Phiên bản {detail.version}</span><span>Cập nhật lúc {time(detail.updatedAt)}</span><span>Tải dữ liệu lúc {time(detail.fetchedAt)}</span>
+        </div>
         {rejectedDriver && <Alert type="warning" showIcon style={{ marginTop: 12 }}
           message="Tài xế chính đã từ chối chuyến"
           description={rejectedDriver.rejectionReason}
@@ -431,8 +468,11 @@ export default function TripMonitoringPage() {
         {detail.status === 'PLANNED' && detail.assignments.some(a => a.role === 'FORMER_PRIMARY') &&
           <Alert type="info" showIcon style={{ marginTop: 12 }} message="Đã lưu tài xế thay thế"
             description="Trưởng chi nhánh duyệt phiên bản kế hoạch mới trước khi điều phối viên phát hành lại. Cần rà soát dự toán cho tài xế mới nếu chuyến có dự toán." />}
-        {can('trips.plan') && canOpenTab(user, 'dispatch-manual', can, branchId) && <a href="/dispatch-manual">Mở bàn điều phối</a>}
-        {canCancel && <div style={{ marginTop: 12 }}>
+        {awaitingDriver && !rejectedDriver && <Alert type="warning" showIcon
+          message="Chờ tài xế chính nhận chuyến" />}
+        <div className="trip-controls">
+        {can('trips.plan') && canOpenTab(user, 'dispatch-manual', can, branchId) && <Button href="/dispatch-manual">Mở bàn điều phối</Button>}
+        {canCancel && <>
           <Button danger onClick={requestTripCancellation}>Hủy chuyến</Button>
           <Modal title={`Hủy chuyến ${detail.tripNumber}`} open={cancelReason !== undefined}
             onCancel={() => setCancelReason(undefined)} maskClosable={!tripCancellation.saving}
@@ -444,10 +484,8 @@ export default function TripMonitoringPage() {
               action={<Button onClick={() => { setCancelReason(undefined); setRefresh(n => n + 1); }}>Tải lại chuyến</Button>} />}
             <Input.TextArea aria-label="Lý do hủy chuyến" value={cancelReason} maxLength={2000} onChange={event => setCancelReason(event.target.value)} />
           </Modal>
-        </div>}
-        {awaitingDriver && !rejectedDriver && <Alert type="warning" showIcon style={{ marginTop: 12 }}
-          message="Chờ tài xế chính xác nhận nhận chuyến" />}
-        {canComplete && <div style={{ marginTop: 12 }}>
+        </>}
+        {canComplete && <div>
           {completion.error && <Alert type="error" showIcon message={completion.error}
             action={<Button onClick={() => { completion.clearError(); setRefresh(n => n + 1); }}>Tải lại chuyến</Button>} />}
           <Popconfirm title="Kết thúc chuyến và giải phóng xe, tài xế?" okText="Xác nhận kết thúc"
@@ -456,6 +494,7 @@ export default function TripMonitoringPage() {
           </Popconfirm>
           {!stopsReady && <Typography.Paragraph type="secondary">Cần hoàn tất bàn giao, xác nhận rời từng điểm và đến điểm kết thúc.</Typography.Paragraph>}
         </div>}
+        </div>
       </Card>
       {detail.hubRelayLeg && <Tag color="blue">{detail.hubRelayLeg === 'INBOUND' ? 'Chặng đến kho trung chuyển' : 'Chặng từ kho trung chuyển'}</Tag>}
       <Typography.Title id="trip-monitor-route" className="trip-monitor-section" tabIndex={-1} level={3}>Kế hoạch và thực tế từng điểm</Typography.Title>

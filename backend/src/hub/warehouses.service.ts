@@ -387,11 +387,30 @@ export class WarehousesService {
           select: { type: true, contactName: true, location: { select: { name: true } } } },
         packages: { where: uncountedPackages, orderBy: { packageCode: 'asc' },
           select: { id: true, packageCode: true, declaredLengthMm: true, declaredWidthMm: true, declaredHeightMm: true, declaredWeightG: true } } } })]);
+    // Read the entire draft so a row cannot silently confirm another order's packages.
+    const drafts = canConfirmPayment && items.length ? await this.prisma.warehouseReceipt.findMany({
+      where: { locationId, receiptType: 'FROM_SHIPPER', status: 'DRAFT',
+        items: { some: { package: { orderId: { in: items.map(o => o.id) } } } } },
+      select: { id: true, version: true, receiptNumber: true,
+        items: { select: { result: true, package: { select: { orderId: true } } } } },
+      orderBy: { receiptNumber: 'asc' },
+    }) : [];
+    const byOrder = new Map<string, { id: string; version: number; receiptNumber: string; count: number; pending: boolean; shared: boolean }[]>();
+    for (const { items: lines, ...draft } of drafts) {
+      const ids = new Set(lines.map(line => line.package.orderId));
+      for (const id of ids) {
+        if (!id) continue;
+        const list = byOrder.get(id) ?? [];
+        list.push({ ...draft, count: lines.length, pending: lines.some(line => line.result === 'PENDING'), shared: ids.size !== 1 });
+        byOrder.set(id, list);
+      }
+    }
     return {
       total,
       items: hubJson(items.map(({ stops, hubIntakeReview, hubFinalAmountVnd, totalAmount, hubPaidAt, hubCancelReason, StopTask, packageDataStatus, _count, ...order }) => {
         const state = readIntake(hubIntakeReview)?.state;
-        const amountVnd = canConfirmPayment && !hubPaidAt && !hubCancelReason && packageDataStatus === 'COMPLETE'
+        const draftReceipts = byOrder.get(order.id);
+        const amountVnd = canConfirmPayment && !draftReceipts && !hubPaidAt && !hubCancelReason && packageDataStatus === 'COMPLETE'
           && _count?.packages === 0 && (!state || state === 'ACCEPTED') && !order.packages.length
           ? this.finalIntakeAmount(hubFinalAmountVnd, hubIntakeReview, totalAmount) : null;
         const step = state && state !== 'ACCEPTED' && state !== 'CANCELLED' ? state
@@ -401,6 +420,7 @@ export class WarehousesService {
           ...order,
           packages: step === 'COUNT' || step === 'AWAITING_SUPPLEMENT' ? order.packages : [],
           ...(canConfirmPayment ? { handoffStep: step } : {}),
+          ...(draftReceipts ? { draftReceipts } : {}),
           ...(amountVnd !== null ? { payment: { version: order.version, amountVnd } } : {}),
           ...(amountVnd !== null && !state && !StopTask?.length ? { canCancelAtWarehouse: true } : {}),
           intakeSupplement: state === 'AWAITING_SUPPLEMENT',

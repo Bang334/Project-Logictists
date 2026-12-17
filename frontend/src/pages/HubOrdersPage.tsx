@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { HubOrder, HubOrderInput, HubReadyOrder } from '../types/hub';
 import { useHubMutation, useHubResource } from '../utils/useHubResource';
 import { isFloorRotationLocked } from '../utils/weightBalance';
+import AssignedWarehouseSelect from '../components/AssignedWarehouseSelect';
 import WarehouseSelect from '../components/WarehouseSelect';
 import CustomerSelect from '../components/CustomerSelect';
 import PackageFields, { blankPackage } from '../components/PackageFields';
@@ -108,7 +109,7 @@ export default function HubOrdersPage() {
     <Typography.Title level={2}>Yêu cầu vận chuyển liên kho</Typography.Title>
     <Typography.Paragraph>{ready
       ? 'Đơn đã sẵn sàng để lập chuyến trên toàn mạng lưới.'
-      : can('orders.write') ? 'Tiếp nhận, duyệt và chốt dịch vụ cho yêu cầu thuộc phạm vi đang làm việc.'
+      : can('orders.write') ? 'Tiếp nhận, duyệt yêu cầu và theo dõi đối soát kiện trong phạm vi đang làm việc.'
       : 'Tra cứu tiến độ yêu cầu, dịch vụ và kiểm đếm của chi nhánh.'}</Typography.Paragraph>
     <Space wrap style={{ marginBottom: 16 }}>
       {can('orders.write') && !ready && <Button type="primary" onClick={() => void begin()}>Tạo yêu cầu liên kho</Button>}
@@ -129,8 +130,8 @@ export default function HubOrdersPage() {
       <Form.Item name="search" label="Tìm đơn"><Input placeholder={ready ? 'Mã đơn' : 'Mã đơn hoặc tên khách'} allowClear /></Form.Item>
       <Form.Item name="status" label="Trạng thái"><Select aria-label="Trạng thái" allowClear style={{ width: 150 }} options={['DRAFT','CONFIRMED','ASSIGNED','IN_TRANSIT','COMPLETED','CANCELLED'].map(value => ({ value, label: value }))} /></Form.Item>
       <Form.Item name="reviewStatus" label="Duyệt yêu cầu"><Select aria-label="Duyệt yêu cầu" allowClear style={{ width: 180 }} options={Object.entries(reviewLabels).map(([value, label]) => ({ value, label }))} /></Form.Item>
-      <Form.Item name="sourceLocationId" label="Kho nguồn" style={{ width: 270 }}><WarehouseSelect label="Lọc kho nguồn" /></Form.Item>
-      <Form.Item name="destinationLocationId" label="Kho đích" style={{ width: 270 }}><WarehouseSelect label="Lọc kho đích" /></Form.Item>
+      <Form.Item name="sourceLocationId" label="Kho nguồn" style={{ width: 270 }}><AssignedWarehouseSelect label="Lọc kho nguồn" /></Form.Item>
+      <Form.Item name="destinationLocationId" label="Kho đích" style={{ width: 270 }}><AssignedWarehouseSelect label="Lọc kho đích" /></Form.Item>
       {!ready && <Form.Item name="warehouseReceiving" label="Tiếp nhận kho" preserve={false}>
         <Select aria-label="Tiếp nhận kho" placeholder="Tất cả" allowClear style={{ width: 150 }}
           options={[{ value: 'FULL', label: 'Có kho đầy' }]} />
@@ -146,7 +147,7 @@ export default function HubOrdersPage() {
         : o.stops.map(s => <div key={s.id}>{s.type === 'PICKUP' ? 'Lấy' : 'Giao'}: {s.address}{' '}
           {o.fullWarehouseStops?.includes(s.id) && <Tag color="gold">Kho đầy</Tag>}
         </div>) },
-      { title: 'Xử lý', render: (_, o) => 'packages' in o ? <Tag color="green">READY</Tag> : <><Tag>{o.status}</Tag>{o.hubCancellationPending && <Tag color="orange">Chờ kho nhận lại kiện</Tag>}<Tag color={o.reviewStatus === 'APPROVED' ? 'green' : 'orange'}>{o.reviewStatus ? reviewLabels[o.reviewStatus] : 'Bản nháp'}</Tag>{o.hubIntakeReview && <Tag color="gold">{intakeLabels[o.hubIntakeReview.state]}</Tag>}{o.reviewNote && <div>{o.reviewNote}</div>}</> },
+      { title: 'Xử lý', render: (_, o) => 'packages' in o ? <Tag color="green">READY</Tag> : <><Tag>{o.status}</Tag>{o.packageDataStatus === 'INTAKE_REVIEW' && <Tag color="orange">Chờ đối soát kiện</Tag>}{o.hubCancellationPending && <Tag color="orange">Chờ kho nhận lại kiện</Tag>}<Tag color={o.reviewStatus === 'APPROVED' ? 'green' : 'orange'}>{o.reviewStatus ? reviewLabels[o.reviewStatus] : 'Bản nháp'}</Tag>{o.hubIntakeReview && <Tag color="gold">{intakeLabels[o.hubIntakeReview.state]}</Tag>}{o.reviewNote && <div>{o.reviewNote}</div>}</> },
       { title: 'Kiện', render: (_, o) => <>{o.totalPackages} kiện · {o.totalWeightKg} kg</> },
       ...(!ready ? [{ title: 'Thanh toán', render: (_: unknown, order: HubOrder | HubReadyOrder) =>
         'packages' in order || order.hubEstimatedAmountVnd == null ? '—' : order.hubPaidAt
@@ -199,8 +200,8 @@ export default function HubOrdersPage() {
     <Modal title={editing ? `Sửa ${editing.orderNumber}` : 'Tạo yêu cầu liên kho'} open={open} width={1000} footer={null} maskClosable={false} closable={!mutation.saving} onCancel={() => { if (!mutation.saving) setOpen(false); }}>
       {mutation.error && <Alert type="error" message={mutation.error} />}
       <Form form={form} layout="vertical" onFinish={save} disabled={mutation.saving}>
-        <Row gutter={16}><Col xs={24} md={12}><Form.Item name="sourceLocationId" label="Kho nguồn" rules={required}><WarehouseSelect label="Kho nguồn" branchId={editing?.branchId ?? branchId} selectedLabel={editing?.stops.find(s => s.type === 'PICKUP')?.address} onWarehouse={w => { setSourceBranch(w.managingBranchId); if (!editing) form.setFieldValue('customerId', undefined); }} /></Form.Item></Col>
-          <Col xs={24} md={12}><Form.Item name="destinationLocationId" label="Kho đích" dependencies={['sourceLocationId']} rules={[...required, { validator: (_, value: string) => value && value === form.getFieldValue('sourceLocationId') ? Promise.reject(new Error('Kho đích phải khác kho nguồn')) : Promise.resolve() }]}><WarehouseSelect label="Kho đích" selectedLabel={editing?.stops.find(s => s.type === 'DELIVERY')?.address} /></Form.Item></Col></Row>
+        <Row gutter={16}><Col xs={24} md={12}><Form.Item name="sourceLocationId" label="Kho nguồn" rules={required}><AssignedWarehouseSelect label="Kho nguồn" branchId={editing?.branchId ?? branchId} selectedLabel={editing?.stops.find(s => s.type === 'PICKUP')?.address} onWarehouse={w => { setSourceBranch(w.managingBranchId); if (!editing) form.setFieldValue('customerId', undefined); }} /></Form.Item></Col>
+          <Col xs={24} md={12}><Form.Item name="destinationLocationId" label="Kho đích" dependencies={['sourceLocationId']} rules={[...required, { validator: (_, value: string) => value && value === form.getFieldValue('sourceLocationId') ? Promise.reject(new Error('Kho đích phải khác kho nguồn')) : Promise.resolve() }]}><AssignedWarehouseSelect label="Kho đích" selectedLabel={editing?.stops.find(s => s.type === 'DELIVERY')?.address} /></Form.Item></Col></Row>
         <Form.Item name="relayLocationId" label="Kho trung chuyển (nếu có)">
           <WarehouseSelect label="Kho trung chuyển" allowClear />
         </Form.Item>

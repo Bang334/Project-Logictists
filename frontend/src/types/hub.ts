@@ -60,6 +60,7 @@ export const handoffStepLabels = {
   WAIT_FINAL: 'Chờ xác nhận phiếu hoặc cước cuối',
 } as const;
 export interface InboundOrder {
+  draftReceipts?: { id: string; version: number; receiptNumber: string; count: number; pending: boolean; shared: boolean }[];
   handoffStep?: keyof typeof handoffStepLabels;
   intakeSupplement?: boolean;
   payment?: { version: number; amountVnd: number | null };
@@ -238,6 +239,13 @@ export function parseInbound(v: unknown): InboundOrder {
   const { declaredSenderName, destinationWarehouseName } = v;
   const payment = v.payment;
   const handoffStep = v.handoffStep;
+  const drafts = v.draftReceipts;
+  if (drafts !== undefined && !Array.isArray(drafts)) throw new Error('Danh sách phiếu nháp không hợp lệ');
+  const draftReceipts = drafts?.map(d => {
+    if (!hubRecord(d) || !text(d.id) || !text(d.receiptNumber) || !positiveInteger(d.version) || !positiveInteger(d.count)
+      || typeof d.pending !== 'boolean' || typeof d.shared !== 'boolean') throw new Error('Phiếu nháp không hợp lệ');
+    return { id: d.id, version: d.version, receiptNumber: d.receiptNumber, count: d.count, pending: d.pending, shared: d.shared };
+  });
   const canCancelAtWarehouse = v.canCancelAtWarehouse;
   if (canCancelAtWarehouse !== undefined && typeof canCancelAtWarehouse !== 'boolean') throw new Error('Thông tin hủy tại kho không hợp lệ');
   if (handoffStep !== undefined && (typeof handoffStep !== 'string' || !Object.prototype.hasOwnProperty.call(handoffStepLabels, handoffStep))) {
@@ -258,6 +266,7 @@ export function parseInbound(v: unknown): InboundOrder {
     declaredSenderName,
     destinationWarehouseName,
     handoffStep: handoffStep as InboundOrder['handoffStep'],
+    draftReceipts,
     ...(payment === undefined ? {} : { payment: payment as NonNullable<InboundOrder['payment']> }),
     canCancelAtWarehouse,
     packages: v.packages.map(parseWarehousePackage),

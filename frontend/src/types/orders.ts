@@ -31,7 +31,7 @@ function assertOrder(x: unknown): asserts x is Order {
     || !numeric(x.version) || !numeric(x.totalPackages) || !numeric(x.totalWeightKg) || !numeric(x.totalVolumeM3)
     || (x.protectionFeeVnd !== undefined && (!numeric(x.protectionFeeVnd) || !Number.isSafeInteger(x.protectionFeeVnd) || x.protectionFeeVnd < 0))
     || !['DRAFT','CONFIRMED','ASSIGNED','IN_TRANSIT','COMPLETED','CANCELLED'].includes(String(x.status))
-    || !['COMPLETE','LEGACY_REVIEW'].includes(String(x.packageDataStatus))
+    || !['COMPLETE','LEGACY_REVIEW','INTAKE_REVIEW'].includes(String(x.packageDataStatus))
     || typeof x.operationalTimezone !== 'string' || !nullableString(x.totalWeightG) || !nullableString(x.totalVolumeMm3)
     || !object(x.customer) || typeof x.customer.name !== 'string' || typeof x.customer.id !== 'string'
     || !Array.isArray(x.stops) || !x.stops.every(s => object(s) && typeof s.id === 'string' && s.orderId === x.id && ['PICKUP','DELIVERY'].includes(String(s.type)) && typeof s.contactName === 'string' && typeof s.contactPhone === 'string' && typeof s.address === 'string' && numeric(s.latitude) && numeric(s.longitude) && numeric(s.serviceDurationMinutes) && nullableString(s.windowStart) && nullableString(s.windowEnd))
