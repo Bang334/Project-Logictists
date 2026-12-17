@@ -1,13 +1,16 @@
-import { Body, ConflictException, Controller, Get, HttpCode, Post, Put, Req } from '@nestjs/common';
+import { Body, ConflictException, Controller, Get, Header, Headers, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Req } from '@nestjs/common';
 import { assertCompanyPermission, AuthRequest, RequirePermission } from '../auth/access';
+import { HubPageDto } from '../hub/hub.dto';
 import { PrismaService } from '../prisma/prisma.service';
 import { DriverPayPreviewDto, UpdateDriverPayPolicyDto } from './dto/driver-pay-policy.dto';
+import { CreateDriverPayrollDraftDto, DriverPayrollStatsDto } from './dto/driver-payroll.dto';
 import { driverPayPolicyId, previewDriverPay, readDriverPayPolicy } from './driver-pay-policy';
+import { DriverPayrollService } from './driver-payroll.service';
 
 @Controller('settings/driver-pay')
 @RequirePermission('settings.manage')
 export class DriverPayPolicyController {
-  constructor(private readonly db: PrismaService) {}
+  constructor(private readonly db: PrismaService, private readonly payroll: DriverPayrollService) {}
 
   @Get()
   get(@Req() req: AuthRequest) {
@@ -44,5 +47,22 @@ export class DriverPayPolicyController {
   async preview(@Req() req: AuthRequest, @Body() dto: DriverPayPreviewDto) {
     assertCompanyPermission(req.user, 'settings.manage');
     return previewDriverPay(await readDriverPayPolicy(this.db), dto);
+  }
+
+  @Post('drafts')
+  draft(@Req() req: AuthRequest, @Body() dto: CreateDriverPayrollDraftDto, @Headers('idempotency-key') key?: string) {
+    return this.payroll.draft(req.user, dto, key);
+  }
+
+  @Get('statistics')
+  @RequirePermission('authenticated')
+  @Header('Cache-Control', 'private, no-store')
+  statistics(@Req() req: AuthRequest, @Query() query: DriverPayrollStatsDto) {
+    return this.payroll.statistics(req.user, query);
+  }
+
+  @Get('drafts/:id')
+  detail(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() page: HubPageDto) {
+    return this.payroll.detail(req.user, id, page.page, page.pageSize);
   }
 }

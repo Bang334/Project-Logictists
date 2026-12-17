@@ -6,7 +6,7 @@ import { isUUID } from 'class-validator';
 import { Server, Socket } from 'socket.io';
 import { AuthService } from '../auth/auth.service';
 import { ResourceAccess } from '../auth/resource-access.service';
-import { grantAllows, hasPermission, isWarehouseGrant, Principal } from '../auth/access';
+import { driverPayrollBranch, grantAllows, hasCompanyPermission, hasPermission, isWarehouseGrant, Principal } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 
@@ -15,6 +15,7 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
   @WebSocketServer() server: Server;
   private timer?: ReturnType<typeof setInterval>;
   private readonly identities = new WeakMap<Socket, string>();
+  private readonly payrollSubscribers = new WeakMap<Socket, string | null>();
   constructor(private readonly auth: AuthService, private readonly access: ResourceAccess, private readonly prisma: PrismaService) {}
   afterInit(server: Server) {
     server.use(async (client, next) => {
@@ -105,6 +106,38 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
         client.emit('scope:revoked', { code: 'PERMISSION_DENIED' });
         await this.revalidate(client);
       }
+    }
+  }
+
+  @SubscribeMessage('join:driver-payroll')
+  async joinDriverPayroll(@ConnectedSocket() client: Socket, @MessageBody() requested: unknown) {
+    try {
+      const user = await this.identity(client);
+      if (hasCompanyPermission(user, 'settings.manage')) this.payrollSubscribers.set(client, null);
+      else {
+        if (requested != null && (typeof requested !== 'string' || !isUUID(requested))) return { ok: false };
+        const branchId = driverPayrollBranch({ ...user, selectedBranchId: typeof requested === 'string' ? requested : undefined });
+        if (!branchId) return { ok: false };
+        this.payrollSubscribers.set(client, branchId);
+      }
+      return { ok: true };
+    } catch { return { ok: false }; }
+  }
+
+  @SubscribeMessage('leave:driver-payroll')
+  leaveDriverPayroll(@ConnectedSocket() client: Socket) {
+    this.payrollSubscribers.delete(client);
+  }
+
+  async emitDriverPayrollUpdate(branchId: string) {
+    if (!this.server) throw new Error('Socket.IO server chưa sẵn sàng');
+    for (const client of this.server.sockets.sockets.values()) {
+      const selected = this.payrollSubscribers.get(client);
+      if (selected !== null && selected !== branchId) continue;
+      try { await this.emitAuthorized(client, async user => {
+        if (selected === null ? hasCompanyPermission(user, 'settings.manage') :
+          driverPayrollBranch({ ...user, selectedBranchId: selected }) === branchId) client.emit('driver-payroll:updated');
+      }); } catch { await this.revalidate(client); }
     }
   }
   async emitLocationUpdate(data: { vehicleId: string; lat: number; lng: number; speed?: number }) {

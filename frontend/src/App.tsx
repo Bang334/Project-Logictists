@@ -14,6 +14,7 @@ const BranchDetailPage = lazy(() => import('./pages/BranchDetailPage'));
 const BranchAdminPanel = lazy(() => import('./components/BranchAdminPanel'));
 const TripMonitoringPage = lazy(() => import('./pages/TripMonitoringPage'));
 const TripActualCostsPage = lazy(() => import('./pages/TripActualCostsPage'));
+const DriverPayrollPage = lazy(() => import('./pages/DriverPayrollPage'));
 const OrdersPage = lazy(() => import('./pages/OrdersPage'));
 const HubOrdersPage = lazy(() => import('./pages/HubOrdersPage'));
 const WarehousesPage = lazy(() => import('./pages/WarehousesPage'));
@@ -65,6 +66,8 @@ const MainLayout: React.FC = () => {
         return <TripMonitoringPage />;
       case 'actual-costs':
         return <TripActualCostsPage />;
+      case 'driver-payroll':
+        return <DriverPayrollPage />;
       case 'dashboard':
         return <DashboardPage onNavigate={setCurrentTab} />;
       case 'orders':

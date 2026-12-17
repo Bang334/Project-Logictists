@@ -99,6 +99,13 @@ export function grantAllows(grant: AccessGrant, permission: string): boolean {
   return isBranchWebRole(grant.role) && grant.scopeType === 'BRANCH' && !!grant.branchId &&
     BRANCH_ROLE_PERMISSIONS[grant.role].some(code => code === permission);
 }
+export function driverPayrollBranch(user: Principal): string | undefined {
+  const branches = new Set(user.grants.flatMap(grant => grant.role === 'BRANCH_DISPATCH_LEAD' &&
+    grant.branchId && grantAllows(grant, 'drivers.read') ? [grant.branchId] : []));
+  if (user.selectedBranchId) return branches.has(user.selectedBranchId) ? user.selectedBranchId : undefined;
+  if (user.branchId && branches.has(user.branchId)) return user.branchId;
+  return branches.size === 1 ? branches.values().next().value : undefined;
+}
 export function hasPermission(user: Principal, permission: PermissionCode, branchId?: string | null): boolean {
   if (branchId && user.selectedBranchId && branchId !== user.selectedBranchId) return false;
   return user.grants.some(g => grantAllows(g, permission) &&

@@ -572,7 +572,9 @@ export class HubExecutionService {
         status: 'AVAILABLE',
         ...warehouseArrivalData({ locationId: end.locationId, latitude: end.latitude, longitude: end.longitude }, end.actualArrivalTime),
       } });
-      await tx.driver.update({ where: { id: assignment.driverId }, data: { status: 'AVAILABLE' } });
+      const driver = await tx.driver.update({ where: { id: assignment.driverId }, data: { status: 'AVAILABLE' }, select: { homeBranchId: true } });
+      await this.outbox.enqueue({ aggregateType: 'Trip', aggregateId: tripId, aggregateVersion: updated.version,
+        eventType: 'DRIVER_PAYROLL_UPDATED', payload: { branchId: driver.homeBranchId } }, tx);
       await publishHubTripUpdate(this.outbox, tx, updated, true);
       // Surface a deferred evidence violation before the command result can be returned.
       await tx.$executeRaw`SET CONSTRAINTS trip_completion_evidence IMMEDIATE`;

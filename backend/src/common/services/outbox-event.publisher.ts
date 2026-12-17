@@ -37,6 +37,12 @@ export class OutboxEventPublisher {
       await this.eventsGateway.emitTripUpdate({ id: event.aggregateId });
       return;
     }
+    if (event.eventType === 'DRIVER_PAYROLL_UPDATED') {
+      const branchId = this.asObject(event.payload).branchId;
+      if (typeof branchId !== 'string') throw new Error('Sự kiện bảng lương thiếu chi nhánh.');
+      await this.eventsGateway.emitDriverPayrollUpdate(branchId);
+      return;
+    }
     if (event.eventType === 'DELIVERY_APPOINTMENT_UPDATED') {
       const payload = this.asObject(event.payload);
       if (typeof payload.customerId !== 'string' || typeof payload.appointmentId !== 'string') throw new Error('Delivery event thiếu scope');

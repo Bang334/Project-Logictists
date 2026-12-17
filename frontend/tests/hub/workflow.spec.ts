@@ -10,6 +10,54 @@ const warehouses = [{ id: sourceId, code: 'HCM', name: 'Kho HCM', address: 'Kho 
   { id: destId, code: 'DL', name: 'Kho Đà Lạt', address: 'Kho đích Đà Lạt', managingBranchId: '00000000-0000-4000-8000-000000000007', latitude: 11.9, longitude: 108.4, active: true }];
 const customer = { id: customerId, code: 'SHOP-1', name: 'Shop thử nghiệm', phone: '0000000000', email: null, address: null, contactPerson: null, taxCode: null, version: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', branches: [{ id: branchId, code: 'HCM', name: 'Chi nhánh HCM', active: true }], canEdit: true, canManageScope: false };
 
+for (const company of [true, false]) test(`driver payroll statistics follows ${company ? 'admin' : 'branch lead'} scope`, async ({ page }) => {
+  await fixture(page, false, company, !company);
+  let notifyCompletion: (() => void) | undefined;
+  await page.routeWebSocket('wss://hub-api.test/socket.io/**', socket => {
+    socket.send('0{"sid":"qa-engine","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}');
+    socket.onMessage(raw => {
+      if (typeof raw !== 'string') return;
+      if (raw.startsWith('40')) socket.send('40{"sid":"qa-driver-payroll"}');
+      const join = /^42(\d+)\["join:driver-payroll"/.exec(raw);
+      if (join) {
+        socket.send(`43${join[1]}[{"ok":true}]`);
+        notifyCompletion = () => socket.send('42["driver-payroll:updated"]');
+      }
+    });
+  });
+  let trips = 1;
+  await page.route('**/settings/driver-pay/statistics?**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    if (!company) expect(query.has('branchId')).toBe(false);
+    const row = { id: orderId, code: 'NV-QA', fullName: 'Tài xế QA', branchName: 'Chi nhánh HCM', tripCount: trips,
+      mealCount: trips, reviewIssues: ['ACTUAL_DISTANCE_MISSING'], amounts: { base: '10000000', trip: '100000',
+        meals: '40000', overtime: '0', gross: '10140000' } };
+    const items = query.get('search') === 'missing' ? [] : [row];
+    return route.fulfill({ json: { total: items.length, reviewTotal: items.length, grossTotal: items.length ? '10140000' : '0',
+      excludedCount: 0, branchName: company ? null : 'Chi nhánh HCM', items,
+      branches: company ? [{ id: branchId, code: 'HCM', name: 'Chi nhánh HCM' }] : [] } });
+  });
+  await page.goto('/driver-payroll');
+  await expect(page.getByRole('heading', { name: 'Bảng lương tài xế' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Chi nhánh', exact: true })).toHaveCount(company ? 1 : 0);
+  const row = page.getByRole('row').filter({ hasText: 'Tài xế QA' });
+  await expect(row.getByText('1 suất')).toBeVisible();
+  if (company) {
+    await page.getByRole('combobox', { name: 'Chi nhánh', exact: true }).click();
+    const filtered = page.waitForRequest(request => new URL(request.url()).searchParams.get('branchId') === branchId);
+    await page.locator('.ant-select-dropdown:visible').getByText('HCM · Chi nhánh HCM', { exact: true }).click();
+    await filtered;
+  }
+  await expect.poll(() => !!notifyCompletion).toBe(true);
+  trips = 2;
+  notifyCompletion?.();
+  await expect(row.getByText('2 suất')).toBeVisible();
+  const search = page.getByRole('searchbox', { name: 'Tìm tài xế' });
+  await search.fill('missing');
+  await search.press('Enter');
+  await expect(page.getByText('Không có tài xế phù hợp với bộ lọc.')).toBeVisible();
+});
+
 test('warehouse staff marks the assigned warehouse full and confirms a quoted bill', async ({ page }) => {
   await fixture(page, true);
   let status = { full: false, updatedAt: '2026-12-15T01:00:00Z' };
@@ -299,7 +347,7 @@ async function fixture(page: Page, warehouseRole: boolean, admin = false, lead =
   const warehouseRows = warehouses.map(w => ({ ...w, timezone: 'Asia/Ho_Chi_Minh', updatedAt: '2026-12-01T00:00:00.000Z' }));
   const confirmations: Array<{ key: string | undefined; body: unknown }> = [];
   const writes: Array<{ path: string; key: string | undefined; body: unknown }> = [];
-  const permissions = warehouseRole ? ['warehouses.read','warehouses.receive','warehouses.release'] : admin ? ['warehouses.read','warehouses.manage','branches.manage','trips.plan','users.read','users.create','users.lock'] : lead ? ['trips.read', 'trips.approve', 'warehouses.read'] : ['orders.read','orders.write','customers.read','warehouses.read','trips.read','trips.plan','trips.publish'];
+  const permissions = warehouseRole ? ['warehouses.read','warehouses.receive','warehouses.release'] : admin ? ['warehouses.read','warehouses.manage','branches.manage','trips.plan','users.read','users.create','users.lock', 'settings.manage'] : lead ? ['trips.read', 'trips.approve', 'warehouses.read', 'drivers.read'] : ['orders.read','orders.write','customers.read','warehouses.read','trips.read','trips.plan','trips.publish'];
   await page.addInitScript(() => { sessionStorage.setItem('tms_token', 'test-fixture-token'); });
   await page.route('**/*', async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
