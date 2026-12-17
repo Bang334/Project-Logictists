@@ -1,6 +1,7 @@
-﻿import { Body, Controller, Get, HttpCode, Ip, Post, Req } from '@nestjs/common';
+﻿import { Body, Controller, Get, Headers, HttpCode, Ip, Post, Req } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { AuthRequest, Public, RequirePermission } from './access';
+import { RegisterCustomerDto } from './register-customer.dto';
 import { LoginDto } from './login.dto';
 import { ChangePasswordDto } from './change-password.dto';
 import { DemoLoginDto } from './demo-login.dto';
@@ -8,6 +9,11 @@ import { DemoLoginDto } from './demo-login.dto';
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
+  @Public()
+  @Post('register/customer')
+  registerCustomer(@Body() body: RegisterCustomerDto, @Ip() ip: string, @Headers('idempotency-key') key?: string) {
+    return this.auth.registerCustomer(body, ip, key);
+  }
   @Public()
   @Post('login')
   @HttpCode(200)

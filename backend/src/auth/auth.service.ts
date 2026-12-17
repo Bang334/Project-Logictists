@@ -1,8 +1,9 @@
-import { BadRequestException, ForbiddenException, HttpException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ServiceUnavailableException, ForbiddenException, HttpException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
-import { createHmac } from 'crypto';
+import { RegisterCustomerDto } from './register-customer.dto';
+import { createHmac, randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { authConfig } from './auth.config';
 import { AccessGrant, Principal, TRIP_SCHEDULE_PUBLISH, activeLoginScope, grantAllows, isWarehouseGrant } from './access';
@@ -30,6 +31,52 @@ export class AuthService {
   private readonly dummyHash = bcrypt.hashSync('timing-only-not-an-account', 12);
   constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService, private readonly config: ConfigService) {
     this.settings = authConfig(config);
+  }
+  async registerCustomer(dto: RegisterCustomerDto, ip: string, key?: string) {
+    if (!key || !/^[a-zA-Z0-9_-]{16,100}$/.test(key)) {
+      throw new BadRequestException({ code: 'IDEMPOTENCY_KEY_REQUIRED', message: 'Thiếu hoặc sai Idempotency-Key.' });
+    }
+    await this.limitLogin(dto.username, ip, 'register');
+    const { username, fullName, phone } = dto;
+    const password = await bcrypt.hash(dto.password, 12);
+    const commandType = 'SHOP_REGISTER';
+    const requestHash = createHmac('sha256', this.settings.secret)
+      .update(JSON.stringify([commandType, username, fullName, phone, dto.password])).digest('hex');
+    const result = { username, loginRequired: true };
+    try {
+      return await this.prisma.$transaction(async tx => {
+        // Registration has no authenticated actor yet. Serialize retries across all new users.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(4217, hashtext(${key}))`;
+        const prior = await tx.processedCommand.findFirst({ where: { commandType, idempotencyKey: key },
+          select: { requestHash: true } });
+        if (prior) {
+          if (prior.requestHash !== requestHash) throw new ConflictException({
+            code: 'IDEMPOTENCY_CONFLICT', message: 'Yêu cầu đăng ký đã được dùng cho nội dung khác.',
+          });
+          return result;
+        }
+        const branches = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM branches WHERE active ORDER BY id FOR SHARE`;
+        if (!branches.length) throw new ServiceUnavailableException({ code: 'NO_ACTIVE_BRANCH', message: 'Chưa có chi nhánh phục vụ.' });
+        const user = await tx.user.create({ data: { username, fullName, password, phone, role: 'CUSTOMER' }, select: { id: true } });
+        // Contact data is not proof of ownership. Never attach a pre-existing customer by phone.
+        const customer = await tx.customer.create({ data: {
+          code: 'SHOP-' + randomUUID(), name: fullName, phone,
+          userAccounts: { create: { userId: user.id } },
+          branches: { createMany: { data: branches.map(({ id }) => ({ branchId: id })) } },
+        }, select: { id: true } });
+        await tx.auditLog.create({ data: { entityType: 'User', entityId: user.id, action: 'ACCOUNT_CREATED',
+          performedBy: user.id, actorUserId: user.id, changeSummary: { source: commandType, customerId: customer.id } } });
+        await tx.processedCommand.create({ data: { actorUserId: user.id, commandType,
+          idempotencyKey: key, requestHash, status: 'COMPLETED', result } });
+        return result;
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' &&
+        Array.isArray(error.meta?.target) && error.meta.target.includes('username')) {
+        throw new ConflictException({ code: 'USERNAME_EXISTS', message: 'Tên đăng nhập đã tồn tại.' });
+      }
+      throw error;
+    }
   }
   async login(dto: LoginDto, ip: string) {
     await this.limitLogin(dto.username, ip);
@@ -80,8 +127,9 @@ export class AuthService {
     return { accessToken, expiresAt: expiresAt.toISOString(), user: await this.profile({ id: user.id, username: user.username, fullName: user.fullName, sessionId: session.id, grants, role, branchId: user.branchId, locationId: user.locationId, phone: user.phone, email: user.email }) };
   }
   // Shared counters survive restarts and expire without permanently locking an account.
-  private async limitLogin(username: string, ip: string) {
-    const keys = [`account:${username}`, `ip:${ip}`].map(value => createHmac('sha256', this.settings.secret).update(value).digest('hex'));
+  private async limitLogin(username: string, ip: string, action: 'login' | 'register' = 'login') {
+    const prefix = action === 'register' ? 'register:' : '';
+    const keys = [`account:${username}`, `ip:${ip}`].map(value => createHmac('sha256', this.settings.secret).update(prefix + value).digest('hex'));
     const counts = await this.prisma.$transaction(async tx => {
       const result: number[] = [];
       for (const key of keys) {
@@ -106,7 +154,7 @@ export class AuthService {
         DELETE FROM auth_login_limits AS counters USING stale WHERE counters.key = stale.key`;
       return result;
     });
-    if (counts[0] > this.settings.limit || counts[1] > this.settings.ipLimit) throw new HttpException({ code: 'LOGIN_RATE_LIMITED', message: 'Quá nhiều lần thử đăng nhập. Vui lòng thử lại sau cửa sổ giới hạn', retryAfterSeconds: this.settings.window }, 429);
+    if (counts[0] > this.settings.limit || counts[1] > this.settings.ipLimit) throw new HttpException({ code: action === 'register' ? 'REGISTER_RATE_LIMITED' : 'LOGIN_RATE_LIMITED', message: 'Quá nhiều lần thử đăng nhập. Vui lòng thử lại sau cửa sổ giới hạn', retryAfterSeconds: this.settings.window }, 429);
   }
   private mapScopesToGrants(
     scopes: RawScopeRow[],
