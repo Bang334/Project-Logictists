@@ -212,7 +212,7 @@ function DetailContent({ order, reload, onEdit, confirming, setConfirming, outda
   const router = useRouter();
   const { state, repository, expire } = useShopFixture();
   const [confirmationError, setConfirmationError] = useState("");
-  const confirmation = useRef<{ version: number; fee: number; key: string } | undefined>(undefined);
+  const confirmation = useRef<{ version: number; fee: number; estimate?: number; key: string } | undefined>(undefined);
   const sending = useRef(false);
 
   const submitKey = useRef<{ version: number; key: string } | undefined>(undefined);
@@ -233,15 +233,16 @@ function DetailContent({ order, reload, onEdit, confirming, setConfirming, outda
     if (sending.current || state.phase !== "ACTIVE" || !order.live?.canConfirmService || !repository.confirmService) return;
     const { session } = state;
     const { version, serviceFeeVnd: fee } = order.live;
-    if (confirmation.current && (confirmation.current.version !== version || confirmation.current.fee !== fee)) {
+    const estimate = order.live.estimatedFreightVnd ?? undefined;
+    if (confirmation.current && (confirmation.current.version !== version || confirmation.current.fee !== fee || confirmation.current.estimate !== estimate)) {
       confirmation.current = undefined;
     }
-    const request = confirmation.current ??= { version, fee, key: randomUUID() };
+    const request = confirmation.current ??= { version, fee, estimate, key: randomUUID() };
     sending.current = true;
     setConfirming(true);
     setConfirmationError("");
     try {
-      await repository.confirmService(session, order.id, request.version, request.fee, request.key);
+      await repository.confirmService(session, order.id, request.version, request.fee, request.key, request.estimate);
       reload();
     } catch (error) {
       if (error instanceof ShopFixtureError && error.code === "SESSION_EXPIRED") expire(session);
@@ -280,6 +281,10 @@ function DetailContent({ order, reload, onEdit, confirming, setConfirming, outda
     }} />}
     {order.live?.canResume && repository.resumeSubmit && <ShopButton label="Gửi duyệt đơn hiện tại" primary
       disabled={confirming} onPress={() => void resume()} />}
+    {order.live && <ShopCard>
+      <Text style={styles.body}>Cước dự kiến · {order.live.estimatedFreightVnd == null ? "Chưa có báo giá" : orderNumber.format(order.live.estimatedFreightVnd) + " ₫"}</Text>
+      <Text style={styles.body}>Cước chính thức · {order.live.finalFreightVnd == null ? "Chờ kiểm đếm hoặc chốt cước" : orderNumber.format(order.live.finalFreightVnd) + " ₫"}</Text>
+    </ShopCard>}
     {!order.live?.canConfirmService && confirmationError && <ScreenMessage message={confirmationError} />}
     {order.live?.canConfirmService && repository.confirmService && <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>Xác nhận dịch vụ</Text>

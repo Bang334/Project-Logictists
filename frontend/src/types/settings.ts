@@ -201,3 +201,35 @@ export const SETTING_FIELD_LABELS: Record<string, string> = {
   'costPenalty.lateDeliveryPenaltyMode': 'Hình thức phạt giao trễ',
   'costPenalty.lateDeliveryPenaltyValue': 'Giá trị phạt trễ',
 };
+export interface DriverPayRates {
+  fixedSalaryMonthly: number;
+  tripBasePay: number;
+  perKmPay: number;
+  lateShiftPayPerHour: number;
+  nightPayPercent: number;
+  mealAllowance: number;
+}
+
+export interface DriverPayPolicy extends DriverPayRates {
+  version: number;
+}
+
+export interface DriverPayPreviewInput {
+  tripCount: number;
+  distanceMeters: number;
+  lateShiftMinutes: number;
+  nightMinutes: number;
+  regularHourlyPayVnd: number;
+  mealCount: number;
+}
+
+export interface DriverPayPreview {
+  policyVersion: number;
+  salaryVnd: string;
+  tripPayVnd: string;
+  distancePayVnd: string;
+  lateShiftPayVnd: string;
+  nightPayVnd: string;
+  mealAllowanceVnd: string;
+  totalVnd: string;
+}

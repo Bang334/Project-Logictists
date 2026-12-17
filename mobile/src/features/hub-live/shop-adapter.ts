@@ -99,10 +99,10 @@ export function createShopHubAdapter(transport: HubTransport) {
         return result;
       } finally { clearTimeout(timer); }
     },
-    async confirmService(session: HubSession, customerId: string, id: string, version: number, acceptedProtectionFeeVnd: number, key: string) {
+    async confirmService(session: HubSession, customerId: string, id: string, version: number, acceptedProtectionFeeVnd: number, key: string, acceptedEstimatedAmountVnd?: number) {
       requireCustomer(session);
       const result = order(await transport.command(session, { method: "POST", path: path(id) + "/confirm-service",
-        body: JSON.stringify({ version, acceptedProtectionFeeVnd }), key }), customerId);
+        body: JSON.stringify({ version, acceptedProtectionFeeVnd, acceptedEstimatedAmountVnd }), key }), customerId);
       ensure(result.id === id && result.version === version + 1, "UNCONFIRMED_ORDER_MUTATION");
       return result;
     },

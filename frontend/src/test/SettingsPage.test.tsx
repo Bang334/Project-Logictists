@@ -2,7 +2,7 @@ import { App } from 'antd';
 import { AxiosHeaders } from 'axios';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { branchesApi, settingsApi, transportSettingsApi, zonesApi } from '../api/client';
+import { branchesApi, driverPayApi, settingsApi, transportSettingsApi, zonesApi } from '../api/client';
 import SettingsPage from '../pages/SettingsPage';
 import { canOpenTab } from '../utils/navigationAccess';
 import type { ScopedSettingsResponse, SettingAuditLogsResponse } from '../types/settings';
@@ -44,6 +44,7 @@ vi.mock('../api/client', async (importOriginal) => {
       update: vi.fn(),
       remove: vi.fn(),
     },
+    driverPayApi: { get: vi.fn(), update: vi.fn(), preview: vi.fn() },
     zonesApi: {
       ...original.zonesApi,
       list: vi.fn(),
@@ -57,6 +58,13 @@ vi.mock('../context/AuthContext', () => ({
     can: (permission: string) => mockPermissions.has(permission),
   }),
 }));
+
+const driverPayRates = { version: 1, fixedSalaryMonthly: 10_000_000, tripBasePay: 100_000, perKmPay: 1000,
+  lateShiftPayPerHour: 20_000, nightPayPercent: 30, mealAllowance: 40_000 };
+
+beforeEach(() => {
+  vi.mocked(driverPayApi.get).mockResolvedValue(driverPayRates);
+});
 
 beforeAll(() => {
   const getStyle = window.getComputedStyle.bind(window);

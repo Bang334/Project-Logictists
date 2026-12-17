@@ -1,0 +1,1246 @@
+{
+  "datasetId": "DRIVER-LIVE-20-SUPABASE-20261216",
+  "environment": "Official TMS API and Supabase",
+  "timeZone": "Asia/Ho_Chi_Minh",
+  "fixture": "Synthetic QA customers, orders, measurements, vehicles, driver accounts and trip execution. GPS telemetry was not generated.",
+  "verifiedAt": "2026-12-16T16:49:59.715Z",
+  "driverLogin": {
+    "backendOnHost": "http://127.0.0.1:4000",
+    "apiUrlVariable": "EXPO_PUBLIC_API_URL",
+    "localQaPort": 4013,
+    "notes": "Các tài khoản trong file này dùng Backend kết nối Supabase. Cổng 4013 trên máy chủ dùng PostgreSQL QA riêng. Với bản Android dùng loopback qua ADB, ánh xạ cổng đã đặt trong APK sang cổng 4000 trên máy chủ."
+  },
+  "totals": {
+    "orders": 22,
+    "packages": 28,
+    "trips": 5,
+    "inProgress": 2,
+    "dispatched": 3
+  },
+  "driverScopeVerified": true,
+  "trips": [
+    {
+      "branchCode": "BRANCH-HAN",
+      "tripId": "3fd9d6b2-7fb3-4653-8858-9d6019f0c136",
+      "tripNumber": "TRIP-832118CE-CC1B-4A1F-8FC9-E71D25F334B2",
+      "username": "p3_qa_han_night",
+      "tripStatus": "IN_PROGRESS",
+      "driverStatus": "ON_DUTY",
+      "vehicleStatus": "ON_TRIP",
+      "assignmentStatus": "ACCEPTED",
+      "vehiclePlate": "P3-DRIVER20-20261216-HAN-NIGHT",
+      "plannedStartTime": "2026-12-16T16:48:14.254Z",
+      "actualStartTime": "2026-12-16T16:48:19.207Z",
+      "from": {
+        "code": "WH-QA-P3-HAN-A",
+        "name": "[QA:DRIVER-LIVE-20-SUPABASE-20261216] Kho test dem HAN A"
+      },
+      "to": {
+        "code": "WH-QA-P3-HAN-B",
+        "name": "[QA:DRIVER-LIVE-20-SUPABASE-20261216] Kho test dem HAN B"
+      },
+      "orderCount": 1,
+      "loadPlan": {
+        "status": "VALID",
+        "steps": 2,
+        "placements": 1,
+        "upperTierPlacements": 0
+      },
+      "route": {
+        "distanceKm": 70.732,
+        "solver": {
+          "solverStatus": "SUCCESS",
+          "solverRunId": "job-1797439510226",
+          "distanceKm": 70.73,
+          "solverStops": 2
+        }
+      },
+      "stops": [
+        {
+          "id": "dfe5fe69-121c-469c-bd39-89d63df53fc7",
+          "sequence": 1,
+          "type": "DEPOT_START",
+          "warehouseCode": "WH-QA-P3-HAN-A",
+          "status": "COMPLETED",
+          "plannedArrivalTime": null,
+          "actualDepartureTime": "2026-12-16T16:48:19.207Z",
+          "loadTasks": 0,
+          "unloadTasks": 0
+        },
+        {
+          "id": "510761e5-2823-4a43-853d-ec0d14538d74",
+          "sequence": 2,
+          "type": "PICKUP",
+          "warehouseCode": "WH-QA-P3-HAN-A",
+          "status": "COMPLETED",
+          "plannedArrivalTime": "2026-12-16T16:48:14.254Z",
+          "actualDepartureTime": "2026-12-16T16:48:19.207Z",
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "cdf08343-44a3-402d-9462-b39071006bac",
+          "sequence": 3,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-QA-P3-HAN-B",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-16T17:24:43.254Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "b6c1a531-52c6-447c-ae54-2b8a19822df0",
+          "sequence": 4,
+          "type": "DEPOT_END",
+          "warehouseCode": "WH-QA-P3-HAN-A",
+          "status": "PENDING",
+          "plannedArrivalTime": null,
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 0
+        }
+      ]
+    },
+    {
+      "branchCode": "BRANCH-SGN",
+      "tripId": "cf60b8a7-f9fe-48db-b53d-a5e9b85cb071",
+      "tripNumber": "TRIP-01DE8E0F-0CCD-4EAC-B12D-540F34A90C42",
+      "username": "p3_qa_sgn_night",
+      "tripStatus": "IN_PROGRESS",
+      "driverStatus": "ON_DUTY",
+      "vehicleStatus": "ON_TRIP",
+      "assignmentStatus": "ACCEPTED",
+      "vehiclePlate": "P3-DRIVER20-20261216-SGN-NIGHT",
+      "plannedStartTime": "2026-12-16T16:48:45.212Z",
+      "actualStartTime": "2026-12-16T16:48:48.935Z",
+      "from": {
+        "code": "WH-QA-P3-SGN-A",
+        "name": "[QA:DRIVER-LIVE-20-SUPABASE-20261216] Kho test dem SGN A"
+      },
+      "to": {
+        "code": "WH-QA-P3-SGN-B",
+        "name": "[QA:DRIVER-LIVE-20-SUPABASE-20261216] Kho test dem SGN B"
+      },
+      "orderCount": 1,
+      "loadPlan": {
+        "status": "VALID",
+        "steps": 2,
+        "placements": 1,
+        "upperTierPlacements": 0
+      },
+      "route": {
+        "distanceKm": 54.998,
+        "solver": {
+          "solverStatus": "SUCCESS",
+          "solverRunId": "job-1797439540757",
+          "distanceKm": 55,
+          "solverStops": 2
+        }
+      },
+      "stops": [
+        {
+          "id": "319d35ea-cb31-4145-969b-7a578a1e6a02",
+          "sequence": 1,
+          "type": "DEPOT_START",
+          "warehouseCode": "WH-QA-P3-SGN-A",
+          "status": "COMPLETED",
+          "plannedArrivalTime": null,
+          "actualDepartureTime": "2026-12-16T16:48:48.935Z",
+          "loadTasks": 0,
+          "unloadTasks": 0
+        },
+        {
+          "id": "2e9f7bbb-04d1-4036-b796-f96d70fb5ce9",
+          "sequence": 2,
+          "type": "PICKUP",
+          "warehouseCode": "WH-QA-P3-SGN-A",
+          "status": "COMPLETED",
+          "plannedArrivalTime": "2026-12-16T16:48:45.212Z",
+          "actualDepartureTime": "2026-12-16T16:48:48.935Z",
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "9e27efef-4ffb-46d0-ae6d-4452cf6f08ce",
+          "sequence": 3,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-QA-P3-SGN-B",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-16T17:51:24.212Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "e6e831a5-b0a2-49b8-ae6f-61fe2de75289",
+          "sequence": 4,
+          "type": "DEPOT_END",
+          "warehouseCode": "WH-QA-P3-SGN-A",
+          "status": "PENDING",
+          "plannedArrivalTime": null,
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 0
+        }
+      ]
+    },
+    {
+      "branchCode": "BRANCH-HAN",
+      "tripId": "7081506e-ea21-47d8-801b-fd4e23de359a",
+      "tripNumber": "TRIP-2FF5822A-AEBC-49A2-99E7-7D614628E2CA",
+      "username": "p3_qa_han_1",
+      "tripStatus": "DISPATCHED",
+      "driverStatus": "AVAILABLE",
+      "vehicleStatus": "AVAILABLE",
+      "assignmentStatus": "ASSIGNED",
+      "vehiclePlate": "P3-DRIVER20-20261216-HAN",
+      "plannedStartTime": "2026-12-17T01:10:00.000Z",
+      "actualStartTime": null,
+      "from": {
+        "code": "WH-HN-01",
+        "name": "Kho Chi Nhánh Hà Nội - Long Biên"
+      },
+      "to": {
+        "code": "WH-BNH-01",
+        "name": "Kho KCN Yên Phong - Bắc Ninh"
+      },
+      "orderCount": 7,
+      "loadPlan": {
+        "status": "VALID",
+        "steps": 14,
+        "placements": 63,
+        "upperTierPlacements": 0
+      },
+      "route": {
+        "distanceKm": 70.213,
+        "solver": {
+          "solverStatus": "SUCCESS",
+          "solverRunId": "job-1797439442187",
+          "distanceKm": 70.21,
+          "solverStops": 14
+        }
+      },
+      "stops": [
+        {
+          "id": "a7ba0b6c-408d-43a9-b277-36e992493bfc",
+          "sequence": 1,
+          "type": "DEPOT_START",
+          "warehouseCode": "WH-HN-01",
+          "status": "PENDING",
+          "plannedArrivalTime": null,
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 0
+        },
+        {
+          "id": "ab517ef7-3197-40bf-b94e-f09057dc4e38",
+          "sequence": 2,
+          "type": "PICKUP",
+          "warehouseCode": "WH-HN-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:10:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "d42fcde2-f5ed-4726-977d-91bdd9770575",
+          "sequence": 3,
+          "type": "PICKUP",
+          "warehouseCode": "WH-HN-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:14:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 2,
+          "unloadTasks": 0
+        },
+        {
+          "id": "5aa92b34-a4de-4773-9537-bfd35f7afd71",
+          "sequence": 4,
+          "type": "PICKUP",
+          "warehouseCode": "WH-HN-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:18:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "cbd51842-12d6-4281-a3f8-44f83618ff5a",
+          "sequence": 5,
+          "type": "PICKUP",
+          "warehouseCode": "WH-HN-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:22:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "bdd6b54c-74ed-4e7f-9647-667f2e61e102",
+          "sequence": 6,
+          "type": "PICKUP",
+          "warehouseCode": "WH-HN-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:26:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "a13696ea-3c51-4892-ad0e-ff494550e016",
+          "sequence": 7,
+          "type": "PICKUP",
+          "warehouseCode": "WH-HN-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:30:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 2,
+          "unloadTasks": 0
+        },
+        {
+          "id": "c28280b4-bf42-48cb-b33e-c2cb2d0349fa",
+          "sequence": 8,
+          "type": "PICKUP",
+          "warehouseCode": "WH-HN-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:34:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "18b6a8ed-bc0d-4e87-9954-efb225d51bd4",
+          "sequence": 9,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BNH-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:10:05.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "2f215c43-20e5-4bad-81c6-0123d069b802",
+          "sequence": 10,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BNH-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:14:05.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 2
+        },
+        {
+          "id": "032f5c6c-ddc4-4a1c-b2f5-956d7dec3f5e",
+          "sequence": 11,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BNH-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:18:05.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "789e3890-89b5-426d-b5ea-d1439f366f81",
+          "sequence": 12,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BNH-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:22:05.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "d40d8411-c220-4786-b1a9-ce73fe612ad7",
+          "sequence": 13,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BNH-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:26:05.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "3e3336da-cdb8-4f7d-8842-4e69d13a0075",
+          "sequence": 14,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BNH-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:30:05.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 2
+        },
+        {
+          "id": "4e16419f-775b-4646-9897-917d645efa12",
+          "sequence": 15,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BNH-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:34:05.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "063663bf-27d7-4590-9f14-d7f54d20c2a4",
+          "sequence": 16,
+          "type": "DEPOT_END",
+          "warehouseCode": "WH-HN-01",
+          "status": "PENDING",
+          "plannedArrivalTime": null,
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 0
+        }
+      ]
+    },
+    {
+      "branchCode": "BRANCH-DAD",
+      "tripId": "23c1e4bb-700a-4575-b443-78a67b89f5fd",
+      "tripNumber": "TRIP-0D6A6921-934D-4802-A98C-E6C67661DD31",
+      "username": "p3_qa_dad_1",
+      "tripStatus": "DISPATCHED",
+      "driverStatus": "AVAILABLE",
+      "vehicleStatus": "AVAILABLE",
+      "assignmentStatus": "ASSIGNED",
+      "vehiclePlate": "P3-DRIVER20-20261216-DAD",
+      "plannedStartTime": "2026-12-17T01:10:00.000Z",
+      "actualStartTime": null,
+      "from": {
+        "code": "WH-DAD-01",
+        "name": "Kho Chi Nhánh Đà Nẵng - Hòa Cầm"
+      },
+      "to": {
+        "code": "WH-QNG-01",
+        "name": "Kho demo – Nhà máy Lọc dầu Dung Quất"
+      },
+      "orderCount": 6,
+      "loadPlan": {
+        "status": "VALID",
+        "steps": 12,
+        "placements": 48,
+        "upperTierPlacements": 0
+      },
+      "route": {
+        "distanceKm": 241.728,
+        "solver": {
+          "solverStatus": "SUCCESS",
+          "solverRunId": "job-1797439483510",
+          "distanceKm": 241.73,
+          "solverStops": 12
+        }
+      },
+      "stops": [
+        {
+          "id": "e80561a8-d992-40e3-b333-89ec30e2e11b",
+          "sequence": 1,
+          "type": "DEPOT_START",
+          "warehouseCode": "WH-DAD-01",
+          "status": "PENDING",
+          "plannedArrivalTime": null,
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 0
+        },
+        {
+          "id": "b2191f85-c633-4ba8-802e-3694e6b24619",
+          "sequence": 2,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DAD-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:10:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 2,
+          "unloadTasks": 0
+        },
+        {
+          "id": "3a381239-ac04-4420-ae99-8e7b98073560",
+          "sequence": 3,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DAD-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:14:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "19779e4d-bde5-456f-8aeb-27a5a1cc9186",
+          "sequence": 4,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DAD-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:18:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "ed5c2a05-263d-4e17-99f4-3650e09d26b3",
+          "sequence": 5,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DAD-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:22:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 2,
+          "unloadTasks": 0
+        },
+        {
+          "id": "2cd7b879-c5da-45b9-9bdd-a8bc130eed13",
+          "sequence": 6,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DAD-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:26:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "8b7f04fb-5aa7-496f-8a63-a019c8198918",
+          "sequence": 7,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DAD-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:30:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "0c7378be-3bb7-42c7-83a9-fef38b4072f6",
+          "sequence": 8,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-QNG-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T03:15:21.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 2
+        },
+        {
+          "id": "c07d324f-bc5f-425b-9b45-b14602172b3a",
+          "sequence": 9,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-QNG-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T03:19:21.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "548aab1e-52c1-47a2-9f4a-043015038a1d",
+          "sequence": 10,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-QNG-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T03:23:21.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "8908846f-16ce-4b12-a667-3dd4770e5a7c",
+          "sequence": 11,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-QNG-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T03:27:21.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 2
+        },
+        {
+          "id": "4719f2de-a61c-4ad0-8d69-0ec5357e8275",
+          "sequence": 12,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-QNG-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T03:31:21.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "63f71365-b317-4525-b967-4e53d567ae6d",
+          "sequence": 13,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-QNG-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T03:35:21.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "7dfe63ef-fdc9-4fc6-b646-97dafe082d3b",
+          "sequence": 14,
+          "type": "DEPOT_END",
+          "warehouseCode": "WH-DAD-01",
+          "status": "PENDING",
+          "plannedArrivalTime": null,
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 0
+        }
+      ]
+    },
+    {
+      "branchCode": "BRANCH-SGN",
+      "tripId": "519e2791-a2ff-453f-8144-e32b998eb978",
+      "tripNumber": "TRIP-8C08D892-2EB6-49BE-ACF7-BBF376440053",
+      "username": "p3_qa_sgn_1",
+      "tripStatus": "DISPATCHED",
+      "driverStatus": "AVAILABLE",
+      "vehicleStatus": "AVAILABLE",
+      "assignmentStatus": "ASSIGNED",
+      "vehiclePlate": "P3-DRIVER20-20261216-SGN",
+      "plannedStartTime": "2026-12-17T01:10:00.000Z",
+      "actualStartTime": null,
+      "from": {
+        "code": "WH-DNI-01",
+        "name": "Kho KCN Amata - Biên Hòa, Đồng Nai"
+      },
+      "to": {
+        "code": "WH-BDU-01",
+        "name": "Kho VSIP I - Thuận An, Bình Dương"
+      },
+      "orderCount": 7,
+      "loadPlan": {
+        "status": "VALID",
+        "steps": 14,
+        "placements": 63,
+        "upperTierPlacements": 0
+      },
+      "route": {
+        "distanceKm": 51.103,
+        "solver": {
+          "solverStatus": "SUCCESS",
+          "solverRunId": "job-1797439524480",
+          "distanceKm": 51.1,
+          "solverStops": 14
+        }
+      },
+      "stops": [
+        {
+          "id": "8d338546-5c50-444c-a0d7-76899c7d0c27",
+          "sequence": 1,
+          "type": "DEPOT_START",
+          "warehouseCode": "WH-DNI-01",
+          "status": "PENDING",
+          "plannedArrivalTime": null,
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 0
+        },
+        {
+          "id": "35ff306b-48fb-4e70-9b3f-99b9953742b1",
+          "sequence": 2,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DNI-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:10:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "20943ce9-4a34-482e-acfd-95fd25a6f273",
+          "sequence": 3,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DNI-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:14:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 2,
+          "unloadTasks": 0
+        },
+        {
+          "id": "78a6957f-242a-48bb-bca5-0cc2c8315d7f",
+          "sequence": 4,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DNI-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:18:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "d87dbbff-b5af-4151-bcb2-384e0fa262d0",
+          "sequence": 5,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DNI-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:22:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "b0fc381b-1d78-4da7-a8e9-2c1a983fea90",
+          "sequence": 6,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DNI-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:26:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "05c25c75-6edd-4868-a531-989e97009199",
+          "sequence": 7,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DNI-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:30:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 2,
+          "unloadTasks": 0
+        },
+        {
+          "id": "b53d3a40-4ac8-423d-8c4b-f7b83bb9893d",
+          "sequence": 8,
+          "type": "PICKUP",
+          "warehouseCode": "WH-DNI-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T01:34:00.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 1,
+          "unloadTasks": 0
+        },
+        {
+          "id": "487c894b-5007-4e9f-a458-aa2e3032f0fd",
+          "sequence": 9,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BDU-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:36:14.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "2469b9fc-9517-4e51-b43c-bf83a9f95064",
+          "sequence": 10,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BDU-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:40:14.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 2
+        },
+        {
+          "id": "6947f19f-7bc9-4c2e-b8c4-cbbaf1f49f5d",
+          "sequence": 11,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BDU-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:44:14.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "0be1033a-bd93-4514-a946-c926e04658a4",
+          "sequence": 12,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BDU-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:48:14.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "c3196661-9ae8-48f2-b3d3-7e871668f83a",
+          "sequence": 13,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BDU-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:52:14.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "7150fa89-e5bf-4f27-a97d-e90a072273da",
+          "sequence": 14,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BDU-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T02:56:14.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 2
+        },
+        {
+          "id": "80f4bde8-70e3-4524-9cc8-8242c6768217",
+          "sequence": 15,
+          "type": "DELIVERY",
+          "warehouseCode": "WH-BDU-01",
+          "status": "PENDING",
+          "plannedArrivalTime": "2026-12-17T03:00:14.000Z",
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 1
+        },
+        {
+          "id": "29219926-373b-4803-b9eb-0f21704533eb",
+          "sequence": 16,
+          "type": "DEPOT_END",
+          "warehouseCode": "WH-DNI-01",
+          "status": "PENDING",
+          "plannedArrivalTime": null,
+          "actualDepartureTime": null,
+          "loadTasks": 0,
+          "unloadTasks": 0
+        }
+      ]
+    }
+  ],
+  "orders": [
+    {
+      "reference": "H01",
+      "branchCode": "BRANCH-HAN",
+      "orderId": "b67ed69e-59a3-4b3d-a9f3-4646d42df549",
+      "orderNumber": "HUB-DA805F9A-45A9-43B6-8187-FB29C4DB300A",
+      "receiptNumber": "WRC-936B8C0D-29A3-4937-9A02-E4C1DD860E5C",
+      "packages": [
+        {
+          "lengthMm": 480,
+          "widthMm": 360,
+          "heightMm": 280,
+          "weightG": "16000"
+        }
+      ],
+      "scenarioId": "BRANCH-HAN",
+      "tripNumber": "TRIP-2FF5822A-AEBC-49A2-99E7-7D614628E2CA",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "H02",
+      "branchCode": "BRANCH-HAN",
+      "orderId": "25916ede-f6be-4ffc-b51c-c841f9a6d6aa",
+      "orderNumber": "HUB-4FF144FF-5712-4AC6-9111-B1168E899D65",
+      "receiptNumber": "WRC-1D9351C8-6140-46D8-BE16-EDB5F7CEA146",
+      "packages": [
+        {
+          "lengthMm": 540,
+          "widthMm": 400,
+          "heightMm": 320,
+          "weightG": "21000"
+        },
+        {
+          "lengthMm": 430,
+          "widthMm": 310,
+          "heightMm": 260,
+          "weightG": "11000"
+        }
+      ],
+      "scenarioId": "BRANCH-HAN",
+      "tripNumber": "TRIP-2FF5822A-AEBC-49A2-99E7-7D614628E2CA",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "H03",
+      "branchCode": "BRANCH-HAN",
+      "orderId": "6d74f49c-ad46-4240-8072-f46de3f1e401",
+      "orderNumber": "HUB-ED679BC2-FD70-46BF-8A33-37659E2CC9E8",
+      "receiptNumber": "WRC-556AA1BF-4512-4D95-BEAF-1CDB0D4FE1EA",
+      "packages": [
+        {
+          "lengthMm": 620,
+          "widthMm": 420,
+          "heightMm": 350,
+          "weightG": "26000"
+        }
+      ],
+      "scenarioId": "BRANCH-HAN",
+      "tripNumber": "TRIP-2FF5822A-AEBC-49A2-99E7-7D614628E2CA",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "H04",
+      "branchCode": "BRANCH-HAN",
+      "orderId": "5b55a0f6-051c-4456-8848-ea52f7110d78",
+      "orderNumber": "HUB-5626E567-391E-4A81-B833-22B6C5AEB367",
+      "receiptNumber": "WRC-59287195-CECE-48F7-ADEF-EA6DEB770319",
+      "packages": [
+        {
+          "lengthMm": 500,
+          "widthMm": 340,
+          "heightMm": 300,
+          "weightG": "18000"
+        }
+      ],
+      "scenarioId": "BRANCH-HAN",
+      "tripNumber": "TRIP-2FF5822A-AEBC-49A2-99E7-7D614628E2CA",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "H05",
+      "branchCode": "BRANCH-HAN",
+      "orderId": "d6b6d9d4-eee4-494b-b1af-d3d48fcb0c72",
+      "orderNumber": "HUB-EF6A5E54-9480-454A-88FA-A4E113A905CC",
+      "receiptNumber": "WRC-4CD3E60B-2EBD-4E59-B238-2E673D67C850",
+      "packages": [
+        {
+          "lengthMm": 690,
+          "widthMm": 470,
+          "heightMm": 360,
+          "weightG": "32000"
+        }
+      ],
+      "scenarioId": "BRANCH-HAN",
+      "tripNumber": "TRIP-2FF5822A-AEBC-49A2-99E7-7D614628E2CA",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "H06",
+      "branchCode": "BRANCH-HAN",
+      "orderId": "f5c81c7b-c6c5-4ecc-bae0-00569a3fa4d9",
+      "orderNumber": "HUB-90EE6579-77A2-4434-83C3-E51F19BCD1EB",
+      "receiptNumber": "WRC-231C9340-2E27-4875-97CD-869031E3EC52",
+      "packages": [
+        {
+          "lengthMm": 450,
+          "widthMm": 350,
+          "heightMm": 280,
+          "weightG": "14500"
+        },
+        {
+          "lengthMm": 390,
+          "widthMm": 300,
+          "heightMm": 240,
+          "weightG": "8500"
+        }
+      ],
+      "scenarioId": "BRANCH-HAN",
+      "tripNumber": "TRIP-2FF5822A-AEBC-49A2-99E7-7D614628E2CA",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "H07",
+      "branchCode": "BRANCH-HAN",
+      "orderId": "38790d30-8aa8-47d1-a547-b97a0027c61a",
+      "orderNumber": "HUB-4CD94BDA-1861-465E-AD9A-717A3EEAFA76",
+      "receiptNumber": "WRC-4DB65B53-3B73-4A1F-8940-32C47C57B47E",
+      "packages": [
+        {
+          "lengthMm": 560,
+          "widthMm": 380,
+          "heightMm": 330,
+          "weightG": "19000"
+        }
+      ],
+      "scenarioId": "BRANCH-HAN",
+      "tripNumber": "TRIP-2FF5822A-AEBC-49A2-99E7-7D614628E2CA",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "D01",
+      "branchCode": "BRANCH-DAD",
+      "orderId": "44d38068-59f1-4b00-adee-7c48c81773e0",
+      "orderNumber": "HUB-9F2310C5-477D-493D-8C01-376F47BA0C9E",
+      "receiptNumber": "WRC-BF336B7B-C786-4E9E-BE17-408F40CC6260",
+      "packages": [
+        {
+          "lengthMm": 470,
+          "widthMm": 340,
+          "heightMm": 290,
+          "weightG": "14000"
+        }
+      ],
+      "scenarioId": "BRANCH-DAD",
+      "tripNumber": "TRIP-0D6A6921-934D-4802-A98C-E6C67661DD31",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "D02",
+      "branchCode": "BRANCH-DAD",
+      "orderId": "4ce172e0-a1ba-44b4-84fc-660c25378dc7",
+      "orderNumber": "HUB-B70C1AE2-47B5-4E7E-BA05-8A38E5ACF23C",
+      "receiptNumber": "WRC-7D035D3A-3D40-44FA-9E1F-3106014C84AF",
+      "packages": [
+        {
+          "lengthMm": 550,
+          "widthMm": 390,
+          "heightMm": 320,
+          "weightG": "18500"
+        }
+      ],
+      "scenarioId": "BRANCH-DAD",
+      "tripNumber": "TRIP-0D6A6921-934D-4802-A98C-E6C67661DD31",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "D03",
+      "branchCode": "BRANCH-DAD",
+      "orderId": "43e93c4a-8681-4a75-aeb0-ec72580458c5",
+      "orderNumber": "HUB-1336F3B6-860B-4AF2-8425-568AAD56ACDD",
+      "receiptNumber": "WRC-0231206F-1C85-433D-B3B4-EA3D9DB9D767",
+      "packages": [
+        {
+          "lengthMm": 650,
+          "widthMm": 430,
+          "heightMm": 370,
+          "weightG": "28000"
+        },
+        {
+          "lengthMm": 480,
+          "widthMm": 330,
+          "heightMm": 250,
+          "weightG": "11500"
+        }
+      ],
+      "scenarioId": "BRANCH-DAD",
+      "tripNumber": "TRIP-0D6A6921-934D-4802-A98C-E6C67661DD31",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "D04",
+      "branchCode": "BRANCH-DAD",
+      "orderId": "fd761788-355b-421c-a1f6-8147b2b97dd1",
+      "orderNumber": "HUB-F7FBFBDF-7359-435A-A58B-208D45D1D3D6",
+      "receiptNumber": "WRC-D3282482-CD4C-4229-9A0B-4A4408830D89",
+      "packages": [
+        {
+          "lengthMm": 590,
+          "widthMm": 400,
+          "heightMm": 340,
+          "weightG": "24000"
+        }
+      ],
+      "scenarioId": "BRANCH-DAD",
+      "tripNumber": "TRIP-0D6A6921-934D-4802-A98C-E6C67661DD31",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "D05",
+      "branchCode": "BRANCH-DAD",
+      "orderId": "bb830fcc-b2d0-40b6-9877-bf50ec11e1af",
+      "orderNumber": "HUB-11367417-A4AC-40EE-80E2-5863E5F2F50D",
+      "receiptNumber": "WRC-E268B2C3-7289-4498-BBDA-AC7D11BFBD61",
+      "packages": [
+        {
+          "lengthMm": 420,
+          "widthMm": 330,
+          "heightMm": 310,
+          "weightG": "12000"
+        }
+      ],
+      "scenarioId": "BRANCH-DAD",
+      "tripNumber": "TRIP-0D6A6921-934D-4802-A98C-E6C67661DD31",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "D06",
+      "branchCode": "BRANCH-DAD",
+      "orderId": "1c1c4d8c-a75d-4c9d-9787-5b85e245ec74",
+      "orderNumber": "HUB-6C8E686C-EFC3-4138-95FF-2B8BEC174538",
+      "receiptNumber": "WRC-A03EF706-C4CC-42ED-A164-13E174C4A0BD",
+      "packages": [
+        {
+          "lengthMm": 610,
+          "widthMm": 450,
+          "heightMm": 350,
+          "weightG": "27500"
+        },
+        {
+          "lengthMm": 380,
+          "widthMm": 300,
+          "heightMm": 220,
+          "weightG": "8000"
+        }
+      ],
+      "scenarioId": "BRANCH-DAD",
+      "tripNumber": "TRIP-0D6A6921-934D-4802-A98C-E6C67661DD31",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "S01",
+      "branchCode": "BRANCH-SGN",
+      "orderId": "75c155cb-e411-4054-8d24-8715f58ce1c4",
+      "orderNumber": "HUB-73185474-88FE-465A-8AFD-7D8DAFC077F1",
+      "receiptNumber": "WRC-36570B9E-9DD3-4C62-A7CB-8321E72BCFD3",
+      "packages": [
+        {
+          "lengthMm": 600,
+          "widthMm": 420,
+          "heightMm": 330,
+          "weightG": "22500"
+        }
+      ],
+      "scenarioId": "BRANCH-SGN",
+      "tripNumber": "TRIP-8C08D892-2EB6-49BE-ACF7-BBF376440053",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "S02",
+      "branchCode": "BRANCH-SGN",
+      "orderId": "390b19fb-0482-4533-b4ea-81554d4ac428",
+      "orderNumber": "HUB-AFE94A8C-3774-4C0C-9AEE-D0DA6969E626",
+      "receiptNumber": "WRC-89A28BCF-EE14-4AEF-8252-6BD03F802273",
+      "packages": [
+        {
+          "lengthMm": 520,
+          "widthMm": 370,
+          "heightMm": 300,
+          "weightG": "17500"
+        },
+        {
+          "lengthMm": 400,
+          "widthMm": 300,
+          "heightMm": 250,
+          "weightG": "10500"
+        }
+      ],
+      "scenarioId": "BRANCH-SGN",
+      "tripNumber": "TRIP-8C08D892-2EB6-49BE-ACF7-BBF376440053",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "S03",
+      "branchCode": "BRANCH-SGN",
+      "orderId": "3d17b8b9-6dee-41dc-958e-f0fcacb6748a",
+      "orderNumber": "HUB-AEE56DFE-B13D-4506-9045-FF25F214184F",
+      "receiptNumber": "WRC-3856B7E8-C857-4DF1-A66C-2BD6E2837359",
+      "packages": [
+        {
+          "lengthMm": 710,
+          "widthMm": 500,
+          "heightMm": 390,
+          "weightG": "37000"
+        }
+      ],
+      "scenarioId": "BRANCH-SGN",
+      "tripNumber": "TRIP-8C08D892-2EB6-49BE-ACF7-BBF376440053",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "S04",
+      "branchCode": "BRANCH-SGN",
+      "orderId": "db37538d-6aec-41b4-95b4-5ec63fd17cc4",
+      "orderNumber": "HUB-F5B53369-AECB-4AD9-A28E-6C685BA440EF",
+      "receiptNumber": "WRC-6880FB3D-EA46-4976-A203-93B2E39C78DD",
+      "packages": [
+        {
+          "lengthMm": 490,
+          "widthMm": 350,
+          "heightMm": 280,
+          "weightG": "16500"
+        }
+      ],
+      "scenarioId": "BRANCH-SGN",
+      "tripNumber": "TRIP-8C08D892-2EB6-49BE-ACF7-BBF376440053",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "S05",
+      "branchCode": "BRANCH-SGN",
+      "orderId": "bed70ba9-6610-4dc1-b6c9-67615a453864",
+      "orderNumber": "HUB-EED7ED1C-1AB2-460D-B8DD-94D87A3D2558",
+      "receiptNumber": "WRC-0DB51757-F490-4853-944D-C5DA4550C5E1",
+      "packages": [
+        {
+          "lengthMm": 580,
+          "widthMm": 430,
+          "heightMm": 340,
+          "weightG": "29000"
+        }
+      ],
+      "scenarioId": "BRANCH-SGN",
+      "tripNumber": "TRIP-8C08D892-2EB6-49BE-ACF7-BBF376440053",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "S06",
+      "branchCode": "BRANCH-SGN",
+      "orderId": "2e28b140-c243-4902-900b-0f22ed5f5df4",
+      "orderNumber": "HUB-4ECEE4C2-360E-4D6C-A83A-AB6846E67020",
+      "receiptNumber": "WRC-9048556D-6F19-4914-AB8C-1701E1CA1D66",
+      "packages": [
+        {
+          "lengthMm": 660,
+          "widthMm": 460,
+          "heightMm": 350,
+          "weightG": "31000"
+        },
+        {
+          "lengthMm": 450,
+          "widthMm": 340,
+          "heightMm": 260,
+          "weightG": "13000"
+        }
+      ],
+      "scenarioId": "BRANCH-SGN",
+      "tripNumber": "TRIP-8C08D892-2EB6-49BE-ACF7-BBF376440053",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "S07",
+      "branchCode": "BRANCH-SGN",
+      "orderId": "e9edd0cb-c4b3-4e44-ba37-c8480c3e7910",
+      "orderNumber": "HUB-BB4D7242-C576-4D72-8875-318E5F61205A",
+      "receiptNumber": "WRC-392ECC02-1037-4F8B-B38A-8372A6F5DF73",
+      "packages": [
+        {
+          "lengthMm": 570,
+          "widthMm": 390,
+          "heightMm": 320,
+          "weightG": "20500"
+        }
+      ],
+      "scenarioId": "BRANCH-SGN",
+      "tripNumber": "TRIP-8C08D892-2EB6-49BE-ACF7-BBF376440053",
+      "status": "ASSIGNED"
+    },
+    {
+      "reference": "BRANCH-HAN-NIGHT",
+      "branchCode": "BRANCH-HAN",
+      "orderId": "f44ed647-2c34-40b9-b6b7-f21aaf2eebaf",
+      "orderNumber": "HUB-F616DA6B-77C9-46D7-8F82-99230A421216",
+      "receiptNumber": "WRC-06D82A55-3D2B-4089-872F-E6B622F88659",
+      "packages": [
+        {
+          "lengthMm": 530,
+          "widthMm": 400,
+          "heightMm": 300,
+          "weightG": "19500"
+        }
+      ],
+      "scenarioId": "BRANCH-HAN-NIGHT",
+      "tripNumber": "TRIP-832118CE-CC1B-4A1F-8FC9-E71D25F334B2",
+      "status": "IN_TRANSIT"
+    },
+    {
+      "reference": "BRANCH-SGN-NIGHT",
+      "branchCode": "BRANCH-SGN",
+      "orderId": "c284bebf-0a23-470a-a907-13bc579cb10c",
+      "orderNumber": "HUB-ED8D93A8-BDF6-4E18-857F-26AB60468537",
+      "receiptNumber": "WRC-64F428AD-2A03-4B5C-A869-F0185E3C44AF",
+      "packages": [
+        {
+          "lengthMm": 530,
+          "widthMm": 400,
+          "heightMm": 300,
+          "weightG": "19500"
+        }
+      ],
+      "scenarioId": "BRANCH-SGN-NIGHT",
+      "tripNumber": "TRIP-01DE8E0F-0CCD-4EAC-B12D-540F34A90C42",
+      "status": "IN_TRANSIT"
+    }
+  ]
+}

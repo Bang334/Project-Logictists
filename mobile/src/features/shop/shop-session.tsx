@@ -23,7 +23,7 @@ export type ShopRepository = Omit<ShopFixtureRepository, "signIn"> & {
   editDraft?(session: ShopFixtureSession, id: string, version: number): import("./create-order/draft").ShopDraft;
   refreshCatalog?(session: ShopFixtureSession): Promise<ReturnType<ShopFixtureRepository["hubCatalog"]>>;
   decideIntake?(session: ShopFixtureSession, orderId: string, input: import("../hub-live/shop-intake").IntakeCommand, key: string, receipt: string): Promise<void>;
-  confirmService?(session: ShopFixtureSession, orderId: string, version: number, fee: number, key: string): Promise<void>;
+  confirmService?(session: ShopFixtureSession, orderId: string, version: number, fee: number, key: string, estimatedFreightVnd?: number): Promise<void>;
 };
 interface ShopSessionValue {
   state: SessionState;

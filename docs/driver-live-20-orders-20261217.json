@@ -1,0 +1,880 @@
+{
+  "datasetId": "DRIVER-LIVE-20-20261217",
+  "purpose": "Dữ liệu QA giả lập để kiểm tra nhận chuyến và giao nhận kho trên Driver Live",
+  "timeZone": "Asia/Ho_Chi_Minh",
+  "plannedStartAfter": "2026-12-17T08:00:00+07:00",
+  "branches": [
+    {
+      "branchCode": "BRANCH-HAN",
+      "sourceWarehouseCode": "WH-HN-01",
+      "destinationWarehouseCode": "WH-BNH-01",
+      "orders": [
+        {
+          "reference": "H01",
+          "packages": [
+            {
+              "lengthMm": 480,
+              "widthMm": 360,
+              "heightMm": 280,
+              "weightG": "16000"
+            }
+          ]
+        },
+        {
+          "reference": "H02",
+          "packages": [
+            {
+              "lengthMm": 540,
+              "widthMm": 400,
+              "heightMm": 320,
+              "weightG": "21000"
+            },
+            {
+              "lengthMm": 430,
+              "widthMm": 310,
+              "heightMm": 260,
+              "weightG": "11000"
+            }
+          ]
+        },
+        {
+          "reference": "H03",
+          "packages": [
+            {
+              "lengthMm": 620,
+              "widthMm": 420,
+              "heightMm": 350,
+              "weightG": "26000"
+            }
+          ]
+        },
+        {
+          "reference": "H04",
+          "packages": [
+            {
+              "lengthMm": 500,
+              "widthMm": 340,
+              "heightMm": 300,
+              "weightG": "18000"
+            }
+          ]
+        },
+        {
+          "reference": "H05",
+          "packages": [
+            {
+              "lengthMm": 690,
+              "widthMm": 470,
+              "heightMm": 360,
+              "weightG": "32000"
+            }
+          ]
+        },
+        {
+          "reference": "H06",
+          "packages": [
+            {
+              "lengthMm": 450,
+              "widthMm": 350,
+              "heightMm": 280,
+              "weightG": "14500"
+            },
+            {
+              "lengthMm": 390,
+              "widthMm": 300,
+              "heightMm": 240,
+              "weightG": "8500"
+            }
+          ]
+        },
+        {
+          "reference": "H07",
+          "packages": [
+            {
+              "lengthMm": 560,
+              "widthMm": 380,
+              "heightMm": 330,
+              "weightG": "19000"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "branchCode": "BRANCH-DAD",
+      "sourceWarehouseCode": "WH-DAD-01",
+      "destinationWarehouseCode": "WH-QNA-02",
+      "orders": [
+        {
+          "reference": "D01",
+          "packages": [
+            {
+              "lengthMm": 470,
+              "widthMm": 340,
+              "heightMm": 290,
+              "weightG": "14000"
+            }
+          ]
+        },
+        {
+          "reference": "D02",
+          "packages": [
+            {
+              "lengthMm": 550,
+              "widthMm": 390,
+              "heightMm": 320,
+              "weightG": "18500"
+            }
+          ]
+        },
+        {
+          "reference": "D03",
+          "packages": [
+            {
+              "lengthMm": 650,
+              "widthMm": 430,
+              "heightMm": 370,
+              "weightG": "28000"
+            },
+            {
+              "lengthMm": 480,
+              "widthMm": 330,
+              "heightMm": 250,
+              "weightG": "11500"
+            }
+          ]
+        },
+        {
+          "reference": "D04",
+          "packages": [
+            {
+              "lengthMm": 590,
+              "widthMm": 400,
+              "heightMm": 340,
+              "weightG": "24000"
+            }
+          ]
+        },
+        {
+          "reference": "D05",
+          "packages": [
+            {
+              "lengthMm": 420,
+              "widthMm": 330,
+              "heightMm": 310,
+              "weightG": "12000"
+            }
+          ]
+        },
+        {
+          "reference": "D06",
+          "packages": [
+            {
+              "lengthMm": 610,
+              "widthMm": 450,
+              "heightMm": 350,
+              "weightG": "27500"
+            },
+            {
+              "lengthMm": 380,
+              "widthMm": 300,
+              "heightMm": 220,
+              "weightG": "8000"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "branchCode": "BRANCH-SGN",
+      "sourceWarehouseCode": "WH-SGN-01",
+      "destinationWarehouseCode": "WH-DNI-01",
+      "orders": [
+        {
+          "reference": "S01",
+          "packages": [
+            {
+              "lengthMm": 600,
+              "widthMm": 420,
+              "heightMm": 330,
+              "weightG": "22500"
+            }
+          ]
+        },
+        {
+          "reference": "S02",
+          "packages": [
+            {
+              "lengthMm": 520,
+              "widthMm": 370,
+              "heightMm": 300,
+              "weightG": "17500"
+            },
+            {
+              "lengthMm": 400,
+              "widthMm": 300,
+              "heightMm": 250,
+              "weightG": "10500"
+            }
+          ]
+        },
+        {
+          "reference": "S03",
+          "packages": [
+            {
+              "lengthMm": 710,
+              "widthMm": 500,
+              "heightMm": 390,
+              "weightG": "37000"
+            }
+          ]
+        },
+        {
+          "reference": "S04",
+          "packages": [
+            {
+              "lengthMm": 490,
+              "widthMm": 350,
+              "heightMm": 280,
+              "weightG": "16500"
+            }
+          ]
+        },
+        {
+          "reference": "S05",
+          "packages": [
+            {
+              "lengthMm": 580,
+              "widthMm": 430,
+              "heightMm": 340,
+              "weightG": "29000"
+            }
+          ]
+        },
+        {
+          "reference": "S06",
+          "packages": [
+            {
+              "lengthMm": 660,
+              "widthMm": 460,
+              "heightMm": 350,
+              "weightG": "31000"
+            },
+            {
+              "lengthMm": 450,
+              "widthMm": 340,
+              "heightMm": 260,
+              "weightG": "13000"
+            }
+          ]
+        },
+        {
+          "reference": "S07",
+          "packages": [
+            {
+              "lengthMm": 570,
+              "widthMm": 390,
+              "heightMm": 320,
+              "weightG": "20500"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "run": {
+    "environment": "tms_driver_live_20 (QA)",
+    "apiEndpointLan": "http://192.168.1.185:4013",
+    "apiEndpointOnHost": "http://127.0.0.1:4013",
+    "verifiedAt": "2026-12-16T16:21:14.103Z",
+    "orderCount": 20,
+    "packageCount": 26,
+    "tripCount": 3,
+    "jobs": [
+      {
+        "branchCode": "BRANCH-HAN",
+        "jobId": "3062e42d-f816-4727-8ebb-0e82ac9e1455",
+        "candidateNumber": 1,
+        "verifiedOrderCount": 7,
+        "routes": 1,
+        "distanceKm": 59.2,
+        "validatedPacking3d": true
+      },
+      {
+        "branchCode": "BRANCH-DAD",
+        "jobId": "b531ba8d-0719-430f-82f3-4761d881b267",
+        "candidateNumber": 1,
+        "verifiedOrderCount": 6,
+        "routes": 1,
+        "distanceKm": 26.02,
+        "validatedPacking3d": true
+      },
+      {
+        "branchCode": "BRANCH-SGN",
+        "jobId": "b9c38d50-fb8b-4535-9bfc-70ec59659e9d",
+        "candidateNumber": 1,
+        "verifiedOrderCount": 7,
+        "routes": 1,
+        "distanceKm": 46.7,
+        "validatedPacking3d": true
+      }
+    ],
+    "trips": [
+      {
+        "tripId": "6cb5a6ec-07f1-4454-92c4-d2ddc9a67f71",
+        "tripNumber": "TRIP-491FFBED-C4B0-4A8D-ABDA-71102747D487",
+        "branchCode": "BRANCH-DAD",
+        "driverUsername": "dad_driver_1",
+        "assignmentStatus": "ASSIGNED",
+        "tripStatus": "DISPATCHED",
+        "plannedStartTime": "2026-12-17T01:00:00.000Z",
+        "plannedEndTime": "2026-12-17T02:29:45.000Z",
+        "distanceKm": 26.02,
+        "vehiclePlate": "DEMO-DAD-1",
+        "verifiedPackingSteps": 12,
+        "verifiedOnDriverApi": true,
+        "stops": [
+          {
+            "sequence": 1,
+            "type": "DEPOT_START",
+            "warehouseCode": "WH-DAD-01",
+            "loadPackages": 0,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 2,
+            "type": "PICKUP",
+            "warehouseCode": "WH-DAD-01",
+            "loadPackages": 2,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 3,
+            "type": "PICKUP",
+            "warehouseCode": "WH-DAD-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 4,
+            "type": "PICKUP",
+            "warehouseCode": "WH-DAD-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 5,
+            "type": "PICKUP",
+            "warehouseCode": "WH-DAD-01",
+            "loadPackages": 2,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 6,
+            "type": "PICKUP",
+            "warehouseCode": "WH-DAD-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 7,
+            "type": "PICKUP",
+            "warehouseCode": "WH-DAD-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 8,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-QNA-02",
+            "loadPackages": 0,
+            "unloadPackages": 2
+          },
+          {
+            "sequence": 9,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-QNA-02",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 10,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-QNA-02",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 11,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-QNA-02",
+            "loadPackages": 0,
+            "unloadPackages": 2
+          },
+          {
+            "sequence": 12,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-QNA-02",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 13,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-QNA-02",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 14,
+            "type": "DEPOT_END",
+            "warehouseCode": "WH-DAD-01",
+            "loadPackages": 0,
+            "unloadPackages": 0
+          }
+        ]
+      },
+      {
+        "tripId": "52f1de32-93d3-4d60-bb06-98c9c5062204",
+        "tripNumber": "TRIP-941AAD30-13F0-4FB4-915A-8531C1085C9E",
+        "branchCode": "BRANCH-HAN",
+        "driverUsername": "han_driver_1",
+        "assignmentStatus": "ASSIGNED",
+        "tripStatus": "DISPATCHED",
+        "plannedStartTime": "2026-12-17T01:00:00.000Z",
+        "plannedEndTime": "2026-12-17T02:55:51.000Z",
+        "distanceKm": 59.2,
+        "vehiclePlate": "DEMO-HAN-1",
+        "verifiedPackingSteps": 14,
+        "verifiedOnDriverApi": true,
+        "stops": [
+          {
+            "sequence": 1,
+            "type": "DEPOT_START",
+            "warehouseCode": "WH-HN-01",
+            "loadPackages": 0,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 2,
+            "type": "PICKUP",
+            "warehouseCode": "WH-HN-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 3,
+            "type": "PICKUP",
+            "warehouseCode": "WH-HN-01",
+            "loadPackages": 2,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 4,
+            "type": "PICKUP",
+            "warehouseCode": "WH-HN-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 5,
+            "type": "PICKUP",
+            "warehouseCode": "WH-HN-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 6,
+            "type": "PICKUP",
+            "warehouseCode": "WH-HN-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 7,
+            "type": "PICKUP",
+            "warehouseCode": "WH-HN-01",
+            "loadPackages": 2,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 8,
+            "type": "PICKUP",
+            "warehouseCode": "WH-HN-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 9,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-BNH-01",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 10,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-BNH-01",
+            "loadPackages": 0,
+            "unloadPackages": 2
+          },
+          {
+            "sequence": 11,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-BNH-01",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 12,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-BNH-01",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 13,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-BNH-01",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 14,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-BNH-01",
+            "loadPackages": 0,
+            "unloadPackages": 2
+          },
+          {
+            "sequence": 15,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-BNH-01",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 16,
+            "type": "DEPOT_END",
+            "warehouseCode": "WH-HN-01",
+            "loadPackages": 0,
+            "unloadPackages": 0
+          }
+        ]
+      },
+      {
+        "tripId": "16526b68-f605-491a-9f44-f2e480348c5c",
+        "tripNumber": "TRIP-E91C89AE-0F5D-4BFC-B557-7F3715902016",
+        "branchCode": "BRANCH-SGN",
+        "driverUsername": "hcm_driver_2",
+        "assignmentStatus": "ASSIGNED",
+        "tripStatus": "DISPATCHED",
+        "plannedStartTime": "2026-12-17T01:00:00.000Z",
+        "plannedEndTime": "2026-12-17T03:32:28.000Z",
+        "distanceKm": 46.7,
+        "vehiclePlate": "DEMO-HCM-1",
+        "verifiedPackingSteps": 14,
+        "verifiedOnDriverApi": true,
+        "stops": [
+          {
+            "sequence": 1,
+            "type": "DEPOT_START",
+            "warehouseCode": "WH-SGN-01",
+            "loadPackages": 0,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 2,
+            "type": "PICKUP",
+            "warehouseCode": "WH-SGN-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 3,
+            "type": "PICKUP",
+            "warehouseCode": "WH-SGN-01",
+            "loadPackages": 2,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 4,
+            "type": "PICKUP",
+            "warehouseCode": "WH-SGN-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 5,
+            "type": "PICKUP",
+            "warehouseCode": "WH-SGN-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 6,
+            "type": "PICKUP",
+            "warehouseCode": "WH-SGN-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 7,
+            "type": "PICKUP",
+            "warehouseCode": "WH-SGN-01",
+            "loadPackages": 2,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 8,
+            "type": "PICKUP",
+            "warehouseCode": "WH-SGN-01",
+            "loadPackages": 1,
+            "unloadPackages": 0
+          },
+          {
+            "sequence": 9,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-DNI-01",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 10,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-DNI-01",
+            "loadPackages": 0,
+            "unloadPackages": 2
+          },
+          {
+            "sequence": 11,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-DNI-01",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 12,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-DNI-01",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 13,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-DNI-01",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 14,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-DNI-01",
+            "loadPackages": 0,
+            "unloadPackages": 2
+          },
+          {
+            "sequence": 15,
+            "type": "DELIVERY",
+            "warehouseCode": "WH-DNI-01",
+            "loadPackages": 0,
+            "unloadPackages": 1
+          },
+          {
+            "sequence": 16,
+            "type": "DEPOT_END",
+            "warehouseCode": "WH-SGN-01",
+            "loadPackages": 0,
+            "unloadPackages": 0
+          }
+        ]
+      }
+    ],
+    "orders": [
+      {
+        "reference": "D01",
+        "id": "806404ae-2bf1-4bae-8446-9592eac293bd",
+        "orderNumber": "HUB-29D15EC5-86F6-4CCF-BB52-7C847C0FB9F3",
+        "branchCode": "BRANCH-DAD",
+        "receiptNumber": "WRC-D35FE024-3761-43EE-90CC-20C9860126F3",
+        "packageCount": 1,
+        "tripNumber": "TRIP-491FFBED-C4B0-4A8D-ABDA-71102747D487"
+      },
+      {
+        "reference": "D02",
+        "id": "832af1bd-fbe7-4f1d-932e-f86d3cc52043",
+        "orderNumber": "HUB-75743288-462E-4C1D-BCD9-FA1873AFCF8B",
+        "branchCode": "BRANCH-DAD",
+        "receiptNumber": "WRC-50141C82-30ED-4449-A590-74E7BCE82D1A",
+        "packageCount": 1,
+        "tripNumber": "TRIP-491FFBED-C4B0-4A8D-ABDA-71102747D487"
+      },
+      {
+        "reference": "D03",
+        "id": "c1fe2f89-1ace-4078-97e8-47ac175912a4",
+        "orderNumber": "HUB-0307A9C0-D188-48D1-B3F0-375829F2AA50",
+        "branchCode": "BRANCH-DAD",
+        "receiptNumber": "WRC-497C175E-1993-402F-8EDE-4CEC63E32B96",
+        "packageCount": 2,
+        "tripNumber": "TRIP-491FFBED-C4B0-4A8D-ABDA-71102747D487"
+      },
+      {
+        "reference": "D04",
+        "id": "91bc6c86-dc4c-4765-a2d8-dcc2d577a06b",
+        "orderNumber": "HUB-BC687BE9-61DD-456E-845F-59035558A0B3",
+        "branchCode": "BRANCH-DAD",
+        "receiptNumber": "WRC-2C68B612-0535-4363-9226-084F7A92FB69",
+        "packageCount": 1,
+        "tripNumber": "TRIP-491FFBED-C4B0-4A8D-ABDA-71102747D487"
+      },
+      {
+        "reference": "D05",
+        "id": "fdef671e-0996-46df-8d5e-b63dad199de0",
+        "orderNumber": "HUB-29E27827-D7B5-44BA-96B0-38C6EC4CC1CA",
+        "branchCode": "BRANCH-DAD",
+        "receiptNumber": "WRC-D106CF84-A2DE-4C30-ADBB-EF62DE8C691D",
+        "packageCount": 1,
+        "tripNumber": "TRIP-491FFBED-C4B0-4A8D-ABDA-71102747D487"
+      },
+      {
+        "reference": "D06",
+        "id": "81e27d08-94ac-4f59-933b-16cfd26ec245",
+        "orderNumber": "HUB-A6DB2684-23D6-419A-A611-2EC682E0E090",
+        "branchCode": "BRANCH-DAD",
+        "receiptNumber": "WRC-48D19EEA-B6B7-4636-A949-92D0C7ED9715",
+        "packageCount": 2,
+        "tripNumber": "TRIP-491FFBED-C4B0-4A8D-ABDA-71102747D487"
+      },
+      {
+        "reference": "H01",
+        "id": "b9146653-57a2-49cd-a48b-9b809f6516b5",
+        "orderNumber": "HUB-C0D3FC07-B149-4F04-BA39-523256550336",
+        "branchCode": "BRANCH-HAN",
+        "receiptNumber": "WRC-EAF8074A-FF46-4113-986E-93E60643F660",
+        "packageCount": 1,
+        "tripNumber": "TRIP-941AAD30-13F0-4FB4-915A-8531C1085C9E"
+      },
+      {
+        "reference": "H02",
+        "id": "eade0cea-55bf-4c4d-a024-8a22e64b16f5",
+        "orderNumber": "HUB-2439BF54-27A1-4D90-9AAB-C0DD5596F3D9",
+        "branchCode": "BRANCH-HAN",
+        "receiptNumber": "WRC-A91A95EE-4F15-4965-8A2C-40004014B4D0",
+        "packageCount": 2,
+        "tripNumber": "TRIP-941AAD30-13F0-4FB4-915A-8531C1085C9E"
+      },
+      {
+        "reference": "H03",
+        "id": "faa27d84-4180-422a-bb64-056b8ffb686e",
+        "orderNumber": "HUB-67043A96-3426-4450-BFB0-13A7A08F9196",
+        "branchCode": "BRANCH-HAN",
+        "receiptNumber": "WRC-8BCB4C27-CD1A-499F-B7A7-591803C5FE02",
+        "packageCount": 1,
+        "tripNumber": "TRIP-941AAD30-13F0-4FB4-915A-8531C1085C9E"
+      },
+      {
+        "reference": "H04",
+        "id": "44515d23-e7fd-433a-a006-d960689c9a0b",
+        "orderNumber": "HUB-5295A1A9-D32C-4672-87E0-5F4F41EBD4F7",
+        "branchCode": "BRANCH-HAN",
+        "receiptNumber": "WRC-11CB97EF-1065-4A7C-9768-8D1243E95EA4",
+        "packageCount": 1,
+        "tripNumber": "TRIP-941AAD30-13F0-4FB4-915A-8531C1085C9E"
+      },
+      {
+        "reference": "H05",
+        "id": "6ef60319-4886-4dff-8b86-32b2bfb20216",
+        "orderNumber": "HUB-82DB58CF-89DB-472A-BC2E-62D9655EA932",
+        "branchCode": "BRANCH-HAN",
+        "receiptNumber": "WRC-7CB8A7E0-8BF6-454E-A881-F149D4AD68B2",
+        "packageCount": 1,
+        "tripNumber": "TRIP-941AAD30-13F0-4FB4-915A-8531C1085C9E"
+      },
+      {
+        "reference": "H06",
+        "id": "1f8a1bc3-a4f3-4738-bc47-37bc897e6616",
+        "orderNumber": "HUB-C175F30D-7BD4-4248-A7C9-DD23BDD837F6",
+        "branchCode": "BRANCH-HAN",
+        "receiptNumber": "WRC-75BE376D-F876-46F8-BA9F-DECFC38F1095",
+        "packageCount": 2,
+        "tripNumber": "TRIP-941AAD30-13F0-4FB4-915A-8531C1085C9E"
+      },
+      {
+        "reference": "H07",
+        "id": "29afd4d6-e42c-409c-9fcc-c465c7ba1881",
+        "orderNumber": "HUB-B64C49B0-1CD6-48BB-8535-1F1D5572D389",
+        "branchCode": "BRANCH-HAN",
+        "receiptNumber": "WRC-E276CEEA-C5E5-4EFE-81D1-506575C538FA",
+        "packageCount": 1,
+        "tripNumber": "TRIP-941AAD30-13F0-4FB4-915A-8531C1085C9E"
+      },
+      {
+        "reference": "S01",
+        "id": "69a85b6a-1bac-46ca-8260-55a95ba5ef3e",
+        "orderNumber": "HUB-DE966902-4B7C-40B1-8977-D396A0DDD2D4",
+        "branchCode": "BRANCH-SGN",
+        "receiptNumber": "WRC-93371396-7732-4DB6-82CA-6CEC5550C1E8",
+        "packageCount": 1,
+        "tripNumber": "TRIP-E91C89AE-0F5D-4BFC-B557-7F3715902016"
+      },
+      {
+        "reference": "S02",
+        "id": "9ca7d776-f4ad-4f20-9485-89487294b660",
+        "orderNumber": "HUB-AC9982E0-FA0A-4BE3-82A8-14264374D8E5",
+        "branchCode": "BRANCH-SGN",
+        "receiptNumber": "WRC-5F47CDFC-9A6F-4555-A07D-DB7C27E716DF",
+        "packageCount": 2,
+        "tripNumber": "TRIP-E91C89AE-0F5D-4BFC-B557-7F3715902016"
+      },
+      {
+        "reference": "S03",
+        "id": "90f08ad9-8b46-4c4e-befd-bf02c869313e",
+        "orderNumber": "HUB-5ACB5146-D602-400B-8BED-7FC69DDC2A82",
+        "branchCode": "BRANCH-SGN",
+        "receiptNumber": "WRC-EC91A99A-0BE7-4284-97C4-F3817DBEF7D2",
+        "packageCount": 1,
+        "tripNumber": "TRIP-E91C89AE-0F5D-4BFC-B557-7F3715902016"
+      },
+      {
+        "reference": "S04",
+        "id": "b6b03250-139c-4c94-83da-7c104eda7860",
+        "orderNumber": "HUB-616160F8-F558-4A8B-B143-17E6060C02F4",
+        "branchCode": "BRANCH-SGN",
+        "receiptNumber": "WRC-4CA6BFFE-CF7A-4F0B-860E-732EA788A605",
+        "packageCount": 1,
+        "tripNumber": "TRIP-E91C89AE-0F5D-4BFC-B557-7F3715902016"
+      },
+      {
+        "reference": "S05",
+        "id": "e621f07f-9e72-4633-85eb-1f4999a98998",
+        "orderNumber": "HUB-F0AF204B-6FFC-4F28-A704-5259CD06A990",
+        "branchCode": "BRANCH-SGN",
+        "receiptNumber": "WRC-E37B3699-5F2F-4AC8-ADE1-CC4639DA8283",
+        "packageCount": 1,
+        "tripNumber": "TRIP-E91C89AE-0F5D-4BFC-B557-7F3715902016"
+      },
+      {
+        "reference": "S06",
+        "id": "48bdccf9-f8c7-40f4-a496-4089696681ba",
+        "orderNumber": "HUB-5D32EC83-33A0-47DA-8178-47A902503D2D",
+        "branchCode": "BRANCH-SGN",
+        "receiptNumber": "WRC-647B0CCB-69C3-4204-B508-6BD1B33E2CAC",
+        "packageCount": 2,
+        "tripNumber": "TRIP-E91C89AE-0F5D-4BFC-B557-7F3715902016"
+      },
+      {
+        "reference": "S07",
+        "id": "8550e123-9020-4042-ae73-e9ff21375671",
+        "orderNumber": "HUB-A09D11C4-228F-4437-ACE8-155EBAB08FE2",
+        "branchCode": "BRANCH-SGN",
+        "receiptNumber": "WRC-5F3A9E38-2337-40A3-8C5C-B5FDB24AFC58",
+        "packageCount": 1,
+        "tripNumber": "TRIP-E91C89AE-0F5D-4BFC-B557-7F3715902016"
+      }
+    ],
+    "driverScopeVerified": true,
+    "assignmentResponseExpected": "ACCEPT then reload",
+    "fixtureMode": "Synthetic orders, receipts and resources; real API and optimization."
+  }
+}

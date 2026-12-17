@@ -23,7 +23,9 @@ import {
 } from '@ant-design/icons';
 import MapboxMap, { type MapMarker } from './MapboxMap';
 import { Order, OrderItem } from '../types';
+import type { HubOrder } from '../types/hub';
 import { cargoKindLabels } from '../types/orders';
+import { formatCurrency } from '../utils/format';
 import { isFloorRotationLocked } from '../utils/weightBalance';
 import { mapboxApi } from '../api/client';
 
@@ -33,6 +35,7 @@ type DrivingRoute = NonNullable<Awaited<ReturnType<typeof mapboxApi.getDrivingRo
 interface OrderDetailDrawerProps {
   open: boolean;
   order: Order | null;
+  freight?: Pick<HubOrder, 'hubEstimatedAmountVnd' | 'hubFinalAmountVnd'>;
   onClose: () => void;
   onEdit?: (order: Order) => void;
   onCancelOrder?: (order: Order) => void;
@@ -42,6 +45,7 @@ interface OrderDetailDrawerProps {
 export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
   open,
   order,
+  freight,
   onClose,
   onEdit,
   onCancelOrder,
@@ -214,9 +218,20 @@ export const OrderDetailDrawer: React.FC<OrderDetailDrawerProps> = ({
               <div style={{ fontSize: 12, color: '#475569' }}>
                 Ngày đặt: <strong>{new Intl.DateTimeFormat('vi-VN').format(new Date(order.orderedAt))}</strong>
               </div>
-              <div style={{ fontSize: 12, color: '#475569' }}>
-                Giá trị đơn: <strong>{new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(Number(order.totalAmount))}</strong>
-              </div>
+              {freight ? <>
+                <div style={{ fontSize: 12, color: '#475569' }}>
+                  Cước dự kiến: <strong>{freight.hubEstimatedAmountVnd == null ? 'Chưa báo cước' : formatCurrency(freight.hubEstimatedAmountVnd)}</strong>
+                </div>
+                <div style={{ fontSize: 12, color: '#475569' }}>
+                  Cước chính thức: <strong>{freight.hubFinalAmountVnd == null
+                    ? (order.status === 'CANCELLED' ? 'Chưa có cước chính thức' : 'Chờ kho cập nhật')
+                    : formatCurrency(freight.hubFinalAmountVnd)}</strong>
+                </div>
+              </> : (
+                <div style={{ fontSize: 12, color: '#475569' }}>
+                  Giá trị đơn: <strong>{formatCurrency(Number(order.totalAmount))}</strong>
+                </div>
+              )}
               {order.customer?.phone && (
                 <div style={{ fontSize: 12, color: '#64748b' }}>
                   <PhoneOutlined style={{ marginRight: 4 }} />

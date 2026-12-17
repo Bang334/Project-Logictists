@@ -21,9 +21,17 @@ test('warehouse staff marks the assigned warehouse full and confirms a quoted bi
     }
     return route.fulfill({ json: status });
   });
-  await page.route(`**/warehouses/${sourceId}/intake-bills?**`, route =>
-    route.fulfill({ json: { items: [{ id: orderId, orderNumber: 'HUB-PAY-QA', version: 7, amountVnd: 100000,
-      paidAt, waitingForDiscrepancy: false }], total: 1, page: 1, pageSize: 25 } }));
+  await page.route(`**/warehouses/${sourceId}/intake-invoices?**`, route => {
+    const items = paidAt ? [{ id: orderId, orderNumber: 'HUB-PAY-QA', customerName: customer.name, amountVnd: 100000,
+      paidAt, refusedAt: null, refusalReason: null, operatorName: 'NVK QA' }] : [];
+    return route.fulfill({ json: { items, total: items.length, page: 1, pageSize: 25 } });
+  });
+  await page.route(`**/warehouses/${sourceId}/receipts?**`, route => {
+    expect(new URL(route.request().url()).searchParams.get('orderId')).toBe(orderId);
+    const items = [{ id: 'invoice-receipt', receiptNumber: 'WRC-PAID', version: 2, status: 'CONFIRMED',
+      receiptType: 'FROM_SHIPPER', items: [{ packageId, result: 'RECEIVED', condition: 'GOOD' }] }];
+    return route.fulfill({ json: { items, total: 1, page: 1, pageSize: 25 } });
+  });
   await page.route(`**/warehouses/${sourceId}/inbound-orders?**`, route => {
     const query = new URL(route.request().url()).searchParams;
     expect(query.get('view')).toBe('handoff');
@@ -45,7 +53,8 @@ test('warehouse staff marks the assigned warehouse full and confirms a quoted bi
   await expect(page.getByRole('button', { name: 'Chuyển về bình thường' })).toBeVisible();
   const waiting = page.getByRole('row').filter({ hasText: 'HUB-WAIT-QUOTE' });
   await expect(waiting.getByText('Chờ điều phối báo cước')).toBeVisible();
-  await expect(waiting.getByRole('button', { name: 'Xác nhận thanh toán' })).toHaveCount(0);
+  await expect(waiting.getByRole('button', { name: 'Xác nhận thanh toán' })).toBeDisabled();
+  await expect(waiting.getByRole('button', { name: 'Hủy do khách từ chối cước' })).toBeDisabled();
   await page.getByRole('searchbox', { name: 'Tìm mã đơn bàn giao' }).fill('HUB-PAY');
   await page.getByRole('searchbox', { name: 'Tìm mã đơn bàn giao' }).press('Enter');
   await expect(waiting).toHaveCount(0);
@@ -54,10 +63,16 @@ test('warehouse staff marks the assigned warehouse full and confirms a quoted bi
   await handoff.getByRole('button', { name: 'Xác nhận thanh toán' }).click();
   await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
   await expect(handoff).toHaveCount(0);
-  await page.getByRole('tab', { name: 'Thanh toán tại kho' }).click();
+  await page.getByRole('tab', { name: 'Hóa đơn' }).click();
   await expect(page.getByText('Đã thanh toán', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Xác nhận thanh toán' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Xem chi tiết' }).click();
+  const paidInvoice = page.getByRole('dialog', { name: 'Chi tiết hóa đơn' });
+  await expect(paidInvoice.getByText('NVK QA')).toBeVisible();
+  await expect(paidInvoice.getByText('WRC-PAID')).toBeVisible();
+  await expect(paidInvoice.getByRole('button', { name: 'Sửa kiểm đếm' })).toHaveCount(0);
   await page.reload();
-  await page.getByRole('tab', { name: 'Thanh toán tại kho' }).click();
+  await page.getByRole('tab', { name: 'Hóa đơn' }).click();
   await expect(page.getByText('Đã thanh toán', { exact: true })).toBeVisible();
 });
 
@@ -85,6 +100,12 @@ test('warehouse cancels declined freight and records the physical return', async
     cancelled = true;
     return route.fulfill({ status: 201, json: { id: orderId, version: 9, status: 'CANCELLED', pendingPackageCount: 1 } });
   });
+  await page.route(`**/warehouses/${sourceId}/intake-invoices?**`, route => {
+    const items = cancelled ? [{ id: orderId, orderNumber: 'HUB-DECLINED', customerName: customer.name, amountVnd: 100000,
+      paidAt: null, refusedAt: '2026-12-15T01:05:00Z', refusalReason: 'Khách không đồng ý cước chính thức tại kho', operatorName: 'NVK QA' }] : [];
+    return route.fulfill({ json: { items, total: items.length, page: 1, pageSize: 25 } });
+  });
+  await page.route(`**/warehouses/${sourceId}/receipts?**`, route => route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 25 } }));
   await page.route(`**/warehouses/${sourceId}/packages?**`, route => {
     const items = cancelled && !returned ? [{ id: packageId, packageCode: 'PKG-DECLINED', orderId,
       status: 'RETURN_HELD', version: 3, intakeReturnPending: true }] : [];
@@ -100,7 +121,7 @@ test('warehouse cancels declined freight and records the physical return', async
   const discrepancy = page.getByRole('row').filter({ hasText: 'HUB-ACCEPTED-INTAKE' });
   const cancelAction = 'Hủy do khách từ chối cước';
   await expect(discrepancy).toBeVisible();
-  await expect(discrepancy.getByRole('button', { name: cancelAction })).toHaveCount(0);
+  await expect(discrepancy.getByRole('button', { name: cancelAction })).toBeDisabled();
   await declined.getByRole('button', { name: cancelAction }).click();
   await page.getByRole('button', { name: 'Hủy đơn', exact: true }).click();
   await expect(page.getByText('Đơn đã thay đổi. Hãy tải lại.', { exact: true })).toBeVisible();
@@ -115,8 +136,11 @@ test('warehouse cancels declined freight and records the physical return', async
   await page.getByRole('button', { name: 'Xác nhận đã trả kiện' }).click();
   await expect(held).toHaveCount(0);
   await page.reload();
-  await page.getByRole('tab', { name: 'Kiện tại kho' }).click();
-  await expect(held).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Hóa đơn' }).click();
+  await page.getByRole('row').filter({ hasText: 'HUB-DECLINED' }).getByRole('button', { name: 'Xem chi tiết' }).click();
+  const invoice = page.getByRole('dialog', { name: 'Chi tiết hóa đơn' });
+  await expect(invoice.getByText('Cước khách từ chối')).toBeVisible();
+  await expect(invoice.getByText('Khách không đồng ý cước chính thức tại kho')).toBeVisible();
 });
 
 test('admin creates a branch using the location selected on the map', async ({ page }) => {
@@ -330,7 +354,7 @@ async function fixture(page: Page, warehouseRole: boolean, admin = false, lead =
       } } : { state: 'NOT_FOUND' });
     }
     if (path.endsWith('/receiving-status')) return response({ full: false, updatedAt: '2026-12-15T01:00:00Z' });
-    if (path.endsWith('/intake-bills')) return response(paged([]));
+    if (path.endsWith('/intake-invoices')) return response(paged([]));
     if (path.endsWith('/inbound-orders')) {
       const packages = [
         { id: packageId, packageCode: 'PKG-TEST', declaredLengthMm: 300, declaredWidthMm: 200, declaredHeightMm: 100, declaredWeightG: '1000' },
@@ -400,7 +424,11 @@ async function fixture(page: Page, warehouseRole: boolean, admin = false, lead =
     if (path === '/hub/orders' && request.method() === 'GET') return response(paged(order ? [order] : []));
     if (path === '/hub/orders' && request.method() === 'POST') { order = makeOrder(request.postDataJSON() as HubOrderInput); return response(order); }
     if (path === `/hub/orders/${orderId}` && order) return response(order);
-    if (path.startsWith(`/hub/orders/${orderId}/`) && order) {
+    if (path === `/hub/orders/${orderId}/warehouse-options` && order) {
+      return response({ version: order.version, hasRequestedAddresses: false,
+        source: { full: false, options: [] }, destination: { full: false, options: [] } });
+    }
+    if (path.startsWith(`/hub/orders/${orderId}/`) && request.method() === 'POST' && order) {
       const input = request.postDataJSON();
       expect(input.version).toBe(order.version);
       if (path.endsWith('/submit')) order.reviewStatus = 'SUBMITTED';
@@ -508,7 +536,7 @@ test('refreshes a concurrent receipt edit without discarding local input or over
     receiptType: 'FROM_SHIPPER', notes: 'Ghi chú ban đầu', items: [{ packageId, result: 'PENDING' }] };
   state.setReceipt(original);
   await page.goto('/warehouses');
-  await page.getByRole('tab', { name: 'Phiếu kiểm đếm' }).click();
+  await page.getByRole('button', { name: 'Quản lý phiếu kiểm đếm' }).click();
   await page.getByRole('button', { name: 'Sửa kiểm đếm' }).click();
   const dialog = page.getByRole('dialog', { name: 'Sửa phiếu WRC-TEST' });
   const notes = dialog.getByLabel('Ghi chú phiếu');
@@ -1161,7 +1189,8 @@ test('warehouse records an approved recovery and requires the handover name', as
       expect.objectContaining({ packageId: vehicleId, result: 'RECEIVED', condition: 'GOOD' }),
     ]),
   });
-  await page.getByRole('tab', { name: 'Phiếu kiểm đếm', exact: true }).click();
+  await page.getByRole('tab', { name: 'Người gửi bàn giao' }).click();
+  await page.getByRole('button', { name: 'Quản lý phiếu kiểm đếm' }).click();
   await expect(page.getByText('WRC-TEST', { exact: true })).toBeVisible();
 });
 
@@ -1515,8 +1544,7 @@ test('warehouse web workflow with mock API: measurements, failed confirmation/re
     await expect(page.getByLabel(label, { exact: true })).toHaveValue('');
   }
   await page.getByRole('button', { name: 'Lưu phiếu kiểm đếm', exact: true }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByRole('tab', { name: 'Phiếu kiểm đếm' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('dialog', { name: 'Quản lý phiếu kiểm đếm' })).toBeVisible();
   await expect(page.getByText('WRC-TEST', { exact: true })).toBeVisible();
 
   await page.reload();
@@ -1525,7 +1553,7 @@ test('warehouse web workflow with mock API: measurements, failed confirmation/re
   await expect(remainingPackages.getByText('PKG-OTHER', { exact: true })).toBeVisible();
   await expect(remainingPackages.getByText('PKG-TEST', { exact: true })).toHaveCount(0);
   await remainingPackages.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByRole('tab', { name: 'Phiếu kiểm đếm' }).click();
+  await page.getByRole('button', { name: 'Quản lý phiếu kiểm đếm' }).click();
   await expect(page.getByText('WRC-TEST', { exact: true })).toBeVisible();
   const receiptSearch = page.getByRole('searchbox', { name: 'Tìm theo số phiếu' });
   await receiptSearch.fill('  wrc-unknown  ');
@@ -1547,6 +1575,14 @@ test('warehouse web workflow with mock API: measurements, failed confirmation/re
   expect(state.writes.find(w => w.path.endsWith('/receipts'))?.body.items).toEqual([{ packageId, result: 'RECEIVED', condition: 'GOOD' }]);
   await page.reload(); await page.getByRole('tab', { name: 'Kiện tại kho' }).click();
   await expect(page.getByText('PKG-TEST', { exact: true })).toBeVisible(); await expect(page.getByText('READY', { exact: true })).toBeVisible();
+  const searchRequest = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname.endsWith('/packages') && url.searchParams.get('packageCode') === 'pkg-test' && url.searchParams.get('page') === '1';
+  });
+  const packageSearch = page.getByRole('searchbox', { name: 'Tìm mã kiện' });
+  await packageSearch.fill('  pkg-test  ');
+  await packageSearch.press('Enter');
+  await searchRequest;
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole('heading', { name: 'Kho & giao nhận kiện' })).toBeVisible();
   await page.goto('/dispatch-auto');
@@ -1583,7 +1619,7 @@ test('dispatcher can cancel a trip before any package is loaded', async ({ page 
   await expect(page.getByRole('button', { name: 'Hủy chuyến', exact: true })).toHaveCount(0);
 });
 
-test('dispatcher web workflow with mock API: create, submit, review and service confirmation leaves packages DRAFT', async ({ page }) => {
+test('dispatcher web workflow leaves service confirmation to the customer', async ({ page }) => {
   const state = await fixture(page, false);
   await page.goto('/hub-orders');
   await page.getByRole('button', { name: 'Tạo yêu cầu liên kho', exact: true }).click();
@@ -1604,19 +1640,23 @@ test('dispatcher web workflow with mock API: create, submit, review and service 
   await page.getByRole('button', { name: 'Duyệt yêu cầu', exact: true }).click();
   await page.getByRole('combobox', { name: /Quyết định/ }).press('ArrowDown'); await page.getByText('Thông tin đầy đủ — duyệt', { exact: true }).last().click();
   await page.getByRole('button', { name: 'Lưu quyết định', exact: true }).click();
-  await page.getByRole('button', { name: 'Chốt dịch vụ', exact: true }).click(); await page.getByRole('button', { name: 'Khách đã đồng ý', exact: true }).click();
-  await expect(page.getByText('CONFIRMED', { exact: true })).toBeVisible();
+  await expect(page.getByText('Chờ khách xác nhận trên app', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Chốt dịch vụ', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Hủy đơn', exact: true })).toBeVisible();
+  expect(state.writes.some(w => w.path.endsWith('/confirm-service'))).toBe(false);
   expect(state.getOrder()?.items[0].packages[0].status).toBe('DRAFT');
   for (const write of state.writes.filter(w => w.path.startsWith('/hub/orders'))) expect(write.key).toMatch(/^[0-9a-f-]{36}$/);
   const created = state.writes.find(w => w.path === '/hub/orders')?.body;
   expect(created).toMatchObject({ sourceLocationId: sourceId, destinationLocationId: destId, customerId, pickupServiceDurationMinutes: 10, deliveryServiceDurationMinutes: 10 });
   expect(created).not.toHaveProperty('stops');
-  await page.reload(); await expect(page.getByText('CONFIRMED', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Chờ khách xác nhận trên app', { exact: true })).toBeVisible();
 });
 
-test('loaded order cancellation waits for the warehouse to receive the packages', async ({ page }) => {
+test('dispatcher cannot cancel after the customer confirms, even before warehouse receipt', async ({ page }) => {
   await fixture(page, false);
-  const order = { id: orderId, orderNumber: 'HUB-CANCEL-TEST', status: 'ASSIGNED', version: 4,
+  const order = { id: orderId, orderNumber: 'HUB-CANCEL-TEST', status: 'CONFIRMED', version: 4,
+    serviceConfirmedAt: '2026-12-17T01:00:00Z',
     transportMode: 'HUB_TO_HUB', reviewStatus: 'APPROVED', hubCancellationPending: false, customer,
     customerId, branchId, totalPackages: 1, totalWeightKg: 1, totalVolumeM3: 0.001, totalWeightG: '1000',
     totalVolumeMm3: '1000000', operationalTimezone: 'Asia/Ho_Chi_Minh', packageDataStatus: 'COMPLETE',
@@ -1626,18 +1666,16 @@ test('loaded order cancellation waits for the warehouse to receive the packages'
       contactName: 'Test', contactPhone: '0000000000', contactEmail: null, windowStart: null, windowEnd: null, serviceDurationMinutes: 10,
     })), items: [] };
   await page.route('https://hub-api.test/hub/orders**', route => {
-    if (route.request().method() === 'POST') {
-      expect(route.request().postDataJSON()).toEqual({ version: 4, reason: 'Khách đề nghị hủy' });
-      expect(route.request().headers()['idempotency-key']).toMatch(/^[0-9a-f-]{36}$/);
-      order.hubCancellationPending = true;
-      return route.fulfill({ status: 201, json: order });
-    }
+    expect(route.request().method()).toBe('GET');
     return route.fulfill({ json: { total: 1, page: 1, pageSize: 20, items: [order] } });
   });
   await page.goto('/hub-orders');
-  await page.getByRole('button', { name: 'Hủy đơn', exact: true }).click();
-  await page.getByLabel('Lý do hủy', { exact: true }).fill('Khách đề nghị hủy');
-  await page.getByRole('button', { name: 'Gửi yêu cầu hủy', exact: true }).click();
+  const row = page.getByRole('row').filter({ hasText: 'HUB-CANCEL-TEST' });
+  await expect(row).toBeVisible();
+  await expect(row.getByRole('button', { name: 'Hủy đơn', exact: true })).toHaveCount(0);
+  order.status = 'ASSIGNED';
+  order.hubCancellationPending = true;
+  await page.reload();
   await expect(page.getByText('Chờ kho nhận lại kiện', { exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByText('Chờ kho nhận lại kiện', { exact: true })).toBeVisible();

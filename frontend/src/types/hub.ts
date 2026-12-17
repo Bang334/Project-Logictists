@@ -57,7 +57,7 @@ export const handoffStepLabels = {
   AWAITING_FINAL_QUOTE: 'Chờ điều phối chốt cước cuối',
   AWAITING_FINAL_CUSTOMER: 'Chờ khách xác nhận cước cuối',
   PAY: 'Chờ kho thu tiền',
-  WAIT_FINAL: 'Chờ chốt cước hoặc đủ điều kiện thu',
+  WAIT_FINAL: 'Chờ xác nhận phiếu hoặc cước cuối',
 } as const;
 export interface InboundOrder {
   handoffStep?: keyof typeof handoffStepLabels;
@@ -73,7 +73,7 @@ export interface InboundOrder {
 }
 export interface WarehouseStop { id: string; earliestDepartureAt?: string | null; sequence?: number; visitId?: string; blockedByPreviousVisit?: boolean; visitSize?: number; gpsDeparture?: boolean; departureReadyAt?: string | null; stopType: string; status: string; actualArrivalTime: string | null; actualDepartureTime: string | null; plannedArrivalTime: string | null; trip: { id: string; tripNumber: string; version: number; status: string; primaryDriverName?: string; departureDriverStatus?: 'ASSIGNED' | 'ACCEPTED' | 'REJECTED' | null; hubRelayLeg?: 'INBOUND' | 'OUTBOUND' | null; vehicle?: { plateNumber: string; status?: string } }; tasks: Array<{ id: string; action: 'LOAD' | 'UNLOAD'; plannedQuantity?: number; actualQuantity: number | null; package: WarehousePackage | null }>; cancellations?: Array<{ orderId: string; orderNumber: string; packageCodes: string[] }>; recoveryPackageIds?: string[] }
 export interface FreightTariffInput { referenceTripNumber: string; referenceLoadKg: number; minimumVnd: number; volumetricKgPerM3: number }
-export interface ServiceRoute { id: string; sourceLocationId: string; destinationLocationId: string; effectiveFrom: string; effectiveTo: string | null; active: boolean; updatedAt?: string; freightTariff?: (FreightTariffInput & { operatingCostVnd: number }) | null }
+export interface ServiceRoute { id: string; sourceLocationId: string; destinationLocationId: string; effectiveFrom: string; effectiveTo: string | null; active: boolean; updatedAt?: string; commonFreightPolicyVersion?: number; freightTariff?: (FreightTariffInput & { operatingCostVnd: number }) | null }
 export interface WarehouseVehicleIdentity { id: string; plateNumber: string; updatedAt: string }
 export type ParkedWarehouseVehicle = WarehouseVehicleIdentity & { status: string } & (
   | { warehousePresentSince: string; source: 'TRIP' | 'WAREHOUSE' }
@@ -303,6 +303,7 @@ function assertServiceRoute(v: unknown): asserts v is ServiceRoute {
 }
 export function parseServiceRoute(v: unknown): ServiceRoute {
   assertServiceRoute(v);
+  if (v.commonFreightPolicyVersion !== undefined && !positiveInteger(v.commonFreightPolicyVersion)) throw new Error('Phiên bản biểu cước chung không hợp lệ');
   if (v.freightTariff != null) {
     const tariff = v.freightTariff;
     if (!hubRecord(tariff) || !text(tariff.referenceTripNumber) || !positiveInteger(tariff.referenceLoadKg) ||

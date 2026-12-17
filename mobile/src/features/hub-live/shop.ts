@@ -102,6 +102,8 @@ export function order(value: unknown, authorizedCustomerId: string) {
   return { intake, id: text(dto.id), orderNumber: text(dto.orderNumber), version: integer(dto.version, 1), customerId: authorizedCustomerId,
     status: choices(dto.status, orderStatuses), review: nullable(dto.reviewStatus, x => choices(x, reviewStatuses)),
     serviceConfirmedAt: nullable(dto.serviceConfirmedAt, time), protectionFeeVnd: integer(dto.protectionFeeVnd),
+    estimatedFreightVnd: dto.hubEstimatedAmountVnd == null ? null : integer(dto.hubEstimatedAmountVnd, 0, 999999999),
+    finalFreightVnd: dto.hubFinalAmountVnd == null ? null : integer(dto.hubFinalAmountVnd, 0, 999999999),
     manifestState: text(dto.packageDataStatus), items,
     reviewNote: typeof dto.reviewNote === "string" ? dto.reviewNote.trim() : undefined,
     notes: typeof dto.notes === "string" ? dto.notes : undefined,
