@@ -2541,9 +2541,14 @@ class _ReplanConvergenceRelay:
                 self._target(payload)
                 return
 
+            raw_followup_elapsed = float(payload.get('elapsed_sec') or 0.0)
             payload['elapsed_sec'] = round(
-                self._elapsed_offset + float(payload.get('elapsed_sec') or 0.0), 2,
+                self._elapsed_offset + raw_followup_elapsed, 2,
             )
+            if payload.get('last_improved_at') is not None:
+                payload['last_improved_at'] = round(
+                    self._elapsed_offset + float(payload['last_improved_at']), 2,
+                )
             # The fallback keeps the reopened orders on their original trucks.
             if retained_count and self._baseline is not None and payload.get('has_verified_solution'):
                 payload['served_count'] = retained_count + int(payload.get('served_count') or 0)
@@ -2585,6 +2590,17 @@ class _ReplanConvergenceRelay:
                     ):
                         if key in base:
                             payload[key] = base[key]
+                    base_last_imp = base.get('last_improved_at')
+                    if base_last_imp is not None:
+                        payload['last_improved_sec_ago'] = round(
+                            max(0.0, float(payload['elapsed_sec']) - float(base_last_imp)),
+                            2,
+                        )
+                    elif base.get('last_improved_sec_ago') is not None:
+                        payload['last_improved_sec_ago'] = round(
+                            max(0.0, float(base['last_improved_sec_ago']) + raw_followup_elapsed),
+                            2,
+                        )
             self._target(payload)
 
         return _emit
