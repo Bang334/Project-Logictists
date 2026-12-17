@@ -140,6 +140,8 @@ def test_construction_and_ils_include_late_penalties_in_display(monkeypatch):
     from app import alns_engine
 
     req = comparison_request()
+    req.policy.late_delivery_penalty_mode = "NONE"
+    req.policy.late_delivery_penalty_value = 0
     routes = [[ScheduledStop(
         sequence=idx + 1, location_id=point.id, location_name=point.name,
         latitude=point.latitude, longitude=point.longitude, order_id=order.id,

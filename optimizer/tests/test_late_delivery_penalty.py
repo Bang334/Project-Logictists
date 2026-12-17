@@ -260,3 +260,14 @@ def test_default_operational_late_penalty_is_200k_per_day_and_grows_with_latenes
     assert day2_late.operational_late_penalty_vnd == 400_000
     assert day2_late.selection_score_vnd == 450_000
     assert day2_late.operational_late_penalty_vnd > day1_late.operational_late_penalty_vnd
+
+
+def test_default_cost_policies_align_at_200k_per_day():
+    from app.hybrid_alns.models import CostPolicy as HybridCostPolicy
+
+    api_policy = CostPolicy(fuel_price_per_liter_vnd=23_500, monthly_working_minutes=10_560)
+    hybrid_policy = HybridCostPolicy()
+    assert api_policy.late_delivery_penalty_mode == "FIXED_PER_DAY"
+    assert api_policy.late_delivery_penalty_value == 200_000
+    assert hybrid_policy.late_delivery_penalty_mode == "FIXED_PER_DAY"
+    assert hybrid_policy.late_delivery_penalty_value == 200_000

@@ -208,8 +208,8 @@ model Branch {
   workStartTime                 String                  @default("08:00")
   workEndTime                   String                  @default("17:00")
   deliveryGraceDays             Int                     @default(2)
-  lateDeliveryPenaltyMode       LateDeliveryPenaltyMode @default(NONE)
-  lateDeliveryPenaltyValue      Decimal                 @default(0) @db.Decimal(14, 4)
+  lateDeliveryPenaltyMode       LateDeliveryPenaltyMode @default(FIXED_PER_DAY)
+  lateDeliveryPenaltyValue      Decimal                 @default(200000) @db.Decimal(14, 4)
   employees                     Employee[]
   optimizationJobs              OptimizationJob[]
   payrollPeriods                PayrollPeriod[]

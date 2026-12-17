@@ -2730,7 +2730,7 @@ class OrToolsRoutingSolver:
         time_budget_seconds = fleet_request.max_time_seconds or derive_search_policy(fleet_request).time_budget_seconds
         fleet_result = FleetRoutingSolver(
             fleet_request,
-            stagnation_seconds=max(1.5, min(8.0, time_budget_seconds * 0.25)),
+            stagnation_seconds=max(1.5, min(8.0, float(time_budget_seconds) * 0.25)),
         ).solve()
         if fleet_result.routes:
             route = fleet_result.routes[0]

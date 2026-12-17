@@ -176,6 +176,34 @@ def _validate_route_packing_cached(
     return result
 
 
+def pack_scheduled_route(
+    vehicle: FleetVehicle,
+    evaluation: RouteEvaluation,
+    cargo_by_id: Dict[str, CargoItem],
+    policy: CostPolicy,
+    *,
+    allow_layout_search: bool,
+    packing_cache: Dict[Tuple[object, ...], Tuple[bool, str, int]],
+) -> RouteEvaluation:
+    """Check packing on an evaluation from the scheduling pass without rescheduling it."""
+    result = clone_route_evaluation(evaluation)
+    if not result.feasible or result.cost is None:
+        return result
+    valid, reason, balance_penalty = _validate_route_packing_cached(
+        vehicle,
+        result.stops,
+        cargo_by_id,
+        policy,
+        allow_layout_search=allow_layout_search,
+        packing_cache=packing_cache,
+    )
+    if not valid:
+        return RouteEvaluation(False, result.stops, reason)
+    result.cost.weight_balance_penalty_vnd = max(0, balance_penalty)
+    result.cost.total_cost_vnd += result.cost.weight_balance_penalty_vnd
+    return result
+
+
 def schedule_and_evaluate_route(
     vehicle: FleetVehicle,
     driver: DriverOption,
@@ -189,7 +217,7 @@ def schedule_and_evaluate_route(
     *,
     use_fast_packing: bool = True,
     allow_layout_search: bool = True,
-    packing_cache: Optional[Dict[Tuple[object, ...], Tuple[bool, str]]] = None,
+    packing_cache: Optional[Dict[Tuple[object, ...], Tuple[bool, str, int]]] = None,
     order_vehicle_compatible: Callable[[OrderPair, FleetVehicle], bool] = is_order_compatible_with_vehicle_and_warehouses,
     insertion_timeline: Optional[InsertionTimeline] = None,
 ) -> RouteEvaluation:

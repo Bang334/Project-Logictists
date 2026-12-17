@@ -66,13 +66,15 @@ def test_production_hybrid_uses_confirmed_objective_on_small_preserved_case() ->
     assert result.served == result.orders
     # User decision 2026-11-01: production selection score is the objective;
     # preserve the historical operating-cost ceiling as a visible tradeoff.
-    # Travel grace extension (dist_km / avg_daily_distance * 86400) lowers
-    # operational lateness in selection_score_vnd from 1_198_453 to 1_178_720,
-    # and removing time-based cargo_holding_cost in 06cd9e0 reduces cost by 904 VND.
+    # Travel grace extension lowered selection_score_vnd from 1_198_453 to 1_178_720,
+    # removing time-based cargo_holding_cost in 06cd9e0 reduced cost to 542_576,
+    # and LIFO intra-route cycle merging now consolidates both pickups before
+    # LIFO delivery (22.13 km, cost 533_488 <= ref 535_486, selection 1_053_115).
     assert result.reference_cost_vnd == 535_486
-    assert result.cost_vnd == 542_576
-    assert result.selection_score_vnd == 1_177_816
-    assert result.cost_ratio > 1
+    assert result.cost_vnd == 533_488
+    assert result.selection_score_vnd == 1_053_115
+    assert result.cost_ratio < 1
+    assert result.meets_reference is True
 
 
 def test_benchmark_reuses_recorded_search_budget_not_historical_elapsed_time(

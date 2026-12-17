@@ -310,3 +310,247 @@ def test_calendar_salary_stays_fixed_when_active_salary_exceeds_payroll():
     assert objective.driver_idle_salary_allocation_vnd == 0
     assert objective.selection_score_vnd == 1_050_000
 
+
+def test_out_of_region_guidance_adds_only_to_selection_score_not_operating_cost():
+    dn_depot = LocationPoint(id="dep-dn", name="Da Nang", latitude=16.0544, longitude=108.2022, province_code="DN")
+    hn_depot = LocationPoint(id="dep-hn", name="Ha Noi", latitude=21.0285, longitude=105.8542, province_code="HN")
+    dn_vehicle = FleetVehicle(
+        id="veh-dn::day:0",
+        source_vehicle_id="veh-dn",
+        crew_branch_id="branch-dn",
+        service_day_index=0,
+        plate_number="43C-001",
+        length_cm=500,
+        width_cm=200,
+        height_cm=200,
+        payload_limit_kg=3000,
+        depot=dn_depot,
+        available_start_sec=8 * 3600,
+        available_end_sec=17 * 3600,
+        fuel_consumption_liters_per_100_km=18,
+        fixed_operating_cost_vnd=125_000,
+    )
+    hn_vehicle = dn_vehicle.model_copy(
+        update={
+            "id": "veh-hn::day:0",
+            "source_vehicle_id": "veh-hn",
+            "crew_branch_id": "branch-hn",
+            "plate_number": "29H-001",
+            "depot": hn_depot,
+        }
+    )
+    drivers = [
+        DriverOption(
+            id="drv-dn::day:0",
+            source_driver_id="drv-dn",
+            crew_branch_id="branch-dn",
+            service_day_index=0,
+            full_name="Driver DN",
+            fixed_salary_monthly_vnd=0,
+            trip_base_pay_vnd=100_000,
+            per_km_pay_vnd=1_000,
+        ),
+        DriverOption(
+            id="drv-hn::day:0",
+            source_driver_id="drv-hn",
+            crew_branch_id="branch-hn",
+            service_day_index=0,
+            full_name="Driver HN",
+            fixed_salary_monthly_vnd=0,
+            trip_base_pay_vnd=100_000,
+            per_km_pay_vnd=1_000,
+        ),
+    ]
+    p_hn = LocationPoint(id="p-hn", name="P HN", latitude=20.95, longitude=106.05, province_code="HY")
+    d_hn = LocationPoint(id="d-hn", name="D HN", latitude=20.84, longitude=106.68, province_code="HP")
+    order_intra_north = OrderPair(
+        id="ord-north",
+        source_order_id="ord-north",
+        order_number="ORD-N1",
+        pickup_location=p_hn,
+        delivery_location=d_hn,
+        items=[CargoItem(id="it-1", order_id="ord-north", length_cm=50, width_cm=50, height_cm=50, weight_kg=100)],
+        ordered_at_sec=0,
+    )
+    stops = [
+        ScheduledStop(
+            sequence=1, location_id="p-hn", location_name="P HN", latitude=20.95, longitude=106.05,
+            stop_type="PICKUP", order_id="ord-north", allocation_id="ord-north",
+            arrival_time_sec=9 * 3600, departure_time_sec=9 * 3600,
+        ),
+        ScheduledStop(
+            sequence=2, location_id="d-hn", location_name="D HN", latitude=20.84, longitude=106.68,
+            stop_type="DELIVERY", order_id="ord-north", allocation_id="ord-north",
+            arrival_time_sec=11 * 3600, departure_time_sec=11 * 3600,
+        ),
+    ]
+    request = FleetOptimizationRequest(
+        job_id="obj-region",
+        vehicles=[dn_vehicle, hn_vehicle],
+        drivers=drivers,
+        orders=[order_intra_north],
+        policy=CostPolicy(
+            fuel_price_per_liter_vnd=23_500,
+            monthly_working_minutes=12_480,
+            late_delivery_penalty_mode="FIXED_PER_DAY",
+            late_delivery_penalty_value=0,
+            out_of_region_order_penalty_vnd=250_000,
+        ),
+        distance_matrix_meters=[
+            [0, 750_000, 770_000, 810_000],
+            [750_000, 0, 35_000, 105_000],
+            [770_000, 35_000, 0, 85_000],
+            [810_000, 105_000, 85_000, 0],
+        ],
+        duration_matrix_seconds=[
+            [0, 36_000, 37_000, 39_000],
+            [36_000, 0, 2_400, 5_400],
+            [37_000, 2_400, 0, 4_800],
+            [39_000, 5_400, 4_800, 0],
+        ],
+    )
+    dn_served_plan = FleetOptimizationResponse(
+        job_id="obj-region",
+        status="SUCCESS",
+        routes=[
+            OptimizedRoute(
+                vehicle_id="veh-dn::day:0",
+                plate_number="43C-001",
+                vehicle_length_cm=500,
+                vehicle_width_cm=200,
+                service_day_index=0,
+                driver_id="drv-dn::day:0",
+                depot=dn_depot,
+                stops=stops,
+                total_distance_km=1600.0,
+                total_duration_minutes=1200.0,
+                start_time_sec=8 * 3600,
+                end_time_sec=12 * 3600,
+                cost=_route_cost(active_salary_vnd=0, total_cost_vnd=1_000_000),
+                spatial_validation=SpatialValidationResult(is_valid=True),
+            )
+        ],
+        total_cost_vnd=1_000_000,
+    )
+    obj_dn = apply_planning_objective(request, dn_served_plan)
+    assert obj_dn.operating_cost_vnd == 1_000_000
+    assert obj_dn.out_of_region_order_count == 1
+    assert obj_dn.out_of_region_guidance_vnd == 250_000
+    assert obj_dn.selection_score_vnd == 1_250_000
+
+    # Same-region local HN vehicle bears 0 regional penalty
+    hn_served_plan = dn_served_plan.model_copy(
+        update={
+            "routes": [
+                dn_served_plan.routes[0].model_copy(
+                    update={"vehicle_id": "veh-hn::day:0", "plate_number": "29H-001", "driver_id": "drv-hn::day:0", "depot": hn_depot}
+                )
+            ]
+        }
+    )
+    obj_hn = apply_planning_objective(request, hn_served_plan)
+    assert obj_hn.out_of_region_order_count == 0
+    assert obj_hn.out_of_region_guidance_vnd == 0
+    assert obj_hn.selection_score_vnd == 1_000_000
+
+    # Day-2+ continuation vehicle ("cont:<driver>") with end_depot=hn_depot maps back to branch-hn
+    cont_vehicle = hn_vehicle.model_copy(
+        update={
+            "id": "veh-hn::cont:2",
+            "crew_branch_id": "cont:drv-hn",
+            "depot": dn_depot,
+            "end_depot": hn_depot,
+        }
+    )
+    cont_req = request.model_copy(update={"vehicles": [dn_vehicle, hn_vehicle, cont_vehicle]})
+    cont_plan = hn_served_plan.model_copy(
+        update={
+            "routes": [
+                hn_served_plan.routes[0].model_copy(
+                    update={"route_id": "veh-hn::cont:2", "vehicle_id": "veh-hn::cont:2", "depot": dn_depot}
+                )
+            ]
+        }
+    )
+    obj_cont = apply_planning_objective(cont_req, cont_plan)
+    assert obj_cont.out_of_region_order_count == 0
+    assert obj_cont.out_of_region_guidance_vnd == 0
+
+
+def test_unslotted_multiday_corridor_vehicles_do_not_fabricate_day0_calendar_payroll():
+    depot = LocationPoint(id="dep-hn", name="Ha Noi", latitude=21.03, longitude=105.85)
+    veh = FleetVehicle(
+        id="veh-corridor",
+        source_vehicle_id="veh-corridor",
+        service_day_index=0,
+        plate_number="29H-88101",
+        length_cm=720,
+        width_cm=235,
+        height_cm=220,
+        payload_limit_kg=15000,
+        depot=depot,
+        available_start_sec=6 * 3600,
+        available_end_sec=58 * 3600,
+        fuel_consumption_liters_per_100_km=24.0,
+        fixed_operating_cost_vnd=1_800_000,
+    )
+    drv = DriverOption(
+        id="drv-corridor",
+        source_driver_id="drv-corridor",
+        service_day_index=0,
+        full_name="Driver",
+        fixed_salary_monthly_vnd=24_000_000,
+        trip_base_pay_vnd=900_000,
+        per_km_pay_vnd=3500,
+    )
+    order = OrderPair(
+        id="ord-1",
+        source_order_id="ord-1",
+        order_number="ORD-1",
+        pickup_location=depot,
+        delivery_location=LocationPoint(id="dep-dn", name="Da Nang", latitude=16.05, longitude=108.20),
+        items=[CargoItem(id="item-1", order_id="ord-1", length_cm=100, width_cm=100, height_cm=100, weight_kg=100)],
+        ordered_at_sec=0,
+    )
+    req = FleetOptimizationRequest(
+        job_id="corridor-no-slots",
+        vehicles=[veh],
+        drivers=[drv],
+        orders=[order],
+        policy=CostPolicy(fuel_price_per_liter_vnd=23_500, monthly_working_minutes=10_560),
+        distance_matrix_meters=[[0, 10_000, 760_000], [10_000, 0, 760_000], [760_000, 760_000, 0]],
+        duration_matrix_seconds=[[0, 600, 40_000], [600, 0, 40_000], [40_000, 40_000, 0]],
+    )
+    plan = FleetOptimizationResponse(
+        job_id=req.job_id,
+        status="SUCCESS",
+        routes=[
+            OptimizedRoute(
+                vehicle_id="veh-corridor",
+                plate_number="29H-88101",
+                vehicle_length_cm=720,
+                vehicle_width_cm=235,
+                service_day_index=0,
+                driver_id="drv-corridor",
+                depot=depot,
+                stops=[
+                    ScheduledStop(sequence=1, location_id="dep-hn", location_name="HN", stop_type="PICKUP", order_id="ord-1", allocation_id="ord-1", latitude=21.03, longitude=105.85, arrival_time_sec=6 * 3600, departure_time_sec=7 * 3600),
+                    ScheduledStop(sequence=2, location_id="dep-dn", location_name="DN", stop_type="DELIVERY", order_id="ord-1", allocation_id="ord-1", latitude=16.05, longitude=108.20, arrival_time_sec=50 * 3600, departure_time_sec=51 * 3600),
+                ],
+                total_distance_km=760.0,
+                total_duration_minutes=2700.0,
+                start_time_sec=6 * 3600,
+                end_time_sec=51 * 3600,
+                cost=_route_cost(active_salary_vnd=4_000_000, total_cost_vnd=15_000_000),
+                spatial_validation=SpatialValidationResult(is_valid=True),
+            )
+        ],
+        total_cost_vnd=15_000_000,
+    )
+    obj = apply_planning_objective(req, plan)
+    assert obj.driver_calendar_salary_vnd == 4_000_000
+    assert obj.driver_idle_salary_allocation_vnd == 0
+    assert obj.selection_score_vnd == 15_000_000
+
+
+

@@ -1690,7 +1690,9 @@ def _fast_validate_unequal_cycle_uncached(
             )
             for i, s in enumerate(stops)
         ]
-        res = validate_fallback(policy, vehicle, actions, max_search_nodes=300, max_time_seconds=0.02)
+        # Allow enough wall-clock headroom for Windows timer/GC pauses while
+        # max_search_nodes=300 continues to bound actual solver work.
+        res = validate_fallback(policy, vehicle, actions, max_search_nodes=300, max_time_seconds=0.25)
         if not res.is_valid:
             return None
         if enforce_wb:

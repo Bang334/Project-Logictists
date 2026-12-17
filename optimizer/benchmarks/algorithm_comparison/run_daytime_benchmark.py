@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Iterable, List, Sequence
 
 ROOT = Path(__file__).resolve().parents[2]
+_ISSUED_SELECTION_OUTPUTS: set[Path] = set()
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -226,8 +227,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error("Selection is empty: enable at least one case and one engine; check CLI filters too")
     if args.output is None:
         if args.selection_file:
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
-            args.output = DEFAULT_OUTPUT.with_name(f"daytime_selected_{stamp}.json")
+            base_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+            seq = 0
+            while True:
+                stamp = base_stamp if seq == 0 else f"{base_stamp[:-1]}_{seq}Z"
+                candidate = DEFAULT_OUTPUT.with_name(f"daytime_selected_{stamp}.json")
+                if candidate not in _ISSUED_SELECTION_OUTPUTS and not candidate.exists():
+                    _ISSUED_SELECTION_OUTPUTS.add(candidate)
+                    args.output = candidate
+                    break
+                seq += 1
         else:
             args.output = DEFAULT_OUTPUT
     total = len(case_files) * len(args.seeds) * len(args.engines)

@@ -61,7 +61,9 @@ def bounded_spatial_fallback(
         vehicle,
         actions,
         max_search_nodes=256,
-        max_time_seconds=0.02 if demo_stacking is not None else 0.01,
+        # Avoid sub-quantum (10-20ms) timer jitter turning valid layouts into
+        # spurious search timeouts; max_search_nodes=256 caps CPU work.
+        max_time_seconds=0.25 if demo_stacking is not None else 0.15,
     )
     res = enforce_spatial_weight_balance_if_needed(
         demo_stacking, res, cost_policy=cost_policy

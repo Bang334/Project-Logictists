@@ -1,8 +1,9 @@
 import { CheckOutlined, ClockCircleOutlined, PauseCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons';
 import { Button, Progress, Tag, Tooltip } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useProgressClock } from '../hooks/useEarlyStopClock';
 import type { DemoRunJobStatusUI, DemoRunProgressUI } from '../types';
-import { formatElapsedTime } from '../utils/optimizationJobProgress';
+import { formatElapsedTime, getOptimizationSearchPhase } from '../utils/optimizationJobProgress';
 import { ConvergenceTelemetryBox } from './ConvergenceTelemetryBox';
 import './DemoProgressCard.css';
 
@@ -45,12 +46,7 @@ export default function DemoOptimizationProgressCard({
   onCancel,
 }: DemoOptimizationProgressCardProps) {
   const [startedAtMs] = useState(() => Date.now());
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const nowMs = useProgressClock();
 
   const localElapsedSec = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
   const elapsedSec = Math.max(localElapsedSec, progress?.elapsed_sec ?? 0);
@@ -67,6 +63,10 @@ export default function DemoOptimizationProgressCard({
   const stopPending = isStopping || status === 'STOP_REQUESTED';
   const displayOrders = progress?.order_count ?? ordersCount;
   const displayVehicles = progress?.vehicle_count ?? vehiclesCount;
+  const searchPhase = isConvergence && progress?.step_index === 1
+    && status === 'RUNNING' && !stopPending && !isCanceling && !pollFailed
+    ? getOptimizationSearchPhase(progress.phase)
+    : undefined;
 
   const computed = useMemo(() => {
     if (isCanceling || status === 'CANCEL_REQUESTED') {
@@ -98,8 +98,8 @@ export default function DemoOptimizationProgressCard({
         return {
           stepIndex: 1,
           percent: hasVerified ? 62 : Math.min(40, 14 + elapsedSec * 2),
-          title: progress.stage_title,
-          detail: progress.stage_detail,
+          title: searchPhase?.title ?? progress.stage_title,
+          detail: searchPhase?.detail ?? progress.stage_detail,
         };
       }
       const ratio = Math.min(1, elapsedSec / Math.max(1, searchBudgetSec));
@@ -136,7 +136,7 @@ export default function DemoOptimizationProgressCard({
       percent: Math.min(92, percent),
       title: `Bước 2/4 · Đang tối ưu lộ trình Hybrid ALNS & xếp chồng 3D`,
       detail: isConvergence
-        ? `Đang chạy hội tụ 1 lượt liên tục trên đa luồng seed cho kịch bản "${caseName}"…`
+        ? 'Đang chờ bộ giải báo tiến độ tìm kiếm…'
         : `Đang giải kịch bản "${caseName}" trên đa luồng seed & kiểm tra hình học 3D (ngân sách tìm kiếm ~${searchBudgetSec}s / trần ${maxTimeSec}s)…`,
     };
   }, [
@@ -148,6 +148,7 @@ export default function DemoOptimizationProgressCard({
     maxTimeSec,
     pollFailed,
     progress,
+    searchPhase,
     searchBudgetSec,
     status,
     stopPending,
@@ -169,7 +170,7 @@ export default function DemoOptimizationProgressCard({
           </Tag>
           <Tag color="blue">
             {isConvergence
-              ? 'Hội tụ 1 lượt liên tục'
+              ? 'Hội tụ tự động'
               : `Tìm kiếm ~${searchBudgetSec}s · Trần ${maxTimeSec}s`}
           </Tag>
           {displayOrders !== undefined && displayVehicles !== undefined && (
@@ -212,6 +213,8 @@ export default function DemoOptimizationProgressCard({
 
       {isConvergence && progress && (
         <ConvergenceTelemetryBox
+          nowMs={nowMs}
+          searchRunning={progress.step_index === 1 && status === 'RUNNING' && !stopPending && !isCanceling && !pollFailed}
           phase={progress.phase}
           elapsedSec={progress.elapsed_sec}
           isSinglePass={progress.is_single_pass}

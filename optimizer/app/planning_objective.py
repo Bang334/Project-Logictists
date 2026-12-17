@@ -17,6 +17,10 @@ from .route_costing import (
     resolve_order_grace_end_sec,
 )
 
+from .interprovincial import (
+    build_fleet_region_context,
+    out_of_region_order_metrics,
+)
 from .models import (
     FleetOptimizationRequest,
     FleetOptimizationResponse,
@@ -60,6 +64,49 @@ def operational_late_daily_weight_vnd(request: FleetOptimizationRequest) -> int:
     )
 
 
+def has_daily_resource_slots_for_fleet(
+    vehicles: Sequence[object],
+    drivers: Sequence[object],
+    calendar_work_minutes_by_day: Optional[Mapping[int, float]] = None,
+    *,
+    allow_multi_day_without_source: bool = False,
+) -> bool:
+    """Return True when the fleet models fixed per-day calendar shifts rather than continuous multi-day windows."""
+    has_source_ids = any(
+        getattr(v, "source_vehicle_id", None) is not None for v in vehicles
+    ) and any(
+        getattr(d, "source_driver_id", None) is not None for d in drivers
+    )
+    if not has_source_ids:
+        if not allow_multi_day_without_source:
+            return False
+        has_multi_day_slots = any(
+            int(getattr(v, "service_day_index", 0) or 0) > 0 for v in vehicles
+        ) and any(
+            int(getattr(d, "service_day_index", 0) or 0) > 0 for d in drivers
+        )
+        if not has_multi_day_slots:
+            return False
+
+    # Un-slotted continuous multi-day vehicles (e.g. a single day-0 record with a >24h window and id == source_vehicle_id)
+    # represent corridor windows rather than daily shift payroll.
+    if (
+        not calendar_work_minutes_by_day
+        and vehicles
+        and drivers
+        and all(int(getattr(v, "service_day_index", 0) or 0) == 0 for v in vehicles)
+        and all(int(getattr(d, "service_day_index", 0) or 0) == 0 for d in drivers)
+        and all((getattr(v, "source_vehicle_id", None) or getattr(v, "id", None)) == getattr(v, "id", None) for v in vehicles)
+        and all((getattr(d, "source_driver_id", None) or getattr(d, "id", None)) == getattr(d, "id", None) for d in drivers)
+        and any(
+            ((getattr(v, "available_end_sec", 0) or 0) - (getattr(v, "available_start_sec", 0) or 0)) > SECONDS_PER_DAY
+            for v in vehicles
+        )
+    ):
+        return False
+    return True
+
+
 def _calendar_salary_vnd(
     request: FleetOptimizationRequest,
     planning_span_days: int,
@@ -76,10 +123,11 @@ def _calendar_salary_vnd(
     rolling = request.rolling_next_dispatch_sec is not None
     drivers = (request.rolling_benchmark_drivers or request.drivers) if rolling else request.drivers
     vehicles = (request.rolling_benchmark_vehicles or request.vehicles) if rolling else request.vehicles
-    has_daily_resource_slots = any(
-        vehicle.source_vehicle_id is not None for vehicle in vehicles
-    ) and any(driver.source_driver_id is not None for driver in drivers)
-    if not has_daily_resource_slots:
+    if not has_daily_resource_slots_for_fleet(
+        vehicles,
+        drivers,
+        getattr(request, "calendar_work_minutes_by_day", None),
+    ):
         return active_salary_vnd
 
     service_minutes_by_day: Dict[int, float] = defaultdict(float)
@@ -406,11 +454,36 @@ def apply_planning_objective(
         operational_late_penalty_vnd = late_estimate if operational_late_daily_weight_vnd(request) else 0
     else:
         operational_late_penalty_vnd = _operational_late_penalty_vnd(request, plan)
+    order_by_id = {order.id: order for order in request.orders}
+    region_ctx = build_fleet_region_context(request.vehicles, drivers=request.drivers)
+    v_idx_by_slot: Dict[str, int] = {}
+    v_idx_by_source: Dict[str, int] = {}
+    for v_idx, v in enumerate(request.vehicles):
+        v_idx_by_slot[v.id] = v_idx
+        if v.source_vehicle_id:
+            v_idx_by_source.setdefault(v.source_vehicle_id, v_idx)
+    indexed_routes = []
+    for route in plan.routes:
+        v_idx = v_idx_by_slot.get(route.route_id or "")
+        if v_idx is None:
+            v_idx = v_idx_by_slot.get(route.vehicle_id or "")
+        if v_idx is None:
+            v_idx = v_idx_by_source.get(route.vehicle_id or "")
+        if v_idx is not None:
+            indexed_routes.append((v_idx, route.stops))
+    out_region_cnt, out_region_guidance = out_of_region_order_metrics(
+        region_ctx,
+        indexed_routes,
+        order_by_id,
+        int(getattr(request.policy, "out_of_region_order_penalty_vnd", 250_000) or 0),
+    )
+
     selection_score_vnd = (
         plan.total_cost_vnd
         - effective_active_salary_vnd
         + calendar_salary_vnd
         + operational_late_penalty_vnd
+        + out_region_guidance
     )
     grouping = compute_grouping_metrics(request, plan)
     breakdown = PlanningObjectiveBreakdown(
@@ -420,6 +493,8 @@ def apply_planning_objective(
         driver_calendar_salary_vnd=calendar_salary_vnd,
         driver_idle_salary_allocation_vnd=idle_salary_vnd,
         operational_late_penalty_vnd=operational_late_penalty_vnd,
+        out_of_region_order_count=out_region_cnt,
+        out_of_region_guidance_vnd=out_region_guidance,
         estimated_late_order_count=late_count,
         departure_day_deliveries=departure_deliveries,
         estimated_late_penalty_vnd=late_estimate,

@@ -45,18 +45,15 @@ Ngân sách trên vẫn dành phần riêng cho validator hình học và gom tu
 
 ## Khởi tạo trong chế độ hội tụ hai pha
 
-Khi đặt `construction_patience_seconds`, đồng hồ đo thời gian từ lần cải thiện đáng kể gần nhất. Đợt worker đầu chạy độc lập. Từ 50 đơn trở lên, sau khi có nghiệm đã kiểm định, bộ điều phối chia các lượt bổ sung thành nhóm năm lượt. Với bài toán cuốn chiếu, nghiệm có thể phục vụ một phần nếu thỏa các đơn bắt buộc. Với bài toán thông thường, cần nghiệm đủ đơn.
+Khi bật `use_savings_initialization`, bộ điều phối chạy một đợt Savings. Mỗi worker ghép chuỗi, phân xe và thử chèn các đơn còn thiếu vào tuyến khả thi. Nếu còn thời gian trong lượt dựng, worker có thể thử tối đa hai biến thể Savings dùng chung kết quả kiểm tra đơn với xe. Snapshot cũ có `construction_patience_seconds` vẫn chạy hai pha theo quy tắc hiện tại.
 
-- Trước khi có nghiệm đã kiểm định, với ít nhất 50 đơn, từ 4 worker song song và ngân sách mỗi lượt trên 8 giây, các seed có số dư 0 hoặc 1 khi chia cho 4 được phép chạy tối đa gấp đôi ngân sách dựng, trong giới hạn thời gian kiên nhẫn của pha và ngân sách worker. Ví dụ với 8 worker, ngưỡng 60 giây và giới hạn tổng 100 giây, 4 worker có tối đa 32 giây và 4 worker có tối đa 60 giây. Mọi worker vẫn chịu giới hạn chung.
-- Sau khi có nghiệm đủ điều kiện, bốn lượt đầu mỗi nhóm sửa nghiệm tốt nhất và lượt thứ năm dựng độc lập.
+Mỗi worker dựng tối đa 15 giây cho bài dưới 50 đơn hoặc 32 giây cho bài lớn hơn, có thể ngắn hơn khi gần trần chung. Đây là ngân sách thực thi một lượt dựng. Chỉ ALNS có đồng hồ chờ cải thiện.
 
-Với ít nhất 50 đơn và ngân sách Savings từ 8 giây, các seed chẵn của pha dựng ưu tiên ghép những đơn có điểm lấy gần nhau và điểm giao gần nhau theo ma trận đường bộ. Seed lẻ vẫn dùng điểm Savings thông thường. Khi ghép, bộ giải thử các vị trí theo quãng đường tăng thêm, tính cả điểm kết thúc thực của xe nếu có. Với ít nhất 50 đơn, lượt sửa ngắn từ nghiệm đã kiểm định xét tối đa sáu cặp vị trí lấy và giao có quãng đường tăng thêm thấp nhất trên mỗi xe. Kiểm tra lịch và xếp dỡ vẫn bắt buộc trước khi nhận phương án.
+Với ít nhất 50 đơn và ngân sách Savings từ 8 giây, các seed chẵn của pha dựng ưu tiên ghép những đơn có điểm lấy gần nhau và điểm giao gần nhau theo ma trận đường bộ. Seed lẻ vẫn dùng điểm Savings thông thường. Khi ghép, bộ giải thử các vị trí theo quãng đường tăng thêm, tính cả điểm kết thúc thực của xe nếu có. Kiểm tra lịch và xếp dỡ vẫn bắt buộc trước khi chuyển phương án sang ALNS. Với bài toán cuốn chiếu, nghiệm có thể phục vụ một phần nếu thỏa các đơn bắt buộc.
 
-Với ít nhất 50 đơn, nhiều tiến trình và giới hạn tổng hữu hạn, từ 60% ngân sách tìm kiếm trở đi, nếu đã có phương án đủ điều kiện thì các worker rảnh chuyển sang ALNS. Worker đang dựng tiếp tục đến khi trả kết quả hoặc gặp giới hạn chung. Ví dụ với giới hạn 100 giây, cải thiện ở giây 45 không làm ALNS phải đợi đến giây 105. Khi không đặt giới hạn tổng, quy tắc chờ theo lần cải thiện gần nhất vẫn áp dụng. Thời gian hoàn tất kiểm định và trả kết quả có thể vượt giới hạn tìm kiếm.
+Khi có phương án đã kiểm chứng và có worker rảnh, ALNS nhận phương án tốt nhất đang có. Các worker Savings đang chạy có thể hoàn thành lượt đã nhận. Khi cả đợt dựng kết thúc mà chưa có phương án đủ điều kiện, ALNS tự tìm phương án khả thi. Đồng hồ chờ cải thiện bắt đầu ở pha ALNS. Thời gian kiểm định và trả kết quả có thể kéo dài sau khi ngừng tìm kiếm.
 
-Mỗi lượt dùng lại nghiệm có ngân sách tối đa 8 giây cho worker, chưa tính chi phí liên lạc và hoàn tất kiểm định. Worker thử tối đa ba cách gỡ và chèn lại, chọn tối đa 2–4 đơn tùy seed và thử thêm một đơn chưa xếp nếu có. Chỉ các tuyến giữ nguyên mới dùng lại chứng nhận 3D từ nghiệm đầu vào. Các biến thể được đưa qua bước xếp hạng và kiểm định chung, giữ nghiệm ban đầu dự phòng. Worker độc lập vẫn có thể chạy thêm hai biến thể Savings dùng chung kết quả kiểm tra đơn với xe nếu đã xếp đủ đơn và còn thời gian. Pha ALNS nhận nghiệm tốt nhất theo quy tắc chuyển pha hiện có.
-
-Khi thử chèn vào tuyến đang có hàng, solver dùng lại lịch đến trước điểm thay đổi đầu tiên trong cùng lượt xét trên cùng xe. Sau khi chọn vị trí chèn, solver bỏ cache tạm này. Kiểm tra tải, xếp dỡ và kiểm định nghiệm cuối vẫn thực hiện riêng.
+Khi thử chèn vào tuyến đang có hàng, solver dùng lại lịch đến trước điểm thay đổi đầu tiên trong cùng lượt xét trên cùng xe. ALNS dành một phần nhỏ ngân sách chèn để kiểm tra xếp dỡ các vị trí đã qua kiểm tra lịch và tải. Bước kiểm tra xếp dỡ dùng lại lịch đã tính, kể cả khi cần thử lại với tìm kiếm bố trí sâu hơn. Nghiệm cuối vẫn qua kiểm định riêng.
 
 ### Lượt ALNS song song
 

@@ -31,6 +31,7 @@ from .interprovincial import (
     is_driver_compatible_with_vehicle,
     is_order_compatible_with_vehicle_and_warehouses,
     location_identity,
+    published_driving_intervals,
     resolve_rest_policy_limits,
     resolve_vehicle_end_location,
     resolve_vehicle_end_node_index,
@@ -77,7 +78,7 @@ from .rolling_candidate_selector import (
     select_rolling_dispatch_candidates,
 )
 from .route_costing import bind_request_grace_context, build_route_cost_breakdown
-from .route_timeline import build_route_timeline
+from .route_timeline import build_route_timeline, schedule_segments
 from .convergence import DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS, StopMode, StopReason
 from .search_policy import derive_search_seconds_from_ceiling
 from .schedule_demo_transfers import (
@@ -2082,12 +2083,64 @@ def _solve_rolling_horizon_pool(
     verify_manifest(tuple(projected), orders)
 
     # Stitch continuation routes back onto their locked past + A1 prefixes
+    def _prefix_timeline_and_rests(
+        old_route: ReplayRoute,
+        prefix: list[ReplayStop],
+        saved_anchor: DemoRouteAnchor | None,
+    ) -> tuple[list[RouteTimelineSegment], list[RestBreakRecord]]:
+        prefix_len = len(prefix)
+        if old_route.timeline and published_driving_intervals(old_route) is not None:
+            prefix_tl = [seg.model_copy() for seg in old_route.timeline if seg.leg_after_sequence < prefix_len]
+            prefix_rests = [rb.model_copy() for rb in old_route.rest_breaks if rb.leg_after_sequence < prefix_len]
+            if prefix_tl and prefix_tl[-1].end_time_sec == prefix[-1].departure_time_sec:
+                return prefix_tl, prefix_rests
+        if saved_anchor is not None and len(saved_anchor.stop_travel_secs) == prefix_len:
+            prefix_stops = [
+                SimpleNamespace(
+                    sequence=i,
+                    arrival_time_sec=stop.arrival_time_sec,
+                    departure_time_sec=stop.departure_time_sec,
+                    travel_time_sec=drive_sec,
+                )
+                for i, (stop, drive_sec) in enumerate(zip(prefix, saved_anchor.stop_travel_secs, strict=True), start=1)
+            ]
+            rebuilt = schedule_segments(
+                old_route.start_time_sec, prefix[-1].departure_time_sec, prefix_stops, 0, saved_anchor.rests,
+            )
+            if rebuilt is not None:
+                return list(rebuilt), [rb.model_copy() for rb in saved_anchor.rests]
+        return [], []
+
     final_routes: list[ReplayRoute] = list(fixed_routes)
     used_cont_ids: set[str] = set()
     for p_route in projected:
         if p_route.route_id in cont_meta:
-            old_route, prefix, prefix_drive, _, _, _ = cont_meta[p_route.route_id]
+            old_route, prefix, prefix_drive, _, saved_anchor, _ = cont_meta[p_route.route_id]
             used_cont_ids.add(p_route.route_id)
+            prefix_len = len(prefix)
+            prefix_tl, prefix_rests = _prefix_timeline_and_rests(old_route, prefix, saved_anchor)
+            stitched_tl: list[RouteTimelineSegment] = []
+            if prefix_tl and p_route.timeline:
+                suffix_tl = [
+                    seg.model_copy(update={
+                        'leg_after_sequence': prefix_len + seg.leg_after_sequence,
+                        'stop_sequence': (prefix_len + seg.stop_sequence if seg.stop_sequence is not None else None),
+                    })
+                    for seg in p_route.timeline
+                ]
+                stitched_tl = prefix_tl + suffix_tl
+            stitched_rests = (
+                prefix_rests + [rb.model_copy(update={'leg_after_sequence': prefix_len + rb.leg_after_sequence}) for rb in p_route.rest_breaks]
+                if prefix_tl else []
+            )
+            total_drive = (
+                sum(seg.end_time_sec - seg.start_time_sec for seg in stitched_tl if seg.type == 'DRIVE')
+                if stitched_tl else (prefix_drive + p_route.total_driving_sec)
+            )
+            mandatory_rest = (
+                sum(rb.duration_sec for rb in stitched_rests)
+                if prefix_tl else ((saved_anchor.rest_sec if saved_anchor is not None else 0) + p_route.mandatory_rest_sec)
+            )
             final_routes.append(ReplayRoute(
                 route_id=old_route.route_id,
                 vehicle_id=old_route.vehicle_id,
@@ -2096,7 +2149,10 @@ def _solve_rolling_horizon_pool(
                 start_time_sec=old_route.start_time_sec,
                 end_time_sec=max(prefix[-1].departure_time_sec, p_route.end_time_sec),
                 end_location=p_route.end_location,
-                total_driving_sec=prefix_drive + p_route.total_driving_sec,
+                total_driving_sec=total_drive,
+                mandatory_rest_sec=mandatory_rest,
+                rest_breaks=stitched_rests,
+                timeline=stitched_tl,
                 stops=list(prefix) + list(p_route.stops),
             ))
         else:
@@ -2124,19 +2180,39 @@ def _solve_rolling_horizon_pool(
         )
         if err is not None:
             return None
-        combined_rests = (list(saved_anchor.rests) if saved_anchor is not None else []) + list(return_breaks)
-        combined_rest_sec = (saved_anchor.rest_sec if saved_anchor is not None else 0) + return_rest
+        prefix_len = len(prefix)
+        prefix_tl, prefix_rests = _prefix_timeline_and_rests(old_route, prefix, saved_anchor)
+        end_sec = max(anchor.departure_time_sec, int(round(return_arrival)))
+        return_drive_sec = min(max(0, end_sec - anchor.departure_time_sec - return_rest), max(0, round(leg_dur)))
+        return_tl = schedule_segments(
+            anchor.departure_time_sec,
+            end_sec,
+            [],
+            return_drive_sec,
+            [rb.model_copy(update={'leg_after_sequence': 0}) for rb in return_breaks],
+        ) if prefix_tl else None
+        stitched_tl = (
+            prefix_tl + [seg.model_copy(update={'leg_after_sequence': prefix_len}) for seg in return_tl]
+            if (prefix_tl and return_tl is not None) else []
+        )
+        combined_rests = (prefix_rests if prefix_tl else (list(saved_anchor.rests) if saved_anchor is not None else [])) + list(return_breaks)
+        combined_rest_sec = (sum(rb.duration_sec for rb in prefix_rests) if prefix_tl else (saved_anchor.rest_sec if saved_anchor is not None else 0)) + return_rest
+        total_drive = (
+            sum(seg.end_time_sec - seg.start_time_sec for seg in stitched_tl if seg.type == 'DRIVE')
+            if stitched_tl else max(prefix_drive, end_state.total_driving_sec - orig_base_drive)
+        )
         final_routes.append(ReplayRoute(
             route_id=old_route.route_id,
             vehicle_id=old_route.vehicle_id,
             driver_id=old_route.driver_id,
             service_day_index=old_route.service_day_index,
             start_time_sec=old_route.start_time_sec,
-            end_time_sec=max(anchor.departure_time_sec, int(round(return_arrival))),
+            end_time_sec=end_sec,
             end_location=original.vehicles[orig_v_idx].depot,
-            total_driving_sec=max(prefix_drive, end_state.total_driving_sec - orig_base_drive),
+            total_driving_sec=total_drive,
             mandatory_rest_sec=combined_rest_sec or sum(item.duration_sec for item in combined_rests),
             rest_breaks=combined_rests,
+            timeline=stitched_tl,
             stops=list(prefix),
         ))
 
@@ -2230,14 +2306,14 @@ def _release_daily_unpicked(replay: Replay, routes: tuple[ReplayRoute, ...], day
 
 def _rolling_search_limits(
     order_count: int, package_count: int, matched_crews: int,
-) -> tuple[float, int, int]:
-    """Candidate multiplier and idle seconds for construction and ALNS, before selection."""
+) -> tuple[float, int]:
+    """Candidate multiplier and ALNS idle seconds, before selection."""
     if order_count <= 30 and package_count <= 151:
         if matched_crews == 3:
-            return 3.0, 30, 40
+            return 3.0, 40
         if matched_crews == 4:
-            return 4.0, 15, 20
-    return 4.0, 60, 80
+            return 4.0, 20
+    return 4.0, 80
 
 
 def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ...],
@@ -2344,14 +2420,14 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
     else:
         effective_search_sec = None
     multiplier = 3.0
-    phase_limits: dict[str, float] = {}
+    phase_limits: dict[str, bool | float] = {}
     if settings.stop_mode == "CONVERGENCE" and effective_search_sec is None:
-        multiplier, construction, alns = _rolling_search_limits(
+        multiplier, alns = _rolling_search_limits(
             len({o.source_order_id or o.id for o in waiting}),
             sum(len(o.items) for o in waiting), len(matched_vehicles),
         )
         phase_limits = {
-            'construction_patience_seconds': original.construction_patience_seconds or construction,
+            'use_savings_initialization': True,
             'convergence_patience_seconds': original.convergence_patience_seconds or alns,
         }
     if shared_waiting_ids is not None:
@@ -2418,6 +2494,82 @@ class ReplanCancelled(Exception):
 def check_replan_cancelled(cancel_event: Event | None) -> None:
     if cancel_event is not None and cancel_event.is_set():
         raise ReplanCancelled
+
+
+class _ReplanConvergenceRelay:
+    """Keep replan UI progress monotonic and preserve pass-1 verified baseline across two-pass solves."""
+
+    def __init__(self, target: Callable[[dict[str, Any]], None] | None) -> None:
+        self._target = target
+        self._baseline: dict[str, Any] | None = None
+        self._last_raw: dict[str, Any] | None = None
+        self._elapsed_offset = 0.0
+
+    def begin_followup_pass(self) -> None:
+        ref = self._baseline or self._last_raw
+        if ref is not None:
+            self._elapsed_offset = float(ref.get('elapsed_sec') or self._elapsed_offset or 0.0)
+
+    def callback(self, *, is_followup: bool = False) -> Callable[[dict[str, Any]], None] | None:
+        if self._target is None:
+            return None
+
+        def _emit(raw: dict[str, Any]) -> None:
+            payload = dict(raw)
+            self._last_raw = dict(raw)
+            # Intermediate sub-solves must not mark the whole replan job terminal (e.g. CONVERGED).
+            payload.pop('stop_reason', None)
+            if payload.get('phase') == 'COMPLETED':
+                payload['phase'] = 'FINALIZING'
+            if not is_followup:
+                if payload.get('has_verified_solution'):
+                    self._baseline = dict(payload)
+                self._target(payload)
+                return
+
+            payload['elapsed_sec'] = round(
+                self._elapsed_offset + float(payload.get('elapsed_sec') or 0.0), 2,
+            )
+            base = self._baseline
+            if base is not None:
+                followup_verified = bool(payload.get('has_verified_solution'))
+                base_served = int(base.get('served_count') or 0)
+                cur_served = int(payload.get('served_count') or 0)
+                base_score = base.get('best_score')
+                cur_score = payload.get('best_score')
+                followup_better = (
+                    followup_verified
+                    and (
+                        cur_served > base_served
+                        or (
+                            cur_served == base_served
+                            and (
+                                base_score is None
+                                or (cur_score is not None and int(cur_score) < int(base_score))
+                            )
+                        )
+                    )
+                )
+                if not followup_better:
+                    if payload.get('phase') in ('INITIALIZING', 'P1_CONSTRUCT', 'CONSTRUCTION_HANDOFF'):
+                        payload['phase'] = 'DIVERSIFYING'
+                    for key in (
+                        'has_verified_solution',
+                        'served_count',
+                        'active_routes',
+                        'best_score',
+                        'best_operating_cost_vnd',
+                        'lowest_operating_cost_vnd',
+                        'last_improved_at',
+                        'last_improved_sec_ago',
+                        'last_reset_reason',
+                        'best_cost_with_lateness',
+                    ):
+                        if key in base:
+                            payload[key] = base[key]
+            self._target(payload)
+
+        return _emit
 
 
 def _replan_daily(
@@ -2513,13 +2665,14 @@ def _replan_daily(
         )
     if not _SOLVER_SLOTS.acquire(blocking=False):
         raise HTTPException(429, 'Demo đang bận chạy tối ưu. Vui lòng thử lại.')
+    relay = _ReplanConvergenceRelay(convergence_hook)
     try:
         batch = (
             _create_multi_start_optimizer(
                 request,
                 cancel_event=cancel_event,
                 stop_event=stop_event,
-                progress_callback=convergence_hook,
+                progress_callback=relay.callback(is_followup=False),
             ).solve(max_candidates=1)
             if request is not None else None
         )
@@ -2537,11 +2690,19 @@ def _replan_daily(
                     shared_waiting_ids=shared_waiting_ids,
                 )
                 if joint_request is not None:
+                    relay.begin_followup_pass()
+                    if progress_hook is not None:
+                        progress_hook(
+                            1,
+                            f'Bước 2/4 · Thử ghép tối ưu thêm {len(released)} điểm chưa lấy Ngày {day}',
+                            f'Đã có phương án nền; đang thử tái phân bổ thêm {len(released)} điểm lấy chưa thực hiện cùng {len(joint_request.orders)} đơn…',
+                            len(joint_request.orders),
+                        )
                     joint_batch = _create_multi_start_optimizer(
                         joint_request,
                         cancel_event=cancel_event,
                         stop_event=stop_event,
-                        progress_callback=convergence_hook,
+                        progress_callback=relay.callback(is_followup=True),
                     ).solve(max_candidates=1)
             check_replan_cancelled(cancel_event)
             better = False
@@ -2781,16 +2942,20 @@ def replan(
             f'Đang giải toàn bộ chặng sau điểm khóa cùng {len(remaining_new_ids)} đơn mới còn lại…',
             len(remaining_new_ids),
         )
+    relay = _ReplanConvergenceRelay(convergence_hook)
     solved = _solve_rolling_horizon_pool(
         replay, stage1_routes, day, order_catalog, order_indexes, remaining_new_ids, solver_settings, deadline,
-        broad_multi_day=True, cancel_event=cancel_event, stop_event=stop_event, progress_callback=convergence_hook,
+        broad_multi_day=True, cancel_event=cancel_event, stop_event=stop_event,
+        progress_callback=relay.callback(is_followup=False),
     )
     check_replan_cancelled(cancel_event)
     if solved is None and not (stop_event is not None and stop_event.is_set()):
         # Both searches share the configured limit for this replan.
+        relay.begin_followup_pass()
         solved = _solve_rolling_horizon_pool(
             replay, stage1_routes, day, order_catalog, order_indexes, remaining_new_ids, solver_settings, deadline,
-            broad_multi_day=False, cancel_event=cancel_event, stop_event=stop_event, progress_callback=convergence_hook,
+            broad_multi_day=False, cancel_event=cancel_event, stop_event=stop_event,
+            progress_callback=relay.callback(is_followup=True),
         )
     check_replan_cancelled(cancel_event)
     if solved is None:
@@ -3375,8 +3540,12 @@ def _run_replan_job(request: DemoReplanRequest, job: DemoReplanJob) -> None:
     def update_convergence(payload: dict[str, Any]) -> None:
         with _JOB_LOCK:
             job.convergence = dict(payload)
-            if payload.get('stop_reason'):
-                job.stop_reason = payload['stop_reason']
+            if job.cancel.is_set():
+                job.stop_reason = 'CANCELLED'
+            elif job.stop.is_set():
+                job.stop_reason = 'USER_STOP'
+            else:
+                job.stop_reason = payload.get('stop_reason')
 
     def begin_commit() -> None:
         with _JOB_LOCK:

@@ -152,7 +152,7 @@ class CostPolicy:
     cargo_detour_value_rate_per_km: float = 0.00001
     unassigned_order_penalty_vnd: int = 10_000_000  # 10 tr VND / đơn bị bỏ rơi
     late_delivery_penalty_mode: str = "FIXED_PER_DAY"
-    late_delivery_penalty_value: float = 500000.0
+    late_delivery_penalty_value: float = 200000.0
     demo_stacking: Optional[object] = None
     driving_rest_policy: Optional[object] = None
     toll_matrix_vnd: Optional[List[List[float]]] = None
@@ -160,6 +160,7 @@ class CostPolicy:
     enforce_weight_balance: bool = False
     max_lateral_imbalance_percent: Optional[float] = None
     max_longitudinal_imbalance_percent: Optional[float] = None
+    out_of_region_order_penalty_vnd: int = 250_000
     calendar_work_minutes_by_day: Dict[int, float] = field(default_factory=dict)
     calendar_payroll_by_span: Dict[int, int] = field(default_factory=dict)
 

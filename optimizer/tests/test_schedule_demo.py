@@ -1135,3 +1135,100 @@ def test_to_schedule_exports_3d_packing_without_service_windows():
     assert len(packing.steps) == 2
     assert len(packing.steps[0].placed_items) == len(order.items)
     assert packing.steps[1].placed_items == []
+
+
+def test_replan_two_pass_keeps_baseline_telemetry_and_clears_intermediate_converged():
+    emitted: list[dict[str, object]] = []
+    job_id = schedule_demo.uuid4()
+    job = schedule_demo.DemoReplanJob(
+        owner_id='u1',
+        snapshot_key=schedule_demo.uuid4(),
+        day=2,
+        stop_mode='CONVERGENCE',
+    )
+
+    def update_convergence(payload: dict[str, object]) -> None:
+        job.convergence = dict(payload)
+        if job.cancel.is_set():
+            job.stop_reason = 'CANCELLED'
+        elif job.stop.is_set():
+            job.stop_reason = 'USER_STOP'
+        else:
+            job.stop_reason = payload.get('stop_reason')  # type: ignore[assignment]
+        emitted.append(dict(payload))
+
+    relay = schedule_demo._ReplanConvergenceRelay(update_convergence)
+    pass1_cb = relay.callback(is_followup=False)
+    assert pass1_cb is not None
+    pass1_cb({
+        'phase': 'ALNS',
+        'elapsed_sec': 185.0,
+        'has_verified_solution': True,
+        'served_count': 40,
+        'active_routes': 6,
+        'best_score': 50_000_000,
+        'best_operating_cost_vnd': 48_000_000,
+        'lowest_operating_cost_vnd': 47_500_000,
+        'last_improved_at': 105.0,
+        'last_improved_sec_ago': 80.0,
+    })
+    pass1_cb({
+        'phase': 'COMPLETED',
+        'stop_reason': 'CONVERGED',
+        'elapsed_sec': 195.0,
+        'has_verified_solution': True,
+        'served_count': 40,
+        'active_routes': 6,
+        'best_score': 50_000_000,
+        'best_operating_cost_vnd': 48_000_000,
+        'lowest_operating_cost_vnd': 48_000_000,
+        'last_improved_at': 115.0,
+        'last_improved_sec_ago': 80.0,
+    })
+    assert job.stop_reason is None
+    assert emitted[-1]['phase'] == 'FINALIZING'
+
+    # Transition to Pass 2 (joint reallocation): starts with P1_CONSTRUCT & has_verified_solution=False
+    relay.begin_followup_pass()
+    job.step_index = 1
+    pass2_cb = relay.callback(is_followup=True)
+    assert pass2_cb is not None
+    pass2_cb({
+        'phase': 'P1_CONSTRUCT',
+        'elapsed_sec': 4.0,
+        'has_verified_solution': False,
+        'served_count': 0,
+        'active_routes': 0,
+        'best_score': None,
+        'best_operating_cost_vnd': None,
+        'lowest_operating_cost_vnd': None,
+    })
+    view = job.view(job_id)
+    assert view.status == 'RUNNING'
+    assert view.progress is not None
+    assert view.progress.stop_reason is None
+    assert view.progress.has_verified_solution is True
+    assert view.progress.progress_percent >= 62
+    assert view.progress.phase == 'DIVERSIFYING'
+    assert view.progress.served_count == 40
+    assert view.progress.best_operating_cost_vnd == 48_000_000
+    assert view.progress.elapsed_sec >= 0
+
+    # Pass 2 finds a strictly better verified plan -> telemetry switches to Pass 2 values cleanly
+    pass2_cb({
+        'phase': 'ALNS',
+        'elapsed_sec': 45.0,
+        'has_verified_solution': True,
+        'served_count': 42,
+        'active_routes': 6,
+        'best_score': 49_000_000,
+        'best_operating_cost_vnd': 47_000_000,
+        'lowest_operating_cost_vnd': 46_800_000,
+    })
+    view2 = job.view(job_id)
+    assert view2.progress is not None
+    assert view2.progress.phase == 'ALNS'
+    assert view2.progress.served_count == 42
+    assert view2.progress.best_operating_cost_vnd == 47_000_000
+    assert view2.progress.stop_reason is None
+

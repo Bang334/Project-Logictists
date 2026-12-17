@@ -37,6 +37,8 @@ from .interprovincial import (
     resolve_vehicle_end_node_index,
     route_stops_have_cargo_conflict,
     schedule_route_timeline,
+    build_fleet_region_context,
+    out_of_region_order_metrics,
 )
 from .models import (
     materialize_road_matrix,
@@ -281,6 +283,23 @@ class ALNSFleetOptimizer:
         self._route_span_cache: Dict[
             Tuple[int, Tuple[Tuple[str, str], ...]], Optional[Tuple[int, int, int]]
         ] = {}
+        loc_node_map: Dict[str, int] = {
+            v.depot.id: idx for idx, v in enumerate(self.vehicles) if getattr(v, "depot", None)
+        }
+        for o in self.orders:
+            pn, dn = self.order_node_indices[o.id]
+            if getattr(o, "pickup_location", None):
+                loc_node_map.setdefault(o.pickup_location.id, pn)
+            if getattr(o, "delivery_location", None):
+                loc_node_map.setdefault(o.delivery_location.id, dn)
+        raw_dm = getattr(request, "distance_matrix_meters", None)
+        self._region_ctx = build_fleet_region_context(
+            self.vehicles,
+            distance_matrix=materialize_road_matrix(raw_dm) if raw_dm is not None else None,
+            node_id_to_index=loc_node_map,
+            drivers=self.drivers,
+        )
+        self._loc_node_map = loc_node_map
 
     def _stop_node_index(self, stop: ScheduledStop) -> Optional[int]:
         """Resolve a stop to its exact matrix node, even when locations repeat."""
@@ -804,11 +823,23 @@ class ALNSFleetOptimizer:
                 routes_stops,
                 order_by_id=self.order_by_id,
             )
+        out_region_penalty = int(getattr(self.policy, "out_of_region_order_penalty_vnd", 250_000) or 0)
+        out_region_guidance = 0
+        region_ctx = getattr(self, "_region_ctx", None)
+        if region_ctx is not None and region_ctx.has_multi_region and out_region_penalty > 0:
+            _, out_region_guidance = out_of_region_order_metrics(
+                region_ctx,
+                [(v_idx, stops) for v_idx, stops in enumerate(routes_stops) if stops],
+                self.order_by_id,
+                out_region_penalty,
+                node_id_to_index=getattr(self, "_loc_node_map", None),
+            )
         # Infeasible legs have a search penalty, not an operating cost; keep late penalties included.
         operating_cost = total_economic if math.isfinite(total_km) else None
 
         penalized = (
             total_economic
+            + out_region_guidance
             + len(unassigned_ids) * self.policy.unassigned_order_penalty_vnd
         )
         return penalized, total_economic, total_km, operating_cost
@@ -2197,6 +2228,7 @@ class ALNSFleetOptimizer:
         audited_direct_trips: Optional[Dict[str, List[OptimizedRoute]]] = None,
         polish_checkpoint: Optional[Tuple[float, FleetOptimizationResponse]] = None,
         absolute_spatial_deadline: Optional[float] = None,
+        allow_route_salvage: bool = True,
     ) -> FleetOptimizationResponse:
         optimized_routes: List[OptimizedRoute] = []
         total_dist_km = 0.0
@@ -2262,7 +2294,8 @@ class ALNSFleetOptimizer:
         salvage_ratio = 0.25 if has_multi_order_route else 0.12
         salvage_reserve = (
             min(4.0, spatial_time_budget_seconds * salvage_ratio)
-            if polish_checkpoint is None
+            if allow_route_salvage
+            and polish_checkpoint is None
             and spatial_time_budget_seconds is not None
             and spatial_time_budget_seconds >= 3.0
             else 0.0
@@ -2366,11 +2399,15 @@ class ALNSFleetOptimizer:
             if not spatial_res.is_valid:
                 if polish_checkpoint is not None:
                     return polish_checkpoint[1]
-                rescued = self._rescue_spatial_failed_route(
-                    v_idx,
-                    stops,
-                    spatial_res,
-                    route_audit_deadline=route_audit_deadline,
+                rescued = (
+                    self._rescue_spatial_failed_route(
+                        v_idx,
+                        stops,
+                        spatial_res,
+                        route_audit_deadline=route_audit_deadline,
+                    )
+                    if allow_route_salvage
+                    else None
                 )
                 if rescued is None:
                     final_unassigned_ids.extend(
@@ -2422,7 +2459,7 @@ class ALNSFleetOptimizer:
         # 3.5. Salvage unassigned orders to available empty vehicles
         if polish_checkpoint is not None and final_unassigned_ids:
             return polish_checkpoint[1]
-        if final_unassigned_ids:
+        if allow_route_salvage and final_unassigned_ids:
             used_v_indices = {
                 idx
                 for idx, v in enumerate(self.vehicles)

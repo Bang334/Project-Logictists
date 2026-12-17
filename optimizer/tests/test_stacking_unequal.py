@@ -443,3 +443,54 @@ def test_fifo_overlap_separates_floor_lanes_in_fast_and_exact_validators():
     o1_ys = [(p.y, p.y + p.width_cm) for p in peak_p2.placed_items if p.order_id == "o1"]
     o2_ys = [(p.y, p.y + p.width_cm) for p in peak_p2.placed_items if p.order_id == "o2"]
     assert all(y1_hi <= y2_lo + 0.01 or y2_hi <= y1_lo + 0.01 for y1_lo, y1_hi in o1_ys for y2_lo, y2_hi in o2_ys)
+
+
+def test_bounded_layout_fallback_survives_short_scheduler_pause(monkeypatch):
+    """Tier-2 fallback search must not treat a 50ms OS/GC pause as search exhaustion."""
+    from app import spatial_validator, stacking
+    from app.hybrid_alns.packing_checker import bounded_spatial_fallback
+
+    veh = VehicleFloor(
+        id="v-fb-pause", plate_number="FB-PAUSE",
+        length_cm=240, width_cm=180, height_cm=150, payload_limit_kg=2000,
+    )
+    items = {
+        "fb-a1": _item("fb-a1", order_id="fb-o1", l=120, w=90, h=80, kg=100, allow_upper=False, max_top_load_g=None),
+        "fb-b1": _item("fb-b1", order_id="fb-o2", l=120, w=90, h=80, kg=100, allow_upper=False, max_top_load_g=None),
+        "fb-c1": _item("fb-c1", order_id="fb-o3", l=180, w=60, h=80, kg=100, allow_upper=False, max_top_load_g=None),
+    }
+    stops = [
+        SimpleNamespace(stop_type="PICKUP", location_id="p1", items_loaded=["fb-a1"], items_unloaded=[]),
+        SimpleNamespace(stop_type="PICKUP", location_id="p2", items_loaded=["fb-b1"], items_unloaded=[]),
+        SimpleNamespace(stop_type="PICKUP", location_id="p3", items_loaded=["fb-c1"], items_unloaded=[]),
+        SimpleNamespace(stop_type="DELIVERY", location_id="d1", items_loaded=[], items_unloaded=["fb-a1"]),
+        SimpleNamespace(stop_type="DELIVERY", location_id="d2", items_loaded=[], items_unloaded=["fb-b1"]),
+        SimpleNamespace(stop_type="DELIVERY", location_id="d3", items_loaded=[], items_unloaded=["fb-c1"]),
+    ]
+    policy = _policy("ANY_CUSTOMER", max_tiers=3, clearance_cm=5.0)
+    ok_greedy, _ = fast_validate_stacked_route(veh, stops, items, policy, allow_layout_search=False)
+    assert ok_greedy is False
+
+    clock = [100.0]
+    stall_used = [False]
+    orig_candidates = SpatialValidator._candidate_placements
+
+    def paused_once_candidates(validator, *args, **kwargs):
+        if not stall_used[0]:
+            stall_used[0] = True
+            clock[0] += 0.05
+        return orig_candidates(validator, *args, **kwargs)
+
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(stacking, "time", fake_time)
+    monkeypatch.setattr(stacking_unequal, "time", fake_time)
+    monkeypatch.setattr(spatial_validator, "time", fake_time)
+    monkeypatch.setattr(SpatialValidator, "_candidate_placements", paused_once_candidates)
+
+    ok_3d, reason_3d = fast_validate_stacked_route(veh, stops, items, policy, allow_layout_search=True)
+    assert ok_3d is True, reason_3d
+
+    stall_used[0] = False
+    ok_2d = bounded_spatial_fallback(veh, stops, items, None)
+    assert ok_2d is True
+

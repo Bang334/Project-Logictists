@@ -145,6 +145,6 @@ export const COMPANY_SETTING_DEFAULTS: {
     workStartTime: '08:00',
     workEndTime: '17:00',
     deliveryGraceDays: 3,
-    lateDeliveryPenaltyValue: 0,
+    lateDeliveryPenaltyValue: 200_000,
   },
 };

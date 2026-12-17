@@ -424,8 +424,11 @@ def start_fleet_job(request: FleetOptimizationRequest, max_candidates: int = 3):
         phase="INITIALIZING",
         is_single_pass=(init_policy.stop_mode == "CONVERGENCE"),
         min_explore_sec=init_policy.min_explore_seconds,
-        patience_sec=(request.construction_patience_seconds or init_policy.patience_seconds
-                      if init_policy.stop_mode == "CONVERGENCE" else init_policy.patience_seconds),
+        patience_sec=(
+            0.0 if init_policy.stop_mode == "CONVERGENCE"
+            and (request.use_savings_initialization or request.construction_patience_seconds is not None)
+            else init_policy.patience_seconds
+        ),
         safety_limit_sec=init_policy.safety_limit_seconds,
         min_cycles=init_policy.min_cycles,
         patience=init_policy.patience,

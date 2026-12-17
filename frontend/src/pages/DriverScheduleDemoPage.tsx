@@ -599,7 +599,7 @@ export default function DriverScheduleDemoPage({
               <div className="driver-demo__meta-tags">
                 <Tag icon={<ClockCircleOutlined />} color="blue">
                   {input.stop_mode === 'CONVERGENCE'
-                    ? 'Hội tụ 1 lượt liên tục'
+                    ? 'Hội tụ tự động'
                     : `Ngân sách tìm kiếm ~${input.search_budget_sec}s${input.max_time_sec ? ` · Trần tối đa ${input.max_time_sec}s` : ''}`}
                 </Tag>
                 {job?.status === 'SUCCEEDED' && job.progress?.duration_sec !== undefined && (

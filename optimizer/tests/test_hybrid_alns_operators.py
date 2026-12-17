@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 from app.hybrid_alns.models import (
     CargoItem,
@@ -240,3 +242,173 @@ def test_all_destroy_operators_execute_cleanly_and_prioritize_late_detour():
     )
     assert len(opts_distinct) == 1
     assert len({opt.vehicle_index for opt in opts_distinct}) == len(opts_distinct)
+
+
+def test_candidate_positions_keeps_local_overlap_windows_on_long_routes():
+    depot = LocationPoint(id="depot", name="Depot", latitude=10.0, longitude=106.0)
+    vehicle = FleetVehicle(
+        id="v-1", plate_number="V-1", length_cm=400.0, width_cm=200.0, height_cm=200.0,
+        payload_limit_kg=2000.0, depot=depot, door_position="BACK",
+        fuel_consumption_liters_per_100_km=15.0, load_fuel_surcharge_percent_at_full_payload=0.0,
+        fixed_operating_cost_vnd=100_000,
+    )
+    driver = DriverOption(
+        id="d-1", full_name="Driver 1", license_class="C",
+        fixed_salary_monthly_vnd=0, trip_base_pay_vnd=0, per_km_pay_vnd=1_000,
+    )
+    order = OrderPair(
+        id="order-1", order_number="ORD-1",
+        pickup_location=LocationPoint(id="p-1", name="P1", latitude=10.05, longitude=106.05),
+        delivery_location=LocationPoint(id="d-1", name="D1", latitude=10.10, longitude=106.10),
+        pickup_window_start_sec=0, pickup_window_end_sec=3600,
+        delivery_window_start_sec=0, delivery_window_end_sec=7200,
+        items=[CargoItem(id="item-1", order_id="order-1", length_cm=100.0, width_cm=80.0, height_cm=80.0, weight_kg=100.0)],
+    )
+    policy = CostPolicy(
+        fuel_price_per_liter_vnd=20_000, monthly_working_minutes=10_000,
+        unassigned_order_penalty_vnd=1_000_000, late_delivery_penalty_mode="NONE", late_delivery_penalty_value=0,
+    )
+    solver = HybridALNSSolver(
+        vehicles=[vehicle], drivers=[driver], orders=[order], policy=policy,
+        distance_matrix=[[0, 10_000, 15_000], [10_000, 0, 8_000], [15_000, 8_000, 0]],
+        duration_matrix=[[0, 600, 900], [600, 0, 500], [900, 500, 0]],
+        node_id_to_index={"depot": 0, "p-1": 1, "d-1": 2},
+        time_limit_sec=2.0,
+    )
+    pos40 = set(solver._candidate_positions(40))
+    for pair in ((18, 20), (18, 21), (22, 24), (26, 29)):
+        assert pair in pos40
+
+
+def test_best_intra_route_relocation_merges_adjacent_cycles_with_lifo():
+    depot = LocationPoint(id="depot", name="Depot", latitude=20.9, longitude=106.0)
+    vehicle = FleetVehicle(
+        id="v-1", plate_number="29H-1", length_cm=450.0, width_cm=200.0, height_cm=200.0,
+        payload_limit_kg=5000.0, depot=depot, door_position="REAR",
+        fuel_consumption_liters_per_100_km=20.0, load_fuel_surcharge_percent_at_full_payload=0.0,
+        fixed_operating_cost_vnd=150_000, available_start_sec=0, available_end_sec=86400,
+    )
+    driver = DriverOption(
+        id="d-1", full_name="Driver 1", license_class="C",
+        fixed_salary_monthly_vnd=0, trip_base_pay_vnd=0, per_km_pay_vnd=1_000,
+    )
+    p = LocationPoint(id="p-hp", name="HP", latitude=20.84, longitude=106.68)
+    d = LocationPoint(id="d-hn", name="HN", latitude=21.02, longitude=105.85)
+    o1 = OrderPair(
+        id="ord-1", order_number="O1", pickup_location=p, delivery_location=d,
+        pickup_window_start_sec=0, pickup_window_end_sec=86400,
+        delivery_window_start_sec=0, delivery_window_end_sec=86400,
+        items=[CargoItem(id="i-1", order_id="ord-1", length_cm=150.0, width_cm=120.0, height_cm=100.0, weight_kg=500.0, cargo_kind="FRAGILE", no_top_load_requested=True, allow_upper_tier=False)],
+    )
+    o2 = OrderPair(
+        id="ord-2", order_number="O2", pickup_location=p, delivery_location=d,
+        pickup_window_start_sec=0, pickup_window_end_sec=86400,
+        delivery_window_start_sec=0, delivery_window_end_sec=86400,
+        items=[CargoItem(id="i-2", order_id="ord-2", length_cm=150.0, width_cm=120.0, height_cm=100.0, weight_kg=500.0)],
+    )
+    policy = CostPolicy(
+        fuel_price_per_liter_vnd=23_500, monthly_working_minutes=10_000,
+        unassigned_order_penalty_vnd=5_000_000, late_delivery_penalty_mode="NONE", late_delivery_penalty_value=0,
+    )
+    solver = HybridALNSSolver(
+        vehicles=[vehicle], drivers=[driver], orders=[o1, o2], policy=policy,
+        distance_matrix=[[0, 10_000, 100_000], [10_000, 0, 110_000], [100_000, 110_000, 0]],
+        duration_matrix=[[0, 600, 4800], [600, 0, 5400], [4800, 5400, 0]],
+        node_id_to_index={"depot": 0, "p-hp": 1, "d-hn": 2},
+        time_limit_sec=2.0,
+    )
+    p1, d1 = solver._make_stops(o1)
+    p2, d2 = solver._make_stops(o2)
+    # Adjacent 1-order cycles P1->D1->P2->D2 incur an extra 110km empty return
+    res = solver._best_intra_route_relocation([[p1, d1, p2, d2]], [], [0], deadline=9e9)
+    assert res is not None
+    new_cost, new_routes, _ = res
+    old_cost = solver._plan_cost([[p1, d1, p2, d2]], [])
+    assert new_cost < old_cost
+    # Merged route must consolidate both pickups before both deliveries
+    types = [s.stop_type for s in new_routes[0]]
+    assert types == ["PICKUP", "PICKUP", "DELIVERY", "DELIVERY"]
+
+
+def test_best_region_cluster_relocation_moves_cluster_onto_local_idle_vehicle():
+    dn_depot = LocationPoint(id="dep-dn", name="DN", latitude=16.0544, longitude=108.2022, province_code="DN")
+    hn_depot = LocationPoint(id="dep-hn", name="HN", latitude=21.0285, longitude=105.8542, province_code="HN")
+    v_dn = FleetVehicle(
+        id="v-dn", crew_branch_id="dn", plate_number="43C-312.45", length_cm=700.0, width_cm=220.0, height_cm=220.0,
+        payload_limit_kg=5000.0, depot=dn_depot, door_position="REAR",
+        fuel_consumption_liters_per_100_km=18.0, load_fuel_surcharge_percent_at_full_payload=0.0,
+        fixed_operating_cost_vnd=125_000, available_start_sec=0, available_end_sec=600_000,
+    )
+    v_hn = replace(
+        v_dn,
+        id="v-hn",
+        crew_branch_id="hn",
+        plate_number="29H-998.68",
+        depot=hn_depot,
+        fuel_consumption_liters_per_100_km=25.5,
+        fixed_operating_cost_vnd=185_000,
+    )
+    d_dn = DriverOption(
+        id="d-dn", crew_branch_id="dn", full_name="Thang", license_class="C",
+        fixed_salary_monthly_vnd=0, trip_base_pay_vnd=100_000, per_km_pay_vnd=1_350,
+    )
+    d_hn = DriverOption(
+        id="d-hn", crew_branch_id="hn", full_name="Phuoc", license_class="C",
+        fixed_salary_monthly_vnd=0, trip_base_pay_vnd=100_000, per_km_pay_vnd=1_600,
+    )
+    p_dn = LocationPoint(id="p-dn", name="P DN", latitude=16.0, longitude=108.2, province_code="DN")
+    d_dn_loc = LocationPoint(id="d-dn", name="D DN", latitude=15.1, longitude=108.8, province_code="QG")
+    p_n = LocationPoint(id="p-hy", name="P HY", latitude=20.95, longitude=106.05, province_code="HY")
+    d_n = LocationPoint(id="d-hp", name="D HP", latitude=20.84, longitude=106.68, province_code="HP")
+    o_c = OrderPair(
+        id="ord-c", order_number="OC", pickup_location=p_dn, delivery_location=d_dn_loc,
+        pickup_window_start_sec=0, pickup_window_end_sec=600_000,
+        delivery_window_start_sec=0, delivery_window_end_sec=600_000,
+        items=[CargoItem(id="ic", order_id="ord-c", length_cm=80.0, width_cm=80.0, height_cm=80.0, weight_kg=200.0)],
+    )
+    o_n1 = OrderPair(
+        id="ord-n1", order_number="ON1", pickup_location=p_n, delivery_location=d_n,
+        pickup_window_start_sec=0, pickup_window_end_sec=600_000,
+        delivery_window_start_sec=0, delivery_window_end_sec=600_000,
+        items=[CargoItem(id="in1", order_id="ord-n1", length_cm=80.0, width_cm=80.0, height_cm=80.0, weight_kg=200.0)],
+    )
+    o_n2 = OrderPair(
+        id="ord-n2", order_number="ON2", pickup_location=d_n, delivery_location=p_n,
+        pickup_window_start_sec=0, pickup_window_end_sec=600_000,
+        delivery_window_start_sec=0, delivery_window_end_sec=600_000,
+        items=[CargoItem(id="in2", order_id="ord-n2", length_cm=80.0, width_cm=80.0, height_cm=80.0, weight_kg=200.0)],
+    )
+    # Matrix indices: 0:dep-dn, 1:dep-hn, 2:p-dn, 3:d-dn, 4:p-hy, 5:d-hp
+    dist = [
+        [0, 760_000, 15_000, 130_000, 750_000, 810_000],
+        [760_000, 0, 765_000, 890_000, 30_000, 105_000],
+        [15_000, 765_000, 0, 125_000, 755_000, 815_000],
+        [130_000, 890_000, 125_000, 0, 850_000, 910_000],
+        [750_000, 30_000, 755_000, 850_000, 0, 90_000],
+        [810_000, 105_000, 815_000, 910_000, 90_000, 0],
+    ]
+    dur = [[m // 15 for m in row] for row in dist]
+    policy = CostPolicy(
+        fuel_price_per_liter_vnd=23_500, monthly_working_minutes=12_480,
+        unassigned_order_penalty_vnd=5_000_000, late_delivery_penalty_mode="NONE", late_delivery_penalty_value=0,
+        out_of_region_order_penalty_vnd=250_000,
+    )
+    solver = HybridALNSSolver(
+        vehicles=[v_dn, v_hn], drivers=[d_dn, d_hn], orders=[o_c, o_n1, o_n2], policy=policy,
+        distance_matrix=dist, duration_matrix=dur,
+        node_id_to_index={"dep-dn": 0, "dep-hn": 1, "p-dn": 2, "d-dn": 3, "p-hy": 4, "d-hp": 5},
+        time_limit_sec=2.0,
+    )
+    pc, dc = solver._make_stops(o_c)
+    pn1, dn1 = solver._make_stops(o_n1)
+    pn2, dn2 = solver._make_stops(o_n2)
+    routes = [[pc, dc, pn1, dn1, pn2, dn2], []]
+    reloc = solver._best_region_cluster_relocation(routes, [], deadline=9e9)
+    assert reloc is not None
+    new_cost, new_routes, _ = reloc
+    assert new_cost < solver._plan_cost(routes, [])
+    dn_orders = {st.order_id for st in new_routes[0] if st.order_id}
+    hn_orders = {st.order_id for st in new_routes[1] if st.order_id}
+    assert dn_orders == {"ord-c"}
+    assert hn_orders == {"ord-n1", "ord-n2"}
+

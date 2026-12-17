@@ -12,7 +12,9 @@ const job: AutomaticOptimizationResponseUI = {
 
 describe('optimizationJobProgress', () => {
   it('dùng giai đoạn do máy chủ báo, kể cả khi đang dựng tuyến hoặc lưu', () => {
-    expect(buildOptimizationProgressView(job)).toEqual({ step: 2, title: 'Đang cải thiện phương án' });
+    expect(buildOptimizationProgressView(job)).toMatchObject({ step: 2, title: 'ALNS · Cải thiện phương án' });
+    expect(buildOptimizationProgressView({ ...job, progress: { stage: 'SEARCHING_SOLUTIONS', updatedAt: null, details: { phase: 'CONVERGING' } } }))
+      .toMatchObject({ step: 2, title: 'Đang cải thiện phương án' });
     expect(buildOptimizationProgressView({ ...job, progress: { stage: 'BUILDING_ROUTE_GEOMETRY', updatedAt: null, details: {} } }).step).toBe(3);
     expect(buildOptimizationProgressView({ ...job, progress: { stage: 'SAVING_RESULTS', updatedAt: null, details: {} } }).title).toBe('Đang lưu kết quả');
     expect(formatElapsedTime(125)).toBe('2 phút 5 giây');

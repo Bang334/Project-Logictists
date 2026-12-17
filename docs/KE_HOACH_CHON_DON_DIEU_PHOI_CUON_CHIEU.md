@@ -4,13 +4,13 @@
 
 Áp dụng cho đợt cuốn chiếu tự hội tụ khi không đặt ngân sách tìm kiếm cố định. Bảng này cập nhật các mốc chung ở những mục bên dưới. Đếm đơn gốc và kiện của tập chờ trước khi cắt ứng viên, dùng số cặp xe–tài xế tương thích ghép được trong ca.
 
-| Tập chờ | Cặp ghép được | Hệ số ứng viên | Chờ khởi tạo | Chờ ALNS |
-|---|---:|---:|---:|---:|
-| Tối đa 30 đơn và 151 kiện | 3 | 3× | 30 giây | 40 giây |
-| Tối đa 30 đơn và 151 kiện | 4 | 4× | 15 giây | 20 giây |
-| Các trường hợp còn lại | Bất kỳ | 4× | 60 giây | 80 giây |
+| Tập chờ | Cặp ghép được | Hệ số ứng viên | Chờ ALNS |
+|---|---:|---:|---:|
+| Tối đa 30 đơn và 151 kiện | 3 | 3× | 40 giây |
+| Tối đa 30 đơn và 151 kiện | 4 | 4× | 20 giây |
+| Các trường hợp còn lại | Bất kỳ | 4× | 80 giây |
 
-Chọn một lần cho từng đợt. Khi khôi phục job dùng cấu hình đã lưu cùng danh sách ứng viên. Snapshot cũ thiếu cấu hình dùng mốc 60/80. Thời gian chờ tính từ cải thiện có ý nghĩa gần nhất trong từng pha. Giảm số chuyến riêng lẻ không đặt lại đồng hồ. Bước ghép và kiểm chứng có thể tiếp tục sau khi hết thời gian chờ. Chế độ ngân sách cố định giữ 3× và trần do người dùng đặt.
+Chọn một lần cho từng đợt. Khi khôi phục job dùng danh sách ứng viên và ngưỡng ALNS đã lưu. Snapshot cũ thiếu ngưỡng ALNS dùng mức 80 giây. Đồng hồ bắt đầu khi ALNS vào pha tìm kiếm và đặt lại khi có cải thiện đáng kể. Giảm số chuyến riêng lẻ không đặt lại đồng hồ. Bước ghép và kiểm chứng có thể tiếp tục sau khi hết thời gian chờ. Chế độ ngân sách cố định giữ 3× và trần do người dùng đặt.
 
 Giới hạn 151 kiện lấy theo mẫu lớn hơn trong [đối chiếu 30 đơn](DOI_CHIEU_NGUONG_CUON_CHIEU_30.md). Việc áp dụng cho các tập nhỏ hơn là ngoại suy. [Đối chiếu 504 đơn](DOI_CHIEU_NGUONG_CUON_CHIEU_504.md) dùng mức chung.
 
@@ -18,7 +18,7 @@ Giới hạn 151 kiện lấy theo mẫu lớn hơn trong [đối chiếu 30 đ�
 
 - Với chế độ hội tụ không đặt ngân sách tìm kiếm cố định, dùng một lần chọn với hệ số 4 lần năng lực ước tính thay cho 3 lần. Áp dụng ở điều phối tự động và lượt mô phỏng cuốn chiếu. Mức ước tính 62 đơn cho phép xét 248 đơn thay vì 186 trước khi áp dụng các giới hạn khác.
 - Khi đặt thời gian cố định vẫn dùng hệ số 3. Đơn bắt buộc vẫn được ưu tiên. Giữ giới hạn số đơn, số kiện, số điểm ma trận, lịch xe và kiểm tra xếp dỡ. Chọn lại theo cụm kho có thể đổi thành phần tập ứng viên. Lượt đã lưu giữ nguyên dữ liệu.
-- Giữ ngưỡng chờ cải thiện theo cấu hình. Thời gian chờ khởi tạo và ALNS của lượt kiểm tra lần lượt là 60 và 80 giây.
+- Các số đo ngày 16/12 dùng cấu hình lịch sử 60 giây cho pha khởi tạo và 80 giây cho ALNS.
 
 ### Ưu tiên giao ngày đầu và chi phí cuốn chiếu ngày 16/12/2026
 
@@ -42,7 +42,7 @@ Giới hạn 151 kiện lấy theo mẫu lớn hơn trong [đối chiếu 30 đ�
 
 **Cập nhật 15/12/2026.** Điều phối tự động trả một phương án đã kiểm chứng theo mục tiêu chi phí. Với tối ưu theo đợt, ưu tiên phục vụ nhiều đơn nhất trước khi so chi phí. Cài đặt bỏ lựa chọn Tiết kiệm và Cân bằng giờ lái. Đối chuẩn chạy từng đơn tiếp tục dùng tập đơn đã xếp của phương án.
 
-**Cập nhật 15/12/2026.** Chế độ hội tụ của điều phối tự động chạy hai pha. Pha khởi tạo chuyển nghiệm tốt nhất đã kiểm chứng sang ALNS sau 60 giây không cải thiện. ALNS có đồng hồ riêng và dừng sau 80 giây không cải thiện. Yêu cầu có ngân sách cố định vẫn dùng trần đã đặt.
+**Cập nhật 17/12/2026.** Chế độ hội tụ của điều phối tự động chạy một đợt Savings để dựng phương án ban đầu. Khi có phương án đã kiểm chứng và tiến trình rảnh, ALNS nhận phương án tốt nhất đang có. Nếu cả đợt dựng chưa có phương án đủ điều kiện, ALNS tiếp tục tìm phương án khả thi. Chỉ ALNS dùng ngưỡng chờ cải thiện theo bảng trên. Yêu cầu có ngân sách cố định vẫn dùng trần đã đặt.
 
 Áp dụng làm yêu cầu nghiệp vụ cho demo lịch tài xế và luồng điều phối cuốn chiếu. Đối chiếu phần triển khai hiện tại ở mục 4.
 

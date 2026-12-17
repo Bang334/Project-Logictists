@@ -226,10 +226,10 @@ def test_fleet_job_stop_vs_cancel_endpoints(monkeypatch, rolling):
 
 def test_small_rolling_limits_use_matched_crews_and_full_backlog():
     limits = schedule_demo._rolling_search_limits
-    assert limits(30, 151, 3) == (3, 30, 40)
-    assert limits(30, 123, 4) == (4, 15, 20)
+    assert limits(30, 151, 3) == (3, 40)
+    assert limits(30, 123, 4) == (4, 20)
     for case in [(31, 151, 3), (30, 152, 4), (30, 151, 5), (30, 123, 2)]:
-        assert limits(*case) == (4, 60, 80)
+        assert limits(*case) == (4, 80)
 
 
 def test_schedule_demo_jobs_and_replan_stop_endpoints(tmp_path, monkeypatch):
@@ -256,7 +256,9 @@ def test_schedule_demo_jobs_and_replan_stop_endpoints(tmp_path, monkeypatch):
     assert seen_calls == [None]
     assert multipliers == [4.0]
     assert automatic is not None
-    assert (automatic.construction_patience_seconds, automatic.convergence_patience_seconds) == (60, 80)
+    assert automatic.use_savings_initialization
+    assert automatic.construction_patience_seconds is None
+    assert automatic.convergence_patience_seconds == 80
     bounded = schedule_demo._daily_request(
         replay, 1, (), replay.request.orders, indexes, set(),
         schedule_demo.DemoSolverSettings(stop_mode="FIXED_CEILING", max_time_seconds=60),
@@ -264,6 +266,7 @@ def test_schedule_demo_jobs_and_replan_stop_endpoints(tmp_path, monkeypatch):
     )
     assert multipliers == [4.0, 3.0]
     assert bounded is not None
+    assert not bounded.use_savings_initialization
     assert bounded.construction_patience_seconds is None and bounded.convergence_patience_seconds is None
 
     # Exercise /jobs/{job_id}/stop: 409 before verified, 200 after has_verified_solution=True.
@@ -762,12 +765,16 @@ def test_single_pass_rolling_immediate_ingestion_hits_ready_grace(monkeypatch, n
 
 
 
-def test_staged_convergence_passes_constructed_plan_to_alns(monkeypatch):
+@pytest.mark.parametrize("legacy_payload", [False, True])
+def test_staged_convergence_passes_constructed_plan_to_alns(monkeypatch, legacy_payload):
     from app import multi_start
 
     request = comparison_request()
     request.rolling_next_dispatch_sec = 86400
-    request.construction_patience_seconds = 0.6
+    if legacy_payload:
+        request.construction_patience_seconds = 60
+    else:
+        request.use_savings_initialization = True
     request.convergence_patience_seconds = 1.1
     request.safety_limit_seconds = 12
     request.hybrid_seed_count = 1
@@ -790,7 +797,8 @@ def test_staged_convergence_passes_constructed_plan_to_alns(monkeypatch):
     assert first_alns and first_alns["routes"]
     construction = next(point for point in progress if point["phase"] == "P1_CONSTRUCT")
     alns = next(point for point in progress if point["phase"] == "ALNS")
-    assert construction["patience_sec"] == 0.6
+    assert construction["patience_sec"] == construction["stagnant_sec"] == 0
+    assert len([call for call in calls if call[0]]) == 1
     assert alns["patience_sec"] == 1.1
     assert alns["stagnant_sec"] == 0
 
@@ -864,19 +872,9 @@ def test_convergence_monitor_preserves_last_improved_on_micro_drop_and_phase_han
     assert monitor.state.lowest_operating_cost_vnd == 250_000_000
 
 
-def test_construction_keeps_fast_seeds_and_bounds_longer_builds():
-    from app.multi_start import _initial_construction_budget
-
-    budgets = [_initial_construction_budget(i, 32.0, 60.0, 92.0) for i in range(8)]
-    assert budgets == [60, 60, 32, 32, 60, 60, 32, 32]
-    assert _initial_construction_budget(0, 32, 60, 40) == 40
-    assert _initial_construction_budget(0, 32, 180, None) == 64
-    assert _initial_construction_budget(0, 8, 60, None) == 8
-
-
-@pytest.mark.parametrize("order_count,deadline_handoff", [(12, False), (50, False), (50, True)])
-def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_stragglers(
-    monkeypatch, order_count, deadline_handoff,
+@pytest.mark.parametrize("order_count,has_savings_plan", [(12, True), (50, True), (50, False)])
+def test_staged_convergence_starts_alns_without_restarting_savings(
+    monkeypatch, order_count, has_savings_plan,
 ):
     import queue as queue_mod
     from concurrent.futures import Future
@@ -903,17 +901,12 @@ def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_strag
         "orders": orders,
         "distance_matrix_meters": [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)],
         "duration_matrix_seconds": [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)],
-        "construction_patience_seconds": 0.45,
+        "use_savings_initialization": True,
         "convergence_patience_seconds": 0.35,
         "safety_limit_seconds": 15,
         "hybrid_seed_count": 0,
     })
 
-    if deadline_handoff:
-        request = request.model_copy(update={"construction_patience_seconds": 60, "safety_limit_seconds": 100})
-        clock = ms_module.time.perf_counter
-        offset = 0
-        monkeypatch.setattr(ms_module.time, "perf_counter", lambda: clock() + offset)
     plan = _mock_plan("staged-slots", "SUCCESS", 100_000, [o.id for o in orders])
     handoffs = []
     alns_starts = []
@@ -940,28 +933,24 @@ def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_strag
             self.max_workers = max_workers
 
         def submit(self, fn, *args, **kwargs):
-            nonlocal offset
             fut = Future()
             seed = args[2]
             constructing = bool(kwargs.get("construction_only", False))
             if not constructing:
                 alns_starts.append((kwargs.get("small_neighborhood", False), args[3], args[4]))
-            if deadline_handoff:
-                if constructing and seed == 5:
-                    offset = 61
-                if not constructing:
-                    handoffs.append((offset, args[4], args[6].is_set(), hasattr(self, "_straggler")))
-                    offset = 101
+                handoffs.append((args[4], args[6].is_set(), hasattr(self, "_straggler")))
             with lock:
                 submitted.append((constructing, seed))
                 if constructing:
                     starts.append((args[4], args[3]))
-            # During Phase 1, keep seed 1 blocked as a straggler while seeds 0,2,3,4 finish immediately;
-            # verify slot refill submits seed 5 while seed 1 is still pending.
+            if constructing and not has_savings_plan:
+                fut.set_result((seed, None, None, [], "No Savings plan"))
+                return fut
+            # Keep one Savings worker active to prove ALNS can use a freed slot.
             if constructing and seed == 1:
                 self._straggler = (fut, seed)
                 return fut
-            if seed >= 5 and (not deadline_handoff or not constructing) and hasattr(self, "_straggler"):
+            if not constructing and hasattr(self, "_straggler"):
                 strag_fut, strag_seed = self._straggler
                 del self._straggler
                 strag_fut.set_result((strag_seed, plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None))
@@ -981,24 +970,153 @@ def test_staged_convergence_fills_full_worker_cap_and_refills_slots_before_strag
     batch = ms_module.MultiStartFleetOptimizer(request).solve(max_candidates=1)
     assert batch.candidates
     phase1_seeds = [seed for constructing, seed in submitted if constructing]
-    # 6 CPUs -> worker_cap = 5; initial batch submits 0..4 and slot-by-slot refill launches >= 5 even before straggler finishes.
-    assert set(phase1_seeds[:5]) == {0, 1, 2, 3, 4}
-    assert any(seed >= 5 for seed in phase1_seeds)
-    assert all(start is None for start, _ in starts[:5])
+    assert phase1_seeds == [0, 1, 2, 3, 4]
+    assert all(start is None and 0 < budget <= (32 if order_count >= 50 else 15) for start, budget in starts)
+    warm, stopped, pending_build = handoffs[0]
+    assert not stopped
+    if has_savings_plan:
+        assert warm and warm["routes"] and pending_build
+    else:
+        assert warm is None and not pending_build
     if order_count >= 50:
-        assert not alns_starts[0][0]
-        assert any(small for small, _, _ in alns_starts)
-        assert all(warm and warm["routes"] and budget <= 32 for small, budget, warm in alns_starts if small)
+        assert alns_starts and not any(small for small, _, _ in alns_starts)
+        if has_savings_plan:
+            assert all(warm and warm["routes"] for _, _, warm in alns_starts)
     else:
         assert not any(small for small, _, _ in alns_starts)
-    if deadline_handoff:
-        elapsed, warm, stopped, pending_build = handoffs[0]
-        assert elapsed == 61 and warm["routes"] and not stopped and pending_build
-    if order_count >= 50:
-        for refill, (start, budget) in enumerate(starts[5:], 1):
-            if refill % 5 == 0:
-                assert start is None
+
+
+def test_staged_convergence_waits_for_complete_savings_before_handoff(monkeypatch):
+    import queue as queue_mod
+    from concurrent.futures import Future
+    from threading import Event as ThreadEvent
+    import app.multi_start as ms_module
+    from test_multi_start import _mock_plan
+
+    base = comparison_request()
+    template = base.orders[0]
+    orders = [
+        template.model_copy(update={
+            "id": f"ord-{i}",
+            "order_number": f"ORD-{i}",
+            "source_order_id": f"ord-{i}",
+            "split_group_id": None,
+            "pickup_location": template.pickup_location.model_copy(update={"id": f"p-{i}"}),
+            "delivery_location": template.delivery_location.model_copy(update={"id": f"d-{i}"}),
+            "items": [template.items[0].model_copy(update={"id": f"pkg-{i}", "order_id": f"ord-{i}"})],
+        })
+        for i in range(10)
+    ]
+    n_nodes = len(base.vehicles) + 2 * len(orders)
+    request = base.model_copy(update={
+        "orders": orders,
+        "distance_matrix_meters": [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)],
+        "duration_matrix_seconds": [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)],
+        "rolling_next_dispatch_sec": 86400,
+        "use_savings_initialization": True,
+        "convergence_patience_seconds": 0.6,
+        "safety_limit_seconds": 15,
+        "hybrid_seed_count": 2,
+    })
+    partial_plan = _mock_plan("partial", "PARTIAL", 150_000, [o.id for o in orders[:-1]])
+    partial_plan = partial_plan.model_copy(update={"unassigned_orders": [
+        {"order_id": orders[-1].id, "order_number": orders[-1].order_number or orders[-1].id, "reason_code": "DEFERRED", "reason_message": "wait"}
+    ]})
+    full_plan = _mock_plan("full", "SUCCESS", 100_000, [o.id for o in orders])
+    alns_warm_plans = []
+    submitted_phases = []
+    pending_straggler = []
+    real_wait = ms_module.concurrent.futures.wait
+
+    class _FakeManager:
+        def Queue(self):
+            return queue_mod.Queue()
+
+        def Event(self):
+            return ThreadEvent()
+
+        def shutdown(self):
+            pass
+
+    class _FakeCtx:
+        def Manager(self):
+            return _FakeManager()
+
+    class ProcessPoolExecutor:
+        def __init__(self, max_workers, **_kwargs):
+            self.max_workers = max_workers
+
+        def submit(self, fn, *args, **kwargs):
+            fut = Future()
+            seed = args[2]
+            constructing = bool(kwargs.get("construction_only", False))
+            submitted_phases.append((constructing, seed))
+            if constructing:
+                if seed == 0:
+                    fut.set_result((seed, partial_plan.model_dump(), {"selection_score_vnd": 150_000, "active_route_count": 1}, [], None))
+                else:
+                    pending_straggler.append((fut, seed))
             else:
-                assert start and start["routes"] and budget <= 8
-    else:
-        assert all(start is None for start, _ in starts[5:])
+                alns_warm_plans.append(args[4])
+                fut.set_result((seed, full_plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None))
+            return fut
+
+        def shutdown(self, **_kwargs):
+            pass
+
+    wait_calls = 0
+
+    def fake_wait(fs, timeout=None, return_when=None):
+        nonlocal wait_calls
+        wait_calls += 1
+        if wait_calls == 2 and pending_straggler:
+            # First wait saw only seed 0 (partial); second wait completes seed 1 (full).
+            assert submitted_phases == [(True, 0), (True, 1)]
+            fut, s = pending_straggler.pop(0)
+            fut.set_result((s, full_plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None))
+        return real_wait(fs, timeout=timeout, return_when=return_when)
+
+    monkeypatch.setattr(ms_module.os, "cpu_count", lambda: 2)
+    monkeypatch.setattr(ms_module.multiprocessing, "get_context", lambda *_a, **_k: _FakeCtx())
+    monkeypatch.setattr(ms_module.concurrent.futures, "ProcessPoolExecutor", ProcessPoolExecutor)
+    monkeypatch.setattr(ms_module.concurrent.futures, "wait", fake_wait)
+    monkeypatch.setattr(ms_module.MultiStartFleetOptimizer, "_direct_benchmark", lambda self: (None, None))
+    monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms_module, "_rolling_plan", lambda _req, plan: plan)
+
+    batch = ms_module.MultiStartFleetOptimizer(request).solve(max_candidates=1)
+    assert batch.candidates
+    assert wait_calls >= 2
+    assert alns_warm_plans
+    assert alns_warm_plans[0] is not None
+    assert not alns_warm_plans[0]["unassigned_orders"]
+
+
+def test_convergence_monitor_freeze_preserves_last_improved_and_history():
+    from app.convergence import ConvergenceMonitor, resolve_convergence_policy
+
+    now = 0.0
+    policy = resolve_convergence_policy(
+        order_count=60, item_count=120, physical_vehicle_count=10,
+        stop_mode="CONVERGENCE", requested_patience_seconds=80.0,
+    )
+    monitor = ConvergenceMonitor(policy, clock=lambda: now, started_at=0.0, rolling_cost_only=True)
+    now = 73.12
+    monitor.observe_live_best(
+        tier_key=(0, 0), score=530_733_364, tiebreak=(455_319_669, 25),
+        operating_cost_vnd=455_319_669, served_count=248, active_routes=25, is_complete=True, verified=True,
+    )
+    assert len(monitor.state.score_history) == 1
+    now = 153.30
+    monitor.freeze_stagnation(at=now)
+    assert monitor.state.stagnant_sec == 80.18
+    now = 193.42
+    monitor.observe_live_best(
+        tier_key=(0, 0), score=503_639_882, tiebreak=(422_814_128, 22),
+        operating_cost_vnd=422_814_128, served_count=248, active_routes=22,
+        is_complete=True, verified=True, record_history=False,
+    )
+    assert monitor.state.stagnant_sec == 80.18
+    assert monitor.state.last_improved_at == 73.12
+    assert len(monitor.state.score_history) == 1
+    assert monitor.state.best_score == 503_639_882

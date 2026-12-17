@@ -1018,9 +1018,10 @@ describe('TripsService automatic optimization search budget', () => {
       const rollingPayload = axiosPost.mock.calls[callsBefore][1];
       expect(rollingPayload).toMatchObject({
         stop_mode: 'CONVERGENCE',
-        construction_patience_seconds: 60,
+        use_savings_initialization: true,
         convergence_patience_seconds: 80,
       });
+      expect(rollingPayload).not.toHaveProperty('construction_patience_seconds');
       expect(rollingPayload).not.toHaveProperty('max_time_seconds');
       expect(rollingPayload).not.toHaveProperty('safety_limit_seconds');
       expect(rollingPayload).not.toHaveProperty('search_time_seconds');
@@ -1048,7 +1049,7 @@ describe('TripsService automatic optimization search budget', () => {
       await valhallaService.executeAutomaticOptimization(user, { idempotencyKey: 'rolling-valhalla', branchId, rollingDispatch: true });
       expect(valhallaMapbox.getRoadMatrix).toHaveBeenCalledTimes(1);
       expect(axiosPost.mock.calls.at(-1)?.[1]).toMatchObject({
-        construction_patience_seconds: 15, convergence_patience_seconds: 20,
+        use_savings_initialization: true, convergence_patience_seconds: 20,
       });
       expect(sizing.mock.calls.at(-1)?.[4]).toMatchObject({
         routingProvider: 'VALHALLA',

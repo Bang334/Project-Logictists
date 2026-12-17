@@ -9,7 +9,9 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..interprovincial import (
     build_vehicle_end_node_indices,
+    is_order_out_of_vehicle_region,
     location_identity,
+    resolve_order_intra_region,
 )
 from ..models import OrderPair, ScheduledStop, materialize_road_matrix
 from ..planning_objective import operational_late_daily_weight_vnd, route_operational_late_penalty
@@ -261,7 +263,7 @@ def build_savings_routes(
     sort_mode = (
         abs(int(order_sort_variant)) % 4
         if order_sort_variant is not None
-        else (0 if abs(int(getattr(engine, "random_seed", 0))) < 5 else abs(int(getattr(engine, "random_seed", 0))) % 4)
+        else abs(int(getattr(engine, "random_seed", 0))) % 4
     )
     ref_v0 = engine.vehicles[vehicle_indices[0]]
     ref_lat = ref_v0.depot.latitude
@@ -494,10 +496,20 @@ def build_savings_routes(
             ):
                 return preferred_v_idx
         first_p_node = engine.order_node_indices[orders_in_chain[0].id][0]
+        region_ctx_proto = getattr(engine, "_region_ctx", None)
         cand_list = (
             sorted(
                 protos_by_day[day_idx],
                 key=lambda vi: (
+                    sum(
+                        1
+                        for o in orders_in_chain
+                        if region_ctx_proto is not None
+                        and region_ctx_proto.has_multi_region
+                        and is_order_out_of_vehicle_region(
+                            region_ctx_proto, o, vi, *engine.order_node_indices[o.id]
+                        )
+                    ),
                     round(float(dist_m[vi][first_p_node]) / 25_000.0),
                     -engine.vehicles[vi].payload_limit_kg,
                     -(engine.vehicles[vi].length_cm * engine.vehicles[vi].width_cm),
@@ -518,6 +530,18 @@ def build_savings_routes(
     ovl_checks = 0
     price_lateness = operational_late_daily_weight_vnd(engine.request) > 0
     max_ovl_checks = max(180, len(engine.orders) * 2)
+    region_ctx = getattr(engine, "_region_ctx", None)
+    global_ovl_cap = (
+        max(120, int(max_ovl_checks * 0.60))
+        if (region_ctx is not None and region_ctx.has_multi_region)
+        else max_ovl_checks
+    )
+    per_region_ovl_cap = (
+        max(60, max_ovl_checks // max(2, len(region_ctx.region_depot_coords)))
+        if (region_ctx is not None and region_ctx.has_multi_region)
+        else 0
+    )
+    intra_region_ovl_checks: Dict[str, int] = {}
 
     for _, kind, oid_a, oid_b in edges:
         if time.perf_counter() >= merge_deadline:
@@ -574,7 +598,23 @@ def build_savings_routes(
             for oid in ch_b.order_ids:
                 order_to_chain[oid] = cid_a
             chains.pop(cid_b, None)
-        elif ovl_checks < max_ovl_checks:
+        elif kind == "ovl":
+            ovl_reg: Optional[str] = None
+            if region_ctx is not None and region_ctx.has_multi_region:
+                reg_a = resolve_order_intra_region(
+                    region_ctx, engine.order_by_id[oid_a], *engine.order_node_indices[oid_a]
+                )
+                reg_b = resolve_order_intra_region(
+                    region_ctx, engine.order_by_id[oid_b], *engine.order_node_indices[oid_b]
+                )
+                if reg_a is not None and reg_a == reg_b:
+                    ovl_reg = reg_a
+                    if intra_region_ovl_checks.get(ovl_reg, 0) >= per_region_ovl_cap:
+                        continue
+                elif ovl_checks >= global_ovl_cap:
+                    continue
+            elif ovl_checks >= max_ovl_checks:
+                continue
             # Allow multi-order chains to absorb small overlapping chains (1..3 orders).
             if len(ch_b.order_ids) > len(ch_a.order_ids):
                 ch_a, ch_b = ch_b, ch_a
@@ -588,7 +628,10 @@ def build_savings_routes(
             )
             if common_v is None:
                 continue
-            ovl_checks += 1
+            if ovl_reg is not None:
+                intra_region_ovl_checks[ovl_reg] = intra_region_ovl_checks.get(ovl_reg, 0) + 1
+            else:
+                ovl_checks += 1
 
             cur_stops = list(ch_a.stops)
             base_dist = (
@@ -598,6 +641,10 @@ def build_savings_routes(
             anchor_p = next(
                 (i for i, st in enumerate(cur_stops) if st.stop_type == "PICKUP" and (st.allocation_id or st.order_id) == oid_a),
                 max(0, len(cur_stops) - 2),
+            )
+            anchor_d = next(
+                (i for i, st in enumerate(cur_stops) if st.stop_type == "DELIVERY" and (st.allocation_id or st.order_id) == oid_a),
+                max(1, len(cur_stops) - 1),
             )
             merged_ok = True
             for absorb_oid in ch_b.order_ids:
@@ -610,7 +657,17 @@ def build_savings_routes(
                 positions = sorted(
                     (engine._estimate_insertion_delta_km(common_v, cur_stops, ord_abs, p, d), p, d)
                     for p in p_candidates
-                    for d in {p + 1, min(max_d, p + 2), max_d}
+                    for d in {
+                        cand_d
+                        for cand_d in (
+                            p + 1,
+                            min(max_d, p + 2),
+                            anchor_d + 1,
+                            anchor_d + 2,
+                            max_d,
+                        )
+                        if p < cand_d <= max_d
+                    }
                 )
                 for delta, p_pos, d_pos in positions:
                     fuel_delta = delta * fuel_per_km
@@ -636,6 +693,10 @@ def build_savings_routes(
                     break
                 cur_stops = best_step[2]
                 anchor_p = best_step[1]
+                anchor_d = next(
+                    (i for i, st in enumerate(cur_stops) if st.stop_type == "DELIVERY" and (st.allocation_id or st.order_id) == absorb_oid),
+                    anchor_d,
+                )
 
             if not merged_ok:
                 continue
@@ -762,11 +823,20 @@ def build_savings_routes(
                     v.fixed_operating_cost_vnd
                     + (v.fuel_consumption_liters_per_100_km / 100.0) * dist_km * engine.policy.fuel_price_per_liter_vnd
                 )
+                out_pen = int(getattr(engine.policy, "out_of_region_order_penalty_vnd", 250_000) or 0)
+                out_reg_cost = 0
+                if region_ctx is not None and region_ctx.has_multi_region and out_pen > 0:
+                    seen_out_src: Set[str] = set()
+                    for ch_ord in ch_orders:
+                        pn, dn = engine.order_node_indices[ch_ord.id]
+                        if is_order_out_of_vehicle_region(region_ctx, ch_ord, v_idx, pn, dn):
+                            seen_out_src.add(ch_ord.source_order_id or ch_ord.id)
+                    out_reg_cost = len(seen_out_src) * out_pen
                 candidates.append(
                     (
                         0 if multi_day_forced else target_day,
                         day_drv_pref,
-                        est_cost + (0.0 if phys_id in used_physical_vehicles else 140_000.0),
+                        est_cost + out_reg_cost + (0.0 if phys_id in used_physical_vehicles else 140_000.0),
                         reuse_priority,
                         -v.payload_limit_kg,
                         v_idx,

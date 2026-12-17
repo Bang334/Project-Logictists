@@ -276,6 +276,8 @@ export type FleetOptimizationResult = {
     driver_calendar_salary_vnd: number;
     driver_idle_salary_allocation_vnd: number;
     operational_late_penalty_vnd: number;
+    out_of_region_order_count?: number;
+    out_of_region_guidance_vnd?: number;
     selection_score_vnd: number;
     extra_order_trips?: number;
     split_order_count?: number;
@@ -629,11 +631,18 @@ export function assertFleetOptimizationResult(
          (lateCount === 0 && lateEstimate !== 0))) {
       throw new Error('Optimizer trả thống kê trễ dự kiến không hợp lệ');
     }
+    const outOfRegionGuidance = Number(
+      value.planning_objective.out_of_region_guidance_vnd ?? 0,
+    );
+    if (!Number.isInteger(outOfRegionGuidance) || outOfRegionGuidance < 0) {
+      throw new Error('Optimizer planning_objective.out_of_region_guidance_vnd không hợp lệ');
+    }
     const expectedSelectionScore =
       Number(value.total_cost_vnd) -
       activeSalary +
       calendarSalary +
-      Number(value.planning_objective.operational_late_penalty_vnd);
+      Number(value.planning_objective.operational_late_penalty_vnd) +
+      outOfRegionGuidance;
     if (
       Number(value.planning_objective.selection_score_vnd) !==
       expectedSelectionScore
@@ -648,6 +657,7 @@ export function assertFleetOptimizationResult(
       'active_route_count',
       'physical_vehicle_count',
       'delivery_visit_count',
+      'out_of_region_order_count',
     ]) {
       const optionalValue = value.planning_objective[optionalField];
       if (
