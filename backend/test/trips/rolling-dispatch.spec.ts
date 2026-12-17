@@ -51,11 +51,11 @@ describe('rolling dispatch search pool', () => {
       });
       return [result.orderIds.length, result.searchProfile, ...Object.values(rollingPatience(result.searchProfile))];
     };
-    expect(size(3, 30, 151)).toEqual([9, 'SMALL_THREE', 30, 40]);
-    expect(size(4, 30, 123)).toEqual([16, 'SMALL_FOUR', 15, 20]);
-    expect(size(3, 31, 151)).toEqual([12, undefined, 60, 80]);
-    expect(size(4, 30, 152)).toEqual([16, undefined, 60, 80]);
-    expect(size(5, 30, 151)).toEqual([20, undefined, 60, 80]);
+    expect(size(3, 30, 151)).toEqual([9, 'SMALL_THREE', true, 40]);
+    expect(size(4, 30, 123)).toEqual([16, 'SMALL_FOUR', true, 20]);
+    expect(size(3, 31, 151)).toEqual([12, undefined, true, 80]);
+    expect(size(4, 30, 152)).toEqual([16, undefined, true, 80]);
+    expect(size(5, 30, 151)).toEqual([20, undefined, true, 80]);
     expect(size(4, 30, 151, true).slice(0, 2)).toEqual([12, undefined]);
   });
 

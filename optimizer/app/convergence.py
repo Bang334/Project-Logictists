@@ -497,7 +497,8 @@ class ConvergenceMonitor:
             self.state.best_score = self.best_score
             self.state.active_routes = int(active_routes)
             if significant or visible_metric_improved:
-                self.state.last_improved_at = now
+                if self._stagnation_frozen_at is None:
+                    self.state.last_improved_at = now
 
         if significant:
             self.milestone_tier_key = tier_key

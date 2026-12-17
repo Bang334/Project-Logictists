@@ -1,8 +1,9 @@
 import { CheckOutlined, ClockCircleOutlined, PauseCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons';
 import { Button, Progress, Tag, Tooltip } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useProgressClock } from '../hooks/useEarlyStopClock';
 import type { ScheduleDemoProgress } from '../types/scheduleDemo';
-import { formatElapsedTime } from '../utils/optimizationJobProgress';
+import { formatElapsedTime, getOptimizationSearchPhase } from '../utils/optimizationJobProgress';
 import { ConvergenceTelemetryBox } from './ConvergenceTelemetryBox';
 import './DemoProgressCard.css';
 
@@ -52,12 +53,7 @@ export default function ScheduleDemoProgressCard({
   onCancel,
 }: ScheduleDemoProgressCardProps) {
   const [startedAtMs] = useState(() => Date.now());
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const nowMs = useProgressClock();
 
   const localElapsedSec = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
   const elapsedSec = Math.max(localElapsedSec, progress?.elapsed_sec ?? 0);
@@ -72,6 +68,10 @@ export default function ScheduleDemoProgressCard({
   const isConvergence = stopMode === 'CONVERGENCE';
   const hasVerified = Boolean(progress?.has_verified_solution);
   const stopPending = isStopping || status === 'STOP_REQUESTED';
+  const searchPhase = isConvergence && progress?.step_index === 1
+    && status === 'RUNNING' && !stopPending && !isCanceling && !pollFailed
+    ? getOptimizationSearchPhase(progress.phase)
+    : undefined;
 
   const computed = useMemo(() => {
     if (isCanceling || status === 'CANCEL_REQUESTED') {
@@ -103,8 +103,8 @@ export default function ScheduleDemoProgressCard({
         return {
           stepIndex: 1,
           percent: hasVerified ? 62 : Math.min(40, 14 + elapsedSec * 2),
-          title: progress.stage_title,
-          detail: progress.stage_detail,
+          title: searchPhase?.title ?? progress.stage_title,
+          detail: searchPhase?.detail ?? progress.stage_detail,
         };
       }
       const ratio = Math.min(1, elapsedSec / Math.max(1, searchBudgetSec));
@@ -150,7 +150,7 @@ export default function ScheduleDemoProgressCard({
           ? `Bước 2/4 · Đang tối ưu ${totalOrderCount ? `${totalOrderCount} đơn` : 'các đơn'} và kiểm tra xếp dỡ 3D`
           : `Bước 2/4 · Đang chuẩn bị lịch điều phối cuốn chiếu Ngày ${day}`,
       detail: isConvergence
-        ? 'Đang chạy hội tụ 1 lượt liên tục trên đa luồng seed & kiểm tra hình học 3D…'
+        ? 'Đang chờ bộ giải báo tiến độ tìm kiếm…'
         : `Đang chạy Hybrid ALNS đa luồng seed & kiểm tra hình học 3D (ngân sách tìm kiếm ~${searchBudgetSec}s / trần ${maxTimeSec}s)…`,
     };
   }, [
@@ -163,6 +163,7 @@ export default function ScheduleDemoProgressCard({
     mode,
     pollFailed,
     progress,
+    searchPhase,
     searchBudgetSec,
     status,
     stopPending,
@@ -185,7 +186,7 @@ export default function ScheduleDemoProgressCard({
           </Tag>
           <Tag color="blue">
             {isConvergence
-              ? 'Hội tụ 1 lượt liên tục'
+              ? 'Hội tụ tự động'
               : `Tìm kiếm ~${searchBudgetSec}s · Trần ${maxTimeSec}s`}
           </Tag>
           {progress?.pool_order_count !== undefined && (
@@ -226,6 +227,8 @@ export default function ScheduleDemoProgressCard({
 
       {isConvergence && progress && (
         <ConvergenceTelemetryBox
+          nowMs={nowMs}
+          searchRunning={progress.step_index === 1 && status === 'RUNNING' && !stopPending && !isCanceling && !pollFailed}
           phase={progress.phase}
           elapsedSec={progress.elapsed_sec}
           isSinglePass={progress.is_single_pass}

@@ -303,12 +303,13 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
           {(displayedOptimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE' ? (
             <Col xs={24} md={12}>
               <Text strong style={{ display: 'block', marginBottom: 6 }}>
-                Dừng sớm theo từng pha
+                Dừng sớm ở pha ALNS
               </Text>
               <Text type="secondary">
-                Khởi tạo chuyển sang ALNS sau 60 giây không cải thiện. ALNS dừng sau 80 giây không cải thiện.
-                {' '}Với đợt cuốn chiếu tối đa 30 đơn và 151 kiện, thời gian chờ khởi tạo và ALNS
-                lần lượt là 30 và 40 giây khi ghép được 3 cặp xe–tài xế, 15 và 20 giây khi ghép được 4 cặp.
+                Savings dựng phương án ban đầu. ALNS bắt đầu khi có phương án đã kiểm chứng và có tiến trình rảnh.
+                {' '}ALNS dừng sau 80 giây không cải thiện.
+                {' '}Với đợt cuốn chiếu tối đa 30 đơn và 151 kiện, ALNS chờ
+                40 giây khi ghép được 3 cặp xe–tài xế hoặc 20 giây khi ghép được 4 cặp.
               </Text>
             </Col>
           ) : (

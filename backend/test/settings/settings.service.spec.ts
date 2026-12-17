@@ -978,4 +978,15 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       ),
     ).rejects.toThrow(ConflictException);
   });
+
+  it('defaults company settings and seed data to 200,000 VND per day FIXED_PER_DAY late penalty', () => {
+    const { COMPANY_SETTING_DEFAULTS } = require('../../src/settings/settings.types') as typeof import('../../src/settings/settings.types');
+    const { buildCompanyEffective, buildCompanySeedCreateData } = require('../../src/settings/settings.helpers') as typeof import('../../src/settings/settings.helpers');
+
+    expect(COMPANY_SETTING_DEFAULTS.costPenalty.lateDeliveryPenaltyValue).toBe(200_000);
+    const seed = buildCompanySeedCreateData();
+    expect(seed.lateDeliveryPenaltyMode).toBe(LateDeliveryPenaltyMode.FIXED_PER_DAY);
+    expect(seed.lateDeliveryPenaltyValue).toBe(200_000);
+    expect(buildCompanyEffective(null).costPenalty.lateDeliveryPenaltyValue).toBe(200_000);
+  });
 });

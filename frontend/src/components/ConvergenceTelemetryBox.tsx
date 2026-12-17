@@ -1,9 +1,12 @@
 import { Tag, Typography } from 'antd';
-import { formatElapsedTime, isFinalizingSearch } from '../utils/optimizationJobProgress';
+import { useEarlyStopClock } from '../hooks/useEarlyStopClock';
+import { formatElapsedTime, getOptimizationSearchPhase, isFinalizingSearch } from '../utils/optimizationJobProgress';
 
 const { Text } = Typography;
 
 export interface ConvergenceTelemetryProps {
+  nowMs: number;
+  searchRunning: boolean;
   phase?: string | null;
   elapsedSec?: number;
   isSinglePass?: boolean;
@@ -27,9 +30,6 @@ const PHASE_LABELS: Record<string, string> = {
   FINDING_FIRST_SOLUTION: 'Đang tìm phương án đủ đơn đầu tiên',
   EXPLORING: 'Đang khám phá 1 lượt liên tục',
   CONVERGING: 'Đang hội tụ & tối ưu chi phí',
-  P1_CONSTRUCT: 'Pha 1 · Khởi tạo nghiệm',
-  CONSTRUCTION_HANDOFF: 'Đang hoàn tất ghép chuyến',
-  ALNS: 'Pha 2 · Tối ưu ALNS',
   DIVERSIFYING: 'Đang mở rộng tìm kiếm liên tục',
   CROSS_SEED_RECOMBINATION: 'Đang ghép chéo đa seed CP-SAT',
   POLISHING_3D: 'Đang tinh chỉnh & kiểm chứng 3D',
@@ -45,6 +45,8 @@ function formatCost(cost: number | null | undefined) {
 }
 
 export function ConvergenceTelemetryBox({
+  nowMs,
+  searchRunning,
   phase,
   elapsedSec = 0,
   isSinglePass = false,
@@ -64,6 +66,16 @@ export function ConvergenceTelemetryBox({
 }: ConvergenceTelemetryProps) {
   const singlePassMode = Boolean(isSinglePass || patienceSec > 0 || minExploreSec > 0);
   const finished = phase === 'COMPLETED' || Boolean(stopReason);
+  const showsEarlyStop = patienceSec > 0 && !finished
+    && phase !== 'P1_CONSTRUCT' && phase !== 'CONSTRUCTION_HANDOFF';
+  const finalizing = isFinalizingSearch(phase);
+  const counter = useEarlyStopClock(
+    showsEarlyStop && Number.isFinite(stagnantSec) ? stagnantSec : undefined,
+    nowMs,
+    showsEarlyStop && searchRunning && !finalizing && (phase === 'ALNS' || hasVerifiedSolution),
+  );
+  const displayedStagnantSec = Math.min(Math.floor(counter.elapsedSec), Math.round(patienceSec));
+  const phaseLabel = phase && !getOptimizationSearchPhase(phase) ? PHASE_LABELS[phase] ?? phase : null;
   // A search estimate is not the final cost of the validated plan.
   const cost = finished
     ? (hasVerifiedSolution ? bestOperatingCostVnd : null)
@@ -108,7 +120,7 @@ export function ConvergenceTelemetryBox({
     >
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
         {hasVerifiedSolution && <Tag color="green">Đã có nghiệm hợp lệ để dừng</Tag>}
-        {phase && <Tag color="geekblue">{PHASE_LABELS[phase] ?? phase}</Tag>}
+        {phaseLabel && <Tag color="geekblue">{phaseLabel}</Tag>}
         {singlePassMode ? (
           <>
             {(minExploreSec > 0 || elapsedSec > 0) && (
@@ -117,12 +129,12 @@ export function ConvergenceTelemetryBox({
                 {minExploreSec > 0 && ` (tối thiểu ${formatElapsedTime(minExploreSec)})`}
               </Tag>
             )}
-            {patienceSec > 0 && !finished && isFinalizingSearch(phase) && stagnantSec >= patienceSec ? (
+            {showsEarlyStop && finalizing && stagnantSec >= patienceSec ? (
               <Tag color="blue">Đã dừng đồng hồ hội tụ · Chi phí vẫn có thể giảm</Tag>
-            ) : patienceSec > 0 && !finished && (
-              <Tag color={stagnantSec >= Math.max(1, patienceSec * 0.75) ? 'orange' : 'blue'}>
-                {isFinalizingSearch(phase) && 'Khi dừng tìm kiếm · '}
-                Đứng yên {Math.floor(stagnantSec)}/{Math.round(patienceSec)}s
+            ) : showsEarlyStop && (
+              <Tag color={displayedStagnantSec >= Math.max(1, patienceSec * 0.75) ? 'orange' : 'blue'}>
+                {finalizing && 'Khi dừng tìm kiếm · '}
+                Đứng yên {displayedStagnantSec}/{Math.round(patienceSec)}s
               </Tag>
             )}
             {activeRoutes > 0 && <Tag>{activeRoutes} chuyến</Tag>}

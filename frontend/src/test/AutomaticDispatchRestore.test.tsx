@@ -1,7 +1,7 @@
 import { App } from 'antd';
 import { AxiosError, AxiosHeaders } from 'axios';
 import dayjs from 'dayjs';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ordersApi, tripsApi } from '../api/client';
 import AutomaticDispatchPage from '../pages/AutomaticDispatchPage';
@@ -250,6 +250,43 @@ describe('AutomaticDispatchPage reload restore', () => {
     await waitFor(() => expect(ordersApi.getAvailableForDispatch).toHaveBeenCalledWith('branch-dad', 'HUB_TO_HUB', 'AUTOMATIC', { limit: 2000 }));
   });
 
+  it('keeps ready orders and packages visible while optimization runs and switches to the final plan', async () => {
+    const completed = makeJob();
+    const pending = makeJob({
+      status: 'PENDING', progress: null, result: null, candidates: [], completedAt: null,
+    });
+    const running: AutomaticOptimizationResponseUI = {
+      ...pending,
+      status: 'RUNNING',
+      progress: { stage: 'SEARCHING_SOLUTIONS', updatedAt: null, details: { phase: 'ALNS' } },
+    };
+    vi.mocked(ordersApi.getAvailableForDispatch).mockResolvedValueOnce(axiosResponse([{
+      id: 'preview-order', orderNumber: 'ORDER-PREVIEW', branchId: 'branch-dad',
+      totalWeightKg: 1, totalVolumeM3: 0.001, totalPackages: 1, stops: [],
+      packages: [{ id: 'preview-package', packageCode: 'PKG-PREVIEW', lengthMm: 100, widthMm: 100, heightMm: 100, weightG: '1000' }],
+    }]));
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(null));
+    vi.mocked(tripsApi.runAutomaticOptimization).mockResolvedValueOnce(axiosResponse(pending));
+    vi.mocked(tripsApi.getAutomaticOptimizationJob).mockResolvedValue(axiosResponse(running));
+
+    render(<App><AutomaticDispatchPage /></App>);
+    await screen.findByText('ORDER-PREVIEW');
+    const run = screen.getByRole('button', { name: 'Tối ưu theo đợt' });
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+
+    await screen.findByText('Đang chờ xử lý');
+    expect(screen.getByText('ORDER-PREVIEW')).toBeVisible();
+    await screen.findByText('ALNS · Cải thiện phương án');
+    const row = screen.getByRole('row', { name: /ORDER-PREVIEW/ });
+    fireEvent.click(within(row).getByRole('button', { name: /expand row/i }));
+    expect(screen.getByText('PKG-PREVIEW')).toBeVisible();
+
+    vi.mocked(tripsApi.getAutomaticOptimizationJob).mockResolvedValue(axiosResponse(completed));
+    expect(await screen.findByText('Chi tiết chi phí phương án tốt nhất', {}, { timeout: 15_000 })).toBeVisible();
+    expect(screen.queryByText('ORDER-PREVIEW')).not.toBeInTheDocument();
+  }, 60_000);
+
   it('submits an Admin optimization for the whole company without a branch filter', async () => {
     scope.branchId = undefined;
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(null));
@@ -496,6 +533,38 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(await screen.findByText(/119 đơn dự kiến trễ.*không cộng vào tổng/)).toBeInTheDocument();
     expect(screen.getByText(/248\.617\.914/)).toBeInTheDocument();
     expect(screen.getAllByText(/287\.131\.640/).length).toBeGreaterThan(0);
+  });
+
+  it('shows route late penalty once without duplicate reference row when fixed financial penalty is enabled', async () => {
+    const job = makeJob();
+    if (!job.result) throw new Error('Missing fixture');
+    job.result.routes[0].cost = {
+      base_fuel_cost_vnd: 230_000_000,
+      load_fuel_surcharge_vnd: 8_411_138,
+      fuel_cost_vnd: 238_411_138,
+      cargo_holding_cost_vnd: 6_199_243,
+      late_delivery_penalty_vnd: 1_234_567,
+      cargo_distance_ton_km: 1200,
+      cargo_time_ton_hours: 30,
+      vehicle_fixed_cost_vnd: 4_970_000,
+      driver_fixed_salary_allocation_vnd: 72_521_127,
+      driver_trip_pay_vnd: 48_381_087,
+      total_cost_vnd: 384_532_595,
+      overnight_allowance_vnd: 13_650_000,
+    };
+    job.result.planning_objective = {
+      planning_span_days: 4, driver_calendar_salary_vnd: 72_562_524,
+      driver_idle_salary_allocation_vnd: 41_397, operational_late_penalty_vnd: 0,
+      selection_score_vnd: 384_573_992, estimated_late_order_count: 2,
+      estimated_late_penalty_vnd: 1_234_567,
+    };
+    job.result.total_cost_vnd = 384_532_595;
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    render(<App><AutomaticDispatchPage /></App>);
+    const lateRow = await screen.findByText(/2 đơn dự kiến trễ · Phạt giao trễ tính vào chuyến/);
+    expect(lateRow).toBeInTheDocument();
+    expect(screen.queryByText(/không cộng vào tổng/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/1\.234\.567/).length).toBeGreaterThan(0);
   });
 
   it('restores the latest branch job from the server when localStorage is empty', async () => {

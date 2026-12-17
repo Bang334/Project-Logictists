@@ -84,11 +84,10 @@ const CONVERGENCE_CANDIDATE_MULTIPLIER = 4;
 export type RollingSearchProfile = 'SMALL_THREE' | 'SMALL_FOUR';
 
 export function rollingPatience(profile?: RollingSearchProfile) {
-  switch (profile) {
-    case 'SMALL_THREE': return { construction_patience_seconds: 30, convergence_patience_seconds: 40 };
-    case 'SMALL_FOUR': return { construction_patience_seconds: 15, convergence_patience_seconds: 20 };
-    default: return { construction_patience_seconds: 60, convergence_patience_seconds: 80 };
-  }
+  return {
+    use_savings_initialization: true,
+    convergence_patience_seconds: profile === 'SMALL_THREE' ? 40 : profile === 'SMALL_FOUR' ? 20 : 80,
+  };
 }
 
 export const ROLLING_CANDIDATE_MULTIPLIER = 3;

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import DemoOptimizationProgressCard from '../components/DemoOptimizationProgressCard';
 
@@ -74,6 +74,37 @@ describe('DemoOptimizationProgressCard', () => {
     expect(screen.getByRole('button', { name: /Hủy tối ưu Demo/i })).toBeDisabled();
   });
 
+  it('gọi đúng tên pha tìm kiếm khi bộ giải báo tiến độ hội tụ', () => {
+    const progress = {
+      elapsed_sec: 12,
+      search_budget_sec: 0,
+      max_time_sec: 200,
+      step_index: 1,
+      progress_percent: 38,
+      stage_title: 'Bước 2/4 · Tối ưu lộ trình',
+      stage_detail: 'Đang tìm phương án…',
+    };
+    const { rerender } = render(
+      <DemoOptimizationProgressCard caseName="Demo" progress={{ ...progress, phase: 'P1_CONSTRUCT' }} />,
+    );
+    expect(screen.getByText('Savings · Dựng phương án ban đầu')).toBeInTheDocument();
+    expect(screen.getByText(/Ghép các chuỗi lấy–giao/)).toBeInTheDocument();
+
+    rerender(<DemoOptimizationProgressCard caseName="Demo" progress={{ ...progress, phase: 'ALNS' }} />);
+    expect(screen.getByText('ALNS · Cải thiện phương án')).toBeInTheDocument();
+    expect(screen.getByText(/Thử gỡ và chèn lại một nhóm đơn/)).toBeInTheDocument();
+    expect(screen.queryByText('Savings · Dựng phương án ban đầu')).not.toBeInTheDocument();
+
+    rerender(
+      <DemoOptimizationProgressCard
+        caseName="Demo"
+        progress={{ ...progress, phase: 'ALNS', step_index: 2, stage_title: 'Đang kiểm tra trung chuyển' }}
+      />,
+    );
+    expect(screen.getByText('Đang kiểm tra trung chuyển')).toBeInTheDocument();
+    expect(screen.queryByText('ALNS · Cải thiện phương án')).not.toBeInTheDocument();
+  });
+
   it('hiển thị cảnh báo khi mất kết nối poll tạm thời', () => {
     render(
       <DemoOptimizationProgressCard
@@ -83,5 +114,28 @@ describe('DemoOptimizationProgressCard', () => {
     );
 
     expect(screen.getByText('Tạm gián đoạn khi đọc tiến độ tối ưu demo.')).toBeInTheDocument();
+  });
+
+  it('đếm theo giây ở ALNS giữa các lần nhận tiến độ demo', () => {
+    vi.useFakeTimers();
+    try {
+      const progress = {
+        elapsed_sec: 12, search_budget_sec: 0, max_time_sec: 200, step_index: 1,
+        progress_percent: 38, stage_title: 'Đang tìm phương án', stage_detail: '',
+        phase: 'ALNS', stagnant_sec: 1, patience_sec: 80,
+      };
+      const { rerender } = render(<DemoOptimizationProgressCard caseName="Demo" progress={progress} />);
+      expect(screen.getByText('Đứng yên 1/80s')).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(1000));
+      expect(screen.getByText('Đứng yên 2/80s')).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(1000));
+      expect(screen.getByText('Đứng yên 3/80s')).toBeInTheDocument();
+      rerender(<DemoOptimizationProgressCard caseName="Demo" progress={{ ...progress, stagnant_sec: 0 }} />);
+      expect(screen.getByText('Đứng yên 0/80s')).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(1000));
+      expect(screen.getByText('Đứng yên 1/80s')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

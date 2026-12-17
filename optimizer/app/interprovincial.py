@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+import math
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .models import (
     LocationPoint,
@@ -1567,3 +1568,318 @@ def _copy_scheduled_stop_with_times(
         waiting_time_sec=waiting_time_sec,
         service_time_sec=service_time_sec,
     )
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    rlat1, rlon1, rlat2, rlon2 = (
+        math.radians(lat1),
+        math.radians(lon1),
+        math.radians(lat2),
+        math.radians(lon2),
+    )
+    dlat = rlat2 - rlat1
+    dlon = rlon2 - rlon1
+    a = math.sin(dlat / 2.0) ** 2 + math.cos(rlat1) * math.cos(rlat2) * math.sin(dlon / 2.0) ** 2
+    return 6371.0 * 2.0 * math.asin(min(1.0, math.sqrt(max(0.0, a))))
+
+
+@dataclass
+class FleetRegionContext:
+    """Regional clustering of vehicles/branches for local-driver preference and cluster search."""
+
+    has_multi_region: bool
+    vehicle_region: Tuple[Optional[str], ...]
+    unique_province_region: Dict[str, str]
+    region_depot_coords: Dict[str, Tuple[Tuple[float, float], ...]]
+    region_depot_nodes: Dict[str, Tuple[int, ...]]
+    distance_matrix: Optional[Sequence[Sequence[float]]] = None
+    location_region_cache: Dict[str, Optional[str]] = field(default_factory=dict)
+
+
+def build_fleet_region_context(
+    vehicles: Sequence[Any],
+    distance_matrix: Optional[Sequence[Sequence[float]]] = None,
+    node_id_to_index: Optional[Mapping[str, int]] = None,
+    drivers: Optional[Sequence[Any]] = None,
+) -> FleetRegionContext:
+    """Identify geographically distinct operating regions across branches/depots (>= 150 km)."""
+    if not vehicles:
+        return FleetRegionContext(False, (), {}, {}, {}, distance_matrix)
+
+    branch_ids = {
+        str(b)
+        for v in vehicles
+        if (b := getattr(v, "crew_branch_id", None)) is not None
+        and not str(b).startswith("cont:")
+    }
+    cont_mask = [
+        str(getattr(v, "crew_branch_id", None) or "").startswith("cont:")
+        for v in vehicles
+    ]
+    raw_regions: List[Optional[str]] = []
+    if len(branch_ids) >= 2:
+        for idx, v in enumerate(vehicles):
+            if cont_mask[idx]:
+                raw_regions.append(None)
+                continue
+            b = getattr(v, "crew_branch_id", None)
+            raw_regions.append(str(b) if b else None)
+    else:
+        # Cluster depots >= 250 km apart when branch IDs are not populated across regions.
+        clusters: List[Tuple[str, float, float, Optional[str]]] = []
+        for idx, v in enumerate(vehicles):
+            dep = (
+                (getattr(v, "end_depot", None) or getattr(v, "depot", None))
+                if cont_mask[idx]
+                else getattr(v, "depot", None)
+            )
+            if dep is None:
+                raw_regions.append(None)
+                continue
+            lat = float(getattr(dep, "latitude", 0.0) or 0.0)
+            lon = float(getattr(dep, "longitude", 0.0) or 0.0)
+            if abs(lat) < 0.05 and abs(lon) < 0.05:
+                raw_regions.append(None)
+                continue
+            matched: Optional[str] = None
+            for cid, c_lat, c_lon, _ in clusters:
+                if _haversine_km(lat, lon, c_lat, c_lon) < 250.0:
+                    matched = cid
+                    break
+            if matched is None:
+                matched = f"region_{len(clusters)}"
+                clusters.append((matched, lat, lon, getattr(dep, "province_code", None)))
+            raw_regions.append(matched)
+
+    coords_by_reg: Dict[str, Set[Tuple[float, float]]] = {}
+    nodes_by_reg: Dict[str, Set[int]] = {}
+    provs_by_reg: Dict[str, Set[str]] = {}
+    for idx, v in enumerate(vehicles):
+        reg = raw_regions[idx]
+        if reg is None:
+            continue
+        dep = (
+            (getattr(v, "end_depot", None) or getattr(v, "depot", None))
+            if cont_mask[idx]
+            else getattr(v, "depot", None)
+        )
+        if dep is None:
+            continue
+        lat = float(getattr(dep, "latitude", 0.0) or 0.0)
+        lon = float(getattr(dep, "longitude", 0.0) or 0.0)
+        if abs(lat) >= 0.05 or abs(lon) >= 0.05:
+            coords_by_reg.setdefault(reg, set()).add((round(lat, 6), round(lon, 6)))
+        if node_id_to_index is not None:
+            dep_id = getattr(dep, "id", None)
+            if dep_id and dep_id in node_id_to_index:
+                nodes_by_reg.setdefault(reg, set()).add(int(node_id_to_index[dep_id]))
+        prov = getattr(dep, "province_code", None)
+        if prov:
+            provs_by_reg.setdefault(reg, set()).add(str(prov).strip().upper())
+        if drivers is not None and idx < len(drivers):
+            d_prov = getattr(drivers[idx], "home_province_code", None)
+            if d_prov:
+                provs_by_reg.setdefault(reg, set()).add(str(d_prov).strip().upper())
+
+    if len(branch_ids) >= 2 and any(cont_mask):
+        # Resolve Day-2+ continuation vehicles ("cont:<driver>") back to their true branch region
+        # via end_depot (original depot) or driver home province instead of forming a pseudo-region.
+        for idx, v in enumerate(vehicles):
+            if not cont_mask[idx]:
+                continue
+            home_dep = getattr(v, "end_depot", None) or getattr(v, "depot", None)
+            d_prov = (
+                getattr(drivers[idx], "home_province_code", None)
+                if drivers is not None and idx < len(drivers)
+                else None
+            )
+            matched_reg: Optional[str] = None
+            cand_prov = getattr(home_dep, "province_code", None) or d_prov
+            if cand_prov:
+                cleaned_p = str(cand_prov).strip().upper()
+                matching_regs = [r for r, ps in provs_by_reg.items() if cleaned_p in ps]
+                if len(matching_regs) == 1:
+                    matched_reg = matching_regs[0]
+            if matched_reg is None and home_dep is not None:
+                h_lat = float(getattr(home_dep, "latitude", 0.0) or 0.0)
+                h_lon = float(getattr(home_dep, "longitude", 0.0) or 0.0)
+                if abs(h_lat) >= 0.05 or abs(h_lon) >= 0.05:
+                    best_pair = min(
+                        (
+                            (
+                                min(_haversine_km(h_lat, h_lon, d_lat, d_lon) for d_lat, d_lon in pts),
+                                reg,
+                            )
+                            for reg, pts in coords_by_reg.items()
+                            if pts
+                        ),
+                        key=lambda item: item[0],
+                        default=None,
+                    )
+                    if best_pair is not None and best_pair[0] <= 150.0:
+                        matched_reg = best_pair[1]
+            raw_regions[idx] = matched_reg
+
+    valid_regs = [reg for reg, pts in coords_by_reg.items() if pts]
+    has_geo_separation = False
+    for i in range(len(valid_regs)):
+        r_a = valid_regs[i]
+        for j in range(i + 1, len(valid_regs)):
+            r_b = valid_regs[j]
+            min_km = min(
+                _haversine_km(la, lo, lb, lob)
+                for la, lo in coords_by_reg[r_a]
+                for lb, lob in coords_by_reg[r_b]
+            )
+            if min_km >= 150.0:
+                has_geo_separation = True
+                break
+        if has_geo_separation:
+            break
+
+    if not has_geo_separation:
+        return FleetRegionContext(False, tuple(raw_regions), {}, {}, {}, distance_matrix)
+
+    prov_to_regs: Dict[str, Set[str]] = {}
+    for reg, provs in provs_by_reg.items():
+        for p in provs:
+            prov_to_regs.setdefault(p, set()).add(reg)
+    unique_prov_reg = {
+        p: next(iter(regs))
+        for p, regs in prov_to_regs.items()
+        if len(regs) == 1
+    }
+
+    return FleetRegionContext(
+        has_multi_region=True,
+        vehicle_region=tuple(raw_regions),
+        unique_province_region=unique_prov_reg,
+        region_depot_coords={reg: tuple(sorted(pts)) for reg, pts in coords_by_reg.items()},
+        region_depot_nodes={reg: tuple(sorted(ns)) for reg, ns in nodes_by_reg.items()},
+        distance_matrix=distance_matrix,
+    )
+
+
+def resolve_location_region(
+    ctx: FleetRegionContext,
+    location: Any,
+    node_index: Optional[int] = None,
+) -> Optional[str]:
+    """Resolve a pickup/delivery location to its regional cluster, or None if indeterminate."""
+    if not ctx.has_multi_region or location is None:
+        return None
+    cache_key = location_identity(location)
+    if cache_key and cache_key in ctx.location_region_cache:
+        return ctx.location_region_cache[cache_key]
+
+    prov = getattr(location, "province_code", None)
+    if prov:
+        cleaned = str(prov).strip().upper()
+        matched_prov = ctx.unique_province_region.get(cleaned)
+        if matched_prov is not None:
+            if cache_key:
+                ctx.location_region_cache[cache_key] = matched_prov
+            return matched_prov
+
+    ranked: List[Tuple[float, str]] = []
+    if ctx.distance_matrix is not None and node_index is not None and node_index < len(ctx.distance_matrix):
+        row = ctx.distance_matrix[node_index]
+        for reg, nodes in ctx.region_depot_nodes.items():
+            best_m = min((float(row[n]) for n in nodes if n < len(row) and row[n] >= 0), default=float("inf"))
+            if math.isfinite(best_m):
+                ranked.append((best_m, reg))
+    if not ranked:
+        lat = float(getattr(location, "latitude", 0.0) or 0.0)
+        lon = float(getattr(location, "longitude", 0.0) or 0.0)
+        if abs(lat) >= 0.05 or abs(lon) >= 0.05:
+            for reg, pts in ctx.region_depot_coords.items():
+                best_m = min(_haversine_km(lat, lon, d_lat, d_lon) * 1000.0 for d_lat, d_lon in pts)
+                ranked.append((best_m, reg))
+
+    result: Optional[str] = None
+    if ranked:
+        ranked.sort(key=lambda item: item[0])
+        best_m, best_reg = ranked[0]
+        second_m = ranked[1][0] if len(ranked) > 1 else None
+        if best_m <= 150_000.0 or (second_m is not None and best_m * 1.4 <= second_m):
+            result = best_reg
+
+    if cache_key:
+        ctx.location_region_cache[cache_key] = result
+    return result
+
+
+def is_order_out_of_vehicle_region(
+    ctx: FleetRegionContext,
+    order: Any,
+    vehicle_index: int,
+    p_node: Optional[int] = None,
+    d_node: Optional[int] = None,
+) -> bool:
+    """Return True when BOTH pickup and delivery lie inside other regions than vehicle's home."""
+    if not ctx.has_multi_region or vehicle_index < 0 or vehicle_index >= len(ctx.vehicle_region):
+        return False
+    v_reg = ctx.vehicle_region[vehicle_index]
+    if v_reg is None:
+        return False
+    p_reg = resolve_location_region(ctx, getattr(order, "pickup_location", None), p_node)
+    d_reg = resolve_location_region(ctx, getattr(order, "delivery_location", None), d_node)
+    return bool(p_reg is not None and d_reg is not None and p_reg != v_reg and d_reg != v_reg)
+
+
+def resolve_order_intra_region(
+    ctx: FleetRegionContext,
+    order: Any,
+    p_node: Optional[int] = None,
+    d_node: Optional[int] = None,
+) -> Optional[str]:
+    """Return the region key when both pickup and delivery lie in the same region."""
+    if not ctx.has_multi_region:
+        return None
+    p_reg = resolve_location_region(ctx, getattr(order, "pickup_location", None), p_node)
+    d_reg = resolve_location_region(ctx, getattr(order, "delivery_location", None), d_node)
+    if p_reg is not None and p_reg == d_reg:
+        return p_reg
+    return None
+
+
+def out_of_region_order_metrics(
+    ctx: FleetRegionContext,
+    routes: Sequence[Tuple[int, Sequence[Any]]],
+    order_by_id: Mapping[str, Any],
+    penalty_per_order_vnd: int,
+    node_id_to_index: Optional[Mapping[str, int]] = None,
+) -> Tuple[int, int]:
+    """Count distinct out-of-region orders across routes and compute search/selection guidance."""
+    if not ctx.has_multi_region or penalty_per_order_vnd <= 0:
+        return 0, 0
+    seen_out_sources: Set[Tuple[int, str]] = set()
+    for v_idx, stops in routes:
+        if not stops or v_idx < 0 or v_idx >= len(ctx.vehicle_region):
+            continue
+        for st in stops:
+            if getattr(st, "stop_type", "") != "PICKUP":
+                continue
+            alloc_id = getattr(st, "allocation_id", None)
+            raw_oid = getattr(st, "order_id", None)
+            order = order_by_id.get(alloc_id) if alloc_id else None
+            if order is None and raw_oid:
+                order = order_by_id.get(raw_oid)
+            if order is None:
+                continue
+            oid = alloc_id or raw_oid or ""
+            p_node = (
+                node_id_to_index.get(getattr(order.pickup_location, "id", ""))
+                if node_id_to_index is not None
+                else None
+            )
+            d_node = (
+                node_id_to_index.get(getattr(order.delivery_location, "id", ""))
+                if node_id_to_index is not None
+                else None
+            )
+            if is_order_out_of_vehicle_region(ctx, order, v_idx, p_node, d_node):
+                src_id = getattr(order, "source_order_id", None) or getattr(order, "id", oid)
+                seen_out_sources.add((v_idx, str(src_id)))
+    cnt = len(seen_out_sources)
+    return cnt, cnt * int(penalty_per_order_vnd)

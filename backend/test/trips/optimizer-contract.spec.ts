@@ -126,11 +126,16 @@ describe('assertFleetOptimizationResult', () => {
         driver_calendar_salary_vnd: 100,
         driver_idle_salary_allocation_vnd: 60,
         operational_late_penalty_vnd: 25,
-        selection_score_vnd: 385,
+        out_of_region_order_count: 1,
+        out_of_region_guidance_vnd: 250,
+        selection_score_vnd: 635,
       },
     };
 
     expect(() => assertFleetOptimizationResult(result)).not.toThrow();
+
+    result.planning_objective.selection_score_vnd = 385;
+    expect(() => assertFleetOptimizationResult(result)).toThrow('điểm xếp hạng');
   });
 
   it('keeps forecast lateness separate from the price including idle payroll', () => {

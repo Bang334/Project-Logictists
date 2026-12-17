@@ -11,9 +11,12 @@ from ortools.sat.python import cp_model
 
 from .driver_matcher import DriverMatcher
 from .interprovincial import (
+    FleetRegionContext,
+    build_fleet_region_context,
     is_driver_compatible_with_vehicle,
     is_driver_eligible_for_route_end,
     is_order_compatible_with_vehicle_and_warehouses,
+    out_of_region_order_metrics,
 )
 from .models import (
     materialize_road_matrix,
@@ -28,6 +31,7 @@ from .models import (
 from .planning_objective import (
     apply_planning_objective,
     calendar_salary_for_span,
+    has_daily_resource_slots_for_fleet,
     route_operational_late_penalty,
 )
 
@@ -435,6 +439,8 @@ def _ingest_pool_route(
     drivers_by_day: Optional[Dict[int, List[DriverOption]]] = None,
     pool_by_sig: Dict[Tuple, _PoolRouteEntry],
     allow_unaudited_stub: bool = False,
+    region_ctx: Optional[FleetRegionContext] = None,
+    v_idx_by_slot: Optional[Dict[str, int]] = None,
 ) -> None:
     served = _validate_and_extract_orders(
         route, expected_items, allow_unaudited_stub=allow_unaudited_stub
@@ -470,9 +476,17 @@ def _ingest_pool_route(
                 for drv in eligible_drivers
             )
     late_pen = route_operational_late_penalty(request, route.stops, order_by_id=order_by_id)
+    out_region_guidance = 0
+    if region_ctx is not None and v_idx_by_slot is not None and slot_id in v_idx_by_slot:
+        _, out_region_guidance = out_of_region_order_metrics(
+            region_ctx,
+            [(v_idx_by_slot[slot_id], route.stops)],
+            order_by_id,
+            int(getattr(request.policy, "out_of_region_order_penalty_vnd", 250_000) or 0),
+        )
     linear_score = max(
         0,
-        op_cost - (active_sal if has_daily_resource_slots else 0) - trip_pay + est_trip_pay + late_pen,
+        op_cost - (active_sal if has_daily_resource_slots else 0) - trip_pay + est_trip_pay + late_pen + out_region_guidance,
     )
     is_stub = not bool(route.spatial_validation and route.spatial_validation.is_valid)
 
@@ -532,13 +546,18 @@ def solve_cross_seed_set_partitioning(
     vehicle_by_id: Dict[str, FleetVehicle] = {v.id: v for v in request.vehicles}
     order_by_id = {o.id: o for o in request.orders}
     all_order_ids = set(expected_items.keys())
-    has_daily_resource_slots = any(
-        vehicle.source_vehicle_id is not None for vehicle in request.vehicles
-    ) and any(driver.source_driver_id is not None for driver in request.drivers)
+    has_daily_resource_slots = has_daily_resource_slots_for_fleet(
+        request.vehicles,
+        request.drivers,
+        getattr(request, "calendar_work_minutes_by_day", None),
+    )
 
     drivers_by_day: Dict[int, List[DriverOption]] = defaultdict(list)
     for driver in request.drivers:
         drivers_by_day[driver.service_day_index].append(driver)
+
+    region_ctx = build_fleet_region_context(request.vehicles, drivers=request.drivers)
+    v_idx_by_slot: Dict[str, int] = {v.id: idx for idx, v in enumerate(request.vehicles)}
 
     pool_by_sig: Dict[Tuple, _PoolRouteEntry] = {}
     for plan in complete_plans:
@@ -552,6 +571,8 @@ def solve_cross_seed_set_partitioning(
                 has_daily_resource_slots=has_daily_resource_slots,
                 drivers_by_day=drivers_by_day,
                 pool_by_sig=pool_by_sig,
+                region_ctx=region_ctx,
+                v_idx_by_slot=v_idx_by_slot,
             )
     for route in extra_routes:
         _ingest_pool_route(
@@ -563,6 +584,8 @@ def solve_cross_seed_set_partitioning(
             has_daily_resource_slots=has_daily_resource_slots,
             drivers_by_day=drivers_by_day,
             pool_by_sig=pool_by_sig,
+            region_ctx=region_ctx,
+            v_idx_by_slot=v_idx_by_slot,
         )
     if use_stubs:
         for route in alns_pool_stubs:
@@ -576,6 +599,8 @@ def solve_cross_seed_set_partitioning(
                 drivers_by_day=drivers_by_day,
                 pool_by_sig=pool_by_sig,
                 allow_unaudited_stub=True,
+                region_ctx=region_ctx,
+                v_idx_by_slot=v_idx_by_slot,
             )
 
     pool_entries: List[_PoolRouteEntry] = list(pool_by_sig.values())

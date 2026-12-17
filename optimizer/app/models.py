@@ -217,14 +217,15 @@ class CostPolicy(StrictContractModel):
     delivery_grace_days: int = Field(default=3, ge=0, le=365)
     average_daily_distance_km: Optional[float] = Field(default=None, gt=0)
     _resolved_average_daily_distance_km: Optional[float] = PrivateAttr(default=None)
-    late_delivery_penalty_mode: Literal["NONE", "FIXED_PER_DAY"] = "NONE"
-    late_delivery_penalty_value: float = Field(default=0, ge=0)
+    late_delivery_penalty_mode: Literal["NONE", "FIXED_PER_DAY"] = "FIXED_PER_DAY"
+    late_delivery_penalty_value: float = Field(default=200_000, ge=0)
     max_routes_per_day: Optional[int] = Field(default=None, ge=1, le=10_000)
     driving_rest_policy: Optional[DrivingRestPolicy] = None
     weight_balance_penalty_vnd_per_percent: int = Field(default=0, ge=0)
     enforce_weight_balance: bool = False
     max_lateral_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
     max_longitudinal_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
+    out_of_region_order_penalty_vnd: int = Field(default=250_000, ge=0)
 
 
 class CargoItem(StrictContractModel):
@@ -552,7 +553,7 @@ class FleetOptimizationRequest(StrictContractModel):
         description="Optional legacy ceiling (seconds) for FIXED_CEILING mode or bounded tests; None means no time ceiling.",
     )
     search_time_seconds: Optional[int] = Field(
-        default=None, ge=1,
+        default=None, ge=1, le=3600,
         description=(
             "Optional explicit search budget when stop_mode is FIXED_CEILING. "
             "Ignored as a stop cutoff in CONVERGENCE mode."
@@ -565,6 +566,8 @@ class FleetOptimizationRequest(StrictContractModel):
     )
     convergence_min_explore_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
     convergence_patience_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
+    use_savings_initialization: bool = False
+    # Older snapshots use the presence of this field to enable the two-phase solver.
     construction_patience_seconds: Optional[float] = Field(default=None, ge=0.5, le=3600.0)
     convergence_min_cycles: Optional[int] = Field(default=None, ge=1, le=100)
     convergence_patience: Optional[int] = Field(default=None, ge=1, le=500)
@@ -860,8 +863,12 @@ class BenchmarkComparisonResponse(StrictContractModel):
 class PlanningObjectiveBreakdown(StrictContractModel):
     @property
     def fleet_cost_vnd(self) -> int:
-        """Calendar-adjusted cost before the non-financial lateness weight."""
-        return self.selection_score_vnd - self.operational_late_penalty_vnd
+        """Calendar-adjusted cost before non-financial lateness and regional guidance weights."""
+        return (
+            self.selection_score_vnd
+            - self.operational_late_penalty_vnd
+            - self.out_of_region_guidance_vnd
+        )
 
     departure_day_work_sec: Optional[int] = Field(default=None, ge=0)
     departure_day_driver_count: Optional[int] = Field(default=None, ge=0)
@@ -874,6 +881,8 @@ class PlanningObjectiveBreakdown(StrictContractModel):
     driver_calendar_salary_vnd: int = Field(default=0, ge=0)
     driver_idle_salary_allocation_vnd: int = Field(default=0, ge=0)
     operational_late_penalty_vnd: int = Field(default=0, ge=0)
+    out_of_region_order_count: int = Field(default=0, ge=0)
+    out_of_region_guidance_vnd: int = Field(default=0, ge=0)
     selection_score_vnd: int = Field(default=0, ge=0)
     extra_order_trips: int = Field(default=0, ge=0)
     split_order_count: int = Field(default=0, ge=0)

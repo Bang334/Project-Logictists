@@ -96,6 +96,58 @@ def test_comparison_uses_the_same_d11_floor_rotation_policy_as_production():
     assert all(c.can_rotate for o in converted for c in o.items)
 
 
+@pytest.mark.parametrize("vehicle_width", [50, 35])
+def test_packing_a_scheduled_insertion_matches_a_full_evaluation(monkeypatch, vehicle_width):
+    from app.hybrid_alns import route_evaluator
+    from app.hybrid_alns.solver import HybridALNSSolver
+
+    args = convert_request_to_hybrid(comparison_request())
+    solver = HybridALNSSolver(*args)
+    vehicle = solver.vehicles[0]
+    vehicle.width_cm = vehicle_width
+    stops = list(solver._make_stops(solver.orders[0]))
+    packing = route_evaluator._validate_route_packing_cached
+
+    def pack(*args, **kwargs):
+        valid, reason, _ = packing(*args, **kwargs)
+        return valid, reason, 137 if valid else 0
+
+    monkeypatch.setattr(route_evaluator, "_validate_route_packing_cached", pack)
+    scheduled = solver._evaluate_route_without_packing(0, stops)
+    assert scheduled.feasible and scheduled.cost is not None
+    full = solver._evaluate_route(0, stops, allow_layout_search=False)
+    solver._route_cache.clear()
+    reused = solver._evaluate_route(0, stops, allow_layout_search=False, scheduled_evaluation=scheduled)
+
+    assert full.feasible is (vehicle_width == 50)
+    assert reused == full
+    assert scheduled.cost.weight_balance_penalty_vnd == 0
+    if full.cost is not None:
+        assert full.cost.total_cost_vnd == scheduled.cost.total_cost_vnd + 137
+
+
+def test_alns_insertion_leaves_time_to_pack_a_scheduled_candidate(monkeypatch):
+    from types import SimpleNamespace
+    from app.hybrid_alns import solver as solver_module
+
+    solver = solver_module.HybridALNSSolver(*convert_request_to_hybrid(comparison_request()))
+    elapsed = 0.0
+    schedule = solver._evaluate_route_without_packing
+
+    def slow_schedule(*args, **kwargs):
+        nonlocal elapsed
+        elapsed += 0.85
+        return schedule(*args, **kwargs)
+
+    monkeypatch.setattr(solver_module, "time", SimpleNamespace(perf_counter=lambda: elapsed))
+    monkeypatch.setattr(solver, "_evaluate_route_without_packing", slow_schedule)
+    options = solver._insertions_on_vehicles(solver.orders[0].id, [[]], [0, 0], deadline=1.0, limit=1)
+
+    assert len(options) == 1
+    assert options[0].evaluation.feasible
+    assert elapsed < 1.0
+
+
 def test_hybrid_search_penalty_preserves_order_age_and_grace_period():
     from dataclasses import replace
     from app.hybrid_alns.solver import HybridALNSSolver

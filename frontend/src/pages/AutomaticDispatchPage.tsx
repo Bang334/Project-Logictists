@@ -1054,7 +1054,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       : Boolean(optimization && selectedBranchId && optimization.branchId === selectedBranchId),
   );
   const isApplied = appliedTripCount !== null || (isOptimizationValid && optimization?.status === 'APPLIED');
-  const result = isOptimizationValid ? optimization?.result : null;
+  const result = isOptimizationValid && !starting ? optimization?.result : null;
+  const hasDispatchPlan = Boolean(result && (result.routes.length || result.active_trip_suffixes?.plans.length));
   const deferredOrderIds = new Set(result?.rolling_dispatch?.deferredOrders.map(order => order.order_id));
   const unassignedWithoutDeferred = result?.unassigned_orders.filter(order => !deferredOrderIds.has(order.order_id)) ?? [];
   const canOpenRollingDemo = Boolean(
@@ -3447,6 +3448,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
 
       {isOptimizationValid && optimization && !result && (
         <OptimizationJobProgressCard
+          key={`${optimization.id}:${optimization.attemptCount}`}
           job={optimization}
           onStopAndTakeBest={() => void stopAutomaticOptimization()}
           isStopping={requestingStop}
@@ -4100,9 +4102,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
             />
           )}
         </>
-      ) : !optimization ? (
-        renderPreDispatchResourcePreview()
       ) : null}
+      {!hasDispatchPlan && renderPreDispatchResourcePreview()}
 
       {/* Modal Chỉnh Sửa Hồ Sơ & Trạng Thái Tài Xế */}
       <EditDriverModal

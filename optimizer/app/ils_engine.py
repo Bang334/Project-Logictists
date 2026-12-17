@@ -26,6 +26,9 @@ from .spatial_cache import scoped_spatial_cache
 class PackingAwareILSOptimizer(ALNSFleetOptimizer):
     """Best-improvement relocation with ruin/recreate perturbations."""
 
+    _is_rolling: bool = False
+    _required_source_ids: Set[str] = set()
+
     def __init__(
         self,
         request: FleetOptimizationRequest,
@@ -441,7 +444,9 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
             if self.time_limit_sec is not None
             else None
         )
-        fixed_rolling = self._is_rolling and self.request.stop_mode == "FIXED_CEILING"
+        is_rolling = bool(getattr(self, "_is_rolling", False))
+        req = getattr(self, "request", None)
+        fixed_rolling = is_rolling and getattr(req, "stop_mode", None) == "FIXED_CEILING"
         if hard_deadline is not None:
             remaining_total = max(0.5, hard_deadline - started_at)
             audit_reserve = (
@@ -750,7 +755,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                 include_benchmarks=False,
                 spatial_budget=spatial_budget,
             )
-            if self._is_rolling_plan_viable(resp):
+            if getattr(self, "request", None) is not None and self._is_rolling_plan_viable(resp):
                 valid_responses.append(resp)
                 from .plan_backup import save_verified_plan_backup
 

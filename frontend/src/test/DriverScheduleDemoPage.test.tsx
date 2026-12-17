@@ -768,6 +768,7 @@ it('hiển thị chế độ Hội tụ tự động và cho phép bấm Dừng 
       progress_percent: 32,
       stage_title: 'Bước 2/4 · Tối ưu lộ trình Hybrid ALNS & xếp chồng 3D',
       stage_detail: 'Đang giải…',
+      phase: 'P1_CONSTRUCT',
       cycle: 1,
       min_cycles: 2,
       stagnant_cycles: 0,
@@ -782,6 +783,7 @@ it('hiển thị chế độ Hội tụ tự động và cho phép bấm Dừng 
     progress: {
       ...unverifiedJob.progress!,
       elapsed_sec: 48,
+      phase: 'ALNS',
       cycle: 2,
       stagnant_cycles: 1,
       best_score: 1_250_000,
@@ -805,12 +807,14 @@ it('hiển thị chế độ Hội tụ tự động và cho phép bấm Dừng 
   expect(await screen.findByText(/Hội tụ tự động/)).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
+  expect(await screen.findByText('Savings · Dựng phương án ban đầu')).toBeInTheDocument();
   const stopBtnBefore = await screen.findByRole('button', { name: /Dừng & lấy phương án tốt nhất/ });
   expect(stopBtnBefore).toBeDisabled();
 
   const stopBtnReady = await screen.findByRole('button', { name: /Dừng & lấy phương án tốt nhất/ }, { timeout: 5000 });
   // Wait for verified poll tick enabling the button
   await vi.waitFor(() => expect(stopBtnReady).toBeEnabled(), { timeout: 5000 });
+  expect(screen.getByText('ALNS · Cải thiện phương án')).toBeInTheDocument();
   fireEvent.click(stopBtnReady);
 
   await vi.waitFor(() => {

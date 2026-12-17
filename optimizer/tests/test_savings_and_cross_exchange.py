@@ -52,55 +52,46 @@ def test_insertion_scan_matches_full_schedule_after_changing_positions():
     assert accepted >= 2
 
 
-def test_verified_construction_seed_repairs_partial_plan_and_keeps_fallback():
-    engine = PackingAwareHybridALNSOptimizer(
-        comparison_request(), should_split_orders=False, time_budget_seconds=5, random_seed=1,
-    )
-    ok, base = engine._can_insert_order(0, [], engine.orders[0], 0, 1)
-    assert ok
-    original = [s.model_dump() for s in base]
-    missing = [engine.orders[1].id]
-    engine._ils_elite_routes_pool = []
-    engine._repair_construction_seed([base], missing, time.perf_counter() - 1)
-    assert not engine._ils_elite_routes_pool
-    engine._repair_construction_seed([base], missing, time.perf_counter() + 3)
-    assert [s.model_dump() for s in base] == original
-    assert missing == [engine.orders[1].id]
-    assert engine._ils_elite_routes_pool
-    for _, routes, remaining in engine._ils_elite_routes_pool:
-        assigned = set(engine._assigned_order_ids(routes))
-        assert assigned.isdisjoint(remaining)
-        assert assigned.union(remaining) == {o.id for o in engine.orders}
-        assert len(assigned) >= 1
-        assert engine._schedule_stops(0, routes[0]) is not None
-        assert engine._validate_stops_cached(0, routes[0])
+def test_construction_worker_builds_and_audits_savings_without_search(monkeypatch):
+    from app import hybrid_alns_engine, multi_start
 
-
-def test_construction_worker_reuses_audited_routes_without_rebuilding_savings(monkeypatch):
-    from app import hybrid_alns_engine
-    from app.multi_start import _solve_hybrid_worker_bundle
-
-    request = comparison_request().model_dump()
-    _, plan, _, _, error = _solve_hybrid_worker_bundle(request, request, 0, 4, construction_only=True)
-    assert error is None and plan and plan["routes"]
+    request = comparison_request()
     calls = []
-    destroy = PackingAwareHybridALNSOptimizer._destroy
 
-    def record(engine, name, routes, count):
-        calls.append((name, len(engine._exact_spatial_cache)))
-        return destroy(engine, name, routes, count)
+    def record_savings(engine, vehicle_indices, deadline, **options):
+        calls.append(engine.random_seed)
+        return build_savings_routes(engine, vehicle_indices, deadline, **options)
 
-    def unexpected_savings(*args, **kwargs):
-        raise AssertionError("verified seed ran Savings again")
+    def unexpected_search(*args, **kwargs):
+        raise AssertionError("Savings construction ran a separate search or modified a built plan")
 
-    monkeypatch.setattr(hybrid_alns_engine, "build_savings_routes", unexpected_savings)
-    monkeypatch.setattr(PackingAwareHybridALNSOptimizer, "_destroy", record)
-    _, repaired, _, _, error = _solve_hybrid_worker_bundle(
-        request, request, 1, 4, warm_plan=plan, construction_only=True,
+    monkeypatch.setattr(hybrid_alns_engine, "build_savings_routes", record_savings)
+    monkeypatch.setattr(hybrid_alns_engine, "solve_hybrid_alns", unexpected_search)
+    monkeypatch.setattr(multi_start, "_extract_safe_ortools_seed_pool", unexpected_search)
+    for method in (
+        "_warm_start_state", "_destroy", "_polish_construction_routes", "_audited_cycle_checkpoint",
+        "_optimize_production_vehicles", "_polish_audited_response", "_rescue_spatial_failed_route",
+    ):
+        monkeypatch.setattr(PackingAwareHybridALNSOptimizer, method, unexpected_search)
+
+    payload = request.model_dump()
+    _, plan, _, _, error = multi_start._solve_hybrid_worker_bundle(
+        payload, payload, 0, 5, construction_only=True,
     )
-    assert error is None and repaired and repaired["routes"]
-    assert calls and calls[0][1] >= 1
-    assert all(route["spatial_validation"]["is_valid"] for route in repaired["routes"])
+    assert error is None and plan and plan["routes"]
+    _, independent_plan, _, _, error = multi_start._solve_hybrid_worker_bundle(
+        payload, payload, 1, 5, warm_plan=plan, construction_only=True,
+    )
+    assert error is None and independent_plan and independent_plan["routes"]
+    assert calls == [0, 1]
+    expected_items = sorted(item.id for order in request.orders for item in order.items)
+    for result in (plan, independent_plan):
+        assert not result["unassigned_orders"]
+        assert all(route["spatial_validation"]["is_valid"] for route in result["routes"])
+        unloaded_items = sorted(
+            item_id for route in result["routes"] for stop in route["stops"] for item_id in stop["items_unloaded"]
+        )
+        assert unloaded_items == expected_items
 
 
 def test_savings_constructor_chains_corridor_orders_and_reuses_day0_physical_vehicle():
@@ -399,3 +390,186 @@ def test_savings_seed_lambdas_diversify_overlap_and_share_fit_cache():
     )
     assert miss1 == [] and any(rts1)
     assert miss2 == [] and any(rts2)
+
+
+def test_savings_prefers_local_vehicle_over_cheaper_remote_and_supports_lifo_overlap():
+    from app.models import (
+        CargoItem,
+        CostPolicy,
+        DriverOption,
+        FleetOptimizationRequest,
+        FleetVehicle,
+        LocationPoint,
+        OrderPair,
+    )
+
+    dn_depot = LocationPoint(id="dep-dn", name="DN", latitude=16.0544, longitude=108.2022, province_code="DN")
+    hn_depot = LocationPoint(id="dep-hn", name="HN", latitude=21.0285, longitude=105.8542, province_code="HN")
+    v_dn_cheap = FleetVehicle(
+        id="veh-dn::day:0",
+        source_vehicle_id="veh-dn",
+        crew_branch_id="dn",
+        service_day_index=0,
+        plate_number="43C-CHEAP",
+        length_cm=600.0,
+        width_cm=220.0,
+        height_cm=220.0,
+        payload_limit_kg=5000.0,
+        depot=dn_depot,
+        door_position="REAR",
+        fuel_consumption_liters_per_100_km=12.0,
+        load_fuel_surcharge_percent_at_full_payload=0.0,
+        fixed_operating_cost_vnd=100_000,
+        available_start_sec=0,
+        available_end_sec=600_000,
+    )
+    v_hn_real = v_dn_cheap.model_copy(
+        update={
+            "id": "veh-hn::day:0",
+            "source_vehicle_id": "veh-hn",
+            "crew_branch_id": "hn",
+            "plate_number": "29H-REAL",
+            "depot": hn_depot,
+            "fuel_consumption_liters_per_100_km": 25.5,
+            "fixed_operating_cost_vnd": 185_000,
+        }
+    )
+    v_hn_day1 = v_hn_real.model_copy(
+        update={
+            "id": "veh-hn::day:1",
+            "service_day_index": 1,
+            "available_start_sec": 86_400,
+            "available_end_sec": 600_000,
+        }
+    )
+    drivers = [
+        DriverOption(
+            id="drv-dn::day:0",
+            source_driver_id="drv-dn",
+            crew_branch_id="dn",
+            service_day_index=0,
+            full_name="Driver DN",
+            license_class="C",
+            fixed_salary_monthly_vnd=0,
+            trip_base_pay_vnd=100_000,
+            per_km_pay_vnd=1_000,
+        ),
+        DriverOption(
+            id="drv-hn::day:0",
+            source_driver_id="drv-hn",
+            crew_branch_id="hn",
+            service_day_index=0,
+            full_name="Driver HN",
+            license_class="C",
+            fixed_salary_monthly_vnd=0,
+            trip_base_pay_vnd=100_000,
+            per_km_pay_vnd=1_000,
+        ),
+        DriverOption(
+            id="drv-hn::day:1",
+            source_driver_id="drv-hn",
+            crew_branch_id="hn",
+            service_day_index=1,
+            full_name="Driver HN",
+            license_class="C",
+            fixed_salary_monthly_vnd=0,
+            trip_base_pay_vnd=100_000,
+            per_km_pay_vnd=1_000,
+        ),
+    ]
+    p_hy = LocationPoint(id="p-hy", name="HY", latitude=20.95, longitude=106.05, province_code="HY")
+    d_hp = LocationPoint(id="d-hp", name="HP", latitude=20.84, longitude=106.68, province_code="HP")
+    # Two same-corridor HY->HP orders where LIFO overlapping allows co-loading cleanly
+    o1 = OrderPair(
+        id="ord-1",
+        order_number="N1",
+        pickup_location=p_hy,
+        delivery_location=d_hp,
+        pickup_window_start_sec=0,
+        pickup_window_end_sec=400_000,
+        delivery_window_start_sec=0,
+        delivery_window_end_sec=400_000,
+                items=[
+                    CargoItem(
+                        id="it-1",
+                        order_id="ord-1",
+                        length_cm=150.0,
+                        width_cm=120.0,
+                        height_cm=100.0,
+                        weight_kg=500.0,
+                        cargo_kind="FRAGILE",
+                        no_top_load_requested=True,
+                        allow_upper_tier=False,
+                    )
+                ],
+    )
+    o2 = OrderPair(
+        id="ord-2",
+        order_number="N2",
+        pickup_location=p_hy,
+        delivery_location=d_hp,
+        pickup_window_start_sec=0,
+        pickup_window_end_sec=400_000,
+        delivery_window_start_sec=0,
+        delivery_window_end_sec=400_000,
+        items=[
+            CargoItem(
+                id="it-2",
+                order_id="ord-2",
+                length_cm=150.0,
+                width_cm=120.0,
+                height_cm=100.0,
+                weight_kg=500.0,
+            )
+        ],
+    )
+    # Nodes: 0:dep-dn, 1:dep-hn(d0), 2:dep-hn(d1), 3:p-hy, 4:d-hp, 5:p-hy(o2), 6:d-hp(o2)
+    dist = [
+        [0, 760_000, 760_000, 750_000, 810_000, 750_000, 810_000],
+        [760_000, 0, 0, 30_000, 105_000, 30_000, 105_000],
+        [760_000, 0, 0, 30_000, 105_000, 30_000, 105_000],
+        [750_000, 30_000, 30_000, 0, 90_000, 0, 90_000],
+        [810_000, 105_000, 105_000, 90_000, 0, 90_000, 0],
+        [750_000, 30_000, 30_000, 0, 90_000, 0, 90_000],
+        [810_000, 105_000, 105_000, 90_000, 0, 90_000, 0],
+    ]
+    dur = [[m // 15 for m in row] for row in dist]
+    req = FleetOptimizationRequest(
+        job_id="savings-region",
+        vehicles=[v_dn_cheap, v_hn_real, v_hn_day1],
+        drivers=drivers,
+        orders=[o1, o2],
+        policy=CostPolicy(
+            fuel_price_per_liter_vnd=23_500,
+            monthly_working_minutes=12_480,
+            unassigned_order_penalty_vnd=5_000_000,
+            late_delivery_penalty_mode="NONE",
+            late_delivery_penalty_value=0,
+            out_of_region_order_penalty_vnd=250_000,
+        ),
+        distance_matrix_meters=dist,
+        duration_matrix_seconds=dur,
+    )
+    eng = PackingAwareHybridALNSOptimizer(
+        req, time_budget_seconds=5.0, random_seed=0, should_split_orders=False,
+    )
+    rts, miss = build_savings_routes(eng, [0, 1, 2], time.perf_counter() + 3.0)
+    assert miss == []
+    assert not rts[0], "Out-of-region DN truck should not steal intra-North orders"
+    assert rts[1], "Local HN truck (25.5L) must not be deferred by cheap-fuel cutoff"
+    assert {s.order_id for s in rts[1] if s.order_id} == {"ord-1", "ord-2"}
+
+    # _append_delivery_cycles with cross_day_economy=True must also open local 25.5L truck before DN 12L truck
+    appended = [[], [], []]
+    miss_app = eng._append_delivery_cycles(
+        appended,
+        [0, 1, 2],
+        time.perf_counter() + 3.0,
+        allow_overlap=True,
+        orders_override=[o1, o2],
+        cross_day_economy=True,
+    )
+    assert miss_app == []
+    assert not appended[0]
+    assert appended[1]
+

@@ -11,6 +11,31 @@ export function isFinalizingSearch(phase?: string | null) {
   return phase === 'POLISHING_3D' || phase === 'CROSS_SEED_RECOMBINATION' || phase === 'FINALIZING';
 }
 
+export function getOptimizationSearchPhase(phase?: string | null) {
+  switch (phase) {
+    case 'P1_CONSTRUCT':
+      return {
+        step: 1,
+        title: 'Savings · Dựng phương án ban đầu',
+        detail: 'Ghép các chuỗi lấy–giao giúp tiết kiệm quãng đường, rồi kiểm tra lịch và xếp dỡ.',
+      };
+    case 'CONSTRUCTION_HANDOFF':
+      return {
+        step: 1,
+        title: 'Đang chuyển phương án sang ALNS',
+        detail: 'Đang hoàn tất lượt Savings và chọn phương án tốt nhất đã kiểm chứng để chạy tiếp.',
+      };
+    case 'ALNS':
+      return {
+        step: 2,
+        title: 'ALNS · Cải thiện phương án',
+        detail: 'Thử gỡ và chèn lại một nhóm đơn để cải thiện phương án, có kiểm tra lịch và xếp dỡ.',
+      };
+    default:
+      return undefined;
+  }
+}
+
 export function buildOptimizationProgressView({
   status, progress,
 }: {
@@ -18,6 +43,7 @@ export function buildOptimizationProgressView({
   progress: OptimizationJobProgressUI | null;
 }) {
   const phase = progress?.details.phase;
+  const searchPhase = progress?.stage === 'SEARCHING_SOLUTIONS' ? getOptimizationSearchPhase(phase) : undefined;
   let step = 0;
   let title = 'Đang chuẩn bị dữ liệu';
   switch (progress?.stage) {
@@ -27,12 +53,12 @@ export function buildOptimizationProgressView({
     case 'SEARCHING_SOLUTIONS':
       step = 1;
       title = 'Đang xây dựng phương án';
-      if (phase === 'CONSTRUCTION_HANDOFF') {
-        title = 'Đang hoàn tất ghép chuyến để chuyển sang tối ưu';
+      if (searchPhase) {
+        ({ step, title } = searchPhase);
       } else if (isFinalizingSearch(phase) || phase === 'COMPLETED') {
         step = 3;
         title = phase === 'POLISHING_3D' ? 'Đang kiểm chứng xếp dỡ 3D' : 'Đang hoàn thiện phương án';
-      } else if (phase === 'ALNS' || phase === 'CONVERGING' || phase === 'EXPLORING') {
+      } else if (phase === 'CONVERGING' || phase === 'EXPLORING') {
         step = 2;
         title = 'Đang cải thiện phương án';
       }
@@ -54,7 +80,7 @@ export function buildOptimizationProgressView({
   if (status === 'RETRYING') title = 'Đang chờ chạy lại sau lỗi tạm thời';
   if (status === 'STOP_REQUESTED' || progress?.details.stopRequested) title = 'Đang chốt phương án để lưu';
   if (status === 'CANCEL_REQUESTED') title = 'Đang hủy tối ưu';
-  return { step, title };
+  return { step, title, detail: searchPhase?.title === title ? searchPhase.detail : undefined };
 }
 
 export function canUseOptimizationSnapshot(

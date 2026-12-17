@@ -59,8 +59,13 @@ describe('OptimizationJobProgressCard', () => {
     const { rerender } = render(<OptimizationJobProgressCard job={makeRunningJob()} />);
     expect(screen.getByRole('list', { name: 'Các bước tiến trình tối ưu' }).children).toHaveLength(4);
     expect(screen.getByText('Chuẩn bị')).toHaveAttribute('aria-current', 'step');
+    rerender(<OptimizationJobProgressCard job={searching({ phase: 'P1_CONSTRUCT' })} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Savings · Dựng phương án ban đầu');
+    expect(screen.getByText('Dựng phương án', { exact: true })).toHaveAttribute('aria-current', 'step');
     rerender(<OptimizationJobProgressCard job={searching({ phase: 'ALNS' })} />);
-    expect(screen.getByText('Tối ưu', { exact: true })).toHaveAttribute('aria-current', 'step');
+    expect(screen.getByRole('status')).toHaveTextContent('ALNS · Cải thiện phương án');
+    expect(screen.getByText(/Thử gỡ và chèn lại một nhóm đơn/)).toBeInTheDocument();
+    expect(screen.getByText('Cải thiện', { exact: true })).toHaveAttribute('aria-current', 'step');
     rerender(<OptimizationJobProgressCard job={searching({ phase: 'POLISHING_3D' })} />);
     expect(screen.getByText('Đang kiểm chứng xếp dỡ 3D')).toBeInTheDocument();
     expect(screen.getByText('Hoàn tất', { exact: true })).toHaveAttribute('aria-current', 'step');
@@ -72,19 +77,61 @@ describe('OptimizationJobProgressCard', () => {
       vi.setSystemTime(new Date('2026-12-11T09:00:00.000Z'));
       const job = searching({ phase: 'P1_CONSTRUCT', stagnantSec: 40, patienceSec: 60, elapsedSec: 44 });
       const { rerender } = render(<OptimizationJobProgressCard job={job} />);
-      expect(screen.getByText('Chưa có phương án đã kiểm chứng.')).toBeInTheDocument();
-      expect(screen.queryByText('Chi phí dự kiến gồm phạt trễ')).not.toBeInTheDocument();
+      expect(screen.getByText('Chưa có phương án đã kiểm chứng')).toBeInTheDocument();
       expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
-      expect(screen.getByText('Không cải thiện trong 40 giây · Ngưỡng 1 phút 0 giây')).toBeInTheDocument();
+      expect(screen.queryByText('40 / 60 giây')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Đồng hồ dừng sớm/)).not.toBeInTheDocument();
       act(() => vi.advanceTimersByTime(30_000));
       expect(screen.getByText(/Chưa nhận được tiến độ mới/)).toBeInTheDocument();
-      expect(screen.getByText('Không cải thiện trong 40 giây · Ngưỡng 1 phút 0 giây')).toBeInTheDocument();
+      expect(screen.queryByText('40 / 60 giây')).not.toBeInTheDocument();
       rerender(<OptimizationJobProgressCard job={searching({ phase: 'CONSTRUCTION_HANDOFF', stagnantSec: 60, patienceSec: 60 })} />);
       expect(screen.queryByText(/Chưa nhận được tiến độ mới/)).not.toBeInTheDocument();
-      expect(screen.getByText('Đang hoàn tất ghép chuyến để chuyển sang tối ưu')).toBeInTheDocument();
+      expect(screen.getByText('Đang chuyển phương án sang ALNS')).toBeInTheDocument();
+      expect(screen.queryByText(/Đồng hồ dừng sớm/)).not.toBeInTheDocument();
+      rerender(<OptimizationJobProgressCard job={searching({
+        phase: 'ALNS', stagnantSec: 0, patienceSec: 80, hasVerifiedSolution: true,
+      })} />);
+      expect(screen.getByText('0 / 80 giây')).toBeInTheDocument();
+      expect(screen.getByText(/Bắt đầu hoặc đặt lại khoảng/)).toBeInTheDocument();
       rerender(<OptimizationJobProgressCard job={{ ...searching({ phase: 'P1_CONSTRUCT' }), status: 'CANCEL_REQUESTED' }} />);
-      expect(screen.getByText('Ghép chuyến')).toHaveAttribute('aria-current', 'step');
+      expect(screen.getByText('Dựng phương án', { exact: true })).toHaveAttribute('aria-current', 'step');
       expect(screen.getByText('Đang hủy tối ưu')).toBeInTheDocument();
+      expect(screen.queryByText(/Ghép các chuỗi lấy–giao/)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('đếm từng giây giữa các phản hồi ALNS, rồi đặt lại theo mốc optimizer', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-11T09:00:00.000Z'));
+      const sample = (stagnantSec: number, elapsedSec: number, phase = 'ALNS') => searching({
+        phase, stagnantSec, elapsedSec, patienceSec: 8, hasVerifiedSolution: true,
+      });
+      const { rerender } = render(<OptimizationJobProgressCard job={sample(0, 20)} />);
+      const initialReset = screen.getByText(/Bắt đầu hoặc đặt lại khoảng/).textContent;
+      for (let seconds = 1; seconds <= 4; seconds += 1) {
+        act(() => vi.advanceTimersByTime(1000));
+        expect(screen.getByText(`${seconds} / 8 giây`)).toBeInTheDocument();
+      }
+
+      rerender(<OptimizationJobProgressCard job={sample(3.1, 23.1)} />);
+      expect(screen.getByText('4 / 8 giây')).toBeInTheDocument();
+      expect(screen.getByText(/Bắt đầu hoặc đặt lại khoảng/).textContent).toBe(initialReset);
+      act(() => vi.advanceTimersByTime(1000));
+      expect(screen.getByText('5 / 8 giây')).toBeInTheDocument();
+
+      rerender(<OptimizationJobProgressCard job={sample(0.2, 25)} />);
+      expect(screen.getByText('0 / 8 giây')).toBeInTheDocument();
+      expect(screen.getByText(/Bắt đầu hoặc đặt lại khoảng/).textContent).not.toBe(initialReset);
+      act(() => vi.advanceTimersByTime(9000));
+      expect(screen.getByText('8 / 8 giây')).toBeInTheDocument();
+
+      rerender(<OptimizationJobProgressCard job={sample(8.2, 34, 'POLISHING_3D')} />);
+      act(() => vi.advanceTimersByTime(5000));
+      expect(screen.getByText('8 / 8 giây')).toBeInTheDocument();
+      expect(screen.getByText('Đã ngừng đếm')).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
@@ -104,10 +151,9 @@ describe('OptimizationJobProgressCard', () => {
       lowestOperatingCostVnd: 1_100_000_000, bestScore: 1_235_959_954,
     });
     rerender(<OptimizationJobProgressCard job={job} onStopAndTakeBest={onStopAndTakeBest} />);
-    expect(screen.getByText('228/240')).toBeInTheDocument();
-    expect(screen.getByText('Chi phí dự kiến gồm phạt trễ')).toBeInTheDocument();
+    expect(screen.getByText('Phương án tốt nhất hiện tại · Chi phí gồm phạt trễ')).toBeInTheDocument();
     expect(screen.getByText('1.226.104.586 đ')).toBeInTheDocument();
-    expect(screen.getByText('Quy đổi do giao trễ · 60.000.000 đ')).toBeInTheDocument();
+    expect(screen.queryByText(/Chi tiết lượt chạy|Điểm chọn phương án|Mã lượt|Đã tìm|Đã chạy/)).not.toBeInTheDocument();
     expect(screen.queryByText('1.235.959.954 đ')).not.toBeInTheDocument();
     expect(screen.queryByText('1.100.000.000 đ')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Dừng và lấy phương án' }));
@@ -116,13 +162,12 @@ describe('OptimizationJobProgressCard', () => {
     expect(screen.getByRole('button', { name: /Đang chốt phương án/ })).toBeDisabled();
   });
 
-  it('hiển thị phần phạt tài chính đã nằm trong chi phí chuyến', () => {
+  it('hiển thị tổng đã gồm phạt tài chính theo phản hồi máy chủ', () => {
     render(<OptimizationJobProgressCard job={searching({
       phase: 'ALNS', hasVerifiedSolution: true, operatingCostBasis: 'ROUTES', bestOperatingCostVnd: 140_000,
       bestCostWithLateness: { totalVnd: 140_000, latePenaltyVnd: 10_000, operationalLatePenaltyVnd: 0 },
     })} />);
     expect(screen.getByText('140.000 đ')).toBeInTheDocument();
-    expect(screen.getByText('Phạt trễ dự kiến · 10.000 đ')).toBeInTheDocument();
     expect(screen.queryByText('150.000 đ')).not.toBeInTheDocument();
   });
 
@@ -130,7 +175,7 @@ describe('OptimizationJobProgressCard', () => {
     render(<OptimizationJobProgressCard job={searching({
       phase: 'ALNS', hasVerifiedSolution: true, servedCount: 200, bestOperatingCostVnd: 123_000,
     })} />);
-    expect(screen.getByText('200')).toBeInTheDocument();
+    expect(screen.getByText('Chưa có tổng chi phí gồm phạt trễ')).toBeInTheDocument();
     expect(screen.queryByText('123.000 đ')).not.toBeInTheDocument();
   });
 

@@ -167,12 +167,6 @@
   margin-bottom: 16px;
 }
 
-.optimization-job-progress__elapsed {
-  color: var(--demo-muted);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-}
-
 .optimization-job-progress__metrics {
   display: flex;
   flex-wrap: wrap;
@@ -180,8 +174,7 @@
   margin: 0;
 }
 
-.optimization-job-progress__metrics dt,
-.optimization-job-progress__technical {
+.optimization-job-progress__metrics dt {
   color: var(--demo-muted);
   font-size: 12.5px;
 }
@@ -189,27 +182,11 @@
 .optimization-job-progress__metrics dd {
   margin: 0;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
-.optimization-job-progress__metrics .optimization-job-progress__cost-detail {
+.optimization-job-progress__metrics .optimization-job-progress__note {
   color: var(--demo-muted);
   font-size: 12.5px;
   font-weight: 400;
-}
-
-.optimization-job-progress__footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.optimization-job-progress__technical summary {
-  cursor: pointer;
-}
-
-.optimization-job-progress__technical ul {
-  margin: 4px 0 0;
-  padding-inline-start: 18px;
 }

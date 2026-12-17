@@ -1077,6 +1077,7 @@ class VariantHybridALNSOptimizer(PackingAwareHybridALNSOptimizer):
         audited_direct_trips: Optional[Dict[str, List[OptimizedRoute]]] = None,
         polish_checkpoint: Optional[Tuple[float, FleetOptimizationResponse]] = None,
         absolute_spatial_deadline: Optional[float] = None,
+        allow_route_salvage: bool = True,
     ) -> FleetOptimizationResponse:
         prev_val_deadline = self._validation_deadline
         try:
@@ -1132,6 +1133,7 @@ class VariantHybridALNSOptimizer(PackingAwareHybridALNSOptimizer):
                     audited_direct_trips=audited_direct_trips,
                     polish_checkpoint=polish_checkpoint,
                     absolute_spatial_deadline=absolute_spatial_deadline,
+                    allow_route_salvage=allow_route_salvage,
                 )
         finally:
             self._validation_deadline = prev_val_deadline
