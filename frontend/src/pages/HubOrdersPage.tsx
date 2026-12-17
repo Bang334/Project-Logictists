@@ -21,7 +21,7 @@ const intakeLabels = { AWAITING_QUOTE: 'Chờ gửi cước đối soát', AWAIT
 
 export default function HubOrdersPage() {
   const { can, branchId, user } = useAuth();
-  const { message, modal } = App.useApp();
+  const { message } = App.useApp();
   const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(25), [ready, setReady] = useState(false);
   const [filters, setFilters] = useState<HubOrderFilters>({}), [filterForm] = Form.useForm<HubOrderFilters>();
   const stableLoad = useCallback(async () => ready
@@ -87,7 +87,7 @@ export default function HubOrdersPage() {
     const result = await mutation.run('save-hub-order', { id: editing?.id, version: editing?.version, ...body }, key => editing ? hubApi.updateOrder(editing.id, { ...body, version: editing.version }, key) : hubApi.createOrder(body, key));
     if (result.ok) { setOpen(false); setDetail(result.value); resource.reload(); void message.success('Đã lưu yêu cầu liên kho'); }
   };
-  const act = async (order: HubOrder, action: 'submit' | 'review' | 'confirm-service' | 'cancel', fields: HubReviewFields & { acceptedProtectionFeeVnd?: number; reason?: string } = {}) => {
+  const act = async (order: HubOrder, action: 'submit' | 'review' | 'cancel', fields: HubReviewFields & { reason?: string } = {}) => {
     const body = { version: order.version, ...fields };
     const result = await mutation.run(action, { id: order.id, ...body }, key => hubApi.orderAction(order.id, action, body, key));
     if (result.ok) {
@@ -96,8 +96,14 @@ export default function HubOrdersPage() {
         ? 'Đã gửi yêu cầu hủy. Chờ kho nhận lại kiện.' : 'Đã hủy đơn hàng' : 'Đã cập nhật yêu cầu');
     }
   };
-  const confirmService = (order: HubOrder) => modal.confirm({ title: 'Chốt dịch vụ với khách hàng', content: `Khách đã đồng ý dịch vụ và phụ phí ${(order.protectionFeeVnd ?? 0).toLocaleString('vi-VN')} ₫? Kiện chỉ sẵn sàng sau khi kho thực nhận.`, okText: 'Khách đã đồng ý', cancelText: 'Quay lại', onOk: () => act(order, 'confirm-service', { acceptedProtectionFeeVnd: order.protectionFeeVnd ?? 0 }) });
   const canWrite = (o: HubOrder) => !ready && can('orders.write', { branchId: o.branchId });
+  const canCancel = (order: HubOrder) => {
+    const dispatcher = user?.grants.some(grant => grant.role === 'TRANSPORT_DISPATCHER' && grant.scopeType === 'BRANCH' &&
+      grant.branchId === order.branchId && grant.permissions.includes('orders.write'));
+    return canWrite(order) && !order.hubCancellationPending &&
+      (!order.hubIntakeReview || order.hubIntakeReview.state === 'ACCEPTED') &&
+      (dispatcher ? order.status === 'DRAFT' && order.serviceConfirmedAt == null : ['DRAFT', 'CONFIRMED', 'ASSIGNED'].includes(order.status));
+  };
   return <main id="main-content" className="tms-page" style={{ padding: 20 }}>
     <Typography.Title level={2}>Yêu cầu vận chuyển liên kho</Typography.Title>
     <Typography.Paragraph>{ready
@@ -155,18 +161,16 @@ export default function HubOrdersPage() {
         {canWrite(o) && o.status === 'DRAFT' && <>
           {(!o.reviewStatus || o.reviewStatus === 'NEEDS_INFORMATION') && <><Button disabled={mutation.saving} onClick={() => void begin(o)}>Sửa bản khai</Button><Button disabled={mutation.saving} onClick={() => void act(o, 'submit')}>Gửi duyệt yêu cầu</Button></>}
           {o.reviewStatus === 'SUBMITTED' && <Button onClick={() => { reviewForm.resetFields(); mutation.clearError(); setReviewing(o); }}>Duyệt yêu cầu</Button>}
-          {o.reviewStatus === 'APPROVED' && (o.hubEstimatedAmountVnd == null
-            ? <Button disabled={mutation.saving} onClick={() => confirmService(o)}>Chốt dịch vụ</Button>
-            : <><Tag color="gold">Chờ khách xác nhận trên app</Tag>
-              <Button onClick={() => {
+          {o.reviewStatus === 'APPROVED' && <><Tag color="gold">Chờ khách xác nhận trên app</Tag>
+              {o.hubEstimatedAmountVnd != null && <Button onClick={() => {
                 reviewForm.resetFields(); reviewForm.setFieldsValue({ decision: 'APPROVED', estimatedAmountVnd: o.hubEstimatedAmountVnd ?? undefined });
                 mutation.clearError(); setReviewing(o);
-              }}>Cập nhật phương án</Button></>)}
+              }}>Cập nhật phương án</Button>}</>}
         </>}
-        {canWrite(o) && (!o.hubIntakeReview || o.hubIntakeReview.state === 'ACCEPTED') && !o.hubCancellationPending && ['DRAFT','CONFIRMED','ASSIGNED'].includes(o.status) && <Button danger onClick={() => { cancelForm.resetFields(); mutation.clearError(); setCancelling(o); }}>Hủy đơn</Button>}
+        {canCancel(o) && <Button danger onClick={() => { cancelForm.resetFields(); mutation.clearError(); setCancelling(o); }}>Hủy đơn</Button>}
       </Space> },
     ]} />
-    <OrderDetailDrawer open={!ready && !!detail} order={ready ? null : detail ?? null} onClose={() => setDetail(undefined)}
+    <OrderDetailDrawer open={!ready && !!detail} order={ready ? null : detail ?? null} freight={detail} onClose={() => setDetail(undefined)}
       notice={detail && !!detail.fullWarehouseStops?.length && <Alert type="warning" showIcon message="Kho đang báo đầy"
         style={{ marginBottom: 12 }} description={detail.stops.filter(stop => detail.fullWarehouseStops?.includes(stop.id)).map(stop => {
           const reportedAt = stop.locationId ? detail.warehouseFullReportedAt?.[stop.locationId] : null;
@@ -248,6 +252,8 @@ export default function HubOrdersPage() {
           {replacingWarehouse && warehouseQuote.error && <Alert type="error" message={warehouseQuote.error} action={<Button onClick={warehouseQuote.reload}>Tính lại cước</Button>} />}
           {currentQuote?.amountVnd != null && <Alert type="info" showIcon
             message={`Cước dự kiến ${currentQuote.amountVnd.toLocaleString('vi-VN')} ₫`} />}
+          {!replacingWarehouse && reviewing?.hubEstimatedAmountVnd != null && <Alert type="info" showIcon
+            message={`Cước dự kiến ${reviewing.hubEstimatedAmountVnd.toLocaleString('vi-VN')} ₫`} />}
           {(replacingWarehouse ? currentQuote?.amountVnd === null : options.hasRequestedAddresses || reviewing?.hubEstimatedAmountVnd != null) && <Form.Item name="estimatedAmountVnd" label="Cước dự kiến nhập tay (VND)" preserve={false}
             extra="Hệ thống tự tính khi tuyến có biểu cước. Chỉ nhập tay cho tuyến chưa cấu hình."
             rules={[{ required: replacingWarehouse, type: 'integer', min: 0, max: 999999999 }]}>

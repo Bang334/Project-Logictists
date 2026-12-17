@@ -9,6 +9,7 @@ import { fleetCommand } from './fleet-command';
 import { readDriverPresence } from './driver-presence';
 import { interval, ResourceKind, resourceAvailability } from './availability';
 import { hubVehicleDeparture, hubVehiclePresenceSelect, matchingHubVehicleApproval } from '../hub/hub-planning';
+import { readDriverPayPolicy } from '../settings/driver-pay-policy';
 
 const branchSelect = { id: true, name: true, code: true, timezone: true } as const;
 const vehicleInclude = { homeBranch: { select: branchSelect }, vehicleTypeRecord: true, homeDepotLocation: true } as const;
@@ -91,8 +92,9 @@ export class FleetService {
     assertPermission(user, 'drivers.manage');
     return fleetCommand(this.db, user, 'FLEET_CREATE_DRIVER', key, dto, async tx => {
       const e = await this.employee(tx, dto.employeeId, dto.employeeVersion, user);
-      const row = await tx.driver.create({ data: { employeeId: e.id, userId: e.userId, fullName: e.fullName, phone: e.phone, citizenId: e.citizenId, homeBranchId: e.branchId, licenseNumber: dto.licenseNumber, licenseClass: dto.licenseClass, licenseExpiry: new Date(dto.licenseExpiry) } });
-      await this.audit(tx, user, 'Driver', row.id, 'CREATE', { auditBranchIds: [row.homeBranchId], employeeId: e.id, version: row.updatedAt.toISOString() }); return row.id;
+      const { fixedSalaryMonthly, tripBasePay, perKmPay, version: payPolicyVersion } = await readDriverPayPolicy(tx);
+      const row = await tx.driver.create({ data: { employeeId: e.id, userId: e.userId, fullName: e.fullName, phone: e.phone, citizenId: e.citizenId, homeBranchId: e.branchId, licenseNumber: dto.licenseNumber, licenseClass: dto.licenseClass, licenseExpiry: new Date(dto.licenseExpiry), fixedSalaryMonthly, tripBasePay, perKmPay } });
+      await this.audit(tx, user, 'Driver', row.id, 'CREATE', { auditBranchIds: [row.homeBranchId], employeeId: e.id, version: row.updatedAt.toISOString(), payPolicyVersion }); return row.id;
     }, (tx, id) => this.detail('drivers', id, user, tx));
   }
   linkEmployee(id: string, dto: LinkEmployeeDto, user: Principal, key?: string) {

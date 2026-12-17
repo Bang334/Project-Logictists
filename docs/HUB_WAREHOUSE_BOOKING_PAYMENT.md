@@ -2,6 +2,11 @@
 
 ## Web và API
 
+- Khách tự xác nhận dịch vụ trên app qua `POST /hub/orders/:id/confirm-service`. Tài khoản nội bộ nhận HTTP 403 khi gọi thao tác này.
+- Điều phối viên chỉ được hủy đơn liên kho ở trạng thái `DRAFT` và chưa có `serviceConfirmedAt`. Sau khi khách xác nhận, API hủy của điều phối viên trả HTTP 403 với mã `HUB_DISPATCHER_CANCEL_AFTER_CONFIRMATION`.
+- Đơn có phiếu nhận từ người gửi đã xác nhận vẫn xuất hiện ở **Thanh toán tại kho** khi thiếu cước cuối. `amountVnd: null` biểu thị chưa có cước cuối hợp lệ.
+- Tab **Kiện tại kho** dùng `GET /warehouses/:id/packages?packageCode=...` để tìm theo một phần mã kiện trong kho trước khi phân trang.
+
 - Danh sách **Yêu cầu vận chuyển liên kho** gắn nhãn **Kho đầy** ở từng đầu và hỗ trợ lọc qua `GET /hub/orders?warehouseReceiving=FULL` trong phạm vi đơn hiện tại. Chi tiết đơn hiển thị thời điểm báo đầy khi có nhật ký. Đơn đã chốt hoặc đang chạy chỉ có cảnh báo.
 - Khi chọn kho thay thế, Web xem cước qua `POST /hub/orders/:id/warehouse-quote` với phiên bản đơn và mã kho thay thế. API chỉ tính dự kiến. Tại bước gửi khách, backend tính lại và kiểm tra `expectedAutomaticAmountVnd` mà Web đã hiển thị. Tuyến chưa có biểu cước vẫn cho nhập tay. Nếu chưa có kho phù hợp, yêu cầu vẫn chờ xử lý.
 - Nhân viên kho cập nhật tình trạng tại kho được cấp. Đọc `GET /warehouses/:id/receiving-status`. Ghi `PATCH /warehouses/:id/receiving-status` với `full`, `expectedUpdatedAt` và `Idempotency-Key`.
@@ -19,6 +24,10 @@
 Đơn cũ tiếp tục dùng hợp đồng cũ khi thiếu địa chỉ gửi nhận và cước dự kiến mới. Nối app và nghiệm thu trên QA trước khi bật luồng cho khách.
 
 ## Cước theo dự toán tuyến
+
+Khi `hub_freight_policy` có bản ghi `network`, toàn mạng dùng biểu cước chung. Bản ghi giữ quãng đường Valhalla theo chiều từng tuyến. Tính 100 km đầu theo hệ số 100%, 200 km tiếp theo theo 80%, và phần còn lại theo 60%. Đơn giá mỗi kg lấy từ dự toán vận hành đã duyệt, chuẩn hóa theo quãng đường tham chiếu và cộng biên lợi nhuận đã chốt bằng cách chia giá vốn cho `0,90`. Khi duyệt đơn, Backend lưu đơn giá và phiên bản biểu cước theo từng chặng để dùng lại khi kiểm đếm. Hệ số quy đổi và mức cước tối thiểu lấy từ cấu hình chung. Tuyến mới cần cập nhật quãng đường trong cấu hình chung trước khi báo cước tự động.
+
+`backend/scripts/apply-hub-common-freight.cjs` đọc tệp quãng đường Valhalla của toàn mạng và đối chiếu mã tuyến, tọa độ và chuyến tham chiếu trước khi tạo bản ghi chung. Chạy từ `backend` sau khi build. Mặc định chỉ kiểm tra. `--apply` tạo cấu hình, lưu bản sao cấu hình tuyến đã thay trong audit và tính bổ sung cho đơn còn mở thiếu cước. Đơn đã có báo giá, đã được phân chuyến, đã thanh toán, đã hủy hoặc đang đối soát tiếp tục dùng dữ liệu đã ghi nhận. Chạy lại để tiếp tục các đơn chưa cập nhật. Shop cần bản hỗ trợ `acceptedEstimatedAmountVnd` để xác nhận phương án có giá.
 
 Admin mở **Kho và tuyến phục vụ → Tuyến phục vụ toàn mạng → Biểu cước**. Nhập mã chuyến tham chiếu do bộ tối ưu lập và đã duyệt, khối lượng tính cước tham chiếu, cước tối thiểu và hệ số quy đổi. Chuyến mẫu phải có toàn bộ điểm lấy và giao đúng cặp kho có hướng. Backend lấy nhiên liệu, chi phí xe, tài xế, phí đường và phụ cấp qua đêm từ dự toán đã duyệt. Các khoản chấm điểm trong solver được loại khỏi đơn giá. Số tham chiếu và phiên bản dự toán được ghi khi lưu.
 

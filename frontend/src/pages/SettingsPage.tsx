@@ -32,6 +32,7 @@ import {
 import { SettingsAuditLogCard } from '../components/settings/SettingsAuditLogCard';
 import { LoadRestrictionZonesCard } from '../components/settings/LoadRestrictionZonesCard';
 import { TransportSettingsCard } from '../components/settings/TransportSettingsCard';
+import { DriverPaySettingsCard } from '../components/settings/DriverPaySettingsCard';
 import {
   SettingsDraftState,
   SettingsGroupsForm,
@@ -558,6 +559,7 @@ const SettingsPage: React.FC = () => {
           )}
 
           {scopeType === 'COMPANY' && <TransportSettingsCard canManage={canManage} />}
+          {scopeType === 'COMPANY' && canManage && <DriverPaySettingsCard />}
 
           <SettingsAuditLogCard
             items={auditItems}

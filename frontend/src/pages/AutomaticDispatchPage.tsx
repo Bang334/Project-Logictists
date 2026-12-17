@@ -1601,15 +1601,15 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           </Col>
           <Col span={12}>
             <div style={{ color: '#64748b', fontSize: 11 }}>Thù lao mở chuyến:</div>
-            <strong>{currency.format(Number(d?.tripBasePay) || 180000)}</strong>
+            <strong>{d?.tripBasePay == null ? 'Chưa có thông tin' : currency.format(Number(d.tripBasePay))}</strong>
           </Col>
           <Col span={12}>
             <div style={{ color: '#64748b', fontSize: 11 }}>Phụ trội lăn bánh:</div>
-            <strong>{currency.format(Number(d?.perKmPay) || 1200)}/km</strong>
+            <strong>{d?.perKmPay == null ? 'Chưa có thông tin' : `${currency.format(Number(d.perKmPay))}/km`}</strong>
           </Col>
           <Col span={24}>
             <div style={{ color: '#64748b', fontSize: 11 }}>Lương cứng cơ bản:</div>
-            <div>{currency.format(Number(d?.fixedSalaryMonthly) || 12000000)} / tháng</div>
+            <div>{d?.fixedSalaryMonthly == null ? 'Chưa có thông tin' : `${currency.format(Number(d.fixedSalaryMonthly))} / tháng`}</div>
           </Col>
         </Row>
 

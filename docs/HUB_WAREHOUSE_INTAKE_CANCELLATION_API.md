@@ -22,7 +22,7 @@ Ví dụ một đơn theo biểu cước trong bộ kiểm thử. App hiển th�
 | Kho xác nhận phiếu cân đo | 9000 | 15000 | `null` |
 | Kho ghi nhận đã thu | 9000 | 15000 | 15000 |
 
-Phiên bản API này dùng công thức đang vận hành của biểu cước. Công thức biên lợi nhuận, VAT và bốc dỡ bổ sung đang được ghi nhận ở mức nghiệp vụ trong [kế hoạch TMS](../KE_HOACH_TMS.md#luong-xac-nhan-va-thanh-toan-don-lien-kho).
+Phiên bản API này dùng công thức đang vận hành của biểu cước. Biên lợi nhuận và chi phí bốc dỡ bổ sung được ghi nhận ở mức nghiệp vụ trong [kế hoạch TMS](../KE_HOACH_TMS.md#luong-xac-nhan-va-thanh-toan-don-lien-kho).
 
 `hubCustomerCanCancel` cho phép tự hủy đơn của khách đang `DRAFT` hoặc `CONFIRMED`, trong 24 giờ kể từ lúc đặt và trước khi kho ghi nhận phiếu nguồn đang hoạt động hoặc đã xác nhận, hàng đã có vị trí thực tế, lên xe hoặc được bàn giao. Backend kiểm tra lại điều kiện trong lệnh hủy. Sau bàn giao, Shop tải lại trạng thái từ Backend. Luồng quyết định riêng cho đối soát thiếu/dư tiếp tục dùng `hubIntakeReview` và lệnh hiện có.
 
@@ -55,5 +55,7 @@ Phiên bản API này dùng công thức đang vận hành của biểu cước.
 | `GET /warehouses/:id/packages` | `intakeReturnPending: true` cho kiện chờ trả khách. |
 | `POST /warehouses/:id/packages/:packageId/intake-return` | Gửi `{ "version": 3, "reason": "Tên người nhận lại kiện" }`, dùng phiên bản kiện. HTTP 201 trả `{ "id": "<packageId>", "version": 4 }`. |
 | `POST /warehouses/:id/intake-bills/:orderId/confirm-payment` | Nhân viên kho nguồn gửi `version` và `amountVnd`. HTTP 201 trả `id`, `version`, `amountVnd`, `paidAt`. Các điều kiện thu tiền và lập chuyến hiện hành tiếp tục áp dụng. |
+| `GET /warehouses/:id/intake-invoices` | Tab **Hóa đơn** liệt kê khoản đã thu và đơn khách từ chối cước tại đúng kho nguồn. Chi tiết gồm mã đơn, khách hàng, số tiền, người xử lý, thời điểm thu hoặc từ chối và lý do từ chối. |
+| `GET /warehouses/:id/receipts?orderId=<id>` | Chi tiết hóa đơn dùng danh sách phiếu xác nhận của đơn tại kho đang xem. Nếu một phiếu chứa nhiều đơn, phản hồi chỉ chứa các kiện của đơn được chọn. Phiếu nháp vẫn xử lý qua **Người gửi bàn giao → Quản lý phiếu kiểm đếm**. |
 
 Các lệnh ghi dùng bearer token và `Idempotency-Key` từ 16 đến 100 ký tự. Khi thử lại cùng lệnh, dùng lại khóa và nội dung gửi ban đầu. `409 ORDER_VERSION_CONFLICT` yêu cầu tải lại đơn. `403 HUB_CUSTOMER_CANCEL_UNAVAILABLE` nghĩa là khách đã qua thời điểm được tự hủy. `409 HUB_INTAKE_CANCEL_UNAVAILABLE` nghĩa là đơn chưa đủ điều kiện hủy ở kho hoặc đã được xử lý. Đơn ngoài phạm vi trả 404. Phiên bản kiện cũ hoặc kiện đã trả bị chặn; sau HTTP 409, tải lại tồn kho để đối chiếu. Nhân viên kho mở **Kho → Người gửi bàn giao** để hủy và **Kiện tại kho** để xác nhận trả đúng kiện.

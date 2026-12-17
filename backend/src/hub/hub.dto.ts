@@ -100,6 +100,10 @@ export class WarehouseStopsQueryDto extends HubPageDto {
 }
 export class WarehouseReceiptsQueryDto extends HubPageDto {
   @IsOptional() @IsString() @MaxLength(80) receiptNumber?: string;
+  @IsOptional() @IsUUID() orderId?: string;
+}
+export class WarehouseInventoryQueryDto extends HubPageDto {
+  @IsOptional() @IsString() @MaxLength(150) packageCode?: string;
 }
 export class HubOrderQueryDto extends HubPageDto {
   @IsOptional() @IsIn(['FULL']) warehouseReceiving?: 'FULL';

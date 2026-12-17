@@ -92,6 +92,7 @@ function readModel(order: Order, catalog: HubCatalog, tracking?: Tracking): Shop
     ...(status === "COMPLETED" ? { completion: { confirmed: true, at: tracking?.events.find(event => event.type === "HUB_COMPLETED")?.at } } : {}),
     live: { stage, intake,
       label: held && intake && status === "CONFIRMED" ? intakeLabels[intake.state] : labels[status], version: order.version, serviceFeeVnd: order.protectionFeeVnd,
+      estimatedFreightVnd: order.estimatedFreightVnd, finalFreightVnd: order.finalFreightVnd,
       reviewNote: order.reviewNote, needsInformation: status === "DRAFT" && review === "NEEDS_INFORMATION",
       canResume: status === "DRAFT" && review === null,
       canConfirmService: status === "DRAFT" && review === "APPROVED" && !order.serviceConfirmedAt },
@@ -403,10 +404,10 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
         translate(error, true);
       } finally { attempt.busy = false; }
     },
-    async confirmService(session, orderId, version, fee, key) {
+    async confirmService(session, orderId, version, fee, key, estimatedFreightVnd) {
       const state = active(session);
       try {
-        const result = await api.confirmService(state.auth, session.member.shop.id, orderId, version, fee, key);
+        const result = await api.confirmService(state.auth, session.member.shop.id, orderId, version, fee, key, estimatedFreightVnd);
         const saved = await api.detail(state.auth, session.member.shop.id, orderId);
         active(session);
         ensure(saved.version >= result.version && saved.serviceConfirmedAt !== null, "CONFIRMATION_NOT_PERSISTED");

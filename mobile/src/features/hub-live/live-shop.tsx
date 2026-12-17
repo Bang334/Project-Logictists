@@ -86,6 +86,8 @@ function LiveOrder({api, session, customerId, id, onError, onBack}: Props & {id:
     <QueryState query={query}>{order => <ShopCard>
       <Text style={styles.heading}>{order.orderNumber}</Text>
       <Text>Trạng thái đơn {order.status}{order.review ? " · " + order.review : ""}</Text>
+      <Text>Cước dự kiến · {order.estimatedFreightVnd == null ? "Chưa có báo giá" : order.estimatedFreightVnd.toLocaleString("vi-VN") + " ₫"}</Text>
+      <Text>Cước chính thức · {order.finalFreightVnd == null ? "Chờ kiểm đếm hoặc chốt cước" : order.finalFreightVnd.toLocaleString("vi-VN") + " ₫"}</Text>
       {order.items.map(item => <Text key={item.id}>{item.description} · {item.packages.length} kiện</Text>)}
       {order.status === "DRAFT" && (order.review === null || order.review === "NEEDS_INFORMATION") &&
         <ShopButton label="Gửi điều phối duyệt" disabled={action.locked} primary onPress={() => {
@@ -94,7 +96,7 @@ function LiveOrder({api, session, customerId, id, onError, onBack}: Props & {id:
       {order.status === "DRAFT" && order.review === "APPROVED" && <>
         <Text>Phí bảo vệ hàng {order.protectionFeeVnd.toLocaleString("vi-VN")} đ</Text>
         <ShopButton label="Chấp nhận phí và xác nhận dịch vụ" disabled={action.locked} primary onPress={() => {
-          const key = randomUUID(); action.start({ key, send: () => api.confirmService(session, customerId, id, order.version, order.protectionFeeVnd, key) });
+          const key = randomUUID(); action.start({ key, send: () => api.confirmService(session, customerId, id, order.version, order.protectionFeeVnd, key, order.estimatedFreightVnd ?? undefined) });
         }} />
       </>}
     </ShopCard>}</QueryState>

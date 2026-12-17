@@ -6,7 +6,7 @@ import { HubExecutionService } from './hub-execution.service';
 import { HubBreakdownReport, HubIncidentCommand, HubIncidentQuery, HubIncidentsService } from './hub-incidents.service';
 import { ConfirmHubServiceDto, ConfirmWarehouseReceiptDto, CreateHubOrderDto, CreateServiceRouteDto, CreateWarehouseDto,
   CreateWarehouseReceiptDto, HubCancelDto, HubOrderQueryDto, HubPageDto, HubRouteQueryDto, HubTimestampDto, HubVehicleDoorDto, HubVersionDto, LoadWarehouseStopDto, ReviewHubOrderDto, UpdateHubOrderDto, UpdateServiceRouteDto, UpdateWarehouseDto, UpdateWarehouseReceiptDto, VehicleCheckInDto, WarehouseVehicleLookupDto, WarehouseVehiclesQueryDto, WarehouseStopsQueryDto, WarehouseReceiptsQueryDto } from './hub.dto';
-import { ConfirmWarehousePaymentDto, HubWarehouseQuoteDto, IntakeDecisionDto, IntakeQuoteDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
+import { ConfirmWarehousePaymentDto, HubWarehouseQuoteDto, IntakeDecisionDto, IntakeQuoteDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseInventoryQueryDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
 
 @Controller('hub/driver-incident-reports')
 export class HubDriverIncidentReportsController {
@@ -95,7 +95,7 @@ export class WarehousesController {
   setFreightTariff(@Req() req: AuthRequest, @Param('routeId', ParseUUIDPipe) routeId: string, @Body() dto: WarehouseFreightTariffDto, @Headers('idempotency-key') key?: string) {
     return this.service.setFreightTariff(req.user, routeId, dto, key);
   }
-  @Get(':id/packages') @RequirePermission('warehouses.read') inventory(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) { return this.service.inventory(req.user, id, query); }
+  @Get(':id/packages') @RequirePermission('warehouses.read') inventory(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: WarehouseInventoryQueryDto) { return this.service.inventory(req.user, id, query); }
   @Post(':id/packages/:packageId/intake-return') @RequirePermission('warehouses.receive')
   returnIntakePackage(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('packageId', ParseUUIDPipe) packageId: string, @Body() dto: HubCancelDto, @Headers('idempotency-key') key?: string) {
     return this.service.returnIntakePackage(req.user, id, packageId, dto, key);
@@ -109,6 +109,10 @@ export class WarehousesController {
   @Get(':id/intake-bills') @RequirePermission('warehouses.receive')
   intakeBills(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) {
     return this.service.intakeBills(req.user, id, query);
+  }
+  @Get(':id/intake-invoices') @RequirePermission('warehouses.receive')
+  intakeInvoices(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) {
+    return this.service.intakeInvoices(req.user, id, query);
   }
   @Post(':id/intake-bills/:orderId/confirm-payment') @RequirePermission('warehouses.receive')
   confirmPayment(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('orderId', ParseUUIDPipe) orderId: string,

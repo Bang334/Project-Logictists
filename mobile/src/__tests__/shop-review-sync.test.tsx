@@ -24,7 +24,8 @@ const createdAt = "2026-10-01T00:00:00.000Z";
 async function setup() {
   const contact = { address: "Địa chỉ kho", contactName: "Liên hệ cũ", contactPhone: "0900000000", serviceDurationMinutes: 10 };
   const current = { id: "ORDER-A", orderNumber: "HUB-01", customerId: id(1), status: "DRAFT",
-    version: 4, createdAt, serviceConfirmedAt: null, protectionFeeVnd: 50, packageDataStatus: "READY",
+    version: 4, createdAt, serviceConfirmedAt: null as string | null, protectionFeeVnd: 50, packageDataStatus: "READY",
+    hubEstimatedAmountVnd: null as number | null, hubFinalAmountVnd: null as number | null,
     reviewStatus: "NEEDS_INFORMATION" as string | null, reviewNote: "Bổ sung số điện thoại",
     stops: [ { ...contact, type: "PICKUP", serviceDurationMinutes: 0, locationId: id(2) }, { ...contact, type: "DELIVERY", locationId: id(3) } ],
     items: [{ id: id(4), packageType: "Thùng", description: "Sách", packages: [{
@@ -43,7 +44,10 @@ async function setup() {
   const command = jest.fn(async (_: unknown, wire: Wire) => {
     if (lost && wire.method === "POST") { lost = false; throw Error("offline"); }
     current.version++;
-    current.reviewStatus = wire.method === "PATCH" ? null : "SUBMITTED";
+    if (wire.path.endsWith("/confirm-service")) {
+      current.serviceConfirmedAt = createdAt;
+      current.status = "CONFIRMED";
+    } else current.reviewStatus = wire.method === "PATCH" ? null : "SUBMITTED";
     return { ...current };
   });
   const repo = createShopProductRepository({ login: async () => ({ user: { id: "user", role: "CUSTOMER" },
@@ -61,6 +65,17 @@ afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); mockFocus = true
 it("keeps Shop Review QA separate from the frozen app", () => {
   const url = "http://127.0.0.1:4028";
   expect(selectAndroidQaRelease(false, "shop", "shop", "com.smarttms.shop.reviewqa", url, url, "review", "review")).toBe("SHOP_LIVE");
+});
+it("submits the quoted freight amount that the customer sees", async () => {
+  const { current, command } = await setup();
+  current.reviewStatus = "APPROVED";
+  current.hubEstimatedAmountVnd = 12345;
+  render(<ShopOrderDetailScreen />);
+  expect(await screen.findByText(/Cước dự kiến · 12\.345/)).toBeTruthy();
+  await act(async () => { fireEvent.press(screen.getByText("Đồng ý phí và xác nhận dịch vụ")); });
+  const request = command.mock.calls.at(-1)?.[1];
+  expect(request?.path).toBe("/hub/orders/ORDER-A/confirm-service");
+  expect(JSON.parse(request?.body ?? "{}")).toEqual({ version: 4, acceptedProtectionFeeVnd: 50, acceptedEstimatedAmountVnd: 12345 });
 });
 it("advances without warehouse inputs and posts the OrderStop defaults only on create", async () => {
   const { repo, session, draft, command, current } = await setup();

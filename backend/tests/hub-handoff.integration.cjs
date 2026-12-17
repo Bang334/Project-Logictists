@@ -652,8 +652,8 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         const body = await cancelBody();
         await call(cancelPath, outsideDispatcher, body, 404);
         const key = randomUUID();
-        const cancelled = await call(cancelPath, dispatcher, body, 201, key);
-        assert.deepEqual(await call(cancelPath, dispatcher, body, 201, key), cancelled);
+        const cancelled = await call(cancelPath, admin, body, 201, key);
+        assert.deepEqual(await call(cancelPath, admin, body, 201, key), cancelled);
         assert.equal(cancelled.status, 'CANCELLED');
         assert.equal(await db.package.count({ where: { orderId: order.id, status: 'CANCELLED', currentLocationId: source.id } }), 3);
         assert.equal((await db.warehouseReceipt.findUniqueOrThrow({ where: { id: originReceipt.id } })).status, 'CONFIRMED');
@@ -864,7 +864,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         await db.allocation.create({ data: { tripId: otherTrip.id, orderItemId: line.id, packageId: packages[2].id, allocatedQuantity: 1, status: 'ACTIVE' } });
       }
       if (mode === 'cancel-assigned') {
-        assert.equal((await call(cancelPath, dispatcher, await cancelBody(), 201)).status, 'CANCELLED');
+        assert.equal((await call(cancelPath, admin, await cancelBody(), 201)).status, 'CANCELLED');
         assert.equal((await db.trip.findUniqueOrThrow({ where: { id: trip.id } })).status, 'CANCELLED');
         assert.equal(await db.allocation.count({ where: { tripId: trip.id, status: 'RELEASED' } }), 3);
         assert.equal(await db.resourceReservation.count({ where: { tripId: trip.id, status: 'RELEASED' } }), 2);
@@ -1320,7 +1320,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         const withdraw = '/warehouses/' + source.id + '/stops/' + pickup.id + '/orders/' + cancelOrder.id + '/cancellation-unload';
         const departPath = visitPath(pickup, 'depart');
         if (sharedOrder) {
-          const unsafe = await call('/hub/orders/' + order.id + '/cancel', dispatcher, await cancelBody(order.id), 409);
+          const unsafe = await call('/hub/orders/' + order.id + '/cancel', admin, await cancelBody(order.id), 409);
           assert.equal(unsafe.code, 'HUB_CANCEL_REPLAN_REQUIRED');
           assert.equal((await db.order.findUniqueOrThrow({ where: { id: order.id } })).hubCancelReason, null);
         }
@@ -1329,15 +1329,15 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
             method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
             body: JSON.stringify(data),
           });
-          const [cancel, depart] = await Promise.all([request(cancelPath, dispatcher, body), request(departPath, executionToken, { version: results[0].version })]);
+          const [cancel, depart] = await Promise.all([request(cancelPath, admin, body), request(departPath, executionToken, { version: results[0].version })]);
           assert.deepEqual([cancel.status, depart.status].sort(), [201, 409], await cancel.text() + ' / ' + await depart.text());
           return;
         }
         const requestKey = randomUUID();
-        const pending = await call(cancelPath, dispatcher, body, 201, requestKey);
+        const pending = await call(cancelPath, admin, body, 201, requestKey);
         assert.equal(pending.hubCancellationPending, true);
         assert.equal(pending.status, 'ASSIGNED');
-        assert.deepEqual(await call(cancelPath, dispatcher, body, 201, requestKey), pending);
+        assert.deepEqual(await call(cancelPath, admin, body, 201, requestKey), pending);
         const pendingTrip = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
         const queue = await call('/warehouses/' + source.id + '/stops?pageSize=100', sourceToken, undefined, 200, undefined, 'GET');
         const jobs = queue.items.find(stop => stop.id === pickup.id).cancellations;
@@ -1406,7 +1406,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           orderId: order.id, commandId: command.id, eventType: 'HUB_DEPARTED',
         } }), { code: 'P2002' });
       }
-      const afterDeparture = await call(cancelPath, dispatcher, await cancelBody(), 409);
+      const afterDeparture = await call(cancelPath, admin, await cancelBody(), 409);
       assert.equal(afterDeparture.code, 'HUB_ORDER_ALREADY_DEPARTED');
       const path = '/warehouses/' + destination.id + '/receipts';
       const good = pkg => ({ packageId: pkg.id, result: 'RECEIVED', condition: 'GOOD' });

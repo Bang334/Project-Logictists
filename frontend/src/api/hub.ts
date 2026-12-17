@@ -31,14 +31,17 @@ function parseWarehouseEnd(value: unknown) {
   });
   return { full: value.full, options };
 }
-function parseIntakeBill(value: unknown) {
+const nullableText = (value: unknown): value is string | null => value === null || typeof value === 'string';
+const nullableTimestamp = (value: unknown): value is string | null => nullableText(value) && (value === null || Number.isFinite(Date.parse(value)));
+function parseIntakeInvoice(value: unknown) {
   if (!apiRecord(value) || typeof value.id !== 'string' || typeof value.orderNumber !== 'string' ||
-    typeof value.version !== 'number' || !(value.amountVnd === null || (typeof value.amountVnd === 'number' && Number.isSafeInteger(value.amountVnd))) ||
-    !(value.paidAt === null || (typeof value.paidAt === 'string' && Number.isFinite(Date.parse(value.paidAt)))) ||
-    typeof value.waitingForDiscrepancy !== 'boolean') throw new Error('Thông tin khoản thu không hợp lệ.');
-  return { id: value.id, orderNumber: value.orderNumber, version: value.version, amountVnd: value.amountVnd,
-    paidAt: value.paidAt, waitingForDiscrepancy: value.waitingForDiscrepancy };
+    typeof value.customerName !== 'string' || !(value.amountVnd === null || (typeof value.amountVnd === 'number' && Number.isSafeInteger(value.amountVnd))) ||
+    !nullableTimestamp(value.paidAt) || !nullableTimestamp(value.refusedAt) || (!value.paidAt && !value.refusedAt) ||
+    !nullableText(value.refusalReason) || !nullableText(value.operatorName)) throw new Error('Thông tin hóa đơn không hợp lệ.');
+  return { id: value.id, orderNumber: value.orderNumber, customerName: value.customerName, amountVnd: value.amountVnd,
+    paidAt: value.paidAt, refusedAt: value.refusedAt, refusalReason: value.refusalReason, operatorName: value.operatorName };
 }
+export type WarehouseIntakeInvoice = ReturnType<typeof parseIntakeInvoice>;
 export const hubApi = {
   driverIncidentReports: async (page: number, pageSize: number) =>
     parseHubPage((await apiClient.get<unknown>('/hub/driver-incident-reports', { params: { page, pageSize }, timeout: 15000 })).data, parseDriverIncidentReport),
@@ -85,7 +88,12 @@ export const hubApi = {
   setFreightTariff: async (id: string, body: FreightTariffInput & { expectedUpdatedAt: string }, key: string) =>
     parseServiceRoute((await apiClient.patch<unknown>(`/warehouses/service-routes/${id}/freight-tariff`, body, command(key))).data),
   createRoute: async (body: { sourceLocationId: string; destinationLocationId: string; effectiveFrom: string; effectiveTo?: string }, key: string) => parseServiceRoute((await apiClient.post<unknown>('/warehouses/service-routes', body, command(key))).data),
-  inventory: async (id: string, page = 1) => parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/packages`, warehousePageRequest(page))).data, parseWarehousePackage),
+  inventory: async (id: string, page = 1, packageCode?: string) => {
+    const request = warehousePageRequest(page);
+    return parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/packages`, {
+      ...request, params: { ...request.params, packageCode },
+    })).data, parseWarehousePackage);
+  },
   returnIntakePackage: async (id: string, packageId: string, version: number, recipientName: string, key: string) =>
     apiClient.post<unknown>(`/warehouses/${id}/packages/${packageId}/intake-return`, { version, reason: recipientName }, command(key)),
   inbound: async (id: string, page = 1, includePayment = false, orderNumber?: string) => {
@@ -94,8 +102,8 @@ export const hubApi = {
       ...request, params: { ...request.params, view: includePayment ? 'handoff' : undefined, orderNumber },
     })).data, parseInbound);
   },
-  intakeBills: async (id: string, page: number) =>
-    parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/intake-bills`, warehousePageRequest(page))).data, parseIntakeBill),
+  intakeInvoices: async (id: string, page: number) =>
+    parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/intake-invoices`, warehousePageRequest(page))).data, parseIntakeInvoice),
   cancelSourceIntake: (id: string, orderId: string, body: { version: number; reason: string }, key: string) =>
     apiClient.post<unknown>(`/warehouses/${id}/inbound-orders/${orderId}/cancel`, body, command(key)),
   confirmIntakePayment: async (id: string, orderId: string, body: { version: number; amountVnd: number }, key: string) =>
@@ -112,10 +120,10 @@ export const hubApi = {
   recordParking: async (id: string, vehicleId: string, action: 'check-in' | 'check-out', expectedUpdatedAt: string, key: string) => {
     await apiClient.post<unknown>(`/warehouses/${id}/vehicles/${vehicleId}/${action}`, { expectedUpdatedAt }, command(key));
   },
-  receipts: async (id: string, page = 1, receiptNumber?: string) => {
+  receipts: async (id: string, page = 1, receiptNumber?: string, orderId?: string) => {
     const request = warehousePageRequest(page);
     return parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/receipts`, {
-      ...request, params: { ...request.params, receiptNumber: receiptNumber || undefined },
+      ...request, params: { ...request.params, receiptNumber: receiptNumber || undefined, orderId },
     })).data, parseReceipt);
   },
   receipt: async (locationId: string, id: string) => parseReceipt((await apiClient.get<unknown>(`/warehouses/${locationId}/receipts/${id}`)).data),

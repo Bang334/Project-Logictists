@@ -1234,7 +1234,7 @@ export class TripsService {
       );
 
       return trip.id;
-    });
+    }, { timeout: 60_000 });
 
     return this.findOne(createdTripId, user);
   }

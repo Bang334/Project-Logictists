@@ -8,6 +8,10 @@ import axios, { AxiosResponse, CanceledError, InternalAxiosRequestConfig } from 
 import { AccountQuery, CreateAccount, parseAccountDetail, parseAccount, parseAccountList, parseEmployeeProfiles } from '../types/accounts';
 import { parseScheduleDemo, parseScheduleDemoInput, parseScheduleDemoJob, parseScheduleDemoReplanJob, type ScheduleDemoReplanJob, type ScheduleDemoStep } from '../types/scheduleDemo';
 import {
+  DriverPayPolicy,
+  DriverPayPreview,
+  DriverPayPreviewInput,
+  DriverPayRates,
   EffectiveSettings,
   ResetBranchOverridesPayload,
   ScopedSettingsResponse,
@@ -603,6 +607,14 @@ export const transportSettingsApi = {
     apiClient.put<T>(`/settings/transport/${kind}/${id}`, data),
   remove: (kind: 'work-policies' | 'toll-corridors', id: string) =>
     apiClient.delete(`/settings/transport/${kind}/${id}`),
+};
+
+export const driverPayApi = {
+  get: async () => (await client.get<DriverPayPolicy>('/settings/driver-pay')).data,
+  update: async (rates: DriverPayRates, expectedVersion: number) =>
+    (await client.put<DriverPayPolicy>('/settings/driver-pay', { ...rates, expectedVersion })).data,
+  preview: async (input: DriverPayPreviewInput) =>
+    (await client.post<DriverPayPreview>('/settings/driver-pay/preview', input)).data,
 };
 
 export const settingsApi = {

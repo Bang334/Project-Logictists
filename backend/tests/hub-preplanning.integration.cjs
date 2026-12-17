@@ -180,6 +180,17 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       assert.ok(measured.measuredAt);
       assert.ok((await currentPackages(order)).every(pkg => pkg.status === 'READY'));
       assert.equal(hasOrder((await inbound(warehouse)).items, order), false);
+      const billsPath = `/warehouses/${source.id}/intake-bills`;
+      const bill = (await request(billsPath, warehouse, 200)).items.find(row => row.id === order.id);
+      assert.equal(bill.amountVnd, null);
+      assert.equal(bill.paidAt, null);
+      await request(`${billsPath}/${order.id}/confirm-payment`, warehouse, 409, { version: bill.version, amountVnd: 0 });
+      const inventoryPath = `/warehouses/${source.id}/packages`;
+      const search = new URLSearchParams({ packageCode: ` ${a.packageCode.toLowerCase()} `, pageSize: '1' });
+      const found = await request(`${inventoryPath}?${search}`, warehouse, 200);
+      assert.equal(found.total, 1);
+      assert.equal(found.items[0].id, a.id);
+      await request(`${inventoryPath}?${search}`, outsideWarehouse, 404);
       readyOrder = order;
     });
     await t.test('received, missing and damaged packages do not prematurely release the order', async () => {
@@ -223,6 +234,9 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       await request(rejectedPath + '/submit', actor, 409, { version: rejected.version });
       await request(rejectedPath + '/confirm-service', actor, 409, confirmBody(rejected));
       const waiting = await confirm(await review(await submit(await create()), 'APPROVED'));
+      const dispatcherDenied = await request(orderPath + '/' + waiting.id + '/cancel', dispatcher, 403,
+        { version: waiting.version, reason: 'Cancellation attempted after customer confirmation' });
+      assert.equal(dispatcherDenied.code, 'HUB_DISPATCHER_CANCEL_AFTER_CONFIRMATION');
       const cancelled = await request(orderPath + '/' + waiting.id + '/cancel', actor, 201,
         { version: waiting.version, reason: 'Customer cancelled before warehouse receipt' });
       assert.equal(cancelled.status, 'CANCELLED');
@@ -234,6 +248,10 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       assert.equal(declined.status, 'CANCELLED');
       assert.equal(declined.hubCustomerCanCancel, false);
       assert.equal(declined.hubWarehouseReturn, null);
+      const draft = await review(await submit(await create()), 'APPROVED');
+      const cancelledByDispatcher = await request(orderPath + '/' + draft.id + '/cancel', dispatcher, 201,
+        { version: draft.version, reason: 'Cancellation before customer confirmation' });
+      assert.equal(cancelledByDispatcher.status, 'CANCELLED');
       const available = (await manualQueue(dispatcher)).items;
       assert.equal(hasOrder(available, rejected) || hasOrder(available, cancelled), false);
     });
@@ -411,7 +429,7 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       assert.equal((await request(fullListPath, dispatcher, 200)).total, 0);
       const consent = { ...confirmBody(approved), acceptedEstimatedAmountVnd: 225000 };
       await request(orderUrl + '/confirm-service', actor, 409, { ...consent, acceptedEstimatedAmountVnd: 225001 });
-      await request(orderUrl + '/confirm-service', dispatcher, 409, consent);
+      await request(orderUrl + '/confirm-service', dispatcher, 403, consent);
       await request(orderUrl + '/confirm-service', actor, 201, consent);
       await request(path, warehouse, 200, { full: false, expectedUpdatedAt: full.updatedAt }, 'PATCH');
 
@@ -604,10 +622,21 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
           { ...confirmBody(waiting), acceptedEstimatedAmountVnd: waiting.hubEstimatedAmountVnd });
         const packages = await currentPackages(confirmed);
         const draft = await receipt(packages.map(pkg => measure(pkg.id)));
+        const receiptHistory = `${receiptPath}?orderId=${confirmed.id}`;
+        assert.equal((await request(receiptHistory, warehouse, 200)).total, 0);
+        const handoff = `/warehouses/${source.id}/inbound-orders?view=handoff&orderNumber=${confirmed.orderNumber}`;
+        const unconfirmed = (await request(handoff, warehouse, 200)).items[0];
+        assert.equal(unconfirmed.id, confirmed.id);
+        assert.equal(unconfirmed.payment, undefined);
+        assert.equal(unconfirmed.canCancelAtWarehouse, undefined);
         assert.equal((await request(url, actor, 200)).hubCustomerCanCancel, false);
         assert.equal((await request(url + '/cancel', actor, 403,
           { version: confirmed.version, reason: 'Warehouse already has a draft receipt' })).code, 'HUB_CUSTOMER_CANCEL_UNAVAILABLE');
         await request(receiptPath + '/' + draft.id + '/confirm', warehouse, 201, { version: draft.version });
+        const confirmedReceipts = await request(receiptHistory, warehouse, 200);
+        assert.equal(confirmedReceipts.total, 1);
+        assert.equal(confirmedReceipts.items[0].id, draft.id);
+        assert.ok(confirmedReceipts.items[0].items.every(item => item.package.orderId === confirmed.id));
         return request(url, actor, 200);
       };
 
@@ -621,6 +650,9 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const payable = (await request(handoffUrl, warehouse, 200)).items[0];
       assert.equal(payable.canCancelAtWarehouse, true);
       assert.equal(payable.payment.amountVnd, receivedOrder.hubFinalAmountVnd);
+      const invoicesPath = `${warehousePath}/intake-invoices?pageSize=100`;
+      await request(invoicesPath, dispatcher, 403);
+      assert.equal((await request(invoicesPath, warehouse, 200)).items.some(row => row.id === receivedOrder.id), false);
       assert.equal(hasOrder((await manualQueue(dispatcher)).items, receivedOrder), false);
       await request(receivedUrl + '/cancel', actor, 403, cancelBody);
       await request(cancelPath, dispatcher, 403, cancelBody);
@@ -637,6 +669,11 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       assert.equal(hasOrder((await manualQueue(dispatcher)).items, receivedOrder), false);
       const shown = await request(receivedUrl, actor, 200);
       assert.equal(shown.hubPaidAt, null);
+      const declinedInvoice = (await request(invoicesPath, warehouse, 200)).items.find(row => row.id === receivedOrder.id);
+      assert.equal(declinedInvoice.amountVnd, receivedOrder.hubFinalAmountVnd);
+      assert.equal(declinedInvoice.paidAt, null);
+      assert.ok(declinedInvoice.refusedAt);
+      assert.equal(declinedInvoice.refusalReason, cancelBody.reason);
       assert.deepEqual(shown.hubWarehouseReturn, { warehouseId: source.id, status: 'PENDING', pendingPackageCount: 2, returnedPackageCount: 0 });
       const held = await currentPackages(receivedOrder);
       assert.ok(held.every(pkg => pkg.status === 'RETURN_HELD' && pkg.currentLocationId === source.id));
@@ -664,6 +701,36 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const raceOrder = await request(`${orderPath}/${race.id}`, actor, 200);
       assert.equal(!!raceOrder.hubPaidAt, payResult.status === 201);
       assert.equal(raceOrder.status === 'CANCELLED', cancelResult.status === 201);
+      const invoice = (await request(invoicesPath, warehouse, 200)).items.find(row => row.id === race.id);
+      assert.equal(Boolean(invoice.paidAt), payResult.status === 201);
+      assert.equal(Boolean(invoice.refusedAt), cancelResult.status === 201);
+
+      const receiptFilter = `${receiptPath}?orderId=${receivedOrder.id}`;
+      const [sourceReceipt] = (await request(receiptFilter, warehouse, 200)).items;
+      const [otherPackage] = await currentPackages(race);
+      await db.warehouseReceiptItem.create({ data: { receiptId: sourceReceipt.id, packageId: otherPackage.id, result: 'RECEIVED' } });
+      const [filteredReceipt] = (await request(receiptFilter, warehouse, 200)).items;
+      assert.equal(filteredReceipt.items.length, held.length);
+      assert.ok(filteredReceipt.items.every(item => item.package.orderId === receivedOrder.id));
+    });
+    await t.test('one network policy prices the declared and received cargo using the approved snapshot', async () => {
+      const rule = { operatingCostVnd: 30000, referenceLoadKg: 10, referenceDistanceMeters: 200000,
+        volumetricKgPerM3: 250, minimumVnd: 0, marginPercent: 10, distanceByRoute: { [activeRoute.id]: 200000 } };
+      await db.hubFreightPolicy.create({ data: { id: 'network', version: 1, rule } });
+      const draft = await create();
+      assert.equal(draft.hubEstimatedAmountVnd, 10002);
+      const approved = await review(await submit(draft), 'APPROVED');
+      const url = `${orderPath}/${approved.id}`;
+      await request(url + '/confirm-service', actor, 409, confirmBody(approved));
+      const confirmed = await request(url + '/confirm-service', actor, 201,
+        { ...confirmBody(approved), acceptedEstimatedAmountVnd: 10002 });
+      await db.hubFreightPolicy.update({ where: { id: 'network' }, data: { version: 2, rule: { ...rule, operatingCostVnd: 60000 } } });
+      const [first, second] = await currentPackages(confirmed);
+      const counted = await receipt([measure(first.id), measure(second.id, { measuredWeightG: '3000', discrepancyReason: 'Warehouse scale' })]);
+      await request(`${receiptPath}/${counted.id}/confirm`, warehouse, 201, { version: counted.version });
+      const billed = await request(url, actor, 200);
+      assert.equal(billed.hubEstimatedAmountVnd, 10002);
+      assert.equal(billed.hubFinalAmountVnd, 16670);
     });
   } finally { await app.close(); }
 });

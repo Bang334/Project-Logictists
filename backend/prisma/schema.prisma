@@ -2065,6 +2065,20 @@ enum StackingOwnerMode {
   ANY_CUSTOMER
 }
 
+model DriverPayPolicy {
+  id                  String   @id
+  version             Int      @default(1)
+  fixedSalaryMonthly  Int
+  tripBasePay         Int
+  perKmPay            Int
+  lateShiftPayPerHour Int
+  nightPayPercent     Int
+  mealAllowance       Int
+  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
+
+  @@map("driver_pay_policy")
+}
+
 model SystemSetting {
   id                          String                   @id @default(uuid())
   scopeType                   ScopeType
@@ -2205,6 +2219,15 @@ model Region {
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
   @@map("regions")
+}
+
+model HubFreightPolicy {
+  id        String   @id
+  version   Int
+  rule      Json
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@map("hub_freight_policy")
 }
 
 model WarehouseServiceRoute {

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { OrderDetailDrawer } from '../components/OrderDetailDrawer';
 import type { MapMarker } from '../components/MapboxMap';
 import type { Order } from '../types';
+import { formatCurrency } from '../utils/format';
 
 const { getDrivingRouteThrough } = vi.hoisted(() => ({ getDrivingRouteThrough: vi.fn() }));
 vi.mock('../api/client', () => ({ mapboxApi: { getDrivingRouteThrough } }));
@@ -53,4 +54,18 @@ it('keeps the saved stops visible without inventing a road when the provider fai
   await waitFor(() => expect(screen.getByText('Chưa tải được tuyến đường bộ. Bản đồ hiển thị các điểm đã lưu.')).toBeVisible(), { timeout: 4000 });
   expect(screen.getByLabelText('Bản đồ đơn hàng')).toHaveTextContent('PICKUP / DELIVERY');
   expect(screen.queryByText(/Khoảng cách đường bộ/)).not.toBeInTheDocument();
+});
+
+it('shows missing Hub freight separately from a quoted zero and a measured amount', async () => {
+  getDrivingRouteThrough.mockResolvedValueOnce(null);
+  const close = () => undefined;
+  const { rerender } = render(<OrderDetailDrawer order={order} freight={{ hubEstimatedAmountVnd: null, hubFinalAmountVnd: null }} open onClose={close} />);
+  const estimate = await screen.findByText('Cước dự kiến:', { exact: false }, { timeout: 4_000 });
+  const measured = screen.getByText('Cước chính thức:', { exact: false });
+  expect(estimate).toHaveTextContent('Chưa báo cước');
+  expect(measured).toHaveTextContent('Chờ kho cập nhật');
+
+  rerender(<OrderDetailDrawer order={order} freight={{ hubEstimatedAmountVnd: 0, hubFinalAmountVnd: 125_000 }} open onClose={close} />);
+  expect(estimate).toHaveTextContent(formatCurrency(0).replace(/\s/g, ' '));
+  expect(measured).toHaveTextContent(formatCurrency(125_000).replace(/\s/g, ' '));
 });
