@@ -1,4 +1,5 @@
 import { LoadingSurface, ReadWarning } from "../../shared/components/ReadState";
+import { CredentialsForm } from "./credentials-form";
 import { useCallback, useState } from "react";
 import { KeyboardAvoidingView, Platform, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
@@ -19,6 +20,8 @@ const metrics: OrderStage[] = ["REVIEW", "RECEIPT", "RECEIVED", "PLANNING", "IN_
 
 export function ShopLoginScreen() {
   const { state, signIn, chooseShop, logout, repository } = useShopFixture();
+  const [register, setRegister] = useState(false);
+  const [created, setCreated] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [inputError, setInputError] = useState<string>();
@@ -29,7 +32,18 @@ export function ShopLoginScreen() {
     <ShopButton label="Quay lại đăng nhập" onPress={logout} />
   </ShopPage>;
 
+  if (register && repository.registerShop) return <CredentialsForm onBack={() => setRegister(false)}
+    onRegistered={(name, secret) => {
+      setRegister(false);
+      setUsername(name);
+      setPassword("");
+      setInputError(undefined);
+      setCreated(true);
+      void signIn(name, secret);
+    }} />;
+
   function submit() {
+    setCreated(false);
     const name = username.trim();
     // Count UTF-8 bytes without depending on a platform-specific encoder.
     const bytes = [...password].reduce((size, value) => {
@@ -47,6 +61,7 @@ export function ShopLoginScreen() {
 
   return <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === "ios" ? "padding" : undefined}>
     <ShopPage title="Đăng nhập">
+      {created && state.phase === "ANONYMOUS" && <Text style={styles.body}>Tài khoản đã tạo. Hãy đăng nhập lại bằng mật khẩu vừa chọn.</Text>}
       {inputError || (state.phase === "ANONYMOUS" && state.message)
         ? <ScreenMessage message={inputError ?? (state.phase === "ANONYMOUS" ? state.message ?? "" : "")} /> : null}
       <ShopCard>
@@ -59,6 +74,8 @@ export function ShopLoginScreen() {
           secureTextEntry autoComplete="off" maxLength={72} onSubmitEditing={submit} />
         <ShopButton label="Đăng nhập" onPress={submit} primary />
       </ShopCard>
+      {repository.registerShop && <ShopButton label="Chưa có tài khoản? Đăng ký ngay"
+        onPress={() => { setPassword(""); setRegister(true); }} />}
     </ShopPage>
   </KeyboardAvoidingView>;
 }
@@ -181,9 +198,11 @@ function HomeOrders({ data, onOpenOrders, onOpenDetail, live }: {
 }
 
 export function ShopAccountScreen() {
+  const [changing, setChanging] = useState(false);
   const { state, logout, repository } = useShopFixture();
   if (state.phase !== "ACTIVE") return null;
   const { member } = state.session;
+  if (changing) return <CredentialsForm owner={state.session} onBack={() => setChanging(false)} />;
   return <ShopPage title="Tài khoản">
     <ShopCard>
       <ShopHeading icon="account" title={member.fullName} detail={member.username} />
@@ -194,6 +213,7 @@ export function ShopAccountScreen() {
       {member.shop.contact ? <Text style={styles.meta}>Liên hệ Shop · {member.shop.contact}</Text> : null}
       {!member.shop.code && !repository.live && <Text style={styles.meta}>Phạm vi · Chỉ dữ liệu mẫu của {member.shop.id}</Text>}
     </ShopCard>
+    {repository.changeShopPassword && <ShopButton label="Đổi mật khẩu" onPress={() => setChanging(true)} />}
     <ShopButton label="Đăng xuất" onPress={logout} />
   </ShopPage>;
 }

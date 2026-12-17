@@ -114,7 +114,7 @@ export function OptimizationJobProgressCard({
       {search && (
         <dl className="optimization-job-progress__metrics">
           <div>
-            <dt>Phương án tốt nhất hiện tại · Chi phí gồm phạt trễ</dt>
+            <dt>Phương án tốt nhất hiện tại</dt>
             <dd>
               {!hasVerified ? 'Chưa có phương án đã kiểm chứng'
                 : costWithLateness ? `${costWithLateness.totalVnd.toLocaleString('vi-VN')} đ`
@@ -123,7 +123,7 @@ export function OptimizationJobProgressCard({
           </div>
           {hasEarlyStopCounter && (
             <div>
-              <dt>Đồng hồ dừng sớm · Không cải thiện</dt>
+              <dt>Đồng hồ dừng sớm</dt>
               <dd>{Math.min(Math.floor(counter.elapsedSec), Math.round(patienceSec))} / {Math.round(patienceSec)} giây</dd>
               {frozen ? <dd className="optimization-job-progress__note">Đã ngừng đếm</dd>
                 : resetTime && <dd className="optimization-job-progress__note">Bắt đầu hoặc đặt lại khoảng {resetTime}</dd>}

@@ -225,11 +225,11 @@ def test_fleet_job_stop_vs_cancel_endpoints(monkeypatch, rolling):
 
 
 def test_small_rolling_limits_use_matched_crews_and_full_backlog():
-    limits = schedule_demo._rolling_search_limits
-    assert limits(30, 151, 3) == (3, 40)
-    assert limits(30, 123, 4) == (4, 20)
+    limits = schedule_demo._rolling_patience_seconds
+    assert limits(30, 151, 3) == 40
+    assert limits(30, 123, 4) == 20
     for case in [(31, 151, 3), (30, 152, 4), (30, 151, 5), (30, 123, 2)]:
-        assert limits(*case) == (4, 80)
+        assert limits(*case) == 80
 
 
 def test_schedule_demo_jobs_and_replan_stop_endpoints(tmp_path, monkeypatch):
@@ -264,7 +264,13 @@ def test_schedule_demo_jobs_and_replan_stop_endpoints(tmp_path, monkeypatch):
         schedule_demo.DemoSolverSettings(stop_mode="FIXED_CEILING", max_time_seconds=60),
         monotonic() + 60,
     )
-    assert multipliers == [4.0, 3.0]
+    assert multipliers == [4.0, 4.0]
+    following = schedule_demo._daily_request(
+        replay, 2, (), replay.request.orders, indexes, set(),
+        schedule_demo.DemoSolverSettings(stop_mode="FIXED_CEILING", max_time_seconds=60),
+        monotonic() + 60,
+    )
+    assert following is not None and multipliers == [4.0, 4.0, 3.0]
     assert bounded is not None
     assert not bounded.use_savings_initialization
     assert bounded.construction_patience_seconds is None and bounded.convergence_patience_seconds is None

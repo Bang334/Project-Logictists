@@ -151,7 +151,9 @@ export class TripsController {
   @HttpCode(202)
   @RequirePermission('trips.plan')
   startDatabaseScheduleDemo(@Req() req: AuthRequest, @Body() body: StartDriverScheduleDemoDto) {
-    return this.tripsService.requestDatabaseScheduleDemo({ owner_id: req.user.id, request_id: body.requestId });
+    return this.tripsService.requestDatabaseScheduleDemo({
+      owner_id: req.user.id, request_id: body.requestId, optimize_all: body.optimizeAll ?? false,
+    });
   }
 
   @Post('demo/driver-schedule/jobs')
@@ -159,6 +161,7 @@ export class TripsController {
   @RequirePermission('trips.plan')
   startDriverScheduleDemo(@Req() req: AuthRequest, @Body() body: StartDriverScheduleDemoDto) {
     return this.tripsService.requestDriverScheduleDemo('/jobs', {
+      optimize_all: body.optimizeAll ?? false,
       owner_id: req.user.id,
       request_id: body.requestId,
       ...(body.datasetId ? { dataset_id: body.datasetId } : {}),

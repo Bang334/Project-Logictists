@@ -2889,7 +2889,12 @@ export class TripsService {
     const weekStart = startOfWeekInTimeZone(planningEpoch, branch.timezone);
     const historyCutoff = effectiveStartTime ?? planningEpoch;
     const historyStart = startOfWeekInTimeZone(historyCutoff, branch.timezone).getTime();
-    const drivingRestPolicy = resolveVietnamDrivingRestPolicy(workPolicies, planningEpoch);
+    const configuredRest = resolveVietnamDrivingRestPolicy(workPolicies, planningEpoch);
+    const drivingRestPolicy = rollingDispatch ? configuredRest : {
+      ...configuredRest,
+      enabled: true,
+      max_weekly_driving_sec: Math.min(configuredRest.max_weekly_driving_sec ?? 48 * 3600, 48 * 3600),
+    };
     const restMs = drivingRestPolicy?.enabled
       ? drivingRestPolicy.min_inter_trip_rest_sec * 1000
       : 0;
@@ -2924,7 +2929,7 @@ export class TripsService {
 
     const baseVehicles = candidateVehicles.map((vehicle) => {
       const endDepotLoc =
-        !hubMode && vehicle.endDepotLocation && vehicle.endDepotLocation.active
+        rollingDispatch && !hubMode && vehicle.endDepotLocation && vehicle.endDepotLocation.active
           ? vehicle.endDepotLocation
           : null;
       const allowsHazmat = vehicleTypeAllowsHazmat(vehicle.vehicleTypeRecord);
@@ -2945,7 +2950,7 @@ export class TripsService {
         ...(allowsHazmat ? { allows_hazmat: true } : {}),
         has_tail_lift: vehicle.vehicleTypeRecord.hasTailLift ?? false,
         toll_factor: Number(vehicle.vehicleTypeRecord.tollFactor ?? 1),
-        return_to_depot: hubMode || (vehicle.returnToDepot ?? true),
+        return_to_depot: !rollingDispatch || hubMode || (vehicle.returnToDepot ?? true),
         ...(endDepotLoc
           ? {
               end_depot: {
@@ -3096,6 +3101,8 @@ export class TripsService {
           const slotHistoryStart = slotWeek.getTime();
           const slotHistoryMs = drivingHistory.reduce((sum, interval) =>
             sum + Math.max(0, interval.end - Math.max(interval.start, slotHistoryStart)), 0);
+          if (!rollingDispatch && drivingRestPolicy.max_weekly_driving_sec != null &&
+              Math.ceil(slotHistoryMs / 1000) >= drivingRestPolicy.max_weekly_driving_sec) return [];
           return [{
             ...driver,
             id: `${driver.source_driver_id}::day:${day.serviceDayIndex}`,
@@ -3704,7 +3711,9 @@ export class TripsService {
     // Start the search clock at the first optimizer request. Bound attempts that
     // have no eligible resource slots before a request is possible.
     const preparationDeadline = Date.now() + effectiveMaxTimeSeconds * 1000;
-    let dayCount = INITIAL_PLANNING_DAYS;
+    // A Monday start needs an eighth shift to include the next weekly reset.
+    const startsMonday = planningEpoch.getTime() - weekStart.getTime() < 86_400_000;
+    let dayCount = INITIAL_PLANNING_DAYS + (!rollingDispatch && startsMonday ? 1 : 0);
     let attempt = await runHorizon(dayCount, effectiveMaxTimeSeconds);
     if (rollingDispatch && (!attempt || 'timedOut' in attempt)) {
       if (activeSuffixes.plans.length) return activeOnly(['Chưa tìm được phương án giao đủ cho các đơn chuyển kho trong ca đã chọn.']);
@@ -6407,7 +6416,7 @@ export class TripsService {
     });
   }
 
-  async requestDatabaseScheduleDemo(job?: { owner_id: string; request_id: string }) {
+  async requestDatabaseScheduleDemo(job?: { owner_id: string; request_id: string; optimize_all?: boolean }) {
     const rows = await this.prisma.scheduleDemoOrder.findMany({ orderBy: { position: 'asc' }, select: { payload: true } });
     const orders = rows.map(row => row.payload);
     let packageCount = 0;
@@ -7144,11 +7153,18 @@ export class TripsService {
         }
 
         let pollRes: any;
+        const pollAttemptTimeoutMs =
+          consecutivePollErrors === 0
+            ? 4_500
+            : Math.min(10_000, 4_500 + consecutivePollErrors * 1_500);
         try {
           pollRes = await axios.get(
             `${this.optimizerUrl}/optimize-fleet/jobs/${encodeURIComponent(jobKey)}`,
             {
-              timeout: deadlineMs === undefined ? 15_000 : Math.max(1, Math.min(15_000, deadlineMs - Date.now())),
+              timeout:
+                deadlineMs === undefined
+                  ? pollAttemptTimeoutMs
+                  : Math.max(1, Math.min(pollAttemptTimeoutMs, deadlineMs - Date.now())),
               headers: { Connection: 'close' },
               ...(options.attemptSignal ? { signal: options.attemptSignal } : {}),
             },
@@ -7161,13 +7177,13 @@ export class TripsService {
           consecutivePollErrors += 1;
           if (
             isTransientPollError(pollErr) &&
-            consecutivePollErrors <= 6 &&
-            (deadlineMs === undefined || Date.now() + 700 < deadlineMs)
+            consecutivePollErrors <= 8 &&
+            (deadlineMs === undefined || Date.now() + 300 < deadlineMs)
           ) {
             this.logger.warn(
-              `Transient poll error for optimizer job ${jobKey} (${consecutivePollErrors}/6): ${pollErr?.code || pollErr?.message}`,
+              `Transient poll error for optimizer job ${jobKey} (${consecutivePollErrors}/8): ${pollErr?.code || pollErr?.message}`,
             );
-            await sleepWithAbort(Math.min(5000, 700 * 2 ** (consecutivePollErrors - 1)));
+            await sleepWithAbort(Math.min(4_000, 300 * 2 ** (consecutivePollErrors - 1)));
             continue;
           }
           if (isTransientPollError(pollErr)) {

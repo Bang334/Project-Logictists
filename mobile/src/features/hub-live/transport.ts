@@ -2,6 +2,7 @@ import type { SavedSession } from "./team-session";
 import { authResponse, customerBindings, refreshedSession } from "./auth";
 import { ensure, object, text } from "./checks";
 
+export type ShopRegistration = { username: string; fullName: string; phone: string; password: string };
 export type HubSession = ReturnType<typeof authResponse>;
 export type HubTransport = ReturnType<typeof createHubTransport>;
 export type Wire = Readonly<{ method: "POST" | "PATCH"; path: string; body: string; key: string }>;
@@ -39,7 +40,7 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
   const conflictAudit = new WeakMap<HubSession, readonly Wire[]>();
   const root = base.href.replace(/\/$/, "");
   async function send(path: string, method: "GET" | "POST" | "PATCH", session?: HubSession, body?: string | FormData, key?: string,
-    signal?: AbortSignal) {
+    signal?: AbortSignal, expectedStatus?: number) {
     if (session && Date.parse(session.expiresAt) <= Date.now()) throw new HubHttpError(401, "SESSION_EXPIRED");
     const response = await request(root + path, {
       method, redirect: "error", headers: {
@@ -59,7 +60,27 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
       const error = dto && typeof dto === "object" && "code" in dto ? dto.code : undefined;
       throw new HubHttpError(response.status, typeof error === "string" ? error : "HUB_HTTP_ERROR");
     }
+    if (expectedStatus && response.status !== expectedStatus) throw new HubHttpError(0, "UNCONFIRMED");
     return dto;
+  }
+
+  async function accountPost(path: string, body: object, session?: HubSession, key?: string) {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const value = await Promise.race([
+        send(path, "POST", session, JSON.stringify(body), key, controller.signal, key ? 201 : path === "/auth/login" ? undefined : 200),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new HubHttpError(408, "UNCONFIRMED"));
+            controller.abort();
+          }, readTimeoutMs);
+        }),
+      ]);
+      return object(value);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   async function read(path: string, session: HubSession, signal?: AbortSignal) {
     const controller = new AbortController();
@@ -84,8 +105,24 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
   }
   return {
     authority: root,
-    async login(username: string, password: string) {
-      return authResponse(await send("/auth/login", "POST", undefined, JSON.stringify({ username, password })));
+    async registerShop({ username, fullName, phone, password }: ShopRegistration, key: string) {
+      const response = await accountPost("/auth/register/customer", { username, fullName, phone, password }, undefined, key);
+      ensure(response.username === username && response.loginRequired === true, "INVALID_REGISTRATION");
+    },
+    async changeShopPassword(session: HubSession, currentPassword: string, newPassword: string) {
+      ensure(session.user.role === "CUSTOMER", "WRONG_OWNER");
+      const response = await accountPost("/auth/change-password", { currentPassword, newPassword }, session);
+      ensure(response.changed === true && response.loginRequired === true, "INVALID_PASSWORD_RESPONSE");
+    },
+    async login(username: string, password: string, shop = false) {
+      // Keep the awaited value separate from the decoder across Hermes suspension.
+      let payload: unknown;
+      if (shop) {
+        payload = await accountPost("/auth/login", { username, password });
+      } else {
+        payload = await send("/auth/login", "POST", undefined, JSON.stringify({ username, password }));
+      }
+      return authResponse(payload);
     },
     async resume(saved: SavedSession) {
       const { accessToken, expiresAt } = saved;

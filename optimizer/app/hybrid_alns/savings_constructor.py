@@ -312,7 +312,17 @@ def build_savings_routes(
                 o.id,
             ),
         )
+    # Build chains for commitments first. Waiting orders can use the remaining
+    # capacity in the insertion pass without competing in the quadratic merge.
+    required = getattr(engine.request, "rolling_required_order_ids", ())
+    required_sources = set(required)
+    required_ids = {
+        o.id for o in ordered_input if (o.source_order_id or o.id) in required_sources
+    } if required_sources else set()
     for order in ordered_input:
+        if required_ids and order.id not in required_ids:
+            unassignable.append(order.id)
+            continue
         if time.perf_counter() >= fit_deadline:
             unassignable.append(order.id)
             continue
@@ -914,6 +924,8 @@ def build_savings_routes(
             ordered_leftover.sort(
                 key=lambda o: 0 if o.id in overnight_needed_orders else 1
             )
+        if required_ids:
+            ordered_leftover.sort(key=lambda o: o.id not in required_ids)
         missing = engine._append_delivery_cycles(
             routes,
             vehicle_indices,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import sys
 import threading
@@ -10,7 +11,7 @@ if sys.version_info < (3, 11):
     raise RuntimeError("Optimizer requires Python 3.11+. On Windows run start_optimizer.ps1 from the project root.")
 
 import anyio
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import Field
 from typing import Dict, List, Optional
@@ -152,13 +153,17 @@ def schedule_manual(request: ManualScheduleRequest):
     return {"stops": stops}
 
 
-@app.get("/health")
 def health():
     return {
         "status": "ok",
         "service": "optimizer",
         "engine": "Packing-aware Hybrid ALNS + OR-Tools CP-SAT + Dynamic 3D/2D Spatial Validator",
     }
+
+
+@app.get("/health")
+async def health_endpoint():
+    return health()
 
 @app.post("/validate-spatial", response_model=SpatialValidationResult)
 def validate_spatial(request: ValidatePlanRequest):
@@ -347,6 +352,24 @@ def _fleet_job_worker(
         # OptimizedRoute builds the timeline and unload paths only in JSON mode.
         # Keep this work outside the registry lock so polling and cancellation stay responsive.
         published = None if cancel_event.is_set() else batch.model_dump(mode="json")
+        published_bytes: Optional[bytes] = None
+        if published is not None:
+            final_progress_dict = (
+                batch.convergence_progress.model_dump()
+                if batch.convergence_progress is not None
+                else None
+            )
+            published_bytes = json.dumps(
+                {
+                    "id": job_id,
+                    "status": "SUCCEEDED",
+                    "progress": final_progress_dict,
+                    "result": published,
+                    "error": None,
+                },
+                allow_nan=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
         with _ACTIVE_JOB_LOCK:
             cur = _FLEET_JOBS.get(job_id)
             if cur is not None and cur["cancel"] is cancel_event:
@@ -356,6 +379,8 @@ def _fleet_job_worker(
                 else:
                     cur["status"] = "SUCCEEDED"
                     cur["result"] = published
+                    if published_bytes is not None:
+                        cur["_http_succeeded_bytes"] = published_bytes
                     if batch.convergence_progress is not None:
                         cur["progress"] = batch.convergence_progress.model_dump()
     except Exception as exc:
@@ -464,7 +489,6 @@ def start_fleet_job(request: FleetOptimizationRequest, max_candidates: int = 3):
     return view
 
 
-@app.get("/optimize-fleet/jobs/{job_id}")
 def get_fleet_job(job_id: str):
     """Đọc trạng thái, tiến độ hội tụ và kết quả của job tối ưu đội xe."""
     with _ACTIVE_JOB_LOCK:
@@ -472,10 +496,24 @@ def get_fleet_job(job_id: str):
         entry = _FLEET_JOBS.get(job_id)
         if entry is None:
             raise HTTPException(404, "Không tìm thấy job tối ưu đội xe")
-        return _fleet_job_view(job_key := job_id, entry)
+        return _fleet_job_view(job_id, entry)
 
 
-@app.post("/optimize-fleet/jobs/{job_id}/stop")
+@app.get("/optimize-fleet/jobs/{job_id}")
+async def get_fleet_job_endpoint(job_id: str):
+    """Phục vụ polling trực tiếp trên event loop để tránh nghẽn threadpool."""
+    with _ACTIVE_JOB_LOCK:
+        _prune_fleet_jobs_locked(time.monotonic())
+        entry = _FLEET_JOBS.get(job_id)
+        if entry is None:
+            raise HTTPException(404, "Không tìm thấy job tối ưu đội xe")
+        if entry.get("status") == "SUCCEEDED":
+            cached_bytes = entry.get("_http_succeeded_bytes")
+            if isinstance(cached_bytes, (bytes, bytearray)):
+                return Response(content=cached_bytes, media_type="application/json")
+        return _fleet_job_view(job_id, entry)
+
+
 def stop_fleet_job_and_take_best(job_id: str):
     """Dừng tìm kiếm khi đã có nghiệm hợp lệ và trả về phương án tốt nhất đang giữ."""
     with _ACTIVE_JOB_LOCK:
@@ -498,6 +536,11 @@ def stop_fleet_job_and_take_best(job_id: str):
             stop_event.set()
         entry["status"] = "STOP_REQUESTED"
         return _fleet_job_view(job_id, entry)
+
+
+@app.post("/optimize-fleet/jobs/{job_id}/stop")
+async def stop_fleet_job_and_take_best_endpoint(job_id: str):
+    return stop_fleet_job_and_take_best(job_id)
 
 
 async def _run_cancellable_fleet_solve(
@@ -560,7 +603,6 @@ async def _run_cancellable_fleet_solve(
                     _ACTIVE_JOB_STOP_EVENTS.pop(job_key, None)
 
 
-@app.post("/optimize-fleet/jobs/{job_id}/cancel")
 def cancel_fleet_job(job_id: str):
     """Dừng chủ động job tối ưu đang chạy bằng signal cho worker pool."""
     with _ACTIVE_JOB_LOCK:
@@ -571,6 +613,11 @@ def cancel_fleet_job(job_id: str):
         if entry is not None and entry["status"] in ("RUNNING", "STOP_REQUESTED"):
             entry["status"] = "CANCEL_REQUESTED"
     return {"job_id": job_id, "cancelled": event is not None}
+
+
+@app.post("/optimize-fleet/jobs/{job_id}/cancel")
+async def cancel_fleet_job_endpoint(job_id: str):
+    return cancel_fleet_job(job_id)
 
 
 @app.post("/optimize-fleet", response_model=FleetOptimizationResponse)

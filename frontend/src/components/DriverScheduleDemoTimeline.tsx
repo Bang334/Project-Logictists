@@ -699,7 +699,6 @@ function TimelineTrack({
           handoffIns > 0 ? `${handoffIns} nhận kho TC` : '',
         ].filter(Boolean);
         const stopSummaryText = stopSummaryParts.length > 0 ? stopSummaryParts.join(', ') : `${deliveries} giao`;
-        const barLabel = `${formatDayRange(shift.start_sec, shift.end_sec)} · ${stopSummaryText}`;
         const barDuration = Math.max(1, clippedEnd - clippedStart);
         const { breaks, waits } = summarizeShiftRest(shift);
         const visibleRestBreaks = breaks.filter(
@@ -833,8 +832,7 @@ function TimelineTrack({
             </span>
             <span className="demo-tl-bar__label">
               {clippedLeft && '← '}
-              {(barState === 'locked' || barState === 'carryover') && <LockOutlined style={{ marginRight: 3 }} />}
-              {barLabel}
+              {(barState === 'locked' || barState === 'carryover') && <LockOutlined />}
               {clippedRight && ' →'}
             </span>
           </button>

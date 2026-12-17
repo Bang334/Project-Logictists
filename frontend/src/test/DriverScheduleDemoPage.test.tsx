@@ -63,6 +63,13 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it('requests all orders separately from rolling day one', async () => {
+  render(<DriverScheduleDemoPage userId="dispatcher" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Tối ưu tất cả' }));
+  expect(tripsApi.startDriverScheduleDemo).toHaveBeenCalledWith(expect.any(String), 'file', '500', true);
+  expect(await screen.findByText('Áp dụng #1')).toBeInTheDocument();
+});
+
 it('continues day two directly from an imported day-one snapshot without starting the sample solver', async () => {
   const seed = { ...first, daily_dispatch: true, catalog: [], pending_order_ids: ['old-b'] };
   const dayTwo = { ...seed, day: 2, snapshot_id: 'rolling-day-2', pending_order_ids: [] };

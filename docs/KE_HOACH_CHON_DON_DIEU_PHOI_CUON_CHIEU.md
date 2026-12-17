@@ -1,5 +1,15 @@
 # Kế hoạch chọn đơn chuyển hàng giữa các kho theo từng đợt
 
+### Demo lịch tài xế ngày 17/12/2026
+
+Trong demo cuốn chiếu, ngày 1 chọn tối đa 4 lần năng lực ước tính. Từ ngày 2 dùng hệ số 3 cho cả hai chế độ chạy, thay cho hệ số ở bảng bên dưới. Khi có đơn cũ bắt buộc xếp lại, tính cả các đơn này trong trần. Với 88 đơn cũ, xét thêm tối đa 176 đơn chờ. Vẫn áp dụng trần kiện và tài nguyên hiện có.
+
+Khi có đơn bắt buộc, mỗi tiến trình Savings dựng một phương án, ghép chuỗi đơn bắt buộc trước rồi chèn đơn chờ. ALNS nhận toàn bộ tập ứng viên. Phương án giữ lịch cũ dùng cùng danh sách đơn chờ để đối chiếu.
+
+### Tối ưu tất cả trên trang tối ưu và demo ngày 17/12/2026
+
+Tính cả chặng về kho xuất phát trong 48 giờ lái mỗi tuần của từng tài xế. Nếu không đủ giờ đi và về thì dùng tài xế khác còn giờ hoặc xếp vào ca hợp lệ từ thứ Hai kế tiếp. Giữ giới hạn ngày, nghỉ và ca thực tế. Chế độ theo đợt giữ quy tắc riêng.
+
 ### Điều chỉnh theo quy mô ngày 16/12/2026
 
 Áp dụng cho đợt cuốn chiếu tự hội tụ khi không đặt ngân sách tìm kiếm cố định. Bảng này cập nhật các mốc chung ở những mục bên dưới. Đếm đơn gốc và kiện của tập chờ trước khi cắt ứng viên, dùng số cặp xe–tài xế tương thích ghép được trong ca.
@@ -104,7 +114,7 @@ Trong **Điều phối tự động**, khi chưa có phương án cuốn chiếu
 
 Bấm **Áp dụng** để mở lịch ngày 1 và **Chốt kết quả ngày 1** để ghi nhận tiến độ mô phỏng. **Tối ưu ngày** xét tiếp đơn gốc còn chờ, đơn mẫu phát sinh nếu có và các chuyến nháp đủ điều kiện trong ca. Chuyến chuyển tiếp giữ điểm kế tiếp đã khóa và bố trí kiện trên xe. Chỉ phương án chèn vượt kiểm tra lịch và xếp dỡ mới được dùng. Ca có thể khởi hành chuyến giao nhiều ngày. Đơn chưa xếp tiếp tục chờ qua tối đa bảy ngày có đội xe trong tệp. Các lượt lưu cũ vẫn có thể mở theo luồng demo ban đầu.
 
-Demo đưa các đơn chưa lấy ở sau điểm khóa vào đợt tính lại nếu phần tuyến giữ lại vẫn khả thi. Khi so phương án tính lại với phương án giữ lịch cũ, demo chọn tập đơn còn chờ và đơn mới một lần rồi dùng cùng danh sách cho cả hai. Các đơn cũ được mở lại là cam kết bổ sung trong phương án tính lại và phải được xếp đủ kiện. Phương án tính lại phải qua kiểm tra cam kết và lịch xe, tài xế trước khi so. Ưu tiên phương án xếp thêm được nhiều đơn chờ hơn. Khi bằng nhau, dùng tổng chi phí đã kiểm chứng. Lượt tính mới từ ngày trước đã chốt tạo đề xuất theo quy tắc này, kể cả khi cùng cấu hình với một lượt cũ.
+Demo đưa các đơn chưa lấy ở sau điểm khóa vào đợt tính lại nếu phần tuyến giữ lại vẫn khả thi. Nếu có N đơn cũ bắt buộc xếp lại (gồm đơn trên chuyến dự kiến được mở lại), tập ứng viên mục tiêu gồm N đơn đó và tối đa 3N đơn chờ, tổng cộng 4N. Chỉ chọn đơn đủ điều kiện trong giới hạn đơn và kiện của bộ giải. Khi N bằng 0, dùng ước tính năng lực xe và tài xế như ngày đầu. Lượt đầu tối ưu chung các đơn này với đơn chờ. Khi người dùng dừng, hệ thống chốt phương án hợp lệ tốt nhất đã có và giữ lịch trước làm dự phòng nếu chưa có phương án bảo toàn cam kết. Nếu còn thời gian và chưa yêu cầu dừng, lượt sau đối chiếu phương án giữ các chuyến đang chạy. Khi so phương án tính lại với phương án giữ lịch cũ, demo chọn tập đơn còn chờ và đơn mới một lần rồi dùng cùng danh sách cho cả hai. Các đơn cũ được mở lại là cam kết bổ sung trong phương án tính lại và phải được xếp đủ kiện. Phương án tính lại phải qua kiểm tra cam kết và lịch xe, tài xế trước khi so. Ưu tiên phương án xếp thêm được nhiều đơn chờ hơn. Khi bằng nhau, dùng tổng chi phí đã kiểm chứng. Lượt tính mới từ ngày trước đã chốt tạo đề xuất theo quy tắc này, kể cả khi cùng cấu hình với một lượt cũ.
 
 Bước chèn xét các cặp vị trí lấy và giao sau điểm khóa, gồm chèn giữa, lấy và giao cách nhau qua các điểm cũ, và nối cuối. Xe đang chạy tính tiếp từ địa điểm và giờ rời điểm khóa theo lịch mô phỏng, giữ giờ lái/nghỉ tích lũy và tọa độ kiện đang chở. Với xe đã kết thúc ca ở địa điểm khác kho xuất phát, cần có chặng điều chuyển hợp lệ trước khi dùng xe trong ca xuất phát từ kho. Bộ giải đánh giá giờ phục vụ, chi phí vận hành và độ trễ rồi kiểm tra tải và bố trí 3D từng bước. Bộ kiểm tra có thể thử cách xếp khác cho kiện mới nếu cách xếp đầu làm bước sau không khả thi.
 

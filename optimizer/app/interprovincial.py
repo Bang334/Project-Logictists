@@ -901,6 +901,91 @@ def apply_driver_rest_credit(
         state.continuous_driving_sec = 0
 
 
+def extract_wait_daily_rest_breaks(
+    wait_start_sec: int,
+    wait_end_sec: int,
+    rest_policy: Any,
+    leg_after_sequence: int,
+) -> List[RestBreakRecord]:
+    """Split daily/overnight sleep periods out of an idle wait before a stop."""
+    if not is_rest_policy_enabled(rest_policy) or wait_end_sec <= wait_start_sec:
+        return []
+    daily_rest = int(getattr(rest_policy, "daily_rest_duration_sec", 0) or 0)
+    if daily_rest <= 0 or wait_end_sec - wait_start_sec < daily_rest:
+        return []
+
+    night_bounds = _night_rest_window_bounds(rest_policy)
+    ref_start_tod, ref_end_tod = (
+        night_bounds if night_bounds is not None else (22 * 3600, 6 * 3600)
+    )
+    night_span = (ref_end_tod - ref_start_tod) % 86400 or 86400
+
+    first_day = (wait_start_sec // 86400) - 1
+    last_day = (wait_end_sec // 86400) + 1
+    night_windows: List[Tuple[int, int]] = []
+    for day in range(first_day, last_day + 1):
+        n_s = day * 86400 + ref_start_tod
+        n_e = n_s + night_span
+        if n_e > wait_start_sec and n_s < wait_end_sec:
+            night_windows.append((n_s, n_e))
+
+    def _night_overlap(start_s: int, end_s: int) -> int:
+        return sum(max(0, min(end_s, ne) - max(start_s, ns)) for ns, ne in night_windows)
+
+    breaks: List[RestBreakRecord] = []
+    cursor = wait_start_sec
+    while wait_end_sec - cursor >= daily_rest:
+        if night_bounds is not None:
+            full_night = next(
+                (
+                    (ns, ne)
+                    for ns, ne in night_windows
+                    if cursor <= ns and ne <= wait_end_sec and (ne - ns) >= daily_rest
+                ),
+                None,
+            )
+            if full_night is not None:
+                ns, ne = full_night
+                breaks.append(
+                    RestBreakRecord(
+                        leg_after_sequence=leg_after_sequence,
+                        reason="DAILY_LIMIT",
+                        start_time_sec=ns,
+                        end_time_sec=ne,
+                        duration_sec=ne - ns,
+                    )
+                )
+                cursor = ne
+                continue
+
+        max_start = wait_end_sec - daily_rest
+        candidates = [cursor, max_start]
+        for ns, ne in night_windows:
+            candidates.append(min(max_start, max(cursor, ns)))
+            candidates.append(min(max_start, max(cursor, ne - daily_rest)))
+        best_start = max(
+            dict.fromkeys(candidates),
+            key=lambda cand: (
+                _night_overlap(cand, cand + daily_rest),
+                1 if any(cand == ns for ns, _ in night_windows) else 0,
+                -cand,
+            ),
+        )
+        best_end = best_start + daily_rest
+        breaks.append(
+            RestBreakRecord(
+                leg_after_sequence=leg_after_sequence,
+                reason="DAILY_LIMIT",
+                start_time_sec=best_start,
+                end_time_sec=best_end,
+                duration_sec=daily_rest,
+            )
+        )
+        cursor = best_end
+
+    return breaks
+
+
 def extract_province_hops(
     vehicle: Any,
     stops: Sequence[ScheduledStop],
@@ -944,6 +1029,7 @@ class ScheduledTimelineResult:
     province_hops: List[str] = field(default_factory=list)
     last_stop_rest_state: Optional[DriverRestState] = None
     end_rest_state: Optional[DriverRestState] = None
+    first_leg_enroute_rest_sec: int = 0
 
 
 def _stop_location_object(order: Any, stop_type: str) -> Any:
@@ -1282,6 +1368,7 @@ class _ScheduledLeg:
     state: DriverRestState
     breaks: List[RestBreakRecord]
     rest_sec: int
+    enroute_rest_sec: int = 0
 
 
 @dataclass
@@ -1331,6 +1418,7 @@ def schedule_route_timeline(
         all_breaks: List[RestBreakRecord] = []
         total_mandatory_rest = 0
         total_distance = 0.0
+        first_leg_enroute_rest_sec = 0
         prefix = insertion_timeline.by_start.setdefault(start_sec, []) if insertion_timeline is not None else None
 
         for sequence, stop in enumerate(stops, start=1):
@@ -1363,6 +1451,8 @@ def schedule_route_timeline(
                     state = saved.state
                     total_mandatory_rest += saved.rest_sec
                     all_breaks.extend(saved.breaks)
+                    if sequence == 1:
+                        first_leg_enroute_rest_sec = saved.enroute_rest_sec
                     continue
                 del prefix[sequence - 1:]
 
@@ -1444,6 +1534,15 @@ def schedule_route_timeline(
             waiting_seconds = max(0, leg_elapsed - travel_seconds)
 
             stop_wait_only = max(0, arrival - int(round(arr_after_drive)))
+            wait_start = min(arrival, int(round(arr_after_drive)))
+            wait_breaks = extract_wait_daily_rest_breaks(
+                wait_start, arrival, rest_policy, sequence - 1
+            )
+            wait_rest_sec = sum(br.duration_sec for br in wait_breaks)
+            total_mandatory_rest += wait_rest_sec
+            all_breaks.extend(wait_breaks)
+            if sequence == 1:
+                first_leg_enroute_rest_sec = enroute_rest_sec
             apply_driver_rest_credit(state, stop_wait_only, service_duration, rest_policy)
 
             scheduled.append(
@@ -1462,7 +1561,13 @@ def schedule_route_timeline(
             if prefix is not None:
                 # simulate_driving_leg creates a new state for the next leg.
                 prefix.append(_ScheduledLeg(
-                    stop, scheduled[-1], previous_loc_key, state, leg_breaks, enroute_rest_sec,
+                    stop,
+                    scheduled[-1],
+                    previous_loc_key,
+                    state,
+                    list(leg_breaks) + wait_breaks,
+                    enroute_rest_sec + wait_rest_sec,
+                    enroute_rest_sec,
                 ))
 
         last_stop_rest_state = state
@@ -1513,6 +1618,7 @@ def schedule_route_timeline(
             province_hops=hops,
             last_stop_rest_state=last_stop_rest_state,
             end_rest_state=state,
+            first_leg_enroute_rest_sec=first_leg_enroute_rest_sec,
         )
 
     base_start = float(vehicle.available_start_sec if initial_start_sec is None else initial_start_sec)
@@ -1521,12 +1627,9 @@ def schedule_route_timeline(
         return first_pass
 
     first_stop = first_pass.scheduled_stops[0]
-    first_leg_breaks_sec = sum(
-        b.duration_sec for b in first_pass.rest_breaks if b.leg_after_sequence == 0
-    )
     jit_start = max(
         int(round(base_start)),
-        first_stop.arrival_time_sec - first_stop.travel_time_sec - first_leg_breaks_sec,
+        first_stop.arrival_time_sec - first_stop.travel_time_sec - first_pass.first_leg_enroute_rest_sec,
     )
     if jit_start <= int(round(base_start)):
         return first_pass

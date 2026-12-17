@@ -83,3 +83,63 @@ def test_replaced_worker_cannot_update_or_finalize_the_new_attempt(monkeypatch):
     assert main._ACTIVE_JOB_STOP_EVENTS.get(job_id) is not None
     assert main.cancel_fleet_job(job_id)["cancelled"] is True
     assert main.get_fleet_job(job_id)["status"] == "CANCEL_REQUESTED"
+
+
+def test_http_polling_endpoints_and_cached_succeeded_json(monkeypatch):
+    import json
+    import threading
+
+    job_id = "cached-poll-job"
+    monkeypatch.setattr(main, "_FLEET_JOBS", {})
+    monkeypatch.setattr(main, "_ACTIVE_JOB_EVENTS", {})
+    monkeypatch.setattr(main, "_ACTIVE_JOB_STOP_EVENTS", {})
+
+    cancel_ev = threading.Event()
+    stop_ev = threading.Event()
+    payload = {
+        "id": job_id,
+        "status": "SUCCEEDED",
+        "progress": {"phase": "COMPLETED", "has_verified_solution": True},
+        "result": {"job_id": job_id, "candidates": []},
+        "error": None,
+    }
+    main._ACTIVE_JOB_EVENTS[job_id] = cancel_ev
+    main._ACTIVE_JOB_STOP_EVENTS[job_id] = stop_ev
+    main._FLEET_JOBS[job_id] = {
+        "status": "RUNNING",
+        "cancel": cancel_ev,
+        "stop": stop_ev,
+        "started_perf": time.perf_counter(),
+        "finished_at": None,
+        "progress": {"phase": "ALNS", "has_verified_solution": True, "elapsed_sec": 1.0},
+        "result": None,
+        "error": None,
+    }
+
+    with TestClient(main.app) as api:
+        health_res = api.get("/health")
+        assert health_res.status_code == 200
+        assert health_res.json()["status"] == "ok"
+
+        running_res = api.get(f"/optimize-fleet/jobs/{job_id}")
+        assert running_res.status_code == 200
+        assert running_res.json()["status"] == "RUNNING"
+
+        stop_res = api.post(f"/optimize-fleet/jobs/{job_id}/stop")
+        assert stop_res.status_code == 200
+        assert stop_res.json()["status"] == "STOP_REQUESTED"
+        assert stop_ev.is_set()
+
+        main._FLEET_JOBS[job_id].update(
+            {
+                "status": "SUCCEEDED",
+                "finished_at": time.monotonic(),
+                "progress": payload["progress"],
+                "result": payload["result"],
+                "_http_succeeded_bytes": json.dumps(payload).encode("utf-8"),
+            }
+        )
+        done_res = api.get(f"/optimize-fleet/jobs/{job_id}")
+        assert done_res.status_code == 200
+        assert done_res.json() == payload
+        assert "_http_succeeded_bytes" not in main.get_fleet_job(job_id)

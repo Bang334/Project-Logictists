@@ -28,8 +28,8 @@ def schedule_segments(
         arrival = stop.arrival_time_sec if stop else end_sec
         drive = stop.travel_time_sec if stop else return_drive
         rests = sorted(breaks_by_leg.pop(previous_sequence, []), key=lambda rest: rest.start_time_sec)
-        movement_end = departure + drive + sum(rest.duration_sec for rest in rests)
         cursor = departure
+        remaining_drive = drive
 
         def append(kind, start: int, end: int) -> None:
             if end > start:
@@ -39,19 +39,28 @@ def schedule_segments(
                     start_time_sec=start, end_time_sec=end,
                 ))
 
-        if movement_end > arrival or (stop and stop.departure_time_sec < arrival):
+        if departure + drive + sum(rest.duration_sec for rest in rests) > arrival or (
+            stop and stop.departure_time_sec < arrival
+        ):
             return None
         for rest in rests:
-            if (rest.start_time_sec < cursor or rest.end_time_sec > movement_end
+            if (rest.start_time_sec < cursor or rest.end_time_sec > arrival
                     or rest.end_time_sec - rest.start_time_sec != rest.duration_sec
                     or rest.duration_sec <= 0):
                 return None
-            append("DRIVE", cursor, rest.start_time_sec)
+            gap = rest.start_time_sec - cursor
+            drive_here = min(remaining_drive, gap)
+            append("DRIVE", cursor, cursor + drive_here)
+            append("WAIT", cursor + drive_here, rest.start_time_sec)
             append("REST_DAILY" if rest.reason == "DAILY_LIMIT" else "REST_CONTINUOUS",
                    rest.start_time_sec, rest.end_time_sec)
+            remaining_drive -= drive_here
             cursor = rest.end_time_sec
-        append("DRIVE", cursor, movement_end)
-        append("WAIT", movement_end, arrival)
+        tail_gap = arrival - cursor
+        if remaining_drive > tail_gap:
+            return None
+        append("DRIVE", cursor, cursor + remaining_drive)
+        append("WAIT", cursor + remaining_drive, arrival)
         if stop:
             append("SERVICE", arrival, stop.departure_time_sec)
             departure = stop.departure_time_sec

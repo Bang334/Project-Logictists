@@ -11,7 +11,7 @@ import { shipmentFixture, shipmentScenarios } from "./shipment/shipment-fixtures
 import { isShipmentView, projectShipment } from "./shipment/shipment-model";
 import type { ShipmentScope } from "./shipment/shipment-model";
 
-export type FixtureErrorCode = "NETWORK" | "RATE_LIMIT" | "SERVER" | "INVALID_PROFILE" | "INVALID_CREDENTIALS" | "SESSION_EXPIRED" | "NO_SHOP_ACCESS" | "HOME_UNAVAILABLE"
+export type FixtureErrorCode = "ACCOUNT_DISABLED" | "NETWORK" | "RATE_LIMIT" | "SERVER" | "INVALID_PROFILE" | "INVALID_CREDENTIALS" | "SESSION_EXPIRED" | "NO_SHOP_ACCESS" | "HOME_UNAVAILABLE"
   | "RECEIVING_CHANGED" | "QUOTE_CONFLICT" | "INTAKE_CONFLICT" | "VALIDATION_ERROR" | "HUB_PAIR_STALE" | "REJECTED" | "SENT_UNCERTAIN" | "ORDERS_UNAVAILABLE" | "ORDER_NOT_FOUND";
 export const fixtureErrorText: Record<FixtureErrorCode, string> = {
   RECEIVING_CHANGED: "Kho đã thay đổi khả năng tiếp nhận. Chờ điều phối gửi lại phương án.",
@@ -21,6 +21,7 @@ export const fixtureErrorText: Record<FixtureErrorCode, string> = {
   SERVER: "Máy chủ đang gặp lỗi. Vui lòng thử lại sau.",
   INVALID_PROFILE: "Không đọc được thông tin tài khoản Shop.",
   INVALID_CREDENTIALS: "Sai tên đăng nhập hoặc mật khẩu.",
+  ACCOUNT_DISABLED: "Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.",
   SESSION_EXPIRED: "Phiên đã hết hạn. Vui lòng đăng nhập lại.",
   NO_SHOP_ACCESS: "Tài khoản chưa có quyền truy cập Shop.",
   HOME_UNAVAILABLE: "Không tải được dữ liệu Shop. Vui lòng thử lại.",

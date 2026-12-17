@@ -51,6 +51,11 @@
   border-bottom-color: #07584f;
 }
 
+.dispatch-plan-cost .ant-table-wrapper .ant-table-tbody > tr.dispatch-plan-cost__total:hover > td.ant-table-cell,
+.dispatch-plan-cost .ant-table-wrapper .ant-table-tbody > tr.dispatch-plan-cost__total > td.ant-table-cell-row-hover {
+  background: #087568;
+}
+
 .dispatch-plan-cost__total .ant-typography {
   color: #fff;
 }
