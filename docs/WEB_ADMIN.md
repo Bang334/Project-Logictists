@@ -917,3 +917,16 @@ Các suite hồi quy khách hàng, Fleet, giám sát và dashboard ở mục tr�
 - Checkout hiện không có file nguồn mobile được Git quản lý; chưa nối UI đổi mật khẩu và chưa chạy app tài xế trên thiết bị. API dùng chung không chứng minh UI mobile hoạt động.
 - Không có quyền triển khai lên database thật/deploy; hiện trạng database thật chỉ được truy vấn đọc.
 - Kiểm thử migration trên dữ liệu test có sẵn không thay thế thử trên bản backup vận hành trước triển khai. Chưa nghiệm thu dịch vụ Mapbox bằng địa chỉ thực trong nhiệm vụ này; kiểm thử form sửa dùng tọa độ nhập rõ ràng, không coi geocode mock là tích hợp thật.
+
+<a id="staff-accounts"></a>
+## Tạo tài khoản nội bộ từ hồ sơ · 17/12/2026
+
+Vào **Quản lý tài khoản → Tạo tài khoản** bằng tài khoản Admin có quyền công ty `users.create`. Chọn Trưởng chi nhánh, Điều phối viên vận tải, Nhân viên kho hoặc Tài xế.
+
+- **Hồ sơ có sẵn** tìm theo mã hoặc họ tên trên toàn bộ hồ sơ đủ điều kiện, có thể lọc chi nhánh. Cuộn gần cuối danh sách để tải thêm 25 hồ sơ mỗi lần. Form điền họ tên, chi nhánh và username. Chỉ lấy nhân viên ACTIVE chưa có tài khoản ở chi nhánh hoạt động. Hồ sơ đã gắn tài xế chỉ dùng cho vai trò Tài xế và phải khớp chi nhánh. Nhân viên chưa có hồ sơ tài xế cần bổ sung thông tin định danh còn thiếu và GPLX khi cấp vai trò này.
+- **Tạo hồ sơ mới** nhập họ tên, chi nhánh. Với nhân viên kho, chọn kho để xác định chi nhánh. Ô Kho được cấp trên form tạo và sửa tự tải thêm khi cuộn, hỗ trợ tìm theo mã hoặc tên không dấu trong phạm vi chi nhánh đã chọn. Với tài xế cần thêm CCCD, điện thoại, số, hạng và hạn GPLX. Ngày vào làm mới lấy ngày tạo theo giờ Việt Nam. Lương tài xế mới dùng chính sách hiện hành.
+- Backend sinh username theo tên tài xế, kho hoặc chi nhánh với tiền tố driver_, nvk_, dpv_, tcn_. Bản xem trước không giữ chỗ. Nếu đã tồn tại thì thêm _2, _3… khi lưu. Dùng username từ kết quả lưu để đăng nhập.
+- Cấu hình `TMS_STAFF_INITIAL_PASSWORD` trong môi trường Backend demo (12–72 byte UTF-8). Không cấu hình thì phải nhập mật khẩu riêng. Không dùng chung mật khẩu ở môi trường thực. Mật khẩu mặc định không được gửi về Web.
+- GET `/users/staff/profiles` nhận roleCode, branchId và search tùy chọn, page từ 1. Kết quả gồm items (tối đa 25) và more. POST `/users/staff/preview` nhận roleCode, branchId, fullName và locationId nếu nhân viên kho, trả username và hasDefault.
+- POST `/users/staff` dùng Idempotency-Key và các trường xem trước, mode existing hoặc new. Với existing gửi employeeId, employeeVersion và driverId nếu có. Tạo mới tài xế cần licenseNumber, licenseClass, licenseExpiry (YYYY-MM-DD), citizenId, phone nếu hồ sơ còn thiếu. Có thể gửi password riêng. Kết quả gồm id, username, employeeId, employeeCode và driverId (nullable). Cùng khóa và dữ liệu trả lại kết quả cũ. Lỗi xung đột trả 409.
+- Sửa dữ liệu demo ngày 17/12 bằng `backend/scripts/link-demo-driver-employees.cjs`. Đợt `87adf4e6-40ca-4905-bdfa-3c2addb0700a` có 17 bản ghi audit Driver, ngày vào làm theo ngày tạo tài xế tại Việt Nam. Đây là thao tác một lần. Khi cần khôi phục, đối chiếu correlationId và employeeId trong audit, kiểm tra các liên kết lương, nghỉ, chấm công và thay đổi mới trước khi điều chỉnh trong giao dịch riêng.

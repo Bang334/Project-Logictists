@@ -1347,19 +1347,24 @@ test('account table keeps long names legible and lock accessible on narrow scree
 test('admin searches for an employee and creates a linked account', async ({ page }) => {
   await fixture(page, false, true);
   const employee = { id: '00000000-0000-4000-8000-000000000024', employeeCode: 'NV-HCM-24', fullName: 'Nguyễn Minh An' };
-  const created = { id: 'new-account', username: 'an.qa', fullName: employee.fullName, role: 'DISPATCHER', active: true, roleScopes: [],
+  const created = { id: 'new-account', username: 'dpv_hcm', fullName: employee.fullName, role: 'DISPATCHER', active: true, roleScopes: [],
     createdAt: '2026-12-14T08:00:00+07:00', updatedAt: '2026-12-14T08:00:00+07:00' };
   let saved = false;
   await page.route('https://hub-api.test/users?**', route => route.fulfill({ json: { items: saved ? [created] : [], page: 1, pageSize: 20, total: saved ? 1 : 0 } }));
-  await page.route('https://hub-api.test/users/employee-profiles?**', route => {
+  await page.route('https://hub-api.test/users/staff/profiles?**', route => {
     const query = new URL(route.request().url()).searchParams;
+    if (!query.has('branchId')) {
+      expect(query.get('roleCode')).toBe('TRANSPORT_DISPATCHER');
+      return route.fulfill({json:{items:[],more:false}});
+    }
     expect(query.get('branchId')).toBe(branchId);
-    return route.fulfill({ json: query.get('search') === employee.employeeCode ? [employee] : [] });
+    return route.fulfill({ json: {more:false,items: query.get('search') === employee.employeeCode ? [{...employee,branchId,version:1,driverId:null,hasPhone:false,hasCitizenId:false}] : []} });
   });
-  await page.route('https://hub-api.test/users', route => {
-    expect(route.request().postDataJSON()).toMatchObject({ employeeId: employee.id, fullName: employee.fullName, branchIds: [branchId] });
+  await page.route('https://hub-api.test/users/staff/preview', route => route.fulfill({json:{username:created.username,hasDefault:true}}));
+  await page.route('https://hub-api.test/users/staff', route => {
+    expect(route.request().postDataJSON()).toMatchObject({employeeId:employee.id,employeeVersion:1,fullName:employee.fullName,branchId,mode:'existing'});
     saved = true;
-    return route.fulfill({ status: 201, json: created });
+    return route.fulfill({ status: 201, json: {...created,employeeId:employee.id} });
   });
   await page.route('https://hub-api.test/users/new-account', route => route.fulfill({ json: { ...created, scopeHistory: [], employee } }));
   await page.goto('/accounts');
@@ -1373,8 +1378,9 @@ test('admin searches for an employee and creates a linked account', async ({ pag
   await picker.fill(employee.employeeCode);
   await page.locator('.ant-select-item-option').filter({ hasText: employee.employeeCode }).click();
   await expect(dialog.getByLabel('Họ tên')).toHaveValue(employee.fullName);
-  await dialog.getByLabel('Username').fill(created.username);
-  await dialog.getByLabel('Mật khẩu', { exact: true }).fill('Fixture-Password12');
+  await expect(dialog.getByLabel('Username')).toHaveValue(created.username);
+  await dialog.getByRole('switch').click();
+  await dialog.getByLabel('Mật khẩu riêng', { exact: true }).fill('Fixture-Password12');
   await dialog.getByLabel('Xác nhận mật khẩu').fill('Fixture-Password12');
   await dialog.getByRole('button', { name: 'Lưu tài khoản' }).click();
   await expect(dialog).toHaveCount(0);
@@ -1869,4 +1875,121 @@ test('admin network metadata with mock API: stable region id, province update an
   await page.getByRole('tab', { name: 'Miền & mã tỉnh', exact: true }).click();
   await expect(page.getByRole('cell', { name: 'Miền Bắc', exact: true })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'SG', exact: true })).toBeVisible();
+});
+
+for (const existing of [true,false]) test('driver onboarding '+(existing?'existing':'new'), async ({page})=>{
+  await fixture(page,false,true);
+  const profile={id:customerId,driverId:vehicleId,employeeCode:'NV-QA',version:1,branchId,fullName:'Võ Anh Tuấn',hasPhone:true,hasCitizenId:true};
+  await page.route('**/users?**',route=>route.fulfill({json:{items:[],total:0,page:1,pageSize:20}}));
+  await page.route('**/users/staff/profiles?**',route=>route.fulfill({json:{items:[profile],more:false}}));
+  const username='driver_voanhtuan_2';
+  await page.route('**/users/staff/preview',route=>route.fulfill({json:{username,hasDefault:true}}));
+  let saves=0;
+  await page.route('**/users/staff',route=>{
+    const data=route.request().postDataJSON();
+    expect(data).toMatchObject({branchId,roleCode:'DRIVER',fullName:profile.fullName,mode:existing?'existing':'new'});
+    expect(data.password).toBeUndefined();
+    if(existing) expect(data.driverId).toBe(vehicleId);
+    else expect(data.licenseNumber).toBe('QA-TEST');
+    saves++;
+    return saves===1?route.fulfill({status:409,json:{message:'Trùng hồ sơ',code:'CONFLICT'}}):route.fulfill({status:201,json:{employeeId:profile.id,username}});
+  });
+  await page.goto('/accounts');
+  await page.getByRole('button',{name:'Tạo tài khoản'}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByLabel('Vai trò',{exact:true}).click();
+  await page.getByRole('option',{name:'Tài xế',exact:true}).click();
+  if(existing){
+    await dialog.getByRole('combobox',{name:'Hồ sơ nhân viên'}).fill('NV-QA');
+    await page.locator('.ant-select-item-option').filter({hasText:'NV-QA'}).click();
+    await expect(dialog.getByLabel('Chi nhánh được cấp')).toBeDisabled();
+    await expect(dialog.getByLabel('Số giấy phép lái xe')).toHaveCount(0);
+  }else{
+    await dialog.getByText('Tạo hồ sơ mới').click();
+    await dialog.getByLabel('Chi nhánh được cấp').click();
+    await page.locator('.ant-select-item-option').filter({hasText:'Chi nhánh HCM'}).click();
+    for(const [field,value] of Object.entries({'Họ tên':profile.fullName,'Điện thoại':'0900000000','CCCD':'123456789012','Số giấy phép lái xe':'QA-TEST','Hạng giấy phép':'C','Ngày hết hạn giấy phép':'2099-01-01'})) await dialog.getByLabel(field).fill(value);
+  }
+  await expect(dialog.getByLabel('Username')).toHaveValue(username);
+  await dialog.getByText('Lưu tài khoản').click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(dialog.getByLabel('Họ tên')).toHaveValue(profile.fullName);
+  await dialog.getByText('Lưu tài khoản').click();
+  await expect(dialog).toHaveCount(0);
+  expect(saves).toBe(2);
+});
+
+test('staff picker scrolls to the next batch and searches beyond loaded profiles', async ({ page }) => {
+  await fixture(page, false, true);
+  const profile = (n: number) => ({
+    id: 'employee-' + n, fullName: 'Tài xế số ' + n, employeeCode: 'NV-' + n, branchId,
+    driverId: 'driver-' + n, version: 1, hasPhone: true, hasCitizenId: true,
+  });
+  const requests: string[] = [];
+  await page.route('**/users?**', route => route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 20 } }));
+  await page.route('**/users/staff/profiles?**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    const search = params.get('search');
+    const batch = Number(params.get('page'));
+    requests.push((search || 'all') + '/' + batch);
+    const items = search === 'NV-103' ? [profile(103)] : batch === 1
+      ? Array.from({ length: 25 }, (_, i) => profile(i + 1)) : [profile(26)];
+    return route.fulfill({ json: { items, more: !search && batch === 1 } });
+  });
+  await page.route('**/users/staff/preview', route => route.fulfill({ json: { username: 'driver_qa', hasDefault: true } }));
+  await page.goto('/accounts');
+  await page.getByRole('button', { name: 'Tạo tài khoản' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Vai trò', { exact: true }).click();
+  await page.getByRole('option', { name: 'Tài xế', exact: true }).click();
+  const picker = dialog.getByRole('combobox', { name: 'Hồ sơ nhân viên' });
+  await picker.click();
+  const list = page.locator('.ant-select-dropdown:visible .rc-virtual-list-holder').filter({ hasText: 'NV-' });
+  await expect(list.getByText(/NV-1 ·/)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: /^(Trước|Sau)$/ })).toHaveCount(0);
+  await list.hover();
+  await page.mouse.wheel(0, 1600);
+  await expect.poll(() => requests.includes('all/2')).toBe(true);
+  await page.mouse.wheel(0, 400);
+  await list.getByText(/NV-26 ·/).click();
+  await expect(dialog.getByLabel('Họ tên')).toHaveValue('Tài xế số 26');
+  await picker.fill('NV-103');
+  await list.getByText(/NV-103 ·/).click();
+  await expect(dialog.getByLabel('Họ tên')).toHaveValue('Tài xế số 103');
+  expect(requests).toContain('NV-103/1');
+  expect(requests.filter(r => r === 'all/2')).toHaveLength(1);
+});
+
+test('assigned warehouse scrolls and searches later pages without pager controls', async ({page}) => {
+  await fixture(page, false, true);
+  const calls: number[] = [];
+  await page.route('**/users?**', r => r.fulfill({json:{items:[],total:0,page:1,pageSize:20}}));
+  await page.route('**/warehouses/network?**', r => {
+    const n = Number(new URL(r.request().url()).searchParams.get('page'));
+    calls.push(n);
+    const items = Array.from({length:n===3?1:25}, (_,i) => {
+      const k = (n-1)*25+i+1;
+      return {...warehouses[0],id:'wh-'+k,code:'WH-'+k,name:k===51?'Kho Phú Tài':'Kho số '+k};
+    });
+    return r.fulfill({json:{items,page:n,pageSize:25,total:51}});
+  });
+  await page.goto('/accounts');
+  await page.getByRole('button',{name:'Tạo tài khoản'}).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Vai trò',{exact:true}).click();
+  await page.getByRole('option',{name:'Nhân viên kho',exact:true}).click();
+  await dialog.getByText('Tạo hồ sơ mới').click();
+  const picker = dialog.getByRole('combobox',{name:'Kho được cấp'});
+  await picker.click();
+  const list = page.locator('.ant-select-dropdown:visible .rc-virtual-list-holder').filter({hasText:'WH-'});
+  await expect(list.getByText(/WH-1 —/)).toBeVisible();
+  await expect(dialog).not.toContainText(/Kho: trước|Kho: sau|Trang 1/);
+  await list.hover();
+  await page.mouse.wheel(0,1600);
+  await expect.poll(()=>calls).toEqual([1,2]);
+  await picker.fill('phu tai');
+  await list.getByText('WH-51 — Kho Phú Tài').click();
+  await expect(dialog.getByTitle('WH-51 — Kho Phú Tài')).toBeVisible();
+  await expect(dialog.getByTitle('HCM · Chi nhánh HCM')).toBeVisible();
+  expect(calls).toEqual([1,2,3]);
 });

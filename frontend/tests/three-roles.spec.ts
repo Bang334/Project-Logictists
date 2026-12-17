@@ -131,13 +131,14 @@ test('warehouse operator goes straight to the assigned warehouse and retains mob
   await expect(page.getByRole('dialog', { name: 'Danh mục chức năng' })).toBeHidden();
 });
 
-test('admin has three assignable roles and an edited account must sign in again', async ({ page }) => {
+test('admin has four assignable roles and an edited account must sign in again', async ({ page }) => {
   await page.goto('/accounts');
   await quickLogin(page, 'Quản trị viên');
   await expect(page.getByRole('heading', { name: 'Quản lý tài khoản' })).toBeVisible();
   await page.getByRole('button', { name: 'Tạo tài khoản', exact: true }).click();
   await page.getByLabel('Vai trò', { exact: true }).click();
-  await expect(page.getByRole('option')).toHaveCount(3);
+  await expect(page.getByRole('option')).toHaveCount(4);
+  await expect(page.getByRole('option', {name:'Tài xế',exact:true})).toBeVisible();
   for (const role of roles.slice(1)) await expect(page.getByRole('option', { name: role.label, exact: true })).toBeVisible();
 
   const headers = await bearer(page);

@@ -2,10 +2,33 @@ import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Quer
 import { assertCompanyPermission, AuthRequest, RequirePermission } from '../auth/access';
 import { AccountVersionDto, CreateUserDto, EmployeeProfileQueryDto, ListUsersDto, ProvisionMobileAccountDto, UpdateUserDto } from './users.dto';
 import { UsersService } from './users.service';
+import { StaffAccountsService } from './staff-accounts.service';
+import { StaffAccountDto, StaffIdentity, StaffProfileQuery } from './staff-account.dto';
 
 @Controller('users')
 export class UsersController {
-  constructor(private readonly users: UsersService) {}
+  constructor(private readonly users: UsersService, private readonly staff: StaffAccountsService) {}
+
+  @Get('staff/profiles')
+  @RequirePermission('users.create')
+  profiles(@Query() query: StaffProfileQuery, @Req() req: AuthRequest) {
+    assertCompanyPermission(req.user, 'users.create');
+    return this.staff.profiles(query);
+  }
+
+  @Post('staff/preview')
+  @RequirePermission('users.create')
+  preview(@Body() dto: StaffIdentity, @Req() req: AuthRequest) {
+    assertCompanyPermission(req.user, 'users.create');
+    return this.staff.preview(dto);
+  }
+
+  @Post('staff')
+  @RequirePermission('users.create')
+  staffAccount(@Body() dto: StaffAccountDto, @Req() req: AuthRequest, @Headers('idempotency-key') key = '') {
+    assertCompanyPermission(req.user, 'users.create');
+    return this.staff.create(dto, req.user.id, key);
+  }
 
   @Get()
   @RequirePermission('users.read')

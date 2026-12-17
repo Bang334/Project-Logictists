@@ -48,6 +48,7 @@ export class UsersService {
     const roleScopes = user.roleScopes.filter(scope => {
       if (!scope.active || !scope.role.active) return false;
       if (scope.role.code === 'ADMIN') return scope.scopeType === 'COMPANY' && !scope.branch;
+      if (scope.role.code === 'DRIVER') return user.role === 'DRIVER' && scope.scopeType === 'BRANCH' && !!scope.branch?.active;
       if (!isAssignableWebRole(scope.role.code) || !scope.branch?.active) return false;
       if (scope.role.code !== 'WAREHOUSE_OPERATOR') return scope.scopeType === 'BRANCH';
       return scope.scopeType === 'LOCATION' && scope.location?.active && scope.location.type === 'CENTRAL_WAREHOUSE' &&
