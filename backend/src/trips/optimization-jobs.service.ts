@@ -822,8 +822,8 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
       throw new ConflictException('Chưa có phương án hợp lệ đã kiểm định để dừng và lấy kết quả.');
     }
 
-    this.jobControl?.requestStop(id);
     await this.jobControl?.notifyPythonStop(id);
+    this.jobControl?.requestStop(id);
 
     const nextParams: Prisma.InputJsonValue = {
       ...params,
@@ -833,17 +833,16 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
           ...storedDetails,
           stopRequested: true,
         },
-        updatedAt: new Date().toISOString(),
       },
     };
     await this.prisma.optimizationJob.updateMany({
-      where: { id, status: 'RUNNING' },
+      where: { id, status: 'RUNNING', attemptCount: job.attemptCount, updatedAt: job.updatedAt },
       data: { parameters: nextParams },
     });
     const updated = await this.getAuthorizedJob(user, id);
     this.events?.emitOptimizationJobUpdate(this.isCompanyJob(job.parameters) ? 'ALL' : job.branchId, {
       jobId: id,
-      status: updated.status === 'RUNNING' ? 'STOP_REQUESTED' : updated.status,
+      status: this.toPublicJob(updated).status,
     });
     return this.toPublicJob(updated);
   }
@@ -1156,6 +1155,7 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
       : 'QUEUED';
     return {
       id: job.id,
+      rollingDispatch: parameters.rollingDispatch === true,
       transportMode: snapshot.transportMode === 'HUB_TO_HUB' || parameters.transportMode === 'HUB_TO_HUB' ? 'HUB_TO_HUB' : null,
       branchId: this.isCompanyJob(job.parameters) ? 'ALL' : job.branchId,
       status: effectiveStatus,

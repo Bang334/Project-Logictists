@@ -15,6 +15,7 @@ from .baseline_calculator import BaselineCostCalculator
 from .models import FleetOptimizationRequest, FleetOptimizationResponse, ScheduledStop
 from .planning_objective import (
     apply_planning_objective,
+    plan_cost_with_lateness,
     plan_lexicographic_key,
     plan_objective_first_key,
 )
@@ -157,6 +158,7 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         apply_planning_objective(self.objective_request, resp)
         obj = getattr(resp, "planning_objective", None)
         sel_score = int(obj.selection_score_vnd) if obj is not None else int(getattr(resp, "total_cost_vnd", 0))
+        cost_with_lateness = plan_cost_with_lateness(resp)
         extra_trips = int(obj.extra_order_trips) if obj is not None else 0
         balance_peak_sec: Optional[int] = None
         if getattr(self.objective_request, "planning_mode", "ECONOMY") == "BALANCED":
@@ -173,7 +175,8 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
                     "served_count": max(0, len(self.orders) - len(unassigned)),
                     "extra_trips": extra_trips,
                     "est_sel_score": sel_score,
-                    "est_cost_vnd": int(getattr(resp, "total_cost_vnd", 0)),
+                    "est_cost_vnd": resp.total_cost_vnd,
+                    "cost_with_lateness": cost_with_lateness,
                     "active_routes": len(resp.routes),
                     "balance_peak_sec": balance_peak_sec,
                     "phase": phase,

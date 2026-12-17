@@ -858,6 +858,11 @@ class BenchmarkComparisonResponse(StrictContractModel):
 
 
 class PlanningObjectiveBreakdown(StrictContractModel):
+    @property
+    def fleet_cost_vnd(self) -> int:
+        """Calendar-adjusted cost before the non-financial lateness weight."""
+        return self.selection_score_vnd - self.operational_late_penalty_vnd
+
     departure_day_work_sec: Optional[int] = Field(default=None, ge=0)
     departure_day_driver_count: Optional[int] = Field(default=None, ge=0)
     departure_day_deliveries: int = Field(default=0, ge=0)
@@ -943,6 +948,12 @@ StopReason = Literal[
 ]
 
 
+class PlanCostWithLateness(StrictContractModel):
+    total_vnd: int = Field(ge=0)
+    late_penalty_vnd: int = Field(ge=0)
+    operational_late_penalty_vnd: int = Field(ge=0)
+
+
 class ConvergenceProgress(StrictContractModel):
     phase: str = "INITIALIZING"
     elapsed_sec: float = 0.0
@@ -959,7 +970,9 @@ class ConvergenceProgress(StrictContractModel):
     restart_count: int = 0
     max_restarts: int = 0
     best_score: Optional[int] = None
+    operating_cost_basis: Optional[Literal["ROUTES"]] = None
     best_operating_cost_vnd: Optional[int] = None
+    best_cost_with_lateness: Optional[PlanCostWithLateness] = None
     initial_operating_cost_vnd: Optional[int] = Field(default=None, ge=0)
     lowest_operating_cost_vnd: Optional[int] = Field(default=None, ge=0)
     served_count: int = 0

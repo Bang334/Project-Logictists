@@ -28,10 +28,12 @@ const PHASE_LABELS: Record<string, string> = {
   EXPLORING: 'Đang khám phá 1 lượt liên tục',
   CONVERGING: 'Đang hội tụ & tối ưu chi phí',
   P1_CONSTRUCT: 'Pha 1 · Khởi tạo nghiệm',
+  CONSTRUCTION_HANDOFF: 'Đang hoàn tất ghép chuyến',
   ALNS: 'Pha 2 · Tối ưu ALNS',
   DIVERSIFYING: 'Đang mở rộng tìm kiếm liên tục',
   CROSS_SEED_RECOMBINATION: 'Đang ghép chéo đa seed CP-SAT',
   POLISHING_3D: 'Đang tinh chỉnh & kiểm chứng 3D',
+  FINALIZING: 'Đang tổng hợp kết quả',
   DIVERSIFY_RESTART: 'Đang mở rộng tìm kiếm liên tục',
   COMPLETED: 'Đã hoàn tất hội tụ',
 };

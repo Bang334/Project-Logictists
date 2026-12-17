@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 import time
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
+from .models import PlanCostWithLateness
+
 StopMode = Literal["CONVERGENCE", "FIXED_CEILING"]
 StopReason = Literal[
     "CONVERGED",
@@ -240,6 +242,7 @@ class ConvergenceProgressState:
     max_restarts: int = 0
     best_score: Optional[int] = None
     best_operating_cost_vnd: Optional[int] = None
+    best_cost_with_lateness: Optional[PlanCostWithLateness] = None
     initial_operating_cost_vnd: Optional[int] = None
     lowest_operating_cost_vnd: Optional[int] = None
     served_count: int = 0
@@ -280,6 +283,9 @@ class ConvergenceProgressState:
             "max_restarts": self.max_restarts,
             "best_score": self.best_score,
             "best_operating_cost_vnd": self.best_operating_cost_vnd,
+            "best_cost_with_lateness": (
+                self.best_cost_with_lateness.model_dump() if self.best_cost_with_lateness is not None else None
+            ),
             "initial_operating_cost_vnd": self.initial_operating_cost_vnd,
             "lowest_operating_cost_vnd": self.lowest_operating_cost_vnd,
             "served_count": self.served_count,
@@ -406,14 +412,14 @@ class ConvergenceMonitor:
         now: float,
         balance_peak_sec: Optional[int] = None,
         phase: str = "ALNS",
+        cost_with_lateness: Optional[PlanCostWithLateness] = None,
     ) -> Tuple[bool, bool]:
         """Compare 3D-verified candidate lexicographically against incumbent best and milestone."""
         if self.rolling_cost_only:
-            # For equal coverage only a cheaper verified plan can move the clock.
+            # Keep the penalized score for ranking and the route cost for reporting.
             tier_key = (-served_count,)
             safe_tie = ()
             balance_peak_sec = None
-            operating_cost_vnd = score
         previous_served = self.state.served_count
         previous_routes = self.state.active_routes
         previous_lowest_cost = self.state.lowest_operating_cost_vnd
@@ -484,6 +490,7 @@ class ConvergenceMonitor:
 
         self.record_operating_cost(served_count, operating_cost_vnd, leader=improved_best)
         if improved_best:
+            self.state.best_cost_with_lateness = cost_with_lateness
             self.best_tier_key = tier_key
             self.best_score = int(score)
             self.best_tiebreak = safe_tie
@@ -523,6 +530,7 @@ class ConvergenceMonitor:
         balance_peak_sec: Optional[int] = None,
         phase: str = "ALNS",
         record_history: bool = True,
+        cost_with_lateness: Optional[PlanCostWithLateness] = None,
     ) -> Tuple[bool, bool]:
         """Record a live global candidate emission; unverified estimates never drive convergence."""
         if not verified:
@@ -553,6 +561,7 @@ class ConvergenceMonitor:
             now=now,
             balance_peak_sec=balance_peak_sec,
             phase=phase,
+            cost_with_lateness=cost_with_lateness,
         )
         if record_history and improved_best:
             point = {
@@ -694,6 +703,7 @@ def snapshot_progress_from_batch(
     if not candidates:
         monitor.state.has_verified_solution = False
         monitor.state.best_operating_cost_vnd = None
+        monitor.state.best_cost_with_lateness = None
         monitor.state.lowest_operating_cost_vnd = None
         monitor.state.initial_operating_cost_vnd = None
     monitor.mark_stop_reason(stop_reason)

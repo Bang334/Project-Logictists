@@ -7125,7 +7125,7 @@ export class TripsService {
       const status = Number(error?.response?.status ?? 0);
       const msg = String(error?.message ?? '');
       return (
-        ['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'ECONNABORTED', 'ERR_NETWORK'].includes(code) ||
+        ['EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'ECONNABORTED', 'ERR_NETWORK'].includes(code) ||
         [502, 503, 504].includes(status) ||
         /ECONNRESET|socket hang up|timeout of \d+ms exceeded/i.test(msg)
       );
@@ -7140,8 +7140,7 @@ export class TripsService {
         }
 
         if (!stopForwarded && this.jobControl?.isStopRequested(options.persistedJobId)) {
-          stopForwarded = true;
-          await this.jobControl.notifyPythonStop(jobKey).catch(() => undefined);
+          stopForwarded = await this.jobControl.notifyPythonStop(jobKey).catch(() => false);
         }
 
         let pollRes: any;
@@ -7149,7 +7148,7 @@ export class TripsService {
           pollRes = await axios.get(
             `${this.optimizerUrl}/optimize-fleet/jobs/${encodeURIComponent(jobKey)}`,
             {
-              timeout: 15_000,
+              timeout: deadlineMs === undefined ? 15_000 : Math.max(1, Math.min(15_000, deadlineMs - Date.now())),
               headers: { Connection: 'close' },
               ...(options.attemptSignal ? { signal: options.attemptSignal } : {}),
             },
@@ -7168,8 +7167,11 @@ export class TripsService {
             this.logger.warn(
               `Transient poll error for optimizer job ${jobKey} (${consecutivePollErrors}/6): ${pollErr?.code || pollErr?.message}`,
             );
-            await sleepWithAbort(700);
+            await sleepWithAbort(Math.min(5000, 700 * 2 ** (consecutivePollErrors - 1)));
             continue;
+          }
+          if (isTransientPollError(pollErr)) {
+            throw new ServiceUnavailableException('Mất kết nối khi theo dõi lượt tối ưu.');
           }
           throw pollErr;
         }
@@ -7213,9 +7215,11 @@ export class TripsService {
           const fingerprint = [
             data.status, mappedDetails.phase, mappedDetails.cycle, mappedDetails.bestScore,
             mappedDetails.servedCount, mappedDetails.bestOperatingCostVnd,
+            mappedDetails.bestCostWithLateness?.totalVnd, mappedDetails.bestCostWithLateness?.latePenaltyVnd,
             mappedDetails.initialOperatingCostVnd, mappedDetails.lowestOperatingCostVnd,
             mappedDetails.lastResetReason,
             Math.floor(mappedDetails.stagnantSec ?? 0), mappedDetails.activeRoutes, mappedDetails.stopRequested,
+            mappedDetails.hasVerifiedSolution, mappedDetails.patienceSec,
           ].join('|');
           const nowMs = Date.now();
           if (fingerprint !== lastFingerprint || nowMs - lastReportAt >= 1500) {

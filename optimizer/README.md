@@ -62,6 +62,12 @@ Khi thử chèn vào tuyến đang có hàng, solver dùng lại lịch đến t
 
 Với chế độ hai pha chạy nhiều tiến trình từ 50 đơn, khi đã có nghiệm đủ đơn, một worker tiếp tục tìm kiếm sâu. Các worker còn lại lấy nghiệm đã kiểm định tốt nhất mỗi khi rảnh và chạy tối đa 32 giây mỗi lượt tìm kiếm, chưa tính thời gian hoàn tất kiểm định. Mỗi bước ngắn gỡ 1–3 đơn theo chuỗi, độ liên quan hoặc ngẫu nhiên. Lượt ngắn bỏ bước thử gỡ 18 đơn lúc bắt đầu. Nếu chưa xếp đủ đơn, các worker vẫn được tìm kiếm sâu. Đồng hồ hội tụ và giới hạn chung vẫn áp dụng.
 
+### Dừng và lấy phương án tốt nhất
+
+Khi nhận lệnh dừng lúc tìm kiếm hội tụ, bộ điều phối ưu tiên phương án đã kiểm định trong bộ nhớ. Nếu worker vừa báo phương án tốt hơn, bộ điều phối kiểm tra các bản lưu của worker đó. Khi chưa nhận được phương án hợp lệ trong bộ nhớ, hệ thống vẫn chờ và khôi phục từ các bản lưu của đúng job để tránh mất nghiệm.
+
+Lệnh dừng bỏ qua bước ghép thêm tuyến bằng CP-SAT và tính mới chi phí đối chuẩn từng đơn. Hệ thống vẫn kiểm tra điều kiện hợp lệ, dựng đường đi và lưu kết quả. Thời gian các bước này phụ thuộc vào dữ liệu và dịch vụ bản đồ.
+
 ## Chạy
 
 ```powershell

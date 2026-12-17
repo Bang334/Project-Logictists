@@ -112,7 +112,8 @@ def test_convergence_monitor_waits_for_verified_solution_and_tracks_restarts():
     assert decision.action == "STOP_CONVERGED"
 
 
-def test_fleet_job_stop_vs_cancel_endpoints(monkeypatch):
+@pytest.mark.parametrize("rolling", [False, True])
+def test_fleet_job_stop_vs_cancel_endpoints(monkeypatch, rolling):
     client = TestClient(main_module.app)
     req = comparison_request().model_copy(update={"max_time_seconds": 3})
     precomputed_plan = FleetRoutingSolver(req, time_budget_seconds=1.5).solve()
@@ -180,6 +181,8 @@ def test_fleet_job_stop_vs_cancel_endpoints(monkeypatch):
 
     job_id = f"conv-test-{uuid4().hex[:8]}"
     payload = req.model_copy(update={"job_id": job_id}).model_dump(mode="json")
+    if rolling:
+        payload["rolling_next_dispatch_sec"] = 3600
 
     res = client.post("/optimize-fleet/jobs", json=payload)
     assert res.status_code == 202
@@ -680,7 +683,8 @@ def test_single_pass_recovers_verified_backup_checkpoint_when_workers_lost(monke
     assert load_verified_plan_backups(request) == []
 
 
-def test_single_pass_rolling_immediate_ingestion_hits_ready_grace(monkeypatch):
+@pytest.mark.parametrize("newer_live", [False, True])
+def test_single_pass_rolling_immediate_ingestion_hits_ready_grace(monkeypatch, newer_live):
     from threading import Timer
     from app import multi_start as ms_module
     from app.multi_start import MultiStartFleetOptimizer
@@ -704,6 +708,11 @@ def test_single_pass_rolling_immediate_ingestion_hits_ready_grace(monkeypatch):
     def seed_aware_rolling(_req, _obj, seed, _budget, *args, **kwargs):
         if seed == 0:
             sleep(0.05)
+            if newer_live:
+                kwargs["progress_queue"].put({
+                    "kind": "BEST", "verified": True, "worker": "hybrid-seed-1",
+                    "est_sel_score": 77_000, "active_routes": 1,
+                })
             return seed, plan.model_dump(), {"selection_score_vnd": 88_000, "active_route_count": 1}, [], None
         release_straggler.wait(timeout=10.0)
         return seed, None, None, [], "hung"
@@ -711,10 +720,21 @@ def test_single_pass_rolling_immediate_ingestion_hits_ready_grace(monkeypatch):
     monkeypatch.setattr(ms_module, "_POST_STOP_READY_GRACE_SEC", 0.25)
     monkeypatch.setattr(ms_module, "_POST_STOP_HARD_GRACE_SEC", 2.0)
     monkeypatch.setattr(ms_module.os, "cpu_count", lambda: 4)
+    from app.plan_backup import save_verified_plan_backup
+    if newer_live:
+        for seed, cost in [(1, 77_000), (10, 66_000)]:
+            assert save_verified_plan_backup(
+                request, strategy_key=f"hybrid-seed-{seed}-live", strategy_label="live",
+                plan=plan.model_copy(update={"total_cost_vnd": cost}),
+            )
+    else:
+        monkeypatch.setattr(ms_module, "load_verified_plan_backups",
+                            lambda *_a, **_k: pytest.fail("Unnecessary checkpoint scan"))
     monkeypatch.setattr(ms_module, "_solve_hybrid_worker_bundle", seed_aware_rolling)
     monkeypatch.setattr(ms_module, "_solve_ils_worker_bundle", seed_aware_rolling)
     monkeypatch.setattr(MultiStartFleetOptimizer, "_search_direct_span", lambda *args: None)
-    monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning",
+                        lambda *_a, **_k: pytest.fail("Extra optimization after stop"))
     monkeypatch.setattr(ms_module.BaselineCostCalculator, "compute_direct_dedicated", lambda self: None)
     monkeypatch.setattr(
         ms_module,
@@ -738,7 +758,7 @@ def test_single_pass_rolling_immediate_ingestion_hits_ready_grace(monkeypatch):
     assert elapsed < 1.3, f"Rolling ready-bundle grace failed, waited: {elapsed:.2f}s"
     assert batch.stop_reason == "USER_STOP"
     assert batch.candidates
-    assert batch.candidates[0].result.total_cost_vnd == 88_000
+    assert batch.candidates[0].result.total_cost_vnd == (77_000 if newer_live else 88_000)
 
 
 

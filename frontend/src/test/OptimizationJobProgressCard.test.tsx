@@ -49,271 +49,93 @@ function makeRunningJob(
   };
 }
 
+function searching(details: NonNullable<AutomaticOptimizationResponseUI['progress']>['details']) {
+  const updatedAt = new Date().toISOString();
+  return makeRunningJob({ progress: { stage: 'SEARCHING_SOLUTIONS', updatedAt, details } });
+}
+
 describe('OptimizationJobProgressCard', () => {
-  it('hiển thị đủ 6 bước tiến trình với lớp 6 cột', () => {
-    render(<OptimizationJobProgressCard job={makeRunningJob()} />);
-
-    expect(screen.getByText(/Bước 1\/6 · Đang đọc dữ liệu điều phối/)).toBeInTheDocument();
-
-    const stepList = screen.getByLabelText('Các bước tiến trình tối ưu');
-    expect(stepList).toHaveClass('demo-live-steps', 'demo-live-steps--6');
-
-    const items = Array.from(stepList.querySelectorAll('li'));
-    expect(items).toHaveLength(6);
-    expect(items.map((item) => item.textContent)).toEqual([
-      '1Dữ liệu',
-      '2Ma trận đường',
-      '3Nghiệm khởi đầu',
-      '4Tối ưu ALNS',
-      '5Dựng lộ trình',
-      '6Lưu kết quả',
-    ]);
-    expect(items[0]).toHaveClass('is-active');
-    expect(items[4]).toHaveClass('is-pending');
-    expect(items[5]).toHaveClass('is-pending');
+  it('hiện bốn bước và đánh dấu bước dựa trên trạng thái máy chủ', () => {
+    const { rerender } = render(<OptimizationJobProgressCard job={makeRunningJob()} />);
+    expect(screen.getByRole('list', { name: 'Các bước tiến trình tối ưu' }).children).toHaveLength(4);
+    expect(screen.getByText('Chuẩn bị')).toHaveAttribute('aria-current', 'step');
+    rerender(<OptimizationJobProgressCard job={searching({ phase: 'ALNS' })} />);
+    expect(screen.getByText('Tối ưu', { exact: true })).toHaveAttribute('aria-current', 'step');
+    rerender(<OptimizationJobProgressCard job={searching({ phase: 'POLISHING_3D' })} />);
+    expect(screen.getByText('Đang kiểm chứng xếp dỡ 3D')).toBeInTheDocument();
+    expect(screen.getByText('Hoàn tất', { exact: true })).toHaveAttribute('aria-current', 'step');
   });
 
-  it('cập nhật trạng thái đã xong và đang chạy đúng theo stage', () => {
-    render(
-      <OptimizationJobProgressCard
-        job={makeRunningJob({
-          progress: {
-            stage: 'BUILDING_ROUTE_GEOMETRY',
-            updatedAt: '2026-12-11T09:01:00.000Z',
-            details: { candidateCount: 3, routingProvider: 'VALHALLA' },
-          },
-        })}
-      />,
-    );
-
-    const stepList = screen.getByLabelText('Các bước tiến trình tối ưu');
-    const items = Array.from(stepList.querySelectorAll('li'));
-    expect(items[0]).toHaveClass('is-done');
-    expect(items[1]).toHaveClass('is-done');
-    expect(items[2]).toHaveClass('is-done');
-    expect(items[3]).toHaveClass('is-done');
-    expect(items[4]).toHaveClass('is-active');
-    expect(items[5]).toHaveClass('is-pending');
-  });
-
-  it('bật nút Dừng & lấy phương án tốt nhất khi có phương án hợp lệ và đổi sang trạng thái chờ dừng', () => {
-    const onStopAndTakeBest = vi.fn();
-    const { rerender } = render(
-      <OptimizationJobProgressCard
-        onStopAndTakeBest={onStopAndTakeBest}
-        job={makeRunningJob({
-          progress: {
-            stage: 'SEARCHING_SOLUTIONS',
-            updatedAt: '2026-12-11T09:01:00.000Z',
-            details: {
-              stopMode: 'CONVERGENCE',
-              cycle: 1,
-              minCycles: 2,
-              stagnantCycles: 0,
-              patience: 3,
-              hasVerifiedSolution: false,
-            },
-          },
-        })}
-      />,
-    );
-
-    expect(screen.getByRole('button', { name: /Dừng & lấy phương án tốt nhất/ })).toBeDisabled();
-
-    rerender(
-      <OptimizationJobProgressCard
-        onStopAndTakeBest={onStopAndTakeBest}
-        job={makeRunningJob({
-          progress: {
-            stage: 'SEARCHING_SOLUTIONS',
-            updatedAt: '2026-12-11T09:01:30.000Z',
-            details: {
-              stopMode: 'CONVERGENCE',
-              cycle: 2,
-              minCycles: 2,
-              stagnantCycles: 1,
-              patience: 3,
-              bestScore: 1_500_000,
-              hasVerifiedSolution: true,
-            },
-          },
-        })}
-      />,
-    );
-
-    const activeStopBtn = screen.getByRole('button', { name: /Dừng & lấy phương án tốt nhất/ });
-    expect(activeStopBtn).toBeEnabled();
-    fireEvent.click(activeStopBtn);
-    expect(onStopAndTakeBest).toHaveBeenCalledTimes(1);
-
-    rerender(
-      <OptimizationJobProgressCard
-        onStopAndTakeBest={onStopAndTakeBest}
-        job={makeRunningJob({
-          status: 'STOP_REQUESTED',
-          progress: {
-            stage: 'SEARCHING_SOLUTIONS',
-            updatedAt: '2026-12-11T09:01:35.000Z',
-            details: {
-              stopMode: 'CONVERGENCE',
-              cycle: 2,
-              hasVerifiedSolution: true,
-              stopRequested: true,
-            },
-          },
-        })}
-      />,
-    );
-
-    expect(screen.getByRole('button', { name: /Đang lấy phương án tốt nhất/ })).toBeDisabled();
-  });
-
-  it('hiển thị telemetry Single-Pass với chi phí ước tính, đồng hồ đứng yên và số chuyến', () => {
-    render(
-      <OptimizationJobProgressCard
-        onStopAndTakeBest={vi.fn()}
-        job={makeRunningJob({
-          progress: {
-            stage: 'SEARCHING_SOLUTIONS',
-            updatedAt: '2026-12-15T04:00:00.000Z',
-            details: {
-              stopMode: 'CONVERGENCE',
-              isSinglePass: true,
-              elapsedSec: 125,
-              minExploreSec: 120,
-              stagnantSec: 42,
-              patienceSec: 80,
-              activeRoutes: 16,
-              bestOperatingCostVnd: 240_862_213,
-              bestScore: 895_631_758,
-              initialOperatingCostVnd: 268_483_525,
-              lowestOperatingCostVnd: 240_000_000,
-              servedCount: 165,
-              lastImprovedSecAgo: 42,
-              hasVerifiedSolution: true,
-            },
-          },
-        })}
-      />,
-    );
-
-    expect(screen.getByText(/Đứng yên 42\/80s/)).toBeInTheDocument();
-    expect(screen.getByText(/16 chuyến/)).toBeInTheDocument();
-    expect(screen.getByText(/Chi phí thấp nhất hiện tại \(ước tính\)/)).toHaveTextContent('240.000.000 đ');
-    expect(screen.getAllByText(/\d đ$/)).toHaveLength(1);
-    expect(screen.queryByText(/240\.862\.213|268\.483\.525|so với ước tính đầu tiên/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/895\.631\.758/)).not.toBeInTheDocument();
-  });
-
-  it('ticks between snapshots, resets on improvement, and freezes stagnation during verification', () => {
+  it('giữ bước khi hủy, báo tiến độ cũ và khôi phục khi nhận cập nhật', () => {
     vi.useFakeTimers();
     try {
-      vi.setSystemTime(new Date('2026-12-15T04:00:00.000Z'));
-      const progress = {
-        stage: 'SEARCHING_SOLUTIONS' as const,
-        updatedAt: '2026-12-15T04:00:00.000Z',
-        details: {
-          stopMode: 'CONVERGENCE' as const, phase: 'EXPLORING', isSinglePass: true,
-          elapsedSec: 32, minExploreSec: 60, stagnantSec: 10, patienceSec: 60,
-          lastImprovedSecAgo: 10, hasVerifiedSolution: true,
-        },
-      };
-      const { rerender } = render(<OptimizationJobProgressCard job={makeRunningJob({ progress })} />);
-      act(() => vi.advanceTimersByTime(2000));
-      expect(screen.getByText(/Đã tìm 34 giây/)).toBeInTheDocument();
-      expect(screen.getByText(/Đứng yên 12\/60s/)).toBeInTheDocument();
-      expect(screen.getByText(/Cải thiện gần nhất/)).toHaveTextContent('12 giây trước');
-
-      rerender(<OptimizationJobProgressCard job={makeRunningJob({
-        progress: {
-          ...progress, updatedAt: new Date().toISOString(),
-          details: { ...progress.details, elapsedSec: 34, stagnantSec: 0, lastImprovedSecAgo: 0 },
-        },
-      })} />);
-      expect(screen.getByText(/Đứng yên 0\/60s/)).toBeInTheDocument();
-      rerender(<OptimizationJobProgressCard job={makeRunningJob({
-        progress: {
-          ...progress, updatedAt: new Date().toISOString(),
-          details: { ...progress.details, phase: 'POLISHING_3D', elapsedSec: 34 },
-        },
-      })} />);
-      act(() => vi.advanceTimersByTime(2000));
-      expect(screen.getByText(/Đã tìm 36 giây/)).toBeInTheDocument();
-      expect(screen.getByText(/Đứng yên 10\/60s/)).toBeInTheDocument();
-      for (const phase of ['POLISHING_3D', 'CROSS_SEED_RECOMBINATION']) {
-        rerender(<OptimizationJobProgressCard job={makeRunningJob({
-          progress: { ...progress, details: { ...progress.details, phase, stagnantSec: 80.04, patienceSec: 80 } },
-        })} />);
-        expect(screen.queryByText(/Đứng yên 80\/80/)).not.toBeInTheDocument();
-        expect(screen.getByText(/Đã dừng đồng hồ hội tụ/)).toBeInTheDocument();
-      }
+      vi.setSystemTime(new Date('2026-12-11T09:00:00.000Z'));
+      const job = searching({ phase: 'P1_CONSTRUCT', stagnantSec: 40, patienceSec: 60, elapsedSec: 44 });
+      const { rerender } = render(<OptimizationJobProgressCard job={job} />);
+      expect(screen.getByText('Chưa có phương án đã kiểm chứng.')).toBeInTheDocument();
+      expect(screen.queryByText('Chi phí dự kiến gồm phạt trễ')).not.toBeInTheDocument();
+      expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+      expect(screen.getByText('Không cải thiện trong 40 giây · Ngưỡng 1 phút 0 giây')).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(30_000));
+      expect(screen.getByText(/Chưa nhận được tiến độ mới/)).toBeInTheDocument();
+      expect(screen.getByText('Không cải thiện trong 40 giây · Ngưỡng 1 phút 0 giây')).toBeInTheDocument();
+      rerender(<OptimizationJobProgressCard job={searching({ phase: 'CONSTRUCTION_HANDOFF', stagnantSec: 60, patienceSec: 60 })} />);
+      expect(screen.queryByText(/Chưa nhận được tiến độ mới/)).not.toBeInTheDocument();
+      expect(screen.getByText('Đang hoàn tất ghép chuyến để chuyển sang tối ưu')).toBeInTheDocument();
+      rerender(<OptimizationJobProgressCard job={{ ...searching({ phase: 'P1_CONSTRUCT' }), status: 'CANCEL_REQUESTED' }} />);
+      expect(screen.getByText('Ghép chuyến')).toHaveAttribute('aria-current', 'step');
+      expect(screen.getByText('Đang hủy tối ưu')).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it.each([
-    ['P1_CONSTRUCT', 3, 'Nghiệm khởi đầu'],
-    ['ALNS', 4, 'Tối ưu ALNS'],
-  ] as const)('đánh dấu bước của pha %s', (phase, step, label) => {
-    render(<OptimizationJobProgressCard job={makeRunningJob({
-      progress: {
-        stage: 'SEARCHING_SOLUTIONS', updatedAt: null,
-        details: { stopMode: 'CONVERGENCE', phase },
-      },
-    })} />);
-    expect(screen.getByText(new RegExp(`Bước ${step}/6`))).toBeInTheDocument();
-    expect(screen.getByText(label, { exact: true }).closest('li')).toHaveAttribute('aria-current', 'step');
+  it('chỉ bật dừng với phương án đã kiểm chứng và hiện chi phí của cùng phương án', () => {
+    const onStopAndTakeBest = vi.fn();
+    const { rerender } = render(
+      <OptimizationJobProgressCard job={searching({ phase: 'ALNS' })} onStopAndTakeBest={onStopAndTakeBest} />,
+    );
+    expect(screen.getByRole('button', { name: 'Dừng và lấy phương án' })).toBeDisabled();
+
+    const job = searching({
+      phase: 'ALNS', servedCount: 228, orderCount: 240, activeRoutes: 29, hasVerifiedSolution: true,
+      operatingCostBasis: 'ROUTES', bestOperatingCostVnd: 1_166_104_586,
+      bestCostWithLateness: { totalVnd: 1_226_104_586, latePenaltyVnd: 60_000_000, operationalLatePenaltyVnd: 60_000_000 },
+      lowestOperatingCostVnd: 1_100_000_000, bestScore: 1_235_959_954,
+    });
+    rerender(<OptimizationJobProgressCard job={job} onStopAndTakeBest={onStopAndTakeBest} />);
+    expect(screen.getByText('228/240')).toBeInTheDocument();
+    expect(screen.getByText('Chi phí dự kiến gồm phạt trễ')).toBeInTheDocument();
+    expect(screen.getByText('1.226.104.586 đ')).toBeInTheDocument();
+    expect(screen.getByText('Quy đổi do giao trễ · 60.000.000 đ')).toBeInTheDocument();
+    expect(screen.queryByText('1.235.959.954 đ')).not.toBeInTheDocument();
+    expect(screen.queryByText('1.100.000.000 đ')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Dừng và lấy phương án' }));
+    expect(onStopAndTakeBest).toHaveBeenCalledTimes(1);
+    rerender(<OptimizationJobProgressCard job={{ ...job, status: 'STOP_REQUESTED' }} onStopAndTakeBest={onStopAndTakeBest} />);
+    expect(screen.getByRole('button', { name: /Đang chốt phương án/ })).toBeDisabled();
   });
 
-  it('không lấy điểm mục tiêu làm tiền khi chưa có chi phí vận hành', () => {
-    render(<OptimizationJobProgressCard job={makeRunningJob({
-      progress: {
-        stage: 'SEARCHING_SOLUTIONS',
-        updatedAt: '2026-12-15T04:00:00.000Z',
-        details: { stopMode: 'CONVERGENCE', cycle: 1, bestScore: 895_631_758, servedCount: 183 },
-      },
+  it('hiển thị phần phạt tài chính đã nằm trong chi phí chuyến', () => {
+    render(<OptimizationJobProgressCard job={searching({
+      phase: 'ALNS', hasVerifiedSolution: true, operatingCostBasis: 'ROUTES', bestOperatingCostVnd: 140_000,
+      bestCostWithLateness: { totalVnd: 140_000, latePenaltyVnd: 10_000, operationalLatePenaltyVnd: 0 },
     })} />);
-    expect(screen.getByText(/Chi phí thấp nhất hiện tại/)).toHaveTextContent('—');
-    expect(screen.queryByText(/895\.631\.758|so với ước tính đầu tiên/)).not.toBeInTheDocument();
+    expect(screen.getByText('140.000 đ')).toBeInTheDocument();
+    expect(screen.getByText('Phạt trễ dự kiến · 10.000 đ')).toBeInTheDocument();
+    expect(screen.queryByText('150.000 đ')).not.toBeInTheDocument();
   });
 
-  it('chỉ hiển thị chi phí phương án đã chọn sau kiểm chứng', () => {
-    render(<OptimizationJobProgressCard job={makeRunningJob({
-      progress: {
-        stage: 'SEARCHING_SOLUTIONS',
-        updatedAt: '2026-12-15T04:00:00.000Z',
-        details: { stopMode: 'CONVERGENCE', phase: 'COMPLETED', hasVerifiedSolution: true,
-          bestOperatingCostVnd: 272_300_599, lowestOperatingCostVnd: 257_400_418, servedCount: 183 },
-      },
+  it('bỏ nhãn chi phí vận hành khi dữ liệu cũ không ghi cơ sở tính', () => {
+    render(<OptimizationJobProgressCard job={searching({
+      phase: 'ALNS', hasVerifiedSolution: true, servedCount: 200, bestOperatingCostVnd: 123_000,
     })} />);
-    expect(screen.getByText(/Chi phí phương án đã chọn/)).toHaveTextContent('272.300.599 đ');
-    expect(screen.queryByText(/257\.400\.418/)).not.toBeInTheDocument();
+    expect(screen.getByText('200')).toBeInTheDocument();
+    expect(screen.queryByText('123.000 đ')).not.toBeInTheDocument();
   });
 
-  it('giải thích rõ lý do cập nhật khi điểm lịch hoặc phạt trễ cải thiện nhưng chi phí thấp nhất giữ nguyên', () => {
-    render(<OptimizationJobProgressCard job={makeRunningJob({
-      progress: {
-        stage: 'SEARCHING_SOLUTIONS',
-        updatedAt: '2026-12-15T04:00:00.000Z',
-        details: {
-          stopMode: 'CONVERGENCE',
-          phase: 'ALNS',
-          isSinglePass: true,
-          elapsedSec: 160,
-          stagnantSec: 5,
-          patienceSec: 80,
-          activeRoutes: 14,
-          bestOperatingCostVnd: 221_000_000,
-          lowestOperatingCostVnd: 218_332_279,
-          servedCount: 186,
-          lastImprovedSecAgo: 5,
-          lastResetReason: 'SCHEDULE_PENALTY_IMPROVED',
-          hasVerifiedSolution: true,
-        },
-      },
-    })} />);
-    expect(screen.getByText(/Chi phí thấp nhất hiện tại \(ước tính\)/)).toHaveTextContent('218.332.279 đ');
-    expect(screen.getByText(/giảm phạt trễ \/ lương ngày/)).toBeInTheDocument();
+  it('hiện hết thời gian tìm kiếm khi chưa có kết quả', () => {
+    render(<OptimizationJobProgressCard job={makeRunningJob({ status: 'TIMEOUT' })} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Hết thời gian tìm kiếm');
   });
 });

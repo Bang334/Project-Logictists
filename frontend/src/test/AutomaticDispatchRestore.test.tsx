@@ -348,30 +348,25 @@ describe('AutomaticDispatchPage reload restore', () => {
     }]));
 
     render(<App><AutomaticDispatchPage /></App>);
-    const confirmDeletion = async () => {
-      const [trigger] = await screen.findAllByText('Xóa phương án');
-      fireEvent.click(trigger);
-      const choices = screen.getAllByText('Xóa phương án');
-      const confirm = choices[choices.length - 1];
-      if (!confirm) throw new Error('Missing cancellation confirmation');
-      fireEvent.click(confirm);
-    };
-    await confirmDeletion();
+    const cancel = await screen.findByRole('button', { name: 'Hủy tối ưu' });
+    expect(screen.queryByText('Xóa phương án')).not.toBeInTheDocument();
+    fireEvent.click(cancel);
     await screen.findByText('Chưa hủy được lượt tối ưu. Vui lòng thử lại.');
     expect(getAutoDispatchState('branch-dad')?.optimizationJobId).toBe(running.id);
 
-    await confirmDeletion();
-    const canceling = await screen.findByText('Đang hủy lượt tối ưu…');
-    expect(canceling.closest('button')).toBeDisabled();
+    await waitFor(() => expect(cancel).toBeEnabled());
+    fireEvent.click(cancel);
+    expect(await screen.findByText('Đang hủy tối ưu')).toBeInTheDocument();
+    expect(cancel).toBeDisabled();
     const optimizeBatch = screen.getByRole('button', { name: 'Tối ưu theo đợt' });
     expect(optimizeBatch).toBeDisabled();
     expect(tripsApi.cancelAutomaticOptimization).toHaveBeenCalledTimes(2);
 
     vi.mocked(tripsApi.getAutomaticOptimizationJob).mockResolvedValue(axiosResponse({ ...running, status: 'CANCELLED' }));
     const optimizeAll = await screen.findByRole('button', { name: 'Tối ưu tất cả' }, { timeout: 5000 });
-    expect(optimizeAll).toBeEnabled();
+    await waitFor(() => expect(optimizeAll).toBeEnabled(), { timeout: 5000 });
     expect(optimizeBatch).toBeEnabled();
-    expect(screen.queryByText('Xóa phương án lỗi')).not.toBeInTheDocument();
+    expect(screen.queryByText('Đóng lượt tối ưu')).not.toBeInTheDocument();
     fireEvent.click(optimizeBatch);
     await waitFor(() => expect(optimizeBatch).toBeEnabled());
     fireEvent.click(optimizeBatch);
@@ -463,6 +458,25 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(delivery).toHaveAttribute('aria-current', 'step');
     expect(screen.getByLabelText('Bước xếp dỡ')).toHaveTextContent('5');
   }, 30_000);
+
+  it('shows the included penalty once and keeps the pre-penalty cost separate', async () => {
+    const job = makeJob();
+    if (!job.result) throw new Error('Missing fixture');
+    job.result.planning_objective = {
+      planning_span_days: 6, driver_calendar_salary_vnd: 100000000,
+      driver_idle_salary_allocation_vnd: 26883253, operational_late_penalty_vnd: 247340949,
+      selection_score_vnd: 564751259, estimated_late_order_count: 164,
+      estimated_late_penalty_vnd: 247340949,
+    };
+    job.result.total_cost_vnd = 290527057;
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    render(<App><AutomaticDispatchPage /></App>);
+    expect(await screen.findByText(/164 đơn dự kiến trễ.*đã tính vào điểm xếp hạng/)).toBeInTheDocument();
+    expect(screen.queryByText(/không cộng vào tổng/)).not.toBeInTheDocument();
+    expect(screen.getByText(/247\.340\.949/)).toBeInTheDocument();
+    expect(screen.getAllByText(/317\.410\.310/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/564\.751\.259/).length).toBeGreaterThan(0);
+  });
 
   it('shows forecast lateness separately after restoring a rolling job', async () => {
     const job = makeJob();

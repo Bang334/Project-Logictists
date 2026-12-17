@@ -59,21 +59,27 @@ export function DispatchPlanCostTable({ result, objective }: Props) {
     rows.push({ label: 'Tổng chi phí chạy chuyến', amount: result.total_cost_vnd, icon: CalculatorOutlined, tone: 'teal', summary: 'total' });
   }
   if (objective) {
-    rows.push(
-      { label: `Lương cứng (${objective.planning_span_days} ngày)`, amount: objective.driver_calendar_salary_vnd, icon: BankOutlined, tone: 'violet' },
-      ...(objective.estimated_late_order_count == null && (!result.rolling_dispatch || objective.operational_late_penalty_vnd > 0)
-        ? [{ label: 'Phạt trễ vận hành quy đổi', amount: objective.operational_late_penalty_vnd, icon: FieldTimeOutlined, tone: 'amber' }]
-        : []),
-      { label: 'Tổng chi phí toàn đội (Điểm xếp hạng)', amount: objective.selection_score_vnd, icon: DollarOutlined, tone: 'teal', summary: 'total' },
-    );
-    if (objective.estimated_late_order_count != null && objective.estimated_late_penalty_vnd != null) {
+    rows.push({ label: `Lương cứng (${objective.planning_span_days} ngày)`, amount: objective.driver_calendar_salary_vnd, icon: BankOutlined, tone: 'violet' });
+    const penalty = objective.operational_late_penalty_vnd;
+    const count = objective.estimated_late_order_count;
+    const lateLabel = count == null ? '' : `${count} đơn dự kiến trễ · `;
+    if (penalty > 0) {
       rows.push({
-        label: `${objective.estimated_late_order_count} đơn dự kiến trễ · Phạt quy đổi (không cộng vào tổng)`,
+        label: 'Chi phí toàn đội trước phạt quy đổi',
+        amount: objective.selection_score_vnd - penalty, icon: CalculatorOutlined, tone: 'blue', summary: 'subtotal',
+      }, {
+        label: `${lateLabel}Phạt trễ quy đổi (đã tính vào điểm xếp hạng)`,
+        amount: penalty, icon: FieldTimeOutlined, tone: 'amber',
+      });
+    } else if (count != null && objective.estimated_late_penalty_vnd != null) {
+      rows.push({
+        label: `${lateLabel}Phạt quy đổi tham khảo (không cộng vào tổng)`,
         amount: objective.estimated_late_penalty_vnd, icon: FieldTimeOutlined, tone: 'amber',
       });
-    } else if (result.rolling_dispatch && !objective.operational_late_penalty_vnd) {
+    } else if (result.rolling_dispatch) {
       rows.push({ label: 'Kết quả cũ chưa lưu thống kê trễ', amount: undefined, icon: FieldTimeOutlined, tone: 'amber' });
     }
+    rows.push({ label: 'Tổng chi phí toàn đội (Điểm xếp hạng)', amount: objective.selection_score_vnd, icon: DollarOutlined, tone: 'teal', summary: 'total' });
   }
 
   return (

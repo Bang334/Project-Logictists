@@ -112,7 +112,13 @@ def test_daily_dispatch_reconsiders_original_backlog_without_sample_orders(tmp_p
     kept = snapshot.routes[:1]
     monkeypatch.setattr(schedule_demo, '_optimize_active_onboard_routes', lambda _replay, routes, *_, **__: (routes, set()))
     replacement_id = uuid4()
-    schedule_demo.save_snapshot(replacement_id, snapshot.model_copy(update={'daily_dispatch': True, 'routes': kept}))
+    day_one = snapshot.model_copy(update={'daily_dispatch': True, 'routes': kept})
+    schedule_demo.save_snapshot(replacement_id, day_one)
+    settings = {'max_time_seconds': 30, 'search_time_seconds': 22}
+    request = schedule_demo.DemoReplanRequest(day=2, previous_snapshot_id=replacement_id, owner_id='demo-test',
+                                              added_order_ids=[], solver_settings=settings)
+    stale_id, _ = schedule_demo.replan_snapshot_key(request, replay, daily_dispatch=False)
+    schedule_demo.save_snapshot(stale_id, day_one.model_copy(update={'day': 2, 'applied': False}))
     issued = []
 
     class TimedOutOptimizer:
@@ -123,8 +129,9 @@ def test_daily_dispatch_reconsiders_original_backlog_without_sample_orders(tmp_p
             return SimpleNamespace(no_plan_status='TIMEOUT', candidates=[])
 
     monkeypatch.setattr(schedule_demo, 'MultiStartFleetOptimizer', TimedOutOptimizer)
-    proposal = advance(client, {**first, 'snapshot_id': str(replacement_id)}, [],
-                       solver_settings={'max_time_seconds': 30, 'search_time_seconds': 22}).json()
+    proposal = advance(client, {**first, 'snapshot_id': str(replacement_id)}, [], solver_settings=settings).json()
+    assert proposal['snapshot_id'] != str(stale_id)
+    assert read_snapshot(stale_id, 'demo-test', replay) is not None
     assert len(issued) == 1 and {v.service_day_index for v in issued[0].vehicles} == {1}
     assert issued[0].search_time_seconds == 22
     assert set(order.id for order in issued[0].orders).isdisjoint(schedule_demo.planned_order_ids(kept))
@@ -555,6 +562,95 @@ def test_daily_request_scales_overnight_capacity_and_package_cap():
     # Tighter search budget scales the 3D-audit package cap down proportionally.
     assert sum(len(o.items) for o in tight.orders) <= 60 * 17
     assert len(tight.orders) < len(standard.orders)
+
+
+@pytest.mark.parametrize('omit_commitment', [False, True])
+def test_daily_reallocation_compares_the_same_backlog_without_losing_committed_cargo(monkeypatch, omit_commitment):
+    from app.models import OptimizedRoute, SpatialValidationResult
+    from test_benchmark_contract import comparison_request
+
+    base = comparison_request()
+    orders = [base.orders[0].model_copy(update={
+        'id': oid, 'source_order_id': None, 'split_group_id': None,
+        'items': [base.orders[0].items[0].model_copy(update={'id': f'{oid}-box', 'order_id': oid})],
+    }) for oid in ('onboard', 'locked', 'released', 'wait-1', 'wait-2')]
+    vehicles = [base.vehicles[0], base.vehicles[0].model_copy(update={'id': 'spare', 'service_day_index': 1})]
+    drivers = [base.drivers[0], base.drivers[0].model_copy(update={'id': 'spare-driver', 'service_day_index': 1})]
+    positions = [0, 120_000, 100, 1000, 800, 900, 120_000, 121_000, 120_000, 121_000, 121_000, 122_000]
+    distances = [[abs(a - b) for b in positions] for a in positions]
+    base = base.model_copy(update={
+        'orders': orders, 'vehicles': vehicles, 'drivers': drivers,
+        'distance_matrix_meters': distances, 'duration_matrix_seconds': [[d // 10 for d in row] for row in distances],
+    })
+    by_id = {order.id: order for order in orders}
+    indexes = {order.id: len(vehicles) + 2 * i for i, order in enumerate(orders)}
+    items = {item.id: item for order in orders for item in order.items}
+    replay = schedule_demo.Replay(base, {}, 'test', 'test')
+
+    def make_route(slot, operations, start):
+        vehicle = vehicles[slot]
+        specs = [(kind, oid, [f'{oid}-box'] if kind == 'PICKUP' else [], [f'{oid}-box'] if kind == 'DELIVERY' else [])
+                 for kind, oid in operations]
+        sim = schedule_demo._simulate_full_route(base, vehicle, slot, specs, by_id, indexes, start)
+        assert sim.feasible
+        ok, placements = schedule_demo._validate_suffix_with_frozen_onboard(vehicle, base.demo_stacking, {}, specs, items)
+        assert ok
+        route = ReplayRoute(route_id=vehicle.id, vehicle_id=vehicle.id, driver_id=drivers[slot].id,
+                            start_time_sec=start, end_time_sec=start, total_driving_sec=0, stops=[])
+        packed_route = schedule_demo._project_timeline(route, sim, [], placements)
+        packing = schedule_demo._packing_view(packed_route, vehicle, base.demo_stacking)
+        assert packing is not None
+        return OptimizedRoute(
+            route_id=vehicle.id, vehicle_id=vehicle.id, driver_id=drivers[slot].id,
+            service_day_index=vehicle.service_day_index, start_time_sec=start, end_time_sec=sim.route_end_sec,
+            plate_number=vehicle.plate_number, vehicle_length_cm=vehicle.length_cm, vehicle_width_cm=vehicle.width_cm,
+            total_distance_km=sim.total_distance_meters / 1000, total_duration_minutes=(sim.route_end_sec - start) / 60,
+            total_driving_sec=sim.total_driving_sec, stops=sim.scheduled_stops,
+            spatial_validation=SpatialValidationResult(is_valid=True, step_states=packing.steps),
+        )
+
+    def pairs(order_ids):
+        return [(kind, oid) for oid in order_ids for kind in ('PICKUP', 'DELIVERY')]
+
+    previous_route = schedule_demo.project_route(make_route(0, [
+        ('PICKUP', 'onboard'), ('PICKUP', 'locked'), ('DELIVERY', 'locked'), ('DELIVERY', 'onboard'),
+        *pairs(['released']),
+    ], DAY - 50))
+    assert schedule_demo._locked_prefix_length(previous_route, DAY) == 2
+    assert {item.item_id for item in previous_route.stops[1].placed_items} == {'onboard-box', 'locked-box'}
+    previous = DemoSnapshot(replay_version=replay.version, owner_id='u', day=1, additions=(),
+                            routes=(previous_route,), daily_dispatch=True)
+    issued = []
+
+    class FleetSolver:
+        def __init__(self, request, *, cancel_event=None):
+            self.request = request
+            issued.append(request)
+
+        def solve(self, *, max_candidates):
+            selected = [order.id for order in self.request.orders if order.id != 'released' or not omit_commitment]
+            route = make_route(1, pairs(selected), replay.window(2)[0])
+            return SimpleNamespace(candidates=[SimpleNamespace(result=SimpleNamespace(routes=[route]))])
+
+    # One mandatory package used to squeeze one of the two waiting packages out of the joint request.
+    monkeypatch.setattr(schedule_demo, 'compute_fleet_scaled_rolling_caps', lambda **kw: (kw['required_order_count'] + 2, 2))
+    monkeypatch.setattr(schedule_demo, 'MultiStartFleetOptimizer', FleetSolver)
+    monkeypatch.setattr(schedule_demo, 'refine_plan_with_transfers', lambda _request, plan, **_: (plan, ()))
+    monkeypatch.setattr(schedule_demo, '_optimize_active_onboard_routes', lambda _replay, routes, *_, **__: (routes, set()))
+
+    result = schedule_demo.replan(replay, previous, 2, (), schedule_demo.DemoSolverSettings(max_time_seconds=30))
+
+    baseline, joint = issued
+    assert {order.id for order in baseline.orders} == {'wait-1', 'wait-2'}
+    assert {order.id for order in joint.orders} == {'wait-1', 'wait-2', 'released'}
+    assert joint.rolling_required_order_ids == ['released']
+    assert result.routes[0].stops[:2] == previous_route.stops[:2]
+    assert result.routes[0].stops[2].placed_items == [
+        item for item in previous_route.stops[1].placed_items if item.item_id == 'onboard-box'
+    ]
+    reallocated = 'released' in schedule_demo.planned_order_ids([result.routes[1]])
+    assert reallocated is (not omit_commitment)
+    schedule_demo.verify_manifest(result.routes, orders)
 
 
 def test_replan_daily_skips_full_fleet_solve_when_no_waiting_orders(monkeypatch):

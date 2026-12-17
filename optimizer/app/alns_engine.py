@@ -783,8 +783,6 @@ class ALNSFleetOptimizer:
                 + late_penalty
             )
 
-        # Infeasible legs have a search penalty, not an operating cost.
-        operating_cost = total_economic if math.isfinite(total_km) else None
         obj_req = getattr(self, "objective_request", getattr(self, "request", None))
         span = max(
             (
@@ -806,6 +804,8 @@ class ALNSFleetOptimizer:
                 routes_stops,
                 order_by_id=self.order_by_id,
             )
+        # Infeasible legs have a search penalty, not an operating cost; keep late penalties included.
+        operating_cost = total_economic if math.isfinite(total_km) else None
 
         penalized = (
             total_economic

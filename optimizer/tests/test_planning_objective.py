@@ -163,7 +163,7 @@ def test_planning_objective_counts_idle_salary_and_operational_lateness():
 
     expected_daily_salary = round((10_000_000 + 12_000_000) * 540 / 10_560)
     expected_late_penalty = round(
-        1_000_000 * (delivery_time - 86_400) / 86_400
+        200_000 * (delivery_time - 86_400) / 86_400
     )
     assert objective.planning_span_days == 3
     assert objective.driver_active_salary_allocation_vnd == 200_000
@@ -183,8 +183,8 @@ def test_planning_objective_counts_idle_salary_and_operational_lateness():
 
     rolling = request.model_copy(update={"rolling_next_dispatch_sec": 86400})
     money = apply_planning_objective(rolling, plan.model_copy(deep=True))
-    assert money.operational_late_penalty_vnd == 0
-    assert money.selection_score_vnd == 450_000 - 200_000 + expected_daily_salary * 3
+    assert money.operational_late_penalty_vnd == expected_late_penalty
+    assert money.selection_score_vnd == 450_000 - 200_000 + expected_daily_salary * 3 + expected_late_penalty
     assert money.estimated_late_order_count == 1
     assert money.estimated_late_penalty_vnd == expected_late_penalty
 
