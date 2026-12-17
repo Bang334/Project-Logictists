@@ -1,3 +1,4 @@
+import { useTripReports } from "./incidents/use-trip-reports";
 import { LoadingSurface } from "../../shared/components/ReadState";
 import { QueueDiagnostics } from "./queue-diagnostics";
 import { Row, Sheet, shortHub, ux } from "./compact";
@@ -27,7 +28,7 @@ import { useForegroundRefresh } from "./use-foreground-refresh";
 
 type Adapter = ReturnType<typeof createDriverHubAdapter>;
 const panelTitle = { WORK: "Thực thi chuyến", STOPS: "Hành trình & điểm dừng", PHOTO: "Ảnh kiện hàng",
-  INCIDENT: "Báo sự cố", TRIP_REPORT: "Sự cố trong chuyến", SYNC: "GPS & đồng bộ" } as const;
+  REPORT_MENU: "Báo sự cố", HISTORY: "Phản hồi điều phối", INCIDENT: "Kiện hàng hư hỏng", TRIP_REPORT: "Sự cố trong chuyến", SYNC: "GPS & đồng bộ" } as const;
 type Panel = keyof typeof panelTitle;
 type Detail = Awaited<ReturnType<Adapter["detail"]>>;
 type Props = {
@@ -94,7 +95,7 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
   useFocusEffect(useCallback(() => {
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
       if (panel === "WORK") return false;
-      openPanel(panel === "TRIP_REPORT" ? "INCIDENT" : "WORK");
+      openPanel(["TRIP_REPORT","HISTORY","INCIDENT"].includes(panel) ? "REPORT_MENU" : "WORK");
       return true;
     });
     return () => back.remove();
@@ -143,6 +144,9 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
   const reported = target && incidents.data?.find(row =>
     row.stopId === target.stopId && row.packageId === target.packageId && row.kind === "DAMAGED");
 
+  const liveReports = useTripReports({ session, adapter, detail, lease, authority, isCurrent, onError,
+    history: panel === "HISTORY" && focused && !!access && detail?.assignment.status === "ACCEPTED" && !tripReports,
+    openHistory: () => openPanel("HISTORY"), reload: refreshInBackground });
   if (!detail || !session) return <View style={styles.screen}>
     <DriverHeader title={panelTitle.WORK} onBack={onBack} />
     <ScrollView contentContainerStyle={styles.content}>
@@ -247,17 +251,19 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
   const choices = evidenceChoices(allStops ? targets : local, selectedStop, filter, action, search);
   const warehouses = [...new Map(targets.map(t => [t.warehouse, t.address]))];
   const canUseLease = access && accepted && lease && busy !== "FINISH" && !pendingFinish;
-  const reports = tripReports && access && accepted && tripReports.ownerId === session.user.id &&
-    tripReports.assignmentId === detail.assignment.id && tripReports.tripId === tripId &&
-    tripReports.executionId === lease?.id ? tripReports : undefined;
+  const candidate = tripReports ?? liveReports;
+  const reports = candidate && access && accepted && candidate.ownerId === session.user.id &&
+    candidate.assignmentId === detail.assignment.id && candidate.tripId === tripId &&
+    candidate.executionId === lease?.id ? candidate : undefined;
   const guide = workStop ?? (operation.current?.tasks.length && !operation.current.departedAt && !["DEPART","TOO_EARLY"].includes(operation.phase)
     ? operation.current : operation.next);
   const suggest = onPlan && guide?.tasks.length && canUseLease && !canFinish && !verified && operation.phase !== "TRANSIT";
   return <View style={styles.screen}>
     <DriverHeader tools={panel === "WORK" && <Pressable accessibilityLabel="Tải lại trạng thái chuyến" accessibilityRole="button"
       disabled={!!busy || visiting} style={ux.line} onPress={query.refreshInBackground}><Text style={ux.bold}>Làm mới</Text></Pressable>} title={panelTitle[panel]} reference={detail.trip.tripNumber}
-      onBack={panel === "WORK" ? onBack : () => openPanel(panel === "TRIP_REPORT" ? "INCIDENT" : "WORK")} />
-    <ScrollView ref={scroll} refreshControl={panel === "WORK" && !busy && !visiting ?
+      onBack={panel === "WORK" ? onBack : () => openPanel(["TRIP_REPORT","HISTORY","INCIDENT"].includes(panel) ? "REPORT_MENU" : "WORK")} />
+    <ScrollView ref={scroll} refreshControl={panel === "HISTORY" && reports ?
+      <RefreshControl refreshing={false} onRefresh={reports.refresh}/> : panel === "WORK" && !busy && !visiting ?
       <RefreshControl refreshing={query.loading} onRefresh={query.refreshInBackground}/> : undefined} style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
     {panel === "WORK" && <>
     <Card>
@@ -304,17 +310,23 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
       </View>
       {access && accepted && <View style={taskStyle.grid}>
         <View style={taskStyle.tile}><DriverEntry title="Ảnh kiện hàng" icon="parcel" onPress={() => openPanel("PHOTO")} /></View>
-        <View style={taskStyle.tile}><DriverEntry title="Báo sự cố" icon="alert" onPress={() => openPanel("INCIDENT")} /></View>
+        <View style={taskStyle.tile}><DriverEntry title="Báo sự cố" icon="alert" onPress={() => openPanel("REPORT_MENU")} /></View>
       </View>}
     </View>}
-    {panel === "TRIP_REPORT" && (reports ?
-      <TripReportPanel key={JSON.stringify([authority, session.user.id, tripId, detail.assignment.id, executionId])}
-        model={reports} canSend={() => Boolean(focused && isCurrent(session) && canUseLease && lease &&
+    {panel === "REPORT_MENU" && <Card>
+      <Text style={ux.flag}>Chuyến {detail.trip.tripNumber}</Text>
+      <Row title="Kiện hàng hư hỏng" hint="Chọn kiện, tác vụ và ảnh hiện trạng nếu có" press={() => openPanel("INCIDENT")} />
+      {reports && <>
+        <Row title="Sự cố trong chuyến" hint="Xe, đường đi, tai nạn hoặc hỗ trợ tài xế" press={() => openPanel("TRIP_REPORT")} />
+        <Row title="Lịch sử và phản hồi điều phối" hint="Xem tình trạng các báo cáo trong chuyến" press={() => openPanel("HISTORY")} />
+      </>}
+    </Card>}
+    {(panel === "TRIP_REPORT" || panel === "HISTORY") && (reports ?
+      <TripReportPanel key={JSON.stringify([authority, session.user.id, tripId, detail.assignment.id, executionId, reports.receiptId])}
+        mode={panel === "HISTORY" ? "history" : "form"} model={reports} canSend={() => Boolean(enabled && focused && isCurrent(session) && canUseLease && lease &&
           ["DISPATCHED", "IN_PROGRESS"].includes(detail.trip.status) && Date.parse(lease.expiresAt) > Date.now())} />
       : <ScreenMessage message="Chưa xác minh được quyền xem báo cáo của chuyến này." />)}
     {picking && (access && accepted ? <>
-      {panel === "INCIDENT" && reports && !target && <Row title="Sự cố trong chuyến"
-        hint="Xe, đường đi, tai nạn hoặc hỗ trợ tài xế" press={() => openPanel("TRIP_REPORT")} />}
       {!canUseLease && <Text style={ux.meta}>Chỉ xem kiện · Cần phiên thực hiện hợp lệ để gửi ảnh hoặc báo sự cố.</Text>}
       {target && <View style={ux.group}><Text style={ux.bold}>{target.fullLabel}</Text><Text style={ux.body}>{target.address}</Text></View>}
       <DriverSection title="Kiện hàng">

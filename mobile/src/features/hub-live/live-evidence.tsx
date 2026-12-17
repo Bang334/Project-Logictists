@@ -242,6 +242,7 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
     </>}
     <Text style={styles.meta}>Gửi trực tuyến. Ảnh không thay thế bàn giao kho.</Text>
     <LiveField label="Mô tả kiện hư hỏng" value={note} onChange={setNote} />
+    <Text style={styles.meta}>{note.length} / 2.000 · Tải ảnh chưa gửi báo cáo hư hỏng.</Text>
     <Action label="Báo kiện hư hỏng" danger disabled={!note.trim() || note.length > 2000 || incident.locked || busy || needsDecision || !!draft || previewCamera} onPress={() => {
       if (!guard() || running.current || needsDecision || draft || previewCamera) return;
       const key = randomUUID();

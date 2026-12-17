@@ -1,5 +1,5 @@
 import { readReadiness, visitCommand, type Readiness } from "./visit-readiness";
-import { choices, ensure, finite, integer, list, nullable, object, text, time, tripStatuses, unique } from "./checks";
+import { choices, ensure, finite, integer, list, nullable, object, page, text, time, tripStatuses, unique } from "./checks";
 import type { HubSession, HubTransport, Wire } from "./transport";
 
 const readTrip = (value: unknown) => {
@@ -80,6 +80,33 @@ export function createDriverHubAdapter(transport: HubTransport) {
     ensure(session.user.role === "DRIVER", "WRONG_DRIVER_SCOPE");
   }
   return {
+    async tripReports(session: HubSession, tripId: string, number: number, signal?: AbortSignal) {
+      requireDriver(session);
+      const result = page(await transport.get(session, assignmentPath(tripId) +
+        "/trip-incidents?page=" + integer(number,1,100000) + "&pageSize=20", signal), value => {
+        const r = object(value);
+        ensure(r.tripId === tripId, "WRONG_TRIP");
+        return { id:text(r.id), kind:choices(r.kind,["VEHICLE_BREAKDOWN","ROAD_BLOCKED","ACCIDENT","DRIVER_ASSISTANCE","OTHER"]),
+          continuation:choices(r.continuation,["CAN_CONTINUE","STOP_REQUIRED","UNKNOWN"]),
+          status:choices(r.status,["OPEN","ACKNOWLEDGED","RESOLVED"]), note:text(r.note),
+          locationNote:nullable(r.locationNote,text) ?? undefined, driverMessage:nullable(r.latestDriverMessage,text) ?? undefined,
+          observedAt:time(r.observedAt), receivedAt:time(r.receivedAt),
+          acknowledgedAt:nullable(r.acknowledgedAt,time), resolvedAt:nullable(r.resolvedAt,time) };
+      });
+      ensure(result.page === number && result.pageSize === 20,"WRONG_PAGE");
+      return result;
+    },
+    async submitTripReport(session: HubSession, execution: LiveExecution, body: string, key: string) {
+      requireDriver(session);
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), 20000);
+      let r;
+      try {
+        r = object(await transport.command(session, { method:"POST", path:executionPath(execution)+"/trip-incidents", body, key }, abort.signal));
+      } finally { clearTimeout(timer); }
+      ensure(r.tripId === execution.tripId && r.status === "OPEN" && r.version === 1,"INVALID_INCIDENT_RECEIPT");
+      return { id:text(r.id), commandId:text(r.commandId), receivedAt:time(r.receivedAt) };
+    },
     async payrollSummary(session: HubSession, month: string, signal?: AbortSignal) {
       requireDriver(session);
       ensure(/^20\d{2}-(0[1-9]|1[0-2])$/.test(month), "PAYROLL_MONTH");
