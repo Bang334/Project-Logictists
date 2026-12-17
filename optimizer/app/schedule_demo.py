@@ -2154,6 +2154,14 @@ def _solve_rolling_horizon_pool(
     return tuple(final_routes), len(released_order_ids)
 
 
+def _daily_resource_conflicts(base: FleetOptimizationRequest, routes: tuple[ReplayRoute, ...]) -> bool:
+    gap, weekly = resolve_rest_policy_limits(base.policy.driving_rest_policy)
+    return check_cross_day_resource_conflicts(
+        routes, {vehicle.id: vehicle for vehicle in base.vehicles}, min_inter_trip_rest_sec=gap,
+        max_weekly_driving_sec=weekly, driver_by_id={driver.id: driver for driver in base.drivers},
+    )
+
+
 def _release_daily_unpicked(replay: Replay, routes: tuple[ReplayRoute, ...], day: int,
                             order_by_id: dict[str, OrderPair], indexes: dict[str, int],
                             items: dict[str, CargoItem], deadline: float) -> tuple[tuple[ReplayRoute, ...], set[str]]:
@@ -2215,11 +2223,7 @@ def _release_daily_unpicked(replay: Replay, routes: tuple[ReplayRoute, ...], day
     if not required:
         return routes, set()
     updated = tuple(replacements.get(route.route_id, route) for route in routes)
-    gap, weekly = resolve_rest_policy_limits(base.policy.driving_rest_policy)
-    if check_cross_day_resource_conflicts(
-        updated, {vehicle.id: vehicle for vehicle in base.vehicles}, min_inter_trip_rest_sec=gap,
-        max_weekly_driving_sec=weekly, driver_by_id={driver.id: driver for driver in base.drivers},
-    ):
+    if _daily_resource_conflicts(base, updated):
         return routes, set()
     return updated, required
 
@@ -2238,7 +2242,8 @@ def _rolling_search_limits(
 
 def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ...],
                    catalog: list[OrderPair], indexes: dict[str, int], required: set[str],
-                   settings: DemoSolverSettings, deadline: float) -> FleetOptimizationRequest | None:
+                   settings: DemoSolverSettings, deadline: float, *,
+                   shared_waiting_ids: list[str] | None = None) -> FleetOptimizationRequest | None:
     original = replay.request
     starts, ends = replay.window(day)
     gap, weekly_limit = resolve_rest_policy_limits(original.policy.driving_rest_policy)
@@ -2328,30 +2333,10 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
     waiting = sorted((o for o in catalog if o.id not in fixed_orders and o.ordered_at_sec < ends
                       and min(o.pickup_window_end_sec, o.delivery_window_end_sec) >= starts),
                      key=lambda o: (o.id not in required, o.ordered_at_sec, o.id))
-    if not waiting or not required.issubset(order.id for order in waiting):
+    waiting_by_id = {order.id: order for order in waiting}
+    if not waiting or not required.issubset(waiting_by_id):
         return None
     durations = original.duration_matrix_seconds
-    workloads = []
-    for order in waiting:
-        pickup = indexes[order.id]
-        delivery = pickup + 1
-        direct = durations[pickup][delivery]
-        handling = order.service_seconds('PICKUP') + order.service_seconds('DELIVERY')
-        crew_work = []
-        for i, vehicle in matched_vehicles:
-            if not is_order_compatible_with_vehicle_and_warehouses(order, vehicle):
-                continue
-            legs = (durations[i][pickup], direct, durations[delivery][i] if vehicle.return_to_depot else 0)
-            if all(math.isfinite(leg) and leg >= 0 for leg in legs):
-                loads = max(1, math.ceil(order.total_weight_kg / vehicle.payload_limit_kg))
-                crew_work.append(max(60, sum(legs) * loads + handling))
-        if crew_work:
-            workloads.append(min(crew_work))
-    if not workloads:
-        return None
-    # Allow alternatives for combining loads while scaling the candidate pool with available
-    # crew count and the per-shard 3D-audit package budget.
-    estimated = max(1, int(crew_seconds * len(workloads) / sum(workloads)))
     if settings.search_time_seconds is not None:
         effective_search_sec = settings.search_time_seconds
     elif settings.stop_mode == 'FIXED_CEILING':
@@ -2369,26 +2354,45 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
             'construction_patience_seconds': original.construction_patience_seconds or construction,
             'convergence_patience_seconds': original.convergence_patience_seconds or alns,
         }
-    cap, package_cap = compute_fleet_scaled_rolling_caps(
-        matched_crew_count=len(matched_vehicles),
-        estimated_order_count=estimated,
-        required_order_count=len(required),
-        effective_search_seconds=effective_search_sec,
-        candidate_multiplier=multiplier,
-        add_required_on_top=True,
-    )
-    bind_request_grace_context(original)
-    selected = select_rolling_dispatch_candidates(
-        waiting,
-        required,
-        matched_vehicles,
-        durations,
-        indexes,
-        original.policy,
-        replay.window(day + 1)[0],
-        package_cap=package_cap,
-        order_cap=cap,
-    )
+    if shared_waiting_ids is not None:
+        # Previously scheduled orders are mandatory additions to the shared waiting pool.
+        if not set(shared_waiting_ids).issubset(waiting_by_id):
+            return None
+        selected = [order for order in waiting if order.id in required]
+        selected.extend(waiting_by_id[oid] for oid in shared_waiting_ids)
+    else:
+        workloads = []
+        for order in waiting:
+            pickup = indexes[order.id]
+            delivery = pickup + 1
+            direct = durations[pickup][delivery]
+            handling = order.service_seconds('PICKUP') + order.service_seconds('DELIVERY')
+            crew_work = []
+            for i, vehicle in matched_vehicles:
+                if not is_order_compatible_with_vehicle_and_warehouses(order, vehicle):
+                    continue
+                legs = (durations[i][pickup], direct, durations[delivery][i] if vehicle.return_to_depot else 0)
+                if all(math.isfinite(leg) and leg >= 0 for leg in legs):
+                    loads = max(1, math.ceil(order.total_weight_kg / vehicle.payload_limit_kg))
+                    crew_work.append(max(60, sum(legs) * loads + handling))
+            if crew_work:
+                workloads.append(min(crew_work))
+        if not workloads:
+            return None
+        estimated = max(1, int(crew_seconds * len(workloads) / sum(workloads)))
+        cap, package_cap = compute_fleet_scaled_rolling_caps(
+            matched_crew_count=len(matched_vehicles),
+            estimated_order_count=estimated,
+            required_order_count=len(required),
+            effective_search_seconds=effective_search_sec,
+            candidate_multiplier=multiplier,
+            add_required_on_top=True,
+        )
+        bind_request_grace_context(original)
+        selected = select_rolling_dispatch_candidates(
+            waiting, required, matched_vehicles, durations, indexes, original.policy,
+            replay.window(day + 1)[0], package_cap=package_cap, order_cap=cap,
+        )
     nodes = [i for i, _ in vehicles] + [node for o in selected for node in (indexes[o.id], indexes[o.id] + 1)]
     remaining = int(deadline - monotonic())
     if remaining < 1:
@@ -2449,9 +2453,12 @@ def _replan_daily(
     # A trip that has started stays reserved. An unpublished trip in today's
     # window can be replaced only together with all its orders.
     starts, ends = replay.window(day)
+    checkpoint = (day - 1) * DAY
     draft = tuple(
         r for r in previous.routes
-        if (starts <= r.start_time_sec < ends or r.service_day_index == day - 1) and not _has_transfer_stop(r)
+        if r.start_time_sec >= checkpoint
+        and (starts <= r.start_time_sec < ends or r.service_day_index == day - 1)
+        and not _has_transfer_stop(r)
     )
     fixed = tuple(r for r in previous.routes if r not in draft)
     while draft:
@@ -2463,7 +2470,6 @@ def _replan_daily(
         draft = tuple(r for r in draft if r not in locked)
     required = planned_order_ids(draft)
     waiting_ids = {o.id for o in catalog} - previously_planned
-    checkpoint = (day - 1) * DAY
     active = tuple(r for r in fixed if r.start_time_sec < checkpoint < r.end_time_sec and not _has_transfer_stop(r))
     if not waiting_ids and not required and not active:
         return previous.model_copy(update={**updates, 'replan_candidate_count': 0})
@@ -2478,8 +2484,14 @@ def _replan_daily(
         replay, fixed, day, order_by_id, indexes, items,
         min(solve_deadline, monotonic() + insertion_budget / 2),
     ) if (active and needs_fleet_solve and not additions_only_small) else (fixed, set())
+    if released and len(released) <= 4 and len(waiting_ids) >= 60:
+        joint_fixed, released = fixed, set()
+    baseline_deadline = solve_deadline
+    if released:
+        now = monotonic()
+        baseline_deadline = now + max(0, (solve_deadline - now) * 0.53)
     request = (
-        _daily_request(replay, day, fixed, catalog, indexes, required, settings, solve_deadline)
+        _daily_request(replay, day, fixed, catalog, indexes, required, settings, baseline_deadline)
         if needs_fleet_solve else None
     )
     if request is None and not active:
@@ -2502,67 +2514,65 @@ def _replan_daily(
     if not _SOLVER_SLOTS.acquire(blocking=False):
         raise HTTPException(429, 'Demo đang bận chạy tối ưu. Vui lòng thử lại.')
     try:
-        batch = None
-        run_dual_reallocation = bool(released) and (len(released) > 4 or len(waiting_ids) < 60)
-        if not run_dual_reallocation and released:
-            joint_fixed, released = fixed, set()
-        if run_dual_reallocation:
-            # Compare the two reallocations within the day's shared safety budget. Moving old work
-            # out of the continuing crew can consume capacity needed for the waiting orders.
-            baseline_request_orig = request
-            midpoint = monotonic() + max(0, (solve_deadline - monotonic()) * 0.53)
-            baseline_request = _daily_request(replay, day, fixed, catalog, indexes, required, settings, midpoint)
-            if baseline_request is not None:
-                batch = _create_multi_start_optimizer(
-                    baseline_request,
-                    cancel_event=cancel_event,
-                    stop_event=stop_event,
-                    progress_callback=convergence_hook,
-                ).solve(max_candidates=1)
-            check_replan_cancelled(cancel_event)
-            if stop_event is not None and stop_event.is_set() and batch and batch.candidates:
-                joint_batch = None
-                joint_request = None
-            else:
-                joint_request = _daily_request(replay, day, joint_fixed, catalog, indexes, required | released,
-                                               settings, solve_deadline)
-                joint_batch = (
-                    _create_multi_start_optimizer(
-                        joint_request,
-                        cancel_event=cancel_event,
-                        stop_event=stop_event,
-                        progress_callback=convergence_hook,
-                    ).solve(max_candidates=1)
-                    if joint_request else None
-                )
-            check_replan_cancelled(cancel_event)
-            if joint_batch and joint_batch.candidates:
-                joint_routes = tuple(project_route(route) for route in joint_batch.candidates[0].result.routes)
-                baseline_routes = (tuple(project_route(route) for route in batch.candidates[0].result.routes)
-                                   if batch and batch.candidates else draft)
-                proposed, baseline = planned_order_ids(joint_routes), planned_order_ids(baseline_routes)
-                joint_count, baseline_count = len(proposed & waiting_ids), len(baseline & waiting_ids)
-                better = joint_count > baseline_count
-                if joint_count == baseline_count:
-                    price_deadline = min(deadline, monotonic() + 1)
-                    joint_cost = _demo_recorded_plan_cost(replay, joint_fixed + joint_routes, order_by_id, indexes, price_deadline)
-                    baseline_cost = _demo_recorded_plan_cost(replay, fixed + baseline_routes, order_by_id, indexes, price_deadline)
-                    better = joint_cost is not None and baseline_cost is not None and joint_cost < baseline_cost
-                if better:
-                    request, batch = joint_request, joint_batch
-                else:
-                    request = baseline_request or baseline_request_orig
-                    joint_fixed, released = fixed, set()
-            else:
-                request = baseline_request or baseline_request_orig
-                joint_fixed, released = fixed, set()
-        elif request is not None:
-            batch = _create_multi_start_optimizer(
+        batch = (
+            _create_multi_start_optimizer(
                 request,
                 cancel_event=cancel_event,
                 stop_event=stop_event,
                 progress_callback=convergence_hook,
             ).solve(max_candidates=1)
+            if request is not None else None
+        )
+        check_replan_cancelled(cancel_event)
+        if released:
+            joint_request = None
+            joint_batch = None
+            stopped_with_candidate = stop_event is not None and stop_event.is_set() and batch and batch.candidates
+            if not stopped_with_candidate:
+                shared_waiting_ids = None if request is None else [
+                    order.id for order in request.orders if order.id not in required
+                ]
+                joint_request = _daily_request(
+                    replay, day, joint_fixed, catalog, indexes, required | released, settings, solve_deadline,
+                    shared_waiting_ids=shared_waiting_ids,
+                )
+                if joint_request is not None:
+                    joint_batch = _create_multi_start_optimizer(
+                        joint_request,
+                        cancel_event=cancel_event,
+                        stop_event=stop_event,
+                        progress_callback=convergence_hook,
+                    ).solve(max_candidates=1)
+            check_replan_cancelled(cancel_event)
+            better = False
+            if joint_batch and joint_batch.candidates:
+                joint_routes = tuple(project_route(route) for route in joint_batch.candidates[0].result.routes)
+                joint_plan = joint_fixed + joint_routes
+                proposed = planned_order_ids(joint_plan)
+                if not previously_planned.issubset(proposed):
+                    _LOG.warning('Rejected daily reallocation that omitted previously scheduled orders')
+                elif _daily_resource_conflicts(base, joint_plan):
+                    _LOG.warning('Rejected daily reallocation with overlapping vehicle or driver schedules')
+                else:
+                    try:
+                        verify_manifest(joint_plan, [order_by_id[oid] for oid in proposed], handoffs=previous.handoffs)
+                    except (KeyError, ValueError) as error:
+                        _LOG.warning('Rejected daily reallocation with an invalid manifest: %s', error)
+                    else:
+                        baseline_routes = (tuple(project_route(route) for route in batch.candidates[0].result.routes)
+                                           if batch and batch.candidates else draft)
+                        joint_count = len(proposed & waiting_ids)
+                        baseline_count = len(planned_order_ids(baseline_routes) & waiting_ids)
+                        better = joint_count > baseline_count
+                        if joint_count == baseline_count:
+                            price_deadline = min(deadline, monotonic() + 1)
+                            joint_cost = _demo_recorded_plan_cost(replay, joint_plan, order_by_id, indexes, price_deadline)
+                            baseline_cost = _demo_recorded_plan_cost(replay, fixed + baseline_routes, order_by_id, indexes, price_deadline)
+                            better = joint_cost is not None and baseline_cost is not None and joint_cost < baseline_cost
+            if better:
+                request, batch = joint_request, joint_batch
+            else:
+                joint_fixed, released = fixed, set()
         check_replan_cancelled(cancel_event)
         candidates = request.orders if request is not None else []
         user_stopped = stop_event is not None and stop_event.is_set()
@@ -2684,11 +2694,7 @@ def _replan_daily(
     if not previously_planned.issubset(served):
         raise ValueError('Daily dispatch dropped a previously scheduled order')
     verify_manifest(routes, [order for order in catalog if order.id in served], handoffs=all_handoffs)
-    gap, weekly = resolve_rest_policy_limits(base.policy.driving_rest_policy)
-    if check_cross_day_resource_conflicts(
-        routes, {vehicle.id: vehicle for vehicle in base.vehicles}, min_inter_trip_rest_sec=gap,
-        max_weekly_driving_sec=weekly, driver_by_id={driver.id: driver for driver in base.drivers},
-    ):
+    if _daily_resource_conflicts(base, routes):
         return previous.model_copy(update={**updates, 'replan_candidate_count': len(candidates),
                                            'dispatch_status': 'NO_COMPLETE_PLAN'})
     return previous.model_copy(update={
@@ -3069,7 +3075,9 @@ def build_demo(replay: Replay, snapshot: DemoSnapshot, snapshot_id: UUID | None 
     )
 
 
-def replan_snapshot_key(request: DemoReplanRequest, replay: Replay) -> tuple[UUID, DemoSolverSettings]:
+def replan_snapshot_key(
+    request: DemoReplanRequest, replay: Replay, *, daily_dispatch: bool,
+) -> tuple[UUID, DemoSolverSettings]:
     settings = request.solver_settings or DemoSolverSettings(
         stop_mode='CONVERGENCE',
         max_time_seconds=DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS,
@@ -3082,6 +3090,9 @@ def replan_snapshot_key(request: DemoReplanRequest, replay: Replay) -> tuple[UUI
     codes = sorted(request.added_order_ids)
     snapshot_key: list[object] = [replay.version, request.owner_id, request.day, str(request.previous_snapshot_id), codes]
     snapshot_key.append(settings.model_dump())
+    if daily_dispatch:
+        # A rerun from an applied previous day must not reuse an obsolete proposal.
+        snapshot_key.append('shared-waiting-pool-v1')
     return uuid5(NAMESPACE_URL, json.dumps(snapshot_key)), settings
 
 
@@ -3243,7 +3254,7 @@ def _execute_replan_core(
         raise HTTPException(409, 'Lịch ngày trước không còn hoặc không đúng thứ tự. Hãy mở lại lượt demo.')
     if previous.rolling_seed_id and (request.added_order_ids or request.day > len(replay.service_windows)):
         raise HTTPException(409, 'Ngày hoặc đơn mới nằm ngoài dữ liệu điều phối đã chụp.')
-    snapshot_id, settings = replan_snapshot_key(request, replay)
+    snapshot_id, settings = replan_snapshot_key(request, replay, daily_dispatch=previous.daily_dispatch)
     saved = read_snapshot(snapshot_id, request.owner_id, replay)
     if saved is None:
         codes = sorted(request.added_order_ids)
@@ -3414,13 +3425,15 @@ def _run_replan_job(request: DemoReplanRequest, job: DemoReplanJob) -> None:
 
 @router.post('/replan/jobs', response_model=DemoReplanJobView, status_code=202)
 def start_driver_schedule_replan(request: DemoReplanRequest) -> DemoReplanJobView:
-    replay, _ = _resolve_replay_for_snapshot(
+    replay, previous = _resolve_replay_for_snapshot(
         request.previous_snapshot_id,
         request.owner_id,
         request.dataset_id,
         request.source_job_id,
     )
-    snapshot_key, settings = replan_snapshot_key(request, replay)
+    snapshot_key, settings = replan_snapshot_key(
+        request, replay, daily_dispatch=previous is not None and previous.daily_dispatch,
+    )
     safety_sec = settings.effective_safety_limit_seconds()
     search_sec = settings.search_time_seconds or derive_search_seconds_from_ceiling(safety_sec)
     with _JOB_LOCK:
