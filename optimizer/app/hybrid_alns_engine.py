@@ -4774,14 +4774,14 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         """Build independent savings candidates and retain them for the spatial audit."""
         started = time.perf_counter()
         budget = max(0.0, deadline - started)
-        primary_budget = min(20.0, budget * 0.80) if budget >= 12.0 else min(12.0, budget * 0.72)
+        primary_budget = min(22.0, budget * 0.80) if budget >= 12.0 else min(12.0, budget * 0.72)
         fit_cache: Dict[Tuple[str, Tuple[Any, ...]], bool] = {}
         prioritize_day_drivers = self.diversification_mode in ("fleet_parallel", "economic_diverse")
         primary_order_variant: Optional[int] = None
         primary_chain_cap = 14
         if self.random_seed > 0:
             if len(self.orders) >= 60:
-                diverse_specs = ((2, 8), (1, 8), (3, 10), (0, 8), (2, 10), (3, 14), (2, 12))
+                diverse_specs = ((2, 12), (0, 12), (3, 14), (1, 10), (2, 14), (0, 14), (3, 10))
                 primary_order_variant, primary_chain_cap = diverse_specs[
                     (self.random_seed - 1) % len(diverse_specs)
                 ]
@@ -4799,7 +4799,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         )
         self._ils_elite_routes_pool.append((self._candidate_key(routes, missing), routes, missing))
 
-        var_cap_a, var_cap_b = (8, 10) if len(self.orders) >= 60 else (16, 18)
+        var_cap_a, var_cap_b = (12, 14) if len(self.orders) >= 60 else (16, 18)
         variants = (
             (0.84, 0.94, bool(self.random_seed % 2 == 1), (self.random_seed + 1) % 4, var_cap_a, not prioritize_day_drivers),
             (0.78, 0.90, bool(self.random_seed % 2 == 0), (self.random_seed + 2) % 4, var_cap_b, False),
@@ -4847,7 +4847,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             deadline = search_deadline
             if deadline is None:
                 deadline = time.perf_counter() + (self.time_limit_sec or 22.0)
-            production_routes = self._build_savings_construction(original_vehicle_indices, deadline)
+            old_layout_search = getattr(self, "_allow_layout_search", True)
+            self._allow_layout_search = False
+            try:
+                production_routes = self._build_savings_construction(original_vehicle_indices, deadline)
+            finally:
+                self._allow_layout_search = old_layout_search
         elif warm_state is not None:
             solver_name = "OR-Tools production warm start"
             _, production_routes, warm_unassigned = warm_state
@@ -5750,6 +5755,9 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         if unbounded_convergence:
             construction_budget = 22.0 if len(self.orders) >= 40 else (10.0 if len(self.orders) >= 12 else 4.0)
             construction_deadline = time.perf_counter() + construction_budget
+        elif self._construction_only:
+            assert search_deadline is not None
+            construction_deadline = search_deadline
         else:
             assert search_deadline is not None
             construction_deadline = search_deadline

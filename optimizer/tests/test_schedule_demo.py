@@ -564,8 +564,24 @@ def test_daily_request_scales_overnight_capacity_and_package_cap():
     assert len(tight.orders) < len(standard.orders)
 
 
+def test_daily_request_counts_reopened_orders_inside_fourfold_target():
+    replay = load_replay()
+    base = replay.request
+    indexes = {order.id: len(base.vehicles) + 2 * i for i, order in enumerate(base.orders)}
+    required = {order.id for order in base.orders[:10]}
+    request = schedule_demo._daily_request(
+        replay, 2, (), base.orders, indexes, required, schedule_demo.DemoSolverSettings(),
+        monotonic() + 120, reopened_ids=required,
+    )
+    assert request is not None
+    selected = {order.id for order in request.orders}
+    assert required <= selected
+    assert len(selected - required) == 30
+
+
+@pytest.mark.parametrize('stop_early', [False, True])
 @pytest.mark.parametrize('omit_commitment', [False, True])
-def test_daily_reallocation_compares_the_same_backlog_without_losing_committed_cargo(monkeypatch, omit_commitment):
+def test_daily_reallocation_compares_the_same_backlog_without_losing_committed_cargo(monkeypatch, omit_commitment, stop_early):
     from app.models import OptimizedRoute, SpatialValidationResult
     from test_benchmark_contract import comparison_request
 
@@ -621,6 +637,7 @@ def test_daily_reallocation_compares_the_same_backlog_without_losing_committed_c
     previous = DemoSnapshot(replay_version=replay.version, owner_id='u', day=1, additions=(),
                             routes=(previous_route,), daily_dispatch=True)
     issued = []
+    stop = schedule_demo.Event()
 
     class FleetSolver:
         def __init__(self, request, *, cancel_event=None):
@@ -628,26 +645,42 @@ def test_daily_reallocation_compares_the_same_backlog_without_losing_committed_c
             issued.append(request)
 
         def solve(self, *, max_candidates):
+            if stop_early:
+                stop.set()
             selected = [order.id for order in self.request.orders if order.id != 'released' or not omit_commitment]
             route = make_route(1, pairs(selected), replay.window(2)[0])
             return SimpleNamespace(candidates=[SimpleNamespace(result=SimpleNamespace(routes=[route]))])
 
-    # One mandatory package used to squeeze one of the two waiting packages out of the joint request.
-    monkeypatch.setattr(schedule_demo, 'compute_fleet_scaled_rolling_caps', lambda **kw: (kw['required_order_count'] + 2, 2))
+    # The old fleet would select only one waiting order. Size once after reopening the pickup.
+    def pool_limits(*, required_order_count, **kwargs):
+        return (3, 2) if required_order_count else (1, 1)
+
+    monkeypatch.setattr(schedule_demo, 'compute_fleet_scaled_rolling_caps', pool_limits)
     monkeypatch.setattr(schedule_demo, 'MultiStartFleetOptimizer', FleetSolver)
     monkeypatch.setattr(schedule_demo, 'refine_plan_with_transfers', lambda _request, plan, **_: (plan, ()))
     monkeypatch.setattr(schedule_demo, '_optimize_active_onboard_routes', lambda _replay, routes, *_, **__: (routes, set()))
 
-    result = schedule_demo.replan(replay, previous, 2, (), schedule_demo.DemoSolverSettings(max_time_seconds=30))
+    result = schedule_demo.replan(
+        replay, previous, 2, (), schedule_demo.DemoSolverSettings(max_time_seconds=30), stop_event=stop,
+    )
 
-    baseline, joint = issued
-    assert {order.id for order in baseline.orders} == {'wait-1', 'wait-2'}
+    joint = issued[0]
+    assert result.replan_candidate_count == 3
+    if stop_early:
+        assert len(issued) == 1
+    else:
+        assert len(issued) == 2
+        assert {order.id for order in issued[1].orders} == {'wait-1', 'wait-2'}
     assert {order.id for order in joint.orders} == {'wait-1', 'wait-2', 'released'}
     assert joint.rolling_required_order_ids == ['released']
     assert result.routes[0].stops[:2] == previous_route.stops[:2]
     assert result.routes[0].stops[2].placed_items == [
         item for item in previous_route.stops[1].placed_items if item.item_id == 'onboard-box'
     ]
+    if stop_early and omit_commitment:
+        assert result.routes == previous.routes
+        schedule_demo.verify_manifest(result.routes, orders[:3])
+        return
     reallocated = 'released' in schedule_demo.planned_order_ids([result.routes[1]])
     assert reallocated is (not omit_commitment)
     schedule_demo.verify_manifest(result.routes, orders)
@@ -1231,4 +1264,152 @@ def test_replan_two_pass_keeps_baseline_telemetry_and_clears_intermediate_conver
     assert view2.progress.served_count == 42
     assert view2.progress.best_operating_cost_vnd == 47_000_000
     assert view2.progress.stop_reason is None
+
+    # With a different frozen prefix, the smaller subproblem's cost is not a full-plan saving.
+    fallback = relay.callback(is_followup=True, retained_count=20)
+    assert fallback is not None
+    fallback({'phase': 'ALNS', 'has_verified_solution': True, 'served_count': 20, 'best_score': 100})
+    assert emitted[-1]['best_score'] == 50_000_000
+    fallback({'phase': 'ALNS', 'has_verified_solution': True, 'served_count': 23, 'best_score': 100})
+    assert emitted[-1]['served_count'] == 43
+
+
+def test_overnight_wait_splits_into_wait_and_daily_sleep_across_timeline_and_anchor():
+    from app.interprovincial import (
+        DriverRestState,
+        apply_driver_rest_credit,
+        schedule_route_timeline,
+    )
+    from app.models import CostPolicy, DrivingRestPolicy, LocationPoint, OrderPair, CargoItem, FleetVehicle, ScheduledStop
+    from app.route_timeline import schedule_segments
+
+    depot = LocationPoint(id='dep', name='Depot', latitude=21.0, longitude=105.8)
+    loc1 = LocationPoint(id='p1', name='Pick 1', latitude=21.1, longitude=105.9)
+    loc2 = LocationPoint(id='d1', name='Deliv 1', latitude=21.2, longitude=106.0)
+    veh = FleetVehicle(
+        id='v1', plate_number='29H-001', length_cm=500, width_cm=200, height_cm=200,
+        payload_limit_kg=5000, depot=depot, return_to_depot=False,
+        available_start_sec=28_800, available_end_sec=200_000,
+        fuel_consumption_liters_per_100_km=20.0, fixed_operating_cost_vnd=100_000,
+    )
+    order = OrderPair(
+        id='o1', order_number='O-NIGHT', pickup_location=loc1, delivery_location=loc2,
+        items=[CargoItem(id='c1', order_id='o1', length_cm=50, width_cm=50, height_cm=50, weight_kg=100)],
+        pickup_window_start_sec=28_800, pickup_window_end_sec=200_000,
+        delivery_window_start_sec=DAY + 5 * 3600 + 15 * 60,  # Day 2 05:15
+        delivery_window_end_sec=200_000,
+        pickup_service_time_sec=600, delivery_service_time_sec=600,
+    )
+    order_by_id = {'o1': order}
+    node_map = {'p1': 1, 'd1': 2}
+    # 0->1 = 10h drive? 08:00 + 11h + 30m? Use explicit depart at 19:00? Simulate 10.5h leg ending at 19:30 with 600s stop1
+    # Actually 08:00 + 10m + 11h20m? Even cleaner: 19:00 start? Start at 19:00 (68_400), drive 30m -> arrives 19:30 (70_200), wait 9h45m until 05:15 (105_300)!
+    veh_evening = veh.model_copy(update={'available_start_sec': 19 * 3600})
+    order_evening = order.model_copy(update={'pickup_window_start_sec': 19 * 3600})
+    order_by_id['o1'] = order_evening
+    dist = [[0, 10_000, 30_000], [10_000, 0, 20_000], [30_000, 20_000, 0]]
+    dur = [[0, 600, 3_600], [600, 0, 1_200], [3_600, 1_200, 0]]  # 19:00 -> 19:10 pickup -> leave 19:20 -> drive 20m -> 19:40 -> wait until 05:15!
+    rest_policy = DrivingRestPolicy(
+        night_rest_window_start_sec=22 * 3600,
+        night_rest_window_end_sec=6 * 3600,
+        daily_rest_duration_sec=8 * 3600,
+    )
+    stops = [
+        ScheduledStop(sequence=1, stop_type='PICKUP', location_id='p1', location_name='Pick 1', order_id='o1',
+                      latitude=21.1, longitude=105.9, arrival_time_sec=0, departure_time_sec=0, items_loaded=['c1']),
+        ScheduledStop(sequence=2, stop_type='DELIVERY', location_id='d1', location_name='Deliv 1', order_id='o1',
+                      latitude=21.2, longitude=106.0, arrival_time_sec=0, departure_time_sec=0, items_unloaded=['c1']),
+    ]
+    sim = schedule_route_timeline(
+        vehicle=veh_evening, vehicle_index=0, stops=stops, order_by_id=order_by_id,
+        distance_matrix=dist, duration_matrix=dur, stop_node_resolver=lambda s: node_map[s.location_id],
+        end_node_index=None, rest_policy=rest_policy, apply_jit_start=False,
+    )
+    assert sim.feasible
+    assert len(sim.rest_breaks) == 1
+    br = sim.rest_breaks[0]
+    assert br.reason == 'DAILY_LIMIT'
+    assert br.duration_sec == 8 * 3600
+    assert br.start_time_sec == DAY + 5 * 3600 + 15 * 60 - 8 * 3600  # 21:15 Day 1
+    assert br.end_time_sec == DAY + 5 * 3600 + 15 * 60               # 05:15 Day 2
+    assert sim.mandatory_rest_sec == 8 * 3600
+
+    timeline = schedule_segments(sim.route_start_sec, sim.route_end_sec, sim.scheduled_stops,
+                                 sim.return_travel_time_sec, sim.rest_breaks)
+    assert timeline is not None
+    assert [(seg.type, seg.end_time_sec - seg.start_time_sec) for seg in timeline] == [
+        ('DRIVE', 600),
+        ('SERVICE', 600),
+        ('DRIVE', 1_200),
+        ('WAIT', 5_700),       # 19:40 -> 21:15 (1h35m wait)
+        ('REST_DAILY', 28_800), # 21:15 -> 05:15 (8h sleep)
+        ('SERVICE', 600),
+    ]
+
+    # Full night window [22:00..06:00] inside [17:50..07:00] produces WAIT -> REST_DAILY -> WAIT
+    long_order = order_evening.model_copy(
+        update={'pickup_window_start_sec': 17 * 3600, 'delivery_window_start_sec': DAY + 7 * 3600}
+    )
+    sim2 = schedule_route_timeline(
+        vehicle=veh_evening.model_copy(update={'available_start_sec': 17 * 3600 + 20 * 60}),
+        vehicle_index=0, stops=stops, order_by_id={'o1': long_order},
+        distance_matrix=dist, duration_matrix=dur, stop_node_resolver=lambda s: node_map[s.location_id],
+        end_node_index=None, rest_policy=rest_policy, apply_jit_start=False,
+    )
+    assert sim2.feasible and len(sim2.rest_breaks) == 1
+    assert (sim2.rest_breaks[0].start_time_sec, sim2.rest_breaks[0].end_time_sec) == (22 * 3600, DAY + 6 * 3600)
+    tl2 = schedule_segments(sim2.route_start_sec, sim2.route_end_sec, sim2.scheduled_stops,
+                            sim2.return_travel_time_sec, sim2.rest_breaks)
+    assert tl2 is not None
+    assert [seg.type for seg in tl2] == ['DRIVE', 'SERVICE', 'DRIVE', 'WAIT', 'REST_DAILY', 'WAIT', 'SERVICE']
+
+
+def test_to_schedule_splits_saved_long_wait_segments_into_wait_and_daily_sleep():
+    from app.models import RouteTimelineSegment
+
+    replay = load_replay('200')
+    vehicle = replay.request.vehicles[0]
+    driver = replay.request.drivers[0]
+    order = replay.request.orders[0]
+    saved_route = ReplayRoute(
+        route_id=vehicle.id,
+        vehicle_id=vehicle.source_vehicle_id or vehicle.id,
+        driver_id=driver.source_driver_id or driver.id,
+        service_day_index=0,
+        start_time_sec=28_800,
+        end_time_sec=DAY + 8 * 3600,
+        total_driving_sec=4 * 3600,
+        mandatory_rest_sec=0,
+        cost_vnd=1_000_000,
+        rest_breaks=[],
+        timeline=[
+            RouteTimelineSegment(type='DRIVE', leg_after_sequence=0, stop_sequence=1, start_time_sec=28_800, end_time_sec=36_000),
+            RouteTimelineSegment(type='SERVICE', leg_after_sequence=0, stop_sequence=1, start_time_sec=36_000, end_time_sec=36_600),
+            RouteTimelineSegment(type='DRIVE', leg_after_sequence=1, stop_sequence=2, start_time_sec=36_600, end_time_sec=72_909),
+            RouteTimelineSegment(type='WAIT', leg_after_sequence=1, stop_sequence=2, start_time_sec=72_909, end_time_sec=DAY + 6 * 3600),
+            RouteTimelineSegment(type='SERVICE', leg_after_sequence=1, stop_sequence=2, start_time_sec=DAY + 6 * 3600, end_time_sec=DAY + 8 * 3600),
+        ],
+        stops=[
+            schedule_demo.ReplayStop(
+                location_name=order.pickup_location.name, stop_type='PICKUP', order_id=order.id,
+                arrival_time_sec=36_000, departure_time_sec=36_600, items_loaded=[order.items[0].id], items_unloaded=[],
+            ),
+            schedule_demo.ReplayStop(
+                location_name=order.delivery_location.name, stop_type='DELIVERY', order_id=order.id,
+                arrival_time_sec=DAY + 6 * 3600, departure_time_sec=DAY + 8 * 3600, items_loaded=[], items_unloaded=[order.items[0].id],
+            ),
+        ],
+    )
+    plan = schedule_demo.to_schedule((saved_route,), DAY, replay=replay)
+    shift = plan.shifts[0]
+    assert shift.mandatory_rest_sec == 8 * 3600
+    assert len(shift.rest_breaks) == 1
+    assert [(s.type, s.start_time_sec, s.end_time_sec) for s in shift.timeline] == [
+        ('DRIVE', 28_800, 36_000),
+        ('SERVICE', 36_000, 36_600),
+        ('DRIVE', 36_600, 72_909),
+        ('WAIT', 72_909, 22 * 3600),
+        ('REST_DAILY', 22 * 3600, DAY + 6 * 3600),
+        ('SERVICE', DAY + 6 * 3600, DAY + 8 * 3600),
+    ]
 

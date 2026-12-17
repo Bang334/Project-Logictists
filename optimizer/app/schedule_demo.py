@@ -28,6 +28,7 @@ from .interprovincial import (
     ScheduledTimelineResult,
     apply_driver_rest_credit,
     check_cross_day_resource_conflicts,
+    extract_wait_daily_rest_breaks,
     is_driver_compatible_with_vehicle,
     is_order_compatible_with_vehicle_and_warehouses,
     location_identity,
@@ -74,6 +75,7 @@ from .demo_workload import (
 from .packing_rules import build_weight_balance_metrics, resolve_weight_balance_thresholds, weight_balance_exceeds_limit
 from .planning_objective import plan_objective_first_key
 from .rolling_candidate_selector import (
+    HARD_MAX_ROLLING_PACKAGES,
     compute_fleet_scaled_rolling_caps,
     select_rolling_dispatch_candidates,
 )
@@ -836,12 +838,18 @@ def _read_route_anchor(request: FleetOptimizationRequest, route: ReplayRoute, pr
         arrival, leg_rest, breaks, state, error = simulate_driving_leg(depart, duration, state, policy, sequence)
         if error is not None or arrival > stop.arrival_time_sec + 1 or stop.departure_time_sec < stop.arrival_time_sec:
             return None
+        wait_start = min(int(round(arrival)), stop.arrival_time_sec)
+        wait_breaks = extract_wait_daily_rest_breaks(
+            wait_start, stop.arrival_time_sec, policy, sequence,
+        )
+        wait_rest = sum(item.duration_sec for item in wait_breaks)
         apply_driver_rest_credit(state, max(0, stop.arrival_time_sec - math.ceil(arrival)),
                                  stop.departure_time_sec - stop.arrival_time_sec, policy)
-        elapsed_without_rest = max(0, stop.arrival_time_sec - depart - leg_rest)
+        elapsed_without_rest = max(0, stop.arrival_time_sec - depart - leg_rest - wait_rest)
         stop_travel_secs.append(min(elapsed_without_rest, max(0, round(duration))))
-        rest_sec += leg_rest
+        rest_sec += leg_rest + wait_rest
         rests.extend(breaks)
+        rests.extend(wait_breaks)
         distance += meters
         node, depart = next_node, stop.departure_time_sec
     return DemoRouteAnchor(prefix, node, distance, state, rests, stop_travel_secs, rest_sec)
@@ -2319,6 +2327,7 @@ def _rolling_search_limits(
 def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ...],
                    catalog: list[OrderPair], indexes: dict[str, int], required: set[str],
                    settings: DemoSolverSettings, deadline: float, *,
+                   reopened_ids: set[str] | None = None,
                    shared_waiting_ids: list[str] | None = None) -> FleetOptimizationRequest | None:
     original = replay.request
     starts, ends = replay.window(day)
@@ -2431,7 +2440,7 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
             'convergence_patience_seconds': original.convergence_patience_seconds or alns,
         }
     if shared_waiting_ids is not None:
-        # Previously scheduled orders are mandatory additions to the shared waiting pool.
+        # Compare the original routes against exactly the same backlog as the joint solve.
         if not set(shared_waiting_ids).issubset(waiting_by_id):
             return None
         selected = [order for order in waiting if order.id in required]
@@ -2455,15 +2464,20 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
                 workloads.append(min(crew_work))
         if not workloads:
             return None
-        estimated = max(1, int(crew_seconds * len(workloads) / sum(workloads)))
+        # Previously assigned orders count toward the fourfold target, including draft trips.
+        estimated = len(required) or max(1, int(crew_seconds * len(workloads) / sum(workloads)))
         cap, package_cap = compute_fleet_scaled_rolling_caps(
             matched_crew_count=len(matched_vehicles),
             estimated_order_count=estimated,
             required_order_count=len(required),
             effective_search_seconds=effective_search_sec,
-            candidate_multiplier=multiplier,
-            add_required_on_top=True,
+            candidate_multiplier=4.0 if required else multiplier,
+            add_required_on_top=False,
         )
+        if reopened_ids:
+            # Reopened freight already had capacity reserved on the previous plan.
+            reopened_packages = sum(len(waiting_by_id[oid].items) for oid in reopened_ids)
+            package_cap = min(HARD_MAX_ROLLING_PACKAGES, package_cap + reopened_packages)
         bind_request_grace_context(original)
         selected = select_rolling_dispatch_candidates(
             waiting, required, matched_vehicles, durations, indexes, original.policy,
@@ -2510,7 +2524,7 @@ class _ReplanConvergenceRelay:
         if ref is not None:
             self._elapsed_offset = float(ref.get('elapsed_sec') or self._elapsed_offset or 0.0)
 
-    def callback(self, *, is_followup: bool = False) -> Callable[[dict[str, Any]], None] | None:
+    def callback(self, *, is_followup: bool = False, retained_count: int = 0) -> Callable[[dict[str, Any]], None] | None:
         if self._target is None:
             return None
 
@@ -2530,6 +2544,9 @@ class _ReplanConvergenceRelay:
             payload['elapsed_sec'] = round(
                 self._elapsed_offset + float(payload.get('elapsed_sec') or 0.0), 2,
             )
+            # The fallback keeps the reopened orders on their original trucks.
+            if retained_count and payload.get('has_verified_solution'):
+                payload['served_count'] = retained_count + int(payload.get('served_count') or 0)
             base = self._baseline
             if base is not None:
                 followup_verified = bool(payload.get('has_verified_solution'))
@@ -2543,6 +2560,7 @@ class _ReplanConvergenceRelay:
                         cur_served > base_served
                         or (
                             cur_served == base_served
+                            and not retained_count  # Different fixed routes require full-plan pricing below.
                             and (
                                 base_score is None
                                 or (cur_score is not None and int(cur_score) < int(base_score))
@@ -2630,22 +2648,31 @@ def _replan_daily(
     # When all waiting orders are already scheduled and no draft departures remain,
     # skip full fleet re-solving and only evaluate cost-saving transfers between active trips.
     needs_fleet_solve = bool(waiting_ids or required)
-    added_ids = {f'N{item.day}-{item.code}' for item in additions}
-    additions_only_small = bool(waiting_ids) and not required and len(waiting_ids) <= len(TEMPLATES) and waiting_ids.issubset(added_ids)
     joint_fixed, released = _release_daily_unpicked(
         replay, fixed, day, order_by_id, indexes, items,
         min(solve_deadline, monotonic() + insertion_budget / 2),
-    ) if (active and needs_fleet_solve and not additions_only_small) else (fixed, set())
-    if released and len(released) <= 4 and len(waiting_ids) >= 60:
-        joint_fixed, released = fixed, set()
-    baseline_deadline = solve_deadline
+    ) if active and needs_fleet_solve else (fixed, set())
+    # Use the same waiting orders when comparing the joint and original schedules.
+    joint_request = None
+    shared_waiting_ids = None
     if released:
-        now = monotonic()
-        baseline_deadline = now + max(0, (solve_deadline - now) * 0.53)
-    request = (
-        _daily_request(replay, day, fixed, catalog, indexes, required, settings, baseline_deadline)
+        joint_request = _daily_request(
+            replay, day, joint_fixed, catalog, indexes, required | released, settings, solve_deadline,
+            reopened_ids=released,
+        )
+        if joint_request is not None:
+            shared_waiting_ids = [order.id for order in joint_request.orders if order.id in waiting_ids]
+    baseline_request = (
+        _daily_request(replay, day, fixed, catalog, indexes, required, settings, solve_deadline,
+                       shared_waiting_ids=shared_waiting_ids)
         if needs_fleet_solve else None
     )
+    if joint_request is not None and baseline_request is not None:
+        joint_seconds = max(1, int((solve_deadline - monotonic()) * 0.53))
+        joint_request = joint_request.model_copy(update=settings.request_fields(joint_seconds))
+    request = joint_request or baseline_request
+    if joint_request is None:
+        joint_fixed, released = fixed, set()
     if request is None and not active:
         return previous.model_copy(update={**updates, 'replan_candidate_count': 0,
                                            'dispatch_status': 'TIMEOUT' if monotonic() >= deadline else 'NO_AVAILABLE_CREW'})
@@ -2655,13 +2682,13 @@ def _replan_daily(
     new_departure_costs: dict[int, int] = {}
     projected: list[ReplayRoute] = []
     status = None
-    candidates = request.orders if request is not None else []
+    candidate_count = len(request.orders) if request is not None else 0
     if progress_hook is not None and request is not None:
         progress_hook(
             1,
             f'Bước 2/4 · Tối ưu đợt cuốn chiếu ca Ngày {day}',
-            f'Đang giải {len(request.orders)} đơn ứng viên (đơn chờ phân + đơn mới) trên đa luồng seed & kiểm tra xếp dỡ 3D…',
-            len(request.orders),
+            f'Đang tối ưu {candidate_count} đơn, gồm {len(released)} đơn chưa lấy được mở lại từ chuyến đang chạy.',
+            candidate_count,
         )
     if not _SOLVER_SLOTS.acquire(blocking=False):
         raise HTTPException(429, 'Demo đang bận chạy tối ưu. Vui lòng thử lại.')
@@ -2677,33 +2704,23 @@ def _replan_daily(
             if request is not None else None
         )
         check_replan_cancelled(cancel_event)
-        if released:
-            joint_request = None
-            joint_batch = None
-            stopped_with_candidate = stop_event is not None and stop_event.is_set() and batch and batch.candidates
-            if not stopped_with_candidate:
-                shared_waiting_ids = None if request is None else [
-                    order.id for order in request.orders if order.id not in required
-                ]
-                joint_request = _daily_request(
-                    replay, day, joint_fixed, catalog, indexes, required | released, settings, solve_deadline,
-                    shared_waiting_ids=shared_waiting_ids,
-                )
-                if joint_request is not None:
-                    relay.begin_followup_pass()
-                    if progress_hook is not None:
-                        progress_hook(
-                            1,
-                            f'Bước 2/4 · Thử ghép tối ưu thêm {len(released)} điểm chưa lấy Ngày {day}',
-                            f'Đã có phương án nền; đang thử tái phân bổ thêm {len(released)} điểm lấy chưa thực hiện cùng {len(joint_request.orders)} đơn…',
-                            len(joint_request.orders),
-                        )
-                    joint_batch = _create_multi_start_optimizer(
-                        joint_request,
-                        cancel_event=cancel_event,
-                        stop_event=stop_event,
-                        progress_callback=relay.callback(is_followup=True),
-                    ).solve(max_candidates=1)
+        if joint_request is not None:
+            joint_batch = batch
+            batch = None
+            remaining = int(solve_deadline - monotonic())
+            if baseline_request is not None and remaining >= 1 and not (stop_event and stop_event.is_set()):
+                baseline_request = baseline_request.model_copy(update=settings.request_fields(remaining))
+                relay.begin_followup_pass()
+                if progress_hook is not None:
+                    progress_hook(
+                        1, f'Bước 2/4 · Đối chiếu phương án giữ lịch cũ ngày {day}',
+                        f'Đang so sánh với phương án giữ các chuyến đang chạy và xếp {len(baseline_request.orders)} đơn.',
+                        candidate_count,
+                    )
+                batch = _create_multi_start_optimizer(
+                    baseline_request, cancel_event=cancel_event, stop_event=stop_event,
+                    progress_callback=relay.callback(is_followup=True, retained_count=len(released)),
+                ).solve(max_candidates=1)
             check_replan_cancelled(cancel_event)
             better = False
             if joint_batch and joint_batch.candidates:
@@ -2734,6 +2751,7 @@ def _replan_daily(
                 request, batch = joint_request, joint_batch
             else:
                 joint_fixed, released = fixed, set()
+                request = baseline_request
         check_replan_cancelled(cancel_event)
         candidates = request.orders if request is not None else []
         user_stopped = stop_event is not None and stop_event.is_set()
@@ -2747,7 +2765,7 @@ def _replan_daily(
                             2,
                             f'Bước 3/4 · Ghép chéo trung chuyển kho Hub Ngày {day}',
                             'Đang thử nghiệm bàn giao trung chuyển kho và đối chiếu chi phí toàn tuyến…',
-                            len(request.orders),
+                            candidate_count,
                         )
                     day_plan, new_handoffs = refine_plan_with_transfers(
                         request, day_plan, budget_seconds=transfer_budget, max_disjoint_pairs=2, max_trials_per_round=32,
@@ -2779,6 +2797,7 @@ def _replan_daily(
                 )
                 if insertion_pool is not None:
                     candidates = insertion_pool.orders
+                    candidate_count = max(candidate_count, len(candidates))
 
         check_replan_cancelled(cancel_event)
         if insertion_budget and not user_stopped:
@@ -2787,7 +2806,7 @@ def _replan_daily(
                     2,
                     f'Bước 3/4 · Chèn đơn vào đuôi chuyến chuyển tiếp Ngày {day}',
                     'Đang thử ghép đơn nhỏ vào các xe đang chạy mà không xê dịch kiện cũ trên sàn…',
-                    len(candidates) if candidates else None,
+                    candidate_count or None,
                 )
             insertion_deadline = min(deadline, monotonic() + insertion_budget)
             if new_departure_costs:
@@ -2848,7 +2867,7 @@ def _replan_daily(
             3,
             f'Bước 4/4 · Kiểm chứng bảo toàn kiện hàng & giờ lái Ngày {day}',
             'Đang kiểm tra chéo lịch nghỉ tài xế nhiều ngày và dựng sơ đồ đối chiếu…',
-            len(candidates) if candidates else None,
+            candidate_count or None,
         )
     all_handoffs = previous.handoffs + new_handoffs
     served = planned_order_ids(routes)
@@ -2856,13 +2875,13 @@ def _replan_daily(
         raise ValueError('Daily dispatch dropped a previously scheduled order')
     verify_manifest(routes, [order for order in catalog if order.id in served], handoffs=all_handoffs)
     if _daily_resource_conflicts(base, routes):
-        return previous.model_copy(update={**updates, 'replan_candidate_count': len(candidates),
+        return previous.model_copy(update={**updates, 'replan_candidate_count': candidate_count,
                                            'dispatch_status': 'NO_COMPLETE_PLAN'})
     return previous.model_copy(update={
         **updates,
         'routes': routes,
         'handoffs': all_handoffs,
-        'replan_candidate_count': len(candidates),
+        'replan_candidate_count': candidate_count,
         'dispatch_status': status,
     })
 
@@ -3067,6 +3086,60 @@ def to_schedule(
         mandatory_rest_sec: int = route.mandatory_rest_sec or sum(item.duration_sec for item in route.rest_breaks)
         rest_breaks: list[RestBreakRecord] = list(route.rest_breaks)
         timeline: list[RouteTimelineSegment] = list(route.timeline)
+        if replay is not None and timeline:
+            rest_policy = replay.request.policy.driving_rest_policy
+            has_long_wait = any(
+                seg.type == 'WAIT'
+                and extract_wait_daily_rest_breaks(
+                    seg.start_time_sec, seg.end_time_sec, rest_policy, seg.leg_after_sequence,
+                )
+                for seg in timeline
+            )
+            if has_long_wait:
+                existing_spans = {(br.start_time_sec, br.end_time_sec) for br in rest_breaks}
+                normalized_tl: list[RouteTimelineSegment] = []
+                for seg in timeline:
+                    if seg.type != 'WAIT':
+                        normalized_tl.append(seg)
+                        continue
+                    wait_breaks = extract_wait_daily_rest_breaks(
+                        seg.start_time_sec, seg.end_time_sec, rest_policy, seg.leg_after_sequence,
+                    )
+                    if not wait_breaks:
+                        normalized_tl.append(seg)
+                        continue
+                    w_cursor = seg.start_time_sec
+                    for br in wait_breaks:
+                        if br.start_time_sec > w_cursor:
+                            normalized_tl.append(RouteTimelineSegment(
+                                type='WAIT',
+                                leg_after_sequence=seg.leg_after_sequence,
+                                stop_sequence=seg.stop_sequence,
+                                start_time_sec=w_cursor,
+                                end_time_sec=br.start_time_sec,
+                            ))
+                        normalized_tl.append(RouteTimelineSegment(
+                            type='REST_DAILY',
+                            leg_after_sequence=seg.leg_after_sequence,
+                            stop_sequence=seg.stop_sequence,
+                            start_time_sec=br.start_time_sec,
+                            end_time_sec=br.end_time_sec,
+                        ))
+                        if (br.start_time_sec, br.end_time_sec) not in existing_spans:
+                            rest_breaks.append(br)
+                            existing_spans.add((br.start_time_sec, br.end_time_sec))
+                        w_cursor = br.end_time_sec
+                    if seg.end_time_sec > w_cursor:
+                        normalized_tl.append(RouteTimelineSegment(
+                            type='WAIT',
+                            leg_after_sequence=seg.leg_after_sequence,
+                            stop_sequence=seg.stop_sequence,
+                            start_time_sec=w_cursor,
+                            end_time_sec=seg.end_time_sec,
+                        ))
+                timeline = normalized_tl
+                rest_breaks.sort(key=lambda br: (br.start_time_sec, br.end_time_sec))
+                mandatory_rest_sec = sum(item.duration_sec for item in rest_breaks)
         if replay is not None:
             slot = vehicles_by_id.get(route.route_id)
             driver = drivers_by_slot.get((route.driver_id, route.service_day_index))
@@ -3257,7 +3330,7 @@ def replan_snapshot_key(
     snapshot_key.append(settings.model_dump())
     if daily_dispatch:
         # A rerun from an applied previous day must not reuse an obsolete proposal.
-        snapshot_key.append('shared-waiting-pool-v1')
+        snapshot_key.append('joint-fourfold-v4')
     return uuid5(NAMESPACE_URL, json.dumps(snapshot_key)), settings
 
 

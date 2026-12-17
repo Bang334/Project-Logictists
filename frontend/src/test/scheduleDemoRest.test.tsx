@@ -387,4 +387,28 @@ describe('Demo rest visibility end-to-end', () => {
     fireEvent.click(await screen.findByText('Kết thúc chạy thử'));
     expect(screen.getByText('Xếp dỡ bước 2')).toBeInTheDocument();
   });
+
+  it('hides day-range and stop-count text inside timeline bars while preserving aria-label', () => {
+    const data = parseScheduleDemo(makeDemoWithRests());
+    const lockedShift = { ...data.plan.shifts[0], locked: true };
+    const { container } = render(
+      <DriverScheduleDemoTimeline
+        drivers={data.drivers}
+        orders={new Map(data.orders.map(order => [order.id, order]))}
+        primaryPlan={{ ...data.plan, shifts: [lockedShift] }}
+        primaryDay={1}
+        primaryLabel="Lịch ngày 1"
+        focusDay={1}
+        closedThrough={0}
+        emphasizedOrderIds={new Set()}
+      />,
+    );
+
+    const bar = container.querySelector('.demo-tl-bar');
+    expect(bar).not.toBeNull();
+    expect(bar?.getAttribute('aria-label')).toContain('1 lấy, 1 giao');
+    const barLabelEl = container.querySelector('.demo-tl-bar__label');
+    expect(barLabelEl?.textContent?.trim()).toBe('');
+    expect(barLabelEl?.querySelector('.anticon-lock')).not.toBeNull();
+  });
 });

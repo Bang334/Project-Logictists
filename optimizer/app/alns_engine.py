@@ -38,6 +38,7 @@ from .interprovincial import (
     route_stops_have_cargo_conflict,
     schedule_route_timeline,
     build_fleet_region_context,
+    is_order_out_of_vehicle_region,
     out_of_region_order_metrics,
 )
 from .models import (
@@ -2137,6 +2138,130 @@ class ALNSFleetOptimizer:
         )
         return route, final_reason
 
+    @staticmethod
+    def _approx_geo_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+        avg_lat_rad = math.radians((lat1 + lat2) * 0.5)
+        dy = (lat2 - lat1) * 111_320.0
+        dx = (lon2 - lon1) * 111_320.0 * math.cos(avg_lat_rad)
+        return math.hypot(dx, dy)
+
+    def _salvage_pair_deadhead_m(
+        self,
+        distances: Optional[Sequence[Sequence[float]]],
+        v_idx: int,
+        order: OrderPair,
+    ) -> float:
+        """Estimate deadhead meters (depot -> pickup + delivery -> end location) for salvage."""
+        p_node, d_node = self.order_node_indices[order.id]
+        end_node = self._end_node_index_by_vehicle[v_idx]
+        if (
+            distances
+            and v_idx < len(distances)
+            and p_node < len(distances[v_idx])
+        ):
+            deadhead = float(distances[v_idx][p_node])
+            if (
+                end_node is not None
+                and d_node < len(distances)
+                and end_node < len(distances[d_node])
+            ):
+                deadhead += float(distances[d_node][end_node])
+            return deadhead
+        v = self.vehicles[v_idx]
+        deadhead = self._approx_geo_meters(
+            v.depot.latitude,
+            v.depot.longitude,
+            order.pickup_location.latitude,
+            order.pickup_location.longitude,
+        )
+        end_loc = resolve_vehicle_end_location(v)
+        if end_loc is not None:
+            deadhead += self._approx_geo_meters(
+                order.delivery_location.latitude,
+                order.delivery_location.longitude,
+                end_loc.latitude,
+                end_loc.longitude,
+            )
+        return deadhead
+
+    def _order_fits_vehicle_basic(self, order: OrderPair, vehicle: FleetVehicle) -> bool:
+        """Fast capacity/dimension/compatibility screen for empty-vehicle salvage ranking."""
+        if not self._order_allows_vehicle(order, vehicle):
+            return False
+        weight = sum(it.weight_kg for it in order.items)
+        if weight > vehicle.payload_limit_kg + 1e-6:
+            return False
+        vol = sum(it.length_cm * it.width_cm * it.height_cm for it in order.items)
+        veh_vol = vehicle.length_cm * vehicle.width_cm * vehicle.height_cm
+        if vol > veh_vol + 1e-6:
+            return False
+        for it in order.items:
+            if it.height_cm > vehicle.height_cm + 1e-6:
+                return False
+            fits_lwh = it.length_cm <= vehicle.length_cm + 1e-6 and it.width_cm <= vehicle.width_cm + 1e-6
+            fits_wlh = it.width_cm <= vehicle.length_cm + 1e-6 and it.length_cm <= vehicle.width_cm + 1e-6
+            if it.allowed_orientations is not None:
+                allow_lwh = "LWH" in it.allowed_orientations
+                allow_wlh = "WLH" in it.allowed_orientations
+                if not ((allow_lwh and fits_lwh) or (allow_wlh and fits_wlh)):
+                    return False
+            elif it.can_rotate:
+                if not (fits_lwh or fits_wlh):
+                    return False
+            elif not fits_lwh:
+                return False
+        return True
+
+    def _is_vehicle_available_for_salvage(
+        self,
+        empty_v_idx: int,
+        used_v_indices: Set[int],
+        optimized_routes: Sequence[OptimizedRoute],
+    ) -> bool:
+        v = self.vehicles[empty_v_idx]
+        if empty_v_idx in used_v_indices or not self._vehicle_has_compatible_driver(v):
+            return False
+        phys_id = v.source_vehicle_id or v.id
+        rest_gap, _ = resolve_rest_policy_limits(
+            getattr(self.policy, "driving_rest_policy", None)
+        )
+        if any(
+            (
+                r.vehicle_id == phys_id
+                and (
+                    r.service_day_index == v.service_day_index
+                    or (
+                        v.available_start_sec < r.end_time_sec + rest_gap
+                        and r.start_time_sec < v.available_end_sec + rest_gap
+                    )
+                )
+            )
+            for r in optimized_routes
+        ):
+            return False
+        max_routes = getattr(self.request.policy, "max_routes_per_day", None)
+        if (
+            max_routes is not None
+            and sum(
+                1
+                for idx in used_v_indices
+                if self.vehicles[idx].service_day_index == v.service_day_index
+            )
+            >= max_routes
+        ):
+            return False
+        if not self._vehicle_indices_coverable_by_drivers(
+            v.service_day_index,
+            [
+                idx
+                for idx in used_v_indices
+                if self.vehicles[idx].service_day_index == v.service_day_index
+            ]
+            + [empty_v_idx],
+        ):
+            return False
+        return True
+
     def _rescue_spatial_failed_route(
         self,
         v_idx: int,
@@ -2494,203 +2619,256 @@ class ALNSFleetOptimizer:
                 (self.vehicles[idx].service_day_index for idx in used_v_indices),
                 default=0,
             )
-            empty_vehicle_order = sorted(
-                range(len(self.vehicles)),
-                key=lambda idx: (
-                    1 if self.vehicles[idx].service_day_index > active_max_day else 0,
-                    self.vehicles[idx].service_day_index,
-                    -self.vehicles[idx].payload_limit_kg,
-                    -(
-                        self.vehicles[idx].length_cm
-                        * self.vehicles[idx].width_cm
-                        * self.vehicles[idx].height_cm
-                    ),
-                ),
-            )
-            for empty_v_idx in empty_vehicle_order:
-                v = self.vehicles[empty_v_idx]
+            raw_dm = getattr(self.request, "distance_matrix_meters", None)
+            salvage_distances = materialize_road_matrix(raw_dm) if raw_dm is not None else None
+            distinct_depots = len({v.depot.id for v in self.vehicles if getattr(v, "depot", None)})
+            use_local_pass = bool(self._region_ctx.has_multi_region or distinct_depots > 1)
+            salvage_passes = ("local", "fallback") if use_local_pass else ("fallback",)
+
+            for pass_mode in salvage_passes:
                 if spatial_deadline is not None and time.perf_counter() >= spatial_deadline:
                     salvage_budget_exhausted = True
                     break
-                if empty_v_idx in used_v_indices or not self._vehicle_has_compatible_driver(v):
-                    continue
-                phys_id = v.source_vehicle_id or v.id
-                rest_gap, _ = resolve_rest_policy_limits(
-                    getattr(self.policy, "driving_rest_policy", None)
+                remaining_oids = [
+                    oid
+                    for oid in unassigned_candidates
+                    if oid not in salvaged_order_ids
+                    and not (
+                        self.order_by_id[oid].split_group_id
+                        and self.order_by_id[oid].split_group_id in incomplete_split_groups
+                    )
+                ]
+                if not remaining_oids:
+                    break
+
+                available_empty = [
+                    idx
+                    for idx in range(len(self.vehicles))
+                    if self._is_vehicle_available_for_salvage(idx, used_v_indices, optimized_routes)
+                ]
+                if not available_empty:
+                    break
+
+                # Precompute nearest feasible eligible empty vehicle per remaining order so local
+                # depots claim nearby/in-region cargo before a larger remote empty truck grabs it.
+                best_pair_by_oid: Dict[str, Tuple[int, int, int, float]] = {}
+                vehicle_best_pair: Dict[int, Tuple[int, float]] = {}
+                for v_idx in available_empty:
+                    v_obj = self.vehicles[v_idx]
+                    v_day_tier = (1 if v_obj.service_day_index > active_max_day else 0, v_obj.service_day_index)
+                    best_for_v: Optional[Tuple[int, float]] = None
+                    for oid in remaining_oids:
+                        o_obj = self.order_by_id[oid]
+                        if not self._order_fits_vehicle_basic(o_obj, v_obj):
+                            continue
+                        p_node, d_node = self.order_node_indices[oid]
+                        out_reg = 1 if is_order_out_of_vehicle_region(
+                            self._region_ctx, o_obj, v_idx, p_node, d_node
+                        ) else 0
+                        dh_m = self._salvage_pair_deadhead_m(salvage_distances, v_idx, o_obj)
+                        cand_pair = (out_reg, dh_m)
+                        if best_for_v is None or cand_pair < best_for_v:
+                            best_for_v = cand_pair
+                        cand_best = (v_day_tier[0], v_day_tier[1], out_reg, dh_m)
+                        prev_best = best_pair_by_oid.get(oid)
+                        if prev_best is None or cand_best < prev_best:
+                            best_pair_by_oid[oid] = cand_best
+                    if best_for_v is not None:
+                        vehicle_best_pair[v_idx] = best_for_v
+
+                empty_vehicle_order = sorted(
+                    available_empty,
+                    key=lambda idx: (
+                        1 if self.vehicles[idx].service_day_index > active_max_day else 0,
+                        self.vehicles[idx].service_day_index,
+                        vehicle_best_pair.get(idx, (2, float("inf")))[0],
+                        round(vehicle_best_pair.get(idx, (2, 1e12))[1], -4),
+                        -self.vehicles[idx].payload_limit_kg,
+                        -(
+                            self.vehicles[idx].length_cm
+                            * self.vehicles[idx].width_cm
+                            * self.vehicles[idx].height_cm
+                        ),
+                    ),
                 )
-                if any(
-                    (
-                        r.vehicle_id == phys_id
-                        and (
-                            r.service_day_index == v.service_day_index
-                            or (
-                                v.available_start_sec < r.end_time_sec + rest_gap
-                                and r.start_time_sec < v.available_end_sec + rest_gap
-                            )
-                        )
-                    )
-                    for r in optimized_routes
-                ):
-                    continue
-                max_routes = getattr(self.request.policy, "max_routes_per_day", None)
-                if (
-                    max_routes is not None
-                    and sum(
-                        1
-                        for idx in used_v_indices
-                        if self.vehicles[idx].service_day_index == v.service_day_index
-                    )
-                    >= max_routes
-                ):
-                    continue
-                if not self._vehicle_indices_coverable_by_drivers(
-                    v.service_day_index,
-                    [
-                        idx
-                        for idx in used_v_indices
-                        if self.vehicles[idx].service_day_index == v.service_day_index
-                    ]
-                    + [empty_v_idx],
-                ):
-                    continue
-                current_salvaged_stops: List[ScheduledStop] = []
-                validated_schedule = None
-                candidate_salvaged_oids: Set[str] = set()
-                consecutive_failures = 0
-                for oid in unassigned_candidates:
+
+                for empty_v_idx in empty_vehicle_order:
+                    v = self.vehicles[empty_v_idx]
                     if spatial_deadline is not None and time.perf_counter() >= spatial_deadline:
                         salvage_budget_exhausted = True
                         break
-                    if oid in salvaged_order_ids:
+                    if not self._is_vehicle_available_for_salvage(empty_v_idx, used_v_indices, optimized_routes):
                         continue
-                    order_obj = self.order_by_id[oid]
-                    if order_obj.split_group_id and order_obj.split_group_id in incomplete_split_groups:
-                        continue
-                    if not self._order_allows_vehicle(order_obj, v):
-                        continue
-                    p_stop = ScheduledStop(
-                        sequence=0,
-                        stop_type="PICKUP",
-                        location_id=order_obj.pickup_location.id,
-                        location_name=order_obj.pickup_location.name or "Pickup",
-                        order_id=order_obj.id,
-                        allocation_id=order_obj.id,
-                        latitude=order_obj.pickup_location.latitude,
-                        longitude=order_obj.pickup_location.longitude,
-                        arrival_time_sec=0,
-                        departure_time_sec=0,
-                        items_loaded=[it.id for it in order_obj.items],
-                        items_unloaded=[],
-                    )
-                    d_stop = ScheduledStop(
-                        sequence=0,
-                        stop_type="DELIVERY",
-                        location_id=order_obj.delivery_location.id,
-                        location_name=order_obj.delivery_location.name or "Delivery",
-                        order_id=order_obj.id,
-                        allocation_id=order_obj.id,
-                        latitude=order_obj.delivery_location.latitude,
-                        longitude=order_obj.delivery_location.longitude,
-                        arrival_time_sec=0,
-                        departure_time_sec=0,
-                        items_loaded=[],
-                        items_unloaded=[it.id for it in order_obj.items],
-                    )
-                    test_stops = current_salvaged_stops + [p_stop, d_stop]
-                    sched_test = self._schedule_stops(empty_v_idx, test_stops)
-                    if sched_test is None:
-                        continue
-                    test_actions = []
-                    for s_idx, st in enumerate(sched_test[0], start=1):
-                        items_load = [
-                            self._spatial_cargo_item(item_id)
-                            for item_id in st.items_loaded
-                            if item_id in self.cargo_by_id
-                        ]
-                        test_actions.append(
-                            StopAction(
-                                stop_id=st.location_id,
-                                sequence=s_idx,
-                                stop_type=st.stop_type,
-                                address=st.location_name,
-                                items_to_load=items_load,
-                                items_to_unload=st.items_unloaded,
-                            )
-                        )
-                    per_try_cap = 0.4 if current_salvaged_stops else 0.8
-                    remaining = per_try_cap if spatial_deadline is None else min(per_try_cap, spatial_deadline - time.perf_counter())
-                    if remaining <= 0:
-                        salvage_budget_exhausted = True
-                        break
-                    sp_test = self._validate_spatial_actions(empty_v_idx, test_actions, max_time_seconds=remaining)
-                    if sp_test.is_valid:
-                        current_salvaged_stops = list(sched_test[0])
-                        validated_schedule = (sched_test, sp_test)
-                        candidate_salvaged_oids.add(oid)
-                        consecutive_failures = 0
-                    elif current_salvaged_stops:
-                        consecutive_failures += 1
-                        if consecutive_failures >= 2:
-                            break
 
-                if validated_schedule is not None:
-                    wrapped_s, _, _ = self._prepare_scheduled_route_with_timeline(
-                        empty_v_idx, current_salvaged_stops
-                    )
-                    if wrapped_s is None:
-                        continue
-                    prepared_s, timeline_s = wrapped_s
-                    (
-                        _v_s,
-                        f_stops,
-                        _actions_s,
-                        r_start,
-                        r_end,
-                        r_dist,
-                        r_dur,
-                        r_ret,
-                    ) = prepared_s
-                    sp_final = validated_schedule[1]
-                    if self.request.demo_stacking is not None:
-                        f_stops = sync_route_stacking_unloads(f_stops, sp_final)
-                    opt_r = self._finalize_optimized_route(
-                        v,
-                        f_stops,
-                        r_start,
-                        r_end,
-                        r_dist,
-                        r_dur,
-                        r_ret,
-                        sp_final,
-                        nodes=nodes,
-                        timeline=timeline_s,
-                    )
-                    rest_gap_s, max_weekly_s = resolve_rest_policy_limits(
-                        getattr(self.policy, "driving_rest_policy", None)
-                    )
-                    if check_cross_day_resource_conflicts(
-                        optimized_routes + [opt_r],
-                        {veh.id: veh for veh in self.vehicles},
-                        min_inter_trip_rest_sec=rest_gap_s,
-                        max_weekly_driving_sec=max_weekly_s,
-                        driver_by_id={d.id: d for d in self.request.drivers},
-                    ):
-                        continue
-                    if self.request.drivers:
-                        try:
-                            DriverMatcher(self.request).assign_drivers_to_routes(
-                                optimized_routes + [opt_r]
-                            )
-                        except ValueError:
+                    v_day_tier = (1 if v.service_day_index > active_max_day else 0, v.service_day_index)
+                    ranked_candidates: List[Tuple[Tuple[int, float, float, float], str]] = []
+                    for oid in remaining_oids:
+                        if oid in salvaged_order_ids:
                             continue
-                    used_v_indices.add(empty_v_idx)
-                    salvaged_order_ids.update(candidate_salvaged_oids)
-                    optimized_routes.append(opt_r)
-                    total_dist_km += r_dist
-                    total_dur_min += r_dur
-                    diagnostics.append(
-                        f"Đã mở thêm xe trống {v.plate_number} cứu thành công {len(current_salvaged_stops)//2} đơn hàng."
-                    )
+                        order_obj = self.order_by_id[oid]
+                        if not self._order_allows_vehicle(order_obj, v):
+                            continue
+                        p_node, d_node = self.order_node_indices[oid]
+                        out_reg = 1 if is_order_out_of_vehicle_region(
+                            self._region_ctx, order_obj, empty_v_idx, p_node, d_node
+                        ) else 0
+                        dh_m = self._salvage_pair_deadhead_m(salvage_distances, empty_v_idx, order_obj)
+                        if pass_mode == "local":
+                            if self._region_ctx.has_multi_region and out_reg:
+                                continue
+                            best_for_oid = best_pair_by_oid.get(oid)
+                            if best_for_oid is not None:
+                                b_tier0, b_tier1, b_out_reg, b_dh_m = best_for_oid
+                                if (b_tier0, b_tier1) <= v_day_tier and (
+                                    b_out_reg < out_reg
+                                    or (b_out_reg == out_reg and dh_m > b_dh_m + 20_000.0)
+                                ):
+                                    continue
+                        o_weight = sum(it.weight_kg for it in order_obj.items)
+                        o_area = sum(it.length_cm * it.width_cm for it in order_obj.items)
+                        ranked_candidates.append(
+                            ((out_reg, round(dh_m, -3), -o_weight, -o_area), oid)
+                        )
+                    ranked_candidates.sort(key=lambda item: item[0])
+
+                    current_salvaged_stops: List[ScheduledStop] = []
+                    validated_schedule = None
+                    candidate_salvaged_oids: Set[str] = set()
+                    consecutive_failures = 0
+                    for _, oid in ranked_candidates:
+                        if spatial_deadline is not None and time.perf_counter() >= spatial_deadline:
+                            salvage_budget_exhausted = True
+                            break
+                        if oid in salvaged_order_ids:
+                            continue
+                        order_obj = self.order_by_id[oid]
+                        if order_obj.split_group_id and order_obj.split_group_id in incomplete_split_groups:
+                            continue
+                        if not self._order_allows_vehicle(order_obj, v):
+                            continue
+                        p_stop = ScheduledStop(
+                            sequence=0,
+                            stop_type="PICKUP",
+                            location_id=order_obj.pickup_location.id,
+                            location_name=order_obj.pickup_location.name or "Pickup",
+                            order_id=order_obj.id,
+                            allocation_id=order_obj.id,
+                            latitude=order_obj.pickup_location.latitude,
+                            longitude=order_obj.pickup_location.longitude,
+                            arrival_time_sec=0,
+                            departure_time_sec=0,
+                            items_loaded=[it.id for it in order_obj.items],
+                            items_unloaded=[],
+                        )
+                        d_stop = ScheduledStop(
+                            sequence=0,
+                            stop_type="DELIVERY",
+                            location_id=order_obj.delivery_location.id,
+                            location_name=order_obj.delivery_location.name or "Delivery",
+                            order_id=order_obj.id,
+                            allocation_id=order_obj.id,
+                            latitude=order_obj.delivery_location.latitude,
+                            longitude=order_obj.delivery_location.longitude,
+                            arrival_time_sec=0,
+                            departure_time_sec=0,
+                            items_loaded=[],
+                            items_unloaded=[it.id for it in order_obj.items],
+                        )
+                        test_stops = current_salvaged_stops + [p_stop, d_stop]
+                        sched_test = self._schedule_stops(empty_v_idx, test_stops)
+                        if sched_test is None:
+                            continue
+                        test_actions = []
+                        for s_idx, st in enumerate(sched_test[0], start=1):
+                            items_load = [
+                                self._spatial_cargo_item(item_id)
+                                for item_id in st.items_loaded
+                                if item_id in self.cargo_by_id
+                            ]
+                            test_actions.append(
+                                StopAction(
+                                    stop_id=st.location_id,
+                                    sequence=s_idx,
+                                    stop_type=st.stop_type,
+                                    address=st.location_name,
+                                    items_to_load=items_load,
+                                    items_to_unload=st.items_unloaded,
+                                )
+                            )
+                        per_try_cap = 0.4 if current_salvaged_stops else 0.8
+                        remaining = per_try_cap if spatial_deadline is None else min(per_try_cap, spatial_deadline - time.perf_counter())
+                        if remaining <= 0:
+                            salvage_budget_exhausted = True
+                            break
+                        sp_test = self._validate_spatial_actions(empty_v_idx, test_actions, max_time_seconds=remaining)
+                        if sp_test.is_valid:
+                            current_salvaged_stops = list(sched_test[0])
+                            validated_schedule = (sched_test, sp_test)
+                            candidate_salvaged_oids.add(oid)
+                            consecutive_failures = 0
+                        elif current_salvaged_stops:
+                            consecutive_failures += 1
+                            if consecutive_failures >= 2:
+                                break
+
+                    if validated_schedule is not None:
+                        wrapped_s, _, _ = self._prepare_scheduled_route_with_timeline(
+                            empty_v_idx, current_salvaged_stops
+                        )
+                        if wrapped_s is None:
+                            continue
+                        prepared_s, timeline_s = wrapped_s
+                        (
+                            _v_s,
+                            f_stops,
+                            _actions_s,
+                            r_start,
+                            r_end,
+                            r_dist,
+                            r_dur,
+                            r_ret,
+                        ) = prepared_s
+                        sp_final = validated_schedule[1]
+                        if self.request.demo_stacking is not None:
+                            f_stops = sync_route_stacking_unloads(f_stops, sp_final)
+                        opt_r = self._finalize_optimized_route(
+                            v,
+                            f_stops,
+                            r_start,
+                            r_end,
+                            r_dist,
+                            r_dur,
+                            r_ret,
+                            sp_final,
+                            nodes=nodes,
+                            timeline=timeline_s,
+                        )
+                        rest_gap_s, max_weekly_s = resolve_rest_policy_limits(
+                            getattr(self.policy, "driving_rest_policy", None)
+                        )
+                        if check_cross_day_resource_conflicts(
+                            optimized_routes + [opt_r],
+                            {veh.id: veh for veh in self.vehicles},
+                            min_inter_trip_rest_sec=rest_gap_s,
+                            max_weekly_driving_sec=max_weekly_s,
+                            driver_by_id={d.id: d for d in self.request.drivers},
+                        ):
+                            continue
+                        if self.request.drivers:
+                            try:
+                                DriverMatcher(self.request).assign_drivers_to_routes(
+                                    optimized_routes + [opt_r]
+                                )
+                            except ValueError:
+                                continue
+                        used_v_indices.add(empty_v_idx)
+                        salvaged_order_ids.update(candidate_salvaged_oids)
+                        optimized_routes.append(opt_r)
+                        total_dist_km += r_dist
+                        total_dur_min += r_dur
+                        diagnostics.append(
+                            f"Đã mở thêm xe trống {v.plate_number} cứu thành công {len(current_salvaged_stops)//2} đơn hàng."
+                        )
 
             final_unassigned_ids = [oid for oid in final_unassigned_ids if oid not in salvaged_order_ids]
 

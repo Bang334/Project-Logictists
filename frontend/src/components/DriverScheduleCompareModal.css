@@ -317,36 +317,42 @@
   text-align: center;
   padding: 2px 6px;
   border-radius: 4px;
-  color: #fff;
   white-space: nowrap;
 }
 
 .demo-cmp-stop-row__type.is-pickup {
-  background: #0d9488;
+  background: #ccfbf1;
+  color: #0f766e;
 }
 
 .demo-cmp-stop-row__type.is-delivery {
-  background: #6d28d9;
+  background: #fce7f3;
+  color: #9d174d;
 }
 
 .demo-cmp-stop-row__type.is-wait {
-  background: #475569;
+  background: #e0f2fe;
+  color: #075985;
 }
 
 .demo-cmp-stop-row__type.is-transfer {
-  background: #c2410c;
+  background: #fef3c7;
+  color: #92400e;
 }
 
 .demo-cmp-stop-row__type.is-transfer-in {
-  background: #db2777;
+  background: #ffe4e6;
+  color: #9f1239;
 }
 
 .demo-cmp-stop-row__type.is-continuous-rest {
-  background: #d97706;
+  background: #ffedd5;
+  color: #9a3412;
 }
 
 .demo-cmp-stop-row__type.is-daily-rest {
-  background: #4f46e5;
+  background: #ede9fe;
+  color: #5b21b6;
 }
 
 .demo-cmp-stop-row__handoff-note {

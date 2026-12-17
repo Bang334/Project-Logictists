@@ -7144,11 +7144,18 @@ export class TripsService {
         }
 
         let pollRes: any;
+        const pollAttemptTimeoutMs =
+          consecutivePollErrors === 0
+            ? 4_500
+            : Math.min(10_000, 4_500 + consecutivePollErrors * 1_500);
         try {
           pollRes = await axios.get(
             `${this.optimizerUrl}/optimize-fleet/jobs/${encodeURIComponent(jobKey)}`,
             {
-              timeout: deadlineMs === undefined ? 15_000 : Math.max(1, Math.min(15_000, deadlineMs - Date.now())),
+              timeout:
+                deadlineMs === undefined
+                  ? pollAttemptTimeoutMs
+                  : Math.max(1, Math.min(pollAttemptTimeoutMs, deadlineMs - Date.now())),
               headers: { Connection: 'close' },
               ...(options.attemptSignal ? { signal: options.attemptSignal } : {}),
             },
@@ -7161,13 +7168,13 @@ export class TripsService {
           consecutivePollErrors += 1;
           if (
             isTransientPollError(pollErr) &&
-            consecutivePollErrors <= 6 &&
-            (deadlineMs === undefined || Date.now() + 700 < deadlineMs)
+            consecutivePollErrors <= 8 &&
+            (deadlineMs === undefined || Date.now() + 300 < deadlineMs)
           ) {
             this.logger.warn(
-              `Transient poll error for optimizer job ${jobKey} (${consecutivePollErrors}/6): ${pollErr?.code || pollErr?.message}`,
+              `Transient poll error for optimizer job ${jobKey} (${consecutivePollErrors}/8): ${pollErr?.code || pollErr?.message}`,
             );
-            await sleepWithAbort(Math.min(5000, 700 * 2 ** (consecutivePollErrors - 1)));
+            await sleepWithAbort(Math.min(4_000, 300 * 2 ** (consecutivePollErrors - 1)));
             continue;
           }
           if (isTransientPollError(pollErr)) {

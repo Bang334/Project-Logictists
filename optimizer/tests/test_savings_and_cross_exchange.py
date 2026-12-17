@@ -573,3 +573,161 @@ def test_savings_prefers_local_vehicle_over_cheaper_remote_and_supports_lifo_ove
     assert not appended[0]
     assert appended[1]
 
+
+def test_construction_only_disables_layout_search_during_savings_and_uses_full_search_budget(monkeypatch):
+    import app.hybrid_alns_engine as hybrid_alns_engine
+
+    base = comparison_request()
+    engine = PackingAwareHybridALNSOptimizer(
+        base,
+        time_budget_seconds=10.0,
+        random_seed=0,
+        should_split_orders=False,
+        construction_only=True,
+    )
+    observed = {}
+
+    def spy_build_savings(self, vehicle_indices, deadline):
+        observed["allow_layout_search_inside"] = self._allow_layout_search
+        observed["budget_sec"] = deadline - time.perf_counter()
+        routes = [[] for _ in self.vehicles]
+        return routes
+
+    monkeypatch.setattr(PackingAwareHybridALNSOptimizer, "_build_savings_construction", spy_build_savings)
+    # Build >LARGE_SEED_ORDER_COUNT proxy by lowering module threshold only for budget-share check
+    monkeypatch.setattr(hybrid_alns_engine, "LARGE_SEED_ORDER_COUNT", 1)
+
+    engine.solve()
+
+    assert observed["allow_layout_search_inside"] is False
+    assert engine._allow_layout_search is True
+    # Must not apply the 0.65 ALNS-reserve cut when construction_only=True (search_deadline ~= 6.8s on 10s limit)
+    assert observed["budget_sec"] >= 6.0
+
+
+def test_salvage_prefers_local_region_empty_vehicle_over_larger_remote_vehicle():
+    from app.models import (
+        CargoItem,
+        CostPolicy,
+        DriverOption,
+        FleetOptimizationRequest,
+        FleetVehicle,
+        LocationPoint,
+        OrderPair,
+    )
+
+    dn_depot = LocationPoint(id="dep-dn", name="DN", latitude=16.0544, longitude=108.2022, province_code="DN")
+    hcm_depot = LocationPoint(id="dep-hcm", name="HCM", latitude=10.7769, longitude=106.7009, province_code="SG")
+    v_dn_heavy = FleetVehicle(
+        id="veh-dn-heavy",
+        source_vehicle_id="phys-dn",
+        crew_branch_id="dn",
+        service_day_index=0,
+        plate_number="43C-HEAVY",
+        depot=dn_depot,
+        length_cm=600.0,
+        width_cm=220.0,
+        height_cm=220.0,
+        payload_limit_kg=15_000.0,
+        fuel_consumption_liters_per_100_km=20.0,
+        load_fuel_surcharge_percent_at_full_payload=0.0,
+        fixed_operating_cost_vnd=100_000,
+        available_start_sec=0,
+        available_end_sec=600_000,
+    )
+    v_hcm_small = v_dn_heavy.model_copy(
+        update={
+            "id": "veh-hcm-small",
+            "source_vehicle_id": "phys-hcm",
+            "crew_branch_id": "hcm",
+            "plate_number": "51C-LOCAL",
+            "depot": hcm_depot,
+            "length_cm": 420.0,
+            "width_cm": 180.0,
+            "height_cm": 180.0,
+            "payload_limit_kg": 5_000.0,
+        }
+    )
+    drivers = [
+        DriverOption(
+            id="drv-dn",
+            source_driver_id="drv-dn",
+            crew_branch_id="dn",
+            service_day_index=0,
+            full_name="Driver DN",
+            license_class="C",
+            fixed_salary_monthly_vnd=0,
+            trip_base_pay_vnd=100_000,
+            per_km_pay_vnd=1_000,
+        ),
+        DriverOption(
+            id="drv-hcm",
+            source_driver_id="drv-hcm",
+            crew_branch_id="hcm",
+            service_day_index=0,
+            full_name="Driver HCM",
+            license_class="C1",
+            fixed_salary_monthly_vnd=0,
+            trip_base_pay_vnd=100_000,
+            per_km_pay_vnd=1_000,
+        ),
+    ]
+    p_hcm = LocationPoint(id="p-bd", name="BD", latitude=10.9804, longitude=106.6519, province_code="BD")
+    d_hcm = LocationPoint(id="d-hcm", name="Q7", latitude=10.7340, longitude=106.7218, province_code="SG")
+    order_south = OrderPair(
+        id="ord-south",
+        order_number="S1",
+        pickup_location=p_hcm,
+        delivery_location=d_hcm,
+        pickup_window_start_sec=0,
+        pickup_window_end_sec=400_000,
+        delivery_window_start_sec=0,
+        delivery_window_end_sec=400_000,
+        items=[
+            CargoItem(
+                id="it-south",
+                order_id="ord-south",
+                length_cm=100.0,
+                width_cm=100.0,
+                height_cm=100.0,
+                weight_kg=1_500.0,
+            )
+        ],
+    )
+    # Nodes: 0:dep-dn, 1:dep-hcm, 2:p-bd, 3:d-hcm
+    dist = [
+        [0, 950_000, 940_000, 960_000],
+        [950_000, 0, 25_000, 12_000],
+        [940_000, 25_000, 0, 32_000],
+        [960_000, 12_000, 32_000, 0],
+    ]
+    dur = [[m // 15 for m in row] for row in dist]
+    req = FleetOptimizationRequest(
+        job_id="salvage-region-locality",
+        vehicles=[v_dn_heavy, v_hcm_small],
+        drivers=drivers,
+        orders=[order_south],
+        policy=CostPolicy(
+            fuel_price_per_liter_vnd=23_500,
+            monthly_working_minutes=12_480,
+            unassigned_order_penalty_vnd=5_000_000,
+            late_delivery_penalty_mode="NONE",
+            late_delivery_penalty_value=0,
+            out_of_region_order_penalty_vnd=250_000,
+        ),
+        distance_matrix_meters=dist,
+        duration_matrix_seconds=dur,
+    )
+    eng = PackingAwareHybridALNSOptimizer(req, time_budget_seconds=5.0, random_seed=0, should_split_orders=False)
+    res = eng._build_final_response(
+        [[], []],
+        ["ord-south"],
+        include_benchmarks=False,
+        spatial_time_budget_seconds=5.0,
+        allow_route_salvage=True,
+    )
+    assert not res.unassigned_orders
+    assert len(res.routes) == 1
+    assert res.routes[0].vehicle_id == "phys-hcm"
+    assert res.routes[0].route_id == "veh-hcm-small"
+

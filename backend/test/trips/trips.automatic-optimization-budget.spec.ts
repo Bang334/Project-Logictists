@@ -2447,7 +2447,83 @@ describe('TripsService automatic optimization search budget', () => {
           headers: { Connection: 'close' },
         }),
       );
+      expect(call[1]?.timeout).toBeLessThan(10_000);
     }
+    expect(axiosGet.mock.calls[0]?.[1]?.timeout).toBe(4_500);
+    expect(axiosGet.mock.calls[1]?.[1]?.timeout).toBe(6_000);
+    expect(axiosGet.mock.calls[2]?.[1]?.timeout).toBe(7_500);
+    expect(outcome.best.proposal.result.total_cost_vnd).toBe(260_000);
+  });
+
+  it('recovers from ECONNABORTED poll timeout using sub-10s timeout so progress does not go stale', async () => {
+    const {
+      service,
+      axiosPost,
+      axiosGet,
+      reportProgress,
+      routeResult,
+    } = createAsyncFleetPollTestHarness([false]);
+
+    axiosPost.mockResolvedValueOnce({ data: { id: 'fleet-job-1', status: 'RUNNING' } });
+    axiosGet
+      .mockRejectedValueOnce(
+        Object.assign(new Error('timeout of 4500ms exceeded'), { code: 'ECONNABORTED' }),
+      )
+      .mockResolvedValueOnce({
+        data: {
+          id: 'fleet-job-1',
+          status: 'SUCCEEDED',
+          progress: {
+            phase: 'COMPLETED',
+            stagnant_sec: 1,
+            patience_sec: 80,
+            best_score: 260_000,
+            best_operating_cost_vnd: 260_000,
+            served_count: 1,
+            candidate_count: 1,
+            has_verified_solution: true,
+            stop_reason: 'CONVERGENCE',
+            score_history: [],
+          },
+          result: {
+            job_id: 'fleet-job-1',
+            solver_run_count: 1,
+            fully_served_candidate_count: 1,
+            stop_mode: 'CONVERGENCE',
+            stop_reason: 'CONVERGENCE',
+            candidates: [
+              {
+                rank: 1,
+                search_strategy: 'Hybrid ALNS (seed 0)',
+                solver_objective: 260_000,
+                is_best_found: true,
+                result: routeResult,
+              },
+            ],
+          },
+        },
+      });
+
+    const outcome = await service.executeAutomaticOptimization(
+      user,
+      { idempotencyKey: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', branchId },
+      'job-async-timeout-retry-1',
+      reportProgress,
+    );
+
+    expect(axiosGet).toHaveBeenCalledTimes(2);
+    expect(axiosGet.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        timeout: 4_500,
+        headers: { Connection: 'close' },
+      }),
+    );
+    expect(axiosGet.mock.calls[1][1]).toEqual(
+      expect.objectContaining({
+        timeout: 6_000,
+        headers: { Connection: 'close' },
+      }),
+    );
     expect(outcome.best.proposal.result.total_cost_vnd).toBe(260_000);
   });
 });
