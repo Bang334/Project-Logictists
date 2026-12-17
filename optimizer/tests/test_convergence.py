@@ -1347,3 +1347,166 @@ def test_staged_convergence_stops_at_first_verified_timeout(monkeypatch):
     assert batch.no_plan_status == "TIMEOUT"
     assert all(p.get("phase") != "POLISHING_3D" for p in emitted)
     assert any(p.get("phase") == "FINALIZING" for p in emitted)
+
+
+def test_staged_convergence_waits_for_p1_quorum_and_launches_fresh_explorer_for_large_fleet(monkeypatch):
+    import queue as queue_mod
+    from concurrent.futures import Future
+    from threading import Event as ThreadEvent
+    import app.multi_start as ms_module
+    from test_multi_start import _mock_plan
+
+    base = comparison_request()
+    template = base.orders[0]
+    orders = [
+        template.model_copy(update={
+            "id": f"ord-{i}",
+            "order_number": f"ORD-{i}",
+            "source_order_id": f"ord-{i}",
+            "split_group_id": None,
+            "pickup_location": template.pickup_location.model_copy(update={"id": f"p-{i}"}),
+            "delivery_location": template.delivery_location.model_copy(update={"id": f"d-{i}"}),
+            "items": [template.items[0].model_copy(update={"id": f"pkg-{i}", "order_id": f"ord-{i}"})],
+        })
+        for i in range(80)
+    ]
+    n_nodes = len(base.vehicles) + 2 * len(orders)
+    request = base.model_copy(update={
+        "orders": orders,
+        "distance_matrix_meters": [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)],
+        "duration_matrix_seconds": [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)],
+        "rolling_next_dispatch_sec": 86400,
+        "use_savings_initialization": True,
+        "convergence_patience_seconds": 15.5,
+        "safety_limit_seconds": 60,
+        "hybrid_seed_count": 3,
+    })
+    slow_plan = _mock_plan("p1-slow", "SUCCESS", 180_000, [o.id for o in orders])
+    better_p1_plan = _mock_plan("p1-better", "SUCCESS", 110_000, [o.id for o in orders])
+    p1_futs: list[tuple[Future, int]] = []
+    alns_starts: list[tuple[int, dict | None]] = []
+    real_wait = ms_module.concurrent.futures.wait
+
+    class _FakeManager:
+        def Queue(self):
+            return queue_mod.Queue()
+
+        def Event(self):
+            return ThreadEvent()
+
+        def shutdown(self):
+            pass
+
+    class _FakeCtx:
+        def Manager(self):
+            return _FakeManager()
+
+    class ProcessPoolExecutor:
+        def __init__(self, max_workers, **_kwargs):
+            self.max_workers = max_workers
+
+        def submit(self, fn, *args, **kwargs):
+            fut = Future()
+            seed = args[2]
+            constructing = bool(kwargs.get("construction_only", False))
+            if constructing:
+                if seed in (0, 1):
+                    fut.set_result((seed, slow_plan.model_dump(), {"selection_score_vnd": 180_000, "active_route_count": 1}, [], None))
+                else:
+                    p1_futs.append((fut, seed))
+            else:
+                alns_starts.append((seed, args[4]))
+                fut.set_result((seed, better_p1_plan.model_dump(), {"selection_score_vnd": 100_000, "active_route_count": 1}, [], None))
+            return fut
+
+        def shutdown(self, **_kwargs):
+            pass
+
+    wait_round = 0
+
+    def fake_wait(fs, timeout=None, return_when=None):
+        nonlocal wait_round
+        wait_round += 1
+        if wait_round == 2 and p1_futs:
+            # Two P1 workers finished, 3rd still running: handoff must NOT happen yet!
+            assert not alns_starts
+            fut, s = p1_futs.pop(0)
+            fut.set_result((s, better_p1_plan.model_dump(), {"selection_score_vnd": 110_000, "active_route_count": 1}, [], None))
+        return real_wait(fs, timeout=timeout, return_when=return_when)
+
+    monkeypatch.setattr(ms_module.os, "cpu_count", lambda: 6)
+    monkeypatch.setattr(ms_module.multiprocessing, "get_context", lambda *_a, **_k: _FakeCtx())
+    monkeypatch.setattr(ms_module.concurrent.futures, "ProcessPoolExecutor", ProcessPoolExecutor)
+    monkeypatch.setattr(ms_module.concurrent.futures, "wait", fake_wait)
+    monkeypatch.setattr(ms_module.MultiStartFleetOptimizer, "_direct_benchmark", lambda self: (None, None))
+    monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms_module, "_rolling_plan", lambda _req, plan: plan)
+
+    batch = ms_module.MultiStartFleetOptimizer(request).solve(max_candidates=1)
+    assert batch.candidates
+    # Handoff waited for the 3rd P1 worker's better plan AND kept 1 of 3 ALNS slots as a fresh explorer.
+    assert len(alns_starts) >= 3
+    first_three = alns_starts[:3]
+    assert first_three[0][1] is not None and first_three[0][1]["total_cost_vnd"] == 110_000
+    assert first_three[1][1] is not None and first_three[1][1]["total_cost_vnd"] == 110_000
+    assert first_three[2][1] is None
+
+
+def test_rolling_multi_day_horizon_activates_fleet_diversification_modes(monkeypatch):
+    import app.multi_start as ms_module
+    from test_multi_start import _mock_plan
+
+    base = comparison_request()
+    wide_vehicles = [
+        v.model_copy(update={"service_day_index": 0, "available_start_sec": 28_800, "available_end_sec": 579_600})
+        for v in base.vehicles
+    ]
+    template = base.orders[0]
+    orders = [
+        template.model_copy(update={
+            "id": f"ord-div-{i}",
+            "order_number": f"ODIV-{i}",
+            "source_order_id": f"ord-div-{i}",
+            "split_group_id": None,
+            "pickup_location": template.pickup_location.model_copy(update={"id": f"p-div-{i}"}),
+            "delivery_location": template.delivery_location.model_copy(update={"id": f"d-div-{i}"}),
+            "items": [template.items[0].model_copy(update={"id": f"pkg-div-{i}", "order_id": f"ord-div-{i}"})],
+        })
+        for i in range(80)
+    ]
+    n_nodes = len(wide_vehicles) + 2 * len(orders)
+    request = base.model_copy(update={
+        "vehicles": wide_vehicles,
+        "orders": orders,
+        "distance_matrix_meters": [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)],
+        "duration_matrix_seconds": [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)],
+        "rolling_next_dispatch_sec": 115_200,
+    })
+
+    captured_modes: dict[int, str] = {}
+    mock_plan = _mock_plan("div-mock", "SUCCESS", 100_000, [o.id for o in orders])
+
+    class FakeHybridOptimizer:
+        def __init__(self, req, **kwargs):
+            captured_modes[int(kwargs["random_seed"])] = kwargs["diversification_mode"]
+            self.time_limit_sec = kwargs.get("time_budget_seconds")
+
+        def solve(self, hard_deadline=None):
+            return mock_plan
+
+    monkeypatch.setattr(ms_module, "PackingAwareHybridALNSOptimizer", FakeHybridOptimizer)
+    monkeypatch.setattr(ms_module, "_can_seed_run_daytime_only", lambda _req: False)
+    monkeypatch.setattr(ms_module, "is_fully_served", lambda *_a, **_k: True)
+
+    req_dict = request.model_dump()
+    for s in (3, 4, 5):
+        ms_module._solve_hybrid_worker_bundle(
+            req_dict, req_dict, seed=s, time_budget=30.0, warm_plan=mock_plan.model_dump(),
+        )
+
+    assert captured_modes == {
+        3: "economic_diverse",
+        4: "fleet_parallel",
+        5: "standard",
+    }
+

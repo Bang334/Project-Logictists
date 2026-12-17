@@ -457,6 +457,10 @@ def _solve_hybrid_worker_bundle(
         )
         distinct_days = sorted({v.service_day_index for v in request.vehicles})
         compare_horizons = len(distinct_days) > 1
+        has_multi_day_horizon = compare_horizons or (
+            request.rolling_next_dispatch_sec is not None
+            and max((int(v.available_end_sec) for v in request.vehicles), default=0) > 86_400
+        )
         compact_days_hint = (
             _estimate_hybrid_lower_bound_days(request)
             if not construction_only and seed == 0 and compare_horizons and 12 <= len(request.orders) < 80
@@ -581,17 +585,17 @@ def _solve_hybrid_worker_bundle(
         if daytime_seed:
             solver_request = _daytime_seed_request(solver_request)
         diversification_mode = "standard"
-        if not daytime_seed and compare_horizons and len(request.orders) >= 80:
+        if not daytime_seed and has_multi_day_horizon and len(request.orders) >= 80:
             if seed < 3:
                 if seed == 1:
                     diversification_mode = "fleet_parallel"
                 elif seed == 2:
                     diversification_mode = "economic_diverse"
             else:
-                mode_slot = (seed - 3) % 4
-                if mode_slot == 2:
+                mode_slot = (seed - 3) % 3
+                if mode_slot == 0:
                     diversification_mode = "economic_diverse"
-                elif mode_slot == 3:
+                elif mode_slot == 1:
                     diversification_mode = "fleet_parallel"
         stopped_already = stop_event_proxy is not None and stop_event_proxy.is_set()
         ortools_seed_pool = (
@@ -1753,7 +1757,7 @@ class MultiStartFleetOptimizer:
             and (conv_policy.safety_limit_seconds is None or conv_policy.safety_limit_seconds >= 8.0)
         )
         worker_cap = (
-            max(MAX_PARALLEL_HYBRID_SEEDS, min(8, max(4, cpu_count - 1)))
+            max(MAX_PARALLEL_HYBRID_SEEDS, min(5, max(4, cpu_count - 1)))
             if cpu_count >= 5
             else (max(MAX_PARALLEL_HYBRID_SEEDS, min(4, cpu_count)) if run_concurrent_ils else MAX_PARALLEL_HYBRID_SEEDS)
         )
@@ -2157,10 +2161,11 @@ class MultiStartFleetOptimizer:
                     if safety_deadline is not None
                     else conv_policy.polish_budget_seconds
                 )
+                if staged_search:
+                    rem_polish = min(rem_polish, 12.0)
                 min_polish = 5.0 if len(self.objective_request.orders) >= 150 else 2.2
                 if (
                     not self._is_stop_requested()
-                    and not staged_search
                     and len(self.objective_request.orders) >= 40
                     and rem_polish >= min_polish
                     and not self._is_cancelled()
@@ -2396,8 +2401,9 @@ class MultiStartFleetOptimizer:
             construction_worker_budget: Optional[float] = worker_budget
             if staged_search:
                 # Bound the work of one Savings batch so the job also has time for ALNS.
+                base_p1_budget = 48.0 if (parallel_workers >= 4 and len(self.request.orders) >= 200) else 40.0
                 construction_worker_budget = (
-                    (36.0 if len(self.request.orders) >= 200 else 32.0)
+                    (base_p1_budget if len(self.request.orders) >= 200 else 32.0)
                     if len(self.request.orders) >= LARGE_SEED_ORDER_COUNT
                     else 15.0
                 )
@@ -2421,15 +2427,27 @@ class MultiStartFleetOptimizer:
             parallel_alns = staged_search and use_process_pool and len(self.request.orders) >= LARGE_SEED_ORDER_COUNT
             deep_workers: set[concurrent.futures.Future] = set()
             deep_target = max(1, parallel_workers - 1) if parallel_workers >= 4 else parallel_workers
+            alns_submitted_count = 0
 
             def submit_worker(kind: str, eff_seed: int) -> concurrent.futures.Future:
+                nonlocal alns_submitted_count
                 if kind == "hybrid":
-                    start_plan = None if constructing else warm_plan
+                    is_fresh_explorer = (
+                        not constructing
+                        and parallel_alns
+                        and len(self.request.orders) >= 80
+                        and conv_policy.patience_seconds >= 15.0
+                        and (alns_submitted_count % 3 == 2)
+                    )
+                    if not constructing:
+                        alns_submitted_count += 1
+                    start_plan = None if (constructing or is_fresh_explorer) else warm_plan
                     budget = construction_worker_budget if constructing else worker_budget
                     small_neighborhood = False
-                    if parallel_alns and not constructing:
+                    if parallel_alns and not constructing and not is_fresh_explorer:
                         # Keep most parallel workers in unbounded full-ALNS search while at most
-                        # one slot periodically refreshes from the newest audited incumbent.
+                        # one slot periodically refreshes from the newest audited incumbent, and
+                        # every 3rd ALNS slot explores an independent fresh start.
                         start_plan = verified_start() or warm_plan
                         if len(deep_workers) >= deep_target and start_plan and not start_plan.get("unassigned_orders"):
                             budget = min(budget, 45.0) if budget is not None else 45.0
@@ -2564,9 +2582,10 @@ class MultiStartFleetOptimizer:
                                 and conv_policy.patience_seconds >= 15.0
                                 and (worker_budget is None or worker_budget >= 15.0)
                             ):
-                                settle_cap = min(5.0, max(1.0, (construction_worker_budget or 20.0) * 0.15))
+                                settle_cap = min(14.0, max(3.0, (construction_worker_budget or 20.0) * 0.35))
+                                p1_quorum = parallel_workers if parallel_workers <= 3 else max(3, parallel_workers - 1)
                                 p1_settle_ready = (
-                                    p1_complete_workers >= min(3, parallel_workers)
+                                    p1_complete_workers >= p1_quorum
                                     or (now_perf - p1_first_complete_at) >= settle_cap
                                 )
                             if can_handoff and p1_settle_ready and (complete_start is not None or not pending):

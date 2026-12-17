@@ -4699,7 +4699,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         )
         cur_routes = self._consolidate_delivery_cycles(cur_routes, missing, consolidate_deadline)
         rem_after_cyc = max(0.0, deadline - time.perf_counter())
-        if rem_after_cyc > 0.2:
+        if (
+            self.diversification_mode != "fleet_parallel"
+            and rem_after_cyc > 0.2
+            and not (self._is_rolling and len(self.orders) >= 80 and sum(bool(r) for r in cur_routes) >= 20)
+        ):
             across_deadline = min(
                 deadline,
                 time.perf_counter() + min(5.5, max(0.45, rem_after_cyc * 0.38)),
@@ -4720,7 +4724,11 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     time.perf_counter() + min(3.5, max(0.3, (deadline - time.perf_counter()) * 0.38)),
                 )
                 cur_routes = self._consolidate_across_routes(cur_routes, missing, polish_across_deadline)
-        try_today = self._is_rolling and self.random_seed % 3 == 1
+        try_today = (
+            self._is_rolling
+            and self.diversification_mode == "standard"
+            and self.random_seed % 3 == 1
+        )
         if (
             (try_today or self.diversification_mode in ("fleet_parallel", "economic_diverse"))
             and not missing
@@ -4785,7 +4793,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         primary_chain_cap = 14
         if self.random_seed > 0:
             if len(self.orders) >= 60:
-                diverse_specs = ((2, 12), (0, 12), (3, 14), (1, 10), (2, 14), (0, 14), (3, 10))
+                diverse_specs = ((2, 12), (0, 12), (0, 14), (2, 14), (0, 10), (2, 10), (0, 16))
                 primary_order_variant, primary_chain_cap = diverse_specs[
                     (self.random_seed - 1) % len(diverse_specs)
                 ]
@@ -4831,6 +4839,24 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             self._ils_elite_routes_pool,
             key=lambda entry: self._audit_compare_key(self._rank_candidate_for_audit(entry[1], entry[2])),
         )
+        if (
+            not missing
+            and len(self.orders) >= 60
+            and (self._is_rolling or self.diversification_mode in ("fleet_parallel", "economic_diverse"))
+            and (deadline - time.perf_counter()) >= 3.0
+        ):
+            reb_dl = min(deadline - 0.5, time.perf_counter() + min(4.0, (deadline - time.perf_counter()) * 0.45))
+            if reb_dl - time.perf_counter() >= 1.2:
+                reb_routes, reb_changed, reb_snaps = self._rebalance_fleet_span(
+                    routes, reb_dl, departure_day_only=False
+                )
+                if reb_changed:
+                    for snap in reb_snaps:
+                        self._ils_elite_routes_pool.append((self._candidate_key(snap, missing), snap, missing))
+                    base_rank = self._audit_compare_key(self._rank_candidate_for_audit(routes, missing))
+                    reb_rank = self._audit_compare_key(self._rank_candidate_for_audit(reb_routes, missing))
+                    if reb_rank < base_rank or self.diversification_mode == "fleet_parallel":
+                        routes = reb_routes
         self._construction_audit_fallback = (copy.deepcopy(routes), list(missing))
         return routes
 
