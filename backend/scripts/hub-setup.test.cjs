@@ -53,6 +53,13 @@ test('additive dependency repair preserves CREATE bodies and never drops or trun
  assert.ok(migrationStatements(sql).filter(s=>s.includes('DO $repair$')).length>=10);
 });
 
+test('setup refuses legacy scope or capacity tables before reading or moving resources',async()=>{
+ for(const table of ['user_location_scopes','delivery_capacity_holds']){
+  const schema={map:new Map([[table,new Set()]]),missingTables:[],missingColumns:{}};
+  await assert.rejects(readState({},schema),{message:'SCHEMA_REVIEW_REQUIRED',report:{legacyTables:[table]}});
+ }
+});
+
 test('state query contracts match Prisma and avoid the absent legacy pickup_results relation',async()=>{
  const input=fixture(),queries=[];
  const lookup=new Map(Prisma.dmmf.datamodel.models.map(m=>[m.name,m]));

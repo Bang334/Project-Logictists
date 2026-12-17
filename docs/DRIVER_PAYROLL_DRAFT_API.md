@@ -48,4 +48,6 @@ Trang **Bảng lương tài xế** (`/driver-payroll`) dùng `GET /settings/driv
 
 Kết quả là số liệu tạm tính theo kỳ và các chuyến đủ bằng chứng tại thời điểm đọc. Chi nhánh được lấy từ hồ sơ quản lý tài xế. Mức giờ và km đã đối soát trong bản lưu được dùng khi tính thống kê. Tiền tính đúng theo từng khoản, còn căn cứ thiếu xuất hiện ở trạng thái **Chờ đối soát**. Xem thống kê không tạo bản lương hay thay đổi bản đã lưu dùng cho API Mobile.
 
+Admin chọn phạm vi trên thanh đầu trang. Khi chọn **Toàn công ty**, Web bỏ tham số `branchId`. Khi chọn một chi nhánh, Web gửi mã định danh của chi nhánh đó và tải lại bảng lương từ trang đầu.
+
 Sau khi ghi nhận hoàn thành chuyến, outbox phát `driver-payroll:updated` cho phiên Web có quyền xem. Sự kiện chỉ yêu cầu tải lại, không mang dữ liệu lương. Web đọc lại theo bộ lọc hiện tại, đồng thời đọc lại khi nối lại socket và định kỳ nếu kết nối gián đoạn.

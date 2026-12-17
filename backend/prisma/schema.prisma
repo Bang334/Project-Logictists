@@ -127,7 +127,6 @@ model User {
   recordedLeaves EmployeeLeave[]
   recordedVehicleUnavailability VehicleUnavailability[]
   driverPodFiles PodFile[] @relation("DriverPodOwner")
-  locationScopes UserLocationScope[]
   id               String            @id @default(uuid())
   username         String            @unique
   password         String
@@ -178,7 +177,6 @@ model Branch {
   region Region? @relation(fields: [regionId], references: [id], onDelete: Restrict)
   @@index([regionId])
   customerBranches CustomerBranch[]
-  locationScopes UserLocationScope[]
   id                            String          @id @default(uuid())
   code                          String          @unique
   name                          String
@@ -1487,7 +1485,6 @@ model Location {
   incomingServiceRoutes WarehouseServiceRoute[] @relation("ServiceRouteDestination")
   warehouseReceipts WarehouseReceipt[]
   @@index([provinceCode, active])
-  locationScopes UserLocationScope[]
   id                      String                 @id @default(uuid())
   code                    String                 @unique
   name                    String
@@ -2000,26 +1997,6 @@ model PackageEvent {
 
   @@index([packageId, occurredAt])
   @@map("package_events")
-}
-
-model UserLocationScope {
-  id         String    @id @default(uuid())
-  userId     String
-  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  role       Role
-  scopeType  ScopeType
-  branchId   String?
-  branch     Branch?   @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  locationId String?
-  location   Location? @relation(fields: [locationId], references: [id], onDelete: Restrict)
-  active     Boolean   @default(true)
-  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
-  updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
-
-  @@unique([userId, role, scopeType, branchId, locationId], map: "user_role_scopes_identity_key")
-  @@index([branchId, active])
-  @@index([locationId, active])
-  @@map("user_location_scopes")
 }
 
 // Immutable per-physical-package outcome, tied to its command event and plan snapshot.

@@ -1,6 +1,6 @@
 const { Prisma } = require('@prisma/client');
 const { makePlan, branchForProvince } = require('./hub-setup-plan.cjs');
-const MODEL_NAMES = new Set(['Region','Branch','Location','Customer','CustomerBranch','CustomerUser','Employee','EmployeeLeave','VehicleUnavailability','Vehicle','VehicleType','Driver','DriverShift','Order','OrderStop','OrderItem','Package','PackageEvent','Allocation','StopTask','Trip','TripStop','DriverAssignment','ResourceReservation','DeliveryCapacityHold','User','UserRoleScope','UserLocationScope','AccessRole','Permission','RolePermission','AuthSession','ProcessedCommand','AuditLog','OrderEvent','WarehouseReceipt','WarehouseReceiptItem','WarehouseServiceRoute','OptimizationJob','TransferShipment']);
+const MODEL_NAMES = new Set(['Region','Branch','Location','Customer','CustomerBranch','CustomerUser','Employee','EmployeeLeave','VehicleUnavailability','Vehicle','VehicleType','Driver','DriverShift','Order','OrderStop','OrderItem','Package','PackageEvent','Allocation','StopTask','Trip','TripStop','DriverAssignment','ResourceReservation','User','UserRoleScope','AccessRole','Permission','RolePermission','AuthSession','ProcessedCommand','AuditLog','OrderEvent','WarehouseReceipt','WarehouseReceiptItem','WarehouseServiceRoute','OptimizationJob','TransferShipment']);
 const models = Prisma.dmmf.datamodel.models.filter(m => MODEL_NAMES.has(m.name));
 if (models.length !== MODEL_NAMES.size) throw new Error('Regenerate Prisma Client from the current schema.');
 async function catalog(db) {
@@ -17,6 +17,11 @@ async function catalog(db) {
   return { map, missingTables, missingColumns };
 }
 async function state(db, schema) {
+  // Retired models cannot be checked or locked by the current Prisma client.
+  const legacyTables = ['delivery_capacity_holds', 'user_location_scopes'].filter(name => schema.map?.has(name));
+  if (legacyTables.length) {
+    throw Object.assign(new Error('SCHEMA_REVIEW_REQUIRED'), { report: { legacyTables } });
+  }
   if (Object.keys(schema.missingColumns).length || schema.missingTables.some(t => !['customer_branches','driver_shifts'].includes(t))) {
     throw Object.assign(new Error('SCHEMA_REVIEW_REQUIRED'), { report: { missingTables:schema.missingTables, missingColumns:schema.missingColumns } });
   }
@@ -39,13 +44,11 @@ async function state(db, schema) {
     // The allocation/task guards above already block those orders, including released history.
     hasPhysicalEvidence:packages.some(p=>p.currentTripId||['LOADED','DELIVERED','DAMAGED'].includes(p.status)||p.deliveryResults.length||p.warehouseReceiptItems.length||p.events.length)}));
   const orderIds=orders.map(o=>o.id);
-  const [activeTrips,liveReservations,liveHolds,stock,scopes,legacyScopes,users,otherLocations,jobs,transfers] = await Promise.all([
+  const [activeTrips,liveReservations,stock,scopes,users,otherLocations,jobs,transfers] = await Promise.all([
     db.trip.count({where:{status:{notIn:['COMPLETED','CANCELLED']},OR:[{managingBranchId:{in:retiring}},{vehicleId:{in:vehicleIds}},{assignments:{some:{driverId:{in:driverIds}}}},{stops:{some:{locationId:{in:movingIds}}}}]}}),
     db.resourceReservation.count({where:{status:{in:['HELD','ACTIVE']},OR:[{vehicleId:{in:vehicleIds}},{driverId:{in:driverIds}}]}}),
-    db.deliveryCapacityHold.count({where:{status:{in:['HELD','ACTIVE']},OR:[{vehicleId:{in:vehicleIds}},{driverId:{in:driverIds}},{orderIds:{hasSome:orderIds}}]}}),
     db.package.count({where:{currentLocationId:{in:movingIds}}}),
     db.userRoleScope.count({where:{active:true,OR:[{branchId:{in:retiring}},{locationId:{in:movingIds}}]}}),
-    db.userLocationScope.count({where:{active:true,OR:[{branchId:{in:retiring}},{locationId:{in:movingIds}}]}}),
     db.user.count({where:{branchId:{in:retiring}}}),
     db.location.count({where:{managingBranchId:{in:retiring},type:{not:'CENTRAL_WAREHOUSE'},active:true}}),
     db.optimizationJob.count({where:{status:{in:['PENDING','RUNNING','RETRYING','CANCEL_REQUESTED']}}}),
@@ -53,8 +56,8 @@ async function state(db, schema) {
   ]);
   const employees=await db.employee.findMany({where:{branchId:{in:retiring},employmentStatus:{not:'TERMINATED'}},orderBy:{id:'asc'},select:{id:true,branchId:true,version:true,updatedAt:true}});
   const mismatchedEmployees=await db.employee.count({where:{driverProfile:{id:{in:driverIds}},branchId:{notIn:retiring}}});
-  return {...skeleton,orders,employees,guards:{ACTIVE_TRIPS:activeTrips,LIVE_RESERVATIONS:liveReservations,LIVE_DELIVERY_HOLDS:liveHolds,STOCK_AT_MOVING_WAREHOUSE:stock,
-    ACTIVE_ROLE_SCOPES_NEED_REVIEW:scopes,ACTIVE_LEGACY_SCOPES_NEED_REVIEW:legacyScopes,USER_HOME_BRANCH_NEEDS_REVIEW:users,OTHER_ACTIVE_NTR_LOCATIONS:otherLocations,
+  return {...skeleton,orders,employees,guards:{ACTIVE_TRIPS:activeTrips,LIVE_RESERVATIONS:liveReservations,STOCK_AT_MOVING_WAREHOUSE:stock,
+    ACTIVE_ROLE_SCOPES_NEED_REVIEW:scopes,USER_HOME_BRANCH_NEEDS_REVIEW:users,OTHER_ACTIVE_NTR_LOCATIONS:otherLocations,
     ACTIVE_OPTIMIZATION_JOBS:jobs,IN_TRANSIT_TRANSFERS:transfers,DRIVER_EMPLOYEE_BRANCH_MISMATCH:mismatchedEmployees}};
 }
 async function lockTables(tx, schema) {

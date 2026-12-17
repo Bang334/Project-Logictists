@@ -39,14 +39,28 @@ for (const company of [true, false]) test(`driver payroll statistics follows ${c
   });
   await page.goto('/driver-payroll');
   await expect(page.getByRole('heading', { name: 'Bảng lương tài xế' })).toBeVisible();
-  await expect(page.getByRole('combobox', { name: 'Chi nhánh', exact: true })).toHaveCount(company ? 1 : 0);
+  await expect(page.getByRole('combobox', { name: 'Chi nhánh', exact: true })).toHaveCount(0);
+  const scope = page.getByRole('combobox', { name: 'Chi nhánh làm việc' });
+  await expect(scope).toHaveCount(company ? 1 : 0);
   const row = page.getByRole('row').filter({ hasText: 'Tài xế QA' });
   await expect(row.getByText('1 suất')).toBeVisible();
   if (company) {
-    await page.getByRole('combobox', { name: 'Chi nhánh', exact: true }).click();
-    const filtered = page.waitForRequest(request => new URL(request.url()).searchParams.get('branchId') === branchId);
-    await page.locator('.ant-select-dropdown:visible').getByText('HCM · Chi nhánh HCM', { exact: true }).click();
+    const payrollRequest = (id: string | null) => page.waitForRequest(request => {
+      const url = new URL(request.url());
+      return url.pathname === '/settings/driver-pay/statistics' && url.searchParams.get('branchId') === id;
+    });
+    await page.locator('.tms-navbar-branch').getByText('Toàn công ty').click();
+    const filtered = payrollRequest(branchId);
+    await page.locator('.ant-select-dropdown:visible').getByText('Chi nhánh HCM', { exact: true }).click();
     await filtered;
+    const restored = payrollRequest(branchId);
+    await page.reload();
+    await restored;
+    await page.locator('.tms-navbar-branch').getByText('Chi nhánh HCM').click();
+    const all = payrollRequest(null);
+    await page.locator('.ant-select-dropdown:visible').getByText('Toàn công ty', { exact: true }).click();
+    await all;
+    await expect(row.getByText('1 suất')).toBeVisible();
   }
   await expect.poll(() => !!notifyCompletion).toBe(true);
   trips = 2;

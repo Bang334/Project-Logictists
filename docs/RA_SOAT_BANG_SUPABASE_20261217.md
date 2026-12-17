@@ -1,5 +1,7 @@
 # Rà soát bảng Supabase ngày 17/12/2026
 
+> **Cập nhật sau rà soát** — Đã áp dụng [migration xóa bảng trống `user_location_scopes`](../backend/prisma/migrations/20261217160000_drop_user_location_scopes/migration.sql) trên Supabase. Kiểm tra sau migration ghi nhận 87 bảng trong `public` và 276 dòng trong `user_role_scopes`. Các số liệu dưới đây là ảnh chụp trước khi xóa. Script thiết lập kho đã bỏ truy vấn model cũ và sẽ yêu cầu rà soát nếu phát hiện bảng cũ.
+
 Kiểm tra lúc 14:45 giờ Việt Nam qua Backend đang kết nối Supabase chính thức. Đếm chính xác từng bảng trong `public` bằng giao dịch chỉ đọc, đối chiếu với Prisma, code chạy của Backend/Web/Mobile và ràng buộc PostgreSQL. Kết quả có **88 bảng**, gồm **29 bảng trống** và **59 bảng có dữ liệu**. Phần lý do bên dưới mô tả luồng đang ghi dữ liệu hoặc chức năng chưa thấy triển khai. Số dòng hiện tại chưa cho biết trước đây bảng đã từng có dữ liệu hay chưa.
 
 ## 9 bảng có thể cân nhắc bỏ

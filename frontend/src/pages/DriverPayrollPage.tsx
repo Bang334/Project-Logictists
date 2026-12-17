@@ -19,14 +19,14 @@ export default function DriverPayrollPage() {
   const { user, branchId: activeBranchId } = useAuth();
   const company = isCompanyAdmin(user);
   const [month, setMonth] = useState(currentMonth);
-  const [branchId, setBranchId] = useState<string>();
+  const branchId = company ? activeBranchId : undefined;
   const [search, setSearch] = useState('');
   const [review, setReview] = useState<'READY' | 'REVIEW'>();
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
   const pageSize = 25;
-  const load = useCallback(() => getDriverPayrollStatistics({ month, branchId: company ? branchId : undefined,
-    search: search || undefined, review, page, pageSize }), [month, company, branchId, search, review, page]);
+  const load = useCallback(() => getDriverPayrollStatistics({ month, branchId,
+    search: search || undefined, review, page, pageSize }), [month, branchId, search, review, page]);
   const { data, error, loading, reload } = useHubResource(load, revision, 45_000);
 
   useEffect(() => {
@@ -70,9 +70,6 @@ export default function DriverPayrollPage() {
         <Input type="month" aria-label="Kỳ lương" data-testid="driver-payroll-month" value={month} max={currentMonth()} onChange={event => {
           if (/^20\d{2}-(0[1-9]|1[0-2])$/.test(event.target.value) && event.target.value <= currentMonth()) { setMonth(event.target.value); setPage(1); }
         }} />
-        {company && <Select aria-label="Chi nhánh" placeholder="Tất cả chi nhánh" allowClear showSearch optionFilterProp="label"
-          style={{ width: 245 }} value={branchId} onChange={value => { setBranchId(value); setPage(1); }}
-          options={(data?.branches ?? []).map(branch => ({ value: branch.id, label: `${branch.code} · ${branch.name}` }))} />}
         <Input.Search aria-label="Tìm tài xế" placeholder="Tên hoặc mã tài xế" maxLength={100} allowClear
           onSearch={value => { setSearch(value.trim()); setPage(1); }} />
         <Select aria-label="Trạng thái đối soát" placeholder="Tất cả trạng thái đối soát" allowClear style={{ width: 225 }}
