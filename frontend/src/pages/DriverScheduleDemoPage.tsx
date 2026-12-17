@@ -163,7 +163,7 @@ export default function DriverScheduleDemoPage({
   const stoppingReplan = useRef(false);
   const [sendingReplanCancel, setSendingReplanCancel] = useState(false);
   const cancelingReplan = useRef(false);
-  const requestId = useRef<string | null>(null);
+  const requestId = useRef<{ id: string; all: boolean } | null>(null);
   const replanRequest = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState<'start' | 'stop' | 'cancel' | 'apply' | 'advance' | 'apply-day' | null>(null);
   const [applyingCandidate, setApplyingCandidate] = useState<number | null>(null);
@@ -419,7 +419,7 @@ export default function DriverScheduleDemoPage({
     }
   }
 
-  async function run(action: 'start' | 'stop' | 'cancel' | 'apply' | 'advance' | 'apply-day', candidateNumber?: number, progress = state) {
+  async function run(action: 'start' | 'stop' | 'cancel' | 'apply' | 'advance' | 'apply-day', candidateNumber?: number, progress = state, all = false) {
     if (busy || (action === 'advance' && replanRequest.current)) return;
     setBusy(action);
     if (action === 'apply' && candidateNumber !== undefined) {
@@ -430,10 +430,13 @@ export default function DriverScheduleDemoPage({
     const activeDatasetId = current?.dataset_id ?? (datasetId !== DEFAULT_DATASET_ID ? datasetId : undefined);
     try {
       if (action === 'start') {
-        requestId.current ??= crypto.randomUUID();
-        const started = await (datasetId !== DEFAULT_DATASET_ID && source !== 'database'
-          ? tripsApi.startDriverScheduleDemo(requestId.current, source, datasetId)
-          : tripsApi.startDriverScheduleDemo(requestId.current, source));
+        if (requestId.current?.all !== all) requestId.current = { id: crypto.randomUUID(), all };
+        const id = requestId.current.id;
+        const started = await (all
+          ? tripsApi.startDriverScheduleDemo(id, source, datasetId, true)
+          : datasetId !== DEFAULT_DATASET_ID && source !== 'database'
+            ? tripsApi.startDriverScheduleDemo(id, source, datasetId)
+            : tripsApi.startDriverScheduleDemo(id, source));
         requestId.current = null;
         setResume(null);
         setJob(started);
@@ -684,7 +687,11 @@ export default function DriverScheduleDemoPage({
               job.status === 'NO_COMPLETE_PLAN' ? 'Chưa tìm được phương án khả thi cho ca ngày 1.' : 'Lượt tối ưu gặp lỗi.'
           } />}
           <div className="demo-initial-actions">
-            {!jobRunning && job?.status !== 'SUCCEEDED' && <Button type="primary" icon={<ThunderboltOutlined />} loading={busy === 'start'} onClick={() => void run('start')}>Tối ưu ngày 1</Button>}
+            {!jobRunning && job?.status !== 'SUCCEEDED' && <>
+              <Button disabled={!!busy} onClick={() => void run('start')}>Tối ưu ngày 1</Button>
+              <Button type="primary" icon={<ThunderboltOutlined />} disabled={!!busy} loading={busy === 'start'}
+                onClick={() => void run('start', undefined, state, true)}>Tối ưu tất cả</Button>
+            </>}
             {job?.status === 'SUCCEEDED' && <Button disabled={!!busy} onClick={reset}>Lượt demo mới</Button>}
             {jobRunning && <Button disabled={job?.status === 'CANCEL_REQUESTED'} loading={busy === 'cancel'} onClick={() => void run('cancel')}>Hủy tối ưu</Button>}
             {jobRunning && pollFailed && <Button onClick={() => retryPoll(value => value + 1)}>Kiểm tra trạng thái</Button>}

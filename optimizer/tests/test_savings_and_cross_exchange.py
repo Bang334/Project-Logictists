@@ -52,6 +52,27 @@ def test_insertion_scan_matches_full_schedule_after_changing_positions():
     assert accepted >= 2
 
 
+def test_daily_savings_builds_committed_chain_before_waiting_orders(monkeypatch):
+    request = comparison_request()
+    for order in request.orders:
+        order.split_group_id = None
+        order.source_order_id = order.id
+    request.rolling_required_order_ids = [request.orders[1].id]
+    request.rolling_next_dispatch_sec = 86400
+    engine = PackingAwareHybridALNSOptimizer(request, time_budget_seconds=30, construction_only=True)
+    observed = []
+    append = engine._append_delivery_cycles
+
+    def inspect(routes, *args, **kwargs):
+        observed.append((set(engine._assigned_order_ids(routes)), [o.id for o in kwargs["orders_override"]]))
+        return append(routes, *args, **kwargs)
+
+    monkeypatch.setattr(engine, "_append_delivery_cycles", inspect)
+    plan = engine.solve()
+    assert observed == [({"part-1"}, ["part-0"])]
+    assert {s.order_id for r in plan.routes for s in r.stops if s.stop_type == "DELIVERY"} == {"part-0", "part-1"}
+
+
 def test_construction_worker_builds_and_audits_savings_without_search(monkeypatch):
     from app import hybrid_alns_engine, multi_start
 

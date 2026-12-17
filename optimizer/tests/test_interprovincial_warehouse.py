@@ -1331,6 +1331,41 @@ def test_cross_day_vehicle_and_driver_overlap_and_min_inter_trip_rest() -> None:
     assert check_cross_day_resource_conflicts([r0_d, r1_d], veh_map, min_inter_trip_rest_sec=28_800) is True
 
 
+def test_driver_with_one_hour_left_cannot_take_two_hour_round_trip_until_monday():
+    from app.driver_matcher import DriverMatcher
+    from app.models import DrivingRestPolicy, OptimizedRoute, SpatialValidationResult
+    from test_benchmark_contract import comparison_request
+
+    request = comparison_request()
+    h = 3600
+    request.policy.driving_rest_policy = DrivingRestPolicy(week_start_sec=-6 * 86400)
+    request.vehicles = [
+        request.vehicles[0].model_copy(update=dict(
+            id=f"v-{day}", source_vehicle_id="v", service_day_index=day,
+            available_start_sec=day * 86400 + 8*h, available_end_sec=day * 86400 + 17*h,
+        )) for day in (0, 1)
+    ]
+    template = request.drivers[0]
+    request.drivers = [
+        template.model_copy(update=dict(
+            id=f"{name}-{day}", source_driver_id=name, service_day_index=day,
+            week_start_sec=-6 * 86400, calendar_week_index=day,
+            initial_weekly_driving_sec=used * h, trip_base_pay_vnd=pay,
+        ))
+        for day, name, used, pay in [(0, "A", 47, 0), (0, "B", 46, 10000), (1, "A", 0, 0)]
+    ]
+    routes = [
+        OptimizedRoute(
+            route_id=f"v-{day}", vehicle_id="v", plate_number="TEST", service_day_index=day,
+            start_time_sec=day * 86400 + 8*h, end_time_sec=day * 86400 + 10*h,
+            vehicle_length_cm=100, vehicle_width_cm=50, total_distance_km=80,
+            total_duration_minutes=120, total_driving_sec=2*h, return_travel_time_sec=h,
+            stops=[], spatial_validation=SpatialValidationResult(is_valid=True),
+        ) for day in (0, 1)
+    ]
+    assert [r.driver_id for r in DriverMatcher(request).assign_drivers_to_routes(routes)] == ["B", "A"]
+
+
 def test_calendar_driving_limit_splits_at_monday_midnight():
     from app.interprovincial import calendar_week_totals, max_calendar_driving_seconds
 

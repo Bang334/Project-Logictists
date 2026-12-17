@@ -4775,6 +4775,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         started = time.perf_counter()
         budget = max(0.0, deadline - started)
         primary_budget = min(22.0, budget * 0.80) if budget >= 12.0 else min(12.0, budget * 0.72)
+        # Parallel seeds already diversify the chains during a daily replan.
+        replan = bool(self.request.rolling_required_order_ids)
+        if replan:
+            primary_budget = min(primary_budget, 12.0)
         fit_cache: Dict[Tuple[str, Tuple[Any, ...]], bool] = {}
         prioritize_day_drivers = self.diversification_mode in ("fleet_parallel", "economic_diverse")
         primary_order_variant: Optional[int] = None
@@ -4806,7 +4810,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         )
         for sequence, overlap, prefer_overlap, order_variant, chain_cap, day_drivers in variants:
             now = time.perf_counter()
-            if self._is_stopped() or deadline - now < 6.0:
+            if replan or self._is_stopped() or deadline - now < 6.0:
                 break
             candidate, pending = build_savings_routes(
                 self,

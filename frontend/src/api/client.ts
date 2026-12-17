@@ -508,10 +508,14 @@ export const tripsApi = {
       source === 'database' ? '/trips/demo/database-schedule' : '/trips/demo/driver-schedule',
       source !== 'database' && datasetId && datasetId !== '500' ? { params: { datasetId }, signal } : { signal },
     )).data),
-  startDriverScheduleDemo: async (requestId: string, source: 'file' | 'database' = 'file', datasetId?: string) =>
+  startDriverScheduleDemo: async (requestId: string, source: 'file' | 'database' = 'file', datasetId?: string, optimizeAll = false) =>
     parseScheduleDemoJob((await apiClient.post<unknown>(
       source === 'database' ? '/trips/demo/database-schedule/jobs' : '/trips/demo/driver-schedule/jobs',
-      source !== 'database' && datasetId && datasetId !== '500' ? { requestId, datasetId } : { requestId },
+      {
+        requestId,
+        ...(source !== 'database' && datasetId && datasetId !== '500' ? { datasetId } : {}),
+        ...(optimizeAll ? { optimizeAll } : {}),
+      },
     )).data),
   getDriverScheduleDemoJob: async (jobId: string, signal?: AbortSignal) =>
     parseScheduleDemoJob((await apiClient.get<unknown>(`/trips/demo/driver-schedule/jobs/${jobId}`, { signal })).data),

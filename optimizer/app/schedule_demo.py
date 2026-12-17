@@ -2312,16 +2312,16 @@ def _release_daily_unpicked(replay: Replay, routes: tuple[ReplayRoute, ...], day
     return updated, required
 
 
-def _rolling_search_limits(
+def _rolling_patience_seconds(
     order_count: int, package_count: int, matched_crews: int,
-) -> tuple[float, int]:
-    """Candidate multiplier and ALNS idle seconds, before selection."""
+) -> int:
+    """ALNS idle seconds based on the backlog before selection."""
     if order_count <= 30 and package_count <= 151:
         if matched_crews == 3:
-            return 3.0, 40
+            return 40
         if matched_crews == 4:
-            return 4.0, 20
-    return 4.0, 80
+            return 20
+    return 80
 
 
 def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ...],
@@ -2428,10 +2428,10 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
         effective_search_sec = derive_search_seconds_from_ceiling(settings.max_time_seconds)
     else:
         effective_search_sec = None
-    multiplier = 3.0
+    multiplier = 4.0 if day == 1 else 3.0
     phase_limits: dict[str, bool | float] = {}
     if settings.stop_mode == "CONVERGENCE" and effective_search_sec is None:
-        multiplier, alns = _rolling_search_limits(
+        alns = _rolling_patience_seconds(
             len({o.source_order_id or o.id for o in waiting}),
             sum(len(o.items) for o in waiting), len(matched_vehicles),
         )
@@ -2464,14 +2464,14 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
                 workloads.append(min(crew_work))
         if not workloads:
             return None
-        # Previously assigned orders count toward the fourfold target, including draft trips.
+        # Previously assigned orders count toward the daily target, including draft trips.
         estimated = len(required) or max(1, int(crew_seconds * len(workloads) / sum(workloads)))
         cap, package_cap = compute_fleet_scaled_rolling_caps(
             matched_crew_count=len(matched_vehicles),
             estimated_order_count=estimated,
             required_order_count=len(required),
             effective_search_seconds=effective_search_sec,
-            candidate_multiplier=4.0 if required else multiplier,
+            candidate_multiplier=multiplier,
             add_required_on_top=False,
         )
         if reopened_ids:
@@ -3330,7 +3330,7 @@ def replan_snapshot_key(
     snapshot_key.append(settings.model_dump())
     if daily_dispatch:
         # A rerun from an applied previous day must not reuse an obsolete proposal.
-        snapshot_key.append('joint-fourfold-v4')
+        snapshot_key.append('joint-threefold-v5')
     return uuid5(NAMESPACE_URL, json.dumps(snapshot_key)), settings
 
 
@@ -3852,6 +3852,7 @@ def cancel_driver_schedule_replan(job_id: UUID, request: DemoJobCommand) -> Demo
 
 class StartDemoJob(DemoJobCommand):
     request_id: UUID
+    optimize_all: bool = Field(default=False, strict=True)
     solver_settings: DemoSolverSettings | None = None
     database_orders: list[OrderPair] | None = Field(default=None, min_length=500, max_length=500)
 
@@ -3902,6 +3903,7 @@ class DemoJobView(StrictContractModel):
 class DemoJob:
     owner_id: str
     cancel: Event
+    optimize_all: bool = False
     stop: Event = field(default_factory=Event)
     dataset_id: str = DEFAULT_DATASET_ID
     solver_settings: DemoSolverSettings | None = None
@@ -3978,7 +3980,18 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
         indexes = {o.id: len(base.vehicles) + 2 * i for i, o in enumerate(base.orders)}
         solve_deadline = monotonic() + effective_safety
         # Start the solver's first-day budget after preparing the local candidate pool.
-        request = _daily_request(replay, 1, (), base.orders, indexes, set(), settings, solve_deadline)
+        if job.optimize_all:
+            # Use the actual multi-day slots and road matrix from the replay.
+            # Unlike a rolling batch, no order may be deferred.
+            request = base.model_copy(update={
+                'vehicles': [v.model_copy(update={'return_to_depot': True, 'end_depot': None})
+                             for v in base.vehicles],
+                'rolling_next_dispatch_sec': None,
+                'rolling_required_order_ids': [],
+                'use_savings_initialization': settings.stop_mode == 'CONVERGENCE',
+            })
+        else:
+            request = _daily_request(replay, 1, (), base.orders, indexes, set(), settings, solve_deadline)
         if request is None:
             status = 'NO_COMPLETE_PLAN'
             return
@@ -3987,7 +4000,8 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
             job.pool_order_count = len(request.orders)
             job.step_index = 1
             job.stage_title = 'Bước 2/4 · Tối ưu lộ trình Hybrid ALNS & xếp chồng 3D'
-            job.stage_detail = f'Đang giải {len(request.orders)}/{len(base.orders)} đơn ứng viên ca 1 trên đa luồng seed & hội tụ tự động…'
+            job.stage_detail = (f'Xếp đủ {len(request.orders)} đơn theo ca, tính cả chặng về kho xuất phát.'
+                                if job.optimize_all else f'Đang xếp {len(request.orders)}/{len(base.orders)} đơn ứng viên ca 1.')
         slot_wait = min(5.0, max(0.2, solve_deadline - monotonic()))
         if not _SOLVER_SLOTS.acquire(timeout=slot_wait):
             status = 'FAILED'
@@ -4048,6 +4062,16 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
                 )
                 routes = tuple(project_route(route) for route in plan.routes)
                 served = planned_order_ids(routes)
+                if job.optimize_all:
+                    rest, weekly = resolve_rest_policy_limits(request.policy.driving_rest_policy)
+                    if (plan.status != 'SUCCESS' or plan.unassigned_orders
+                            or served != {o.id for o in request.orders}
+                            or check_cross_day_resource_conflicts(
+                                plan.routes, {v.id: v for v in request.vehicles},
+                                min_inter_trip_rest_sec=rest, max_weekly_driving_sec=weekly,
+                                driver_by_id={d.id: d for d in request.drivers},
+                            )):
+                        continue
                 verify_manifest(routes, [order for order in request.orders if order.id in served], handoffs=handoffs)
                 total = Counter(
                     stop.order_id
@@ -4098,7 +4122,7 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
                     additions=(),
                     routes=routes,
                     handoffs=handoffs,
-                    daily_dispatch=True,
+                    daily_dispatch=not job.optimize_all,
                 )
                 route_sig = tuple(
                     (
@@ -4230,7 +4254,8 @@ def start_driver_schedule_demo(request: StartDemoJob):
     with _JOB_LOCK:
         previous = _JOBS.get(job_id)
         if previous is not None:
-            if previous.solver_settings != request.solver_settings or previous.dataset_id != replay.dataset_id:
+            if (previous.solver_settings != request.solver_settings or previous.dataset_id != replay.dataset_id
+                    or previous.optimize_all != request.optimize_all):
                 raise HTTPException(409, 'request_id đã được sử dụng với cấu hình solver khác.')
             return previous.view(job_id)
         if any(job.status in ('RUNNING', 'STOP_REQUESTED', 'CANCEL_REQUESTED') for job in _JOBS.values()):
@@ -4240,6 +4265,7 @@ def start_driver_schedule_demo(request: StartDemoJob):
         job = DemoJob(
             owner_id=request.owner_id,
             cancel=Event(),
+            optimize_all=request.optimize_all,
             dataset_id=replay.dataset_id,
             solver_settings=request.solver_settings,
             search_budget_sec=base_search,

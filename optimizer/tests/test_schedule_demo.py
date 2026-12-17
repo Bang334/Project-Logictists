@@ -564,19 +564,20 @@ def test_daily_request_scales_overnight_capacity_and_package_cap():
     assert len(tight.orders) < len(standard.orders)
 
 
-def test_daily_request_counts_reopened_orders_inside_fourfold_target():
+@pytest.mark.parametrize('day, extra', [(1, 30), (2, 20), (3, 20)])
+def test_daily_request_counts_reopened_orders_inside_daily_target(day, extra):
     replay = load_replay()
     base = replay.request
     indexes = {order.id: len(base.vehicles) + 2 * i for i, order in enumerate(base.orders)}
     required = {order.id for order in base.orders[:10]}
     request = schedule_demo._daily_request(
-        replay, 2, (), base.orders, indexes, required, schedule_demo.DemoSolverSettings(),
+        replay, day, (), base.orders, indexes, required, schedule_demo.DemoSolverSettings(),
         monotonic() + 120, reopened_ids=required,
     )
     assert request is not None
     selected = {order.id for order in request.orders}
     assert required <= selected
-    assert len(selected - required) == 30
+    assert len(selected - required) == extra
 
 
 @pytest.mark.parametrize('stop_early', [False, True])

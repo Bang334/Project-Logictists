@@ -1,5 +1,15 @@
 # Kế hoạch chọn đơn chuyển hàng giữa các kho theo từng đợt
 
+### Demo lịch tài xế ngày 17/12/2026
+
+Trong demo cuốn chiếu, ngày 1 chọn tối đa 4 lần năng lực ước tính. Từ ngày 2 dùng hệ số 3 cho cả hai chế độ chạy, thay cho hệ số ở bảng bên dưới. Khi có đơn cũ bắt buộc xếp lại, tính cả các đơn này trong trần. Với 88 đơn cũ, xét thêm tối đa 176 đơn chờ. Vẫn áp dụng trần kiện và tài nguyên hiện có.
+
+Khi có đơn bắt buộc, mỗi tiến trình Savings dựng một phương án, ghép chuỗi đơn bắt buộc trước rồi chèn đơn chờ. ALNS nhận toàn bộ tập ứng viên. Phương án giữ lịch cũ dùng cùng danh sách đơn chờ để đối chiếu.
+
+### Tối ưu tất cả trên trang tối ưu và demo ngày 17/12/2026
+
+Tính cả chặng về kho xuất phát trong 48 giờ lái mỗi tuần của từng tài xế. Nếu không đủ giờ đi và về thì dùng tài xế khác còn giờ hoặc xếp vào ca hợp lệ từ thứ Hai kế tiếp. Giữ giới hạn ngày, nghỉ và ca thực tế. Chế độ theo đợt giữ quy tắc riêng.
+
 ### Điều chỉnh theo quy mô ngày 16/12/2026
 
 Áp dụng cho đợt cuốn chiếu tự hội tụ khi không đặt ngân sách tìm kiếm cố định. Bảng này cập nhật các mốc chung ở những mục bên dưới. Đếm đơn gốc và kiện của tập chờ trước khi cắt ứng viên, dùng số cặp xe–tài xế tương thích ghép được trong ca.
