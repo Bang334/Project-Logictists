@@ -304,7 +304,7 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
         profile = restored;
       } else {
         username = input.username;
-        auth = await transport.login(username, input.password);
+        auth = await transport.login(username, input.password, true);
         if (auth.user.role !== "CUSTOMER") throw new ShopFixtureError("NO_SHOP_ACCESS");
         profile = await transport.profile(auth);
       }
@@ -333,12 +333,20 @@ export function createShopProductRepository(transport: HubTransport): ShopReposi
     } catch (error) {
       if (auth && "username" in input) void transport.logout(auth).catch(() => undefined);
       if (error instanceof ShopFixtureError) throw error;
+      if (error instanceof HubHttpError && error.code === "ACCOUNT_DISABLED") {
+        throw new ShopFixtureError("ACCOUNT_DISABLED");
+      }
       const failure = loginFailure(error, !!auth);
       throw new ShopFixtureError(failure === "NO_ACCESS" ? "NO_SHOP_ACCESS" : failure);
     }
   }
   return {
     live: true,
+    registerShop: transport.registerShop,
+    async changeShopPassword(session, current, next) {
+      await transport.changeShopPassword(active(session).auth, current, next);
+      active(session);
+    },
     submissionCheck(session) {
       active(session);
       return submissionCheck(transport.authority,session.member.userId,session.member.shop.id);

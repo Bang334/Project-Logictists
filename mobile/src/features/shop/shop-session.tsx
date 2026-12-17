@@ -17,6 +17,8 @@ export type ShopSelection = {
 export type ShopRepository = Omit<ShopFixtureRepository, "signIn"> & {
   signIn(username: string, password: string): Promise<ShopFixtureSession | ShopSelection>;
   live?: true;
+  registerShop?: import("../hub-live/transport").HubTransport["registerShop"];
+  changeShopPassword?(session: ShopFixtureSession, current: string, next: string): Promise<void>;
   submissionCheck?(session:ShopFixtureSession): ReturnType<typeof import("./create-order/submission-check").submissionCheck>;
   lookupFor?(session: ShopFixtureSession): import("./create-order/address-provider").AddressProvider;
   addressProvider?: import("./create-order/address-provider").AddressProvider;
@@ -34,6 +36,7 @@ interface ShopSessionValue {
   repository: ShopRepository;
   signIn(username: string, password: string): Promise<void>;
   chooseShop(id: string): void;
+  passwordChanged(session: ShopFixtureSession): void;
   logout(): void;
   expire(session: ShopFixtureSession): void;
 }
@@ -124,6 +127,12 @@ export function ShopFixtureProvider({ children, repository }: PropsWithChildren<
     setState({ phase: "ANONYMOUS" });
   }
 
+  function passwordChanged(owner: ShopFixtureSession) {
+    if (active.current !== owner) return;
+    logout();
+    setState({ phase: "ANONYMOUS", message: "Đã đổi mật khẩu và đăng xuất mọi thiết bị. Hãy đăng nhập lại." });
+  }
+
   function chooseShop(id: string) {
     const selected = choice.current;
     if (!selected) return;
@@ -135,7 +144,7 @@ export function ShopFixtureProvider({ children, repository }: PropsWithChildren<
     } catch { logout(); }
   }
 
-  return <ShopSessionContext.Provider value={{ state, repository: fixture, signIn, chooseShop, logout, expire }}>
+  return <ShopSessionContext.Provider value={{ state, repository: fixture, signIn, chooseShop, logout, expire, passwordChanged }}>
     {children}
   </ShopSessionContext.Provider>;
 }
