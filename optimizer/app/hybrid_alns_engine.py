@@ -4791,12 +4791,18 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         prioritize_day_drivers = self.diversification_mode in ("fleet_parallel", "economic_diverse")
         primary_order_variant: Optional[int] = None
         primary_chain_cap = 14
+        primary_lam_seq: Optional[float] = None
+        primary_lam_ovl: Optional[float] = None
+        primary_pref_ovl: Optional[bool] = None
         if self.random_seed > 0:
             if len(self.orders) >= 60:
-                diverse_specs = ((2, 12), (0, 12), (0, 14), (2, 14), (0, 10), (2, 10), (0, 16))
+                diverse_specs = ((0, 12), (0, 14), (0, 10), (3, 12), (0, 16), (3, 14), (0, 12))
                 primary_order_variant, primary_chain_cap = diverse_specs[
                     (self.random_seed - 1) % len(diverse_specs)
                 ]
+                if self.diversification_mode == "fleet_parallel":
+                    # Sequential-only overlap (prefer_overlap=False) inflates dense rolling km by ~20,000 km.
+                    primary_lam_seq, primary_lam_ovl, primary_pref_ovl = (0.96, 1.08, True)
             else:
                 primary_order_variant = self.random_seed % 4
                 primary_chain_cap = (14, 16, 18, 20)[self.random_seed % 4]
@@ -4806,19 +4812,30 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             min(deadline, started + primary_budget),
             prioritize_non_overnight_day_assign=prioritize_day_drivers,
             fit_cache=fit_cache,
+            lambda_seq_override=primary_lam_seq,
+            lambda_ovl_override=primary_lam_ovl,
+            prefer_overlap_override=primary_pref_ovl,
             order_sort_variant=primary_order_variant,
             max_orders_per_chain=primary_chain_cap,
         )
         self._ils_elite_routes_pool.append((self._candidate_key(routes, missing), routes, missing))
 
-        var_cap_a, var_cap_b = (12, 14) if len(self.orders) >= 60 else (16, 18)
+        if len(self.orders) >= 60:
+            var_cap_a, var_cap_b = (12, 14)
+            var_sort_a = 3 if primary_order_variant in (None, 0) else 0
+            var_sort_b = 0
+        else:
+            var_cap_a, var_cap_b = (16, 18)
+            var_sort_a = (self.random_seed + 1) % 4
+            var_sort_b = (self.random_seed + 2) % 4
         variants = (
-            (0.84, 0.94, bool(self.random_seed % 2 == 1), (self.random_seed + 1) % 4, var_cap_a, not prioritize_day_drivers),
-            (0.78, 0.90, bool(self.random_seed % 2 == 0), (self.random_seed + 2) % 4, var_cap_b, False),
+            (0.84, 0.94, bool(self.random_seed % 2 == 1), var_sort_a, var_cap_a, not prioritize_day_drivers),
+            (0.78, 0.90, bool(self.random_seed % 2 == 0), var_sort_b, var_cap_b, False),
         )
+        min_variant_rem = 10.5 if len(self.orders) >= 120 else 6.0
         for sequence, overlap, prefer_overlap, order_variant, chain_cap, day_drivers in variants:
             now = time.perf_counter()
-            if replan or self._is_stopped() or deadline - now < 6.0:
+            if replan or self._is_stopped() or deadline - now < min_variant_rem:
                 break
             candidate, pending = build_savings_routes(
                 self,

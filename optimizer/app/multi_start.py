@@ -2401,7 +2401,7 @@ class MultiStartFleetOptimizer:
             construction_worker_budget: Optional[float] = worker_budget
             if staged_search:
                 # Bound the work of one Savings batch so the job also has time for ALNS.
-                base_p1_budget = 48.0 if (parallel_workers >= 4 and len(self.request.orders) >= 200) else 40.0
+                base_p1_budget = 48.0 if len(self.request.orders) >= 200 else 40.0
                 construction_worker_budget = (
                     (base_p1_budget if len(self.request.orders) >= 200 else 32.0)
                     if len(self.request.orders) >= LARGE_SEED_ORDER_COUNT

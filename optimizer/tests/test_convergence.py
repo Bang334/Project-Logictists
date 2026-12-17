@@ -1510,3 +1510,81 @@ def test_rolling_multi_day_horizon_activates_fleet_diversification_modes(monkeyp
         5: "standard",
     }
 
+
+def test_staged_p1_budget_gives_full_headroom_for_three_seed_large_fleet(monkeypatch):
+    import queue as queue_mod
+    from concurrent.futures import Future
+    from threading import Event as ThreadEvent
+    import app.multi_start as ms_module
+    from test_multi_start import _mock_plan
+
+    base = comparison_request()
+    template = base.orders[0]
+    orders = [
+        template.model_copy(update={
+            "id": f"ord-b-{i}",
+            "order_number": f"OB-{i}",
+            "source_order_id": f"ord-b-{i}",
+            "split_group_id": None,
+            "pickup_location": template.pickup_location.model_copy(update={"id": f"pb-{i}"}),
+            "delivery_location": template.delivery_location.model_copy(update={"id": f"db-{i}"}),
+            "items": [template.items[0].model_copy(update={"id": f"kb-{i}", "order_id": f"ord-b-{i}"})],
+        })
+        for i in range(200)
+    ]
+    n_nodes = len(base.vehicles) + 2 * len(orders)
+    request = base.model_copy(update={
+        "orders": orders,
+        "distance_matrix_meters": [[0 if i == j else 1000 for j in range(n_nodes)] for i in range(n_nodes)],
+        "duration_matrix_seconds": [[0 if i == j else 60 for j in range(n_nodes)] for i in range(n_nodes)],
+        "rolling_next_dispatch_sec": 115_200,
+        "use_savings_initialization": True,
+        "convergence_patience_seconds": 15.5,
+        "safety_limit_seconds": 180,
+        "hybrid_seed_count": 3,
+    })
+    ok_plan = _mock_plan("p1-200", "SUCCESS", 120_000, [o.id for o in orders])
+    p1_budgets: list[tuple[int, float | None]] = []
+
+    class _FakeManager:
+        def Queue(self):
+            return queue_mod.Queue()
+
+        def Event(self):
+            return ThreadEvent()
+
+        def shutdown(self):
+            pass
+
+    class _FakeCtx:
+        def Manager(self):
+            return _FakeManager()
+
+    class ProcessPoolExecutor:
+        def __init__(self, max_workers, **_kwargs):
+            self.max_workers = max_workers
+
+        def submit(self, fn, *args, **kwargs):
+            fut = Future()
+            seed = args[2]
+            budget = args[3]
+            if kwargs.get("construction_only", False):
+                p1_budgets.append((seed, budget))
+            fut.set_result((seed, ok_plan.model_dump(), {"selection_score_vnd": 120_000, "active_route_count": 1}, [], None))
+            return fut
+
+        def shutdown(self, **_kwargs):
+            pass
+
+    monkeypatch.setattr(ms_module.os, "cpu_count", lambda: 6)
+    monkeypatch.setattr(ms_module.multiprocessing, "get_context", lambda *_a, **_k: _FakeCtx())
+    monkeypatch.setattr(ms_module.concurrent.futures, "ProcessPoolExecutor", ProcessPoolExecutor)
+    monkeypatch.setattr(ms_module.MultiStartFleetOptimizer, "_direct_benchmark", lambda self: (None, None))
+    monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms_module, "_rolling_plan", lambda _req, plan: plan)
+
+    batch = ms_module.MultiStartFleetOptimizer(request).solve(max_candidates=1)
+    assert batch.candidates
+    assert p1_budgets == [(0, 48.0), (1, 48.0), (2, 48.0)]
+
+
