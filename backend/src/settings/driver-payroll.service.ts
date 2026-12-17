@@ -14,13 +14,13 @@ const primary = { role: 'PRIMARY', OR: [{ status: 'ACCEPTED' }, { completionEven
 const jsonObject = (value: Prisma.JsonValue | undefined): Prisma.JsonObject | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
 
-function payrollMonthDates(code: string) {
+function payrollMonthDates(code: string, allowFuture = false) {
   const [year, month] = code.split('-').map(Number);
   const startsOn = new Date(Date.UTC(year, month - 1, 1));
   const endsOn = new Date(Date.UTC(year, month, 0));
   const start = new Date(+startsOn - vietnamOffsetMs);
   const end = new Date(Date.UTC(year, month, 1) - vietnamOffsetMs);
-  if (+start > Date.now()) throw new BadRequestException('Chưa đến kỳ lương được chọn.');
+  if (!allowFuture && +start > Date.now()) throw new BadRequestException('Chưa đến kỳ lương được chọn.');
   const range = { gte: start, lt: end };
   const completedInPeriod = { status: 'COMPLETED',
     OR: [{ actualEndTime: range }, { actualEndTime: null, plannedEndTime: range }],
@@ -227,23 +227,37 @@ export class DriverPayrollService {
   }
 
   async ownSummary(user: Principal, month: string) {
-    const driver = await driverIdentity(this.db, user, 'driver.profile.read');
-    const item = await this.db.payrollItem.findFirst({
-      where: { driverId: driver.id, payrollRun: { status: { in: ['DRAFT', 'CALCULATED', 'APPROVED', 'PAID'] },
+    return this.db.$transaction(async tx => {
+      const driver = await driverIdentity(tx, user, 'driver.profile.read');
+      const item = await this.driverSummaryItem(tx, driver.id, month);
+      if (!item) return { month, payroll: null };
+      const snapshot = item.calculationSnapshot;
+      const issues = snapshot && typeof snapshot === 'object' && 'issues' in snapshot ? snapshot.issues : undefined;
+      const { status, createdAt } = item.payrollRun;
+      return { month, payroll: { status, calculatedAt: createdAt.toISOString(), currency: item.currency,
+        isEstimate: status === 'DRAFT' || status === 'CALCULATED', reviewIssueCount: Array.isArray(issues) ? issues.length : null,
+        amounts: { base: item.baseAmount.toFixed(), trip: item.tripAmount.toFixed(), meals: item.allowanceAmount.toFixed(),
+          overtime: item.overtimeAmount.toFixed(), deductions: item.deductionAmount.toFixed(), gross: item.netAmount.plus(item.deductionAmount).toFixed(),
+          net: item.netAmount.toFixed() } } };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 15_000 });
+  }
+
+  private async driverSummaryItem(tx: Prisma.TransactionClient, driverId: string, month: string) {
+    const item = await tx.payrollItem.findFirst({
+      where: { driverId, payrollRun: { status: { in: ['DRAFT', 'CALCULATED', 'APPROVED', 'PAID'] },
         payrollPeriod: { code: month } } },
       // Approved or paid results take precedence over an estimate.
       orderBy: [{ payrollRun: { status: 'desc' } }, { payrollRun: { createdAt: 'desc' } }, { id: 'desc' }],
       select: { baseAmount: true, tripAmount: true, allowanceAmount: true, overtimeAmount: true, deductionAmount: true,
         netAmount: true, currency: true, calculationSnapshot: true, payrollRun: { select: { status: true, createdAt: true } } },
     });
-    if (!item) return { month, payroll: null };
-    const snapshot = item.calculationSnapshot;
-    const issues = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? snapshot.issues : undefined;
-    const { status, createdAt } = item.payrollRun;
-    return { month, payroll: { status, calculatedAt: createdAt.toISOString(), currency: item.currency,
-      isEstimate: status === 'DRAFT' || status === 'CALCULATED', reviewIssueCount: Array.isArray(issues) ? issues.length : null,
-      amounts: { base: item.baseAmount.toFixed(), trip: item.tripAmount.toFixed(), meals: item.allowanceAmount.toFixed(),
-        overtime: item.overtimeAmount.toFixed(), deductions: item.deductionAmount.toFixed(), gross: item.netAmount.plus(item.deductionAmount).toFixed(),
-        net: item.netAmount.toFixed() } } };
+    if (item) return item;
+    const dates = payrollMonthDates(month, true);
+    if (+dates.startsOn - vietnamOffsetMs > Date.now()) return null;
+    const { results } = await this.calculate(tx, dates, { id: driverId }, {}, true);
+    const row = results[0];
+    if (!row) return null;
+    return { ...row.item, deductionAmount: zero, currency: 'VND',
+      payrollRun: { status: 'DRAFT' as const, createdAt: new Date() } };
   }
 }

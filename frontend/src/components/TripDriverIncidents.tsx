@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import { Alert, Button, Modal, Space, Table, Tag } from 'antd';
+import { ProofButton } from './TripFieldReports';
 import { monitoringApi, type MonitoringIncident } from '../api/monitoring';
 import { useHubMutation, useHubResource } from '../utils/useHubResource';
 
@@ -38,6 +39,7 @@ export default function TripDriverIncidents({ tripId, tripNumber, close, onConfi
           { title: 'Nội dung báo cáo', render: (_, row) => <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
             {row.events[0]?.note || '—'}<br />
             {row.events[0]?.occurredAt && localTime.format(new Date(row.events[0].occurredAt))}
+            <div><ProofButton tripId={tripId} proof={row.events[0]?.driverProof}/></div>
           </div> },
           { title: 'Điểm dừng', render: (_, row) => row.stop.address },
           { title: 'Tiếp nhận', render: (_, row) => row.status === 'OPEN'

@@ -4,6 +4,7 @@ import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
 import { apiErrorMessage } from '../api/client';
+import { ProofButton } from './TripFieldReports';
 import { IncidentAction, MonitoringDetail, MonitoringIncident, monitoringApi } from '../api/monitoring';
 import { useAuth } from '../context/AuthContext';
 import { isCompanyAdmin } from '../utils/navigationAccess';
@@ -191,7 +192,7 @@ export default function HubIncidentsPanel({ detail, openReceipt }: { detail: Mon
                 {event.receiptItem.receipt.receiptNumber}
               </Button></> : <>{eventLabels[event.action] ?? actions[event.action.toLowerCase() as IncidentAction] ?? event.action}
                 {event.tripVersion !== null && <><br />Phiên bản chuyến {event.tripVersion}</>}</> },
-            { title: 'Nội dung / chứng từ', render: (_, event) => <>{event.note}{event.evidenceRef && <><br />{event.evidenceRef}</>}</> },
+            { title: 'Nội dung / chứng từ', render: (_, event) => <>{event.note}{event.action==='DRIVER_REPORTED' && <div><ProofButton tripId={detail.id} proof={event.driverProof}/></div>}{event.evidenceRef && <><br />{event.evidenceRef}</>}</> },
           ]} />
       </>}
     </Modal>

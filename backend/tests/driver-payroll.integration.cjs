@@ -55,6 +55,9 @@ test('driver payroll drafts persist separately and serialize retries on isolated
     const beforeFinish = await request(statisticsPath, { token: leadToken });
     assert.deepEqual(beforeFinish.branches, []);
     assert.deepEqual(beforeFinish.items.map(row => [row.id, row.tripCount]), [[driver.id, 0]]);
+    const before = (await request(ownPath, { token: driverToken })).payroll;
+    assert.equal(before.amounts.trip, '0');
+    assert.equal(before.amounts.gross, beforeFinish.items[0].amounts.gross);
     await db.trip.update({ where: { id: trip.id }, data: { status: 'COMPLETED', actualEndTime: to } });
     const updatedStats = await request(`${statisticsPath}&review=REVIEW&search=ROLE-EMP-0`, { token: leadToken });
     assert.equal(updatedStats.items[0].tripCount, 1);
@@ -67,7 +70,12 @@ test('driver payroll drafts persist separately and serialize retries on isolated
     assert.deepEqual(filteredBranch.items.map(row => [row.id, row.tripCount]), [[otherDriver.id, 0]]);
     await request(ownPath, { status: 401 });
     await request(ownPath, { token, status: 403 });
-    assert.deepEqual(await request(ownPath, { token: driverToken }), { month: '2026-06', payroll: null });
+    const live = (await request(ownPath, { token: driverToken })).payroll;
+    assert.equal(live.isEstimate, true);
+    assert.equal(live.status, 'DRAFT');
+    assert.equal(live.reviewIssueCount, 2);
+    assert.deepEqual(live.amounts, { ...updatedStats.items[0].amounts, deductions: '0', net: '10150000' });
+    assert.equal(await db.payrollItem.count(), 0);
     const body = { branchId: branch.id, month: '2026-06' };
     await request(path, { body, status: 401 });
     const key = randomUUID();
@@ -81,7 +89,9 @@ test('driver payroll drafts persist separately and serialize retries on isolated
     assert.equal(estimate.reviewIssueCount, 2);
     assert.equal(estimate.amounts.meals, '40000');
     assert.equal(estimate.amounts.net, '10150000');
-    assert.deepEqual(await request(ownPath, { token: otherDriverToken }), { month: '2026-06', payroll: null });
+    const other = (await request(ownPath, { token: otherDriverToken })).payroll;
+    assert.deepEqual(other.amounts, { ...filteredBranch.items[0].amounts, deductions: '0', net: filteredBranch.items[0].amounts.gross });
+    assert.equal(other.amounts.trip, '0');
     await request(`${ownPath}&driverId=${driver.id}`, { token: otherDriverToken, status: 400 });
     await request('/hub/driver/payroll/summary?month=2026-13', { token: driverToken, status: 400 });
     const reconciled = { ...body, verifiedDistances: [{ assignmentId: assignment.id, meters: 120_500, evidence: 'QA odometer' }],

@@ -115,6 +115,8 @@ enum PaymentStatus {
 }
 
 model User {
+  reportedTripIncidents TripIncident[]
+  tripIncidentEvents TripIncidentEvent[]
   hubPaymentsConfirmed Order[] @relation("HubPaymentConfirmer")
   requestedManualShifts ManualDriverShiftRequest[] @relation("RequestedManualShifts")
   decidedManualShifts ManualDriverShiftRequest[] @relation("DecidedManualShifts")
@@ -217,6 +219,7 @@ model Branch {
 }
 
 model Vehicle {
+  tripIncidents TripIncident[]
   hubUseApprovals                       HubVehicleUseApproval[]
   id                                    String        @id @default(uuid())
   plateNumber                           String        @unique
@@ -489,6 +492,7 @@ model OrderItem {
 }
 
 model Trip {
+  tripIncidents TripIncident[]
   hubVehicleUseApproval HubVehicleUseApproval?
   driverExecutionSessions DriverExecutionSession[]
   hubRelayLeg String?
@@ -643,6 +647,7 @@ model StopTask {
 }
 
 model DriverAssignment {
+  tripIncidents TripIncident[]
   executionSessions DriverExecutionSession[]
   actualEndTime DateTime? @db.Timestamptz(3)
   completionEventId String? @unique
@@ -1234,6 +1239,7 @@ model OutboxEvent {
 }
 
 model ProcessedCommand {
+  tripIncidentEvent TripIncidentEvent?
   deliveryAttempts DeliveryAttempt[]
   executionEvents ExecutionEvent[]
   id             String   @id @default(uuid())
@@ -1405,6 +1411,7 @@ model AuthSession {
 }
 
 model DriverExecutionSession {
+  tripIncidents TripIncident[]
   id            String           @id @default(uuid())
   authSessionId String
   authSession   AuthSession      @relation(fields: [authSessionId], references: [id], onDelete: Restrict)
@@ -2320,6 +2327,52 @@ model HubIncidentEvent {
   @@index([incidentId, occurredAt, id], map: "hub_incident_events_incident_time_idx")
   @@index([driverProofId])
   @@map("hub_incident_events")
+}
+
+model TripIncident {
+  id String @id @default(uuid())
+  tripId String
+  trip Trip @relation(fields: [tripId], references: [id], onDelete: Restrict)
+  executionSessionId String
+  executionSession DriverExecutionSession @relation(fields: [executionSessionId], references: [id], onDelete: Restrict)
+  assignmentId String
+  assignment DriverAssignment @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
+  reporterId String
+  reporter User @relation(fields: [reporterId], references: [id], onDelete: Restrict)
+  vehicleId String
+  vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  kind String
+  continuation String
+  note String @db.VarChar(2000)
+  locationNote String? @db.VarChar(250)
+  observedAt DateTime @db.Timestamptz(3)
+  receivedAt DateTime @default(now()) @db.Timestamptz(3)
+  status String @default("OPEN")
+  version Int @default(1)
+  acknowledgedAt DateTime? @db.Timestamptz(3)
+  resolvedAt DateTime? @db.Timestamptz(3)
+  events TripIncidentEvent[]
+
+  @@index([tripId, status, receivedAt])
+  @@index([assignmentId, reporterId])
+  @@map("trip_incidents")
+}
+
+model TripIncidentEvent {
+  id String @id @default(uuid())
+  incidentId String
+  incident TripIncident @relation(fields: [incidentId], references: [id], onDelete: Restrict)
+  actorId String
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  commandId String @unique
+  command ProcessedCommand @relation(fields: [commandId], references: [id], onDelete: Restrict)
+  version Int
+  action String
+  driverMessage String? @db.VarChar(2000)
+  occurredAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([incidentId, version])
+  @@map("trip_incident_events")
 }
 
 model DriverPackageProof {

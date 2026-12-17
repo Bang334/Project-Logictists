@@ -39,8 +39,9 @@ HTTP 200 khi đã có kết quả cho tài xế:
 ```
 
 - `DRAFT` và `CALCULATED` có `isEstimate: true`, hiển thị **Tạm tính**. `APPROVED` hiển thị **Đã duyệt**, `PAID` hiển thị **Đã chi**. API ưu tiên bản đã duyệt hoặc đã chi hơn bản tạm tính. Dữ liệu tiền là chuỗi thập phân. `trip` gồm tiền chuyến và tiền km, `overtime` gồm phụ cấp tối và đêm. `reviewIssueCount: null` nghĩa là bản lưu thiếu thông tin trạng thái đối soát.
-- Nếu chưa có bản lưu của chính tài xế trong tháng, HTTP 200 trả `{ "month": "2026-06", "payroll": null }`. Hiển thị **Chưa có bảng lương tháng này**. HTTP 400 cho tháng sai định dạng hoặc tham số ngoài hợp đồng, 401 cho phiên không hợp lệ và 403 cho tài khoản thiếu quyền.
-- App tải khi mở màn, đổi tháng, kéo để làm mới hoặc quay lại từ luồng hoàn thành chuyến. Trong phiên bản này, API đọc bản lương đã lưu và số tiền thay đổi sau khi Backend cập nhật bản nháp. Driver chỉ xem và không gửi xác nhận tiền ăn hay chỉnh số tiền. Mobile không tự tính phụ cấp.
+- Khi chưa có bản lưu cho tài xế trong kỳ hiện tại hoặc trước đó, Backend tính theo cùng quy tắc với Web cho riêng tài xế đăng nhập. Kết quả có `status: "DRAFT"`, `isEstimate: true` và `calculatedAt` là thời điểm tính khi truy vấn. API không ghi kỳ lương hay phiếu lương vào cơ sở dữ liệu.
+- Nếu chưa có bản lưu và kỳ ở tương lai hoặc không có kết quả tính, HTTP 200 trả `{ "month": "2026-06", "payroll": null }`. Hiển thị **Chưa có bảng lương tháng này**. HTTP 400 cho tháng sai định dạng hoặc tham số ngoài hợp đồng, 401 cho phiên không hợp lệ và 403 cho tài khoản thiếu quyền.
+- App tải khi mở màn, đổi tháng, kéo để làm mới hoặc quay lại từ luồng hoàn thành chuyến. Khi chưa có bản lưu, lần tải tiếp theo sẽ tính cả chuyến vừa hoàn thành nếu đủ điều kiện. Khi đã có bản lưu, API trả số liệu của bản đó cho đến khi Backend cập nhật bảng lương. Driver chỉ xem và không gửi xác nhận tiền ăn hay chỉnh số tiền. Mobile không tự tính phụ cấp.
 
 ## Thống kê trên Web
 

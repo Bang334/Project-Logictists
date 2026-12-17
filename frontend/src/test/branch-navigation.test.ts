@@ -9,7 +9,7 @@ function user(role: string, permissions: string[]): User {
 }
 describe('role-based navigation', () => {
   it.each([
-    ['BRANCH_DISPATCH_LEAD', ['trips.approve', 'trips.read', 'orders.read', 'vehicles.read', 'warehouses.read', 'customers.read', 'drivers.read'], 'dispatch-manual', ['dispatch-manual', 'actual-costs', 'driver-payroll', 'warehouses', 'orders', 'fleet', 'customers'], ['hub-orders', 'trips', 'dispatch-auto', 'demo-lich-tai-xe', 'dispatch-publish', 'accounts', 'audit-logs', 'driver-incidents']],
+    ['BRANCH_DISPATCH_LEAD', ['trips.approve', 'trips.read', 'orders.read', 'vehicles.read', 'warehouses.read', 'customers.read', 'drivers.read'], 'dispatch-manual', ['trips', 'dispatch-manual', 'actual-costs', 'driver-payroll', 'warehouses', 'orders', 'fleet', 'customers'], ['hub-orders', 'dispatch-auto', 'demo-lich-tai-xe', 'dispatch-publish', 'accounts', 'audit-logs', 'driver-incidents']],
     ['TRANSPORT_DISPATCHER', ['orders.read', 'orders.write', 'customers.read', 'trips.read', 'trips.plan', 'trips.publishSchedule', 'warehouses.read', 'drivers.read', 'settings.read'], 'hub-orders', ['hub-orders', 'customers', 'trips', 'dispatch-manual', 'dispatch-auto', 'dispatch-publish'], ['accounts', 'audit-logs', 'demo-lich-tai-xe', 'dashboard', 'settings', 'warehouses', 'fleet', 'orders', 'driver-incidents', 'driver-payroll']],
   ] as const)('%s opens its working page and rejects direct URLs outside its duties', (role, permissions, home, allowed, denied) => {
     const profile = user(role, [...permissions]); const can = (p: string) => profile.permissions.includes(p);

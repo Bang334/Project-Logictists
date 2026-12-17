@@ -3,7 +3,7 @@ import { canReadAudit } from '../types/audit';
 import { canManageAccounts } from '../types/accounts';
 
 const branchPages: Record<string, readonly string[]> = {
-  BRANCH_DISPATCH_LEAD: ['dashboard', 'orders', 'warehouses', 'dispatch-manual', 'actual-costs', 'driver-payroll', 'fleet', 'settings', 'customers'],
+  BRANCH_DISPATCH_LEAD: ['trips', 'dashboard', 'orders', 'warehouses', 'dispatch-manual', 'actual-costs', 'driver-payroll', 'fleet', 'settings', 'customers'],
   TRANSPORT_DISPATCHER: ['hub-orders', 'customers', 'dispatch-manual', 'dispatch-auto', 'dispatch-publish', 'trips'],
   WAREHOUSE_OPERATOR: ['warehouses'],
 };

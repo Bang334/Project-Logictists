@@ -3,6 +3,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { AuthRequest, RequirePermission } from '../auth/access';
 import { AssignmentResponseDto, ConfirmDriverPresenceDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPageDto, DriverPresenceQueryDto, DriverRestDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
 import { HubDriverService } from './driver.service';
+import { IncidentPage, ReportTripIncident } from './trip-incidents';
 import { GpsBatchDto } from './gps.boundary';
 import { HubVersionDto } from '../hub/hub.dto';
 
@@ -119,6 +120,18 @@ export class HubDriverController {
     @Param('executionId', ParseUUIDPipe) executionId: string, @Headers('idempotency-key') key: string | undefined,
     @Body() body: DriverPackageIncidentDto) {
     return this.driver.reportIncident(req.user, tripId, executionId, body, key);
+  }
+
+  @Post('assignments/:tripId/executions/:executionId/trip-incidents')
+  reportTrip(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('executionId', ParseUUIDPipe) executionId: string, @Headers('idempotency-key') key: string | undefined,
+    @Body() body: ReportTripIncident) {
+    return this.driver.reportTripIncident(req.user, tripId, executionId, body, key);
+  }
+
+  @Get('assignments/:tripId/trip-incidents') @Header('Cache-Control', 'private, no-store')
+  reports(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string, @Query() q: IncidentPage) {
+    return this.driver.tripIncidents(req.user, tripId, q);
   }
 
   @Get('assignments/:tripId/package-incidents')

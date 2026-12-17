@@ -1,3 +1,5 @@
+import { TripMonitoringController } from './trip-monitoring.controller';
+import { TripMonitoringService } from './trip-monitoring.service';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { HubCommandService } from '../hub/hub-command.service';
@@ -9,7 +11,7 @@ import { PrivateDriverProofStorage } from './private-proof-storage';
 
 @Module({
   imports: [AuthModule, PrismaModule, HubModule],
-  controllers: [HubDriverController],
-  providers: [HubDriverService, HubCommandService, PrivateDriverProofStorage],
+  controllers: [HubDriverController, TripMonitoringController],
+  providers: [TripMonitoringService, HubDriverService, HubCommandService, PrivateDriverProofStorage],
 })
 export class HubDriverModule {}

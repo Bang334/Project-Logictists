@@ -16,6 +16,7 @@ import { driverIdentity, hubTripWhere, primary, singleOwner } from './driver.sco
 
 import { releaseRejectedDriverReservation } from './driver-reservation';
 import { driverGpsFreshnessMs, driverTimestampFutureToleranceMs, GpsBatchDto, GpsSample, normalizeGpsBatch } from './gps.boundary';
+import { incidentPage, IncidentPage, incidentTime, ReportTripIncident } from './trip-incidents';
 import { verifyPhoto } from './photo-validation';
 import { PrivateDriverProofStorage } from './private-proof-storage';
 import { readDriverPublishedPlan } from './published-plan';
@@ -461,13 +462,14 @@ export class HubDriverService {
         }
         if (active[0] && (active[0].executionSession.assignmentId !== lease.assignmentId ||
           active[0].executionSession.authSession.userId !== current.id)) throw new NotFoundException({ code: 'DRIVER_PROOF_NOT_FOUND' });
-        writing = true;
         await this.storage.write(storageKey, bytes);
+        writing = true;
         if (lease.expiresAt <= await this.clock(tx)) throw new ForbiddenException({ code: 'TRACKING_SCOPE_DENIED' });
         const proof = await tx.driverPackageProof.create({ data: { id: proofId, ...scopedProof, executionSessionId: executionId,
           storageKey, sha256: claim.sha256, mediaType: claim.mime, sizeBytes: claim.size, capturedAt,
           uploadStatus: 'UPLOADED', uploadedAt: now, supersedesId: dto.replacesId ?? null,
         } });
+        await publishHubTripUpdate(this.outbox,tx,data.trip,false);
         return hubJson({ commandId, evidenceId: proof.id, executionId, ...scopedProof, sha256: proof.sha256,
           size: proof.sizeBytes, mime: proof.mediaType, verifiedAt: proof.uploadedAt, replacesId: proof.supersedesId });
       });
@@ -542,10 +544,36 @@ export class HubDriverService {
           action: 'DRIVER_REPORTED', note, observedAt, occurredAt: now, driverProofId: dto.proofId,
           tripVersion: data.trip.version, incidentVersion: incident.version,
         } });
+        await publishHubTripUpdate(this.outbox,tx,data.trip,false);
         return hubJson({ commandId, incidentId: incident.id, eventId: event.id, version: incident.version,
           stopId: dto.stopId, packageId: dto.packageId, occurredAt: now });
       });
     return this.durableReceipt(actor, kind, key, receipt);
+  }
+
+  async tripIncidents(actor: Principal, tripId: string, query: IncidentPage) {
+    return this.prisma.$transaction(async tx => {
+      const { assignment } = await this.scope(tx, actor, tripId);
+      return incidentPage(tx, { tripId, assignmentId: assignment.id, reporterId: actor.id }, query);
+    }, snapshot);
+  }
+
+  async reportTripIncident(actor: Principal, tripId: string, executionId: string, dto: ReportTripIncident, key?: string) {
+    return this.commands.run(actor, 'DRIVER_TRIP_INCIDENT', key, { ...dto, tripId, executionId },
+      async (tx, current) => { await this.activeLease(tx, current, tripId, executionId); },
+      async (tx, commandId, current) => {
+        const { data, lease, now } = await this.activeLease(tx, current, tripId, executionId);
+        this.verifyVersions(data, lease.assignmentId, dto);
+        const observedAt = incidentTime(dto.observedAt, lease.startedAt, now, driverTimestampFutureToleranceMs);
+        const report = await tx.tripIncident.create({ data: {
+          tripId, executionSessionId: executionId, assignmentId: lease.assignmentId, reporterId: current.id,
+          vehicleId: data.trip.vehicle.id, kind: dto.kind, continuation: dto.continuation, note: dto.note.trim(),
+          locationNote: dto.locationNote?.trim() || null, observedAt, receivedAt: now,
+          events: { create: { actorId: current.id, commandId, action: 'REPORTED', version: 1, occurredAt: now } },
+        }, select: { id:true, tripId:true, status:true, version:true, receivedAt:true, acknowledgedAt:true, resolvedAt:true } });
+        await publishHubTripUpdate(this.outbox, tx, data.trip, false);
+        return hubJson({ commandId, ...report });
+      });
   }
 
   async incidents(actor: Principal, tripId: string) {

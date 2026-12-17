@@ -8,6 +8,12 @@ import { HubCommandService, hubJson } from './hub-command.service';
 import { hubExecutionTripFilter } from './hub-access';
 import { HubPageDto } from './hub.dto';
 
+const proofSelect = { driverProof:{select:{ id:true, capturedAt:true, replacement:{select:{id:true}} }} } as const;
+function attachProof<T extends {driverProof:{id:string;capturedAt:Date;replacement:{id:string}|null}|null}>(event:T) {
+  const {driverProof,...rest}=event;
+  return {...rest,driverProof:driverProof ? {id:driverProof.id,capturedAt:driverProof.capturedAt,isCurrent:!driverProof.replacement} : null};
+}
+
 const states = ['OPEN', 'IN_PROGRESS', 'PENDING_REVIEW', 'RESOLVED'] as const;
 const actions = ['take', 'update', 'submit', 'approve', 'return', 'withdraw', 'resolve', 'revoke_recovery'] as const;
 const incidentSelect = {
@@ -83,11 +89,11 @@ export class HubIncidentsService {
       this.db.hubIncident.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize,
         select: q.source === 'DRIVER' ? { ...incidentSelect, events: {
           where: { action: 'DRIVER_REPORTED' }, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], take: 1,
-          select: { note: true, occurredAt: true, receiptItem: { select: { result: true, condition: true, discrepancyReason: true } } },
+          select: { ...proofSelect, id:true, note: true, occurredAt: true, receiptItem: { select: { result: true, condition: true, discrepancyReason: true } } },
         } } : incidentSelect,
       }),
     ]);
-    return { total, items, page: q.page, pageSize: q.pageSize };
+    return { total, items:items.map(row=>({...row,events:row.events.map(event=>'driverProof' in event ? attachProof(event) : event)})), page: q.page, pageSize: q.pageSize };
   }
 
   async driverReports(user: Principal, q: HubPageDto) {
@@ -105,17 +111,17 @@ export class HubIncidentsService {
         where, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
         skip: (q.page - 1) * q.pageSize, take: q.pageSize,
         select: {
-          id: true, note: true, observedAt: true, occurredAt: true,
+          ...proofSelect, incidentId:true, id: true, note: true, observedAt: true, occurredAt: true,
           actor: { select: { fullName: true } },
           incident: { select: {
             package: { select: { packageCode: true, order: { select: { orderNumber: true } } } },
-            stop: { select: { address: true, location: { select: { name: true } }, trip: { select: { tripNumber: true } } } },
+            stop: { select: { address: true, location: { select: { name: true } }, trip: { select: { id:true, tripNumber: true } } } },
           } },
         },
       }),
     ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     const items = rows.map(({ actor, incident: { stop, package: pkg }, ...event }) => ({
-      ...event,
+      ...attachProof(event), tripId:stop.trip.id, eventId:event.id,
       driverName: actor?.fullName ?? null,
       tripNumber: stop.trip.tripNumber,
       locationName: stop.location?.name ?? stop.address,
@@ -141,13 +147,13 @@ export class HubIncidentsService {
     const [total, items] = await this.db.$transaction([
       this.db.hubIncidentEvent.count({ where }),
       this.db.hubIncidentEvent.findMany({ where, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize,
-        select: { id: true, action: true, note: true, evidenceRef: true, occurredAt: true, tripVersion: true, incidentVersion: true,
+        select: { ...proofSelect, id: true, action: true, note: true, evidenceRef: true, occurredAt: true, tripVersion: true, incidentVersion: true,
           actor: { select: { fullName: true } }, receiptItem: { select: { result: true, condition: true,
             receipt: { select: { id: true, receiptNumber: true } } } },
         },
       }),
     ]);
-    return { total, items, page: q.page, pageSize: q.pageSize };
+    return { total, items:items.map(attachProof), page: q.page, pageSize: q.pageSize };
   }
 
   async reportBreakdown(user: Principal, tripId: string, dto: HubBreakdownReport, key?: string) {

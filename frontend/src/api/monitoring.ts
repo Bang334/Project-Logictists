@@ -40,7 +40,7 @@ const header = {
   managingBranch: nullable(named), vehicle: object({ id: str, plateNumber: str }),
   assignments: array(object({ id: str, status: str, role: str, startTime: str, endTime: str, actualEndTime: nullable(str), respondedAt: nullable(str), rejectionReason: nullable(str), startStopId: nullable(str), endStopId: nullable(str), driver: object({ id: str, fullName: str }) })),
 };
-const row = object({ ...header, stopCount: num, completedStopCount: num, packageCount: num, deliveredCount: num, pendingDriverIncidentCount: optional(num) });
+const row = object({ ...header, stopCount: num, completedStopCount: num, packageCount: num, deliveredCount: num, pendingDriverIncidentCount: optional(num), activeReportCount: optional(num), urgentReportCount: optional(num) });
 const page = object({ items: array(row), total: num, page: num, pageSize: num, fetchedAt: str });
 const detail = object({ ...header, fetchedAt: str, routeGeometry: nullable(str),
   executionSource: optional(str),
@@ -84,6 +84,15 @@ export type MonitoringDetail = ReturnType<typeof detail>;
 export type MonitoringPage = ReturnType<typeof page>;
 export type MonitoringEvents = ReturnType<typeof events>;
 export type MonitoringPod = ReturnType<typeof pod>;
+const driverProof = optional(nullable(object({ id:str, capturedAt:gpsTime, isCurrent:(v:unknown)=>{
+  if (typeof v !== 'boolean') throw new Error('Trạng thái ảnh không hợp lệ');
+  return v;
+} })));
+const photo = object({ id:str, stopId:str, sequence:num, packageCode:str, action:str, capturedAt:gpsTime });
+const tripReport = object({ id:str, kind:str, continuation:str, note:str, locationNote:nullable(str),
+  status:str, version:num, observedAt:gpsTime, receivedAt:gpsTime, latestDriverMessage:nullable(str),
+  assignment:object({driver:object({fullName:str})}), vehicle:object({plateNumber:str}) });
+export type TripReport = ReturnType<typeof tripReport>;
 const incident = object({
   id: str, kind: str, status: str, version: num, dueAt: nullable(str), proposalTripVersion: nullable(num),
   returnRequested: optional(v => { if (typeof v !== 'boolean') throw new Error('Contract chuyến: phương án giữ kiện sai'); return v; }),
@@ -91,10 +100,10 @@ const incident = object({
   stop: object({ address: str }), assignee: nullable(object({ id: str, fullName: str })),
   package: object({ packageCode: str, currentLocation: nullable(object({ name: str })), currentTrip: nullable(object({ tripNumber: str })),
     order: nullable(object({ orderNumber: str })) }),
-  events: array(object({ note: optional(nullable(str)), occurredAt: optional(str),
+  events: array(object({ driverProof, note: optional(nullable(str)), occurredAt: optional(str),
     receiptItem: nullable(object({ result: str, condition: nullable(str), discrepancyReason: nullable(str) })) })),
 });
-const incidentEvent = object({
+const incidentEvent = object({ driverProof,
   id: str, action: str, note: nullable(str), evidenceRef: nullable(str), occurredAt: str, tripVersion: nullable(num), incidentVersion: nullable(num),
   actor: nullable(object({ fullName: str })), receiptItem: nullable(object({ result: str, condition: nullable(str),
     receipt: object({ id: str, receiptNumber: str }) })),
@@ -109,7 +118,22 @@ const replacementCandidates = object({ version: num, rejectedDriverId: str,
   candidates: array(object({ id: str, fullName: str, licenseClass: str, travelSeconds: num })) });
 export type ReplacementCandidates = ReturnType<typeof replacementCandidates>;
 
+const tripPath = (id:string)=>'/hub/trips/'+encodeURIComponent(id);
 export const monitoringApi = {
+  photos: async (id:string, params:Record<string,string|number|undefined>) =>
+    object({total:num,items:array(photo)})((await apiClient.get<unknown>(tripPath(id)+'/driver-proofs',{params,timeout:15000})).data),
+  photoContent: async (tripId:string, id:string, signal:AbortSignal) => {
+    const {data}=await apiClient.get<Blob>(tripPath(tripId)+'/driver-proofs/'+encodeURIComponent(id)+'/content',
+      {responseType:'blob', signal, timeout:15000});
+    if (!(data instanceof Blob) || !['image/jpeg','image/png'].includes(data.type)) throw new Error('Ảnh không hợp lệ');
+    return data;
+  },
+  tripReports: async (id:string, page:number,status?:string) =>
+    object({total:num,items:array(tripReport)})((await apiClient.get<unknown>(tripPath(id)+'/trip-incidents',
+      {params:{page,status,pageSize:5},timeout:15000})).data),
+  respondToReport: async (tripId:string, id:string, body:{action:string;version:number;driverMessage:string}, key:string) =>
+    object({id:str,status:str,version:num})((await apiClient.post<unknown>(tripPath(tripId)+'/trip-incidents/'+encodeURIComponent(id)+'/actions',
+      body,{headers:{'Idempotency-Key':key},timeout:25000})).data),
   replacementCandidates: async (id: string, signal: AbortSignal) => replacementCandidates(
     (await apiClient.get<unknown>(`${driverReplacementPath(id)}/candidates`, { signal, timeout: 45000 })).data),
   replaceDriver: async (id: string, version: number, driverId: string) => {

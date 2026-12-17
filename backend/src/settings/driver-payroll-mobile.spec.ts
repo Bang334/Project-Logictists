@@ -9,8 +9,12 @@ const actor = { id: 'u', sessionId: 's', username: 'driver', fullName: 'Driver',
 function setup() {
   const findFirst = jest.fn().mockResolvedValue(null);
   const findUnique = jest.fn().mockResolvedValue({ id:'d' });
-  const service = new DriverPayrollService({ driver: { findUnique }, payrollItem: { findFirst } } as never, {} as never);
-  return { service, findUnique, findFirst };
+  const findMany = jest.fn().mockResolvedValue([]);
+  const tx = { driver: { findUnique, findMany }, payrollItem: { findFirst },
+    driverPayPolicy: { findUniqueOrThrow: jest.fn().mockResolvedValue({ version: 1, lateShiftPayPerHour: 20000, nightPayPercent: 30, mealAllowance: 40000 }) },
+    trip: { findMany: jest.fn().mockResolvedValue([]) } };
+  const service = new DriverPayrollService({ $transaction: (read: (db: typeof tx) => unknown) => read(tx) } as never, {} as never);
+  return { service, findUnique, findFirst, findMany };
 }
 it('reads only the current driver and month, including absent runs', async () => {
   const {service,findUnique,findFirst} = setup();
@@ -20,6 +24,19 @@ it('reads only the current driver and month, including absent runs', async () =>
   await expect(service.ownSummary({...actor,role:'CUSTOMER'},'2026-12')).rejects.toBeInstanceOf(ForbiddenException);
   await expect(service.ownSummary({...actor,grants:[]},'2026-12')).rejects.toBeInstanceOf(ForbiddenException);
   expect(findFirst).toHaveBeenCalledTimes(1);
+});
+it('calculates only the signed-in driver for an eligible month and skips future months', async () => {
+  const { service, findMany } = setup();
+  findMany.mockResolvedValue([{ id: 'd', homeBranchId: 'b', fixedSalaryMonthly: new Prisma.Decimal(12000000),
+    tripBasePay: new Prisma.Decimal(100000), perKmPay: new Prisma.Decimal(1000),
+    employee: { id: 'e', branchId: 'b', joinedOn: new Date('2020-01-01') } }]);
+  const { payroll } = await service.ownSummary(actor, '2021-01');
+  expect(payroll).toMatchObject({ status: 'DRAFT', isEstimate: true, currency: 'VND', reviewIssueCount: 0,
+    amounts: { base: '12000000', trip: '0', meals: '0', net: '12000000', deductions: '0' } });
+  expect(findMany.mock.calls[0][0].where).toEqual({ id: 'd' });
+  expect((await service.ownSummary(actor, '2019-12')).payroll).toBeNull();
+  expect((await service.ownSummary(actor, '2099-12')).payroll).toBeNull();
+  expect(findMany).toHaveBeenCalledTimes(2);
 });
 it.each(['DRAFT','CALCULATED','APPROVED','PAID'])('projects only display data for %s',async status => {
   const {service,findFirst} = setup();

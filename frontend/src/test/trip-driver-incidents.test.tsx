@@ -20,7 +20,7 @@ it('acknowledges the driver report on the existing incident and reloads the conf
     proposalTripVersion: null, returnRequested: undefined, returnApprovedPlanVersion: undefined,
     stop: { address: 'Kho A' }, assignee: null,
     package: { packageCode: 'P1', currentLocation: null, currentTrip: null, order: { orderNumber: 'O1' } },
-    events: [{ note: 'Kiện bị móp', occurredAt: '2026-12-14T01:00:00.000Z', receiptItem: null }],
+    events: [{ driverProof:null, note: 'Kiện bị móp', occurredAt: '2026-12-14T01:00:00.000Z', receiptItem: null }],
   };
   vi.mocked(monitoringApi.incidents)
     .mockResolvedValueOnce({ items: [incident], page: 1, pageSize: 20, total: 1 })
@@ -30,6 +30,7 @@ it('acknowledges the driver report on the existing incident and reloads the conf
   render(<TripDriverIncidents tripId="trip" tripNumber="T1" close={vi.fn()} onConfirmed={onConfirmed} />);
 
   expect(await screen.findByText('Kiện bị móp', { exact: false })).toBeTruthy();
+  expect(screen.getByText('Không đính kèm ảnh')).toBeTruthy();
   expect(monitoringApi.incidents).toHaveBeenCalledWith('trip', 1, undefined, 'DRIVER');
   fireEvent.click(screen.getByRole('button', { name: 'Xác nhận' }));
   expect(await screen.findByText('Đã tiếp nhận')).toBeTruthy();

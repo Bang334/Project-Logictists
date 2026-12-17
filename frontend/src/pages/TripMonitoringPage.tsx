@@ -12,6 +12,7 @@ import { monitoringApi, MonitoringDetail, MonitoringEvents, MonitoringGps, Monit
 import HubMonitoringEvidence from '../components/HubMonitoringEvidence';
 import TripCosts from '../components/TripCosts';
 import TripDriverReplacement from '../components/TripDriverReplacement';
+import { TripFieldReports, TripPhotos } from '../components/TripFieldReports';
 import TripDriverIncidents from '../components/TripDriverIncidents';
 import MapboxMap from '../components/MapboxMap';
 import axios from 'axios';
@@ -334,6 +335,7 @@ export default function TripMonitoringPage() {
       <Button type="link" size="small" className="trip-monitor-trip-link" title={row.tripNumber} onClick={() => navigate('trip', row.id)}>
         <span>{row.tripNumber}</span><RightOutlined aria-hidden="true" />
       </Button>
+      {!!row.activeReportCount && <Tag color={row.urgentReportCount?'red':'orange'}>{row.urgentReportCount?'Ưu tiên · ':''}{row.activeReportCount} sự cố chuyến chưa đóng</Tag>}
       <span className="trip-monitor-secondary" title={row.managingBranch?.name}>{row.managingBranch?.name || 'Chưa có chi nhánh'}</span>
     </div> },
     { title: 'Xe / tài xế', key: 'resources', width: '17%', render: (_, row) => <div className="trip-monitor-cell">
@@ -496,6 +498,8 @@ export default function TripMonitoringPage() {
         </div>}
         </div>
       </Card>
+      {detail.executionSource==='HUB_WAREHOUSE' && <TripFieldReports key={detail.id} tripId={detail.id} revision={refresh}
+        canRespond={!!canConfirmIncident(detail)}/>}
       {detail.hubRelayLeg && <Tag color="blue">{detail.hubRelayLeg === 'INBOUND' ? 'Chặng đến kho trung chuyển' : 'Chặng từ kho trung chuyển'}</Tag>}
       <Typography.Title id="trip-monitor-route" className="trip-monitor-section" tabIndex={-1} level={3}>Kế hoạch và thực tế từng điểm</Typography.Title>
       {(detail.status === 'IN_PROGRESS' || detail.status === 'COMPLETED' || detail.routeGeometry) && <TripPosition key={`${branchId}:${detail.id}:${detail.status}`} trip={detail} />}
@@ -542,6 +546,7 @@ export default function TripMonitoringPage() {
         </Card>)}
       </> }; })} />
       {detail.executionSource === 'HUB_WAREHOUSE' && <div className="trip-monitor-section" id="trip-monitor-evidence" tabIndex={-1}>
+        <TripPhotos key={'photos-'+detail.id} detail={detail} revision={refresh}/>
         <HubMonitoringEvidence key={detail.id} detail={detail} reload={() => setRefresh(x => x + 1)} openPod={setPod} />
       </div>}
       <div className="trip-monitor-section" id="trip-monitor-costs" tabIndex={-1}>
