@@ -987,6 +987,128 @@ describe('SettingsService & TMS DB Policy Integration', () => {
     const seed = buildCompanySeedCreateData();
     expect(seed.lateDeliveryPenaltyMode).toBe(LateDeliveryPenaltyMode.FIXED_PER_DAY);
     expect(seed.lateDeliveryPenaltyValue).toBe(200_000);
+    expect(seed.defaultSearchBudgetSeconds).toBeNull();
     expect(buildCompanyEffective(null).costPenalty.lateDeliveryPenaltyValue).toBe(200_000);
+  });
+
+  it('persists null defaultSearchBudgetSeconds in CONVERGENCE mode and derived budget in FIXED_CEILING mode', async () => {
+    const beforeCompany = makeCompanyRow({
+      version: 18,
+      defaultSearchBudgetSeconds: 95,
+      maxOptimizationTimeSeconds: 150,
+      earlyStopPatience: null,
+      hybridSeedCount: 0,
+    });
+    const afterCompanyConvergence = makeCompanyRow({
+      version: 19,
+      defaultSearchBudgetSeconds: null,
+      maxOptimizationTimeSeconds: 3600,
+      earlyStopPatience: 3,
+      hybridSeedCount: 3,
+    });
+    const afterCompanyFixed = makeCompanyRow({
+      version: 19,
+      defaultSearchBudgetSeconds: 113,
+      maxOptimizationTimeSeconds: 180,
+      earlyStopPatience: 0,
+      hybridSeedCount: 3,
+    });
+    const beforeBranch = {
+      ...makeCompanyRow(),
+      id: 'setting-b1',
+      scopeType: ScopeType.BRANCH,
+      branchId: 'branch-1',
+      version: 1,
+      overrideOptimization: false,
+      defaultSearchBudgetSeconds: null,
+      maxOptimizationTimeSeconds: null,
+      earlyStopPatience: null,
+      hybridSeedCount: null,
+    };
+    const afterBranch = {
+      ...beforeBranch,
+      version: 2,
+      overrideOptimization: true,
+      defaultSearchBudgetSeconds: null,
+      maxOptimizationTimeSeconds: 3600,
+      earlyStopPatience: 3,
+      hybridSeedCount: 3,
+    };
+
+    const companyUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const branchUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const tx = {
+      systemSetting: {
+        findFirst: jest.fn().mockResolvedValue(beforeCompany),
+        findUnique: jest.fn().mockResolvedValue(beforeBranch),
+        updateMany: companyUpdateMany,
+        findUniqueOrThrow: jest.fn().mockResolvedValue(afterCompanyConvergence),
+      },
+      branch: {
+        findUnique: jest.fn().mockResolvedValue({ id: 'branch-1', code: 'HCM', name: 'TP.HCM' }),
+        update: jest.fn().mockResolvedValue({ id: 'branch-1' }),
+      },
+      auditLog: {
+        create: jest.fn().mockResolvedValue({ id: 'audit-settings' }),
+      },
+    };
+    const service = new SettingsService({
+      $transaction: jest.fn((fn: (client: typeof tx) => unknown) => fn(tx)),
+    } as never);
+
+    const updatedConvergence = await service.updateCompanySettings(
+      { expectedVersion: 18, optimization: { hybridSeedCount: 3 } },
+      admin,
+    );
+    expect(companyUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          defaultSearchBudgetSeconds: null,
+          hybridSeedCount: 3,
+          earlyStopPatience: 3,
+        }),
+      }),
+    );
+    expect(updatedConvergence.effective.optimization.defaultSearchBudgetSeconds).toBe(0);
+    expect(updatedConvergence.effective.optimization.hybridSeedCount).toBe(3);
+
+    tx.systemSetting.updateMany = branchUpdateMany;
+    tx.systemSetting.findUniqueOrThrow = jest.fn().mockResolvedValue(afterBranch);
+    const updatedBranch = await service.updateBranchSettings(
+      'branch-1',
+      {
+        expectedVersion: 1,
+        overrideOptimization: true,
+        optimization: { stopMode: 'CONVERGENCE', hybridSeedCount: 3 },
+      },
+      admin,
+    );
+    expect(branchUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          defaultSearchBudgetSeconds: null,
+          hybridSeedCount: 3,
+        }),
+      }),
+    );
+    expect(updatedBranch.effective.optimization.defaultSearchBudgetSeconds).toBe(0);
+
+    const fixedUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+    tx.systemSetting.updateMany = fixedUpdateMany;
+    tx.systemSetting.findUniqueOrThrow = jest.fn().mockResolvedValue(afterCompanyFixed);
+    const updatedFixed = await service.updateCompanySettings(
+      { expectedVersion: 18, optimization: { stopMode: 'FIXED_CEILING', maxTimeSeconds: 180 } },
+      admin,
+    );
+    expect(fixedUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          defaultSearchBudgetSeconds: 113,
+          maxOptimizationTimeSeconds: 180,
+          earlyStopPatience: 0,
+        }),
+      }),
+    );
+    expect(updatedFixed.effective.optimization.defaultSearchBudgetSeconds).toBe(113);
   });
 });

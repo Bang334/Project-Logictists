@@ -12,9 +12,57 @@ import pytest
 
 from app import schedule_demo
 from app.main import app
+from app.models import DrivingRestPolicy
 from app.schedule_demo import DAY, DemoCandidate, DemoSnapshot, ReplayRoute, load_replay, read_snapshot
+from test_benchmark_contract import comparison_request
 
 ENDPOINT = '/demo/driver-schedule'
+
+
+def test_optimize_all_uses_remaining_sunday_hours_and_resumes_exhausted_driver_on_monday():
+    request = comparison_request()
+    hour = 3600
+    week_start = -6 * DAY
+    vehicle = request.vehicles[0]
+    request.vehicles = [vehicle.model_copy(update={
+        'id': f'vehicle-{day}', 'source_vehicle_id': vehicle.id, 'service_day_index': day,
+        'available_start_sec': day * DAY + 8 * hour, 'available_end_sec': day * DAY + 17 * hour,
+        'return_to_depot': False,
+    }) for day in (0, 1)]
+    driver = request.drivers[0]
+    request.drivers = [driver.model_copy(update={
+        'id': f'{driver_id}-{day}', 'source_driver_id': driver_id, 'service_day_index': day,
+        'week_start_sec': week_start, 'calendar_week_index': day,
+        'initial_weekly_driving_sec': used_hours * hour,
+    }) for day, driver_id, used_hours in [(0, 'exhausted', 48), (0, 'available', 46), (1, 'exhausted', 0)]]
+    request.orders = [order.model_copy(update={
+        'source_order_id': None, 'split_group_id': None,
+        'items': [item.model_copy(update={'order_id': order.id}) for item in order.items],
+        'delivery_location': order.delivery_location.model_copy(update={'longitude': vehicle.depot.longitude + 0.5}),
+        'pickup_window_start_sec': day * DAY + 8 * hour, 'pickup_window_end_sec': day * DAY + 12 * hour,
+        'delivery_window_start_sec': day * DAY + 8 * hour, 'delivery_window_end_sec': day * DAY + 16 * hour,
+    }) for day, order in enumerate(request.orders)]
+    depot_nodes = {0, 1, 2, 4}
+    request.distance_matrix_meters = [[60_000 if (i in depot_nodes) != (j in depot_nodes) else 0 for j in range(6)] for i in range(6)]
+    request.duration_matrix_seconds = [[hour if distance else 0 for distance in row] for row in request.distance_matrix_meters]
+    request.policy.driving_rest_policy = DrivingRestPolicy(week_start_sec=week_start, max_weekly_driving_sec=48 * hour)
+    replay = schedule_demo.Replay(request, {}, '', 'qa-weekly')
+    job = schedule_demo.DemoJob(owner_id='qa-weekly', cancel=Event(), optimize_all=True,
+                               solver_settings=schedule_demo.DemoSolverSettings(stop_mode='FIXED_CEILING',
+                                                                                 max_time_seconds=10))
+
+    schedule_demo._solve_initial_demo(replay, uuid4(), job)
+
+    assert job.status == 'SUCCEEDED'
+    candidate, snapshot = job.candidates[0]
+    assert candidate.scheduled_order_count == 2
+    routes = sorted(snapshot.routes, key=lambda route: route.start_time_sec)
+    assert [(route.service_day_index, route.driver_id) for route in routes] == [(0, 'available'), (1, 'exhausted')]
+    for route in routes:
+        assert route.end_location == vehicle.depot
+        assert route.total_driving_sec == 2 * hour
+        assert sum(segment.end_time_sec - segment.start_time_sec for segment in route.timeline
+                   if segment.type == 'DRIVE' and segment.start_time_sec >= route.stops[-1].departure_time_sec) == hour
 
 
 def apply_first_day(client, monkeypatch, owner='demo-test'):
@@ -1413,4 +1461,135 @@ def test_to_schedule_splits_saved_long_wait_segments_into_wait_and_daily_sleep()
         ('REST_DAILY', 22 * 3600, DAY + 6 * 3600),
         ('SERVICE', DAY + 6 * 3600, DAY + 8 * 3600),
     ]
+
+
+def test_replan_daily_switches_cleanly_to_baseline_when_joint_pass_finds_no_plan(monkeypatch):
+    from types import SimpleNamespace
+    from app.models import OptimizedRoute, SpatialValidationResult
+    from test_benchmark_contract import comparison_request
+
+    base = comparison_request()
+    orders = [base.orders[0].model_copy(update={
+        'id': oid, 'source_order_id': None, 'split_group_id': None,
+        'items': [base.orders[0].items[0].model_copy(update={'id': f'{oid}-box', 'order_id': oid})],
+    }) for oid in ('onboard', 'locked', 'released', 'wait-1', 'wait-2')]
+    vehicles = [base.vehicles[0], base.vehicles[0].model_copy(update={'id': 'spare', 'service_day_index': 1})]
+    drivers = [base.drivers[0], base.drivers[0].model_copy(update={'id': 'spare-driver', 'service_day_index': 1})]
+    positions = [0, 120_000, 100, 1000, 800, 900, 120_000, 121_000, 120_000, 121_000, 121_000, 122_000]
+    distances = [[abs(a - b) for b in positions] for a in positions]
+    base = base.model_copy(update={
+        'orders': orders, 'vehicles': vehicles, 'drivers': drivers,
+        'distance_matrix_meters': distances, 'duration_matrix_seconds': [[d // 10 for d in row] for row in distances],
+    })
+    by_id = {order.id: order for order in orders}
+    indexes = {order.id: len(vehicles) + 2 * i for i, order in enumerate(orders)}
+    items = {item.id: item for order in orders for item in order.items}
+    replay = schedule_demo.Replay(base, {}, 'test', 'test')
+
+    def make_route(slot, operations, start):
+        vehicle = vehicles[slot]
+        specs = [(kind, oid, [f'{oid}-box'] if kind == 'PICKUP' else [], [f'{oid}-box'] if kind == 'DELIVERY' else [])
+                 for kind, oid in operations]
+        sim = schedule_demo._simulate_full_route(base, vehicle, slot, specs, by_id, indexes, start)
+        assert sim.feasible
+        ok, placements = schedule_demo._validate_suffix_with_frozen_onboard(vehicle, base.demo_stacking, {}, specs, items)
+        assert ok
+        route = ReplayRoute(route_id=vehicle.id, vehicle_id=vehicle.id, driver_id=drivers[slot].id,
+                            start_time_sec=start, end_time_sec=start, total_driving_sec=0, stops=[])
+        packed_route = schedule_demo._project_timeline(route, sim, [], placements)
+        packing = schedule_demo._packing_view(packed_route, vehicle, base.demo_stacking)
+        assert packing is not None
+        return OptimizedRoute(
+            route_id=vehicle.id, vehicle_id=vehicle.id, driver_id=drivers[slot].id,
+            service_day_index=vehicle.service_day_index, start_time_sec=start, end_time_sec=sim.route_end_sec,
+            plate_number=vehicle.plate_number, vehicle_length_cm=vehicle.length_cm, vehicle_width_cm=vehicle.width_cm,
+            total_distance_km=sim.total_distance_meters / 1000, total_duration_minutes=(sim.route_end_sec - start) / 60,
+            total_driving_sec=sim.total_driving_sec, stops=sim.scheduled_stops,
+            spatial_validation=SpatialValidationResult(is_valid=True, step_states=packing.steps),
+        )
+
+    def pairs(order_ids):
+        return [(kind, oid) for oid in order_ids for kind in ('PICKUP', 'DELIVERY')]
+
+    previous_route = schedule_demo.project_route(make_route(0, [
+        ('PICKUP', 'onboard'), ('PICKUP', 'locked'), ('DELIVERY', 'locked'), ('DELIVERY', 'onboard'),
+        *pairs(['released']),
+    ], DAY - 50))
+    previous = DemoSnapshot(replay_version=replay.version, owner_id='u', day=1, additions=(),
+                            routes=(previous_route,), daily_dispatch=True)
+    issued = []
+    progress_events = []
+    convergence_events = []
+
+    class FleetSolver:
+        def __init__(self, request, *, cancel_event=None, stop_event=None, progress_callback=None):
+            self.request = request
+            self.progress_callback = progress_callback
+            issued.append(request)
+
+        def solve(self, *, max_candidates):
+            ids = {order.id for order in self.request.orders}
+            if 'released' in ids:
+                if self.progress_callback is not None:
+                    self.progress_callback({
+                        'phase': 'FINDING_FIRST_SOLUTION',
+                        'elapsed_sec': 12.0,
+                        'candidate_count': len(ids),
+                        'has_verified_solution': False,
+                        'patience_sec': 0.0,
+                        'stagnant_sec': 0.0,
+                    })
+                return SimpleNamespace(candidates=[])
+            if self.progress_callback is not None:
+                self.progress_callback({
+                    'phase': 'ALNS',
+                    'elapsed_sec': 5.0,
+                    'candidate_count': len(ids),
+                    'has_verified_solution': True,
+                    'served_count': len(ids),
+                    'active_routes': 1,
+                    'best_score': 500_000,
+                    'best_operating_cost_vnd': 500_000,
+                    'lowest_operating_cost_vnd': 500_000,
+                    'patience_sec': 80.0,
+                    'stagnant_sec': 0.0,
+                })
+            route = make_route(1, pairs(['wait-1', 'wait-2']), replay.window(2)[0])
+            return SimpleNamespace(candidates=[SimpleNamespace(result=SimpleNamespace(routes=[route]))])
+
+    monkeypatch.setattr(schedule_demo, 'compute_fleet_scaled_rolling_caps',
+                        lambda *, required_order_count, **kwargs: (3, 2) if required_order_count else (2, 1))
+    monkeypatch.setattr(schedule_demo, 'MultiStartFleetOptimizer', FleetSolver)
+    monkeypatch.setattr(schedule_demo, 'refine_plan_with_transfers', lambda _request, plan, **_: (plan, ()))
+    monkeypatch.setattr(schedule_demo, '_optimize_active_onboard_routes', lambda _replay, routes, *_, **__: (routes, set()))
+
+    result = schedule_demo.replan(
+        replay,
+        previous,
+        2,
+        (),
+        schedule_demo.DemoSolverSettings(max_time_seconds=30),
+        progress_hook=lambda stage, title, detail, cand_cnt=0: progress_events.append((stage, title, detail, cand_cnt)),
+        convergence_hook=lambda payload: convergence_events.append(dict(payload)),
+    )
+
+    assert len(issued) == 2
+    assert issued[0].first_verified_timeout_seconds is not None
+    assert 0.5 <= issued[0].first_verified_timeout_seconds <= 15.0
+    assert issued[1].first_verified_timeout_seconds is None
+
+    stage_one_counts = [cand for stage, _title, _detail, cand in progress_events if stage == 1]
+    assert stage_one_counts == [3, 2]
+    assert convergence_events[0]['phase'] == 'FINDING_FIRST_SOLUTION'
+    assert convergence_events[0]['patience_sec'] == 0.0
+    assert convergence_events[-1]['phase'] == 'ALNS'
+    assert convergence_events[-1]['has_verified_solution'] is True
+    assert convergence_events[-1]['served_count'] == 2  # Must not inflate with Pass-1 released count when Pass 1 had no baseline.
+    assert convergence_events[-1]['candidate_count'] == 2
+
+    assert result.replan_candidate_count == 2
+    assert 'released' in schedule_demo.planned_order_ids([result.routes[0]])
+    assert {'wait-1', 'wait-2'}.issubset(schedule_demo.planned_order_ids([result.routes[1]]))
+    schedule_demo.verify_manifest(result.routes, orders)
+
 

@@ -2343,7 +2343,7 @@ class MultiStartFleetOptimizer:
                 )
                 if is_rolling and (not is_complete or type(ev.get("est_sel_score")) is not int or est_sel < 0):
                     continue
-                tier_key = (missing_req, un_cnt) if is_rolling else (0, extra_tr)
+                tier_key = (missing_req, un_cnt) if is_rolling else (un_cnt, extra_tr)
                 previous_low = monitor.state.lowest_operating_cost_vnd
                 imp, _sig = monitor.observe_live_best(
                     tier_key=tier_key,
@@ -2468,6 +2468,7 @@ class MultiStartFleetOptimizer:
             last_progress_emit_at = time.perf_counter()
             stop_fired_at: Optional[float] = None
             stop_explicit = False
+            first_verified_timed_out = False
             p1_first_complete_at: Optional[float] = None
             p1_complete_workers = 0
 
@@ -2530,10 +2531,27 @@ class MultiStartFleetOptimizer:
                 if not stop_explicit:
                     if staged_search:
                         safety_expired = safety_deadline is not None and now_perf >= safety_deadline
-                        tick_action = "STOP_SAFETY_LIMIT" if safety_expired else "CONTINUE"
+                        first_cap = self.request.first_verified_timeout_seconds
+                        first_cap_expired = (
+                            monitor.first_complete_at is None
+                            and first_cap is not None
+                            and (now_perf - job_started_at) >= float(first_cap)
+                        )
+                        if safety_expired:
+                            tick_action = "STOP_SAFETY_LIMIT"
+                        elif first_cap_expired:
+                            first_verified_timed_out = True
+                            tick_action = "STOP_SAFETY_LIMIT"
+                        else:
+                            tick_action = "CONTINUE"
                         if constructing:
                             monitor.set_phase("P1_CONSTRUCT")
-                            can_handoff = not safety_expired and not self._is_stop_requested() and len(pending) < parallel_workers
+                            can_handoff = (
+                                not safety_expired
+                                and not first_cap_expired
+                                and not self._is_stop_requested()
+                                and len(pending) < parallel_workers
+                            )
                             complete_start = verified_start(require_complete=True) if can_handoff else None
                             if complete_start is not None and p1_first_complete_at is None:
                                 p1_first_complete_at = now_perf
@@ -2557,9 +2575,14 @@ class MultiStartFleetOptimizer:
                                 constructing = False
                                 phase_last_improved_at = now_perf
                                 monitor.last_significant_at = now_perf
-                                monitor.state.patience_sec = conv_policy.patience_seconds
-                                monitor.state.stagnant_sec = 0.0
-                                monitor.set_phase("ALNS")
+                                if monitor.first_complete_at is not None:
+                                    monitor.state.patience_sec = conv_policy.patience_seconds
+                                    monitor.state.stagnant_sec = 0.0
+                                    monitor.set_phase("ALNS")
+                                else:
+                                    monitor.state.patience_sec = 0.0
+                                    monitor.state.stagnant_sec = 0.0
+                                    monitor.set_phase("FINDING_FIRST_SOLUTION")
                                 while len(pending) < parallel_workers:
                                     pending.add(submit_worker("hybrid", next_seed))
                                     next_seed += 1
@@ -2567,13 +2590,23 @@ class MultiStartFleetOptimizer:
                         else:
                             if monitor.last_significant_at != previous_significant:
                                 phase_last_improved_at = now_perf
-                            idle = now_perf - phase_last_improved_at
-                            monitor.last_significant_at = phase_last_improved_at
-                            monitor.state.stagnant_sec = round(min(idle, conv_policy.patience_seconds), 2)
-                            monitor.set_phase("ALNS")
-                            if not safety_expired and idle >= conv_policy.patience_seconds:
+                            first_verified_at = monitor.first_complete_at
+                            if first_verified_at is not None:
+                                phase_last_improved_at = max(phase_last_improved_at, first_verified_at)
+                                idle = max(0.0, now_perf - phase_last_improved_at)
+                                monitor.last_significant_at = phase_last_improved_at
+                                monitor.state.patience_sec = conv_policy.patience_seconds
+                                monitor.state.stagnant_sec = round(min(idle, conv_policy.patience_seconds), 2)
+                                monitor.set_phase("ALNS")
+                            else:
+                                idle = 0.0
+                                monitor.last_significant_at = now_perf
+                                monitor.state.patience_sec = 0.0
+                                monitor.state.stagnant_sec = 0.0
+                                monitor.set_phase("FINDING_FIRST_SOLUTION")
+                            if not safety_expired and not first_cap_expired and first_verified_at is not None and idle >= conv_policy.patience_seconds:
                                 tick_action = "STOP_CONVERGED"
-                            elif not safety_expired and not self._is_stop_requested():
+                            elif not safety_expired and not first_cap_expired and not self._is_stop_requested():
                                 if parallel_alns:
                                     while len(pending) < parallel_workers:
                                         pending.add(submit_worker("hybrid", next_seed))
@@ -2590,6 +2623,15 @@ class MultiStartFleetOptimizer:
                             monitor.set_phase("CONVERGING")
 
                         tick_action = monitor.evaluate_single_pass_tick()
+                        first_cap = self.request.first_verified_timeout_seconds
+                        if (
+                            tick_action == "CONTINUE"
+                            and monitor.first_complete_at is None
+                            and first_cap is not None
+                            and (now_perf - job_started_at) >= float(first_cap)
+                        ):
+                            first_verified_timed_out = True
+                            tick_action = "STOP_SAFETY_LIMIT"
                         if (
                             not pending
                             and is_rolling
@@ -2628,7 +2670,11 @@ class MultiStartFleetOptimizer:
                             search_stopped_sec = round(now_perf - job_started_at, 2)
                             worker_stop_event.set()
                             monitor.freeze_stagnation(at=now_perf)
-                            monitor.set_phase("POLISHING_3D")
+                            monitor.set_phase(
+                                "FINALIZING"
+                                if first_verified_timed_out and not _current_verified_summary()[0]
+                                else "POLISHING_3D"
+                            )
                             improved_now = True
                 else:
                     # Stagnation stays frozen once post-stop 3D verification begins;
@@ -2636,7 +2682,11 @@ class MultiStartFleetOptimizer:
                     if stop_fired_at is not None:
                         post_stop_elapsed = now_perf - stop_fired_at
                         has_ready_bundle = _current_verified_summary()[0]
-                        if (has_ready_bundle and post_stop_elapsed > _POST_STOP_READY_GRACE_SEC) or post_stop_elapsed > _POST_STOP_HARD_GRACE_SEC:
+                        if (
+                            (first_verified_timed_out and not has_ready_bundle and post_stop_elapsed > 5.0)
+                            or (has_ready_bundle and post_stop_elapsed > _POST_STOP_READY_GRACE_SEC)
+                            or post_stop_elapsed > _POST_STOP_HARD_GRACE_SEC
+                        ):
                             termination_needed = True
                             break
 

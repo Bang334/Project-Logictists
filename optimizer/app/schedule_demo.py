@@ -2545,7 +2545,7 @@ class _ReplanConvergenceRelay:
                 self._elapsed_offset + float(payload.get('elapsed_sec') or 0.0), 2,
             )
             # The fallback keeps the reopened orders on their original trucks.
-            if retained_count and payload.get('has_verified_solution'):
+            if retained_count and self._baseline is not None and payload.get('has_verified_solution'):
                 payload['served_count'] = retained_count + int(payload.get('served_count') or 0)
             base = self._baseline
             if base is not None:
@@ -2669,7 +2669,14 @@ def _replan_daily(
     )
     if joint_request is not None and baseline_request is not None:
         joint_seconds = max(1, int((solve_deadline - monotonic()) * 0.53))
-        joint_request = joint_request.model_copy(update=settings.request_fields(joint_seconds))
+        p1_cap = 36.0 if len(joint_request.orders) >= 200 else (32.0 if len(joint_request.orders) >= 80 else 15.0)
+        first_verified_cap = max(
+            0.5,
+            min(float(joint_seconds), 3600.0, p1_cap + min(30.0, max(5.0, joint_seconds * 0.25))),
+        )
+        joint_request = joint_request.model_copy(
+            update={**settings.request_fields(joint_seconds), 'first_verified_timeout_seconds': first_verified_cap},
+        )
     request = joint_request or baseline_request
     if joint_request is None:
         joint_fixed, released = fixed, set()
@@ -2707,14 +2714,27 @@ def _replan_daily(
         if joint_request is not None:
             joint_batch = batch
             batch = None
+            has_joint_plan = bool(joint_batch and joint_batch.candidates)
+            if not has_joint_plan and baseline_request is not None:
+                candidate_count = len(baseline_request.orders)
             remaining = int(solve_deadline - monotonic())
             if baseline_request is not None and remaining >= 1 and not (stop_event and stop_event.is_set()):
                 baseline_request = baseline_request.model_copy(update=settings.request_fields(remaining))
                 relay.begin_followup_pass()
                 if progress_hook is not None:
+                    detail_msg = (
+                        f'Đang so sánh với phương án giữ các chuyến đang chạy và xếp {len(baseline_request.orders)} đơn.'
+                        if has_joint_plan
+                        else f'Không đủ xe cho toàn bộ đơn mở lại; đang tối ưu {len(baseline_request.orders)} đơn chờ trên đội xe rảnh.'
+                    )
                     progress_hook(
-                        1, f'Bước 2/4 · Đối chiếu phương án giữ lịch cũ ngày {day}',
-                        f'Đang so sánh với phương án giữ các chuyến đang chạy và xếp {len(baseline_request.orders)} đơn.',
+                        1,
+                        (
+                            f'Bước 2/4 · Đối chiếu phương án giữ lịch cũ ngày {day}'
+                            if has_joint_plan
+                            else f'Bước 2/4 · Tối ưu giữ các chuyến đang chạy ngày {day}'
+                        ),
+                        detail_msg,
                         candidate_count,
                     )
                 batch = _create_multi_start_optimizer(
